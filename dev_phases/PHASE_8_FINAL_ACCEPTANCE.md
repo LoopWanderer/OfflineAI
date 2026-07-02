@@ -1,0 +1,45 @@
+# Phase 8 — Final Offline Acceptance
+
+> The closing gate from `02_DEVELOPMENT_PLAN.md`: **physically disconnect the network and run every product end-to-end** — every product opens → loads models → runs one task → unloads → wipes the session; Release VRAM frees all GPU memory; nothing survives a restart. Plus final packaging of the shippable bundle.
+
+**Objective:** a signed-off, fully-offline production install: fresh machine, encrypted-bundle install, full acceptance suite green, size targets met, handover documentation complete.
+
+**Prerequisites:** Phases 0–7 complete and individually verified.
+
+---
+
+## Task 8.1 — Master acceptance suite
+**What:** consolidate the per-phase verifications into one master acceptance run: `docs/ACCEPTANCE.md` (the human checklist, ordered by product) + `scripts/acceptance.py` (drives every API-level check in sequence, records per-step peak VRAM, timing, and PASS/FAIL, and emits a report file).
+**Model · Effort:** Claude Opus 4.8 · `high`
+**Prompt:**
+> Read `02_DEVELOPMENT_PLAN.md` "Phased Roadmap → Final", "Definition of Done (per product)", and every `docs/VERIFY_PHASE*.md` we wrote. Build the master acceptance suite: (1) `scripts/acceptance.py` — runs one representative end-to-end task per feature across all six products in sequence, asserting for each product the five Definition-of-Done criteria: opens from the dashboard with lazy-load; performs its core task; unloads on leave; Release VRAM frees everything; session/temp wiped on exit — plus the global invariants: only one product's models ever resident (assert from Model Manager state between steps), KB wiped on restart (the script restarts the server mid-run and checks), and peak VRAM <16GB at every step; emits `acceptance_report.md` with timings, VRAM peaks, and PASS/FAIL per item; (2) `docs/ACCEPTANCE.md` — the human-run checklist for everything the script can't drive (visual quality spot-checks, honest-limit notices present, disclosure label on staging exports, browser network tab shows zero external requests). The whole suite must be runnable with the network cable physically out.
+**Done when:** the script completes on the production machine offline with a full report; the human checklist is executable in under half a day.
+
+## Task 8.2 — Size audit + pruning
+**What:** hit the size targets (lean core ≈ 40–55GB; full suite ≈ 150–200GB): audit what's on disk, prune caches/tests/duplicate weights, verify one-model-per-job holds (no duplicated checkpoints), and document the lean-core vs. optional-packs split.
+**Model · Effort:** Claude Opus 4.8 · `high`
+**Prompt:**
+> Read `01_PROJECT_DESIGN.md` "Reducing total size" and `02_DEVELOPMENT_PLAN.md` "Size-Reduction Plan". Write and run `scripts/size_audit.py`: walk the install (env/, hf_home/, models_gguf/, engines/, wheelhouse/) and produce a size report grouped by component and by the MODEL_TABLE job each weight serves; flag (a) any model file not mapped to a job (candidate duplicate/orphan), (b) pip caches, test dirs, and non-CUDA torch remnants to strip, (c) anything counted in the lean core vs. optional packs (Higgs, extra style LoRAs, MuseTalk, MimicMotion, TripoSR, RVC, SigLIP/ColQwen) per the design doc's list. Then apply the safe prunes, re-run, and commit the before/after report to `docs/SIZE_REPORT.md` with the lean-core and full-suite totals against the 40–55GB / 150–200GB targets. If a target is missed, list the largest offenders with concrete options — don't delete anything ambiguous without asking me.
+**Done when:** targets met or deviations explained; report committed; the app still fully passes Task 8.1 after pruning.
+
+## Task 8.3 — Ship bundle + handover docs
+**What:** the final deliverables: the encrypted transit archive procedure executed for real (7-Zip AES-256, `-mhe=on`, password by separate channel), optional PyArmor obfuscation, a clean-machine install rehearsal, and the handover documentation set (per-product READMEs complete, the "hand over one product" zip procedure, troubleshooting guide).
+**Model · Effort:** Claude Opus 4.8 · `high`
+**Prompt:**
+> Read `01_PROJECT_DESIGN.md` Appendix B (Code Protection), Appendix C (Licensing note), and "Project Folder Structure" (the per-product hand-off property). Produce the ship bundle and handover set: (1) `scripts/make_bundle.bat` — assembles the production bundle (code + wheelhouse + hf_home + models_gguf + engines + static frontend, minus gitignored dev artifacts), optionally runs PyArmor over `backend/` (flag-controlled; document the honest limit from Appendix B — this defeats casual inspection only), and packs it as a 7-Zip AES-256 archive with filename encryption (`-mhe=on`), printing the checklist reminder to send the password by a separate channel; (2) `scripts/export_product.py <product>` — zips one product's backend folder + its frontend page(s) + its workflow files + a generated manifest of the SHARED components it references (model cache entries, engines) so "hand over Virtual Staging" is one command, per the design doc's hand-off goal; (3) complete every per-product `README.md` stub (purpose, endpoints, models used from the MODEL_TABLE, workflows, known limits); (4) `docs/TROUBLESHOOTING.md` — the failure modes we actually hit during development (OOM fallbacks, llama.cpp version pin, ComfyUI node issues, GATED-repo downloads, driver install), each with its fix; (5) `docs/LICENSES.md` — the Appendix C table of non-commercial components with the "swap if ever commercialized" note. Finish with a clean-machine rehearsal script: the exact order of operations for a from-scratch install, referencing `docs/INSTALL_OFFLINE.md`.
+**Done when:** a from-scratch install on a clean production-spec machine from the encrypted bundle passes Task 8.1; `export_product.py` output for Virtual Staging is verified self-describing; all docs committed.
+
+## Task 8.4 — Final sign-off run
+**What:** the ceremony: network cable out, fresh boot, full acceptance suite + human checklist, sign the report.
+**Model · Effort:** none needed for the run itself — use **Claude Opus 4.8 · `max`** only if failures need debugging (final-stage correctness beats cost).
+**Procedure (no prompt — this one is yours):**
+> 1. Fresh boot of the production machine, network physically disconnected.
+> 2. Run `scripts/acceptance.py`; execute `docs/ACCEPTANCE.md` by hand.
+> 3. Any failure → open a Claude session (Opus 4.8, effort `max`), paste the failing report section + logs, fix, re-run the affected product's phase verification, then re-run acceptance from the top.
+> 4. When fully green: date-stamp and commit `acceptance_report.md`, tag `v1.0-offline-accepted`.
+**Done when:** the tagged report is green end-to-end on the disconnected machine.
+
+---
+
+## Project exit criteria
+- Acceptance report green offline; size report within targets or signed-off deviations; encrypted bundle produced and rehearsed on a clean machine; per-product hand-off verified; tag `v1.0-offline-accepted` pushed.
