@@ -114,7 +114,7 @@ def test_get_api_resources_returns_vram_and_ram_used_total_gb():
         assert body[key]["used_gb"] >= 0
 
 
-def test_post_api_vram_release_returns_ok_stub():
+def test_post_api_vram_release_returns_ok():
     response = client.post("/api/vram/release")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
@@ -138,3 +138,55 @@ def test_every_page_includes_and_enables_the_meters_and_release_button():
         assert 'id="vram-fill"' in html and 'id="ram-fill"' in html, page
         assert 'id="release-vram-btn"' in html, page
         assert 'release-vram-btn" disabled' not in html, page
+
+
+# ---------------------------------------------------------------------------
+# Task 0.4 -- Model Manager core: /api/vram/release wiring + introspection
+# ---------------------------------------------------------------------------
+
+
+def test_get_api_models_status_reports_the_model_manager_state():
+    from backend import model_manager
+
+    manager = model_manager.get_manager()
+    manager.release_all()
+
+    response = client.get("/api/models/status")
+    assert response.status_code == 200
+    assert response.json() == {
+        "active_product": None,
+        "loaded_models": [],
+        "estimated_vram_gb": 0.0,
+    }
+
+
+def test_post_api_vram_release_really_releases_via_the_model_manager(monkeypatch):
+    # End-to-end through HTTP, mock mode: acquire a product's models, see
+    # them on /api/models/status AND on the /api/resources VRAM meter
+    # (no-GPU fallback reads the Model Manager estimate), then click
+    # "Release VRAM" and watch both return to baseline.
+    from backend import model_manager, resource_monitor
+
+    monkeypatch.setattr(resource_monitor, "_query_gpu_vram_via_pynvml", lambda: None)
+    manager = model_manager.get_manager()
+    try:
+        manager.acquire("text_hub", ["vlm"])
+
+        status = client.get("/api/models/status").json()
+        assert status["active_product"] == "text_hub"
+        assert status["loaded_models"] == ["vlm"]
+        assert status["estimated_vram_gb"] == 6.05
+        assert client.get("/api/resources").json()["vram"]["used_gb"] == 6.05
+
+        response = client.post("/api/vram/release")
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok"}
+    finally:
+        manager.release_all()
+
+    assert client.get("/api/models/status").json() == {
+        "active_product": None,
+        "loaded_models": [],
+        "estimated_vram_gb": 0.0,
+    }
+    assert client.get("/api/resources").json()["vram"]["used_gb"] == 0.0

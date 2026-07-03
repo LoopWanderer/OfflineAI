@@ -22,7 +22,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from backend import config, resource_monitor
+from backend import config, model_manager, resource_monitor
 
 app = FastAPI(title="OFFLINE AI")
 
@@ -127,6 +127,12 @@ class VramReleaseResponse(BaseModel):
     status: str
 
 
+class ModelsStatusResponse(BaseModel):
+    active_product: Optional[str]
+    loaded_models: list[str]
+    estimated_vram_gb: float
+
+
 @app.get("/api/products", response_model=list[Product])
 def list_products() -> list[Product]:
     return PRODUCTS
@@ -158,12 +164,19 @@ def get_resources() -> ResourcesResponse:
 
 @app.post("/api/vram/release", response_model=VramReleaseResponse)
 def release_vram() -> VramReleaseResponse:
-    # Stub: no-op. Real free-everything (Model Manager release_all() --
-    # unload every model, torch.cuda.empty_cache(), subprocess kill
-    # fallback for llama.cpp/ComfyUI) lands in Task 0.4
-    # (backend/model_manager.py). This route exists now so the dashboard
-    # button has something to POST to.
+    # Task 0.4: the dashboard button now really frees everything -- every
+    # in-process unloader runs, the CUDA cache is cleared, ComfyUI is told
+    # to free memory, and the llama-server subprocess is stopped (hard-kill
+    # fallback). See backend/model_manager.py release_all().
+    model_manager.get_manager().release_all()
     return VramReleaseResponse(status="ok")
+
+
+@app.get("/api/models/status", response_model=ModelsStatusResponse)
+def models_status() -> ModelsStatusResponse:
+    # Model Manager introspection for the UI (Task 0.4): which product is
+    # active, which models are resident, and their estimated VRAM cost.
+    return ModelsStatusResponse(**model_manager.get_manager().status())
 
 
 # ---------------------------------------------------------------------------
