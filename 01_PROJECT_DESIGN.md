@@ -266,9 +266,24 @@ offline_ai/
 │  └─ pages/                       # text_hub, image_studio, audio_studio, video_studio,
 │                                  # atelier (+ its sub-module views), knowledge_base
 │
-└─ docs/
-   ├─ 01_PROJECT_DESIGN.md
-   └─ 02_DEVELOPMENT_PLAN.md
+├─ scripts/                        # packaging + per-phase verify + acceptance scripts
+│  ├─ download_all.py              # fetch models into hf_home/ + models_gguf/ (--phase N)
+│  ├─ build_wheelhouse.bat         # pip download -r requirements.txt -d wheelhouse
+│  ├─ install_offline.bat          # venv + pip install --no-index from wheelhouse
+│  └─ verify_phase*.py             # per-phase offline checks (authored 0–7, run in Phase 8)
+│
+├─ 01_PROJECT_DESIGN.md            # this document (lives at the repo root)
+├─ 02_DEVELOPMENT_PLAN.md          # the build plan (repo root)
+├─ dev_phases/                     # task-level build guide — read before coding
+│  ├─ 00_CLAUDE_MODEL_GUIDE.md     # which Claude model + effort per task
+│  ├─ 01_SANDBOX_WORKFLOW.md       # mock-first, GPU-free workflow (mandatory)
+│  └─ PHASE_0_*.md … PHASE_9_*.md  # one doc per phase (0–7 build, 8 bring-up, 9 acceptance)
+│
+└─ docs/                           # generated during the build (created as phases run)
+   ├─ DEFERRED_VERIFICATION.md     # the Phase-8 hardware-check ledger
+   ├─ INSTALL_OFFLINE.md           # dev machine → encrypted bundle → offline install
+   ├─ VERIFY_PHASE0.md … PHASE7.md # per-phase offline checklists
+   └─ TROUBLESHOOTING.md · LICENSES.md · SIZE_REPORT.md · VRAM_MEASURED.md · ACCEPTANCE.md
 ```
 
 **Each product/sub-module folder** contains `service.py`, its ComfyUI `workflows/` or prompts, a per-module `README.md`, and helpers — so handing over, say, Virtual Staging means zipping `backend/products/image_studio/virtual_staging/` plus its frontend view. **Shared things** (the model cache, the VLM, ComfyUI, the Knowledge Base) are *referenced*, never copied per product.
@@ -461,7 +476,7 @@ Base-independent (no Flux base loaded): **upscale** Real-ESRGAN, **face restore*
 
 ### 4.4 UX / User Journey
 Dashboard → **Image Studio** → pick a **mode** (Generate / Edit / Try-On / Custom Subject / Face Swap / **Virtual Staging** / **Image-to-3D** / **rPPG**). The page opens with no model loaded; **submitting the mode's input** lazy-loads that mode's models.
-- **Virtual Staging:** upload a room photo → structure (MLSD+depth) extracted → choose Furnish/Restyle/Exterior, or **Place My Furniture** (brush a mask, upload a furniture image), or **Multi-view** (consistent extra angles + optional sweep) → refine → upscale → **export with the "Virtually Staged / digitally altered" disclosure + retained original** (California AB 723 §10140.8, Jan 1 2026). *Honest limit:* no free-roam 3D walkthrough from one photo.
+- **Virtual Staging:** upload a room photo → structure (MLSD+depth) extracted → choose Furnish/Restyle/Exterior, or **Place My Furniture** (brush a mask, upload a furniture image), or **Multi-view** (consistent extra angles + optional sweep) → refine → upscale → **export with the "Virtually Staged / digitally altered" disclosure + retained original** (California AB 723 §10140.8, Jan 1 2026 — **verify the citation/jurisdiction; see Appendix C**). *Honest limit:* no free-roam 3D walkthrough from one photo.
 - **Custom Subject:** Person/Object toggle → upload images → VLM auto-captions → review → train → **download the LoRA**; or **upload a LoRA** and generate.
 - **Image-to-3D / rPPG:** upload one image/clip → get mesh+turntable / an estimated BPM + waveform (with the "not medical" notice).
 Live inputs/outputs are wiped on exit.
@@ -552,7 +567,7 @@ Atelier is an **umbrella** grouping six distinct creative/coaching workflows. It
 3. **Dance Coach** — VLM instruction + practice music (ACE-Step) + optional reference video (MimicMotion); **feedback loop:** record → **MediaPipe** pose → **DTW** comparison to a reference → match score + per-limb feedback. *Honest framing:* objective practice mirror, not expert critique.
 4. **Acting Coach** — VLM scene partner + **XTTS** voice; **feedback loop:** record → speech-emotion (`Dpngtm/wav2vec2-emotion-recognition`) + facial-expression (`mo-thecreator/vit-Facial-Expression-Recognition`) + Whisper pacing vs intended. *Honest framing:* objective signals, not a judgment of "good acting."
 5. **PPT Maker** — VLM → schema-enforced slide JSON → **python-pptx** → editable .pptx/PDF; optional local slide images via the shared image model.
-6. **Storyforge Studio** (cartoon + cinematic + childbook) — VLM story tuned to age/mood → illustrations in a chosen **style** with **consistent characters** via an **uploaded character LoRA** + IP-Adapter + fixed seed → **reportlab** PDF book → **XTTS** narration (Higgs optional) → optional short video (Wan2.2). **Style LoRAs (Civitai):** realistic/photoreal, cinematic/film-look, Pixar/Disney 3D, anime, vector, 3D-render.
+6. **Storyforge Studio** (cartoon + cinematic + childbook) — VLM story tuned to age/mood → illustrations in a chosen **style** with **consistent characters** via an **uploaded character LoRA** + IP-Adapter + fixed seed → **reportlab** PDF book → **XTTS** narration (Higgs optional) → optional short video (Wan2.2). **Style LoRAs (Civitai):** realistic/photoreal, cinematic/film-look, Pixar/Disney 3D, anime, vector.
 
 ### 7.3 Technical Stack
 Reuses the master-table jobs: VLM (all text/authoring), Flux (all image work incl. Storyforge illustration, flashcards, wedding photo work), XTTS (all narration/voices, incl. all 7 teacher languages), faster-whisper (speaking practice, pacing), ACE-Step (music), Wan2.2 (video), MuseTalk (lip-sync), MediaPipe+DTW (dance), SER+FER (acting), python-pptx (slides), reportlab (book PDF). MimicMotion and Higgs are optional packs.
@@ -629,5 +644,7 @@ Live session/chat state lives **only in memory / a temp folder**, never written 
 ## Appendix B — Code Protection (transit + at rest)
 **Transit:** pack the whole project into one **7-Zip AES-256** archive with **filename encryption on** (`-mhe=on`); send the **password by a separate channel**. **At rest:** optionally **PyArmor**-obfuscate the shipped Python. **Honest limit:** local Python must be decryptable to run, so this defeats casual inspection only — the stated goal.
 
-## Appendix C — Licensing Note (personal use)
+## Appendix C — Licensing & Disclosure Notes (personal use)
 Use is **personal / non-commercial**, so non-commercial licenses (Flux.1-dev, FLUX.1-Fill-dev, CatVTON-Flux, XTTS-v2, ReActor/InsightFace, Higgs, Civitai Flux LoRAs, Qwen-VL terms) are acceptable. **If ever commercialized**, review and swap each as needed.
+
+**Virtual-staging disclosure — verify before relying on it.** The staging export applies a "Virtually Staged / digitally altered" label, cited in this design as **California AB 723 §10140.8 (eff. Jan 1 2026)**. That citation was written from memory and is **not legal advice** — confirm the exact bill number, section, effective date, and whether any such law applies to your jurisdiction and use before relying on it for a real listing. For the personal use assumed here (no real listings), the label is kept simply as honest disclosure that an image was digitally altered.

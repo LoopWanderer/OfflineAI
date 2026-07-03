@@ -2,7 +2,9 @@
 
 > **What this document is.** The build plan for OFFLINE AI: best-practice notes per capability, the recommended **order** of development, a per-product plan with milestones and risks, a phased roadmap, a size-reduction plan, and a risk register. Companion to `01_PROJECT_DESIGN.md`, which holds the authoritative **"One Model & Format Rule"** table.
 >
-> **The non-negotiable rule:** the **final production mode runs completely offline.** Every phase ends with an **offline verification** — disconnect the network and confirm the product still works.
+> **How this plan is executed (read `dev_phases/` next).** The task-level breakdown of every phase lives in `dev_phases/`: start with `00_CLAUDE_MODEL_GUIDE.md`, then the mandatory `01_SANDBOX_WORKFLOW.md`, then `PHASE_0_*` → `PHASE_9_*`. Phases 0–7 are built **GPU-free in Claude Code on web** against a mock engine layer; all real-hardware verification is **authored in-phase but executed in Phase 8** (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`), with **Phase 9** (`PHASE_9_FINAL_ACCEPTANCE.md`) the final offline sign-off. Phases 8–9 are the consolidated hardware/acceptance stage this document originally called "Final"; the product build order (Phases 0–7) below is unchanged.
+>
+> **The non-negotiable rule:** the **final production mode runs completely offline.** Every phase defines an **offline verification** — disconnect the network and confirm the product still works. Under the sandbox workflow that verification is *written* in its phase and *run for real* in Phase 8.
 
 ---
 
@@ -13,7 +15,7 @@
 4. **One image model, two formats** — Flux.1-dev **fp8** as the primary base (training + all tasks that fit 16GB) and **GGUF Q5_K_S** only for control-heavy tasks (staging, sketch, style-CN, multi-view, child-face) where fp8 + control models bust 16GB; SDXL is not used.
 5. **Static frontend** — plain HTML/CSS/JS served by FastAPI; no React/Node/build step.
 6. **Simplest, highest-value first** — the shared Knowledge Base + Text Hub first; Atelier and video last.
-7. **Verify offline at every phase.**
+7. **Verify offline at every phase** — the check is authored in its phase and executed for real in Phase 8 (hardware bring-up), per `dev_phases/01_SANDBOX_WORKFLOW.md`.
 
 ---
 
@@ -46,7 +48,7 @@ Owner's priority: **Virtual Staging is #1.**
 | **Phase 6** | **Atelier** sub-modules: Language Teacher, PPT Maker, Storyforge, Wedding, Dance Coach, Acting Coach | Orchestration/creative/coaching reusing earlier engines |
 | **Phase 7** | **Video Studio** | Hardest, heaviest; last |
 
-> Virtual Staging (the #1 priority) is sequenced right after the shared image engine it depends on. Building Image Studio core first is what makes a fast, solid Virtual Staging possible. The Knowledge Base is built in Phase 0 because every text task depends on it.
+> Virtual Staging (the #1 priority) is sequenced right after the shared image engine it depends on. Building Image Studio core first is what makes a fast, solid Virtual Staging possible. The Knowledge Base is built in Phase 0 because every text task depends on it. After Phase 7, **Phase 8 (hardware bring-up)** and **Phase 9 (final offline acceptance)** take the sandbox-built suite to the real 16GB machine — see `dev_phases/PHASE_8_HARDWARE_BRINGUP.md` and `PHASE_9_FINAL_ACCEPTANCE.md`.
 
 ---
 
@@ -103,7 +105,9 @@ Owner's priority: **Virtual Staging is #1.**
 
 ---
 
-## Phased Roadmap (each phase ends with "verify offline")
+## Phased Roadmap
+> Phases 0–7 are built and mock-verified in Claude Code on web; each **authors** its offline `verify_phaseN` gate but **executes** it for real in Phase 8 (`dev_phases/01_SANDBOX_WORKFLOW.md`).
+
 ```
 Phase 0  Foundation (pipeline + Model Manager + VLM serving + memory guard + SSE streaming + shared Knowledge Base + static dashboard + meters + Release VRAM + lazy-load/idle-unload) -> verify offline
 Phase 1  Text Hub (chatbot personas + service-style translation/writers, KB-grounded)      -> verify offline
@@ -113,10 +117,11 @@ Phase 4  Image Studio -> Image-to-3D + rPPG modes                               
 Phase 5  Audio Studio (XTTS voice + cloning + RVC + ACE-Step)                               -> verify offline
 Phase 6  Atelier (Language Teacher, PPT Maker, Storyforge, Wedding, Dance Coach, Acting Coach) -> verify offline
 Phase 7  Video Studio                                                                       -> verify offline
-Final    Full offline acceptance: disconnect network, run every product end-to-end
+Phase 8  Hardware bring-up: install + download on the real 16GB machine, flip mock->real, reconcile blind-authored artifacts, run every phase's offline verify for real
+Phase 9  Final offline acceptance: disconnect network, run every product end-to-end, then package the encrypted ship bundle
 ```
 
-**The final production mode must run completely offline.** The closing test physically disconnects the network and confirms every product opens → loads models → runs one task → unloads → wipes the session, and that the **Release VRAM** button frees all GPU memory.
+**The final production mode must run completely offline.** The Phase 9 closing test physically disconnects the network and confirms every product opens → loads models → runs one task → unloads → wipes the session, and that the **Release VRAM** button frees all GPU memory.
 
 ---
 
