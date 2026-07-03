@@ -5,10 +5,12 @@ Serves the API under `/api/...` and mounts `frontend/` as the static site
 `frontend/css/...`, `frontend/js/...` are served at their matching paths --
 no build step, nothing fetched from a CDN).
 
-This is Task 0.2 (`dev_phases/PHASE_0_FOUNDATION.md`): the six products are
-hardcoded metadata (id/name/description) and the activate/wipe routes are
-no-op stubs. Model loading, the resource meters, and real session handling
-land in later Phase 0 tasks (0.3 onward) behind these same routes.
+Task 0.2 built the shell (six hardcoded products + routes); Task 0.3 wired
+the resource meters; Task 0.4 the Model Manager (/api/vram/release,
+/api/models/status); Task 0.5 the lazy-load/idle-unload policy (lifespan
+sweeper, activate touches-but-never-loads, wipe unloads service-style
+models immediately, /api/dev/submit as the stand-in feature handler).
+Real feature handlers and session wipe internals land in Tasks 0.7-0.8.
 
 See `01_PROJECT_DESIGN.md` "Technical Stack", "Frontend (in detail)", and
 "UX / User Journey" for the full spec.
@@ -16,15 +18,34 @@ See `01_PROJECT_DESIGN.md` "Technical Stack", "Frontend (in detail)", and
 
 from __future__ import annotations
 
-from typing import Optional
+import asyncio
+import contextlib
+from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from backend import config, model_manager, resource_monitor
+from backend import config, idle_policy, model_manager, resource_monitor
 
-app = FastAPI(title="OFFLINE AI")
+
+@contextlib.asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Task 0.5: the idle-unload sweeper -- a background asyncio task that
+    # wakes every config.IDLE_SWEEP_INTERVAL_S (30s) and unloads products
+    # whose chatbot/service idle window has expired (backend/idle_policy.py).
+    app.state.idle_sweeper = asyncio.create_task(
+        idle_policy.run_sweeper(idle_policy.get_policy())
+    )
+    try:
+        yield
+    finally:
+        app.state.idle_sweeper.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await app.state.idle_sweeper
+
+
+app = FastAPI(title="OFFLINE AI", lifespan=lifespan)
 
 
 # ---------------------------------------------------------------------------
@@ -133,6 +154,21 @@ class ModelsStatusResponse(BaseModel):
     estimated_vram_gb: float
 
 
+class DevSubmitRequest(BaseModel):
+    product_id: str
+    style: Literal["chatbot", "service"] = "service"
+    model_keys: list[str] = ["vlm"]
+
+
+class DevSubmitResponse(BaseModel):
+    status: str
+    product_id: str
+    style: str
+    loaded_models: list[str]
+    estimated_vram_gb: float
+    seconds_until_idle_unload: Optional[float]
+
+
 @app.get("/api/products", response_model=list[Product])
 def list_products() -> list[Product]:
     return PRODUCTS
@@ -142,18 +178,24 @@ def list_products() -> list[Product]:
 def activate_product(product_id: str) -> ActivateResponse:
     if product_id not in _PRODUCTS_BY_ID:
         raise HTTPException(status_code=404, detail=f"Unknown product '{product_id}'")
-    # Stub: activation never loads a model. Per "When models load and
-    # unload" in 01_PROJECT_DESIGN.md, loading only happens on the user's
-    # first chat message / first submission inside the product itself (the
-    # Model Manager + lazy-load policy arrive in Tasks 0.4-0.5). This route
-    # only confirms the product exists so the dashboard can navigate to it.
+    # Activation NEVER loads a model ("When models load and unload",
+    # 01_PROJECT_DESIGN.md): loading happens only inside feature handlers,
+    # on the first chat message / input submission. Opening a product is
+    # still a product action, so it touches the idle policy -- refreshing
+    # the window of anything this product already has resident (a bare
+    # touch on an untracked product is a no-op).
+    idle_policy.get_policy().touch(product_id)
     return ActivateResponse(status="ok", product_id=product_id)
 
 
 @app.post("/api/session/wipe", response_model=WipeResponse)
 def wipe_session(payload: Optional[WipeRequest] = None) -> WipeResponse:
-    # Stub: no-op. Real ephemeral in-memory session/temp-file wipe lands in
-    # Task 0.8 (backend/session.py) and the KB store wipe in Task 0.9.
+    # Task 0.5: leaving a product unloads its service-style models
+    # immediately (chatbot-style stays for its 10-minute idle window; the
+    # sweeper handles it). The in-memory session/temp-file wipe itself
+    # lands in Task 0.8 (backend/session.py), the KB store wipe in 0.9.
+    if payload is not None and payload.product_id:
+        idle_policy.get_policy().product_left(payload.product_id)
     return WipeResponse(status="ok")
 
 
@@ -177,6 +219,38 @@ def models_status() -> ModelsStatusResponse:
     # Model Manager introspection for the UI (Task 0.4): which product is
     # active, which models are resident, and their estimated VRAM cost.
     return ModelsStatusResponse(**model_manager.get_manager().status())
+
+
+@app.post("/api/dev/submit", response_model=DevSubmitResponse)
+def dev_submit(payload: DevSubmitRequest) -> DevSubmitResponse:
+    # Task 0.5 dev/demo route: a stand-in FEATURE HANDLER (the real ones
+    # arrive with the products, Task 0.7 onward). This is the reference
+    # lazy-load pattern every handler follows -- register the feature's
+    # style, touch the idle policy, THEN acquire -- and it is what makes
+    # the manual check runnable: a fake submission loads models (VRAM
+    # meter rises), the sweeper auto-unloads after the idle window.
+    if payload.product_id not in _PRODUCTS_BY_ID:
+        raise HTTPException(
+            status_code=404, detail=f"Unknown product '{payload.product_id}'"
+        )
+    policy = idle_policy.get_policy()
+    feature = f"dev_{payload.style}"
+    policy.register_feature(payload.product_id, feature, payload.style)
+    policy.touch(payload.product_id, feature=feature)
+    try:
+        status = model_manager.get_manager().acquire(
+            payload.product_id, payload.model_keys
+        )
+    except model_manager.UnknownModelKeyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return DevSubmitResponse(
+        status="ok",
+        product_id=payload.product_id,
+        style=payload.style,
+        loaded_models=status["loaded_models"],
+        estimated_vram_gb=status["estimated_vram_gb"],
+        seconds_until_idle_unload=policy.seconds_until_unload(payload.product_id),
+    )
 
 
 # ---------------------------------------------------------------------------

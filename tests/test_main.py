@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend import config
@@ -51,13 +52,15 @@ def test_activate_unknown_product_returns_404():
     assert response.status_code == 404
 
 
-def test_session_wipe_is_a_no_op_that_returns_ok_with_no_body():
+def test_session_wipe_without_a_body_returns_ok():
     response = client.post("/api/session/wipe")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
 
 
 def test_session_wipe_accepts_a_product_id_body():
+    # With nothing loaded/tracked this is a safe no-op; the Task 0.5
+    # service-unload behavior is covered in the section below.
     response = client.post("/api/session/wipe", json={"product_id": "text_hub"})
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
@@ -190,3 +193,122 @@ def test_post_api_vram_release_really_releases_via_the_model_manager(monkeypatch
         "estimated_vram_gb": 0.0,
     }
     assert client.get("/api/resources").json()["vram"]["used_gb"] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Task 0.5 -- lazy-load + idle-unload policy hooks
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def clean_policy_and_manager(monkeypatch):
+    """Fresh app-wide manager/policy state, VRAM meter on the no-GPU
+    fallback (reads the Model Manager estimate), cleanup guaranteed."""
+    from backend import idle_policy, model_manager, resource_monitor
+
+    monkeypatch.setattr(resource_monitor, "_query_gpu_vram_via_pynvml", lambda: None)
+    manager = model_manager.get_manager()
+    policy = idle_policy.get_policy()
+    manager.release_all()
+    policy.clear()
+    yield policy, manager
+    manager.release_all()
+    policy.clear()
+
+
+def test_activate_touches_the_policy_but_loads_nothing(clean_policy_and_manager):
+    # The manual check's first half: opening a product keeps VRAM flat.
+    response = client.post("/api/products/image_studio/activate")
+    assert response.status_code == 200
+
+    assert client.get("/api/models/status").json() == {
+        "active_product": None,
+        "loaded_models": [],
+        "estimated_vram_gb": 0.0,
+    }
+    assert client.get("/api/resources").json()["vram"]["used_gb"] == 0.0
+
+
+def test_dev_submit_lazy_loads_inside_the_feature_handler(clean_policy_and_manager):
+    # The manual check's second half: a fake service submission loads
+    # (the meter rises) -- loading happens ONLY inside feature handlers.
+    response = client.post(
+        "/api/dev/submit",
+        json={
+            "product_id": "image_studio",
+            "style": "service",
+            "model_keys": ["image_control"],
+        },
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["loaded_models"] == ["image_control"]
+    assert body["estimated_vram_gb"] == 14.0
+    assert body["seconds_until_idle_unload"] == pytest.approx(
+        config.SERVICE_IDLE_UNLOAD_S, abs=2.0
+    )
+    assert client.get("/api/resources").json()["vram"]["used_gb"] == 14.0
+
+
+def test_wipe_with_a_product_id_unloads_service_models_immediately(
+    clean_policy_and_manager,
+):
+    client.post(
+        "/api/dev/submit",
+        json={"product_id": "image_studio", "style": "service",
+              "model_keys": ["image_control"]},
+    )
+    assert client.get("/api/models/status").json()["loaded_models"] == [
+        "image_control"
+    ]
+
+    response = client.post("/api/session/wipe", json={"product_id": "image_studio"})
+    assert response.status_code == 200
+
+    assert client.get("/api/models/status").json() == {
+        "active_product": None,
+        "loaded_models": [],
+        "estimated_vram_gb": 0.0,
+    }
+    assert client.get("/api/resources").json()["vram"]["used_gb"] == 0.0
+
+
+def test_wipe_keeps_chatbot_models_resident_for_their_idle_window(
+    clean_policy_and_manager,
+):
+    client.post(
+        "/api/dev/submit",
+        json={"product_id": "text_hub", "style": "chatbot", "model_keys": ["vlm"]},
+    )
+    response = client.post("/api/session/wipe", json={"product_id": "text_hub"})
+    assert response.status_code == 200
+
+    # Chatbot-style models linger; only the ~10-minute idle rule (the
+    # sweeper) unloads them.
+    assert client.get("/api/models/status").json()["loaded_models"] == ["vlm"]
+
+
+def test_dev_submit_rejects_unknown_products_and_model_keys(
+    clean_policy_and_manager,
+):
+    assert (
+        client.post("/api/dev/submit", json={"product_id": "nope"}).status_code
+        == 404
+    )
+    response = client.post(
+        "/api/dev/submit",
+        json={"product_id": "text_hub", "model_keys": ["not_a_model"]},
+    )
+    assert response.status_code == 400
+    assert client.get("/api/models/status").json()["loaded_models"] == []
+
+
+def test_lifespan_starts_and_stops_the_idle_sweeper(clean_policy_and_manager):
+    # TestClient used as a context manager runs the lifespan: the sweeper
+    # task must be running while the app is up and cancelled on shutdown.
+    with TestClient(app) as lifespan_client:
+        task = app.state.idle_sweeper
+        assert not task.done()
+        assert lifespan_client.get("/api/products").status_code == 200
+    assert task.done()

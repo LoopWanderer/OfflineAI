@@ -135,7 +135,35 @@ def component_mode(name: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 4. The One Model & Format Rule — MODEL_TABLE
+# 4. Lazy-load / idle-unload policy timeouts (Task 0.5)
+# ---------------------------------------------------------------------------
+# The precise timing rules from `01_PROJECT_DESIGN.md` "When models load and
+# unload", consumed by `backend/idle_policy.py`:
+#
+# - chatbot-style features unload after ~10 minutes of no activity;
+# - service-style features unload on leaving the product, or after a short
+#   idle (~5 min) with no further submissions — NOT after every result
+#   (services are iterative);
+# - a background task sweeps for expired products every 30 seconds.
+#
+# Each constant can be overridden with an env var (same value, in seconds)
+# so the idle windows can be shortened for manual verification — e.g.
+# `OFFLINE_AI_SERVICE_IDLE_UNLOAD_S=20` to watch a service auto-unload in
+# 20s instead of 5 minutes — without editing code.
+
+CHATBOT_IDLE_UNLOAD_S: float = float(
+    os.environ.get("OFFLINE_AI_CHATBOT_IDLE_UNLOAD_S", 10 * 60)
+)
+SERVICE_IDLE_UNLOAD_S: float = float(
+    os.environ.get("OFFLINE_AI_SERVICE_IDLE_UNLOAD_S", 5 * 60)
+)
+IDLE_SWEEP_INTERVAL_S: float = float(
+    os.environ.get("OFFLINE_AI_IDLE_SWEEP_INTERVAL_S", 30)
+)
+
+
+# ---------------------------------------------------------------------------
+# 5. The One Model & Format Rule — MODEL_TABLE
 # ---------------------------------------------------------------------------
 # Transcribed from `01_PROJECT_DESIGN.md` → "The One Model & Format Rule".
 # One entry per job/row in that table. `engine` names the COMPONENT_MODE key
@@ -346,7 +374,7 @@ MODEL_TABLE: dict[str, ModelSpec] = {
 
 
 # ---------------------------------------------------------------------------
-# 5. Import-time side effects
+# 6. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
 # paths so `python -c "import backend.config"` is a self-contained smoke
@@ -374,6 +402,9 @@ def _print_summary() -> None:
     print(f"[backend.config] SCRIPTS_DIR           = {SCRIPTS_DIR}")
     print(f"[backend.config] DOCS_DIR              = {DOCS_DIR}")
     print(f"[backend.config] DEFERRED_VERIFICATION = {DEFERRED_VERIFICATION_LEDGER}")
+    print(f"[backend.config] CHATBOT_IDLE_UNLOAD_S = {CHATBOT_IDLE_UNLOAD_S}")
+    print(f"[backend.config] SERVICE_IDLE_UNLOAD_S = {SERVICE_IDLE_UNLOAD_S}")
+    print(f"[backend.config] IDLE_SWEEP_INTERVAL_S = {IDLE_SWEEP_INTERVAL_S}")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 
