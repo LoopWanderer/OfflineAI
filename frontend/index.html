@@ -1,22 +1,117 @@
 <!DOCTYPE html>
 <!--
-  OFFLINE AI -- dashboard placeholder.
+  OFFLINE AI -- dashboard.
 
-  The real six-tile dashboard (Text Hub, Image Studio, Audio Studio,
-  Video Studio, Atelier, Knowledge Base) with the live VRAM/RAM meters and
-  the "Release VRAM" button is built in Task 0.2
-  (dev_phases/PHASE_0_FOUNDATION.md). This is a Task 0.1
-  repository-skeleton placeholder only -- no frontend logic yet.
+  The six-tile launcher (Text Hub, Image Studio, Audio Studio, Video
+  Studio, Atelier, Knowledge Base) with a top bar reserved for the live
+  VRAM/RAM meters and the "Release VRAM" button. The meters and button are
+  markup placeholders here; they start polling/working in Task 0.3
+  (dev_phases/PHASE_0_FOUNDATION.md) once /api/resources and
+  /api/vram/release exist.
 
-  See 01_PROJECT_DESIGN.md "Frontend (in detail)" for the full spec.
+  No frameworks, no build step, no CDN links -- every asset is local.
+  See 01_PROJECT_DESIGN.md "Frontend (in detail)" and "UX / User Journey".
 -->
 <html lang="en">
 <head>
   <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>OFFLINE AI</title>
   <link rel="stylesheet" href="/css/style.css" />
 </head>
 <body>
-  <p>OFFLINE AI -- dashboard placeholder (Task 0.2 builds the real page).</p>
+  <header class="topbar">
+    <span class="brand">OFFLINE AI</span>
+
+    <div class="meters">
+      <div class="meter" id="vram-meter">
+        <span class="meter-label">VRAM</span>
+        <div class="meter-bar"><div class="meter-fill" id="vram-fill"></div></div>
+        <span class="meter-value" id="vram-value">-- / -- GB</span>
+      </div>
+      <div class="meter" id="ram-meter">
+        <span class="meter-label">RAM</span>
+        <div class="meter-bar"><div class="meter-fill" id="ram-fill"></div></div>
+        <span class="meter-value" id="ram-value">-- / -- GB</span>
+      </div>
+    </div>
+
+    <button type="button" class="btn-release" id="release-vram-btn" disabled
+      title="Wired up in Task 0.3">
+      Release VRAM
+    </button>
+  </header>
+
+  <main class="dashboard">
+    <div class="dashboard-header">
+      <h1>Dashboard</h1>
+      <p>Open a product below. Nothing loads until you use it.</p>
+    </div>
+
+    <div class="tile-grid" id="tile-grid">
+      <p class="tile-grid-status">Loading products&hellip;</p>
+    </div>
+  </main>
+
+  <script src="/js/api.js"></script>
+  <script>
+    const TILE_ICONS = {
+      text_hub: "\u{1F4AC}",
+      image_studio: "\u{1F5BC}\u{FE0F}",
+      audio_studio: "\u{1F3A7}",
+      video_studio: "\u{1F3AC}",
+      atelier: "\u{1F3AD}",
+      knowledge_base: "\u{1F4DA}",
+    };
+
+    function buildTile(product) {
+      const tile = document.createElement("button");
+      tile.type = "button";
+      tile.className = "tile";
+      tile.dataset.productId = product.id;
+
+      const icon = document.createElement("div");
+      icon.className = "tile-icon";
+      icon.textContent = TILE_ICONS[product.id] || "\u{1F539}";
+
+      const name = document.createElement("div");
+      name.className = "tile-name";
+      name.textContent = product.name;
+
+      const description = document.createElement("div");
+      description.className = "tile-description";
+      description.textContent = product.description;
+
+      tile.append(icon, name, description);
+      tile.addEventListener("click", () => openProduct(product.id));
+      return tile;
+    }
+
+    async function openProduct(productId) {
+      try {
+        await OfflineAI.api.activateProduct(productId);
+      } catch (err) {
+        console.error("Failed to activate product", productId, err);
+      }
+      window.location.href = `/pages/${encodeURIComponent(productId)}.html`;
+    }
+
+    async function renderTiles() {
+      const grid = document.getElementById("tile-grid");
+      try {
+        const products = await OfflineAI.api.getProducts();
+        grid.replaceChildren(...products.map(buildTile));
+      } catch (err) {
+        console.error("Failed to load products", err);
+        grid.replaceChildren();
+        const status = document.createElement("p");
+        status.className = "tile-grid-status";
+        status.textContent = "Could not load products from the backend.";
+        grid.append(status);
+      }
+    }
+
+    renderTiles();
+  </script>
 </body>
 </html>

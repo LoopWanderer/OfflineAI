@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<!--
+  Video Studio -- stub product page.
+
+  The real page (text/image-to-video, video face swap, upscale, style) is
+  built starting Phase 7 (dev_phases/PHASE_7_VIDEO_STUDIO.md). This Task
+  0.2 stub only proves the dashboard tile navigates here.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Video Studio -- OFFLINE AI</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand brand-link" href="/">OFFLINE AI</a>
+    <div class="meters">
+      <div class="meter" id="vram-meter">
+        <span class="meter-label">VRAM</span>
+        <div class="meter-bar"><div class="meter-fill" id="vram-fill"></div></div>
+        <span class="meter-value" id="vram-value">-- / -- GB</span>
+      </div>
+      <div class="meter" id="ram-meter">
+        <span class="meter-label">RAM</span>
+        <div class="meter-bar"><div class="meter-fill" id="ram-fill"></div></div>
+        <span class="meter-value" id="ram-value">-- / -- GB</span>
+      </div>
+    </div>
+    <button type="button" class="btn-release" id="release-vram-btn" disabled
+      title="Wired up in Task 0.3">
+      Release VRAM
+    </button>
+  </header>
+
+  <main class="product-page">
+    <a class="back-link" href="/">&larr; Back to dashboard</a>
+    <h1>&#x1F3AC; Video Studio</h1>
+    <p>Short text/image-to-video, video face swap, upscale, and style transfer.</p>
+    <div class="stub-note">
+      This is a stub page (Task 0.2). The full Video Studio UI lands in
+      Phase 7 -- see <code>dev_phases/PHASE_7_VIDEO_STUDIO.md</code>.
+    </div>
+  </main>
+
+  <script src="/js/api.js"></script>
+</body>
+</html>

@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<!--
+  Atelier -- stub product page.
+
+  The real page (Language Teacher, Wedding, Dance Coach, Acting Coach,
+  PPT Maker, Storyforge Studio -- each its own sub-module view) is built
+  starting Phase 6 (dev_phases/PHASE_6_ATELIER.md). This Task 0.2 stub
+  only proves the dashboard tile navigates here.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Atelier -- OFFLINE AI</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand brand-link" href="/">OFFLINE AI</a>
+    <div class="meters">
+      <div class="meter" id="vram-meter">
+        <span class="meter-label">VRAM</span>
+        <div class="meter-bar"><div class="meter-fill" id="vram-fill"></div></div>
+        <span class="meter-value" id="vram-value">-- / -- GB</span>
+      </div>
+      <div class="meter" id="ram-meter">
+        <span class="meter-label">RAM</span>
+        <div class="meter-bar"><div class="meter-fill" id="ram-fill"></div></div>
+        <span class="meter-value" id="ram-value">-- / -- GB</span>
+      </div>
+    </div>
+    <button type="button" class="btn-release" id="release-vram-btn" disabled
+      title="Wired up in Task 0.3">
+      Release VRAM
+    </button>
+  </header>
+
+  <main class="product-page">
+    <a class="back-link" href="/">&larr; Back to dashboard</a>
+    <h1>&#x1F3AD; Atelier</h1>
+    <p>The creative &amp; coaching suite: Language Teacher, Wedding, Dance Coach, Acting Coach, PPT Maker, and Storyforge Studio.</p>
+    <div class="stub-note">
+      This is a stub page (Task 0.2). The full Atelier UI lands in Phase 6
+      -- see <code>dev_phases/PHASE_6_ATELIER.md</code>.
+    </div>
+  </main>
+
+  <script src="/js/api.js"></script>
+</body>
+</html>
