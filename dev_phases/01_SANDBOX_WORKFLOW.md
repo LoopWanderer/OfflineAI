@@ -74,8 +74,29 @@ Rules: every "Deferred (hardware)" item gets a row **in the same commit** that c
 ## 6. The Prompt Addendum (paste this with EVERY task prompt in Phases 0–7)
 
 > **Sandbox constraint (applies to this whole task):** We are in Claude Code on web — no GPU, no model weights, no llama.cpp/ComfyUI/other engine binaries, Linux sandbox targeting Windows production. Follow `dev_phases/01_SANDBOX_WORKFLOW.md`: (1) implement the real code path fully, but put every engine/model touchpoint behind the established interface and provide/extend the behavior mock so the feature runs end-to-end in `EXECUTION_MODE="mock"`; (2) write OS-agnostic Python; author but do not execute `.bat`/engine-specific artifacts; (3) prove the task with pytest + a mock-mode demo I can run here; (4) for every check that needs real hardware, models, or engines, add a row to `docs/DEFERRED_VERIFICATION.md` (ID, check, exact command, expected result) instead of attempting it; (5) never fake a pass — if something cannot be verified in the sandbox, say so and ledger it.
+>
+> **Delivery (end of this task — do this yourself, without asking):** when the sandbox-tier "Done when" items pass, (a) run the FULL pytest suite one last time — it must be green, not just this task's tests; (b) commit everything on this session's branch with the message `feat(phaseN): <task id> <task name>` (e.g. `feat(phase0): 0.4 Model Manager core`), body listing what was built, the sandbox verification evidence, and any `DEFERRED_VERIFICATION.md` rows added; (c) push the branch and open a pull request against `main` titled the same as the commit, with a short body: summary, how it was verified in mock mode, and deferred items. Then give me the PR link and stop — I merge manually on GitHub. Do not merge, do not start the next task.
 
-## 7. Revised phase flow
+## 7. The per-task session loop (your entire manual workload)
+
+With the Delivery clause above, Claude handles git end-to-end and your role per task reduces to three actions:
+
+```
+1. OPEN    a new Claude Code on web session on the repo (fresh session per task —
+           it clones the latest main, so the previous task's merge is already in).
+2. PASTE   the task's prompt from its PHASE_N doc + the Prompt Addendum (§6).
+           Answer Claude's questions; review the mock-mode demo evidence it shows.
+3. MERGE   the PR Claude opens, on GitHub web. Then start the next task.
+```
+
+Rules that keep this loop safe:
+
+- **Merge before you open the next dependent session.** Each new session clones `main`; an unmerged predecessor means the new session builds on stale code. Tasks marked **[parallel-ok]** may run as concurrent sessions/PRs, but merge them one at a time and let the later PR's session (or a quick follow-up ask) resolve conflicts if both touched shared files (`main.py`, `config.py` are the usual suspects).
+- **One task, one session, one PR.** If a task turns out bigger than a session can finish cleanly, tell Claude to deliver a working subset as the PR and note the remainder — don't let sessions sprawl across tasks.
+- **Don't merge a red PR.** The Delivery clause requires the full pytest suite green before the PR is opened; if a PR shows failing evidence or the description hedges ("should work"), reply in that session and make it finish rather than merging.
+- **The ledger travels with the code.** Every PR that defers hardware checks must include its `DEFERRED_VERIFICATION.md` rows — that file accumulating on `main` is Phase 8's to-do list, so a PR with GPU-dependent work and no new ledger rows is a review flag.
+
+## 8. Revised phase flow
 
 ```
 Phases 0–7   built + sandbox-verified in Claude Code on web (mock mode, ledger filling up)
