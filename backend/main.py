@@ -22,7 +22,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from backend import config
+from backend import config, resource_monitor
 
 app = FastAPI(title="OFFLINE AI")
 
@@ -113,6 +113,20 @@ class WipeResponse(BaseModel):
     status: str
 
 
+class ResourceReading(BaseModel):
+    used_gb: float
+    total_gb: float
+
+
+class ResourcesResponse(BaseModel):
+    vram: ResourceReading
+    ram: ResourceReading
+
+
+class VramReleaseResponse(BaseModel):
+    status: str
+
+
 @app.get("/api/products", response_model=list[Product])
 def list_products() -> list[Product]:
     return PRODUCTS
@@ -135,6 +149,21 @@ def wipe_session(payload: Optional[WipeRequest] = None) -> WipeResponse:
     # Stub: no-op. Real ephemeral in-memory session/temp-file wipe lands in
     # Task 0.8 (backend/session.py) and the KB store wipe in Task 0.9.
     return WipeResponse(status="ok")
+
+
+@app.get("/api/resources", response_model=ResourcesResponse)
+def get_resources() -> ResourcesResponse:
+    return ResourcesResponse(**resource_monitor.get_resources())
+
+
+@app.post("/api/vram/release", response_model=VramReleaseResponse)
+def release_vram() -> VramReleaseResponse:
+    # Stub: no-op. Real free-everything (Model Manager release_all() --
+    # unload every model, torch.cuda.empty_cache(), subprocess kill
+    # fallback for llama.cpp/ComfyUI) lands in Task 0.4
+    # (backend/model_manager.py). This route exists now so the dashboard
+    # button has something to POST to.
+    return VramReleaseResponse(status="ok")
 
 
 # ---------------------------------------------------------------------------

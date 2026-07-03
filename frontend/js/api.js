@@ -52,6 +52,16 @@
         body: JSON.stringify(productId ? { product_id: productId } : {}),
       });
     },
+
+    /** GET /api/resources -- live {vram, ram} used_gb/total_gb readings. */
+    getResources() {
+      return requestJSON("/api/resources");
+    },
+
+    /** POST /api/vram/release -- frees all GPU memory on demand. */
+    releaseVram() {
+      return requestJSON("/api/vram/release", { method: "POST" });
+    },
   };
 
   global.OfflineAI = global.OfflineAI || {};
