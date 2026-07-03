@@ -51,13 +51,13 @@ Each `PHASE_N_*.md` contains:
 
 These conventions are baked into the prompts; follow them so sessions stay effective:
 
-1. **One task per session.** Start a fresh Claude session (or `/clear`) for each task. The prompts always tell Claude to first read `01_PROJECT_DESIGN.md` and `02_DEVELOPMENT_PLAN.md` (and the relevant phase doc), so context is re-established cheaply.
+1. **One task per session, one PR per task — you never touch git.** Start a fresh Claude Code on web session for each task, paste the task prompt + the Prompt Addendum from `01_SANDBOX_WORKFLOW.md` §6, and Claude does the rest including committing, pushing, and opening the PR; your only manual step is merging on GitHub web, then opening the next session (which clones the just-merged `main`). The full loop and its safety rules are in `01_SANDBOX_WORKFLOW.md` §7. The prompts always tell Claude to first read `01_PROJECT_DESIGN.md` and `02_DEVELOPMENT_PLAN.md` (and the relevant phase doc), so context is re-established cheaply.
 2. **The design docs are the source of truth.** Every prompt points Claude at the "One Model & Format Rule" table and the relevant product section. If Claude proposes a different AI model or format, stop it and point back at the table.
 3. **Give the full task up front.** Opus 4.8 and Fable 5 perform best with one well-specified initial message rather than drip-fed requirements. The prompts in these docs are written that way — paste the whole prompt, don't summarize it.
 4. **Make Claude verify — at the sandbox tier.** Prompts end with "run it and prove it works." During Phases 0–7 that means: pytest green + a mock-mode end-to-end demo in the Claude Code sandbox (per `01_SANDBOX_WORKFLOW.md`). Anything needing the GPU, real weights, or real engines is **not skipped and not faked** — Claude writes the test script now and registers it in `docs/DEFERRED_VERIFICATION.md`; you run those scripts on the real machine in Phase 8 and paste the output back for debugging. Never accept a claimed pass on something the sandbox can't actually run.
 5. **VRAM is the hard constraint.** Any task that loads models must respect the 16GB ceiling and the fp8-vs-GGUF rule in the design doc. Prompts include the relevant VRAM budget; if Claude's implementation would exceed it, that's a bug.
 6. **Windows-native, fully offline.** No Docker, no Node, no network calls in production code paths. Prompts remind Claude of this; watch for accidental `pip install` at runtime, HF downloads without `HF_HUB_OFFLINE=1`, or CDN links in HTML.
-7. **Commit per task.** After each task passes its "Done when" criteria, commit with a message naming the task ID (e.g. `feat(phase0): 0.4 Model Manager core`).
+7. **Claude commits and delivers; you merge.** After a task passes its sandbox-tier "Done when" criteria, Claude itself commits (`feat(phaseN): <task id> <name>`), pushes its session branch, and opens the PR — that instruction lives in the Prompt Addendum's Delivery clause, so it applies to every task automatically. Merge each PR on GitHub web before starting the next dependent task; never merge a PR whose description lacks green test evidence.
 
 ## 5. Suggested order
 
