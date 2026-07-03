@@ -1,0 +1,88 @@
+# Sandbox Workflow — developing OFFLINE AI in Claude Code on web (no GPU until the end)
+
+> **Why this document exists.** All development for Phases 0–7 happens in **Claude Code on web**. The cloud sandbox where Claude writes and runs code is a Linux container with **no GPU, no room for multi-GB model weights, and no llama.cpp/ComfyUI runtimes** — and there is no separate dev machine to test on until the project is nearly done. The production target is a Windows machine with a 16GB NVIDIA card that only enters the picture at the end.
+>
+> This document defines how every task in `PHASE_0` … `PHASE_7` is executed under that constraint. **It amends every prompt in those documents.** Read it once, then paste the Prompt Addendum (§6) together with every task prompt.
+
+---
+
+## 1. The core strategy: mock-first, contract-frozen, verify-later
+
+Everything model- or GPU-dependent is built behind an interface with **two implementations**: the real one (written now, executed only in Phase 8) and a **mock** that runs in the sandbox. All application logic — routing, sessions, the Model Manager's bookkeeping, the KB, every frontend page, every job/progress pipeline — is fully testable in the sandbox against the mocks. The real integrations are exercised for the first time in **Phase 8 — Hardware Bring-Up** (`PHASE_8_HARDWARE_BRINGUP.md`), where every deferred check is walked in order.
+
+Three consequences:
+
+1. **Two-tier "Done when".** Every task's acceptance criteria split into:
+   - **Done (sandbox):** unit/contract tests green + a mock-mode end-to-end demo in the sandbox. This is what closes the task during Phases 0–7.
+   - **Deferred (hardware):** anything requiring the GPU, real weights, real engines, VRAM measurement, output quality, or Windows specifics. These are **not skipped** — they are recorded in the ledger (§4) and executed in Phase 8.
+2. **Contracts are frozen early.** The mock and the real implementation share an interface (a Python protocol/ABC per engine). Contract tests pin the interface so Phase 8 is a config flip plus debugging, not a rewrite.
+3. **Some artifacts are authored blind.** ComfyUI workflow JSONs, llama-server launch flags, FluxGym/RVC configs, and the `.bat` scripts are written from documentation and Claude's knowledge without ever being executed. **Expect a real reconciliation pass in Phase 8** — the phase budgets time for exactly that. This is normal, not a failure.
+
+## 2. Execution modes (`MOCK` / `REAL`)
+
+`backend/config.py` carries `EXECUTION_MODE` — global default plus per-component overrides:
+
+```python
+EXECUTION_MODE = "mock"            # sandbox default; "real" on production hardware
+COMPONENT_MODE = {                  # optional per-component override
+    "vlm": "mock", "comfy": "mock", "whisper": "mock", "tts": "mock",
+    "rvc": "mock", "music": "mock", "triposr": "mock", "embeddings": "mock",
+}
+```
+
+**Build this in Phase 0, Task 0.1** (it's one config block) and give every engine wrapper its mock in the same task that builds the wrapper. The mock layer is not throwaway — it stays useful forever for frontend work and CI.
+
+What each mock must do (minimum bar — the mocks are behavior mocks, not `return None` stubs):
+
+| Component | Mock behavior |
+|---|---|
+| **VLM / llama-server** (`vlm.py`) | No subprocess. Streams a canned-but-parameterized token sequence (echoes the prompt topic, honors persona/system-prompt markers so chat tests can assert routing); accepts image inputs and returns a deterministic fake caption; enforces the real memory guard (the guard is pure Python — it runs for real in mock mode). |
+| **ComfyUI driver** (`comfy_driver.py`) | No subprocess. **Validates the workflow JSON** (file exists, parses, every parameter-injection target node id/title resolves, referenced model filenames exist in the MODEL_TABLE manifest); simulates progress events; returns placeholder PNGs generated with Pillow (labeled with workflow name + injected params so tests can assert plumbing). |
+| **Whisper / STT** | Returns deterministic timestamped segments derived from the input filename/duration (probe duration with ffprobe if available, else fake it). |
+| **XTTS / TTS** | Writes a valid short WAV (tone or silence) tagged with the requested language/voice in a sidecar JSON; honors the `synthesize()` contract. |
+| **RVC / ACE-Step / TripoSR / MuseTalk / etc.** | Same pattern: valid output file of the right type (wav / wav / minimal glb / mp4 via ffmpeg color source) + sidecar recording the inputs received. |
+| **Embeddings (bge-m3)** | Deterministic hash-based pseudo-embeddings so FAISS indexing/retrieval logic runs for real (ranking is meaningless; the plumbing isn't). If the sandbox allows the ~2GB download, a per-component flip to `real` is a bonus, never a requirement. |
+| **Resource monitor** | This one is a feature, not a fake: in mock mode `/api/resources` reports the **Model Manager's estimated VRAM** for whatever is "loaded" (from `MODEL_TABLE` estimates). The meters, one-product-at-a-time behavior, lazy-load, idle-unload, and Release VRAM are all fully observable in the sandbox. |
+| **Model Manager** | Runs **for real** in mock mode — loaders/unloaders are the mocks, but acquisition ordering, locking, policies, and release-all are the true code paths under test. |
+
+## 3. What runs REAL in the sandbox (test it properly, no excuses)
+
+FastAPI + routing, the entire static frontend, sessions/wipes/rolling-summary logic (VLM-summarization mocked), KB chunking/parsing (pypdf, python-docx), FAISS, the file server + path-traversal guard, SSE streaming plumbing (mock token source), job/progress framework, DTW + pose math (MediaPipe is CPU and pip-installable — usually real in the sandbox), Pillow/reportlab/python-pptx rendering, pydub/ffmpeg assembly, the disclosure labeling, size-audit and export scripts (against fixture trees). **The pytest suite must be green in the sandbox at all times** — that is the project's only continuously-running safety net until Phase 8.
+
+**Windows caveat:** the sandbox is Linux; production is Windows. All Python must be OS-agnostic (`pathlib`, no hardcoded separators, subprocess handling that works on both). `.bat` files are authored but never executed in the sandbox — keep them thin (activate venv → call a Python entry point) so almost all logic is testable.
+
+## 4. The Deferred Verification Ledger
+
+`docs/DEFERRED_VERIFICATION.md` — a single append-only table every task writes into:
+
+```
+| ID | Phase.Task | Check | How to run | Expected | Status |
+|----|-----------|-------|-----------|----------|--------|
+| DV-012 | 0.6 | VLM answers an image prompt <16GB | scripts/test_vlm.py | correct answer; peak VRAM logged | ⬜ pending |
+```
+
+Rules: every "Deferred (hardware)" item gets a row **in the same commit** that closes the task's sandbox tier; the per-phase `verify_phaseN` scripts/checklists are still **written** in their phase (they're just not run); Phase 8 walks the ledger top to bottom and flips ⬜ → ✅/❌.
+
+## 5. Impact on the phase documents
+
+- **Every task in Phases 0–7:** the prompt is executed as written **plus the Addendum below**. Where a prompt says *"I'll run it on the GPU machine and paste output"* or *"demonstrate on the GPU machine"*, read: **write the script/test-matrix now, register the ledger rows, demo the mock path instead.** Where "Done when" names VRAM, output quality, or real engines, those items move to the ledger.
+- **Per-phase offline-verification tasks** (0.14, 1.7, 2.10, 3.7, 4.3, 5.6, 6.8): still done in-phase — they *produce* the doc + script; execution defers to Phase 8.
+- **Training tasks** (2.7 FluxGym, 5.4 RVC train): orchestration + progress parsing + UI are sandbox-testable against a mock trainer process (a script that emits FluxGym/RVC-shaped log lines); real training is ledger work.
+- **Download/packaging tasks** (0.12): scripts are authored and dry-run-tested (`--dry-run` flag that lists what it *would* fetch and verifies URLs/repo ids syntactically); real downloads happen at the start of Phase 8.
+- **Model & effort recommendations are unchanged**, with one nuance: because Claude cannot see real outputs while authoring workflow JSONs and engine configs, do **not** drop below the recommended effort on ⭐ tasks — careful blind authorship is what keeps Phase 8 short. Phase 8 debugging works by you running scripts on the production machine and pasting logs/errors back into the Claude Code session.
+
+## 6. The Prompt Addendum (paste this with EVERY task prompt in Phases 0–7)
+
+> **Sandbox constraint (applies to this whole task):** We are in Claude Code on web — no GPU, no model weights, no llama.cpp/ComfyUI/other engine binaries, Linux sandbox targeting Windows production. Follow `dev_phases/01_SANDBOX_WORKFLOW.md`: (1) implement the real code path fully, but put every engine/model touchpoint behind the established interface and provide/extend the behavior mock so the feature runs end-to-end in `EXECUTION_MODE="mock"`; (2) write OS-agnostic Python; author but do not execute `.bat`/engine-specific artifacts; (3) prove the task with pytest + a mock-mode demo I can run here; (4) for every check that needs real hardware, models, or engines, add a row to `docs/DEFERRED_VERIFICATION.md` (ID, check, exact command, expected result) instead of attempting it; (5) never fake a pass — if something cannot be verified in the sandbox, say so and ledger it.
+
+## 7. Revised phase flow
+
+```
+Phases 0–7   built + sandbox-verified in Claude Code on web (mock mode, ledger filling up)
+Phase 8      HARDWARE BRING-UP (PHASE_8_HARDWARE_BRINGUP.md) — first real machine contact:
+             install → download → flip components mock→real one by one → reconcile blind-authored
+             artifacts → walk the entire ledger → per-phase offline verifies for real
+Phase 9      FINAL ACCEPTANCE (PHASE_9_FINAL_ACCEPTANCE.md) — unchanged in content, renumbered
+```
+
+Plan for Phase 8 to be a **real work phase, not a checkbox** — typically one to two weeks of run-paste-fix loops, dominated by ComfyUI workflow reconciliation and VRAM tuning. That is the deliberate price of GPU-free development, and it is much cheaper than it sounds because every interface, test, and script already exists.

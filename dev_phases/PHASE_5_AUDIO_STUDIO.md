@@ -4,6 +4,8 @@
 >
 > Reference: `01_PROJECT_DESIGN.md` §5 "Audio Studio"; `02_DEVELOPMENT_PLAN.md` "Phase 5" + risk rows (Higgs heaviness, singing pitch).
 
+> **⚠️ Claude Code on web / sandbox development.** Phases 0–7 are built entirely in Claude Code on web — **no GPU, no model weights, no runnable engines** until the end of the project. Apply `01_SANDBOX_WORKFLOW.md` to every task below: paste its Prompt Addendum with each prompt, build against the mock engine layer, satisfy the sandbox-tier "Done when" items, and move every GPU/model-dependent check into `docs/DEFERRED_VERIFICATION.md`. Where a prompt says "run on the GPU machine and paste the output," read it as: *write the script now, defer the run to Phase 8 (hardware bring-up).* The per-phase offline-verification task still writes its script/checklist — execution happens in Phase 8.
+
 **Objective:** the Audio Studio tile opens tabs — Text→Speech / Transcribe / Clone Voice / Convert Voice / Make Music — all functional offline, models loading on submit and unloading per the service policy.
 
 **Prerequisites:** Phase 0 (Model Manager, sessions; whisper already integrated for the KB). Downloads: `coqui/XTTS-v2`, RVC (Retrieval-based-Voice-Conversion-WebUI), `ace-step/ACE-Step-1.5` + `ACE-Step/ACE-Step-v1-3.5B`; optional `bosonai/higgs-audio-v2-*`.

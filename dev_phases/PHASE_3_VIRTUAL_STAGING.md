@@ -4,6 +4,8 @@
 >
 > Reference: `01_PROJECT_DESIGN.md` §4.2 "Virtual Staging", §4.2b rows (Virtual Staging, Place My Furniture, Multi-view staging), §4.4; `02_DEVELOPMENT_PLAN.md` "Phase 3" + risk register (geometry drift, placement realism, multi-view consistency, over-promising navigation, disclosure day one).
 
+> **⚠️ Claude Code on web / sandbox development.** Phases 0–7 are built entirely in Claude Code on web — **no GPU, no model weights, no runnable engines** until the end of the project. Apply `01_SANDBOX_WORKFLOW.md` to every task below: paste its Prompt Addendum with each prompt, build against the mock engine layer, satisfy the sandbox-tier "Done when" items, and move every GPU/model-dependent check into `docs/DEFERRED_VERIFICATION.md`. Where a prompt says "run on the GPU machine and paste the output," read it as: *write the script now, defer the run to Phase 8 (hardware bring-up).* The per-phase offline-verification task still writes its script/checklist — execution happens in Phase 8.
+
 **Objective:** a realtor-grade staging mode inside Image Studio: upload a room photo → structure extraction → stage/restyle → optionally place specific furniture → optionally generate consistent extra angles/sweep → refine → upscale → export with the disclosure label + original.
 
 **Prerequisites:** Phase 2 complete (ComfyUI driver, Q5_K_S control stack, sequential-pass pattern, Fill inpaint, upscale). Downloads: interior style LoRAs (Civitai, Flux.1 D), Wan2.2 TI2V-5B GGUF Q8 (for the optional sweep — can be deferred with Task 3.4's sweep sub-part to Phase 7 if preferred).
