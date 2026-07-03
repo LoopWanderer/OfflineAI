@@ -113,7 +113,12 @@ a {
   width: 0%;
   background: var(--meter-fill);
   border-radius: 999px;
-  transition: width 0.4s ease;
+  transition: width 0.4s ease, background 0.2s ease;
+}
+
+/* Applied by resource_meter.js once a bar crosses ~85% of its total. */
+.meter-fill.meter-fill-warn {
+  background: var(--meter-fill-warn);
 }
 
 .meter-value {
@@ -145,6 +150,20 @@ a {
 .btn-release:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* Confirmation flash applied briefly by release_vram.js after the
+   POST /api/vram/release round-trip resolves. */
+.btn-release.btn-release-flash {
+  background: rgba(61, 199, 129, 0.28);
+  color: #3dc781;
+  border-color: #3dc781;
+}
+
+.btn-release.btn-release-error {
+  background: rgba(224, 76, 76, 0.28);
+  color: #e04c4c;
+  border-color: #e04c4c;
 }
 
 /* ---------------------------------------------------------------------- */

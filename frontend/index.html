@@ -3,11 +3,10 @@
   OFFLINE AI -- dashboard.
 
   The six-tile launcher (Text Hub, Image Studio, Audio Studio, Video
-  Studio, Atelier, Knowledge Base) with a top bar reserved for the live
-  VRAM/RAM meters and the "Release VRAM" button. The meters and button are
-  markup placeholders here; they start polling/working in Task 0.3
-  (dev_phases/PHASE_0_FOUNDATION.md) once /api/resources and
-  /api/vram/release exist.
+  Studio, Atelier, Knowledge Base) with a top bar holding the live
+  VRAM/RAM meters and the "Release VRAM" button, wired up in Task 0.3
+  (dev_phases/PHASE_0_FOUNDATION.md) by resource_meter.js and
+  release_vram.js against /api/resources and /api/vram/release.
 
   No frameworks, no build step, no CDN links -- every asset is local.
   See 01_PROJECT_DESIGN.md "Frontend (in detail)" and "UX / User Journey".
@@ -36,8 +35,7 @@
       </div>
     </div>
 
-    <button type="button" class="btn-release" id="release-vram-btn" disabled
-      title="Wired up in Task 0.3">
+    <button type="button" class="btn-release" id="release-vram-btn">
       Release VRAM
     </button>
   </header>
@@ -54,6 +52,8 @@
   </main>
 
   <script src="/js/api.js"></script>
+  <script src="/js/resource_meter.js"></script>
+  <script src="/js/release_vram.js"></script>
   <script>
     const TILE_ICONS = {
       text_hub: "\u{1F4AC}",

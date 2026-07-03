@@ -94,3 +94,47 @@ def test_every_product_has_a_stub_page_reachable_over_http():
 def test_frontend_dir_used_for_mount_matches_config():
     assert config.FRONTEND_DIR == Path(__file__).resolve().parent.parent / "frontend"
     assert (config.FRONTEND_DIR / "index.html").is_file()
+
+
+# ---------------------------------------------------------------------------
+# Task 0.3 -- resource monitor + live meters + Release VRAM button
+# ---------------------------------------------------------------------------
+
+
+def test_get_api_resources_returns_vram_and_ram_used_total_gb():
+    response = client.get("/api/resources")
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body.keys()) == {"vram", "ram"}
+    for key in ("vram", "ram"):
+        assert set(body[key].keys()) == {"used_gb", "total_gb"}
+        assert isinstance(body[key]["used_gb"], (int, float))
+        assert isinstance(body[key]["total_gb"], (int, float))
+        assert body[key]["total_gb"] >= 0
+        assert body[key]["used_gb"] >= 0
+
+
+def test_post_api_vram_release_returns_ok_stub():
+    response = client.post("/api/vram/release")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+def test_resource_meter_and_release_vram_js_are_served_locally():
+    for name in ("resource_meter.js", "release_vram.js"):
+        response = client.get(f"/js/{name}")
+        assert response.status_code == 200, name
+        assert "text/javascript" in response.headers["content-type"] or (
+            "application/javascript" in response.headers["content-type"]
+        )
+
+
+def test_every_page_includes_and_enables_the_meters_and_release_button():
+    pages = ["/"] + [f"/pages/{product.id}.html" for product in PRODUCTS]
+    for page in pages:
+        html = client.get(page).text
+        assert "resource_meter.js" in html, page
+        assert "release_vram.js" in html, page
+        assert 'id="vram-fill"' in html and 'id="ram-fill"' in html, page
+        assert 'id="release-vram-btn"' in html, page
+        assert 'release-vram-btn" disabled' not in html, page

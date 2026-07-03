@@ -1,0 +1,123 @@
+"""Tests for backend.resource_monitor (Task 0.3 -- resource monitor + live meters)."""
+
+from backend import resource_monitor
+
+
+def test_get_ram_reports_real_psutil_numbers():
+    ram = resource_monitor.get_ram()
+    assert set(ram.keys()) == {"used_gb", "total_gb"}
+    assert ram["total_gb"] > 0
+    # A little rounding/measurement slack, but used must be in the same
+    # ballpark as total -- this is a real psutil reading, not a mock.
+    assert 0 <= ram["used_gb"] <= ram["total_gb"] * 1.05
+
+
+def test_get_vram_falls_back_gracefully_with_no_gpu_and_no_model_manager_estimate(
+    monkeypatch,
+):
+    # This sandbox has no NVIDIA driver -- get_vram() must never raise, and
+    # falls back to 0 used against the production card's 16GB capacity
+    # (dev_phases/01_SANDBOX_WORKFLOW.md sec 2).
+    monkeypatch.setattr(resource_monitor, "_query_gpu_vram_via_pynvml", lambda: None)
+    monkeypatch.setattr(
+        resource_monitor, "_estimated_vram_from_model_manager", lambda: None
+    )
+    assert resource_monitor.get_vram() == {
+        "used_gb": 0.0,
+        "total_gb": resource_monitor.FALLBACK_VRAM_TOTAL_GB,
+    }
+
+
+def test_get_vram_uses_model_manager_estimate_when_no_gpu_is_present(monkeypatch):
+    monkeypatch.setattr(resource_monitor, "_query_gpu_vram_via_pynvml", lambda: None)
+    monkeypatch.setattr(
+        resource_monitor, "_estimated_vram_from_model_manager", lambda: 6.05
+    )
+    assert resource_monitor.get_vram() == {
+        "used_gb": 6.05,
+        "total_gb": resource_monitor.FALLBACK_VRAM_TOTAL_GB,
+    }
+
+
+def test_get_vram_prefers_a_real_pynvml_reading_when_present(monkeypatch):
+    reading = resource_monitor.ResourceReading(used_gb=3.5, total_gb=16.0)
+    monkeypatch.setattr(resource_monitor, "_query_gpu_vram_via_pynvml", lambda: reading)
+    assert resource_monitor.get_vram() == {"used_gb": 3.5, "total_gb": 16.0}
+
+
+def test_query_gpu_vram_via_pynvml_returns_none_when_pynvml_is_absent(monkeypatch):
+    monkeypatch.setattr(resource_monitor, "pynvml", None)
+    assert resource_monitor._query_gpu_vram_via_pynvml() is None
+
+
+def test_query_gpu_vram_via_pynvml_returns_none_when_nvml_init_fails(monkeypatch):
+    # Exactly what happens on this sandbox (and any non-NVIDIA dev
+    # machine): pynvml is importable but there is no driver to talk to.
+    class FakePynvmlNoDriver:
+        def nvmlInit(self):
+            raise RuntimeError("NVML Shared Library Not Found")
+
+    monkeypatch.setattr(resource_monitor, "pynvml", FakePynvmlNoDriver())
+    assert resource_monitor._query_gpu_vram_via_pynvml() is None
+
+
+def test_query_gpu_vram_via_pynvml_returns_none_when_no_device_is_present(monkeypatch):
+    class FakePynvmlNoDevice:
+        def nvmlInit(self):
+            pass
+
+        def nvmlDeviceGetHandleByIndex(self, index):
+            raise RuntimeError("NVML: No such device")
+
+        def nvmlShutdown(self):
+            pass
+
+    monkeypatch.setattr(resource_monitor, "pynvml", FakePynvmlNoDevice())
+    assert resource_monitor._query_gpu_vram_via_pynvml() is None
+
+
+def test_query_gpu_vram_via_pynvml_converts_bytes_to_gb_when_a_gpu_is_present(
+    monkeypatch,
+):
+    # Simulates the real Windows/NVIDIA path this code takes on the
+    # production machine -- ledgered for a real-hardware cross-check
+    # against nvidia-smi in docs/DEFERRED_VERIFICATION.md.
+    class FakeMemInfo:
+        used = 4 * resource_monitor.BYTES_PER_GB
+        total = 16 * resource_monitor.BYTES_PER_GB
+
+    class FakePynvmlWithGpu:
+        def nvmlInit(self):
+            pass
+
+        def nvmlDeviceGetHandleByIndex(self, index):
+            assert index == 0
+            return "fake-handle"
+
+        def nvmlDeviceGetMemoryInfo(self, handle):
+            assert handle == "fake-handle"
+            return FakeMemInfo()
+
+        def nvmlShutdown(self):
+            pass
+
+    monkeypatch.setattr(resource_monitor, "pynvml", FakePynvmlWithGpu())
+    reading = resource_monitor._query_gpu_vram_via_pynvml()
+    assert reading == resource_monitor.ResourceReading(used_gb=4.0, total_gb=16.0)
+
+
+def test_estimated_vram_from_model_manager_returns_none_without_a_getter():
+    # backend.model_manager is still a Task 0.1 placeholder as of this
+    # task (Task 0.4 builds it out, in parallel) -- no estimated_vram_gb()
+    # defined yet, so resource_monitor must degrade gracefully rather than
+    # hard-depend on it.
+    assert resource_monitor._estimated_vram_from_model_manager() is None
+
+
+def test_get_resources_returns_the_documented_shape():
+    resources = resource_monitor.get_resources()
+    assert set(resources.keys()) == {"vram", "ram"}
+    for reading in resources.values():
+        assert set(reading.keys()) == {"used_gb", "total_gb"}
+        assert isinstance(reading["used_gb"], float)
+        assert isinstance(reading["total_gb"], float)
