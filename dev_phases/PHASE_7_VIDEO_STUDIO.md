@@ -4,6 +4,8 @@
 >
 > Reference: `01_PROJECT_DESIGN.md` §6 "Video Studio"; `02_DEVELOPMENT_PLAN.md` "Phase 7" + risk rows (HunyuanVideo/Wan 14B cut; long/high-res deferred).
 
+> **⚠️ Claude Code on web / sandbox development.** Phases 0–7 are built entirely in Claude Code on web — **no GPU, no model weights, no runnable engines** until the end of the project. Apply `01_SANDBOX_WORKFLOW.md` to every task below: paste its Prompt Addendum with each prompt, build against the mock engine layer, satisfy the sandbox-tier "Done when" items, and move every GPU/model-dependent check into `docs/DEFERRED_VERIFICATION.md`. Where a prompt says "run on the GPU machine and paste the output," read it as: *write the script now, defer the run to Phase 8 (hardware bring-up).* The per-phase offline-verification task still writes its script/checklist — execution happens in Phase 8.
+
 **Objective:** the Video Studio tile offers Generate (T2V/I2V/V2V), Face Swap, Upscale, and Style modes, all offline within 16GB; Phase 3's staging sweep and Phase 6's Storyforge clip button flip from capability-gated to live if they weren't already.
 
 **Prerequisites:** Phases 0 and 2 (Model Manager, ComfyUI driver, ReActor + ESRGAN already installed). Download: `Wan-AI/Wan2.2-TI2V-5B` GGUF Q8 (+ its text encoder/VAE per the ComfyUI-GGUF Wan workflow requirements).
@@ -55,4 +57,4 @@
 
 ## Phase exit criteria
 - Tasks 7.1–7.5 done; verification green; tagged `phase-7-complete`.
-- Every product in the suite is now feature-complete → proceed to PHASE_8_FINAL_ACCEPTANCE.md.
+- Every product in the suite is now feature-complete in sandbox terms → proceed to PHASE_8_HARDWARE_BRINGUP.md (first contact with the real machine), then PHASE_9_FINAL_ACCEPTANCE.md.

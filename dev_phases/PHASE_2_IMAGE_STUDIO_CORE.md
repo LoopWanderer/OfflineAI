@@ -4,6 +4,8 @@
 >
 > Reference: `01_PROJECT_DESIGN.md` §4 "Image Studio" (esp. §4.2b per-task model map and §4.3 VRAM notes); `02_DEVELOPMENT_PLAN.md` "Phase 2" + risk register rows on fp8+ControlNet and LoRA training.
 
+> **⚠️ Claude Code on web / sandbox development.** Phases 0–7 are built entirely in Claude Code on web — **no GPU, no model weights, no runnable engines** until the end of the project. Apply `01_SANDBOX_WORKFLOW.md` to every task below: paste its Prompt Addendum with each prompt, build against the mock engine layer, satisfy the sandbox-tier "Done when" items, and move every GPU/model-dependent check into `docs/DEFERRED_VERIFICATION.md`. Where a prompt says "run on the GPU machine and paste the output," read it as: *write the script now, defer the run to Phase 8 (hardware bring-up).* The per-phase offline-verification task still writes its script/checklist — execution happens in Phase 8.
+
 **Objective:** Image Studio opens with a mode switcher; Generate, Edit, Try-On, Custom Subject (train + infer), and Face Swap all work within 16GB. This phase also builds the ComfyUI driver that Phases 3, 6, and 7 reuse.
 
 **Prerequisites:** Phase 0 (Model Manager, ComfyUI portable installed under `engines/comfyui/`); Phase-2 downloads: FLUX.1-dev fp8 (~11GB, GATED), `city96/FLUX.1-dev-gguf` Q5_K_S (~8.3GB), T5 GGUF + clip_l, VAE, ControlNet Union Pro 2.0 FP8, MistoLine, IP-Adapter (+ x-flux-comfyui), FLUX.1-Fill-dev, CatVTON-Flux LoRA, PuLID-Flux (+ InsightFace AntelopeV2), BiRefNet, Real-ESRGAN, GFPGAN, ReActor, ComfyUI-GGUF node, controlnet_aux node, FluxGym.

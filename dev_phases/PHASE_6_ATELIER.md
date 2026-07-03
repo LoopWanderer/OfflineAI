@@ -4,6 +4,8 @@
 >
 > Reference: `01_PROJECT_DESIGN.md` §7 "Atelier"; `02_DEVELOPMENT_PLAN.md` "Phase 6" + risk rows (pronunciation approximate; dance/acting = objective mirror; character consistency).
 
+> **⚠️ Claude Code on web / sandbox development.** Phases 0–7 are built entirely in Claude Code on web — **no GPU, no model weights, no runnable engines** until the end of the project. Apply `01_SANDBOX_WORKFLOW.md` to every task below: paste its Prompt Addendum with each prompt, build against the mock engine layer, satisfy the sandbox-tier "Done when" items, and move every GPU/model-dependent check into `docs/DEFERRED_VERIFICATION.md`. Where a prompt says "run on the GPU machine and paste the output," read it as: *write the script now, defer the run to Phase 8 (hardware bring-up).* The per-phase offline-verification task still writes its script/checklist — execution happens in Phase 8.
+
 **Objective:** the Atelier tile opens a sub-module picker; all six sub-modules work offline with honest-limit UI copy where the plan requires it.
 
 **Prerequisites:** Phases 0–5 (all engines). New downloads: MediaPipe (pose), `Dpngtm/wav2vec2-emotion-recognition`, `mo-thecreator/vit-Facial-Expression-Recognition`, MuseTalk (lip-sync, optional pack), MimicMotion (optional), reportlab + python-pptx (pip), Storyforge style LoRAs (Civitai Flux.1 D: realistic/photoreal, cinematic, Pixar/Disney 3D, anime, vector).

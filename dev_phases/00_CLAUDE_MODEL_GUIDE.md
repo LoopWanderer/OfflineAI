@@ -1,6 +1,8 @@
 # OFFLINE AI — Claude Development Guide (read this before any phase document)
 
-> **What this document is.** The companion to the per-phase documents in this folder. It explains **which Claude model and which effort level to use for each kind of task**, how the phase documents are structured, and how to work with Claude effectively on this project. The phase documents (`PHASE_0_...` → `PHASE_8_...`) each break one phase of `02_DEVELOPMENT_PLAN.md` into small, individually promptable tasks.
+> **What this document is.** The companion to the per-phase documents in this folder. It explains **which Claude model and which effort level to use for each kind of task**, how the phase documents are structured, and how to work with Claude effectively on this project. The phase documents (`PHASE_0_...` → `PHASE_9_...`) each break one phase of `02_DEVELOPMENT_PLAN.md` into small, individually promptable tasks.
+>
+> **⚠️ Read `01_SANDBOX_WORKFLOW.md` next — it is mandatory.** All of Phases 0–7 are developed in **Claude Code on web**, with no GPU, no model weights, and no dev machine to test on until the end. That document defines the mock-first workflow, the two-tier "Done when" criteria, the Deferred Verification Ledger, and a Prompt Addendum you paste alongside **every** task prompt in the phase docs. Real-hardware verification is consolidated into Phase 8 (`PHASE_8_HARDWARE_BRINGUP.md`); final acceptance is Phase 9.
 
 ---
 
@@ -52,7 +54,7 @@ These conventions are baked into the prompts; follow them so sessions stay effec
 1. **One task per session.** Start a fresh Claude session (or `/clear`) for each task. The prompts always tell Claude to first read `01_PROJECT_DESIGN.md` and `02_DEVELOPMENT_PLAN.md` (and the relevant phase doc), so context is re-established cheaply.
 2. **The design docs are the source of truth.** Every prompt points Claude at the "One Model & Format Rule" table and the relevant product section. If Claude proposes a different AI model or format, stop it and point back at the table.
 3. **Give the full task up front.** Opus 4.8 and Fable 5 perform best with one well-specified initial message rather than drip-fed requirements. The prompts in these docs are written that way — paste the whole prompt, don't summarize it.
-4. **Make Claude verify.** Prompts end with "run it and prove it works." Don't accept "should work" — ask for the command output. For GPU-dependent tasks that Claude can't execute in its environment, ask Claude for a **manual test script** you run on the dev machine, then paste the output back into the session for debugging.
+4. **Make Claude verify — at the sandbox tier.** Prompts end with "run it and prove it works." During Phases 0–7 that means: pytest green + a mock-mode end-to-end demo in the Claude Code sandbox (per `01_SANDBOX_WORKFLOW.md`). Anything needing the GPU, real weights, or real engines is **not skipped and not faked** — Claude writes the test script now and registers it in `docs/DEFERRED_VERIFICATION.md`; you run those scripts on the real machine in Phase 8 and paste the output back for debugging. Never accept a claimed pass on something the sandbox can't actually run.
 5. **VRAM is the hard constraint.** Any task that loads models must respect the 16GB ceiling and the fp8-vs-GGUF rule in the design doc. Prompts include the relevant VRAM budget; if Claude's implementation would exceed it, that's a bug.
 6. **Windows-native, fully offline.** No Docker, no Node, no network calls in production code paths. Prompts remind Claude of this; watch for accidental `pip install` at runtime, HF downloads without `HF_HUB_OFFLINE=1`, or CDN links in HTML.
 7. **Commit per task.** After each task passes its "Done when" criteria, commit with a message naming the task ID (e.g. `feat(phase0): 0.4 Model Manager core`).
@@ -62,6 +64,7 @@ These conventions are baked into the prompts; follow them so sessions stay effec
 Follow the phases in order — the sequencing in `02_DEVELOPMENT_PLAN.md` is dependency-driven:
 
 ```
+                ┌─ built in Claude Code on web, mock mode (01_SANDBOX_WORKFLOW.md) ─┐
 Phase 0  Foundation            → PHASE_0_FOUNDATION.md
 Phase 1  Text Hub              → PHASE_1_TEXT_HUB.md
 Phase 2  Image Studio core     → PHASE_2_IMAGE_STUDIO_CORE.md
@@ -70,7 +73,11 @@ Phase 4  Image-to-3D + rPPG    → PHASE_4_IMAGE3D_RPPG.md
 Phase 5  Audio Studio          → PHASE_5_AUDIO_STUDIO.md
 Phase 6  Atelier               → PHASE_6_ATELIER.md
 Phase 7  Video Studio          → PHASE_7_VIDEO_STUDIO.md
-Final    Acceptance            → PHASE_8_FINAL_ACCEPTANCE.md
+                └───────────────────────────────────────────────────────────────────┘
+Phase 8  Hardware bring-up     → PHASE_8_HARDWARE_BRINGUP.md   (first contact with the
+                                 real machine: install, download, mock→real, walk the
+                                 Deferred Verification Ledger + all per-phase verifies)
+Phase 9  Final acceptance      → PHASE_9_FINAL_ACCEPTANCE.md
 ```
 
 Within a phase, tasks are ordered by dependency; tasks marked **[parallel-ok]** can be done in any order once their prerequisites are met.
