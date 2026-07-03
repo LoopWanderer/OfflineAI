@@ -106,11 +106,20 @@ def test_query_gpu_vram_via_pynvml_converts_bytes_to_gb_when_a_gpu_is_present(
     assert reading == resource_monitor.ResourceReading(used_gb=4.0, total_gb=16.0)
 
 
-def test_estimated_vram_from_model_manager_returns_none_without_a_getter():
-    # backend.model_manager is still a Task 0.1 placeholder as of this
-    # task (Task 0.4 builds it out, in parallel) -- no estimated_vram_gb()
-    # defined yet, so resource_monitor must degrade gracefully rather than
-    # hard-depend on it.
+def test_estimated_vram_from_model_manager_reads_the_task_04_getter():
+    # Task 0.4 built backend.model_manager.estimated_vram_gb() -- the
+    # no-GPU meter now reflects the Model Manager's estimate (0.0 at
+    # baseline, with nothing loaded).
+    assert resource_monitor._estimated_vram_from_model_manager() == 0.0
+
+
+def test_estimated_vram_from_model_manager_returns_none_without_a_getter(monkeypatch):
+    # Graceful-degradation path from Task 0.3: if model_manager exposes no
+    # estimated_vram_gb() (as was true before Task 0.4), resource_monitor
+    # must degrade to None rather than hard-depend on it.
+    from backend import model_manager
+
+    monkeypatch.delattr(model_manager, "estimated_vram_gb")
     assert resource_monitor._estimated_vram_from_model_manager() is None
 
 

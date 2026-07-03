@@ -1,9 +1,548 @@
-"""model_manager.py -- placeholder.
+"""model_manager.py -- the Model Manager (Task 0.4).
 
-The Model Manager -- loads/unloads models, enforces one-product-at-a-time, tracks VRAM/RAM, release-all-VRAM.
+The most important backend component (01_PROJECT_DESIGN.md "Backend (in
+detail) -> The Model Manager"): it knows which models each product needs
+and what they cost in VRAM (`config.MODEL_TABLE`), loads them lazily,
+**unloads the previous product's models first** (one-product-at-a-time),
+and exposes the "release all VRAM" command behind the dashboard button
+(`POST /api/vram/release` in `backend/main.py`).
 
-See `01_PROJECT_DESIGN.md` "Backend (in detail)" for the full spec.
-Feature logic lands in Task 0.4 (`dev_phases/PHASE_0_FOUNDATION.md`).
-This file is a Task 0.1 repository-skeleton placeholder only -- no routes,
-no model calls.
+How each model is *served* (01_PROJECT_DESIGN.md "How models are served"):
+
+- ``llama_server`` -- the VLM brain, an external llama.cpp
+  ``llama-server.exe`` subprocess. Unloading means stopping that process
+  (gracefully, with a hard-kill fallback). Real subprocess management is
+  Task 0.6 (`backend/vlm.py`); this module defines the
+  `LlamaServerBackend` protocol it must implement.
+- ``comfyui`` -- image/video models run inside ComfyUI (workflow engine).
+  Unloading means calling its free-memory API. Real HTTP integration is a
+  Phase 2 task; this module defines the `ComfyUIBackend` protocol.
+- ``inprocess`` -- everything else (whisper, XTTS, RVC, ACE-Step,
+  TripoSR, MediaPipe, ...) loads directly in Python via a
+  loader/unloader callable pair that each product task registers with
+  `ModelManager.register_inprocess()`.
+
+Sandbox note (`dev_phases/01_SANDBOX_WORKFLOW.md` sec 2): the Model
+Manager itself runs **for real** in mock mode -- acquisition ordering,
+locking, bookkeeping, and release-all are the true code paths under test.
+Only the engine touchpoints are mocked: `MockLlamaServerBackend` /
+`MockComfyUIBackend` stand in for the real processes (selected via
+`config.component_mode()`), and in-process models without a registered
+loader fall back to a logged mock load. `torch.cuda.empty_cache()` is
+skipped gracefully when torch/CUDA is absent (this sandbox).
+
+Thread-safety: one `threading.RLock` around all state. FastAPI runs these
+sync handlers in a thread pool, so overlapping requests (the app is
+single-user, but a chat request and the Release VRAM button can race) are
+serialized here. Real loads can take tens of seconds; holding the lock
+for the duration is intentional -- it is exactly the one-product-at-a-time
+guarantee.
 """
+
+from __future__ import annotations
+
+import logging
+import threading
+from dataclasses import dataclass
+from typing import Callable, Dict, Iterable, List, Optional, Protocol
+
+from backend import config
+from backend.config import ModelSpec
+
+log = logging.getLogger("offline_ai.model_manager")
+
+# How long a graceful llama-server stop may take before the Model Manager
+# falls back to a hard kill (release_all must never hang on a wedged
+# subprocess -- the Release VRAM button has to work every time).
+GRACEFUL_STOP_TIMEOUT_S: float = 10.0
+
+# The three serving kinds. `config.MODEL_TABLE` names an *engine* per
+# model (vlm / comfy / tts / whisper / inprocess / ...); the serving kind
+# is how the Model Manager loads and -- more importantly -- unloads it.
+SERVING_LLAMA_SERVER = "llama_server"
+SERVING_COMFYUI = "comfyui"
+SERVING_INPROCESS = "inprocess"
+
+_ENGINE_TO_SERVING: Dict[str, str] = {
+    "vlm": SERVING_LLAMA_SERVER,  # incl. "slides": authored by the VLM
+    "comfy": SERVING_COMFYUI,
+}
+
+
+def serving_kind(spec: ModelSpec) -> str:
+    """Map a MODEL_TABLE entry's engine to how it is served/unloaded."""
+    return _ENGINE_TO_SERVING.get(spec.engine, SERVING_INPROCESS)
+
+
+class UnknownModelKeyError(KeyError):
+    """A model key that has no entry in the registry / MODEL_TABLE."""
+
+
+class BackendStopTimeout(RuntimeError):
+    """Raised by `LlamaServerBackend.stop()` when the process does not
+    exit within the timeout. The Model Manager reacts by hard-killing."""
+
+
+# ---------------------------------------------------------------------------
+# Serving-backend protocols (real implementations land in later tasks)
+# ---------------------------------------------------------------------------
+
+
+class LlamaServerBackend(Protocol):
+    """Contract for the external llama.cpp `llama-server` process.
+
+    The real implementation (Task 0.6, `backend/vlm.py`) spawns
+    `engines/llama_cpp/llama-server.exe` with the GGUF backbone + mmproj
+    and waits for readiness. The Model Manager only ever drives it
+    through these four methods.
+    """
+
+    def start(self, spec: ModelSpec) -> None:
+        """Start the server for `spec`. No-op guard is the caller's job."""
+        ...
+
+    def stop(self, timeout_s: float) -> None:
+        """Stop gracefully; raise `BackendStopTimeout` (or any exception)
+        if the process is still alive after `timeout_s` seconds."""
+        ...
+
+    def kill(self) -> None:
+        """Hard-kill the subprocess. Must be safe to call at any time."""
+        ...
+
+    def is_running(self) -> bool: ...
+
+
+class ComfyUIBackend(Protocol):
+    """Contract for the ComfyUI workflow engine (Phase 2 task).
+
+    ComfyUI loads models itself when a workflow runs; `load()` exists so
+    the real driver can pre-validate that the workflow's model files are
+    present. `free_memory()` calls ComfyUI's free-memory API and must be
+    safe to call when ComfyUI is not running (swallow connection errors
+    -- release_all invokes it unconditionally as a safety net).
+    """
+
+    def load(self, spec: ModelSpec) -> None: ...
+
+    def free_memory(self) -> None: ...
+
+    def is_running(self) -> bool: ...
+
+
+# ---------------------------------------------------------------------------
+# Mock backends (sandbox / EXECUTION_MODE="mock")
+# ---------------------------------------------------------------------------
+# Behavior mocks per 01_SANDBOX_WORKFLOW.md sec 2: no subprocess/HTTP, but
+# real running-state tracking and a call log so tests (and Phase 8 diffing)
+# can assert the exact sequence the Model Manager drove.
+
+
+class MockLlamaServerBackend:
+    """Sandbox stand-in for the llama.cpp server process."""
+
+    def __init__(self) -> None:
+        self.calls: List[tuple] = []
+        self._running = False
+
+    def start(self, spec: ModelSpec) -> None:
+        self.calls.append(("start", spec.key))
+        self._running = True
+        log.info("[mock llama-server] started for '%s' (no real subprocess in "
+                 "mock mode)", spec.key)
+
+    def stop(self, timeout_s: float) -> None:
+        self.calls.append(("stop", timeout_s))
+        self._running = False
+        log.info("[mock llama-server] stopped gracefully")
+
+    def kill(self) -> None:
+        self.calls.append(("kill",))
+        self._running = False
+        log.info("[mock llama-server] hard-killed")
+
+    def is_running(self) -> bool:
+        return self._running
+
+
+class MockComfyUIBackend:
+    """Sandbox stand-in for the ComfyUI workflow engine."""
+
+    def __init__(self) -> None:
+        self.calls: List[tuple] = []
+        self._loaded_keys: List[str] = []
+
+    def load(self, spec: ModelSpec) -> None:
+        self.calls.append(("load", spec.key))
+        self._loaded_keys.append(spec.key)
+        log.info("[mock comfyui] noted '%s' as resident (no real engine in "
+                 "mock mode)", spec.key)
+
+    def free_memory(self) -> None:
+        self.calls.append(("free_memory",))
+        self._loaded_keys.clear()
+        log.info("[mock comfyui] free-memory API called")
+
+    def is_running(self) -> bool:
+        return bool(self._loaded_keys)
+
+
+# ---------------------------------------------------------------------------
+# Real backends -- thin interfaces, implemented in later tasks
+# ---------------------------------------------------------------------------
+
+
+class LlamaServerProcessBackend:
+    """REAL llama.cpp subprocess management -- implemented in Task 0.6
+    (`backend/vlm.py` LlamaServerManager, which will satisfy the
+    `LlamaServerBackend` protocol and be registered on the manager).
+    Present now so `component_mode("vlm") == "real"` fails loudly instead
+    of silently mock-loading on the production machine."""
+
+    def start(self, spec: ModelSpec) -> None:
+        raise NotImplementedError(
+            "Real llama-server integration lands in Task 0.6 (backend/vlm.py)"
+        )
+
+    def stop(self, timeout_s: float) -> None:
+        raise NotImplementedError(
+            "Real llama-server integration lands in Task 0.6 (backend/vlm.py)"
+        )
+
+    def kill(self) -> None:
+        raise NotImplementedError(
+            "Real llama-server integration lands in Task 0.6 (backend/vlm.py)"
+        )
+
+    def is_running(self) -> bool:
+        return False  # nothing to stop before Task 0.6 exists
+
+
+class ComfyUIHttpBackend:
+    """REAL ComfyUI free-memory/API integration -- implemented in Phase 2
+    (the ComfyUI driver task). Same fail-loudly rationale as above."""
+
+    def load(self, spec: ModelSpec) -> None:
+        raise NotImplementedError(
+            "Real ComfyUI integration lands in Phase 2 (comfy driver task)"
+        )
+
+    def free_memory(self) -> None:
+        raise NotImplementedError(
+            "Real ComfyUI integration lands in Phase 2 (comfy driver task)"
+        )
+
+    def is_running(self) -> bool:
+        return False
+
+
+def _default_llama_backend() -> LlamaServerBackend:
+    if config.component_mode("vlm") == "real":
+        return LlamaServerProcessBackend()
+    return MockLlamaServerBackend()
+
+
+def _default_comfy_backend() -> ComfyUIBackend:
+    if config.component_mode("comfy") == "real":
+        return ComfyUIHttpBackend()
+    return MockComfyUIBackend()
+
+
+def _clear_cuda_cache() -> bool:
+    """`torch.cuda.empty_cache()` if torch + CUDA exist; graceful no-op
+    otherwise (this sandbox has neither -- torch arrives in later phases)."""
+    try:
+        import torch
+    except ImportError:
+        log.info("torch not installed -- skipping torch.cuda.empty_cache() "
+                 "(sandbox / CPU-only box)")
+        return False
+    try:
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            log.info("torch.cuda.empty_cache() done")
+            return True
+        log.info("CUDA not available -- skipping torch.cuda.empty_cache()")
+        return False
+    except Exception:
+        log.exception("clearing the CUDA cache failed (continuing release)")
+        return False
+
+
+# ---------------------------------------------------------------------------
+# The registry + the manager
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class ManagedModel:
+    """One registry entry: a MODEL_TABLE row + how it is served.
+
+    For `inprocess` models, `loader`/`unloader` are the Python callable
+    pair the owning product task registers (each takes the `ModelSpec`).
+    They stay None until then; in mock mode a logged mock load stands in.
+    """
+
+    spec: ModelSpec
+    serving: str
+    loader: Optional[Callable[[ModelSpec], None]] = None
+    unloader: Optional[Callable[[ModelSpec], None]] = None
+
+
+class ModelManager:
+    """Loads/unloads models, enforces one-product-at-a-time, tracks the
+    estimated VRAM cost of whatever is resident, frees everything on
+    demand. All public methods are thread-safe (single re-entrant lock)."""
+
+    def __init__(
+        self,
+        model_table: Optional[Dict[str, ModelSpec]] = None,
+        llama_server: Optional[LlamaServerBackend] = None,
+        comfyui: Optional[ComfyUIBackend] = None,
+        clear_cuda_cache: Optional[Callable[[], bool]] = None,
+    ) -> None:
+        table = config.MODEL_TABLE if model_table is None else model_table
+        self.registry: Dict[str, ManagedModel] = {
+            key: ManagedModel(spec=spec, serving=serving_kind(spec))
+            for key, spec in table.items()
+        }
+        self._llama = llama_server if llama_server is not None else _default_llama_backend()
+        self._comfy = comfyui if comfyui is not None else _default_comfy_backend()
+        self._clear_cuda_cache = clear_cuda_cache or _clear_cuda_cache
+        self._lock = threading.RLock()
+        self._active_product: Optional[str] = None
+        self._loaded: Dict[str, ManagedModel] = {}  # insertion order = load order
+
+    # -- registry -----------------------------------------------------------
+
+    def register_inprocess(
+        self,
+        key: str,
+        loader: Callable[[ModelSpec], None],
+        unloader: Callable[[ModelSpec], None],
+    ) -> None:
+        """Attach the real (or mock) loader/unloader pair for an
+        `inprocess` model. Called by the product/engine task that owns it
+        (e.g. whisper in Task 0.10, XTTS in Phase 5)."""
+        with self._lock:
+            if key not in self.registry:
+                raise UnknownModelKeyError(
+                    f"'{key}' is not in MODEL_TABLE -- cannot register loaders"
+                )
+            entry = self.registry[key]
+            if entry.serving != SERVING_INPROCESS:
+                raise ValueError(
+                    f"'{key}' is served via {entry.serving}, not in-process -- "
+                    f"loader/unloader pairs only apply to in-process models"
+                )
+            entry.loader = loader
+            entry.unloader = unloader
+
+    # -- the three public operations ----------------------------------------
+
+    def acquire(self, product_id: str, model_keys: Iterable[str]) -> dict:
+        """Make `model_keys` resident for `product_id`.
+
+        One-product-at-a-time: if a *different* product currently holds
+        models, they are ALL unloaded first. Idempotent: keys already
+        loaded are skipped; asking again for the same set is free.
+        Returns the post-acquire `status()` dict.
+        """
+        keys = list(dict.fromkeys(model_keys))  # dedupe, keep caller's order
+        with self._lock:
+            unknown = [k for k in keys if k not in self.registry]
+            if unknown:
+                raise UnknownModelKeyError(
+                    f"unknown model key(s) {unknown} -- not in MODEL_TABLE "
+                    f"(known: {sorted(self.registry)})"
+                )
+
+            if self._active_product not in (None, product_id) and self._loaded:
+                log.info(
+                    "one-product-at-a-time: '%s' is switching in -- unloading "
+                    "'%s' (%s) first",
+                    product_id, self._active_product, ", ".join(self._loaded),
+                )
+                self._unload_everything_locked(force=False)
+
+            self._active_product = product_id
+            for key in keys:
+                if key in self._loaded:
+                    log.info("'%s' already loaded for '%s' -- skipping "
+                             "(idempotent acquire)", key, product_id)
+                    continue
+                self._load_locked(key)
+            return self._status_locked()
+
+    def release_all(self) -> None:
+        """Free everything -- the Release VRAM button (POST /api/vram/release).
+
+        Best-effort by design: calls every in-process unloader, clears the
+        CUDA cache, tells ComfyUI to free memory, and stops the
+        llama-server subprocess (hard-kill fallback if the graceful stop
+        times out). The ComfyUI/llama-server steps run even when the
+        bookkeeping says nothing is loaded, so the button also recovers
+        from stray engine processes.
+        """
+        with self._lock:
+            log.info(
+                "release_all: releasing everything (active_product=%s, "
+                "loaded=[%s])",
+                self._active_product, ", ".join(self._loaded),
+            )
+            self._unload_everything_locked(force=True)
+            log.info("release_all: done -- estimated VRAM now 0.00GB")
+
+    def status(self) -> dict:
+        """Introspection for the UI:
+        `{active_product, loaded_models, estimated_vram_gb}`."""
+        with self._lock:
+            return self._status_locked()
+
+    def estimated_vram_gb(self) -> float:
+        """Estimated VRAM (GB) of everything resident, from MODEL_TABLE.
+        Feeds the mock VRAM meter (resource_monitor no-GPU fallback)."""
+        with self._lock:
+            return self._status_locked()["estimated_vram_gb"]
+
+    # -- internals (call with self._lock held) --------------------------------
+
+    def _status_locked(self) -> dict:
+        return {
+            "active_product": self._active_product,
+            "loaded_models": list(self._loaded.keys()),
+            "estimated_vram_gb": round(
+                sum(m.spec.vram_gb for m in self._loaded.values()), 2
+            ),
+        }
+
+    def _load_locked(self, key: str) -> None:
+        entry = self.registry[key]
+        log.info(
+            "loading '%s' via %s for product '%s' (est %.2fGB)",
+            key, entry.serving, self._active_product, entry.spec.vram_gb,
+        )
+        if entry.serving == SERVING_LLAMA_SERVER:
+            if self._llama.is_running():
+                log.info("llama-server already running -- '%s' reuses it", key)
+            else:
+                self._llama.start(entry.spec)
+        elif entry.serving == SERVING_COMFYUI:
+            self._comfy.load(entry.spec)
+        else:
+            self._load_inprocess(entry)
+        self._loaded[key] = entry
+        log.info(
+            "loaded '%s' -- resident now: [%s], est total %.2fGB",
+            key, ", ".join(self._loaded),
+            self._status_locked()["estimated_vram_gb"],
+        )
+
+    def _load_inprocess(self, entry: ManagedModel) -> None:
+        if entry.loader is not None:
+            entry.loader(entry.spec)
+            return
+        if config.component_mode(entry.spec.engine) == "mock":
+            log.info("[mock] loaded '%s' in-process (no loader registered "
+                     "yet -- its product task registers the real pair)",
+                     entry.spec.key)
+            return
+        raise RuntimeError(
+            f"no in-process loader registered for '{entry.spec.key}' and "
+            f"component mode is 'real' -- the owning product task must call "
+            f"register_inprocess() first"
+        )
+
+    def _unload_everything_locked(self, force: bool) -> None:
+        """Unload all resident models. `force=True` (release_all) also
+        pokes ComfyUI/llama-server when the bookkeeping is empty.
+
+        Order per the task spec: in-process unloaders -> CUDA cache ->
+        ComfyUI free-memory -> llama-server stop (kill fallback). Every
+        step is isolated: one failure never aborts the rest of the
+        release (this is the panic button; it must always finish).
+        """
+        loaded = list(self._loaded.values())
+        had_comfy = any(m.serving == SERVING_COMFYUI for m in loaded)
+        had_llama = any(m.serving == SERVING_LLAMA_SERVER for m in loaded)
+
+        for entry in reversed(loaded):  # unload in reverse load order
+            if entry.serving != SERVING_INPROCESS:
+                continue
+            try:
+                self._unload_inprocess(entry)
+            except Exception:
+                log.exception("in-process unloader for '%s' failed "
+                              "(continuing release)", entry.spec.key)
+
+        try:
+            self._clear_cuda_cache()
+        except Exception:
+            log.exception("CUDA cache clear failed (continuing release)")
+
+        if force or had_comfy:
+            try:
+                self._comfy.free_memory()
+                log.info("told ComfyUI to free memory")
+            except Exception:
+                log.exception("ComfyUI free-memory failed (continuing release)")
+
+        if force or had_llama:
+            self._stop_llama_server_locked()
+
+        self._loaded.clear()
+        self._active_product = None
+
+    def _unload_inprocess(self, entry: ManagedModel) -> None:
+        if entry.unloader is not None:
+            entry.unloader(entry.spec)
+            log.info("unloaded '%s' (in-process)", entry.spec.key)
+            return
+        if config.component_mode(entry.spec.engine) == "mock":
+            log.info("[mock] unloaded '%s' in-process", entry.spec.key)
+            return
+        log.warning("no in-process unloader registered for '%s' in real "
+                    "mode -- its VRAM may not be freed until process exit",
+                    entry.spec.key)
+
+    def _stop_llama_server_locked(self) -> None:
+        if not self._llama.is_running():
+            return
+        try:
+            self._llama.stop(timeout_s=GRACEFUL_STOP_TIMEOUT_S)
+            log.info("llama-server stopped gracefully")
+        except Exception:
+            log.warning(
+                "graceful llama-server stop failed/timed out (%.0fs) -- "
+                "falling back to hard kill", GRACEFUL_STOP_TIMEOUT_S,
+            )
+            try:
+                self._llama.kill()
+                log.info("llama-server hard-killed")
+            except Exception:
+                log.exception("hard kill failed -- llama-server may still "
+                              "be holding VRAM")
+
+
+# ---------------------------------------------------------------------------
+# Module-level singleton -- what main.py and resource_monitor.py talk to
+# ---------------------------------------------------------------------------
+
+_manager: Optional[ModelManager] = None
+_manager_guard = threading.Lock()
+
+
+def get_manager() -> ModelManager:
+    """The app-wide ModelManager (created lazily, thread-safe)."""
+    global _manager
+    with _manager_guard:
+        if _manager is None:
+            _manager = ModelManager()
+        return _manager
+
+
+def estimated_vram_gb() -> float:
+    """Module-level hook `backend.resource_monitor` looks up so the
+    no-GPU VRAM meter reflects the Model Manager's estimate
+    (01_SANDBOX_WORKFLOW.md sec 2, resource-monitor mock behavior)."""
+    return get_manager().estimated_vram_gb()
