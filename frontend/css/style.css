@@ -1,8 +1,262 @@
 /*
- * OFFLINE AI -- stylesheet placeholder.
+ * OFFLINE AI -- stylesheet.
  *
- * The dashboard + per-page styling is built in Task 0.2
- * (dev_phases/PHASE_0_FOUNDATION.md). Plain CSS only -- no build step,
- * no framework, no CDN. This is a Task 0.1 repository-skeleton
- * placeholder only.
+ * Plain CSS only -- no build step, no framework, no CDN. Shared by the
+ * dashboard (index.html) and every product page under pages/.
+ *
+ * Built in Task 0.2 (dev_phases/PHASE_0_FOUNDATION.md).
  */
+
+:root {
+  --bg: #0f1115;
+  --bg-elevated: #161923;
+  --bg-tile: #1b1f2b;
+  --bg-tile-hover: #232838;
+  --border: #2a2f3d;
+  --text: #e8eaf0;
+  --text-muted: #9aa0b4;
+  --accent: #5b8cff;
+  --accent-soft: rgba(91, 140, 255, 0.15);
+  --meter-track: #262b3a;
+  --meter-fill: #5b8cff;
+  --meter-fill-warn: #e0a53d;
+  --radius: 12px;
+  --gap: 20px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica,
+    Arial, sans-serif;
+  line-height: 1.4;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Top bar: brand, VRAM/RAM meters, Release VRAM button                    */
+/* ---------------------------------------------------------------------- */
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  padding: 14px 28px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
+.topbar .brand {
+  font-weight: 700;
+  font-size: 1.05rem;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.topbar .brand-link {
+  display: flex;
+  align-items: center;
+}
+
+.meters {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  flex: 1;
+  min-width: 0;
+}
+
+.meter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+  max-width: 260px;
+}
+
+.meter-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  width: 40px;
+  flex-shrink: 0;
+}
+
+.meter-bar {
+  flex: 1;
+  height: 8px;
+  background: var(--meter-track);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.meter-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--meter-fill);
+  border-radius: 999px;
+  transition: width 0.4s ease;
+}
+
+.meter-value {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  min-width: 90px;
+  text-align: right;
+}
+
+.btn-release {
+  flex-shrink: 0;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 8px 16px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.btn-release:hover {
+  background: rgba(91, 140, 255, 0.28);
+}
+
+.btn-release:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Dashboard                                                                */
+/* ---------------------------------------------------------------------- */
+
+.dashboard {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 40px 28px 64px;
+}
+
+.dashboard-header {
+  margin-bottom: 32px;
+}
+
+.dashboard-header h1 {
+  margin: 0 0 6px;
+  font-size: 1.6rem;
+}
+
+.dashboard-header p {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.tile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--gap);
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 22px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.15s ease, transform 0.1s ease, border-color 0.15s ease;
+}
+
+.tile:hover,
+.tile:focus-visible {
+  background: var(--bg-tile-hover);
+  border-color: var(--accent);
+  transform: translateY(-2px);
+}
+
+.tile:active {
+  transform: translateY(0);
+}
+
+.tile-icon {
+  font-size: 1.8rem;
+  line-height: 1;
+}
+
+.tile-name {
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.tile-description {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.tile-grid-status {
+  color: var(--text-muted);
+  font-size: 0.9rem;
+  padding: 20px 0;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Product (stub) pages                                                    */
+/* ---------------------------------------------------------------------- */
+
+.product-page {
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 48px 28px 64px;
+}
+
+.product-page h1 {
+  margin: 0 0 12px;
+}
+
+.product-page p {
+  color: var(--text-muted);
+}
+
+.back-link {
+  display: inline-block;
+  margin-bottom: 24px;
+  color: var(--accent);
+  font-size: 0.9rem;
+}
+
+.back-link:hover {
+  text-decoration: underline;
+}
+
+.stub-note {
+  margin-top: 24px;
+  padding: 16px 18px;
+  background: var(--bg-elevated);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}

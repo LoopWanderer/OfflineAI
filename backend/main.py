@@ -1,9 +1,147 @@
-"""main.py -- placeholder.
+"""main.py -- FastAPI app: stub API routes + the static dashboard shell.
 
-FastAPI app: mounts frontend/ as static files, serves index.html, and exposes the /api/... routes.
+Serves the API under `/api/...` and mounts `frontend/` as the static site
+(so `frontend/index.html` renders at `/`, and `frontend/pages/<id>.html`,
+`frontend/css/...`, `frontend/js/...` are served at their matching paths --
+no build step, nothing fetched from a CDN).
 
-See `01_PROJECT_DESIGN.md` "Backend (in detail)" for the full spec.
-Feature logic lands in Task 0.2 (`dev_phases/PHASE_0_FOUNDATION.md`).
-This file is a Task 0.1 repository-skeleton placeholder only -- no routes,
-no model calls.
+This is Task 0.2 (`dev_phases/PHASE_0_FOUNDATION.md`): the six products are
+hardcoded metadata (id/name/description) and the activate/wipe routes are
+no-op stubs. Model loading, the resource meters, and real session handling
+land in later Phase 0 tasks (0.3 onward) behind these same routes.
+
+See `01_PROJECT_DESIGN.md` "Technical Stack", "Frontend (in detail)", and
+"UX / User Journey" for the full spec.
 """
+
+from __future__ import annotations
+
+from typing import Optional
+
+from fastapi import FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from backend import config
+
+app = FastAPI(title="OFFLINE AI")
+
+
+# ---------------------------------------------------------------------------
+# Product catalog -- the six dashboard tiles.
+# ---------------------------------------------------------------------------
+# Source of truth for the tile grid: 01_PROJECT_DESIGN.md "The six dashboard
+# tiles at a glance". The frontend fetches this list rather than hardcoding
+# it twice.
+
+
+class Product(BaseModel):
+    id: str
+    name: str
+    description: str
+
+
+PRODUCTS: list[Product] = [
+    Product(
+        id="text_hub",
+        name="Text Hub",
+        description=(
+            "Chat personas, translation, novel and essay writing -- all "
+            "grounded in the shared Knowledge Base."
+        ),
+    ),
+    Product(
+        id="image_studio",
+        name="Image Studio",
+        description=(
+            "Generate, edit, upscale, and restore images -- plus Virtual "
+            "Staging, Image-to-3D, and rPPG."
+        ),
+    ),
+    Product(
+        id="audio_studio",
+        name="Audio Studio",
+        description=(
+            "Text-to-speech with voice cloning, transcription, "
+            "voice/singing conversion, and music generation."
+        ),
+    ),
+    Product(
+        id="video_studio",
+        name="Video Studio",
+        description=(
+            "Text/image-to-video, video face swap, upscale, and style "
+            "transfer."
+        ),
+    ),
+    Product(
+        id="atelier",
+        name="Atelier",
+        description=(
+            "The creative & coaching suite: Language Teacher, Wedding, "
+            "Dance Coach, Acting Coach, PPT Maker, and Storyforge Studio."
+        ),
+    ),
+    Product(
+        id="knowledge_base",
+        name="Knowledge Base",
+        description=(
+            "The shared document store every text task can ground its "
+            "answers on. Add, browse, and manage files here."
+        ),
+    ),
+]
+
+_PRODUCTS_BY_ID: dict[str, Product] = {product.id: product for product in PRODUCTS}
+
+
+# ---------------------------------------------------------------------------
+# API routes
+# ---------------------------------------------------------------------------
+
+
+class ActivateResponse(BaseModel):
+    status: str
+    product_id: str
+
+
+class WipeRequest(BaseModel):
+    product_id: Optional[str] = None
+
+
+class WipeResponse(BaseModel):
+    status: str
+
+
+@app.get("/api/products", response_model=list[Product])
+def list_products() -> list[Product]:
+    return PRODUCTS
+
+
+@app.post("/api/products/{product_id}/activate", response_model=ActivateResponse)
+def activate_product(product_id: str) -> ActivateResponse:
+    if product_id not in _PRODUCTS_BY_ID:
+        raise HTTPException(status_code=404, detail=f"Unknown product '{product_id}'")
+    # Stub: activation never loads a model. Per "When models load and
+    # unload" in 01_PROJECT_DESIGN.md, loading only happens on the user's
+    # first chat message / first submission inside the product itself (the
+    # Model Manager + lazy-load policy arrive in Tasks 0.4-0.5). This route
+    # only confirms the product exists so the dashboard can navigate to it.
+    return ActivateResponse(status="ok", product_id=product_id)
+
+
+@app.post("/api/session/wipe", response_model=WipeResponse)
+def wipe_session(payload: Optional[WipeRequest] = None) -> WipeResponse:
+    # Stub: no-op. Real ephemeral in-memory session/temp-file wipe lands in
+    # Task 0.8 (backend/session.py) and the KB store wipe in Task 0.9.
+    return WipeResponse(status="ok")
+
+
+# ---------------------------------------------------------------------------
+# Static frontend
+# ---------------------------------------------------------------------------
+# Mounted last (after the /api/* routes above) so those routes always take
+# priority; everything else -- "/" for index.html, "/css/...", "/js/...",
+# "/pages/..." -- is served straight out of frontend/ with no build step.
+
+app.mount("/", StaticFiles(directory=config.FRONTEND_DIR, html=True), name="frontend")

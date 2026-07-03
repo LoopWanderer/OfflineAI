@@ -1,7 +1,59 @@
 /*
- * api.js -- fetch() helpers to /api/... -- placeholder.
+ * api.js -- fetch() helpers to /api/...
  *
- * Built in Task 0.2 (dev_phases/PHASE_0_FOUNDATION.md). Plain JS only --
- * no framework, no build step. This is a Task 0.1 repository-skeleton
- * placeholder only.
+ * Plain JS, no framework, no build step, no CDN. Every page includes this
+ * file and calls into the `OfflineAI.api` namespace instead of calling
+ * fetch() directly, so the one place that knows the API shape is this file.
+ *
+ * Built in Task 0.2 (dev_phases/PHASE_0_FOUNDATION.md). Extended by later
+ * tasks (0.3 adds resources/vram-release, 0.8 adds the sendBeacon wipe
+ * helper) without changing this module's calling convention.
  */
+
+(function (global) {
+  "use strict";
+
+  async function requestJSON(path, options) {
+    const response = await fetch(path, options);
+    if (!response.ok) {
+      let detail = response.statusText;
+      try {
+        const body = await response.json();
+        detail = body.detail || detail;
+      } catch (err) {
+        // Response had no JSON body -- keep the statusText.
+      }
+      throw new Error(`${options && options.method ? options.method : "GET"} ${path} failed: ${response.status} ${detail}`);
+    }
+    if (response.status === 204) {
+      return null;
+    }
+    return response.json();
+  }
+
+  const api = {
+    /** GET /api/products -- the six dashboard tiles. */
+    getProducts() {
+      return requestJSON("/api/products");
+    },
+
+    /** POST /api/products/{id}/activate -- confirms the product exists. */
+    activateProduct(productId) {
+      return requestJSON(`/api/products/${encodeURIComponent(productId)}/activate`, {
+        method: "POST",
+      });
+    },
+
+    /** POST /api/session/wipe -- clears a product's ephemeral session. */
+    wipeSession(productId) {
+      return requestJSON("/api/session/wipe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(productId ? { product_id: productId } : {}),
+      });
+    },
+  };
+
+  global.OfflineAI = global.OfflineAI || {};
+  global.OfflineAI.api = api;
+})(window);

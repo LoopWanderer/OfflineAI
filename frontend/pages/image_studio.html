@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<!--
+  Image Studio -- stub product page.
+
+  The real page (generate/edit/upscale/face/try-on/custom-subject, plus
+  Virtual Staging, Image-to-3D, and rPPG modes) is built starting Phase 2
+  (dev_phases/PHASE_2_IMAGE_STUDIO_CORE.md onward). This Task 0.2 stub
+  only proves the dashboard tile navigates here.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Image Studio -- OFFLINE AI</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand brand-link" href="/">OFFLINE AI</a>
+    <div class="meters">
+      <div class="meter" id="vram-meter">
+        <span class="meter-label">VRAM</span>
+        <div class="meter-bar"><div class="meter-fill" id="vram-fill"></div></div>
+        <span class="meter-value" id="vram-value">-- / -- GB</span>
+      </div>
+      <div class="meter" id="ram-meter">
+        <span class="meter-label">RAM</span>
+        <div class="meter-bar"><div class="meter-fill" id="ram-fill"></div></div>
+        <span class="meter-value" id="ram-value">-- / -- GB</span>
+      </div>
+    </div>
+    <button type="button" class="btn-release" id="release-vram-btn" disabled
+      title="Wired up in Task 0.3">
+      Release VRAM
+    </button>
+  </header>
+
+  <main class="product-page">
+    <a class="back-link" href="/">&larr; Back to dashboard</a>
+    <h1>&#x1F5BC;&#xFE0F; Image Studio</h1>
+    <p>Generate, edit, upscale, and restore images -- plus Virtual Staging, Image-to-3D, and rPPG.</p>
+    <div class="stub-note">
+      This is a stub page (Task 0.2). The full Image Studio UI lands in
+      Phase 2 -- see <code>dev_phases/PHASE_2_IMAGE_STUDIO_CORE.md</code>.
+    </div>
+  </main>
+
+  <script src="/js/api.js"></script>
+</body>
+</html>
