@@ -138,3 +138,13 @@ def test_every_model_spec_engine_has_a_component_mode_or_is_inprocess():
     known_engines = set(config.COMPONENT_MODE.keys()) | {"inprocess"}
     for spec in config.MODEL_TABLE.values():
         assert spec.engine in known_engines, (spec.key, spec.engine)
+
+
+def test_idle_policy_timeouts_match_the_design_doc():
+    # "When models load and unload": chatbot ~10 min, service ~5 min,
+    # sweep every 30s (Task 0.5). These are the defaults -- each can be
+    # shortened via its OFFLINE_AI_*_S env var for manual verification.
+    assert config.CHATBOT_IDLE_UNLOAD_S == 10 * 60
+    assert config.SERVICE_IDLE_UNLOAD_S == 5 * 60
+    assert config.IDLE_SWEEP_INTERVAL_S == 30
+    assert config.IDLE_SWEEP_INTERVAL_S < config.SERVICE_IDLE_UNLOAD_S

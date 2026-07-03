@@ -16,6 +16,8 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-004 | 0.4 | Acquiring product B after product A visibly unloads A first with REAL engines (one-product-at-a-time on real hardware) | In real mode, load product A's models (e.g. first Text Hub chat message), then trigger a product B action (e.g. an image generation); watch the server log and `nvidia-smi` (or the VRAM bar) side by side | The log shows the `one-product-at-a-time: ... unloading ... first` line and all of A's unload lines BEFORE any of B's `loading ...` lines; the VRAM meter visibly dips to ~baseline between A and B, then rises to B's footprint | ⬜ pending |
 | DV-005 | 0.4 | `release_all()` hard-kill fallback works against a real wedged `llama-server.exe` on Windows | With the VLM loaded, make the llama-server unresponsive to a graceful stop (e.g. suspend the process with Process Explorer, or point the stop at a hung instance), then `curl -X POST http://127.0.0.1:8000/api/vram/release` | Log shows `graceful llama-server stop failed/timed out (10s) -- falling back to hard kill` then `llama-server hard-killed`; the process is gone from Task Manager and VRAM returns to baseline | ⬜ pending |
 | DV-006 | 0.4 | `torch.cuda.empty_cache()` runs for real inside `release_all()` on the GPU box (in the sandbox torch is absent and the step logs a graceful skip) | With torch installed and any in-process model loaded, POST `/api/vram/release` and check the log | Log shows `torch.cuda.empty_cache() done` (not the "torch not installed" skip line); no exception | ⬜ pending |
+| DV-007 | 0.5 | The idle sweeper frees REAL VRAM after the idle window (chatbot ~10 min / service ~5 min) with real engines | In real mode start the server with shortened windows: `set OFFLINE_AI_SERVICE_IDLE_UNLOAD_S=30` + `set OFFLINE_AI_IDLE_SWEEP_INTERVAL_S=5` then `start_offline_ai.bat`; trigger a real service submission (or `curl -X POST http://127.0.0.1:8000/api/dev/submit -H "Content-Type: application/json" -d "{\"product_id\": \"image_studio\", \"style\": \"service\", \"model_keys\": [\"image_control\"]}"`), then keep hands off the machine and watch `nvidia-smi` / the VRAM bar | VRAM rises on the submission, then drops back to baseline ~30-35s after the last submission with NO user action; server log shows `idle sweep: 'image_studio' expired -- models unloaded` | ⬜ pending |
+| DV-008 | 0.5 | Leaving a product frees a service-style product's REAL VRAM immediately (no 5-minute wait) | With a real service product's models resident, `curl -X POST http://127.0.0.1:8000/api/session/wipe -H "Content-Type: application/json" -d "{\"product_id\": \"image_studio\"}"` (Task 0.8 wires the browser's page-leave beacon to this) while watching `nvidia-smi` | VRAM drops to baseline within seconds of the wipe call; log shows `product_left('image_studio'): service-style -- immediate unload`; a chatbot-style product wiped the same way stays resident until its 10-minute window | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -110,3 +112,42 @@ a genuinely wedged `llama-server.exe` on Windows, and the real
 sandbox; the step logs a graceful skip). The real `LlamaServerBackend` /
 `ComfyUIBackend` implementations are Task 0.6 and Phase 2 work by
 design — this task ships the frozen protocols plus behavior mocks.
+
+## Task 0.5 — Lazy-load + idle-unload policy
+
+Verified directly in the sandbox (mock mode — per
+`dev_phases/01_SANDBOX_WORKFLOW.md` §2 the policy layer, like the Model
+Manager under it, runs **for real** here; only the engine touchpoints
+are mocks): `pytest tests/test_idle_policy.py` drives both timeout paths
+with an injected fake clock — chatbot-style resident at 9:59 idle and
+unloaded at 10:01; service-style resident at 4:59 and unloaded at 5:01;
+a result NOT unloading (services are iterative — five submissions
+spanning 20 minutes keep models resident, each `touch()` restarting the
+5-minute window); bare `touch(product_id)` refreshing the window;
+`product_left()` unloading service-style immediately while chatbot-style
+lingers until its own window; mixed-style products (Text Hub) expiring
+on the longest remaining window with leave dropping only the service
+window; expired-but-already-unloaded products never touching their
+successor's models; and the asyncio background sweeper (`run_sweeper`)
+actually unloading an expired product and surviving a raising sweep.
+Route tests in `tests/test_main.py` prove over HTTP that
+`POST /api/products/{id}/activate` loads NOTHING (models/status empty,
+VRAM meter flat), that `/api/dev/submit` (the stand-in feature handler)
+lazy-loads inside the handler, that `POST /api/session/wipe` with a
+product id unloads service-style immediately and leaves chatbot-style
+resident, and that the app lifespan starts/stops the sweeper task. Full
+suite green (86/86). `python scripts/demo_idle_policy.py` is the
+runnable demo (shortened windows: service 4s, chatbot 6s, sweep 1s); a
+live-uvicorn manual check with `OFFLINE_AI_SERVICE_IDLE_UNLOAD_S=6`
+additionally showed the meter flat after activate (0.0GB), rising to
+14.0GB on a fake service submission, and back to 0.0GB ~6s later with
+no request in flight — the sandbox-tier version of "VRAM flat / loads /
+auto-unloads". Timeouts are config constants
+(`CHATBOT_IDLE_UNLOAD_S=600`, `SERVICE_IDLE_UNLOAD_S=300`,
+`IDLE_SWEEP_INTERVAL_S=30`), each overridable via an `OFFLINE_AI_*` env
+var for hardware verification.
+
+Deferred to Phase 8 (rows DV-007, DV-008 above): watching the sweeper
+and the leave-product unload free *real* VRAM on `nvidia-smi` with real
+engines — the estimated-VRAM meter proves the bookkeeping, not the
+gigabytes.

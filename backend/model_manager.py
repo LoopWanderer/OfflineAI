@@ -374,6 +374,33 @@ class ModelManager:
                 self._load_locked(key)
             return self._status_locked()
 
+    def unload_product(self, product_id: str) -> bool:
+        """Unload `product_id`'s models — but only if it is the product
+        currently holding models; a no-op otherwise (its models were
+        already unloaded by a product switch or Release VRAM).
+
+        This is the targeted unload the idle policy (Task 0.5,
+        `backend/idle_policy.py`) drives when a product's idle window
+        expires or a service-style product is left. It takes the same
+        path as the one-product-at-a-time switch-out (`force=False`), not
+        the release_all panic path. Returns True iff something was
+        actually unloaded.
+        """
+        with self._lock:
+            if self._active_product != product_id or not self._loaded:
+                log.info(
+                    "unload_product('%s'): nothing to unload (active_product=%s, "
+                    "loaded=[%s])",
+                    product_id, self._active_product, ", ".join(self._loaded),
+                )
+                return False
+            log.info(
+                "unload_product: unloading '%s' (%s)",
+                product_id, ", ".join(self._loaded),
+            )
+            self._unload_everything_locked(force=False)
+            return True
+
     def release_all(self) -> None:
         """Free everything -- the Release VRAM button (POST /api/vram/release).
 
