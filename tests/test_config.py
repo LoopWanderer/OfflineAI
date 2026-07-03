@@ -1,0 +1,140 @@
+"""Tests for backend.config (Task 0.1 -- repository skeleton + config)."""
+
+import os
+from pathlib import Path
+
+from backend import config
+
+
+def test_import_has_no_side_effects_besides_env_and_print(capsys):
+    # config is already imported by the time this test runs; re-importing
+    # must not raise or require any third-party package.
+    import importlib
+
+    importlib.reload(config)
+    captured = capsys.readouterr()
+    assert "[backend.config]" in captured.out
+
+
+def test_base_dir_is_repo_root():
+    assert config.BASE_DIR == Path(__file__).resolve().parent.parent
+    assert (config.BASE_DIR / "01_PROJECT_DESIGN.md").is_file()
+    assert (config.BASE_DIR / "02_DEVELOPMENT_PLAN.md").is_file()
+
+
+def test_key_paths_resolve_under_base_dir():
+    for path in (
+        config.ENV_DIR,
+        config.WHEELHOUSE_DIR,
+        config.HF_HOME_DIR,
+        config.MODELS_GGUF_DIR,
+        config.ENGINES_DIR,
+        config.COMFYUI_DIR,
+        config.LLAMA_CPP_DIR,
+        config.BACKEND_DIR,
+        config.PRODUCTS_DIR,
+        config.KNOWLEDGE_BASE_DIR,
+        config.KB_STORE_DIR,
+        config.FRONTEND_DIR,
+        config.SCRIPTS_DIR,
+        config.DOCS_DIR,
+    ):
+        assert config.BASE_DIR in path.parents
+
+    assert config.LLAMA_SERVER_EXE.parent == config.LLAMA_CPP_DIR
+    assert config.VLM_BACKBONE_PATH.parent == config.MODELS_GGUF_DIR
+    assert config.VLM_MMPROJ_PATH.parent == config.MODELS_GGUF_DIR
+
+
+def test_offline_env_switches_set_at_import_time():
+    assert os.environ["HF_HUB_OFFLINE"] == "1"
+    assert os.environ["TRANSFORMERS_OFFLINE"] == "1"
+    assert os.environ["HF_HOME"] == str(config.HF_HOME_DIR)
+
+
+def test_set_offline_env_is_idempotent_and_reapplies_switches():
+    os.environ["HF_HUB_OFFLINE"] = "0"  # simulate drift
+    config.set_offline_env()
+    assert os.environ["HF_HUB_OFFLINE"] == "1"
+
+
+def test_execution_mode_defaults_to_mock():
+    assert config.EXECUTION_MODE == "mock"
+
+
+def test_component_mode_dict_matches_sandbox_workflow_spec():
+    expected_keys = {
+        "vlm", "comfy", "whisper", "tts",
+        "rvc", "music", "triposr", "embeddings",
+    }
+    assert set(config.COMPONENT_MODE.keys()) == expected_keys
+    assert all(v == "mock" for v in config.COMPONENT_MODE.values())
+
+
+def test_component_mode_helper_overrides_and_falls_back():
+    assert config.component_mode("vlm") == "mock"
+    # a name with no explicit override falls back to EXECUTION_MODE
+    assert config.component_mode("some_unregistered_engine") == config.EXECUTION_MODE
+
+    config.COMPONENT_MODE["vlm"] = "real"
+    try:
+        assert config.component_mode("vlm") == "real"
+    finally:
+        config.COMPONENT_MODE["vlm"] = "mock"
+
+
+def test_model_table_has_one_entry_per_job_in_the_rule_table():
+    expected_keys = {
+        "vlm", "embeddings", "image_primary", "image_control",
+        "image_inpaint", "tts", "tts_emotional", "stt",
+        "voice_conversion", "music", "video", "image_to_3d",
+        "dance_pose", "acting_emotion", "rppg", "lip_sync", "slides",
+    }
+    assert set(config.MODEL_TABLE.keys()) == expected_keys
+    assert len(config.MODEL_TABLE) == 17
+
+
+def test_model_table_entries_are_well_formed():
+    for key, spec in config.MODEL_TABLE.items():
+        assert spec.key == key
+        assert spec.job
+        assert spec.model_id
+        assert spec.format
+        assert spec.engine
+        assert isinstance(spec.vram_gb, float)
+        assert spec.vram_gb >= 0.0
+        assert spec.vram_note
+        assert isinstance(spec.files, tuple)
+
+
+def test_vlm_spec_transcribed_correctly():
+    vlm = config.MODEL_TABLE["vlm"]
+    assert vlm.model_id == "bartowski/Qwen2.5-VL-7B-Instruct-GGUF"
+    assert "Q4_K_M" in vlm.format and "mmproj" in vlm.format
+    assert vlm.engine == "vlm"
+    assert len(vlm.files) == 2
+    assert any("mmproj" in f for f in vlm.files)
+
+
+def test_image_split_matches_the_fp8_vs_gguf_rule():
+    primary = config.MODEL_TABLE["image_primary"]
+    control = config.MODEL_TABLE["image_control"]
+    assert primary.model_id == "black-forest-labs/FLUX.1-dev"
+    assert control.model_id == "city96/FLUX.1-dev-gguf"
+    assert "fp8" in primary.format
+    assert "GGUF" in control.format
+    assert primary.engine == control.engine == "comfy"
+    assert primary.gated is True
+
+
+def test_optional_and_cpu_only_jobs_flagged_sensibly():
+    assert config.MODEL_TABLE["tts_emotional"].optional is True
+    assert config.MODEL_TABLE["embeddings"].vram_gb == 0.0
+    assert config.MODEL_TABLE["dance_pose"].vram_gb == 0.0
+    assert config.MODEL_TABLE["rppg"].vram_gb == 0.0
+
+
+def test_every_model_spec_engine_has_a_component_mode_or_is_inprocess():
+    known_engines = set(config.COMPONENT_MODE.keys()) | {"inprocess"}
+    for spec in config.MODEL_TABLE.values():
+        assert spec.engine in known_engines, (spec.key, spec.engine)

@@ -1,0 +1,26 @@
+# OFFLINE AI -- Python package requirements.
+#
+# Installed offline on the production machine via:
+#   pip install --no-index --find-links=.\wheelhouse -r requirements.txt
+# (see 01_PROJECT_DESIGN.md "How to Install and Run the Project" and
+# scripts/build_wheelhouse.bat / scripts/install_offline.bat, Task 0.12.)
+#
+# This is the Task 0.1 starting set (Phase 0 foundation only). Later
+# phases append what they need (torch CUDA build, diffusers,
+# transformers, llama-cpp-python if the VLM is served in-process instead
+# of via llama-server.exe, XTTS/RVC/ACE-Step packages, python-pptx,
+# reportlab, pypdf, python-docx, opencv, mediapipe, ffmpeg-python, ...).
+
+# --- Web server -------------------------------------------------------
+fastapi
+uvicorn[standard]
+python-multipart
+
+# --- Resource monitoring (the VRAM/RAM meters) -------------------------
+pynvml
+psutil
+
+# --- Shared Knowledge Base (Task 0.9 / 0.10) ---------------------------
+faiss-cpu
+sentence-transformers   # bge-m3 embeddings on CPU (FlagEmbedding is the alternative)
+faster-whisper          # video/audio transcription

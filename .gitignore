@@ -1,0 +1,33 @@
+# OFFLINE AI -- gitignore
+#
+# The offline "venv + wheelhouse" install method (01_PROJECT_DESIGN.md
+# "How to Install and Run the Project") produces large, machine-specific,
+# or downloaded artifacts that never belong in version control:
+
+env/                # Python virtual environment
+wheelhouse/         # offline package installers (pip download -d wheelhouse)
+hf_home/            # shared Hugging Face model cache (all products)
+models_gguf/        # shared GGUF models: VLM backbone + mmproj, Wan2.2 video
+engines/            # ComfyUI portable + llama.cpp release binaries
+
+# --- Python housekeeping ------------------------------------------------
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.coverage
+htmlcov/
+
+# --- Editor / OS clutter -------------------------------------------------
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# --- Local secrets / overrides -------------------------------------------
+.env
+.env.local
