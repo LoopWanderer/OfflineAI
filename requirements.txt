@@ -28,4 +28,14 @@ pillow                  # memory guard: image downscaling before every VLM reque
 faiss-cpu               # on-disk vector index (runs for real in the sandbox)
 numpy                   # embedding arrays for FAISS (also a faiss-cpu dep)
 sentence-transformers   # bge-m3 embeddings on CPU (FlagEmbedding is the alternative)
-faster-whisper          # video/audio transcription
+faster-whisper          # video/audio transcription (Task 0.10; loaded via the Model Manager)
+
+# --- Multi-modal ingestion (Task 0.10) ---------------------------------
+pypdf                   # PDF text extraction (primary/fallback)
+pdfplumber              # PDF text extraction (better layout; falls back to pypdf)
+python-docx             # DOCX paragraph/table text extraction
+opencv-python-headless  # video keyframe extraction (headless: no GUI libs on the server)
+# ffmpeg (the system binary, not a pip package) is the fallback keyframe
+# extractor and is also what faster-whisper uses to decode audio; install it
+# on the production machine (bundled with the ComfyUI portable, or a static
+# build on PATH) -- see docs/INSTALL_OFFLINE.md (Task 0.12).

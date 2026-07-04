@@ -87,6 +87,107 @@ KB_CHUNK_OVERLAP_CHARS: int = int(
     os.environ.get("OFFLINE_AI_KB_CHUNK_OVERLAP_CHARS", 100)
 )
 
+# Task 0.10 document chunking is sized in *tokens* ("~500 tokens with
+# overlap"), converted to a character budget via a rough chars-per-token
+# factor so it needs no tokenizer dependency (same trick as the session
+# token estimator). 500 tokens x ~4 chars ~= 2000 chars/chunk, with a ~64-
+# token overlap so a fact spanning a chunk boundary stays retrievable.
+KB_CHARS_PER_TOKEN: int = int(os.environ.get("OFFLINE_AI_KB_CHARS_PER_TOKEN", 4))
+KB_CHUNK_TOKENS: int = int(os.environ.get("OFFLINE_AI_KB_CHUNK_TOKENS", 500))
+KB_CHUNK_OVERLAP_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_KB_CHUNK_OVERLAP_TOKENS", 64)
+)
+
+
+# ---------------------------------------------------------------------------
+# 1b. Multi-modal Knowledge Base ingestion (Task 0.10)
+# ---------------------------------------------------------------------------
+# Consumed by `backend/knowledge_base/ingest.py` -- the caption-and-index
+# pipeline (01_PROJECT_DESIGN.md §8.2): documents parsed+chunked, images
+# VLM-captioned, videos keyframed+captioned and audio transcribed with
+# faster-whisper, audio transcribed. Whisper and the VLM are driven through
+# the Model Manager; every constant is env-overridable so Phase 8 tuning
+# never edits code.
+
+# The Model-Manager product id every KB ingest acquires models under. All
+# ingestion shares one id so the VLM (captions) and whisper (transcripts)
+# can co-reside for a video without the one-product-at-a-time rule unloading
+# one to load the other (whisper is small -- ~2.5GB alongside the ~6GB VLM).
+KB_INGEST_PRODUCT_ID: str = os.environ.get(
+    "OFFLINE_AI_KB_INGEST_PRODUCT_ID", "knowledge_base"
+)
+# The MODEL_TABLE keys the ingest pipeline acquires (VLM for captioning,
+# whisper for transcription).
+KB_VLM_KEY: str = "vlm"
+KB_STT_KEY: str = "stt"
+
+# Background ingestion runs off the request thread in a small pool so
+# `POST /api/kb/add` returns immediately and the frontend polls
+# `GET /api/kb/status/{doc_id}` (Task 0.11). Conservative default -- KB
+# ingestion is heavy (whisper/VLM) and the Model Manager serializes model
+# access anyway.
+KB_INGEST_MAX_WORKERS: int = int(
+    os.environ.get("OFFLINE_AI_KB_INGEST_MAX_WORKERS", 2)
+)
+
+# Video keyframes: sample one frame every N seconds, capped at a maximum so
+# a long clip can't explode into thousands of captions (and stays within
+# the VLM memory guard's per-prompt image budget -- each frame is captioned
+# on its own). Conservative for the 16GB card.
+KB_VIDEO_KEYFRAME_INTERVAL_S: float = float(
+    os.environ.get("OFFLINE_AI_KB_VIDEO_KEYFRAME_INTERVAL_S", 5.0)
+)
+KB_VIDEO_MAX_KEYFRAMES: int = int(
+    os.environ.get("OFFLINE_AI_KB_VIDEO_MAX_KEYFRAMES", 12)
+)
+
+# The captioning prompt handed to the VLM for each image/keyframe, and the
+# generation ceiling for a caption (captions feed the text index, so they
+# want to be descriptive but bounded).
+KB_CAPTION_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_KB_CAPTION_PROMPT",
+    "Describe this image in detail for a search index. Mention the main "
+    "subjects, notable objects, colours, text, and setting. Be concise and "
+    "factual.",
+)
+KB_CAPTION_MAX_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_KB_CAPTION_MAX_TOKENS", 256)
+)
+
+# faster-whisper (Systran/faster-whisper-large-v3, MODEL_TABLE key "stt").
+# device="auto" lets faster-whisper pick CUDA when present and fall back to
+# CPU. compute_type="default" lets it choose (float16 on GPU, int8 on CPU).
+# Never downloaded at runtime -- loaded from the shared HF_HOME cache
+# offline (scripts/download_all.py, Task 0.12).
+KB_WHISPER_MODEL: str = os.environ.get("OFFLINE_AI_KB_WHISPER_MODEL", "large-v3")
+KB_WHISPER_DEVICE: str = os.environ.get("OFFLINE_AI_KB_WHISPER_DEVICE", "auto")
+KB_WHISPER_COMPUTE_TYPE: str = os.environ.get(
+    "OFFLINE_AI_KB_WHISPER_COMPUTE_TYPE", "default"
+)
+
+# Mock transcriber (sandbox) segment length: it fabricates one deterministic
+# timestamped segment per this many seconds of (probed or estimated)
+# duration so the timecode plumbing runs for real without audio decoding.
+KB_MOCK_SEGMENT_S: float = float(
+    os.environ.get("OFFLINE_AI_KB_MOCK_SEGMENT_S", 4.0)
+)
+# Fallback duration (seconds) the mock transcriber / synthetic keyframer use
+# when a media file's real duration cannot be probed in the sandbox.
+KB_MOCK_MEDIA_DURATION_S: float = float(
+    os.environ.get("OFFLINE_AI_KB_MOCK_MEDIA_DURATION_S", 12.0)
+)
+
+# Optional artificial per-stage pause the MOCK captioner/transcriber take so
+# a sandbox ingest actually shows progress advancing through captioning/
+# transcription (real captioning/transcription is naturally slow). 0 = no
+# pause -- the pytest suite leaves it at 0 to keep runs instant; the Task
+# 0.10 acceptance script sets it (via OFFLINE_AI_KB_MOCK_INGEST_STAGE_DELAY_S)
+# for a visible demo. Ignored entirely in real mode (mirrors the VLM's
+# MOCK_STREAM_TOKEN_DELAY_S). Read dynamically so a caller can override it.
+KB_MOCK_INGEST_STAGE_DELAY_S: float = float(
+    os.environ.get("OFFLINE_AI_KB_MOCK_INGEST_STAGE_DELAY_S", 0.0)
+)
+
 # Static frontend (no build step — served directly by FastAPI).
 FRONTEND_DIR: Path = BASE_DIR / "frontend"
 FRONTEND_PAGES_DIR: Path = FRONTEND_DIR / "pages"
@@ -560,6 +661,10 @@ def _print_summary() -> None:
     print(f"[backend.config] KB_ORIGINALS_DIR      = {KB_ORIGINALS_DIR}")
     print(f"[backend.config] KB_EMBEDDING_DIM      = {KB_EMBEDDING_DIM} "
           f"(embeddings mode: {component_mode('embeddings')})")
+    print(f"[backend.config] KB ingest             = ~{KB_CHUNK_TOKENS} tok/chunk "
+          f"(overlap {KB_CHUNK_OVERLAP_TOKENS}), keyframe every "
+          f"{KB_VIDEO_KEYFRAME_INTERVAL_S}s (max {KB_VIDEO_MAX_KEYFRAMES}), "
+          f"whisper='{KB_WHISPER_MODEL}' (mode: {component_mode('whisper')})")
     print(f"[backend.config] FRONTEND_DIR          = {FRONTEND_DIR}")
     print(f"[backend.config] SCRIPTS_DIR           = {SCRIPTS_DIR}")
     print(f"[backend.config] DOCS_DIR              = {DOCS_DIR}")

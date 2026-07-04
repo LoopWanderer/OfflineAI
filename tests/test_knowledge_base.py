@@ -233,10 +233,16 @@ def test_plain_text_ingestor_supports_only_txt():
 
 
 def test_find_ingestor_and_supported_extensions():
+    # Task 0.10 registers the multi-modal ingestors behind the same
+    # interface; ensure they are present so the assertions are order-independent.
+    kb_service.ensure_media_ingestors()
     assert isinstance(kb_service.find_ingestor(filename="a.txt", content_type=None),
                       kb_service.PlainTextIngestor)
-    assert kb_service.find_ingestor(filename="a.docx", content_type=None) is None
-    assert ".txt" in kb_service.supported_extensions()
+    # docx is now supported (Task 0.10, python-docx); an unknown type is not.
+    assert kb_service.find_ingestor(filename="a.docx", content_type=None) is not None
+    assert kb_service.find_ingestor(filename="a.xyz", content_type=None) is None
+    exts = kb_service.supported_extensions()
+    assert ".txt" in exts and ".pdf" in exts and ".mp4" in exts and ".wav" in exts
 
 
 def test_register_ingestor_is_pluggable(tmp_path):
@@ -287,9 +293,10 @@ def test_kb_add_txt_indexes_and_stores_original(tmp_path):
 
 def test_kb_add_rejects_unsupported_type(tmp_path):
     kb = make_kb(tmp_path)
+    # .xyz is claimed by no ingestor (docx/pdf/images/av are all supported now).
     with pytest.raises(kb_service.UnsupportedMediaTypeError):
-        kb.add(filename="report.docx", content_type="application/octet-stream",
-               data=b"PK\x03\x04")
+        kb.add(filename="report.xyz", content_type="application/octet-stream",
+               data=b"\x00\x01\x02")
 
 
 def test_kb_add_query_delete_clear_cycle(tmp_path):
@@ -409,6 +416,21 @@ def test_content_type_and_disposition_mapping():
 # ===========================================================================
 
 
+def _wait_ingest(client, doc_id, timeout=10.0):
+    """Poll GET /api/kb/status/{doc_id} until ingestion is done (Task 0.10
+    ingestion is async: `POST /api/kb/add` returns a `queued` record and the
+    heavy work finishes in the background)."""
+    import time
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        state = client.get(f"/api/kb/status/{doc_id}").json()["state"]
+        if state in ("complete", "error"):
+            return state
+        time.sleep(0.02)
+    return client.get(f"/api/kb/status/{doc_id}").json()["state"]
+
+
 def test_route_add_list_query_file_delete_clear(kb_store):
     from backend.main import app
 
@@ -419,9 +441,11 @@ def test_route_add_list_query_file_delete_clear(kb_store):
         assert r.status_code == 200, r.text
         doc = r.json()["document"]
         doc_id = doc["doc_id"]
-        assert doc["num_chunks"] == 1
+        # async ingestion: staged as queued, then completes in the background
+        assert r.json()["status"] == "queued"
         assert doc["openable_in_tab"] is True
         assert doc["url"] == f"/api/kb/file/{doc_id}"
+        assert _wait_ingest(client, doc_id) == "complete"
 
         r = client.get("/api/kb/list")
         assert r.status_code == 200
@@ -454,9 +478,14 @@ def test_route_clear(kb_store):
     from backend.main import app
 
     with TestClient(app) as client:
-        client.post("/api/kb/add", files={"file": ("a.txt", b"alpha", "text/plain")})
-        client.post("/api/kb/add", files={"file": ("b.txt", b"bravo", "text/plain")})
+        a = client.post("/api/kb/add",
+                        files={"file": ("a.txt", b"alpha", "text/plain")})
+        b = client.post("/api/kb/add",
+                        files={"file": ("b.txt", b"bravo", "text/plain")})
         assert len(client.get("/api/kb/list").json()["documents"]) == 2
+        # let both finish ingesting before clearing (avoid racing the workers)
+        _wait_ingest(client, a.json()["document"]["doc_id"])
+        _wait_ingest(client, b.json()["document"]["doc_id"])
 
         r = client.post("/api/kb/clear")
         assert r.status_code == 200
@@ -469,7 +498,7 @@ def test_route_add_unsupported_type_returns_415(kb_store):
 
     with TestClient(app) as client:
         r = client.post("/api/kb/add", files={
-            "file": ("report.docx", b"PK\x03\x04", "application/octet-stream"),
+            "file": ("report.xyz", b"\x00\x01\x02", "application/octet-stream"),
         })
         assert r.status_code == 415
 
@@ -535,7 +564,9 @@ def test_restarting_the_server_empties_the_kb(kb_store):
 
     # First "run": add a document, confirm it's there.
     with TestClient(app) as client:
-        client.post("/api/kb/add", files={"file": ("fr.txt", FRANCE.encode(), "text/plain")})
+        r = client.post("/api/kb/add",
+                        files={"file": ("fr.txt", FRANCE.encode(), "text/plain")})
+        _wait_ingest(client, r.json()["document"]["doc_id"])
         assert len(client.get("/api/kb/list").json()["documents"]) == 1
     # Exiting the context ran the shutdown wipe. Reset the singletons the way
     # a brand-new process would start fresh, then "restart":

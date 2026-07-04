@@ -34,7 +34,7 @@ import re
 import shutil
 import threading
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional, Protocol, Sequence, Tuple
@@ -153,8 +153,33 @@ def _hard_split(text: str, max_chars: int, overlap: int) -> List[str]:
     return pieces
 
 
+def chunk_document_text(
+    text: str,
+    *,
+    max_tokens: Optional[int] = None,
+    overlap_tokens: Optional[int] = None,
+) -> List[str]:
+    """Chunk document text at ~`max_tokens` tokens with overlap (Task 0.10
+    "~500 tokens with overlap"). Token budgets are converted to a character
+    budget via `config.KB_CHARS_PER_TOKEN` so no tokenizer is needed, then
+    delegated to the paragraph-aware `chunk_text`. Shared by every document
+    ingestor (TXT/PDF/DOCX) so chunk sizing lives in exactly one place."""
+    max_tokens = config.KB_CHUNK_TOKENS if max_tokens is None else int(max_tokens)
+    overlap_tokens = (
+        config.KB_CHUNK_OVERLAP_TOKENS if overlap_tokens is None else int(overlap_tokens)
+    )
+    chars_per_token = max(1, config.KB_CHARS_PER_TOKEN)
+    return chunk_text(
+        text,
+        max_chars=max_tokens * chars_per_token,
+        overlap=overlap_tokens * chars_per_token,
+    )
+
+
 class PlainTextIngestor:
-    """Task 0.9's only ingestor: read a `.txt` file and chunk it."""
+    """TXT documents: read a `.txt` file and chunk it at ~500 tokens (Task
+    0.9's original ingestor, upgraded to the shared token-budget chunker in
+    Task 0.10)."""
 
     name = "plain-text"
     extensions: Tuple[str, ...] = (".txt",)
@@ -165,9 +190,19 @@ class PlainTextIngestor:
 
     def ingest(self, *, doc_id: str, path: Path, filename: str) -> IngestResult:
         text = path.read_text(encoding="utf-8", errors="replace")
-        pieces = chunk_text(text)
+        pieces = chunk_document_text(text)
         chunks = [Chunk(text=p, media_type=self.media_type) for p in pieces]
         return IngestResult(chunks=chunks, media_type=self.media_type)
+
+
+def ensure_media_ingestors() -> None:
+    """Register Task 0.10's multi-modal ingestors (PDF/DOCX/image/video/
+    audio) with `INGESTORS`, once. Imported lazily to keep `ingest` (which
+    imports this module) out of `kb_service`'s import chain and idempotent
+    so it is safe to call on every upload."""
+    from backend.knowledge_base import ingest
+
+    ingest.register_all()
 
 
 # The registry. Task 0.10 appends its ingestors via register_ingestor().
@@ -201,7 +236,15 @@ def supported_extensions() -> List[str]:
 
 @dataclass
 class DocRecord:
-    """One managed item: the original file registry entry."""
+    """One managed item: the original file registry entry.
+
+    `status` / `num_chunks` are mutated once background ingestion (Task
+    0.10) finishes -- `num_chunks` is 0 while an upload is still `queued`
+    / `processing` and becomes the real count on `complete`. `status`
+    defaults to `complete` so a manifest written by the synchronous
+    `add()` path (tests / internal callers) and any pre-0.10 manifest read
+    back are treated as done.
+    """
 
     doc_id: str
     filename: str            # sanitized name as stored on disk
@@ -213,6 +256,7 @@ class DocRecord:
     num_chunks: int
     added_at: str
     stored_path: str         # store-relative: "originals/<doc_id>/<file>"
+    status: str = "complete"  # queued | processing | complete | error
 
     def to_public(self) -> dict:
         data = asdict(self)
@@ -292,51 +336,113 @@ class KnowledgeBase:
 
     # -- operations -----------------------------------------------------------
 
-    def add(self, *, filename: str, content_type: Optional[str], data: bytes) -> DocRecord:
-        """Ingest an uploaded file: store the original, chunk+embed it into
-        the index, and register it in the manifest. Raises
+    def stage_upload(
+        self, *, filename: str, content_type: Optional[str], data: bytes
+    ) -> DocRecord:
+        """The FAST, synchronous half of ingestion (Task 0.10): validate the
+        type, store the original, register a `queued` manifest entry, and
+        open a progress record. Heavy work (parsing/captioning/transcribing/
+        embedding) is `run_ingest`, run in the background by the route so
+        `POST /api/kb/add` returns immediately. Raises
         `UnsupportedMediaTypeError` if no ingestor handles the type."""
+        ensure_media_ingestors()
         ingestor = find_ingestor(filename=filename, content_type=content_type)
         if ingestor is None:
             raise UnsupportedMediaTypeError(
-                f"unsupported file type for '{filename}'. Task 0.9 indexes "
-                f"only {supported_extensions()} (full multi-modal ingestion "
-                f"-- PDF/DOCX/images/video/audio -- lands in Task 0.10)."
+                f"unsupported file type for '{filename}'. The Knowledge Base "
+                f"ingests {supported_extensions()} (documents PDF/DOCX/TXT, "
+                f"images, video, and audio)."
             )
         doc_id = uuid.uuid4().hex
         safe_name = _safe_stored_name(filename)
         doc_dir = self.originals_dir / doc_id
         doc_dir.mkdir(parents=True, exist_ok=True)
-        dest = doc_dir / safe_name
-        dest.write_bytes(data)
+        (doc_dir / safe_name).write_bytes(data)
 
-        result = ingestor.ingest(doc_id=doc_id, path=dest, filename=filename)
         stored_path = f"{self.originals_dir.name}/{doc_id}/{safe_name}"
-        ids = self.retriever.add_chunks(
-            doc_id,
-            result.chunks,
-            source_file=stored_path,
-            media_type=result.media_type,
-        )
-        media_type_mime, disposition = file_server.content_type_and_disposition(safe_name)
+        media_type = getattr(ingestor, "media_type", "text")
+        mime, disposition = file_server.content_type_and_disposition(safe_name)
         record = DocRecord(
             doc_id=doc_id,
             filename=safe_name,
             original_filename=filename,
-            media_type=result.media_type,
-            content_type=media_type_mime,
+            media_type=media_type,
+            content_type=mime,
             disposition=disposition,
             size_bytes=len(data),
-            num_chunks=len(ids),
+            num_chunks=0,
             added_at=_now_iso(),
             stored_path=stored_path,
+            status="queued",
         )
         with self._lock:
             self._docs[doc_id] = record
             self._persist_docs_locked()
-        log.info("KB add: '%s' -> doc %s (%d chunk(s), %d bytes)",
-                 filename, doc_id, record.num_chunks, record.size_bytes)
+        from backend.knowledge_base import ingest
+
+        ingest.get_progress().start(doc_id, filename=filename, media_type=media_type)
+        log.info("KB stage: '%s' -> doc %s (%s, %d bytes) queued for ingestion",
+                 filename, doc_id, media_type, len(data))
         return record
+
+    def run_ingest(self, doc_id: str) -> DocRecord:
+        """The heavy, background half of ingestion: run the matched ingestor
+        (parse/caption/transcribe -> chunks), embed + index them, and mark
+        the document `complete`. Updates the pollable progress record
+        throughout; on failure marks the document `error` and records the
+        message instead of raising (it runs detached in a worker)."""
+        from backend.knowledge_base import ingest
+
+        progress = ingest.get_progress()
+        record = self.get_doc(doc_id)
+        if record is None:
+            log.warning("run_ingest: no manifest entry for '%s' -- skipping", doc_id)
+            return record  # type: ignore[return-value]
+        try:
+            path = file_server.safe_resolve(self.store_dir, record.stored_path)
+            progress.update(doc_id, state=ingest.STATE_PROCESSING, stage="starting",
+                            progress=0.02)
+            ingestor = find_ingestor(
+                filename=record.filename, content_type=record.content_type
+            )
+            if ingestor is None:  # pragma: no cover - staged => an ingestor matched
+                raise UnsupportedMediaTypeError(
+                    f"no ingestor for staged file '{record.filename}'"
+                )
+            result = ingestor.ingest(
+                doc_id=doc_id, path=path, filename=record.original_filename
+            )
+            progress.update(doc_id, stage="indexing", progress=0.95)
+            ids = self.retriever.add_chunks(
+                doc_id, result.chunks,
+                source_file=record.stored_path, media_type=result.media_type,
+            )
+            with self._lock:
+                record.num_chunks = len(ids)
+                record.media_type = result.media_type
+                record.status = "complete"
+                self._persist_docs_locked()
+            progress.complete(doc_id, num_chunks=len(ids))
+            log.info("KB ingest: doc %s complete (%d chunk(s), %s)",
+                     doc_id, len(ids), result.media_type)
+        except Exception as exc:  # noqa: BLE001 - detached worker; never propagate
+            log.exception("KB ingest failed for doc %s", doc_id)
+            with self._lock:
+                if doc_id in self._docs:
+                    self._docs[doc_id].status = "error"
+                    self._persist_docs_locked()
+            progress.fail(doc_id, str(exc))
+        return self.get_doc(doc_id)  # type: ignore[return-value]
+
+    def add(self, *, filename: str, content_type: Optional[str], data: bytes) -> DocRecord:
+        """Synchronous ingest end-to-end: `stage_upload` then `run_ingest`.
+        Used by the pytest suite and internal callers that want a finished
+        record; the HTTP route stages then runs `run_ingest` in the
+        background for async, pollable progress."""
+        record = self.stage_upload(
+            filename=filename, content_type=content_type, data=data
+        )
+        return self.run_ingest(record.doc_id)
 
     def list_docs(self) -> List[DocRecord]:
         with self._lock:
@@ -373,6 +479,9 @@ class KnowledgeBase:
                 log.warning("KB delete: refused to remove out-of-store dir "
                             "for '%s'", doc_id)
             self._persist_docs_locked()
+        from backend.knowledge_base import ingest
+
+        ingest.get_progress().remove(doc_id)
         log.info("KB delete: doc %s removed (index + original)", doc_id)
         return True
 
@@ -387,6 +496,9 @@ class KnowledgeBase:
                 shutil.rmtree(self.originals_dir, ignore_errors=True)
             self.originals_dir.mkdir(parents=True, exist_ok=True)
             self._persist_docs_locked()
+        from backend.knowledge_base import ingest
+
+        ingest.get_progress().clear()
         log.info("KB clear: removed %d document(s)", count)
         return count
 
@@ -394,6 +506,40 @@ class KnowledgeBase:
         """Retrieve the top-k chunks for `text` (delegates to the
         Retriever). Each hit carries a `score` and source references."""
         return self.retriever.query(text, k)
+
+    def resolve_media(self, hits: Sequence[dict]) -> List[dict]:
+        """Attach the original on-disk `media_path` to image / video-keyframe
+        query hits so a caller can feed the ACTUAL pixels (not just the
+        caption) to the VLM at answer time (01_PROJECT_DESIGN.md §8.2).
+        Delegates to `ingest.resolve_media` with this KB's store dir."""
+        from backend.knowledge_base import ingest
+
+        return ingest.resolve_media(hits, store_dir=self.store_dir)
+
+    def status(self, doc_id: str) -> Optional[dict]:
+        """The pollable ingestion status of `doc_id` (Task 0.10). Reads the
+        live progress registry first; falls back to the manifest record's
+        terminal status once the progress entry has aged out."""
+        from backend.knowledge_base import ingest
+
+        job = ingest.get_progress().get(doc_id)
+        if job is not None:
+            return job.to_public()
+        record = self.get_doc(doc_id)
+        if record is None:
+            return None
+        return {
+            "doc_id": doc_id,
+            "filename": record.original_filename,
+            "media_type": record.media_type,
+            "state": record.status,
+            "stage": record.status,
+            "progress": 1.0 if record.status == "complete" else 0.0,
+            "detail": "",
+            "num_chunks": record.num_chunks,
+            "error": None,
+            "updated_at": record.added_at,
+        }
 
     def stats(self) -> dict:
         with self._lock:
@@ -424,6 +570,42 @@ def reset() -> None:
     global _kb
     with _kb_guard:
         _kb = None
+
+
+# ---------------------------------------------------------------------------
+# Background ingestion executor (Task 0.10)
+# ---------------------------------------------------------------------------
+# `POST /api/kb/add` stages the upload (fast) then submits `run_ingest` here
+# so the request returns immediately and the frontend polls
+# `GET /api/kb/status/{doc_id}`. A small pool -- KB ingestion is heavy
+# (whisper/VLM) and the Model Manager serializes model access anyway. The
+# executor lives for the process; the store wipe clears the *state* it
+# writes into, not the pool.
+
+_ingest_executor = None
+_executor_guard = threading.Lock()
+_pending_futures: set = set()
+
+
+def get_ingest_executor():
+    global _ingest_executor
+    with _executor_guard:
+        if _ingest_executor is None:
+            import concurrent.futures
+
+            _ingest_executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=max(1, config.KB_INGEST_MAX_WORKERS),
+                thread_name_prefix="kb-ingest",
+            )
+        return _ingest_executor
+
+
+def schedule_ingest(kb: "KnowledgeBase", doc_id: str) -> None:
+    """Run `kb.run_ingest(doc_id)` in the background pool (fire-and-forget;
+    `run_ingest` records its own errors into the progress registry)."""
+    future = get_ingest_executor().submit(kb.run_ingest, doc_id)
+    _pending_futures.add(future)
+    future.add_done_callback(_pending_futures.discard)
 
 
 # ---------------------------------------------------------------------------
@@ -471,6 +653,19 @@ class ClearResponse(BaseModel):
     removed: int
 
 
+class StatusResponse(BaseModel):
+    doc_id: str
+    filename: str
+    media_type: str
+    state: str          # queued | processing | complete | error
+    stage: str          # short human label ("captioning keyframes", ...)
+    progress: float     # 0.0 - 1.0
+    detail: str = ""
+    num_chunks: int = 0
+    error: Optional[str] = None
+    updated_at: str
+
+
 # ---------------------------------------------------------------------------
 # The FastAPI router
 # ---------------------------------------------------------------------------
@@ -480,17 +675,30 @@ router = APIRouter(prefix="/api/kb", tags=["knowledge_base"])
 
 @router.post("/add", response_model=AddResponse)
 async def kb_add(file: UploadFile = File(...)) -> AddResponse:
+    # Async ingestion (Task 0.10): stage the upload synchronously (validate
+    # type, store the original, register a `queued` record) and return
+    # immediately; the heavy parse/caption/transcribe/embed work runs in the
+    # background pool. The frontend polls GET /api/kb/status/{doc_id} for
+    # progress through captioning/transcription.
     filename = file.filename or "upload"
     data = await file.read()
+    kb = get_kb()
     try:
-        record = get_kb().add(
+        record = kb.stage_upload(
             filename=filename, content_type=file.content_type, data=data
         )
     except UnsupportedMediaTypeError as exc:
         raise HTTPException(status_code=415, detail=str(exc)) from exc
-    except retrieve.EmbeddingModelMissingError as exc:  # pragma: no cover - real path
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return AddResponse(status="ok", document=record.to_public())
+    schedule_ingest(kb, record.doc_id)
+    return AddResponse(status="queued", document=record.to_public())
+
+
+@router.get("/status/{doc_id}", response_model=StatusResponse)
+def kb_status(doc_id: str) -> StatusResponse:
+    status = get_kb().status(doc_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail=f"no document with id '{doc_id}'")
+    return StatusResponse(**status)
 
 
 @router.get("/list", response_model=ListResponse)

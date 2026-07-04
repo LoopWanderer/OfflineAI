@@ -49,6 +49,48 @@ store/
 └─ originals/<doc_id>/<file> the original uploaded files
 ```
 
-Run `python scripts/demo_kb.py` for the mock-mode walkthrough. Full
-multi-modal ingestion (images/video/audio) is Task 0.10; the frontend page
-is Task 0.11.
+Run `python scripts/demo_kb.py` for the mock-mode walkthrough.
+
+## Task 0.10 status — full multi-modal ingestion (built)
+
+`ingest.py` implements the caption-and-index pipeline behind the Task 0.9
+pluggable `Ingestor` interface (`01_PROJECT_DESIGN.md` §8.2):
+
+- **Documents** — PDF (`pdfplumber`, falls back to `pypdf`) with **page
+  numbers in metadata**, DOCX (`python-docx`), TXT direct; chunked at
+  **~500 tokens with overlap** (`kb_service.chunk_document_text`).
+- **Images** — **VLM-captioned** (memory-guarded, via `backend/vlm.py`);
+  the caption is indexed and the original stored.
+- **Video** — **keyframes** extracted (OpenCV/ffmpeg, one every N seconds,
+  capped) and **VLM-captioned**, plus the **audio track transcribed with
+  faster-whisper** (timestamps). Captions + transcript segments are indexed
+  with their timecodes; each keyframe image is stored next to the original.
+- **Audio (mp3/wav/…)** — **transcribed with faster-whisper**, timestamped
+  segments indexed.
+
+**Async + pollable progress.** `POST /api/kb/add` stages the upload and
+returns a `queued` record immediately; the heavy work runs in a background
+pool and the frontend polls **`GET /api/kb/status/{doc_id}`** (state, stage,
+0–1 progress, chunk count) — Task 0.11 renders it.
+
+**Model Manager.** Whisper is the small in-process `stt` model (loader/
+unloader registered) and the VLM is the `llama_server` brain; both are
+acquired under one product id (`config.KB_INGEST_PRODUCT_ID`) so they
+co-reside for a video instead of being swapped one-at-a-time.
+
+**Answer-time pixels.** `KnowledgeBase.resolve_media(hits)` /
+`ingest.resolve_media(hits)` attach the **original file path** to image /
+video-keyframe hits so a caller (Text Hub, Phase 1) can feed the actual
+pixels — not just the caption — to the VLM.
+
+**Sandbox mocks** (`dev_phases/01_SANDBOX_WORKFLOW.md`): the VLM captioner
+(`vlm.MockVLMClient`), whisper (`MockTranscriber`, deterministic
+timestamped segments), and keyframe decode (synthetic frames when no
+OpenCV/ffmpeg) are mocked; parsing/chunking/indexing/progress/resolve_media
+run for real. Real caption grounding, real whisper output, and real
+keyframe decode are deferred to Phase 8 (docs/DEFERRED_VERIFICATION.md
+DV-019..DV-023).
+
+Run `python scripts/test_kb_ingest.py` for the mock-mode acceptance
+walkthrough (one of each media type ingested with visible progress + a
+query per type + a grounded image answer). The frontend page is Task 0.11.

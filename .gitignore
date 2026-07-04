@@ -4,14 +4,18 @@
 # "How to Install and Run the Project") produces large, machine-specific,
 # or downloaded artifacts that never belong in version control:
 
-env/                # Python virtual environment
-wheelhouse/         # offline package installers (pip download -d wheelhouse)
-hf_home/            # shared Hugging Face model cache (all products)
-models_gguf/        # shared GGUF models: VLM backbone + mmproj, Wan2.2 video
-engines/            # ComfyUI portable + llama.cpp release binaries
+# NOTE: gitignore does not support inline comments -- a "#" after a pattern
+# is part of the pattern. Keep every comment on its own line so these
+# directories are actually excluded (Task 0.10 fix).
+env/
+wheelhouse/
+hf_home/
+models_gguf/
+engines/
 
 # --- Ephemeral runtime state (Task 0.8) ---------------------------------
-session_tmp/        # per-session temp uploads; securely deleted on wipe/exit
+# per-session temp uploads; securely deleted on wipe/exit
+session_tmp/
 
 # --- Shared Knowledge Base runtime store (Task 0.9) ---------------------
 # The KB store holds the FAISS index, its metadata/manifest sidecars, and
