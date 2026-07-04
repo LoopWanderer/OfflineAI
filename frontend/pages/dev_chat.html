@@ -65,10 +65,17 @@
   <script src="/js/api.js"></script>
   <script src="/js/resource_meter.js"></script>
   <script src="/js/release_vram.js"></script>
+  <script src="/js/session_wipe.js"></script>
   <script src="/js/stream.js"></script>
   <script>
     (function () {
       "use strict";
+
+      // Task 0.8: leaving this page wipes its ephemeral session (chat
+      // turns, rolling summary, temp uploads) via a pagehide sendBeacon to
+      // POST /api/session/wipe. The dev chat runs under the text_hub
+      // product id (same as the SSE stream below).
+      OfflineAI.wipeOnExit("text_hub");
 
       const log = document.getElementById("chat-log");
       const form = document.getElementById("chat-form");

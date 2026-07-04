@@ -450,7 +450,56 @@ MODEL_TABLE: dict[str, ModelSpec] = {
 
 
 # ---------------------------------------------------------------------------
-# 7. Import-time side effects
+# 7. Ephemeral sessions + rolling summary (Task 0.8)
+# ---------------------------------------------------------------------------
+# Consumed by `backend/session.py`. Live chat/session state lives ONLY in
+# memory (never on disk, never in logs); the one on-disk foothold is the
+# per-session temp-uploads folder under SESSION_TMP_DIR, securely deleted
+# on wipe (01_PROJECT_DESIGN.md Appendix A "Privacy & Ephemeral Sessions"
+# and "Backend (in detail) -> Keeps everything ephemeral"). Every value is
+# env-overridable so the rolling-summary trigger can be exercised without
+# a long conversation and the temp root can be redirected in tests/CI.
+#
+# The rolling summary keeps context bounded: once a product's chat history
+# crosses EITHER the turn threshold (SESSION_MAX_TURNS) or the estimated-
+# token threshold (SESSION_MAX_TOKENS), the oldest turns are compressed
+# into a summary string by the VLM (backend/vlm.py) while the most recent
+# SESSION_KEEP_RECENT_TURNS stay verbatim -- all in memory.
+
+# Per-session temp-upload root (gitignored). Files dropped into a chat land
+# in SESSION_TMP_DIR/<product_id>/ and are securely deleted on wipe.
+SESSION_TMP_DIR: Path = Path(
+    os.environ.get("OFFLINE_AI_SESSION_TMP_DIR", str(BASE_DIR / "session_tmp"))
+)
+
+# Rolling-summary trigger: summarize when a chat history exceeds EITHER of
+# these. Turns here are individual messages (user or assistant).
+SESSION_MAX_TURNS: int = int(os.environ.get("OFFLINE_AI_SESSION_MAX_TURNS", 16))
+SESSION_MAX_TOKENS: int = int(os.environ.get("OFFLINE_AI_SESSION_MAX_TOKENS", 3000))
+
+# How many of the most recent turns stay verbatim after a summarization
+# pass (must be < SESSION_MAX_TURNS so each pass makes progress; the store
+# clamps it defensively).
+SESSION_KEEP_RECENT_TURNS: int = int(
+    os.environ.get("OFFLINE_AI_SESSION_KEEP_RECENT_TURNS", 6)
+)
+
+# Generation ceiling for the summary itself (keeps the rolling summary
+# compact so it never grows without bound).
+SESSION_SUMMARY_MAX_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_SESSION_SUMMARY_MAX_TOKENS", 400)
+)
+
+# Rough chars-per-token used by the pure-Python token estimator that feeds
+# the SESSION_MAX_TOKENS trigger (no tokenizer dependency; the estimate
+# only needs to be monotonic, not exact).
+SESSION_CHARS_PER_TOKEN: int = int(
+    os.environ.get("OFFLINE_AI_SESSION_CHARS_PER_TOKEN", 4)
+)
+
+
+# ---------------------------------------------------------------------------
+# 8. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
 # paths so `python -c "import backend.config"` is a self-contained smoke
@@ -488,6 +537,11 @@ def _print_summary() -> None:
           f"{VLM_MAX_IMAGES_PER_PROMPT} images/prompt, max "
           f"{VLM_MAX_VIDEO_FRAMES} video frames, "
           f"{VLM_IMAGE_MAX_LONG_EDGE}px max long edge")
+    print(f"[backend.config] SESSION_TMP_DIR       = {SESSION_TMP_DIR}")
+    print(f"[backend.config] SESSION rolling summary= trigger at "
+          f"{SESSION_MAX_TURNS} turns / {SESSION_MAX_TOKENS} est. tokens, "
+          f"keep {SESSION_KEEP_RECENT_TURNS} recent verbatim, summary <= "
+          f"{SESSION_SUMMARY_MAX_TOKENS} tokens")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 

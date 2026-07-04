@@ -12,8 +12,10 @@ sweeper, activate touches-but-never-loads, wipe unloads service-style
 models immediately, /api/dev/submit as the stand-in feature handler);
 Task 0.7 the end-to-end SSE token stream (/api/dev/chat, a chatbot-style
 feature handler that lazy-loads the VLM and streams its reply
-token-by-token as text/event-stream). Session wipe internals land in
-Task 0.8.
+token-by-token as text/event-stream). Task 0.8 wires the ephemeral
+session wipe: POST /api/session/wipe now clears the product's in-memory
+session and securely deletes its temp-uploads folder (backend/session.py)
+in addition to the Task 0.5 service-style model unload.
 
 See `01_PROJECT_DESIGN.md` "Technical Stack", "Frontend (in detail)", and
 "UX / User Journey" for the full spec.
@@ -30,7 +32,14 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from backend import config, idle_policy, model_manager, resource_monitor, vlm
+from backend import (
+    config,
+    idle_policy,
+    model_manager,
+    resource_monitor,
+    session,
+    vlm,
+)
 
 
 @contextlib.asynccontextmanager
@@ -210,12 +219,24 @@ def activate_product(product_id: str) -> ActivateResponse:
 
 @app.post("/api/session/wipe", response_model=WipeResponse)
 def wipe_session(payload: Optional[WipeRequest] = None) -> WipeResponse:
-    # Task 0.5: leaving a product unloads its service-style models
-    # immediately (chatbot-style stays for its 10-minute idle window; the
-    # sweeper handles it). The in-memory session/temp-file wipe itself
-    # lands in Task 0.8 (backend/session.py), the KB store wipe in 0.9.
+    # Task 0.8: leaving a product wipes its ephemeral session. The
+    # in-memory chat turns / rolling summary / transient results are
+    # dropped and the per-session temp-uploads folder is securely deleted
+    # (backend/session.py). THEN the idle policy's product_left() unloads
+    # service-style models immediately (chatbot-style lingers for its
+    # ~10-minute idle window; the sweeper handles it) -- Task 0.5.
+    #
+    # The browser fires this on page-leave via navigator.sendBeacon
+    # (frontend/js/session_wipe.js), always carrying the product id. A call
+    # with no product id (belt-and-suspenders / manual) wipes every
+    # ephemeral session + the temp root; model lifetime is then left to the
+    # idle policy / Release VRAM.
+    store = session.get_store()
     if payload is not None and payload.product_id:
+        store.wipe(payload.product_id)
         idle_policy.get_policy().product_left(payload.product_id)
+    else:
+        store.wipe_all()
     return WipeResponse(status="ok")
 
 
@@ -282,6 +303,14 @@ async def dev_chat(payload: DevChatRequest, request: Request) -> StreamingRespon
     # text/event-stream. The models linger for the 10-minute chatbot idle
     # window (config.CHATBOT_IDLE_UNLOAD_S); the sweeper unloads them.
     #
+    # Task 0.8: this handler is now session-aware. The user turn is recorded
+    # into the ephemeral in-memory session (backend/session.py) and the VLM
+    # is prompted with the session's assembled context -- the rolling
+    # summary of older turns plus the recent turns verbatim -- so the bot
+    # can synthesize earlier answers. When the reply finishes, the assistant
+    # turn is recorded and the summary is rolled if the history is over
+    # threshold. Leaving the page (POST /api/session/wipe) drops all of it.
+    #
     # `frontend/pages/dev_chat.html` drives this via `frontend/js/stream.js`;
     # the token stream itself is `vlm.sse_token_stream()`, which stops
     # generation server-side the moment the browser disconnects.
@@ -297,6 +326,14 @@ async def dev_chat(payload: DevChatRequest, request: Request) -> StreamingRespon
     policy.register_feature(payload.product_id, feature, idle_policy.STYLE_CHATBOT)
     policy.touch(payload.product_id, feature=feature)
 
+    # Record the user turn, then assemble the prompt from the session's
+    # rolling summary + verbatim history (in memory only -- never on disk).
+    store = session.get_store()
+    store.add_turn(payload.product_id, "user", payload.prompt)
+    messages = store.build_chat_messages(
+        payload.product_id, system=payload.system
+    )
+
     # Lazy-load the VLM through the Model Manager (every feature handler's
     # pattern). In real mode acquire() spawns llama-server and can block for
     # tens of seconds, so it runs off the event loop. A load failure (e.g.
@@ -308,15 +345,18 @@ async def dev_chat(payload: DevChatRequest, request: Request) -> StreamingRespon
     except vlm.VLMError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    messages: list[dict] = []
-    if payload.system:
-        messages.append(vlm.make_text_message("system", payload.system))
-    messages.append(vlm.make_text_message("user", payload.prompt))
+    async def record_reply(reply: str) -> None:
+        # Only fires on a genuinely finished reply (not a mid-stream
+        # disconnect). Store the assistant turn, then compress the oldest
+        # turns into the rolling summary if the history is over threshold.
+        store.add_turn(payload.product_id, "assistant", reply)
+        await session.maybe_roll_summary(payload.product_id)
 
     stream = vlm.sse_token_stream(
         vlm.get_client(),
         messages,
         is_disconnected=request.is_disconnected,
+        on_complete=record_reply,
         label=payload.product_id,
     )
     return StreamingResponse(

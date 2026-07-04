@@ -201,19 +201,25 @@ def test_post_api_vram_release_really_releases_via_the_model_manager(monkeypatch
 
 
 @pytest.fixture()
-def clean_policy_and_manager(monkeypatch):
-    """Fresh app-wide manager/policy state, VRAM meter on the no-GPU
-    fallback (reads the Model Manager estimate), cleanup guaranteed."""
-    from backend import idle_policy, model_manager, resource_monitor
+def clean_policy_and_manager(monkeypatch, tmp_path):
+    """Fresh app-wide manager/policy/session state, VRAM meter on the no-GPU
+    fallback (reads the Model Manager estimate), cleanup guaranteed. The
+    session store's temp root is redirected to a throwaway dir so the
+    session-aware dev chat handler (Task 0.8) never writes the repo tree."""
+    from backend import idle_policy, model_manager, resource_monitor, session
 
     monkeypatch.setattr(resource_monitor, "_query_gpu_vram_via_pynvml", lambda: None)
+    store = session.get_store()
+    monkeypatch.setattr(store, "tmp_root", tmp_path / "session_tmp")
     manager = model_manager.get_manager()
     policy = idle_policy.get_policy()
     manager.release_all()
     policy.clear()
+    store.wipe_all()
     yield policy, manager
     manager.release_all()
     policy.clear()
+    store.wipe_all()
 
 
 def test_activate_touches_the_policy_but_loads_nothing(clean_policy_and_manager):

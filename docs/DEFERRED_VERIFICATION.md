@@ -25,6 +25,7 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-013 | 0.6 | Stopping the VLM via the Model Manager returns VRAM to baseline (release-all really kills llama-server) | `scripts\test_vlm.py` ends with `release_all()`; watch `nvidia-smi` at the final "after release_all" line (also covered by clicking Release VRAM with the VLM resident) | `llama-server.exe` gone from Task Manager; VRAM back to the pre-load baseline within seconds | ⬜ pending |
 | DV-014 | 0.7 | End-to-end SSE streaming relays REAL llama.cpp tokens to the browser as a live typing effect, and the first message lazy-loads the VLM | In real mode (`set OFFLINE_AI_EXECUTION_MODE=real`), run `start_offline_ai.bat`, open `http://127.0.0.1:8000/pages/dev_chat.html`, type a message and press Enter; watch the bubble and the VRAM bar. Wire-level check: `curl -N -X POST http://127.0.0.1:8000/api/dev/chat -H "Content-Type: application/json" -d "{\"prompt\":\"count to five\"}"` | The reply fills the bubble token-by-token (visible typing, not one lump); on the FIRST message the VRAM bar rises from baseline to ~6GB as llama-server lazy-loads (server log: `loading 'vlm' via llama_server ...`); the curl shows `data: {"token": ...}` events arriving over time, then `data: [DONE]` | ⬜ pending |
 | DV-015 | 0.7 | Closing the tab mid-reply STOPS real generation server-side (client disconnect aborts the llama-server request; llama.cpp stops decoding) | With a long reply streaming on the dev page, close the browser tab (or `Ctrl-C` a `curl -N` mid-stream); watch the server console and `nvidia-smi -l 1` | Server log shows `client disconnected mid-stream after N token(s) -- stopping VLM generation (text_hub)` (or the `stream cancelled ...` line); GPU utilisation drops immediately instead of the completion running to the end in the background; no further tokens are generated | ⬜ pending |
+| DV-016 | 0.8 | The rolling summary produced by the REAL VLM is a coherent, faithful précis of the compressed turns (the sandbox mock proves the trigger, the in-memory turn/summary bookkeeping, and the wipe; only summary *quality* needs real weights) | On the GPU machine in real mode (`set OFFLINE_AI_EXECUTION_MODE=real`), shorten the trigger (`set OFFLINE_AI_SESSION_MAX_TURNS=6`), open `http://127.0.0.1:8000/pages/dev_chat.html`, and hold a chat past ~7 messages that carry facts (names, dates, numbers); then ask a question that can only be answered from the now-summarized early turns. (Server log shows `history over threshold -- summarizing N oldest turn(s) via the VLM` then `rolled N oldest turn(s) into the summary`.) | The answer correctly uses a fact stated ONLY in the summarized-out early turns, proving the real summary preserved it; the most recent turns stay verbatim; VRAM stays within the 16GB budget while summarizing | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -260,3 +261,69 @@ immediately) rather than the completion running to the end in the
 background (DV-015). The mock token source proves the SSE plumbing and
 the disconnect wiring; only the real token generator and real GPU are
 deferred.
+
+## Task 0.8 — Ephemeral sessions + wipe-on-exit + rolling summary
+
+Verified directly in the sandbox (mock mode, per
+`dev_phases/01_SANDBOX_WORKFLOW.md` §2 the store, the temp-file
+lifecycle, the secure delete, the token estimator, and the rolling-summary
+*trigger* are ALL pure Python and run for real here; only the VLM call
+that produces the summary text is the mock): `pytest tests/test_session.py`
+(41 tests) covers `backend/session.py` end to end. **SessionStore**
+(memory only): open/idempotent lookup, append/read chat turns (returned as
+copies), transient results, and the guarantee that a memory-only session
+(turns + a result, no upload) never touches disk. **Temp uploads** (the
+one on-disk foothold): the folder is created lazily inside `SESSION_TMP_DIR`,
+file names keep their extension but are stripped of directory parts so a
+crafted `../../etc/passwd` upload stays inside the session folder,
+same-named files never clobber, and an unsafe product id is refused.
+**Secure delete + wipe**: `wipe()` clears the in-memory turns/summary/
+results AND securely deletes (random overwrite → unlink) the temp folder,
+leaving the temp root empty; `wipe_all()` removes the root entirely so
+nothing session-related remains on disk. **Rolling summary** (VLM mocked):
+the trigger fires on the turn threshold OR the estimated-token threshold
+(never before there are older turns to compress); a pass compresses the
+oldest turns into the summary while keeping the most recent verbatim,
+folds in the prior summary, is a no-op below threshold (the VLM is never
+called), and keeps the verbatim history bounded across 30 turns; a
+**wipe racing the summarization discards the summary** (ephemeral state
+never resurrects). The real `vlm.MockVLMClient` drives one end-to-end
+integration; `build_chat_messages()` proves the summary is actually fed
+back to the model. **Wipe route + frontend**: `POST /api/session/wipe`
+with a product id clears the session (memory + temp files) and unloads
+service-style models immediately (Task 0.5 path intact); a
+`navigator.sendBeacon`-style `application/json` body parses; a no-id call
+wipes everything; the session-aware dev chat handler records the user +
+completed-assistant turns and threads history into the next message; and
+every product page + the dev chat page serve and call the `pagehide`
+`sendBeacon` wipe hook (`frontend/js/session_wipe.js`). Full suite green
+(188/188).
+
+Runnable mock-mode demo — `python scripts/demo_session.py` walks the four
+"Done when" checks (memory-only session touches no disk → an upload creates
+the one temp folder → the rolling summary compresses the oldest turns via
+the mock VLM → wipe clears memory and securely deletes the folder, leaving
+the root empty). A live `uvicorn` (`OFFLINE_AI_SESSION_TMP_DIR` pointed at
+a scratch dir) additionally showed, on the real page-leave path:
+
+- **Leaving the dev chat page wipes its session (server log).** Three SSE
+  chats grew the `image_studio` session to 3 user + 3 assistant turns
+  (`+1 user turn (now 1 verbatim)` … `+1 assistant turn (now 6 verbatim)`),
+  then a `navigator.sendBeacon`-shaped `POST /api/session/wipe`
+  `{"product_id":"image_studio"}` logged
+  `session 'image_studio': WIPED (dropped 6 turn(s), 0 result(s); temp
+  folder none)`.
+- **Nothing session-related on disk except the temp folder.** After a
+  text-only chat the `SESSION_TMP_DIR` did not exist at all (session state
+  is memory-only); the demo script shows an upload creating exactly one
+  per-session folder and the folder being gone (root empty) after wipe.
+- **Beacon body + content type.** The wipe accepted the
+  `Content-Type: application/json` body a `sendBeacon(Blob)` sends and
+  returned `{"status":"ok"}`.
+
+Deferred to Phase 8 (row DV-016 above): confirming the summary produced by
+the **real** VLM is a faithful précis that preserves facts stated only in
+the summarized-out early turns (the mock returns a deterministic
+placeholder, so it proves the trigger and the in-memory bookkeeping but not
+summary quality). Row DV-008 already covers the service-style model unload
+freeing *real* VRAM on the same page-leave wipe.

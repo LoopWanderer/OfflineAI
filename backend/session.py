@@ -1,9 +1,572 @@
-"""session.py -- placeholder.
+"""session.py -- ephemeral in-memory sessions, rolling summary, wipe-on-exit (Task 0.8).
 
-Ephemeral in-memory sessions, rolling summary, wipe-on-exit.
+Everything a live product session holds -- chat turns, transient results,
+and a rolling summary -- lives ONLY in memory and is NEVER written to disk
+or logs (01_PROJECT_DESIGN.md Appendix A "Privacy & Ephemeral Sessions" and
+"Backend (in detail) -> Keeps everything ephemeral"). The single on-disk
+foothold is a per-session temp-uploads folder (files a user drops into a
+chat), which is **securely deleted** on wipe. Nothing session-related
+survives a wipe or a server restart.
 
-See `01_PROJECT_DESIGN.md` "Backend (in detail)" for the full spec.
-Feature logic lands in Task 0.8 (`dev_phases/PHASE_0_FOUNDATION.md`).
-This file is a Task 0.1 repository-skeleton placeholder only -- no routes,
-no model calls.
+Four pieces:
+
+1. **SessionStore** -- an in-memory store keyed by product id. Each product
+   gets a `ProductSession` holding its `turns` (chat messages), a rolling
+   `summary` string, a `results` dict of transient outputs, and a lazily
+   created temp-uploads directory. All access is behind one re-entrant lock
+   (FastAPI runs the sync route handlers in a thread pool).
+
+2. **Temp uploads** -- `save_upload()` writes a dropped file into
+   `SESSION_TMP_DIR/<product_id>/`; `wipe()` securely deletes that folder.
+   The temp root is the only place session data ever touches disk.
+
+3. **Rolling summary** -- once a product's history crosses the turn OR
+   estimated-token threshold (`config.SESSION_MAX_TURNS` /
+   `SESSION_MAX_TOKENS`), `maybe_roll_summary()` compresses the oldest
+   turns into a summary string via the VLM (`backend/vlm.py`), keeping the
+   most recent `config.SESSION_KEEP_RECENT_TURNS` turns verbatim. The VLM
+   is the established mock/real interface -- in the sandbox the mock
+   produces a deterministic summary, so the trigger + plumbing are fully
+   testable; only summary *quality* is deferred to Phase 8.
+
+4. **Wipe** -- `wipe(product_id)` drops the in-memory session and securely
+   deletes its temp folder. `POST /api/session/wipe` (backend/main.py)
+   calls this and then the idle policy's `product_left()`, which unloads
+   service-style models immediately (Task 0.5). The browser triggers the
+   wipe on page-leave via `navigator.sendBeacon` (frontend/js/session_wipe.js).
+
+Honest limit on "securely deleted" (same spirit as Appendix B): the file
+bytes are overwritten with random data before the file is unlinked, which
+defeats casual recovery, but on wear-levelling SSDs / copy-on-write
+filesystems an in-place overwrite does not guarantee the original blocks
+are gone. The guarantee this module *does* make is that after a wipe the
+in-memory state is cleared and the temp folder no longer exists.
+
+Sandbox note (dev_phases/01_SANDBOX_WORKFLOW.md sec 2): the store, the
+temp-file lifecycle, the token estimator, and the summary trigger are ALL
+pure Python and run for real in mock mode; only the VLM call underneath
+`maybe_roll_summary()` is the sandbox mock.
 """
+
+from __future__ import annotations
+
+import logging
+import math
+import os
+import re
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+
+from backend import config, vlm
+
+log = logging.getLogger("offline_ai.session")
+
+# Product ids are known slugs (text_hub, image_studio, ...), but temp
+# folders are named from them, so we sanitize defensively -- a session's
+# on-disk footprint must never escape SESSION_TMP_DIR via a crafted id.
+_SAFE_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
+# Upload file names keep their extension (dots) but nothing that could
+# form a path segment -- combined with Path().name this blocks traversal.
+_SAFE_FILE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _safe_upload_name(filename: str) -> str:
+    """A collision-free-later, traversal-proof upload file name: strip any
+    directory parts, keep only `[A-Za-z0-9._-]`, and never let it start with
+    a dot (no hidden / `..` files). Preserves the extension."""
+    name = Path(filename or "").name  # drops POSIX directory parts
+    name = _SAFE_FILE_RE.sub("_", name).lstrip(".")
+    return name or "upload"
+
+
+class SessionError(RuntimeError):
+    """Base class for everything raised by this module."""
+
+
+class UnsafeProductIdError(SessionError, ValueError):
+    """A product id that would not survive path sanitization (empty, or
+    nothing but unsafe characters) was used where a temp folder is needed."""
+
+
+# -----------------------------------------------------------------------------
+# Token estimation (pure Python -- feeds the SESSION_MAX_TOKENS trigger)
+# -----------------------------------------------------------------------------
+
+
+def estimate_tokens(text: str) -> int:
+    """A dependency-free rough token count: ceil(chars / chars-per-token).
+
+    Only needs to be monotonic in length to drive the rolling-summary
+    token threshold -- it is deliberately not a real tokenizer (the app
+    stays importable before any model/tokenizer package exists)."""
+    if not text:
+        return 0
+    per = max(1, config.SESSION_CHARS_PER_TOKEN)
+    return int(math.ceil(len(text) / per))
+
+
+# -----------------------------------------------------------------------------
+# Secure delete (the temp folder is the only on-disk session foothold)
+# -----------------------------------------------------------------------------
+
+
+def _secure_delete_file(path: Path) -> None:
+    """Overwrite a file's bytes with random data (best effort), then unlink
+    it. Errors are swallowed -- teardown must not raise; the wipe's real
+    guarantee is that the file is gone, not that the blocks are unrecoverable
+    on every storage medium (see the module docstring's honest limit)."""
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return
+    try:
+        with open(path, "r+b", buffering=0) as handle:
+            if size:
+                handle.seek(0)
+                handle.write(os.urandom(size))
+                handle.flush()
+                os.fsync(handle.fileno())
+    except OSError:
+        log.debug("secure overwrite skipped for a temp file (unlinking anyway)")
+    finally:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def secure_delete_tree(root: Path) -> None:
+    """Securely delete every file under `root` and remove the (now empty)
+    directory tree. A no-op if `root` does not exist. Symlinks are unlinked,
+    never followed (temp uploads are plain files we wrote, but be safe)."""
+    if not root.exists() and not root.is_symlink():
+        return
+    if root.is_symlink() or root.is_file():
+        _secure_delete_file(root)
+        return
+    for dirpath, dirnames, filenames in os.walk(root, topdown=False):
+        base = Path(dirpath)
+        for name in filenames:
+            _secure_delete_file(base / name)
+        for name in dirnames:
+            child = base / name
+            try:
+                if child.is_symlink():
+                    child.unlink()
+                else:
+                    child.rmdir()
+            except OSError:
+                pass
+    try:
+        root.rmdir()
+    except OSError:
+        pass
+
+
+# -----------------------------------------------------------------------------
+# In-memory session model
+# -----------------------------------------------------------------------------
+
+
+@dataclass
+class ChatTurn:
+    """One chat message (a "turn") kept verbatim in memory. `content` is
+    plain text -- images a user drops into a chat go to the temp-uploads
+    folder and are referenced by feature handlers, not stored inline."""
+
+    role: str  # "user" | "assistant" | "system"
+    content: str
+
+
+@dataclass
+class ProductSession:
+    """All live state for one product's session. In memory only."""
+
+    product_id: str
+    turns: List[ChatTurn] = field(default_factory=list)
+    summary: str = ""  # rolling summary of turns already compressed out
+    results: Dict[str, Any] = field(default_factory=dict)
+    temp_dir: Optional[Path] = None  # created lazily on first upload
+
+    def is_empty(self) -> bool:
+        return not (self.turns or self.summary or self.results or self.temp_dir)
+
+
+@dataclass(frozen=True)
+class _SummaryPlan:
+    """What `plan_summary()` hands to `maybe_roll_summary()`: the session to
+    mutate, a snapshot of the oldest turns to compress, the prior summary,
+    and how many oldest turns will be removed once the new summary lands."""
+
+    session: ProductSession
+    old_turns: List[ChatTurn]
+    prior_summary: str
+    n_old: int
+
+
+# -----------------------------------------------------------------------------
+# The store
+# -----------------------------------------------------------------------------
+
+
+class SessionStore:
+    """Ephemeral, in-memory, per-product session store.
+
+    Thresholds and the temp root are injectable (tests exercise the
+    rolling-summary trigger with tiny thresholds and a throwaway temp dir;
+    the defaults are the `config.SESSION_*` constants). Nothing here is ever
+    persisted; the only disk writes are temp-upload files under `tmp_root`.
+    """
+
+    def __init__(
+        self,
+        *,
+        tmp_root: Optional[Path] = None,
+        max_turns: Optional[int] = None,
+        max_tokens: Optional[int] = None,
+        keep_recent_turns: Optional[int] = None,
+        summary_max_tokens: Optional[int] = None,
+    ) -> None:
+        self.tmp_root = Path(tmp_root) if tmp_root is not None else config.SESSION_TMP_DIR
+        self.max_turns = (
+            config.SESSION_MAX_TURNS if max_turns is None else int(max_turns)
+        )
+        self.max_tokens = (
+            config.SESSION_MAX_TOKENS if max_tokens is None else int(max_tokens)
+        )
+        keep = (
+            config.SESSION_KEEP_RECENT_TURNS
+            if keep_recent_turns is None
+            else int(keep_recent_turns)
+        )
+        # Keep at least one recent turn, and always fewer than the turn cap
+        # so each summarization pass removes something (progress guarantee).
+        self.keep_recent_turns = max(1, min(keep, max(1, self.max_turns - 1)))
+        self.summary_max_tokens = (
+            config.SESSION_SUMMARY_MAX_TOKENS
+            if summary_max_tokens is None
+            else int(summary_max_tokens)
+        )
+        self._lock = threading.RLock()
+        self._sessions: Dict[str, ProductSession] = {}
+
+    # -- identity / lookup ----------------------------------------------------
+
+    @staticmethod
+    def _safe_folder_name(product_id: str) -> str:
+        name = _SAFE_ID_RE.sub("_", product_id or "").strip("_")
+        if not name:
+            raise UnsafeProductIdError(
+                f"product id {product_id!r} has no filesystem-safe characters "
+                f"-- cannot create a temp-uploads folder for it"
+            )
+        return name
+
+    def get_or_create(self, product_id: str) -> ProductSession:
+        """The `ProductSession` for `product_id`, created empty on first use."""
+        with self._lock:
+            session = self._sessions.get(product_id)
+            if session is None:
+                session = ProductSession(product_id=product_id)
+                self._sessions[product_id] = session
+                log.info("session: opened ephemeral session for '%s'", product_id)
+            return session
+
+    def has_session(self, product_id: str) -> bool:
+        with self._lock:
+            return product_id in self._sessions
+
+    def product_ids(self) -> List[str]:
+        with self._lock:
+            return list(self._sessions.keys())
+
+    # -- chat turns -----------------------------------------------------------
+
+    def add_turn(self, product_id: str, role: str, content: str) -> ChatTurn:
+        """Append a chat message. Returns the stored `ChatTurn`. Content is
+        never logged (privacy) -- only the turn count is."""
+        turn = ChatTurn(role=role, content=content)
+        with self._lock:
+            session = self.get_or_create(product_id)
+            session.turns.append(turn)
+            count = len(session.turns)
+        log.info("session '%s': +1 %s turn (now %d verbatim)", product_id, role, count)
+        return turn
+
+    def get_turns(self, product_id: str) -> List[ChatTurn]:
+        """A copy of the verbatim turns (empty if no session)."""
+        with self._lock:
+            session = self._sessions.get(product_id)
+            return list(session.turns) if session else []
+
+    def get_summary(self, product_id: str) -> str:
+        with self._lock:
+            session = self._sessions.get(product_id)
+            return session.summary if session else ""
+
+    # -- transient results ----------------------------------------------------
+
+    def record_result(self, product_id: str, key: str, value: Any) -> None:
+        """Stash a transient result (in memory only -- wiped on exit)."""
+        with self._lock:
+            self.get_or_create(product_id).results[key] = value
+
+    def get_result(self, product_id: str, key: str, default: Any = None) -> Any:
+        with self._lock:
+            session = self._sessions.get(product_id)
+            return session.results.get(key, default) if session else default
+
+    # -- temp uploads ---------------------------------------------------------
+
+    def temp_dir(self, product_id: str) -> Path:
+        """The per-session temp-uploads folder, created on first request
+        (mkdir -p). The one place a session touches disk."""
+        with self._lock:
+            session = self.get_or_create(product_id)
+            if session.temp_dir is None:
+                folder = self.tmp_root / self._safe_folder_name(product_id)
+                folder.mkdir(parents=True, exist_ok=True)
+                session.temp_dir = folder
+                log.info("session '%s': temp-uploads folder ready", product_id)
+            return session.temp_dir
+
+    def save_upload(self, product_id: str, filename: str, data: bytes) -> Path:
+        """Write a file dropped into a chat into the session's temp folder,
+        under a sanitized, collision-free name. Returns the path. The file
+        name and bytes are never logged."""
+        safe_name = _safe_upload_name(filename)
+        folder = self.temp_dir(product_id)
+        target = folder / safe_name
+        # Avoid clobbering an earlier upload of the same name.
+        if target.exists():
+            stem, suffix = target.stem, target.suffix
+            i = 1
+            while target.exists():
+                target = folder / f"{stem}_{i}{suffix}"
+                i += 1
+        target.write_bytes(data)
+        log.info(
+            "session '%s': stored 1 temp upload (%d bytes)", product_id, len(data)
+        )
+        return target
+
+    # -- rolling summary ------------------------------------------------------
+
+    def needs_summary(self, product_id: str) -> bool:
+        """True iff `product_id`'s history has crossed the turn OR token
+        threshold and there are older turns that could be compressed."""
+        with self._lock:
+            session = self._sessions.get(product_id)
+            return session is not None and self._needs_summary_locked(session)
+
+    def _needs_summary_locked(self, session: ProductSession) -> bool:
+        if len(session.turns) <= self.keep_recent_turns:
+            return False  # nothing old enough to compress yet
+        if len(session.turns) > self.max_turns:
+            return True
+        total = estimate_tokens(session.summary) + sum(
+            estimate_tokens(t.content) for t in session.turns
+        )
+        return total > self.max_tokens
+
+    def plan_summary(self, product_id: str) -> Optional[_SummaryPlan]:
+        """If a summarization pass is due, snapshot the oldest turns to
+        compress (everything except the most recent `keep_recent_turns`) and
+        the prior summary. Returns None when nothing is due. Taking the
+        snapshot under the lock lets the (async) VLM call run lock-free."""
+        with self._lock:
+            session = self._sessions.get(product_id)
+            if session is None or not self._needs_summary_locked(session):
+                return None
+            n_old = len(session.turns) - self.keep_recent_turns
+            if n_old <= 0:
+                return None
+            return _SummaryPlan(
+                session=session,
+                old_turns=list(session.turns[:n_old]),
+                prior_summary=session.summary,
+                n_old=n_old,
+            )
+
+    def apply_summary(
+        self, product_id: str, plan: _SummaryPlan, new_summary: str
+    ) -> bool:
+        """Replace the oldest `plan.n_old` turns with `new_summary`.
+
+        Guarded against a wipe (or a new session) that happened while the
+        VLM was summarizing: if the live session is no longer the one the
+        plan captured, the summary is discarded (the wipe wins -- ephemeral
+        state must not resurrect). New turns appended during the await sit
+        at the END, so removing the first `n_old` turns is always correct."""
+        with self._lock:
+            current = self._sessions.get(product_id)
+            if current is None or current is not plan.session:
+                log.info(
+                    "session '%s': summary discarded -- session was wiped/"
+                    "replaced during summarization", product_id
+                )
+                return False
+            if plan.n_old <= 0 or len(current.turns) < plan.n_old:
+                return False
+            del current.turns[: plan.n_old]
+            current.summary = new_summary
+            kept = len(current.turns)
+        log.info(
+            "session '%s': rolled %d oldest turn(s) into the summary "
+            "(%d kept verbatim)", product_id, plan.n_old, kept,
+        )
+        return True
+
+    # -- message assembly (shows the summary is actually used) ----------------
+
+    def build_chat_messages(
+        self, product_id: str, *, system: Optional[str] = None
+    ) -> List[dict]:
+        """Assemble the OpenAI-format message list a chat feature handler
+        sends to the VLM: an optional system/persona prompt, the rolling
+        summary (as system context) when present, then the verbatim turns.
+        This is what makes the summary useful -- the bot can synthesize
+        earlier answers from it without re-sending the whole history."""
+        messages: List[dict] = []
+        if system:
+            messages.append(vlm.make_text_message("system", system))
+        with self._lock:
+            session = self._sessions.get(product_id)
+            summary = session.summary if session else ""
+            turns = list(session.turns) if session else []
+        if summary:
+            messages.append(
+                vlm.make_text_message(
+                    "system", f"Summary of earlier conversation:\n{summary}"
+                )
+            )
+        for turn in turns:
+            messages.append(vlm.make_text_message(turn.role, turn.content))
+        return messages
+
+    # -- wipe -----------------------------------------------------------------
+
+    def wipe(self, product_id: str) -> Dict[str, int]:
+        """Full per-product wipe: drop the in-memory session and securely
+        delete its temp-uploads folder. Returns a small stats dict (counts
+        only -- never content) for the caller to log. Idempotent."""
+        with self._lock:
+            session = self._sessions.pop(product_id, None)
+            temp_dir = session.temp_dir if session else None
+            stats = {
+                "turns": len(session.turns) if session else 0,
+                "results": len(session.results) if session else 0,
+                "had_temp_dir": 1 if temp_dir else 0,
+            }
+            if session is not None:
+                # Best-effort scrub of the in-memory strings before dropping
+                # the references (defence in depth; GC frees them anyway).
+                session.turns.clear()
+                session.summary = ""
+                session.results.clear()
+        # Secure-delete outside the lock: file I/O must not stall other
+        # products' session access.
+        if temp_dir is not None:
+            secure_delete_tree(temp_dir)
+        log.info(
+            "session '%s': WIPED (dropped %d turn(s), %d result(s); temp "
+            "folder %s)", product_id, stats["turns"], stats["results"],
+            "securely deleted" if stats["had_temp_dir"] else "none",
+        )
+        return stats
+
+    def wipe_all(self) -> int:
+        """Wipe every session (memory + temp folders) and remove the temp
+        root itself. Belt-and-suspenders for a page-leave beacon that
+        carried no product id, and for server shutdown. Returns the number
+        of sessions wiped."""
+        with self._lock:
+            product_ids = list(self._sessions.keys())
+        for product_id in product_ids:
+            self.wipe(product_id)
+        # Remove the root too, so after a full wipe NOTHING session-related
+        # remains on disk (the "temp folder empty after wipe" guarantee).
+        secure_delete_tree(self.tmp_root)
+        if product_ids:
+            log.info("session: wiped ALL %d session(s)", len(product_ids))
+        return len(product_ids)
+
+
+# -----------------------------------------------------------------------------
+# Rolling-summary driver (async -- calls the VLM through backend/vlm.py)
+# -----------------------------------------------------------------------------
+
+_SUMMARY_SYSTEM_PROMPT = (
+    "You are a conversation summarizer. Compress the conversation excerpt "
+    "into a compact summary that preserves the important facts, decisions, "
+    "names, numbers, preferences, and any open threads, so an assistant can "
+    "keep answering coherently without the full transcript. Fold in the "
+    "prior summary if one is given. Write a few tight sentences, no preamble."
+)
+
+
+def _render_turns(turns: Sequence[ChatTurn]) -> str:
+    return "\n".join(f"{turn.role}: {turn.content}" for turn in turns)
+
+
+def _build_summary_prompt(prior_summary: str, old_turns: Sequence[ChatTurn]) -> str:
+    parts: List[str] = []
+    if prior_summary:
+        parts.append(f"Summary so far:\n{prior_summary}")
+    parts.append(f"New conversation excerpt to fold in:\n{_render_turns(old_turns)}")
+    return "\n\n".join(parts)
+
+
+async def maybe_roll_summary(
+    product_id: str,
+    *,
+    store: Optional[SessionStore] = None,
+    client: Optional[vlm.ChatClient] = None,
+) -> bool:
+    """If `product_id`'s history is over threshold, compress its oldest
+    turns into the rolling summary via the VLM. Returns True iff a
+    summarization pass actually ran and was applied.
+
+    Call this after appending a chat turn (a chat feature handler does
+    `store.add_turn(...)` then `await maybe_roll_summary(...)`). The VLM
+    goes through `backend/vlm.py`'s mock/real interface, so this is fully
+    exercised in the sandbox with a deterministic mock summary."""
+    store = store or get_store()
+    plan = store.plan_summary(product_id)
+    if plan is None:
+        return False
+    client = client or vlm.get_client()
+
+    messages = [
+        vlm.make_text_message("system", _SUMMARY_SYSTEM_PROMPT),
+        vlm.make_text_message(
+            "user", _build_summary_prompt(plan.prior_summary, plan.old_turns)
+        ),
+    ]
+    log.info(
+        "session '%s': history over threshold -- summarizing %d oldest "
+        "turn(s) via the VLM", product_id, plan.n_old,
+    )
+    new_summary = await client.chat(
+        messages, max_tokens=store.summary_max_tokens, temperature=0.3
+    )
+    return store.apply_summary(product_id, plan, (new_summary or "").strip())
+
+
+# -----------------------------------------------------------------------------
+# Module-level singleton -- what main.py and feature handlers talk to
+# -----------------------------------------------------------------------------
+
+_store: Optional[SessionStore] = None
+_store_guard = threading.Lock()
+
+
+def get_store() -> SessionStore:
+    """The app-wide SessionStore (created lazily, thread-safe)."""
+    global _store
+    with _store_guard:
+        if _store is None:
+            _store = SessionStore()
+        return _store
