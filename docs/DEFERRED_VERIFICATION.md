@@ -33,6 +33,7 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-021 | 0.10 | REAL faster-whisper large-v3 transcribes audio (mp3/wav) into accurate, timestamped segments (the sandbox `MockTranscriber` fabricates deterministic segments from the probed duration; the segment/timecode indexing runs for real) | In real mode (`set OFFLINE_AI_EXECUTION_MODE=real`; whisper loads from the offline HF cache) ingest a short spoken-word `.wav`/`.mp3` via `POST /api/kb/add`, wait for `complete`, then `POST /api/kb/query` for a phrase in it | The transcript segments contain the real spoken words with plausible `{start,end}` timecodes; a query for a spoken phrase returns the matching `audio_segment` chunk; whisper loads/unloads through the Model Manager (`stt`) with no download attempt | ⬜ pending |
 | DV-022 | 0.10 | REAL video keyframe decode (OpenCV/ffmpeg) extracts actual frames from a real video AND the audio track transcribes — the two-track video pipeline end-to-end (the sandbox synthesizes placeholder keyframes and mock-transcribes) | In real mode ingest a real `.mp4` (with speech) via `POST /api/kb/add`; inspect `store/originals/<doc_id>/keyframes/` and the `video_keyframe` + `audio_segment` chunks | Keyframe JPEGs are real decoded frames (not synthetic labels), each captioned by the VLM with a timecode; transcript segments carry the real audio; a query returns keyframe/transcript hits and `resolve_media` points at a real frame image | ⬜ pending |
 | DV-023 | 0.10 | Peak VRAM stays < 16GB with the VLM (~6GB) and faster-whisper (~2.5GB) CO-RESIDENT during video ingestion (the sandbox meter shows the ~8.55GB estimate; only real hardware proves the actual footprint) | Watch `nvidia-smi -l 1` (or the dashboard VRAM bar) while `scripts\test_kb_ingest.py` ingests the video sample in real mode | Peak VRAM < 16GB throughout co-resident captioning+transcription; no CUDA OOM; `release_all()` at the end returns the bar to baseline | ⬜ pending |
+| DV-024 | 0.11 | The Knowledge Base page's per-item progress indicator reflects the REAL captioning/transcription stages during a real video ingest (the sandbox polls the same `/api/kb/status/{doc_id}` route and renders the bar for real, but against the mock captioner/whisper's fast synthetic stages) | With the app running on the production machine (`start_offline_ai.bat`, real mode), open `http://127.0.0.1:8000/pages/knowledge_base.html`, drag in a real `.mp4` with speech, and watch that item's progress bar | The item's bar advances through the real stages — "extracting keyframes" → "captioning keyframes (frame N/M)" → "transcribing audio" → complete — pacing with the real VLM/whisper work (seconds, not the mock's sub-second), then settles on "Ready · N chunks"; Open opens the video in a tab | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -446,3 +447,63 @@ whisper co-resident (DV-023). The mock captioner/transcriber and synthetic
 keyframer prove the plumbing (parse → caption/transcribe → index →
 progress → resolve_media); only the model/engine outputs and real VRAM are
 deferred.
+
+## Task 0.11 — Knowledge Base frontend page
+
+Verified directly in the sandbox (mock mode — per
+`dev_phases/01_SANDBOX_WORKFLOW.md` §3 the entire static frontend runs **for
+real** here; only the model/engine outputs behind the KB routes are mocked).
+The page (`frontend/pages/knowledge_base.html` + `frontend/js/kb.js`, styled
+in `frontend/css/style.css`) drives the existing `/api/kb/*` routes:
+drag-and-drop / file-picker upload → `POST /api/kb/add`; a per-item
+ingestion progress bar polled from `GET /api/kb/status/{doc_id}`; a managed
+list (name / type / size / status) from `GET /api/kb/list` with per-item
+Open (new tab via `/api/kb/file/{id}`) / Download (for docx and other
+non-renderable types) and Delete; and a "Clear Knowledge Base" button with a
+`confirm()` dialog.
+
+`pytest tests/test_kb_frontend.py` (15 tests) covers both the served-asset
+contract and the live `/api/kb/*` flow the page performs: `kb.js` and the
+page are served locally with no external (`http(s)://` / `//`) asset
+references; the page keeps the always-present resource meters + Release VRAM
+button (the same cross-page invariant `tests/test_main.py` pins) and wires in
+`kb.js`, the dropzone, the item list, and the Clear button; the `accept`
+filter covers every ingestable extension. Over HTTP (`TestClient`): `POST
+/api/kb/add` returns the exact `document` shape `kb.js` reads
+(`doc_id`/`url`/`openable_in_tab`/`size_bytes`/`status`/…); the status poll
+carries `state`/`stage`/`progress` and settles at `complete` with a real
+chunk count; **a video upload advances through both "captioning keyframes"
+and "transcribing audio" stages**; `GET /api/kb/file/{id}` serves a `.txt`
+inline (byte-identical) and a `.docx` as an attachment (Download); an
+unsupported type is refused 415; Delete removes one item (and tolerates a
+repeat 404); Clear empties the list; and the list is **empty after Clear and
+after a server restart** (the start/stop store wipe). Full suite green
+(275/275, up from 260 — the 3 previously-red `test_kb_ingest.py` rows were a
+sandbox-only missing `cffi` for `pdfminal`/`cryptography`, resolved by
+installing `cffi`; no product code changed).
+
+Runnable mock-mode demo — `python scripts/demo_kb_frontend.py` walks the
+whole page flow against the live app (`TestClient`, temp store): empty list →
+upload one of each media type (txt/png/mp4/wav/docx) with the per-stage
+progress printed as an ASCII bar (`extracting keyframes` → `captioning
+keyframes` → `transcribing audio` → complete for the video) → the managed
+list with each item's Open/Download label → open an original inline → delete
+one → clear the rest (empty) → a simulated restart leaving the list empty. A
+headless-Chromium (Playwright) run against a live `uvicorn`
+(`OFFLINE_AI_KB_MOCK_INGEST_STAGE_DELAY_S=0.25`) additionally confirmed on
+the **real page**: the dropzone/meters/Release-VRAM render and the Clear
+button is disabled while empty; a file-picker upload creates a row
+(`Document · TXT · 67 B`) that polls to `Ready · 1 chunk` with an `Open`
+(target=_blank) link; a video upload's bar advances through `queued` →
+`extracting keyframes · 15%` → `captioning keyframes (frame 3/3 @ 10.0s) ·
+45%`; a docx row shows a `Download` button; Delete and Clear each raise their
+`confirm()` dialog and empty the row(s), re-disabling Clear; and **zero
+external (non-`127.0.0.1`) network requests** were made.
+
+Deferred to Phase 8 (row DV-024 above): watching the same per-item progress
+bar advance through the **real** VLM captioning + faster-whisper
+transcription stages (real pacing, real chunk counts) during a real `.mp4`
+ingest on the production machine. The frontend polling/rendering plumbing and
+every user action are proven in the sandbox against the mock backend; only
+the real-engine stage timing/output behind the already-deferred
+DV-019..DV-023 differs on hardware.
