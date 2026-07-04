@@ -279,3 +279,126 @@ a {
   font-size: 0.85rem;
   color: var(--text-muted);
 }
+
+/* ---------------------------------------------------------------------- */
+/* Dev Chat page (Task 0.7 -- SSE token streaming demo)                    */
+/* ---------------------------------------------------------------------- */
+
+.chat-page {
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 32px 28px 48px;
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - 57px); /* viewport minus the top bar */
+}
+
+.chat-page h1 {
+  margin: 0 0 8px;
+}
+
+.chat-intro {
+  margin: 0 0 20px;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.chat-log {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow-y: auto;
+  min-height: 240px;
+}
+
+.bubble {
+  max-width: 80%;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  font-size: 0.92rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+}
+
+.bubble-user {
+  align-self: flex-end;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  color: var(--text);
+}
+
+.bubble-assistant {
+  align-self: flex-start;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+/* A blinking caret while tokens are still arriving (the typing effect). */
+.bubble-streaming::after {
+  content: "\258B"; /* ▋ */
+  margin-left: 2px;
+  color: var(--accent);
+  animation: bubble-caret 1s steps(1) infinite;
+}
+
+@keyframes bubble-caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+.bubble-error {
+  border-color: #e04c4c;
+  color: #e04c4c;
+}
+
+.chat-form {
+  display: flex;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.chat-input {
+  flex: 1;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  color: var(--text);
+  font-size: 0.95rem;
+  font-family: inherit;
+}
+
+.chat-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.chat-send {
+  flex-shrink: 0;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 0 22px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.chat-send:hover {
+  background: rgba(91, 140, 255, 0.28);
+}
+
+.chat-send:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

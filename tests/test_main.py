@@ -312,3 +312,115 @@ def test_lifespan_starts_and_stops_the_idle_sweeper(clean_policy_and_manager):
         assert not task.done()
         assert lifespan_client.get("/api/products").status_code == 200
     assert task.done()
+
+
+# ---------------------------------------------------------------------------
+# Task 0.7 -- SSE token streaming end-to-end (POST /api/dev/chat)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def fast_mock_vlm(monkeypatch):
+    """Install a zero-delay mock VLM client as the app-wide client so the
+    route tests stream instantly and deterministically (the config default
+    adds a per-token delay for the live typing effect on the page)."""
+    from backend import vlm
+
+    monkeypatch.setattr(vlm, "_client", vlm.MockVLMClient(token_delay_s=0))
+    yield
+    monkeypatch.setattr(vlm, "_client", None)
+
+
+def _sse_tokens(body: str) -> list[str]:
+    """Pull the streamed token strings out of an SSE response body."""
+    import json
+
+    tokens: list[str] = []
+    for block in body.split("\n\n"):
+        line = block.strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[len("data:"):].strip()
+        if not data or data == "[DONE]":
+            continue
+        payload = json.loads(data)
+        if "token" in payload:
+            tokens.append(payload["token"])
+    return tokens
+
+
+def test_dev_chat_streams_sse_and_lazy_loads_the_vlm(
+    clean_policy_and_manager, fast_mock_vlm
+):
+    _, manager = clean_policy_and_manager
+    # Lazy-load: nothing is resident before the first message.
+    assert manager.status()["loaded_models"] == []
+
+    response = client.post(
+        "/api/dev/chat", json={"prompt": "tell me about the Roman Empire"}
+    )
+    assert response.status_code == 200
+    assert "text/event-stream" in response.headers["content-type"]
+    assert response.headers.get("cache-control") == "no-cache"
+
+    body = response.text
+    assert "data: " in body
+    assert body.rstrip().endswith("data: [DONE]")  # clean terminator
+
+    reply = "".join(_sse_tokens(body))
+    assert reply  # at least one token streamed
+    assert "Roman Empire" in reply  # the mock echoes the prompt topic
+    assert "[mock vlm]" in reply
+
+    # The first message lazy-loaded the VLM (chatbot-style) -- visible on
+    # the VRAM meter (no-GPU fallback reads the Model Manager estimate).
+    assert manager.status()["loaded_models"] == ["vlm"]
+    assert manager.status()["active_product"] == "text_hub"
+    assert client.get("/api/resources").json()["vram"]["used_gb"] == 6.05
+
+
+def test_dev_chat_passes_the_system_persona_to_the_vlm(
+    clean_policy_and_manager, fast_mock_vlm
+):
+    response = client.post(
+        "/api/dev/chat",
+        json={"prompt": "ahoy", "system": "You are PirateGPT."},
+    )
+    assert response.status_code == 200
+    reply = "".join(_sse_tokens(response.text))
+    assert "persona: You are PirateGPT" in reply
+
+
+def test_dev_chat_rejects_unknown_product_and_loads_nothing(
+    clean_policy_and_manager, fast_mock_vlm
+):
+    _, manager = clean_policy_and_manager
+    response = client.post(
+        "/api/dev/chat", json={"prompt": "hi", "product_id": "does_not_exist"}
+    )
+    assert response.status_code == 404
+    assert manager.status()["loaded_models"] == []
+
+
+def test_dev_chat_rejects_empty_prompt_and_loads_nothing(
+    clean_policy_and_manager, fast_mock_vlm
+):
+    _, manager = clean_policy_and_manager
+    assert client.post("/api/dev/chat", json={"prompt": "   "}).status_code == 422
+    # a missing prompt field is a pydantic 422 as well
+    assert client.post("/api/dev/chat", json={}).status_code == 422
+    assert manager.status()["loaded_models"] == []
+
+
+def test_dev_chat_page_and_stream_js_are_served_locally_no_cdn():
+    page = client.get("/pages/dev_chat.html")
+    assert page.status_code == 200
+    assert "Dev Chat" in page.text
+    assert "/js/stream.js" in page.text
+    # no CDN / external assets on the dev page
+    assert "cdn." not in page.text.lower()
+    assert "http://" not in page.text and "https://" not in page.text
+
+    js = client.get("/js/stream.js")
+    assert js.status_code == 200
+    assert "streamChat" in js.text

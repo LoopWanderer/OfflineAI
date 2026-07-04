@@ -63,6 +63,7 @@ from pathlib import Path
 from typing import (
     Any,
     AsyncIterator,
+    Awaitable,
     Callable,
     Dict,
     List,
@@ -782,11 +783,19 @@ class MockVLMClient:
     echoes the prompt topic and honors the system-prompt persona marker;
     returns a deterministic fake caption for images (size + content
     hash, both computed AFTER the guard ran, so tests can assert the
-    downscale really happened). The memory guard is the real one."""
+    downscale really happened). The memory guard is the real one.
 
-    def __init__(self) -> None:
+    `token_delay_s` (default `config.MOCK_STREAM_TOKEN_DELAY_S`) paces
+    `chat_stream()` so the dev chat page shows a real typing effect in
+    the sandbox; tests pass 0 to keep runs instant."""
+
+    def __init__(self, token_delay_s: Optional[float] = None) -> None:
         self.calls: List[dict] = []
         self.last_guarded_messages: Optional[List[dict]] = None
+        self.token_delay_s = (
+            config.MOCK_STREAM_TOKEN_DELAY_S if token_delay_s is None
+            else float(token_delay_s)
+        )
 
     def _reply(self, messages: Sequence[dict], max_images: Optional[int]) -> str:
         guarded = apply_memory_guard(messages, max_images=max_images)
@@ -853,8 +862,113 @@ class MockVLMClient:
     ) -> AsyncIterator[str]:
         reply = self._reply(messages, max_images)
         for token in re.findall(r"\S+\s*", reply):
-            await asyncio.sleep(0)  # yield to the loop like a real stream
+            # A real per-token delay when configured (typing effect / a
+            # reply long enough to interrupt); else a bare loop yield so
+            # the token stream behaves like a real one for tests.
+            await asyncio.sleep(self.token_delay_s if self.token_delay_s > 0 else 0)
             yield token
+
+
+# -----------------------------------------------------------------------------
+# SSE token streaming (Task 0.7)
+# -----------------------------------------------------------------------------
+# The bridge from a ChatClient's token iterator to the Server-Sent Events
+# a browser reads (01_PROJECT_DESIGN.md "Streams chatbot replies (Server-
+# Sent Events)"). A FastAPI route wraps `sse_token_stream()` in a
+# StreamingResponse(media_type="text/event-stream") -- see
+# backend/main.py's POST /api/dev/chat -- and frontend/js/stream.js reads
+# it with fetch() + ReadableStream.
+#
+# Wire format (our OWN protocol between this backend and stream.js --
+# deliberately simpler than llama-server's OpenAI SSE, which
+# VLMClient.chat_stream has already parsed away into plain tokens):
+#
+#     data: {"token": "<one token>"}\n\n     one event per token
+#     data: {"error": "<message>"}\n\n         a generation error
+#     data: [DONE]\n\n                          the terminator
+#
+# Each token is JSON-encoded so a token that itself contains newlines can
+# never break SSE's blank-line ("\n\n") event framing.
+#
+# CLIENT DISCONNECT stops generation server-side (the task's key
+# requirement -- "closing the tab mid-stream stops generation"):
+# `is_disconnected` is polled between tokens, and on disconnect the
+# generator returns without a [DONE]. Its `finally` closes the underlying
+# chat_stream, which for the real VLMClient exits the httpx streaming
+# `async with` and aborts the request to llama-server -- so llama.cpp
+# stops decoding instead of running the whole completion into a socket
+# nobody is reading. uvicorn also cancels the response task on disconnect;
+# the same `finally` handles that path (CancelledError) identically.
+
+SSE_DONE = "[DONE]"
+
+
+def format_sse(data: str) -> str:
+    """One SSE event: a single `data:` field terminated by a blank line."""
+    return f"data: {data}\n\n"
+
+
+async def _aclose_quietly(agen: AsyncIterator[str]) -> None:
+    """Close a token async-generator, swallowing ordinary errors from its
+    teardown (a broken httpx stream, etc.) so they never mask the reason
+    we are unwinding. CancelledError (a BaseException) still propagates."""
+    aclose = getattr(agen, "aclose", None)
+    if aclose is None:
+        return
+    try:
+        await aclose()
+    except Exception:  # noqa: BLE001 -- teardown noise only
+        log.debug("error closing token stream (ignored)", exc_info=True)
+
+
+async def sse_token_stream(
+    client: ChatClient,
+    messages: Sequence[dict],
+    *,
+    max_tokens: int = 1024,
+    temperature: float = 0.7,
+    max_images: Optional[int] = None,
+    is_disconnected: Optional[Callable[[], Awaitable[bool]]] = None,
+    label: str = "chat",
+) -> AsyncIterator[str]:
+    """Relay `client.chat_stream(messages)` as SSE `data:` events, ending
+    with `data: [DONE]`.
+
+    Stops generation the instant `is_disconnected()` reports the browser
+    has gone away (no [DONE] then -- nobody is listening). A
+    `VLMNotRunningError` (the VLM was not lazy-loaded before chatting) is
+    surfaced in-band as a `data: {"error": ...}` event so the chat bubble
+    shows the failure instead of hanging.
+    """
+    stream = client.chat_stream(
+        messages, max_tokens=max_tokens, temperature=temperature,
+        max_images=max_images,
+    )
+    tokens = 0
+    try:
+        async for token in stream:
+            if is_disconnected is not None and await is_disconnected():
+                log.info(
+                    "client disconnected mid-stream after %d token(s) -- "
+                    "stopping VLM generation (%s)", tokens, label,
+                )
+                return  # no [DONE]: the browser is gone
+            tokens += 1
+            yield format_sse(json.dumps({"token": token}))
+    except VLMNotRunningError as exc:
+        log.warning("VLM not running while streaming (%s): %s", label, exc)
+        yield format_sse(json.dumps({"error": str(exc)}))
+    except asyncio.CancelledError:
+        # uvicorn cancels the response task when the connection drops; the
+        # finally below still closes the source stream (stopping the VLM).
+        log.info(
+            "stream cancelled after %d token(s) -- stopping VLM generation "
+            "(%s)", tokens, label,
+        )
+        raise
+    finally:
+        await _aclose_quietly(stream)
+    yield format_sse(SSE_DONE)
 
 
 # -----------------------------------------------------------------------------

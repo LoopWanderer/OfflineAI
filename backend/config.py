@@ -226,6 +226,17 @@ VLM_IMAGE_MAX_LONG_EDGE: int = int(
 # Phase 8 bring-up failures have a log to paste back.
 LLAMA_SERVER_LOG: Path = LLAMA_CPP_DIR / "llama-server.log"
 
+# Mock-mode streaming pace (Task 0.7). MockVLMClient.chat_stream() sleeps
+# this long between tokens so the dev chat page shows a real "typing"
+# effect in the sandbox (no GPU, no weights) AND a reply lasts long enough
+# to demonstrate stop-on-client-disconnect. 0 = stream as fast as the
+# event loop allows — the pytest suite passes token_delay_s=0 to keep
+# runs instant. Overridable with OFFLINE_AI_MOCK_STREAM_DELAY_S; ignored
+# entirely once component_mode('vlm') == 'real' (llama.cpp sets the pace).
+MOCK_STREAM_TOKEN_DELAY_S: float = float(
+    os.environ.get("OFFLINE_AI_MOCK_STREAM_DELAY_S", 0.02)
+)
+
 
 # ---------------------------------------------------------------------------
 # 6. The One Model & Format Rule — MODEL_TABLE
