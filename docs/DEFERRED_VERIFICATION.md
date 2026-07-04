@@ -18,6 +18,11 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-006 | 0.4 | `torch.cuda.empty_cache()` runs for real inside `release_all()` on the GPU box (in the sandbox torch is absent and the step logs a graceful skip) | With torch installed and any in-process model loaded, POST `/api/vram/release` and check the log | Log shows `torch.cuda.empty_cache() done` (not the "torch not installed" skip line); no exception | ⬜ pending |
 | DV-007 | 0.5 | The idle sweeper frees REAL VRAM after the idle window (chatbot ~10 min / service ~5 min) with real engines | In real mode start the server with shortened windows: `set OFFLINE_AI_SERVICE_IDLE_UNLOAD_S=30` + `set OFFLINE_AI_IDLE_SWEEP_INTERVAL_S=5` then `start_offline_ai.bat`; trigger a real service submission (or `curl -X POST http://127.0.0.1:8000/api/dev/submit -H "Content-Type: application/json" -d "{\"product_id\": \"image_studio\", \"style\": \"service\", \"model_keys\": [\"image_control\"]}"`), then keep hands off the machine and watch `nvidia-smi` / the VRAM bar | VRAM rises on the submission, then drops back to baseline ~30-35s after the last submission with NO user action; server log shows `idle sweep: 'image_studio' expired -- models unloaded` | ⬜ pending |
 | DV-008 | 0.5 | Leaving a product frees a service-style product's REAL VRAM immediately (no 5-minute wait) | With a real service product's models resident, `curl -X POST http://127.0.0.1:8000/api/session/wipe -H "Content-Type: application/json" -d "{\"product_id\": \"image_studio\"}"` (Task 0.8 wires the browser's page-leave beacon to this) while watching `nvidia-smi` | VRAM drops to baseline within seconds of the wipe call; log shows `product_left('image_studio'): service-style -- immediate unload`; a chatbot-style product wiped the same way stays resident until its 10-minute window | ⬜ pending |
+| DV-009 | 0.6 | The shipped llama.cpp build supports Qwen2.5-VL vision via mmproj/libmtmd (pinned: >= b5332, 2025-05-09 — llama-server vision via libmtmd PR #12898 + Qwen2.5-VL support PR #12402) | `engines\llama_cpp\llama-server.exe --version`, then start the VLM once (first `scripts\test_vlm.py` run) and read `engines\llama_cpp\llama-server.log` | Version tag >= b5332; the log shows the mmproj/CLIP vision model loading without error (no "unknown model" / mmproj failure) | ⬜ pending |
+| DV-010 | 0.6 | VLM answers a TEXT prompt correctly through llama-server (real weights, real subprocess) | On the dev GPU machine: `set OFFLINE_AI_EXECUTION_MODE=real` (and flip `COMPONENT_MODE["vlm"]` to `"real"` in `backend/config.py`), then `python scripts\test_vlm.py` — paste the full output back into the Claude session | llama-server starts and reaches `/health` ready; the text answer names **Paris** | ⬜ pending |
+| DV-011 | 0.6 | VLM answers an IMAGE prompt correctly — the mmproj vision wiring works end-to-end (the phase's top risk) | Same `scripts\test_vlm.py` run, IMAGE PROMPT section (default image: generated red circle on white; `--image` for any local file) | The answer describes **a red circle** (shape + colour both right), not a hallucinated scene | ⬜ pending |
+| DV-012 | 0.6 | VRAM stays under 16GB during an image prompt (memory guard defaults hold on real hardware: max 4 images/prompt, 1024px long edge, max 8 video frames, ctx 16384) | Watch `nvidia-smi -l 1` (or the dashboard VRAM bar) while `scripts\test_vlm.py` runs its image prompt; optionally repeat with a 4-image prompt for the worst allowed case | Peak VRAM < 16GB throughout; no CUDA OOM in `llama-server.log` | ⬜ pending |
+| DV-013 | 0.6 | Stopping the VLM via the Model Manager returns VRAM to baseline (release-all really kills llama-server) | `scripts\test_vlm.py` ends with `release_all()`; watch `nvidia-smi` at the final "after release_all" line (also covered by clicking Release VRAM with the VLM resident) | `llama-server.exe` gone from Task Manager; VRAM back to the pre-load baseline within seconds | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -151,3 +156,51 @@ Deferred to Phase 8 (rows DV-007, DV-008 above): watching the sweeper
 and the leave-product unload free *real* VRAM on `nvidia-smi` with real
 engines — the estimated-VRAM meter proves the bookkeeping, not the
 gigabytes.
+
+## Task 0.6 — VLM serving via llama.cpp + memory guard
+
+Verified directly in the sandbox (mock mode, per
+`dev_phases/01_SANDBOX_WORKFLOW.md` §2): `pytest tests/test_vlm.py`
+(48 tests) covers the three pieces of `backend/vlm.py`. **Memory
+guard** (pure Python — it runs for REAL in mock mode): images
+downscaled to the configured max long edge with aspect preserved
+(4000×3000 → 1024×768), pass-through byte-identical when already
+small, never upscaled, transparency preserved as PNG; images counted
+across all messages of a prompt with `TooManyImagesError` past the cap
+and an explicit `max_images` override for video-frame prompts; remote
+(non-`data:`) image URLs refused (offline machine); video-frame
+sampling capped and evenly spaced including first/last frame.
+**LlamaServerManager** (against injected fake processes/health
+checks/clocks — no binary in the sandbox): builds the pinned
+launch command (`-m` backbone + `--mmproj` + host/port/ctx/ngl/
+`--no-webui`), raises `VLMFilesMissingError` naming every missing file
+and stating no download will be attempted, polls readiness, surfaces
+the log tail when the process dies during startup, kills on startup
+timeout, raises `BackendStopTimeout` on a wedged stop; wired as the
+Model Manager's real `llama_server` backend
+(`component_mode("vlm")=="real"` → `vlm.get_server_manager()`), with
+`acquire()` starting and `release_all()` stopping it, including the
+hard-kill fallback. **Async client:** the REAL `VLMClient` exercised
+against an `httpx.MockTransport` standing in for llama-server's
+OpenAI-compatible API — request shape, guard-before-send (the
+transport sees the downscaled image), refusing over-cap prompts before
+anything is sent, SSE streaming parse (`data:` lines → tokens →
+`[DONE]`), and `VLMNotRunningError` pointing at the Model Manager
+lazy-load contract on connection refusal. **MockVLMClient** (the
+sandbox behavior mock): echoes the prompt topic, honors the
+system-prompt persona marker, deterministic image captions carrying
+the post-guard size + content hash, stream joins to the non-stream
+answer. Full suite green (134/134). `python scripts/test_vlm.py`
+(optionally `--stream`) is the runnable mock-mode demo: meter 0.00 →
+6.05GB on acquire, text + image answers printed, back to 0.00GB after
+`release_all()`.
+
+Deferred to Phase 8 (rows DV-009–DV-013 above): everything needing the
+real GGUFs, the real `llama-server.exe`, and the 16GB card — the
+pinned-build check (>= b5332 with Qwen2.5-VL mmproj support), correct
+real answers for the text and image prompts (`scripts/test_vlm.py` run
+with `OFFLINE_AI_EXECUTION_MODE=real`), peak VRAM < 16GB under the
+guard's defaults, and VRAM returning to baseline after the Model
+Manager stops the server. The launch flags were authored blind from
+llama.cpp documentation per §5 of the sandbox workflow — expect the
+Phase 8 reconciliation pass.

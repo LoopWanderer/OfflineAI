@@ -20,6 +20,10 @@ python-multipart
 pynvml
 psutil
 
+# --- VLM serving via llama.cpp (Task 0.6) ------------------------------
+httpx                   # async client for llama-server's OpenAI-compatible API + /health polling
+pillow                  # memory guard: image downscaling before every VLM request
+
 # --- Shared Knowledge Base (Task 0.9 / 0.10) ---------------------------
 faiss-cpu
 sentence-transformers   # bge-m3 embeddings on CPU (FlagEmbedding is the alternative)
