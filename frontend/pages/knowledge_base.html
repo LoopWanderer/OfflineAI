@@ -1,12 +1,27 @@
 <!DOCTYPE html>
 <!--
-  Knowledge Base -- stub product page.
+  Knowledge Base -- the shared RAG store's management page (Task 0.11,
+  dev_phases/PHASE_0_FOUNDATION.md), built on the Task 0.9/0.10 backend
+  service (backend/knowledge_base/). 01_PROJECT_DESIGN.md §8.5 / §8.6.
 
-  The real page (upload with progress, item list with open/download and
-  delete, Clear Knowledge Base) is built in Task 0.11
-  (dev_phases/PHASE_0_FOUNDATION.md), on top of the Task 0.9/0.10 backend
-  service. This Task 0.2 stub only proves the dashboard tile navigates
-  here.
+  What this page does (all against the live /api/kb/* routes):
+    - Add content by DRAG-AND-DROP onto the dropzone, or via the file
+      picker -- documents (PDF/DOCX/TXT), images, video, and audio
+      (mp3/wav). Each upload POSTs /api/kb/add (which returns immediately
+      with a `queued` record) and then shows a PER-ITEM ingestion progress
+      indicator polled from /api/kb/status/{doc_id} -- so a video visibly
+      advances through keyframe captioning + audio transcription.
+    - A managed list of items showing name, type, size, and status, each
+      with "Open" (new tab via /api/kb/file/{id}) -- labelled "Download"
+      for types the browser can't render (e.g. docx) -- and "Delete".
+    - A "Clear Knowledge Base" button (with a confirm dialog) that empties
+      everything.
+
+  The KB store is ephemeral across restarts (wiped on server start AND
+  stop, backend/knowledge_base/lifecycle.py), so the list is empty after
+  Clear and after a server restart.
+
+  No frameworks, no build step, no CDN links -- every asset is local.
 -->
 <html lang="en">
 <head>
@@ -35,27 +50,73 @@
     </button>
   </header>
 
-  <main class="product-page">
+  <main class="kb-page">
     <a class="back-link" href="/">&larr; Back to dashboard</a>
     <h1>&#x1F4DA; Knowledge Base</h1>
-    <p>The shared document store every text task can ground its answers on. Add, browse, and manage files here.</p>
-    <div class="stub-note">
-      This is a stub page (Task 0.2). The full Knowledge Base UI lands in
-      Task 0.11, on top of the Task 0.9/0.10 backend service -- see
-      <code>dev_phases/PHASE_0_FOUNDATION.md</code>.
+    <p class="kb-intro">
+      The shared document store every text task can ground its answers on.
+      Add documents, images, video, and audio &mdash; each is ingested once
+      (documents parsed, images captioned, video/audio transcribed) and
+      indexed. The store lives only while the server runs and is wiped on
+      restart.
+    </p>
+
+    <!-- Drag-and-drop / file-picker upload. The whole zone is a click
+         target for the hidden <input type="file">, and it also accepts
+         dropped files. -->
+    <div
+      class="kb-dropzone"
+      id="kb-dropzone"
+      role="button"
+      tabindex="0"
+      aria-label="Add files: drag and drop here, or press to browse"
+    >
+      <input
+        type="file"
+        id="kb-file-input"
+        multiple
+        accept=".txt,.pdf,.docx,.png,.jpg,.jpeg,.gif,.webp,.bmp,.mp4,.webm,.mov,.mkv,.avi,.m4v,.mp3,.wav,.m4a,.ogg,.oga,.flac"
+        hidden
+      />
+      <div class="kb-dropzone-icon" aria-hidden="true">&#x2B06;&#xFE0F;</div>
+      <p class="kb-dropzone-text">
+        <strong>Drag &amp; drop</strong> files here, or
+        <span class="kb-dropzone-browse">browse</span>
+      </p>
+      <p class="kb-dropzone-hint">
+        Documents (PDF, DOCX, TXT), images, video, and audio (mp3, wav, &hellip;)
+      </p>
     </div>
+
+    <!-- Transient upload messages (e.g. an unsupported file type 415). -->
+    <div class="kb-message" id="kb-message" role="alert" hidden></div>
+
+    <div class="kb-toolbar">
+      <div class="kb-stats" id="kb-stats">&nbsp;</div>
+      <button type="button" class="kb-clear-btn" id="kb-clear-btn" disabled>
+        Clear Knowledge Base
+      </button>
+    </div>
+
+    <!-- The managed item list (rebuilt from GET /api/kb/list; each row's
+         status cell is updated live from GET /api/kb/status/{doc_id}). -->
+    <div class="kb-list" id="kb-list" aria-live="polite"></div>
+    <p class="kb-empty" id="kb-empty">
+      The Knowledge Base is empty. Add files above to get started.
+    </p>
   </main>
 
   <script src="/js/api.js"></script>
   <script src="/js/resource_meter.js"></script>
   <script src="/js/release_vram.js"></script>
   <script src="/js/session_wipe.js"></script>
+  <script src="/js/kb.js"></script>
   <script>
-    // Task 0.8: leaving this product wipes its ephemeral session (chat
-    // turns, rolling summary, temp uploads) via a pagehide sendBeacon to
-    // POST /api/session/wipe (frontend/js/session_wipe.js). The shared
-    // Knowledge Base store has its own lifecycle (Task 0.9) -- this only
-    // wipes the live session keyed to this product.
+    // Task 0.8: leaving this product wipes its ephemeral session (any temp
+    // uploads / transient state keyed to this product) via a pagehide
+    // sendBeacon to POST /api/session/wipe. The shared Knowledge Base store
+    // has its OWN lifecycle (Task 0.9 -- wiped on server start/stop) and is
+    // untouched by this per-session wipe.
     OfflineAI.wipeOnExit("knowledge_base");
   </script>
 </body>

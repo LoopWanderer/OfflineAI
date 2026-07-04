@@ -402,3 +402,282 @@ a {
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+/* ---------------------------------------------------------------------- */
+/* Knowledge Base page (Task 0.11 -- upload + managed item list + Clear)   */
+/* ---------------------------------------------------------------------- */
+
+.kb-page {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 40px 28px 64px;
+}
+
+.kb-page h1 {
+  margin: 0 0 12px;
+}
+
+.kb-intro {
+  margin: 0 0 24px;
+  color: var(--text-muted);
+  font-size: 0.92rem;
+}
+
+/* Drag-and-drop / file-picker zone. */
+.kb-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 32px 24px;
+  background: var(--bg-elevated);
+  border: 2px dashed var(--border);
+  border-radius: var(--radius);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.kb-dropzone:hover,
+.kb-dropzone:focus-visible {
+  border-color: var(--accent);
+  background: var(--bg-tile-hover);
+  outline: none;
+}
+
+/* Applied by kb.js while a file is dragged over the zone. */
+.kb-dropzone.kb-dropzone-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.kb-dropzone-icon {
+  font-size: 1.8rem;
+  line-height: 1;
+}
+
+.kb-dropzone-text {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.kb-dropzone-browse {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.kb-dropzone-hint {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+/* Transient upload messages (e.g. unsupported type). */
+.kb-message {
+  margin-top: 16px;
+  padding: 12px 16px;
+  border-radius: 8px;
+  font-size: 0.85rem;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  color: var(--text);
+}
+
+.kb-message.kb-message-error {
+  background: rgba(224, 76, 76, 0.15);
+  border-color: #e04c4c;
+  color: #f0b4b4;
+}
+
+/* Toolbar: item count + Clear button. */
+.kb-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap);
+  margin: 28px 0 12px;
+}
+
+.kb-stats {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.kb-clear-btn {
+  flex-shrink: 0;
+  background: rgba(224, 76, 76, 0.12);
+  color: #e04c4c;
+  border: 1px solid #e04c4c;
+  border-radius: 8px;
+  padding: 8px 16px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.kb-clear-btn:hover:not(:disabled) {
+  background: rgba(224, 76, 76, 0.24);
+}
+
+.kb-clear-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* The managed item list. */
+.kb-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kb-empty {
+  padding: 32px 8px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.kb-item {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  padding: 14px 18px;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.kb-item-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.kb-item-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.kb-item-icon {
+  flex-shrink: 0;
+}
+
+.kb-item-name-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-item-meta {
+  margin-top: 3px;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+/* Status cell: a progress bar while ingesting, a badge when settled. */
+.kb-item-status {
+  flex: 0 0 210px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.kb-progress {
+  height: 6px;
+  background: var(--meter-track);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.kb-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--meter-fill);
+  border-radius: 999px;
+  transition: width 0.3s ease;
+}
+
+.kb-status-label {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kb-badge {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  width: fit-content;
+}
+
+.kb-badge-complete {
+  background: rgba(61, 199, 129, 0.16);
+  color: #3dc781;
+  border: 1px solid rgba(61, 199, 129, 0.5);
+}
+
+.kb-badge-error {
+  background: rgba(224, 76, 76, 0.16);
+  color: #e04c4c;
+  border: 1px solid rgba(224, 76, 76, 0.5);
+  cursor: help;
+}
+
+.kb-item-actions {
+  flex-shrink: 0;
+  display: flex;
+  gap: 8px;
+}
+
+.kb-btn {
+  display: inline-block;
+  padding: 6px 14px;
+  border-radius: 8px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.kb-btn-open {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.kb-btn-open:hover {
+  background: rgba(91, 140, 255, 0.28);
+}
+
+.kb-btn-delete:hover {
+  border-color: #e04c4c;
+  color: #e04c4c;
+  background: rgba(224, 76, 76, 0.14);
+}
+
+/* Narrow screens: let the item wrap into two rows so nothing overflows. */
+@media (max-width: 620px) {
+  .kb-item {
+    flex-wrap: wrap;
+  }
+  .kb-item-status {
+    flex-basis: 100%;
+    order: 3;
+  }
+  .kb-item-actions {
+    order: 2;
+  }
+}
