@@ -11,9 +11,10 @@ How each model is *served* (01_PROJECT_DESIGN.md "How models are served"):
 
 - ``llama_server`` -- the VLM brain, an external llama.cpp
   ``llama-server.exe`` subprocess. Unloading means stopping that process
-  (gracefully, with a hard-kill fallback). Real subprocess management is
-  Task 0.6 (`backend/vlm.py`); this module defines the
-  `LlamaServerBackend` protocol it must implement.
+  (gracefully, with a hard-kill fallback). This module defines the
+  `LlamaServerBackend` protocol; the real implementation is Task 0.6's
+  `backend/vlm.py` `LlamaServerManager` (wired in via
+  `_default_llama_backend()` when `component_mode("vlm") == "real"`).
 - ``comfyui`` -- image/video models run inside ComfyUI (workflow engine).
   Unloading means calling its free-memory API. Real HTTP integration is a
   Phase 2 task; this module defines the `ComfyUIBackend` protocol.
@@ -192,32 +193,6 @@ class MockComfyUIBackend:
 # ---------------------------------------------------------------------------
 
 
-class LlamaServerProcessBackend:
-    """REAL llama.cpp subprocess management -- implemented in Task 0.6
-    (`backend/vlm.py` LlamaServerManager, which will satisfy the
-    `LlamaServerBackend` protocol and be registered on the manager).
-    Present now so `component_mode("vlm") == "real"` fails loudly instead
-    of silently mock-loading on the production machine."""
-
-    def start(self, spec: ModelSpec) -> None:
-        raise NotImplementedError(
-            "Real llama-server integration lands in Task 0.6 (backend/vlm.py)"
-        )
-
-    def stop(self, timeout_s: float) -> None:
-        raise NotImplementedError(
-            "Real llama-server integration lands in Task 0.6 (backend/vlm.py)"
-        )
-
-    def kill(self) -> None:
-        raise NotImplementedError(
-            "Real llama-server integration lands in Task 0.6 (backend/vlm.py)"
-        )
-
-    def is_running(self) -> bool:
-        return False  # nothing to stop before Task 0.6 exists
-
-
 class ComfyUIHttpBackend:
     """REAL ComfyUI free-memory/API integration -- implemented in Phase 2
     (the ComfyUI driver task). Same fail-loudly rationale as above."""
@@ -238,7 +213,12 @@ class ComfyUIHttpBackend:
 
 def _default_llama_backend() -> LlamaServerBackend:
     if config.component_mode("vlm") == "real":
-        return LlamaServerProcessBackend()
+        # Imported lazily: backend.vlm imports this module for the
+        # protocol's BackendStopTimeout, so a top-level import here would
+        # be circular. Task 0.6's LlamaServerManager IS the real backend.
+        from backend import vlm
+
+        return vlm.get_server_manager()
     return MockLlamaServerBackend()
 
 

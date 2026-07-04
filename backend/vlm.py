@@ -1,9 +1,889 @@
-"""vlm.py -- placeholder.
+"""vlm.py -- the VLM brain: llama.cpp serving, async client, memory guard (Task 0.6).
 
-Qwen2.5-VL load/serve via llama.cpp (GGUF + mmproj); the memory guard; SSE token streaming.
+Three pieces (01_PROJECT_DESIGN.md "Why a vision LLM is the single text
+brain" / "Backend (in detail) -> Serves the VLM brain / VLM memory guard"):
 
-See `01_PROJECT_DESIGN.md` "Backend (in detail)" for the full spec.
-Feature logic lands in Task 0.6 / 0.7 (`dev_phases/PHASE_0_FOUNDATION.md`).
-This file is a Task 0.1 repository-skeleton placeholder only -- no routes,
-no model calls.
+1. **LlamaServerManager** -- starts `engines/llama_cpp/llama-server.exe`
+   with the Qwen2.5-VL-7B-Instruct Q4_K_M backbone GGUF plus its
+   mmproj-f16 vision file (both from `models_gguf/`), on a localhost
+   port from config, polls `/health` until ready, and stops it cleanly.
+   It satisfies the `LlamaServerBackend` protocol from
+   `backend/model_manager.py`, so lazy-load, idle-unload, and the
+   Release VRAM button all drive the real subprocess through the Model
+   Manager -- nothing else may start or stop it.
+
+2. **VLMClient / MockVLMClient** -- an async client for llama-server's
+   OpenAI-compatible `/v1/chat/completions` API. Text-only and
+   multimodal (base64 `data:` image URLs) messages, streaming and
+   non-streaming. `get_client()` picks the implementation from
+   `config.component_mode("vlm")`; the mock streams a
+   canned-but-parameterized reply (echoes the prompt topic, honors the
+   system-prompt persona marker, returns a deterministic caption for
+   images) so chat plumbing is fully testable in the sandbox.
+
+3. **The memory guard** -- `apply_memory_guard()` runs before EVERY
+   request, in mock and real mode alike (it is pure Python): caps
+   images per prompt (`config.VLM_MAX_IMAGES_PER_PROMPT`, default 4),
+   downscales every image to a max long edge
+   (`config.VLM_IMAGE_MAX_LONG_EDGE`, default 1024 px), and
+   `extract_video_frames()` represents a video as at most
+   `config.VLM_MAX_VIDEO_FRAMES` (default 8) evenly-spaced frames.
+   Defaults are conservative for the 16GB production card -- the sizing
+   math lives with the constants in `backend/config.py` section 5.
+
+Model files are NEVER downloaded here. This machine may be offline by
+design; if the GGUFs or the engine are missing, a clear
+`VLMFilesMissingError` names the exact paths and points at
+`scripts/download_all.py` (run on the dev machine, Task 0.12).
+
+Windows note: production runs `llama-server.exe` on Windows, where
+`Popen.terminate()` == `TerminateProcess` (no gentle signal exists).
+"Graceful" stop therefore means terminate-then-wait; the Model Manager
+already falls back to `kill()` if the wait times out.
 """
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import copy
+import hashlib
+import io
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import (
+    Any,
+    AsyncIterator,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Protocol,
+    Sequence,
+    Tuple,
+)
+
+import httpx
+
+from backend import config
+from backend.config import ModelSpec
+from backend.model_manager import BackendStopTimeout
+
+log = logging.getLogger("offline_ai.vlm")
+
+# =============================================================================
+# llama.cpp BUILD REQUIREMENT (PINNED) -- read before installing the engine
+# =============================================================================
+# The llama.cpp release unpacked into engines/llama_cpp/ MUST support
+# Qwen2.5-VL vision in `llama-server` via mmproj/libmtmd. Concretely it
+# needs BOTH of:
+#   - llama-server multimodal/vision support via libmtmd
+#     (ggml-org/llama.cpp PR #12898, "server : vision support via
+#     libmtmd", merged 2025-05-09 -- first shipped in release b5332), and
+#   - Qwen2.5-VL model support in the mtmd/clip stack
+#     (ggml-org/llama.cpp PR #12402, "llava: Add Qwen2.5VL support").
+# => Minimum release: **b5332 (2025-05-09)**; any newer release works and
+#    is preferred. Ship the Windows CUDA build (e.g.
+#    llama-<tag>-bin-win-cuda-cu12.x-x64.zip + cudart zip) per Task 0.12.
+# Sanity check on the machine:  llama-server.exe --version
+LLAMA_CPP_MIN_BUILD = "b5332"
+
+# One llama-server flag set, built in LlamaServerManager.build_command():
+#   -m <backbone.gguf> --mmproj <mmproj-f16.gguf>   the two-file VLM
+#   --host/--port                                   localhost, from config
+#   --ctx-size / --n-gpu-layers                     sizing, from config
+#   --parallel 1                                    single-user app
+#   --no-webui                                      FastAPI is the only UI
+
+
+# -----------------------------------------------------------------------------
+# Errors
+# -----------------------------------------------------------------------------
+
+
+class VLMError(RuntimeError):
+    """Base class for everything raised by this module."""
+
+
+class VLMFilesMissingError(VLMError, FileNotFoundError):
+    """Engine binary or model file(s) absent. Never triggers a download."""
+
+
+class VLMServerStartupError(VLMError):
+    """llama-server exited or failed to become ready within the timeout."""
+
+
+class VLMNotRunningError(VLMError):
+    """A chat request was made but llama-server is not reachable --
+    the caller skipped the Model Manager lazy-load."""
+
+
+class MemoryGuardError(VLMError, ValueError):
+    """A request violates the memory guard and was refused."""
+
+
+class TooManyImagesError(MemoryGuardError):
+    """More images in one prompt than the guard allows."""
+
+
+# -----------------------------------------------------------------------------
+# The memory guard (pure Python -- runs for real in mock mode)
+# -----------------------------------------------------------------------------
+
+_DATA_URL_RE = re.compile(r"^data:(?P<mime>image/[a-zA-Z0-9.+-]+);base64,(?P<b64>.*)$", re.S)
+
+
+def image_bytes_to_data_url(data: bytes, mime: str) -> str:
+    """Encode raw image bytes as the base64 `data:` URL the OpenAI
+    multimodal message format expects (the only image form that works
+    offline -- llama-server must never be asked to fetch a URL)."""
+    return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+
+
+def data_url_to_image_bytes(url: str) -> Tuple[bytes, str]:
+    """Decode a base64 image `data:` URL back to `(bytes, mime)`."""
+    match = _DATA_URL_RE.match(url)
+    if match is None:
+        raise MemoryGuardError(
+            "image_url is not a base64 image data: URL -- this app runs "
+            "offline, so images must be embedded as "
+            "'data:image/<type>;base64,...' (remote http(s) URLs and bare "
+            "file paths cannot be fetched by llama-server)"
+        )
+    try:
+        return base64.b64decode(match.group("b64")), match.group("mime")
+    except (binascii.Error, ValueError) as exc:
+        raise MemoryGuardError(f"image data: URL holds invalid base64: {exc}") from exc
+
+
+def image_file_to_data_url(path: os.PathLike | str) -> str:
+    """Read a local image file into a data: URL (helper for feature
+    handlers and scripts/test_vlm.py). The guard downscales later --
+    this only loads bytes and sniffs the mime from the pixels."""
+    p = Path(path)
+    if not p.is_file():
+        raise VLMFilesMissingError(f"image file not found: {p}")
+    data = p.read_bytes()
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as img:
+        fmt = (img.format or "PNG").lower()
+    mime = "image/jpeg" if fmt in ("jpeg", "jpg") else f"image/{fmt}"
+    return image_bytes_to_data_url(data, mime)
+
+
+def downscale_image_bytes(
+    data: bytes, max_long_edge: Optional[int] = None
+) -> Tuple[bytes, str]:
+    """Downscale an image so its long edge is <= `max_long_edge`
+    (default `config.VLM_IMAGE_MAX_LONG_EDGE`), preserving aspect ratio.
+
+    Images already within the limit pass through byte-identical (the
+    guard is transparent when nothing needs guarding). Downscaled
+    output is JPEG quality 90 for opaque images, PNG when transparency
+    must survive. Never upscales.
+    """
+    limit = config.VLM_IMAGE_MAX_LONG_EDGE if max_long_edge is None else int(max_long_edge)
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as img:
+        width, height = img.size
+        fmt = (img.format or "PNG").lower()
+        if max(width, height) <= limit:
+            mime = "image/jpeg" if fmt in ("jpeg", "jpg") else f"image/{fmt}"
+            return data, mime
+        img.thumbnail((limit, limit), Image.LANCZOS)
+        has_alpha = img.mode in ("RGBA", "LA") or (
+            img.mode == "P" and "transparency" in img.info
+        )
+        out = io.BytesIO()
+        if has_alpha:
+            img.convert("RGBA").save(out, format="PNG")
+            mime = "image/png"
+        else:
+            img.convert("RGB").save(out, format="JPEG", quality=90)
+            mime = "image/jpeg"
+        log.info(
+            "memory guard: downscaled image %dx%d -> %dx%d (max long edge %d)",
+            width, height, img.size[0], img.size[1], limit,
+        )
+        return out.getvalue(), mime
+
+
+def apply_memory_guard(
+    messages: Sequence[dict],
+    *,
+    max_images: Optional[int] = None,
+    max_long_edge: Optional[int] = None,
+) -> List[dict]:
+    """The VLM memory guard -- applied before EVERY request.
+
+    Walks OpenAI-format chat `messages` and (1) counts every image part
+    across the whole prompt, refusing with `TooManyImagesError` past
+    `max_images` (default `config.VLM_MAX_IMAGES_PER_PROMPT`); (2)
+    downscales each image to `max_long_edge`; (3) refuses non-data:
+    image URLs (offline machine). Returns a guarded copy -- the caller's
+    messages are never mutated.
+
+    Callers sending video keyframes (already capped at
+    `config.VLM_MAX_VIDEO_FRAMES` by `extract_video_frames()`) pass
+    `max_images=config.VLM_MAX_VIDEO_FRAMES`, since a video prompt
+    legitimately carries more image parts than a user-image prompt.
+    """
+    limit = config.VLM_MAX_IMAGES_PER_PROMPT if max_images is None else int(max_images)
+    guarded = copy.deepcopy(list(messages))
+    image_count = 0
+    for message in guarded:
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue  # plain-string content: text only, nothing to guard
+        for part in content:
+            if not isinstance(part, dict) or part.get("type") != "image_url":
+                continue
+            image_count += 1
+            if image_count > limit:
+                raise TooManyImagesError(
+                    f"memory guard: prompt has more than {limit} image(s) -- "
+                    f"the 16GB VRAM budget caps images per prompt at {limit} "
+                    f"(config.VLM_MAX_IMAGES_PER_PROMPT / "
+                    f"config.VLM_MAX_VIDEO_FRAMES for video). Remove some "
+                    f"images and retry."
+                )
+            url_holder = part.get("image_url")
+            if not isinstance(url_holder, dict) or "url" not in url_holder:
+                raise MemoryGuardError(
+                    "malformed image part: expected "
+                    "{'type': 'image_url', 'image_url': {'url': 'data:...'}}"
+                )
+            data, _ = data_url_to_image_bytes(url_holder["url"])
+            small, mime = downscale_image_bytes(data, max_long_edge=max_long_edge)
+            url_holder["url"] = image_bytes_to_data_url(small, mime)
+    return guarded
+
+
+def evenly_spaced_indices(total: int, max_count: int) -> List[int]:
+    """Pick <= `max_count` evenly-spaced indices out of `range(total)`,
+    always including the first and last when sampling (a video's opening
+    and closing frames anchor what it is about)."""
+    if total <= 0 or max_count <= 0:
+        return []
+    if total <= max_count:
+        return list(range(total))
+    step = (total - 1) / (max_count - 1) if max_count > 1 else 0.0
+    return sorted({round(i * step) for i in range(max_count)})
+
+
+def extract_video_frames(
+    path: os.PathLike | str,
+    max_frames: Optional[int] = None,
+    max_long_edge: Optional[int] = None,
+) -> List[str]:
+    """Represent a video as at most `max_frames` (default
+    `config.VLM_MAX_VIDEO_FRAMES`) evenly-spaced frames, each already
+    downscaled to the guard's long edge, returned as image data: URLs
+    ready to drop into multimodal messages.
+
+    Uses OpenCV when importable, else the ffmpeg/ffprobe CLI when on
+    PATH; raises a clear `VLMError` when neither exists (full keyframe
+    ingestion tooling is Task 0.10 -- this is the guard-side cap).
+    """
+    video = Path(path)
+    if not video.is_file():
+        raise VLMFilesMissingError(f"video file not found: {video}")
+    limit = config.VLM_MAX_VIDEO_FRAMES if max_frames is None else int(max_frames)
+
+    try:
+        import cv2  # noqa: F401  (optional until Task 0.10)
+    except ImportError:
+        cv2 = None
+
+    if cv2 is not None:
+        return _extract_frames_cv2(cv2, video, limit, max_long_edge)
+    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+        return _extract_frames_ffmpeg(video, limit, max_long_edge)
+    raise VLMError(
+        "video frame extraction needs OpenCV (cv2) or ffmpeg+ffprobe on "
+        "PATH; neither is available. Install one (Task 0.10 ships opencv "
+        "for Knowledge-Base ingestion) -- no download is attempted here."
+    )
+
+
+def _extract_frames_cv2(cv2, video: Path, limit: int, max_long_edge) -> List[str]:
+    capture = cv2.VideoCapture(str(video))
+    try:
+        total = int(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        if total <= 0:
+            raise VLMError(f"could not read frame count from video: {video}")
+        frames: List[str] = []
+        for index in evenly_spaced_indices(total, limit):
+            capture.set(cv2.CAP_PROP_POS_FRAMES, index)
+            ok, frame = capture.read()
+            if not ok:
+                continue
+            ok, encoded = cv2.imencode(".png", frame)
+            if not ok:
+                continue
+            small, mime = downscale_image_bytes(
+                encoded.tobytes(), max_long_edge=max_long_edge
+            )
+            frames.append(image_bytes_to_data_url(small, mime))
+    finally:
+        capture.release()
+    if not frames:
+        raise VLMError(f"no frames could be decoded from video: {video}")
+    log.info("memory guard: video '%s' -> %d frame(s) (cap %d)",
+             video.name, len(frames), limit)
+    return frames
+
+
+def _extract_frames_ffmpeg(video: Path, limit: int, max_long_edge) -> List[str]:
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "default=noprint_wrappers=1:nokey=1", str(video)],
+        capture_output=True, text=True,
+    )
+    try:
+        duration = float(probe.stdout.strip())
+    except ValueError as exc:
+        raise VLMError(
+            f"ffprobe could not read the duration of {video}: "
+            f"{probe.stderr.strip()}"
+        ) from exc
+    # Sample midpoints of `limit` equal slices so timestamps stay inside
+    # the clip even for very short videos.
+    timestamps = [duration * (i + 0.5) / limit for i in range(limit)]
+    frames: List[str] = []
+    with tempfile.TemporaryDirectory(prefix="offline_ai_frames_") as tmp:
+        for i, ts in enumerate(timestamps):
+            out = Path(tmp) / f"frame_{i:03d}.png"
+            result = subprocess.run(
+                ["ffmpeg", "-v", "error", "-ss", f"{ts:.3f}", "-i", str(video),
+                 "-frames:v", "1", "-y", str(out)],
+                capture_output=True, text=True,
+            )
+            if result.returncode != 0 or not out.is_file():
+                continue
+            small, mime = downscale_image_bytes(
+                out.read_bytes(), max_long_edge=max_long_edge
+            )
+            frames.append(image_bytes_to_data_url(small, mime))
+    if not frames:
+        raise VLMError(f"ffmpeg extracted no frames from video: {video}")
+    log.info("memory guard: video '%s' -> %d frame(s) (cap %d)",
+             video.name, len(frames), limit)
+    return frames
+
+
+# -----------------------------------------------------------------------------
+# Message helpers (used by feature handlers, scripts, tests)
+# -----------------------------------------------------------------------------
+
+
+def make_text_message(role: str, text: str) -> dict:
+    """A plain text chat message in the OpenAI format."""
+    return {"role": role, "content": text}
+
+
+def make_image_message(text: str, *image_data_urls: str, role: str = "user") -> dict:
+    """A multimodal chat message: one text part + N image parts."""
+    content: List[dict] = [{"type": "text", "text": text}]
+    content.extend(
+        {"type": "image_url", "image_url": {"url": url}} for url in image_data_urls
+    )
+    return {"role": role, "content": content}
+
+
+# -----------------------------------------------------------------------------
+# LlamaServerManager -- the real `llama_server` backend for the Model Manager
+# -----------------------------------------------------------------------------
+
+
+class LlamaServerManager:
+    """Owns the llama-server subprocess. Satisfies the
+    `model_manager.LlamaServerBackend` protocol (start/stop/kill/
+    is_running), so the Model Manager's lazy-load, idle-unload, and
+    release-all are the only lifecycle drivers.
+
+    `popen_factory`, `health_check`, `sleep`, and `clock` are injectable
+    so the pytest suite exercises startup/readiness/stop logic without a
+    real binary (dev_phases/01_SANDBOX_WORKFLOW.md).
+    """
+
+    def __init__(
+        self,
+        *,
+        exe: Optional[Path] = None,
+        backbone: Optional[Path] = None,
+        mmproj: Optional[Path] = None,
+        host: Optional[str] = None,
+        port: Optional[int] = None,
+        ctx_size: Optional[int] = None,
+        gpu_layers: Optional[int] = None,
+        startup_timeout_s: Optional[float] = None,
+        log_path: Optional[Path] = None,
+        popen_factory: Optional[Callable[..., Any]] = None,
+        health_check: Optional[Callable[[str], bool]] = None,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.exe = Path(exe) if exe is not None else config.LLAMA_SERVER_EXE
+        self.backbone = Path(backbone) if backbone is not None else config.VLM_BACKBONE_PATH
+        self.mmproj = Path(mmproj) if mmproj is not None else config.VLM_MMPROJ_PATH
+        # Explicit constructor paths (tests, experiments) beat the
+        # MODEL_TABLE spec's files in _resolve_model_files().
+        self._explicit_model_paths = backbone is not None or mmproj is not None
+        self.host = host if host is not None else config.VLM_HOST
+        self.port = port if port is not None else config.VLM_PORT
+        self.ctx_size = ctx_size if ctx_size is not None else config.VLM_CTX_SIZE
+        self.gpu_layers = gpu_layers if gpu_layers is not None else config.VLM_GPU_LAYERS
+        self.startup_timeout_s = (
+            startup_timeout_s if startup_timeout_s is not None
+            else config.VLM_STARTUP_TIMEOUT_S
+        )
+        self.log_path = Path(log_path) if log_path is not None else config.LLAMA_SERVER_LOG
+        self._popen = popen_factory if popen_factory is not None else subprocess.Popen
+        self._health_check = (
+            health_check if health_check is not None else _http_health_check
+        )
+        self._sleep = sleep
+        self._clock = clock
+        self._lock = threading.RLock()
+        self._process: Optional[Any] = None
+        self._log_file: Optional[Any] = None
+
+    @property
+    def base_url(self) -> str:
+        return f"http://{self.host}:{self.port}"
+
+    # -- file checks (never download) -----------------------------------------
+
+    def _resolve_model_files(self, spec: Optional[ModelSpec]) -> Tuple[Path, Path]:
+        """The two GGUF paths: explicit constructor paths win (tests),
+        else the MODEL_TABLE spec's `files` (backbone first, mmproj
+        second, both in models_gguf/), else the config defaults."""
+        if not self._explicit_model_paths and spec is not None and len(spec.files) >= 2:
+            return (
+                config.MODELS_GGUF_DIR / spec.files[0],
+                config.MODELS_GGUF_DIR / spec.files[1],
+            )
+        return self.backbone, self.mmproj
+
+    def ensure_files(self, spec: Optional[ModelSpec] = None) -> Tuple[Path, Path]:
+        """Fail loudly (and helpfully) if the engine or either model file
+        is absent. This is the ONLY reaction to missing files -- the
+        production machine may be offline, so nothing is ever fetched."""
+        backbone, mmproj = self._resolve_model_files(spec)
+        missing = [p for p in (self.exe, backbone, mmproj) if not p.is_file()]
+        if missing:
+            lines = "\n".join(f"  - {p}" for p in missing)
+            raise VLMFilesMissingError(
+                f"cannot start the VLM -- required file(s) missing:\n{lines}\n"
+                f"No download will be attempted (this machine may be "
+                f"offline). Run scripts/download_all.py on the DEV machine "
+                f"(Task 0.12) and copy models_gguf/ + engines/llama_cpp/ "
+                f"over per docs/INSTALL_OFFLINE.md. The llama.cpp release "
+                f"must be >= {LLAMA_CPP_MIN_BUILD} (Qwen2.5-VL vision via "
+                f"mmproj/libmtmd)."
+            )
+        return backbone, mmproj
+
+    # -- command line ----------------------------------------------------------
+
+    def build_command(self, spec: Optional[ModelSpec] = None) -> List[str]:
+        backbone, mmproj = self._resolve_model_files(spec)
+        return [
+            str(self.exe),
+            "-m", str(backbone),
+            "--mmproj", str(mmproj),
+            "--host", self.host,
+            "--port", str(self.port),
+            "--ctx-size", str(self.ctx_size),
+            "--n-gpu-layers", str(self.gpu_layers),
+            "--parallel", "1",
+            "--no-webui",
+        ]
+
+    # -- LlamaServerBackend protocol -------------------------------------------
+
+    def start(self, spec: Optional[ModelSpec] = None) -> None:
+        """Spawn llama-server and block until `/health` reports ready
+        (or raise `VLMServerStartupError`). Idempotent while running."""
+        with self._lock:
+            if self.is_running():
+                log.info("llama-server already running on %s -- reusing", self.base_url)
+                return
+            self.ensure_files(spec)
+            command = self.build_command(spec)
+            log.info("starting llama-server: %s", " ".join(command))
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            self._log_file = open(self.log_path, "ab")
+            popen_kwargs: Dict[str, Any] = dict(
+                stdin=subprocess.DEVNULL,
+                stdout=self._log_file,
+                stderr=subprocess.STDOUT,
+            )
+            if os.name == "nt":
+                # No console window on the production Windows box.
+                popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            try:
+                self._process = self._popen(command, **popen_kwargs)
+            except OSError as exc:
+                self._close_log()
+                raise VLMServerStartupError(
+                    f"failed to spawn llama-server ({self.exe}): {exc}"
+                ) from exc
+            try:
+                self._wait_ready()
+            except VLMServerStartupError:
+                self.kill()
+                raise
+            log.info("llama-server ready on %s", self.base_url)
+
+    def _wait_ready(self) -> None:
+        deadline = self._clock() + self.startup_timeout_s
+        while True:
+            exit_code = self._process.poll()
+            if exit_code is not None:
+                raise VLMServerStartupError(
+                    f"llama-server exited with code {exit_code} during "
+                    f"startup. Last log lines ({self.log_path}):\n"
+                    f"{self._log_tail()}"
+                )
+            if self._health_check(self.base_url):
+                return
+            if self._clock() >= deadline:
+                raise VLMServerStartupError(
+                    f"llama-server did not become ready within "
+                    f"{self.startup_timeout_s:.0f}s (model load off disk can "
+                    f"be slow -- raise OFFLINE_AI_VLM_STARTUP_TIMEOUT_S if "
+                    f"the machine is just slow). Last log lines "
+                    f"({self.log_path}):\n{self._log_tail()}"
+                )
+            self._sleep(0.5)
+
+    def stop(self, timeout_s: float) -> None:
+        """Graceful stop: terminate then wait. Raises `BackendStopTimeout`
+        if the process outlives `timeout_s` -- the Model Manager then
+        calls `kill()` (its documented fallback path)."""
+        with self._lock:
+            if self._process is None:
+                return
+            log.info("stopping llama-server (pid %s)", getattr(self._process, "pid", "?"))
+            self._process.terminate()
+            try:
+                self._process.wait(timeout=timeout_s)
+            except subprocess.TimeoutExpired as exc:
+                raise BackendStopTimeout(
+                    f"llama-server still alive {timeout_s:.0f}s after "
+                    f"terminate()"
+                ) from exc
+            self._process = None
+            self._close_log()
+            log.info("llama-server stopped")
+
+    def kill(self) -> None:
+        """Hard-kill. Safe to call at any time, even with nothing running."""
+        with self._lock:
+            if self._process is None:
+                self._close_log()
+                return
+            log.warning("hard-killing llama-server (pid %s)",
+                        getattr(self._process, "pid", "?"))
+            try:
+                self._process.kill()
+                self._process.wait(timeout=5)
+            except Exception:
+                log.exception("llama-server hard kill failed")
+            self._process = None
+            self._close_log()
+
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._process is not None and self._process.poll() is None
+
+    def _close_log(self) -> None:
+        if self._log_file is not None:
+            try:
+                self._log_file.close()
+            except Exception:
+                pass
+            self._log_file = None
+
+    def _log_tail(self, lines: int = 20) -> str:
+        try:
+            text = self.log_path.read_text(errors="replace")
+        except OSError:
+            return "(no log file)"
+        return "\n".join(text.splitlines()[-lines:]) or "(log empty)"
+
+
+def _http_health_check(base_url: str) -> bool:
+    """llama-server readiness: GET /health -> 200 when the model is
+    loaded (503 while loading)."""
+    try:
+        return httpx.get(f"{base_url}/health", timeout=2.0).status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+# -----------------------------------------------------------------------------
+# The async chat client (OpenAI-compatible /v1/chat/completions)
+# -----------------------------------------------------------------------------
+
+
+class ChatClient(Protocol):
+    """What every feature handler codes against; `get_client()` returns
+    the mock or the real one. The memory guard runs inside BOTH."""
+
+    async def chat(
+        self,
+        messages: Sequence[dict],
+        *,
+        max_tokens: int = 1024,
+        temperature: float = 0.7,
+        max_images: Optional[int] = None,
+    ) -> str: ...
+
+    def chat_stream(
+        self,
+        messages: Sequence[dict],
+        *,
+        max_tokens: int = 1024,
+        temperature: float = 0.7,
+        max_images: Optional[int] = None,
+    ) -> AsyncIterator[str]: ...
+
+
+class VLMClient:
+    """REAL async client for the llama-server OpenAI-compatible API.
+
+    `transport` is injectable (httpx.MockTransport) so request building,
+    guard application, and SSE parsing are pytest-verifiable without a
+    server; on hardware it is None and httpx talks to localhost.
+    """
+
+    def __init__(
+        self,
+        base_url: Optional[str] = None,
+        *,
+        request_timeout_s: Optional[float] = None,
+        transport: Optional[httpx.AsyncBaseTransport] = None,
+    ) -> None:
+        self.base_url = base_url if base_url is not None else config.VLM_BASE_URL
+        timeout = (
+            request_timeout_s if request_timeout_s is not None
+            else config.VLM_REQUEST_TIMEOUT_S
+        )
+        # Generation dominates; connect fast-fails so a skipped lazy-load
+        # surfaces as VLMNotRunningError, not a long hang.
+        self._timeout = httpx.Timeout(timeout, connect=5.0)
+        self._transport = transport
+
+    def _client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(timeout=self._timeout, transport=self._transport)
+
+    def _payload(
+        self,
+        messages: Sequence[dict],
+        *,
+        stream: bool,
+        max_tokens: int,
+        temperature: float,
+        max_images: Optional[int],
+    ) -> dict:
+        guarded = apply_memory_guard(messages, max_images=max_images)
+        return {
+            # llama-server serves exactly one model; the name is informational.
+            "model": "qwen2.5-vl-7b-instruct",
+            "messages": guarded,
+            "stream": stream,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        }
+
+    async def chat(
+        self,
+        messages: Sequence[dict],
+        *,
+        max_tokens: int = 1024,
+        temperature: float = 0.7,
+        max_images: Optional[int] = None,
+    ) -> str:
+        payload = self._payload(
+            messages, stream=False, max_tokens=max_tokens,
+            temperature=temperature, max_images=max_images,
+        )
+        try:
+            async with self._client() as client:
+                response = await client.post(
+                    f"{self.base_url}/v1/chat/completions", json=payload
+                )
+                response.raise_for_status()
+                body = response.json()
+        except httpx.ConnectError as exc:
+            raise self._not_running(exc) from exc
+        return body["choices"][0]["message"]["content"]
+
+    async def chat_stream(
+        self,
+        messages: Sequence[dict],
+        *,
+        max_tokens: int = 1024,
+        temperature: float = 0.7,
+        max_images: Optional[int] = None,
+    ) -> AsyncIterator[str]:
+        """Yield reply tokens as llama-server produces them (SSE `data:`
+        lines, `data: [DONE]` terminator)."""
+        payload = self._payload(
+            messages, stream=True, max_tokens=max_tokens,
+            temperature=temperature, max_images=max_images,
+        )
+        try:
+            async with self._client() as client:
+                async with client.stream(
+                    "POST", f"{self.base_url}/v1/chat/completions", json=payload
+                ) as response:
+                    response.raise_for_status()
+                    async for line in response.aiter_lines():
+                        if not line.startswith("data: "):
+                            continue
+                        data = line[len("data: "):].strip()
+                        if data == "[DONE]":
+                            return
+                        chunk = json.loads(data)
+                        delta = chunk["choices"][0].get("delta", {})
+                        token = delta.get("content")
+                        if token:
+                            yield token
+        except httpx.ConnectError as exc:
+            raise self._not_running(exc) from exc
+
+    def _not_running(self, exc: Exception) -> VLMNotRunningError:
+        return VLMNotRunningError(
+            f"llama-server is not reachable at {self.base_url} ({exc}). "
+            f"The VLM lazy-loads through the Model Manager -- feature "
+            f"handlers must call manager.acquire(product_id, ['vlm']) "
+            f"before chatting."
+        )
+
+
+class MockVLMClient:
+    """Sandbox stand-in (dev_phases/01_SANDBOX_WORKFLOW.md sec 2): no
+    subprocess, no HTTP. Streams a canned-but-parameterized reply that
+    echoes the prompt topic and honors the system-prompt persona marker;
+    returns a deterministic fake caption for images (size + content
+    hash, both computed AFTER the guard ran, so tests can assert the
+    downscale really happened). The memory guard is the real one."""
+
+    def __init__(self) -> None:
+        self.calls: List[dict] = []
+        self.last_guarded_messages: Optional[List[dict]] = None
+
+    def _reply(self, messages: Sequence[dict], max_images: Optional[int]) -> str:
+        guarded = apply_memory_guard(messages, max_images=max_images)
+        self.last_guarded_messages = guarded
+        self.calls.append({"messages": guarded})
+
+        system_text = ""
+        user_text = ""
+        images: List[Tuple[int, int, str]] = []  # (w, h, sha8) per image
+        from PIL import Image
+
+        for message in guarded:
+            content = message.get("content")
+            if message.get("role") == "system" and isinstance(content, str):
+                system_text = content
+            elif isinstance(content, str):
+                user_text = content
+            elif isinstance(content, list):
+                for part in content:
+                    if part.get("type") == "text":
+                        user_text = part["text"]
+                    elif part.get("type") == "image_url":
+                        data, _ = data_url_to_image_bytes(part["image_url"]["url"])
+                        with Image.open(io.BytesIO(data)) as img:
+                            width, height = img.size
+                        digest = hashlib.sha256(data).hexdigest()[:8]
+                        images.append((width, height, digest))
+
+        persona = f" (persona: {system_text[:48]})" if system_text else ""
+        if images:
+            described = "; ".join(
+                f"image {i + 1} is {w}x{h}px (sha256:{d})"
+                for i, (w, h, d) in enumerate(images)
+            )
+            return (
+                f"[mock vlm]{persona} I received {len(images)} image(s) -- "
+                f"{described} -- in reply to: '{user_text[:80]}'. This is a "
+                f"deterministic sandbox caption; run with "
+                f"EXECUTION_MODE='real' on the GPU machine for real vision."
+            )
+        return (
+            f"[mock vlm]{persona} You asked about: '{user_text[:80]}'. This "
+            f"is a canned sandbox answer; run with EXECUTION_MODE='real' on "
+            f"the GPU machine for a real completion."
+        )
+
+    async def chat(
+        self,
+        messages: Sequence[dict],
+        *,
+        max_tokens: int = 1024,
+        temperature: float = 0.7,
+        max_images: Optional[int] = None,
+    ) -> str:
+        return self._reply(messages, max_images)
+
+    async def chat_stream(
+        self,
+        messages: Sequence[dict],
+        *,
+        max_tokens: int = 1024,
+        temperature: float = 0.7,
+        max_images: Optional[int] = None,
+    ) -> AsyncIterator[str]:
+        reply = self._reply(messages, max_images)
+        for token in re.findall(r"\S+\s*", reply):
+            await asyncio.sleep(0)  # yield to the loop like a real stream
+            yield token
+
+
+# -----------------------------------------------------------------------------
+# Module-level singletons -- what the Model Manager and handlers talk to
+# -----------------------------------------------------------------------------
+
+_server_manager: Optional[LlamaServerManager] = None
+_client: Optional[ChatClient] = None
+_singleton_guard = threading.Lock()
+
+
+def get_server_manager() -> LlamaServerManager:
+    """The app-wide LlamaServerManager. `model_manager` registers this as
+    its `llama_server` backend when `component_mode('vlm') == 'real'`."""
+    global _server_manager
+    with _singleton_guard:
+        if _server_manager is None:
+            _server_manager = LlamaServerManager()
+        return _server_manager
+
+
+def get_client() -> ChatClient:
+    """The app-wide chat client -- mock or real per
+    `config.component_mode('vlm')`. Feature handlers only ever call this."""
+    global _client
+    with _singleton_guard:
+        if _client is None:
+            if config.component_mode("vlm") == "real":
+                _client = VLMClient()
+            else:
+                _client = MockVLMClient()
+        return _client

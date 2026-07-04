@@ -163,7 +163,72 @@ IDLE_SWEEP_INTERVAL_S: float = float(
 
 
 # ---------------------------------------------------------------------------
-# 5. The One Model & Format Rule — MODEL_TABLE
+# 5. VLM serving (llama.cpp llama-server) + memory guard (Task 0.6)
+# ---------------------------------------------------------------------------
+# Consumed by `backend/vlm.py`. The VLM is served by an external
+# llama.cpp `llama-server.exe` subprocess on localhost, speaking the
+# OpenAI-compatible chat API. Every constant is env-overridable
+# (`OFFLINE_AI_VLM_*`) so Phase 8 hardware tuning never edits code.
+#
+# Memory-guard defaults — conservative for the 16GB production card,
+# sized so a *worst-case* multimodal prompt stays far below the budget
+# (01_PROJECT_DESIGN.md "VLM memory guard"):
+#
+# - VLM_IMAGE_MAX_LONG_EDGE = 1024 px. Qwen2.5-VL uses dynamic
+#   resolution: visual tokens ~= (w*h)/28^2, so a 1024x768 image costs
+#   ~1000 visual tokens and a bounded slice of vision-encoder
+#   activations; 1024 px is plenty for captioning/Q&A while capping the
+#   per-image activation + KV spike.
+# - VLM_MAX_IMAGES_PER_PROMPT = 4 user images -> ~4k visual tokens.
+# - VLM_MAX_VIDEO_FRAMES = 8 extracted keyframes -> ~8k visual tokens
+#   (a video prompt is frames-only, so the two caps never stack).
+# - VLM_CTX_SIZE = 16384: the worst guarded prompt (~8k visual tokens)
+#   plus system prompt, chat history/rolling summary, and the reply fit
+#   with headroom. KV cache for Qwen2.5-VL-7B (28 layers, GQA 4 KV
+#   heads, head dim 128, f16) is ~56KB/token -> ~0.9GB at 16k.
+#
+# Worst-case VRAM: ~4.7GB backbone Q4_K_M + ~1.35GB mmproj-f16 + ~0.9GB
+# KV + vision activations ~= well under 10GB of the 16GB card — and the
+# Model Manager guarantees nothing else is co-resident.
+
+VLM_HOST: str = os.environ.get("OFFLINE_AI_VLM_HOST", "127.0.0.1")
+VLM_PORT: int = int(os.environ.get("OFFLINE_AI_VLM_PORT", 8080))
+VLM_BASE_URL: str = f"http://{VLM_HOST}:{VLM_PORT}"
+
+# -c / --ctx-size and -ngl / --n-gpu-layers for llama-server (99 = all
+# layers on the GPU; the 7B Q4_K_M backbone fits with room to spare).
+VLM_CTX_SIZE: int = int(os.environ.get("OFFLINE_AI_VLM_CTX_SIZE", 16384))
+VLM_GPU_LAYERS: int = int(os.environ.get("OFFLINE_AI_VLM_GPU_LAYERS", 99))
+
+# First-load can take a while on a cheap card (two GGUFs off disk into
+# VRAM); readiness is polled against llama-server's /health endpoint.
+VLM_STARTUP_TIMEOUT_S: float = float(
+    os.environ.get("OFFLINE_AI_VLM_STARTUP_TIMEOUT_S", 180)
+)
+# Per-request ceiling (multimodal prompts on a budget 16GB card generate
+# slowly; streaming keeps the UI alive well before this trips).
+VLM_REQUEST_TIMEOUT_S: float = float(
+    os.environ.get("OFFLINE_AI_VLM_REQUEST_TIMEOUT_S", 300)
+)
+
+# The memory guard (rationale above).
+VLM_MAX_IMAGES_PER_PROMPT: int = int(
+    os.environ.get("OFFLINE_AI_VLM_MAX_IMAGES", 4)
+)
+VLM_MAX_VIDEO_FRAMES: int = int(
+    os.environ.get("OFFLINE_AI_VLM_MAX_VIDEO_FRAMES", 8)
+)
+VLM_IMAGE_MAX_LONG_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_VLM_IMAGE_MAX_LONG_EDGE", 1024)
+)
+
+# llama-server's stdout/stderr land here (gitignored with engines/) so
+# Phase 8 bring-up failures have a log to paste back.
+LLAMA_SERVER_LOG: Path = LLAMA_CPP_DIR / "llama-server.log"
+
+
+# ---------------------------------------------------------------------------
+# 6. The One Model & Format Rule — MODEL_TABLE
 # ---------------------------------------------------------------------------
 # Transcribed from `01_PROJECT_DESIGN.md` → "The One Model & Format Rule".
 # One entry per job/row in that table. `engine` names the COMPONENT_MODE key
@@ -374,7 +439,7 @@ MODEL_TABLE: dict[str, ModelSpec] = {
 
 
 # ---------------------------------------------------------------------------
-# 6. Import-time side effects
+# 7. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
 # paths so `python -c "import backend.config"` is a self-contained smoke
@@ -405,6 +470,13 @@ def _print_summary() -> None:
     print(f"[backend.config] CHATBOT_IDLE_UNLOAD_S = {CHATBOT_IDLE_UNLOAD_S}")
     print(f"[backend.config] SERVICE_IDLE_UNLOAD_S = {SERVICE_IDLE_UNLOAD_S}")
     print(f"[backend.config] IDLE_SWEEP_INTERVAL_S = {IDLE_SWEEP_INTERVAL_S}")
+    print(f"[backend.config] VLM_BASE_URL          = {VLM_BASE_URL}")
+    print(f"[backend.config] VLM_CTX_SIZE          = {VLM_CTX_SIZE}")
+    print(f"[backend.config] VLM_GPU_LAYERS        = {VLM_GPU_LAYERS}")
+    print(f"[backend.config] VLM memory guard      = max "
+          f"{VLM_MAX_IMAGES_PER_PROMPT} images/prompt, max "
+          f"{VLM_MAX_VIDEO_FRAMES} video frames, "
+          f"{VLM_IMAGE_MAX_LONG_EDGE}px max long edge")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 
