@@ -40,10 +40,19 @@ from backend import (
     session,
     vlm,
 )
+from backend.knowledge_base import kb_service
+from backend.knowledge_base import lifecycle as kb_lifecycle
 
 
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Task 0.9: the shared Knowledge Base is ephemeral across restarts --
+    # wipe store/ on BOTH ends of the lifespan. The startup wipe is the
+    # crash safety net (a crash may have skipped clean shutdown); the
+    # shutdown wipe leaves nothing behind (01_PROJECT_DESIGN.md §8.2 /
+    # Appendix A). backend/knowledge_base/lifecycle.py owns the wipe.
+    kb_lifecycle.on_startup()
+
     # Task 0.5: the idle-unload sweeper -- a background asyncio task that
     # wakes every config.IDLE_SWEEP_INTERVAL_S (30s) and unloads products
     # whose chatbot/service idle window has expired (backend/idle_policy.py).
@@ -56,6 +65,7 @@ async def lifespan(app: FastAPI):
         app.state.idle_sweeper.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await app.state.idle_sweeper
+        kb_lifecycle.on_shutdown()
 
 
 app = FastAPI(title="OFFLINE AI", lifespan=lifespan)
@@ -362,6 +372,17 @@ async def dev_chat(payload: DevChatRequest, request: Request) -> StreamingRespon
     return StreamingResponse(
         stream, media_type="text/event-stream", headers=SSE_HEADERS
     )
+
+
+# ---------------------------------------------------------------------------
+# Shared Knowledge Base API (Task 0.9)
+# ---------------------------------------------------------------------------
+# The RAG service every text task grounds on: add/list/query/delete/clear
+# plus the path-traversal-safe original file server, all under /api/kb/*
+# (backend/knowledge_base/kb_service.py). Included before the static mount
+# so the API routes win.
+
+app.include_router(kb_service.router)
 
 
 # ---------------------------------------------------------------------------

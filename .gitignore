@@ -13,6 +13,13 @@ engines/            # ComfyUI portable + llama.cpp release binaries
 # --- Ephemeral runtime state (Task 0.8) ---------------------------------
 session_tmp/        # per-session temp uploads; securely deleted on wipe/exit
 
+# --- Shared Knowledge Base runtime store (Task 0.9) ---------------------
+# The KB store holds the FAISS index, its metadata/manifest sidecars, and
+# the original uploaded files -- all runtime-only and wiped on every server
+# start/stop. Keep only the committed README that documents the folder.
+backend/knowledge_base/store/*
+!backend/knowledge_base/store/README.md
+
 # --- Python housekeeping ------------------------------------------------
 __pycache__/
 *.pyc
