@@ -9,8 +9,11 @@ Task 0.2 built the shell (six hardcoded products + routes); Task 0.3 wired
 the resource meters; Task 0.4 the Model Manager (/api/vram/release,
 /api/models/status); Task 0.5 the lazy-load/idle-unload policy (lifespan
 sweeper, activate touches-but-never-loads, wipe unloads service-style
-models immediately, /api/dev/submit as the stand-in feature handler).
-Real feature handlers and session wipe internals land in Tasks 0.7-0.8.
+models immediately, /api/dev/submit as the stand-in feature handler);
+Task 0.7 the end-to-end SSE token stream (/api/dev/chat, a chatbot-style
+feature handler that lazy-loads the VLM and streams its reply
+token-by-token as text/event-stream). Session wipe internals land in
+Task 0.8.
 
 See `01_PROJECT_DESIGN.md` "Technical Stack", "Frontend (in detail)", and
 "UX / User Journey" for the full spec.
@@ -22,11 +25,12 @@ import asyncio
 import contextlib
 from typing import Literal, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from backend import config, idle_policy, model_manager, resource_monitor
+from backend import config, idle_policy, model_manager, resource_monitor, vlm
 
 
 @contextlib.asynccontextmanager
@@ -169,6 +173,22 @@ class DevSubmitResponse(BaseModel):
     seconds_until_idle_unload: Optional[float]
 
 
+class DevChatRequest(BaseModel):
+    prompt: str
+    system: Optional[str] = None
+    product_id: str = "text_hub"
+
+
+# SSE response headers: keep proxies/browsers from buffering the stream so
+# tokens reach the bubble the moment they are produced (X-Accel-Buffering
+# is nginx's opt-out; no-cache stops any intermediary from caching a live
+# stream). Content-Type is set by StreamingResponse's media_type.
+SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "X-Accel-Buffering": "no",
+}
+
+
 @app.get("/api/products", response_model=list[Product])
 def list_products() -> list[Product]:
     return PRODUCTS
@@ -250,6 +270,57 @@ def dev_submit(payload: DevSubmitRequest) -> DevSubmitResponse:
         loaded_models=status["loaded_models"],
         estimated_vram_gb=status["estimated_vram_gb"],
         seconds_until_idle_unload=policy.seconds_until_unload(payload.product_id),
+    )
+
+
+@app.post("/api/dev/chat")
+async def dev_chat(payload: DevChatRequest, request: Request) -> StreamingResponse:
+    # Task 0.7: the reference CHATBOT-style feature handler + the end-to-end
+    # SSE token-streaming demo (before Text Hub exists). Chatbot-style means:
+    # register the feature, touch the idle policy, lazy-load the VLM on THIS
+    # first message, then stream the reply token-by-token as
+    # text/event-stream. The models linger for the 10-minute chatbot idle
+    # window (config.CHATBOT_IDLE_UNLOAD_S); the sweeper unloads them.
+    #
+    # `frontend/pages/dev_chat.html` drives this via `frontend/js/stream.js`;
+    # the token stream itself is `vlm.sse_token_stream()`, which stops
+    # generation server-side the moment the browser disconnects.
+    if payload.product_id not in _PRODUCTS_BY_ID:
+        raise HTTPException(
+            status_code=404, detail=f"Unknown product '{payload.product_id}'"
+        )
+    if not payload.prompt.strip():
+        raise HTTPException(status_code=422, detail="prompt must not be empty")
+
+    policy = idle_policy.get_policy()
+    feature = "dev_chat"
+    policy.register_feature(payload.product_id, feature, idle_policy.STYLE_CHATBOT)
+    policy.touch(payload.product_id, feature=feature)
+
+    # Lazy-load the VLM through the Model Manager (every feature handler's
+    # pattern). In real mode acquire() spawns llama-server and can block for
+    # tens of seconds, so it runs off the event loop. A load failure (e.g.
+    # missing GGUFs on the production box) surfaces as a clean HTTP error
+    # HERE, before the event-stream opens, rather than a half-broken stream.
+    manager = model_manager.get_manager()
+    try:
+        await asyncio.to_thread(manager.acquire, payload.product_id, ["vlm"])
+    except vlm.VLMError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    messages: list[dict] = []
+    if payload.system:
+        messages.append(vlm.make_text_message("system", payload.system))
+    messages.append(vlm.make_text_message("user", payload.prompt))
+
+    stream = vlm.sse_token_stream(
+        vlm.get_client(),
+        messages,
+        is_disconnected=request.is_disconnected,
+        label=payload.product_id,
+    )
+    return StreamingResponse(
+        stream, media_type="text/event-stream", headers=SSE_HEADERS
     )
 
 

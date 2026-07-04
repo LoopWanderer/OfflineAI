@@ -23,6 +23,8 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-011 | 0.6 | VLM answers an IMAGE prompt correctly — the mmproj vision wiring works end-to-end (the phase's top risk) | Same `scripts\test_vlm.py` run, IMAGE PROMPT section (default image: generated red circle on white; `--image` for any local file) | The answer describes **a red circle** (shape + colour both right), not a hallucinated scene | ⬜ pending |
 | DV-012 | 0.6 | VRAM stays under 16GB during an image prompt (memory guard defaults hold on real hardware: max 4 images/prompt, 1024px long edge, max 8 video frames, ctx 16384) | Watch `nvidia-smi -l 1` (or the dashboard VRAM bar) while `scripts\test_vlm.py` runs its image prompt; optionally repeat with a 4-image prompt for the worst allowed case | Peak VRAM < 16GB throughout; no CUDA OOM in `llama-server.log` | ⬜ pending |
 | DV-013 | 0.6 | Stopping the VLM via the Model Manager returns VRAM to baseline (release-all really kills llama-server) | `scripts\test_vlm.py` ends with `release_all()`; watch `nvidia-smi` at the final "after release_all" line (also covered by clicking Release VRAM with the VLM resident) | `llama-server.exe` gone from Task Manager; VRAM back to the pre-load baseline within seconds | ⬜ pending |
+| DV-014 | 0.7 | End-to-end SSE streaming relays REAL llama.cpp tokens to the browser as a live typing effect, and the first message lazy-loads the VLM | In real mode (`set OFFLINE_AI_EXECUTION_MODE=real`), run `start_offline_ai.bat`, open `http://127.0.0.1:8000/pages/dev_chat.html`, type a message and press Enter; watch the bubble and the VRAM bar. Wire-level check: `curl -N -X POST http://127.0.0.1:8000/api/dev/chat -H "Content-Type: application/json" -d "{\"prompt\":\"count to five\"}"` | The reply fills the bubble token-by-token (visible typing, not one lump); on the FIRST message the VRAM bar rises from baseline to ~6GB as llama-server lazy-loads (server log: `loading 'vlm' via llama_server ...`); the curl shows `data: {"token": ...}` events arriving over time, then `data: [DONE]` | ⬜ pending |
+| DV-015 | 0.7 | Closing the tab mid-reply STOPS real generation server-side (client disconnect aborts the llama-server request; llama.cpp stops decoding) | With a long reply streaming on the dev page, close the browser tab (or `Ctrl-C` a `curl -N` mid-stream); watch the server console and `nvidia-smi -l 1` | Server log shows `client disconnected mid-stream after N token(s) -- stopping VLM generation (text_hub)` (or the `stream cancelled ...` line); GPU utilisation drops immediately instead of the completion running to the end in the background; no further tokens are generated | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -204,3 +206,57 @@ guard's defaults, and VRAM returning to baseline after the Model
 Manager stops the server. The launch flags were authored blind from
 llama.cpp documentation per §5 of the sandbox workflow — expect the
 Phase 8 reconciliation pass.
+
+## Task 0.7 — SSE token streaming end-to-end
+
+Verified directly in the sandbox (mock mode, per
+`dev_phases/01_SANDBOX_WORKFLOW.md` §2 — the SSE plumbing runs **for
+real** here; only the token *source* is the behavior mock):
+`pytest tests/test_vlm.py` (10 new tests) covers `vlm.sse_token_stream`:
+each token becomes a `data: {"token": ...}` event and the stream ends
+with `data: [DONE]`; tokens containing newlines are JSON-encoded so
+they never break SSE's blank-line framing; a `VLMNotRunningError`
+surfaces in-band as a `data: {"error": ...}` event (still terminated by
+`[DONE]`); and — the task's key requirement — when `is_disconnected()`
+reports the browser gone, the generator stops WITHOUT a `[DONE]` and
+closes the underlying `chat_stream` (asserted via a recording client:
+only 2 of 5 tokens were ever pulled, `closed == True`), so real
+generation would be aborted rather than run into a dead socket.
+`pytest tests/test_main.py` (5 new tests) drives `POST /api/dev/chat`
+over HTTP: `Content-Type: text/event-stream`, `Cache-Control: no-cache`,
+the body is `data:` token events ending in `data: [DONE]`, the mock
+echoes the prompt topic and honors the system persona, the FIRST message
+lazy-loads the VLM (models/status empty → `["vlm"]`, `/api/resources`
+VRAM 0.0 → 6.05GB — the estimated-VRAM meter), and unknown-product /
+empty-prompt requests are rejected (404 / 422) without loading anything.
+Full suite green (147/147).
+
+Runnable mock-mode demo (a live `uvicorn` on `127.0.0.1:8123`,
+`OFFLINE_AI_MOCK_STREAM_DELAY_S=0.15` for a visible pace):
+
+- **Live typing effect / wire format.** `curl -N -X POST .../api/dev/chat`
+  streamed `data: {"token": ...}` events ~150 ms apart, honored the
+  `system` persona, echoed the prompt topic, and ended with
+  `data: [DONE]`. Driving the real page `frontend/pages/dev_chat.html`
+  with headless Chromium (Playwright) showed the assistant bubble's text
+  length grow 6 → 11 → 21 → 28 → … as tokens arrived (real
+  `frontend/js/stream.js` parsing) and settle on the full reply.
+- **Lazy-load on first message.** `/api/models/status` was empty before
+  the first message and `["vlm"]` after; `/api/resources` VRAM rose 0.0
+  → 6.05GB; server log: `loading 'vlm' via llama_server for product
+  'text_hub'`.
+- **Close-tab-mid-stream stops generation.** Cutting the stream mid-reply
+  (both `curl --max-time 1` and closing the Chromium tab) logged
+  `stream cancelled after 6 token(s) -- stopping VLM generation
+  (text_hub)` — the generator's `finally` closed the source stream, so
+  no further tokens were produced.
+
+Deferred to Phase 8 (rows DV-014, DV-015 above): the same three checks
+against the REAL VLM — real llama.cpp tokens streaming to the browser as
+a genuine typing effect with the VRAM bar rising on first load
+(DV-014), and closing the tab mid-reply actually aborting the
+llama-server request so llama.cpp stops decoding (GPU utilisation drops
+immediately) rather than the completion running to the end in the
+background (DV-015). The mock token source proves the SSE plumbing and
+the disconnect wiring; only the real token generator and real GPU are
+deferred.

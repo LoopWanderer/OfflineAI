@@ -1,7 +1,176 @@
 /*
- * stream.js -- reads an SSE token stream (fetch() + ReadableStream) into
- * a chat bubble -- placeholder.
+ * stream.js -- read the SSE token stream (fetch() + ReadableStream) into a
+ * chat bubble.
  *
- * Built in Task 0.7 (dev_phases/PHASE_0_FOUNDATION.md). This is a
- * Task 0.1 repository-skeleton placeholder only.
+ * One reusable function, `OfflineAI.streamChat(options)`: POST a prompt to
+ * an SSE endpoint (POST /api/dev/chat by default), read the response body
+ * incrementally with fetch() + a ReadableStream reader, parse each
+ * `data:` event, and invoke a callback per token so the caller can fill a
+ * chat bubble token-by-token (the live "typing" effect).
+ *
+ * Wire format (produced by backend/vlm.py sse_token_stream, see
+ * 01_PROJECT_DESIGN.md "Streams chatbot replies (Server-Sent Events)"):
+ *
+ *     data: {"token": "<one token>"}\n\n     -> onToken(token, fullSoFar)
+ *     data: {"error": "<message>"}\n\n         -> onError(message)
+ *     data: [DONE]\n\n                          -> stream complete
+ *
+ * Closing the tab mid-stream aborts the fetch (the browser closes the
+ * socket, and callers can also pass an AbortSignal), which the server
+ * sees as a disconnect and uses to stop generation.
+ *
+ * Plain JS, no framework, no build step, no CDN. Built in Task 0.7
+ * (dev_phases/PHASE_0_FOUNDATION.md).
  */
+
+(function (global) {
+  "use strict";
+
+  const DONE = "[DONE]";
+
+  /**
+   * Pull the payload out of one raw SSE event (the text between two blank
+   * lines). Concatenates every `data:` field, stripping a single optional
+   * space after the colon, per the SSE spec. Returns null for an event
+   * with no data field (e.g. a comment/keep-alive line).
+   */
+  function parseEventData(rawEvent) {
+    const dataLines = [];
+    for (const line of rawEvent.split("\n")) {
+      if (line.startsWith("data:")) {
+        dataLines.push(line.slice(line.startsWith("data: ") ? 6 : 5));
+      }
+    }
+    return dataLines.length ? dataLines.join("\n") : null;
+  }
+
+  /**
+   * Stream a chat reply token-by-token.
+   *
+   * @param {Object} options
+   * @param {string} options.prompt       the user's message (required).
+   * @param {string} [options.system]     an optional system/persona prompt.
+   * @param {string} [options.productId]  product the VLM loads under (default text_hub).
+   * @param {string} [options.url]        the SSE endpoint (default /api/dev/chat).
+   * @param {AbortSignal} [options.signal] abort to stop reading + disconnect.
+   * @param {function(string,string):void} [options.onToken] (token, fullSoFar).
+   * @param {function(string):void} [options.onError]  called on an in-band error event.
+   * @returns {Promise<string>} the full concatenated reply once [DONE] arrives.
+   */
+  async function streamChat(options) {
+    const opts = options || {};
+    const {
+      prompt,
+      system,
+      productId,
+      url = "/api/dev/chat",
+      signal,
+      onToken,
+      onError,
+    } = opts;
+
+    const body = { prompt };
+    if (system) {
+      body.system = system;
+    }
+    if (productId) {
+      body.product_id = productId;
+    }
+
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    });
+
+    if (!response.ok) {
+      let detail = response.statusText;
+      try {
+        const errBody = await response.json();
+        detail = errBody.detail || detail;
+      } catch (err) {
+        // no JSON error body -- keep the status text
+      }
+      throw new Error(`POST ${url} failed: ${response.status} ${detail}`);
+    }
+    if (!response.body) {
+      throw new Error("streaming not supported: response has no readable body");
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let full = "";
+    let done = false;
+
+    // Handle one SSE event's parsed data payload. Returns true when the
+    // stream should stop (a [DONE] terminator was seen).
+    function handle(dataStr) {
+      if (dataStr === null) {
+        return false;
+      }
+      if (dataStr === DONE) {
+        return true;
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(dataStr);
+      } catch (err) {
+        console.error("stream.js: could not parse SSE data:", dataStr, err);
+        return false;
+      }
+      if (parsed.error) {
+        if (onError) {
+          onError(parsed.error);
+        }
+        return false;
+      }
+      if (typeof parsed.token === "string") {
+        full += parsed.token;
+        if (onToken) {
+          onToken(parsed.token, full);
+        }
+      }
+      return false;
+    }
+
+    try {
+      while (!done) {
+        const { value, done: readerDone } = await reader.read();
+        if (readerDone) {
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+
+        // SSE events are separated by a blank line ("\n\n").
+        let sep;
+        while ((sep = buffer.indexOf("\n\n")) !== -1) {
+          const rawEvent = buffer.slice(0, sep);
+          buffer = buffer.slice(sep + 2);
+          if (handle(parseEventData(rawEvent))) {
+            done = true;
+            break;
+          }
+        }
+      }
+      // Flush any final event not terminated by a trailing blank line.
+      if (!done && buffer.trim()) {
+        handle(parseEventData(buffer));
+      }
+    } finally {
+      // Releasing the reader lets the browser close the underlying
+      // connection if we stopped early (aborted / [DONE] mid-buffer).
+      try {
+        reader.releaseLock();
+      } catch (err) {
+        // reader already released -- ignore
+      }
+    }
+
+    return full;
+  }
+
+  global.OfflineAI = global.OfflineAI || {};
+  global.OfflineAI.streamChat = streamChat;
+})(window);

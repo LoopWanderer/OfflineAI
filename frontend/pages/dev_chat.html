@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<!--
+  Dev Chat -- a THROWAWAY page proving end-to-end SSE token streaming
+  (Task 0.7, dev_phases/PHASE_0_FOUNDATION.md) before Text Hub exists.
+
+  Type a message -> POST /api/dev/chat -> the VLM lazy-loads through the
+  Model Manager (watch the VRAM meter rise on the first message) and its
+  reply fills the chat bubble token-by-token via frontend/js/stream.js.
+  Closing the tab mid-reply disconnects the stream, which stops
+  generation server-side (see the server log line).
+
+  Not one of the six dashboard products -- reachable only at
+  /pages/dev_chat.html. No frameworks, no build step, every asset local.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dev Chat -- OFFLINE AI</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand brand-link" href="/">OFFLINE AI</a>
+    <div class="meters">
+      <div class="meter" id="vram-meter">
+        <span class="meter-label">VRAM</span>
+        <div class="meter-bar"><div class="meter-fill" id="vram-fill"></div></div>
+        <span class="meter-value" id="vram-value">-- / -- GB</span>
+      </div>
+      <div class="meter" id="ram-meter">
+        <span class="meter-label">RAM</span>
+        <div class="meter-bar"><div class="meter-fill" id="ram-fill"></div></div>
+        <span class="meter-value" id="ram-value">-- / -- GB</span>
+      </div>
+    </div>
+    <button type="button" class="btn-release" id="release-vram-btn">
+      Release VRAM
+    </button>
+  </header>
+
+  <main class="chat-page">
+    <a class="back-link" href="/">&larr; Back to dashboard</a>
+    <h1>&#x1F9EA; Dev Chat</h1>
+    <p class="chat-intro">
+      SSE token-streaming demo (Task 0.7). The first message lazy-loads the
+      VLM &mdash; watch the VRAM meter above. The reply fills in
+      token-by-token; closing the tab mid-reply stops generation.
+    </p>
+
+    <div class="chat-log" id="chat-log" aria-live="polite"></div>
+
+    <form class="chat-form" id="chat-form" autocomplete="off">
+      <input
+        type="text"
+        id="chat-input"
+        class="chat-input"
+        placeholder="Type a message and press Enter&hellip;"
+        aria-label="Message"
+      />
+      <button type="submit" class="chat-send" id="chat-send">Send</button>
+    </form>
+  </main>
+
+  <script src="/js/api.js"></script>
+  <script src="/js/resource_meter.js"></script>
+  <script src="/js/release_vram.js"></script>
+  <script src="/js/stream.js"></script>
+  <script>
+    (function () {
+      "use strict";
+
+      const log = document.getElementById("chat-log");
+      const form = document.getElementById("chat-form");
+      const input = document.getElementById("chat-input");
+      const send = document.getElementById("chat-send");
+
+      // Abort the in-flight stream when the page goes away so the server
+      // sees the disconnect and stops generating (Task 0.7 "Done when").
+      let controller = null;
+      window.addEventListener("pagehide", () => {
+        if (controller) {
+          controller.abort();
+        }
+      });
+
+      function addBubble(role, text) {
+        const bubble = document.createElement("div");
+        bubble.className = `bubble bubble-${role}`;
+        bubble.textContent = text || "";
+        log.appendChild(bubble);
+        log.scrollTop = log.scrollHeight;
+        return bubble;
+      }
+
+      async function onSubmit(event) {
+        event.preventDefault();
+        const prompt = input.value.trim();
+        if (!prompt || send.disabled) {
+          return;
+        }
+
+        addBubble("user", prompt);
+        input.value = "";
+        send.disabled = true;
+
+        const reply = addBubble("assistant", "");
+        reply.classList.add("bubble-streaming");
+
+        controller = new AbortController();
+        try {
+          await OfflineAI.streamChat({
+            prompt: prompt,
+            productId: "text_hub",
+            signal: controller.signal,
+            onToken: function (token, full) {
+              reply.textContent = full;
+              log.scrollTop = log.scrollHeight;
+            },
+            onError: function (message) {
+              reply.classList.add("bubble-error");
+              reply.textContent = `[error] ${message}`;
+            },
+          });
+          if (!reply.textContent) {
+            reply.textContent = "[no reply]";
+          }
+        } catch (err) {
+          if (err && err.name === "AbortError") {
+            // page is closing / user navigated away -- nothing to show
+          } else {
+            console.error("dev_chat: stream failed", err);
+            reply.classList.add("bubble-error");
+            reply.textContent = `[error] ${err.message}`;
+          }
+        } finally {
+          reply.classList.remove("bubble-streaming");
+          controller = null;
+          send.disabled = false;
+          input.focus();
+        }
+      }
+
+      form.addEventListener("submit", onSubmit);
+      input.focus();
+    })();
+  </script>
+</body>
+</html>

@@ -644,3 +644,139 @@ def test_get_client_returns_real_client_in_real_mode(monkeypatch):
     assert isinstance(client, vlm.VLMClient)
     assert client.base_url == config.VLM_BASE_URL
     monkeypatch.setattr(vlm, "_client", None)
+
+
+def test_mock_client_token_delay_defaults_to_config(monkeypatch):
+    monkeypatch.setattr(config, "MOCK_STREAM_TOKEN_DELAY_S", 0.5)
+    assert vlm.MockVLMClient().token_delay_s == 0.5
+    assert vlm.MockVLMClient(token_delay_s=0).token_delay_s == 0.0
+
+
+# ---------------------------------------------------------------------------
+# SSE token streaming (Task 0.7) -- sse_token_stream / format_sse
+# ---------------------------------------------------------------------------
+
+
+class RecordingStreamClient:
+    """A ChatClient whose chat_stream yields a fixed token list and records
+    when it was closed -- so a test can prove disconnect stopped it."""
+
+    def __init__(self, tokens):
+        self._tokens = list(tokens)
+        self.closed = False
+        self.yielded = 0
+
+    async def chat(self, messages, **kwargs):
+        return "".join(self._tokens)
+
+    async def chat_stream(self, messages, **kwargs):
+        try:
+            for token in self._tokens:
+                self.yielded += 1
+                yield token
+        finally:
+            # Closing the async generator (aclose / GC) runs this -- the
+            # real VLMClient exits its httpx `async with` here, aborting
+            # the llama-server request.
+            self.closed = True
+
+
+class NotRunningStreamClient:
+    """chat_stream raises VLMNotRunningError (VLM never lazy-loaded)."""
+
+    async def chat(self, messages, **kwargs):
+        raise vlm.VLMNotRunningError("not running")
+
+    async def chat_stream(self, messages, **kwargs):
+        raise vlm.VLMNotRunningError("not running")
+        yield  # pragma: no cover -- makes this an async generator
+
+
+USER_MSG = [vlm.make_text_message("user", "hi")]
+
+
+def token_event(token: str) -> str:
+    return vlm.format_sse(json.dumps({"token": token}))
+
+
+def test_format_sse_frames_one_event_with_a_blank_line():
+    assert vlm.format_sse("hello") == "data: hello\n\n"
+
+
+def test_sse_stream_emits_each_token_then_done():
+    client = RecordingStreamClient(["Hel", "lo", "!"])
+    events = run(collect(vlm.sse_token_stream(client, USER_MSG)))
+    assert events == [
+        token_event("Hel"),
+        token_event("lo"),
+        token_event("!"),
+        vlm.format_sse(vlm.SSE_DONE),
+    ]
+    assert client.closed  # source stream cleaned up
+
+
+def test_sse_stream_json_encodes_tokens_with_newlines():
+    # a token containing a newline must not break SSE's blank-line framing
+    client = RecordingStreamClient(["line1\nline2"])
+    events = run(collect(vlm.sse_token_stream(client, USER_MSG)))
+    assert events[0] == 'data: {"token": "line1\\nline2"}\n\n'
+    # exactly two events (token + DONE): the embedded \n did not split it
+    assert len(events) == 2
+    assert json.loads(events[0][len("data: "):].strip())["token"] == "line1\nline2"
+
+
+def test_sse_stream_stops_on_disconnect_without_done():
+    client = RecordingStreamClient(["a", "b", "c", "d", "e"])
+    calls = {"n": 0}
+
+    async def is_disconnected():
+        calls["n"] += 1
+        return calls["n"] >= 3  # disconnect detected before the 3rd token
+
+    events = run(collect(
+        vlm.sse_token_stream(client, USER_MSG, is_disconnected=is_disconnected)
+    ))
+    # two tokens streamed, then disconnect -> NO [DONE] (nobody is listening)
+    assert events == [token_event("a"), token_event("b")]
+    assert all("[DONE]" not in e for e in events)
+    # generation stopped server-side: the source stream was closed and did
+    # not run to exhaustion (only 3 of 5 tokens were ever pulled)
+    assert client.closed
+    assert client.yielded < 5
+
+
+def test_sse_stream_stays_open_while_connected():
+    client = RecordingStreamClient(["x", "y"])
+
+    async def never_disconnected():
+        return False
+
+    events = run(collect(
+        vlm.sse_token_stream(client, USER_MSG, is_disconnected=never_disconnected)
+    ))
+    assert events == [token_event("x"), token_event("y"), vlm.format_sse(vlm.SSE_DONE)]
+
+
+def test_sse_stream_surfaces_vlm_not_running_as_error_event():
+    events = run(collect(vlm.sse_token_stream(NotRunningStreamClient(), USER_MSG)))
+    assert len(events) == 2
+    payload = json.loads(events[0][len("data: "):].strip())
+    assert "not running" in payload["error"]
+    assert events[-1] == vlm.format_sse(vlm.SSE_DONE)  # still terminated cleanly
+
+
+def test_sse_stream_over_the_real_mock_client_reconstructs_the_reply():
+    # end-to-end with the sandbox behavior mock (delay 0 to keep it fast):
+    # concatenating the streamed tokens == the non-streamed answer.
+    client = vlm.MockVLMClient(token_delay_s=0)
+    messages = [vlm.make_text_message("user", "the French Revolution")]
+    full = run(client.chat(messages))
+    events = run(collect(vlm.sse_token_stream(client, messages)))
+    assert events[-1] == vlm.format_sse(vlm.SSE_DONE)
+    tokens = [
+        json.loads(e[len("data: "):].strip())["token"]
+        for e in events
+        if e != vlm.format_sse(vlm.SSE_DONE)
+    ]
+    assert "".join(tokens) == full
+    assert "the French Revolution" in "".join(tokens)
