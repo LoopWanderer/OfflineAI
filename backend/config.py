@@ -52,7 +52,40 @@ WAN22_VIDEO_GGUF_DIR: Path = MODELS_GGUF_DIR / "wan2.2-ti2v-5b-gguf-q8"
 BACKEND_DIR: Path = BASE_DIR / "backend"
 PRODUCTS_DIR: Path = BACKEND_DIR / "products"
 KNOWLEDGE_BASE_DIR: Path = BACKEND_DIR / "knowledge_base"
+
+# The shared Knowledge Base store (Task 0.9). Everything under KB_STORE_DIR is
+# runtime-only and wiped on every server start AND stop (lifecycle.py); the
+# committed store/README.md is the only tracked content and is preserved by
+# the wipe. Layout:
+#   store/index/kb.faiss      FAISS index (bge-m3 embeddings; IndexIDMap2)
+#   store/index/kb_meta.json  per-chunk metadata sidecar (doc id, source
+#                             file, chunk text, media type, timestamps)
+#   store/index/kb_docs.json  per-document manifest (original file registry)
+#   store/originals/<doc_id>/<file>   the original uploaded files, served
+#                             back strictly from inside store/ (file_server.py)
 KB_STORE_DIR: Path = KNOWLEDGE_BASE_DIR / "store"
+KB_INDEX_DIR: Path = KB_STORE_DIR / "index"
+KB_ORIGINALS_DIR: Path = KB_STORE_DIR / "originals"
+KB_FAISS_PATH: Path = KB_INDEX_DIR / "kb.faiss"
+KB_META_PATH: Path = KB_INDEX_DIR / "kb_meta.json"
+KB_DOCS_PATH: Path = KB_INDEX_DIR / "kb_docs.json"
+
+# bge-m3 produces 1024-dim embeddings; the sandbox mock embedder matches this
+# dimension so the FAISS index geometry is identical in mock and real mode
+# (dev_phases/01_SANDBOX_WORKFLOW.md §2 — the FAISS plumbing runs for real).
+KB_EMBEDDING_DIM: int = int(os.environ.get("OFFLINE_AI_KB_EMBEDDING_DIM", 1024))
+
+# Default number of chunks a KB query returns when the caller doesn't say.
+KB_DEFAULT_QUERY_K: int = int(os.environ.get("OFFLINE_AI_KB_DEFAULT_QUERY_K", 5))
+
+# Plain-text chunker sizing (Task 0.9 ingests .txt only; Task 0.10 adds the
+# rest behind the same pluggable interface). Character-based so it needs no
+# tokenizer; ~800 chars ≈ a few hundred tokens, with a small overlap so a
+# fact split across a chunk boundary is still retrievable.
+KB_CHUNK_CHARS: int = int(os.environ.get("OFFLINE_AI_KB_CHUNK_CHARS", 800))
+KB_CHUNK_OVERLAP_CHARS: int = int(
+    os.environ.get("OFFLINE_AI_KB_CHUNK_OVERLAP_CHARS", 100)
+)
 
 # Static frontend (no build step — served directly by FastAPI).
 FRONTEND_DIR: Path = BASE_DIR / "frontend"
@@ -523,6 +556,10 @@ def _print_summary() -> None:
     print(f"[backend.config] PRODUCTS_DIR          = {PRODUCTS_DIR}")
     print(f"[backend.config] KNOWLEDGE_BASE_DIR    = {KNOWLEDGE_BASE_DIR}")
     print(f"[backend.config] KB_STORE_DIR          = {KB_STORE_DIR}")
+    print(f"[backend.config] KB_INDEX_DIR          = {KB_INDEX_DIR}")
+    print(f"[backend.config] KB_ORIGINALS_DIR      = {KB_ORIGINALS_DIR}")
+    print(f"[backend.config] KB_EMBEDDING_DIM      = {KB_EMBEDDING_DIM} "
+          f"(embeddings mode: {component_mode('embeddings')})")
     print(f"[backend.config] FRONTEND_DIR          = {FRONTEND_DIR}")
     print(f"[backend.config] SCRIPTS_DIR           = {SCRIPTS_DIR}")
     print(f"[backend.config] DOCS_DIR              = {DOCS_DIR}")

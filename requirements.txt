@@ -25,6 +25,7 @@ httpx                   # async client for llama-server's OpenAI-compatible API 
 pillow                  # memory guard: image downscaling before every VLM request
 
 # --- Shared Knowledge Base (Task 0.9 / 0.10) ---------------------------
-faiss-cpu
+faiss-cpu               # on-disk vector index (runs for real in the sandbox)
+numpy                   # embedding arrays for FAISS (also a faiss-cpu dep)
 sentence-transformers   # bge-m3 embeddings on CPU (FlagEmbedding is the alternative)
 faster-whisper          # video/audio transcription

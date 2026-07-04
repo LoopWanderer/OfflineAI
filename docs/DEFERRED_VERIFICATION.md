@@ -26,6 +26,8 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-014 | 0.7 | End-to-end SSE streaming relays REAL llama.cpp tokens to the browser as a live typing effect, and the first message lazy-loads the VLM | In real mode (`set OFFLINE_AI_EXECUTION_MODE=real`), run `start_offline_ai.bat`, open `http://127.0.0.1:8000/pages/dev_chat.html`, type a message and press Enter; watch the bubble and the VRAM bar. Wire-level check: `curl -N -X POST http://127.0.0.1:8000/api/dev/chat -H "Content-Type: application/json" -d "{\"prompt\":\"count to five\"}"` | The reply fills the bubble token-by-token (visible typing, not one lump); on the FIRST message the VRAM bar rises from baseline to ~6GB as llama-server lazy-loads (server log: `loading 'vlm' via llama_server ...`); the curl shows `data: {"token": ...}` events arriving over time, then `data: [DONE]` | ⬜ pending |
 | DV-015 | 0.7 | Closing the tab mid-reply STOPS real generation server-side (client disconnect aborts the llama-server request; llama.cpp stops decoding) | With a long reply streaming on the dev page, close the browser tab (or `Ctrl-C` a `curl -N` mid-stream); watch the server console and `nvidia-smi -l 1` | Server log shows `client disconnected mid-stream after N token(s) -- stopping VLM generation (text_hub)` (or the `stream cancelled ...` line); GPU utilisation drops immediately instead of the completion running to the end in the background; no further tokens are generated | ⬜ pending |
 | DV-016 | 0.8 | The rolling summary produced by the REAL VLM is a coherent, faithful précis of the compressed turns (the sandbox mock proves the trigger, the in-memory turn/summary bookkeeping, and the wipe; only summary *quality* needs real weights) | On the GPU machine in real mode (`set OFFLINE_AI_EXECUTION_MODE=real`), shorten the trigger (`set OFFLINE_AI_SESSION_MAX_TURNS=6`), open `http://127.0.0.1:8000/pages/dev_chat.html`, and hold a chat past ~7 messages that carry facts (names, dates, numbers); then ask a question that can only be answered from the now-summarized early turns. (Server log shows `history over threshold -- summarizing N oldest turn(s) via the VLM` then `rolled N oldest turn(s) into the summary`.) | The answer correctly uses a fact stated ONLY in the summarized-out early turns, proving the real summary preserved it; the most recent turns stay verbatim; VRAM stays within the 16GB budget while summarizing | ⬜ pending |
+| DV-017 | 0.9 | The REAL `BAAI/bge-m3` embedder loads on CPU offline and produces 1024-dim normalized embeddings (the sandbox uses the feature-hash `MockEmbedder`; FAISS/indexing/retrieval/persistence all run for real in the sandbox — only the embedding vectors are mocked) | On the production machine with the model in the shared HF cache: flip `COMPONENT_MODE["embeddings"]` to `"real"` in `backend/config.py` (or `set OFFLINE_AI_EXECUTION_MODE=real`), then `python -c "from backend.knowledge_base.retrieve import build_embedder; e=build_embedder(); v=e.embed(['hello world']); print(type(e).__name__, v.shape, float((v[0]**2).sum()))"` | Prints `BGEM3Embedder (1, 1024) ~1.0` (unit-norm) with NO network access and no download attempt; a missing model raises the clear `EmbeddingModelMissingError` pointing at `scripts/download_all.py` | ⬜ pending |
+| DV-018 | 0.9 | Real bge-m3 retrieval is SEMANTIC, not merely lexical: a query retrieves the right chunk even when it shares no words with it (the sandbox mock ranks by word overlap only) | In real embeddings mode, `POST /api/kb/add` a `.txt` describing "an automobile / motorcar", then `POST /api/kb/query {"text":"information about cars","k":3}` (note: the chunk never uses the word "car") | The top hit is the automobile chunk with a high cosine score, proving semantic (not just lexical) retrieval — the property the mock cannot demonstrate | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -327,3 +329,60 @@ the summarized-out early turns (the mock returns a deterministic
 placeholder, so it proves the trigger and the in-memory bookkeeping but not
 summary quality). Row DV-008 already covers the service-style model unload
 freeing *real* VRAM on the same page-leave wipe.
+
+## Task 0.9 — Knowledge Base: store, lifecycle, retrieval core
+
+Verified directly in the sandbox (mock mode — per
+`dev_phases/01_SANDBOX_WORKFLOW.md` §2 the FAISS index, the metadata
+sidecar + document manifest, the chunker, the path-traversal guard, the
+file server, the store lifecycle wipe, and every `/api/kb/*` route run
+**for real** here; only the bge-m3 embedder is the behavior mock).
+`pytest tests/test_knowledge_base.py` (44 tests) covers all four modules:
+**retrieve.py** — the `MockEmbedder` is deterministic, L2-normalized, and
+carries a real lexical signal (shared vocabulary → higher cosine, so a
+matching query retrieves the right chunk); the `Retriever` adds/queries
+(right chunk first, scores sorted descending, k clamped to the index
+size), removes a document's chunks by id, clears, and **persists to disk
+and reloads** (`kb.faiss` + `kb_meta.json`); an empty index returns no
+hits; `Chunk` objects carry media type + per-chunk metadata through to
+query hits. **kb_service.py** — the pluggable ingest interface
+(`PlainTextIngestor` claims only `.txt`; `register_ingestor()` plugs in a
+new type end-to-end); the paragraph-aware chunker (budget respected,
+oversized paragraph hard-split with overlap); the `KnowledgeBase` facade's
+add→index+store-original, list, delete (index **and** original removed),
+clear (index + all originals + manifest), manifest persistence across
+reload, and stored-filename sanitisation (a crafted `../../evil.txt`
+cannot escape the doc folder). **file_server.py** — `safe_resolve`
+refuses six traversal shapes (`../../etc/passwd`, absolute paths, embedded
+`..`) and admits legitimate in-store paths; a tampered manifest entry
+pointing outside the store is refused at resolve time; the extension →
+`(content-type, inline/attachment)` map (pdf/txt/png/jpg/mp4/mp3/wav →
+inline, docx + unknown → download). **lifecycle.py** — `wipe_store`
+removes all runtime data but keeps the committed `README.md`, recreates
+the empty `index/`+`originals/` layout, and is safe on a missing store.
+Route tests over HTTP (`TestClient`) drive `POST /api/kb/add` (multipart),
+`GET /api/kb/list`, `POST /api/kb/query`, `GET /api/kb/file/{doc_id}`
+(inline `text/plain`, bytes match, traversal ids → 403/404 and never
+serve an out-of-store file), `DELETE /api/kb/{doc_id}` (404 on repeat),
+`POST /api/kb/clear`, plus 415 for an unsupported type and 422 for an
+empty query. **The startup+shutdown wipe** is proven end-to-end: a
+document added in one `TestClient` lifespan is gone after exit + a fresh
+"restart" (both the manifest AND the index empty), and a simulated
+crash-leftover index is cleared by the startup wipe. A privacy test
+asserts `kb_service` imports no session/chat module — conversation text
+has no ingress to the KB. Full suite green (232/232).
+`python scripts/demo_kb.py` is the runnable mock-mode demo: three `.txt`
+files added → the France query returns the France chunk first (score
++0.606) with source refs → the original served inline as `text/plain`
+from inside `store/` → a `../../../etc/passwd` traversal refused → delete
++ clear empty the index and remove the originals → the lifecycle wipe
+leaves only `README.md`.
+
+Deferred to Phase 8 (rows DV-017, DV-018 above): loading the **real**
+`BAAI/bge-m3` weights on CPU offline (1024-dim unit-norm output; missing
+model → clear `EmbeddingModelMissingError`), and confirming real retrieval
+is **semantic** rather than the mock's lexical-overlap ranking (a query
+retrieving a chunk it shares no words with). The FAISS plumbing,
+persistence, ingest pipeline, file server, traversal guard, and lifecycle
+wipe are all proven in the sandbox; only the embedding vectors themselves
+need real weights.
