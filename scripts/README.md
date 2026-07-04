@@ -9,6 +9,8 @@ plain Python, no Docker, no Node).
 | `demo_idle_policy.py` | mock-mode demo: lazy-load + idle-unload (shortened windows) | Task 0.5 |
 | `demo_session.py` | mock-mode demo: ephemeral sessions + rolling summary + wipe | Task 0.8 |
 | `demo_kb.py` | mock-mode demo: KB add/query/serve/delete/clear + lifecycle wipe | Task 0.9 |
+| `test_vlm.py` | acceptance: text + image prompt through the VLM (mock here, real on GPU) | Task 0.6 |
+| `test_kb_ingest.py` | acceptance: ingest one of each media type (doc/image/video/audio) with visible progress + a query per type + grounded image answer | Task 0.10 |
 | `download_all.py` | fetch models into `hf_home/` + `models_gguf/` (`--phase N`) | Task 0.12 |
 | `build_wheelhouse.bat` | `pip download -r requirements.txt -d wheelhouse` | Task 0.12 |
 | `install_offline.bat` | venv + `pip install --no-index` from the wheelhouse | Task 0.12 |

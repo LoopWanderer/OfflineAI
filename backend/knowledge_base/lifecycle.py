@@ -77,6 +77,15 @@ def _reset_singletons() -> None:
         kb_service.reset()
     except Exception:  # pragma: no cover - defensive
         log.exception("KB wipe: kb_service reset failed (continuing)")
+    try:
+        # Task 0.10: the pollable ingestion progress + the whisper
+        # transcriber are ephemeral too -- clear them so a restart starts
+        # with no in-flight/complete ingest state.
+        from backend.knowledge_base import ingest
+        ingest.reset_progress()
+        ingest.reset_transcriber()
+    except Exception:  # pragma: no cover - defensive
+        log.exception("KB wipe: ingest reset failed (continuing)")
 
 
 def on_startup() -> None:

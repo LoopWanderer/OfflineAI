@@ -28,6 +28,11 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-016 | 0.8 | The rolling summary produced by the REAL VLM is a coherent, faithful précis of the compressed turns (the sandbox mock proves the trigger, the in-memory turn/summary bookkeeping, and the wipe; only summary *quality* needs real weights) | On the GPU machine in real mode (`set OFFLINE_AI_EXECUTION_MODE=real`), shorten the trigger (`set OFFLINE_AI_SESSION_MAX_TURNS=6`), open `http://127.0.0.1:8000/pages/dev_chat.html`, and hold a chat past ~7 messages that carry facts (names, dates, numbers); then ask a question that can only be answered from the now-summarized early turns. (Server log shows `history over threshold -- summarizing N oldest turn(s) via the VLM` then `rolled N oldest turn(s) into the summary`.) | The answer correctly uses a fact stated ONLY in the summarized-out early turns, proving the real summary preserved it; the most recent turns stay verbatim; VRAM stays within the 16GB budget while summarizing | ⬜ pending |
 | DV-017 | 0.9 | The REAL `BAAI/bge-m3` embedder loads on CPU offline and produces 1024-dim normalized embeddings (the sandbox uses the feature-hash `MockEmbedder`; FAISS/indexing/retrieval/persistence all run for real in the sandbox — only the embedding vectors are mocked) | On the production machine with the model in the shared HF cache: flip `COMPONENT_MODE["embeddings"]` to `"real"` in `backend/config.py` (or `set OFFLINE_AI_EXECUTION_MODE=real`), then `python -c "from backend.knowledge_base.retrieve import build_embedder; e=build_embedder(); v=e.embed(['hello world']); print(type(e).__name__, v.shape, float((v[0]**2).sum()))"` | Prints `BGEM3Embedder (1, 1024) ~1.0` (unit-norm) with NO network access and no download attempt; a missing model raises the clear `EmbeddingModelMissingError` pointing at `scripts/download_all.py` | ⬜ pending |
 | DV-018 | 0.9 | Real bge-m3 retrieval is SEMANTIC, not merely lexical: a query retrieves the right chunk even when it shares no words with it (the sandbox mock ranks by word overlap only) | In real embeddings mode, `POST /api/kb/add` a `.txt` describing "an automobile / motorcar", then `POST /api/kb/query {"text":"information about cars","k":3}` (note: the chunk never uses the word "car") | The top hit is the automobile chunk with a high cosine score, proving semantic (not just lexical) retrieval — the property the mock cannot demonstrate | ⬜ pending |
+| DV-019 | 0.10 | The REAL VLM produces a descriptive, accurate caption for an ingested image (the sandbox mock returns a deterministic size+hash placeholder; the caption plumbing, indexing, and original-storage all run for real) | On the GPU machine in real mode (`set OFFLINE_AI_EXECUTION_MODE=real`, flip `COMPONENT_MODE["vlm"]`), `python scripts\test_kb_ingest.py` and read the IMAGE ingest + query output | The indexed caption describes the actual image (for the built-in red-circle sample: mentions a red circle / red shape on white), not a placeholder; the image query returns that image as the top hit | ⬜ pending |
+| DV-020 | 0.10 | **Done-when headline:** a question about the test image is answered GROUNDED ON THE ACTUAL IMAGE — `resolve_media` hands the VLM the original pixels, not just the caption | `python scripts\test_kb_ingest.py` in real mode; read the "GROUNDED IMAGE ANSWER" section (VLM asked "what shape and colour?" with the resolved original attached) | The answer names **a red circle** (shape + colour), proving the answer is grounded on the retrieved pixels via `resolve_media`, not hallucinated from the caption text | ⬜ pending |
+| DV-021 | 0.10 | REAL faster-whisper large-v3 transcribes audio (mp3/wav) into accurate, timestamped segments (the sandbox `MockTranscriber` fabricates deterministic segments from the probed duration; the segment/timecode indexing runs for real) | In real mode (`set OFFLINE_AI_EXECUTION_MODE=real`; whisper loads from the offline HF cache) ingest a short spoken-word `.wav`/`.mp3` via `POST /api/kb/add`, wait for `complete`, then `POST /api/kb/query` for a phrase in it | The transcript segments contain the real spoken words with plausible `{start,end}` timecodes; a query for a spoken phrase returns the matching `audio_segment` chunk; whisper loads/unloads through the Model Manager (`stt`) with no download attempt | ⬜ pending |
+| DV-022 | 0.10 | REAL video keyframe decode (OpenCV/ffmpeg) extracts actual frames from a real video AND the audio track transcribes — the two-track video pipeline end-to-end (the sandbox synthesizes placeholder keyframes and mock-transcribes) | In real mode ingest a real `.mp4` (with speech) via `POST /api/kb/add`; inspect `store/originals/<doc_id>/keyframes/` and the `video_keyframe` + `audio_segment` chunks | Keyframe JPEGs are real decoded frames (not synthetic labels), each captioned by the VLM with a timecode; transcript segments carry the real audio; a query returns keyframe/transcript hits and `resolve_media` points at a real frame image | ⬜ pending |
+| DV-023 | 0.10 | Peak VRAM stays < 16GB with the VLM (~6GB) and faster-whisper (~2.5GB) CO-RESIDENT during video ingestion (the sandbox meter shows the ~8.55GB estimate; only real hardware proves the actual footprint) | Watch `nvidia-smi -l 1` (or the dashboard VRAM bar) while `scripts\test_kb_ingest.py` ingests the video sample in real mode | Peak VRAM < 16GB throughout co-resident captioning+transcription; no CUDA OOM; `release_all()` at the end returns the bar to baseline | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -386,3 +391,58 @@ retrieving a chunk it shares no words with). The FAISS plumbing,
 persistence, ingest pipeline, file server, traversal guard, and lifecycle
 wipe are all proven in the sandbox; only the embedding vectors themselves
 need real weights.
+
+## Task 0.10 — Knowledge Base: full multi-modal ingestion
+
+Verified directly in the sandbox (mock mode — per
+`dev_phases/01_SANDBOX_WORKFLOW.md` §2 the document parsing
+(pypdf/pdfplumber/python-docx), the ~500-token chunker, the FAISS
+indexing, the async background ingestion, the pollable progress registry,
+the `/api/kb/status/{doc_id}` route, `resolve_media`, keyframe-image
+storage, and the Model-Manager acquisition bookkeeping all run **for
+real**; only the VLM captioner, whisper, and video keyframe *decode* are
+mocked). `pytest tests/test_kb_ingest.py` (28 tests) covers the pipeline
+end to end:
+
+- **Documents.** A real 2-page PDF ingests with the **page number kept in
+  each chunk's metadata** (page 1 = France, page 2 = Germany); a real DOCX
+  (python-docx round-trip) and a TXT ingest; the shared
+  `chunk_document_text` honours the ~500-token (× `KB_CHARS_PER_TOKEN`)
+  budget. A corrupt PDF is marked `error`, never crashes the worker.
+- **Images.** A PNG is captioned (mock VLM), indexed as `media_type=image`,
+  and `resolve_media` resolves the hit back to the **stored original image
+  bytes** (the pixels a caller attaches to the VLM at answer time).
+- **Video.** A clip yields both `video_keyframe` chunks (each with a
+  `timecode` + a stored `frame_path`) and `audio_segment` transcript chunks
+  (each with `{start,end}`); `resolve_media` hands back a real keyframe JPEG;
+  delete removes the keyframes folder and every chunk.
+- **Audio.** A generated WAV transcribes to timestamped `audio_segment`
+  chunks; `probe_duration` reads WAV length exactly via the stdlib.
+- **Async + progress.** `POST /api/kb/add` returns a `queued` record and the
+  background pool drives it to `complete`; `GET /api/kb/status/{doc_id}`
+  reports `queued → processing → complete` with a rising 0–1 `progress` and
+  the final chunk count; unknown ids → 404; the progress registry is wiped
+  with the store (ephemeral).
+- **Model Manager.** Ingesting a video acquires **both** the VLM (`vlm`) and
+  whisper (`stt`) **co-resident** under `config.KB_INGEST_PRODUCT_ID`; audio
+  acquires whisper. The estimated-VRAM meter reads ~8.55GB (6.05 VLM + 2.5
+  whisper) during ingestion and returns to 0 after `release_all()`.
+
+Full suite green (260/260). `python scripts/test_kb_ingest.py` is the
+runnable mock-mode acceptance demo: all four media types ingest with
+**visible per-stage progress** (parsing PDF → captioning keyframes
+1/3…3/3 → transcribing audio → …), a query per type prints the top hit
+with its page/timecode, and the grounded-image step resolves the original
+pixels and asks the VLM (mock caption in the sandbox; the real red-circle
+answer on the GPU box).
+
+Deferred to Phase 8 (rows DV-019..DV-023 above): everything needing the
+real VLM, real faster-whisper large-v3, a real video decoder, and the 16GB
+card — descriptive real image captions (DV-019), the **grounded-on-the-
+actual-image answer** the task's "Done when" names (DV-020), real
+timestamped whisper transcripts (DV-021), real keyframe decode + the
+two-track video pipeline (DV-022), and peak VRAM < 16GB with the VLM and
+whisper co-resident (DV-023). The mock captioner/transcriber and synthetic
+keyframer prove the plumbing (parse → caption/transcribe → index →
+progress → resolve_media); only the model/engine outputs and real VRAM are
+deferred.
