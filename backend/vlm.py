@@ -929,6 +929,7 @@ async def sse_token_stream(
     temperature: float = 0.7,
     max_images: Optional[int] = None,
     is_disconnected: Optional[Callable[[], Awaitable[bool]]] = None,
+    on_complete: Optional[Callable[[str], Awaitable[None]]] = None,
     label: str = "chat",
 ) -> AsyncIterator[str]:
     """Relay `client.chat_stream(messages)` as SSE `data:` events, ending
@@ -939,12 +940,21 @@ async def sse_token_stream(
     `VLMNotRunningError` (the VLM was not lazy-loaded before chatting) is
     surfaced in-band as a `data: {"error": ...}` event so the chat bubble
     shows the failure instead of hanging.
+
+    `on_complete(full_reply)` -- when given -- is awaited once, and ONLY on
+    a genuinely finished reply (not on a disconnect, cancel, or error), with
+    the full concatenated reply text just before the `[DONE]` terminator. A
+    chatbot feature handler uses it to record the assistant turn into the
+    ephemeral session and roll the summary (Task 0.8); a hook failure is
+    logged, never propagated into the response.
     """
     stream = client.chat_stream(
         messages, max_tokens=max_tokens, temperature=temperature,
         max_images=max_images,
     )
     tokens = 0
+    reply_parts: List[str] = []
+    completed = False
     try:
         async for token in stream:
             if is_disconnected is not None and await is_disconnected():
@@ -954,7 +964,9 @@ async def sse_token_stream(
                 )
                 return  # no [DONE]: the browser is gone
             tokens += 1
+            reply_parts.append(token)
             yield format_sse(json.dumps({"token": token}))
+        completed = True  # the source stream ended normally (a full reply)
     except VLMNotRunningError as exc:
         log.warning("VLM not running while streaming (%s): %s", label, exc)
         yield format_sse(json.dumps({"error": str(exc)}))
@@ -968,6 +980,11 @@ async def sse_token_stream(
         raise
     finally:
         await _aclose_quietly(stream)
+    if completed and on_complete is not None:
+        try:
+            await on_complete("".join(reply_parts))
+        except Exception:  # noqa: BLE001 -- a recording failure must not break the reply
+            log.exception("sse_token_stream on_complete hook failed (%s)", label)
     yield format_sse(SSE_DONE)
 
 

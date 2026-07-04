@@ -49,5 +49,14 @@
   <script src="/js/api.js"></script>
   <script src="/js/resource_meter.js"></script>
   <script src="/js/release_vram.js"></script>
+  <script src="/js/session_wipe.js"></script>
+  <script>
+    // Task 0.8: leaving this product wipes its ephemeral session (chat
+    // turns, rolling summary, temp uploads) via a pagehide sendBeacon to
+    // POST /api/session/wipe (frontend/js/session_wipe.js). The shared
+    // Knowledge Base store has its own lifecycle (Task 0.9) -- this only
+    // wipes the live session keyed to this product.
+    OfflineAI.wipeOnExit("knowledge_base");
+  </script>
 </body>
 </html>

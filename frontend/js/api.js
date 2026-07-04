@@ -6,8 +6,11 @@
  * fetch() directly, so the one place that knows the API shape is this file.
  *
  * Built in Task 0.2 (dev_phases/PHASE_0_FOUNDATION.md). Extended by later
- * tasks (0.3 adds resources/vram-release, 0.8 adds the sendBeacon wipe
- * helper) without changing this module's calling convention.
+ * tasks (0.3 adds resources/vram-release) without changing this module's
+ * calling convention. The `wipeSession()` helper here is the interactive
+ * (fetch) path; Task 0.8's page-leave wipe uses navigator.sendBeacon from
+ * a dedicated `js/session_wipe.js` (a normal fetch is cancelled as the
+ * page unloads, so the beacon lives separately).
  */
 
 (function (global) {

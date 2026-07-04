@@ -10,6 +10,9 @@ hf_home/            # shared Hugging Face model cache (all products)
 models_gguf/        # shared GGUF models: VLM backbone + mmproj, Wan2.2 video
 engines/            # ComfyUI portable + llama.cpp release binaries
 
+# --- Ephemeral runtime state (Task 0.8) ---------------------------------
+session_tmp/        # per-session temp uploads; securely deleted on wipe/exit
+
 # --- Python housekeeping ------------------------------------------------
 __pycache__/
 *.pyc
