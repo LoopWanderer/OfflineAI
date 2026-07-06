@@ -582,13 +582,53 @@ MODEL_TABLE: dict[str, ModelSpec] = {
     ),
     "image_inpaint": ModelSpec(
         key="image_inpaint",
-        job="Inpaint / outpaint / try-on / masked placement",
+        job="Inpaint / outpaint / try-on / masked placement / background replacement",
         model_id="black-forest-labs/FLUX.1-Fill-dev",
         format="fp8 (or GGUF Q5_K_S for the stacked place-furniture case)",
         engine="comfy",
         vram_gb=11.0,
         vram_note="fits 16GB",
+        files=("flux1-fill-dev-fp8.safetensors",),
         gated=True,
+    ),
+    # --- Base-independent Edit tools (Task 2.4) --------------------------------
+    # `01_PROJECT_DESIGN.md` §4.2b "Base-independent (no Flux base loaded)":
+    # upscale (Real-ESRGAN), face restore (GFPGAN), bg removal (BiRefNet). These
+    # are SEPARATE, small MODEL_TABLE rows so the Model Manager accounts for their
+    # footprints on their own -- acquiring `image_upscale` loads ~0.5GB, NOT the
+    # ~11GB Flux base ("plain upscale never pulls 11GB of fp8 into VRAM"). They
+    # are served through ComfyUI (engine="comfy") but their recipes load NO Flux
+    # checkpoint (backend/products/image_studio/workflows/{removebg,upscale,
+    # facerestore}.json), so the meter shows only the small tool while they run.
+    "image_removebg": ModelSpec(
+        key="image_removebg",
+        job="Background removal (base-independent; no Flux base loaded)",
+        model_id="ZhengPeng7/BiRefNet",
+        format="as published (MIT); base-independent",
+        engine="comfy",
+        vram_gb=1.0,
+        vram_note="~1GB; base-independent -- runs with NO Flux checkpoint loaded",
+        files=("BiRefNet.safetensors",),
+    ),
+    "image_upscale": ModelSpec(
+        key="image_upscale",
+        job="Upscale 2x/4x (base-independent; no Flux base loaded)",
+        model_id="xinntao/Real-ESRGAN",
+        format="as published; base-independent",
+        engine="comfy",
+        vram_gb=0.5,
+        vram_note="~0.3-0.5GB; base-independent -- runs with NO Flux checkpoint loaded",
+        files=("RealESRGAN_x4plus.pth", "RealESRGAN_x2plus.pth"),
+    ),
+    "image_facerestore": ModelSpec(
+        key="image_facerestore",
+        job="Blemish / face restoration (base-independent; no Flux base loaded)",
+        model_id="TencentARC/GFPGAN",
+        format="as published; base-independent",
+        engine="comfy",
+        vram_gb=1.0,
+        vram_note="~1GB; base-independent -- runs with NO Flux checkpoint loaded",
+        files=("GFPGANv1.4.pth",),
     ),
     "tts": ModelSpec(
         key="tts",
@@ -1183,6 +1223,9 @@ COMFY_AUX_MODEL_FILES: tuple[str, ...] = tuple(
                 "clip_l.safetensors",
                 "ae.safetensors",
                 "flux1-dev-fp8.safetensors",
+                # FLUX.1-Fill-dev fp8 base -- inpaint/outpaint/background-replace
+                # (Task 2.4) and try-on (Task 2.6).
+                "flux1-fill-dev-fp8.safetensors",
                 # ControlNet toolkit (Union Pro 2.0 FP8 + MistoLine).
                 "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors",
                 "mistoline_flux.dev_v1.safetensors",
@@ -1191,8 +1234,10 @@ COMFY_AUX_MODEL_FILES: tuple[str, ...] = tuple(
                 "clip_vision_l.safetensors",
                 # Try-on / inpaint LoRA + fill base.
                 "catvton-flux-lora.safetensors",
-                # Base-independent edit tools.
+                # Base-independent edit tools (Task 2.4): Real-ESRGAN 4x AND 2x,
+                # GFPGAN face restore, BiRefNet bg removal.
                 "RealESRGAN_x4plus.pth",
+                "RealESRGAN_x2plus.pth",
                 "GFPGANv1.4.pth",
                 "BiRefNet.safetensors",
                 # Face / identity.
@@ -1389,6 +1434,87 @@ IMAGE_STUDIO_GEN_FP8_OOM_EDGE_PX: int = int(
 
 
 # ---------------------------------------------------------------------------
+# 15c. Image Studio — Edit (Task 2.4: inpaint/outpaint, background, upscale,
+#      face restore)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §4.2 "Edit", §4.2b (Inpaint/outpaint, Background
+# replacement rows) and the "base-independent" list. Consumed by
+# `backend/products/image_studio/service.py`'s Edit endpoints, which — for THIS
+# mode (Task 2.4) — replace the Task-2.2 placeholder jobs with real ComfyUI
+# workflow submissions through the Model Manager (service policy) and
+# `backend/comfy_driver.py`.
+#
+# The "One Model & Format Rule" mapping (§4.2b), and the CRITICAL base-
+# independence: inpaint/outpaint/background-replace run on the **FLUX.1-Fill-dev
+# fp8** base (`image_inpaint`); upscale / face restore / background REMOVAL are
+# **base-independent** (Real-ESRGAN / GFPGAN / BiRefNet) — their recipes load NO
+# Flux checkpoint, and each is its own small MODEL_TABLE row, so acquiring one
+# never pulls the ~11GB Fill/Flux base into VRAM ("plain upscale never pulls
+# 11GB of fp8 into VRAM" — the Task-2.4 "Done when"). The keys the Model Manager
+# acquires per sub-mode:
+IMAGE_STUDIO_EDIT_INPAINT_KEY: str = "image_inpaint"        # FLUX.1-Fill-dev fp8
+IMAGE_STUDIO_EDIT_REMOVEBG_KEY: str = "image_removebg"      # BiRefNet (base-independent)
+IMAGE_STUDIO_EDIT_UPSCALE_KEY: str = "image_upscale"        # Real-ESRGAN (base-independent)
+IMAGE_STUDIO_EDIT_FACERESTORE_KEY: str = "image_facerestore"  # GFPGAN (base-independent)
+
+# Inpaint / outpaint sampler defaults. FLUX.1-Fill-dev is guidance-distilled
+# like Flux.1-dev but the Fill task wants a HIGHER guidance (~30) than plain
+# generation (~3.5) to respect the mask boundary; denoise is 1.0 (Fill fully
+# regenerates the masked region). Every value env-overridable for Phase-8 tuning.
+IMAGE_STUDIO_EDIT_INPAINT_STEPS: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_EDIT_INPAINT_STEPS", 25)
+)
+IMAGE_STUDIO_EDIT_INPAINT_GUIDANCE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_EDIT_INPAINT_GUIDANCE", 30.0)
+)
+IMAGE_STUDIO_EDIT_INPAINT_DENOISE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_EDIT_INPAINT_DENOISE", 1.0)
+)
+
+# Working resolution for the Fill-based sub-modes (inpaint/outpaint/replace): the
+# input image (and, for inpaint, its painted mask) is resized to fit this max
+# edge — rounded DOWN to a multiple of 16 (Flux latents are /16) — before Fill
+# runs, so a huge upload can't bust VRAM. The output is that working resolution.
+IMAGE_STUDIO_EDIT_FILL_MAX_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_EDIT_FILL_MAX_EDGE", 1024)
+)
+
+# Outpaint padding: how far the canvas is extended, as a FRACTION of the
+# relevant edge. A single direction pads that one side by this fraction; "all"
+# pads every side by half of it (so the canvas grows symmetrically by the same
+# total fraction). The service injects the resulting left/top/right/bottom pad
+# pixels into the recipe's `ImagePadForOutpaint` node.
+IMAGE_STUDIO_EDIT_OUTPAINT_FRACTION: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_EDIT_OUTPAINT_FRACTION", 0.4)
+)
+# Feathering (px) blended at the outpaint seam so the extension isn't a hard edge.
+IMAGE_STUDIO_EDIT_OUTPAINT_FEATHER: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_EDIT_OUTPAINT_FEATHER", 24)
+)
+
+# Upscale factor -> Real-ESRGAN model file (2x uses the native x2 model, 4x the
+# x4 model). The recipe's `UpscaleModelLoader` model_name is injected per factor,
+# and a final `ImageScale` normalizes to exactly input*factor.
+IMAGE_STUDIO_EDIT_UPSCALE_MODELS: dict[int, str] = {
+    2: "RealESRGAN_x2plus.pth",
+    4: "RealESRGAN_x4plus.pth",
+}
+# Cap the target long edge so a large input at 4x can't ask ComfyUI for an
+# absurd canvas (e.g. a 4000px photo * 4 = 16000px). Above this the service
+# still upscales but clamps the final resize target.
+IMAGE_STUDIO_EDIT_UPSCALE_MAX_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_EDIT_UPSCALE_MAX_EDGE", 4096)
+)
+
+# Face restore default strength (GFPGAN restore visibility, 0..1): how strongly
+# the restored face is blended back over the original. The frontend slider sends
+# this; the endpoint clamps to [0, 1] and injects it into the recipe.
+IMAGE_STUDIO_EDIT_FACERESTORE_DEFAULT_STRENGTH: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_EDIT_FACERESTORE_DEFAULT_STRENGTH", 0.7)
+)
+
+
+# ---------------------------------------------------------------------------
 # 12. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
@@ -1476,6 +1602,12 @@ def _print_summary() -> None:
           f"max batch {IMAGE_STUDIO_MAX_BATCH}, max {IMAGE_STUDIO_MAX_IMAGES_PER_REQUEST} "
           f"image(s)/request, subject training {IMAGE_STUDIO_MIN_SUBJECT_IMAGES}-"
           f"{IMAGE_STUDIO_MAX_SUBJECT_IMAGES} images (no Model Manager touchpoint)")
+    print(f"[backend.config] Image Studio edit   = inpaint/outpaint on "
+          f"'{IMAGE_STUDIO_EDIT_INPAINT_KEY}' (FLUX.1-Fill fp8, guidance "
+          f"{IMAGE_STUDIO_EDIT_INPAINT_GUIDANCE}, <= {IMAGE_STUDIO_EDIT_FILL_MAX_EDGE}px); "
+          f"base-independent: upscale '{IMAGE_STUDIO_EDIT_UPSCALE_KEY}' 2x/4x, "
+          f"restore '{IMAGE_STUDIO_EDIT_FACERESTORE_KEY}', removebg "
+          f"'{IMAGE_STUDIO_EDIT_REMOVEBG_KEY}' (no Flux base loaded)")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 

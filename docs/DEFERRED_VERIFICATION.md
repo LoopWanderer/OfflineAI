@@ -91,6 +91,14 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-079 | 2.3 | The fp8 → Q5_K_S OOM fallback fires for real: reference-guided that busts the fp8 budget raises a genuine `torch.cuda.OutOfMemoryError`, the driver classifies it as `ComfyOutOfMemoryError`, retries once on the `generate_ref_q5ks.json` variant, logs the downgrade, and the final image is produced from the Q5_K_S recipe (design doc §4.3). The sandbox forces this via a mock sentinel at ≥1536px; only the GPU proves a real OOM triggers the same path | In real mode: `python scripts\test_generate.py oom-fallback` (reference @1536px); if the fp8 base does NOT OOM at 1536px on the specific card, raise the resolution / add a second ControlNet until it does. Read the server log | Log shows the fp8 OOM → `downgrading to GGUF Q5_K_S (generate_ref_q5ks.json)`; the Model Manager swaps `image_primary` → `image_control` (fp8 freed first, VRAM never stacks the two bases); the job completes with `meta.variant=="fallback"`, `base=="Q5_K_S"`, peak < 16GB | ⬜ pending |
 | DV-080 | 2.3 | The blind-authored Generate recipe nodes load + run on the real ComfyUI build (reconciliation, §5): the **T5→RAM offload** loader (`DualCLIPLoaderGGUFMultiGPU` `device=cpu`, or the DisTorch equivalent), the XLabs **`ApplyFluxIPAdapter`**, **`SetUnionControlNetType`**, the `controlnet_aux` **`AIO_Preprocessor`** preprocessor names (`DepthAnythingV2Preprocessor`/`CannyEdgePreprocessor`/`OpenposePreprocessor`), and the `UNETLoader`/`UnetLoaderGGUF` weight-dtype widgets. The sandbox only validates the JSON parses + filenames resolve | In real mode run each sub-mode once and read `comfyui.log` + the recipe's node validation; where a node class / widget / preprocessor name differs from the blind-authored JSON, rename it in the recipe (and any filename in `config.COMFY_AUX_MODEL_FILES`) and re-run | Every recipe node resolves against the installed custom nodes (no "unknown node type" / missing-widget errors); T5 is confirmed resident in system RAM (not VRAM) during a run; the reconciled node/widget names are committed back into `workflows/generate_*.json` | ⬜ pending |
 | DV-081 | 2.3 | Reference-guided ControlNet works in each mode on real hardware: depth / canny / pose each preprocess the structure image with the matching `controlnet_aux` preprocessor and steer the Flux generation via ControlNet Union Pro 2.0 (the recipe stacks IP-Adapter + ControlNet on the fp8 base — verify it fits or documents the Q5_K_S drop) | In real mode: `python scripts\test_generate.py reference --control depth --image <photo>`, then `--control canny`, then `--control pose` | Each control mode produces an image whose structure follows the preprocessed control (depth layout / canny edges / body pose) while IP-Adapter carries style; peak VRAM < 16GB (or the run cleanly falls back to Q5_K_S per DV-079); `control="none"` produces IP-Adapter-only output with the ControlNet pass inert | ⬜ pending |
+| DV-082 | 2.4 | **Inpaint respects the painted mask precisely** on real hardware (FLUX.1-Fill-dev fp8): the frontend brush mask (`Mask Image` → `ImageToMask`) regenerates ONLY the brushed region per the prompt; pixels outside the mask are untouched. The sandbox proves the mask round-trips through the recipe (uploaded, injected, resized alongside the image) but returns a Pillow placeholder — only the GPU shows the actual masked edit | On the dev GPU machine: `set OFFLINE_AI_EXECUTION_MODE=real` (and/or flip `COMPONENT_MODE["comfy"]`), then `python scripts\test_edit.py inpaint --image <photo>` (or paint a region in the UI and submit); open the saved PNG | The brushed region becomes the prompted content and everything OUTSIDE the mask is pixel-identical to the input (mask respected precisely); no `node_errors` in `comfyui.log`; `InpaintModelConditioning` + the Fill base loaded | ⬜ pending |
+| DV-083 | 2.4 | **Outpaint extends the canvas** in the chosen direction with a coherent seam (FLUX.1-Fill-dev fp8 + `ImagePadForOutpaint`): the padding pixels the service injects (per-side, aligned to 16px) become new, plausibly-continued scene | In real mode: `python scripts\test_edit.py outpaint --image <photo>` (try each direction via the UI: up/down/left/right/all) | The output canvas is larger in the requested direction and the extension blends into the original (feathered seam, no hard edge); peak VRAM < 16GB | ⬜ pending |
+| DV-084 | 2.4 | **BiRefNet background removal is base-independent** AND clean: returns a transparent-background PNG (alpha matte tight to the subject), with **NO Flux/Fill base loaded** — the meter shows only ~1GB BiRefNet, never the ~11GB base (the "Done when": removebg runs with the Flux base UNLOADED) | In real mode: `python scripts\test_edit.py removebg --image <photo>` while watching `nvidia-smi -l 1` / the dashboard VRAM bar; open the saved PNG in something that shows transparency | The subject is cleanly cut out on a transparent background; the VRAM bar rises only to ~1GB (BiRefNet) and no `flux1-*` weights load (`comfyui.log`); `test_edit.py` prints `BASE-INDEPENDENT OK` | ⬜ pending |
+| DV-085 | 2.4 | **Background replacement** chains BiRefNet removal → FLUX.1-Fill re-composition from the text prompt: the subject is preserved and only the background is regenerated (mask inverted); peak VRAM < 16GB with BiRefNet + Fill co-resident | In real mode: `python scripts\test_edit.py replacebg --image <photo>` (prompt e.g. "a sunlit beach at golden hour") | The subject is unchanged while the background becomes the prompted scene; peak VRAM < 16GB (BiRefNet ~1GB + Fill ~11GB); no OOM in `comfyui.log` | ⬜ pending |
+| DV-086 | 2.4 | **Real-ESRGAN 2×/4× upscale is base-independent** and genuinely higher-res: output = input×scale with real detail, and the meter shows only ~0.5GB (Real-ESRGAN), **NEVER the 11GB base** ("plain upscale never pulls 11GB of fp8 into VRAM") | In real mode: `python scripts\test_edit.py upscale --image <photo>` (runs 2× and 4×) while watching `nvidia-smi`; compare output dimensions/detail to the input | Output is 2×/4× the input size with Real-ESRGAN detail (not a naive resize); the VRAM bar rises only to ~0.5GB and no `flux1-*` loads; `x2plus` used for 2× and `x4plus` for 4× (`comfyui.log`) | ⬜ pending |
+| DV-087 | 2.4 | **GFPGAN face restore is base-independent** and improves faces: the strength/`visibility` control blends the restored face; the meter shows only ~1GB (GFPGAN), no Flux base | In real mode: `python scripts\test_edit.py facerestore --image <face-photo>`; try strength 0.3 vs 1.0 in the UI | Faces are visibly restored (sharper eyes/skin) and the strength slider changes how strongly (visibility); VRAM ~1GB, no `flux1-*` load; `ReActorRestoreFace` + `GFPGANv1.4.pth` resolve | ⬜ pending |
+| DV-088 | 2.4 | The blind-authored Edit recipe nodes load + run on the real ComfyUI build (reconciliation, §5): core `InpaintModelConditioning` / `ImagePadForOutpaint` / `ImageToMask` / `UpscaleModelLoader` / `ImageUpscaleWithModel`, ReActor `ReActorRestoreFace` (+ `facedetection`/`visibility` widgets), and BiRefNet `LoadRembgByBiRefNetModel` + `RembgByBiRefNet`; plus the filenames `flux1-fill-dev-fp8.safetensors`, `RealESRGAN_x{2,4}plus.pth`, `GFPGANv1.4.pth`, `BiRefNet.safetensors`. The sandbox only validates the JSON parses + filenames resolve | In real mode run each Edit sub-mode once (`python scripts\test_edit.py all --image <photo>`) and read `comfyui.log` + each recipe's node validation; where a node class / widget / filename differs from the blind-authored JSON, rename it in the recipe (and any filename in `config.COMFY_AUX_MODEL_FILES` / the MODEL_TABLE `files`) and re-run | Every Edit recipe node resolves against the installed nodes (no "unknown node type" / missing-widget); the reconciled node/widget/filenames are committed back into `workflows/{inpaint,outpaint,removebg,replacebg,upscale,facerestore}.json` | ⬜ pending |
+| DV-089 | 2.4 | Peak VRAM per Edit sub-mode < 16GB on the real card, and switching sub-modes swaps the base cleanly: after an inpaint (Fill base ~11GB resident), a base-independent submit UNLOADS the base first so the meter drops to the tool's footprint (never stacks) | Watch `nvidia-smi -l 1` (or the dashboard bar) while running `python scripts\test_edit.py all --image <photo>`, and in the UI do an inpaint then an upscale back-to-back | Every sub-mode peaks < 16GB; the base-independent tools stay ≤ ~1GB; the inpaint→upscale transition visibly drops the bar from ~11GB to ~0.5GB (the Fill base freed via ComfyUI `/free` before the tool loads), never a combined ~11.5GB | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -1570,3 +1578,72 @@ result size, the base format used (fp8 / Q5_K_S), and the per-sub-mode peak
 VRAM (asserting < 16GB). `python scripts/demo_image_studio.py` shows the whole
 Image Studio with Generate real end to end (VRAM rises on submit, the OOM
 fallback downgrades to Q5_K_S, leaving the product unloads).
+
+## Task 2.4 — Edit: inpaint/outpaint, background, upscale, face restore
+
+Eight deferred rows (**DV-082…DV-089**) — everything needing the real GPU,
+FLUX.1-Fill / BiRefNet / Real-ESRGAN / GFPGAN weights, or ComfyUI: inpaint
+respecting the painted mask precisely, outpaint extending the canvas, BiRefNet
+removal returning a clean transparent PNG **base-independent** (no Flux base on
+the meter), background replacement chaining removal → Fill re-composition,
+Real-ESRGAN 2×/4× and GFPGAN restore running **base-independent** (the "plain
+upscale never pulls 11GB of fp8 into VRAM" guarantee), the blind-authored Edit
+recipe nodes reconciling on the real ComfyUI build, and peak VRAM < 16GB per
+sub-mode with a clean base swap on the meter. Run the manual test matrix
+`python scripts/test_edit.py {inpaint,outpaint,removebg,replacebg,upscale,facerestore,all}`
+in real mode on the GPU machine (Phase 8) and paste the output.
+
+Verified directly in the sandbox (mock mode — per
+`dev_phases/01_SANDBOX_WORKFLOW.md` §2 the Model Manager, idle policy, driver
+plumbing, job/progress, and the exact-key acquisition all run **for real**;
+only the Fill/BiRefNet/Real-ESRGAN/GFPGAN render itself is a Pillow placeholder):
+`pytest tests/test_image_studio.py` (76/76) now covers the real Edit path —
+
+- **Six recipes are structurally sound.** `inpaint`, `outpaint`, `removebg`,
+  `replacebg`, `upscale`, `facerestore` parse as API-format, validate every
+  referenced model **filename** against the offline-bundle manifest
+  (`known_model_files()` now includes `flux1-fill-dev-fp8.safetensors`,
+  `RealESRGAN_x2plus.pth`, and the pre-existing BiRefNet/GFPGAN/ESRGAN files),
+  and every parameter the service injects resolves to a real node/input —
+  `test_every_edit_recipe_parses_validates_and_is_injectable`.
+- **Base-independence is enforced at the recipe AND the Model-Manager level.**
+  `removebg`/`upscale`/`facerestore` reference NO `flux1-*` file
+  (`test_base_independent_edit_recipes_load_no_flux_checkpoint`), and their
+  endpoints load ONLY the small tool key (`image_removebg` ~1GB / `image_upscale`
+  ~0.5GB / `image_facerestore` ~1GB) with the Flux/Fill base UNLOADED on the
+  meter — `test_{removebg,upscale,facerestore}_runs_base_independent_*`. New
+  `MODEL_TABLE` rows (`image_removebg`/`image_upscale`/`image_facerestore`)
+  account for their footprints separately.
+- **`_acquire_edit_models` keeps the resident set exact.** Switching from an
+  inpaint (Fill base) to a base-independent tool unloads the Fill base first, so
+  the meter drops to the tool's footprint instead of stacking —
+  `test_switching_to_a_base_independent_tool_unloads_the_fill_base`; the same
+  holds coming from a warm Generate fp8 base
+  (`test_switching_from_generate_to_an_edit_tool_swaps_the_base`). This is the
+  sandbox stand-in for the "plain upscale never pulls 11GB of fp8 into VRAM"
+  meter check (real gigabytes → DV-086/DV-089).
+- **Inpaint requires the painted mask.** The mask-brush canvas
+  (`frontend/js/mask_brush.js`) exports a natural-resolution B/W PNG that the
+  endpoint uploads + injects alongside the image (both resized together to stay
+  aligned); a missing mask is a 422, not a silent full-image edit —
+  `test_inpaint_requires_a_painted_mask`. Outpaint needs no mask
+  (`ImagePadForOutpaint` generates it) and widens the canvas in the chosen
+  direction — `test_outpaint_extends_the_canvas_in_the_chosen_direction`.
+- **Fill-based sub-modes fit 16GB:** inpaint/outpaint load only `image_inpaint`
+  (~11GB); replacebg co-loads BiRefNet + Fill (~12GB) — both < 16GB
+  (`test_inpaint_round_trips_and_loads_the_fill_base`,
+  `test_replacebg_chains_birefnet_and_the_fill_base`). Leaving the product and
+  Release VRAM both unload Edit's models
+  (`test_leaving_the_product_unloads_edit_models`,
+  `test_release_vram_frees_edit_models`), and a real load failure surfaces as a
+  503 before the job starts (`test_edit_returns_503_when_models_fail_to_load`).
+- **Full suite green.**
+
+`python scripts/test_edit.py all` is the runnable manual test matrix (one
+command per sub-mode, mock-runnable here and real on the GPU box): it drives the
+real `POST /api/image_studio/*` Edit endpoints, polls each job, prints the
+result size + base + resident keys + peak VRAM (asserting < 16GB), and asserts
+each base-independent sub-mode ran with the Flux/Fill base UNLOADED.
+`python scripts/demo_image_studio.py` shows the whole Image Studio with Edit
+real end to end (inpaint on the Fill base; removebg/upscale/facerestore
+base-independent with the base unloaded on the meter).

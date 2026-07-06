@@ -1,0 +1,23 @@
+{
+  "17": {
+    "class_type": "LoadImage",
+    "inputs": { "image": "input.png" },
+    "_meta": { "title": "Input Image" }
+  },
+  "60": {
+    "class_type": "ReActorRestoreFace",
+    "inputs": {
+      "image": ["17", 0],
+      "model": "GFPGANv1.4.pth",
+      "facedetection": "retinaface_resnet50",
+      "visibility": 0.7,
+      "codeformer_weight": 0.5
+    },
+    "_meta": { "title": "Restore Face (GFPGAN)" }
+  },
+  "9": {
+    "class_type": "SaveImage",
+    "inputs": { "filename_prefix": "offline_ai_facerestore", "images": ["60", 0] },
+    "_meta": { "title": "Save" }
+  }
+}

@@ -1841,3 +1841,63 @@ a {
     grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   }
 }
+
+/* -----------------------------------------------------------------------
+   Inpaint mask brush (Task 2.4, frontend/js/mask_brush.js) -- paint the
+   region to regenerate directly over the uploaded image.
+   ----------------------------------------------------------------------- */
+.mask-brush-toolbar {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  margin: 10px 0 8px;
+}
+
+.mask-brush-toolbar .mask-brush-size {
+  flex: 1;
+}
+
+.mask-brush-toolbar .studio-thumb-btn {
+  flex: 0 0 auto;
+  min-width: 96px;
+}
+
+.mask-brush-stage {
+  position: relative;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background:
+    repeating-conic-gradient(var(--bg-elevated) 0% 25%, transparent 0% 50%) 50% / 20px 20px;
+}
+
+.mask-brush-stage[hidden] {
+  display: none;
+}
+
+.mask-brush-wrap {
+  position: relative;
+  line-height: 0;
+}
+
+.mask-brush-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+/* The paint canvas sits exactly over the image; internal resolution is the
+   image's natural size (set in JS) while CSS scales it to the display size,
+   so strokes map 1:1 to the exported mask. touch-action:none keeps a drag
+   from scrolling the page while painting on touch devices. */
+.mask-brush-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}

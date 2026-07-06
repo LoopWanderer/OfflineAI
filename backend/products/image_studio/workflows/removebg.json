@@ -1,0 +1,22 @@
+{
+  "17": {
+    "class_type": "LoadImage",
+    "inputs": { "image": "input.png" },
+    "_meta": { "title": "Input Image" }
+  },
+  "40": {
+    "class_type": "LoadRembgByBiRefNetModel",
+    "inputs": { "model": "BiRefNet.safetensors" },
+    "_meta": { "title": "Load BiRefNet" }
+  },
+  "41": {
+    "class_type": "RembgByBiRefNet",
+    "inputs": { "birefnet": ["40", 0], "image": ["17", 0] },
+    "_meta": { "title": "Remove Background" }
+  },
+  "9": {
+    "class_type": "SaveImage",
+    "inputs": { "filename_prefix": "offline_ai_removebg", "images": ["41", 0] },
+    "_meta": { "title": "Save" }
+  }
+}

@@ -17,13 +17,17 @@ pane would render:
    the VRAM meter RISES to the fp8 footprint on submit and stays warm across
    iterative generation; then the fp8 -> Q5_K_S OOM fallback is forced by
    raising the resolution; then leaving the product unloads it (service policy);
-3. submits one job per STILL-STUB mode (all five sub-tools of Edit, both
-   Custom-Subject actions, both Face-Swap actions) -- these load nothing;
-4. exercises input validation (empty prompt, missing images, out-of-range
+3. **Edit is REAL (Task 2.4):** inpaint/outpaint load the FLUX.1-Fill fp8 base,
+   while upscale/face-restore/background-removal are **base-independent** -- the
+   meter shows only the small BiRefNet/Real-ESRGAN/GFPGAN tool (never the 11GB
+   base), and switching to a base-independent tool unloads a heavier base first;
+4. submits one job per STILL-STUB mode (Try-On, both Custom-Subject actions,
+   both Face-Swap actions) -- these load nothing;
+5. exercises input validation (empty prompt, missing images/mask, out-of-range
    values that clamp rather than error);
-5. confirms the Model Manager / VRAM meter is back at baseline after the stub
-   modes (Generate's base was unloaded on leaving the product in step 2);
-6. wipes the session (the exit-wipe hook) and confirms a job is gone.
+6. confirms the Model Manager / VRAM meter is back at baseline after leaving the
+   product (Generate's + Edit's models were unloaded);
+7. wipes the session (the exit-wipe hook) and confirms a job is gone.
 
 This runs against the real FastAPI app via `TestClient` (no separate server
 process, no network). In the sandbox (`EXECUTION_MODE="mock"`) every image
@@ -152,25 +156,37 @@ def main() -> int:
         client.post("/api/session/wipe", json={"product_id": "image_studio"})
         print_models_status(client, "after leaving Image Studio (VRAM back to baseline)")
 
-        rule("4. Edit -- inpaint/outpaint, background, upscale, face restore")
+        rule("4. Edit (REAL, Task 2.4) -- inpaint/outpaint (Fill) + base-independent tools")
+        print("  Inpaint/outpaint load the FLUX.1-Fill fp8 base; upscale/restore/removebg")
+        print("  are base-independent -- the meter shows ONLY the small tool, no 11GB base.")
         submit_and_wait(client, "/api/image_studio/inpaint", {
-            "image": png_data_url(), "prompt": "add a hat",
-        }, "edit -> inpaint")
+            "image": png_data_url(128, 128), "mask": png_data_url(128, 128, "white"),
+            "prompt": "add a hat",
+        }, "edit -> inpaint (painted mask)")
+        print_models_loaded(client, "  inpaint on the Fill base", ["image_inpaint"])
         submit_and_wait(client, "/api/image_studio/inpaint", {
             "image": png_data_url(200, 200), "outpaint": True, "direction": "right",
         }, "edit -> outpaint")
+        # Switching to a base-independent tool UNLOADS the 11GB Fill base first.
         submit_and_wait(client, "/api/image_studio/removebg", {
             "image": png_data_url(),
-        }, "edit -> remove background")
+        }, "edit -> remove background (BiRefNet, base-independent)")
+        print_models_loaded(client, "  removebg -- Fill base UNLOADED, only BiRefNet", ["image_removebg"])
         submit_and_wait(client, "/api/image_studio/removebg", {
             "image": png_data_url(), "replace": True, "prompt": "a sunlit studio backdrop",
-        }, "edit -> replace background")
+        }, "edit -> replace background (BiRefNet + Fill)")
         submit_and_wait(client, "/api/image_studio/upscale", {
             "image": png_data_url(64, 64), "scale": 4,
-        }, "edit -> upscale 4x")
+        }, "edit -> upscale 4x (Real-ESRGAN, base-independent)")
+        print_models_loaded(client, "  upscale -- never pulls the 11GB base, only Real-ESRGAN", ["image_upscale"])
         submit_and_wait(client, "/api/image_studio/facerestore", {
             "image": png_data_url(), "strength": 0.9,
-        }, "edit -> face restore")
+        }, "edit -> face restore (GFPGAN, base-independent)")
+        print_models_loaded(client, "  facerestore -- base-independent GFPGAN only", ["image_facerestore"])
+        # Leaving the product unloads Edit's models (service policy), so the
+        # still-stub modes below start from a clean baseline.
+        client.post("/api/session/wipe", json={"product_id": "image_studio"})
+        print_models_status(client, "after leaving Image Studio (Edit models unloaded)")
 
         rule("5. Try-On -- person photo + garment photo")
         submit_and_wait(client, "/api/image_studio/tryon", {

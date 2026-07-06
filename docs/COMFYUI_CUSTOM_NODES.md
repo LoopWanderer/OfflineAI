@@ -80,8 +80,17 @@ offline copy is reproducible.
 | 2 | **controlnet_aux** — `Fannovel16/comfyui_controlnet_aux` | `comfyui_controlnet_aux` | Preprocessors (MLSD / lineart / depth / canny / pose) that feed the ControlNet — sketch-to-image, style transfer, Virtual Staging. |
 | 3 | **x-flux-comfyui** — `XLabs-AI/x-flux-comfyui` | `x-flux-comfyui` | Flux **IP-Adapter** (reference / style carry) + XLabs samplers — reference-guided generation, staging. |
 | 4 | **MistoControlNet-Flux-dev** — `TheMistoAI/MistoControlNet-Flux-dev` (MistoLine Flux nodes) | `MistoControlNet-Flux-dev` | Lineart / straight-line (MLSD-equivalent) ControlNet for **architecture** — sketch-to-image and Virtual Staging structure. |
-| 5 | **ReActor** — `Gourieff/ComfyUI-ReActor` (+ the `Gourieff/ReActor` core, needs InsightFace) | `ComfyUI-ReActor` | **Face swap** (base-independent — no Flux checkpoint loaded). |
+| 5 | **ReActor** — `Gourieff/ComfyUI-ReActor` (+ the `Gourieff/ReActor` core, needs InsightFace) | `ComfyUI-ReActor` | **Face swap** (base-independent — no Flux checkpoint loaded); also provides the **`ReActorRestoreFace`** node used for GFPGAN **face restore** (Edit, Task 2.4). |
 | 6 | **PuLID-Flux** — `balazik/ComfyUI-PuLID-Flux` (+ EVA-CLIP + InsightFace **AntelopeV2**) | `ComfyUI-PuLID-Flux` | Identity / **child-face "guess" novelty** blend on Flux GGUF Q5_K_S. |
+| 7 | **BiRefNet** — `lldacing/ComfyUI_BiRefNet_ll` (or `1038lab/ComfyUI-BiRefNet`) | `ComfyUI_BiRefNet_ll` | **Background removal** (base-independent — no Flux checkpoint). Provides `LoadRembgByBiRefNetModel` + `RembgByBiRefNet` → transparent PNG; Edit removebg / replacebg (Task 2.4). |
+
+> **Base-independent Edit tools (Task 2.4).** **Upscale** uses ComfyUI's **core**
+> `UpscaleModelLoader` + `ImageUpscaleWithModel` nodes (no custom node — just the
+> Real-ESRGAN `.pth` in `models/upscale_models/`). **Face restore** reuses
+> ReActor's `ReActorRestoreFace` (#5) with the GFPGAN model. **Background removal**
+> needs the BiRefNet custom node (#7). None of these load a Flux checkpoint —
+> their recipes reference only their own small tool file, so a plain upscale /
+> restore / remove-bg never pulls the ~11GB base into VRAM (§4.2b).
 
 ### Install-into-portable steps (per node)
 
@@ -96,10 +105,11 @@ git clone https://github.com/XLabs-AI/x-flux-comfyui
 git clone https://github.com/TheMistoAI/MistoControlNet-Flux-dev
 git clone https://github.com/Gourieff/ComfyUI-ReActor
 git clone https://github.com/balazik/ComfyUI-PuLID-Flux
+git clone https://github.com/lldacing/ComfyUI_BiRefNet_ll
 
 REM install each node's Python deps INTO the embedded interpreter
 cd ..\..
-for %%N in (comfyui_controlnet_aux ComfyUI-ReActor ComfyUI-PuLID-Flux ComfyUI-GGUF) do (
+for %%N in (comfyui_controlnet_aux ComfyUI-ReActor ComfyUI-PuLID-Flux ComfyUI-GGUF ComfyUI_BiRefNet_ll) do (
   if exist ComfyUI\custom_nodes\%%N\requirements.txt (
     python_embeded\python.exe -s -m pip install -r ComfyUI\custom_nodes\%%N\requirements.txt
   )

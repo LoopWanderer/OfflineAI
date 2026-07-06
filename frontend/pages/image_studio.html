@@ -279,15 +279,37 @@
                   type="text"
                   id="edit-inpaint-prompt"
                   class="hub-input"
-                  placeholder="What should the painted region become?"
+                  placeholder="What should the painted region become? (blank = fill from surroundings)"
                 />
               </div>
               <label class="studio-checkbox">
                 <input type="checkbox" id="edit-outpaint-toggle" />
-                Outpaint (extend the canvas) instead of inpainting
+                Outpaint (extend the canvas) instead of painting a region
               </label>
+
+              <!-- Inpaint: paint the mask directly over the uploaded image
+                   (frontend/js/mask_brush.js). Shown when NOT outpainting. The
+                   painted region (white in the exported mask) is the ONLY area
+                   FLUX.1-Fill regenerates. -->
+              <div id="edit-inpaint-paint">
+                <div class="mask-brush-toolbar">
+                  <div class="studio-slider-field mask-brush-size">
+                    <label for="edit-brush-size">Brush <span class="studio-slider-value" id="edit-brush-size-value">32</span></label>
+                    <input type="range" id="edit-brush-size" min="6" max="120" step="2" value="32" />
+                  </div>
+                  <button type="button" class="studio-thumb-btn" id="edit-mask-clear">Clear mask</button>
+                </div>
+                <div class="mask-brush-stage" id="edit-mask-stage" hidden></div>
+                <p class="studio-note" id="edit-mask-hint">
+                  Upload an image, then paint over the area you want to change.
+                </p>
+              </div>
+
+              <!-- Outpaint: pick the direction to extend the canvas. Shown when
+                   the outpaint toggle is on; the mask is generated from the
+                   padding, so no brushing is needed. -->
               <div class="hub-field" id="edit-direction-field" hidden>
-                <label for="edit-direction">Direction</label>
+                <label for="edit-direction">Extend direction</label>
                 <select id="edit-direction" class="hub-select">
                   <option value="all" selected>All sides</option>
                   <option value="up">Up</option>
@@ -296,10 +318,6 @@
                   <option value="right">Right</option>
                 </select>
               </div>
-              <p class="studio-note">
-                Precise mask-brush painting arrives in Task 2.4 &mdash; for
-                now the whole image guides the edit.
-              </p>
             </div>
 
             <div data-show-for="bg">
@@ -681,6 +699,7 @@
   <script src="/js/resource_meter.js"></script>
   <script src="/js/release_vram.js"></script>
   <script src="/js/session_wipe.js"></script>
+  <script src="/js/mask_brush.js"></script>
   <script src="/js/image_studio.js"></script>
   <script>
     // Task 0.8: leaving this product wipes its ephemeral session (transient
