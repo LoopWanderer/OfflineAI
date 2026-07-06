@@ -1,11 +1,23 @@
 <!DOCTYPE html>
 <!--
-  Text Hub -- stub product page.
+  Text Hub -- four-card routing shell (Task 1.1, dev_phases/PHASE_1_TEXT_HUB.md).
+  01_PROJECT_DESIGN.md §3, especially §3.4 "UX / User Journey".
 
-  The real page (chat personas, translation, novel/essay writers, SSE
-  token streaming, Knowledge Base grounding) is built starting Phase 1
-  (dev_phases/PHASE_1_TEXT_HUB.md). This Task 0.2 stub only proves the
-  dashboard tile navigates here.
+  Four cards -- Chatbot, Translation, Novel Writer, Essay Writer -- each
+  opening its own view WITHIN this page (no navigation away, no page
+  reload): a chat layout for Chatbot, a form + result layout for the
+  other three. Card clicks are pure client-side view switching
+  (frontend/js/text_hub.js) -- nothing is fetched until a form is
+  submitted, so opening this page loads no models (the lazy-load rule).
+
+  Every view currently talks to a STUB backend route
+  (backend/products/text_hub/service.py): it validates input and echoes
+  a placeholder, with no Model Manager / session involvement. Real logic
+  lands per-view in later Phase 1 tasks -- Chatbot (personas, session,
+  SSE streaming) in Task 1.2, Translation in Task 1.4, Essay Writer in
+  Task 1.5, Novel Writer in Task 1.6 -- on top of this same shell.
+
+  No frameworks, no build step, no CDN links -- every asset is local.
 -->
 <html lang="en">
 <head>
@@ -34,20 +46,242 @@
     </button>
   </header>
 
-  <main class="product-page">
+  <main class="hub-page">
     <a class="back-link" href="/">&larr; Back to dashboard</a>
     <h1>&#x1F4AC; Text Hub</h1>
-    <p>Chat personas, translation, novel and essay writing, grounded in the shared Knowledge Base.</p>
-    <div class="stub-note">
-      This is a stub page (Task 0.2). The full Text Hub UI lands in Phase 1
-      -- see <code>dev_phases/PHASE_1_TEXT_HUB.md</code>.
+    <p class="hub-intro">
+      All text work through the shared VLM brain, grounded on the shared
+      Knowledge Base when it has content. Pick a card below -- nothing
+      loads until you submit its form.
+    </p>
+
+    <!-- The four cards. Clicking one shows its view below and hides the
+         others -- pure client-side switching (text_hub.js), no fetch. -->
+    <div class="hub-nav" id="hub-nav" role="group" aria-label="Text Hub features">
+      <button type="button" class="hub-card" data-view="chatbot" aria-pressed="true">
+        <span class="hub-card-icon" aria-hidden="true">&#x1F4AC;</span>
+        <span class="hub-card-name">Chatbot</span>
+        <span class="hub-card-description">General chat with expert personas.</span>
+      </button>
+      <button type="button" class="hub-card" data-view="translate" aria-pressed="false">
+        <span class="hub-card-icon" aria-hidden="true">&#x1F310;</span>
+        <span class="hub-card-name">Translation</span>
+        <span class="hub-card-description">Translate text across seven languages.</span>
+      </button>
+      <button type="button" class="hub-card" data-view="novel" aria-pressed="false">
+        <span class="hub-card-icon" aria-hidden="true">&#x1F4D6;</span>
+        <span class="hub-card-name">Novel Writer</span>
+        <span class="hub-card-description">Draft a novel from a premise, chapter by chapter.</span>
+      </button>
+      <button type="button" class="hub-card" data-view="essay" aria-pressed="false">
+        <span class="hub-card-icon" aria-hidden="true">&#x270D;&#xFE0F;</span>
+        <span class="hub-card-name">Essay Writer</span>
+        <span class="hub-card-description">Generate a structured essay from a topic.</span>
+      </button>
     </div>
+
+    <!-- ==================================================================
+         Chatbot -- chat layout. Task 1.1: one plain request/response per
+         message (no persona selector, no streaming, no session memory --
+         all three are Task 1.2). -->
+    <section class="hub-view" id="view-chatbot" data-view="chatbot">
+      <h2>Chatbot</h2>
+      <p class="hub-view-intro">
+        General-purpose chat. This routing shell replies with a stub
+        message for every turn; persona switching, session-aware memory,
+        and live token streaming land in Task 1.2.
+      </p>
+      <div class="chat-log hub-chat-log" id="chat-log" aria-live="polite"></div>
+      <form class="chat-form" id="chat-form" autocomplete="off">
+        <input
+          type="text"
+          id="chat-input"
+          class="chat-input"
+          placeholder="Type a message and press Enter&hellip;"
+          aria-label="Message"
+        />
+        <button type="submit" class="chat-send" id="chat-send">Send</button>
+      </form>
+    </section>
+
+    <!-- ==================================================================
+         Translation -- form + result layout. -->
+    <section class="hub-view" id="view-translate" data-view="translate" hidden>
+      <h2>Translation</h2>
+      <p class="hub-view-intro">
+        Submit text and a target language for a finished translation. This
+        routing shell returns a stub response; real translation lands in
+        Task 1.4.
+      </p>
+      <form class="hub-form" id="translate-form">
+        <div class="hub-field">
+          <label for="translate-text">Text to translate</label>
+          <textarea
+            id="translate-text"
+            class="hub-textarea"
+            placeholder="Paste or type the text to translate&hellip;"
+            required
+          ></textarea>
+        </div>
+        <div class="hub-field-row">
+          <div class="hub-field">
+            <label for="translate-source">Source language</label>
+            <select id="translate-source" class="hub-select">
+              <option value="auto">Auto-detect</option>
+              <option value="english">English</option>
+              <option value="spanish">Spanish</option>
+              <option value="french">French</option>
+              <option value="german">German</option>
+              <option value="russian">Russian</option>
+              <option value="chinese">Chinese</option>
+              <option value="japanese">Japanese</option>
+            </select>
+          </div>
+          <div class="hub-field">
+            <label for="translate-target">Target language</label>
+            <select id="translate-target" class="hub-select">
+              <option value="english">English</option>
+              <option value="spanish" selected>Spanish</option>
+              <option value="french">French</option>
+              <option value="german">German</option>
+              <option value="russian">Russian</option>
+              <option value="chinese">Chinese</option>
+              <option value="japanese">Japanese</option>
+            </select>
+          </div>
+          <div class="hub-field">
+            <label for="translate-register">Register (optional)</label>
+            <select id="translate-register" class="hub-select">
+              <option value="">Default</option>
+              <option value="formal">Formal</option>
+              <option value="informal">Informal</option>
+            </select>
+          </div>
+        </div>
+        <button type="submit" class="hub-submit" id="translate-submit">Translate</button>
+      </form>
+      <p class="hub-error" id="translate-error" role="alert" hidden></p>
+      <div class="hub-result" id="translate-result" hidden>
+        <div class="hub-result-header">
+          <h3>Translation</h3>
+          <button type="button" class="hub-copy-btn" data-copy-target="translate-output">Copy</button>
+        </div>
+        <p class="hub-result-text" id="translate-output"></p>
+      </div>
+    </section>
+
+    <!-- ==================================================================
+         Novel Writer -- form + result layout. -->
+    <section class="hub-view" id="view-novel" data-view="novel" hidden>
+      <h2>Novel Writer</h2>
+      <p class="hub-view-intro">
+        Describe a premise to start a long-form draft. This routing shell
+        returns a stub response; the story-bible + chapter pipeline lands
+        in Task 1.6.
+      </p>
+      <form class="hub-form" id="novel-form">
+        <div class="hub-field">
+          <label for="novel-premise">Premise</label>
+          <textarea
+            id="novel-premise"
+            class="hub-textarea"
+            placeholder="A one- or two-paragraph premise for the novel&hellip;"
+            required
+          ></textarea>
+        </div>
+        <div class="hub-field-row">
+          <div class="hub-field">
+            <label for="novel-genre">Genre (optional)</label>
+            <input type="text" id="novel-genre" class="hub-input" placeholder="e.g. mystery, sci-fi" />
+          </div>
+          <div class="hub-field">
+            <label for="novel-chapters">Target chapters (optional)</label>
+            <input type="number" id="novel-chapters" class="hub-input" min="1" max="60" placeholder="e.g. 5" />
+          </div>
+          <div class="hub-field">
+            <label for="novel-words">Words per chapter (optional)</label>
+            <input type="number" id="novel-words" class="hub-input" min="200" max="6000" placeholder="e.g. 1500" />
+          </div>
+        </div>
+        <div class="hub-field">
+          <label for="novel-style">Style notes (optional)</label>
+          <textarea id="novel-style" class="hub-textarea" placeholder="Tone, point of view, influences&hellip;"></textarea>
+        </div>
+        <button type="submit" class="hub-submit" id="novel-submit">Start draft</button>
+      </form>
+      <p class="hub-error" id="novel-error" role="alert" hidden></p>
+      <div class="hub-result" id="novel-result" hidden>
+        <div class="hub-result-header">
+          <h3>Draft</h3>
+          <button type="button" class="hub-copy-btn" data-copy-target="novel-output">Copy</button>
+        </div>
+        <p class="hub-result-text" id="novel-output"></p>
+      </div>
+    </section>
+
+    <!-- ==================================================================
+         Essay Writer -- form + result layout. -->
+    <section class="hub-view" id="view-essay" data-view="essay" hidden>
+      <h2>Essay Writer</h2>
+      <p class="hub-view-intro">
+        Describe a topic to generate an essay. This routing shell returns
+        a stub response; the outline-to-sections pipeline lands in
+        Task 1.5.
+      </p>
+      <form class="hub-form" id="essay-form">
+        <div class="hub-field">
+          <label for="essay-topic">Topic</label>
+          <input
+            type="text"
+            id="essay-topic"
+            class="hub-input"
+            placeholder="e.g. The economics of remote work"
+            required
+          />
+        </div>
+        <div class="hub-field-row">
+          <div class="hub-field">
+            <label for="essay-type">Essay type (optional)</label>
+            <select id="essay-type" class="hub-select">
+              <option value="">Default</option>
+              <option value="argumentative">Argumentative</option>
+              <option value="expository">Expository</option>
+              <option value="narrative">Narrative</option>
+              <option value="descriptive">Descriptive</option>
+              <option value="compare_contrast">Compare / contrast</option>
+            </select>
+          </div>
+          <div class="hub-field">
+            <label for="essay-words">Target words (optional)</label>
+            <input type="number" id="essay-words" class="hub-input" min="200" max="10000" placeholder="e.g. 1500" />
+          </div>
+          <div class="hub-field">
+            <label for="essay-tone">Tone (optional)</label>
+            <input type="text" id="essay-tone" class="hub-input" placeholder="e.g. formal, conversational" />
+          </div>
+        </div>
+        <div class="hub-field">
+          <label for="essay-instructions">Extra instructions (optional)</label>
+          <textarea id="essay-instructions" class="hub-textarea" placeholder="Anything else the essay should cover&hellip;"></textarea>
+        </div>
+        <button type="submit" class="hub-submit" id="essay-submit">Write essay</button>
+      </form>
+      <p class="hub-error" id="essay-error" role="alert" hidden></p>
+      <div class="hub-result" id="essay-result" hidden>
+        <div class="hub-result-header">
+          <h3>Essay</h3>
+          <button type="button" class="hub-copy-btn" data-copy-target="essay-output">Copy</button>
+        </div>
+        <p class="hub-result-text" id="essay-output"></p>
+      </div>
+    </section>
   </main>
 
   <script src="/js/api.js"></script>
   <script src="/js/resource_meter.js"></script>
   <script src="/js/release_vram.js"></script>
   <script src="/js/session_wipe.js"></script>
+  <script src="/js/text_hub.js"></script>
   <script>
     // Task 0.8: leaving this product wipes its ephemeral session (chat
     // turns, rolling summary, temp uploads) via a pagehide sendBeacon to

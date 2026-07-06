@@ -723,3 +723,62 @@ effect, the in-page Release VRAM button dropping the bar (DV-039). The
 verification harness, every API-level check, and the checklist are all proven
 in the sandbox; only the real engines, the real gigabytes, and the physical
 cable-out run are deferred.
+
+## Task 1.1 — Text Hub page + routing shell
+
+No hardware-, model-, or GPU-dependent checks in this task — same as Task
+0.1. `backend/products/text_hub/service.py` is a plain `APIRouter` with
+four STUB endpoints (`/api/text_hub/{chat,translate,novel,essay}`) that
+validate input and echo a deterministic placeholder; there is no Model
+Manager, session, VLM, or Knowledge-Base touchpoint anywhere in this
+task's code for Phase 8 to later flip from mock to real. Everything in
+its "Done when" — the page renders with four working views, the VRAM
+meter stays flat on open, the stubs respond — runs and is verified
+directly in the sandbox. No rows added.
+
+`pytest tests/test_text_hub.py` (22 tests) covers: each of the four stub
+endpoints on the happy path (echoes the input, exact response-model keys)
+and its validation (empty required fields → 422, matching the field
+shapes `PHASE_1_TEXT_HUB.md` specifies for Tasks 1.2/1.4/1.5/1.6 so the
+frontend built against them today does not need to change contract
+later); that opening the product (`POST /api/products/text_hub/activate`)
+and submitting all four stub forms leave `/api/models/status` and the
+`/api/resources` VRAM reading at baseline throughout (the lazy-load rule,
+proven both before AND after every card is used); and the page/script
+contract — all four cards and views present, the Chatbot view's chat-log/
+chat-form, the three service views' form/result/output elements,
+`text_hub.js` served locally with the four route paths present in its
+source, `OfflineAI.wipeOnExit("text_hub")` wired, and no CDN / external
+(`http://`/`https://`) references on the page. Full suite green
+(378/378, up from 356 — 22 new tests, no other product code changed
+except mounting the new router in `backend/main.py`).
+
+Runnable mock-mode demo — `python scripts/demo_text_hub.py` drives the
+same `/api/text_hub/*` calls `text_hub.js` makes: activate → confirm
+nothing loaded → submit each of the four cards (chat in general mode AND
+with a persona label, translate EN→ES with a register, a novel premise,
+an essay topic) printing each stub response → confirm all four reject
+empty required input (422) → confirm nothing loaded even after every
+card was used.
+
+Beyond pytest, this task's "Done when" is fundamentally a UI claim (page
+renders, views switch, the meter stays flat) that a Python `TestClient`
+cannot fully exercise — it can assert the served markup but not that
+clicking a card actually swaps the visible view in a live DOM. Following
+the same precedent as Tasks 0.2/0.3/0.7/0.11, a headless-Chromium
+(Playwright) run against a live `uvicorn backend.main:app` additionally
+confirmed on the **real, rendered page**: the four cards render with the
+Chatbot view active by default; the VRAM meter reads exactly `0.0 / 16.0
+GB` on open; clicking each card shows exactly one view at a time (all
+four combinations checked); submitting the Chatbot form appends a user
+bubble and a `[stub] ...` assistant bubble; submitting the Translation /
+Novel Writer / Essay Writer forms each reveal a result panel containing
+the expected stub text; the pre-existing Release VRAM button still works
+unmodified on this page; and the browser made **zero** requests to any
+host other than `127.0.0.1` (no CDN, no external assets) across the
+whole run. This Playwright script is a throwaway verification aid (not
+committed — no new project dependency; `playwright`'s Python package was
+installed ad hoc into the local venv against the sandbox's pre-staged
+Chromium binary and is not added to `requirements.txt`), matching how
+earlier phases' equivalent runs are documented as evidence rather than
+shipped as repository or CI artifacts.
