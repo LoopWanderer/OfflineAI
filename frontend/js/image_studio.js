@@ -1,0 +1,992 @@
+/*
+ * image_studio.js -- the Image Studio page: mode switcher shell (Task 2.2).
+ *
+ * Drives frontend/pages/image_studio.html against
+ * backend/products/image_studio/service.py:
+ *
+ *   GET  /api/image_studio/subject/loras         -> {loras: [...]} (pure data)
+ *   POST /api/image_studio/generate              -> a JOB (t2i/i2i/reference)
+ *   POST /api/image_studio/inpaint                -> a JOB (inpaint/outpaint)
+ *   POST /api/image_studio/removebg               -> a JOB (removebg/replacebg)
+ *   POST /api/image_studio/upscale                -> a JOB
+ *   POST /api/image_studio/facerestore             -> a JOB
+ *   POST /api/image_studio/tryon                  -> a JOB
+ *   POST /api/image_studio/subject/train          -> a JOB (no images; epoch/loss meta)
+ *   POST /api/image_studio/subject/infer          -> a JOB
+ *   POST /api/image_studio/faceswap               -> a JOB
+ *   POST /api/image_studio/childface               -> a JOB
+ *   GET  /api/image_studio/job/{id}               -> the SHARED poll every
+ *                                                     mode's progress bar reads
+ *
+ * Every JOB is `{id, product_id, mode, status, progress, phase, images, error,
+ * meta}`. `status` is pending|running|complete|error|cancelled; `images` is a
+ * list of `{index, filename, mime, data_url}` (a base64 PNG embedded directly
+ * -- no separate file fetch).
+ *
+ * Opening this page loads no models (01_PROJECT_DESIGN.md "When models load
+ * and unload" -- the lazy-load rule): clicking a mode button only toggles
+ * which `.studio-view` is visible, and clicking a sub-mode pill only toggles
+ * which `[data-show-for]` fields are visible -- neither fetches anything.
+ * Only a form's Submit does, and even then this Task-2.2 stub never touches
+ * the Model Manager (that lands with each mode's real recipe, Tasks 2.3-2.9).
+ *
+ * Plain JS, no framework, no build step, no CDN.
+ */
+
+(function (global) {
+  "use strict";
+
+  // -------------------------------------------------------------------------
+  // Fetch helpers (mirrors api.js / text_hub.js's error convention).
+  // -------------------------------------------------------------------------
+
+  async function requestJSON(path, options) {
+    const response = await fetch(path, options);
+    if (!response.ok) {
+      let detail = response.statusText;
+      try {
+        const body = await response.json();
+        detail = body.detail || detail;
+      } catch (err) {
+        // No JSON body -- keep the statusText.
+      }
+      throw new Error(
+        `${(options && options.method) || "GET"} ${path} failed: ${response.status} ${detail}`
+      );
+    }
+    return response.json();
+  }
+
+  function postJSON(path, payload) {
+    return requestJSON(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  const imageStudioApi = {
+    generate(payload) {
+      return postJSON("/api/image_studio/generate", payload);
+    },
+    inpaint(payload) {
+      return postJSON("/api/image_studio/inpaint", payload);
+    },
+    removebg(payload) {
+      return postJSON("/api/image_studio/removebg", payload);
+    },
+    upscale(payload) {
+      return postJSON("/api/image_studio/upscale", payload);
+    },
+    facerestore(payload) {
+      return postJSON("/api/image_studio/facerestore", payload);
+    },
+    tryon(payload) {
+      return postJSON("/api/image_studio/tryon", payload);
+    },
+    subjectTrain(payload) {
+      return postJSON("/api/image_studio/subject/train", payload);
+    },
+    subjectInfer(payload) {
+      return postJSON("/api/image_studio/subject/infer", payload);
+    },
+    listLoras() {
+      return requestJSON("/api/image_studio/subject/loras");
+    },
+    faceswap(payload) {
+      return postJSON("/api/image_studio/faceswap", payload);
+    },
+    childface(payload) {
+      return postJSON("/api/image_studio/childface", payload);
+    },
+    getJob(jobId) {
+      return requestJSON(`/api/image_studio/job/${encodeURIComponent(jobId)}`);
+    },
+  };
+
+  // -------------------------------------------------------------------------
+  // Small helpers shared by every mode's submit handler.
+  // -------------------------------------------------------------------------
+
+  function numberOrNull(value) {
+    if (value === "" || value === null || value === undefined) {
+      return null;
+    }
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
+  // -------------------------------------------------------------------------
+  // Mode switcher -- pure client-side view toggling, no fetch.
+  // -------------------------------------------------------------------------
+
+  function wireNav() {
+    const buttons = Array.from(document.querySelectorAll(".studio-mode"));
+    const views = new Map(
+      Array.from(document.querySelectorAll(".studio-view")).map((view) => [view.dataset.mode, view])
+    );
+
+    function activate(modeId) {
+      buttons.forEach((button) => {
+        const active = button.dataset.mode === modeId;
+        button.classList.toggle("is-active", active);
+        button.setAttribute("aria-pressed", String(active));
+      });
+      views.forEach((view, id) => {
+        view.hidden = id !== modeId;
+      });
+    }
+
+    buttons.forEach((button) => button.addEventListener("click", () => activate(button.dataset.mode)));
+  }
+
+  // -------------------------------------------------------------------------
+  // Sub-mode pill groups -- clicking a pill toggles which `[data-show-for]`
+  // sibling fields are visible (scoped to the pill's own value set, so two
+  // independent pill groups in the same view -- e.g. Custom Subject's
+  // Train/Infer AND Person/Object -- never fight over the same fields) and
+  // fires a "studio-pill-change" event mode-specific code can listen for.
+  // -------------------------------------------------------------------------
+
+  function wirePillGroup(pillsEl) {
+    const scope = pillsEl.closest(".studio-view") || document;
+    const buttons = Array.from(pillsEl.querySelectorAll(".studio-pill"));
+    const validValues = new Set(buttons.map((b) => b.dataset.value));
+
+    function relevantTargets() {
+      return Array.from(scope.querySelectorAll("[data-show-for]")).filter((el) => {
+        const values = el.dataset.showFor.split(",").map((s) => s.trim());
+        return values.every((v) => validValues.has(v));
+      });
+    }
+
+    function activate(value) {
+      pillsEl.dataset.value = value;
+      buttons.forEach((button) => {
+        const active = button.dataset.value === value;
+        button.classList.toggle("is-active", active);
+        button.setAttribute("aria-pressed", String(active));
+      });
+      relevantTargets().forEach((el) => {
+        const values = el.dataset.showFor.split(",").map((s) => s.trim());
+        el.hidden = !values.includes(value);
+      });
+      pillsEl.dispatchEvent(new CustomEvent("studio-pill-change", { detail: { value } }));
+    }
+
+    buttons.forEach((button) => button.addEventListener("click", () => activate(button.dataset.value)));
+    activate(pillsEl.dataset.value || (buttons[0] && buttons[0].dataset.value));
+  }
+
+  function wireAllPillGroups() {
+    document.querySelectorAll(".studio-pills").forEach(wirePillGroup);
+  }
+
+  // -------------------------------------------------------------------------
+  // Upload slots -- click-to-pick / drag-and-drop image dropzones. Every
+  // slot's queued images (base64 data URLs, never uploaded until Submit) live
+  // in `uploadSlots`; `slotRenderers`/`slotMax` let "use as input" (below)
+  // re-populate a slot from a result thumbnail.
+  // -------------------------------------------------------------------------
+
+  const uploadSlots = {}; // slotId -> [{dataUrl, name}]
+  const slotRenderers = {}; // slotId -> () => void (re-renders its preview row)
+  const slotMax = {}; // slotId -> max image count
+
+  function wireUploadSlot(dropzoneEl) {
+    const slotId = dropzoneEl.dataset.uploadSlot;
+    const max = parseInt(dropzoneEl.dataset.maxImages, 10) || 1;
+    const fileInput = dropzoneEl.querySelector("input[type=file]");
+    const previewEl = document.querySelector(`[data-preview-slot="${slotId}"]`);
+    uploadSlots[slotId] = uploadSlots[slotId] || [];
+    slotMax[slotId] = max;
+
+    function renderPreview() {
+      if (!previewEl) {
+        return;
+      }
+      previewEl.innerHTML = "";
+      uploadSlots[slotId].forEach((item, index) => {
+        const thumb = document.createElement("span");
+        thumb.className = "studio-thumb";
+        const img = document.createElement("img");
+        img.src = item.dataUrl;
+        img.alt = item.name || "Uploaded image";
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "studio-thumb-remove";
+        remove.setAttribute("aria-label", "Remove image");
+        remove.textContent = "×"; // ×
+        remove.addEventListener("click", (event) => {
+          event.stopPropagation();
+          uploadSlots[slotId].splice(index, 1);
+          renderPreview();
+        });
+        thumb.appendChild(img);
+        thumb.appendChild(remove);
+        previewEl.appendChild(thumb);
+      });
+    }
+    slotRenderers[slotId] = renderPreview;
+
+    function addFiles(fileList) {
+      Array.from(fileList || []).forEach((file) => {
+        if (!file || !file.type || file.type.indexOf("image/") !== 0) {
+          return;
+        }
+        if (uploadSlots[slotId].length >= max) {
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (uploadSlots[slotId].length < max) {
+            uploadSlots[slotId].push({ dataUrl: reader.result, name: file.name });
+            renderPreview();
+          }
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    dropzoneEl.addEventListener("click", () => fileInput.click());
+    dropzoneEl.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        fileInput.click();
+      }
+    });
+    fileInput.addEventListener("change", () => {
+      addFiles(fileInput.files);
+      fileInput.value = ""; // allow re-selecting the same file
+    });
+    ["dragover", "dragleave", "drop"].forEach((type) => {
+      dropzoneEl.addEventListener(type, (event) => {
+        event.preventDefault();
+        if (type === "dragover") {
+          dropzoneEl.classList.add("studio-dropzone-active");
+        } else {
+          dropzoneEl.classList.remove("studio-dropzone-active");
+          if (type === "drop" && event.dataTransfer && event.dataTransfer.files) {
+            addFiles(event.dataTransfer.files);
+          }
+        }
+      });
+    });
+
+    renderPreview();
+  }
+
+  function wireAllUploadSlots() {
+    document.querySelectorAll(".studio-dropzone").forEach(wireUploadSlot);
+  }
+
+  function slotImages(slotId) {
+    return (uploadSlots[slotId] || []).map((item) => item.dataUrl);
+  }
+
+  // "Use as input" (iterative editing): push a result image back into an
+  // upload slot as if the user had just picked it.
+  function useAsInput(slotId, dataUrl) {
+    const max = slotMax[slotId] || 1;
+    uploadSlots[slotId] = [{ dataUrl, name: "result.png" }].slice(0, max);
+    const render = slotRenderers[slotId];
+    if (render) {
+      render();
+    }
+  }
+
+  // Generate's input-image field only shows for i2i/reference -- switch the
+  // sub-mode pill to i2i first so "use as input" is visibly populated.
+  function ensureGenerateInputVisible() {
+    const pills = document.getElementById("generate-submode-pills");
+    if (pills && pills.dataset.value === "t2i") {
+      const i2iButton = pills.querySelector('.studio-pill[data-value="i2i"]');
+      if (i2iButton) {
+        i2iButton.click();
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Lightbox -- click any result thumbnail to zoom (one overlay, shared).
+  // -------------------------------------------------------------------------
+
+  function openLightbox(dataUrl) {
+    const lightbox = document.getElementById("studio-lightbox");
+    const img = document.getElementById("studio-lightbox-img");
+    if (!lightbox || !img) {
+      return;
+    }
+    img.src = dataUrl;
+    lightbox.hidden = false;
+  }
+
+  function wireLightbox() {
+    const lightbox = document.getElementById("studio-lightbox");
+    const closeBtn = document.getElementById("studio-lightbox-close");
+    const img = document.getElementById("studio-lightbox-img");
+    if (!lightbox) {
+      return;
+    }
+    function close() {
+      lightbox.hidden = true;
+      img.src = "";
+    }
+    closeBtn.addEventListener("click", close);
+    lightbox.addEventListener("click", (event) => {
+      if (event.target === lightbox) {
+        close();
+      }
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !lightbox.hidden) {
+        close();
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // The shared results grid -- one card per output image: click to zoom, a
+  // download link, and (when the mode names a primary upload slot) a "use as
+  // input" button for iterative chains.
+  // -------------------------------------------------------------------------
+
+  function renderResultsGrid(gridKey, images, options) {
+    const opts = options || {};
+    const grid = document.getElementById(`${gridKey}-grid`);
+    const empty = document.getElementById(`${gridKey}-empty`);
+    if (!grid) {
+      return;
+    }
+    grid.innerHTML = "";
+    (images || []).forEach((image) => {
+      const card = document.createElement("div");
+      card.className = "studio-thumb-card";
+
+      const imgEl = document.createElement("img");
+      imgEl.src = image.data_url;
+      imgEl.alt = image.filename || "Result";
+      imgEl.addEventListener("click", () => openLightbox(image.data_url));
+      card.appendChild(imgEl);
+
+      const actions = document.createElement("div");
+      actions.className = "studio-thumb-actions";
+
+      const downloadLink = document.createElement("a");
+      downloadLink.className = "studio-thumb-btn";
+      downloadLink.href = image.data_url;
+      downloadLink.download = image.filename || "result.png";
+      downloadLink.textContent = "Download";
+      actions.appendChild(downloadLink);
+
+      if (opts.primarySlot) {
+        const useButton = document.createElement("button");
+        useButton.type = "button";
+        useButton.className = "studio-thumb-btn";
+        useButton.textContent = "Use as input";
+        useButton.addEventListener("click", () => {
+          const slotId = typeof opts.primarySlot === "function" ? opts.primarySlot() : opts.primarySlot;
+          if (slotId) {
+            useAsInput(slotId, image.data_url);
+          }
+        });
+        actions.appendChild(useButton);
+      }
+
+      card.appendChild(actions);
+      grid.appendChild(card);
+    });
+    if (empty) {
+      empty.hidden = (images || []).length > 0;
+    }
+  }
+
+  function showJobError(key, message) {
+    const el = document.getElementById(`${key}-job-error`);
+    if (el) {
+      el.textContent = message || "";
+      el.hidden = !message;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // The shared job poll -- every mode's progress bar reads
+  // GET /api/image_studio/job/{id}. Keyed by a per-pane string so a fresh
+  // submission supersedes (and stops) a still-running poll from the same
+  // pane, instead of two polls racing to update the same DOM.
+  // -------------------------------------------------------------------------
+
+  const POLL_INTERVAL_MS = 400;
+  const activePolls = {}; // key -> {jobId, timer}
+
+  function pollJob(key, jobId, ids, onDone, onError) {
+    const previous = activePolls[key];
+    if (previous && previous.timer) {
+      clearTimeout(previous.timer);
+    }
+    const state = { jobId, timer: null };
+    activePolls[key] = state;
+
+    const progressEl = document.getElementById(ids.progressId);
+    const phaseEl = document.getElementById(ids.phaseId);
+    const fillEl = document.getElementById(ids.fillId);
+    if (progressEl) {
+      progressEl.hidden = false;
+    }
+
+    function finish(action) {
+      if (activePolls[key] === state) {
+        delete activePolls[key];
+      }
+      if (progressEl) {
+        progressEl.hidden = true;
+      }
+      action();
+    }
+
+    function tick() {
+      if (activePolls[key] !== state) {
+        return; // superseded by a newer submission
+      }
+      imageStudioApi
+        .getJob(jobId)
+        .then((job) => {
+          if (activePolls[key] !== state) {
+            return;
+          }
+          if (phaseEl) {
+            phaseEl.textContent = job.phase || "Working…";
+          }
+          if (fillEl) {
+            fillEl.style.width = Math.round((job.progress || 0) * 100) + "%";
+          }
+          if (job.status === "complete") {
+            finish(() => onDone(job));
+          } else if (job.status === "error") {
+            finish(() => onError(job.error || "the job failed"));
+          } else if (job.status === "cancelled") {
+            finish(() => onError("cancelled"));
+          } else {
+            state.timer = setTimeout(tick, POLL_INTERVAL_MS);
+          }
+        })
+        .catch((err) => {
+          if (activePolls[key] === state) {
+            finish(() => onError(err.message));
+          }
+        });
+    }
+    tick();
+  }
+
+  // -------------------------------------------------------------------------
+  // Generate -- text-to-image / image-to-image / reference-guided.
+  // -------------------------------------------------------------------------
+
+  function wireGenerate() {
+    const form = document.getElementById("generate-form");
+    if (!form) {
+      return;
+    }
+    const submit = document.getElementById("generate-submit");
+    const errorEl = document.getElementById("generate-error");
+    const stepsInput = document.getElementById("generate-steps");
+    const stepsValue = document.getElementById("generate-steps-value");
+    const guidanceInput = document.getElementById("generate-guidance");
+    const guidanceValue = document.getElementById("generate-guidance-value");
+    const pills = document.getElementById("generate-submode-pills");
+
+    stepsInput.addEventListener("input", () => {
+      stepsValue.textContent = stepsInput.value;
+    });
+    guidanceInput.addEventListener("input", () => {
+      guidanceValue.textContent = guidanceInput.value;
+    });
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errorEl.hidden = true;
+      const prompt = document.getElementById("generate-prompt").value.trim();
+      if (!prompt) {
+        return;
+      }
+      const subMode = pills.dataset.value;
+      const [width, height] = document.getElementById("generate-size").value.split("x").map(Number);
+      const images =
+        subMode === "reference"
+          ? slotImages("generate-ref")
+          : subMode === "i2i"
+          ? slotImages("generate-input")
+          : [];
+      if ((subMode === "i2i" || subMode === "reference") && images.length === 0) {
+        errorEl.textContent = "Upload at least one image for this sub-mode.";
+        errorEl.hidden = false;
+        return;
+      }
+
+      submit.disabled = true;
+      showJobError("generate", null);
+      try {
+        const job = await imageStudioApi.generate({
+          mode: subMode,
+          prompt: prompt,
+          images: images,
+          width: width,
+          height: height,
+          steps: Number(stepsInput.value),
+          guidance: Number(guidanceInput.value),
+          seed: numberOrNull(document.getElementById("generate-seed").value),
+          batch: Number(document.getElementById("generate-batch").value),
+        });
+        pollJob(
+          "generate",
+          job.id,
+          { progressId: "generate-progress", phaseId: "generate-phase", fillId: "generate-progress-fill" },
+          (finished) => {
+            renderResultsGrid("generate", finished.images, {
+              primarySlot: () => {
+                ensureGenerateInputVisible();
+                return "generate-input";
+              },
+            });
+            submit.disabled = false;
+          },
+          (message) => {
+            showJobError("generate", message);
+            submit.disabled = false;
+          }
+        );
+      } catch (err) {
+        errorEl.textContent = err.message;
+        errorEl.hidden = false;
+        submit.disabled = false;
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Edit -- inpaint/outpaint, background removal/replace, upscale, restore.
+  // -------------------------------------------------------------------------
+
+  function wireEdit() {
+    const form = document.getElementById("edit-form");
+    if (!form) {
+      return;
+    }
+    const submit = document.getElementById("edit-submit");
+    const errorEl = document.getElementById("edit-error");
+    const pills = document.getElementById("edit-submode-pills");
+    const outpaintToggle = document.getElementById("edit-outpaint-toggle");
+    const directionField = document.getElementById("edit-direction-field");
+    const bgReplaceToggle = document.getElementById("edit-bg-replace-toggle");
+    const bgPromptField = document.getElementById("edit-bg-prompt-field");
+    const restoreStrength = document.getElementById("edit-restore-strength");
+    const restoreStrengthValue = document.getElementById("edit-restore-strength-value");
+
+    restoreStrength.addEventListener("input", () => {
+      restoreStrengthValue.textContent = restoreStrength.value;
+    });
+    outpaintToggle.addEventListener("change", () => {
+      directionField.hidden = !outpaintToggle.checked;
+    });
+    bgReplaceToggle.addEventListener("change", () => {
+      bgPromptField.hidden = !bgReplaceToggle.checked;
+    });
+
+    const SUBMIT_LABELS = {
+      inpaint: () => (outpaintToggle.checked ? "Outpaint" : "Inpaint"),
+      bg: () => (bgReplaceToggle.checked ? "Replace background" : "Remove background"),
+      upscale: () => "Upscale",
+      facerestore: () => "Restore face",
+    };
+    function refreshSubmitLabel() {
+      const label = SUBMIT_LABELS[pills.dataset.value];
+      submit.textContent = label ? label() : "Apply";
+    }
+    pills.addEventListener("studio-pill-change", refreshSubmitLabel);
+    outpaintToggle.addEventListener("change", refreshSubmitLabel);
+    bgReplaceToggle.addEventListener("change", refreshSubmitLabel);
+    refreshSubmitLabel();
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errorEl.hidden = true;
+      const images = slotImages("edit-image");
+      if (images.length === 0) {
+        errorEl.textContent = "Upload an image first.";
+        errorEl.hidden = false;
+        return;
+      }
+      const image = images[0];
+      const subMode = pills.dataset.value;
+
+      submit.disabled = true;
+      showJobError("edit", null);
+      try {
+        let job;
+        if (subMode === "inpaint") {
+          job = await imageStudioApi.inpaint({
+            image: image,
+            prompt: document.getElementById("edit-inpaint-prompt").value,
+            outpaint: outpaintToggle.checked,
+            direction: document.getElementById("edit-direction").value,
+          });
+        } else if (subMode === "bg") {
+          job = await imageStudioApi.removebg({
+            image: image,
+            replace: bgReplaceToggle.checked,
+            prompt: bgReplaceToggle.checked ? document.getElementById("edit-bg-prompt").value : null,
+          });
+        } else if (subMode === "upscale") {
+          job = await imageStudioApi.upscale({
+            image: image,
+            scale: Number(document.getElementById("edit-upscale-factor").value),
+          });
+        } else {
+          job = await imageStudioApi.facerestore({
+            image: image,
+            strength: Number(restoreStrength.value),
+          });
+        }
+        pollJob(
+          "edit",
+          job.id,
+          { progressId: "edit-progress", phaseId: "edit-phase", fillId: "edit-progress-fill" },
+          (finished) => {
+            renderResultsGrid("edit", finished.images, { primarySlot: "edit-image" });
+            submit.disabled = false;
+          },
+          (message) => {
+            showJobError("edit", message);
+            submit.disabled = false;
+          }
+        );
+      } catch (err) {
+        errorEl.textContent = err.message;
+        errorEl.hidden = false;
+        submit.disabled = false;
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Try-On -- person photo + garment photo.
+  // -------------------------------------------------------------------------
+
+  function wireTryOn() {
+    const form = document.getElementById("tryon-form");
+    if (!form) {
+      return;
+    }
+    const submit = document.getElementById("tryon-submit");
+    const errorEl = document.getElementById("tryon-error");
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errorEl.hidden = true;
+      const person = slotImages("tryon-person")[0];
+      const garment = slotImages("tryon-garment")[0];
+      if (!person || !garment) {
+        errorEl.textContent = "Upload both a person photo and a garment photo.";
+        errorEl.hidden = false;
+        return;
+      }
+      submit.disabled = true;
+      showJobError("tryon", null);
+      try {
+        const job = await imageStudioApi.tryon({ person_image: person, garment_image: garment });
+        pollJob(
+          "tryon",
+          job.id,
+          { progressId: "tryon-progress", phaseId: "tryon-phase", fillId: "tryon-progress-fill" },
+          (finished) => {
+            renderResultsGrid("tryon", finished.images, { primarySlot: "tryon-person" });
+            submit.disabled = false;
+          },
+          (message) => {
+            showJobError("tryon", message);
+            submit.disabled = false;
+          }
+        );
+      } catch (err) {
+        errorEl.textContent = err.message;
+        errorEl.hidden = false;
+        submit.disabled = false;
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Custom Subject -- Person/Object trainer (Task 2.7) + infer (Task 2.8).
+  // -------------------------------------------------------------------------
+
+  function wireSubject() {
+    const subPills = document.getElementById("subject-submode-pills");
+    if (!subPills) {
+      return;
+    }
+    const kindPills = document.getElementById("subject-kind-pills");
+
+    // -- train ---------------------------------------------------------------
+
+    const trainForm = document.getElementById("subject-train-form");
+    const trainSubmit = document.getElementById("subject-train-submit");
+    const trainError = document.getElementById("subject-train-error");
+    const trainSummary = document.getElementById("subject-train-summary");
+
+    trainForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      trainError.hidden = true;
+      const name = document.getElementById("subject-name").value.trim();
+      const trigger = document.getElementById("subject-trigger").value.trim();
+      const images = slotImages("subject-train-images");
+      if (!name || !trigger) {
+        trainError.textContent = "Name and trigger word are required.";
+        trainError.hidden = false;
+        return;
+      }
+      if (images.length < 3) {
+        trainError.textContent = `Upload at least 3 training images (10-30 recommended) -- got ${images.length}.`;
+        trainError.hidden = false;
+        return;
+      }
+      trainSubmit.disabled = true;
+      trainSummary.hidden = true;
+      try {
+        const job = await imageStudioApi.subjectTrain({
+          kind: kindPills.dataset.value,
+          name: name,
+          trigger_word: trigger,
+          images: images,
+        });
+        pollJob(
+          "subject-train",
+          job.id,
+          {
+            progressId: "subject-train-progress",
+            phaseId: "subject-train-phase",
+            fillId: "subject-train-progress-fill",
+          },
+          (finished) => {
+            trainSummary.hidden = false;
+            trainSummary.textContent =
+              `${finished.meta.name || name} (${finished.meta.trigger_word || trigger}) — ${finished.phase}`;
+            trainSubmit.disabled = false;
+          },
+          (message) => {
+            trainError.textContent = message;
+            trainError.hidden = false;
+            trainSubmit.disabled = false;
+          }
+        );
+      } catch (err) {
+        trainError.textContent = err.message;
+        trainError.hidden = false;
+        trainSubmit.disabled = false;
+      }
+    });
+
+    // -- infer -----------------------------------------------------------------
+
+    const inferForm = document.getElementById("subject-infer-form");
+    const inferSubmit = document.getElementById("subject-infer-submit");
+    const inferError = document.getElementById("subject-infer-error");
+    const loraSelect = document.getElementById("subject-lora");
+    const strengthInput = document.getElementById("subject-infer-strength");
+    const strengthValue = document.getElementById("subject-infer-strength-value");
+
+    strengthInput.addEventListener("input", () => {
+      strengthValue.textContent = strengthInput.value;
+    });
+
+    let lorasLoaded = false;
+    function loadLorasOnce() {
+      if (lorasLoaded) {
+        return;
+      }
+      lorasLoaded = true;
+      imageStudioApi
+        .listLoras()
+        .then((result) => {
+          if (result.loras && result.loras.length) {
+            loraSelect.innerHTML = "";
+            result.loras.forEach((lora) => {
+              const option = document.createElement("option");
+              option.value = lora.id;
+              option.textContent = lora.label;
+              loraSelect.appendChild(option);
+            });
+          }
+        })
+        .catch((err) => console.error("image_studio: could not load LoRAs", err));
+    }
+    subPills.addEventListener("studio-pill-change", (event) => {
+      if (event.detail.value === "infer") {
+        loadLorasOnce();
+      }
+    });
+    if (subPills.dataset.value === "infer") {
+      loadLorasOnce();
+    }
+
+    inferForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      inferError.hidden = true;
+      const prompt = document.getElementById("subject-infer-prompt").value.trim();
+      if (!prompt) {
+        return;
+      }
+      inferSubmit.disabled = true;
+      showJobError("subject-infer", null);
+      try {
+        const job = await imageStudioApi.subjectInfer({
+          lora_id: loraSelect.value || null,
+          prompt: prompt,
+          strength: Number(strengthInput.value),
+        });
+        pollJob(
+          "subject-infer",
+          job.id,
+          {
+            progressId: "subject-infer-job-progress",
+            phaseId: "subject-infer-phase",
+            fillId: "subject-infer-progress-fill",
+          },
+          (finished) => {
+            renderResultsGrid("subject", finished.images, {});
+            inferSubmit.disabled = false;
+          },
+          (message) => {
+            showJobError("subject-infer", message);
+            inferSubmit.disabled = false;
+          }
+        );
+      } catch (err) {
+        inferError.textContent = err.message;
+        inferError.hidden = false;
+        inferSubmit.disabled = false;
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Face Swap -- ReActor swap + PuLID-Flux child-face novelty.
+  // -------------------------------------------------------------------------
+
+  function wireFaceSwap() {
+    const pills = document.getElementById("faceswap-submode-pills");
+    if (!pills) {
+      return;
+    }
+    const errorEl = document.getElementById("faceswap-error");
+    const swapForm = document.getElementById("faceswap-swap-form");
+    const childForm = document.getElementById("faceswap-childface-form");
+    const ageInput = document.getElementById("childface-age");
+    const ageValue = document.getElementById("childface-age-value");
+
+    ageInput.addEventListener("input", () => {
+      ageValue.textContent = ageInput.value;
+    });
+
+    swapForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errorEl.hidden = true;
+      const source = slotImages("faceswap-source")[0];
+      const target = slotImages("faceswap-target")[0];
+      if (!source || !target) {
+        errorEl.textContent = "Upload both a source face and a target image.";
+        errorEl.hidden = false;
+        return;
+      }
+      const submit = document.getElementById("faceswap-swap-submit");
+      submit.disabled = true;
+      showJobError("faceswap", null);
+      try {
+        const job = await imageStudioApi.faceswap({ source_image: source, target_image: target });
+        pollJob(
+          "faceswap",
+          job.id,
+          { progressId: "faceswap-progress", phaseId: "faceswap-phase", fillId: "faceswap-progress-fill" },
+          (finished) => {
+            renderResultsGrid("faceswap", finished.images, { primarySlot: "faceswap-target" });
+            submit.disabled = false;
+          },
+          (message) => {
+            showJobError("faceswap", message);
+            submit.disabled = false;
+          }
+        );
+      } catch (err) {
+        errorEl.textContent = err.message;
+        errorEl.hidden = false;
+        submit.disabled = false;
+      }
+    });
+
+    childForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errorEl.hidden = true;
+      const parentA = slotImages("childface-a")[0];
+      const parentB = slotImages("childface-b")[0];
+      if (!parentA || !parentB) {
+        errorEl.textContent = "Upload both parents' photos.";
+        errorEl.hidden = false;
+        return;
+      }
+      const submit = document.getElementById("faceswap-childface-submit");
+      submit.disabled = true;
+      showJobError("faceswap", null);
+      try {
+        const job = await imageStudioApi.childface({
+          parent_a_image: parentA,
+          parent_b_image: parentB,
+          age: Number(ageInput.value),
+        });
+        pollJob(
+          "faceswap",
+          job.id,
+          { progressId: "faceswap-progress", phaseId: "faceswap-phase", fillId: "faceswap-progress-fill" },
+          (finished) => {
+            renderResultsGrid("faceswap", finished.images, {});
+            submit.disabled = false;
+          },
+          (message) => {
+            showJobError("faceswap", message);
+            submit.disabled = false;
+          }
+        );
+      } catch (err) {
+        errorEl.textContent = err.message;
+        errorEl.hidden = false;
+        submit.disabled = false;
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Init
+  // -------------------------------------------------------------------------
+
+  function init() {
+    wireNav();
+    wireAllPillGroups();
+    wireAllUploadSlots();
+    wireLightbox();
+    wireGenerate();
+    wireEdit();
+    wireTryOn();
+    wireSubject();
+    wireFaceSwap();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+
+  // Expose the API wrapper for reuse / debugging (mirrors text_hub.js's
+  // OfflineAI.textHubApi convention). The page wiring above is self-contained.
+  global.OfflineAI = global.OfflineAI || {};
+  global.OfflineAI.imageStudioApi = imageStudioApi;
+})(window);

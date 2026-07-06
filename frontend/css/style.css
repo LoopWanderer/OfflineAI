@@ -1323,3 +1323,510 @@ a {
   content: "● ";
   color: var(--accent);
 }
+
+/* ==========================================================================
+   Image Studio page (Task 2.2 -- mode switcher + per-mode form/results panes)
+   ========================================================================== */
+
+.studio-page {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 40px 28px 64px;
+}
+
+.studio-page h1 {
+  margin: 0 0 8px;
+}
+
+.studio-intro {
+  margin: 0 0 28px;
+  color: var(--text-muted);
+  font-size: 0.92rem;
+}
+
+/* The mode switcher -- a persistent row of buttons (like .hub-nav), toggling
+   which .studio-view is visible below. "Coming soon" modes are still
+   clickable (their view has no form, so nothing is ever fetched). */
+.studio-nav {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  margin-bottom: 28px;
+}
+
+.studio-mode {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 10px;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  text-align: center;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+
+.studio-mode:hover,
+.studio-mode:focus-visible {
+  background: var(--bg-tile-hover);
+  border-color: var(--accent);
+  transform: translateY(-2px);
+}
+
+.studio-mode.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.studio-mode-icon {
+  font-size: 1.4rem;
+  line-height: 1;
+}
+
+.studio-mode-name {
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.studio-mode-soon {
+  border-style: dashed;
+  opacity: 0.75;
+}
+
+.studio-mode-badge {
+  font-size: 0.65rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
+.studio-badge-inline {
+  display: inline-block;
+  vertical-align: middle;
+  margin-left: 8px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 10px;
+}
+
+/* The active mode's view. */
+.studio-view {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 24px;
+}
+
+.studio-view[hidden] {
+  display: none;
+}
+
+.studio-view h2 {
+  margin: 0 0 6px;
+  font-size: 1.15rem;
+}
+
+.studio-view-intro {
+  margin: 0 0 20px;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.studio-view-soon {
+  padding: 24px 28px;
+}
+
+/* Form pane + results pane side by side; flexbox (not grid) so a hidden
+   results pane (Custom Subject -> Train has no image grid) lets the form
+   pane grow to fill the row instead of leaving a dead column. */
+.studio-layout {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap);
+  align-items: flex-start;
+}
+
+.studio-form-pane {
+  flex: 1 1 380px;
+  min-width: 300px;
+}
+
+.studio-results-pane {
+  flex: 1 1 380px;
+  min-width: 300px;
+}
+
+.studio-results-pane[hidden] {
+  display: none;
+}
+
+.studio-results-title {
+  margin: 0 0 12px;
+  font-size: 0.9rem;
+  color: var(--text-muted);
+}
+
+.studio-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* An author rule setting `display` beats the browser's default
+   `[hidden] { display: none }` UA rule on the SAME element (origin trumps
+   specificity in the cascade) -- Face Swap's two sub-mode forms toggle
+   `hidden` directly on a `.studio-form`-classed <form>, so this override is
+   required for that `hidden` to actually take effect. */
+.studio-form[hidden] {
+  display: none;
+}
+
+/* Sub-mode pills (Generate/Edit/Face-Swap/Custom-Subject sub-tools) -- reuses
+   the persona-chip visual language. */
+.studio-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.studio-pills-small {
+  margin-bottom: 12px;
+}
+
+.studio-pill {
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.studio-pill:hover,
+.studio-pill:focus-visible {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.studio-pill.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* Image upload widgets -- a dropzone (click or drag-and-drop) + a row of
+   preview thumbnails with a remove button each. */
+.studio-upload-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.studio-upload-field[hidden] {
+  display: none;
+}
+
+.studio-upload-field > label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.studio-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 18px 16px;
+  background: var(--bg-tile);
+  border: 2px dashed var(--border);
+  border-radius: var(--radius);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.studio-dropzone:hover,
+.studio-dropzone:focus-visible {
+  border-color: var(--accent);
+  background: var(--bg-tile-hover);
+  outline: none;
+}
+
+.studio-dropzone.studio-dropzone-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.studio-dropzone-icon {
+  font-size: 1.4rem;
+  line-height: 1;
+}
+
+.studio-dropzone-text {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.studio-thumb-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.studio-thumb-row:empty {
+  display: none;
+}
+
+.studio-thumb {
+  position: relative;
+  display: inline-block;
+}
+
+.studio-thumb img {
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  display: block;
+}
+
+.studio-thumb-remove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: none;
+  background: #e04c4c;
+  color: #fff;
+  font-size: 0.75rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+}
+
+/* Checkboxes (outpaint toggle, replace-background toggle). */
+.studio-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+  color: var(--text);
+  cursor: pointer;
+  margin: 4px 0;
+}
+
+/* Sliders (steps/guidance/strength/age). */
+.studio-slider-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.studio-slider-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  min-width: 160px;
+}
+
+.studio-slider-field label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.studio-slider-value {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.studio-slider-field input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.studio-note {
+  margin: 4px 0 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.studio-note-fun {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* Shared progress bar (reuses .kb-progress / .kb-progress-fill for the bar
+   itself -- same component every async job in the app polls into). */
+.studio-progress {
+  margin-bottom: 16px;
+  padding: 14px 16px;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.studio-progress[hidden] {
+  display: none;
+}
+
+.studio-progress-phase {
+  font-size: 0.85rem;
+  color: var(--text);
+  margin-bottom: 10px;
+}
+
+/* Results grid -- a card per output image: the image, a download link, and
+   (where the mode has an obvious primary upload slot) a "use as input"
+   button for iterative chains. */
+.studio-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 14px;
+}
+
+.studio-grid:empty {
+  display: none;
+}
+
+.studio-thumb-card {
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.studio-thumb-card img {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  cursor: zoom-in;
+  display: block;
+}
+
+.studio-thumb-actions {
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+}
+
+.studio-thumb-btn {
+  flex: 1;
+  text-align: center;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.studio-thumb-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.studio-empty {
+  padding: 28px 8px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 0.88rem;
+}
+
+.studio-empty[hidden] {
+  display: none;
+}
+
+/* Custom Subject training summary card (no image output -- epoch/loss
+   facts instead). */
+.studio-train-summary {
+  margin-top: 16px;
+  padding: 14px 16px;
+  background: rgba(61, 199, 129, 0.1);
+  border: 1px solid #3dc781;
+  border-radius: var(--radius);
+  font-size: 0.85rem;
+  color: var(--text);
+}
+
+.studio-train-summary[hidden] {
+  display: none;
+}
+
+/* Lightbox -- click any result thumbnail to zoom; one overlay for the whole
+   page. */
+.studio-lightbox {
+  position: fixed;
+  inset: 0;
+  background: rgba(10, 11, 15, 0.88);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  padding: 40px;
+}
+
+.studio-lightbox[hidden] {
+  display: none;
+}
+
+.studio-lightbox-img {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 8px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+}
+
+.studio-lightbox-close {
+  position: absolute;
+  top: 20px;
+  right: 28px;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 1.3rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.studio-lightbox-close:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+@media (max-width: 640px) {
+  .studio-nav {
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  }
+}

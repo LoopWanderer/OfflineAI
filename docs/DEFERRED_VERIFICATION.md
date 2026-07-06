@@ -1376,3 +1376,90 @@ interface, the injection/validation/progress/fallback plumbing, the job-poll
 surface, and both the pytest suite and the acceptance script already exist —
 Phase 8 is a config flip plus the blind-authored-artifact reconciliation the
 workflow budgets for.
+
+## Task 2.2 — Image Studio page + mode switcher
+
+No hardware-, model-, or GPU-dependent checks in this task — it is
+deliberately the same shape as Task 1.1 (the Text Hub routing shell): a
+frontend mode switcher plus one **stub** endpoint per mode, with **no
+Model Manager, ComfyUI, or Knowledge-Base involvement anywhere**. Every
+item in its sandbox-tier "Done when" (all mode panes render and switch
+cleanly; forms POST to stub endpoints; VRAM flat until submit) is verified
+directly in the sandbox. No rows added.
+
+Verified directly in the sandbox: `pytest tests/test_image_studio.py` (37
+tests) covers `frontend/pages/image_studio.html` (all eight modes present,
+exactly the three deferred ones carry the "coming soon" badge, no CDN/
+external links, the JS/CSS are served locally) and every route in
+`backend/products/image_studio/service.py` — `generate` (t2i validates a
+non-empty prompt; i2i/reference require ≥1 image and reject an undecodable
+one; batch clamps to `IMAGE_STUDIO_MAX_BATCH`), `inpaint`/`outpaint`
+(outpaint measurably widens the canvas in the chosen direction),
+`removebg`/`replacebg` (replace requires a prompt), `upscale` (scales the
+output dimensions by the requested factor; rejects an unsupported one),
+`facerestore` (strength clamps into `[0, 1]`), `tryon` (both images
+required), `subject/train` (enforces `IMAGE_STUDIO_MIN_SUBJECT_IMAGES`;
+completes with **zero images** but an epoch/loss summary in `meta` — Custom
+Subject training has no image output, by design), `subject/infer`,
+`subject/loras` (starts empty), `faceswap`, and `childface` (age clamps to
+`0-17`; `meta.novelty` is always `True`). Every job round-trips through the
+shared `GET /api/image_studio/job/{id}` poll to `status: "complete"` with a
+Pillow-rendered, base64-embedded PNG that decodes cleanly. A session wipe
+(`POST /api/session/wipe {"product_id": "image_studio"}`) 404s a
+previously-completed job — the exit-wipe hook §4.4 asks for ("Live
+inputs/outputs are wiped on exit"), reusing the same `SessionStore` essay/
+novel jobs already rely on. A sweep test and the Model-Manager/VRAM-meter
+assertion inside every other test confirm `models/status` and
+`/api/resources` stay at the exact baseline
+(`{"active_product": null, "loaded_models": [], "estimated_vram_gb": 0.0}`,
+`vram.used_gb == 0.0`) through **every** mode's submit — the stub never
+calls `model_manager.acquire()` at all, so "VRAM flat until submit" holds
+in the strongest form until Tasks 2.3-2.9 wire each mode's real recipe.
+Full suite green (762/762 — see the note below on the two unrelated fixes
+that got the pre-existing sandbox back to fully green).
+
+`python scripts/demo_image_studio.py` is the runnable mock-mode acceptance
+demo: opening the product and listing the (empty) LoRA picker load
+nothing; one job per mode (all four Edit sub-tools, both Custom-Subject
+actions, both Face-Swap actions) is submitted and polled to completion,
+printing each result's decoded size (or, for training, the loss/epoch
+summary); five validation rejections are shown; `models/status` and the
+VRAM meter are asserted at baseline both before and after every
+submission; and the exit-wipe hook is demonstrated (a job 200s, a wipe,
+then the same job 404s).
+
+A headless-Chromium (Playwright) run against a live uvicorn instance
+additionally confirmed on the real rendered page: all eight mode buttons
+render with the five active ones switching cleanly between their form/
+results panes and the three "coming soon" ones showing their placeholder
+text with no form at all; the VRAM meter reads exactly 0.0/16.0 GB on
+open and stays there through clicking every mode button, every sub-mode
+pill, and uploading images into every dropzone; submitting Generate,
+Edit (each sub-tool), Try-On, Custom Subject (train + infer), and Face
+Swap (both sub-tools) all show the shared progress bar advance and then
+populate the results grid with a real (placeholder) PNG that opens in the
+lightbox on click, downloads via its Download link, and — where wired —
+"Use as input" round-trips the result back into the mode's upload slot;
+and the browser made zero non-127.0.0.1 network requests throughout.
+
+**Unrelated environment fix bundled with this task's setup** (not a code
+change — no repository files touched): this session's sandbox container
+started with the `cryptography`/`cffi` system packages in a broken state
+(`_cffi_backend` missing, causing a Rust/PyO3 panic on import), which made
+`pdfminer.six`-backed PDF parsing crash and cascaded into 9 pre-existing,
+unrelated test failures across `test_kb_ingest.py`, `test_verify_phase0.py`,
+and `test_visual_packs.py` — reproduced first on a clean `main` checkout
+(stashing every Task-2.2 change) to confirm they predate this work, then
+fixed at the environment level with
+`pip install --force-reinstall --no-deps --ignore-installed cffi
+cryptography`. A tenth pre-existing failure
+(`test_verify_offline_install.py::test_main_strict_fails_when_heavy_wheels_absent`)
+was a side effect of this session's own `pip install -r requirements.txt`
+having pulled in `sentence-transformers`/`faster-whisper` (both lazily
+imported everywhere in `backend/`, never required for mock mode) — that
+test asserts `--strict` fails **because** those heavy KB packages are
+absent, so `pip uninstall sentence-transformers faster-whisper` restored
+the intended lean-sandbox condition without touching any application code.
+All 12 were confirmed pre-existing/environmental, not caused by this
+task's diff, before being fixed; the full suite is green with both fixes
+applied.
