@@ -504,6 +504,35 @@ def test_job_fails_on_error(tmp_path):
     assert "out of memory" in pub["error"].lower()
 
 
+def test_job_fails_on_preflight_error(tmp_path):
+    # Review finding #1: a PRE-FLIGHT failure (bad selector, before execution)
+    # must mark the pollable job ERROR, not leave it stuck at PENDING (else the
+    # frontend poll never terminates).
+    job = cd.get_registry().create("wf")
+    with pytest.raises(cd.ComfyWorkflowError):
+        cd.run_workflow(
+            trivial_workflow(), {"title:ghost": {"width": 1}},
+            client=cd.MockComfyClient(), save_dir=tmp_path, job=job,
+        )
+    pub = job.to_public()
+    assert pub["status"] == "error"
+    assert pub["error_type"] == "ComfyWorkflowError"
+    assert pub["error"]
+
+
+def test_submit_workflow_job_preflight_error_ends_terminal(tmp_path):
+    # The worker-thread path must also end terminal (not hang) on a pre-flight
+    # error -- the frontend polls GET /api/comfy/job/{id} and needs to see it.
+    job = cd.submit_workflow_job(
+        trivial_workflow(), {"title:ghost": {"width": 1}},
+        client=cd.MockComfyClient(), save_dir=tmp_path,
+    )
+    assert cd.join_job(job.id, timeout=10)
+    pub = cd.get_registry().get(job.id).to_public()
+    assert pub["status"] == "error"
+    assert pub["error_type"] == "ComfyWorkflowError"
+
+
 def test_registry_evicts_oldest():
     reg = cd.ProgressRegistry(max_jobs=2)
     a = reg.create("a")
@@ -746,6 +775,39 @@ def test_execute_workflow_merges_history_when_ws_missed_output(tmp_path):
     client = make_http_client(handler, ws_factory=lambda url: FakeWS(frames))
     images = client.execute_workflow(trivial_workflow(), save_dir=tmp_path)
     assert len(images) == 1 and images[0].filename == "h.png"
+
+
+def test_execute_workflow_ws_connect_failure_is_not_running():
+    # The WS is opened before any HTTP call; a down engine must surface as the
+    # typed ComfyNotRunningError, not a bare ConnectionRefusedError (review
+    # finding #2 -- otherwise run_workflow can't mark the job failed).
+    def bad_ws(url):
+        raise ConnectionRefusedError("comfyui is down")
+
+    client = make_http_client(lambda r: httpx.Response(200), ws_factory=bad_ws)
+    with pytest.raises(cd.ComfyNotRunningError):
+        client.execute_workflow(trivial_workflow())
+
+
+def test_format_prompt_error_renders_dict_message():
+    # Review finding #3: ComfyUI's 400 `error` field is a dict; render its
+    # human message, not the raw Python repr.
+    assert cd._format_prompt_error(
+        {"type": "prompt_outputs_failed_validation", "message": "prompt is bad",
+         "details": "node 3"}
+    ) == "prompt is bad (node 3)"
+    assert cd._format_prompt_error("plain string") == "plain string"
+    assert cd._format_prompt_error(None) == ""
+
+
+def test_submit_prompt_400_dict_error_is_readable():
+    def handler(request):
+        return httpx.Response(400, json={
+            "error": {"type": "x", "message": "your prompt failed validation"},
+            "node_errors": {}})
+
+    with pytest.raises(cd.ComfyPromptRejectedError, match="your prompt failed validation"):
+        make_http_client(handler).submit_prompt(trivial_workflow())
 
 
 # ---------------------------------------------------------------------------
