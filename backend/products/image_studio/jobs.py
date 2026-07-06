@@ -103,6 +103,14 @@ class ImageJob:
                 self.phase = phase
             self.error = ""
 
+    def update_meta(self, **values: Any) -> None:
+        """Merge `values` into `meta` under the lock -- the locked counterpart
+        to touching `job.meta[...]` directly, so a concurrent `to_public()`
+        snapshot never observes a partial update (e.g. a new `loss` paired
+        with a stale `epoch`)."""
+        with self._lock:
+            self.meta.update(values)
+
     def update(self, *, progress: Optional[float] = None, phase: str = "") -> None:
         with self._lock:
             if self.status not in TERMINAL_STATUSES:
@@ -111,15 +119,6 @@ class ImageJob:
                 self.progress = max(0.0, min(1.0, float(progress)))
             if phase:
                 self.phase = phase
-
-    def set_meta(self, **updates: Any) -> None:
-        """Thread-safe merge into `meta`. The background worker and the poll
-        handler (`to_public`, which does `dict(self.meta)`) touch `meta` from
-        different threads, so every write must hold `_lock` -- a raw
-        `job.meta[k] = v` can race a poll's dict copy ("dictionary changed size
-        during iteration" -> a 500 mid-poll)."""
-        with self._lock:
-            self.meta.update(updates)
 
     def complete(self, images: List[ImageResult], *, phase: str = "") -> None:
         with self._lock:

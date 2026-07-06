@@ -983,6 +983,17 @@ a {
   gap: 6px;
 }
 
+/* An author rule setting `display` beats the browser's default
+   `[hidden] { display: none }` UA rule on the SAME element (origin trumps
+   specificity in the cascade) -- Image Studio's Edit pane toggles `hidden`
+   directly on a couple of `.hub-field`-classed divs (the outpaint direction
+   picker, the replace-background prompt), so this override is required for
+   that `hidden` to actually take effect (same fix as `.studio-form[hidden]`
+   below). */
+.hub-field[hidden] {
+  display: none;
+}
+
 .hub-field label {
   font-size: 0.82rem;
   font-weight: 600;

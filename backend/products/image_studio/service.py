@@ -229,7 +229,7 @@ def _run_training_job(job: jobs.ImageJob, *, epochs: int) -> None:
         if config.IMAGE_STUDIO_STUB_STEP_DELAY_S:
             time.sleep(config.IMAGE_STUDIO_STUB_STEP_DELAY_S)
         loss = round(max(0.02, loss - 0.45 / epochs), 3)
-        job.set_meta(epoch=epoch, loss=loss)  # thread-safe (poll reads meta concurrently)
+        job.update_meta(epoch=epoch, loss=loss)  # thread-safe (poll reads meta concurrently)
         job.update(progress=epoch / epochs, phase=f"Training epoch {epoch}/{epochs} -- loss {loss}")
     job.complete(
         [],
@@ -337,7 +337,8 @@ class GenerateRequest(BaseModel):
     `t2i` (text-to-image, no input image needed), `i2i` (image-to-image, one
     input image + `denoise` strength), `reference` (reference-guided via
     IP-Adapter, plus optional ControlNet `control` in depth/canny/pose mode,
-    1-2 reference images). `images` holds the input/reference image(s) as
+    1-2 reference images -- the frontend's dropzone caps this at 2 and the
+    endpoint rejects a 3rd). `images` holds the input/reference image(s) as
     base64 data URLs; for reference the first is the IP-Adapter content/style
     source and the second (if any) is the ControlNet structure source."""
 
@@ -553,7 +554,7 @@ def _run_generate_job(job: jobs.ImageJob, spec: _GenerateSpec) -> None:
     est = manager.estimated_vram_gb()
     log.info("generate %s job %s: fp8 primary (image_primary), est peak VRAM %.2fGB",
              spec.sub_mode, job.id, est)
-    job.set_meta(est_vram_gb=est)
+    job.update_meta(est_vram_gb=est)
 
     def on_progress(event: comfy_driver.ProgressEvent) -> None:
         _apply_comfy_progress(job, event)
@@ -568,7 +569,7 @@ def _run_generate_job(job: jobs.ImageJob, spec: _GenerateSpec) -> None:
         manager.unload_product(PRODUCT_ID)
         manager.acquire(PRODUCT_ID, [config.IMAGE_STUDIO_GEN_FALLBACK_KEY])
         _touch_generate_idle()
-        job.set_meta(downgraded=True, base="Q5_K_S", est_vram_gb=manager.estimated_vram_gb())
+        job.update_meta(downgraded=True, base="Q5_K_S", est_vram_gb=manager.estimated_vram_gb())
         job.update(phase="fp8 OOM — retrying on GGUF Q5_K_S…")
 
     try:
@@ -592,7 +593,7 @@ def _run_generate_job(job: jobs.ImageJob, spec: _GenerateSpec) -> None:
 
     results = [_comfy_image_to_result(img, i) for i, img in enumerate(images)]
     base = "Q5_K_S" if variant == "fallback" else "fp8"
-    job.set_meta(variant=variant, base=base, est_vram_gb=manager.estimated_vram_gb())
+    job.update_meta(variant=variant, base=base, est_vram_gb=manager.estimated_vram_gb())
     tag = " (Q5_K_S fallback)" if variant == "fallback" else ""
     job.complete(
         results,
@@ -820,11 +821,16 @@ def subject_infer(payload: SubjectInferRequest) -> JobResponse:
     if not prompt:
         raise HTTPException(status_code=422, detail="prompt must not be empty")
     strength = max(0.0, min(1.5, payload.strength))
-    size = _clamp_size((max(256, min(1536, payload.width)), max(256, min(1536, payload.height))))
+    # Like generate() -- there is no input image here, so the requested
+    # canvas size is honored directly rather than run through _clamp_size
+    # (that helper is for echoing an UPLOADED image's own dimensions in
+    # edit/try-on/face-swap, not for a text-prompted render).
+    width = max(256, min(1536, int(payload.width)))
+    height = max(256, min(1536, int(payload.height)))
     job = _start_job(
         "subject_infer",
         {"lora_id": payload.lora_id, "prompt": prompt, "strength": strength},
-        runner=lambda j: _run_render_job(j, batch=1, size=size),
+        runner=lambda j: _run_render_job(j, batch=1, size=(width, height)),
     )
     return _to_response(job)
 

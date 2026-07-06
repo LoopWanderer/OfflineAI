@@ -62,19 +62,21 @@ def _decode_png_size(data_url: str) -> tuple[int, int]:
 
 @pytest.fixture()
 def studio_env(monkeypatch, tmp_path):
-    """Fresh Model Manager / session / idle policy / no-GPU VRAM fallback for
+    """Fresh Model Manager / idle policy / session / no-GPU VRAM fallback for
     every test, cleaned up after (mirrors tests/test_text_hub.py's chat_env).
-    The idle policy is cleared too now that Generate (Task 2.3) drives it."""
+    The idle policy is cleared too now that Generate (Task 2.3) registers a
+    service-style feature and drives real acquire()/product_left() through it."""
     monkeypatch.setattr(resource_monitor, "_query_gpu_vram_via_pynvml", lambda: None)
     store = session.get_store()
     monkeypatch.setattr(store, "tmp_root", tmp_path / "session_tmp")
     manager = model_manager.get_manager()
+    policy = idle_policy.get_policy()
     manager.release_all()
-    idle_policy.get_policy().clear()
+    policy.clear()
     store.wipe_all()
     yield
     manager.release_all()
-    idle_policy.get_policy().clear()
+    policy.clear()
     store.wipe_all()
 
 
@@ -508,6 +510,19 @@ def test_subject_infer_round_trips(studio_env):
     assert job["status"] == "complete"
     assert len(job["images"]) == 1
     assert job["meta"]["lora_id"] == "abc"
+
+
+def test_subject_infer_honors_the_requested_size_like_generate_does(studio_env):
+    # No input image drives this render (unlike edit/tryon/faceswap), so the
+    # requested canvas size must come through exactly -- it must NOT be run
+    # through the upload-echo _clamp_size helper (regression: it used to be,
+    # producing a silently-shrunk 768x768 image for the 1024x1024 default).
+    response = client.post(
+        "/api/image_studio/subject/infer",
+        json={"prompt": "mrc0person in a garden", "width": 1024, "height": 1024},
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert _decode_png_size(job["images"][0]["data_url"]) == (1024, 1024)
 
 
 def test_subject_loras_starts_empty(studio_env):
