@@ -1,0 +1,648 @@
+"""Tests for the Text Hub Novel Writer + long-book pipeline (Task 1.6).
+
+`dev_phases/PHASE_1_TEXT_HUB.md` Task 1.6, `01_PROJECT_DESIGN.md` §3.2 "Novel
+Writer" / §3.3 "Long-book method", and the `02_DEVELOPMENT_PLAN.md`
+risk-register row "7B brain vs 14B text depth" (validate the 200-300pp pipeline
+on a short book first). `backend/products/text_hub/longform.py` is the long-book
+ENGINE behind `POST /api/text_hub/novel`: the StoryBible (generated from the
+premise + UPDATED after every chapter), hierarchical generation (premise ->
+book outline -> per-chapter outline -> scene beats -> scene prose), rolling
+chapter summaries, a SESSION-LOCAL FAISS draft index (the KB embedding utilities
+but a SEPARATE index -- never the shared KB), a checkpointed async job, and
+per-call token budgeting.
+
+Everything here runs FOR REAL in the sandbox (dev_phases/01_SANDBOX_WORKFLOW.md
+§2): the hierarchical planning + deterministic fallbacks, the bible
+generate/update/merge, the rolling summaries, the FAISS retrieval (real
+faiss-cpu + the mock embedder), the assembly, the token budgeting, the
+consistency check, and the job/route wiring are all genuine code paths under
+test; only the VLM is the behavior mock (`vlm.MockVLMClient`), so only the
+generated *prose quality*, real semantic retrieval, and real tokenizer counts
+are deferred to Phase 8 (`docs/DEFERRED_VERIFICATION.md`).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend import config, idle_policy, model_manager, resource_monitor, session, vlm
+from backend.knowledge_base import kb_service, retrieve
+from backend.main import app
+from backend.products.text_hub import jobs, longform
+
+client = TestClient(app)
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def _mock_client() -> vlm.MockVLMClient:
+    return vlm.MockVLMClient(token_delay_s=0)
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def kb_env(monkeypatch, tmp_path):
+    """An isolated, EMPTY temp-backed KnowledgeBase swapped in as the app-wide
+    singleton, so `kb_client.ground()` (called with no explicit kb=, exactly as
+    longform.py calls it) retrieves against a store THIS test controls -- and so
+    a test can assert the SHARED KB is never touched by the draft index."""
+    kb = kb_service.KnowledgeBase(
+        store_dir=tmp_path / "kb",
+        retriever=retrieve.Retriever(index_dir=tmp_path / "kb" / "index"),
+    )
+    monkeypatch.setattr(kb_service, "_kb", kb)
+    return kb
+
+
+@pytest.fixture()
+def draft_index(tmp_path):
+    """A session-local draft index rooted in a throwaway temp dir (never the
+    shared KB store)."""
+    return longform.DraftIndex.session_local(tmp_path / "draft")
+
+
+@pytest.fixture()
+def novel_env(monkeypatch, tmp_path):
+    """Route-level isolation (mirrors test_writers.py's essay_env): the no-GPU
+    VRAM fallback, an isolated temp KB, a throwaway session temp root, a
+    zero-delay mock VLM, and fresh Model-Manager/idle-policy/session state."""
+    monkeypatch.setattr(resource_monitor, "_query_gpu_vram_via_pynvml", lambda: None)
+    kb = kb_service.KnowledgeBase(
+        store_dir=tmp_path / "kb",
+        retriever=retrieve.Retriever(index_dir=tmp_path / "kb" / "index"),
+    )
+    monkeypatch.setattr(kb_service, "_kb", kb)
+    store = session.get_store()
+    monkeypatch.setattr(store, "tmp_root", tmp_path / "session_tmp")
+    mock = _mock_client()
+    monkeypatch.setattr(vlm, "_client", mock)
+    manager = model_manager.get_manager()
+    policy = idle_policy.get_policy()
+    manager.release_all()
+    policy.clear()
+    store.wipe_all()
+    yield SimpleNamespace(kb=kb, mock=mock, manager=manager, policy=policy, store=store)
+    manager.release_all()
+    policy.clear()
+    store.wipe_all()
+
+
+PREMISE = (
+    "Detective Mara Voss hunts a jewel thief across the flooding old city while "
+    "her estranged partner Bram guards a secret that could sink them both."
+)
+
+
+def _spec(premise=PREMISE, **kw) -> longform.NovelSpec:
+    kw.setdefault("target_chapters", 5)
+    kw.setdefault("words_per_chapter", 1000)
+    return longform.NovelSpec.build(premise=premise, **kw)
+
+
+async def _run(spec, *, index, client=None, **kw) -> longform.NovelResult:
+    return await longform.run_novel(
+        spec, draft_index=index, client=client or _mock_client(), **kw
+    )
+
+
+# ===========================================================================
+# NovelSpec -- normalization, clamping, validation
+# ===========================================================================
+
+
+def test_novel_spec_build_normalizes_and_validates():
+    spec = longform.NovelSpec.build(
+        premise="  a robot learns to paint  ", genre="  sci-fi ",
+        target_chapters=5, words_per_chapter=1200, style_notes="  wry ",
+    )
+    assert spec.premise == "a robot learns to paint"
+    assert spec.genre == "sci-fi"
+    assert spec.target_chapters == 5
+    assert spec.words_per_chapter == 1200
+    assert spec.style_notes == "wry"
+    assert spec.target_words == 6000
+
+
+def test_novel_spec_rejects_empty_premise():
+    with pytest.raises(longform.NovelSpecError):
+        longform.NovelSpec.build(premise="   ")
+
+
+def test_novel_spec_blank_optionals_become_none():
+    spec = longform.NovelSpec.build(premise="x", genre="  ", style_notes="")
+    assert spec.genre is None and spec.style_notes is None
+    assert spec.genre_display == "literary"  # a display default, not None
+
+
+def test_clamp_chapters_defaults_and_clamps():
+    assert longform.clamp_chapters(None) == config.NOVEL_DEFAULT_CHAPTERS
+    assert longform.clamp_chapters(0) == config.NOVEL_MIN_CHAPTERS
+    assert longform.clamp_chapters(10_000) == config.NOVEL_MAX_CHAPTERS
+    assert longform.clamp_chapters(7) == 7
+    assert longform.clamp_chapters("nope") == config.NOVEL_DEFAULT_CHAPTERS
+
+
+def test_clamp_words_per_chapter_defaults_and_clamps():
+    assert longform.clamp_words_per_chapter(None) == config.NOVEL_DEFAULT_WORDS_PER_CHAPTER
+    assert longform.clamp_words_per_chapter(1) == config.NOVEL_MIN_WORDS_PER_CHAPTER
+    assert longform.clamp_words_per_chapter(1_000_000) == config.NOVEL_MAX_WORDS_PER_CHAPTER
+
+
+def test_plan_scene_count_scales_and_clamps():
+    assert longform.plan_scene_count(1400) == 2  # ~700 words/scene
+    assert longform.plan_scene_count(100) == config.NOVEL_MIN_SCENES_PER_CHAPTER
+    assert longform.plan_scene_count(1_000_000) == config.NOVEL_MAX_SCENES_PER_CHAPTER
+
+
+def test_scene_max_output_tokens_is_clamped():
+    assert longform.scene_max_output_tokens(1) == config.NOVEL_SCENE_MIN_OUTPUT_TOKENS
+    assert longform.scene_max_output_tokens(100_000) == config.NOVEL_SCENE_MAX_OUTPUT_TOKENS
+
+
+# ===========================================================================
+# Name mining (the deterministic cast planner)
+# ===========================================================================
+
+
+def test_mine_names_joins_runs_and_strips_titles():
+    assert longform._mine_names("Detective Mara Voss chased the thief.", 4) == ["Mara Voss"]
+    got = longform._mine_names("Elin fled while Warden Kael pursued.", 4)
+    assert "Elin" in got
+
+
+def test_mine_names_filters_sentence_starters():
+    # "When"/"While"/"The" are sentence-starters, not names.
+    assert longform._mine_names("When the storm broke, all was lost.", 4) == []
+
+
+def test_derive_cast_uses_pool_when_premise_has_no_names():
+    cast = longform._derive_cast("a lonely lighthouse keeper finds a bottle", "drama")
+    assert len(cast) == 4
+    assert cast[0].name in longform._NAME_POOL
+    assert cast[0].role == "protagonist"
+
+
+# ===========================================================================
+# StoryBible -- fallback build, render budget, JSON parse, update
+# ===========================================================================
+
+
+def test_build_fallback_bible_is_structurally_consistent():
+    spec = _spec(target_chapters=5)
+    bible = longform.build_fallback_bible(spec)
+    assert not bible.model_authored
+    assert len(bible.characters) >= 1
+    assert "Mara Voss" in bible.character_names()
+    assert bible.style_rules
+    # Threads are scheduled to resolve WITHIN the book, central one at the end.
+    assert bible.threads
+    assert bible.threads[0].resolve_by_chapter == 5
+    assert all(1 <= t.resolve_by_chapter <= 5 for t in bible.threads)
+
+
+def test_bible_render_respects_token_budget():
+    bible = longform.build_fallback_bible(_spec())
+    # A tiny budget forces truncation; a generous one does not.
+    tiny = bible.render(budget_tokens=20)
+    assert len(tiny) <= longform.tokens_to_chars(20) + len("\n  …(bible truncated to budget)")
+    assert "STORY BIBLE" in tiny
+    big = bible.render(budget_tokens=2000)
+    assert "Characters:" in big and "plot threads" in big.lower()
+
+
+def test_bible_update_after_chapter_evolves_and_bumps_revision():
+    spec = _spec(target_chapters=3)
+    bible = longform.build_fallback_bible(spec)
+    plan = longform.ChapterPlan(number=1, title="Chapter 1", arc="Setup: the world.")
+    outline = longform.build_fallback_chapter_outline(spec, bible, plan, 2)
+    before = bible.revision
+    open_before = len(bible.open_threads())
+    bible.update_after_chapter(1, plan, outline, "Ch.1 summary")
+    assert bible.revision == before + 1
+    assert bible.timeline[-1].chapter == 1
+    # The thread scheduled for ch.1 (the bond, resolve_by=n-1=2? no -> ch3 book)
+    # -- at least the counters are consistent.
+    assert len(bible.open_threads()) <= open_before
+    assert "Ch.1" in bible.synopsis
+
+
+def test_parse_bible_reads_model_json():
+    spec = _spec(target_chapters=4)
+    reply = (
+        'Here is the bible: {"title": "Tidewrack", "genre": "mystery", '
+        '"logline": "A detective races the flood.", '
+        '"characters": [{"name": "Mara", "role": "protagonist", '
+        '"description": "sharp", "arc": "learns to trust"}, '
+        '{"name": "Bram", "role": "antagonist"}], '
+        '"settings": [{"name": "the old city"}], '
+        '"style_rules": ["noir, first person"], '
+        '"threads": [{"description": "who is the thief", "resolve_by_chapter": 4}]}'
+    )
+    bible = longform.parse_bible(reply, spec)
+    assert bible is not None and bible.model_authored
+    assert bible.title == "Tidewrack"
+    assert bible.character_names() == ["Mara", "Bram"]
+    assert bible.threads[0].resolve_by_chapter == 4  # central closes at finale
+
+
+def test_parse_bible_returns_none_on_non_json():
+    # The mock VLM emits no JSON -> None -> caller falls back.
+    assert longform.parse_bible("[mock vlm] no json here", _spec()) is None
+    assert longform.parse_bible("", _spec()) is None
+
+
+# ===========================================================================
+# Book outline + chapter outline (hierarchical levels 1 + 2)
+# ===========================================================================
+
+
+def test_fallback_outline_has_arc_shape_and_exact_count():
+    spec = _spec(target_chapters=5)
+    bible = longform.build_fallback_bible(spec)
+    outline = longform.build_fallback_outline(spec, bible)
+    assert len(outline.chapters) == 5
+    assert "Setup" in outline.chapters[0].arc
+    assert "Resolution" in outline.chapters[-1].arc
+
+
+def test_parse_book_outline_pins_chapter_count():
+    spec = _spec(target_chapters=4)
+    bible = longform.build_fallback_bible(spec)
+    # Model volunteers only 2 chapters -> padded to the requested 4.
+    reply = '{"chapters": [{"title": "A", "arc": "start"}, {"title": "B", "arc": "mid"}]}'
+    outline = longform.parse_book_outline(reply, spec, bible)
+    assert outline is not None and outline.model_authored
+    assert len(outline.chapters) == 4
+    assert outline.chapters[0].title == "A"
+
+
+def test_fallback_chapter_outline_scene_count_and_canon():
+    spec = _spec(words_per_chapter=1400)  # -> 2 scenes
+    bible = longform.build_fallback_bible(spec)
+    plan = longform.build_fallback_outline(spec, bible).chapters[0]
+    outline = longform.build_fallback_chapter_outline(spec, bible, plan, 2)
+    assert len(outline.scenes) == 2
+    # Every scene references only bible-canon characters + settings.
+    canon = set(bible.character_names())
+    for scene in outline.scenes:
+        assert set(scene.characters) <= canon
+        assert scene.setting in {s.name for s in bible.settings}
+
+
+def test_parse_chapter_outline_drops_off_canon_names():
+    spec = _spec()
+    bible = longform.build_fallback_bible(spec)
+    plan = longform.build_fallback_outline(spec, bible).chapters[0]
+    # "Stranger" is not in the bible -> dropped; the known POV is kept.
+    reply = (
+        '{"scenes": [{"beat": "a meeting", "setting": "nowhere", '
+        '"characters": ["Stranger"]}]}'
+    )
+    outline = longform.parse_chapter_outline(reply, spec, bible, plan, 1)
+    assert outline is not None
+    canon = set(bible.character_names())
+    for scene in outline.scenes:
+        assert set(scene.characters) <= canon  # off-canon "Stranger" dropped
+        assert scene.setting in {s.name for s in bible.settings}
+
+
+# ===========================================================================
+# Token budgeting -- the "no context overflows" guarantee
+# ===========================================================================
+
+
+def test_token_accountant_records_and_flags_overflow():
+    acct = longform.TokenAccountant(window=100)
+    small = [vlm.make_text_message("user", "hi")]
+    b = acct.account("small", small, max_output_tokens=10)
+    assert not b.overflow and b.total_tokens == b.prompt_tokens + 10
+    # A message that busts the window raises ContextBudgetError (the guard).
+    big = [vlm.make_text_message("user", "x" * 10_000)]
+    with pytest.raises(longform.ContextBudgetError):
+        acct.account("big", big, max_output_tokens=10)
+
+
+def test_full_run_logs_no_context_overflows(draft_index):
+    result = run(_run(_spec(target_chapters=5), index=draft_index))
+    summary = result.accountant.summary()
+    assert summary["overflows"] == 0
+    assert summary["calls"] >= 5  # bible + book outline + per-chapter calls
+    assert summary["peak_total_tokens"] < config.VLM_CTX_SIZE
+    assert summary["min_headroom"] > 0
+    # Every logged call fits the window with room to spare.
+    assert all(not c.overflow for c in result.accountant.calls)
+
+
+# ===========================================================================
+# Rolling chapter summary
+# ===========================================================================
+
+
+def test_summarize_chapter_is_bounded_and_informative():
+    spec = _spec()
+    bible = longform.build_fallback_bible(spec)
+    plan = longform.build_fallback_outline(spec, bible).chapters[0]
+    outline = longform.build_fallback_chapter_outline(spec, bible, plan, 2)
+    summary = longform.summarize_chapter(plan, outline, "some prose " * 200)
+    assert 0 < len(summary.split()) <= config.NOVEL_CHAPTER_SUMMARY_WORDS + 1
+    assert "Ch.1" in summary
+
+
+# ===========================================================================
+# Draft index -- session-local, SEPARATE from the shared KB
+# ===========================================================================
+
+
+def test_draft_index_is_separate_from_shared_kb(kb_env, tmp_path):
+    idx = longform.DraftIndex.session_local(tmp_path / "draft")
+    idx.add_scene(1, 1, "Mara crept along the flooded quay counting the lantern lights.")
+    assert idx.chunk_count >= 1
+    # The SHARED KB is completely untouched by the draft index.
+    assert kb_env.retriever.chunk_count() == 0
+    # The draft index files live under the draft dir, not the KB store.
+    assert (tmp_path / "draft" / "draft.faiss").exists()
+    assert kb_env.retriever.faiss_path != (tmp_path / "draft" / "draft.faiss")
+
+
+def test_draft_index_retrieves_earlier_passages(tmp_path):
+    idx = longform.DraftIndex.session_local(tmp_path / "draft")
+    idx.add_scene(1, 1, "The lighthouse beam swept the black water where the smuggler waited.")
+    idx.add_scene(1, 2, "In the market, Mara bought bread and asked about the jeweller.")
+    hits = idx.retrieve("lighthouse beam over black water", k=2)
+    assert hits
+    # The lexical mock embedder ranks the lighthouse scene first.
+    assert "lighthouse" in hits[0]["chunk_text"].lower()
+
+
+def test_full_run_populates_the_draft_index_without_touching_kb(kb_env, tmp_path):
+    idx = longform.DraftIndex.session_local(tmp_path / "draft")
+    run(_run(_spec(target_chapters=3), index=idx))
+    assert idx.indexed_scenes >= 3          # at least one scene per chapter
+    assert idx.chunk_count >= 3
+    assert kb_env.retriever.chunk_count() == 0  # the shared KB never gained a chunk
+
+
+# ===========================================================================
+# The end-to-end pipeline + the VALIDATION RUN (the Task-1.6 "Done when")
+# ===========================================================================
+
+
+def test_validation_run_five_chapter_novella_is_consistent(draft_index):
+    """The headline: a 5-chapter novella reads STRUCTURALLY consistent (names,
+    timeline, threads resolve) and the token logs show no context overflows."""
+    result = run(_run(_spec(target_chapters=5), index=draft_index))
+    assert result.complete
+    assert len(result.chapters) == 5
+
+    report = longform.check_consistency(result)
+    assert report.ok, report.issues
+    # Names: a stable named cast, and every chapter references only the bible.
+    assert report.checks["has_named_cast"]
+    # Timeline: one event per chapter, in order.
+    assert report.checks["timeline_advances"]
+    assert report.checks["timeline_in_order"]
+    # Threads: all resolved, central one at the finale.
+    assert report.checks["threads_resolved"]
+    assert report.checks["central_thread_resolves_at_finale"]
+    # The bible was updated once per chapter.
+    assert result.bible.revision == 5
+    # No context overflows.
+    assert result.accountant.summary()["overflows"] == 0
+
+
+def test_run_updates_bible_after_every_chapter(draft_index):
+    result = run(_run(_spec(target_chapters=4), index=draft_index))
+    # One timeline event per chapter (plus the chapter-0 backstory event).
+    chapter_events = [e for e in result.bible.timeline if e.chapter >= 1]
+    assert [e.chapter for e in chapter_events] == [1, 2, 3, 4]
+    assert result.bible.revision == 4
+
+
+def test_run_calls_checkpoint_once_per_chapter_with_growing_draft(draft_index):
+    seen = []
+    def checkpoint(res: longform.NovelResult):
+        seen.append(len(res.chapters))
+    run(_run(_spec(target_chapters=3), index=draft_index, checkpoint=checkpoint))
+    assert seen == [1, 2, 3]  # incremental, one per finished chapter
+
+
+def test_run_emits_chapter_and_scene_progress(draft_index):
+    stages = []
+    run(_run(_spec(target_chapters=2, words_per_chapter=1400),
+             index=draft_index, on_event=lambda e: stages.append(e.stage)))
+    assert stages[0] == "bible"
+    assert "outline" in stages
+    assert stages.count("chapter_start") == 2
+    assert stages.count("scene") >= 2  # >=1 scene/chapter
+    assert stages[-1] == "assembling"
+
+
+def test_run_cancellation_stops_early(draft_index):
+    calls = {"n": 0}
+    def is_cancelled():
+        calls["n"] += 1
+        return calls["n"] > 8  # trip partway through
+    with pytest.raises(longform.NovelCancelled):
+        run(_run(_spec(target_chapters=5), index=draft_index, is_cancelled=is_cancelled))
+
+
+# ===========================================================================
+# NovelResult -- rendering, payload, download
+# ===========================================================================
+
+
+def test_novel_result_renders_markdown_and_text(draft_index):
+    result = run(_run(_spec(target_chapters=2), index=draft_index))
+    md = result.draft_markdown
+    txt = result.draft_text
+    assert md.startswith("# ")
+    assert "## Chapter 1" in md and "## Chapter 2" in md
+    assert result.title in txt
+    assert "Chapter 1" in txt
+    assert result.word_count > 0
+
+
+def test_novel_result_to_public_shape(draft_index):
+    pub = run(_run(_spec(target_chapters=2), index=draft_index)).to_public()
+    for key in ("title", "genre", "premise", "complete", "chapter_count",
+                "word_count", "draft_markdown", "draft_text", "chapters",
+                "story_bible", "sources", "token_log", "token_summary",
+                "consistency", "projection", "download_note"):
+        assert key in pub, key
+    assert pub["complete"] is True
+    assert len(pub["chapters"]) == 2
+    assert pub["consistency"]["ok"]
+    assert pub["token_summary"]["overflows"] == 0
+    assert "download" in pub["download_note"].lower()
+    assert pub["story_bible"]["revision"] == 2
+
+
+# ===========================================================================
+# Consistency check -- negative cases (the gate really gates)
+# ===========================================================================
+
+
+def _minimal_result(spec, chapters, *, complete=True) -> longform.NovelResult:
+    bible = longform.build_fallback_bible(spec)
+    acct = longform.TokenAccountant()
+    return longform.NovelResult(spec=spec, bible=bible, chapters=chapters,
+                                accountant=acct, complete=complete)
+
+
+def test_consistency_flags_unresolved_threads(draft_index):
+    spec = _spec(target_chapters=3)
+    bible = longform.build_fallback_bible(spec)
+    # A finished draft whose bible was never updated -> threads still open,
+    # timeline never advanced -> the check FAILS (as it must).
+    result = longform.NovelResult(
+        spec=spec, bible=bible,
+        chapters=[longform.NovelChapter(number=i, title=f"Chapter {i}", arc="x",
+                                        text="prose") for i in (1, 2, 3)],
+        accountant=longform.TokenAccountant(), complete=True,
+    )
+    report = longform.check_consistency(result)
+    assert not report.ok
+    assert not report.checks["threads_resolved"]
+    assert not report.checks["timeline_advances"]
+
+
+def test_consistency_flags_empty_chapter(draft_index):
+    spec = _spec(target_chapters=1)
+    result = _minimal_result(
+        spec, [longform.NovelChapter(number=1, title="Chapter 1", arc="x", text="  ")]
+    )
+    report = longform.check_consistency(result)
+    assert not report.ok
+    assert not report.checks["no_empty_chapters"]
+
+
+# ===========================================================================
+# Full-length projection (the 200-300pp documentation)
+# ===========================================================================
+
+
+def test_projection_scales_with_chapter_length():
+    acct = longform.TokenAccountant()
+    short = longform.project_full_length(_spec(words_per_chapter=1000), acct)
+    long = longform.project_full_length(_spec(words_per_chapter=2500), acct)
+    # Fewer chapters when each chapter is longer.
+    assert long.chapters_low < short.chapters_low
+    assert short.target_pages_low == 200 and short.target_pages_high == 300
+    pub = short.to_public()
+    assert pub["estimated_chapters"][0] <= pub["estimated_chapters"][1]
+    assert pub["estimated_minutes"][0] <= pub["estimated_minutes"][1]
+
+
+# ===========================================================================
+# KB grounding -- a worldbuilding document steers the draft (and shows sources)
+# ===========================================================================
+
+KB_LORE = (
+    b"World lore: the flooding old city of Tidewrack is ruled by lantern guilds; "
+    b"the jewel called the Tidewrack Pearl controls the floods and every thief "
+    b"in the flooding old city covets it."
+)
+
+
+def test_run_grounds_on_kb_worldbuilding(kb_env, draft_index):
+    # A lore document whose vocabulary overlaps the premise (the mock embedder
+    # is lexical) -> the draft grounds on it and lists it as a source.
+    kb_env.add(filename="lore.txt", content_type="text/plain", data=KB_LORE)
+    premise = "A thief hunts the Tidewrack Pearl across the flooding old city."
+    result = run(_run(_spec(premise=premise, target_chapters=2), index=draft_index))
+    names = {s.name for s in result.sources}
+    assert "lore.txt" in names
+
+
+# ===========================================================================
+# The route -- POST /novel is a checkpointed async job (Task 1.6)
+# ===========================================================================
+
+
+def _submit_and_finish(payload: dict, *, timeout: float = 20.0) -> dict:
+    response = client.post("/api/text_hub/novel", json=payload)
+    assert response.status_code == 200, response.text
+    job_id = response.json()["id"]
+    assert jobs.join(job_id, timeout=timeout), "novel job did not finish in time"
+    poll = client.get(f"/api/text_hub/job/{job_id}")
+    assert poll.status_code == 200
+    return poll.json()
+
+
+def test_route_novel_runs_a_job_to_completion(novel_env):
+    job = _submit_and_finish(
+        {"premise": PREMISE, "genre": "mystery", "target_chapters": 5,
+         "words_per_chapter": 800}
+    )
+    assert job["status"] == "complete"
+    assert job["kind"] == "novel"
+    result = job["result"]
+    assert result["chapter_count"] == 5
+    assert result["consistency"]["ok"], result["consistency"]["issues"]
+    assert result["token_summary"]["overflows"] == 0
+    assert result["draft_markdown"] and result["draft_text"]
+    # Every chapter section ends 'done'.
+    assert all(s["status"] == "done" for s in job["sections"])
+
+
+def test_route_novel_lazy_loads_then_idle_state(novel_env):
+    resp = client.post("/api/text_hub/novel",
+                       json={"premise": PREMISE, "target_chapters": 1, "words_per_chapter": 400})
+    assert resp.status_code == 200
+    # Service-style: submitting loads the VLM through the Model Manager.
+    assert "vlm" in novel_env.manager.status()["loaded_models"]
+    jobs.join(resp.json()["id"], timeout=20)
+
+
+def test_route_novel_rejects_empty_premise(novel_env):
+    assert client.post("/api/text_hub/novel", json={"premise": " "}).status_code == 422
+    assert client.post("/api/text_hub/novel", json={}).status_code == 422
+
+
+def test_route_job_wiped_on_session_exit(novel_env):
+    job = _submit_and_finish(
+        {"premise": PREMISE, "target_chapters": 1, "words_per_chapter": 400}
+    )
+    job_id = job["id"]
+    assert client.get(f"/api/text_hub/job/{job_id}").status_code == 200
+    # Leaving the product wipes the ephemeral session -> the job 404s and the
+    # session-local draft index is gone with it.
+    client.post("/api/session/wipe", json={"product_id": "text_hub"})
+    assert client.get(f"/api/text_hub/job/{job_id}").status_code == 404
+
+
+def test_route_download_note_warns_to_download(novel_env):
+    job = _submit_and_finish(
+        {"premise": PREMISE, "target_chapters": 1, "words_per_chapter": 400}
+    )
+    note = job["result"]["download_note"].lower()
+    assert "wiped" in note and "download" in note
+
+
+def test_route_draft_index_never_touches_shared_kb(novel_env):
+    # A full novel run through the route indexes the draft in the SESSION-LOCAL
+    # index; the shared KB gains nothing.
+    _submit_and_finish(
+        {"premise": PREMISE, "target_chapters": 2, "words_per_chapter": 500}
+    )
+    assert kb_service.get_kb().retriever.chunk_count() == 0
+
+
+def test_route_projection_documents_full_length(novel_env):
+    job = _submit_and_finish(
+        {"premise": PREMISE, "target_chapters": 2, "words_per_chapter": 1500}
+    )
+    projection = job["result"]["projection"]
+    assert projection["target_pages"] == [200, 300]
+    assert projection["estimated_chapters"][0] >= 1
+    assert "README" in projection["note"]

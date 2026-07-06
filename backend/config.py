@@ -944,6 +944,137 @@ ESSAY_MOCK_SECTION_DELAY_S: float = float(
 
 
 # ---------------------------------------------------------------------------
+# 13. Text Hub — Novel Writer + long-book pipeline (Task 1.6)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §3.2 "Novel Writer" and §3.3 "Long-book method", plus
+# the `02_DEVELOPMENT_PLAN.md` risk-register row "7B brain vs 14B text depth"
+# (validate the 200–300pp pipeline on a short book first). Consumed by
+# `backend/products/text_hub/longform.py`: a StoryBible (characters, settings,
+# timeline, style rules, open plot threads) generated from the premise and
+# UPDATED after every chapter; hierarchical generation premise → book outline →
+# per-chapter outlines → scene beats → scene prose; rolling chapter summaries
+# (chapter N sees summaries of 1..N-1 plus the full text of N-1's ending); and
+# retrieval over the draft-so-far via a SESSION-LOCAL FAISS index (the KB
+# embedding utilities, but a SEPARATE index — never the shared KB). It runs as a
+# checkpointed async job (backend/products/text_hub/jobs.py) whose chapter/scene
+# progress the frontend polls; the service-style model policy keeps the VLM
+# resident and unloads on leaving the product / ~5-min idle (SERVICE_IDLE_
+# UNLOAD_S above). Every constant is env-overridable so Phase-8 tuning never
+# edits code.
+
+# Chapter count: default matches the 5-chapter VALIDATION novella the task
+# requires before trusting the long path; the max gives headroom for a
+# 200–300 page book (~250pp × ~275 words/page ≈ 69k words ≈ 27–46 chapters at
+# 1500–2500 words/chapter).
+NOVEL_DEFAULT_CHAPTERS: int = int(os.environ.get("OFFLINE_AI_NOVEL_DEFAULT_CHAPTERS", 5))
+NOVEL_MIN_CHAPTERS: int = int(os.environ.get("OFFLINE_AI_NOVEL_MIN_CHAPTERS", 1))
+NOVEL_MAX_CHAPTERS: int = int(os.environ.get("OFFLINE_AI_NOVEL_MAX_CHAPTERS", 60))
+
+# Words per chapter: default / clamp. The frontend number field uses the same
+# bounds.
+NOVEL_DEFAULT_WORDS_PER_CHAPTER: int = int(
+    os.environ.get("OFFLINE_AI_NOVEL_DEFAULT_WORDS_PER_CHAPTER", 1500)
+)
+NOVEL_MIN_WORDS_PER_CHAPTER: int = int(
+    os.environ.get("OFFLINE_AI_NOVEL_MIN_WORDS_PER_CHAPTER", 200)
+)
+NOVEL_MAX_WORDS_PER_CHAPTER: int = int(
+    os.environ.get("OFFLINE_AI_NOVEL_MAX_WORDS_PER_CHAPTER", 6000)
+)
+
+# Scene planning: scenes/chapter = words_per_chapter / NOVEL_WORDS_PER_SCENE,
+# clamped to [MIN, MAX] so a short chapter is not a single stub and a long one
+# is not dozens of thin scenes. A parseable model chapter-outline uses its own
+# scene count instead; these bounds drive the deterministic fallback.
+NOVEL_WORDS_PER_SCENE: int = int(os.environ.get("OFFLINE_AI_NOVEL_WORDS_PER_SCENE", 700))
+NOVEL_MIN_SCENES_PER_CHAPTER: int = int(
+    os.environ.get("OFFLINE_AI_NOVEL_MIN_SCENES_PER_CHAPTER", 1)
+)
+NOVEL_MAX_SCENES_PER_CHAPTER: int = int(
+    os.environ.get("OFFLINE_AI_NOVEL_MAX_SCENES_PER_CHAPTER", 6)
+)
+
+# The generation ceiling for ONE scene: per-scene word target × a words→tokens
+# factor (headroom for markup + languages that expand), clamped to [MIN, MAX].
+NOVEL_SCENE_WORDS_TO_TOKENS: float = float(
+    os.environ.get("OFFLINE_AI_NOVEL_SCENE_WORDS_TO_TOKENS", 1.7)
+)
+NOVEL_SCENE_MIN_OUTPUT_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_NOVEL_SCENE_MIN_OUTPUT_TOKENS", 256)
+)
+NOVEL_SCENE_MAX_OUTPUT_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_NOVEL_SCENE_MAX_OUTPUT_TOKENS", 1600)
+)
+
+# Generation ceilings for the structural (JSON) calls: the book outline
+# (title + per-chapter arcs), one chapter's scene outline, and the StoryBible
+# (re)generation. These plan/track — never the prose itself.
+NOVEL_OUTLINE_MAX_TOKENS: int = int(os.environ.get("OFFLINE_AI_NOVEL_OUTLINE_MAX_TOKENS", 1400))
+NOVEL_CHAPTER_OUTLINE_MAX_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_NOVEL_CHAPTER_OUTLINE_MAX_TOKENS", 1000)
+)
+NOVEL_BIBLE_MAX_TOKENS: int = int(os.environ.get("OFFLINE_AI_NOVEL_BIBLE_MAX_TOKENS", 1500))
+
+# --- Context budgets (TOKENS) for the long-book blocks injected into EVERY
+# scene-prose call, so the prompt never overflows VLM_CTX_SIZE. Each block is
+# packed to at most its budget (converted to a char budget via
+# KB_CHARS_PER_TOKEN); longform.py logs the estimated prompt+output tokens per
+# call and refuses to exceed the window (the "no context overflows" guarantee).
+NOVEL_BIBLE_BUDGET_TOKENS: int = int(os.environ.get("OFFLINE_AI_NOVEL_BIBLE_BUDGET_TOKENS", 1200))
+NOVEL_SUMMARIES_BUDGET_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_NOVEL_SUMMARIES_BUDGET_TOKENS", 1200)
+)
+NOVEL_PREV_TAIL_BUDGET_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_NOVEL_PREV_TAIL_BUDGET_TOKENS", 600)
+)
+NOVEL_RETRIEVAL_BUDGET_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_NOVEL_RETRIEVAL_BUDGET_TOKENS", 800)
+)
+# A safety margin subtracted from VLM_CTX_SIZE when checking a call fits —
+# absorbs the char/token estimate's slack and the chat template's own tokens.
+NOVEL_CTX_SAFETY_MARGIN_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_NOVEL_CTX_SAFETY_MARGIN_TOKENS", 1024)
+)
+
+# How many earlier draft passages to retrieve per scene from the session-local
+# draft index (continuity), and how much of the PREVIOUS chapter's ending is
+# carried verbatim (§3.3: "full text of N-1's ending").
+NOVEL_RETRIEVAL_K: int = int(os.environ.get("OFFLINE_AI_NOVEL_RETRIEVAL_K", 4))
+NOVEL_PREV_TAIL_WORDS: int = int(os.environ.get("OFFLINE_AI_NOVEL_PREV_TAIL_WORDS", 220))
+
+# Each finished chapter is condensed to at most this many words and kept in the
+# rolling-summary list fed to later chapters. Deterministic structural trim (no
+# extra VLM round-trip); real summary-driven long-range coherence QUALITY is a
+# Phase-8 check.
+NOVEL_CHAPTER_SUMMARY_WORDS: int = int(
+    os.environ.get("OFFLINE_AI_NOVEL_CHAPTER_SUMMARY_WORDS", 90)
+)
+
+# KB grounding budget (tokens) for the premise/scene grounding calls
+# (kb_client.ground()). A novel grounds lightly — the shared KB steers facts
+# when present (e.g. a worldbuilding document), else pure model-only.
+NOVEL_KB_GROUNDING_BUDGET_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_NOVEL_KB_GROUNDING_BUDGET_TOKENS", 600)
+)
+
+# A small per-scene pause the async novel job takes in MOCK mode only, so a
+# human running the demo (or the frontend poller) actually observes the
+# chapter/scene progress advance one step at a time. Ignored in real mode
+# (generation is naturally slow). Tests set it to 0 for instant runs.
+NOVEL_MOCK_STEP_DELAY_S: float = float(
+    os.environ.get("OFFLINE_AI_NOVEL_MOCK_STEP_DELAY_S", 0.0)
+)
+
+# Sub-directory (under the session temp-uploads folder) that holds a novel
+# job's SESSION-LOCAL draft FAISS index. It lives inside the session temp tree
+# so the page-exit / session wipe securely deletes it with everything else —
+# it is NEVER the shared Knowledge Base store.
+NOVEL_DRAFT_INDEX_DIRNAME: str = os.environ.get(
+    "OFFLINE_AI_NOVEL_DRAFT_INDEX_DIRNAME", "novel_draft"
+)
+
+
+# ---------------------------------------------------------------------------
 # 12. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
@@ -1013,6 +1144,16 @@ def _print_summary() -> None:
           f"({ESSAY_MIN_SECTIONS}-{ESSAY_MAX_SECTIONS} sections), section output "
           f"{ESSAY_SECTION_MIN_OUTPUT_TOKENS}-{ESSAY_SECTION_MAX_OUTPUT_TOKENS} tok, "
           f"grounding budget {ESSAY_KB_GROUNDING_BUDGET_TOKENS} tokens")
+    print(f"[backend.config] Text Hub novel      = default {NOVEL_DEFAULT_CHAPTERS} "
+          f"chapters ({NOVEL_MIN_CHAPTERS}-{NOVEL_MAX_CHAPTERS}), "
+          f"~{NOVEL_DEFAULT_WORDS_PER_CHAPTER} words/chapter "
+          f"({NOVEL_MIN_WORDS_PER_CHAPTER}-{NOVEL_MAX_WORDS_PER_CHAPTER}), "
+          f"~{NOVEL_WORDS_PER_SCENE} words/scene, scene output "
+          f"{NOVEL_SCENE_MIN_OUTPUT_TOKENS}-{NOVEL_SCENE_MAX_OUTPUT_TOKENS} tok; "
+          f"context budgets bible/summaries/tail/retrieval = "
+          f"{NOVEL_BIBLE_BUDGET_TOKENS}/{NOVEL_SUMMARIES_BUDGET_TOKENS}/"
+          f"{NOVEL_PREV_TAIL_BUDGET_TOKENS}/{NOVEL_RETRIEVAL_BUDGET_TOKENS} tok "
+          f"(window {VLM_CTX_SIZE}, safety {NOVEL_CTX_SAFETY_MARGIN_TOKENS})")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 

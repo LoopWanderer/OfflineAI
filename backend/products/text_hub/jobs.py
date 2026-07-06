@@ -141,6 +141,18 @@ class Job:
             if phase:
                 self.phase = phase
 
+    def checkpoint(self, result: Dict[str, Any], *, phase: str = "") -> None:
+        """Publish a PARTIAL result WITHOUT ending the job (Task 1.6). A
+        long-book novel writes incrementally -- each finished chapter updates
+        `result` so a poll mid-run sees (and can download) the draft-so-far --
+        while `status` stays RUNNING. `complete()` publishes the final result
+        and flips the job terminal. Never touches per-section statuses (the
+        worker drives those via `mark_section`)."""
+        with self._lock:
+            self.result = result
+            if phase:
+                self.phase = phase
+
     def complete(self, result: Dict[str, Any], *, phase: str = "") -> None:
         with self._lock:
             self.result = result

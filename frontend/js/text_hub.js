@@ -16,13 +16,18 @@
  *                                   on any glossary/terminology documents
  *                                   (Task 1.4).
  *   POST /api/text_hub/novel       {premise, genre, target_chapters,
- *                                    words_per_chapter, style_notes} -> {draft}
- *                                   -- still a Task-1.1 STUB (Task 1.6 lands
- *                                   the real longform pipeline).
+ *                                    words_per_chapter, style_notes} -> a JOB.
+ *                                   A novel is drafted chapter by chapter with
+ *                                   a story bible + rolling summaries + draft
+ *                                   retrieval (Task 1.6), so this returns
+ *                                   immediately and the page polls getJob()
+ *                                   for chapter/scene progress and the
+ *                                   assembled draft (checkpointed: a poll
+ *                                   mid-run can read/download the draft-so-far).
  *   POST /api/text_hub/essay       {topic, essay_type, target_words, tone,
- *                                    extra_instructions} -> {essay} -- still
- *                                   a Task-1.1 STUB (Task 1.5 lands the real
- *                                   outline -> sections pipeline).
+ *                                    extra_instructions} -> a JOB (outline ->
+ *                                   per-section generation -> assembly, Task
+ *                                   1.5); polled via getJob().
  *
  * Opening this page loads no models (01_PROJECT_DESIGN.md "When models load
  * and unload" -- the lazy-load rule): clicking a card only toggles which
@@ -90,7 +95,13 @@
     translate(payload) {
       return postJSON("/api/text_hub/translate", payload);
     },
-    /** POST /api/text_hub/novel -> {draft}. */
+    /**
+     * POST /api/text_hub/novel -> a JOB ({id, status, stage, phase, current,
+     * total, sections, result, ...}). A novel is drafted chapter by chapter
+     * (Task 1.6), so this returns immediately and the page polls getJob(); the
+     * job is CHECKPOINTED, so `result` grows (and is downloadable) after every
+     * finished chapter.
+     */
     novel(payload) {
       return postJSON("/api/text_hub/novel", payload);
     },
@@ -574,35 +585,279 @@
     });
   }
 
+  // -------------------------------------------------------------------------
+  // Novel Writer view (Task 1.6) -- an ASYNC, CHECKPOINTED JOB. Submit ->
+  // POST /novel returns a job -> poll GET /job/{id}, showing which chapter/
+  // scene is being written -> render the assembled draft (with the story
+  // bible, grounding chips, and download-as-.md/.txt). The draft is wiped on
+  // exit, so the view carries a persistent "download to keep it" warning.
+  // -------------------------------------------------------------------------
+
+  const NOVEL_POLL_INTERVAL_MS = 700;
+
   function wireNovel() {
     const form = document.getElementById("novel-form");
     if (!form) {
       return;
     }
     const submit = document.getElementById("novel-submit");
+    const progress = document.getElementById("novel-progress");
+    const phaseEl = document.getElementById("novel-phase");
+    const fillEl = document.getElementById("novel-progress-fill");
+    const planEl = document.getElementById("novel-plan");
+    const resultBox = document.getElementById("novel-result");
+    const titleEl = document.getElementById("novel-title");
+    const bodyEl = document.getElementById("novel-output");
+    const wordcountEl = document.getElementById("novel-wordcount");
+    const chipsSlot = document.getElementById("novel-grounded-chips");
+    const bibleEl = document.getElementById("novel-bible");
+    const bibleSummaryEl = document.getElementById("novel-bible-summary");
+    const bibleBodyEl = document.getElementById("novel-bible-body");
+    const downloadMd = document.getElementById("novel-download-md");
+    const downloadTxt = document.getElementById("novel-download-txt");
+    const copyBtn = document.getElementById("novel-copy-btn");
+
+    let pollTimer = null;
+    let currentJobId = null;
+    let lastResult = null;
+
+    function stopPolling() {
+      if (pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+    }
+    global.addEventListener("pagehide", stopPolling);
+
+    // ---- progress rendering (chapters are the plan items) -------------------
+
+    function renderProgress(job) {
+      phaseEl.textContent = job.phase || "Working…";
+      const total = job.total || 0;
+      const done = (job.sections || []).filter((s) => s.status === "done").length;
+      const pct = total > 0 ? Math.round((done / total) * 100) : 6;
+      fillEl.style.width = pct + "%";
+      planEl.innerHTML = "";
+      (job.sections || []).forEach((section) => {
+        const li = document.createElement("li");
+        li.className = "essay-plan-item essay-plan-" + section.status;
+        const mark = document.createElement("span");
+        mark.className = "essay-plan-mark";
+        mark.textContent =
+          section.status === "done" ? "✓" : section.status === "writing" ? "✎" : "·";
+        const label = document.createElement("span");
+        label.className = "essay-plan-label";
+        label.textContent = section.heading;
+        li.appendChild(mark);
+        li.appendChild(label);
+        planEl.appendChild(li);
+      });
+    }
+
+    // ---- story bible rendering ----------------------------------------------
+
+    function renderBible(bible) {
+      if (!bible) {
+        bibleEl.hidden = true;
+        return;
+      }
+      bibleSummaryEl.textContent =
+        `— ${(bible.characters || []).length} characters, ` +
+        `${bible.resolved_threads || 0}/${(bible.threads || []).length} threads resolved, ` +
+        `updated ${bible.revision || 0}×`;
+      bibleBodyEl.innerHTML = "";
+      const section = (title, items, render) => {
+        if (!items || !items.length) {
+          return;
+        }
+        const h = document.createElement("h5");
+        h.textContent = title;
+        bibleBodyEl.appendChild(h);
+        const ul = document.createElement("ul");
+        items.forEach((item) => {
+          const li = document.createElement("li");
+          render(li, item);
+          ul.appendChild(li);
+        });
+        bibleBodyEl.appendChild(ul);
+      };
+      section("Characters", bible.characters, (li, c) => {
+        li.textContent = c.role ? `${c.name} — ${c.role}` : c.name;
+      });
+      section("Settings", bible.settings, (li, s) => {
+        li.textContent = s.name;
+      });
+      section("Timeline", bible.timeline, (li, e) => {
+        li.textContent = e.chapter ? `Ch.${e.chapter}: ${e.label}` : e.label;
+      });
+      section("Plot threads", bible.threads, (li, t) => {
+        li.className =
+          t.status === "resolved" ? "novel-bible-thread-resolved" : "novel-bible-thread-open";
+        li.textContent =
+          t.status === "resolved"
+            ? `${t.description} (resolved ch.${t.resolved_chapter})`
+            : `${t.description} (open)`;
+      });
+      bibleEl.hidden = false;
+    }
+
+    // ---- result rendering ---------------------------------------------------
+
+    function renderChapters(result) {
+      bodyEl.innerHTML = "";
+      (result.chapters || []).forEach((chapter) => {
+        const h = document.createElement("h4");
+        h.className = "essay-section-heading";
+        const label =
+          chapter.title && !/^chapter/i.test(chapter.title)
+            ? `Chapter ${chapter.index}: ${chapter.title}`
+            : `Chapter ${chapter.index}`;
+        h.textContent = label;
+        bodyEl.appendChild(h);
+        String(chapter.text || "")
+          .split(/\n{2,}/)
+          .forEach((para) => {
+            const p = document.createElement("p");
+            p.className = "essay-paragraph";
+            p.textContent = para.trim();
+            if (p.textContent) {
+              bodyEl.appendChild(p);
+            }
+          });
+      });
+    }
+
+    function renderResult(result) {
+      lastResult = result;
+      titleEl.textContent = result.title || "Draft";
+      const words = result.word_count != null ? `${result.word_count} words` : "";
+      const chapters = result.chapter_count != null ? `${result.chapter_count} ch.` : "";
+      wordcountEl.textContent = [chapters, words].filter(Boolean).join(" · ");
+      renderGroundingChipsInto(chipsSlot, result.sources);
+      renderBible(result.story_bible);
+      renderChapters(result);
+      resultBox.hidden = false;
+    }
+
+    // ---- polling ------------------------------------------------------------
+
+    function handleTerminal(job) {
+      submit.disabled = false;
+      if ((job.status === "complete" || job.result) && job.result) {
+        phaseEl.textContent = job.phase || "Done";
+        fillEl.style.width = "100%";
+        renderResult(job.result);
+        if (job.status !== "complete") {
+          return;
+        }
+        progress.hidden = true;
+      } else if (job.status === "error") {
+        showError("novel", job.error || "novel generation failed");
+        progress.hidden = true;
+      } else if (job.status === "cancelled") {
+        progress.hidden = true;
+      }
+    }
+
+    async function poll() {
+      pollTimer = null;
+      if (!currentJobId) {
+        return;
+      }
+      try {
+        const job = await textHubApi.getJob(currentJobId);
+        if (job.status === "running" || job.status === "pending") {
+          renderProgress(job);
+          // Checkpointed: show the draft-so-far as chapters complete, without
+          // hiding the live progress.
+          if (job.result) {
+            renderResult(job.result);
+          }
+          pollTimer = setTimeout(poll, NOVEL_POLL_INTERVAL_MS);
+        } else {
+          handleTerminal(job);
+        }
+      } catch (err) {
+        console.error("text_hub: novel poll failed", err);
+        showError("novel", err.message);
+        submit.disabled = false;
+      }
+    }
+
+    // ---- submit -------------------------------------------------------------
+
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const premise = document.getElementById("novel-premise").value.trim();
       if (!premise) {
         return;
       }
+      stopPolling();
       submit.disabled = true;
+      document.getElementById("novel-error").hidden = true;
+      resultBox.hidden = true;
+      bibleEl.hidden = true;
+      lastResult = null;
+      phaseEl.textContent = "Building the story bible…";
+      fillEl.style.width = "6%";
+      planEl.innerHTML = "";
+      progress.hidden = false;
       try {
-        const result = await textHubApi.novel({
+        const job = await textHubApi.novel({
           premise: premise,
           genre: textOrNull(document.getElementById("novel-genre").value),
           target_chapters: numberOrNull(document.getElementById("novel-chapters").value),
           words_per_chapter: numberOrNull(document.getElementById("novel-words").value),
           style_notes: textOrNull(document.getElementById("novel-style").value),
         });
-        showResult("novel", result.draft);
+        currentJobId = job.id;
+        if (job.status === "running" || job.status === "pending") {
+          renderProgress(job);
+          pollTimer = setTimeout(poll, NOVEL_POLL_INTERVAL_MS);
+        } else {
+          handleTerminal(job);
+        }
       } catch (err) {
         console.error("text_hub: novel failed", err);
         showError("novel", err.message);
-      } finally {
+        progress.hidden = true;
         submit.disabled = false;
       }
     });
+
+    // ---- downloads ----------------------------------------------------------
+
+    if (downloadMd) {
+      downloadMd.addEventListener("click", () => {
+        if (lastResult) {
+          downloadText(slugify(lastResult.title) + ".md", lastResult.draft_markdown, "text/markdown;charset=utf-8");
+        }
+      });
+    }
+    if (downloadTxt) {
+      downloadTxt.addEventListener("click", () => {
+        if (lastResult) {
+          downloadText(slugify(lastResult.title) + ".txt", lastResult.draft_text, "text/plain;charset=utf-8");
+        }
+      });
+    }
+    if (copyBtn) {
+      copyBtn.addEventListener("click", async () => {
+        if (!lastResult) {
+          return;
+        }
+        try {
+          await navigator.clipboard.writeText(lastResult.draft_markdown || "");
+          const original = copyBtn.textContent;
+          copyBtn.textContent = "Copied!";
+          setTimeout(() => {
+            copyBtn.textContent = original;
+          }, 1200);
+        } catch (err) {
+          console.error("text_hub: novel copy failed", err);
+        }
+      });
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -618,11 +873,11 @@
 
   function slugify(text) {
     return (
-      (text || "essay")
+      (text || "document")
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/^-+|-+$/g, "")
-        .slice(0, 60) || "essay"
+        .slice(0, 60) || "document"
     );
   }
 
