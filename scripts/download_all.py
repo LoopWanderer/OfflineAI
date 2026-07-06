@@ -1,0 +1,752 @@
+"""Offline packaging — model downloader (Task 0.12).
+
+Runs on the **dev machine (with internet)** to fetch every model weight the
+project needs into the two shared caches that get copied to the offline
+production machine as-is:
+
+* GGUF files (the VLM backbone + its mmproj vision projector, later the
+  Wan2.2 video GGUF) -> ``models_gguf/`` (``config.MODELS_GGUF_DIR``);
+* everything the Hugging Face / faster-whisper loaders resolve from the HF
+  cache (bge-m3 embeddings, faster-whisper large-v3, later Flux, XTTS, ...)
+  -> the single shared ``HF_HOME`` cache (``config.HF_HOME_DIR``).
+
+Through **Phase 1** the required set is exactly three models
+(01_PROJECT_DESIGN.md "Master Download List"):
+
+    | Job                    | Repo                                        |
+    |------------------------|---------------------------------------------|
+    | VLM brain (all text +  | bartowski/Qwen2.5-VL-7B-Instruct-GGUF       |
+    | vision)                |   Q4_K_M backbone + mmproj-f16 -> models_gguf/ |
+    | RAG text embeddings    | BAAI/bge-m3                    -> HF_HOME    |
+    | Transcription (STT)    | Systran/faster-whisper-large-v3 -> HF_HOME   |
+
+``--phase N`` downloads the cumulative set for phases 0..N, so the same
+script extends as later phases add models (Phase 2's gated Flux stack is
+scaffolded below and refined when that phase is built).
+
+Usage (from the repo root)::
+
+    python scripts/download_all.py --phase 1            # fetch through Phase 1
+    python scripts/download_all.py --phase 1 --dry-run  # preview only, no network
+    python scripts/download_all.py --check-only         # integrity check on-disk
+    python scripts/download_all.py --list               # alias for --dry-run
+
+Sandbox note (dev_phases/01_SANDBOX_WORKFLOW.md §5): download/packaging
+tasks are **authored and dry-run-tested** in Claude Code on web — the real
+network fetch happens at the start of Phase 8. ``--dry-run`` needs no GPU,
+no weights, and (deliberately) no ``huggingface_hub`` install: it validates
+the repo ids / target paths / gated notes syntactically and prints exactly
+what a real run would fetch. ``--check-only`` just stats the filesystem.
+Only a bare run (no ``--dry-run``) touches the network and imports
+``huggingface_hub``.
+
+GATED repos (Phase 2+: FLUX.1-dev, FLUX.1-Fill-dev) require a **one-time**
+Hugging Face login *and* license acceptance on the model page before they
+can be fetched — see ``print_gated_help()`` and docs/INSTALL_OFFLINE.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+# Allow `python scripts/download_all.py` from the repo root without install.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+# Importing backend.config forces the OFFLINE switches on (HF_HUB_OFFLINE=1)
+# — that is correct for the *app* but wrong for this *dev-machine downloader*.
+# We only flip them back OFF inside enable_network() (called just before a
+# real fetch), never at import time, so merely importing this module (e.g. in
+# the pytest suite) leaves the process's offline state exactly as the app set
+# it and never enables the network as a side effect.
+from backend import config  # noqa: E402
+
+# Hugging Face repo id shape: "owner/name" with the usual id characters. Used
+# by --dry-run to validate every entry syntactically without a network call.
+_REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+# Highest phase the manifest currently scaffolds. Phases beyond this simply
+# resolve to "everything known" (monotonic), so `--phase 9` never under-fetches.
+MAX_KNOWN_PHASE = 2
+
+PHASE_TITLES: dict[int, str] = {
+    0: "Foundation",
+    1: "Text Hub",
+    2: "Image Studio core (scaffold — refined when Phase 2 is built)",
+}
+
+
+# ---------------------------------------------------------------------------
+# Manifest data model
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class GgufFile:
+    """One GGUF file fetched into ``models_gguf/`` by exact filename.
+
+    ``repo_candidates`` is an ordered list of filenames to try in the repo
+    (the first that resolves wins) — a hedge against the exact published name
+    differing from what the app expects (e.g. bartowski's mmproj file may be
+    published as ``mmproj-...-f16.gguf`` rather than ``...-mmproj-f16.gguf``).
+    Whatever resolves is saved/renamed to ``local_name`` so it lands at the
+    path ``backend/config.py`` (and ``vlm.py``) expects.
+    """
+
+    local_name: str
+    repo_candidates: tuple[str, ...]
+    approx_bytes: int
+    min_bytes: int
+
+
+@dataclass(frozen=True)
+class SnapshotSentinel:
+    """A large file expected inside a snapshot, used for the integrity check.
+
+    ``names`` are candidate relative names (any one satisfies the check — e.g.
+    a repo may ship ``pytorch_model.bin`` or ``model.safetensors``).
+    """
+
+    names: tuple[str, ...]
+    approx_bytes: int
+    min_bytes: int
+
+
+@dataclass(frozen=True)
+class ModelDownload:
+    """One row of the download plan."""
+
+    key: str
+    title: str
+    repo_id: str
+    kind: str  # "gguf_files" | "hf_snapshot"
+    phase_introduced: int
+    license: str
+    gated: bool = False
+    scaffold: bool = False
+    notes: str = ""
+    # kind == "gguf_files"
+    dest_dir: Path | None = None
+    gguf_files: tuple[GgufFile, ...] = field(default_factory=tuple)
+    # kind == "hf_snapshot"
+    hf_home: Path | None = None
+    allow_patterns: tuple[str, ...] | None = None
+    sentinels: tuple[SnapshotSentinel, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class FileExpectation:
+    """A single file the integrity check verifies (concrete path or a glob)."""
+
+    label: str
+    approx_bytes: int
+    min_bytes: int
+    path: Path | None = None
+    glob_root: Path | None = None
+    glob_patterns: tuple[str, ...] = ()
+
+    def resolve(self) -> Path | None:
+        """Return the concrete on-disk file, or None if it isn't there."""
+        if self.glob_root is not None:
+            for pattern in self.glob_patterns:
+                matches = sorted(self.glob_root.glob(pattern))
+                if matches:
+                    return matches[0]
+            return None
+        if self.path is not None and self.path.is_file():
+            return self.path
+        return None
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    label: str
+    ok: bool
+    actual_bytes: int | None
+    approx_bytes: int
+    min_bytes: int
+    detail: str
+
+
+# ---------------------------------------------------------------------------
+# Manifest construction (pure — no filesystem, no network)
+# ---------------------------------------------------------------------------
+
+
+def build_manifest(
+    models_gguf_dir: Path | None = None,
+    hf_home_dir: Path | None = None,
+) -> list[ModelDownload]:
+    """Build the full download manifest, tagged by the phase that introduces
+    each model. Paths default to ``backend.config`` so the download targets
+    match exactly what the app loads.
+    """
+    models_gguf_dir = models_gguf_dir or config.MODELS_GGUF_DIR
+    hf_home_dir = hf_home_dir or config.HF_HOME_DIR
+
+    manifest: list[ModelDownload] = []
+
+    # --- Phase 0/1: the VLM brain (two GGUF files) --------------------------
+    # Local filenames are pinned to what backend.config (and vlm.py) expect,
+    # so the fetched files land at config.VLM_BACKBONE_PATH / VLM_MMPROJ_PATH.
+    manifest.append(
+        ModelDownload(
+            key="vlm",
+            title="VLM brain — Qwen2.5-VL-7B-Instruct (GGUF Q4_K_M + mmproj-f16)",
+            repo_id="bartowski/Qwen2.5-VL-7B-Instruct-GGUF",
+            kind="gguf_files",
+            phase_introduced=0,
+            license="Qwen research license (accept on the model page; GGUF repo is open)",
+            gated=False,
+            dest_dir=models_gguf_dir,
+            gguf_files=(
+                GgufFile(
+                    local_name=config.VLM_BACKBONE_PATH.name,
+                    # bartowski publishes the backbone under this exact name.
+                    repo_candidates=(config.VLM_BACKBONE_PATH.name,),
+                    approx_bytes=4_680_000_000,   # ~4.7 GB (design doc)
+                    min_bytes=4_000_000_000,
+                ),
+                GgufFile(
+                    local_name=config.VLM_MMPROJ_PATH.name,
+                    # The mmproj filename is the most likely to differ between
+                    # the app's expectation and bartowski's published name —
+                    # try the common variants, first hit wins, then rename.
+                    repo_candidates=(
+                        config.VLM_MMPROJ_PATH.name,             # ...-mmproj-f16.gguf
+                        "mmproj-Qwen2.5-VL-7B-Instruct-f16.gguf",  # bartowski prefix style
+                        "mmproj-F16.gguf",
+                        "Qwen2.5-VL-7B-Instruct-mmproj-F16.gguf",
+                    ),
+                    approx_bytes=1_350_000_000,   # ~1.35 GB (design doc)
+                    min_bytes=900_000_000,
+                ),
+            ),
+            notes=(
+                "Two files, same folder. Served by llama.cpp (GGUF + mmproj). "
+                "Verify the exact published mmproj filename in Phase 8 (row "
+                "DV-026) — the loader falls back through the candidate names."
+            ),
+        )
+    )
+
+    # --- Phase 0/1: bge-m3 embeddings (HF snapshot -> shared cache) ---------
+    manifest.append(
+        ModelDownload(
+            key="embeddings",
+            title="RAG text embeddings — BAAI/bge-m3 (CPU)",
+            repo_id="BAAI/bge-m3",
+            kind="hf_snapshot",
+            phase_introduced=0,
+            license="MIT",
+            gated=False,
+            hf_home=hf_home_dir,
+            sentinels=(
+                SnapshotSentinel(
+                    names=("pytorch_model.bin", "model.safetensors"),
+                    approx_bytes=2_270_000_000,  # ~2.27 GB dense weights
+                    min_bytes=2_000_000_000,
+                ),
+            ),
+            notes="Loaded on CPU by sentence-transformers from the shared HF cache.",
+        )
+    )
+
+    # --- Phase 0/1: faster-whisper large-v3 (HF snapshot -> shared cache) ---
+    manifest.append(
+        ModelDownload(
+            key="stt",
+            title="Transcription — Systran/faster-whisper-large-v3",
+            repo_id="Systran/faster-whisper-large-v3",
+            kind="hf_snapshot",
+            phase_introduced=0,
+            license="MIT",
+            gated=False,
+            hf_home=hf_home_dir,
+            sentinels=(
+                SnapshotSentinel(
+                    names=("model.bin",),
+                    approx_bytes=3_090_000_000,  # ~3.09 GB CTranslate2 weights
+                    min_bytes=2_800_000_000,
+                ),
+            ),
+            notes="CTranslate2 model; faster-whisper resolves it from the shared HF cache.",
+        )
+    )
+
+    # --- Phase 2 (scaffold): the gated Flux image stack --------------------
+    # Included now so `--phase 2` genuinely extends the plan AND the GATED
+    # login/license path has a real target to exercise. Exact fp8 source repo
+    # + filenames are refined when Phase 2 (Image Studio) is built — hence
+    # scaffold=True and no size assertions (integrity checks presence only).
+    manifest.append(
+        ModelDownload(
+            key="image_primary",
+            title="Image base (primary + training) — FLUX.1-dev fp8",
+            repo_id="black-forest-labs/FLUX.1-dev",
+            kind="hf_snapshot",
+            phase_introduced=2,
+            license="FLUX.1-dev Non-Commercial License",
+            gated=True,
+            scaffold=True,
+            hf_home=hf_home_dir,
+            sentinels=(),  # refined in Phase 2 (fp8 file may come from a quant repo)
+            notes=(
+                "GATED — accept the license at huggingface.co/black-forest-labs/"
+                "FLUX.1-dev and log in first. The fp8 inference file / source "
+                "repo is pinned when Phase 2 is built."
+            ),
+        )
+    )
+    manifest.append(
+        ModelDownload(
+            key="image_inpaint",
+            title="Inpaint/outpaint/try-on base — FLUX.1-Fill-dev",
+            repo_id="black-forest-labs/FLUX.1-Fill-dev",
+            kind="hf_snapshot",
+            phase_introduced=2,
+            license="FLUX.1-dev Non-Commercial License",
+            gated=True,
+            scaffold=True,
+            hf_home=hf_home_dir,
+            sentinels=(),
+            notes=(
+                "GATED — accept the license at huggingface.co/black-forest-labs/"
+                "FLUX.1-Fill-dev and log in first."
+            ),
+        )
+    )
+
+    return manifest
+
+
+def models_for_phase(
+    phase: int, manifest: list[ModelDownload] | None = None
+) -> list[ModelDownload]:
+    """The cumulative model set for phases 0..``phase`` (monotonic)."""
+    if phase < 0:
+        raise ValueError(f"phase must be >= 0, got {phase}")
+    manifest = manifest if manifest is not None else build_manifest()
+    return [m for m in manifest if m.phase_introduced <= phase]
+
+
+def validate_repo_id(repo_id: str) -> bool:
+    """True if ``repo_id`` is a syntactically valid HF ``owner/name`` id."""
+    return bool(_REPO_ID_RE.match(repo_id))
+
+
+# ---------------------------------------------------------------------------
+# Integrity check (pure filesystem — no network; runs in the sandbox)
+# ---------------------------------------------------------------------------
+
+
+def hf_cache_repo_dir(hf_home: Path, repo_id: str) -> Path:
+    """The ``models--org--name`` directory inside the HF hub cache."""
+    return hf_home / "hub" / ("models--" + repo_id.replace("/", "--"))
+
+
+def expectations_for(model: ModelDownload) -> list[FileExpectation]:
+    """The integrity expectations for one model (concrete paths / globs)."""
+    exps: list[FileExpectation] = []
+    if model.kind == "gguf_files":
+        assert model.dest_dir is not None
+        for gf in model.gguf_files:
+            exps.append(
+                FileExpectation(
+                    label=f"{model.key}: {gf.local_name}",
+                    approx_bytes=gf.approx_bytes,
+                    min_bytes=gf.min_bytes,
+                    path=model.dest_dir / gf.local_name,
+                )
+            )
+    elif model.kind == "hf_snapshot":
+        assert model.hf_home is not None
+        repo_dir = hf_cache_repo_dir(model.hf_home, model.repo_id)
+        for sentinel in model.sentinels:
+            exps.append(
+                FileExpectation(
+                    label=f"{model.key}: {model.repo_id} ({' | '.join(sentinel.names)})",
+                    approx_bytes=sentinel.approx_bytes,
+                    min_bytes=sentinel.min_bytes,
+                    glob_root=repo_dir,
+                    glob_patterns=tuple(
+                        f"snapshots/*/{name}" for name in sentinel.names
+                    ),
+                )
+            )
+        if not model.sentinels:
+            # Scaffold models with no pinned sentinel yet: verify the snapshot
+            # directory merely exists (presence, not size).
+            exps.append(
+                FileExpectation(
+                    label=f"{model.key}: {model.repo_id} (snapshot present)",
+                    approx_bytes=0,
+                    min_bytes=0,
+                    glob_root=repo_dir,
+                    glob_patterns=("snapshots/*",),
+                )
+            )
+    else:  # pragma: no cover - guarded by the manifest builder
+        raise ValueError(f"unknown model kind: {model.kind}")
+    return exps
+
+
+def check_expectations(exps: list[FileExpectation]) -> list[CheckResult]:
+    """Stat each expectation and report PASS/FAIL (never raises)."""
+    results: list[CheckResult] = []
+    for exp in exps:
+        resolved = exp.resolve()
+        if resolved is None:
+            results.append(
+                CheckResult(exp.label, False, None, exp.approx_bytes, exp.min_bytes,
+                            "missing")
+            )
+            continue
+        size = resolved.stat().st_size
+        if size < exp.min_bytes:
+            results.append(
+                CheckResult(exp.label, False, size, exp.approx_bytes, exp.min_bytes,
+                            f"too small ({human(size)} < min {human(exp.min_bytes)})")
+            )
+        else:
+            results.append(
+                CheckResult(exp.label, True, size, exp.approx_bytes, exp.min_bytes, "ok")
+            )
+    return results
+
+
+def run_integrity_check(models: list[ModelDownload]) -> tuple[bool, list[CheckResult]]:
+    """Verify every expected file for ``models``. Returns (all_ok, results)."""
+    exps: list[FileExpectation] = []
+    for model in models:
+        exps.extend(expectations_for(model))
+    results = check_expectations(exps)
+    return (all(r.ok for r in results), results)
+
+
+# ---------------------------------------------------------------------------
+# Human-facing output helpers
+# ---------------------------------------------------------------------------
+
+
+def human(num_bytes: int | None) -> str:
+    if num_bytes is None:
+        return "?"
+    value = float(num_bytes)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024 or unit == "TB":
+            return f"{value:.1f}{unit}" if unit != "B" else f"{int(value)}B"
+        value /= 1024
+    return f"{value:.1f}TB"  # pragma: no cover
+
+
+def format_plan(phase: int, models: list[ModelDownload]) -> str:
+    """The --dry-run plan: exactly what a real run would fetch."""
+    lines: list[str] = []
+    title = PHASE_TITLES.get(phase, f"phase {phase}")
+    lines.append(f"Download plan for --phase {phase} ({title}) — "
+                 f"{len(models)} model(s):")
+    lines.append(f"  models_gguf/  -> {config.MODELS_GGUF_DIR}")
+    lines.append(f"  HF_HOME cache -> {config.HF_HOME_DIR}")
+    lines.append("")
+    gated_any = False
+    for model in models:
+        flags = []
+        if model.gated:
+            flags.append("GATED")
+            gated_any = True
+        if model.scaffold:
+            flags.append("scaffold")
+        flag_str = f"  [{', '.join(flags)}]" if flags else ""
+        repo_ok = "ok" if validate_repo_id(model.repo_id) else "INVALID REPO ID"
+        lines.append(f"- ({model.key}) {model.title}{flag_str}")
+        lines.append(f"    repo: {model.repo_id}  [{repo_ok}]   license: {model.license}")
+        lines.append(f"    phase introduced: {model.phase_introduced}")
+        if model.kind == "gguf_files":
+            assert model.dest_dir is not None
+            for gf in model.gguf_files:
+                cand = " | ".join(gf.repo_candidates)
+                lines.append(
+                    f"    file: {gf.local_name}  (~{human(gf.approx_bytes)})"
+                    f"  <- {cand}"
+                )
+                lines.append(f"          -> {model.dest_dir / gf.local_name}")
+        else:
+            assert model.hf_home is not None
+            dest = hf_cache_repo_dir(model.hf_home, model.repo_id)
+            lines.append(f"    snapshot -> {dest}")
+            for sentinel in model.sentinels:
+                lines.append(
+                    f"      sentinel: {' | '.join(sentinel.names)} "
+                    f"(~{human(sentinel.approx_bytes)})"
+                )
+        if model.notes:
+            lines.append(f"    note: {model.notes}")
+        lines.append("")
+    total_known = sum(
+        gf.approx_bytes
+        for m in models
+        for gf in m.gguf_files
+    ) + sum(
+        s.approx_bytes
+        for m in models
+        for s in m.sentinels
+    )
+    lines.append(f"Approx total (known sizes only): ~{human(total_known)} "
+                 f"(sizes are approximate — verified for real in Phase 8, DV-025).")
+    if gated_any:
+        lines.append("")
+        lines.append(_gated_help_text())
+    return "\n".join(lines)
+
+
+def _gated_help_text() -> str:
+    return (
+        "GATED repos in this plan require a ONE-TIME setup on the dev machine:\n"
+        "  1. Create a free Hugging Face account and a read token:\n"
+        "       https://huggingface.co/settings/tokens\n"
+        "  2. Open each GATED model page in a browser and click "
+        "'Agree and access repository'\n"
+        "     to accept its license (e.g. FLUX.1-dev, FLUX.1-Fill-dev).\n"
+        "  3. Log in once so the token is cached for this script:\n"
+        "       hf auth login        (or: huggingface-cli login)\n"
+        "     or set HF_TOKEN / HUGGING_FACE_HUB_TOKEN in the environment.\n"
+        "Without both the accepted license AND a valid token, a gated fetch "
+        "fails with 401/403 (GatedRepoError)."
+    )
+
+
+def print_gated_help() -> None:
+    print(_gated_help_text())
+
+
+def format_check(models: list[ModelDownload], results: list[CheckResult]) -> str:
+    lines = ["Integrity check:"]
+    for r in results:
+        mark = "PASS" if r.ok else "FAIL"
+        actual = human(r.actual_bytes) if r.actual_bytes is not None else "MISSING"
+        lines.append(f"  [{mark}] {r.label}: {actual} (expect ~{human(r.approx_bytes)}, "
+                     f"min {human(r.min_bytes)}) — {r.detail}")
+    ok = all(r.ok for r in results)
+    lines.append("")
+    lines.append("RESULT: " + ("all expected files present [OK]"
+                               if ok else "MISSING / INCOMPLETE files [FAIL]"))
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Network side (imports huggingface_hub lazily; only on a real run)
+# ---------------------------------------------------------------------------
+
+
+def enable_network() -> None:
+    """Undo the offline switches for this dev-machine downloader ONLY.
+
+    Called immediately before a real fetch — never at import time — so the
+    pytest suite and any app import keep the offline state the app set.
+    huggingface_hub reads HF_HUB_OFFLINE at *its* import time, so this must
+    run before the first `import huggingface_hub` in download_model().
+    """
+    os.environ["HF_HUB_OFFLINE"] = "0"
+    os.environ["TRANSFORMERS_OFFLINE"] = "0"
+    # Keep HF_HOME pointed at the shared cache the app will use offline.
+    os.environ["HF_HOME"] = str(config.HF_HOME_DIR)
+
+
+def _require_huggingface_hub():
+    try:
+        import huggingface_hub  # noqa: F401
+    except ImportError as exc:  # pragma: no cover - exercised only on a real run
+        raise SystemExit(
+            "huggingface_hub is not installed. On the dev machine run\n"
+            "    py -m pip install huggingface_hub\n"
+            "or preview the plan without it:\n"
+            "    python scripts/download_all.py --dry-run"
+        ) from exc
+    return huggingface_hub
+
+
+def download_model(model: ModelDownload) -> None:
+    """Fetch one model for real. Requires enable_network() to have run."""
+    hub = _require_huggingface_hub()
+    print(f"\n=== fetching ({model.key}) {model.title} ===")
+
+    if model.kind == "gguf_files":
+        assert model.dest_dir is not None
+        model.dest_dir.mkdir(parents=True, exist_ok=True)
+        for gf in model.gguf_files:
+            _download_gguf_file(hub, model.repo_id, gf, model.dest_dir, model.gated)
+    elif model.kind == "hf_snapshot":
+        assert model.hf_home is not None
+        _download_snapshot(hub, model)
+    else:  # pragma: no cover
+        raise ValueError(f"unknown model kind: {model.kind}")
+
+
+def _download_gguf_file(hub, repo_id: str, gf: GgufFile, dest_dir: Path, gated: bool) -> None:
+    from huggingface_hub.utils import EntryNotFoundError
+
+    target = dest_dir / gf.local_name
+    if target.is_file() and target.stat().st_size >= gf.min_bytes:
+        print(f"  [skip] {gf.local_name} already present ({human(target.stat().st_size)})")
+        return
+    last_err: Exception | None = None
+    for candidate in gf.repo_candidates:
+        try:
+            print(f"  fetching {repo_id}::{candidate} ...")
+            fetched = hub.hf_hub_download(
+                repo_id=repo_id,
+                filename=candidate,
+                local_dir=str(dest_dir),
+            )
+            fetched_path = Path(fetched)
+            if fetched_path.name != gf.local_name:
+                # Normalize to the filename the app expects.
+                fetched_path.replace(target)
+                print(f"  renamed {fetched_path.name} -> {gf.local_name}")
+            print(f"  [ok] {gf.local_name} ({human(target.stat().st_size)})")
+            return
+        except EntryNotFoundError as exc:
+            last_err = exc
+            print(f"    (not in repo: {candidate}) — trying next candidate")
+        except Exception as exc:  # gated / auth / network
+            _maybe_explain_gated(exc, repo_id, gated)
+            raise
+    raise SystemExit(
+        f"none of the candidate filenames for '{gf.local_name}' exist in "
+        f"{repo_id}: {', '.join(gf.repo_candidates)}. Verify the published "
+        f"names on the model page (Phase 8, DV-026). Last error: {last_err}"
+    )
+
+
+def _download_snapshot(hub, model: ModelDownload) -> None:
+    assert model.hf_home is not None
+    try:
+        print(f"  snapshot_download({model.repo_id}) -> {model.hf_home}/hub ...")
+        path = hub.snapshot_download(
+            repo_id=model.repo_id,
+            allow_patterns=list(model.allow_patterns) if model.allow_patterns else None,
+        )
+        print(f"  [ok] {model.repo_id} -> {path}")
+    except Exception as exc:
+        _maybe_explain_gated(exc, model.repo_id, model.gated)
+        raise
+
+
+def _maybe_explain_gated(exc: Exception, repo_id: str, gated: bool) -> None:
+    name = type(exc).__name__
+    text = f"{name}: {exc}"
+    if gated or "Gated" in name or "401" in text or "403" in text:
+        print(f"\n  !! access denied fetching {repo_id} ({name}).")
+        print("  This repo is GATED — you must accept its license AND be logged in.")
+        print_gated_help()
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Download OFFLINE AI model weights into the shared caches "
+                    "(dev machine). Through Phase 1: Qwen2.5-VL-7B GGUF + "
+                    "bge-m3 + faster-whisper-large-v3.",
+    )
+    parser.add_argument(
+        "--phase", type=int, default=1,
+        help="download the cumulative model set through phase N (default: 1)",
+    )
+    parser.add_argument(
+        "--dry-run", "--list", dest="dry_run", action="store_true",
+        help="print the plan and validate repo ids syntactically; no network, "
+             "no huggingface_hub import (sandbox-safe)",
+    )
+    parser.add_argument(
+        "--check-only", dest="check_only", action="store_true",
+        help="run only the on-disk integrity check for the selected phase",
+    )
+    parser.add_argument(
+        "--only", metavar="KEY", action="append", default=None,
+        help="restrict to one or more model keys (e.g. --only vlm --only stt)",
+    )
+    parser.add_argument(
+        "--models-dir", type=Path, default=None,
+        help="override the GGUF target dir (default: config.MODELS_GGUF_DIR)",
+    )
+    parser.add_argument(
+        "--hf-home", type=Path, default=None,
+        help="override the shared HF cache dir (default: config.HF_HOME_DIR)",
+    )
+    return parser
+
+
+def select_models(args: argparse.Namespace) -> list[ModelDownload]:
+    manifest = build_manifest(models_gguf_dir=args.models_dir, hf_home_dir=args.hf_home)
+    models = models_for_phase(args.phase, manifest)
+    if args.only:
+        wanted = set(args.only)
+        models = [m for m in models if m.key in wanted]
+        missing = wanted - {m.key for m in models}
+        if missing:
+            raise SystemExit(
+                f"unknown/out-of-phase model key(s): {', '.join(sorted(missing))}. "
+                f"Available at --phase {args.phase}: "
+                f"{', '.join(m.key for m in models_for_phase(args.phase, manifest))}"
+            )
+    return models
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_arg_parser().parse_args(argv)
+    models = select_models(args)
+
+    if not models:
+        print(f"No models registered for --phase {args.phase}.")
+        return 0
+
+    # Dry-run: preview only. Deliberately does NOT import huggingface_hub or
+    # touch the network — this is the sandbox-safe path (§5).
+    if args.dry_run:
+        print(format_plan(args.phase, models))
+        # Also surface the current on-disk status so a dry-run doubles as a
+        # "what's left to fetch" report.
+        ok, results = run_integrity_check(models)
+        print()
+        print(format_check(models, results))
+        return 0
+
+    # Check-only: integrity check against the filesystem, no network.
+    if args.check_only:
+        ok, results = run_integrity_check(models)
+        print(format_check(models, results))
+        return 0 if ok else 1
+
+    # Real run — this is the only path that enables the network.
+    print(f"Downloading the model set through --phase {args.phase} "
+          f"({PHASE_TITLES.get(args.phase, 'phase ' + str(args.phase))}).")
+    if any(m.gated for m in models):
+        print()
+        print_gated_help()
+    enable_network()
+    for model in models:
+        download_model(model)
+
+    print("\nAll fetches attempted — verifying on-disk integrity ...\n")
+    ok, results = run_integrity_check(models)
+    print(format_check(models, results))
+    if not ok:
+        print("\nSome files are missing or incomplete. Re-run to resume "
+              "(completed files are skipped), and check gated-repo access.")
+        return 1
+    print("\nDone. Copy models_gguf/ and hf_home/ into the offline bundle "
+          "(see docs/INSTALL_OFFLINE.md).")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
