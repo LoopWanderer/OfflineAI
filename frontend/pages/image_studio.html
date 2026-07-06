@@ -156,10 +156,20 @@
                 aria-label="Upload reference image(s)"
               >
                 <span class="studio-dropzone-icon" aria-hidden="true">&#x1F4F7;</span>
-                <span class="studio-dropzone-text">Drag &amp; drop, or click to choose (IP-Adapter/ControlNet)</span>
+                <span class="studio-dropzone-text">Drag &amp; drop, or click to choose (1st = IP-Adapter style/content, 2nd = ControlNet structure)</span>
                 <input type="file" accept="image/*" multiple hidden />
               </div>
               <div class="studio-thumb-row" data-preview-slot="generate-ref"></div>
+            </div>
+
+            <div class="hub-field" data-show-for="reference">
+              <label for="generate-control">Structure control (ControlNet Union)</label>
+              <select id="generate-control" class="hub-select">
+                <option value="none" selected>None &mdash; IP-Adapter only</option>
+                <option value="depth">Depth</option>
+                <option value="canny">Canny (edges)</option>
+                <option value="pose">Pose</option>
+              </select>
             </div>
 
             <div class="hub-field-row">
@@ -169,6 +179,8 @@
                   <option value="1024x1024" selected>Square (1024&times;1024)</option>
                   <option value="832x1216">Portrait (832&times;1216)</option>
                   <option value="1216x832">Landscape (1216&times;832)</option>
+                  <option value="1344x768">Wide 16:9 (1344&times;768)</option>
+                  <option value="768x1344">Tall 9:16 (768&times;1344)</option>
                 </select>
               </div>
               <div class="hub-field">
@@ -194,6 +206,10 @@
               <div class="studio-slider-field">
                 <label for="generate-guidance">Guidance <span class="studio-slider-value" id="generate-guidance-value">3.5</span></label>
                 <input type="range" id="generate-guidance" min="1" max="10" step="0.5" value="3.5" />
+              </div>
+              <div class="studio-slider-field" data-show-for="i2i">
+                <label for="generate-denoise">Denoise <span class="studio-slider-value" id="generate-denoise-value">0.6</span></label>
+                <input type="range" id="generate-denoise" min="0.1" max="1" step="0.05" value="0.6" />
               </div>
             </div>
 

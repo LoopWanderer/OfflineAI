@@ -113,6 +113,24 @@ MOCK_NODE_ERROR_SENTINEL = "MockNodeError"
 MOCK_NODE_ERROR_TITLE = "__MOCK_NODE_ERROR__"
 
 
+def add_mock_oom_sentinel(
+    workflow: Dict[str, dict], *, node_id: str = "__mock_oom__"
+) -> Dict[str, dict]:
+    """Append the OOM sentinel node so `MockComfyClient` raises a
+    `ComfyOutOfMemoryError` on this workflow -- the sandbox seam callers use to
+    exercise the fp8->Q5_K_S fallback for real without hardware. The node
+    SHAPE stays owned here (not hand-built by callers), so a future change to
+    how the mock recognises the sentinel only touches this module. Mutates and
+    returns `workflow`. Add it ONLY in mock mode -- the REAL ComfyUI rejects the
+    unknown node type."""
+    workflow[node_id] = {
+        "class_type": MOCK_OOM_SENTINEL,
+        "inputs": {},
+        "_meta": {"title": MOCK_OOM_TITLE},
+    }
+    return workflow
+
+
 # =============================================================================
 # Errors -- everything surfaces as a readable, typed exception (task item 4)
 # =============================================================================
@@ -206,6 +224,18 @@ _LOADER_FILENAME_FIELDS: Dict[str, Tuple[str, ...]] = {
     "UpscaleModelLoader": ("model_name",),
     "IPAdapterModelLoader": ("ipadapter_file",),
     "StyleModelLoader": ("style_model_name",),
+    # ComfyUI-MultiGPU / GGUF-DisTorch loader variants (docs/COMFYUI_CUSTOM_NODES.md
+    # row 1b) -- the device-override loaders that offload the T5 text encoder to
+    # system RAM ("T5 always offloaded to system RAM", §4.3). Same filename
+    # widgets as their non-MultiGPU siblings, so validation still resolves the
+    # model files against the manifest (Task 2.3's generate recipes use the
+    # DualCLIP variant; the Unet variants land with Phase-3 staging).
+    "UnetLoaderGGUFMultiGPU": ("unet_name",),
+    "UnetLoaderGGUFDisTorchMultiGPU": ("unet_name",),
+    "UnetLoaderGGUFAdvancedDisTorchMultiGPU": ("unet_name",),
+    "CLIPLoaderGGUFMultiGPU": ("clip_name",),
+    "DualCLIPLoaderMultiGPU": ("clip_name1", "clip_name2"),
+    "DualCLIPLoaderGGUFMultiGPU": ("clip_name1", "clip_name2"),
 }
 
 

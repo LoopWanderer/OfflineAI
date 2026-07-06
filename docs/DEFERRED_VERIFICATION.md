@@ -86,6 +86,11 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-074 | 2.1 | A real node error surfaces as a readable typed `ComfyExecutionError` (not a bare 500): a workflow whose node raises during execution propagates ComfyUI's `execution_error` with the node id/type + exception message (the sandbox proves the WS `execution_error` → typed-exception mapping against a fake WebSocket; only real ComfyUI proves the message shape matches) | In real mode, submit a workflow with a deliberately bad input (e.g. a KSampler referencing a missing latent, or an out-of-range value) via the driver and read the raised exception | The driver raises `ComfyExecutionError` naming the offending node id + `node_type` and ComfyUI's exception message, surfaced to the caller as a clean error (no hung WebSocket, no unhandled 500) | ⬜ pending |
 | DV-075 | 2.1 | A real CUDA OOM surfaces as the typed `ComfyOutOfMemoryError` AND the documented fallback hook retries the lighter variant (the sandbox forces OOM via a sentinel node + `run_workflow_with_fallback` for real; only the GPU proves a genuine `torch.cuda.OutOfMemoryError` is classified as OOM by `_classify_execution_error`) | In real mode, force an OOM (e.g. reference-guided at 1024px on the fp8 edge, or raise resolution) and drive it through `run_workflow_with_fallback(primary_fp8, fallback_q5ks, ...)` (the Task 2.3 generate path) while watching the server log | ComfyUI's OOM `execution_error` (exception_type contains `OutOfMemory` / message "CUDA out of memory") raises `ComfyOutOfMemoryError`; the fallback hook logs the downgrade and the Q5_K_S variant completes; the final image is produced from the lighter recipe | ⬜ pending |
 | DV-076 | 2.1 | The required custom nodes install into the offline portable and load with ZERO network access: ComfyUI-GGUF (+ a MultiGPU/DisTorch T5→RAM offload node), controlnet_aux, x-flux-comfyui, MistoControlNet-Flux-dev, ReActor, PuLID-Flux (+ InsightFace AntelopeV2) — and ComfyUI-Manager is in offline mode (blind-authored install steps per `docs/COMFYUI_CUSTOM_NODES.md`, reconciled here) | On the production machine, network cable OUT: follow `docs/COMFYUI_CUSTOM_NODES.md` (custom_nodes copied in, deps installed into `python_embeded`, Manager `network_mode=offline`), start ComfyUI, and read `engines\comfyui\comfyui.log` | Every listed custom node loads without error and with no download attempt; `GET /object_info` lists their node classes (UnetLoaderGGUF, the DisTorch/MultiGPU loader, the controlnet_aux preprocessors, XLabs IP-Adapter/sampler, MistoLine, ReActor, PuLID-Flux); confirm/rename any model filename that differs from the manifest in `config.COMFY_AUX_MODEL_FILES` | ⬜ pending |
+| DV-077 | 2.3 | All three Generate sub-modes produce CORRECT images on the real 16GB card: text-to-image, image-to-image (input honored + `denoise` strength visible), and reference-guided (IP-Adapter carries the reference's content/style) — the `generate_{t2i,i2i,ref}.json` recipes actually render on real Flux fp8 (the sandbox returns Pillow placeholders labelled with the injected params) | On the dev GPU machine: `set OFFLINE_AI_EXECUTION_MODE=real` (and/or flip `COMPONENT_MODE["comfy"]`), then run the manual test matrix `python scripts\test_generate.py t2i`, `... i2i --image <photo>`, `... reference --image <photo>` — paste the output and open the saved PNGs | Each sub-mode returns a coherent Flux render (not a placeholder): t2i matches the prompt; i2i preserves the input's structure while restyling per `denoise`; reference-guided visibly carries the reference image's content/style via IP-Adapter; no `node_errors` in `comfyui.log` | ⬜ pending |
+| DV-078 | 2.3 | Peak VRAM per Generate sub-mode stays < 16GB on the real card (the "Done when" budget). The sandbox meter is the Model-Manager estimate (fp8 ≈14.5GB, Q5_K_S ≈14.0GB); real gigabytes need the GPU | Watch `nvidia-smi -l 1` (or the dashboard VRAM bar) while running `python scripts\test_generate.py all` in real mode | Peak VRAM < 16GB throughout every sub-mode (t2i / i2i / reference / the 1536px fallback); no CUDA OOM in `comfyui.log` except the deliberately-forced one in DV-079; `release_all` returns the bar to baseline | ⬜ pending |
+| DV-079 | 2.3 | The fp8 → Q5_K_S OOM fallback fires for real: reference-guided that busts the fp8 budget raises a genuine `torch.cuda.OutOfMemoryError`, the driver classifies it as `ComfyOutOfMemoryError`, retries once on the `generate_ref_q5ks.json` variant, logs the downgrade, and the final image is produced from the Q5_K_S recipe (design doc §4.3). The sandbox forces this via a mock sentinel at ≥1536px; only the GPU proves a real OOM triggers the same path | In real mode: `python scripts\test_generate.py oom-fallback` (reference @1536px); if the fp8 base does NOT OOM at 1536px on the specific card, raise the resolution / add a second ControlNet until it does. Read the server log | Log shows the fp8 OOM → `downgrading to GGUF Q5_K_S (generate_ref_q5ks.json)`; the Model Manager swaps `image_primary` → `image_control` (fp8 freed first, VRAM never stacks the two bases); the job completes with `meta.variant=="fallback"`, `base=="Q5_K_S"`, peak < 16GB | ⬜ pending |
+| DV-080 | 2.3 | The blind-authored Generate recipe nodes load + run on the real ComfyUI build (reconciliation, §5): the **T5→RAM offload** loader (`DualCLIPLoaderGGUFMultiGPU` `device=cpu`, or the DisTorch equivalent), the XLabs **`ApplyFluxIPAdapter`**, **`SetUnionControlNetType`**, the `controlnet_aux` **`AIO_Preprocessor`** preprocessor names (`DepthAnythingV2Preprocessor`/`CannyEdgePreprocessor`/`OpenposePreprocessor`), and the `UNETLoader`/`UnetLoaderGGUF` weight-dtype widgets. The sandbox only validates the JSON parses + filenames resolve | In real mode run each sub-mode once and read `comfyui.log` + the recipe's node validation; where a node class / widget / preprocessor name differs from the blind-authored JSON, rename it in the recipe (and any filename in `config.COMFY_AUX_MODEL_FILES`) and re-run | Every recipe node resolves against the installed custom nodes (no "unknown node type" / missing-widget errors); T5 is confirmed resident in system RAM (not VRAM) during a run; the reconciled node/widget names are committed back into `workflows/generate_*.json` | ⬜ pending |
+| DV-081 | 2.3 | Reference-guided ControlNet works in each mode on real hardware: depth / canny / pose each preprocess the structure image with the matching `controlnet_aux` preprocessor and steer the Flux generation via ControlNet Union Pro 2.0 (the recipe stacks IP-Adapter + ControlNet on the fp8 base — verify it fits or documents the Q5_K_S drop) | In real mode: `python scripts\test_generate.py reference --control depth --image <photo>`, then `--control canny`, then `--control pose` | Each control mode produces an image whose structure follows the preprocessed control (depth layout / canny edges / body pose) while IP-Adapter carries style; peak VRAM < 16GB (or the run cleanly falls back to Q5_K_S per DV-079); `control="none"` produces IP-Adapter-only output with the ControlNet pass inert | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -1498,3 +1503,70 @@ endpoint here registers with it yet) but added for parity before Tasks
 Playwright pass (checking the exact previously-broken scenarios); all
 were reproducible before the fix and resolved after. Full suite green
 (763/763) with all six fixes applied.
+
+## Task 2.3 — Generate: T2I, img2img, reference-guided
+
+Five deferred rows (**DV-077…DV-081**) — everything needing the real GPU,
+Flux weights, or ComfyUI: the three sub-modes rendering correct images,
+per-sub-mode peak VRAM < 16GB, the fp8→Q5_K_S OOM fallback firing on a
+*genuine* CUDA OOM, the blind-authored recipe node/preprocessor names
+reconciling on the real ComfyUI build (T5→RAM offload loader, XLabs
+`ApplyFluxIPAdapter`, `SetUnionControlNetType`, `AIO_Preprocessor`), and the
+depth/canny/pose ControlNet modes. Run the manual test matrix
+`python scripts/test_generate.py {t2i,i2i,reference,oom-fallback,all}` in real
+mode on the GPU machine (Phase 8) and paste the output.
+
+Verified directly in the sandbox (mock mode — per
+`dev_phases/01_SANDBOX_WORKFLOW.md` §2 the Model Manager, idle policy, driver
+plumbing, job/progress, and the OOM→fallback control flow all run **for
+real**; only the Flux render itself is a Pillow placeholder):
+`pytest tests/test_image_studio.py` now covers the real Generate path —
+
+- **Recipes are structurally sound.** All three recipes + their Q5_K_S
+  fallbacks (`generate_{t2i,i2i,ref}.json`, `*_q5ks.json`) parse as API-format,
+  validate every referenced model **filename** against the offline-bundle
+  manifest (`known_model_files()`), and every parameter the service injects
+  (addressed by node `_meta.title`) resolves to a real node/input —
+  `test_every_generate_recipe_parses_validates_and_is_injectable`. The fp8
+  variants reference `flux1-dev-fp8.safetensors`; the Q5_K_S variants reference
+  `flux1-dev-Q5_K_S.gguf`; both carry the RAM-offloaded T5 GGUF encoder.
+- **Generate lazy-loads the fp8 base through the Model Manager** (service
+  policy): the VRAM meter (Model-Manager estimate) rises from 0 to 14.5GB on
+  submit and stays warm across iterative generation; leaving the product
+  (`product_left`) and Release VRAM both unload it back to baseline —
+  `test_generate_loads_fp8_base_through_the_model_manager`,
+  `test_generate_leaving_the_product_unloads_the_base`,
+  `test_release_vram_frees_the_generate_base`.
+- **The fp8→Q5_K_S OOM fallback runs for real.** Raising the resolution ≥1536px
+  appends the OOM sentinel to the fp8 primary, so the mock raises a typed
+  `ComfyOutOfMemoryError`; `run_workflow_with_fallback` retries once on the
+  Q5_K_S variant, and the service swaps `image_primary`→`image_control`
+  (freeing the fp8 first, so the estimate never stacks the two bases — peak
+  stays < 16GB). The job completes with `meta.variant=="fallback"`,
+  `base=="Q5_K_S"`, `downgraded==True` —
+  `test_generate_reference_oom_falls_back_to_q5ks`.
+- **img2img + reference wiring:** i2i honors the input image + `denoise`
+  strength; reference carries 1–2 images (IP-Adapter + optional ControlNet
+  structure) with the depth/canny/pose control modes injecting the matching
+  Union type + `controlnet_aux` preprocessor, and `control="none"` disabling
+  ControlNet (strength 0) —
+  `test_generate_i2i_uses_the_input_image_and_denoise`,
+  `test_generate_reference_with_control_mode_round_trips`,
+  `test_generate_params_reference_*`. The frontend Generate pane wires the
+  control selector, the denoise slider, and all five aspect presets —
+  `test_generate_pane_wires_control_denoise_and_aspect_presets`.
+- **Thread-safety:** the background worker's `job.meta` writes go through a
+  lock-holding `ImageJob.update_meta` (a concurrent poll doing `dict(self.meta)`
+  can no longer hit "dictionary changed size during iteration"); the 503
+  load-failure contract, `denoise=0.0` identity, all three control modes
+  (incl. `pose`→`openpose`), the reference 1–2 image cap, and the fp8/Q5_K_S
+  recipe pair-equivalence are all covered.
+- **Full suite green (782/782).**
+
+`python scripts/test_generate.py all` is the runnable manual test matrix (one
+command per sub-mode, mock-runnable here and real on the GPU box): it drives
+the real `POST /api/image_studio/generate`, polls each job, and prints the
+result size, the base format used (fp8 / Q5_K_S), and the per-sub-mode peak
+VRAM (asserting < 16GB). `python scripts/demo_image_studio.py` shows the whole
+Image Studio with Generate real end to end (VRAM rises on submit, the OOM
+fallback downgrades to Q5_K_S, leaving the product unloads).

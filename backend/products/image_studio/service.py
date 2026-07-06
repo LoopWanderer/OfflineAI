@@ -7,19 +7,22 @@ soon" placeholders) with no model loaded; **submitting a mode's form** is
 what lazy-loads models. This module is the router behind the five active
 modes' forms, mounted in `backend/main.py`.
 
-Every submit endpoint below is a **stub**, mirroring the Task 1.1 Text Hub
-routing-shell precedent: it validates input and starts a small background
-job that simulates progress and renders a Pillow placeholder image (or, for
-Custom-Subject training, a simulated epoch/loss progression) -- with **no
-Model Manager, ComfyUI, or Knowledge-Base involvement**. Tasks 2.3-2.9 swap
-each stub's job *runner* for a real ComfyUI workflow submission (through the
-Model Manager's service policy and `backend.comfy_driver`), keeping this same
-request/response shape and the shared `GET /api/image_studio/job/{id}` poll
--- later phases only add the real render call inside `_start_job`.
+**Generate is real as of Task 2.3**: `POST /generate` (T2I / img2img /
+reference-guided) loads the Flux base through the Model Manager (service
+policy) and submits a saved ComfyUI workflow recipe via `backend.comfy_driver`
+-- including the documented fp8->Q5_K_S OOM fallback for reference-guided at
+the fp8 edge (`01_PROJECT_DESIGN.md` §4.3). Every OTHER submit endpoint below
+is still a **stub**, mirroring the Task 1.1 Text Hub routing-shell precedent:
+it validates input and starts a small background job that simulates progress
+and renders a Pillow placeholder image (or, for Custom-Subject training, a
+simulated epoch/loss progression) -- with **no Model Manager, ComfyUI, or
+Knowledge-Base involvement**. Tasks 2.4-2.9 swap each remaining stub's job
+*runner* for a real ComfyUI workflow submission the same way, keeping this
+request/response shape and the shared `GET /api/image_studio/job/{id}` poll.
 
-Endpoint -> future task map (so each later task's diff here stays small):
+Endpoint -> task map (so each later task's diff here stays small):
 
-    POST /api/image_studio/generate        Task 2.3 (T2I / img2img / reference)
+    POST /api/image_studio/generate        Task 2.3 (T2I / img2img / reference)  [REAL]
     POST /api/image_studio/inpaint         Task 2.4 (inpaint/outpaint, FLUX.1-Fill)
     POST /api/image_studio/removebg        Task 2.4 (BiRefNet removal/replace)
     POST /api/image_studio/upscale         Task 2.4 (Real-ESRGAN, base-independent)
@@ -45,13 +48,16 @@ from __future__ import annotations
 
 import io
 import logging
+import random
 import time
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from backend import config, session, vlm
+from backend import comfy_driver, config, idle_policy, model_manager, session, vlm
 from backend.products.image_studio import jobs
 
 log = logging.getLogger("offline_ai.image_studio")
@@ -59,6 +65,16 @@ log = logging.getLogger("offline_ai.image_studio")
 router = APIRouter(prefix="/api/image_studio", tags=["image_studio"])
 
 PRODUCT_ID = "image_studio"
+
+# The API-format ComfyUI workflow recipes for this product live here (Task
+# 2.3+ add generate_*.json; Tasks 2.4-2.9 add the edit/try-on/etc. recipes).
+WORKFLOWS_DIR = Path(__file__).resolve().parent / "workflows"
+
+# Idle-policy feature name for the Generate mode. Generate is **service-style**
+# (`backend/idle_policy.py`): the Flux base loads on submit and unloads on
+# leaving Image Studio / after the ~5-min service idle window -- iterative
+# generation keeps it resident while the user works (each submit re-touches).
+GENERATE_FEATURE = "generate"
 
 
 def _job_key(job_id: str) -> str:
@@ -213,7 +229,7 @@ def _run_training_job(job: jobs.ImageJob, *, epochs: int) -> None:
         if config.IMAGE_STUDIO_STUB_STEP_DELAY_S:
             time.sleep(config.IMAGE_STUDIO_STUB_STEP_DELAY_S)
         loss = round(max(0.02, loss - 0.45 / epochs), 3)
-        job.update_meta(epoch=epoch, loss=loss)
+        job.update_meta(epoch=epoch, loss=loss)  # thread-safe (poll reads meta concurrently)
         job.update(progress=epoch / epochs, phase=f"Training epoch {epoch}/{epochs} -- loss {loss}")
     job.complete(
         [],
@@ -289,53 +305,359 @@ def get_job(job_id: str) -> JobResponse:
 
 
 # ===========================================================================
-# Generate (Task 2.3 wires the real fp8/GGUF Flux recipes)
+# Generate -- T2I / img2img / reference-guided  (Task 2.3, REAL ComfyUI path)
 # ===========================================================================
+# The Flux Generate mode, on the **fp8** base (`image_primary`): text-to-image,
+# image-to-image (+ denoise strength), and reference-guided (IP-Adapter for
+# content/style carry + optional ControlNet Union Pro 2.0 in depth/canny/pose
+# mode). Reference-guided at 1024px sits at the fp8 edge, so on a CUDA OOM the
+# driver retries once with the **GGUF Q5_K_S** base (`image_control`) variant of
+# the same recipe and logs the downgrade (`01_PROJECT_DESIGN.md` §4.2b/§4.3).
+# The recipes live in workflows/generate_{t2i,i2i,ref}.json (+ *_q5ks.json
+# fallbacks); their injection points are documented in workflows/README.md.
+
+# sub_mode -> recipe basename (the fp8 primary; "_q5ks" is appended for the
+# GGUF Q5_K_S fallback variant).
+_GEN_WORKFLOW_BASENAME: Dict[str, str] = {
+    "t2i": "generate_t2i",
+    "i2i": "generate_i2i",
+    "reference": "generate_ref",
+}
+
+# The sandbox-only OOM-force sentinel node id (see _load_generate_workflow).
+_MOCK_OOM_NODE_ID = "__mock_oom__"
+
+_EXT_FOR_MIME: Dict[str, str] = {
+    "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/bmp": "bmp",
+}
 
 
 class GenerateRequest(BaseModel):
     """`mode` picks the sub-flow (`01_PROJECT_DESIGN.md` §4.2 "Generate"):
     `t2i` (text-to-image, no input image needed), `i2i` (image-to-image, one
-    input image), `reference` (reference-guided via IP-Adapter/ControlNet,
-    one or more reference images -- the frontend's dropzone caps this at 2).
-    `images` holds the input/reference image(s) as base64 data URLs."""
+    input image + `denoise` strength), `reference` (reference-guided via
+    IP-Adapter, plus optional ControlNet `control` in depth/canny/pose mode,
+    1-2 reference images -- the frontend's dropzone caps this at 2 and the
+    endpoint rejects a 3rd). `images` holds the input/reference image(s) as
+    base64 data URLs; for reference the first is the IP-Adapter content/style
+    source and the second (if any) is the ControlNet structure source."""
 
     mode: Literal["t2i", "i2i", "reference"] = "t2i"
     prompt: str
     images: Optional[List[str]] = None
-    width: int = 1024
-    height: int = 1024
-    steps: int = 25
-    guidance: float = 3.5
+    width: int = config.IMAGE_STUDIO_GEN_DEFAULT_WIDTH
+    height: int = config.IMAGE_STUDIO_GEN_DEFAULT_HEIGHT
+    steps: int = config.IMAGE_STUDIO_GEN_DEFAULT_STEPS
+    guidance: float = config.IMAGE_STUDIO_GEN_DEFAULT_GUIDANCE
     seed: Optional[int] = None
     batch: int = 1
+    denoise: Optional[float] = None  # img2img strength; ignored for t2i/reference
+    control: Literal["none", "depth", "canny", "pose"] = "none"  # reference structure
+
+
+@dataclass
+class _GenerateSpec:
+    """The validated + clamped Generate request the background worker runs."""
+
+    sub_mode: str
+    prompt: str
+    width: int
+    height: int
+    steps: int
+    guidance: float
+    seed: int
+    batch: int
+    denoise: float
+    control: str
+    ip_weight: float
+    control_strength: float
+    input_image_path: Optional[Path]
+    control_image_path: Optional[Path]
+    num_input_images: int
+
+
+def _clamp_edge(value: int) -> int:
+    return max(
+        config.IMAGE_STUDIO_GEN_MIN_EDGE,
+        min(config.IMAGE_STUDIO_GEN_MAX_EDGE, int(value)),
+    )
+
+
+def _persist_generate_inputs(
+    decoded: List[Tuple[bytes, str, Tuple[int, int]]]
+) -> List[Path]:
+    """Write the (already-validated) input/reference images to the session temp
+    folder -- wiped on leaving Image Studio (`session.wipe`) -- so `run_workflow`
+    can upload them to ComfyUI by path. Returns the saved paths in order (empty
+    for pure text-to-image). Only the first two are used (IP-Adapter + control)."""
+    store = session.get_store()
+    paths: List[Path] = []
+    for i, (data, mime, _size) in enumerate(decoded[:2]):
+        ext = _EXT_FOR_MIME.get(mime, "png")
+        paths.append(store.save_upload(PRODUCT_ID, f"generate_input_{i}.{ext}", data))
+    return paths
+
+
+def _build_generate_spec(payload: GenerateRequest, input_paths: List[Path]) -> _GenerateSpec:
+    mode = payload.mode
+    if mode == "i2i":
+        batch = 1  # img2img is one-in-one-out
+        denoise = payload.denoise if payload.denoise is not None else config.IMAGE_STUDIO_GEN_DEFAULT_I2I_DENOISE
+        denoise = max(0.0, min(1.0, float(denoise)))
+    else:
+        batch = max(1, min(config.IMAGE_STUDIO_MAX_BATCH, int(payload.batch)))
+        denoise = 1.0  # t2i / reference generate from scratch
+    input_path = input_paths[0] if input_paths else None
+    control_path = input_paths[1] if len(input_paths) > 1 else input_path
+    return _GenerateSpec(
+        sub_mode=mode,
+        prompt=payload.prompt.strip(),
+        width=_clamp_edge(payload.width),
+        height=_clamp_edge(payload.height),
+        steps=max(config.IMAGE_STUDIO_GEN_MIN_STEPS, min(config.IMAGE_STUDIO_GEN_MAX_STEPS, int(payload.steps))),
+        guidance=max(0.0, min(config.IMAGE_STUDIO_GEN_MAX_GUIDANCE, float(payload.guidance))),
+        seed=int(payload.seed) if payload.seed is not None else random.randint(0, 2**32 - 1),
+        batch=batch,
+        denoise=denoise,
+        control=payload.control if mode == "reference" else "none",
+        ip_weight=config.IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT,
+        control_strength=config.IMAGE_STUDIO_GEN_DEFAULT_CONTROL_STRENGTH,
+        input_image_path=input_path,
+        control_image_path=control_path,
+        num_input_images=len(input_paths),
+    )
+
+
+def _generate_params(spec: _GenerateSpec) -> Dict[str, dict]:
+    """Map the spec onto the recipe's injection targets (addressed by node
+    `_meta.title`; identical titles across the fp8 and Q5_K_S variants, so ONE
+    param set injects into both). See workflows/README.md for the full table."""
+    params: Dict[str, dict] = {
+        "title:Positive Prompt": {"text": spec.prompt},
+        "title:Flux Guidance": {"guidance": spec.guidance},
+        "title:Sampler": {"seed": spec.seed, "steps": spec.steps, "denoise": spec.denoise},
+    }
+    if spec.sub_mode in ("t2i", "reference"):
+        params["title:Empty Latent"] = {
+            "width": spec.width, "height": spec.height, "batch_size": spec.batch,
+        }
+    if spec.sub_mode == "i2i":
+        params["title:Resize Input"] = {"width": spec.width, "height": spec.height}
+    if spec.sub_mode == "reference":
+        params["title:IP-Adapter Apply"] = {"weight": spec.ip_weight}
+        modes = config.IMAGE_STUDIO_GEN_CONTROL_MODES
+        if spec.control in modes:
+            union_type, preprocessor = modes[spec.control]
+            params["title:Union Type"] = {"type": union_type}
+            params["title:Structure Preprocessor"] = {"preprocessor": preprocessor}
+            params["title:Apply ControlNet"] = {"strength": spec.control_strength}
+        else:
+            # IP-Adapter only: null ControlNet's influence with strength 0. NB
+            # the recipe's ControlNet + preprocessor nodes still LOAD + RUN on
+            # real hardware (the graph is static) -- their output is just inert.
+            # Splitting an IP-Adapter-only recipe to skip that VRAM/compute is a
+            # documented Phase-8 optimisation (workflows/README.md).
+            params["title:Apply ControlNet"] = {"strength": 0.0}
+    return params
+
+
+def _generate_input_images(spec: _GenerateSpec) -> Optional[Dict[str, Path]]:
+    """`{node_selector: local_path}` for `run_workflow` to upload + inject."""
+    if spec.sub_mode == "i2i" and spec.input_image_path is not None:
+        return {"title:Input Image": spec.input_image_path}
+    if spec.sub_mode == "reference" and spec.input_image_path is not None:
+        return {
+            "title:Reference Image": spec.input_image_path,
+            "title:Control Image": spec.control_image_path or spec.input_image_path,
+        }
+    return None
+
+
+def _should_force_mock_oom(spec: _GenerateSpec) -> bool:
+    """Sandbox only: at/above the fp8 OOM edge, force the MOCK ComfyUI to OOM on
+    the fp8 primary so the fp8->Q5_K_S fallback is exercised (the Task-2.3
+    "force it by raising resolution"). Never fires in real mode."""
+    edge = config.IMAGE_STUDIO_GEN_FP8_OOM_EDGE_PX
+    return (
+        config.component_mode("comfy") == "mock"
+        and edge > 0
+        and max(spec.width, spec.height) >= edge
+    )
+
+
+def _generate_workflow_path(spec: _GenerateSpec, base: str) -> Path:
+    """The recipe file for this sub-mode + base ('fp8' | 'q5ks')."""
+    name = _GEN_WORKFLOW_BASENAME[spec.sub_mode]
+    if base == "q5ks":
+        name += "_q5ks"
+    return WORKFLOWS_DIR / f"{name}.json"
+
+
+def _load_generate_workflow(spec: _GenerateSpec, base: str) -> Dict[str, dict]:
+    """Load the recipe for this sub-mode + base ('fp8' | 'q5ks'). In the
+    sandbox, a high-resolution fp8 run gets an OOM sentinel node appended so the
+    mock raises `ComfyOutOfMemoryError` and the fallback path runs for real."""
+    workflow = comfy_driver.load_workflow(_generate_workflow_path(spec, base))
+    if base == "fp8" and _should_force_mock_oom(spec):
+        comfy_driver.add_mock_oom_sentinel(workflow, node_id=_MOCK_OOM_NODE_ID)
+    return workflow
+
+
+def _generate_results_dir(job_id: str) -> Path:
+    """Per-job output dir under the session temp folder (wiped on product exit)."""
+    directory = session.get_store().temp_dir(PRODUCT_ID) / "results" / job_id
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _apply_comfy_progress(job: jobs.ImageJob, event: comfy_driver.ProgressEvent) -> None:
+    """Map a ComfyUI execution event onto the pollable ImageJob's progress."""
+    if event.type == "start":
+        job.mark_running(phase="Sampling…")
+    elif event.type == "progress" and event.max:
+        job.update(
+            progress=event.value / event.max,
+            phase=f"Sampling… step {event.value}/{event.max}",
+        )
+    elif event.type == "executed":
+        job.update(phase="Decoding & saving…")
+
+
+def _comfy_image_to_result(img: comfy_driver.ComfyImage, index: int) -> jobs.ImageResult:
+    """Embed a fetched ComfyUI image as an in-memory base64 `data:` URL (same
+    no-on-disk-footprint contract every Image Studio result carries). Mime comes
+    from the driver's own filename->mime map (one source of truth)."""
+    mime = comfy_driver._guess_image_mime(Path(img.filename))
+    if not mime.startswith("image/"):
+        mime = "image/png"  # ComfyUI SaveImage defaults to PNG
+    return jobs.ImageResult(
+        index=index,
+        filename=img.filename,
+        mime=mime,
+        data_url=vlm.image_bytes_to_data_url(img.data, mime),
+    )
+
+
+def _touch_generate_idle() -> None:
+    """Re-touch the service idle window so a slow multi-step render (or the
+    fallback retry) can't have the ~5-min window expire out from under it."""
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=GENERATE_FEATURE)
+
+
+def _run_generate_job(job: jobs.ImageJob, spec: _GenerateSpec) -> None:
+    """Background worker: submit the fp8 recipe via the driver, and on a CUDA
+    OOM (reference-guided at the fp8 edge / a raised resolution) retry once with
+    the GGUF Q5_K_S variant -- swapping the Model Manager to `image_control` so
+    the VRAM meter never shows the two bases stacked. Peak VRAM (the Model
+    Manager estimate) is logged per run for the Task-2.3 "<16GB" evidence."""
+    manager = model_manager.get_manager()
+    est = manager.estimated_vram_gb()
+    log.info("generate %s job %s: fp8 primary (image_primary), est peak VRAM %.2fGB",
+             spec.sub_mode, job.id, est)
+    job.update_meta(est_vram_gb=est)
+
+    def on_progress(event: comfy_driver.ProgressEvent) -> None:
+        _apply_comfy_progress(job, event)
+        _touch_generate_idle()
+
+    def on_downgrade(exc: comfy_driver.ComfyOutOfMemoryError) -> None:
+        # fp8 busted VRAM at this resolution -> swap to the GGUF Q5_K_S base and
+        # retry (design doc §4.3). unload_product frees the OOM'd fp8 from
+        # ComfyUI (POST /free) BEFORE image_control loads, so peak stays <16GB.
+        log.warning("generate %s job %s: fp8 OOM at %dx%d -- downgrading to GGUF "
+                    "Q5_K_S. %s", spec.sub_mode, job.id, spec.width, spec.height, exc)
+        manager.unload_product(PRODUCT_ID)
+        manager.acquire(PRODUCT_ID, [config.IMAGE_STUDIO_GEN_FALLBACK_KEY])
+        _touch_generate_idle()
+        job.update_meta(downgraded=True, base="Q5_K_S", est_vram_gb=manager.estimated_vram_gb())
+        job.update(phase="fp8 OOM — retrying on GGUF Q5_K_S…")
+
+    try:
+        # Primary is a loaded dict (it may carry the sandbox OOM sentinel);
+        # the Q5_K_S fallback is passed as a PATH so it is only read on an
+        # actual downgrade and the driver's downgrade log names the file.
+        images, variant = comfy_driver.run_workflow_with_fallback(
+            _load_generate_workflow(spec, "fp8"),
+            _generate_workflow_path(spec, "q5ks"),
+            _generate_params(spec),
+            input_images=_generate_input_images(spec),
+            on_progress=on_progress,
+            save_dir=_generate_results_dir(job.id),
+            workflow_name=f"generate_{spec.sub_mode}",
+            on_downgrade=on_downgrade,
+        )
+    except comfy_driver.ComfyError as exc:
+        log.warning("generate %s job %s failed: %s", spec.sub_mode, job.id, exc)
+        job.fail(str(exc))
+        return
+
+    results = [_comfy_image_to_result(img, i) for i, img in enumerate(images)]
+    base = "Q5_K_S" if variant == "fallback" else "fp8"
+    job.update_meta(variant=variant, base=base, est_vram_gb=manager.estimated_vram_gb())
+    tag = " (Q5_K_S fallback)" if variant == "fallback" else ""
+    job.complete(
+        results,
+        phase=f"Done — {len(results)} image{'s' if len(results) != 1 else ''}{tag}",
+    )
+    log.info("generate %s job %s: %d image(s) via %s base, est peak VRAM %.2fGB%s",
+             spec.sub_mode, job.id, len(results), base,
+             manager.estimated_vram_gb(), " [downgraded]" if variant == "fallback" else "")
 
 
 @router.post("/generate", response_model=JobResponse)
 def generate(payload: GenerateRequest) -> JobResponse:
+    """Generate images on Flux (T2I / img2img / reference-guided). Loads the
+    fp8 base through the Model Manager (service policy), submits the matching
+    recipe via the ComfyUI driver, and returns a pollable job. Reference-guided
+    at the fp8 edge falls back to GGUF Q5_K_S on OOM.
+
+    A plain `def` handler: FastAPI runs it in its threadpool, so the CPU-bound
+    image decode, the temp-file writes, and the (possibly slow) Model-Manager
+    load all stay off the event loop -- matching the other Image Studio
+    handlers, no manual `to_thread` juggling."""
     prompt = payload.prompt.strip()
     if not prompt:
         raise HTTPException(status_code=422, detail="prompt must not be empty")
     min_images = 1 if payload.mode in ("i2i", "reference") else 0
-    images = _validate_images(payload.images, min_count=min_images, field="images")
-    for url in images:
-        _decode_uploaded_image(url, field="images")
-
-    width = max(256, min(1536, int(payload.width)))
-    height = max(256, min(1536, int(payload.height)))
-    steps = max(1, min(60, int(payload.steps)))
-    guidance = max(0.0, min(20.0, float(payload.guidance)))
-    batch = max(1, min(config.IMAGE_STUDIO_MAX_BATCH, int(payload.batch)))
-
-    job = _start_job(
-        "generate",
-        {
-            "sub_mode": payload.mode, "prompt": prompt, "width": width, "height": height,
-            "steps": steps, "guidance": guidance, "seed": payload.seed, "batch": batch,
-            "num_input_images": len(images),
-        },
-        runner=lambda j: _run_render_job(j, batch=batch, size=(width, height)),
+    # Reference takes 1-2 images (IP-Adapter source [+ ControlNet structure],
+    # §4.2b) -- cap it at 2 so a 3rd+ is rejected loudly rather than silently
+    # dropped by the [:2] slice downstream. t2i/i2i keep the default cap.
+    max_images = 2 if payload.mode == "reference" else None
+    images = _validate_images(
+        payload.images, min_count=min_images, max_count=max_images, field="images"
     )
+    decoded = [_decode_uploaded_image(url, field="images") for url in images]
+    input_paths = _persist_generate_inputs(decoded)
+    spec = _build_generate_spec(payload, input_paths)
+
+    # Service policy (backend/idle_policy.py): register the Generate feature,
+    # touch its idle window, and lazy-load the fp8 Flux base through the Model
+    # Manager. A real load failure (missing weights / ComfyUI portable) surfaces
+    # as a clean 503 here, before the background job starts.
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, GENERATE_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=GENERATE_FEATURE)
+    manager = model_manager.get_manager()
+    try:
+        manager.acquire(PRODUCT_ID, [config.IMAGE_STUDIO_GEN_PRIMARY_KEY])
+    except comfy_driver.ComfyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    job = jobs.new_job(
+        "generate", product_id=PRODUCT_ID,
+        meta={
+            "sub_mode": spec.sub_mode, "prompt": spec.prompt,
+            "width": spec.width, "height": spec.height, "steps": spec.steps,
+            "guidance": spec.guidance, "seed": spec.seed, "batch": spec.batch,
+            "denoise": spec.denoise, "control": spec.control,
+            "num_input_images": spec.num_input_images, "base": "fp8",
+        },
+    )
+    job.mark_running(phase="Loading Flux (fp8)…")
+    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
+    jobs.run_in_thread(job, lambda: _run_generate_job(job, spec))
+    log.info("image_studio: started 'generate' (%s) job %s at %dx%d",
+             spec.sub_mode, job.id, spec.width, spec.height)
     return _to_response(job)
 
 
