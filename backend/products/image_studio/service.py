@@ -52,6 +52,7 @@ import io
 import logging
 import random
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
@@ -1879,15 +1880,32 @@ def _run_tryon_job(job: jobs.ImageJob, plan: _TryOnPlan) -> None:
     try:
         if plan.manual_mask_path is not None:
             job.update(phase="Using the painted mask…")
-            mask_path = plan.manual_mask_path
+            mask_path = plan.manual_mask_path  # already uniquely named via save_upload
             mask_source = "manual"
         else:
             job.update(phase="Detecting the clothing region…")
-            mask_path = tryon_prep.build_agnostic_mask(
+            auto_mask = tryon_prep.build_agnostic_mask(
                 plan.person_path, category=plan.category, out_dir=save_dir,
                 on_progress=on_progress,
             )
+            # Give the auto mask a UNIQUE upload basename. ComfyUI's input/ dir is
+            # flat and keyed on filename (upload_image overwrites by name), so the
+            # helper's fixed "auto_mask.png" could let a concurrent try-on clobber
+            # this job's mask in ComfyUI. save_upload auto-suffixes to a unique name,
+            # exactly like the person/garment inputs, so each job's mask is distinct.
+            mask_path = session.get_store().save_upload(
+                PRODUCT_ID, "tryon_auto_mask.png", auto_mask.read_bytes()
+            )
             mask_source = "auto"
+            # Real mode: the SCHP/DensePose parsing models are cached in ComfyUI's
+            # VRAM after the mask recipe. Free them before the Fill inpaint so they
+            # don't co-reside with the ~11GB Fill base at peak (mirrors the
+            # style-transfer sequential passes, §4.3). No-op / nothing loaded in mock.
+            if config.component_mode("comfy") == "real":
+                try:
+                    comfy_driver.get_client().free_memory()
+                except Exception:  # noqa: BLE001 -- best-effort; the inpaint proceeds
+                    log.debug("free_memory after mask prep failed (continuing)", exc_info=True)
     except comfy_driver.ComfyError as exc:
         log.warning("tryon job %s: mask prep failed: %s", job.id, exc)
         job.fail(f"clothing-region detection failed: {exc}")
@@ -2027,7 +2045,9 @@ def tryon_mask(payload: TryOnMaskRequest) -> TryOnMaskResponse:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     person_path = _persist_edit_input(person_data, person_mime, "tryon_person")
-    out_dir = session.get_store().temp_dir(PRODUCT_ID) / "results" / "mask_preview"
+    # A unique per-request dir so concurrent previews never read back each other's
+    # mask (the helper writes a fixed basename; the dir keeps them distinct).
+    out_dir = session.get_store().temp_dir(PRODUCT_ID) / "results" / f"mask_preview_{uuid.uuid4().hex[:8]}"
     try:
         mask_path = tryon_prep.build_agnostic_mask(
             person_path, category=category, out_dir=out_dir

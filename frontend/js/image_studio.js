@@ -923,6 +923,14 @@
         beforeImg.style.width = px + "px";
       }
     }
+
+    slider.value = 50;
+    apply(50);
+    // Rebind cleanly on each result (avoid stacking listeners across submits).
+    slider.oninput = () => apply(Number(slider.value));
+    // Unhide BEFORE measuring so `wrap.clientWidth` is non-zero even when the
+    // after image is already cached (the onload path wouldn't fire then).
+    figure.hidden = false;
     afterImg.onload = sizeBefore;
     if (afterImg.complete) {
       sizeBefore();
@@ -938,12 +946,6 @@
       });
       showBeforeAfter._resizeBound = true;
     }
-
-    slider.value = 50;
-    apply(50);
-    // Rebind cleanly on each result (avoid stacking listeners across submits).
-    slider.oninput = () => apply(Number(slider.value));
-    figure.hidden = false;
   }
 
   // -------------------------------------------------------------------------
@@ -1128,7 +1130,9 @@
       showJobError("tryon-design", null);
       try {
         // The Generate T2I recipe, with a garment-isolating suffix so the output
-        // is a clean garment (the best raw material for the try-on concat).
+        // is a clean garment (the best raw material for the try-on concat). This
+        // string mirrors config.IMAGE_STUDIO_TRYON_GARMENT_PROMPT_SUFFIX (a
+        // no-build static site can't read Python config) -- keep the two in sync.
         const job = await imageStudioApi.generate({
           mode: "t2i",
           prompt:

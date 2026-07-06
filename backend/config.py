@@ -1808,8 +1808,10 @@ IMAGE_STUDIO_TRYON_MASK_SIDE_INSET: float = float(
 # "design a garment" sub-pane generates a garment image via the Generate **T2I**
 # recipe (reusing POST /generate), then feeds it into try-on in one click. This
 # suffix is appended to the user's garment prompt so the T2I output is a clean,
-# isolated garment (best raw material for the concat reference). The frontend owns
-# the flow; this is the shared, documented prompt convention.
+# isolated garment (best raw material for the concat reference). It documents the
+# garment-isolating convention: the demo/test scripts read it here, and the static
+# frontend (frontend/js/image_studio.js `wireTryOnDesigner`) hardcodes the SAME
+# string (a no-build static site can't read Python config) -- keep the two in sync.
 IMAGE_STUDIO_TRYON_GARMENT_PROMPT_SUFFIX: str = os.environ.get(
     "OFFLINE_AI_IMAGE_STUDIO_TRYON_GARMENT_PROMPT_SUFFIX",
     ", isolated on a plain white background, product photo, full garment visible, "
