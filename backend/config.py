@@ -855,7 +855,96 @@ TRANSLATE_KB_GROUNDING_BUDGET_TOKENS: int = int(
 
 
 # ---------------------------------------------------------------------------
-# 11. Import-time side effects
+# 11. Text Hub — Essay Writer (Task 1.5)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §3.2 (service-style writers) and §3.3 ("Long-book
+# method" — the essay is the short-form sibling: outline → sections →
+# assembled essay). Consumed by `backend/products/text_hub/writers.py`: the
+# VLM first drafts an outline (thesis + section plan) grounded on the shared
+# Knowledge Base, then writes each section with the outline + previously
+# written sections' summaries in context, and the pieces are assembled with a
+# title and headings. It runs as an async job (backend/products/text_hub/
+# jobs.py) whose per-section progress the frontend polls; the service-style
+# model policy keeps the VLM resident for single-section revision and unloads
+# on leaving the product / ~5-min idle (SERVICE_IDLE_UNLOAD_S above).
+
+# Default / clamp for the requested essay length (words). The frontend's
+# number field uses the same 200..10000 bounds; the default matches the
+# task's "~1500-word essay" demonstration target.
+ESSAY_DEFAULT_TARGET_WORDS: int = int(
+    os.environ.get("OFFLINE_AI_ESSAY_DEFAULT_TARGET_WORDS", 1500)
+)
+ESSAY_MIN_TARGET_WORDS: int = int(
+    os.environ.get("OFFLINE_AI_ESSAY_MIN_TARGET_WORDS", 200)
+)
+ESSAY_MAX_TARGET_WORDS: int = int(
+    os.environ.get("OFFLINE_AI_ESSAY_MAX_TARGET_WORDS", 10000)
+)
+
+# Section-count planning: target_words / ESSAY_WORDS_PER_SECTION, clamped to
+# [ESSAY_MIN_SECTIONS, ESSAY_MAX_SECTIONS] (an Introduction + body sections +
+# a Conclusion). ~350 words/section → a 1500-word essay plans ~4-5 sections;
+# the clamp keeps a 200-word essay from splitting into a single stub and a
+# 10,000-word one from planning dozens of thin sections. When the VLM returns
+# a parseable outline its own section list wins; these bounds drive the
+# deterministic fallback outline (mock mode / unparseable reply).
+ESSAY_WORDS_PER_SECTION: int = int(
+    os.environ.get("OFFLINE_AI_ESSAY_WORDS_PER_SECTION", 350)
+)
+ESSAY_MIN_SECTIONS: int = int(os.environ.get("OFFLINE_AI_ESSAY_MIN_SECTIONS", 3))
+ESSAY_MAX_SECTIONS: int = int(os.environ.get("OFFLINE_AI_ESSAY_MAX_SECTIONS", 9))
+
+# The generation ceiling for ONE section: per-section word target × this
+# words→tokens factor (English ≈ 1.3 tok/word; the headroom covers markup and
+# languages that expand), clamped to [MIN, MAX] so a tiny section still gets a
+# usable ceiling and a large one never asks for an unbounded completion.
+ESSAY_SECTION_WORDS_TO_TOKENS: float = float(
+    os.environ.get("OFFLINE_AI_ESSAY_SECTION_WORDS_TO_TOKENS", 1.7)
+)
+ESSAY_SECTION_MIN_OUTPUT_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_ESSAY_SECTION_MIN_OUTPUT_TOKENS", 256)
+)
+ESSAY_SECTION_MAX_OUTPUT_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_ESSAY_SECTION_MAX_OUTPUT_TOKENS", 1400)
+)
+
+# The generation ceiling for the outline drafting call (a compact JSON plan:
+# title + thesis + section headings/foci — never the prose itself).
+ESSAY_OUTLINE_MAX_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_ESSAY_OUTLINE_MAX_TOKENS", 800)
+)
+
+# Each finished section is condensed to at most this many words and fed into
+# the NEXT section's prompt as "what has been written so far", so later
+# sections stay coherent with earlier ones without re-sending full prose (the
+# rolling-summary idea from §3.3, applied per section). The condensation is a
+# cheap deterministic extractive trim (no extra VLM round-trip); real
+# summary-driven cross-section coherence QUALITY is a Phase-8 check.
+ESSAY_SECTION_SUMMARY_WORDS: int = int(
+    os.environ.get("OFFLINE_AI_ESSAY_SECTION_SUMMARY_WORDS", 45)
+)
+
+# KB grounding budget (tokens) for the outline call and for EACH section call
+# (kb_client.ground()). Between the chatbot's 2000 and translate's 500: an
+# essay section benefits from a paragraph or two of grounding context, added
+# once per section rather than once per reply.
+ESSAY_KB_GROUNDING_BUDGET_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_ESSAY_KB_GROUNDING_BUDGET_TOKENS", 800)
+)
+
+# A small per-section pause the async essay job takes in MOCK mode only, so a
+# human running the demo (or the frontend poller) actually observes the
+# "writing section N…" states advance one at a time instead of the whole
+# essay completing between two polls. Real generation is naturally slow enough
+# to make progress visible, so this is ignored when component_mode('vlm') is
+# 'real'. Tests set it to 0 for instant runs.
+ESSAY_MOCK_SECTION_DELAY_S: float = float(
+    os.environ.get("OFFLINE_AI_ESSAY_MOCK_SECTION_DELAY_S", 0.0)
+)
+
+
+# ---------------------------------------------------------------------------
+# 12. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
 # paths so `python -c "import backend.config"` is a self-contained smoke
@@ -918,6 +1007,12 @@ def _print_summary() -> None:
           f"{TRANSLATE_CHUNK_MAX_TOKENS} tok, output {TRANSLATE_MIN_OUTPUT_TOKENS}-"
           f"{TRANSLATE_MAX_OUTPUT_TOKENS} tok (x{TRANSLATE_OUTPUT_TOKEN_MULTIPLIER}), "
           f"glossary grounding budget {TRANSLATE_KB_GROUNDING_BUDGET_TOKENS} tokens")
+    print(f"[backend.config] Text Hub essay      = default {ESSAY_DEFAULT_TARGET_WORDS} "
+          f"words ({ESSAY_MIN_TARGET_WORDS}-{ESSAY_MAX_TARGET_WORDS}), "
+          f"~{ESSAY_WORDS_PER_SECTION} words/section "
+          f"({ESSAY_MIN_SECTIONS}-{ESSAY_MAX_SECTIONS} sections), section output "
+          f"{ESSAY_SECTION_MIN_OUTPUT_TOKENS}-{ESSAY_SECTION_MAX_OUTPUT_TOKENS} tok, "
+          f"grounding budget {ESSAY_KB_GROUNDING_BUDGET_TOKENS} tokens")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 

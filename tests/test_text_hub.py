@@ -463,7 +463,10 @@ def test_translate_rejects_empty_text_and_missing_target():
 
 
 # ---------------------------------------------------------------------------
-# POST /api/text_hub/novel + /essay -- still Task-1.1 stubs
+# POST /api/text_hub/novel -- still a Task-1.1 stub (Task 1.6 lands the real
+# longform pipeline). Essay is now REAL (Task 1.5): its route + async-job
+# coverage lives in tests/test_writers.py; only its empty-topic 422 is kept
+# here alongside novel's, since the router owns that validation contract.
 # ---------------------------------------------------------------------------
 
 
@@ -481,26 +484,17 @@ def test_novel_rejects_empty_premise():
     assert client.post("/api/text_hub/novel", json={}).status_code == 422
 
 
-def test_essay_stub_echoes_the_topic():
-    response = client.post(
-        "/api/text_hub/essay", json={"topic": "the economics of remote work"}
-    )
-    assert response.status_code == 200
-    assert set(response.json().keys()) == {"essay"}
-    assert "the economics of remote work" in response.json()["essay"]
-
-
 def test_essay_rejects_empty_topic():
     assert client.post("/api/text_hub/essay", json={"topic": " "}).status_code == 422
     assert client.post("/api/text_hub/essay", json={}).status_code == 422
 
 
-def test_novel_and_essay_stubs_never_touch_the_model_manager(chat_env):
-    # Novel / Essay are still stubs -- they load nothing (Chat and, since
-    # Task 1.4, Translate are the two Text Hub cards that lazy-load; see
-    # tests/test_translate.py for translate's Model-Manager coverage).
+def test_novel_stub_never_touches_the_model_manager(chat_env):
+    # Novel is still a stub -- it loads nothing. (Chat, Translate since Task
+    # 1.4, and Essay since Task 1.5 are the Text Hub cards that lazy-load; see
+    # tests/test_translate.py and tests/test_writers.py for their Model-Manager
+    # coverage.)
     client.post("/api/text_hub/novel", json={"premise": "a premise"})
-    client.post("/api/text_hub/essay", json={"topic": "a topic"})
     assert chat_env.manager.status()["loaded_models"] == []
     assert client.get("/api/resources").json()["vram"]["used_gb"] == 0.0
 

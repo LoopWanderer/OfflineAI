@@ -94,9 +94,25 @@
     novel(payload) {
       return postJSON("/api/text_hub/novel", payload);
     },
-    /** POST /api/text_hub/essay -> {essay}. */
+    /**
+     * POST /api/text_hub/essay -> a JOB ({id, status, stage, phase, current,
+     * total, sections, result, ...}). An essay is drafted section by section
+     * (Task 1.5), so this returns immediately and the page polls getJob().
+     */
     essay(payload) {
       return postJSON("/api/text_hub/essay", payload);
+    },
+    /** GET /api/text_hub/job/{id} -> the job's live progress + result. */
+    getJob(jobId) {
+      return requestJSON(`/api/text_hub/job/${encodeURIComponent(jobId)}`);
+    },
+    /**
+     * POST /api/text_hub/essay/{id}/revise -> the updated job. Regenerates a
+     * SINGLE section (1-based `section_index`) against `instruction`, reusing
+     * the resident model; returns the finished job synchronously.
+     */
+    reviseEssay(jobId, payload) {
+      return postJSON(`/api/text_hub/essay/${encodeURIComponent(jobId)}/revise`, payload);
     },
   };
 
@@ -589,33 +605,302 @@
     });
   }
 
+  // -------------------------------------------------------------------------
+  // Essay Writer view (Task 1.5) -- an ASYNC JOB, not a one-shot request.
+  // Submit -> POST /essay returns a job -> poll GET /job/{id}, showing which
+  // section is being written -> render the finished essay with grounding
+  // chips, a download-as-.txt/.md button, and a "revise one section" control.
+  // -------------------------------------------------------------------------
+
+  // How often to poll a running essay job (ms). The backend paces mock-mode
+  // section generation so these polls actually catch intermediate states.
+  const ESSAY_POLL_INTERVAL_MS = 600;
+
+  function slugify(text) {
+    return (
+      (text || "essay")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 60) || "essay"
+    );
+  }
+
+  // Trigger a client-side download of `text` as `filename` (no backend round
+  // trip -- the assembled .md/.txt already rides in the job result).
+  function downloadText(filename, text, mime) {
+    const blob = new Blob([text], { type: mime || "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+
   function wireEssay() {
     const form = document.getElementById("essay-form");
     if (!form) {
       return;
     }
     const submit = document.getElementById("essay-submit");
+    const progress = document.getElementById("essay-progress");
+    const phaseEl = document.getElementById("essay-phase");
+    const fillEl = document.getElementById("essay-progress-fill");
+    const planEl = document.getElementById("essay-plan");
+    const resultBox = document.getElementById("essay-result");
+    const titleEl = document.getElementById("essay-title");
+    const bodyEl = document.getElementById("essay-output");
+    const wordcountEl = document.getElementById("essay-wordcount");
+    const chipsSlot = document.getElementById("essay-grounded-chips");
+    const reviseSelect = document.getElementById("essay-revise-section");
+    const reviseInstruction = document.getElementById("essay-revise-instruction");
+    const reviseBtn = document.getElementById("essay-revise-btn");
+    const reviseError = document.getElementById("essay-revise-error");
+    const downloadMd = document.getElementById("essay-download-md");
+    const downloadTxt = document.getElementById("essay-download-txt");
+    const copyBtn = document.getElementById("essay-copy-btn");
+
+    let pollTimer = null;
+    let currentJobId = null;
+    let lastResult = null; // the essay payload from the most recent complete/revised job
+
+    function stopPolling() {
+      if (pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    // Abandon any in-flight essay when the page goes away.
+    global.addEventListener("pagehide", stopPolling);
+
+    // ---- progress rendering -------------------------------------------------
+
+    function renderProgress(job) {
+      phaseEl.textContent = job.phase || "Working…";
+      const total = job.total || 0;
+      const done = (job.sections || []).filter((s) => s.status === "done").length;
+      // A little headroom before the outline is known (total 0) so the bar
+      // isn't stuck at 0 during "planning the outline".
+      const pct = total > 0 ? Math.round((done / total) * 100) : 8;
+      fillEl.style.width = pct + "%";
+      planEl.innerHTML = "";
+      (job.sections || []).forEach((section) => {
+        const li = document.createElement("li");
+        li.className = "essay-plan-item essay-plan-" + section.status;
+        const mark = document.createElement("span");
+        mark.className = "essay-plan-mark";
+        mark.textContent =
+          section.status === "done" ? "✓" : section.status === "writing" ? "✎" : "·";
+        const label = document.createElement("span");
+        label.className = "essay-plan-label";
+        label.textContent = section.heading;
+        li.appendChild(mark);
+        li.appendChild(label);
+        planEl.appendChild(li);
+      });
+    }
+
+    // ---- result rendering ---------------------------------------------------
+
+    function renderEssayBody(result) {
+      bodyEl.innerHTML = "";
+      (result.sections || []).forEach((section) => {
+        const h = document.createElement("h4");
+        h.className = "essay-section-heading";
+        h.textContent = section.heading;
+        bodyEl.appendChild(h);
+        // Preserve paragraph breaks within a section.
+        String(section.text || "")
+          .split(/\n{2,}/)
+          .forEach((para) => {
+            const p = document.createElement("p");
+            p.className = "essay-paragraph";
+            p.textContent = para.trim();
+            if (p.textContent) {
+              bodyEl.appendChild(p);
+            }
+          });
+      });
+    }
+
+    function populateReviseSections(result) {
+      reviseSelect.innerHTML = "";
+      (result.sections || []).forEach((section) => {
+        const opt = document.createElement("option");
+        opt.value = String(section.index);
+        opt.textContent = `${section.index}. ${section.heading}`;
+        reviseSelect.appendChild(opt);
+      });
+    }
+
+    function renderResult(result) {
+      lastResult = result;
+      titleEl.textContent = result.title || "Essay";
+      const words = result.word_count != null ? `${result.word_count} words` : "";
+      wordcountEl.textContent = words;
+      renderGroundingChipsInto(chipsSlot, result.sources);
+      renderEssayBody(result);
+      populateReviseSections(result);
+      progress.hidden = true;
+      resultBox.hidden = false;
+    }
+
+    // ---- polling a running job ----------------------------------------------
+
+    function handleTerminal(job) {
+      submit.disabled = false;
+      if (job.status === "complete" && job.result) {
+        phaseEl.textContent = job.phase || "Done";
+        fillEl.style.width = "100%";
+        renderResult(job.result);
+      } else if (job.status === "error") {
+        showError("essay", job.error || "essay generation failed");
+        progress.hidden = true;
+      } else if (job.status === "cancelled") {
+        progress.hidden = true;
+      }
+    }
+
+    async function poll() {
+      pollTimer = null;
+      if (!currentJobId) {
+        return;
+      }
+      try {
+        const job = await textHubApi.getJob(currentJobId);
+        if (job.status === "running" || job.status === "pending") {
+          renderProgress(job);
+          pollTimer = setTimeout(poll, ESSAY_POLL_INTERVAL_MS);
+        } else {
+          handleTerminal(job);
+        }
+      } catch (err) {
+        console.error("text_hub: essay poll failed", err);
+        showError("essay", err.message);
+        submit.disabled = false;
+      }
+    }
+
+    // ---- submit -------------------------------------------------------------
+
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const topic = document.getElementById("essay-topic").value.trim();
       if (!topic) {
         return;
       }
+      stopPolling();
       submit.disabled = true;
+      document.getElementById("essay-error").hidden = true;
+      resultBox.hidden = true;
+      reviseError.hidden = true;
+      lastResult = null;
+      // Reset + show the progress view.
+      phaseEl.textContent = "Planning the outline…";
+      fillEl.style.width = "8%";
+      planEl.innerHTML = "";
+      progress.hidden = false;
       try {
-        const result = await textHubApi.essay({
+        const job = await textHubApi.essay({
           topic: topic,
           essay_type: textOrNull(document.getElementById("essay-type").value),
           target_words: numberOrNull(document.getElementById("essay-words").value),
           tone: textOrNull(document.getElementById("essay-tone").value),
           extra_instructions: textOrNull(document.getElementById("essay-instructions").value),
         });
-        showResult("essay", result.essay);
+        currentJobId = job.id;
+        if (job.status === "running" || job.status === "pending") {
+          renderProgress(job);
+          pollTimer = setTimeout(poll, ESSAY_POLL_INTERVAL_MS);
+        } else {
+          handleTerminal(job);
+        }
       } catch (err) {
         console.error("text_hub: essay failed", err);
         showError("essay", err.message);
-      } finally {
+        progress.hidden = true;
         submit.disabled = false;
+      }
+    });
+
+    // ---- downloads ----------------------------------------------------------
+
+    if (downloadMd) {
+      downloadMd.addEventListener("click", () => {
+        if (lastResult) {
+          downloadText(slugify(lastResult.title) + ".md", lastResult.essay_markdown, "text/markdown;charset=utf-8");
+        }
+      });
+    }
+    if (downloadTxt) {
+      downloadTxt.addEventListener("click", () => {
+        if (lastResult) {
+          downloadText(slugify(lastResult.title) + ".txt", lastResult.essay_text, "text/plain;charset=utf-8");
+        }
+      });
+    }
+    // Copy the assembled Markdown (the rendered HTML body would flatten to
+    // run-together text, so copy the canonical .md string instead).
+    if (copyBtn) {
+      copyBtn.addEventListener("click", async () => {
+        if (!lastResult) {
+          return;
+        }
+        try {
+          await navigator.clipboard.writeText(lastResult.essay_markdown || "");
+          const original = copyBtn.textContent;
+          copyBtn.textContent = "Copied!";
+          setTimeout(() => {
+            copyBtn.textContent = original;
+          }, 1200);
+        } catch (err) {
+          console.error("text_hub: essay copy failed", err);
+        }
+      });
+    }
+
+    // ---- revise one section -------------------------------------------------
+
+    reviseBtn.addEventListener("click", async () => {
+      if (!currentJobId || !lastResult) {
+        return;
+      }
+      const sectionIndex = numberOrNull(reviseSelect.value);
+      const instruction = reviseInstruction.value.trim();
+      reviseError.hidden = true;
+      if (!sectionIndex) {
+        reviseError.textContent = "Pick a section to revise.";
+        reviseError.hidden = false;
+        return;
+      }
+      if (!instruction) {
+        reviseError.textContent = "Describe how to revise the section.";
+        reviseError.hidden = false;
+        return;
+      }
+      reviseBtn.disabled = true;
+      const originalLabel = reviseBtn.textContent;
+      reviseBtn.textContent = "Revising…";
+      try {
+        const job = await textHubApi.reviseEssay(currentJobId, {
+          section_index: sectionIndex,
+          instruction: instruction,
+        });
+        if (job.result) {
+          renderResult(job.result);
+          reviseInstruction.value = "";
+        }
+      } catch (err) {
+        console.error("text_hub: revise failed", err);
+        reviseError.textContent = err.message;
+        reviseError.hidden = false;
+      } finally {
+        reviseBtn.disabled = false;
+        reviseBtn.textContent = originalLabel;
       }
     });
   }

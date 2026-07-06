@@ -1106,3 +1106,136 @@ a {
   font-size: 0.92rem;
   line-height: 1.5;
 }
+
+/* ==========================================================================
+   Essay Writer (Task 1.5) -- async-job progress + result + revision.
+   ========================================================================== */
+
+/* Live per-section progress (shown while a job runs). */
+.essay-progress {
+  margin-top: 20px;
+  padding: 16px;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.essay-progress[hidden] {
+  display: none;
+}
+
+.essay-progress-phase {
+  font-size: 0.9rem;
+  color: var(--text);
+  margin-bottom: 10px;
+}
+
+.essay-progress .kb-progress {
+  margin-bottom: 12px;
+}
+
+/* The planned-sections checklist -- each row shows a section's status. */
+.essay-plan {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.essay-plan-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 0.86rem;
+  color: var(--text-muted);
+}
+
+.essay-plan-mark {
+  flex: 0 0 1.1em;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.essay-plan-writing {
+  color: var(--text);
+}
+
+.essay-plan-writing .essay-plan-mark {
+  color: var(--accent);
+}
+
+.essay-plan-done {
+  color: var(--text);
+}
+
+.essay-plan-done .essay-plan-mark {
+  color: #5bcc8c;
+}
+
+/* Result header actions (word count + download/copy buttons). */
+.essay-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.essay-wordcount {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  margin-right: 4px;
+}
+
+/* The rendered essay body: block elements, so drop the pre-wrap the shared
+   .hub-result-text sets for plain-text results. */
+.essay-body {
+  white-space: normal;
+}
+
+.essay-section-heading {
+  margin: 18px 0 6px;
+  font-size: 1rem;
+  color: var(--text);
+}
+
+.essay-section-heading:first-child {
+  margin-top: 0;
+}
+
+.essay-paragraph {
+  margin: 0 0 10px;
+  line-height: 1.6;
+}
+
+/* Revise-a-section panel. */
+.essay-revise {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.essay-revise h4 {
+  margin: 0 0 4px;
+  font-size: 0.9rem;
+  color: var(--text);
+}
+
+.essay-revise-hint {
+  margin: 0 0 12px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.essay-revise-section-field {
+  flex: 0 0 220px;
+}
+
+.essay-revise-instruction-field {
+  flex: 1 1 auto;
+}
+
+.essay-revise .hub-submit {
+  margin-top: 4px;
+}

@@ -7,19 +7,21 @@ All text work: chatbot personas (general + expert) plus service-style translatio
 
 ## Status
 
-**Tasks 1.1 (page + routing shell), 1.2 (Chatbot), and 1.3 (KB grounding)
-are built.** `service.py` is an `APIRouter` (mounted in `backend/main.py`)
-behind the four cards on `frontend/pages/text_hub.html`
-(+ `frontend/js/text_hub.js`):
+**Tasks 1.1 (page + routing shell), 1.2 (Chatbot), 1.3 (KB grounding),
+1.4 (Translation), and 1.5 (Essay Writer) are built.** `service.py` is an
+`APIRouter` (mounted in `backend/main.py`) behind the four cards on
+`frontend/pages/text_hub.html` (+ `frontend/js/text_hub.js`):
 
 | Route | Card | Status |
 |---|---|---|
 | `GET  /api/text_hub/personas` | Chatbot | **Task 1.2** — the fourteen selector personas |
 | `POST /api/text_hub/chat/persona` | Chatbot | **Task 1.2** — select/unselect (clears the session) |
 | `POST /api/text_hub/chat` | Chatbot | **Task 1.2** streaming + **Task 1.3** KB grounding |
-| `POST /api/text_hub/translate` | Translation | Task 1.4 (stub) |
+| `POST /api/text_hub/translate` | Translation | **Task 1.4** — chunk → ground → translate → reassemble |
+| `POST /api/text_hub/essay` | Essay Writer | **Task 1.5** — start an async essay job |
+| `GET  /api/text_hub/job/{id}` | Essay Writer | **Task 1.5** — poll live per-section progress + result |
+| `POST /api/text_hub/essay/{id}/revise` | Essay Writer | **Task 1.5** — regenerate a single section |
 | `POST /api/text_hub/novel` | Novel Writer | Task 1.6 (stub) |
-| `POST /api/text_hub/essay` | Essay Writer | Task 1.5 (stub) |
 
 ### Chatbot (Task 1.2)
 
@@ -87,4 +89,51 @@ checks (semantic retrieval, the wrong→right grounded answer, the real
 grounded image answer, threshold tuning) are deferred to Phase 8 — see
 `docs/DEFERRED_VERIFICATION.md` rows DV-044…DV-047.
 
-Not yet built: `translate.py`, `writers.py`, `longform.py` (Tasks 1.4–1.6).
+### Essay Writer (Task 1.5)
+
+- **`writers.py`** — the essay engine `POST /api/text_hub/essay` calls into
+  (the essay half; Novel + the long-book pipeline are Task 1.6's
+  `longform.py`). The pipeline, per `01_PROJECT_DESIGN.md` §3.2/§3.3:
+  1. **Outline** — the VLM drafts a title + one-sentence thesis + ordered
+     section plan (Introduction first, Conclusion last) as a compact JSON
+     object, **grounded** on the KB via `kb_client.ground()`. The JSON is
+     parsed; when it can't be (a chatty model, or the sandbox mock which emits
+     no JSON) a **deterministic structural outline** is built from the essay
+     type's heading pool, sized to the target length — so the pipeline always
+     makes progress. (Only real-model outline *quality* is deferred; the
+     mechanism runs for real here.)
+  2. **Sections** — each section is written in order with the full outline, the
+     thesis, and short **rolling summaries** of the previously written sections
+     in context, grounded on that section's own subtopic.
+  3. **Assemble** — joined under the title with `##` headings, rendered as both
+     Markdown (`.md`) and plain text (`.txt`) for the download button.
+  A finished essay supports a **"revise section N: `<instruction>`"** follow-up
+  (`revise_section`) that regenerates a SINGLE section against the same outline
+  + the other sections' summaries + the instruction, reusing the resident VLM.
+- **`jobs.py`** — the generic async-job machinery (reused by Novel in Task
+  1.6). An essay is drafted section by section — too slow for one HTTP
+  response — so `POST /essay` creates a **`Job`**, runs it in a background
+  **worker thread** (`asyncio.create_task` doesn't keep running after a
+  Starlette response returns; a thread does), and returns immediately. The
+  `Job` lives in the ephemeral SessionStore, so it is **wiped on page exit**
+  with everything else; `GET /job/{id}` polls its live per-section progress and
+  final result, and cancellation is cooperative (a wiped job stops its worker
+  at the next section boundary).
+- **Model policy** — service-style: **load on submit**, **stay resident** so a
+  revision reuses the loaded VLM, **unload on leaving the product / ~5-min
+  idle** (`backend/idle_policy.py`; the job re-touches the window per section).
+
+Verified by `pytest tests/test_writers.py` (59 tests: essay-type
+normalization, budgeting, outline JSON-parse + fallback, per-section
+generation with rolling summaries, assembly, revision, the `jobs.py`
+lifecycle, and the routes — including a gated-mock test that deterministically
+catches a section mid-write to prove **live** per-section progress) and the
+runnable demo `scripts/demo_essay.py` (a ~1500-word essay grounded on **two**
+KB documents with live progress, a single-section revision, and idle unload).
+The frontend was drive-tested in a real browser (progress → result → grounded
+chips → `.md`/`.txt` download → revise, no console errors). Real-weight checks
+(real essay quality + length, the model's JSON outline, cross-section
+coherence, a real revision rewrite, grounding steering, real VRAM) are deferred
+to Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows DV-054…DV-059.
+
+Not yet built: `longform.py` + the real Novel Writer (Task 1.6).

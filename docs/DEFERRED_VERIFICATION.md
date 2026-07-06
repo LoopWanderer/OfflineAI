@@ -63,6 +63,12 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-051 | 1.4 | Cross-chunk terminology CONSISTENCY on a real long (book-length) translation: each chunk is translated independently (no chunk sees a prior chunk's translation) — does the real model render a recurring proper noun/term identically in every chunk it appears in, and does a steering glossary correct any drift? (The sandbox proves the chunking/reassembly plumbing; only real-model consistency needs weights — informs whether Task 1.6's long-book pipeline needs a stronger consistency mechanism too.) | In real mode, translate a multi-thousand-word document containing a recurring proper noun/term several chunks apart: once with NO glossary, once WITH a glossary entry for that term | Record whether the no-glossary run shows any drift in how the term is rendered across chunks, and confirm the glossary run renders it identically everywhere — the answer is a design input for Task 1.6, not a pass/fail gate | ⬜ pending |
 | DV-052 | 1.4 | Real peak VRAM stays < 16GB across a translation run — including a long, many-chunk submission — and returns to baseline immediately on leaving the product (service-style) or via Release VRAM (the sandbox meter is the Model-Manager estimate only) | In real mode, watch `nvidia-smi -l 1` while translating a long document end to end, then leave the product / click Release VRAM | Peak VRAM stays < 16GB throughout (no CUDA OOM even on the largest chunk's generation) and drops to baseline immediately after leaving the product | ⬜ pending |
 | DV-053 | 1.4 | Wall-clock feasibility of ONE synchronous, non-streamed HTTP response for a genuinely book-length translation (hundreds of sequential chunks, each a real ~7B-model generation call) — confirms whether the single-request/response shape `PHASE_1_TEXT_HUB.md` specifies holds up in practice, or should move to a job/progress pattern like Essay/Novel (Tasks 1.5/1.6) for very large inputs | In real mode, submit a 200+ page document (or a synthetic input of comparable chunk count) to `POST /api/text_hub/translate` and time the end-to-end request | The wall-clock time is recorded and judged UX-acceptable for a single request, OR flagged as a follow-up design item if not (this row is a decision input, not a strict pass/fail) | ⬜ pending |
+| DV-054 | 1.5 | The real VLM produces a COHERENT essay of the requested type that actually reaches ~the target length (the headline "~1500-word essay" demonstration). The sandbox mock emits short canned per-section text, so only real weights write real prose and hit the word budget. | In real mode (`set OFFLINE_AI_EXECUTION_MODE=real`, flip `COMPONENT_MODE["vlm"]`), `POST /api/text_hub/essay {"topic": "...", "essay_type": "argumentative", "target_words": 1500}`, poll the job to completion, read `result.essay_markdown` and `result.word_count` | The assembled essay reads coherently as an argumentative essay, the sections follow the outline, and `word_count` lands near 1500 (within a reasonable band) — not the short mock placeholder | ⬜ pending |
+| DV-055 | 1.5 | The real VLM's OUTLINE call returns PARSEABLE JSON with a real, topic-specific thesis + section plan, so `writers.parse_outline` uses the model's plan (`model_authored=True`) rather than the deterministic fallback template. The sandbox always falls back because the mock emits no JSON — only a real model exercises the JSON path + real planning quality. | In real mode, run an essay and check the server log line `essay outline: N section(s), model-authored, ...` (not "fallback template"); inspect the section headings | The outline is `model-authored` with a coherent thesis and topic-specific headings (Introduction first, Conclusion last); the JSON parsed on the first try | ⬜ pending |
+| DV-056 | 1.5 | Rolling per-section summaries actually keep later sections COHERENT with earlier ones on real prose (no contradiction/repetition across sections). The sandbox proves the summaries reach each section's prompt ("What has been written so far"); only real weights show whether they preserve continuity. Essay companion to the long-book consistency question (DV-051, Task 1.6). | In real mode, generate a multi-section essay and read it end to end, watching for a later section contradicting or verbatim-repeating an earlier one | The essay reads as one continuous argument — later sections build on earlier ones without contradiction or blatant repetition, evidencing that the rolling summaries carried real continuity | ⬜ pending |
+| DV-057 | 1.5 | A real single-section revision genuinely changes ONLY the targeted section's prose per the instruction, while staying consistent with the unchanged sections. The sandbox proves the MECHANISM (only section N is re-generated; the others are byte-identical) but the mock text may not visibly change; real weights show a real, instruction-following rewrite. | In real mode, complete an essay, then `POST /api/text_hub/essay/{id}/revise {"section_index": 2, "instruction": "add concrete figures"}` and diff section 2 before/after | Section 2's prose visibly changes to follow the instruction (e.g. now contains concrete figures) while every other section is unchanged and the essay still reads consistently | ⬜ pending |
+| DV-058 | 1.5 | Grounding actually STEERS essay content — the real model weaves the retrieved KB facts into the prose (not just receives them in the prompt) — AND per-section retrieval is SEMANTIC, not lexical (a section retrieves relevant KB material even without exact word overlap). Essay companions to DV-049 (steering) and DV-050/DV-018 (semantic retrieval). | In real mode with `COMPONENT_MODE["embeddings"]="real"`, add two KB documents with distinctive facts, generate an essay on the topic, and check whether those specific facts appear in the prose | The essay's prose reflects facts drawn from BOTH KB documents; the "grounded on: X" sources list both; a section retrieves the relevant document even when phrased differently from it | ⬜ pending |
+| DV-059 | 1.5 | Real peak VRAM stays < 16GB across a FULL essay job (outline + every section + a revision, VLM resident throughout for refinement) and returns to baseline on leaving the product (service-style) / Release VRAM; and the async-job per-section wall-clock is UX-acceptable with the live poll (the sandbox meter is the Model-Manager estimate only; the job just paces faster/slower). | In real mode, watch `nvidia-smi -l 1` while running an essay job to completion + one revision, then leave the product; also note the per-section timing the progress poll shows | Peak VRAM < 16GB throughout (no CUDA OOM on any section's generation), VRAM drops to baseline immediately on leaving the product, and the per-section progress advances at a UX-acceptable pace | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -1086,3 +1092,52 @@ the per-chunk KB grounding mechanism, the Model-Manager lazy-load, and the
 idle policy are all proven in the sandbox; only the real model's output
 quality, real semantic retrieval, and real gigabytes/wall-clock are
 deferred.
+
+## Task 1.5 — Essay Writer
+
+The Essay Writer (`backend/products/text_hub/writers.py` + the generic
+async-job machinery in `backend/products/text_hub/jobs.py`, wired into
+`POST /api/text_hub/essay`, `GET /api/text_hub/job/{id}`, and
+`POST /api/text_hub/essay/{id}/revise`) is built and **fully exercised in the
+sandbox in mock mode** by `tests/test_writers.py` (59 tests) and the runnable
+demo `scripts/demo_essay.py`, plus a real-browser drive of the frontend
+(`frontend/pages/text_hub.html` + `frontend/js/text_hub.js`).
+
+What is PROVEN in the sandbox (no GPU, mock VLM): the whole pipeline shape —
+essay-type normalization, the grounded outline step with its **deterministic
+fallback** when the model reply is not parseable JSON (the mock never emits
+JSON, so the fallback is what runs here), per-section generation **in order**
+with rolling per-section summaries reaching each later section's prompt,
+assembly into Markdown (`# title` / `## heading`) + a plain-text rendering for
+the `.txt`/`.md` download, and single-section **revision** that re-runs only
+the targeted section (the others stay byte-identical, and the input result is
+not mutated). The **async-job** machinery runs for real: submit returns a job
+immediately, a background worker THREAD drives generation, `GET /job/{id}`
+reports live per-section progress (a gated-mock test deterministically catches
+section 1 mid-write), and the job is stored in — and **wiped with** — the
+ephemeral session (leaving the product 404s the job and unloads the VLM
+immediately, service-style). KB grounding is real over the FAISS store: an
+essay grounds on **two** KB documents and lists both as deduped sources; an
+empty/irrelevant KB falls back to model-only. The Model-Manager lazy-load
+(load on submit, stay resident for the revision, `~5`-min idle unload via the
+real background sweeper) is all genuine code under test.
+
+Deferred to Phase 8 (rows DV-054 … DV-059 above): everything that needs the
+real Qwen2.5-VL weights, the real `BAAI/bge-m3` embedder, and the 16GB card —
+real essay **quality** and hitting the ~1500-word target (DV-054, the headline
+the "~1500-word essay" demonstration ultimately rests on); the real model's
+**JSON outline** path + planning quality, versus the sandbox's deterministic
+fallback template (DV-055); whether the rolling summaries preserve real
+cross-section **coherence** (DV-056, the essay companion to Task 1.6's
+long-book consistency question DV-051); whether a real revision produces a
+genuine instruction-following **rewrite** of just that section (DV-057, since
+the mock text may not visibly change); whether grounding actually **steers**
+the prose and whether per-section retrieval is **semantic** not lexical
+(DV-058, companions to DV-049 and DV-050/DV-018); and real peak **VRAM** < 16GB
+across a full job + revision with the per-section wall-clock judged
+UX-acceptable (DV-059). The relevance-threshold tuning question
+(`TEXT_HUB_KB_MIN_SCORE`) is shared with chat/translate and already tracked as
+DV-047. The pipeline, the job/progress framework, the assembly, the revision
+mechanism, the KB-grounding mechanism, the Model-Manager lazy-load, and the
+idle policy are all proven in the sandbox; only the real model's output
+quality, real semantic retrieval, and real gigabytes/wall-clock are deferred.
