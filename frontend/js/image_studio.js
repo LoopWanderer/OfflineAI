@@ -904,7 +904,10 @@
       try {
         const job = await imageStudioApi.faceswap({ source_image: source, target_image: target });
         pollJob(
-          "faceswap",
+          // A distinct key per sub-form (not the shared "faceswap" results
+          // pane) -- switching sub-tabs mid-flight must not orphan the OTHER
+          // form's submit button in its disabled state.
+          "faceswap-swap",
           job.id,
           { progressId: "faceswap-progress", phaseId: "faceswap-phase", fillId: "faceswap-progress-fill" },
           (finished) => {
@@ -943,7 +946,7 @@
           age: Number(ageInput.value),
         });
         pollJob(
-          "faceswap",
+          "faceswap-childface",
           job.id,
           { progressId: "faceswap-progress", phaseId: "faceswap-phase", fillId: "faceswap-progress-fill" },
           (finished) => {
