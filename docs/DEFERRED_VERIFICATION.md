@@ -53,6 +53,10 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-041 | 1.2 | Multi-turn SESSION RECALL through the REAL VLM in the Text Hub chat: turn 3 answers correctly using a fact stated only in turn 1, AND after the rolling-summary trigger a fact from a summarized-out early turn is still recalled (the sandbox proves the history/summary is *threaded into the prompt*; only the real model *using* it needs weights — the chat-path companion to DV-016) | In real mode, hold a Text Hub chat: state a fact ("my project is codenamed Kestrel"), chat several more turns (past `OFFLINE_AI_SESSION_MAX_TURNS`, shortened for the check), then ask a question answerable only from the early turn | The reply correctly uses the early fact ("Kestrel"), proving session-aware recall via the verbatim history and the rolling summary; the most recent turns stay verbatim; VRAM stays < 16GB | ⬜ pending |
 | DV-042 | 1.2 | Dropping an image into the chat yields a correct REAL vision answer grounded on the actual pixels, THROUGH the memory guard, within budget (the sandbox proves the guard downscales + caps and the image reaches the VLM; only the real vision output needs weights — the chat-path companion to DV-011) | In real mode, on the Text Hub Chatbot, drop an image (e.g. the red-circle sample or any photo) and ask "what is in this image?"; watch `nvidia-smi -l 1` | The answer describes the real image content (not a placeholder), the server log/`llama-server.log` shows the guarded (downscaled ≤1024px) image was sent, and peak VRAM stays < 16GB with no CUDA OOM | ⬜ pending |
 | DV-043 | 1.2 | The Text Hub chatbot's ~10-min idle window unloads the REAL VLM (chatbot-style) with no activity, freeing VRAM to baseline; a PERSONA SWITCH clears the chat but keeps the VLM resident (the sandbox proves the policy timing with a fake clock + shortened window and the estimated-VRAM meter; real gigabytes need the card — a Text-Hub specialization of DV-007) | In real mode with a shortened window (`set OFFLINE_AI_CHATBOT_IDLE_UNLOAD_S=30`, `OFFLINE_AI_IDLE_SWEEP_INTERVAL_S=5`), send one Text Hub chat message, then (a) switch persona and confirm the VLM stays loaded, and (b) leave the machine idle and watch `nvidia-smi` | On (a) the VRAM bar stays at the VLM footprint after a persona switch (only the chat clears); on (b) VRAM drops to baseline ~30-35s after the last message with no user action, server log `idle sweep: 'text_hub' expired -- models unloaded` | ⬜ pending |
+| DV-044 | 1.3 | Real bge-m3 makes chat KB grounding SEMANTIC: a chat question grounds on a KB document it shares NO words with (the sandbox mock embedder ranks by lexical overlap only, so it can demonstrate word-overlap grounding but not meaning-based grounding). The chat-path companion to DV-018. | In real mode (`set OFFLINE_AI_EXECUTION_MODE=real`, flip `COMPONENT_MODE["vlm"]` and `["embeddings"]`), add a `.txt` describing "an automobile / motorcar" to the KB (the word "car" never appears), then open `http://127.0.0.1:8000/pages/text_hub.html` → Chatbot and ask "tell me about cars" | The reply is grounded on the automobile document and the "grounded on: <file>" chip shows it, proving real semantic retrieval steered the answer (not lexical overlap); an unrelated question still falls back to model-only with no chip | ⬜ pending |
+| DV-045 | 1.3 | **Done-when headline:** the real 7B VLM answers a question WRONG (or "I don't know" / outdated) model-only, then RIGHT and ATTRIBUTED once the correcting document is added to the KB — the full wrong→right grounding demo on real hardware (the sandbox proves the mechanism: context injected + sources chips vs a clean model-only fallback; the mock VLM cannot demonstrate real knowledge changing) | In real mode, open Text Hub → Chatbot and ask a question the 7B model gets wrong / is unsure about (a private, niche, or post-training fact); note the model-only answer; add the correcting document via the Knowledge Base page; ask the same question again | The first answer is wrong/uncertain with NO "grounded on" chip; after adding the doc the second answer is correct, cites/uses the document's fact, and shows the "grounded on: <file>" chip — the both-paths live demo | ⬜ pending |
+| DV-046 | 1.3 | A chat question about an IMAGE in the KB is answered grounded on the ACTUAL pixels the real VLM sees — `resolve_media` hands it the retrieved original, not just the caption — within the 16GB budget (the sandbox proves the original file is attached through the memory guard; only the real vision answer needs weights). Chat-path companion to DV-020/DV-042. | In real mode, add an image to the KB whose content is NOT in its filename (e.g. a photo of a specific object), open Text Hub → Chatbot and ask a question about that image's content; watch `nvidia-smi -l 1` | The answer describes the real image content (grounded on the retrieved pixels, not hallucinated from the filename/caption), the "grounded on: <image> 🖼" chip is shown, and peak VRAM stays < 16GB with no CUDA OOM | ⬜ pending |
+| DV-047 | 1.3 | The relevance threshold `config.TEXT_HUB_KB_MIN_SCORE` (default 0.30) cleanly separates relevant from irrelevant hits on REAL bge-m3 cosine scores — the sandbox default is tuned to the mock feature-hash distribution, and real bge-m3 cosine similarities cluster on a different scale, so the production floor must be confirmed/retuned | In real embeddings mode, add 2–3 KB documents, then `POST /api/kb/query` with a RELEVANT and an UNRELATED chat question and read the cosine `score`s; confirm relevant hits sit above and unrelated below the configured floor (retune via `OFFLINE_AI_TEXT_HUB_KB_MIN_SCORE` if the distribution warrants) | Relevant questions ground (chip shown) and unrelated questions fall back to model-only (no chip) with the production threshold; the chosen `TEXT_HUB_KB_MIN_SCORE` is recorded in this ledger | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -860,3 +864,83 @@ resident (DV-043, a Text-Hub specialization of DV-007). The persona
 routing, the streaming + disconnect plumbing, the session recall/clear
 bookkeeping, the memory guard, and the idle timing are all proven in the
 sandbox; only the real model outputs and real gigabytes are deferred.
+
+## Task 1.3 — KB grounding with automatic fallback
+
+Verified directly in the sandbox (mock mode — per
+`dev_phases/01_SANDBOX_WORKFLOW.md` §2/§3 the KB query, the relevance
+threshold, the context assembly, `resolve_media` + the original-media
+attachment, the memory guard, the SSE sources prelude, and the chat-flow
+integration all run **for real** here; only the *quality* of retrieval
+(real bge-m3 semantics) and of the grounded *answer* (real Qwen2.5-VL) are
+mocked). `backend/products/text_hub/kb_client.py` is the new grounding
+layer every Text Hub feature calls, and it is now wired into the Task-1.2
+chat flow so **every user message is grounded before generation** — with
+automatic model-only fallback and no toggle anywhere.
+
+- **`kb_client.py`** — `pytest tests/test_kb_client.py` (26 tests) pins the
+  contract `ground(query, budget_tokens) -> GroundingResult`. The three
+  cases the task names are covered against a hermetic **`FakeKB`**
+  (deterministic scores): **empty KB → model-only** (`grounded=False`, no
+  context, no sources, `apply_to_messages` a byte-identical no-op);
+  **relevant hits → context included** (the retrieved chunk text AND its
+  source name land in the context block, with `source_payload` for the
+  chips); **image hit → media attached** (`resolve_media` → a real
+  `data:image/...` URL folded into the user turn as an `image_url` part,
+  `has_media=True`, guard-safe). Plus: the relevance threshold drops
+  weak/incidental matches (a KB with only unrelated content falls back to
+  model-only), the token budget bounds the injected text (a second hit over
+  budget is dropped; a long chunk is truncated with an ellipsis), the image
+  budget caps attached media (`max_images`), source names dedupe for the
+  chips, page/timecode locators format (`p.1`, `1:05`), a blank query
+  grounds nothing, and a KB error is swallowed into the model-only fallback
+  (grounding never breaks generation). The **same three cases** are then
+  re-proven against a **real temp-backed `KnowledgeBase`** — the real FAISS
+  index + real `resolve_media` path, only the embedder mocked.
+- **The chat integration** — the route tests in the same file drive
+  `POST /api/text_hub/chat` with the KB singleton swapped for an isolated
+  temp store: an **empty KB streams no `sources` event and injects no
+  context** (model-only, zero user-visible difference); a KB with the
+  **relevant document streams a `{"sources": [...]}` prelude** (the
+  "grounded on: X" chips) and the retrieved fact + source name reach the
+  VLM prompt (the mock reply is visibly `[grounded on the Knowledge Base]`);
+  a **KB image is attached to the VLM as the original pixels** and its chip
+  is flagged `has_media`; a **grounded prompt plus a user-dropped image
+  stays within the memory guard's per-prompt image cap**; an **unrelated
+  question against a populated KB stays model-only** (relevance floor); a
+  **KB blow-up still answers model-only**; and grounding is
+  **persona-independent**. The UI contract is pinned too: `stream.js`
+  handles the `sources` prelude, `text_hub.js` renders the chips
+  (`renderGroundingChips`), the chips are styled, and there is **no
+  grounding toggle (no checkbox/radio) anywhere on the page**.
+
+Full suite green (474/474, up from 448 — 26 new tests in
+`tests/test_kb_client.py`; no other product test changed. The Task-1.2
+chat tests still pass unchanged: with an empty KB the new grounding step is
+a transparent no-op, and the `MockVLMClient` reply is byte-identical for a
+non-grounded prompt). `python scripts/demo_kb_grounding.py` is the runnable
+mock-mode demo walking **both paths on the same question**: with an empty
+KB the answer is model-only (no chips, no injected context); after adding
+`planet_facts.txt` via `POST /api/kb/add` the same question is grounded and
+attributed (the "grounded on: planet_facts.txt (score 0.75)" chip, the
+retrieved "Mercury" fact folded into the VLM prompt, a visibly grounded
+reply); an unrelated question stays model-only (the relevance floor rejects
+it — no false grounding); an image in the KB is attached to the prompt as
+the actual pixels with an `[image]` chip; and there is no toggle — every
+answer grounded or fell back with zero user action.
+
+Deferred to Phase 8 (rows DV-044 … DV-047 above): everything needing the
+real Qwen2.5-VL weights, the real `BAAI/bge-m3` embedder, and the 16GB card
+— real **semantic** grounding on a document sharing no words with the
+question (DV-044, the chat companion to DV-018); the **wrong→right**
+headline where the real model answers wrong model-only then right once the
+correcting document is in the KB (DV-045); the real **grounded image
+answer** from the retrieved pixels within budget (DV-046, the chat
+companion to DV-020/DV-042); and confirming/retuning the relevance
+threshold `TEXT_HUB_KB_MIN_SCORE` against the real bge-m3 cosine
+distribution (DV-047 — the sandbox default 0.30 is tuned to the mock
+feature-hash distribution). The grounding mechanism, the threshold
+fallback, the context assembly, the media attachment, the source
+attribution, the SSE chips, and the whole chat integration are all proven
+in the sandbox; only the real retrieval/answer *quality* and the real
+gigabytes are deferred.

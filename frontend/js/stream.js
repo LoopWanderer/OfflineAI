@@ -11,9 +11,15 @@
  * Wire format (produced by backend/vlm.py sse_token_stream, see
  * 01_PROJECT_DESIGN.md "Streams chatbot replies (Server-Sent Events)"):
  *
+ *     data: {"sources": [...]}\n\n              -> onSources(sources)   (optional prelude)
  *     data: {"token": "<one token>"}\n\n     -> onToken(token, fullSoFar)
  *     data: {"error": "<message>"}\n\n         -> onError(message)
  *     data: [DONE]\n\n                          -> stream complete
+ *
+ * The optional `sources` prelude event (Task 1.3 KB grounding) carries the
+ * Knowledge-Base sources an answer is grounded on, sent BEFORE the first
+ * token so the caller can render the "grounded on: X" chips as the reply
+ * starts. A caller that passes no onSources handler simply ignores it.
  *
  * Closing the tab mid-stream aborts the fetch (the browser closes the
  * socket, and callers can also pass an AbortSignal), which the server
@@ -60,6 +66,8 @@
    * @param {AbortSignal} [options.signal] abort to stop reading + disconnect.
    * @param {function(string,string):void} [options.onToken] (token, fullSoFar).
    * @param {function(string):void} [options.onError]  called on an in-band error event.
+   * @param {function(Array):void} [options.onSources]  called with the KB grounding
+   *                                      sources (the "grounded on: X" chips), if any.
    * @returns {Promise<string>} the full concatenated reply once [DONE] arrives.
    */
   async function streamChat(options) {
@@ -72,6 +80,7 @@
       signal,
       onToken,
       onError,
+      onSources,
     } = opts;
 
     // An explicit `body` wins verbatim; otherwise build the legacy
@@ -135,6 +144,14 @@
       if (parsed.error) {
         if (onError) {
           onError(parsed.error);
+        }
+        return false;
+      }
+      if (Array.isArray(parsed.sources)) {
+        // The KB grounding prelude (Task 1.3) -- the sources the answer is
+        // grounded on, for the "grounded on: X" chips. Arrives before tokens.
+        if (onSources) {
+          onSources(parsed.sources);
         }
         return false;
       }

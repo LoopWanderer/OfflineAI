@@ -10,6 +10,7 @@ plain Python, no Docker, no Node).
 | `demo_session.py` | mock-mode demo: ephemeral sessions + rolling summary + wipe | Task 0.8 |
 | `demo_kb.py` | mock-mode demo: KB add/query/serve/delete/clear + lifecycle wipe | Task 0.9 |
 | `demo_visual_packs.py` | mock-mode demo: optional visual packs — flags off (no change), SigLIP-2 find-by-look, ColQwen VLM-unload swap sequence | Task 0.13 |
+| `demo_kb_grounding.py` | mock-mode demo: Text Hub KB grounding with automatic fallback — model-only (empty KB) vs grounded + attributed (after adding the doc), the relevance-floor fallback, image grounding, and no toggle | Task 1.3 |
 | `test_vlm.py` | acceptance: text + image prompt through the VLM (mock here, real on GPU) | Task 0.6 |
 | `test_kb_ingest.py` | acceptance: ingest one of each media type (doc/image/video/audio) with visible progress + a query per type + grounded image answer | Task 0.10 |
 | `download_all.py` | fetch models into `hf_home/` + `models_gguf/` (`--phase N`, `--packs`, `--dry-run`, `--check-only`) | Task 0.12 / 0.13 |

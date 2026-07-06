@@ -40,9 +40,18 @@ The chat handler follows the reference chatbot-style feature handler
 touch the idle policy, record the user turn into the ephemeral session,
 assemble the persona system prompt + rolling summary + verbatim history,
 lazy-load the VLM off the event loop, then stream the reply token-by-token
-and record the assistant turn (rolling the summary) on completion. KB
-grounding (Task 1.3's `kb_client.ground()`) layers on top of this per
-message and is deliberately NOT wired here -- it is Task 1.3's deliverable.
+and record the assistant turn (rolling the summary) on completion.
+
+Task 1.3 -- **Knowledge-Base grounding with automatic fallback** -- now
+layers on top: EVERY user message is grounded before generation via
+`kb_client.ground()` (01_PROJECT_DESIGN.md §3.2 "Knowledge-Base grounding
+with fallback"). When the shared KB has relevant content the retrieved
+chunks (and the actual image/keyframe originals) are folded into the prompt
+and the source attributions ride out ahead of the reply as an SSE
+`{"sources": [...]}` prelude event (the UI's "grounded on: X" chips); when
+the KB is empty or nothing clears the relevance threshold the grounding is
+an empty no-op and the answer is model-only, with ZERO user-visible
+difference. There is no toggle anywhere -- grounding is always attempted.
 """
 
 from __future__ import annotations
@@ -56,7 +65,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend import config, idle_policy, model_manager, session, vlm
-from backend.products.text_hub import personas
+from backend.products.text_hub import kb_client, personas
 
 log = logging.getLogger("offline_ai.text_hub")
 
@@ -310,6 +319,28 @@ async def chat(payload: ChatRequest, request: Request) -> StreamingResponse:
     if current_message is not None:
         messages[-1] = current_message
 
+    # KB grounding with automatic fallback (Task 1.3): ground THIS message on
+    # the shared Knowledge Base before generating. Runs off the event loop
+    # (bge-m3 retrieval + reading original media off disk). Any KB images are
+    # capped to the guard budget REMAINING after the user's dropped images so
+    # a grounded prompt never busts the 16GB per-prompt image cap. An empty /
+    # irrelevant KB yields an empty grounding -> the prompt is unchanged and
+    # the answer is model-only (zero user-visible difference). Grounding never
+    # breaks the chat: kb_client.ground() swallows its own errors into the
+    # model-only fallback.
+    grounding = await asyncio.to_thread(
+        kb_client.ground,
+        user_message,
+        config.TEXT_HUB_KB_GROUNDING_BUDGET_TOKENS,
+        max_images=config.VLM_MAX_IMAGES_PER_PROMPT - len(images_in),
+    )
+    messages = grounding.apply_to_messages(messages)
+    prelude = [{"sources": grounding.source_payload}] if grounding.grounded else None
+    if grounding.grounded:
+        log.info(
+            "text_hub: grounded this message on %s", ", ".join(grounding.source_names())
+        )
+
     # Lazy-load the VLM through the Model Manager off the event loop (a real
     # llama-server spawn blocks for tens of seconds). A load failure surfaces
     # as a clean HTTP error HERE, before the event-stream opens.
@@ -330,6 +361,7 @@ async def chat(payload: ChatRequest, request: Request) -> StreamingResponse:
         messages,
         is_disconnected=request.is_disconnected,
         on_complete=record_reply,
+        prelude=prelude,
         label=PRODUCT_ID,
     )
     return StreamingResponse(

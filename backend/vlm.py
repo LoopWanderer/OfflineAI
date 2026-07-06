@@ -825,21 +825,44 @@ class MockVLMClient:
                         images.append((width, height, digest))
 
         persona = f" (persona: {system_text[:48]})" if system_text else ""
+
+        # KB grounding awareness (Task 1.3): when the prompt carries the
+        # grounding marker kb_client.py injects, the mock ECHOES THE QUESTION
+        # (which sits after the question label, past the retrieved context) and
+        # tags the reply as grounded -- so a grounded reply is visibly and
+        # assertably grounded in the sandbox, and the model-only path is
+        # unchanged. Detected by literal (the mock cannot import kb_client --
+        # kb_client imports this module), sharing config's wire-convention
+        # constants. For a non-grounded prompt `grounded_tag`/`grounded_note`
+        # are empty and `echo` == user_text, so the reply is byte-identical to
+        # before this feature.
+        grounded = config.KB_GROUNDING_PROMPT_MARKER in user_text
+        echo = user_text
+        grounded_tag = ""
+        grounded_note = ""
+        if grounded:
+            label = f"\n{config.KB_GROUNDING_QUESTION_LABEL}\n"
+            cut = user_text.rfind(label)
+            if cut != -1:
+                echo = user_text[cut + len(label):].strip()
+            grounded_tag = " [grounded on the Knowledge Base]"
+            grounded_note = "Answering from the retrieved Knowledge Base context above. "
+
         if images:
             described = "; ".join(
                 f"image {i + 1} is {w}x{h}px (sha256:{d})"
                 for i, (w, h, d) in enumerate(images)
             )
             return (
-                f"[mock vlm]{persona} I received {len(images)} image(s) -- "
-                f"{described} -- in reply to: '{user_text[:80]}'. This is a "
-                f"deterministic sandbox caption; run with "
-                f"EXECUTION_MODE='real' on the GPU machine for real vision."
+                f"[mock vlm]{persona}{grounded_tag} I received {len(images)} "
+                f"image(s) -- {described} -- in reply to: '{echo[:80]}'. "
+                f"{grounded_note}This is a deterministic sandbox caption; run "
+                f"with EXECUTION_MODE='real' on the GPU machine for real vision."
             )
         return (
-            f"[mock vlm]{persona} You asked about: '{user_text[:80]}'. This "
-            f"is a canned sandbox answer; run with EXECUTION_MODE='real' on "
-            f"the GPU machine for a real completion."
+            f"[mock vlm]{persona}{grounded_tag} You asked about: '{echo[:80]}'. "
+            f"{grounded_note}This is a canned sandbox answer; run with "
+            f"EXECUTION_MODE='real' on the GPU machine for a real completion."
         )
 
     async def chat(
@@ -930,6 +953,7 @@ async def sse_token_stream(
     max_images: Optional[int] = None,
     is_disconnected: Optional[Callable[[], Awaitable[bool]]] = None,
     on_complete: Optional[Callable[[str], Awaitable[None]]] = None,
+    prelude: Optional[Sequence[dict]] = None,
     label: str = "chat",
 ) -> AsyncIterator[str]:
     """Relay `client.chat_stream(messages)` as SSE `data:` events, ending
@@ -941,6 +965,13 @@ async def sse_token_stream(
     surfaced in-band as a `data: {"error": ...}` event so the chat bubble
     shows the failure instead of hanging.
 
+    `prelude` -- when given -- is a list of JSON-serializable dicts emitted as
+    `data:` events BEFORE the first token (still one blank-line-framed event
+    each). Text Hub uses it to send `{"sources": [...]}` so the UI can render
+    the "grounded on: X" chips the moment the reply starts (Task 1.3); a client
+    that doesn't understand the event simply ignores it (the token/`[DONE]`
+    protocol is unchanged).
+
     `on_complete(full_reply)` -- when given -- is awaited once, and ONLY on
     a genuinely finished reply (not on a disconnect, cancel, or error), with
     the full concatenated reply text just before the `[DONE]` terminator. A
@@ -948,6 +979,8 @@ async def sse_token_stream(
     ephemeral session and roll the summary (Task 0.8); a hook failure is
     logged, never propagated into the response.
     """
+    for event in prelude or ():
+        yield format_sse(json.dumps(event))
     stream = client.chat_stream(
         messages, max_tokens=max_tokens, temperature=temperature,
         max_images=max_images,

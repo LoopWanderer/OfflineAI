@@ -144,6 +144,47 @@
     return line;
   }
 
+  // "grounded on: X" chips (Task 1.3): the Knowledge-Base sources an answer
+  // was grounded on, rendered just above the answer bubble. Purely
+  // informational (there is NO grounding toggle anywhere -- grounding is
+  // automatic); an empty/absent sources list renders nothing (the model-only
+  // path is visually identical to before grounding existed). Deduped by
+  // source name so one document that contributed several chunks shows once.
+  function renderGroundingChips(beforeEl, sources) {
+    if (!beforeEl || !sources || !sources.length) {
+      return;
+    }
+    const wrap = document.createElement("div");
+    wrap.className = "grounded-chips";
+    const label = document.createElement("span");
+    label.className = "grounded-chips-label";
+    label.textContent = "grounded on:";
+    wrap.appendChild(label);
+    const seen = new Set();
+    sources.forEach((source) => {
+      if (!source || !source.name || seen.has(source.name)) {
+        return;
+      }
+      seen.add(source.name);
+      const chip = document.createElement("span");
+      chip.className = "grounded-chip";
+      let text = source.name;
+      if (source.detail) {
+        text += " · " + source.detail; // middot
+      }
+      if (source.has_media) {
+        text += " 🖼"; // framed picture -- the actual image was attached
+      }
+      chip.textContent = text;
+      chip.title =
+        (source.media_type || "text") +
+        (typeof source.score === "number" ? " · score " + source.score : "");
+      wrap.appendChild(chip);
+    });
+    beforeEl.parentNode.insertBefore(wrap, beforeEl);
+    beforeEl.parentNode.scrollTop = beforeEl.parentNode.scrollHeight;
+  }
+
   function wireChat() {
     const log = document.getElementById("chat-log");
     const form = document.getElementById("chat-form");
@@ -367,6 +408,11 @@
             images: images.length ? images : undefined,
           },
           signal: controller.signal,
+          onSources: (sources) => {
+            // KB grounding sources arrive before the first token -> render the
+            // "grounded on: X" chips just above this reply bubble.
+            renderGroundingChips(reply, sources);
+          },
           onToken: (token, full) => {
             reply.textContent = full;
             log.scrollTop = log.scrollHeight;

@@ -758,7 +758,57 @@ SESSION_CHARS_PER_TOKEN: int = int(
 
 
 # ---------------------------------------------------------------------------
-# 8. Import-time side effects
+# 8. Text Hub — Knowledge Base grounding with automatic fallback (Task 1.3)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §3.2 "Knowledge-Base grounding with fallback" and
+# §8.2 "Query". Consumed by `backend/products/text_hub/kb_client.py`, which
+# grounds EVERY Text Hub query on the shared Knowledge Base: it retrieves the
+# top hits, keeps those at/above a relevance threshold, and assembles a bounded
+# context block (retrieved text chunks with their source names, plus the actual
+# image/keyframe files via `resolve_media` attached to the VLM prompt) with
+# source metadata for the UI's small "grounded on: X" chips. When the KB is
+# empty, or nothing clears the threshold, it returns an EMPTY grounding and the
+# caller answers model-only with zero user-visible difference. There is NO user
+# toggle — grounding is always attempted; an empty KB is simply a no-op.
+
+# How many hits to pull from the KB before threshold + budget filtering.
+TEXT_HUB_KB_QUERY_K: int = int(os.environ.get("OFFLINE_AI_TEXT_HUB_KB_QUERY_K", 6))
+
+# Relevance floor: a hit whose retrieval score is BELOW this is dropped, so a
+# weak/incidental match never grounds an answer — and a KB holding only
+# unrelated content falls back to model-only. Tuned against the sandbox mock
+# embedder's cosine distribution (a genuine lexical/semantic match scores well
+# above this; stopword-only overlap and true noise fall below). The REAL bge-m3
+# score distribution differs, so the exact production cutoff is a Phase-8
+# tuning row (docs/DEFERRED_VERIFICATION.md). Env-overridable — no code edit to
+# retune.
+TEXT_HUB_KB_MIN_SCORE: float = float(
+    os.environ.get("OFFLINE_AI_TEXT_HUB_KB_MIN_SCORE", 0.30)
+)
+
+# Token budget for the assembled text context block. Bounds how much retrieved
+# text is injected so the persona prompt, verbatim history, rolling summary,
+# and the reply all still fit the VLM context window (VLM_CTX_SIZE). Converted
+# to a character budget via KB_CHARS_PER_TOKEN (no tokenizer needed). This is
+# the default the chat handler passes to `kb_client.ground(query, budget)`.
+TEXT_HUB_KB_GROUNDING_BUDGET_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_TEXT_HUB_KB_GROUNDING_BUDGET_TOKENS", 2000)
+)
+
+# Two stable literals used as the PROMPT WIRE CONVENTION between the grounded
+# prompt `kb_client.py` assembles and the sandbox `vlm.MockVLMClient`: the mock
+# recognizes a grounded prompt by KB_GROUNDING_PROMPT_MARKER and echoes the
+# question that follows KB_GROUNDING_QUESTION_LABEL, so a grounded reply is
+# visibly (and assertably) grounded in mock mode without the mock importing
+# `kb_client` (which imports vlm -> a cycle). Kept here in the dependency-free
+# config so both modules share ONE source of truth. The real VLM never parses
+# these -- they are ordinary, readable prompt text it simply follows.
+KB_GROUNDING_PROMPT_MARKER: str = "Knowledge Base context:"
+KB_GROUNDING_QUESTION_LABEL: str = "Question:"
+
+
+# ---------------------------------------------------------------------------
+# 9. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
 # paths so `python -c "import backend.config"` is a self-contained smoke
@@ -813,6 +863,10 @@ def _print_summary() -> None:
           f"{SESSION_MAX_TURNS} turns / {SESSION_MAX_TOKENS} est. tokens, "
           f"keep {SESSION_KEEP_RECENT_TURNS} recent verbatim, summary <= "
           f"{SESSION_SUMMARY_MAX_TOKENS} tokens")
+    print(f"[backend.config] Text Hub KB grounding= top-{TEXT_HUB_KB_QUERY_K}, "
+          f"relevance floor {TEXT_HUB_KB_MIN_SCORE}, context budget "
+          f"{TEXT_HUB_KB_GROUNDING_BUDGET_TOKENS} tokens (empty KB -> "
+          f"model-only; no toggle)")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 
