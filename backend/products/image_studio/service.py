@@ -213,8 +213,7 @@ def _run_training_job(job: jobs.ImageJob, *, epochs: int) -> None:
         if config.IMAGE_STUDIO_STUB_STEP_DELAY_S:
             time.sleep(config.IMAGE_STUDIO_STUB_STEP_DELAY_S)
         loss = round(max(0.02, loss - 0.45 / epochs), 3)
-        job.meta["epoch"] = epoch
-        job.meta["loss"] = loss
+        job.update_meta(epoch=epoch, loss=loss)
         job.update(progress=epoch / epochs, phase=f"Training epoch {epoch}/{epochs} -- loss {loss}")
     job.complete(
         [],
@@ -298,8 +297,8 @@ class GenerateRequest(BaseModel):
     """`mode` picks the sub-flow (`01_PROJECT_DESIGN.md` §4.2 "Generate"):
     `t2i` (text-to-image, no input image needed), `i2i` (image-to-image, one
     input image), `reference` (reference-guided via IP-Adapter/ControlNet,
-    1-2 reference images). `images` holds the input/reference image(s) as
-    base64 data URLs."""
+    one or more reference images -- the frontend's dropzone caps this at 2).
+    `images` holds the input/reference image(s) as base64 data URLs."""
 
     mode: Literal["t2i", "i2i", "reference"] = "t2i"
     prompt: str
@@ -500,11 +499,16 @@ def subject_infer(payload: SubjectInferRequest) -> JobResponse:
     if not prompt:
         raise HTTPException(status_code=422, detail="prompt must not be empty")
     strength = max(0.0, min(1.5, payload.strength))
-    size = _clamp_size((max(256, min(1536, payload.width)), max(256, min(1536, payload.height))))
+    # Like generate() -- there is no input image here, so the requested
+    # canvas size is honored directly rather than run through _clamp_size
+    # (that helper is for echoing an UPLOADED image's own dimensions in
+    # edit/try-on/face-swap, not for a text-prompted render).
+    width = max(256, min(1536, int(payload.width)))
+    height = max(256, min(1536, int(payload.height)))
     job = _start_job(
         "subject_infer",
         {"lora_id": payload.lora_id, "prompt": prompt, "strength": strength},
-        runner=lambda j: _run_render_job(j, batch=1, size=size),
+        runner=lambda j: _run_render_job(j, batch=1, size=(width, height)),
     )
     return _to_response(job)
 

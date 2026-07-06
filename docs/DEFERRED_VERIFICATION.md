@@ -1415,8 +1415,9 @@ assertion inside every other test confirm `models/status` and
 `vram.used_gb == 0.0`) through **every** mode's submit — the stub never
 calls `model_manager.acquire()` at all, so "VRAM flat until submit" holds
 in the strongest form until Tasks 2.3-2.9 wire each mode's real recipe.
-Full suite green (762/762 — see the note below on the two unrelated fixes
-that got the pre-existing sandbox back to fully green).
+Full suite green (763/763 — see the note below on the two unrelated fixes
+that got the pre-existing sandbox back to fully green, and the follow-up
+review-findings pass after this task's PR merged).
 
 `python scripts/demo_image_studio.py` is the runnable mock-mode acceptance
 demo: opening the product and listing the (empty) LoRA picker load
@@ -1463,3 +1464,37 @@ the intended lean-sandbox condition without touching any application code.
 All 12 were confirmed pre-existing/environmental, not caused by this
 task's diff, before being fixed; the full suite is green with both fixes
 applied.
+
+**Follow-up review-findings pass** (after this task's PR merged, mirroring
+the `fix(phase2): comfy_driver review findings` precedent that followed
+Task 2.1): four independent review agents (backend correctness, frontend
+JS correctness, removed-behavior/reuse, and a fresh-eyes sweep) were run
+against the merged diff. Six confirmed, worth-fixing findings, all applied:
+(1) `_run_training_job` wrote `job.meta["epoch"]`/`["loss"]` directly
+instead of through a locked mutator, unlike every other `ImageJob`
+mutation — fixed by adding `ImageJob.update_meta()`; (2) `subject_infer`
+ran its output size through `_clamp_size` (meant for echoing an
+*uploaded* image's own dimensions in edit/try-on/face-swap) while
+`generate`, the same "no input image, render at the requested size"
+shape, did not — a 1024×1024 request silently rendered 768×768; fixed by
+giving `subject_infer` the same direct-size handling as `generate`, with
+a new regression test (`test_subject_infer_honors_the_requested_size_
+like_generate_does`); (3) a second instance of the `.studio-form[hidden]`
+CSS-cascade bug found during this task's own Playwright pass —
+`.hub-field[hidden]` was also missing its `display: none` override, so
+Edit's outpaint-direction and replace-background-prompt fields (toggled
+by a checkbox, not a mode switch) never actually hid; (4) Face Swap's
+Swap and Child-Face sub-forms shared one `pollJob` key, so submitting one
+then switching sub-tabs and submitting the other before the first
+finished silently orphaned the first form's submit button in its
+disabled state — fixed with distinct `"faceswap-swap"`/`"faceswap-
+childface"` poll keys; (5) Generate's "Input image" upload field was
+shown (but never read) in reference-guided mode — narrowed its
+`data-show-for` to `i2i` only, matching what the JS actually submits;
+(6) `tests/test_image_studio.py`'s `studio_env` fixture didn't clear the
+idle policy like Text Hub's analogous fixture does — harmless today (no
+endpoint here registers with it yet) but added for parity before Tasks
+2.3+ wire a real one. Findings (3)-(5) were re-verified live via a fresh
+Playwright pass (checking the exact previously-broken scenarios); all
+were reproducible before the fix and resolved after. Full suite green
+(763/763) with all six fixes applied.

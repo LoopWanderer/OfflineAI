@@ -103,6 +103,14 @@ class ImageJob:
                 self.phase = phase
             self.error = ""
 
+    def update_meta(self, **values: Any) -> None:
+        """Merge `values` into `meta` under the lock -- the locked counterpart
+        to touching `job.meta[...]` directly, so a concurrent `to_public()`
+        snapshot never observes a partial update (e.g. a new `loss` paired
+        with a stale `epoch`)."""
+        with self._lock:
+            self.meta.update(values)
+
     def update(self, *, progress: Optional[float] = None, phase: str = "") -> None:
         with self._lock:
             if self.status not in TERMINAL_STATUSES:
