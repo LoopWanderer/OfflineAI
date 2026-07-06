@@ -43,11 +43,35 @@ Task 1.4 -- service-style **Translation** -- is now real too:
                                       -- this route only adds the lazy-load +
                                       idle-policy bookkeeping around it.
 
-Novel Writer and Essay Writer stay Task-1.1 STUBS here -- real logic lands
-in their own tasks without changing these request/response shapes:
+Task 1.5 -- service-style **Essay Writer** -- is now real too, and is the
+first ASYNC-JOB feature (an essay is drafted section by section, too slow for
+one HTTP round-trip):
+
+    POST /api/text_hub/essay             -- {topic, essay_type, target_words,
+                                            tone, extra_instructions}. Loads the
+                                            VLM on submit (service policy),
+                                            creates a background job (outline ->
+                                            per-section generation -> assembly,
+                                            grounded via kb_client) and returns
+                                            the job immediately.
+    GET  /api/text_hub/job/{id}          -- poll a job's live progress (which
+                                            section is being written) and, when
+                                            complete, its assembled essay +
+                                            grounding sources.
+    POST /api/text_hub/essay/{id}/revise -- "revise section N: <instruction>":
+                                            regenerate a SINGLE section, reusing
+                                            the resident VLM (service-style:
+                                            stay resident for refinement).
+
+The essay ENGINE (essay types, outline, per-section generation with rolling
+summaries, assembly, revision) lives in `writers.py`; the generic async-job
+machinery in `jobs.py`; this router only adds the Model-Manager lazy-load, the
+idle-policy bookkeeping, and the job/session wiring.
+
+Novel Writer stays a Task-1.1 STUB here -- its longform pipeline lands in
+Task 1.6 without changing the request/response shape:
 
     POST /api/text_hub/novel      -- Task 1.6 (longform pipeline).
-    POST /api/text_hub/essay      -- Task 1.5 (outline -> sections).
 
 The chat handler follows the reference chatbot-style feature handler
 `backend/main.py::dev_chat` (Task 0.7/0.8): register the feature's style,
@@ -79,8 +103,9 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from backend import config, idle_policy, model_manager, session, vlm
-from backend.products.text_hub import kb_client, personas
+from backend.products.text_hub import jobs, kb_client, personas
 from backend.products.text_hub import translate as translate_engine
+from backend.products.text_hub import writers
 
 log = logging.getLogger("offline_ai.text_hub")
 
@@ -481,30 +506,254 @@ def novel(payload: NovelRequest) -> NovelResponse:
 
 
 # ===========================================================================
-# Essay Writer (Task 1.5 replaces this stub with outline -> sections)
+# Essay Writer (Task 1.5): async job -> outline -> per-section -> assemble
 # ===========================================================================
+# The essay ENGINE (outline, per-section generation with rolling summaries,
+# assembly, single-section revision) lives in writers.py; the generic
+# async-job machinery in jobs.py. This router adds the service-style
+# Model-Manager lazy-load + idle-policy bookkeeping (like translate) PLUS the
+# job/session wiring: an essay is drafted section by section (too slow for one
+# HTTP response), so submit returns a job the frontend polls.
+
+ESSAY_FEATURE = "essay"
 
 
-class EssayRequest(BaseModel):
-    topic: str
-    essay_type: Optional[str] = None
-    target_words: Optional[int] = None
-    tone: Optional[str] = None
-    extra_instructions: Optional[str] = None
+class JobResponse(BaseModel):
+    """The `Job.to_public()` shape (jobs.py) returned by POST /essay,
+    GET /job/{id}, and POST /essay/{id}/revise. `result`/`sections`/`meta`
+    are typed loosely because the essay payload shape is owned by
+    `writers.EssayResult.to_public()`."""
+
+    id: str
+    kind: str
+    product_id: str
+    status: str
+    stage: str
+    phase: str
+    current: int
+    total: int
+    sections: List[dict]
+    result: Optional[dict]
+    error: str
+    meta: dict
 
 
-class EssayResponse(BaseModel):
-    essay: str
+def _job_key(job_id: str) -> str:
+    """Session-results key the Job object is stored under (wiped on page
+    exit with the rest of the session -- the privacy rule). The internal
+    `writers.EssayResult` (needed by revision) rides ON the job as its
+    artifact, so it is dropped ATOMICALLY with the job on a wipe -- no second
+    key a wipe could race."""
+    return f"essay_job:{job_id}"
 
 
-@router.post("/essay", response_model=EssayResponse)
-def essay(payload: EssayRequest) -> EssayResponse:
-    if not payload.topic.strip():
-        raise HTTPException(status_code=422, detail="topic must not be empty")
-    return EssayResponse(
-        essay=(
-            f"[stub] Essay Writer is routing-only for now. Topic: "
-            f"'{payload.topic.strip()}'. The outline -> per-section "
-            f"pipeline lands in Task 1.5."
+def _touch_essay_idle() -> None:
+    """Re-touch the service idle window so a long, many-section essay can't
+    have its ~5-min window expire out from under an in-flight job (same guard
+    translate uses per chunk)."""
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=ESSAY_FEATURE)
+
+
+def _make_essay_reporter(job: jobs.Job):
+    """Map `writers.EssayEvent`s onto the async `Job`'s progress (jobs.py) and
+    keep the idle window alive on every tick."""
+
+    def on_event(event: writers.EssayEvent) -> None:
+        if event.stage == "outline" and event.outline is not None:
+            job.set_plan([
+                {"index": i + 1, "heading": s.heading}
+                for i, s in enumerate(event.outline.sections)
+            ])
+            job.set_stage("sections", phase="Outline ready — writing sections")
+        elif event.stage == "section_start":
+            job.mark_section(
+                event.index, jobs.SECTION_WRITING,
+                phase=f"Writing section {event.index} of {event.total}: {event.heading}",
+            )
+        elif event.stage == "section_done":
+            job.mark_section(event.index, jobs.SECTION_DONE)
+        elif event.stage == "assembling":
+            job.set_stage("assembling", phase="Assembling the essay")
+        _touch_essay_idle()
+
+    return on_event
+
+
+async def _run_essay_job(
+    job: jobs.Job, spec: writers.EssaySpec, store: session.SessionStore
+) -> None:
+    """The background worker body (run via `asyncio.run` in a jobs.py worker
+    thread). Drives `writers.run_essay`, mirrors its progress onto the job,
+    and -- on success -- stores the internal result (for revision) and the
+    public payload (for polling). Cancellation is cooperative: if the session
+    was wiped (the Job is no longer the one stored under its id) the worker
+    stops and stores NOTHING (honoring the wipe)."""
+
+    def is_cancelled() -> bool:
+        return store.get_result(PRODUCT_ID, _job_key(job.id)) is not job
+
+    job.mark_running(stage="outline", phase="Planning the outline")
+    try:
+        result = await writers.run_essay(
+            spec, on_event=_make_essay_reporter(job), is_cancelled=is_cancelled,
         )
+    except writers.EssayCancelled:
+        log.info("essay job %s cancelled (session wiped mid-generation)", job.id)
+        job.cancel()
+        return
+    except Exception as exc:  # noqa: BLE001 -- a generation failure ends this job, not the app
+        log.exception("essay job %s failed", job.id)
+        job.fail(str(exc))
+        return
+
+    # Success. The internal result rides on the job as its artifact (for
+    # revision); the public payload is what the poll returns. Both live on the
+    # job, which the session drops atomically on a wipe -- if the user already
+    # left, this just mutates an orphaned object nobody can reach, and it is
+    # GC'd the instant this worker returns. No second store write to race.
+    job.set_artifact(result)
+    job.complete(
+        result.to_public(),
+        phase=f"Done — {result.word_count} words, {len(result.sections)} sections",
     )
+
+
+@router.post("/essay", response_model=JobResponse)
+async def essay(payload: writers.EssayRequest) -> JobResponse:
+    """Start an essay job: validate, lazy-load the VLM (service policy: load on
+    submit, unload on leaving the product / ~5-min idle), create the background
+    job, and return it immediately. The frontend polls `GET /job/{id}` for the
+    per-section progress and the finished essay."""
+    try:
+        spec = writers.EssaySpec.build(
+            topic=payload.topic,
+            essay_type=payload.essay_type,
+            target_words=payload.target_words,
+            tone=payload.tone,
+            extra_instructions=payload.extra_instructions,
+        )
+    except writers.EssaySpecError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, ESSAY_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=ESSAY_FEATURE)
+
+    manager = model_manager.get_manager()
+    try:
+        await asyncio.to_thread(manager.acquire, PRODUCT_ID, ["vlm"])
+    except vlm.VLMError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    store = session.get_store()
+    job = jobs.new_job(
+        PRODUCT_ID, "essay",
+        meta={
+            "topic": spec.topic,
+            "essay_type": spec.essay_type.code,
+            "target_words": spec.target_words,
+            "tone": spec.tone,
+        },
+    )
+    job.mark_running(stage="outline", phase="Planning the outline")
+    store.record_result(PRODUCT_ID, _job_key(job.id), job)
+
+    # Background worker THREAD (not asyncio.create_task): the request loop does
+    # not keep pumping create_task work after the response is returned, so the
+    # job would stall until the next poll. A thread runs to completion
+    # independently (see jobs.py). Its own asyncio.run drives the async pipeline.
+    jobs.run_in_thread(job, lambda: asyncio.run(_run_essay_job(job, spec, store)))
+
+    log.info(
+        "essay job %s started: '%s' (%s, ~%d words)",
+        job.id, spec.topic, spec.essay_type.code, spec.target_words,
+    )
+    return JobResponse(**job.to_public())
+
+
+@router.get("/job/{job_id}", response_model=JobResponse)
+def get_job(job_id: str) -> JobResponse:
+    """Poll a text-hub job's live progress + result. 404 once the job's
+    session has been wiped (page exit) -- ephemeral like everything else."""
+    job = session.get_store().get_result(PRODUCT_ID, _job_key(job_id))
+    if not isinstance(job, jobs.Job):
+        raise HTTPException(
+            status_code=404,
+            detail=f"unknown or expired job '{job_id}' (jobs are wiped on "
+            f"leaving the product)",
+        )
+    return JobResponse(**job.to_public())
+
+
+@router.post("/essay/{job_id}/revise", response_model=JobResponse)
+async def revise_essay(job_id: str, payload: writers.ReviseRequest) -> JobResponse:
+    """Regenerate a SINGLE section of a finished essay ("revise section N:
+    <instruction>"), reusing the resident VLM. Runs synchronously (one section
+    is quick, like a translation) and updates the same job so a poller sees the
+    revised essay. The `command` string or the explicit `section_index` +
+    `instruction` fields are both accepted."""
+    store = session.get_store()
+    job = store.get_result(PRODUCT_ID, _job_key(job_id))
+    if not isinstance(job, jobs.Job):
+        raise HTTPException(
+            status_code=404, detail=f"unknown or expired job '{job_id}'"
+        )
+    result = job.get_artifact()
+    if not isinstance(result, writers.EssayResult):
+        raise HTTPException(
+            status_code=409,
+            detail="this essay is not finished yet -- wait for it to complete "
+            "before revising a section",
+        )
+
+    # Resolve the target section + instruction from the raw command or the
+    # explicit fields.
+    section_number = payload.section_index
+    instruction = (payload.instruction or "").strip()
+    if payload.command:
+        parsed = writers.parse_revise_command(payload.command)
+        if parsed is not None:
+            section_number, instruction = parsed
+        elif not instruction:
+            raise HTTPException(
+                status_code=422,
+                detail='could not parse the revision -- use "revise section N: '
+                '<instruction>" or send section_index + instruction',
+            )
+    if section_number is None:
+        raise HTTPException(status_code=422, detail="section_index is required")
+    if not instruction:
+        raise HTTPException(status_code=422, detail="a revision instruction is required")
+
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, ESSAY_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=ESSAY_FEATURE)
+    manager = model_manager.get_manager()
+    try:
+        await asyncio.to_thread(manager.acquire, PRODUCT_ID, ["vlm"])
+    except vlm.VLMError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    job.mark_running(
+        stage="revising", phase=f"Revising section {section_number}",
+    )
+    try:
+        revised = await writers.revise_section(
+            result, section_number, instruction,
+            on_event=_make_essay_reporter(job),
+        )
+    except IndexError as exc:
+        job.complete(result.to_public(), phase="Revision skipped")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except writers.EssaySpecError as exc:
+        job.complete(result.to_public(), phase="Revision skipped")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    job.set_artifact(revised)
+    job.complete(
+        revised.to_public(),
+        phase=f"Revised section {section_number} — {revised.word_count} words",
+    )
+    _touch_essay_idle()
+    log.info("essay job %s: revised section %d", job_id, section_number)
+    return JobResponse(**job.to_public())

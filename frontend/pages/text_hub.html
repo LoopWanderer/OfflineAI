@@ -255,13 +255,22 @@
     </section>
 
     <!-- ==================================================================
-         Essay Writer -- form + result layout. -->
+         Essay Writer -- form + async-job progress + result layout (Task 1.5).
+         Submitting starts a background job (outline -> per-section generation
+         -> assembly, grounded on the Knowledge Base); the page polls
+         GET /api/text_hub/job/{id} and shows WHICH SECTION is being written,
+         then renders the finished essay with a download-as-.txt/.md button and
+         a "revise one section" control. -->
     <section class="hub-view" id="view-essay" data-view="essay" hidden>
       <h2>Essay Writer</h2>
       <p class="hub-view-intro">
-        Describe a topic to generate an essay. This routing shell returns
-        a stub response; the outline-to-sections pipeline lands in
-        Task 1.5.
+        Describe a topic and press <strong>Write essay</strong>. The model
+        first drafts an outline (thesis + section plan), then writes each
+        section in turn &mdash; you'll see which section is being written &mdash;
+        and the pieces are assembled with a title and headings. Add relevant
+        documents to the Knowledge Base and the essay grounds on them (the
+        sources are listed under the title). When it's done you can download it
+        or revise a single section.
       </p>
       <form class="hub-form" id="essay-form">
         <div class="hub-field">
@@ -278,12 +287,14 @@
           <div class="hub-field">
             <label for="essay-type">Essay type (optional)</label>
             <select id="essay-type" class="hub-select">
-              <option value="">Default</option>
+              <option value="">Default (expository)</option>
               <option value="argumentative">Argumentative</option>
               <option value="expository">Expository</option>
+              <option value="persuasive">Persuasive</option>
               <option value="narrative">Narrative</option>
               <option value="descriptive">Descriptive</option>
               <option value="compare_contrast">Compare / contrast</option>
+              <option value="analytical">Analytical</option>
             </select>
           </div>
           <div class="hub-field">
@@ -302,12 +313,56 @@
         <button type="submit" class="hub-submit" id="essay-submit">Write essay</button>
       </form>
       <p class="hub-error" id="essay-error" role="alert" hidden></p>
+
+      <!-- Live per-section progress (shown while a job runs). -->
+      <div class="essay-progress" id="essay-progress" hidden aria-live="polite">
+        <div class="essay-progress-phase" id="essay-phase">Starting&hellip;</div>
+        <div class="kb-progress"><div class="kb-progress-fill" id="essay-progress-fill"></div></div>
+        <ol class="essay-plan" id="essay-plan"></ol>
+      </div>
+
+      <!-- The finished essay. -->
       <div class="hub-result" id="essay-result" hidden>
         <div class="hub-result-header">
-          <h3>Essay</h3>
-          <button type="button" class="hub-copy-btn" data-copy-target="essay-output">Copy</button>
+          <h3 id="essay-title">Essay</h3>
+          <div class="essay-actions">
+            <span class="essay-wordcount" id="essay-wordcount"></span>
+            <button type="button" class="hub-copy-btn" data-download="md" id="essay-download-md">Download .md</button>
+            <button type="button" class="hub-copy-btn" data-download="txt" id="essay-download-txt">Download .txt</button>
+            <button type="button" class="hub-copy-btn" id="essay-copy-btn">Copy</button>
+          </div>
         </div>
-        <p class="hub-result-text" id="essay-output"></p>
+        <!-- "grounded on: X" chips -- the Knowledge-Base documents this essay
+             drew on; empty and hidden when nothing was relevant (automatic
+             fallback, no toggle). -->
+        <div class="grounded-chips" id="essay-grounded-chips" hidden></div>
+        <div class="hub-result-text essay-body" id="essay-output"></div>
+
+        <!-- Revise a single section (reuses the resident model). -->
+        <div class="essay-revise" id="essay-revise">
+          <h4>Revise a section</h4>
+          <p class="essay-revise-hint">
+            Regenerate just one section with an instruction &mdash; the rest of
+            the essay stays as it is.
+          </p>
+          <div class="hub-field-row">
+            <div class="hub-field essay-revise-section-field">
+              <label for="essay-revise-section">Section</label>
+              <select id="essay-revise-section" class="hub-select"></select>
+            </div>
+            <div class="hub-field essay-revise-instruction-field">
+              <label for="essay-revise-instruction">Instruction</label>
+              <input
+                type="text"
+                id="essay-revise-instruction"
+                class="hub-input"
+                placeholder="e.g. add concrete examples, make it shorter, more formal"
+              />
+            </div>
+          </div>
+          <button type="button" class="hub-submit" id="essay-revise-btn">Revise section</button>
+          <p class="hub-error" id="essay-revise-error" role="alert" hidden></p>
+        </div>
       </div>
     </section>
   </main>
