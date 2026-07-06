@@ -327,3 +327,83 @@ Image`; the style reference → `Style Reference`.
 > `flux-ip-adapter.safetensors`, `clip_vision_l.safetensors`) are the expected
 > values to confirm on real hardware — see `docs/DEFERRED_VERIFICATION.md`
 > (DV-090…DV-096) and `docs/COMFYUI_CUSTOM_NODES.md`.
+
+## Try-On recipes (Task 2.6): CatVTON-Flux on FLUX.1-Fill-dev
+
+Virtual try-on (`01_PROJECT_DESIGN.md` §4.2 "Try-On", §4.2b "Virtual try-on":
+FLUX.1-Fill-dev fp8 + the **CatVTON-Flux LoRA** + mask/densepose prep). The
+risk-register note prefers **CatVTON over IDM-VTON on 16GB**: CatVTON is a small
+LoRA on the FLUX.1-Fill-dev base (`image_inpaint`, **shared with Edit**) — full
+IDM-VTON weights need ~40GB — so the meter shows only the ~11GB Fill base. Driven
+by `service.py`'s `tryon` / `tryon/mask` endpoints + the mask/densepose prep
+helper `tryon_prep.py`.
+
+| Recipe | Task | Base | Adds |
+|--------|------|------|------|
+| `tryon.json` | virtual try-on | FLUX.1-Fill-dev **fp8** (`image_inpaint`) | **CatVTON-Flux LoRA** (`LoraLoaderModelOnly`), garment concatenated beside the person, masked Fill inpaint of the clothing region, crop back to the person |
+| `tryon_mask.json` | automatic agnostic mask | **base-independent** (SCHP + DensePose) | the CatVTON automasker (`CatVTONAutoMasker`) → agnostic clothing mask by `cloth_type`; loads **no Flux base** |
+
+### How CatVTON-Flux try-on works (`tryon.json`)
+
+CatVTON is an **inpainting** try-on: it regenerates the person's clothing region
+conditioned on the garment. The garment is **concatenated beside the person**
+(`ImageConcanate`, direction `right`) so the model can copy its texture; the
+agnostic mask (person's clothes) sits on the **left half** of a double-wide
+zero-mask canvas (`SolidMask` at 2× the working width + `MaskComposite` at x=0),
+so the garment half is never repainted. `InpaintModelConditioning` (the FLUX.1-Fill
+conditioning) + `KSampler` on the CatVTON-LoRA'd model regenerate the masked
+region; the result is cropped back to the **person half** (`ImageCrop`). The
+CatVTON LoRA attaches with `LoraLoaderModelOnly` (`catvton-flux-lora.safetensors`)
+— it is **not** a separate Model-Manager row, so acquiring `image_inpaint` is the
+only load (< 16GB throughout). Working resolution is kept conservative
+(`IMAGE_STUDIO_TRYON_MAX_EDGE`, 768) because the concat doubles the canvas width.
+
+### The agnostic mask: automatic first, manual fallback (`tryon_mask.json`)
+
+The clothing region to repaint is built the way the CatVTON automasker does it —
+**SCHP human-parsing + DensePose**, parameterised by garment `cloth_type`
+(`upper` / `lower` / `overall`). `tryon_prep.build_agnostic_mask` is the contract
+with two implementations (`config.component_mode("tryon_mask")`):
+
+- **real** → runs `tryon_mask.json` (`CatVTONAutoMasker`) via the driver; loads
+  only the small SCHP/DensePose weights, never the Fill base;
+- **mock** → a deterministic **geometric** clothing mask (pure Pillow) over the
+  category's body band, so the whole flow (auto-mask preview, manual fallback,
+  Fill inpaint) runs end to end in the sandbox and is assertable in tests.
+
+The **manual fallback** reuses the Task 2.4 mask-brush canvas: a painted mask,
+passed as `mask`, is used directly instead of auto-detecting.
+
+### Injectable nodes (titles)
+
+| Title | Node type | Injectable inputs | Recipe |
+|-------|-----------|-------------------|--------|
+| `Load Fill Model (fp8)` | `UNETLoader` | `unet_name`, `weight_dtype` | tryon |
+| `Apply CatVTON LoRA` | `LoraLoaderModelOnly` | `lora_name`, `strength_model` | tryon |
+| `Positive Prompt` | `CLIPTextEncode` | `text` (garment caption) | tryon |
+| `Flux Guidance` | `FluxGuidance` | `guidance` | tryon |
+| `Sampler` | `KSampler` | `seed`, `steps`, `denoise` | tryon |
+| `Resize Person` / `Resize Garment` / `Resize Mask` | `ImageScale` | `width`, `height` (working res) | tryon |
+| `Combined Zero Mask` | `SolidMask` | `width` (= 2× working), `height` | tryon |
+| `Crop Person` | `ImageCrop` | `width`, `height` | tryon |
+| `Cloth Type` | `CatVTONAutoMasker` | `cloth_type` | tryon_mask |
+| `Save` | `SaveImage` | `filename_prefix` | both |
+
+Input **images** via `run_workflow(input_images={selector: path})`: the person →
+`Person Image`; the garment → `Garment Image`; the agnostic mask (auto or manual)
+→ `Mask Image` (tryon); the person → `Person Image` (tryon_mask).
+
+The **clothes-designer** flow (§4.2) needs no recipe of its own: it generates a
+garment via the Generate **T2I** recipe (`generate_t2i.json`, `POST /generate`
+with a garment-isolating prompt suffix) and feeds the result into the garment
+slot in one click — a frontend orchestration reusing the proven Generate plumbing.
+
+> **Blind-authored, reconciled in Phase 8** (§5). The image-concat node
+> (`ImageConcanate`, KJNodes) and the mask-composite chain (`SolidMask` /
+> `MaskComposite` / `ImageCrop`, core), and especially the CatVTON automasker node
+> (`CatVTONAutoMasker` + its `cloth_type` widget and the SCHP/DensePose model
+> filenames `exp-schp-201908301523-atr.pth`, `densepose_rcnn_R_50_FPN_s1x.pkl`)
+> are the expected values to confirm against the installed CatVTON-Flux nodes —
+> see `docs/DEFERRED_VERIFICATION.md` (DV-097…) and `docs/COMFYUI_CUSTOM_NODES.md`.
+> The exact CatVTON-Flux ComfyUI graph may fold the concat/crop/mask into a
+> dedicated node pair; reconcile `tryon.json` against it in Phase 8.

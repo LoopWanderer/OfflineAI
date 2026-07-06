@@ -106,6 +106,12 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-094 | 2.5 | The Q5_K_S → Q4_K_M OOM fallback fires on a REAL CUDA OOM and the run recovers (a `unet_name` swap on the same recipe, not a second file) | Force a genuine OOM on the real card — raise the resolution (`python scripts\test_sketch_style.py style-oom`, which requests 1536²) or stack on a tighter VRAM budget — and read the server log + result | The log shows `Q5_K_S OOM ... retrying on Q4_K_M (flux1-dev-Q4_K_M.gguf)` and ComfyUI `/free` before the retry; the job completes on Q4_K_M (`meta.base == "Q4_K_M"`, `downgraded == true`) with peak VRAM well under 16GB; a sequential run keeps pass 2 on Q4_K_M too | ⬜ pending |
 | DV-095 | 2.5 | The blind-authored control-node names + `SetUnionControlNetType` type strings + `controlnet_aux` preprocessor names resolve on real ComfyUI with the Task-2 custom nodes installed | With ComfyUI + custom nodes installed (ComfyUI-GGUF, comfyui_controlnet_aux, x-flux-comfyui, MistoControlNet-Flux-dev), submit each recipe once (the `test_sketch_style.py` runs above) and read `comfyui.log` for node-resolution/`node_errors` | No `node_errors`/unknown-node failures for `UnetLoaderGGUF`, `DualCLIPLoaderGGUFMultiGPU`, `ControlNetLoader`, `SetUnionControlNetType` (types `canny/lineart/mlsd`, `soft_edge`, `depth`), `AIO_Preprocessor` (`MLSDPreprocessor`/`LineArtPreprocessor`/`ScribblePreprocessor`/`HEDPreprocessor`/`DepthAnythingV2Preprocessor`), `ApplyFluxIPAdapter`; where a real name differs, update the recipe/config and re-run (the Phase-8 reconciliation list — see `backend/products/image_studio/workflows/README.md`) | ⬜ pending |
 | DV-096 | 2.5 | Switching between a control mode (sketch/style) and another product unloads the Q5_K_S control base cleanly on real hardware (one-product-at-a-time) | In the UI (real mode): run a sketch (Q5_K_S resident ~13GB), then a Generate (fp8) or a base-independent Edit tool; watch the log + `nvidia-smi` | The log shows `image_control` unloaded (ComfyUI `/free`) BEFORE the next base loads; the meter dips toward baseline between them, never stacking the Q5_K_S base with the next product's models; leaving Image Studio / Release VRAM returns the bar to baseline | ⬜ pending |
+| DV-097 | 2.6 | **Done-when headline:** try-on results are PLAUSIBLE on the 2×2 test matrix (2 people × 2 garments) — CatVTON-Flux on FLUX.1-Fill-dev fp8 + the CatVTON LoRA regenerates the person's clothing region so the garment is worn naturally. The sandbox proves the plumbing (mask → concat → Fill inpaint → crop) but returns a Pillow placeholder — only the GPU shows real try-on quality | On the GPU box in real mode (`set OFFLINE_AI_EXECUTION_MODE=real`, flip `COMPONENT_MODE["comfy"]` + `["tryon_mask"]`), `python scripts\test_tryon.py all --person <photo> --garment <photo>` (or the UI: upload person + garment, submit) — paste the output and open the results | Each of the 2 people × 2 garments produces a plausible dressed result: the garment's texture/shape is transferred onto the person within the masked region only, the face/background are untouched, and the fit reads naturally | ⬜ pending |
+| DV-098 | 2.6 | **Automatic masking works on standing full/half-body photos** (the mask/densepose prep the CatVTON-Flux workflow expects): SCHP human-parsing + DensePose build the agnostic clothing mask by `cloth_type` (upper/lower/overall). The sandbox returns a geometric Pillow mask; only the GPU runs the real parsing | In real mode, `POST /api/image_studio/tryon/mask` (or click "Preview detected mask" in the UI) on a standing FULL-body and a HALF-body photo, for each category | The returned mask tightly covers the correct clothing region for the category (upper → torso, lower → legs, overall → torso+legs), aligned to the body; it is usable directly as the Fill inpaint mask and the auto try-on with it looks right | ⬜ pending |
+| DV-099 | 2.6 | **The manual mask-brush fallback works** (reuses the Task 2.4 canvas): a painted mask is used directly instead of auto-detecting, and FLUX.1-Fill regenerates exactly the brushed region | In real mode, in the UI switch the mask to **Manual**, paint over the clothes on the person, upload a garment, and submit | The try-on replaces exactly the painted region with the garment; pixels outside the mask are untouched; the result is plausible (the fallback path is a real alternative to auto-masking) | ⬜ pending |
+| DV-100 | 2.6 | **Peak VRAM < 16GB throughout** (the risk register's reason to prefer CatVTON over IDM-VTON on 16GB): the ~11GB FLUX.1-Fill-dev base + the small CatVTON LoRA (+ briefly the SCHP/DensePose mask models); NOT ~40GB of full IDM-VTON weights | Watch `nvidia-smi -l 1` (or the dashboard bar) while running `python scripts\test_tryon.py all` — note the mask-prep peak and the Fill-inpaint peak | Peak VRAM < 16GB for every case, matching the service's logged `est_vram_gb` (~11GB); only `image_inpaint` + the LoRA resident during the inpaint; the mask/densepose models are small and free before or coexist under 16GB; the `/tryon/mask` preview loads NO Fill base | ⬜ pending |
+| DV-101 | 2.6 | The blind-authored `tryon.json` + `tryon_mask.json` nodes load + run on the real ComfyUI build (reconciliation, §5): the concat (`ImageConcanate`, KJNodes), the combined-mask chain (`SolidMask` / `MaskComposite` / `ImageCrop`, core), `LoraLoaderModelOnly` (`catvton-flux-lora.safetensors`), `InpaintModelConditioning`, and the CatVTON automasker (`CatVTONAutoMasker` + its `cloth_type` widget + the SCHP/DensePose filenames `exp-schp-201908301523-atr.pth`, `densepose_rcnn_R_50_FPN_s1x.pkl`). The sandbox only validates the JSON parses + filenames resolve | In real mode run a try-on + a mask preview once and read `comfyui.log` + each recipe's node validation; where a node class / widget / filename differs from the blind-authored JSON, rename it in the recipe (and any filename in `config.COMFY_AUX_MODEL_FILES` / `comfy_driver._LOADER_FILENAME_FIELDS`) and re-run. The real CatVTON-Flux ComfyUI graph may fold the concat/crop/mask into a dedicated node pair — reconcile against it | Every try-on recipe node resolves against the installed CatVTON-Flux + KJNodes + core nodes (no "unknown node type" / missing-widget); the reconciled node/widget/filenames are committed back into `workflows/{tryon,tryon_mask}.json` | ⬜ pending |
+| DV-102 | 2.6 | The **clothes-designer flow** works end to end on the GPU: the "design a garment" sub-pane generates a garment via the Generate **T2I** recipe (`POST /generate`), then feeds it into try-on in one click; switching from the designer (fp8 base) to try-on (Fill base) swaps the base cleanly (one-product-at-a-time, no stacking) | In real mode: `python scripts\test_tryon.py designer` (or the UI: open "Design a garment", enter a prompt, Design, then "Use for try-on", add a person, submit) while watching `nvidia-smi` | A garment is generated (fp8 T2I) and then worn on the person (Fill + CatVTON LoRA); the meter shows `image_primary` unload before `image_inpaint` loads (never both), peak < 16GB | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -1695,3 +1701,58 @@ per case, mock-runnable here and real on the GPU box): it drives the real
 endpoints, polls each job, prints the base quant + whether the sequential path
 ran + peak VRAM (asserting < 16GB), and asserts the sequential peak is lighter
 than the stacked estimate and that the Q4_K_M fallback fired for `style-oom`.
+
+## Task 2.6 — Try-On (CatVTON-Flux on FLUX.1-Fill-dev)
+
+Rows **DV-097…DV-102**. Virtual try-on (`01_PROJECT_DESIGN.md` §4.2b "Virtual
+try-on"): **FLUX.1-Fill-dev fp8 + the CatVTON-Flux LoRA + mask/densepose prep**.
+The risk register prefers **CatVTON over IDM-VTON on 16GB** — CatVTON is a small
+LoRA on a base already in the bundle (`image_inpaint`, shared with Edit), while
+full IDM-VTON weights need ~40GB — so the meter shows only the ~11GB Fill base.
+
+CatVTON is an **inpainting** try-on: it regenerates the person's clothing region
+(the agnostic mask) conditioned on the garment, which is concatenated beside the
+person (`tryon.json`: Fill + `LoraLoaderModelOnly` + `ImageConcanate` +
+`SolidMask`/`MaskComposite` inpaint + `ImageCrop`). The **mask/densepose prep**
+(`tryon_prep.build_agnostic_mask`) is a contract with two implementations
+(`config.component_mode("tryon_mask")`): **real** runs the SCHP+DensePose
+`tryon_mask.json` recipe via the driver (loads no Fill base); **mock** builds a
+deterministic geometric clothing mask (pure Pillow) so the whole flow — the
+auto-mask preview, the manual mask-brush fallback (reusing the Task 2.4 canvas),
+and the Fill inpaint — runs end to end in the sandbox and is assertable in tests.
+The clothes-designer flow reuses the Generate T2I recipe (`POST /generate`) and
+feeds the garment into try-on in one click (no new recipe).
+
+**Verified in the sandbox (mock):** the routing + request/response shape, the
+mask/densepose prep contract (the geometric mask lines up with the person, covers
+the correct body band per category, and is binary), the auto/manual mask sources,
+the Model-Manager lazy-load / service-policy unload / one-product-at-a-time swap
+(try-on shares the `image_inpaint` Fill base with Edit; a generate→try-on submit
+unloads the fp8 base first), the 503-on-load-failure contract, the `/tryon/mask`
+preview loading NOTHING, the recipe JSONs parsing + validating (Fill + CatVTON
+LoRA present, no plain Flux base; the mask recipe loads no Flux base), and the
+per-run VRAM estimate (~11GB < 16GB). `tests/test_image_studio.py` +
+`tests/test_tryon_prep.py` cover all of this; `python scripts/demo_tryon.py`
+narrates it end to end (and writes the geometric agnostic mask + placeholder
+results to `scripts/_demo_out/tryon/`).
+
+**Deferred to Phase 8 (the GPU):** DV-097 try-on results are plausible on the
+2×2 matrix (real CatVTON render quality); DV-098 automatic masking works on real
+standing full/half-body photos (SCHP+DensePose, per category); DV-099 the manual
+mask-brush fallback regenerates exactly the painted region; DV-100 the *measured*
+peak VRAM < 16GB (Fill ~11GB + the small LoRA + the mask models); DV-101 the
+blind-authored `tryon.json` / `tryon_mask.json` node/widget/filenames resolve on
+the installed CatVTON-Flux + KJNodes + core nodes (`ImageConcanate`, `SolidMask`/
+`MaskComposite`/`ImageCrop`, `LoraLoaderModelOnly`, `InpaintModelConditioning`,
+`CatVTONAutoMasker` + `cloth_type` + the SCHP/DensePose files); DV-102 the
+clothes-designer flow end to end on the GPU (T2I garment → try-on, base swap
+clean).
+
+`python scripts/test_tryon.py {p1g1,p1g2,p2g1,p2g2,manual,mask,designer,all}` is
+the runnable manual test matrix (**2 people × 2 garments** + the manual-mask
+fallback + the auto-mask preview + the designer flow; one command per case,
+mock-runnable here and real on the GPU box): it drives the real endpoints, polls
+each job, prints the mask source + garment category + peak VRAM (asserting the
+Fill base is the only thing resident and peak < 16GB), and asserts the `/tryon/
+mask` preview loads nothing. Use `--person PATH` / `--garment PATH` for real
+photos.

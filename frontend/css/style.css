@@ -1901,3 +1901,154 @@ a {
   cursor: crosshair;
   touch-action: none;
 }
+
+/* ==========================================================================
+   Try-On (Task 2.6): the clothes-designer sub-pane, the auto-mask preview,
+   and the before/after comparison slider.
+   ========================================================================== */
+
+/* Clothes designer -- a collapsible sub-pane above the try-on form. */
+.studio-designer {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  margin-bottom: var(--gap);
+  padding: 0 12px;
+}
+
+.studio-designer > summary {
+  cursor: pointer;
+  padding: 10px 2px;
+  font-weight: 600;
+  color: var(--text);
+  list-style: none;
+}
+
+.studio-designer > summary::-webkit-details-marker {
+  display: none;
+}
+
+.studio-designer[open] > summary {
+  border-bottom: 1px solid var(--border);
+}
+
+.studio-designer-body {
+  padding: 12px 2px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Auto-mask preview -- the detected clothing mask shown before submit. */
+.studio-mask-preview {
+  margin-top: 10px;
+}
+
+.studio-mask-preview[hidden] {
+  display: none;
+}
+
+.studio-mask-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background:
+    repeating-conic-gradient(var(--bg-elevated) 0% 25%, transparent 0% 50%) 50% / 20px 20px;
+}
+
+/* Before/after slider -- drag to wipe between the original person and the
+   try-on result. The two images stack; the "before" layer is clipped by the
+   slider position, and a native range input drives the reveal. */
+.studio-beforeafter {
+  margin: 0 0 var(--gap);
+}
+
+.studio-beforeafter[hidden] {
+  display: none;
+}
+
+.ba-wrap {
+  position: relative;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  line-height: 0;
+  user-select: none;
+}
+
+.ba-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  -webkit-user-drag: none;
+}
+
+/* The "before" layer sits over the "after" and is clipped from the left. Its
+   width is pinned to the wrap's pixel width in JS (showBeforeAfter) so the
+   visible slice lines up 1:1 with the "after" underneath, at any container size. */
+.ba-clip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  width: 50%;
+  overflow: hidden;
+}
+
+.ba-clip .ba-before {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  width: auto;
+  max-width: none;
+}
+
+.ba-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+/* The range input overlays the whole comparison so the whole area is draggable;
+   its track/thumb are hidden -- the divider line is the visible handle. */
+.ba-slider {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: ew-resize;
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+
+.ba-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 44px;
+  height: 100%;
+}
+
+.ba-slider::-moz-range-thumb {
+  width: 44px;
+  height: 100%;
+  border: none;
+  background: transparent;
+}
+
+.studio-beforeafter figcaption {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}

@@ -52,6 +52,7 @@ import io
 import logging
 import random
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
@@ -60,7 +61,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from backend import comfy_driver, config, idle_policy, model_manager, session, vlm
-from backend.products.image_studio import jobs
+from backend.products.image_studio import jobs, tryon_prep
 
 log = logging.getLogger("offline_ai.image_studio")
 
@@ -90,6 +91,13 @@ EDIT_FEATURE = "edit"
 # Flux GGUF Q5_K_S control base (`image_control`) and keeps it warm for iterative
 # work until the user leaves Image Studio / the ~5-min idle window expires.
 CONTROL_FEATURE = "control"
+
+# Idle-policy feature name for the Try-On mode (Task 2.6). Service-style like the
+# others: each try-on submit lazy-loads the FLUX.1-Fill-dev fp8 base
+# (`image_inpaint`, shared with Edit -- the CatVTON LoRA attaches inside the
+# workflow) and keeps it warm for iterative try-ons until the user leaves Image
+# Studio / the ~5-min idle window expires.
+TRYON_FEATURE = "tryon"
 
 
 def _job_key(job_id: str) -> str:
@@ -1746,23 +1754,319 @@ def style(payload: StyleRequest) -> JobResponse:
 
 
 # ===========================================================================
-# Try-On (Task 2.6 wires CatVTON-Flux on FLUX.1-Fill)
+# Try-On -- CatVTON-Flux on FLUX.1-Fill-dev  (Task 2.6, REAL ComfyUI path)
 # ===========================================================================
+# Virtual try-on (`01_PROJECT_DESIGN.md` §4.2 "Try-On", §4.2b "Virtual try-on"):
+# person photo + garment image -> the garment worn, via the **CatVTON-Flux LoRA**
+# on the **FLUX.1-Fill-dev fp8** base (`image_inpaint`, shared with Edit). The
+# risk-register note prefers CatVTON over IDM-VTON on 16GB precisely because it is
+# a small LoRA on a base already in the bundle (full IDM-VTON weights need ~40GB),
+# so the meter shows the ~11GB Fill base and nothing more -- <16GB throughout.
+#
+# CatVTON is an *inpainting* try-on: it regenerates the person's clothing region
+# (the "agnostic mask") conditioned on the garment, which is concatenated beside
+# the person so the model can copy its texture (workflows/tryon.json). Two mask
+# sources (design: "automatic first, with a manual mask-brush fallback"):
+#   * automatic -- `tryon_prep.build_agnostic_mask` detects the clothing region by
+#     garment category (mask/densepose-style prep; real via the SCHP+DensePose
+#     `tryon_mask.json` recipe, mock via a geometric mask -- see tryon_prep.py);
+#   * manual    -- the painted mask from the Task 2.4 canvas, passed as `mask`.
+# The clothes-designer flow (§4.2) is a frontend orchestration: the "design a
+# garment" sub-pane generates a garment via the Generate T2I recipe (POST
+# /generate) and feeds the result into the garment slot in one click -- no new
+# endpoint, it reuses the proven Generate plumbing.
+
+
+@dataclass
+class _TryOnPlan:
+    """One try-on submission's validated plan: the working resolution, the
+    injected recipe params, the input image paths, the resolved garment category,
+    and the manual mask path (None -> auto-detect the clothing region)."""
+
+    category: str
+    prompt: str
+    person_path: Path
+    garment_path: Path
+    manual_mask_path: Optional[Path]
+    width: int
+    height: int
+    params: Dict[str, dict]
+
+
+def _touch_tryon_idle() -> None:
+    """Re-touch the Try-On service idle window (mirrors `_touch_edit_idle`) so a
+    slow mask-prep + Fill inpaint can't have the ~5-min window expire mid-job."""
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=TRYON_FEATURE)
+
+
+def _tryon_working_size(size: Tuple[int, int]) -> Tuple[int, int]:
+    """The PERSON canvas resolution the try-on runs at: `size` scaled to fit
+    `IMAGE_STUDIO_TRYON_MAX_EDGE`, each edge floored to a multiple of 16. Kept
+    conservative because CatVTON concatenates the garment beside the person, so
+    the combined canvas is ~2x wide -- this keeps the doubled canvas within 16GB
+    on the Fill base."""
+    width, height = size
+    if width <= 0 or height <= 0:
+        edge = _round_down_16(config.IMAGE_STUDIO_TRYON_MAX_EDGE)
+        return edge, edge
+    max_edge = config.IMAGE_STUDIO_TRYON_MAX_EDGE
+    scale = min(1.0, max_edge / max(width, height))
+    return _round_down_16(width * scale), _round_down_16(height * scale)
+
+
+def _build_tryon_plan(
+    person_path: Path,
+    garment_path: Path,
+    manual_mask_path: Optional[Path],
+    category: str,
+    prompt: str,
+    person_size: Tuple[int, int],
+) -> _TryOnPlan:
+    """Map a try-on request onto the CatVTON-Flux recipe's injection targets.
+    Person, garment, and mask are all resized to the same working resolution so
+    they stay pixel-aligned in the concat; the combined zero-mask canvas is twice
+    the working width (person half + garment half), and the terminal crop pulls
+    the person half back out at the working resolution."""
+    width, height = _tryon_working_size(person_size)
+    params: Dict[str, dict] = {
+        "title:Positive Prompt": {"text": prompt},
+        "title:Flux Guidance": {"guidance": config.IMAGE_STUDIO_TRYON_GUIDANCE},
+        "title:Sampler": {
+            "seed": _edit_seed(),
+            "steps": config.IMAGE_STUDIO_TRYON_STEPS,
+            "denoise": config.IMAGE_STUDIO_TRYON_DENOISE,
+        },
+        "title:Apply CatVTON LoRA": {
+            "lora_name": config.IMAGE_STUDIO_TRYON_LORA,
+            "strength_model": config.IMAGE_STUDIO_TRYON_LORA_STRENGTH,
+        },
+        "title:Resize Person": {"width": width, "height": height},
+        "title:Resize Garment": {"width": width, "height": height},
+        "title:Resize Mask": {"width": width, "height": height},
+        "title:Combined Zero Mask": {"width": width * 2, "height": height},
+        "title:Crop Person": {"width": width, "height": height},
+    }
+    return _TryOnPlan(
+        category=category,
+        prompt=prompt,
+        person_path=person_path,
+        garment_path=garment_path,
+        manual_mask_path=manual_mask_path,
+        width=width,
+        height=height,
+        params=params,
+    )
+
+
+def _run_tryon_job(job: jobs.ImageJob, plan: _TryOnPlan) -> None:
+    """Background worker: (1) resolve the agnostic mask -- the painted manual mask
+    if supplied, else auto-detect the clothing region via `tryon_prep`; (2) run
+    the CatVTON-Flux masked inpaint (`tryon.json`: FLUX.1-Fill-dev fp8 + the
+    CatVTON LoRA, garment concatenated beside the person). Peak VRAM (the Model
+    Manager estimate) is logged for the Task-2.6 "<16GB" evidence."""
+    manager = model_manager.get_manager()
+    save_dir = _edit_results_dir(job.id)
+    est = manager.estimated_vram_gb()
+    log.info("tryon job %s: FLUX.1-Fill-dev fp8 + CatVTON LoRA, category=%s, "
+             "mask=%s, est peak VRAM %.2fGB", job.id, plan.category,
+             "manual" if plan.manual_mask_path else "auto", est)
+    job.update_meta(est_vram_gb=est)
+
+    def on_progress(event: comfy_driver.ProgressEvent) -> None:
+        _apply_comfy_progress(job, event)
+        _touch_tryon_idle()
+
+    # -- Step 1: the agnostic mask (clothing region to regenerate) --------------
+    try:
+        if plan.manual_mask_path is not None:
+            job.update(phase="Using the painted mask…")
+            mask_path = plan.manual_mask_path  # already uniquely named via save_upload
+            mask_source = "manual"
+        else:
+            job.update(phase="Detecting the clothing region…")
+            auto_mask = tryon_prep.build_agnostic_mask(
+                plan.person_path, category=plan.category, out_dir=save_dir,
+                on_progress=on_progress,
+            )
+            # Give the auto mask a UNIQUE upload basename. ComfyUI's input/ dir is
+            # flat and keyed on filename (upload_image overwrites by name), so the
+            # helper's fixed "auto_mask.png" could let a concurrent try-on clobber
+            # this job's mask in ComfyUI. save_upload auto-suffixes to a unique name,
+            # exactly like the person/garment inputs, so each job's mask is distinct.
+            mask_path = session.get_store().save_upload(
+                PRODUCT_ID, "tryon_auto_mask.png", auto_mask.read_bytes()
+            )
+            mask_source = "auto"
+            # Real mode: the SCHP/DensePose parsing models are cached in ComfyUI's
+            # VRAM after the mask recipe. Free them before the Fill inpaint so they
+            # don't co-reside with the ~11GB Fill base at peak (mirrors the
+            # style-transfer sequential passes, §4.3). No-op / nothing loaded in mock.
+            if config.component_mode("comfy") == "real":
+                try:
+                    comfy_driver.get_client().free_memory()
+                except Exception:  # noqa: BLE001 -- best-effort; the inpaint proceeds
+                    log.debug("free_memory after mask prep failed (continuing)", exc_info=True)
+    except comfy_driver.ComfyError as exc:
+        log.warning("tryon job %s: mask prep failed: %s", job.id, exc)
+        job.fail(f"clothing-region detection failed: {exc}")
+        return
+    job.update_meta(mask_source=mask_source, category=plan.category)
+    _touch_tryon_idle()
+
+    # -- Step 2: the CatVTON-Flux masked inpaint --------------------------------
+    try:
+        images = comfy_driver.run_workflow(
+            WORKFLOWS_DIR / "tryon.json",
+            plan.params,
+            input_images={
+                "title:Person Image": plan.person_path,
+                "title:Garment Image": plan.garment_path,
+                "title:Mask Image": mask_path,
+            },
+            on_progress=on_progress,
+            save_dir=save_dir,
+            workflow_name="tryon",
+        )
+    except comfy_driver.ComfyError as exc:
+        log.warning("tryon job %s failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+
+    results = [_comfy_image_to_result(img, i) for i, img in enumerate(images)]
+    job.update_meta(est_vram_gb=manager.estimated_vram_gb(), base="FLUX.1-Fill-dev fp8 + CatVTON LoRA")
+    job.complete(
+        results,
+        phase=f"Done — {len(results)} try-on result{'s' if len(results) != 1 else ''}",
+    )
+    log.info("tryon job %s: %d image(s) via FLUX.1-Fill + CatVTON LoRA (mask=%s), "
+             "est peak VRAM %.2fGB", job.id, len(results), mask_source,
+             manager.estimated_vram_gb())
 
 
 class TryOnRequest(BaseModel):
+    """`01_PROJECT_DESIGN.md` §4.2b "Virtual try-on". `person_image` +
+    `garment_image` are base64 data URLs. `category` picks which body region the
+    agnostic mask covers (`upper` / `lower` / `overall`). `mask` (optional) is the
+    painted mask-brush PNG from the Task 2.4 canvas -- when present it is used
+    directly (the manual fallback); when absent the clothing region is
+    auto-detected. `prompt` (optional) overrides the category's fill caption."""
+
     person_image: str
     garment_image: str
+    category: str = config.IMAGE_STUDIO_TRYON_DEFAULT_CATEGORY
+    mask: Optional[str] = None
+    prompt: Optional[str] = None
 
 
 @router.post("/tryon", response_model=JobResponse)
 def tryon(payload: TryOnRequest) -> JobResponse:
-    _, _, person_size = _decode_uploaded_image(payload.person_image, field="person_image")
-    _decode_uploaded_image(payload.garment_image, field="garment_image")
-    job = _start_job(
-        "tryon", {}, runner=lambda j: _run_render_job(j, batch=1, size=_clamp_size(person_size))
+    """Virtual try-on on FLUX.1-Fill-dev fp8 + the CatVTON-Flux LoRA. Loads the
+    Fill base through the Model Manager (service policy), builds the agnostic mask
+    (auto, or the painted manual mask), and runs the CatVTON masked inpaint via
+    the driver. Returns a pollable job."""
+    person_data, person_mime, person_size = _decode_uploaded_image(
+        payload.person_image, field="person_image"
     )
+    garment_data, garment_mime, _garment_size = _decode_uploaded_image(
+        payload.garment_image, field="garment_image"
+    )
+    try:
+        category = tryon_prep.resolve_category(payload.category)
+    except tryon_prep.TryOnCategoryError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    person_path = _persist_edit_input(person_data, person_mime, "tryon_person")
+    garment_path = _persist_edit_input(garment_data, garment_mime, "tryon_garment")
+    manual_mask_path: Optional[Path] = None
+    if payload.mask and payload.mask.strip():
+        mask_data, mask_mime, _mask_size = _decode_uploaded_image(payload.mask, field="mask")
+        manual_mask_path = _persist_edit_input(mask_data, mask_mime, "tryon_mask")
+
+    prompt = (payload.prompt or "").strip() or tryon_prep.garment_prompt(category)
+    plan = _build_tryon_plan(
+        person_path, garment_path, manual_mask_path, category, prompt, person_size
+    )
+
+    # Service policy: register the Try-On feature, touch its idle window, and
+    # lazy-load EXACTLY the Fill base -- unloading any warm fp8/Q5_K_S base from
+    # Generate/Edit/Control first, so the meter shows only the try-on footprint.
+    # A real load failure surfaces as a clean 503 before the job starts.
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, TRYON_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=TRYON_FEATURE)
+    manager = model_manager.get_manager()
+    try:
+        _acquire_edit_models(manager, [config.IMAGE_STUDIO_TRYON_KEY])
+    except comfy_driver.ComfyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    job = jobs.new_job(
+        "tryon", product_id=PRODUCT_ID,
+        meta={
+            "sub_mode": "tryon", "category": category,
+            "mask_source": "manual" if manual_mask_path else "auto",
+            "prompt": prompt, "base": "FLUX.1-Fill-dev fp8 + CatVTON LoRA",
+            "model_keys": [config.IMAGE_STUDIO_TRYON_KEY],
+        },
+    )
+    job.mark_running(phase="Loading FLUX.1-Fill + CatVTON LoRA…")
+    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
+    jobs.run_in_thread(job, lambda: _run_tryon_job(job, plan))
+    log.info("image_studio: started 'tryon' job %s (category=%s, mask=%s)",
+             job.id, category, "manual" if manual_mask_path else "auto")
     return _to_response(job)
+
+
+class TryOnMaskRequest(BaseModel):
+    person_image: str
+    category: str = config.IMAGE_STUDIO_TRYON_DEFAULT_CATEGORY
+
+
+class TryOnMaskResponse(BaseModel):
+    mask: str
+    width: int
+    height: int
+    category: str
+
+
+@router.post("/tryon/mask", response_model=TryOnMaskResponse)
+def tryon_mask(payload: TryOnMaskRequest) -> TryOnMaskResponse:
+    """Auto-detect the clothing region on the person photo and return the agnostic
+    mask (white = the region try-on regenerates) so the frontend can show it and
+    let the user accept it or switch to the manual mask-brush fallback. Loads NO
+    Fill base -- only the small mask/densepose prep (mock: pure Pillow; real: the
+    SCHP+DensePose recipe) -- so previewing a mask never pulls the 11GB base."""
+    person_data, person_mime, person_size = _decode_uploaded_image(
+        payload.person_image, field="person_image"
+    )
+    try:
+        category = tryon_prep.resolve_category(payload.category)
+    except tryon_prep.TryOnCategoryError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    person_path = _persist_edit_input(person_data, person_mime, "tryon_person")
+    # A unique per-request dir so concurrent previews never read back each other's
+    # mask (the helper writes a fixed basename; the dir keeps them distinct).
+    out_dir = session.get_store().temp_dir(PRODUCT_ID) / "results" / f"mask_preview_{uuid.uuid4().hex[:8]}"
+    try:
+        mask_path = tryon_prep.build_agnostic_mask(
+            person_path, category=category, out_dir=out_dir
+        )
+    except comfy_driver.ComfyError as exc:
+        # Real mode: the SCHP/DensePose recipe needs the ComfyUI engine running
+        # (started when a try-on job runs). Surface as a readable 503.
+        raise HTTPException(
+            status_code=503,
+            detail=f"automatic masking is unavailable ({exc}); submit a try-on to "
+            f"start the engine, or paint a mask manually",
+        ) from exc
+
+    return TryOnMaskResponse(
+        mask=vlm.image_bytes_to_data_url(mask_path.read_bytes(), "image/png"),
+        width=person_size[0],
+        height=person_size[1],
+        category=category,
+    )
 
 
 # ===========================================================================

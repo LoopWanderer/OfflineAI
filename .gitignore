@@ -24,6 +24,9 @@ session_tmp/
 backend/knowledge_base/store/*
 !backend/knowledge_base/store/README.md
 
+# --- Demo output (mock-mode demos write sample images here) -------------
+scripts/_demo_out/
+
 # --- Python housekeeping ------------------------------------------------
 __pycache__/
 *.pyc

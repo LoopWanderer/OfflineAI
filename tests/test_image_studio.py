@@ -692,19 +692,31 @@ def test_outpaint_pads_grow_the_requested_side():
 
 
 # ---------------------------------------------------------------------------
-# Try-On (Task 2.6 wires CatVTON-Flux)
+# Try-On (Task 2.6 wires CatVTON-Flux on FLUX.1-Fill-dev)
 # ---------------------------------------------------------------------------
 
 
-def test_tryon_round_trips(studio_env):
+def test_tryon_round_trips_and_loads_the_fill_base(studio_env):
+    # Try-On runs on the FLUX.1-Fill-dev fp8 base (image_inpaint, shared with
+    # Edit) + the CatVTON LoRA (attached inside the workflow, not its own MM row);
+    # the meter shows only the Fill footprint -- <16GB (Task-2.6 "Done when").
     response = client.post(
         "/api/image_studio/tryon",
-        json={"person_image": _png_data_url(), "garment_image": _png_data_url()},
+        json={"person_image": _png_data_url(64, 96), "garment_image": _png_data_url(48, 48)},
     )
-    job = _poll_to_terminal(response.json()["id"])
+    assert response.status_code == 200
+    body = response.json()
+    assert body["mode"] == "tryon"
+    job = _poll_to_terminal(body["id"])
     assert job["status"] == "complete"
-    assert job["mode"] == "tryon"
-    _assert_nothing_loaded()
+    assert len(job["images"]) == 1
+    assert job["images"][0]["mime"] == "image/png"
+    assert job["meta"]["category"] == "upper"  # the default
+    assert job["meta"]["mask_source"] == "auto"  # no manual mask -> auto-detect
+    assert job["meta"]["base"] == "FLUX.1-Fill-dev fp8 + CatVTON LoRA"
+    assert _loaded_models() == ["image_inpaint"]
+    assert 0 < _est_vram() < 16
+    assert job["meta"]["est_vram_gb"] < 16
 
 
 def test_tryon_requires_both_images(studio_env):
@@ -712,6 +724,266 @@ def test_tryon_requires_both_images(studio_env):
         "/api/image_studio/tryon", json={"person_image": _png_data_url()}
     )
     assert response.status_code == 422
+
+
+def test_tryon_rejects_an_undecodable_garment(studio_env):
+    response = client.post(
+        "/api/image_studio/tryon",
+        json={"person_image": _png_data_url(), "garment_image": "data:image/png;base64,##"},
+    )
+    assert response.status_code == 422
+    _assert_nothing_loaded()
+
+
+def test_tryon_honours_the_garment_category(studio_env):
+    response = client.post(
+        "/api/image_studio/tryon",
+        json={
+            "person_image": _png_data_url(64, 96), "garment_image": _png_data_url(),
+            "category": "lower",
+        },
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    assert job["meta"]["category"] == "lower"
+
+
+def test_tryon_rejects_an_unknown_category(studio_env):
+    response = client.post(
+        "/api/image_studio/tryon",
+        json={
+            "person_image": _png_data_url(), "garment_image": _png_data_url(),
+            "category": "hat",
+        },
+    )
+    assert response.status_code == 422
+    _assert_nothing_loaded()
+
+
+def test_tryon_uses_a_supplied_manual_mask(studio_env):
+    # The manual fallback: a painted mask (from the Task 2.4 canvas) is used
+    # directly instead of auto-detecting the clothing region.
+    response = client.post(
+        "/api/image_studio/tryon",
+        json={
+            "person_image": _png_data_url(64, 96), "garment_image": _png_data_url(),
+            "mask": _png_data_url(64, 96, "white"),
+        },
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    assert job["meta"]["mask_source"] == "manual"
+    assert _loaded_models() == ["image_inpaint"]
+
+
+def test_tryon_reuses_the_fill_base_shared_with_edit(studio_env):
+    # Try-on and inpaint share the FLUX.1-Fill-dev base (image_inpaint): an
+    # inpaint then a try-on keep exactly that one base resident, never stacking.
+    inpaint = client.post(
+        "/api/image_studio/inpaint",
+        json={"image": _png_data_url(96, 96), "mask": _png_data_url(96, 96, "white")},
+    )
+    _poll_to_terminal(inpaint.json()["id"])
+    assert _loaded_models() == ["image_inpaint"]
+    tryon = client.post(
+        "/api/image_studio/tryon",
+        json={"person_image": _png_data_url(64, 96), "garment_image": _png_data_url()},
+    )
+    _poll_to_terminal(tryon.json()["id"])
+    assert _loaded_models() == ["image_inpaint"]
+    assert _est_vram() < 16
+
+
+def test_switching_from_generate_to_tryon_swaps_the_base(studio_env):
+    # Generate leaves the fp8 base (image_primary) warm; a try-on submit must
+    # UNLOAD it and load the Fill base (image_inpaint) -- never stack the two.
+    gen = client.post("/api/image_studio/generate", json={"prompt": "a lighthouse"})
+    _poll_to_terminal(gen.json()["id"])
+    assert _loaded_models() == ["image_primary"]
+    tryon = client.post(
+        "/api/image_studio/tryon",
+        json={"person_image": _png_data_url(64, 96), "garment_image": _png_data_url()},
+    )
+    _poll_to_terminal(tryon.json()["id"])
+    assert _loaded_models() == ["image_inpaint"]  # fp8 gone, Fill resident
+    assert _est_vram() < 16
+
+
+def test_leaving_the_product_unloads_the_tryon_base(studio_env):
+    response = client.post(
+        "/api/image_studio/tryon",
+        json={"person_image": _png_data_url(64, 96), "garment_image": _png_data_url()},
+    )
+    _poll_to_terminal(response.json()["id"])
+    assert _loaded_models() == ["image_inpaint"]
+    wipe = client.post("/api/session/wipe", json={"product_id": "image_studio"})
+    assert wipe.status_code == 200
+    _assert_nothing_loaded()
+
+
+def test_release_vram_frees_the_tryon_base(studio_env):
+    client.post(
+        "/api/image_studio/tryon",
+        json={"person_image": _png_data_url(64, 96), "garment_image": _png_data_url()},
+    )
+    assert _loaded_models() == ["image_inpaint"]
+    assert client.post("/api/vram/release").status_code == 200
+    _assert_nothing_loaded()
+
+
+def test_tryon_returns_503_when_the_base_fails_to_load(studio_env, monkeypatch):
+    from backend import comfy_driver as cd
+
+    manager = model_manager.get_manager()
+
+    def boom(*_args, **_kwargs):
+        raise cd.ComfyFilesMissingError("ComfyUI portable missing")
+
+    monkeypatch.setattr(manager, "acquire", boom)
+    response = client.post(
+        "/api/image_studio/tryon",
+        json={"person_image": _png_data_url(), "garment_image": _png_data_url()},
+    )
+    assert response.status_code == 503
+    assert "ComfyUI portable missing" in response.json()["detail"]
+    _assert_nothing_loaded()
+
+
+# -- the automatic mask preview (POST /tryon/mask) --------------------------
+
+
+def test_tryon_mask_preview_returns_a_binary_mask_and_loads_nothing(studio_env):
+    # The auto mask preview (design: "automatic first"): returns the agnostic
+    # mask so the UI can show it -- and, crucially, loads NO Fill base (previewing
+    # a mask never pulls the 11GB base; in mock it is a pure-Pillow geometric mask).
+    response = client.post(
+        "/api/image_studio/tryon/mask",
+        json={"person_image": _png_data_url(80, 120), "category": "upper"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["category"] == "upper"
+    assert (body["width"], body["height"]) == (80, 120)
+    assert _decode_png_size(body["mask"]) == (80, 120)  # mask lines up with the person
+    # The mask is a real black/white agnostic mask: some clothing pixels white.
+    data = base64.b64decode(body["mask"].split(",", 1)[1])
+    with Image.open(io.BytesIO(data)) as img:
+        greyscale = img.convert("L")
+        white = sum(1 for px in greyscale.tobytes() if px > 200)
+    total = 80 * 120
+    assert 0 < white < total  # neither empty nor the whole image
+    _assert_nothing_loaded()
+
+
+def test_tryon_mask_preview_rejects_an_unknown_category(studio_env):
+    response = client.post(
+        "/api/image_studio/tryon/mask",
+        json={"person_image": _png_data_url(), "category": "shoes"},
+    )
+    assert response.status_code == 422
+
+
+def test_tryon_mask_bands_differ_by_category(studio_env):
+    # upper vs lower cover different vertical regions of the person -> different masks.
+    def white_rows(category):
+        body = client.post(
+            "/api/image_studio/tryon/mask",
+            json={"person_image": _png_data_url(60, 200), "category": category},
+        ).json()
+        data = base64.b64decode(body["mask"].split(",", 1)[1])
+        with Image.open(io.BytesIO(data)) as img:
+            grey = img.convert("L")
+            pixels = list(grey.tobytes())
+        rows = [y for y in range(200) if any(pixels[y * 60 + x] > 200 for x in range(60))]
+        return rows
+
+    upper = white_rows("upper")
+    lower = white_rows("lower")
+    assert upper and lower
+    # the upper band sits higher on the body than the lower band
+    assert (sum(upper) / len(upper)) < (sum(lower) / len(lower))
+
+
+# -- recipe structure (pure-Python; no round-trip, no Model Manager) ---------
+
+
+def test_tryon_recipe_uses_the_fill_base_and_the_catvton_lora():
+    from backend import comfy_driver as cd
+
+    workflow = cd.load_workflow(service.WORKFLOWS_DIR / "tryon.json")
+    cd.validate_workflow(workflow, strict_models=True)
+    files = {r.filename for r in cd.collect_model_references(workflow)}
+    assert "flux1-fill-dev-fp8.safetensors" in files
+    assert "catvton-flux-lora.safetensors" in files
+    # It must NOT pull the plain Flux.1-dev base (try-on is a Fill task).
+    assert "flux1-dev-fp8.safetensors" not in files
+    # The CatVTON LoRA is applied via a LoraLoaderModelOnly node.
+    assert any(n.get("class_type") == "LoraLoaderModelOnly" for n in workflow.values())
+
+
+def test_tryon_mask_recipe_parses_validates_and_loads_no_flux_base():
+    from backend import comfy_driver as cd
+
+    workflow = cd.load_workflow(service.WORKFLOWS_DIR / "tryon_mask.json")
+    cd.validate_workflow(workflow, strict_models=True)
+    files = {r.filename for r in cd.collect_model_references(workflow)}
+    # The automasker is base-independent: SCHP + DensePose, never a Flux base.
+    assert not any("flux1-" in f for f in files), files
+    cd.resolve_node(workflow, "title:Cloth Type")
+    cd.resolve_node(workflow, "title:Person Image")
+
+
+def test_tryon_plan_injects_into_real_nodes():
+    from pathlib import Path
+
+    from backend import comfy_driver as cd
+
+    fake = Path("person.png")
+    plan = service._build_tryon_plan(fake, fake, None, "upper", "a person wearing it", (600, 900))
+    workflow = cd.load_workflow(service.WORKFLOWS_DIR / "tryon.json")
+    injected = cd.inject_params(workflow, plan.params)
+    for selector in ("title:Person Image", "title:Garment Image", "title:Mask Image"):
+        cd.resolve_node(injected, selector)
+    cd.validate_workflow(injected, strict_models=True)
+    # The combined zero-mask canvas is twice the person working width (the concat).
+    assert injected[cd.resolve_node(injected, "title:Combined Zero Mask")]["inputs"]["width"] == plan.width * 2
+
+
+def test_tryon_working_size_rounds_to_16_within_the_max_edge():
+    width, height = service._tryon_working_size((4000, 6000))
+    assert max(width, height) <= config.IMAGE_STUDIO_TRYON_MAX_EDGE
+    assert width % 16 == 0 and height % 16 == 0
+    assert abs((width / height) - (4000 / 6000)) < 0.05
+
+
+# -- pane + JS ---------------------------------------------------------------
+
+
+def test_tryon_pane_has_designer_category_mask_modes_and_beforeafter():
+    text = client.get("/pages/image_studio.html").text
+    for needle in (
+        'id="tryon-designer"', 'id="tryon-design-prompt"', 'id="tryon-design-submit"',
+        'id="tryon-category"', 'id="tryon-mask-mode"', 'data-value="manual"',
+        'id="tryon-mask-preview-btn"', 'id="tryon-mask-stage"',
+        'id="tryon-beforeafter"', 'id="tryon-ba-slider"',
+    ):
+        assert needle in text, needle
+    # The category selector offers all three garment types.
+    for cat in config.IMAGE_STUDIO_TRYON_CATEGORIES:
+        assert f'value="{cat}"' in text, cat
+    # Try-On is ACTIVE (no "coming soon" badge) -- still exactly the three deferred modes.
+    assert text.count("studio-mode-badge") == 3
+    assert "cdn." not in text.lower()
+    assert "http://" not in text and "https://" not in text
+
+
+def test_tryon_js_wires_the_designer_mask_preview_and_beforeafter():
+    js = client.get("/js/image_studio.js").text
+    for needle in (
+        "function wireTryOn", "function wireTryOnDesigner", "function showBeforeAfter",
+        "/api/image_studio/tryon/mask",
+    ):
+        assert needle in js, needle
 
 
 # ---------------------------------------------------------------------------
@@ -837,18 +1109,15 @@ def test_session_wipe_drops_a_completed_job(studio_env):
 
 # ---------------------------------------------------------------------------
 # Sweep: every STILL-STUB mode endpoint leaves the Model Manager / VRAM meter
-# untouched (Generate is real as of Task 2.3; Edit as of Task 2.4 -- both load
-# through the Model Manager and are covered by their own tests above; Tasks
-# 2.6-2.9 move each remaining mode off this list as they wire real recipes).
+# untouched (Generate is real as of Task 2.3; Edit as of Task 2.4; sketch/style
+# as of Task 2.5; Try-On as of Task 2.6 -- all load through the Model Manager
+# and are covered by their own tests above; Tasks 2.7-2.9 move each remaining
+# mode off this list as they wire real recipes).
 # ---------------------------------------------------------------------------
 
 
 def test_every_stub_mode_endpoint_leaves_vram_and_model_manager_at_baseline(studio_env):
     calls = [
-        (
-            "/api/image_studio/tryon",
-            {"person_image": _png_data_url(), "garment_image": _png_data_url()},
-        ),
         ("/api/image_studio/subject/infer", {"prompt": "x"}),
         (
             "/api/image_studio/faceswap",

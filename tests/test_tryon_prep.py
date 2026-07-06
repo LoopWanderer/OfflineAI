@@ -1,0 +1,141 @@
+"""Tests for the Try-On mask/densepose prep helper (Task 2.6).
+
+`backend/products/image_studio/tryon_prep.py` -- the CatVTON-Flux agnostic-mask
+builder. The MOCK path (a deterministic geometric clothing mask) runs for real
+in the sandbox and is the try-on flow's mask source here; the REAL path (the
+SCHP+DensePose `tryon_mask.json` recipe via the ComfyUI driver) is dispatched to
+only when `component_mode("tryon_mask") == "real"` -- exercised here by
+monkeypatching the driver so the dispatch, injection, and save logic are covered
+without a GPU (the real recipe first runs in Phase 8).
+"""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from backend import comfy_driver, config
+from backend.products.image_studio import tryon_prep
+
+
+def _write_person(path: Path, width: int = 100, height: int = 200) -> Path:
+    Image.new("RGB", (width, height), "grey").save(path, format="PNG")
+    return path
+
+
+def _mask_size_and_white(path: Path):
+    with Image.open(path) as img:
+        grey = img.convert("L")
+        size = grey.size
+        pixels = list(grey.tobytes())
+    white = sum(1 for px in pixels if px > 200)
+    return size, white, len(pixels)
+
+
+# ---------------------------------------------------------------------------
+# Category / prompt helpers
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_category_defaults_and_normalises():
+    assert tryon_prep.resolve_category(None) == config.IMAGE_STUDIO_TRYON_DEFAULT_CATEGORY
+    assert tryon_prep.resolve_category("") == config.IMAGE_STUDIO_TRYON_DEFAULT_CATEGORY
+    assert tryon_prep.resolve_category("UPPER") == "upper"
+    assert tryon_prep.resolve_category(" lower ") == "lower"
+
+
+def test_resolve_category_rejects_unknown():
+    with pytest.raises(tryon_prep.TryOnCategoryError):
+        tryon_prep.resolve_category("hat")
+
+
+def test_categories_are_the_configured_set():
+    assert set(tryon_prep.categories()) == set(config.IMAGE_STUDIO_TRYON_CATEGORIES)
+
+
+def test_garment_prompt_and_cloth_type_track_the_category():
+    assert "upper-body garment" in tryon_prep.garment_prompt("upper")
+    assert "outfit" in tryon_prep.garment_prompt("overall")
+    assert tryon_prep.cloth_type("lower") == "lower"
+
+
+# ---------------------------------------------------------------------------
+# The MOCK geometric agnostic mask (the sandbox path)
+# ---------------------------------------------------------------------------
+
+
+def test_geometric_mask_matches_person_size_and_is_binary(tmp_path):
+    person = _write_person(tmp_path / "person.png", 100, 200)
+    mask = tryon_prep.build_agnostic_mask(person, category="upper", out_dir=tmp_path / "out")
+    (size, white, total) = _mask_size_and_white(mask)
+    assert size == (100, 200)  # lines up 1:1 with the person photo
+    assert 0 < white < total   # a real clothing region, neither empty nor full
+    # Binary: every pixel is (near) black or white, nothing in between.
+    with Image.open(mask) as img:
+        vals = set(img.convert("L").tobytes())
+    assert all(v <= 8 or v >= 247 for v in vals), sorted(vals)[:8]
+
+
+def test_geometric_mask_band_moves_down_for_lower_body(tmp_path):
+    person = _write_person(tmp_path / "person.png", 80, 240)
+
+    def centroid_row(category):
+        mask = tryon_prep.build_agnostic_mask(
+            person, category=category, out_dir=tmp_path / category
+        )
+        with Image.open(mask) as img:
+            pixels = list(img.convert("L").tobytes())
+        rows = [y for y in range(240) for x in range(80) if pixels[y * 80 + x] > 200]
+        return sum(rows) / len(rows)
+
+    assert centroid_row("upper") < centroid_row("overall") <= centroid_row("lower")
+
+
+def test_build_agnostic_mask_creates_the_out_dir(tmp_path):
+    person = _write_person(tmp_path / "person.png")
+    out = tmp_path / "nested" / "mask_dir"
+    mask = tryon_prep.build_agnostic_mask(person, category="upper", out_dir=out)
+    assert mask.is_file()
+    assert mask.parent == out
+
+
+# ---------------------------------------------------------------------------
+# The REAL dispatch (SCHP+DensePose recipe via the driver) -- monkeypatched
+# ---------------------------------------------------------------------------
+
+
+def test_real_path_runs_the_mask_recipe_with_the_cloth_type(tmp_path, monkeypatch):
+    monkeypatch.setitem(config.COMPONENT_MODE, "tryon_mask", "real")
+    person = _write_person(tmp_path / "person.png")
+
+    captured = {}
+    buf = io.BytesIO()
+    Image.new("L", (100, 200), 255).save(buf, format="PNG")
+    fake_png = buf.getvalue()
+
+    def fake_run_workflow(workflow, params=None, *, input_images=None, **kwargs):
+        captured["workflow"] = workflow
+        captured["params"] = params
+        captured["input_images"] = input_images
+        return [comfy_driver.ComfyImage(filename="auto_mask.png", data=fake_png)]
+
+    monkeypatch.setattr(tryon_prep.comfy_driver, "run_workflow", fake_run_workflow)
+    mask = tryon_prep.build_agnostic_mask(person, category="lower", out_dir=tmp_path / "out")
+
+    assert mask.is_file()
+    assert mask.read_bytes() == fake_png
+    # It ran the tryon_mask recipe, injected the cloth_type, and uploaded the person.
+    assert Path(captured["workflow"]).name == "tryon_mask.json"
+    assert captured["params"]["title:Cloth Type"]["cloth_type"] == "lower"
+    assert "title:Person Image" in captured["input_images"]
+
+
+def test_real_path_raises_when_the_recipe_returns_no_mask(tmp_path, monkeypatch):
+    monkeypatch.setitem(config.COMPONENT_MODE, "tryon_mask", "real")
+    person = _write_person(tmp_path / "person.png")
+    monkeypatch.setattr(tryon_prep.comfy_driver, "run_workflow", lambda *a, **k: [])
+    with pytest.raises(comfy_driver.ComfyError):
+        tryon_prep.build_agnostic_mask(person, category="upper", out_dir=tmp_path / "out")
