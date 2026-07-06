@@ -1024,3 +1024,379 @@ def test_fp8_and_q5ks_recipe_pairs_differ_only_in_loader_and_save_prefix():
                 assert a_inputs == b_inputs and a.get("_meta") == b.get("_meta"), (base, node_id)
             else:
                 assert a == b, (base, node_id)
+
+
+# ===========================================================================
+# Control-heavy tasks on GGUF Q5_K_S -- sketch-to-image + style transfer
+# (Task 2.5: Flux.1-dev GGUF Q5_K_S + ControlNet [+ IP-Adapter, sequential])
+# ===========================================================================
+# `01_PROJECT_DESIGN.md` §4.2b rows "Sketch-to-image" / "Style transfer
+# (ControlNet)" and §4.3's VRAM math. These are the first two tasks the format
+# rule forces onto the Q5_K_S control base rather than fp8.
+
+# The Q5_K_S OOM edge is 1536 (config), so a 1536px request forces the mock
+# ComfyUI to OOM on Q5_K_S and exercises the Q5_K_S->Q4_K_M fallback for real.
+_CN_OOM_EDGE = config.IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX
+
+
+# -- page + JS ---------------------------------------------------------------
+
+
+def test_image_studio_page_lists_the_control_modes():
+    text = client.get("/pages/image_studio.html").text
+    for needle in (
+        'data-mode="sketch"', 'data-mode="style"',
+        'id="sketch-form"', 'id="style-form"',
+        'id="sketch-control"', 'id="sketch-preprocessor"',
+        'id="style-structure"', 'data-upload-slot="style-ref"',
+    ):
+        assert needle in text, needle
+    # The two new modes are ACTIVE (no "coming soon" badge) -- still exactly 3.
+    assert text.count("studio-mode-badge") == 3
+    assert "cdn." not in text.lower()
+    assert "http://" not in text and "https://" not in text
+
+
+def test_image_studio_js_wires_the_control_modes():
+    js = client.get("/js/image_studio.js").text
+    for needle in ("function wireSketch", "function wireStyle",
+                   "/api/image_studio/sketch", "/api/image_studio/style"):
+        assert needle in js, needle
+
+
+# -- sketch-to-image ---------------------------------------------------------
+
+
+def test_sketch_round_trips_and_loads_the_q5ks_control_base(studio_env):
+    response = client.post(
+        "/api/image_studio/sketch",
+        json={"image": _png_data_url(128, 128), "prompt": "a sunlit living room"},
+    )
+    assert response.status_code == 200
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    assert job["mode"] == "sketch"
+    assert len(job["images"]) == 1
+    assert job["images"][0]["mime"] == "image/png"
+    # Runs on the GGUF Q5_K_S control base (image_control), never fp8; single pass.
+    assert job["meta"]["base"] == "Q5_K_S"
+    assert job["meta"]["control"] == "mistoline"  # architecture default
+    assert job["meta"]["sequential_passes"] is False
+    assert job["meta"]["downgraded"] is False
+    assert _loaded_models() == ["image_control"]
+    # Peak (estimate) is base + one ControlNet, well under the 16GB ceiling.
+    assert 0 < job["meta"]["est_peak_vram_gb"] < 16
+    assert 0 < _est_vram() < 16
+
+
+def test_sketch_honours_the_union_control_and_lineart_preprocessor(studio_env):
+    response = client.post(
+        "/api/image_studio/sketch",
+        json={"image": _png_data_url(), "prompt": "a modern kitchen",
+              "control": "union", "preprocessor": "lineart"},
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    assert job["meta"]["control"] == "union"
+    assert job["meta"]["preprocessor"] == "lineart"
+    assert _loaded_models() == ["image_control"]
+
+
+def test_sketch_rejects_empty_prompt(studio_env):
+    response = client.post(
+        "/api/image_studio/sketch", json={"image": _png_data_url(), "prompt": "   "}
+    )
+    assert response.status_code == 422
+    _assert_nothing_loaded()
+
+
+def test_sketch_rejects_undecodable_image(studio_env):
+    response = client.post(
+        "/api/image_studio/sketch",
+        json={"image": "data:image/png;base64,not-valid!!", "prompt": "a room"},
+    )
+    assert response.status_code == 422
+
+
+def test_sketch_oom_falls_back_to_q4km(studio_env):
+    # The documented OOM fallback (§4.3): raising the resolution to/above the
+    # Q5_K_S OOM edge forces the mock to OOM on Q5_K_S; the SAME recipe is retried
+    # with the loader's unet_name swapped to the lighter Q4_K_M quant.
+    response = client.post(
+        "/api/image_studio/sketch",
+        json={"image": _png_data_url(), "prompt": "a room",
+              "width": _CN_OOM_EDGE, "height": _CN_OOM_EDGE},
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    assert job["meta"]["base"] == "Q4_K_M"
+    assert job["meta"]["downgraded"] is True
+    # The lighter quant is even further under budget.
+    assert job["meta"]["est_peak_vram_gb"] < 16
+    assert _loaded_models() == ["image_control"]
+
+
+# -- style transfer ----------------------------------------------------------
+
+
+def test_style_single_pass_without_a_reference(studio_env):
+    # No style reference => a single Union-ControlNet pass (structure from the
+    # content image + the style prompt); no IP-Adapter, so no sequential passes.
+    response = client.post(
+        "/api/image_studio/style",
+        json={"image": _png_data_url(128, 128), "prompt": "impressionist oil painting",
+              "structure": "softedge"},
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    assert job["mode"] == "style"
+    assert job["meta"]["base"] == "Q5_K_S"
+    assert job["meta"]["sequential_passes"] is False
+    assert job["meta"]["structure"] == "softedge"
+    assert len(job["images"]) == 1
+    assert _loaded_models() == ["image_control"]
+    assert 0 < job["meta"]["est_peak_vram_gb"] < 16
+
+
+def test_style_with_reference_uses_sequential_passes_at_1024(studio_env):
+    # The headline Task-2.5 behaviour: ControlNet AND IP-Adapter at 1024px run as
+    # SEQUENTIAL passes (§4.3) so the two control models never co-reside. The
+    # sequential peak must be strictly lighter than the would-be stacked peak, and
+    # both must stay <16GB -- verifying the design's "~13-15GB stacked" prediction.
+    response = client.post(
+        "/api/image_studio/style",
+        json={"image": _png_data_url(128, 128), "prompt": "watercolour",
+              "structure": "depth", "style_reference": _png_data_url(colour="blue"),
+              "width": 1024, "height": 1024},
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    meta = job["meta"]
+    assert meta["sequential_passes"] is True
+    assert meta["stacked_at_1024"] is True
+    assert meta["freed_between_passes"] is True
+    # The two passes ran: ControlNet (structure) then IP-Adapter (style).
+    pass_names = [p["name"] for p in meta["passes"]]
+    assert pass_names == ["controlnet", "ipadapter"]
+    # Sequential peak < stacked-in-one-pass, and both < 16GB (design ~13-15GB).
+    assert meta["est_peak_vram_gb"] < meta["est_stacked_vram_gb"] < 16
+    assert 13 <= meta["est_stacked_vram_gb"] <= 15  # the design's stated range
+    assert _loaded_models() == ["image_control"]
+
+
+def test_style_sequential_oom_falls_back_to_q4km_on_both_passes(studio_env):
+    # At/above the OOM edge the Q5_K_S structure pass OOMs and downgrades to
+    # Q4_K_M; the subsequent IP-Adapter pass then stays on Q4_K_M too (a single
+    # coherent base for the whole sequential run).
+    response = client.post(
+        "/api/image_studio/style",
+        json={"image": _png_data_url(), "prompt": "watercolour",
+              "style_reference": _png_data_url(colour="blue"),
+              "width": _CN_OOM_EDGE, "height": _CN_OOM_EDGE},
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    meta = job["meta"]
+    assert meta["sequential_passes"] is True
+    assert meta["base"] == "Q4_K_M"
+    assert meta["downgraded"] is True
+    assert all(p["base"] == "Q4_K_M" for p in meta["passes"])
+    assert meta["est_peak_vram_gb"] < 16
+
+
+def test_style_rejects_empty_prompt(studio_env):
+    response = client.post(
+        "/api/image_studio/style", json={"image": _png_data_url(), "prompt": ""}
+    )
+    assert response.status_code == 422
+    _assert_nothing_loaded()
+
+
+def test_style_rejects_undecodable_style_reference(studio_env):
+    response = client.post(
+        "/api/image_studio/style",
+        json={"image": _png_data_url(), "prompt": "watercolour",
+              "style_reference": "data:image/png;base64,####"},
+    )
+    assert response.status_code == 422
+
+
+# -- model management (Q5_K_S control base, cross-mode swaps, release) --------
+
+
+def test_switching_from_generate_to_a_control_mode_swaps_to_q5ks(studio_env):
+    # Generate leaves the fp8 base (image_primary) warm; a sketch/style submit
+    # must UNLOAD it and load the Q5_K_S control base -- never stack the two.
+    gen = client.post("/api/image_studio/generate", json={"prompt": "a lighthouse"})
+    _poll_to_terminal(gen.json()["id"])
+    assert _loaded_models() == ["image_primary"]
+
+    sketch = client.post(
+        "/api/image_studio/sketch", json={"image": _png_data_url(), "prompt": "a room"}
+    )
+    _poll_to_terminal(sketch.json()["id"])
+    assert _loaded_models() == ["image_control"]  # fp8 gone, Q5_K_S resident
+    assert _est_vram() < 16
+
+
+def test_leaving_the_product_unloads_the_control_base(studio_env):
+    response = client.post(
+        "/api/image_studio/sketch", json={"image": _png_data_url(), "prompt": "a room"}
+    )
+    _poll_to_terminal(response.json()["id"])
+    assert _loaded_models() == ["image_control"]
+    wipe = client.post("/api/session/wipe", json={"product_id": "image_studio"})
+    assert wipe.status_code == 200
+    _assert_nothing_loaded()
+
+
+def test_release_vram_frees_the_control_base(studio_env):
+    client.post("/api/image_studio/style", json={"image": _png_data_url(), "prompt": "watercolour"})
+    assert _loaded_models() == ["image_control"]
+    assert client.post("/api/vram/release").status_code == 200
+    _assert_nothing_loaded()
+
+
+def test_control_returns_503_when_the_base_fails_to_load(studio_env, monkeypatch):
+    from backend import comfy_driver as cd
+
+    manager = model_manager.get_manager()
+
+    def boom(*_args, **_kwargs):
+        raise cd.ComfyFilesMissingError("ComfyUI portable missing")
+
+    monkeypatch.setattr(manager, "acquire", boom)
+    response = client.post(
+        "/api/image_studio/sketch", json={"image": _png_data_url(), "prompt": "a room"}
+    )
+    assert response.status_code == 503
+    assert "ComfyUI portable missing" in response.json()["detail"]
+    _assert_nothing_loaded()
+
+
+# -- recipe structure (pure-Python; no round-trip, no Model Manager) ---------
+
+
+def test_every_control_recipe_parses_validates_and_uses_q5ks_not_fp8():
+    from backend import comfy_driver as cd
+
+    for name in ("sketch", "sketch_union", "style_cn", "style_cn_ip"):
+        workflow = cd.load_workflow(service.WORKFLOWS_DIR / f"{name}.json")
+        cd.validate_workflow(workflow, strict_models=True)
+        files = {r.filename for r in cd.collect_model_references(workflow)}
+        # The format rule: control-heavy tasks run on GGUF Q5_K_S, never fp8.
+        assert "flux1-dev-Q5_K_S.gguf" in files, (name, files)
+        assert "flux1-dev-fp8.safetensors" not in files, (name, files)
+        # T5 is the GGUF encoder offloaded to RAM (the DualCLIPLoaderGGUFMultiGPU).
+        assert "t5-v1_1-xxl-encoder-Q5_K_M.gguf" in files, (name, files)
+
+
+def test_sketch_recipes_carry_the_expected_controlnet_and_no_ip_adapter():
+    from backend import comfy_driver as cd
+
+    misto = {r.filename for r in cd.collect_model_references(
+        cd.load_workflow(service.WORKFLOWS_DIR / "sketch.json"))}
+    union = {r.filename for r in cd.collect_model_references(
+        cd.load_workflow(service.WORKFLOWS_DIR / "sketch_union.json"))}
+    # MistoLine (architecture) vs Union Pro 2.0 (general) -- one each.
+    assert "mistoline_flux.dev_v1.safetensors" in misto
+    assert "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors" in union
+    # Sketch is ControlNet-only: no IP-Adapter in either.
+    for files in (misto, union):
+        assert "flux-ip-adapter.safetensors" not in files
+
+
+def test_sketch_mistoline_recipe_has_no_union_type_node():
+    # MistoLine is a dedicated lineart ControlNet with no SetUnionControlNetType;
+    # the Union recipe DOES carry one (the service injects the union type only there).
+    from backend import comfy_driver as cd
+
+    misto = cd.load_workflow(service.WORKFLOWS_DIR / "sketch.json")
+    union = cd.load_workflow(service.WORKFLOWS_DIR / "sketch_union.json")
+    misto_types = {n.get("class_type") for n in misto.values()}
+    union_types = {n.get("class_type") for n in union.values()}
+    assert "SetUnionControlNetType" not in misto_types
+    assert "SetUnionControlNetType" in union_types
+
+
+def test_style_cn_pass_has_controlnet_and_the_ip_pass_has_ip_adapter_but_no_controlnet():
+    # The sequential split: pass 1 (style_cn) is ControlNet-only; pass 2
+    # (style_cn_ip) is IP-Adapter-only -- so the two control models never
+    # co-reside, which is the whole point of the sequential-pass pattern.
+    from backend import comfy_driver as cd
+
+    cn = {r.filename for r in cd.collect_model_references(
+        cd.load_workflow(service.WORKFLOWS_DIR / "style_cn.json"))}
+    ip = {r.filename for r in cd.collect_model_references(
+        cd.load_workflow(service.WORKFLOWS_DIR / "style_cn_ip.json"))}
+    assert "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors" in cn
+    assert "flux-ip-adapter.safetensors" not in cn
+    assert "flux-ip-adapter.safetensors" in ip
+    assert "clip_vision_l.safetensors" in ip
+    assert "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors" not in ip
+
+
+def test_q4km_variant_swaps_only_the_diffusion_loader_unet():
+    # The OOM fallback is a `unet_name` injection on the SAME recipe (not a second
+    # file, unlike Generate's loader-node swap): only the UnetLoaderGGUF widget
+    # changes Q5_K_S -> Q4_K_M; every other node is untouched.
+    from backend import comfy_driver as cd
+
+    q5 = cd.load_workflow(service.WORKFLOWS_DIR / "sketch.json")
+    q4 = service._q4km_variant(q5)
+    assert set(q5) == set(q4)
+    for node_id in q5:
+        if node_id == "10":  # the UnetLoaderGGUF diffusion loader
+            assert q5[node_id]["inputs"]["unet_name"] == config.IMAGE_STUDIO_CN_Q5KS_UNET
+            assert q4[node_id]["inputs"]["unet_name"] == config.IMAGE_STUDIO_CN_Q4KM_UNET
+        else:
+            assert q5[node_id] == q4[node_id], node_id
+
+
+def test_every_control_plan_injects_into_real_nodes():
+    from pathlib import Path
+
+    from backend import comfy_driver as cd
+
+    fake = Path("input.png")
+    sketch_plans = [
+        service._build_sketch_plan(fake, "a room", "mistoline", "mlsd", (1024, 1024)),
+        service._build_sketch_plan(fake, "a room", "union", "lineart", (1024, 1024)),
+    ]
+    for plan in sketch_plans:
+        wf = cd.load_workflow(plan.workflow_path)
+        injected = cd.inject_params(wf, plan.params)
+        cd.resolve_node(injected, "title:Sketch Image")
+        cd.validate_workflow(injected, strict_models=True)
+
+    style_plan = service._build_style_plan(fake, "oil painting", "softedge", fake, (1024, 1024))
+    cn = cd.inject_params(cd.load_workflow(service._control_workflow_path("style_cn")), style_plan.cn_params)
+    cd.resolve_node(cn, "title:Content Image")
+    cd.validate_workflow(cn, strict_models=True)
+    ip = cd.inject_params(cd.load_workflow(service._control_workflow_path("style_cn_ip")), style_plan.ip_params)
+    for selector in ("title:Base Image", "title:Style Reference"):
+        cd.resolve_node(ip, selector)
+    cd.validate_workflow(ip, strict_models=True)
+
+
+def test_cn_vram_estimate_matches_the_design_split():
+    # base + one control model (sequential / sketch) < base + both (stacked), and
+    # the stacked estimate lands in the design's stated ~13-15GB band.
+    seq_cn = service._cn_vram_estimate("Q5_K_S", controlnet=True, ipadapter=False)
+    seq_ip = service._cn_vram_estimate("Q5_K_S", controlnet=False, ipadapter=True)
+    stacked = service._cn_vram_estimate("Q5_K_S", controlnet=True, ipadapter=True)
+    q4 = service._cn_vram_estimate("Q4_K_M", controlnet=True, ipadapter=False)
+    assert max(seq_cn, seq_ip) < stacked < 16
+    assert 13 <= stacked <= 15
+    assert q4 < seq_cn  # the Q4_K_M fallback is lighter than Q5_K_S
+
+
+def test_cn_working_size_clamps_and_rounds_to_multiple_of_16():
+    # Below the min, above the max, and a non-/16 value all normalise into range.
+    small = service._cn_working_size(64, 64)
+    big = service._cn_working_size(4000, 4000)
+    odd = service._cn_working_size(1000, 1000)
+    for w, h in (small, big, odd):
+        assert config.IMAGE_STUDIO_CN_MIN_EDGE <= w <= config.IMAGE_STUDIO_CN_MAX_EDGE
+        assert config.IMAGE_STUDIO_CN_MIN_EDGE <= h <= config.IMAGE_STUDIO_CN_MAX_EDGE
+        assert w % 16 == 0 and h % 16 == 0

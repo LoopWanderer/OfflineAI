@@ -23,10 +23,12 @@ request/response shape and the shared `GET /api/image_studio/job/{id}` poll.
 Endpoint -> task map (so each later task's diff here stays small):
 
     POST /api/image_studio/generate        Task 2.3 (T2I / img2img / reference)  [REAL]
-    POST /api/image_studio/inpaint         Task 2.4 (inpaint/outpaint, FLUX.1-Fill)
-    POST /api/image_studio/removebg        Task 2.4 (BiRefNet removal/replace)
-    POST /api/image_studio/upscale         Task 2.4 (Real-ESRGAN, base-independent)
-    POST /api/image_studio/facerestore     Task 2.4 (GFPGAN, base-independent)
+    POST /api/image_studio/inpaint         Task 2.4 (inpaint/outpaint, FLUX.1-Fill)  [REAL]
+    POST /api/image_studio/removebg        Task 2.4 (BiRefNet removal/replace)  [REAL]
+    POST /api/image_studio/upscale         Task 2.4 (Real-ESRGAN, base-independent)  [REAL]
+    POST /api/image_studio/facerestore     Task 2.4 (GFPGAN, base-independent)  [REAL]
+    POST /api/image_studio/sketch          Task 2.5 (sketch-to-image, Q5_K_S + ControlNet)  [REAL]
+    POST /api/image_studio/style           Task 2.5 (style transfer, Q5_K_S + ControlNet [+IP-Adapter])  [REAL]
     POST /api/image_studio/tryon           Task 2.6 (CatVTON-Flux)
     POST /api/image_studio/subject/train   Task 2.7 (FluxGym + VLM captioning)
     POST /api/image_studio/subject/infer   Task 2.8 (LoRA picker + Flux fp8)
@@ -82,6 +84,12 @@ GENERATE_FEATURE = "generate"
 # upscale/restore/removebg) and keeps it warm for iterative editing until the
 # user leaves Image Studio / the ~5-min idle window expires.
 EDIT_FEATURE = "edit"
+
+# Idle-policy feature name for the control-heavy modes (Task 2.5: sketch-to-image
+# + style transfer). Service-style like Generate/Edit: each submit lazy-loads the
+# Flux GGUF Q5_K_S control base (`image_control`) and keeps it warm for iterative
+# work until the user leaves Image Studio / the ~5-min idle window expires.
+CONTROL_FEATURE = "control"
 
 
 def _job_key(job_id: str) -> str:
@@ -1137,6 +1145,603 @@ def facerestore(payload: FaceRestoreRequest) -> JobResponse:
     plan = _build_facerestore_plan(input_path, strength)
     meta = {"sub_mode": "facerestore", "strength": strength}
     job = _launch_edit_job("facerestore", meta, plan, "Loading GFPGAN…")
+    return _to_response(job)
+
+
+# ===========================================================================
+# Control-heavy tasks on GGUF Q5_K_S -- sketch-to-image + style transfer
+# (Task 2.5, REAL ComfyUI path: Flux.1-dev GGUF Q5_K_S + ControlNet [+IP-Adapter])
+# ===========================================================================
+# The two Phase-2 tasks the "One Model & Format Rule" (`01_PROJECT_DESIGN.md`
+# §4.2b) forces onto the **GGUF Q5_K_S** base (`image_control`) rather than fp8:
+# base + a ControlNet (+ IP-Adapter) on fp8 busts 16GB, but on Q5_K_S it lands
+# ~13-15GB and fits (§4.3 "Why the split exists"). This establishes the Q5_K_S +
+# ControlNet(+IP-Adapter) stack and the **sequential-pass** pattern Phase 3
+# (Virtual Staging) reuses.
+#
+#   * sketch-to-image (`/sketch`) -- a rough sketch -> a coherent render, driven
+#     by MistoLine (lineart/MLSD, the architecture-focused default) OR ControlNet
+#     Union Pro 2.0, with an MLSD/lineart controlnet_aux preprocessor. Single
+#     ControlNet pass; peak ~= base + ControlNet (~13GB).
+#   * style transfer (`/style`) -- Union ControlNet (soft-edge/depth from the
+#     CONTENT image) + a style prompt; an OPTIONAL style-reference image adds
+#     IP-Adapter. When ControlNet AND IP-Adapter would stack at 1024px they are
+#     run as **sequential passes** (structure pass, then style pass) exactly as
+#     the design prescribes, so the two control models never co-reside -- peak
+#     stays ~= base + max(ControlNet, IP-Adapter) instead of base + both.
+#
+# OOM fallback (§4.3): on a CUDA OOM the SAME recipe is retried with the loader's
+# `unet_name` swapped Q5_K_S -> **Q4_K_M** (~6.9GB) -- a filename injection, not a
+# second recipe (contrast Generate's fp8->Q5_K_S loader-NODE swap). Peak VRAM (an
+# estimate from config component footprints) is logged per run/pass; the REAL
+# peak is a Phase-8 measurement (docs/DEFERRED_VERIFICATION.md).
+
+WORKFLOWS_SKETCH_MISTOLINE = "sketch"
+WORKFLOWS_SKETCH_UNION = "sketch_union"
+WORKFLOWS_STYLE_CN = "style_cn"
+WORKFLOWS_STYLE_CN_IP = "style_cn_ip"
+
+# The sandbox-only forced-OOM sentinel node id for the control recipes (mirrors
+# Generate's _MOCK_OOM_NODE_ID; see _should_force_cn_mock_oom).
+_MOCK_CN_OOM_NODE_ID = "__mock_cn_oom__"
+
+
+def _touch_control_idle() -> None:
+    """Re-touch the control (sketch/style) service idle window (mirrors
+    `_touch_edit_idle`) so a slow multi-pass Q5_K_S render can't have the ~5-min
+    window expire mid-job."""
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=CONTROL_FEATURE)
+
+
+def _cn_base_vram_gb(base_used: str) -> float:
+    """The resident base footprint estimate for the GGUF quant actually used."""
+    if base_used == "Q4_K_M":
+        return config.IMAGE_STUDIO_CN_Q4KM_BASE_VRAM_GB
+    return config.IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB
+
+
+def _cn_vram_estimate(base_used: str, *, controlnet: bool, ipadapter: bool) -> float:
+    """Estimated peak VRAM (GB) for one control pass = base + the control models
+    resident during it. The finer, per-pass counterpart to the Model Manager's
+    coarse `image_control` estimate; it is what proves a SEQUENTIAL run (base +
+    one control model at a time) is lighter than a STACKED one (base + both).
+    Config-driven + env-overridable so Phase 8 reconciles it against nvidia-smi."""
+    total = _cn_base_vram_gb(base_used)
+    if controlnet:
+        total += config.IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB
+    if ipadapter:
+        total += config.IMAGE_STUDIO_CN_IPADAPTER_VRAM_GB
+    return round(total, 2)
+
+
+def _control_workflow_path(name: str) -> Path:
+    return WORKFLOWS_DIR / f"{name}.json"
+
+
+def _q4km_variant(workflow: Dict[str, dict]) -> Dict[str, dict]:
+    """Return a copy of a Q5_K_S control recipe with the diffusion loader's
+    `unet_name` swapped to the lighter Q4_K_M quant -- the design's deep OOM
+    fallback (§4.3). Only the `UnetLoaderGGUF` widget changes (same node, same
+    graph), so ONE param set injects into both quants."""
+    return comfy_driver.inject_params(
+        workflow,
+        {"title:Load Diffusion Model": {"unet_name": config.IMAGE_STUDIO_CN_Q4KM_UNET}},
+    )
+
+
+def _should_force_cn_mock_oom(width: int, height: int) -> bool:
+    """Sandbox only: at/above the Q5_K_S OOM edge, force the MOCK ComfyUI to OOM
+    on the Q5_K_S primary so the documented Q5_K_S->Q4_K_M fallback is exercised
+    for real in the sandbox (the "force it by raising resolution" lever, mirrors
+    Generate's `_should_force_mock_oom`). Never fires in real mode."""
+    edge = config.IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX
+    return (
+        config.component_mode("comfy") == "mock"
+        and edge > 0
+        and max(width, height) >= edge
+    )
+
+
+def _cn_working_size(width: int, height: int) -> Tuple[int, int]:
+    """Clamp a requested control-task canvas into [MIN_EDGE, MAX_EDGE] with each
+    edge floored to a multiple of 16 (Flux latents are /16)."""
+    def clamp(value: int) -> int:
+        return _round_down_16(
+            max(config.IMAGE_STUDIO_CN_MIN_EDGE, min(config.IMAGE_STUDIO_CN_MAX_EDGE, int(value)))
+        )
+
+    return clamp(width), clamp(height)
+
+
+def _run_control_workflow(
+    job: jobs.ImageJob,
+    *,
+    workflow_name: str,
+    workflow_path: Path,
+    params: Dict[str, dict],
+    input_images: Dict[str, Path],
+    on_progress: Callable[[comfy_driver.ProgressEvent], None],
+    save_dir: Path,
+    force_base: Optional[str] = None,
+    force_oom: bool = False,
+) -> Tuple[List[comfy_driver.ComfyImage], str]:
+    """Run ONE Q5_K_S control recipe with the Q4_K_M OOM fallback (§4.3).
+
+    Returns `(images, base_used)` where `base_used` is `"Q5_K_S"` or `"Q4_K_M"`.
+    `force_base="q4km"` skips straight to Q4_K_M (used for a later sequential
+    pass once an earlier pass already downgraded, so the whole run stays on the
+    lighter quant).
+
+    This is the documented OOM-fallback contract (`comfy_driver.
+    run_workflow_with_fallback`, design doc §4.3), inlined so (a) the Q5_K_S ->
+    Q4_K_M swap is a `unet_name` injection on the SAME recipe rather than a second
+    file, and (b) the downgrade log names the file, not the whole graph. On a
+    Q5_K_S OOM ComfyUI's VRAM is freed (POST /free) BEFORE the Q4_K_M reload, so
+    the OOM'd weights never stack with the retry. Non-OOM errors propagate."""
+    if force_base == "q4km":
+        wf = _q4km_variant(comfy_driver.load_workflow(workflow_path))
+        images = comfy_driver.run_workflow(
+            wf, params, input_images=input_images, on_progress=on_progress,
+            save_dir=save_dir, workflow_name=workflow_name,
+        )
+        return images, "Q4_K_M"
+
+    q5 = comfy_driver.load_workflow(workflow_path)
+    primary = q5
+    if force_oom:
+        # Sandbox: make the mock OOM on the Q5_K_S primary so the fallback runs.
+        primary = comfy_driver.add_mock_oom_sentinel(
+            comfy_driver.load_workflow(workflow_path), node_id=_MOCK_CN_OOM_NODE_ID
+        )
+    try:
+        images = comfy_driver.run_workflow(
+            primary, params, input_images=input_images, on_progress=on_progress,
+            save_dir=save_dir, workflow_name=workflow_name,
+        )
+        return images, "Q5_K_S"
+    except comfy_driver.ComfyOutOfMemoryError as exc:
+        log.warning("control %s job %s: Q5_K_S OOM (%s) -- freeing ComfyUI VRAM "
+                    "and retrying on Q4_K_M (%s)", workflow_name, job.id,
+                    exc.exception_message or "OOM", config.IMAGE_STUDIO_CN_Q4KM_UNET)
+        try:
+            comfy_driver.get_client().free_memory()
+        except Exception:  # noqa: BLE001 -- the free is best-effort; the retry proceeds
+            log.debug("free_memory before the Q4_K_M retry failed (continuing)", exc_info=True)
+        _touch_control_idle()
+        job.update(phase="Q5_K_S OOM — retrying on Q4_K_M…")
+        # Retry once on a CLEAN Q4_K_M copy (built from the un-sentinelled q5).
+        images = comfy_driver.run_workflow(
+            _q4km_variant(q5), params, input_images=input_images, on_progress=on_progress,
+            save_dir=save_dir, workflow_name=workflow_name,
+        )
+        return images, "Q4_K_M"
+
+
+# --- Sketch-to-image -------------------------------------------------------
+
+
+@dataclass
+class _SketchPlan:
+    control: str            # "mistoline" | "union"
+    preprocessor: str       # "mlsd" | "lineart" | "scribble"
+    union_type: Optional[str]
+    workflow_name: str
+    workflow_path: Path
+    params: Dict[str, dict]
+    sketch_path: Path
+    width: int
+    height: int
+    force_oom: bool
+
+
+def _build_sketch_plan(
+    sketch_path: Path, prompt: str, control: str, preprocessor: str, size: Tuple[int, int]
+) -> _SketchPlan:
+    """Sketch-to-image on Flux GGUF Q5_K_S: a controlnet_aux MLSD/lineart
+    preprocessor cleans the user's sketch into a line map, and MistoLine (default,
+    architecture) or Union Pro 2.0 conditions Flux on it. Single ControlNet pass
+    (no IP-Adapter), generated from an empty latent guided by the lines + prompt."""
+    width, height = _cn_working_size(*size)
+    control_cfg = config.IMAGE_STUDIO_SKETCH_CONTROL[control]
+    workflow_name = control_cfg["workflow"]
+    union_type = control_cfg["union_type"]
+    preprocessor_node = config.IMAGE_STUDIO_SKETCH_PREPROCESSORS[preprocessor]
+    params: Dict[str, dict] = {
+        "title:Positive Prompt": {"text": prompt},
+        "title:Flux Guidance": {"guidance": config.IMAGE_STUDIO_SKETCH_GUIDANCE},
+        "title:Sampler": {
+            "seed": _edit_seed(),
+            "steps": config.IMAGE_STUDIO_SKETCH_STEPS,
+            "denoise": 1.0,
+        },
+        "title:Empty Latent": {"width": width, "height": height, "batch_size": 1},
+        "title:Line Preprocessor": {"preprocessor": preprocessor_node},
+        "title:Apply ControlNet": {"strength": config.IMAGE_STUDIO_SKETCH_CONTROL_STRENGTH},
+    }
+    # Only the Union recipe carries a SetUnionControlNetType node (MistoLine is a
+    # dedicated lineart ControlNet with no union-type selector).
+    if union_type is not None:
+        params["title:Union Type"] = {"type": union_type}
+    return _SketchPlan(
+        control=control,
+        preprocessor=preprocessor,
+        union_type=union_type,
+        workflow_name=workflow_name,
+        workflow_path=_control_workflow_path(workflow_name),
+        params=params,
+        sketch_path=sketch_path,
+        width=width,
+        height=height,
+        force_oom=_should_force_cn_mock_oom(width, height),
+    )
+
+
+def _run_sketch_job(job: jobs.ImageJob, plan: _SketchPlan) -> None:
+    """Background worker: one Q5_K_S ControlNet pass (Q4_K_M on OOM). Peak VRAM
+    (estimate) is logged for the Task-2.5 "<16GB" evidence."""
+    manager = model_manager.get_manager()
+    est = _cn_vram_estimate("Q5_K_S", controlnet=True, ipadapter=False)
+    log.info("sketch job %s: Q5_K_S + %s ControlNet (%s prep), est peak VRAM "
+             "%.2fGB (MM estimate %.2fGB)", job.id, plan.control, plan.preprocessor,
+             est, manager.estimated_vram_gb())
+    job.update_meta(est_peak_vram_gb=est, est_vram_gb=manager.estimated_vram_gb())
+
+    def on_progress(event: comfy_driver.ProgressEvent) -> None:
+        _apply_comfy_progress(job, event)
+        _touch_control_idle()
+
+    try:
+        images, base_used = _run_control_workflow(
+            job,
+            workflow_name=f"sketch_{plan.control}",
+            workflow_path=plan.workflow_path,
+            params=plan.params,
+            input_images={"title:Sketch Image": plan.sketch_path},
+            on_progress=on_progress,
+            save_dir=_edit_results_dir(job.id),
+            force_oom=plan.force_oom,
+        )
+    except comfy_driver.ComfyError as exc:
+        log.warning("sketch job %s failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+
+    peak = _cn_vram_estimate(base_used, controlnet=True, ipadapter=False)
+    results = [_comfy_image_to_result(img, i) for i, img in enumerate(images)]
+    job.update_meta(
+        base=base_used, control=plan.control, preprocessor=plan.preprocessor,
+        sequential_passes=False, downgraded=(base_used == "Q4_K_M"),
+        est_peak_vram_gb=peak, est_vram_gb=manager.estimated_vram_gb(),
+    )
+    tag = " (Q4_K_M fallback)" if base_used == "Q4_K_M" else ""
+    job.complete(results, phase=f"Done — {len(results)} image{'s' if len(results) != 1 else ''}{tag}")
+    log.info("sketch job %s: %d image(s) via %s base, est peak VRAM %.2fGB%s "
+             "(< %.0fGB: %s)", job.id, len(results), base_used, peak, tag,
+             config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB, peak < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB)
+
+
+# --- Style transfer via ControlNet (+ optional IP-Adapter, sequential passes) --
+
+
+@dataclass
+class _StylePlan:
+    structure: str          # "softedge" | "depth"
+    union_type: str
+    preprocessor: str
+    has_style_ref: bool
+    stacked_at_1024: bool
+    cn_params: Dict[str, dict]
+    ip_params: Dict[str, dict]
+    content_path: Path
+    style_ref_path: Optional[Path]
+    width: int
+    height: int
+    force_oom: bool
+
+
+def _build_style_plan(
+    content_path: Path,
+    style_prompt: str,
+    structure: str,
+    style_ref_path: Optional[Path],
+    size: Tuple[int, int],
+) -> _StylePlan:
+    """Style transfer on Flux GGUF Q5_K_S: Union ControlNet extracts the CONTENT
+    image's structure (soft-edge/depth) so the render preserves layout while the
+    style prompt (and, optionally, a style-reference image via IP-Adapter) sets
+    the look. When a style reference is supplied the ControlNet + IP-Adapter would
+    stack; at/above the stack edge (1024px) they run as SEQUENTIAL passes."""
+    width, height = _cn_working_size(*size)
+    union_type, preprocessor_node = config.IMAGE_STUDIO_STYLE_STRUCTURE[structure]
+    seed = _edit_seed()
+    cn_params: Dict[str, dict] = {
+        "title:Positive Prompt": {"text": style_prompt},
+        "title:Flux Guidance": {"guidance": config.IMAGE_STUDIO_STYLE_GUIDANCE},
+        "title:Sampler": {"seed": seed, "steps": config.IMAGE_STUDIO_STYLE_STEPS, "denoise": 1.0},
+        "title:Empty Latent": {"width": width, "height": height, "batch_size": 1},
+        "title:Union Type": {"type": union_type},
+        "title:Structure Preprocessor": {"preprocessor": preprocessor_node},
+        "title:Apply ControlNet": {"strength": config.IMAGE_STUDIO_STYLE_CONTROL_STRENGTH},
+    }
+    # The IP-Adapter pass (pass 2) img2img-restyles pass 1's structure-preserving
+    # output toward the style reference; low denoise keeps pass 1's structure.
+    ip_params: Dict[str, dict] = {
+        "title:Positive Prompt": {"text": style_prompt},
+        "title:Flux Guidance": {"guidance": config.IMAGE_STUDIO_STYLE_GUIDANCE},
+        "title:Sampler": {
+            "seed": seed,
+            "steps": config.IMAGE_STUDIO_STYLE_STEPS,
+            "denoise": config.IMAGE_STUDIO_STYLE_IP_DENOISE,
+        },
+        "title:Resize Input": {"width": width, "height": height},
+        "title:IP-Adapter Apply": {"weight": config.IMAGE_STUDIO_STYLE_IP_WEIGHT},
+    }
+    return _StylePlan(
+        structure=structure,
+        union_type=union_type,
+        preprocessor=preprocessor_node,
+        has_style_ref=style_ref_path is not None,
+        stacked_at_1024=max(width, height) >= config.IMAGE_STUDIO_CN_STACK_EDGE_PX,
+        cn_params=cn_params,
+        ip_params=ip_params,
+        content_path=content_path,
+        style_ref_path=style_ref_path,
+        width=width,
+        height=height,
+        force_oom=_should_force_cn_mock_oom(width, height),
+    )
+
+
+def _run_style_job(job: jobs.ImageJob, plan: _StylePlan) -> None:
+    """Background worker for style transfer.
+
+    * No style reference -> a single Union-ControlNet pass (structure from the
+      content image + the style prompt).
+    * A style reference -> the ControlNet + IP-Adapter SEQUENTIAL passes
+      (`01_PROJECT_DESIGN.md` §4.3): pass 1 is the ControlNet structure pass;
+      ComfyUI's VRAM is then freed; pass 2 img2img-restyles pass 1's output
+      toward the reference via IP-Adapter, with NO ControlNet loaded. The two
+      control models never co-reside, so peak VRAM = base + max(ControlNet,
+      IP-Adapter) instead of the stacked base + both -- the whole point of the
+      pattern. Peak (estimate) + the would-be stacked peak are both logged so the
+      design's "~13-15GB stacked, <16GB" prediction is verifiable."""
+    manager = model_manager.get_manager()
+    save_dir = _edit_results_dir(job.id)
+
+    def on_progress(event: comfy_driver.ProgressEvent) -> None:
+        _apply_comfy_progress(job, event)
+        _touch_control_idle()
+
+    # -- single pass (ControlNet only) --------------------------------------
+    if not plan.has_style_ref:
+        est = _cn_vram_estimate("Q5_K_S", controlnet=True, ipadapter=False)
+        log.info("style job %s: single ControlNet pass (%s), est peak VRAM %.2fGB",
+                 job.id, plan.structure, est)
+        job.update_meta(sequential_passes=False, structure=plan.structure,
+                        est_peak_vram_gb=est, est_vram_gb=manager.estimated_vram_gb())
+        try:
+            images, base_used = _run_control_workflow(
+                job, workflow_name="style_cn", workflow_path=_control_workflow_path(WORKFLOWS_STYLE_CN),
+                params=plan.cn_params, input_images={"title:Content Image": plan.content_path},
+                on_progress=on_progress, save_dir=save_dir, force_oom=plan.force_oom,
+            )
+        except comfy_driver.ComfyError as exc:
+            log.warning("style job %s failed: %s", job.id, exc)
+            job.fail(str(exc))
+            return
+        peak = _cn_vram_estimate(base_used, controlnet=True, ipadapter=False)
+        results = [_comfy_image_to_result(img, i) for i, img in enumerate(images)]
+        job.update_meta(base=base_used, downgraded=(base_used == "Q4_K_M"), est_peak_vram_gb=peak)
+        tag = " (Q4_K_M fallback)" if base_used == "Q4_K_M" else ""
+        job.complete(results, phase=f"Done — {len(results)} image{'s' if len(results) != 1 else ''}{tag}")
+        log.info("style job %s: %d image(s) via %s base, est peak VRAM %.2fGB%s",
+                 job.id, len(results), base_used, peak, tag)
+        return
+
+    # -- SEQUENTIAL passes (ControlNet then IP-Adapter) ---------------------
+    est_stacked = _cn_vram_estimate("Q5_K_S", controlnet=True, ipadapter=True)
+    est_seq_peak = max(
+        _cn_vram_estimate("Q5_K_S", controlnet=True, ipadapter=False),
+        _cn_vram_estimate("Q5_K_S", controlnet=False, ipadapter=True),
+    )
+    log.info("style job %s: ControlNet + IP-Adapter at %dx%d -> SEQUENTIAL passes "
+             "(§4.3). Est stacked-in-one-pass %.2fGB vs sequential peak %.2fGB "
+             "(both < %.0fGB)", job.id, plan.width, plan.height, est_stacked,
+             est_seq_peak, config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB)
+    job.update_meta(
+        sequential_passes=True, structure=plan.structure, stacked_at_1024=plan.stacked_at_1024,
+        est_stacked_vram_gb=est_stacked, est_peak_vram_gb=est_seq_peak,
+        est_vram_gb=manager.estimated_vram_gb(),
+    )
+
+    try:
+        # Pass 1: ControlNet structure pass.
+        job.update(phase="Pass 1/2 — structure (ControlNet)…")
+        p1_images, p1_base = _run_control_workflow(
+            job, workflow_name="style_cn_pass1", workflow_path=_control_workflow_path(WORKFLOWS_STYLE_CN),
+            params=plan.cn_params, input_images={"title:Content Image": plan.content_path},
+            on_progress=on_progress, save_dir=save_dir, force_oom=plan.force_oom,
+        )
+        if not p1_images:
+            job.fail("style transfer pass 1 (ControlNet) produced no image")
+            return
+
+        # Persist pass 1's output so pass 2 can img2img from it, then FREE
+        # ComfyUI's VRAM so the ControlNet unloads before the IP-Adapter loads --
+        # this is the mechanism that keeps the two control models from co-residing.
+        pass1_path = session.get_store().save_upload(PRODUCT_ID, "style_pass1.png", p1_images[0].data)
+        try:
+            comfy_driver.get_client().free_memory()
+        except Exception:  # noqa: BLE001 -- best-effort; pass 2 proceeds regardless
+            log.debug("free_memory between style passes failed (continuing)", exc_info=True)
+
+        # Pass 2: IP-Adapter style pass (img2img from pass 1, NO ControlNet). If
+        # pass 1 already downgraded to Q4_K_M, stay there for the whole run.
+        job.update(phase="Pass 2/2 — style (IP-Adapter)…")
+        _touch_control_idle()
+        force_base = "q4km" if p1_base == "Q4_K_M" else None
+        p2_images, p2_base = _run_control_workflow(
+            job, workflow_name="style_cn_pass2_ip", workflow_path=_control_workflow_path(WORKFLOWS_STYLE_CN_IP),
+            params=plan.ip_params,
+            input_images={"title:Base Image": pass1_path, "title:Style Reference": plan.style_ref_path},
+            on_progress=on_progress, save_dir=save_dir, force_base=force_base,
+            # Don't force a second mock OOM once pass 1 already downgraded.
+            force_oom=(plan.force_oom and force_base is None),
+        )
+    except comfy_driver.ComfyError as exc:
+        log.warning("style job %s (sequential) failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+
+    base_used = "Q4_K_M" if "Q4_K_M" in (p1_base, p2_base) else "Q5_K_S"
+    actual_peak = max(
+        _cn_vram_estimate(p1_base, controlnet=True, ipadapter=False),
+        _cn_vram_estimate(p2_base, controlnet=False, ipadapter=True),
+    )
+    results = [_comfy_image_to_result(img, i) for i, img in enumerate(p2_images)]
+    job.update_meta(
+        base=base_used, downgraded=(base_used == "Q4_K_M"),
+        est_peak_vram_gb=actual_peak, freed_between_passes=True,
+        passes=[
+            {"name": "controlnet", "base": p1_base,
+             "est_vram_gb": _cn_vram_estimate(p1_base, controlnet=True, ipadapter=False)},
+            {"name": "ipadapter", "base": p2_base,
+             "est_vram_gb": _cn_vram_estimate(p2_base, controlnet=False, ipadapter=True)},
+        ],
+    )
+    tag = " (Q4_K_M fallback)" if base_used == "Q4_K_M" else ""
+    job.complete(
+        results,
+        phase=f"Done — {len(results)} image{'s' if len(results) != 1 else ''} "
+              f"(sequential ControlNet+IP-Adapter{tag})",
+    )
+    log.info("style job %s: %d image(s) via %s (sequential), est peak VRAM %.2fGB "
+             "vs stacked %.2fGB%s (< %.0fGB: %s)", job.id, len(results), base_used,
+             actual_peak, est_stacked, tag, config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB,
+             actual_peak < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB)
+
+
+def _launch_control_job(
+    mode: str, meta: Dict[str, Any], runner: Callable[[jobs.ImageJob], None], load_phase: str
+) -> jobs.ImageJob:
+    """Register the control (sketch/style) service feature, lazy-load EXACTLY the
+    Q5_K_S control base (`image_control`) -- unloading any warm fp8/Fill base from
+    Generate/Edit first, so the meter shows only the control base -- then create +
+    start the pollable job. A real load failure surfaces as a 503 before the job
+    starts (mirrors Generate/Edit)."""
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, CONTROL_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=CONTROL_FEATURE)
+    manager = model_manager.get_manager()
+    try:
+        _acquire_edit_models(manager, [config.IMAGE_STUDIO_CONTROL_KEY])
+    except comfy_driver.ComfyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    full_meta = dict(meta)
+    full_meta.update({"base": "Q5_K_S", "model_keys": [config.IMAGE_STUDIO_CONTROL_KEY]})
+    job = jobs.new_job(mode, product_id=PRODUCT_ID, meta=full_meta)
+    job.mark_running(phase=load_phase)
+    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
+    jobs.run_in_thread(job, lambda: runner(job))
+    log.info("image_studio: started control '%s' job %s (base=image_control Q5_K_S)", mode, job.id)
+    return job
+
+
+class SketchRequest(BaseModel):
+    """`01_PROJECT_DESIGN.md` §4.2b "Sketch-to-image". `image` is the user's
+    rough sketch (base64 data URL). `control` picks the line-control model:
+    `mistoline` (default, architecture/rooms -- the MLSD-equivalent) or `union`
+    (ControlNet Union Pro 2.0, general). `preprocessor` is the controlnet_aux
+    line extractor: `mlsd` (straight architectural lines, default), `lineart`, or
+    `scribble`. `prompt` describes the render the lines should become."""
+
+    image: str
+    prompt: str
+    control: Literal["mistoline", "union"] = config.IMAGE_STUDIO_SKETCH_DEFAULT_CONTROL
+    preprocessor: Literal["mlsd", "lineart", "scribble"] = config.IMAGE_STUDIO_SKETCH_DEFAULT_PREPROCESSOR
+    width: int = config.IMAGE_STUDIO_CN_DEFAULT_EDGE
+    height: int = config.IMAGE_STUDIO_CN_DEFAULT_EDGE
+
+
+@router.post("/sketch", response_model=JobResponse)
+def sketch(payload: SketchRequest) -> JobResponse:
+    """Sketch-to-image on Flux GGUF Q5_K_S + ControlNet (MistoLine or Union Pro
+    2.0) with an MLSD/lineart preprocessor. Loads the Q5_K_S control base through
+    the Model Manager and runs a single ControlNet pass via the driver (Q4_K_M on
+    OOM). A rough room sketch becomes a coherent render."""
+    prompt = payload.prompt.strip()
+    if not prompt:
+        raise HTTPException(status_code=422, detail="prompt must not be empty")
+    data, mime, _size = _decode_uploaded_image(payload.image, field="image")
+    sketch_path = _persist_edit_input(data, mime, "sketch_input")
+    # The output canvas is the REQUESTED size (the sketch is resized onto it by
+    # the ControlNet/preprocessor), not the sketch's own pixels -- mirrors
+    # Generate honoring payload.width/height rather than the upload's size.
+    plan = _build_sketch_plan(
+        sketch_path, prompt, payload.control, payload.preprocessor,
+        (payload.width, payload.height),
+    )
+    meta = {
+        "sub_mode": "sketch", "prompt": prompt, "control": plan.control,
+        "preprocessor": plan.preprocessor, "width": plan.width, "height": plan.height,
+    }
+    job = _launch_control_job(
+        "sketch", meta, lambda j: _run_sketch_job(j, plan), "Loading Flux (GGUF Q5_K_S)…"
+    )
+    return _to_response(job)
+
+
+class StyleRequest(BaseModel):
+    """`01_PROJECT_DESIGN.md` §4.2b "Style transfer (ControlNet)". `image` is the
+    CONTENT image whose structure is preserved; `prompt` is the target style.
+    `structure` picks what the Union ControlNet extracts from the content:
+    `softedge` (default) or `depth`. `style_reference` (optional) is a style image
+    fed through IP-Adapter -- when present, the ControlNet + IP-Adapter run as
+    SEQUENTIAL passes at 1024px so peak VRAM never stacks both control models."""
+
+    image: str
+    prompt: str
+    structure: Literal["softedge", "depth"] = config.IMAGE_STUDIO_STYLE_DEFAULT_STRUCTURE
+    style_reference: Optional[str] = None
+    width: int = config.IMAGE_STUDIO_CN_DEFAULT_EDGE
+    height: int = config.IMAGE_STUDIO_CN_DEFAULT_EDGE
+
+
+@router.post("/style", response_model=JobResponse)
+def style(payload: StyleRequest) -> JobResponse:
+    """Style transfer on Flux GGUF Q5_K_S: Union ControlNet (soft-edge/depth from
+    the content image) + the style prompt preserves structure while restyling; an
+    optional style-reference image adds IP-Adapter, run as SEQUENTIAL passes at
+    1024px (§4.3). Loads the Q5_K_S control base through the Model Manager;
+    Q4_K_M on OOM."""
+    prompt = payload.prompt.strip()
+    if not prompt:
+        raise HTTPException(status_code=422, detail="prompt (target style) must not be empty")
+    data, mime, _size = _decode_uploaded_image(payload.image, field="image")
+    content_path = _persist_edit_input(data, mime, "style_content")
+
+    style_ref_path: Optional[Path] = None
+    if payload.style_reference and payload.style_reference.strip():
+        ref_data, ref_mime, _ref_size = _decode_uploaded_image(
+            payload.style_reference, field="style_reference"
+        )
+        style_ref_path = _persist_edit_input(ref_data, ref_mime, "style_reference")
+
+    # The output canvas is the REQUESTED size (the content image is resized onto
+    # it), not the content's own pixels -- and it is what the stacked-vs-sequential
+    # 1024px decision keys off (mirrors Generate honoring payload.width/height).
+    plan = _build_style_plan(
+        content_path, prompt, payload.structure, style_ref_path,
+        (payload.width, payload.height),
+    )
+    meta = {
+        "sub_mode": "style", "prompt": prompt, "structure": plan.structure,
+        "has_style_ref": plan.has_style_ref, "width": plan.width, "height": plan.height,
+    }
+    job = _launch_control_job(
+        "style", meta, lambda j: _run_style_job(j, plan), "Loading Flux (GGUF Q5_K_S)…"
+    )
     return _to_response(job)
 
 

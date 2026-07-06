@@ -52,9 +52,10 @@
     <a class="back-link" href="/">&larr; Back to dashboard</a>
     <h1>&#x1F5BC;&#xFE0F; Image Studio</h1>
     <p class="studio-intro">
-      Generate, edit, try on, train a custom subject, and swap faces &mdash;
-      all on one Flux-based engine. Pick a mode below &mdash; nothing loads
-      until you press its submit button.
+      Generate, edit, turn a sketch into a render, transfer a style, try on,
+      train a custom subject, and swap faces &mdash; all on one Flux-based
+      engine. Pick a mode below &mdash; nothing loads until you press its
+      submit button.
     </p>
 
     <!-- The mode switcher. Five active modes + three "coming soon"
@@ -69,6 +70,14 @@
       <button type="button" class="studio-mode" data-mode="edit" aria-pressed="false">
         <span class="studio-mode-icon" aria-hidden="true">&#x1F58C;&#xFE0F;</span>
         <span class="studio-mode-name">Edit</span>
+      </button>
+      <button type="button" class="studio-mode" data-mode="sketch" aria-pressed="false">
+        <span class="studio-mode-icon" aria-hidden="true">&#x270F;&#xFE0F;</span>
+        <span class="studio-mode-name">Sketch &rarr; Image</span>
+      </button>
+      <button type="button" class="studio-mode" data-mode="style" aria-pressed="false">
+        <span class="studio-mode-icon" aria-hidden="true">&#x2728;</span>
+        <span class="studio-mode-name">Style Transfer</span>
       </button>
       <button type="button" class="studio-mode" data-mode="tryon" aria-pressed="false">
         <span class="studio-mode-icon" aria-hidden="true">&#x1F455;</span>
@@ -367,6 +376,198 @@
           <p class="hub-error" id="edit-job-error" role="alert" hidden></p>
           <div class="studio-grid" id="edit-grid"></div>
           <p class="studio-empty" id="edit-empty">No results yet &mdash; upload an image and submit.</p>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ==================================================================
+         Sketch -> Image -- Flux GGUF Q5_K_S + ControlNet (MistoLine / Union
+         Pro 2.0) with an MLSD/lineart preprocessor on the user's sketch
+         (Task 2.5). Control-heavy => the format rule puts it on GGUF Q5_K_S,
+         not fp8; a single ControlNet pass (Q4_K_M on OOM). §4.2b groups this
+         under Edit conceptually; it is surfaced as its own mode because it
+         runs the Q5_K_S control stack with its own line-control settings. -->
+    <section class="studio-view" id="view-sketch" data-mode="sketch" hidden>
+      <div class="studio-layout">
+
+        <div class="studio-form-pane">
+          <h2>Sketch &rarr; Image</h2>
+          <p class="studio-view-intro">
+            Turn a rough sketch into a coherent render. Runs on Flux
+            <strong>GGUF Q5_K_S</strong> + a line ControlNet (MistoLine for
+            architecture, or Union Pro 2.0) &mdash; the format rule's
+            control-heavy path. Submitting loads the model.
+          </p>
+          <form class="studio-form" id="sketch-form">
+            <div class="studio-upload-field">
+              <label>Your sketch</label>
+              <div
+                class="studio-dropzone"
+                data-upload-slot="sketch-image"
+                data-max-images="1"
+                tabindex="0"
+                role="button"
+                aria-label="Upload your sketch"
+              >
+                <span class="studio-dropzone-icon" aria-hidden="true">&#x270F;&#xFE0F;</span>
+                <span class="studio-dropzone-text">Drag &amp; drop your sketch, or click to choose</span>
+                <input type="file" accept="image/*" hidden />
+              </div>
+              <div class="studio-thumb-row" data-preview-slot="sketch-image"></div>
+            </div>
+
+            <div class="hub-field">
+              <label for="sketch-prompt">Prompt</label>
+              <textarea
+                id="sketch-prompt"
+                class="hub-textarea"
+                placeholder="Describe what the sketch should become&hellip; (e.g. a sunlit modern living room, photorealistic)"
+                required
+              ></textarea>
+            </div>
+
+            <div class="hub-field-row">
+              <div class="hub-field">
+                <label for="sketch-control">Line control</label>
+                <select id="sketch-control" class="hub-select">
+                  <option value="mistoline" selected>MistoLine (architecture / rooms)</option>
+                  <option value="union">Union Pro 2.0 (general)</option>
+                </select>
+              </div>
+              <div class="hub-field">
+                <label for="sketch-preprocessor">Line preprocessor</label>
+                <select id="sketch-preprocessor" class="hub-select">
+                  <option value="mlsd" selected>MLSD (straight lines)</option>
+                  <option value="lineart">Lineart</option>
+                  <option value="scribble">Scribble</option>
+                </select>
+              </div>
+              <div class="hub-field">
+                <label for="sketch-size">Size</label>
+                <select id="sketch-size" class="hub-select">
+                  <option value="1024x1024" selected>Square (1024&times;1024)</option>
+                  <option value="832x1216">Portrait (832&times;1216)</option>
+                  <option value="1216x832">Landscape (1216&times;832)</option>
+                </select>
+              </div>
+            </div>
+
+            <button type="submit" class="hub-submit" id="sketch-submit">Render sketch</button>
+          </form>
+          <p class="hub-error" id="sketch-error" role="alert" hidden></p>
+        </div>
+
+        <div class="studio-results-pane">
+          <h3 class="studio-results-title">Results</h3>
+          <div class="studio-progress" id="sketch-progress" hidden aria-live="polite">
+            <div class="studio-progress-phase" id="sketch-phase">Starting&hellip;</div>
+            <div class="kb-progress"><div class="kb-progress-fill" id="sketch-progress-fill"></div></div>
+          </div>
+          <p class="hub-error" id="sketch-job-error" role="alert" hidden></p>
+          <div class="studio-grid" id="sketch-grid"></div>
+          <p class="studio-empty" id="sketch-empty">No results yet &mdash; upload a sketch, describe it, and submit.</p>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ==================================================================
+         Style Transfer -- Flux GGUF Q5_K_S + Union ControlNet (soft-edge /
+         depth from the CONTENT image) + a style prompt; an OPTIONAL style
+         reference adds IP-Adapter, run as SEQUENTIAL passes at 1024px so the
+         ControlNet and IP-Adapter never co-reside (Task 2.5, §4.3). Q4_K_M is
+         the OOM fallback. -->
+    <section class="studio-view" id="view-style" data-mode="style" hidden>
+      <div class="studio-layout">
+
+        <div class="studio-form-pane">
+          <h2>Style Transfer</h2>
+          <p class="studio-view-intro">
+            Restyle an image while preserving its structure. A Union ControlNet
+            holds the <strong>content</strong>'s soft-edge/depth layout; the
+            style prompt (and an optional style-reference image via IP-Adapter)
+            set the look. When a style reference is added, the ControlNet and
+            IP-Adapter run as <strong>sequential passes</strong> at 1024px so
+            VRAM stays under 16GB.
+          </p>
+          <form class="studio-form" id="style-form">
+            <div class="studio-upload-field">
+              <label>Content image (structure is preserved)</label>
+              <div
+                class="studio-dropzone"
+                data-upload-slot="style-content"
+                data-max-images="1"
+                tabindex="0"
+                role="button"
+                aria-label="Upload the content image"
+              >
+                <span class="studio-dropzone-icon" aria-hidden="true">&#x1F4F7;</span>
+                <span class="studio-dropzone-text">Drag &amp; drop the content image, or click to choose</span>
+                <input type="file" accept="image/*" hidden />
+              </div>
+              <div class="studio-thumb-row" data-preview-slot="style-content"></div>
+            </div>
+
+            <div class="hub-field">
+              <label for="style-prompt">Style prompt</label>
+              <textarea
+                id="style-prompt"
+                class="hub-textarea"
+                placeholder="Describe the target style&hellip; (e.g. impressionist oil painting, thick brush strokes)"
+                required
+              ></textarea>
+            </div>
+
+            <div class="studio-upload-field">
+              <label>Style reference &mdash; optional (adds IP-Adapter, sequential passes)</label>
+              <div
+                class="studio-dropzone"
+                data-upload-slot="style-ref"
+                data-max-images="1"
+                tabindex="0"
+                role="button"
+                aria-label="Upload an optional style reference image"
+              >
+                <span class="studio-dropzone-icon" aria-hidden="true">&#x2728;</span>
+                <span class="studio-dropzone-text">Optional &mdash; drag &amp; drop a style image, or click to choose</span>
+                <input type="file" accept="image/*" hidden />
+              </div>
+              <div class="studio-thumb-row" data-preview-slot="style-ref"></div>
+            </div>
+
+            <div class="hub-field-row">
+              <div class="hub-field">
+                <label for="style-structure">Structure control</label>
+                <select id="style-structure" class="hub-select">
+                  <option value="softedge" selected>Soft-edge (free restyle)</option>
+                  <option value="depth">Depth (keep 3D layout)</option>
+                </select>
+              </div>
+              <div class="hub-field">
+                <label for="style-size">Size</label>
+                <select id="style-size" class="hub-select">
+                  <option value="1024x1024" selected>Square (1024&times;1024)</option>
+                  <option value="832x1216">Portrait (832&times;1216)</option>
+                  <option value="1216x832">Landscape (1216&times;832)</option>
+                </select>
+              </div>
+            </div>
+
+            <button type="submit" class="hub-submit" id="style-submit">Transfer style</button>
+          </form>
+          <p class="hub-error" id="style-error" role="alert" hidden></p>
+        </div>
+
+        <div class="studio-results-pane">
+          <h3 class="studio-results-title">Results</h3>
+          <div class="studio-progress" id="style-progress" hidden aria-live="polite">
+            <div class="studio-progress-phase" id="style-phase">Starting&hellip;</div>
+            <div class="kb-progress"><div class="kb-progress-fill" id="style-progress-fill"></div></div>
+          </div>
+          <p class="hub-error" id="style-job-error" role="alert" hidden></p>
+          <div class="studio-grid" id="style-grid"></div>
+          <p class="studio-empty" id="style-empty">No results yet &mdash; upload a content image, describe the style, and submit.</p>
         </div>
 
       </div>

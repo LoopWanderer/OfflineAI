@@ -11,7 +11,9 @@ swap -- plus Virtual Staging, Image-to-3D, and rPPG as modes.
 | Mode | Endpoint | Status |
 |------|----------|--------|
 | **Generate** (T2I / img2img / reference-guided) | `POST /api/image_studio/generate` | **Real** (Task 2.3) |
-| Edit (inpaint/outpaint, bg, upscale, face restore) | `inpaint` / `removebg` / `upscale` / `facerestore` | Stub (Task 2.4) |
+| **Edit** (inpaint/outpaint, bg, upscale, face restore) | `inpaint` / `removebg` / `upscale` / `facerestore` | **Real** (Task 2.4) |
+| **Sketch → Image** | `POST /api/image_studio/sketch` | **Real** (Task 2.5) |
+| **Style Transfer** | `POST /api/image_studio/style` | **Real** (Task 2.5) |
 | Try-On | `tryon` | Stub (Task 2.6) |
 | Custom Subject (train / infer) | `subject/train` / `subject/infer` | Stub (Tasks 2.7/2.8) |
 | Face Swap / child-face | `faceswap` / `childface` | Stub (Task 2.9) |
@@ -45,3 +47,35 @@ The recipes, T5→RAM offload node, and every model filename are **blind-authore
 from the design doc and `docs/COMFYUI_CUSTOM_NODES.md`, and reconciled on real
 hardware in Phase 8 (`dev_phases/01_SANDBOX_WORKFLOW.md` §5;
 `docs/DEFERRED_VERIFICATION.md` rows DV-077…).
+
+## Control-heavy: sketch-to-image + style transfer (Task 2.5)
+
+The two tasks the **One Model & Format Rule** (§4.2b) forces onto the Flux GGUF
+**Q5_K_S** control base (`image_control`) rather than fp8 — fp8 + a ControlNet
+busts 16GB, but Q5_K_S + ControlNet (+ IP-Adapter) ≈13–15GB fits (§4.3).
+
+- **Sketch → Image** (`POST /sketch`) — a rough sketch → a coherent render.
+  `sketch.json` (**MistoLine**, the architecture/rooms default) or
+  `sketch_union.json` (**Union Pro 2.0**, general) + a `controlnet_aux`
+  preprocessor (`mlsd` for straight architectural lines, `lineart`, or
+  `scribble`). Single ControlNet pass; peak ≈ base + one ControlNet (~13GB).
+- **Style Transfer** (`POST /style`) — restyle while preserving structure.
+  `style_cn.json` = Union ControlNet (soft-edge/depth from the **content** image)
+  + a style prompt. An **optional** style-reference image adds IP-Adapter; at
+  1024px the ControlNet + IP-Adapter would stack, so they run as **sequential
+  passes** (`style_cn.json` structure pass → ComfyUI `/free` → `style_cn_ip.json`
+  IP-Adapter img2img pass) — the two control models never co-reside, so peak ≈
+  base + max(ControlNet, IP-Adapter) (~13GB) instead of stacked (~14.6GB). Both
+  the stacked estimate and the sequential peak are logged per run.
+
+**Q5_K_S → Q4_K_M OOM fallback (§4.3).** On a CUDA OOM the SAME recipe is retried
+with the `UnetLoaderGGUF` `unet_name` swapped Q5_K_S → **Q4_K_M** (~6.9GB) — a
+param injection, not a second recipe file (`service._q4km_variant`); ComfyUI's
+VRAM is freed before the retry. In a sequential run, once pass 1 downgrades, pass
+2 stays on Q4_K_M. In the sandbox the OOM is forced by raising the resolution
+past `config.IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX`.
+
+See `workflows/README.md` for the recipe/injection tables and
+`scripts/test_sketch_style.py` for the per-case manual test matrix (mock-runnable
+here, real on the GPU box). Recipes/node names are **blind-authored** and
+reconciled in Phase 8 (`docs/DEFERRED_VERIFICATION.md` rows DV-090…DV-096).
