@@ -139,6 +139,30 @@ def test_generate_pane_wires_control_denoise_and_aspect_presets():
         assert f'value="{width}x{height}"' in text
 
 
+def test_edit_pane_has_mask_brush_and_outpaint_controls():
+    """Task 2.4 Edit pane: the inpaint mask-brush canvas (stage + brush-size
+    slider + clear), the outpaint toggle + direction picker, and the upscale
+    2x/4x factor selector are all present -- no external links."""
+    text = client.get("/pages/image_studio.html").text
+    for needle in (
+        'id="edit-mask-stage"', 'id="edit-brush-size"', 'id="edit-mask-clear"',
+        'id="edit-inpaint-paint"', 'id="edit-outpaint-toggle"', 'id="edit-direction"',
+        'src="/js/mask_brush.js"',
+    ):
+        assert needle in text, needle
+    # upscale factor options
+    assert 'id="edit-upscale-factor"' in text
+    assert "cdn." not in text.lower()
+    assert "http://" not in text and "https://" not in text
+
+
+def test_mask_brush_js_served_locally():
+    js = client.get("/js/mask_brush.js")
+    assert js.status_code == 200
+    assert "javascript" in js.headers["content-type"]
+    assert "createMaskBrush" in js.text
+
+
 # ---------------------------------------------------------------------------
 # Opening the product / listing LoRAs loads no model (the lazy-load rule)
 # ---------------------------------------------------------------------------
@@ -359,29 +383,73 @@ def test_generate_reference_rejects_more_than_two_images(studio_env):
 
 # ---------------------------------------------------------------------------
 # Edit -- inpaint/outpaint, background removal/replace, upscale, face restore
+# (Task 2.4 wires the real FLUX.1-Fill / BiRefNet / Real-ESRGAN / GFPGAN recipes)
 # ---------------------------------------------------------------------------
 
 
-def test_inpaint_round_trips(studio_env):
+def _loaded_models() -> list[str]:
+    return client.get("/api/models/status").json()["loaded_models"]
+
+
+def _est_vram() -> float:
+    return client.get("/api/models/status").json()["estimated_vram_gb"]
+
+
+# -- inpaint / outpaint (FLUX.1-Fill-dev fp8) -------------------------------
+
+
+def test_inpaint_round_trips_and_loads_the_fill_base(studio_env):
     response = client.post(
-        "/api/image_studio/inpaint", json={"image": _png_data_url(), "prompt": "add a hat"}
+        "/api/image_studio/inpaint",
+        json={"image": _png_data_url(128, 128), "mask": _png_data_url(128, 128, "white"),
+              "prompt": "add a hat"},
     )
+    assert response.status_code == 200
     job = _poll_to_terminal(response.json()["id"])
     assert job["status"] == "complete"
     assert job["mode"] == "inpaint"
     assert len(job["images"]) == 1
+    # Inpaint runs on the FLUX.1-Fill-dev fp8 base (NOT base-independent).
+    assert job["meta"]["base_independent"] is False
+    assert _loaded_models() == ["image_inpaint"]
+    assert 0 < _est_vram() < 16
+
+
+def test_inpaint_requires_a_painted_mask(studio_env):
+    # The whole point of inpaint is it respects the painted region precisely --
+    # a missing mask is a 422, not a silent full-image edit (use outpaint to
+    # extend the canvas instead).
+    response = client.post(
+        "/api/image_studio/inpaint", json={"image": _png_data_url(), "prompt": "x"}
+    )
+    assert response.status_code == 422
     _assert_nothing_loaded()
 
 
-def test_outpaint_widens_the_canvas_in_the_chosen_direction(studio_env):
+def test_outpaint_extends_the_canvas_in_the_chosen_direction(studio_env):
     response = client.post(
         "/api/image_studio/inpaint",
-        json={"image": _png_data_url(100, 100), "outpaint": True, "direction": "left"},
+        json={"image": _png_data_url(128, 128), "outpaint": True, "direction": "left"},
     )
     job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
     assert job["mode"] == "outpaint"
+    assert job["meta"]["direction"] == "left"
     width, height = _decode_png_size(job["images"][0]["data_url"])
     assert width > height  # widened left/right from a square input
+    assert _loaded_models() == ["image_inpaint"]  # Fill base, no fallback
+
+
+def test_outpaint_needs_no_mask(studio_env):
+    # Outpaint generates its own mask from the padding, so it works without a
+    # painted mask (unlike inpaint).
+    response = client.post(
+        "/api/image_studio/inpaint",
+        json={"image": _png_data_url(64, 96), "outpaint": True, "direction": "all"},
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    assert job["mode"] == "outpaint"
 
 
 def test_inpaint_rejects_undecodable_image(studio_env):
@@ -391,6 +459,9 @@ def test_inpaint_rejects_undecodable_image(studio_env):
     assert response.status_code == 422
 
 
+# -- background removal / replacement ---------------------------------------
+
+
 def test_removebg_requires_a_prompt_when_replacing(studio_env):
     response = client.post(
         "/api/image_studio/removebg", json={"image": _png_data_url(), "replace": True}
@@ -398,17 +469,33 @@ def test_removebg_requires_a_prompt_when_replacing(studio_env):
     assert response.status_code == 422
 
 
-def test_removebg_and_replacebg_are_distinct_modes(studio_env):
-    removal = client.post("/api/image_studio/removebg", json={"image": _png_data_url()})
-    job = _poll_to_terminal(removal.json()["id"])
+def test_removebg_runs_base_independent_with_the_flux_base_unloaded(studio_env):
+    # The Task-2.4 "Done when": bg removal (BiRefNet) runs with NO Flux base --
+    # the meter shows only the small BiRefNet tool, never the 11GB Fill/Flux base.
+    response = client.post("/api/image_studio/removebg", json={"image": _png_data_url()})
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
     assert job["mode"] == "removebg"
+    assert job["meta"]["base_independent"] is True
+    assert _loaded_models() == ["image_removebg"]
+    assert _est_vram() < 2  # ~1GB BiRefNet, nowhere near the 11GB Fill base
 
-    replace = client.post(
+
+def test_replacebg_chains_birefnet_and_the_fill_base(studio_env):
+    response = client.post(
         "/api/image_studio/removebg",
         json={"image": _png_data_url(), "replace": True, "prompt": "a beach at sunset"},
     )
-    job = _poll_to_terminal(replace.json()["id"])
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
     assert job["mode"] == "replacebg"
+    assert job["meta"]["base_independent"] is False
+    # Removal (BiRefNet) + Fill re-composition are both resident, and still <16GB.
+    assert set(_loaded_models()) == {"image_removebg", "image_inpaint"}
+    assert _est_vram() < 16
+
+
+# -- upscale (Real-ESRGAN, base-independent) --------------------------------
 
 
 def test_upscale_scales_the_output_dimensions(studio_env):
@@ -419,11 +506,27 @@ def test_upscale_scales_the_output_dimensions(studio_env):
     assert _decode_png_size(job["images"][0]["data_url"]) == (200, 200)
 
 
+def test_upscale_runs_base_independent_never_pulling_the_flux_base(studio_env):
+    # "plain upscale never pulls 11GB of fp8 into VRAM" (Task 2.4 "Done when"):
+    # upscale loads ONLY the small Real-ESRGAN tool.
+    response = client.post(
+        "/api/image_studio/upscale", json={"image": _png_data_url(64, 64), "scale": 2}
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    assert job["meta"]["base_independent"] is True
+    assert _loaded_models() == ["image_upscale"]
+    assert _est_vram() < 2  # ~0.5GB Real-ESRGAN, never the 11GB base
+
+
 def test_upscale_rejects_an_unsupported_factor(studio_env):
     response = client.post(
         "/api/image_studio/upscale", json={"image": _png_data_url(), "scale": 3}
     )
     assert response.status_code == 422
+
+
+# -- face restore (GFPGAN, base-independent) --------------------------------
 
 
 def test_facerestore_clamps_strength_into_range(studio_env):
@@ -433,6 +536,159 @@ def test_facerestore_clamps_strength_into_range(studio_env):
     job = _poll_to_terminal(response.json()["id"])
     assert job["status"] == "complete"
     assert job["meta"]["strength"] == 1.0
+
+
+def test_facerestore_runs_base_independent_with_the_flux_base_unloaded(studio_env):
+    response = client.post(
+        "/api/image_studio/facerestore", json={"image": _png_data_url(), "strength": 0.6}
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    assert job["meta"]["base_independent"] is True
+    assert _loaded_models() == ["image_facerestore"]
+    assert _est_vram() < 2  # ~1GB GFPGAN, never the 11GB base
+
+
+# -- cross-sub-mode model management -----------------------------------------
+
+
+def test_switching_to_a_base_independent_tool_unloads_the_fill_base(studio_env):
+    # The critical guarantee: after an inpaint (11GB Fill base resident),
+    # switching to a base-independent tool UNLOADS the Fill base first, so the
+    # meter never shows a stale 11GB footprint next to the 0.5GB upscaler.
+    inpaint = client.post(
+        "/api/image_studio/inpaint",
+        json={"image": _png_data_url(96, 96), "mask": _png_data_url(96, 96, "white")},
+    )
+    _poll_to_terminal(inpaint.json()["id"])
+    assert _loaded_models() == ["image_inpaint"]
+
+    upscale = client.post("/api/image_studio/upscale", json={"image": _png_data_url(64, 64)})
+    _poll_to_terminal(upscale.json()["id"])
+    assert _loaded_models() == ["image_upscale"]  # Fill base gone
+    assert _est_vram() < 2
+
+
+def test_switching_from_generate_to_an_edit_tool_swaps_the_base(studio_env):
+    # Generate leaves the fp8 base warm; a base-independent Edit submit must
+    # unload it (the meter drops from ~14.5GB to ~0.5GB), not stack it.
+    gen = client.post("/api/image_studio/generate", json={"prompt": "a lighthouse"})
+    _poll_to_terminal(gen.json()["id"])
+    assert _loaded_models() == ["image_primary"]
+
+    upscale = client.post("/api/image_studio/upscale", json={"image": _png_data_url()})
+    _poll_to_terminal(upscale.json()["id"])
+    assert _loaded_models() == ["image_upscale"]
+    assert _est_vram() < 2
+
+
+def test_leaving_the_product_unloads_edit_models(studio_env):
+    response = client.post("/api/image_studio/upscale", json={"image": _png_data_url()})
+    _poll_to_terminal(response.json()["id"])
+    assert _loaded_models() == ["image_upscale"]
+    wipe = client.post("/api/session/wipe", json={"product_id": "image_studio"})
+    assert wipe.status_code == 200
+    _assert_nothing_loaded()
+
+
+def test_release_vram_frees_edit_models(studio_env):
+    client.post("/api/image_studio/inpaint",
+                json={"image": _png_data_url(96, 96), "mask": _png_data_url(96, 96, "white")})
+    assert _loaded_models() == ["image_inpaint"]
+    assert client.post("/api/vram/release").status_code == 200
+    _assert_nothing_loaded()
+
+
+def test_edit_returns_503_when_models_fail_to_load(studio_env, monkeypatch):
+    # A real load failure (missing weights / ComfyUI portable) surfaces as a
+    # clean 503 before the job starts (mirrors Generate's contract).
+    from backend import comfy_driver as cd
+
+    manager = model_manager.get_manager()
+
+    def boom(*_args, **_kwargs):
+        raise cd.ComfyFilesMissingError("ComfyUI portable missing")
+
+    monkeypatch.setattr(manager, "acquire", boom)
+    response = client.post("/api/image_studio/upscale", json={"image": _png_data_url()})
+    assert response.status_code == 503
+    assert "ComfyUI portable missing" in response.json()["detail"]
+
+
+# -- recipe structure (pure-Python; no round-trip, no Model Manager) ---------
+
+
+def test_every_edit_recipe_parses_validates_and_is_injectable():
+    from pathlib import Path
+
+    from backend import comfy_driver as cd
+
+    fake = Path("input.png")
+    plans = [
+        service._build_inpaint_plan(fake, fake, "a hat", (800, 600)),
+        service._build_outpaint_plan(fake, "extend the scene", "left", (800, 600)),
+        service._build_removebg_plan(fake),
+        service._build_replacebg_plan(fake, "a beach", (800, 600)),
+        service._build_upscale_plan(fake, 4, (50, 50)),
+        service._build_facerestore_plan(fake, 0.7),
+    ]
+    for plan in plans:
+        workflow = cd.load_workflow(plan.workflow_path)
+        injected = cd.inject_params(workflow, plan.params)
+        # Every input-image selector must resolve to a real node...
+        for selector in plan.input_images:
+            cd.resolve_node(injected, selector)
+        # ...and every referenced model file must be in the offline manifest.
+        cd.validate_workflow(injected, strict_models=True)
+
+
+def test_base_independent_edit_recipes_load_no_flux_checkpoint():
+    # The design's hard rule (§4.2b): BiRefNet / Real-ESRGAN / GFPGAN are
+    # base-independent -- their recipes must NOT reference any Flux base file.
+    from backend import comfy_driver as cd
+
+    for name in ("removebg", "upscale", "facerestore"):
+        workflow = cd.load_workflow(service.WORKFLOWS_DIR / f"{name}.json")
+        files = {r.filename for r in cd.collect_model_references(workflow)}
+        assert not any("flux1-dev" in f or "flux1-fill" in f for f in files), (name, files)
+
+
+def test_fill_edit_recipes_use_the_fill_base():
+    from backend import comfy_driver as cd
+
+    for name in ("inpaint", "outpaint", "replacebg"):
+        workflow = cd.load_workflow(service.WORKFLOWS_DIR / f"{name}.json")
+        files = {r.filename for r in cd.collect_model_references(workflow)}
+        assert "flux1-fill-dev-fp8.safetensors" in files, (name, files)
+        # It must NOT accidentally pull the plain Flux.1-dev base.
+        assert "flux1-dev-fp8.safetensors" not in files, (name, files)
+
+
+def test_upscale_plan_picks_the_scale_matched_realesrgan_model():
+    from pathlib import Path
+
+    fake = Path("input.png")
+    plan2 = service._build_upscale_plan(fake, 2, (100, 100))
+    plan4 = service._build_upscale_plan(fake, 4, (100, 100))
+    assert plan2.params["title:Load Upscaler"]["model_name"] == "RealESRGAN_x2plus.pth"
+    assert plan4.params["title:Load Upscaler"]["model_name"] == "RealESRGAN_x4plus.pth"
+    assert plan2.params["title:Resize To Target"] == {"width": 200, "height": 200}
+
+
+def test_edit_working_size_rounds_to_multiple_of_16_within_the_max_edge():
+    # A big input is clamped to the Fill max edge, each edge floored to /16.
+    width, height = service._edit_working_size((4000, 3000))
+    assert max(width, height) <= config.IMAGE_STUDIO_EDIT_FILL_MAX_EDGE
+    assert width % 16 == 0 and height % 16 == 0
+    assert abs((width / height) - (4000 / 3000)) < 0.05
+
+
+def test_outpaint_pads_grow_the_requested_side():
+    left, top, right, bottom = service._outpaint_pads(512, 512, "left")
+    assert left > 0 and top == 0 and right == 0 and bottom == 0
+    # "all" grows every side.
+    pads = service._outpaint_pads(512, 512, "all")
+    assert all(p > 0 for p in pads)
 
 
 # ---------------------------------------------------------------------------
@@ -581,18 +837,14 @@ def test_session_wipe_drops_a_completed_job(studio_env):
 
 # ---------------------------------------------------------------------------
 # Sweep: every STILL-STUB mode endpoint leaves the Model Manager / VRAM meter
-# untouched (Generate is real as of Task 2.3 and loads the fp8 base -- covered
-# by its own tests above; Tasks 2.4-2.9 move each remaining mode off this list
-# as they wire real recipes).
+# untouched (Generate is real as of Task 2.3; Edit as of Task 2.4 -- both load
+# through the Model Manager and are covered by their own tests above; Tasks
+# 2.6-2.9 move each remaining mode off this list as they wire real recipes).
 # ---------------------------------------------------------------------------
 
 
 def test_every_stub_mode_endpoint_leaves_vram_and_model_manager_at_baseline(studio_env):
     calls = [
-        ("/api/image_studio/inpaint", {"image": _png_data_url(), "prompt": "x"}),
-        ("/api/image_studio/removebg", {"image": _png_data_url()}),
-        ("/api/image_studio/upscale", {"image": _png_data_url()}),
-        ("/api/image_studio/facerestore", {"image": _png_data_url()}),
         (
             "/api/image_studio/tryon",
             {"person_image": _png_data_url(), "garment_image": _png_data_url()},

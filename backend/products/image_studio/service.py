@@ -76,6 +76,13 @@ WORKFLOWS_DIR = Path(__file__).resolve().parent / "workflows"
 # generation keeps it resident while the user works (each submit re-touches).
 GENERATE_FEATURE = "generate"
 
+# Idle-policy feature name for the Edit mode (Task 2.4). Also service-style:
+# each Edit submit lazy-loads exactly its sub-mode's model set (the FLUX.1-Fill
+# base for inpaint/outpaint/replace, or a small base-independent tool for
+# upscale/restore/removebg) and keeps it warm for iterative editing until the
+# user leaves Image Studio / the ~5-min idle window expires.
+EDIT_FEATURE = "edit"
+
 
 def _job_key(job_id: str) -> str:
     """Session-results key one Image Studio job is stored under -- wiped with
@@ -663,12 +670,370 @@ def generate(payload: GenerateRequest) -> JobResponse:
 
 # ===========================================================================
 # Edit -- inpaint/outpaint, background removal/replace, upscale, face restore
-# (Task 2.4 wires FLUX.1-Fill / BiRefNet / Real-ESRGAN / GFPGAN)
+# (Task 2.4, REAL ComfyUI path: FLUX.1-Fill / BiRefNet / Real-ESRGAN / GFPGAN)
 # ===========================================================================
+# The Edit mode replaces the Task-2.2 placeholder jobs with real ComfyUI
+# workflow submissions through the Model Manager (service policy) and the
+# driver -- exactly like Generate (Task 2.3), keeping the same request/response
+# shape and the shared job poll. The recipes live in workflows/{inpaint,
+# outpaint,removebg,replacebg,upscale,facerestore}.json (see workflows/README).
+#
+# The **One Model & Format Rule** split (`01_PROJECT_DESIGN.md` §4.2b) is the
+# heart of this task:
+#   * inpaint / outpaint / background-REPLACE -> FLUX.1-Fill-dev fp8
+#     (`image_inpaint`); replace also loads BiRefNet for the removal pass.
+#   * upscale / face-restore / background-REMOVAL are **base-independent**:
+#     Real-ESRGAN / GFPGAN / BiRefNet each in their OWN small MODEL_TABLE row
+#     (`image_upscale`/`image_facerestore`/`image_removebg`), and their recipes
+#     load NO Flux checkpoint. `_acquire_edit_models` makes EXACTLY the
+#     sub-mode's keys resident (unloading a heavier base left over from Generate
+#     or another Edit sub-mode first), so "plain upscale never pulls 11GB of fp8
+#     into VRAM" and the meter shows only the small tool while it runs.
+
+
+def _touch_edit_idle() -> None:
+    """Re-touch the Edit service idle window (mirrors `_touch_generate_idle`) so
+    a slow Fill/BiRefNet run can't have the ~5-min window expire mid-job."""
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=EDIT_FEATURE)
+
+
+def _edit_results_dir(job_id: str) -> Path:
+    """Per-job output dir under the session temp folder (wiped on product exit)."""
+    directory = session.get_store().temp_dir(PRODUCT_ID) / "results" / job_id
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _persist_edit_input(data: bytes, mime: str, name: str) -> Path:
+    """Write an (already-validated) Edit input/mask image to the session temp
+    folder -- wiped on leaving Image Studio -- so `run_workflow` can upload it to
+    ComfyUI by path. `save_upload` auto-suffixes on name collisions, so
+    concurrent edits never clobber each other's input."""
+    ext = _EXT_FOR_MIME.get(mime, "png")
+    return session.get_store().save_upload(PRODUCT_ID, f"{name}.{ext}", data)
+
+
+def _round_down_16(value: float) -> int:
+    """Largest multiple of 16 <= `value` (>=16). Flux latents are /16, so the
+    working resolution and outpaint pads are aligned to 16px."""
+    return max(16, (int(value) // 16) * 16)
+
+
+def _edit_working_size(size: Tuple[int, int]) -> Tuple[int, int]:
+    """The resolution the Fill-based sub-modes run at: `size` scaled to fit
+    `IMAGE_STUDIO_EDIT_FILL_MAX_EDGE`, each edge rounded DOWN to a multiple of
+    16, so a huge upload can't bust VRAM and the latents align."""
+    width, height = size
+    if width <= 0 or height <= 0:
+        edge = _round_down_16(config.IMAGE_STUDIO_EDIT_FILL_MAX_EDGE)
+        return edge, edge
+    max_edge = config.IMAGE_STUDIO_EDIT_FILL_MAX_EDGE
+    scale = min(1.0, max_edge / max(width, height))
+    return _round_down_16(width * scale), _round_down_16(height * scale)
+
+
+def _outpaint_pads(width: int, height: int, direction: str) -> Tuple[int, int, int, int]:
+    """(left, top, right, bottom) pad pixels for an outpaint of a `width`x
+    `height` canvas in `direction`. A single side is padded by
+    `IMAGE_STUDIO_EDIT_OUTPAINT_FRACTION` of the relevant edge; "all" pads every
+    side by half that (symmetric growth). Each pad is aligned to 16px."""
+    frac = config.IMAGE_STUDIO_EDIT_OUTPAINT_FRACTION
+
+    def pad(value: float) -> int:
+        return _round_down_16(value) if value >= 16 else 0
+
+    if direction == "left":
+        return pad(width * frac), 0, 0, 0
+    if direction == "right":
+        return 0, 0, pad(width * frac), 0
+    if direction == "up":
+        return 0, pad(height * frac), 0, 0
+    if direction == "down":
+        return 0, 0, 0, pad(height * frac)
+    # "all": grow every side by half the fraction (symmetric).
+    px_w = pad(width * frac / 2.0)
+    px_h = pad(height * frac / 2.0)
+    return px_w, px_h, px_w, px_h
+
+
+def _acquire_edit_models(manager: model_manager.ModelManager, keys: List[str]) -> dict:
+    """Make EXACTLY `keys` resident for Image Studio. If the product already
+    holds a DIFFERENT set (the warm Flux base from Generate, or another Edit
+    sub-mode's models), unload it first -- so a base-independent tool never
+    leaves a heavier base resident. This is the "plain upscale never pulls 11GB
+    of fp8 into VRAM" guarantee (Task 2.4 "Done when": the base-independent
+    tools run with the Flux base UNLOADED, verifiable on the meter). A plain
+    `acquire` would only ADD keys within the same product (it unloads solely on
+    a cross-product switch), so the pre-unload is what keeps the set exact."""
+    desired = list(dict.fromkeys(keys))
+    status = manager.status()
+    if status["active_product"] == PRODUCT_ID and set(status["loaded_models"]) != set(desired):
+        manager.unload_product(PRODUCT_ID)
+    return manager.acquire(PRODUCT_ID, desired)
+
+
+@dataclass
+class _EditPlan:
+    """One Edit submission's validated ComfyUI plan: which recipe, what to
+    inject, which input images to upload, and which Model Manager keys to make
+    resident. `base_independent` is True when NO key is a Flux base -- the
+    upscale/restore/removebg tools -- so the meter never shows a Flux footprint."""
+
+    sub_mode: str
+    workflow_name: str
+    workflow_path: Path
+    params: Dict[str, dict]
+    input_images: Dict[str, Path]
+    model_keys: List[str]
+    base_label: str
+    base_independent: bool
+
+
+def _edit_workflow_path(name: str) -> Path:
+    return WORKFLOWS_DIR / f"{name}.json"
+
+
+def _edit_seed() -> int:
+    return random.randint(0, 2**32 - 1)
+
+
+def _build_inpaint_plan(input_path: Path, mask_path: Path, prompt: str, size: Tuple[int, int]) -> _EditPlan:
+    """FLUX.1-Fill-dev fp8 inpaint driven by the frontend's PAINTED mask (white
+    = the region to regenerate). Both image and mask are resized to the same
+    working resolution so they stay pixel-aligned."""
+    width, height = _edit_working_size(size)
+    params = {
+        "title:Positive Prompt": {"text": prompt},
+        "title:Flux Guidance": {"guidance": config.IMAGE_STUDIO_EDIT_INPAINT_GUIDANCE},
+        "title:Sampler": {
+            "seed": _edit_seed(),
+            "steps": config.IMAGE_STUDIO_EDIT_INPAINT_STEPS,
+            "denoise": config.IMAGE_STUDIO_EDIT_INPAINT_DENOISE,
+        },
+        "title:Resize Input": {"width": width, "height": height},
+        "title:Resize Mask": {"width": width, "height": height},
+    }
+    return _EditPlan(
+        sub_mode="inpaint",
+        workflow_name="inpaint",
+        workflow_path=_edit_workflow_path("inpaint"),
+        params=params,
+        input_images={"title:Input Image": input_path, "title:Mask Image": mask_path},
+        model_keys=[config.IMAGE_STUDIO_EDIT_INPAINT_KEY],
+        base_label="FLUX.1-Fill-dev fp8",
+        base_independent=False,
+    )
+
+
+def _build_outpaint_plan(input_path: Path, prompt: str, direction: str, size: Tuple[int, int]) -> _EditPlan:
+    """FLUX.1-Fill-dev fp8 outpaint: pad the (working-resolution) canvas in
+    `direction` and let Fill generate the new region. The padded canvas size is
+    injected into the terminal Resize Result node so the output (and the mock
+    placeholder) match the extended dimensions."""
+    width, height = _edit_working_size(size)
+    left, top, right, bottom = _outpaint_pads(width, height, direction)
+    padded_w = width + left + right
+    padded_h = height + top + bottom
+    params = {
+        "title:Positive Prompt": {"text": prompt},
+        "title:Flux Guidance": {"guidance": config.IMAGE_STUDIO_EDIT_INPAINT_GUIDANCE},
+        "title:Sampler": {
+            "seed": _edit_seed(),
+            "steps": config.IMAGE_STUDIO_EDIT_INPAINT_STEPS,
+            "denoise": config.IMAGE_STUDIO_EDIT_INPAINT_DENOISE,
+        },
+        "title:Resize Input": {"width": width, "height": height},
+        "title:Pad For Outpaint": {
+            "left": left, "top": top, "right": right, "bottom": bottom,
+            "feathering": config.IMAGE_STUDIO_EDIT_OUTPAINT_FEATHER,
+        },
+        "title:Resize Result": {"width": padded_w, "height": padded_h},
+    }
+    return _EditPlan(
+        sub_mode="outpaint",
+        workflow_name="outpaint",
+        workflow_path=_edit_workflow_path("outpaint"),
+        params=params,
+        input_images={"title:Input Image": input_path},
+        model_keys=[config.IMAGE_STUDIO_EDIT_INPAINT_KEY],
+        base_label="FLUX.1-Fill-dev fp8",
+        base_independent=False,
+    )
+
+
+def _build_removebg_plan(input_path: Path) -> _EditPlan:
+    """BiRefNet background removal -> transparent PNG. **Base-independent**: the
+    recipe loads NO Flux checkpoint, so only `image_removebg` (~1GB) is made
+    resident."""
+    return _EditPlan(
+        sub_mode="removebg",
+        workflow_name="removebg",
+        workflow_path=_edit_workflow_path("removebg"),
+        params={},
+        input_images={"title:Input Image": input_path},
+        model_keys=[config.IMAGE_STUDIO_EDIT_REMOVEBG_KEY],
+        base_label="BiRefNet (base-independent)",
+        base_independent=True,
+    )
+
+
+def _build_replacebg_plan(input_path: Path, prompt: str, size: Tuple[int, int]) -> _EditPlan:
+    """Background REPLACEMENT: chain BiRefNet removal -> FLUX.1-Fill re-composition
+    from `prompt`. The subject mask is inverted and Fill regenerates only the
+    background region, so the subject is preserved. Loads BiRefNet + Fill."""
+    width, height = _edit_working_size(size)
+    params = {
+        "title:Positive Prompt": {"text": prompt},
+        "title:Flux Guidance": {"guidance": config.IMAGE_STUDIO_EDIT_INPAINT_GUIDANCE},
+        "title:Sampler": {
+            "seed": _edit_seed(),
+            "steps": config.IMAGE_STUDIO_EDIT_INPAINT_STEPS,
+            "denoise": config.IMAGE_STUDIO_EDIT_INPAINT_DENOISE,
+        },
+        "title:Resize Input": {"width": width, "height": height},
+    }
+    return _EditPlan(
+        sub_mode="replacebg",
+        workflow_name="replacebg",
+        workflow_path=_edit_workflow_path("replacebg"),
+        params=params,
+        input_images={"title:Input Image": input_path},
+        # BiRefNet removal pass + Fill re-composition (both < 16GB together).
+        model_keys=[config.IMAGE_STUDIO_EDIT_REMOVEBG_KEY, config.IMAGE_STUDIO_EDIT_INPAINT_KEY],
+        base_label="BiRefNet + FLUX.1-Fill-dev fp8",
+        base_independent=False,
+    )
+
+
+def _build_upscale_plan(input_path: Path, scale: int, size: Tuple[int, int]) -> _EditPlan:
+    """Real-ESRGAN 2x/4x. **Base-independent**: only `image_upscale` (~0.5GB)
+    loads, NO Flux base. The scale picks the native Real-ESRGAN model, and the
+    terminal ImageScale normalizes to exactly input*scale (clamped to a max
+    edge so a big photo at 4x can't ask for an absurd canvas)."""
+    width, height = size
+    target_w, target_h = width * scale, height * scale
+    max_edge = config.IMAGE_STUDIO_EDIT_UPSCALE_MAX_EDGE
+    longest = max(target_w, target_h)
+    if longest > max_edge:
+        shrink = max_edge / longest
+        target_w = max(1, int(target_w * shrink))
+        target_h = max(1, int(target_h * shrink))
+    model_name = config.IMAGE_STUDIO_EDIT_UPSCALE_MODELS[scale]
+    params = {
+        "title:Load Upscaler": {"model_name": model_name},
+        "title:Resize To Target": {"width": target_w, "height": target_h},
+    }
+    return _EditPlan(
+        sub_mode="upscale",
+        workflow_name="upscale",
+        workflow_path=_edit_workflow_path("upscale"),
+        params=params,
+        input_images={"title:Input Image": input_path},
+        model_keys=[config.IMAGE_STUDIO_EDIT_UPSCALE_KEY],
+        base_label="Real-ESRGAN (base-independent)",
+        base_independent=True,
+    )
+
+
+def _build_facerestore_plan(input_path: Path, strength: float) -> _EditPlan:
+    """GFPGAN face/blemish restoration with a strength (restore visibility)
+    control. **Base-independent**: only `image_facerestore` (~1GB) loads, NO
+    Flux base."""
+    params = {"title:Restore Face (GFPGAN)": {"visibility": strength}}
+    return _EditPlan(
+        sub_mode="facerestore",
+        workflow_name="facerestore",
+        workflow_path=_edit_workflow_path("facerestore"),
+        params=params,
+        input_images={"title:Input Image": input_path},
+        model_keys=[config.IMAGE_STUDIO_EDIT_FACERESTORE_KEY],
+        base_label="GFPGAN (base-independent)",
+        base_independent=True,
+    )
+
+
+def _run_edit_workflow(job: jobs.ImageJob, plan: _EditPlan) -> None:
+    """Background worker: submit the Edit recipe via the driver and complete the
+    job with the result image(s). Peak VRAM (the Model Manager estimate) is
+    logged per run for the Task-2.4 "<16GB / base-independent" evidence. No
+    fp8->Q5_K_S fallback here (unlike Generate): the Fill base fits 16GB and the
+    base-independent tools are tiny, so an OOM would surface as a readable error."""
+    manager = model_manager.get_manager()
+    est = manager.estimated_vram_gb()
+    log.info("edit %s job %s: %s, est peak VRAM %.2fGB (base_independent=%s)",
+             plan.sub_mode, job.id, plan.base_label, est, plan.base_independent)
+    job.update_meta(est_vram_gb=est)
+
+    def on_progress(event: comfy_driver.ProgressEvent) -> None:
+        _apply_comfy_progress(job, event)
+        _touch_edit_idle()
+
+    try:
+        images = comfy_driver.run_workflow(
+            plan.workflow_path,
+            plan.params or None,
+            input_images=plan.input_images or None,
+            on_progress=on_progress,
+            save_dir=_edit_results_dir(job.id),
+            workflow_name=f"edit_{plan.workflow_name}",
+        )
+    except comfy_driver.ComfyError as exc:
+        log.warning("edit %s job %s failed: %s", plan.sub_mode, job.id, exc)
+        job.fail(str(exc))
+        return
+
+    results = [_comfy_image_to_result(img, i) for i, img in enumerate(images)]
+    job.update_meta(est_vram_gb=manager.estimated_vram_gb())
+    job.complete(
+        results,
+        phase=f"Done — {len(results)} image{'s' if len(results) != 1 else ''}",
+    )
+    log.info("edit %s job %s: %d image(s) via %s, est peak VRAM %.2fGB",
+             plan.sub_mode, job.id, len(results), plan.base_label,
+             manager.estimated_vram_gb())
+
+
+def _launch_edit_job(mode: str, meta: Dict[str, Any], plan: _EditPlan, load_phase: str) -> jobs.ImageJob:
+    """Register the Edit service feature, lazy-load EXACTLY this sub-mode's
+    models (a real load failure surfaces as a 503 before the job starts, like
+    Generate), then create + start the pollable job. `_acquire_edit_models`
+    guarantees the meter shows only this sub-mode's footprint."""
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, EDIT_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=EDIT_FEATURE)
+    manager = model_manager.get_manager()
+    try:
+        _acquire_edit_models(manager, plan.model_keys)
+    except comfy_driver.ComfyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    full_meta = dict(meta)
+    full_meta.update(
+        {
+            "base": plan.base_label,
+            "base_independent": plan.base_independent,
+            "model_keys": list(plan.model_keys),
+        }
+    )
+    job = jobs.new_job(mode, product_id=PRODUCT_ID, meta=full_meta)
+    job.mark_running(phase=load_phase)
+    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
+    jobs.run_in_thread(job, lambda: _run_edit_workflow(job, plan))
+    log.info("image_studio: started edit '%s' job %s (keys=%s, base_independent=%s)",
+             mode, job.id, plan.model_keys, plan.base_independent)
+    return job
 
 
 class InpaintRequest(BaseModel):
+    """`01_PROJECT_DESIGN.md` §4.2b "Inpaint / outpaint". `outpaint=false`
+    (default) is mask-brush inpainting: `mask` is the frontend canvas's painted
+    PNG (white = the region to regenerate) and is REQUIRED. `outpaint=true`
+    extends the canvas in `direction` (the mask is generated from the padding,
+    so no painted mask is needed). `prompt` guides what the region becomes (may
+    be empty for a context-aware fill)."""
+
     image: str
+    mask: Optional[str] = None
     prompt: str = ""
     outpaint: bool = False
     direction: Literal["up", "down", "left", "right", "all"] = "all"
@@ -676,22 +1041,35 @@ class InpaintRequest(BaseModel):
 
 @router.post("/inpaint", response_model=JobResponse)
 def inpaint(payload: InpaintRequest) -> JobResponse:
-    _, _, size = _decode_uploaded_image(payload.image)
+    """Inpaint (painted mask) or outpaint (canvas padding) on FLUX.1-Fill-dev
+    fp8. Loads the Fill base through the Model Manager and runs the matching
+    recipe via the driver."""
+    data, mime, size = _decode_uploaded_image(payload.image)
     prompt = payload.prompt.strip()
-    mode = "outpaint" if payload.outpaint else "inpaint"
-    # Outpainting extends the canvas in the chosen direction -- roughly widen
-    # (or heighten) the placeholder so the padding is visible even in mock mode.
-    out_size = size
+    input_path = _persist_edit_input(data, mime, "edit_input")
+
     if payload.outpaint:
-        w, h = size
-        out_size = (int(w * 1.4), h) if payload.direction in ("left", "right") else (
-            (w, int(h * 1.4)) if payload.direction in ("up", "down") else (int(w * 1.25), int(h * 1.25))
+        plan = _build_outpaint_plan(input_path, prompt, payload.direction, size)
+        meta = {
+            "sub_mode": "outpaint", "prompt": prompt or None,
+            "outpaint": True, "direction": payload.direction,
+        }
+        job = _launch_edit_job("outpaint", meta, plan, "Loading FLUX.1-Fill (fp8)…")
+        return _to_response(job)
+
+    # Inpaint requires the painted mask -- the whole point is that it respects
+    # the brushed region precisely (Task 2.4 "Done when").
+    if not payload.mask or not payload.mask.strip():
+        raise HTTPException(
+            status_code=422,
+            detail="a painted mask is required for inpaint (paint the region to "
+            "change on the canvas); pass outpaint=true to extend the canvas instead",
         )
-    job = _start_job(
-        mode,
-        {"prompt": prompt or None, "outpaint": payload.outpaint, "direction": payload.direction if payload.outpaint else None},
-        runner=lambda j: _run_render_job(j, batch=1, size=_clamp_size(out_size)),
-    )
+    mask_data, mask_mime, _mask_size = _decode_uploaded_image(payload.mask, field="mask")
+    mask_path = _persist_edit_input(mask_data, mask_mime, "edit_mask")
+    plan = _build_inpaint_plan(input_path, mask_path, prompt, size)
+    meta = {"sub_mode": "inpaint", "prompt": prompt or None, "outpaint": False}
+    job = _launch_edit_job("inpaint", meta, plan, "Loading FLUX.1-Fill (fp8)…")
     return _to_response(job)
 
 
@@ -703,16 +1081,25 @@ class RemoveBgRequest(BaseModel):
 
 @router.post("/removebg", response_model=JobResponse)
 def removebg(payload: RemoveBgRequest) -> JobResponse:
+    """Background removal (BiRefNet -> transparent PNG, base-independent) or
+    replacement (`replace=true`: BiRefNet removal chained into a FLUX.1-Fill
+    re-composition from `prompt`). Removal loads NO Flux base -- only the small
+    BiRefNet tool -- so the meter never shows an 11GB footprint for a plain
+    remove-background."""
     prompt = (payload.prompt or "").strip()
     if payload.replace and not prompt:
         raise HTTPException(status_code=422, detail="prompt is required when replace=true")
-    _, _, size = _decode_uploaded_image(payload.image)
-    mode = "replacebg" if payload.replace else "removebg"
-    job = _start_job(
-        mode,
-        {"prompt": prompt or None, "replace": payload.replace},
-        runner=lambda j: _run_render_job(j, batch=1, size=_clamp_size(size)),
-    )
+    data, mime, size = _decode_uploaded_image(payload.image)
+    input_path = _persist_edit_input(data, mime, "edit_input")
+
+    if payload.replace:
+        plan = _build_replacebg_plan(input_path, prompt, size)
+        meta = {"sub_mode": "replacebg", "prompt": prompt, "replace": True}
+        job = _launch_edit_job("replacebg", meta, plan, "Loading BiRefNet + FLUX.1-Fill…")
+    else:
+        plan = _build_removebg_plan(input_path)
+        meta = {"sub_mode": "removebg", "replace": False}
+        job = _launch_edit_job("removebg", meta, plan, "Loading BiRefNet…")
     return _to_response(job)
 
 
@@ -723,30 +1110,33 @@ class UpscaleRequest(BaseModel):
 
 @router.post("/upscale", response_model=JobResponse)
 def upscale(payload: UpscaleRequest) -> JobResponse:
-    _, _, size = _decode_uploaded_image(payload.image)
-    upscaled = (size[0] * payload.scale, size[1] * payload.scale)
-    job = _start_job(
-        "upscale",
-        {"scale": payload.scale},
-        runner=lambda j: _run_render_job(j, batch=1, size=_clamp_size(upscaled)),
-    )
+    """2x/4x upscale via Real-ESRGAN. **Base-independent**: loads only the small
+    `image_upscale` tool, NO Flux base -- verify on the meter (Task 2.4 "Done
+    when": plain upscale never pulls 11GB of fp8 into VRAM)."""
+    data, mime, size = _decode_uploaded_image(payload.image)
+    input_path = _persist_edit_input(data, mime, "edit_input")
+    plan = _build_upscale_plan(input_path, int(payload.scale), size)
+    meta = {"sub_mode": "upscale", "scale": int(payload.scale)}
+    job = _launch_edit_job("upscale", meta, plan, "Loading Real-ESRGAN…")
     return _to_response(job)
 
 
 class FaceRestoreRequest(BaseModel):
     image: str
-    strength: float = 0.7
+    strength: float = config.IMAGE_STUDIO_EDIT_FACERESTORE_DEFAULT_STRENGTH
 
 
 @router.post("/facerestore", response_model=JobResponse)
 def facerestore(payload: FaceRestoreRequest) -> JobResponse:
-    _, _, size = _decode_uploaded_image(payload.image)
-    strength = max(0.0, min(1.0, payload.strength))
-    job = _start_job(
-        "facerestore",
-        {"strength": strength},
-        runner=lambda j: _run_render_job(j, batch=1, size=_clamp_size(size)),
-    )
+    """Face/blemish restoration via GFPGAN with a strength control.
+    **Base-independent**: loads only the small `image_facerestore` tool, NO Flux
+    base."""
+    data, mime, size = _decode_uploaded_image(payload.image)
+    strength = max(0.0, min(1.0, float(payload.strength)))
+    input_path = _persist_edit_input(data, mime, "edit_input")
+    plan = _build_facerestore_plan(input_path, strength)
+    meta = {"sub_mode": "facerestore", "strength": strength}
+    job = _launch_edit_job("facerestore", meta, plan, "Loading GFPGAN…")
     return _to_response(job)
 
 

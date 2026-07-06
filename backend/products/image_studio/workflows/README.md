@@ -156,3 +156,79 @@ wired here — the sandbox validates the single-recipe path.
 > `docs/COMFYUI_CUSTOM_NODES.md`. The sandbox validates that every referenced
 > model **filename** is in the offline-bundle manifest and that every injection
 > target resolves; node *behaviour* is Phase-8 work.
+
+## Edit recipes (Task 2.4)
+
+The **Edit** mode (`backend/products/image_studio/service.py` `inpaint` /
+`removebg` / `upscale` / `facerestore` endpoints). The design's **One Model &
+Format Rule** (§4.2b) splits these into two groups:
+
+| Recipe | Sub-mode | Base | Model keys acquired |
+|--------|----------|------|---------------------|
+| `inpaint.json` | inpaint (painted mask) | FLUX.1-Fill-dev **fp8** | `image_inpaint` |
+| `outpaint.json` | outpaint (canvas padding) | FLUX.1-Fill-dev **fp8** | `image_inpaint` |
+| `replacebg.json` | background replacement | BiRefNet → FLUX.1-Fill **fp8** | `image_removebg` + `image_inpaint` |
+| `removebg.json` | background removal | **base-independent** (BiRefNet) | `image_removebg` |
+| `upscale.json` | 2×/4× upscale | **base-independent** (Real-ESRGAN) | `image_upscale` |
+| `facerestore.json` | face/blemish restore | **base-independent** (GFPGAN) | `image_facerestore` |
+
+**The critical rule** (`01_PROJECT_DESIGN.md` §4.2b "Base-independent"): the
+`removebg` / `upscale` / `facerestore` recipes load **NO Flux checkpoint** — they
+reference only their small tool file (`BiRefNet.safetensors` /
+`RealESRGAN_x{2,4}plus.pth` / `GFPGANv1.4.pth`), and each is its own small
+`MODEL_TABLE` row, so acquiring one never pulls the ~11GB base into VRAM. The
+service's `_acquire_edit_models` makes **exactly** the sub-mode's keys resident
+(unloading a heavier base left over from Generate or another Edit sub-mode
+first), so the VRAM meter shows only the active tool. `tests/test_image_studio.py`
+asserts `removebg`/`upscale`/`facerestore` reference no `flux1-*` file and that
+each runs with the Flux/Fill base unloaded.
+
+### FLUX.1-Fill-dev inpaint / outpaint
+
+Both use the Fill base (`flux1-fill-dev-fp8.safetensors`) + the shared
+RAM-offloaded T5 + `clip_l` + VAE, and the core **`InpaintModelConditioning`**
+node (positive/negative/vae/pixels/mask → conditioning + a masked latent).
+Fill wants a higher guidance (~30) than plain generation. **Inpaint** consumes
+the frontend brush canvas's **painted mask** (`Mask Image` LoadImage →
+`ImageToMask`; white = the region to regenerate) — the endpoint **requires** it,
+so inpaint respects the brushed region precisely. **Outpaint** has no painted
+mask: `ImagePadForOutpaint` extends the canvas in the chosen direction and emits
+both the padded image and the fill mask; the service injects the per-side pad
+pixels and the padded output size.
+
+Injectable nodes:
+
+| Title | Node type | Injectable inputs | Recipe(s) |
+|-------|-----------|-------------------|-----------|
+| `Positive Prompt` | `CLIPTextEncode` | `text` | inpaint, outpaint, replacebg |
+| `Flux Guidance` | `FluxGuidance` | `guidance` | inpaint, outpaint, replacebg |
+| `Sampler` | `KSampler` | `seed`, `steps`, `denoise` | inpaint, outpaint, replacebg |
+| `Resize Input` | `ImageScale` | `width`, `height` (working res) | inpaint, outpaint, replacebg |
+| `Resize Mask` | `ImageScale` | `width`, `height` | inpaint |
+| `Pad For Outpaint` | `ImagePadForOutpaint` | `left`, `top`, `right`, `bottom`, `feathering` | outpaint |
+| `Resize Result` | `ImageScale` | `width`, `height` (padded canvas) | outpaint |
+| `Input Image` | `LoadImage` | `image` (uploaded) | all |
+| `Mask Image` | `LoadImage` | `image` (uploaded mask) | inpaint |
+
+### Base-independent tools
+
+- **`removebg.json`** — `LoadRembgByBiRefNetModel` + `RembgByBiRefNet` → an
+  RGBA (transparent-background) image. No Flux.
+- **`replacebg.json`** — the removal pass, then `InvertMask` (the background
+  region) → `InpaintModelConditioning` → FLUX.1-Fill regenerates ONLY the
+  background from the prompt, preserving the subject. Loads BiRefNet + Fill.
+- **`upscale.json`** — `UpscaleModelLoader` (`Load Upscaler`, `model_name`
+  injected: `RealESRGAN_x2plus.pth` for 2×, `RealESRGAN_x4plus.pth` for 4×) →
+  `ImageUpscaleWithModel` → `ImageScale` (`Resize To Target`, `width`/`height` =
+  input×scale). No Flux.
+- **`facerestore.json`** — `ReActorRestoreFace` (`Restore Face (GFPGAN)`,
+  `model="GFPGANv1.4.pth"`, `visibility` = the strength control injected). No Flux.
+
+> **Blind-authored, reconciled in Phase 8** (§5). The BiRefNet loader/apply
+> classes (`LoadRembgByBiRefNetModel`/`RembgByBiRefNet`), the ReActor
+> `ReActorRestoreFace` face-restore node + its `facedetection`/`visibility`
+> widgets, the `InpaintModelConditioning`/`ImagePadForOutpaint` core-node
+> behaviour, and the model filenames (`flux1-fill-dev-fp8.safetensors`,
+> `RealESRGAN_x{2,4}plus.pth`, `GFPGANv1.4.pth`, `BiRefNet.safetensors`) are the
+> expected values to confirm on real hardware — see `docs/DEFERRED_VERIFICATION.md`
+> (DV-082…DV-089) and `docs/COMFYUI_CUSTOM_NODES.md`.

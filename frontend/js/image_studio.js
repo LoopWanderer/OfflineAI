@@ -229,6 +229,14 @@
         thumb.appendChild(remove);
         previewEl.appendChild(thumb);
       });
+      // Notify mode-specific code (e.g. the inpaint mask brush) that this
+      // slot's images changed -- add, remove, and "use as input" all route
+      // through renderPreview(), so this fires for every change.
+      document.dispatchEvent(
+        new CustomEvent("studio-slot-change", {
+          detail: { slotId: slotId, images: uploadSlots[slotId].slice() },
+        })
+      );
     }
     slotRenderers[slotId] = renderPreview;
 
@@ -591,17 +599,68 @@
     const pills = document.getElementById("edit-submode-pills");
     const outpaintToggle = document.getElementById("edit-outpaint-toggle");
     const directionField = document.getElementById("edit-direction-field");
+    const paintBlock = document.getElementById("edit-inpaint-paint");
     const bgReplaceToggle = document.getElementById("edit-bg-replace-toggle");
     const bgPromptField = document.getElementById("edit-bg-prompt-field");
     const restoreStrength = document.getElementById("edit-restore-strength");
     const restoreStrengthValue = document.getElementById("edit-restore-strength-value");
+    const brushSize = document.getElementById("edit-brush-size");
+    const brushSizeValue = document.getElementById("edit-brush-size-value");
+    const maskClear = document.getElementById("edit-mask-clear");
+    const maskHint = document.getElementById("edit-mask-hint");
+
+    // The inpaint mask-brush canvas (frontend/js/mask_brush.js): paint the
+    // region to regenerate directly over the uploaded image.
+    const maskBrush =
+      global.OfflineAI && global.OfflineAI.createMaskBrush
+        ? global.OfflineAI.createMaskBrush({ stage: "edit-mask-stage", brushSize: Number(brushSize && brushSize.value) || 32 })
+        : null;
+
+    if (brushSize) {
+      brushSize.addEventListener("input", () => {
+        if (brushSizeValue) {
+          brushSizeValue.textContent = brushSize.value;
+        }
+        if (maskBrush) {
+          maskBrush.setBrushSize(Number(brushSize.value));
+        }
+      });
+    }
+    if (maskClear && maskBrush) {
+      maskClear.addEventListener("click", () => maskBrush.clear());
+    }
+
+    // Keep the mask brush's image in sync with the shared "edit-image" upload
+    // slot (upload, remove, or "use as input" from a prior result -> chains).
+    function syncMaskImage() {
+      if (!maskBrush) {
+        return;
+      }
+      const images = slotImages("edit-image");
+      maskBrush.setImage(images.length ? images[0] : null);
+      if (maskHint) {
+        maskHint.hidden = images.length > 0;
+      }
+    }
+    document.addEventListener("studio-slot-change", (event) => {
+      if (event.detail && event.detail.slotId === "edit-image") {
+        syncMaskImage();
+      }
+    });
 
     restoreStrength.addEventListener("input", () => {
       restoreStrengthValue.textContent = restoreStrength.value;
     });
-    outpaintToggle.addEventListener("change", () => {
+    // The inpaint pane shows the paint canvas OR the outpaint direction picker,
+    // never both -- outpainting generates its own mask from the padding.
+    function refreshInpaintMode() {
       directionField.hidden = !outpaintToggle.checked;
-    });
+      if (paintBlock) {
+        paintBlock.hidden = outpaintToggle.checked;
+      }
+    }
+    outpaintToggle.addEventListener("change", refreshInpaintMode);
+    refreshInpaintMode();
     bgReplaceToggle.addEventListener("change", () => {
       bgPromptField.hidden = !bgReplaceToggle.checked;
     });
@@ -633,6 +692,18 @@
       const image = images[0];
       const subMode = pills.dataset.value;
 
+      // Inpaint (not outpaint) needs a painted mask -- FLUX.1-Fill regenerates
+      // exactly the brushed region, so an empty mask is a no-op to catch early.
+      let inpaintMask = null;
+      if (subMode === "inpaint" && !outpaintToggle.checked) {
+        inpaintMask = maskBrush ? maskBrush.exportMask() : null;
+        if (!inpaintMask) {
+          errorEl.textContent = "Paint the region you want to change on the image first.";
+          errorEl.hidden = false;
+          return;
+        }
+      }
+
       submit.disabled = true;
       showJobError("edit", null);
       try {
@@ -640,6 +711,7 @@
         if (subMode === "inpaint") {
           job = await imageStudioApi.inpaint({
             image: image,
+            mask: inpaintMask,
             prompt: document.getElementById("edit-inpaint-prompt").value,
             outpaint: outpaintToggle.checked,
             direction: document.getElementById("edit-direction").value,

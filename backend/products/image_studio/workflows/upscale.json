@@ -1,0 +1,33 @@
+{
+  "17": {
+    "class_type": "LoadImage",
+    "inputs": { "image": "input.png" },
+    "_meta": { "title": "Input Image" }
+  },
+  "50": {
+    "class_type": "UpscaleModelLoader",
+    "inputs": { "model_name": "RealESRGAN_x4plus.pth" },
+    "_meta": { "title": "Load Upscaler" }
+  },
+  "51": {
+    "class_type": "ImageUpscaleWithModel",
+    "inputs": { "upscale_model": ["50", 0], "image": ["17", 0] },
+    "_meta": { "title": "Upscale (Real-ESRGAN)" }
+  },
+  "52": {
+    "class_type": "ImageScale",
+    "inputs": {
+      "image": ["51", 0],
+      "upscale_method": "lanczos",
+      "width": 2048,
+      "height": 2048,
+      "crop": "disabled"
+    },
+    "_meta": { "title": "Resize To Target" }
+  },
+  "9": {
+    "class_type": "SaveImage",
+    "inputs": { "filename_prefix": "offline_ai_upscale", "images": ["52", 0] },
+    "_meta": { "title": "Save" }
+  }
+}

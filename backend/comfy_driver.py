@@ -224,6 +224,15 @@ _LOADER_FILENAME_FIELDS: Dict[str, Tuple[str, ...]] = {
     "UpscaleModelLoader": ("model_name",),
     "IPAdapterModelLoader": ("ipadapter_file",),
     "StyleModelLoader": ("style_model_name",),
+    # Base-independent Edit toolkit (Task 2.4) -- BiRefNet bg removal + GFPGAN
+    # face restore. These name their model file on a widget the driver validates
+    # against the manifest just like every other loader. `ReActorRestoreFace`
+    # (ComfyUI-ReActor, docs/COMFYUI_CUSTOM_NODES.md #5) carries the GFPGAN model
+    # name directly on the node; `LoadRembgByBiRefNetModel` (the BiRefNet node,
+    # #7) is the classic loader/apply split. Blind-authored per §5; the exact
+    # class/widget names are a Phase-8 reconciliation row (docs/DEFERRED_*.md).
+    "LoadRembgByBiRefNetModel": ("model",),
+    "ReActorRestoreFace": ("model",),
     # ComfyUI-MultiGPU / GGUF-DisTorch loader variants (docs/COMFYUI_CUSTOM_NODES.md
     # row 1b) -- the device-override loaders that offload the T5 text encoder to
     # system RAM ("T5 always offloaded to system RAM", §4.3). Same filename

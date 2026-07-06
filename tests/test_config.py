@@ -93,13 +93,18 @@ def test_model_table_has_one_entry_per_job_in_the_rule_table():
         "image_inpaint", "tts", "tts_emotional", "stt",
         "voice_conversion", "music", "video", "image_to_3d",
         "dance_pose", "acting_emotion", "rppg", "lip_sync", "slides",
+        # Base-independent Edit tools (Task 2.4, §4.2b "Base-independent"):
+        # BiRefNet / Real-ESRGAN / GFPGAN each get their OWN small MODEL_TABLE
+        # row so the Model Manager accounts for their footprints separately --
+        # acquiring one never pulls the ~11GB Flux/Fill base into VRAM.
+        "image_removebg", "image_upscale", "image_facerestore",
         # Optional Knowledge-Base visual packs (Task 0.13, §8.3) -- both flagged
         # OFF by default; ColQwen needs a MODEL_TABLE entry so the Model Manager
         # can drive its VLM-unload load-swap.
         "siglip", "colqwen",
     }
     assert set(config.MODEL_TABLE.keys()) == expected_keys
-    assert len(config.MODEL_TABLE) == 19
+    assert len(config.MODEL_TABLE) == 22
 
 
 def test_visual_pack_specs_are_optional_and_flagged_off_by_default():
