@@ -34,6 +34,12 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-022 | 0.10 | REAL video keyframe decode (OpenCV/ffmpeg) extracts actual frames from a real video AND the audio track transcribes — the two-track video pipeline end-to-end (the sandbox synthesizes placeholder keyframes and mock-transcribes) | In real mode ingest a real `.mp4` (with speech) via `POST /api/kb/add`; inspect `store/originals/<doc_id>/keyframes/` and the `video_keyframe` + `audio_segment` chunks | Keyframe JPEGs are real decoded frames (not synthetic labels), each captioned by the VLM with a timecode; transcript segments carry the real audio; a query returns keyframe/transcript hits and `resolve_media` points at a real frame image | ⬜ pending |
 | DV-023 | 0.10 | Peak VRAM stays < 16GB with the VLM (~6GB) and faster-whisper (~2.5GB) CO-RESIDENT during video ingestion (the sandbox meter shows the ~8.55GB estimate; only real hardware proves the actual footprint) | Watch `nvidia-smi -l 1` (or the dashboard VRAM bar) while `scripts\test_kb_ingest.py` ingests the video sample in real mode | Peak VRAM < 16GB throughout co-resident captioning+transcription; no CUDA OOM; `release_all()` at the end returns the bar to baseline | ⬜ pending |
 | DV-024 | 0.11 | The Knowledge Base page's per-item progress indicator reflects the REAL captioning/transcription stages during a real video ingest (the sandbox polls the same `/api/kb/status/{doc_id}` route and renders the bar for real, but against the mock captioner/whisper's fast synthetic stages) | With the app running on the production machine (`start_offline_ai.bat`, real mode), open `http://127.0.0.1:8000/pages/knowledge_base.html`, drag in a real `.mp4` with speech, and watch that item's progress bar | The item's bar advances through the real stages — "extracting keyframes" → "captioning keyframes (frame N/M)" → "transcribing audio" → complete — pacing with the real VLM/whisper work (seconds, not the mock's sub-second), then settles on "Ready · N chunks"; Open opens the video in a tab | ⬜ pending |
+| DV-025 | 0.12 | The three Phase-1 models actually download over the network into the shared caches and pass the integrity check with real sizes (the sandbox dry-run-tests the plan + integrity logic but fetches nothing) | On the dev machine (online): `python scripts\download_all.py --phase 1` then `python scripts\download_all.py --phase 1 --check-only` | Qwen2.5-VL Q4_K_M + mmproj land in `models_gguf\`, bge-m3 + faster-whisper-large-v3 in `hf_home\hub\…`; `--check-only` prints all PASS with sizes at/above the min floors (backbone ~4.7GB, mmproj ~1.35GB, bge-m3 ~2.27GB, whisper ~3.09GB) | ⬜ pending |
+| DV-026 | 0.12 | The exact published `bartowski/Qwen2.5-VL-7B-Instruct-GGUF` filenames — especially the mmproj-f16 name — match one of `download_all.py`'s candidates, and the files land where the app loads them (`config.VLM_BACKBONE_PATH`/`VLM_MMPROJ_PATH`) | Inspect the repo's file list on huggingface.co (or after `--phase 1`, `dir models_gguf\`); confirm the backbone + mmproj resolved (renamed to the expected names if the published name differed) and `llama-server` loads both | Both GGUFs exist at the config paths; if NONE of the candidate mmproj names resolved, the script errored clearly — add the real published name to `GgufFile.repo_candidates` and re-run (blind-authored per §5) | ⬜ pending |
+| DV-027 | 0.12 | GATED repos fetch once the one-time HF login + license acceptance are in place; without them the failure is clear (Phase 2 models — the gated handling + notes are authored now and exercised by `--phase 2 --dry-run`) | On the dev machine with a token and accepted licenses: `python scripts\download_all.py --phase 2`; then repeat with the token removed | With token+license: `black-forest-labs/FLUX.1-dev` and `FLUX.1-Fill-dev` download with no 401/403. Without: the script prints the gated help block (token URL, "Agree and access repository", `hf auth login`) and fails clearly rather than hanging | ⬜ pending |
+| DV-028 | 0.12 | `build_wheelhouse.bat` produces a COMPLETE wheelhouse on a Windows dev machine whose Python minor + arch (+ CUDA build for later phases) match production (authored blind; never executed in the Linux sandbox) | On the Windows dev box: `scripts\build_wheelhouse.bat` | `pip download -r requirements.txt -d wheelhouse` exits 0; `wheelhouse\` holds every requirement + transitive dependency as `.whl`/`.tar.gz`; the printed file count is non-zero | ⬜ pending |
+| DV-029 | 0.12 | `install_offline.bat` creates the venv and installs everything from the wheelhouse with the NETWORK DISABLED, then `verify_offline_install.py` passes core + models (authored blind; the sandbox proves the verifier's import/app-boot tier for real, not the Windows venv/pip step) | On the production machine, network cable OUT: `scripts\install_offline.bat`, then `python scripts\verify_offline_install.py --require-models --phase 1` | `env\` is created; `pip install --no-index --find-links=.\wheelhouse -r requirements.txt` succeeds with no network; the verifier prints `VERIFY: PASS` for the offline-env, core-import (through `import backend.main`), and model-file tiers | ⬜ pending |
+| DV-030 | 0.12 | **Done-when headline:** on a clean machine (or clean venv) with the network disabled the offline install completes AND `start_offline_ai.bat` boots the app | Clean machine, network cable OUT: run `scripts\install_offline.bat` then double-click `start_offline_ai.bat` | The six-tile dashboard renders at `http://127.0.0.1:8000/` with the VRAM/RAM meters live and ZERO network access; opening a product and acting loads then (on Release VRAM) unloads the VLM — the full offline round-trip (ties in DV-001) | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -507,3 +513,67 @@ ingest on the production machine. The frontend polling/rendering plumbing and
 every user action are proven in the sandbox against the mock backend; only
 the real-engine stage timing/output behind the already-deferred
 DV-019..DV-023 differs on hardware.
+
+## Task 0.12 — Offline packaging pipeline + downloads
+
+Verified directly in the sandbox (per `dev_phases/01_SANDBOX_WORKFLOW.md` §5,
+download/packaging tasks are **authored and dry-run-tested** — the real
+network fetch and the Windows `.bat`/venv steps are Phase 8). Everything that
+runs WITHOUT the network runs for real here:
+
+- **`scripts/download_all.py`** — `pytest tests/test_download_all.py` (38
+  tests) covers the phase-accumulation manifest (`--phase 1` = exactly the
+  three required models `vlm`/`embeddings`/`stt`; Phase 1 adds none over Phase
+  0; the phase sets are monotonic; `--phase 2` extends with the **gated** Flux
+  stack; a high phase never under-fetches), syntactic repo-id validation on
+  every manifest entry, the **critical config linkage** (the VLM GGUF download
+  targets are exactly `config.VLM_BACKBONE_PATH` / `VLM_MMPROJ_PATH`, so a
+  fetch lands where `vlm.py` loads it — with the mmproj filename carrying
+  fallback candidates for the blind-authored name), bge-m3 + whisper
+  snapshotting into the shared `HF_HOME`, the gated flags + the login/license
+  help text, dir overrides, and the **integrity check** (pure filesystem —
+  pass/too-small/missing, HF-cache glob resolution, an all-missing e2e in the
+  sandbox that reports honestly, and a fabricated-file e2e that goes green).
+  The CLI `--dry-run` (returns 0, lists every repo, flags gated, and — asserted
+  — never imports `huggingface_hub`, which isn't installed here) and
+  `--check-only` (returns 1 in the sandbox: nothing downloaded) run for real.
+  `enable_network()` (which undoes the offline switches) is proven to fire only
+  when called, never at import — so importing the module in the suite never
+  enables the network.
+- **`scripts/verify_offline_install.py`** — the Python "verify imports" step
+  `install_offline.bat` calls (kept in Python so it's testable, §3).
+  `pytest tests/test_verify_offline_install.py` (8 tests) drives it: the
+  offline-env tier, the import checker (with alternative-name support), and —
+  for real — the whole **core tier ending in `import backend.main`** passes in
+  the sandbox (the FastAPI app graph imports cleanly), while `--strict`
+  (heavy KB wheels absent) and `--require-models` (no weights) fail honestly.
+- **`build_wheelhouse.bat` / `install_offline.bat`** — authored, not executed
+  (Linux sandbox → Windows target, §5). Kept thin: `build_wheelhouse.bat` is a
+  guarded wrapper over `pip download -r requirements.txt -d wheelhouse`;
+  `install_offline.bat` creates the venv, runs `pip install --no-index
+  --find-links=.\wheelhouse`, sets the offline switches, and delegates the
+  verify to the tested Python entry point above.
+- **`docs/INSTALL_OFFLINE.md`** — the full dev-machine → encrypted 7-Zip
+  (AES-256, `-mhe=on`, password by separate channel — Appendix B) →
+  production-machine walkthrough, incl. the NVIDIA driver + Python installer
+  steps and the final network-disconnected smoke test.
+
+Runnable mock-mode demo — `python scripts/demo_packaging.py` walks the whole
+pipeline in the sandbox: the `--phase 1` plan, the gated `--phase 2` extension
+with its login/license notes, an integrity check that FAILs honestly with no
+weights present AND (against a fabricated temp model tree) PASSes green, and
+the offline-install verifier's core tier passing (`import backend.main`). Full
+suite green (321/321, up from 275 — 46 new tests, no product code changed).
+
+Deferred to Phase 8 (rows DV-025 … DV-030 above): the real network download of
+the three Phase-1 models + integrity check with real sizes (DV-025); confirming
+the exact bartowski GGUF/mmproj filenames match the candidates and land at the
+config paths (DV-026); the gated Flux fetch with a real token + accepted
+licenses (DV-027, a Phase-2 model set whose gated handling is authored now);
+`build_wheelhouse.bat` producing a complete wheelhouse on a matching Windows
+dev box (DV-028); `install_offline.bat` installing from the wheelhouse with the
+network disabled and the verifier passing core+models (DV-029); and the
+**Done-when headline** — a clean offline install that boots the app with the
+cable out (DV-030). The plan/manifest/integrity/verify logic is all proven in
+the sandbox; only the real fetch, the Windows venv/pip, and real hardware are
+deferred.
