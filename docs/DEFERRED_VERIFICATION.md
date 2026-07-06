@@ -57,6 +57,12 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-045 | 1.3 | **Done-when headline:** the real 7B VLM answers a question WRONG (or "I don't know" / outdated) model-only, then RIGHT and ATTRIBUTED once the correcting document is added to the KB — the full wrong→right grounding demo on real hardware (the sandbox proves the mechanism: context injected + sources chips vs a clean model-only fallback; the mock VLM cannot demonstrate real knowledge changing) | In real mode, open Text Hub → Chatbot and ask a question the 7B model gets wrong / is unsure about (a private, niche, or post-training fact); note the model-only answer; add the correcting document via the Knowledge Base page; ask the same question again | The first answer is wrong/uncertain with NO "grounded on" chip; after adding the doc the second answer is correct, cites/uses the document's fact, and shows the "grounded on: <file>" chip — the both-paths live demo | ⬜ pending |
 | DV-046 | 1.3 | A chat question about an IMAGE in the KB is answered grounded on the ACTUAL pixels the real VLM sees — `resolve_media` hands it the retrieved original, not just the caption — within the 16GB budget (the sandbox proves the original file is attached through the memory guard; only the real vision answer needs weights). Chat-path companion to DV-020/DV-042. | In real mode, add an image to the KB whose content is NOT in its filename (e.g. a photo of a specific object), open Text Hub → Chatbot and ask a question about that image's content; watch `nvidia-smi -l 1` | The answer describes the real image content (grounded on the retrieved pixels, not hallucinated from the filename/caption), the "grounded on: <image> 🖼" chip is shown, and peak VRAM stays < 16GB with no CUDA OOM | ⬜ pending |
 | DV-047 | 1.3 | The relevance threshold `config.TEXT_HUB_KB_MIN_SCORE` (default 0.30) cleanly separates relevant from irrelevant hits on REAL bge-m3 cosine scores — the sandbox default is tuned to the mock feature-hash distribution, and real bge-m3 cosine similarities cluster on a different scale, so the production floor must be confirmed/retuned | In real embeddings mode, add 2–3 KB documents, then `POST /api/kb/query` with a RELEVANT and an UNRELATED chat question and read the cosine `score`s; confirm relevant hits sit above and unrelated below the configured floor (retune via `OFFLINE_AI_TEXT_HUB_KB_MIN_SCORE` if the distribution warrants) | Relevant questions ground (chip shown) and unrelated questions fall back to model-only (no chip) with the production threshold; the chosen `TEXT_HUB_KB_MIN_SCORE` is recorded in this ledger | ⬜ pending |
+| DV-048 | 1.4 | **Done-when headline:** real Qwen2.5-VL translation QUALITY across all seven languages (the sandbox mock produces a canned echo of the request, not a translation — every "all seven languages translate" claim ultimately rests on this) | In real mode, open Text Hub → Translation and translate a representative paragraph into each of the seven languages (English, Spanish, French, German, Russian, Chinese, Japanese); have a fluent speaker (or back-translation) assess fidelity | Each language produces a fluent, faithful translation preserving meaning/register/formatting, with NO commentary/preamble/quotes in the output (the "translation only" prompt contract holds against the real model, not just the mock) | ⬜ pending |
+| DV-049 | 1.4 | **Done-when headline:** the real VLM actually USES a glossary's mandated term (the sandbox proves the term reaches the prompt via `kb_client.ground()`; whether the real model OBEYS it is a generation-quality question that needs weights) | In real mode, add a glossary document naming a mandated translation for a specific term (e.g. a proper noun or product name), translate a passage containing that term, then remove the glossary and translate the same passage again | WITH the glossary the output renders the term as mandated; WITHOUT it, the model's own (possibly different) default rendering returns — proving the glossary genuinely steers the real model's terminology choice, not just the prompt it receives | ⬜ pending |
+| DV-050 | 1.4 | Real bge-m3 makes PER-CHUNK terminology grounding SEMANTIC — a translation chunk that shares no exact words with a glossary entry still retrieves it (the sandbox mock embedder ranks by lexical overlap only). The translate-path companion to DV-044/DV-018. | In real mode (flip `COMPONENT_MODE["embeddings"]` to `"real"`), add a glossary entry phrased differently than a test passage that clearly concerns the same term/concept, then translate that passage | The glossary entry is retrieved and folded into that chunk's prompt despite low lexical overlap, proving semantic (not just lexical) terminology retrieval | ⬜ pending |
+| DV-051 | 1.4 | Cross-chunk terminology CONSISTENCY on a real long (book-length) translation: each chunk is translated independently (no chunk sees a prior chunk's translation) — does the real model render a recurring proper noun/term identically in every chunk it appears in, and does a steering glossary correct any drift? (The sandbox proves the chunking/reassembly plumbing; only real-model consistency needs weights — informs whether Task 1.6's long-book pipeline needs a stronger consistency mechanism too.) | In real mode, translate a multi-thousand-word document containing a recurring proper noun/term several chunks apart: once with NO glossary, once WITH a glossary entry for that term | Record whether the no-glossary run shows any drift in how the term is rendered across chunks, and confirm the glossary run renders it identically everywhere — the answer is a design input for Task 1.6, not a pass/fail gate | ⬜ pending |
+| DV-052 | 1.4 | Real peak VRAM stays < 16GB across a translation run — including a long, many-chunk submission — and returns to baseline immediately on leaving the product (service-style) or via Release VRAM (the sandbox meter is the Model-Manager estimate only) | In real mode, watch `nvidia-smi -l 1` while translating a long document end to end, then leave the product / click Release VRAM | Peak VRAM stays < 16GB throughout (no CUDA OOM even on the largest chunk's generation) and drops to baseline immediately after leaving the product | ⬜ pending |
+| DV-053 | 1.4 | Wall-clock feasibility of ONE synchronous, non-streamed HTTP response for a genuinely book-length translation (hundreds of sequential chunks, each a real ~7B-model generation call) — confirms whether the single-request/response shape `PHASE_1_TEXT_HUB.md` specifies holds up in practice, or should move to a job/progress pattern like Essay/Novel (Tasks 1.5/1.6) for very large inputs | In real mode, submit a 200+ page document (or a synthetic input of comparable chunk count) to `POST /api/text_hub/translate` and time the end-to-end request | The wall-clock time is recorded and judged UX-acceptable for a single request, OR flagged as a follow-up design item if not (this row is a decision input, not a strict pass/fail) | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -944,3 +950,139 @@ fallback, the context assembly, the media attachment, the source
 attribution, the SSE chips, and the whole chat integration are all proven
 in the sandbox; only the real retrieval/answer *quality* and the real
 gigabytes are deferred.
+
+## Task 1.4 — Translation service
+
+Verified directly in the sandbox (mock mode — per `dev_phases/01_SANDBOX_
+WORKFLOW.md` §2/§3 language/register validation, paragraph-boundary
+chunking + reassembly, prompt construction, the real FAISS-backed KB
+grounding for terminology, the Model-Manager lazy-load, and the idle policy
+all run **for real** here; only the VLM is the sandbox behavior mock, so
+only the generated *translation quality* is a deterministic placeholder).
+`backend/products/text_hub/translate.py` is the new translation engine;
+`POST /api/text_hub/translate` in `service.py` replaces the Task-1.1 stub
+with real Model-Manager lazy-load + idle-policy wiring around it (the
+request/response shape is unchanged, so the Task-1.1 frontend view needed
+no contract changes — the source textarea, seven-language selectors,
+register selector, and result panel with a Copy button were already wired;
+this task only updated the copy and added a "grounded on: X" chips slot,
+reusing the exact chip styling/markup Task 1.3 built for chat).
+
+- **`translate.py`** — `pytest tests/test_translate.py` (67 tests) covers:
+  the seven-language registry (canonical codes, display names, and common
+  aliases/ISO codes all normalize correctly; unknown languages/registers
+  raise clear errors); `source_lang="auto"`/blank/synonyms normalize to
+  `None` (detect); paragraph-boundary chunking (`chunk_for_translation`) —
+  short paragraphs pack into one chunk, a budget-exceeding set splits
+  cleanly on paragraph boundaries with NOTHING split mid-paragraph, an
+  oversized single paragraph falls back to sentence-level packing, and a
+  giant unbroken run of characters (no sentence punctuation at all) hard-
+  wraps as the last resort so the pipeline always makes progress; a
+  **~6,000-word input reassembles LOSSLESSLY** (rejoining the chunks
+  recovers the exact original text byte-for-byte) — the Done-when
+  "5k-word input completes via chunking" proven at both the chunker and
+  the full pipeline; the system prompt names the correct source/target
+  language (or "auto-detecting…"), includes the register clause only when
+  given, and forbids commentary ("output only the translated text…"); the
+  `translate()` pipeline calls the VLM exactly once per chunk, **in
+  order**, and reassembles correctly; a defensive `_clean_output()` strips
+  one layer of wrapping quotes some models add despite the "no commentary"
+  instruction. **Glossary-in-KB terminology steering** (the other Done-when
+  headline) is proven against a real temp-backed `KnowledgeBase` (only the
+  embedder mocked): a passage mentioning a glossary'd term is grounded on
+  it and the glossary's mandated translation reaches the VLM prompt
+  (`kb_client.ground()`, called per chunk with the chunk's own text as the
+  query); an unrelated passage against the SAME KB stays ungrounded (the
+  relevance floor holds); in a two-chunk document only the chunk that
+  matches the glossary is grounded, proving grounding is applied
+  **per chunk**, not once for the whole document; a dedicated test confirms
+  the grounded prompt uses a **translation-appropriate instruction**
+  ("reference terminology…, never mention/cite it in your output") instead
+  of `kb_client.GROUNDING_INSTRUCTION`'s chat-oriented "cite the source(s)
+  you draw on" — reusing that instruction verbatim would push a REAL model
+  toward inserting source citations into the translated text, breaking the
+  "translation only" contract; source attributions dedupe across chunks
+  for the UI chips.
+- **The route** — the same test file drives `POST /api/text_hub/translate`
+  over HTTP: empty text / missing `target_lang` / unknown language / unknown
+  register all reject with 422 **before** anything loads; the first
+  submission **lazy-loads the VLM** (service policy — `loaded_models` empty
+  → `["vlm"]`, VRAM 0 → 6.05GB) and registers as **service-style** in the
+  idle policy (confirmed via `policy.snapshot()`); **leaving the product
+  unloads the VLM immediately** (`product_left("text_hub")` → `True`),
+  unlike the chatbot's ~10-minute linger; **all seven languages** translate
+  successfully via a parametrized test (English, Spanish, French, German,
+  Russian, Chinese, Japanese); a **~6,000-word input completes via
+  chunking** at the route (more than one VLM call, non-empty result); a
+  **glossary document added to the KB visibly steers terminology** at the
+  route (the response's `sources` names the glossary and the mandated term
+  reaches the prompt); and the **EN→DE→EN round trip** is proven precisely:
+  each hop's VLM call is shown to carry the FULL text of the preceding
+  call's entire output, verbatim, framed by a system prompt naming the
+  correct (reversed, the second time) language direction — proving the
+  round-trip *plumbing* carries arbitrarily-shaped text through two
+  independent submissions without loss (the mock does not perform real
+  translation; output quality is DV-048).
+- **Frontend** — a live Playwright (headless Chromium) run against a real
+  `uvicorn backend.main:app` confirmed, beyond pytest: clicking the
+  Translation card shows its view (chatbot view hidden); submitting the
+  form renders the finished (mock) translation in the result panel; the
+  Copy button works; the VRAM meter rises to the VLM's footprint after
+  submitting; after adding a glossary document via the real `POST
+  /api/kb/add` (KB page path), a matching passage's result panel shows the
+  **"grounded on: glossary.txt" chip**, and an unrelated follow-up
+  translation correctly **hides** the chip again (the slot is cleared and
+  repopulated per submission, not accumulated); no console errors beyond
+  the browser's routine `/favicon.ico` 404 (present on every page in this
+  app, unrelated to this task) and zero requests to any host other than
+  the local server (no CDN). This Playwright run is a throwaway
+  verification aid (not committed), matching the precedent set by Tasks
+  0.2/0.3/0.7/0.11/1.1.
+
+Full suite green (539/539, up from 474 — 65 net new: 67 new tests in
+`tests/test_translate.py`, and `tests/test_text_hub.py` trimmed from 37 to
+35 (its two Task-1.1 stub-echo translate tests are superseded by the real
+coverage above; the input-validation smoke test and the "stubs never touch
+the Model Manager" test — now scoped to Novel/Essay only — remain). No
+other product's tests changed.
+
+`python scripts/demo_translate.py` is the runnable mock-mode demo walking
+every Task 1.4 "Done when" item end to end: **(1)** all seven languages
+translate a test sentence, lazy-loading the VLM on the first call (VRAM 0
+→ 6.05GB); **(2)** a ~9,200-word (~48,700-char) input chunks into 18 VLM
+calls and reassembles into one finished result; **(3)** the SAME passage
+about a fictional term translates ungrounded, then — after adding a
+glossary document naming that term's mandated translation — grounded, with
+the mandated term visibly reaching the prompt and the "grounded on:
+glossary.txt" attribution returned, while an unrelated passage against the
+same KB stays ungrounded (no false steering); **(4)** a test paragraph
+round-trips EN→DE→EN, each hop's prompt proven to carry the full prior
+output under the correct reversed direction; **(5)** leaving the product
+unloads the VLM immediately (service-style), and — with a shortened 3s idle
+window and the real background sweeper — an idle translation session also
+auto-unloads a few seconds after the last submission with no further
+activity (the ~5-min rule, sped up).
+
+Deferred to Phase 8 (rows DV-048 … DV-053 above): everything needing the
+real Qwen2.5-VL weights, the real `BAAI/bge-m3` embedder, and the 16GB
+card — real translation QUALITY across all seven languages (DV-048, the
+headline the "all seven languages translate" claim ultimately rests on);
+whether the real model actually OBEYS a glossary's mandated terminology,
+not just receives it in the prompt (DV-049, the headline behind
+"glossary-in-KB visibly steers terminology"); real SEMANTIC (not lexical)
+per-chunk terminology retrieval (DV-050, the translate-path companion to
+DV-044/DV-018); cross-chunk terminology CONSISTENCY on a real book-length
+translation, with and without a steering glossary — an open question that
+also informs Task 1.6's long-book consistency design (DV-051); real peak
+VRAM staying under 16GB across a long translation run (DV-052); and the
+wall-clock feasibility of one synchronous HTTP response for a genuinely
+book-length (hundreds-of-chunks) document, which may argue for a
+job/progress pattern like Essay/Novel if real per-chunk generation time
+makes it impractical (DV-053 — a design decision input, not a strict
+pass/fail gate). The relevance-threshold tuning question (`TEXT_HUB_KB_MIN_
+SCORE`) is shared with chat and already tracked as DV-047. The chunking,
+the reassembly, the language/register validation, the prompt construction,
+the per-chunk KB grounding mechanism, the Model-Manager lazy-load, and the
+idle policy are all proven in the sandbox; only the real model's output
+quality, real semantic retrieval, and real gigabytes/wall-clock are
+deferred.

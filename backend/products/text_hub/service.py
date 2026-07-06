@@ -1,4 +1,4 @@
-"""service.py -- Text Hub API router: chat (Task 1.2) + service stubs.
+"""service.py -- Text Hub API router: chat (Task 1.2) + translate (Task 1.4).
 
 `01_PROJECT_DESIGN.md` §3 "Text Hub" (§3.2 "Chatbot", §3.4 "UX"): the
 Text Hub page has four cards -- Chatbot, Translation, Novel Writer,
@@ -28,10 +28,24 @@ Task 1.2 -- the streamed **Chatbot** -- is now real:
                                          through the VLM memory guard (Qwen2.5-VL
                                          is a vision model).
 
-The three service-style cards stay Task-1.1 STUBS here -- real logic
-lands in their own tasks without changing these request/response shapes:
+Task 1.4 -- service-style **Translation** -- is now real too:
 
-    POST /api/text_hub/translate  -- Task 1.4 (real VLM translation).
+    POST /api/text_hub/translate  -- {text, source_lang (auto ok),
+                                      target_lang, register (formal/informal,
+                                      optional)} -> the finished translation,
+                                      non-streamed. Loads the VLM on submit
+                                      (service policy: unload on leaving the
+                                      product / ~5-min idle --
+                                      backend/idle_policy.py). The actual
+                                      chunking / prompting / KB-grounded
+                                      terminology / reassembly logic lives in
+                                      `backend/products/text_hub/translate.py`
+                                      -- this route only adds the lazy-load +
+                                      idle-policy bookkeeping around it.
+
+Novel Writer and Essay Writer stay Task-1.1 STUBS here -- real logic lands
+in their own tasks without changing these request/response shapes:
+
     POST /api/text_hub/novel      -- Task 1.6 (longform pipeline).
     POST /api/text_hub/essay      -- Task 1.5 (outline -> sections).
 
@@ -62,10 +76,11 @@ from typing import List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel
 
 from backend import config, idle_policy, model_manager, session, vlm
 from backend.products.text_hub import kb_client, personas
+from backend.products.text_hub import translate as translate_engine
 
 log = logging.getLogger("offline_ai.text_hub")
 
@@ -370,49 +385,68 @@ async def chat(payload: ChatRequest, request: Request) -> StreamingResponse:
 
 
 # ===========================================================================
-# Translation (Task 1.4 replaces this stub with real VLM translation)
+# Translation (Task 1.4): chunk -> ground -> translate -> reassemble
 # ===========================================================================
+# The request/response models and all translation logic (language
+# normalization, paragraph chunking, prompting, per-chunk KB grounding for
+# terminology, reassembly) live in `translate.py` -- this route only adds
+# the service-style Model-Manager lazy-load + idle-policy bookkeeping every
+# other feature handler in this product follows.
+
+TRANSLATE_FEATURE = "translate"
 
 
-class TranslateRequest(BaseModel):
-    """Field names mirror the exact shape from `PHASE_1_TEXT_HUB.md` Task
-    1.4: `{text, source_lang (auto ok), target_lang, register (formal/
-    informal, optional)}`. The Python attribute is `formality` --
-    `register` collides with an `ABCMeta`-inherited classmethod of the
-    same name on every pydantic model class, which triggers a shadow
-    warning -- but the JSON wire field stays exactly `register` via
-    `alias`, so callers (and Task 1.4) see the field name the design doc
-    specifies.
-    """
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    text: str
-    source_lang: str = "auto"
-    target_lang: str
-    formality: Optional[str] = Field(default=None, alias="register")
-
-
-class TranslateResponse(BaseModel):
-    translated_text: str
-    source_lang: str
-    target_lang: str
-
-
-@router.post("/translate", response_model=TranslateResponse)
-def translate(payload: TranslateRequest) -> TranslateResponse:
+@router.post("/translate", response_model=translate_engine.TranslateResponse)
+async def translate(
+    payload: translate_engine.TranslateRequest,
+) -> translate_engine.TranslateResponse:
+    """Service-style translation: validate, lazy-load the VLM (service
+    policy: load on submit, unload on leaving the product / ~5-min idle --
+    `backend/idle_policy.py`), then run `translate.py`'s pipeline. Returns
+    the finished translation in one response (service-style features do not
+    stream)."""
     if not payload.text.strip():
         raise HTTPException(status_code=422, detail="text must not be empty")
-    if not payload.target_lang.strip():
-        raise HTTPException(status_code=422, detail="target_lang must not be empty")
-    return TranslateResponse(
-        translated_text=(
-            f"[stub] {payload.source_lang} -> {payload.target_lang} translation "
-            f"is routing-only for now. Original text: "
-            f"'{payload.text.strip()}'. Real translation lands in Task 1.4."
-        ),
+    try:
+        translate_engine.normalize_language(payload.target_lang)
+        translate_engine.normalize_source_language(payload.source_lang)
+        translate_engine.normalize_register(payload.formality)
+    except (
+        translate_engine.UnknownLanguageError,
+        translate_engine.UnknownRegisterError,
+    ) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, TRANSLATE_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=TRANSLATE_FEATURE)
+
+    manager = model_manager.get_manager()
+    try:
+        await asyncio.to_thread(manager.acquire, PRODUCT_ID, ["vlm"])
+    except vlm.VLMError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    def _keep_idle_window_alive(done: int, total: int) -> None:
+        # A long, many-chunk document (a book) can take longer to translate
+        # than the ~5-min service idle window -- re-touch after every chunk
+        # so the sweeper never unloads the VLM out from under an in-flight
+        # translation (idle_policy.touch() is a cheap, lock-only call; safe
+        # to call synchronously from this async loop).
+        policy.touch(PRODUCT_ID, feature=TRANSLATE_FEATURE)
+
+    result = await translate_engine.translate(
+        payload.text,
         source_lang=payload.source_lang,
         target_lang=payload.target_lang,
+        register=payload.formality,
+        on_chunk_done=_keep_idle_window_alive,
+    )
+    return translate_engine.TranslateResponse(
+        translated_text=result.translated_text,
+        source_lang=result.source_lang,
+        target_lang=result.target_lang,
+        sources=result.source_payload,
     )
 
 
