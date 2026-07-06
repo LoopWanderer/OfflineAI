@@ -137,9 +137,12 @@
     <section class="hub-view" id="view-translate" data-view="translate" hidden>
       <h2>Translation</h2>
       <p class="hub-view-intro">
-        Submit text and a target language for a finished translation. This
-        routing shell returns a stub response; real translation lands in
-        Task 1.4.
+        Submit text and a target language for a finished translation across
+        seven languages (English, Spanish, French, German, Russian, Chinese,
+        Japanese). Submitting loads the model; long text is chunked at
+        paragraph boundaries and reassembled automatically, so book-length
+        input works. Add a glossary document to the Knowledge Base to steer
+        terminology.
       </p>
       <form class="hub-form" id="translate-form">
         <div class="hub-field">
@@ -194,6 +197,10 @@
           <h3>Translation</h3>
           <button type="button" class="hub-copy-btn" data-copy-target="translate-output">Copy</button>
         </div>
+        <!-- "grounded on: X" chips (Task 1.4) -- shown when a Knowledge-Base
+             glossary/terminology document steered this translation; empty
+             and hidden otherwise (no toggle -- grounding is automatic). -->
+        <div class="grounded-chips" id="translate-grounded-chips" hidden></div>
         <p class="hub-result-text" id="translate-output"></p>
       </div>
     </section>

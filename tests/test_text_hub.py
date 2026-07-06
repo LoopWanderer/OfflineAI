@@ -5,7 +5,8 @@ personas (a system prompt per domain), session-aware answers (verbatim
 history + rolling summary), the persona rules (one at a time; none ==
 general; SWITCHING CLEARS THE SESSION), lazy VLM load on the first
 message with the chatbot idle-unload policy, and image drop through the
-VLM memory guard. Translation / Novel / Essay stay Task-1.1 stubs.
+VLM memory guard. Novel / Essay stay Task-1.1 stubs; Translation is real
+too (Task 1.4) -- its dedicated test module is tests/test_translate.py.
 
 See `dev_phases/PHASE_1_TEXT_HUB.md` Tasks 1.1/1.2 and
 `01_PROJECT_DESIGN.md` §3.2 / §3.4. The VLM is the sandbox behavior mock
@@ -443,37 +444,12 @@ def test_activate_and_persona_actions_load_nothing(chat_env):
 
 
 # ---------------------------------------------------------------------------
-# POST /api/text_hub/translate -- still a Task-1.1 stub
+# POST /api/text_hub/translate -- real service-style translation (Task 1.4).
+# Full coverage (language/register validation, chunking, KB-grounded
+# terminology, the lazy-load + idle-policy wiring, all seven languages, an
+# EN->DE->EN round trip) lives in tests/test_translate.py; this file keeps
+# only the input-validation smoke test alongside the sibling stub checks.
 # ---------------------------------------------------------------------------
-
-
-def test_translate_stub_echoes_text_and_languages():
-    response = client.post(
-        "/api/text_hub/translate",
-        json={"text": "hello world", "target_lang": "spanish"},
-    )
-    assert response.status_code == 200
-    body = response.json()
-    assert set(body.keys()) == {"translated_text", "source_lang", "target_lang"}
-    assert body["source_lang"] == "auto"
-    assert body["target_lang"] == "spanish"
-    assert "hello world" in body["translated_text"]
-
-
-def test_translate_accepts_an_explicit_source_lang_and_register():
-    response = client.post(
-        "/api/text_hub/translate",
-        json={
-            "text": "bonjour",
-            "source_lang": "french",
-            "target_lang": "english",
-            "register": "formal",
-        },
-    )
-    assert response.status_code == 200
-    body = response.json()
-    assert body["source_lang"] == "french"
-    assert body["target_lang"] == "english"
 
 
 def test_translate_rejects_empty_text_and_missing_target():
@@ -519,10 +495,10 @@ def test_essay_rejects_empty_topic():
     assert client.post("/api/text_hub/essay", json={}).status_code == 422
 
 
-def test_service_stubs_never_touch_the_model_manager(chat_env):
-    # Translation / Novel / Essay are still stubs -- they load nothing (the
-    # chat card is the only Text Hub card that lazy-loads, tested above).
-    client.post("/api/text_hub/translate", json={"text": "hi", "target_lang": "spanish"})
+def test_novel_and_essay_stubs_never_touch_the_model_manager(chat_env):
+    # Novel / Essay are still stubs -- they load nothing (Chat and, since
+    # Task 1.4, Translate are the two Text Hub cards that lazy-load; see
+    # tests/test_translate.py for translate's Model-Manager coverage).
     client.post("/api/text_hub/novel", json={"premise": "a premise"})
     client.post("/api/text_hub/essay", json={"topic": "a topic"})
     assert chat_env.manager.status()["loaded_models"] == []

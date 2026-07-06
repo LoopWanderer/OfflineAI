@@ -808,7 +808,54 @@ KB_GROUNDING_QUESTION_LABEL: str = "Question:"
 
 
 # ---------------------------------------------------------------------------
-# 9. Import-time side effects
+# 10. Text Hub — Translation (Task 1.4)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §3.2 "Service-style" and §7.2 (the seven languages
+# also used by Atelier's Language Teacher: English, Spanish, French, German,
+# Russian, Chinese, Japanese). Consumed by
+# `backend/products/text_hub/translate.py`: chunks long input at paragraph
+# boundaries (so book-length text works), translates each chunk with the VLM
+# (service policy: load on submit, unload on leaving the product / ~5-min
+# idle — SERVICE_IDLE_UNLOAD_S above), and grounds each chunk on the shared
+# Knowledge Base via `kb_client.ground()` so a user-provided glossary
+# document steers terminology.
+
+# Chunk budget in TOKENS, converted to a character budget via
+# KB_CHARS_PER_TOKEN (the same no-tokenizer trick used throughout). ~700
+# tokens (~2800 chars) keeps each chunk + its system prompt + any KB
+# terminology context + the reply comfortably inside VLM_CTX_SIZE even for
+# languages that expand on translation (German, Russian), while a 5,000-word
+# (~30,000 char) input still chunks into a manageable ~10-12 pieces.
+TRANSLATE_CHUNK_MAX_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_TRANSLATE_CHUNK_MAX_TOKENS", 700)
+)
+
+# The generation ceiling for one chunk's translation: scaled off the chunk's
+# OWN estimated input tokens (translated text is roughly comparable in
+# length, plus headroom for languages that expand on translation), then
+# clamped to [MIN, MAX] so a tiny chunk still gets a reasonable ceiling and a
+# large one never asks for an unbounded completion.
+TRANSLATE_OUTPUT_TOKEN_MULTIPLIER: float = float(
+    os.environ.get("OFFLINE_AI_TRANSLATE_OUTPUT_TOKEN_MULTIPLIER", 1.8)
+)
+TRANSLATE_MIN_OUTPUT_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_TRANSLATE_MIN_OUTPUT_TOKENS", 256)
+)
+TRANSLATE_MAX_OUTPUT_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_TRANSLATE_MAX_OUTPUT_TOKENS", 2048)
+)
+
+# KB grounding budget for terminology context PER CHUNK (kb_client.ground()).
+# Smaller than the chatbot's budget (TEXT_HUB_KB_GROUNDING_BUDGET_TOKENS)
+# since a glossary excerpt is meant to be a short list of terms, not a full
+# document, and it is added once per chunk rather than once per reply.
+TRANSLATE_KB_GROUNDING_BUDGET_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_TRANSLATE_KB_GROUNDING_BUDGET_TOKENS", 500)
+)
+
+
+# ---------------------------------------------------------------------------
+# 11. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
 # paths so `python -c "import backend.config"` is a self-contained smoke
@@ -867,6 +914,10 @@ def _print_summary() -> None:
           f"relevance floor {TEXT_HUB_KB_MIN_SCORE}, context budget "
           f"{TEXT_HUB_KB_GROUNDING_BUDGET_TOKENS} tokens (empty KB -> "
           f"model-only; no toggle)")
+    print(f"[backend.config] Text Hub translate  = chunk <= "
+          f"{TRANSLATE_CHUNK_MAX_TOKENS} tok, output {TRANSLATE_MIN_OUTPUT_TOKENS}-"
+          f"{TRANSLATE_MAX_OUTPUT_TOKENS} tok (x{TRANSLATE_OUTPUT_TOKEN_MULTIPLIER}), "
+          f"glossary grounding budget {TRANSLATE_KB_GROUNDING_BUDGET_TOKENS} tokens")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 

@@ -888,6 +888,13 @@ a {
   white-space: nowrap;
 }
 
+/* Same chips, sat inside a service-style result panel (Task 1.4 Translation)
+   instead of above a chat bubble -- a plain block flow, so the chat-tuned
+   negative margin doesn't apply here. */
+.hub-result .grounded-chips {
+  margin: 0 0 10px;
+}
+
 /* Queued image attachments (thumbnails) shown above the input before send. */
 .chat-attachments {
   display: flex;

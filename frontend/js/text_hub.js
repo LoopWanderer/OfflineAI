@@ -1,28 +1,33 @@
 /*
  * text_hub.js -- the Text Hub page: four-card routing shell (Task 1.1).
  *
- * Drives frontend/pages/text_hub.html against the Task 1.1 stub routes
- * (backend/products/text_hub/service.py):
+ * Drives frontend/pages/text_hub.html against
+ * backend/products/text_hub/service.py:
  *
- *   POST /api/text_hub/chat        {message, persona} -> {reply, persona}
+ *   GET  /api/text_hub/personas    -> [{id, label, description}] (the chips)
+ *   POST /api/text_hub/chat/persona {persona} -> {persona, label, ..., message}
+ *   POST /api/text_hub/chat        {message, persona, images} -> SSE token
+ *                                   stream (see wireChat / stream.js) --
+ *                                   session-aware, persona-framed, KB-grounded
+ *                                   (Tasks 1.2/1.3).
  *   POST /api/text_hub/translate   {text, source_lang, target_lang, register}
- *                                   -> {translated_text, source_lang, target_lang}
+ *                                   -> {translated_text, source_lang,
+ *                                       target_lang, sources} -- KB-grounded
+ *                                   on any glossary/terminology documents
+ *                                   (Task 1.4).
  *   POST /api/text_hub/novel       {premise, genre, target_chapters,
  *                                    words_per_chapter, style_notes} -> {draft}
+ *                                   -- still a Task-1.1 STUB (Task 1.6 lands
+ *                                   the real longform pipeline).
  *   POST /api/text_hub/essay       {topic, essay_type, target_words, tone,
- *                                    extra_instructions} -> {essay}
+ *                                    extra_instructions} -> {essay} -- still
+ *                                   a Task-1.1 STUB (Task 1.5 lands the real
+ *                                   outline -> sections pipeline).
  *
- * Every route above is a STUB today -- it validates input and echoes a
- * canned response with no model call, so opening this page (and even
- * submitting a form) loads no models (01_PROJECT_DESIGN.md "When models
- * load and unload" -- the lazy-load rule). Clicking a card only toggles
- * which `.hub-view` is visible; nothing is fetched until a form is
- * submitted.
- *
- * Real logic replaces each stub in a later Phase-1 task -- Chatbot
- * (session + personas + SSE streaming) in Task 1.2, Translation in
- * Task 1.4, Essay Writer in Task 1.5, Novel Writer in Task 1.6 -- on top
- * of this file's view-switching and request plumbing.
+ * Opening this page loads no models (01_PROJECT_DESIGN.md "When models load
+ * and unload" -- the lazy-load rule): clicking a card only toggles which
+ * `.hub-view` is visible; nothing is fetched until a form is submitted or a
+ * chat message is sent.
  *
  * Plain JS, no framework, no build step, no CDN.
  */
@@ -75,7 +80,13 @@
     },
     /** POST /api/text_hub/chat -> SSE token stream (see wireChat / stream.js). */
     // (streamed via OfflineAI.streamChat against "/api/text_hub/chat")
-    /** POST /api/text_hub/translate -> {translated_text, source_lang, target_lang}. */
+    /**
+     * POST /api/text_hub/translate -> {translated_text, source_lang,
+     * target_lang, sources}. `sources` (Task 1.4) lists any Knowledge-Base
+     * glossary/terminology documents that steered this translation --
+     * empty when the KB had nothing relevant, same automatic-fallback
+     * contract as the chatbot's grounding.
+     */
     translate(payload) {
       return postJSON("/api/text_hub/translate", payload);
     },
@@ -144,15 +155,16 @@
     return line;
   }
 
-  // "grounded on: X" chips (Task 1.3): the Knowledge-Base sources an answer
-  // was grounded on, rendered just above the answer bubble. Purely
+  // "grounded on: X" chips (Task 1.3 chat / Task 1.4 translate): the
+  // Knowledge-Base sources an answer/translation was grounded on. Purely
   // informational (there is NO grounding toggle anywhere -- grounding is
-  // automatic); an empty/absent sources list renders nothing (the model-only
-  // path is visually identical to before grounding existed). Deduped by
-  // source name so one document that contributed several chunks shows once.
-  function renderGroundingChips(beforeEl, sources) {
-    if (!beforeEl || !sources || !sources.length) {
-      return;
+  // automatic); an empty/absent sources list renders nothing (the
+  // model-only path is visually identical to before grounding existed).
+  // Deduped by source name so one document that contributed several chunks
+  // shows once. Returns the built row, or null when there is nothing to show.
+  function buildGroundingChipsRow(sources) {
+    if (!sources || !sources.length) {
+      return null;
     }
     const wrap = document.createElement("div");
     wrap.className = "grounded-chips";
@@ -161,11 +173,13 @@
     label.textContent = "grounded on:";
     wrap.appendChild(label);
     const seen = new Set();
+    let any = false;
     sources.forEach((source) => {
       if (!source || !source.name || seen.has(source.name)) {
         return;
       }
       seen.add(source.name);
+      any = true;
       const chip = document.createElement("span");
       chip.className = "grounded-chip";
       let text = source.name;
@@ -181,8 +195,35 @@
         (typeof source.score === "number" ? " · score " + source.score : "");
       wrap.appendChild(chip);
     });
-    beforeEl.parentNode.insertBefore(wrap, beforeEl);
+    return any ? wrap : null;
+  }
+
+  // Chat: insert a NEW chip row just above `beforeEl` -- the chat log only
+  // grows, so each streamed reply gets its own row inserted in place.
+  function renderGroundingChips(beforeEl, sources) {
+    const row = buildGroundingChipsRow(sources);
+    if (!beforeEl || !row) {
+      return;
+    }
+    beforeEl.parentNode.insertBefore(row, beforeEl);
     beforeEl.parentNode.scrollTop = beforeEl.parentNode.scrollHeight;
+  }
+
+  // Service views (Translation): `container` is a single REUSED slot in the
+  // result panel -- clear and repopulate it on every submission instead of
+  // accumulating a new row per request.
+  function renderGroundingChipsInto(container, sources) {
+    if (!container) {
+      return;
+    }
+    container.innerHTML = "";
+    const row = buildGroundingChipsRow(sources);
+    if (row) {
+      container.appendChild(row);
+      container.hidden = false;
+    } else {
+      container.hidden = true;
+    }
   }
 
   function wireChat() {
@@ -487,6 +528,7 @@
       return;
     }
     const submit = document.getElementById("translate-submit");
+    const chipsSlot = document.getElementById("translate-grounded-chips");
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const text = document.getElementById("translate-text").value.trim();
@@ -502,9 +544,14 @@
           register: textOrNull(document.getElementById("translate-register").value),
         });
         showResult("translate", result.translated_text);
+        // "grounded on: X" chips -- a glossary/terminology document in the
+        // Knowledge Base steered this translation (Task 1.4); absent/empty
+        // when nothing was relevant (automatic fallback, no toggle).
+        renderGroundingChipsInto(chipsSlot, result.sources);
       } catch (err) {
         console.error("text_hub: translate failed", err);
         showError("translate", err.message);
+        renderGroundingChipsInto(chipsSlot, null);
       } finally {
         submit.disabled = false;
       }
