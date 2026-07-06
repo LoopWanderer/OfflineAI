@@ -49,6 +49,10 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-037 | 0.14 | The entire Phase-0 verify + a manual whole-product round-trip run with the network **PHYSICALLY DISCONNECTED** and make ZERO outbound network requests — nothing "phones home" at runtime (the sandbox cannot prove absence-of-network; it only sets the offline switches) | With the Ethernet cable OUT and Wi-Fi OFF, run `python scripts\verify_phase0.py` AND open a product in the browser and run one action; optionally watch a host firewall / `netstat -b` / Resource Monitor for outbound connection attempts from `python.exe`/`llama-server.exe` | Every checklist item passes with no network; no outbound connection attempts appear; no operation hangs waiting on a fetch (`HF_HUB_OFFLINE=1`/`TRANSFORMERS_OFFLINE=1` hold; models load from the local `hf_home\`/`models_gguf\`) | ⬜ pending |
 | DV-038 | 0.14 | REAL peak VRAM stays < 16GB across a FULL `verify_phase0.py` real run and returns to baseline after Release VRAM (the sandbox meter shows only the Model-Manager estimate; real gigabytes need the card — leans on DV-012/013 but observed across the whole phase-0 verify, incl. co-resident VLM+whisper during video ingest, DV-023) | Watch `nvidia-smi -l 1` (or the dashboard VRAM bar) through an entire `python scripts\verify_phase0.py` real run | Peak VRAM < 16GB at every point (VLM chat, image prompt, KB video ingest with VLM+whisper co-resident); after the Release-VRAM check the bar returns to the pre-load baseline; no CUDA OOM in `engines\llama_cpp\llama-server.log` | ⬜ pending |
 | DV-039 | 0.14 | The browser-observed items `verify_phase0.py` cannot automate all hold on the real machine: the dashboard auto-opens, the meters visibly move, the reply types out token-by-token, and the in-page Release VRAM button drops the bar (the API-level checks pass in the sandbox; the visual UX needs a human at the production machine) | Follow `docs/VERIFY_PHASE0.md` §3-§11 by hand in the browser on the production machine (cable out) | Dashboard opens automatically at `127.0.0.1:8000`; VRAM/RAM bars update live; the dev-chat reply fills token-by-token (visible typing); clicking Release VRAM visibly drops the VRAM bar to baseline; the KB page shows per-item progress and Open/Download/Delete/Clear all work | ⬜ pending |
+| DV-040 | 1.2 | Each of the fourteen personas visibly steers the REAL VLM in character (the persona system prompt reframes tone + expertise; the sandbox mock only echoes the system-prompt marker, so persona *routing* is proven but not persona *behaviour*) | In real mode (`set OFFLINE_AI_EXECUTION_MODE=real`, `COMPONENT_MODE["vlm"]="real"`), open `http://127.0.0.1:8000/pages/text_hub.html` → Chatbot, and for each chip ask a matching question (e.g. MathGPT: "solve 2x+3=11 step by step"; Chef: "substitute for buttermilk"; Software Engineer: "review this Python function") | Each persona answers in character — MathGPT shows step-by-step working, the Chef gives a substitution + technique, the Software Engineer reviews code with edge cases — and the sensitive personas (Finance/Health/HR) include their responsible caveat; switching a chip re-frames the next answer | ⬜ pending |
+| DV-041 | 1.2 | Multi-turn SESSION RECALL through the REAL VLM in the Text Hub chat: turn 3 answers correctly using a fact stated only in turn 1, AND after the rolling-summary trigger a fact from a summarized-out early turn is still recalled (the sandbox proves the history/summary is *threaded into the prompt*; only the real model *using* it needs weights — the chat-path companion to DV-016) | In real mode, hold a Text Hub chat: state a fact ("my project is codenamed Kestrel"), chat several more turns (past `OFFLINE_AI_SESSION_MAX_TURNS`, shortened for the check), then ask a question answerable only from the early turn | The reply correctly uses the early fact ("Kestrel"), proving session-aware recall via the verbatim history and the rolling summary; the most recent turns stay verbatim; VRAM stays < 16GB | ⬜ pending |
+| DV-042 | 1.2 | Dropping an image into the chat yields a correct REAL vision answer grounded on the actual pixels, THROUGH the memory guard, within budget (the sandbox proves the guard downscales + caps and the image reaches the VLM; only the real vision output needs weights — the chat-path companion to DV-011) | In real mode, on the Text Hub Chatbot, drop an image (e.g. the red-circle sample or any photo) and ask "what is in this image?"; watch `nvidia-smi -l 1` | The answer describes the real image content (not a placeholder), the server log/`llama-server.log` shows the guarded (downscaled ≤1024px) image was sent, and peak VRAM stays < 16GB with no CUDA OOM | ⬜ pending |
+| DV-043 | 1.2 | The Text Hub chatbot's ~10-min idle window unloads the REAL VLM (chatbot-style) with no activity, freeing VRAM to baseline; a PERSONA SWITCH clears the chat but keeps the VLM resident (the sandbox proves the policy timing with a fake clock + shortened window and the estimated-VRAM meter; real gigabytes need the card — a Text-Hub specialization of DV-007) | In real mode with a shortened window (`set OFFLINE_AI_CHATBOT_IDLE_UNLOAD_S=30`, `OFFLINE_AI_IDLE_SWEEP_INTERVAL_S=5`), send one Text Hub chat message, then (a) switch persona and confirm the VLM stays loaded, and (b) leave the machine idle and watch `nvidia-smi` | On (a) the VRAM bar stays at the VLM footprint after a persona switch (only the chat clears); on (b) VRAM drops to baseline ~30-35s after the last message with no user action, server log `idle sweep: 'text_hub' expired -- models unloaded` | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -782,3 +786,77 @@ installed ad hoc into the local venv against the sandbox's pre-staged
 Chromium binary and is not added to `requirements.txt`), matching how
 earlier phases' equivalent runs are documented as evidence rather than
 shipped as repository or CI artifacts.
+
+## Task 1.2 — Chatbot with personas + session-aware streaming
+
+Verified directly in the sandbox (mock mode — per
+`dev_phases/01_SANDBOX_WORKFLOW.md` §2 the persona routing, the SSE
+streaming plumbing, the SessionStore history + rolling-summary trigger,
+the clear-on-switch invariant, the VLM memory guard, the Model-Manager
+lazy-load, and the idle-policy timing all run **for real** here; only the
+generated *text* and the *VRAM numbers* are the behavior mock). The
+`POST /api/text_hub/chat` stub from Task 1.1 is now the real streamed
+chatbot.
+
+- **`personas.py`** — `pytest tests/test_personas.py` (55 tests) pins the
+  fourteen personas the design doc names (`software_engineer`,
+  `architectural_consultant`, `history`, `cooking`, `movie`, `politics`,
+  `sports`, `finance`, `economy`, `health`, `mathgpt`,
+  `virtual_ceo_assistant`, `idea_generator`, `hr_expert`) plus the general
+  default, in design-doc order; every prompt follows the one consistent
+  shape (role line → `Focus` → `When you help:` → ≥3 concrete behaviour
+  bullets → style/limits), is 5–12 lines, ASCII, domain-specific (spot-
+  checked: code / recipe / step-by-step / spoiler), and the sensitive
+  personas (finance/health/HR) carry their responsible caveat; the
+  `normalize_persona` / `get_persona` / `system_prompt_for` helpers map
+  general aliases → None, accept ids case/space-insensitively, and reject
+  unknown personas.
+- **The chat route** — `pytest tests/test_text_hub.py` (37 tests) drives
+  `POST /api/text_hub/chat` over HTTP: it streams `data: {"token": …}`
+  events ending in `data: [DONE]` with the right `text/event-stream` +
+  `Cache-Control` headers; the general and persona system prompts are the
+  exact `personas.py` strings the VLM is sent; the **first message
+  lazy-loads the VLM** (models/status empty → `["vlm"]`, VRAM 0 → 6.05GB —
+  the estimated-VRAM meter) while listing personas / selecting a persona /
+  activating the product load **nothing** (the lazy-load rule); the chat is
+  **session-aware** (turn 3's prompt to the VLM provably carries turn 1's
+  fact, and a shortened-threshold run proves the **rolling summary** is
+  threaded into a later turn); the **persona rules** hold — one at a time,
+  null/general == general, and **switching a persona CLEARS the session**
+  (server turns gone + a "session cleared" affordance message), proven both
+  via `POST /api/text_hub/chat/persona` and defensively inside `/chat` when
+  a message arrives under a different persona (the prior fact is provably
+  absent from the next prompt, no history leak); a **dropped image passes
+  through the VLM memory guard** (a 2000×1500 PNG is downscaled to the
+  1024px long edge before the vision model, stored in the securely-wiped
+  session temp folder), >4 images are refused 422 before anything loads,
+  and an image with no text is allowed; empty message → 422, unknown
+  persona → 404. Two idle tests prove the chat feature is **chatbot-style**
+  (the real policy tracks `text_hub` under the chatbot window and LEAVING
+  keeps the VLM resident) and that a **fake-clock, shortened-window** run
+  unloads it after the ~10-min window via the same product id + feature the
+  handler registers.
+
+Full suite green (448/448, up from 378 — 70 new tests: `test_personas.py`
+(55) plus the rewritten `test_text_hub.py` (22 → 37, +15); the
+translation/novel/essay stubs and the page/JS contract are still covered).
+`python scripts/demo_text_hub_chat.py` is the runnable mock-mode demo: the
+fourteen personas list with VRAM flat → a three-turn conversation whose
+turn-3 prompt contains turn-1's fact (first message lazy-loads the VLM) →
+a persona switch that clears an 8-turn session and provably drops the prior
+`BANANA-77` fact from the next prompt → a 2000×1500 image downscaled to
+1024×768 by the guard and stored in the temp folder → the VLM
+**auto-unloading ~3–4s after the last message** with a shortened 3s chatbot
+window and the real background sweeper (the ~10-min idle rule, sped up).
+
+Deferred to Phase 8 (rows DV-040 … DV-043 above): everything needing the
+real Qwen2.5-VL weights and the 16GB card — each persona visibly steering
+the real model in character (DV-040), multi-turn recall (incl. through the
+rolling summary) with the real VLM (DV-041, the chat-path companion to
+DV-016), a dropped image answered from the real pixels through the guard
+within budget (DV-042, the chat-path companion to DV-011), and the chatbot
+idle window unloading REAL VRAM while a persona switch keeps the model
+resident (DV-043, a Text-Hub specialization of DV-007). The persona
+routing, the streaming + disconnect plumbing, the session recall/clear
+bookkeeping, the memory guard, and the idle timing are all proven in the
+sandbox; only the real model outputs and real gigabytes are deferred.

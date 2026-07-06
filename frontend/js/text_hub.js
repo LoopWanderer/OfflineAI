@@ -61,10 +61,20 @@
   }
 
   const textHubApi = {
-    /** POST /api/text_hub/chat -> {reply, persona}. */
-    chat(payload) {
-      return postJSON("/api/text_hub/chat", payload);
+    /** GET /api/text_hub/personas -> [{id, label, description}] (the chips). */
+    getPersonas() {
+      return requestJSON("/api/text_hub/personas");
     },
+    /**
+     * POST /api/text_hub/chat/persona -> {persona, label, description, cleared,
+     * turns_cleared, message}. Selecting or unselecting a persona CLEARS the
+     * chat session server-side (one persona at a time; null == general).
+     */
+    selectPersona(persona) {
+      return postJSON("/api/text_hub/chat/persona", { persona: persona });
+    },
+    /** POST /api/text_hub/chat -> SSE token stream (see wireChat / stream.js). */
+    // (streamed via OfflineAI.streamChat against "/api/text_hub/chat")
     /** POST /api/text_hub/translate -> {translated_text, source_lang, target_lang}. */
     translate(payload) {
       return postJSON("/api/text_hub/translate", payload);
@@ -106,8 +116,13 @@
   }
 
   // -------------------------------------------------------------------------
-  // Chatbot view -- a plain request/response bubble per message for now;
-  // streaming, personas, and session memory arrive in Task 1.2.
+  // Chatbot view -- personas + session-aware SSE streaming + image drop
+  // (Task 1.2). Rules (01_PROJECT_DESIGN.md §3.2): one persona at a time;
+  // none selected == general; unselecting a persona returns to general;
+  // SWITCHING PERSONA CLEARS THE SESSION (server via /chat/persona, and the
+  // visible chat here) with a "session cleared" affordance. The first
+  // message lazy-loads the VLM; replies stream token-by-token; a user can
+  // drop image(s) into a message (passed through the VLM memory guard).
   // -------------------------------------------------------------------------
 
   function addBubble(log, role, text) {
@@ -119,36 +134,274 @@
     return bubble;
   }
 
+  // A distinct, non-bubble system line -- the "session cleared" affordance.
+  function addSystemLine(log, text) {
+    const line = document.createElement("div");
+    line.className = "chat-system";
+    line.textContent = text;
+    log.appendChild(line);
+    log.scrollTop = log.scrollHeight;
+    return line;
+  }
+
   function wireChat() {
     const log = document.getElementById("chat-log");
     const form = document.getElementById("chat-form");
     const input = document.getElementById("chat-input");
     const send = document.getElementById("chat-send");
+    const chips = document.getElementById("persona-chips");
+    const attachStrip = document.getElementById("chat-attachments");
+    const fileInput = document.getElementById("chat-image-input");
     if (!log || !form || !input || !send) {
       return;
     }
 
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const message = input.value.trim();
-      if (!message || send.disabled) {
+    // The one selected persona id (null == general) and the images queued
+    // for the NEXT message (base64 data: URLs from FileReader).
+    let selectedPersona = null;
+    let pendingImages = [];
+
+    // Abort the in-flight stream when the page goes away so the server sees
+    // the disconnect and stops generating (the Phase-0 disconnect contract).
+    let controller = null;
+    global.addEventListener("pagehide", () => {
+      if (controller) {
+        controller.abort();
+      }
+    });
+
+    // ---- persona chips ------------------------------------------------------
+
+    function renderChips(personas) {
+      if (!chips) {
         return;
       }
-      addBubble(log, "user", message);
-      input.value = "";
-      send.disabled = true;
+      chips.innerHTML = "";
+      personas.forEach((p) => {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "persona-chip";
+        chip.dataset.persona = p.id;
+        chip.textContent = p.label;
+        chip.title = p.description;
+        chip.setAttribute("aria-pressed", "false");
+        chip.addEventListener("click", () => onPersonaClick(p.id));
+        chips.appendChild(chip);
+      });
+    }
+
+    function paintChips() {
+      if (!chips) {
+        return;
+      }
+      chips.querySelectorAll(".persona-chip").forEach((chip) => {
+        const active = chip.dataset.persona === selectedPersona;
+        chip.classList.toggle("is-active", active);
+        chip.setAttribute("aria-pressed", String(active));
+      });
+    }
+
+    async function onPersonaClick(personaId) {
+      // One at a time; clicking the active chip again unselects -> general.
+      const next = selectedPersona === personaId ? null : personaId;
+      selectedPersona = next;
+      paintChips();
+      // Abort any in-flight reply -- its history is about to be cleared.
+      if (controller) {
+        controller.abort();
+      }
       try {
-        const result = await textHubApi.chat({ message: message, persona: null });
-        addBubble(log, "assistant", result.reply);
+        const result = await textHubApi.selectPersona(next);
+        // Clear the VISIBLE chat and show the "session cleared" affordance.
+        log.innerHTML = "";
+        clearAttachments();
+        addSystemLine(log, result.message);
       } catch (err) {
-        console.error("text_hub: chat failed", err);
-        const bubble = addBubble(log, "assistant", `[error] ${err.message}`);
-        bubble.classList.add("bubble-error");
+        console.error("text_hub: persona select failed", err);
+        addSystemLine(log, `[error] could not switch persona: ${err.message}`);
       } finally {
+        input.focus();
+      }
+    }
+
+    // ---- image attachments --------------------------------------------------
+
+    function clearAttachments() {
+      pendingImages = [];
+      if (attachStrip) {
+        attachStrip.innerHTML = "";
+        attachStrip.hidden = true;
+      }
+    }
+
+    function renderAttachments() {
+      if (!attachStrip) {
+        return;
+      }
+      attachStrip.innerHTML = "";
+      pendingImages.forEach((dataUrl, index) => {
+        const thumb = document.createElement("span");
+        thumb.className = "chat-attachment";
+        const img = document.createElement("img");
+        img.src = dataUrl;
+        img.alt = `Attachment ${index + 1}`;
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "chat-attachment-remove";
+        remove.setAttribute("aria-label", "Remove image");
+        remove.textContent = "×"; // ×
+        remove.addEventListener("click", () => {
+          pendingImages.splice(index, 1);
+          renderAttachments();
+        });
+        thumb.appendChild(img);
+        thumb.appendChild(remove);
+        attachStrip.appendChild(thumb);
+      });
+      attachStrip.hidden = pendingImages.length === 0;
+    }
+
+    // The VLM memory guard caps a prompt at 4 images (config.VLM_MAX_IMAGES_
+    // PER_PROMPT); mirror that here so we never queue more than the server
+    // will accept.
+    const MAX_IMAGES = 4;
+
+    function addImageFiles(files) {
+      Array.from(files || []).forEach((file) => {
+        if (!file || !file.type || file.type.indexOf("image/") !== 0) {
+          return;
+        }
+        if (pendingImages.length >= MAX_IMAGES) {
+          addSystemLine(log, `Only ${MAX_IMAGES} images per message are allowed.`);
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (pendingImages.length < MAX_IMAGES) {
+            pendingImages.push(reader.result);
+            renderAttachments();
+          }
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    if (fileInput) {
+      fileInput.addEventListener("change", () => {
+        addImageFiles(fileInput.files);
+        fileInput.value = ""; // allow re-selecting the same file
+      });
+    }
+
+    // Drag-and-drop onto the chat log, and paste-an-image into the input.
+    ["dragover", "drop"].forEach((type) => {
+      log.addEventListener(type, (event) => {
+        event.preventDefault();
+        if (type === "dragover") {
+          log.classList.add("chat-log-dragover");
+        } else {
+          log.classList.remove("chat-log-dragover");
+          if (event.dataTransfer && event.dataTransfer.files) {
+            addImageFiles(event.dataTransfer.files);
+          }
+        }
+      });
+    });
+    log.addEventListener("dragleave", () => log.classList.remove("chat-log-dragover"));
+    input.addEventListener("paste", (event) => {
+      const items = event.clipboardData && event.clipboardData.items;
+      if (!items) {
+        return;
+      }
+      const files = [];
+      for (const item of items) {
+        if (item.kind === "file" && item.type.indexOf("image/") === 0) {
+          const file = item.getAsFile();
+          if (file) {
+            files.push(file);
+          }
+        }
+      }
+      if (files.length) {
+        addImageFiles(files);
+      }
+    });
+
+    // ---- streaming a turn ---------------------------------------------------
+
+    async function onSubmit(event) {
+      event.preventDefault();
+      const message = input.value.trim();
+      const images = pendingImages.slice();
+      if ((!message && images.length === 0) || send.disabled) {
+        return;
+      }
+
+      // User bubble: the text plus any attached image thumbnails.
+      const userBubble = addBubble(log, "user", message);
+      if (images.length) {
+        const strip = document.createElement("div");
+        strip.className = "bubble-images";
+        images.forEach((dataUrl) => {
+          const img = document.createElement("img");
+          img.src = dataUrl;
+          img.alt = "Attached image";
+          strip.appendChild(img);
+        });
+        userBubble.appendChild(strip);
+      }
+      input.value = "";
+      clearAttachments();
+      send.disabled = true;
+
+      const reply = addBubble(log, "assistant", "");
+      reply.classList.add("bubble-streaming");
+
+      controller = new AbortController();
+      try {
+        await OfflineAI.streamChat({
+          url: "/api/text_hub/chat",
+          body: {
+            message: message,
+            persona: selectedPersona,
+            images: images.length ? images : undefined,
+          },
+          signal: controller.signal,
+          onToken: (token, full) => {
+            reply.textContent = full;
+            log.scrollTop = log.scrollHeight;
+          },
+          onError: (msg) => {
+            reply.classList.add("bubble-error");
+            reply.textContent = `[error] ${msg}`;
+          },
+        });
+        if (!reply.textContent) {
+          reply.textContent = "[no reply]";
+        }
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          // page closing / persona switched -- nothing to show
+        } else {
+          console.error("text_hub: chat stream failed", err);
+          reply.classList.add("bubble-error");
+          reply.textContent = `[error] ${err.message}`;
+        }
+      } finally {
+        reply.classList.remove("bubble-streaming");
+        controller = null;
         send.disabled = false;
         input.focus();
       }
-    });
+    }
+
+    form.addEventListener("submit", onSubmit);
+
+    // Load the persona chips (loads no model -- pure data).
+    textHubApi
+      .getPersonas()
+      .then(renderChips)
+      .catch((err) => console.error("text_hub: could not load personas", err));
   }
 
   // -------------------------------------------------------------------------

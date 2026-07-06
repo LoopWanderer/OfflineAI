@@ -10,13 +10,16 @@ prints what each of the four cards' views would render:
 
 1. confirms opening the product (`POST /api/products/text_hub/activate`)
    loads nothing -- the VRAM meter (Model Manager estimate) stays at 0;
-2. submits each of the four stub endpoints (chat / translate / novel /
-   essay) and prints the stub response each view would show;
-3. confirms that submitting every one of those forms STILL loaded
-   nothing -- proving the "opening the page loads no models" rule holds
-   even after a user interacts with every view, since Task 1.1's
-   endpoints are pure routing stubs (no Model Manager / session
-   involvement -- that lazy-load wiring is each later task's own job).
+2. lists the Chatbot personas and submits the three service stubs
+   (translate / novel / essay) and prints the stub response each view
+   would show. The Chatbot card is now the Task 1.2 STREAMED chatbot
+   (`POST /api/text_hub/chat` lazy-loads the VLM and streams tokens), so
+   it is demonstrated separately in `scripts/demo_text_hub_chat.py` and
+   only its no-model surface (`GET /api/text_hub/personas`) is shown here;
+3. confirms that opening the page + listing personas + submitting the
+   three service stubs STILL loaded nothing -- proving the lazy-load rule
+   holds for everything except an actual chat message (translate / novel /
+   essay remain pure routing stubs; their real logic is Tasks 1.4-1.6).
 
 This runs against the real FastAPI app via `TestClient` (no separate
 server process, no network). In the sandbox (`EXECUTION_MODE="mock"`)
@@ -72,20 +75,16 @@ def main() -> int:
         print(f"  {activate}")
         print_models_status(client, "after opening the page")
 
-        rule("2. Chatbot card -> POST /api/text_hub/chat")
-        chat = client.post(
-            "/api/text_hub/chat",
-            json={"message": "What can you help me with?", "persona": None},
-        ).json()
-        print(f"  request : message='What can you help me with?', persona=None")
-        print(f"  response: {chat}")
-
-        chat_persona = client.post(
-            "/api/text_hub/chat",
-            json={"message": "Review this function", "persona": "software_engineer"},
-        ).json()
-        print(f"\n  request : message='Review this function', persona='software_engineer'")
-        print(f"  response: {chat_persona}")
+        rule("2. Chatbot card -> GET /api/text_hub/personas (the selector chips)")
+        persona_list = client.get("/api/text_hub/personas").json()
+        print(f"  {len(persona_list)} personas: "
+              + ", ".join(p["label"] for p in persona_list))
+        print("  NOTE: POST /api/text_hub/chat is now the Task 1.2 STREAMED chatbot --")
+        print("  it lazy-loads the VLM and streams tokens over SSE, so it is NOT")
+        print("  exercised in this routing-shell demo (that would load a model).")
+        print("  See scripts/demo_text_hub_chat.py for the full chatbot walkthrough")
+        print("  (multi-turn recall, clear-on-switch, image guard, idle unload).")
+        print_models_status(client, "after listing personas (still nothing loaded)")
 
         rule("3. Translation card -> POST /api/text_hub/translate")
         translate = client.post(

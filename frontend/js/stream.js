@@ -48,9 +48,14 @@
    * Stream a chat reply token-by-token.
    *
    * @param {Object} options
-   * @param {string} options.prompt       the user's message (required).
+   * @param {string} [options.prompt]      the user's message (legacy body path).
    * @param {string} [options.system]     an optional system/persona prompt.
    * @param {string} [options.productId]  product the VLM loads under (default text_hub).
+   * @param {Object} [options.body]       an explicit POST body -- when given it is
+   *                                      sent verbatim and prompt/system/productId are
+   *                                      ignored (lets callers with a different request
+   *                                      shape, e.g. Text Hub's {message, persona, images},
+   *                                      reuse this same SSE reader).
    * @param {string} [options.url]        the SSE endpoint (default /api/dev/chat).
    * @param {AbortSignal} [options.signal] abort to stop reading + disconnect.
    * @param {function(string,string):void} [options.onToken] (token, fullSoFar).
@@ -69,12 +74,19 @@
       onError,
     } = opts;
 
-    const body = { prompt };
-    if (system) {
-      body.system = system;
-    }
-    if (productId) {
-      body.product_id = productId;
+    // An explicit `body` wins verbatim; otherwise build the legacy
+    // {prompt, system?, product_id?} shape (the dev chat page).
+    let body;
+    if (opts.body !== undefined) {
+      body = opts.body;
+    } else {
+      body = { prompt };
+      if (system) {
+        body.system = system;
+      }
+      if (productId) {
+        body.product_id = productId;
+      }
     }
 
     const response = await fetch(url, {

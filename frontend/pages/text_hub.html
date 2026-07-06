@@ -81,23 +81,51 @@
     </div>
 
     <!-- ==================================================================
-         Chatbot -- chat layout. Task 1.1: one plain request/response per
-         message (no persona selector, no streaming, no session memory --
-         all three are Task 1.2). -->
+         Chatbot -- chat layout (Task 1.2). Persona selector chips above a
+         streaming chat; one persona at a time (none = general); switching
+         a persona CLEARS the session and shows a "session cleared" line.
+         The first message lazy-loads the VLM; replies stream in live; a
+         user can drop image(s) into a message (VLM memory guard). -->
     <section class="hub-view" id="view-chatbot" data-view="chatbot">
       <h2>Chatbot</h2>
       <p class="hub-view-intro">
-        General-purpose chat. This routing shell replies with a stub
-        message for every turn; persona switching, session-aware memory,
-        and live token streaming land in Task 1.2.
+        General-purpose chat with expert personas. Pick a persona to reframe
+        the assistant &mdash; <strong>switching a persona clears the chat</strong>
+        (each persona has its own system prompt, so mixing histories would
+        confuse the model); none selected stays general. Type a message to
+        start &mdash; the first one loads the model and the reply streams in
+        live. You can also drop an image into the chat.
       </p>
+
+      <!-- Persona selector chips (populated from GET /api/text_hub/personas
+           by text_hub.js). One selectable at a time; clicking the active
+           chip again returns to general. -->
+      <div class="persona-selector">
+        <span class="persona-selector-label">Persona:</span>
+        <div
+          class="persona-chips"
+          id="persona-chips"
+          role="group"
+          aria-label="Chatbot personas (select one; none = general)"
+        ></div>
+      </div>
+
       <div class="chat-log hub-chat-log" id="chat-log" aria-live="polite"></div>
+
+      <!-- Queued image attachments for the next message (thumbnails with a
+           remove button); hidden until an image is dropped/attached. -->
+      <div class="chat-attachments" id="chat-attachments" hidden></div>
+
       <form class="chat-form" id="chat-form" autocomplete="off">
+        <label class="chat-attach-btn" title="Attach an image" aria-label="Attach an image">
+          &#x1F4CE;
+          <input type="file" id="chat-image-input" accept="image/*" multiple hidden />
+        </label>
         <input
           type="text"
           id="chat-input"
           class="chat-input"
-          placeholder="Type a message and press Enter&hellip;"
+          placeholder="Type a message, drop an image, and press Enter&hellip;"
           aria-label="Message"
         />
         <button type="submit" class="chat-send" id="chat-send">Send</button>
@@ -281,6 +309,7 @@
   <script src="/js/resource_meter.js"></script>
   <script src="/js/release_vram.js"></script>
   <script src="/js/session_wipe.js"></script>
+  <script src="/js/stream.js"></script>
   <script src="/js/text_hub.js"></script>
   <script>
     // Task 0.8: leaving this product wipes its ephemeral session (chat
