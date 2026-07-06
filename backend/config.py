@@ -1223,6 +1223,13 @@ COMFY_AUX_MODEL_FILES: tuple[str, ...] = tuple(
                 "clip_l.safetensors",
                 "ae.safetensors",
                 "flux1-dev-fp8.safetensors",
+                # Flux.1-dev GGUF Q4_K_M -- the documented OOM fallback for the
+                # control-heavy tasks (§4.3, "Q4_K_M ~6.9GB is the fallback if OOM
+                # still occurs"). The primary control base flux1-dev-Q5_K_S.gguf
+                # is already in MODEL_TABLE["image_control"]; the fallback swaps
+                # ONLY the UnetLoaderGGUF `unet_name` to this lighter quant, so it
+                # must be in the manifest too (sketch/style, Task 2.5).
+                "flux1-dev-Q4_K_M.gguf",
                 # FLUX.1-Fill-dev fp8 base -- inpaint/outpaint/background-replace
                 # (Task 2.4) and try-on (Task 2.6).
                 "flux1-fill-dev-fp8.safetensors",
@@ -1515,6 +1522,177 @@ IMAGE_STUDIO_EDIT_FACERESTORE_DEFAULT_STRENGTH: float = float(
 
 
 # ---------------------------------------------------------------------------
+# 15d. Image Studio — control-heavy tasks on GGUF Q5_K_S (Task 2.5:
+#      sketch-to-image + style transfer)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §4.2b rows "Sketch-to-image" and "Style transfer
+# (ControlNet)", and "The One Model & Format Rule" VRAM math ("Why the split
+# exists"). Consumed by `backend/products/image_studio/service.py`'s `sketch`
+# and `style` endpoints. These are the first two tasks the format rule forces
+# onto the **Flux.1-dev GGUF Q5_K_S** base (`image_control`) rather than fp8:
+# base + a ControlNet (+ IP-Adapter) on fp8 busts 16GB, but on Q5_K_S it lands
+# ~13-15GB and fits. This establishes the Q5_K_S + ControlNet(+IP-Adapter) stack
+# and the **sequential-pass** pattern Phase 3 (Virtual Staging) depends on.
+#
+# The Model Manager key both endpoints acquire (the shared GGUF control base):
+IMAGE_STUDIO_CONTROL_KEY: str = "image_control"  # Flux.1-dev GGUF Q5_K_S (~8.3GB)
+
+# The two GGUF quantisations the recipes' `UnetLoaderGGUF` node loads. Q5_K_S is
+# the primary; on a CUDA OOM the service retries the SAME recipe with the loader
+# `unet_name` swapped to the lighter Q4_K_M (§4.3, "Q4_K_M ~6.9GB is the fallback
+# if OOM still occurs") -- a filename injection, not a second recipe file (unlike
+# Generate's fp8->Q5_K_S pair, which changes the loader NODE type).
+IMAGE_STUDIO_CN_Q5KS_UNET: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_CN_Q5KS_UNET", "flux1-dev-Q5_K_S.gguf"
+)
+IMAGE_STUDIO_CN_Q4KM_UNET: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_CN_Q4KM_UNET", "flux1-dev-Q4_K_M.gguf"
+)
+
+# --- Peak-VRAM ESTIMATE model (the Task-2.5 "log peak VRAM per run; verify the
+# design's ~13-15GB stacked prediction") -----------------------------------
+# The Model Manager's coarse per-product estimate (MODEL_TABLE["image_control"]
+# = 14.0GB) already asserts the resident base+tools sit <16GB. These finer
+# component footprints let the service compute + log a PER-RUN / PER-PASS peak so
+# the sequential-pass path is demonstrably lighter than the stacked one:
+#   * stacked (one pass, ControlNet + IP-Adapter co-resident) = base + CN + IP
+#     -> ~14.6GB: within the design's "~13-15GB for the stacked case", but near
+#     the ceiling -- which is exactly why staging/style go sequential at 1024px.
+#   * sequential peak = base + max(CN, IP) -> ~13.0GB: the ControlNet pass and
+#     the IP-Adapter pass never co-reside, so peak stays comfortably <16GB.
+#   * sketch (base + one ControlNet, no IP-Adapter) -> ~13.0GB.
+#   * Q4_K_M fallback base + CN -> ~9.4GB (the deep OOM recovery).
+# These are ESTIMATES for the sandbox meter + the verification log; the REAL peak
+# is measured on the GPU in Phase 8 (docs/DEFERRED_VERIFICATION.md). All
+# env-overridable so Phase 8 can reconcile against nvidia-smi without a code edit.
+IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB", 10.5)
+)
+IMAGE_STUDIO_CN_Q4KM_BASE_VRAM_GB: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CN_Q4KM_BASE_VRAM_GB", 6.9)
+)
+IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB", 2.5)
+)
+IMAGE_STUDIO_CN_IPADAPTER_VRAM_GB: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CN_IPADAPTER_VRAM_GB", 1.6)
+)
+# The hard ceiling every control-heavy run must stay under (the project's 16GB
+# rule); the service asserts its computed peak estimate is below this and logs it.
+IMAGE_STUDIO_CN_VRAM_LIMIT_GB: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CN_VRAM_LIMIT_GB", 16.0)
+)
+
+# --- Sketch-to-image (§4.2b "Sketch-to-image": Union Pro 2.0 OR MistoLine +
+# MLSD/lineart prep) --------------------------------------------------------
+# Two selectable line-control models. MistoLine is the lineart/straight-line
+# (MLSD-equivalent) ControlNet the design leads with for ARCHITECTURE/interiors
+# ("replaces SDXL's MLSD"), so it is the default for a room sketch; Union Pro 2.0
+# is the general alternative. Each maps to its own recipe file (MistoLine is a
+# dedicated ControlNet with no union-type node; Union needs SetUnionControlNetType).
+# `union_type` is the value injected into Union's `Union Type` node (None for
+# MistoLine). Blind-authored node/type names, reconciled in Phase 8 (§5).
+IMAGE_STUDIO_SKETCH_CONTROL: dict[str, dict] = {
+    "mistoline": {"workflow": "sketch", "union_type": None,
+                  "label": "MistoLine (architecture / rooms)"},
+    "union": {"workflow": "sketch_union", "union_type": "canny/lineart/mlsd",
+              "label": "ControlNet Union Pro 2.0 (general)"},
+}
+IMAGE_STUDIO_SKETCH_DEFAULT_CONTROL: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_SKETCH_DEFAULT_CONTROL", "mistoline"
+)
+# controlnet_aux `AIO_Preprocessor` preprocessor that turns the user's rough
+# sketch into a clean line map for the ControlNet. MLSD (straight architectural
+# lines) is the default for a room sketch; lineart is general; scribble suits a
+# very rough doodle. Blind-authored preprocessor names, reconciled in Phase 8.
+IMAGE_STUDIO_SKETCH_PREPROCESSORS: dict[str, str] = {
+    "mlsd": "MLSDPreprocessor",
+    "lineart": "LineArtPreprocessor",
+    "scribble": "ScribblePreprocessor",
+}
+IMAGE_STUDIO_SKETCH_DEFAULT_PREPROCESSOR: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_SKETCH_DEFAULT_PREPROCESSOR", "mlsd"
+)
+# Sketch sampler defaults (Flux.1-dev norms; a sketch wants STRONG structure
+# adherence, so control strength is high).
+IMAGE_STUDIO_SKETCH_STEPS: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SKETCH_STEPS", 28)
+)
+IMAGE_STUDIO_SKETCH_GUIDANCE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SKETCH_GUIDANCE", 3.5)
+)
+IMAGE_STUDIO_SKETCH_CONTROL_STRENGTH: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SKETCH_CONTROL_STRENGTH", 0.85)
+)
+
+# --- Style transfer via ControlNet (§4.2b "Style transfer (ControlNet)":
+# Union ControlNet, soft-edge/depth from the content image + the style prompt;
+# optional style-reference image via IP-Adapter, run as SEQUENTIAL passes) ----
+# The structure control extracted from the CONTENT image, as (Union `type`,
+# `AIO_Preprocessor` preprocessor). Soft-edge preserves soft structure (best for
+# a free restyle); depth preserves 3D layout. Blind-authored; reconciled Phase 8.
+IMAGE_STUDIO_STYLE_STRUCTURE: dict[str, tuple[str, str]] = {
+    "softedge": ("soft_edge", "HEDPreprocessor"),
+    "depth": ("depth", "DepthAnythingV2Preprocessor"),
+}
+IMAGE_STUDIO_STYLE_DEFAULT_STRUCTURE: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_STYLE_DEFAULT_STRUCTURE", "softedge"
+)
+# Style sampler defaults. Structure strength is moderate (preserve the content's
+# structure while allowing a real restyle); the IP-Adapter weight carries the
+# style reference; the pass-2 img2img denoise is low enough to keep pass-1's
+# structure but high enough to let the reference's style land.
+IMAGE_STUDIO_STYLE_STEPS: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STYLE_STEPS", 25)
+)
+IMAGE_STUDIO_STYLE_GUIDANCE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STYLE_GUIDANCE", 3.5)
+)
+IMAGE_STUDIO_STYLE_CONTROL_STRENGTH: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STYLE_CONTROL_STRENGTH", 0.6)
+)
+IMAGE_STUDIO_STYLE_IP_WEIGHT: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STYLE_IP_WEIGHT", 0.85)
+)
+IMAGE_STUDIO_STYLE_IP_DENOISE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STYLE_IP_DENOISE", 0.65)
+)
+
+# --- Resolution + the stacked-vs-sequential decision -----------------------
+# Control tasks are heavier than plain generate, so the edge clamp caps lower
+# (default working res 1024; the design's stability/VRAM math is stated at
+# 1024px). Latents are /16, so the clamp is applied on multiples of 16 by the
+# service.
+IMAGE_STUDIO_CN_DEFAULT_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CN_DEFAULT_EDGE", 1024)
+)
+IMAGE_STUDIO_CN_MIN_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CN_MIN_EDGE", 512)
+)
+IMAGE_STUDIO_CN_MAX_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CN_MAX_EDGE", 1536)
+)
+# The resolution at/above which a ControlNet + IP-Adapter STACK is split into
+# sequential passes (§4.3, "For 1024px staging stability, run ControlNet and
+# IP-Adapter as sequential passes"). Style transfer only stacks the two when a
+# style-reference image is supplied; at/above this edge that stack runs as two
+# passes so peak VRAM never co-resides both control models. Default 1024 = the
+# default working resolution, so the default stacked path IS sequential.
+IMAGE_STUDIO_CN_STACK_EDGE_PX: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CN_STACK_EDGE_PX", 1024)
+)
+# Sandbox-only: the resolution at/above which the MOCK ComfyUI is forced to OOM
+# on the Q5_K_S primary so the documented Q5_K_S->Q4_K_M fallback is EXERCISED in
+# the sandbox (mirrors IMAGE_STUDIO_GEN_FP8_OOM_EDGE_PX for Generate). Real
+# hardware OOMs on genuine VRAM pressure; this is the mock stand-in, forced by
+# raising the resolution. 0 disables it. Ignored once component_mode('comfy') ==
+# 'real'. Read dynamically.
+IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX", 1536)
+)
+
+
+# ---------------------------------------------------------------------------
 # 12. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
@@ -1608,6 +1786,16 @@ def _print_summary() -> None:
           f"base-independent: upscale '{IMAGE_STUDIO_EDIT_UPSCALE_KEY}' 2x/4x, "
           f"restore '{IMAGE_STUDIO_EDIT_FACERESTORE_KEY}', removebg "
           f"'{IMAGE_STUDIO_EDIT_REMOVEBG_KEY}' (no Flux base loaded)")
+    print(f"[backend.config] Image Studio control= sketch/style on "
+          f"'{IMAGE_STUDIO_CONTROL_KEY}' (Flux GGUF Q5_K_S, Q4_K_M OOM fallback); "
+          f"sketch control {list(IMAGE_STUDIO_SKETCH_CONTROL)} + preprocessors "
+          f"{list(IMAGE_STUDIO_SKETCH_PREPROCESSORS)}; style structure "
+          f"{list(IMAGE_STUDIO_STYLE_STRUCTURE)} + IP-Adapter; sequential passes "
+          f">= {IMAGE_STUDIO_CN_STACK_EDGE_PX}px; VRAM est stacked ~"
+          f"{IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB + IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB + IMAGE_STUDIO_CN_IPADAPTER_VRAM_GB:.1f}GB "
+          f"vs sequential peak ~"
+          f"{IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB + IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB:.1f}GB "
+          f"(< {IMAGE_STUDIO_CN_VRAM_LIMIT_GB:.0f}GB)")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 

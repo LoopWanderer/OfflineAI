@@ -232,3 +232,98 @@ Injectable nodes:
 > `RealESRGAN_x{2,4}plus.pth`, `GFPGANv1.4.pth`, `BiRefNet.safetensors`) are the
 > expected values to confirm on real hardware — see `docs/DEFERRED_VERIFICATION.md`
 > (DV-082…DV-089) and `docs/COMFYUI_CUSTOM_NODES.md`.
+
+## Control-heavy recipes (Task 2.5): sketch-to-image + style transfer
+
+The two Phase-2 tasks the **One Model & Format Rule** (`01_PROJECT_DESIGN.md`
+§4.2b) forces onto the **Flux.1-dev GGUF Q5_K_S** base (`image_control`) rather
+than fp8 (`backend/products/image_studio/service.py` `sketch` / `style`
+endpoints). The reason (§4.3 "Why the split exists"): fp8 + a ControlNet
+≈16–18GB **busts** 16GB, but **Q5_K_S + ControlNet (+ IP-Adapter) ≈13–15GB
+fits**. All four recipes load the Flux GGUF via `UnetLoaderGGUF` + the shared T5
+(GGUF, offloaded to RAM via `DualCLIPLoaderGGUFMultiGPU` `device=cpu`) + `clip_l`
++ the Flux VAE — the same loader block as `generate_ref_q5ks.json`.
+
+| Recipe | Task | Base | Adds |
+|--------|------|------|------|
+| `sketch.json` | sketch-to-image (default) | Q5_K_S | **MistoLine** ControlNet (`mistoline_flux.dev_v1.safetensors`) + an `AIO_Preprocessor` line map. No union-type node (MistoLine is a dedicated lineart CN). |
+| `sketch_union.json` | sketch-to-image (alt) | Q5_K_S | **Union Pro 2.0** ControlNet + `SetUnionControlNetType` + `AIO_Preprocessor`. |
+| `style_cn.json` | style transfer — structure pass | Q5_K_S | Union ControlNet (soft-edge/depth from the **content** image) + the style prompt, from an empty latent. |
+| `style_cn_ip.json` | style transfer — style pass | Q5_K_S | **IP-Adapter** (`flux-ip-adapter.safetensors` + CLIP-vision) img2img-restyling pass-1's output toward the style **reference**. **No ControlNet.** |
+
+### Sketch-to-image (single ControlNet pass)
+
+A `controlnet_aux` preprocessor (`MLSDPreprocessor` for straight architectural
+lines — the default for a room sketch — or `LineArtPreprocessor` / `Scribble`)
+cleans the user's sketch into a line map; MistoLine (architecture; "replaces
+SDXL's MLSD") or Union Pro 2.0 conditions Flux on it. Generated from an empty
+latent guided by the lines + prompt (ControlNet-only, no IP-Adapter). Peak VRAM
+≈ base + one ControlNet.
+
+### Style transfer + the sequential-pass pattern (§4.3)
+
+Style transfer preserves the **content** image's structure (Union ControlNet in
+soft-edge/depth mode) while the style prompt sets the look. An **optional** style
+reference image adds IP-Adapter. When both a ControlNet and IP-Adapter are wanted
+at 1024px they would **stack** (base + both ≈14.6GB, near the 16GB ceiling), so
+the service runs them as **two sequential passes** exactly as the design
+prescribes — `_run_style_job` in `service.py`:
+
+1. **Pass 1 — structure** (`style_cn.json`): Union ControlNet from the content
+   image → a structure-preserving styled image.
+2. ComfyUI's VRAM is **freed** (`POST /free`) so the ControlNet unloads.
+3. **Pass 2 — style** (`style_cn_ip.json`): IP-Adapter img2img-restyles pass 1's
+   output toward the reference, **with no ControlNet loaded**.
+
+The two control models never co-reside, so peak VRAM = base + **max**(ControlNet,
+IP-Adapter) ≈13GB instead of the stacked ≈14.6GB. The service logs both the
+would-be stacked estimate and the actual sequential peak per run (`job.meta`
+`est_stacked_vram_gb` / `est_peak_vram_gb` / `passes` / `freed_between_passes`),
+so the design's "~13–15GB stacked, <16GB" prediction is verifiable.
+
+### The Q5_K_S → Q4_K_M OOM fallback (§4.3)
+
+Unlike Generate's fp8→Q5_K_S fallback (which swaps the loader **node type**, so
+it needs a second recipe file), the control fallback swaps only the
+`UnetLoaderGGUF` **`unet_name`** widget `flux1-dev-Q5_K_S.gguf` →
+`flux1-dev-Q4_K_M.gguf` (~6.9GB) — a param injection on the SAME recipe
+(`service._q4km_variant`). On a `ComfyOutOfMemoryError` the service frees
+ComfyUI's VRAM and retries the pass once on Q4_K_M; in a sequential run, once
+pass 1 downgrades, pass 2 stays on Q4_K_M for a single coherent base. In the
+sandbox the OOM is forced by **raising the resolution** to/above
+`config.IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX` (default 1536), which appends an OOM
+sentinel to the Q5_K_S primary so the mock raises the typed exception.
+
+### Injectable nodes (titles)
+
+| Title | Node type | Injectable inputs | Recipe(s) |
+|-------|-----------|-------------------|-----------|
+| `Load Diffusion Model` | `UnetLoaderGGUF` | `unet_name` (Q5_K_S ↔ Q4_K_M fallback) | all four |
+| `Positive Prompt` | `CLIPTextEncode` | `text` (sketch prompt / style prompt) | all four |
+| `Flux Guidance` | `FluxGuidance` | `guidance` | all four |
+| `Sampler` | `KSampler` | `seed`, `steps`, `denoise` | all four |
+| `Empty Latent` | `EmptySD3LatentImage` | `width`, `height`, `batch_size` | sketch, sketch_union, style_cn |
+| `Line Preprocessor` | `AIO_Preprocessor` | `preprocessor` (MLSD/lineart/scribble) | sketch, sketch_union |
+| `Structure Preprocessor` | `AIO_Preprocessor` | `preprocessor` (HED/depth) | style_cn |
+| `Union Type` | `SetUnionControlNetType` | `type` | sketch_union, style_cn |
+| `Apply ControlNet` | `ControlNetApplyAdvanced` | `strength` | sketch, sketch_union, style_cn |
+| `Resize Input` | `ImageScale` | `width`, `height` | style_cn_ip |
+| `IP-Adapter Apply` | `ApplyFluxIPAdapter` | `weight` | style_cn_ip |
+| `Save` | `SaveImage` | `filename_prefix` | all four |
+
+Input **images** via `run_workflow(input_images={selector: path})`: the sketch →
+`Sketch Image`; the style content → `Content Image`; pass-1's output → `Base
+Image`; the style reference → `Style Reference`.
+
+> **Blind-authored, reconciled in Phase 8** (§5). The MistoLine apply graph
+> (dedicated `ControlNetLoader` + core `ControlNetApplyAdvanced`), the
+> `AIO_Preprocessor` preprocessor names (`MLSDPreprocessor` / `LineArtPreprocessor`
+> / `ScribblePreprocessor` / `HEDPreprocessor` / `DepthAnythingV2Preprocessor`),
+> the `SetUnionControlNetType` `type` strings (`canny/lineart/mlsd` for the sketch
+> line group, `soft_edge` / `depth` for style), the XLabs `ApplyFluxIPAdapter`
+> node, and the filenames (`flux1-dev-Q5_K_S.gguf`, `flux1-dev-Q4_K_M.gguf`,
+> `mistoline_flux.dev_v1.safetensors`,
+> `FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors`,
+> `flux-ip-adapter.safetensors`, `clip_vision_l.safetensors`) are the expected
+> values to confirm on real hardware — see `docs/DEFERRED_VERIFICATION.md`
+> (DV-090…DV-096) and `docs/COMFYUI_CUSTOM_NODES.md`.

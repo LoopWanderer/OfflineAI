@@ -1,0 +1,106 @@
+{
+  "10": {
+    "class_type": "UnetLoaderGGUF",
+    "inputs": { "unet_name": "flux1-dev-Q5_K_S.gguf" },
+    "_meta": { "title": "Load Diffusion Model" }
+  },
+  "11": {
+    "class_type": "DualCLIPLoaderGGUFMultiGPU",
+    "inputs": {
+      "clip_name1": "t5-v1_1-xxl-encoder-Q5_K_M.gguf",
+      "clip_name2": "clip_l.safetensors",
+      "type": "flux",
+      "device": "cpu"
+    },
+    "_meta": { "title": "T5 (GGUF -> RAM) + CLIP-L" }
+  },
+  "12": {
+    "class_type": "VAELoader",
+    "inputs": { "vae_name": "ae.safetensors" },
+    "_meta": { "title": "Load VAE" }
+  },
+  "50": {
+    "class_type": "ControlNetLoader",
+    "inputs": { "control_net_name": "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors" },
+    "_meta": { "title": "Load ControlNet" }
+  },
+  "51": {
+    "class_type": "SetUnionControlNetType",
+    "inputs": { "control_net": ["50", 0], "type": "soft_edge" },
+    "_meta": { "title": "Union Type" }
+  },
+  "52": {
+    "class_type": "LoadImage",
+    "inputs": { "image": "content.png" },
+    "_meta": { "title": "Content Image" }
+  },
+  "53": {
+    "class_type": "AIO_Preprocessor",
+    "inputs": {
+      "image": ["52", 0],
+      "preprocessor": "HEDPreprocessor",
+      "resolution": 1024
+    },
+    "_meta": { "title": "Structure Preprocessor" }
+  },
+  "6": {
+    "class_type": "CLIPTextEncode",
+    "inputs": { "text": "in the style of an oil painting", "clip": ["11", 0] },
+    "_meta": { "title": "Positive Prompt" }
+  },
+  "33": {
+    "class_type": "CLIPTextEncode",
+    "inputs": { "text": "", "clip": ["11", 0] },
+    "_meta": { "title": "Negative Prompt" }
+  },
+  "26": {
+    "class_type": "FluxGuidance",
+    "inputs": { "conditioning": ["6", 0], "guidance": 3.5 },
+    "_meta": { "title": "Flux Guidance" }
+  },
+  "54": {
+    "class_type": "ControlNetApplyAdvanced",
+    "inputs": {
+      "positive": ["26", 0],
+      "negative": ["33", 0],
+      "control_net": ["51", 0],
+      "image": ["53", 0],
+      "vae": ["12", 0],
+      "strength": 0.6,
+      "start_percent": 0.0,
+      "end_percent": 1.0
+    },
+    "_meta": { "title": "Apply ControlNet" }
+  },
+  "5": {
+    "class_type": "EmptySD3LatentImage",
+    "inputs": { "width": 1024, "height": 1024, "batch_size": 1 },
+    "_meta": { "title": "Empty Latent" }
+  },
+  "3": {
+    "class_type": "KSampler",
+    "inputs": {
+      "seed": 0,
+      "steps": 25,
+      "cfg": 1.0,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1.0,
+      "model": ["10", 0],
+      "positive": ["54", 0],
+      "negative": ["54", 1],
+      "latent_image": ["5", 0]
+    },
+    "_meta": { "title": "Sampler" }
+  },
+  "8": {
+    "class_type": "VAEDecode",
+    "inputs": { "samples": ["3", 0], "vae": ["12", 0] },
+    "_meta": { "title": "VAE Decode" }
+  },
+  "9": {
+    "class_type": "SaveImage",
+    "inputs": { "filename_prefix": "offline_ai_style_cn", "images": ["8", 0] },
+    "_meta": { "title": "Save" }
+  }
+}

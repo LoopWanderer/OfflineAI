@@ -10,6 +10,8 @@
  *   POST /api/image_studio/removebg               -> a JOB (removebg/replacebg)
  *   POST /api/image_studio/upscale                -> a JOB
  *   POST /api/image_studio/facerestore             -> a JOB
+ *   POST /api/image_studio/sketch                 -> a JOB (Q5_K_S + ControlNet)
+ *   POST /api/image_studio/style                  -> a JOB (Q5_K_S + ControlNet [+IP-Adapter, sequential])
  *   POST /api/image_studio/tryon                  -> a JOB
  *   POST /api/image_studio/subject/train          -> a JOB (no images; epoch/loss meta)
  *   POST /api/image_studio/subject/infer          -> a JOB
@@ -83,6 +85,12 @@
     },
     facerestore(payload) {
       return postJSON("/api/image_studio/facerestore", payload);
+    },
+    sketch(payload) {
+      return postJSON("/api/image_studio/sketch", payload);
+    },
+    style(payload) {
+      return postJSON("/api/image_studio/style", payload);
     },
     tryon(payload) {
       return postJSON("/api/image_studio/tryon", payload);
@@ -755,6 +763,130 @@
   }
 
   // -------------------------------------------------------------------------
+  // Sketch -> Image -- Flux GGUF Q5_K_S + ControlNet (MistoLine / Union) with
+  // an MLSD/lineart preprocessor on the uploaded sketch (Task 2.5).
+  // -------------------------------------------------------------------------
+
+  function wireSketch() {
+    const form = document.getElementById("sketch-form");
+    if (!form) {
+      return;
+    }
+    const submit = document.getElementById("sketch-submit");
+    const errorEl = document.getElementById("sketch-error");
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errorEl.hidden = true;
+      const prompt = document.getElementById("sketch-prompt").value.trim();
+      const image = slotImages("sketch-image")[0];
+      if (!image) {
+        errorEl.textContent = "Upload a sketch first.";
+        errorEl.hidden = false;
+        return;
+      }
+      if (!prompt) {
+        errorEl.textContent = "Describe what the sketch should become.";
+        errorEl.hidden = false;
+        return;
+      }
+      const [width, height] = document.getElementById("sketch-size").value.split("x").map(Number);
+      submit.disabled = true;
+      showJobError("sketch", null);
+      try {
+        const job = await imageStudioApi.sketch({
+          image: image,
+          prompt: prompt,
+          control: document.getElementById("sketch-control").value,
+          preprocessor: document.getElementById("sketch-preprocessor").value,
+          width: width,
+          height: height,
+        });
+        pollJob(
+          "sketch",
+          job.id,
+          { progressId: "sketch-progress", phaseId: "sketch-phase", fillId: "sketch-progress-fill" },
+          (finished) => {
+            renderResultsGrid("sketch", finished.images, { primarySlot: "sketch-image" });
+            submit.disabled = false;
+          },
+          (message) => {
+            showJobError("sketch", message);
+            submit.disabled = false;
+          }
+        );
+      } catch (err) {
+        errorEl.textContent = err.message;
+        errorEl.hidden = false;
+        submit.disabled = false;
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Style Transfer -- Flux GGUF Q5_K_S + Union ControlNet (soft-edge/depth from
+  // the content image) + a style prompt; an optional style-reference image adds
+  // IP-Adapter, run as sequential passes at 1024px (Task 2.5, §4.3).
+  // -------------------------------------------------------------------------
+
+  function wireStyle() {
+    const form = document.getElementById("style-form");
+    if (!form) {
+      return;
+    }
+    const submit = document.getElementById("style-submit");
+    const errorEl = document.getElementById("style-error");
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errorEl.hidden = true;
+      const prompt = document.getElementById("style-prompt").value.trim();
+      const content = slotImages("style-content")[0];
+      const styleRef = slotImages("style-ref")[0] || null; // optional (adds IP-Adapter)
+      if (!content) {
+        errorEl.textContent = "Upload a content image first.";
+        errorEl.hidden = false;
+        return;
+      }
+      if (!prompt) {
+        errorEl.textContent = "Describe the target style.";
+        errorEl.hidden = false;
+        return;
+      }
+      const [width, height] = document.getElementById("style-size").value.split("x").map(Number);
+      submit.disabled = true;
+      showJobError("style", null);
+      try {
+        const job = await imageStudioApi.style({
+          image: content,
+          prompt: prompt,
+          structure: document.getElementById("style-structure").value,
+          style_reference: styleRef,
+          width: width,
+          height: height,
+        });
+        pollJob(
+          "style",
+          job.id,
+          { progressId: "style-progress", phaseId: "style-phase", fillId: "style-progress-fill" },
+          (finished) => {
+            renderResultsGrid("style", finished.images, { primarySlot: "style-content" });
+            submit.disabled = false;
+          },
+          (message) => {
+            showJobError("style", message);
+            submit.disabled = false;
+          }
+        );
+      } catch (err) {
+        errorEl.textContent = err.message;
+        errorEl.hidden = false;
+        submit.disabled = false;
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
   // Try-On -- person photo + garment photo.
   // -------------------------------------------------------------------------
 
@@ -1062,6 +1194,8 @@
     wireLightbox();
     wireGenerate();
     wireEdit();
+    wireSketch();
+    wireStyle();
     wireTryOn();
     wireSubject();
     wireFaceSwap();

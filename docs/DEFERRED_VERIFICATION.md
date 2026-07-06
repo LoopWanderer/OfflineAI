@@ -99,6 +99,13 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-087 | 2.4 | **GFPGAN face restore is base-independent** and improves faces: the strength/`visibility` control blends the restored face; the meter shows only ~1GB (GFPGAN), no Flux base | In real mode: `python scripts\test_edit.py facerestore --image <face-photo>`; try strength 0.3 vs 1.0 in the UI | Faces are visibly restored (sharper eyes/skin) and the strength slider changes how strongly (visibility); VRAM ~1GB, no `flux1-*` load; `ReActorRestoreFace` + `GFPGANv1.4.pth` resolve | ⬜ pending |
 | DV-088 | 2.4 | The blind-authored Edit recipe nodes load + run on the real ComfyUI build (reconciliation, §5): core `InpaintModelConditioning` / `ImagePadForOutpaint` / `ImageToMask` / `UpscaleModelLoader` / `ImageUpscaleWithModel`, ReActor `ReActorRestoreFace` (+ `facedetection`/`visibility` widgets), and BiRefNet `LoadRembgByBiRefNetModel` + `RembgByBiRefNet`; plus the filenames `flux1-fill-dev-fp8.safetensors`, `RealESRGAN_x{2,4}plus.pth`, `GFPGANv1.4.pth`, `BiRefNet.safetensors`. The sandbox only validates the JSON parses + filenames resolve | In real mode run each Edit sub-mode once (`python scripts\test_edit.py all --image <photo>`) and read `comfyui.log` + each recipe's node validation; where a node class / widget / filename differs from the blind-authored JSON, rename it in the recipe (and any filename in `config.COMFY_AUX_MODEL_FILES` / the MODEL_TABLE `files`) and re-run | Every Edit recipe node resolves against the installed nodes (no "unknown node type" / missing-widget); the reconciled node/widget/filenames are committed back into `workflows/{inpaint,outpaint,removebg,replacebg,upscale,facerestore}.json` | ⬜ pending |
 | DV-089 | 2.4 | Peak VRAM per Edit sub-mode < 16GB on the real card, and switching sub-modes swaps the base cleanly: after an inpaint (Fill base ~11GB resident), a base-independent submit UNLOADS the base first so the meter drops to the tool's footprint (never stacks) | Watch `nvidia-smi -l 1` (or the dashboard bar) while running `python scripts\test_edit.py all --image <photo>`, and in the UI do an inpaint then an upscale back-to-back | Every sub-mode peaks < 16GB; the base-independent tools stay ≤ ~1GB; the inpaint→upscale transition visibly drops the bar from ~11GB to ~0.5GB (the Fill base freed via ComfyUI `/free` before the tool loads), never a combined ~11.5GB | ⬜ pending |
+| DV-090 | 2.5 | Sketch-to-image produces a COHERENT render from a rough sketch on Flux GGUF Q5_K_S + a line ControlNet (MistoLine default; Union Pro 2.0 alt) with an MLSD/lineart `controlnet_aux` preprocessor | On the GPU box in real mode (`set OFFLINE_AI_EXECUTION_MODE=real`), `python scripts\test_sketch_style.py sketch-mistoline --image <room_sketch.png>` then `... sketch-union --image <room_sketch.png>` — paste the output | Each run completes with an image whose structure follows the sketch's lines and whose content matches the prompt (a rough room sketch → a plausible furnished room); the MLSD/lineart map is visibly traced, not ignored | ⬜ pending |
+| DV-091 | 2.5 | Sketch peak VRAM < 16GB on the real card (Flux Q5_K_S base + one ControlNet ≈13GB; T5 offloaded to system RAM) — the whole reason this task is on GGUF not fp8 | Watch `nvidia-smi -l 1` (or the dashboard bar) while `python scripts\test_sketch_style.py sketch-mistoline` runs | Peak VRAM < 16GB (≈13GB), matching the service's logged `est_peak_vram_gb`; no CUDA OOM in `comfyui.log`; the meter shows only the Q5_K_S control base resident (`image_control`) | ⬜ pending |
+| DV-092 | 2.5 | Style transfer PRESERVES STRUCTURE: the Union ControlNet's soft-edge/depth map from the content image holds the layout while the style prompt restyles it (single pass, no reference) | `python scripts\test_sketch_style.py style-cn --image <photo.png>` in real mode; compare the result to the input | The output keeps the content's structure/composition (edges/depth preserved) but adopts the prompted style; peak VRAM < 16GB (≈13GB) | ⬜ pending |
+| DV-093 | 2.5 | **Done-when headline:** stacked runs (ControlNet AND IP-Adapter) stay < 16GB with the SEQUENTIAL-pass path demonstrably used at 1024px — the design predicts ~13–15GB for the stacked case | `python scripts\test_sketch_style.py style-stacked --image <photo.png> --style-ref <style.png>` in real mode while watching `nvidia-smi -l 1`; also check `comfyui.log` for the two prompt submissions + the `/free` between them | Two distinct passes run (structure ControlNet, then IP-Adapter img2img) with a ComfyUI `/free` between them; MEASURED peak VRAM < 16GB and near the logged sequential estimate (~13GB), NOT the stacked ~14.6GB; a control single-pass-stacked variant (for comparison) sits ~13–15GB as the design predicts | ⬜ pending |
+| DV-094 | 2.5 | The Q5_K_S → Q4_K_M OOM fallback fires on a REAL CUDA OOM and the run recovers (a `unet_name` swap on the same recipe, not a second file) | Force a genuine OOM on the real card — raise the resolution (`python scripts\test_sketch_style.py style-oom`, which requests 1536²) or stack on a tighter VRAM budget — and read the server log + result | The log shows `Q5_K_S OOM ... retrying on Q4_K_M (flux1-dev-Q4_K_M.gguf)` and ComfyUI `/free` before the retry; the job completes on Q4_K_M (`meta.base == "Q4_K_M"`, `downgraded == true`) with peak VRAM well under 16GB; a sequential run keeps pass 2 on Q4_K_M too | ⬜ pending |
+| DV-095 | 2.5 | The blind-authored control-node names + `SetUnionControlNetType` type strings + `controlnet_aux` preprocessor names resolve on real ComfyUI with the Task-2 custom nodes installed | With ComfyUI + custom nodes installed (ComfyUI-GGUF, comfyui_controlnet_aux, x-flux-comfyui, MistoControlNet-Flux-dev), submit each recipe once (the `test_sketch_style.py` runs above) and read `comfyui.log` for node-resolution/`node_errors` | No `node_errors`/unknown-node failures for `UnetLoaderGGUF`, `DualCLIPLoaderGGUFMultiGPU`, `ControlNetLoader`, `SetUnionControlNetType` (types `canny/lineart/mlsd`, `soft_edge`, `depth`), `AIO_Preprocessor` (`MLSDPreprocessor`/`LineArtPreprocessor`/`ScribblePreprocessor`/`HEDPreprocessor`/`DepthAnythingV2Preprocessor`), `ApplyFluxIPAdapter`; where a real name differs, update the recipe/config and re-run (the Phase-8 reconciliation list — see `backend/products/image_studio/workflows/README.md`) | ⬜ pending |
+| DV-096 | 2.5 | Switching between a control mode (sketch/style) and another product unloads the Q5_K_S control base cleanly on real hardware (one-product-at-a-time) | In the UI (real mode): run a sketch (Q5_K_S resident ~13GB), then a Generate (fp8) or a base-independent Edit tool; watch the log + `nvidia-smi` | The log shows `image_control` unloaded (ComfyUI `/free`) BEFORE the next base loads; the meter dips toward baseline between them, never stacking the Q5_K_S base with the next product's models; leaving Image Studio / Release VRAM returns the bar to baseline | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -1647,3 +1654,44 @@ each base-independent sub-mode ran with the Flux/Fill base UNLOADED.
 `python scripts/demo_image_studio.py` shows the whole Image Studio with Edit
 real end to end (inpaint on the Fill base; removebg/upscale/facerestore
 base-independent with the base unloaded on the meter).
+
+## Task 2.5 — Control-heavy tasks on GGUF: sketch-to-image + style transfer
+
+Rows **DV-090…DV-096**. The two Phase-2 tasks the format rule forces onto the
+Flux GGUF **Q5_K_S** control base (`image_control`) rather than fp8, because fp8
++ a ControlNet busts 16GB (§4.3). Everything is built and sandbox-verified in
+mock mode; what needs the GPU is the render quality, the *measured* peak VRAM,
+and the real-ComfyUI node reconciliation.
+
+**Sandbox-verified now (mock mode):** the two endpoints (`POST
+/api/image_studio/{sketch,style}`), the four recipes (`sketch.json`,
+`sketch_union.json`, `style_cn.json`, `style_cn_ip.json` — all parse, validate
+against the offline-bundle manifest, and reference **Q5_K_S, never fp8**), the
+sequential-pass orchestration (a style run WITH a reference splits into a
+ControlNet structure pass + an IP-Adapter style pass with a ComfyUI `/free`
+between them, so the two control models never co-reside), the Q5_K_S→Q4_K_M OOM
+fallback (a `unet_name` swap, forced in the sandbox by raising the resolution
+past `IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX`), the Model-Manager lazy-load /
+service-policy unload / one-product-at-a-time swap, and the per-run VRAM
+ESTIMATE logging (`est_stacked_vram_gb` ~14.6GB vs sequential `est_peak_vram_gb`
+~13.0GB, both < 16GB — the design's "~13–15GB stacked" prediction). `tests/
+test_image_studio.py` covers all of this; `python scripts/demo_sketch_style.py`
+narrates it end to end in the sandbox.
+
+**Deferred to Phase 8 (the GPU):** DV-090 sketch → a coherent render;
+DV-091/DV-093 the *measured* peak VRAM (< 16GB, ~13GB sequential vs the ~13–15GB
+stacked prediction); DV-092 style transfer visibly preserves the content's
+structure; DV-093 the sequential-pass path is demonstrably used at 1024px (two
+prompt submissions + a `/free` in `comfyui.log`); DV-094 the Q4_K_M fallback
+fires on a *real* OOM; DV-095 the blind-authored control node/type/preprocessor
+names resolve on the installed custom nodes (MistoLine apply graph,
+`AIO_Preprocessor` names, `SetUnionControlNetType` type strings,
+`ApplyFluxIPAdapter`); DV-096 switching control mode ↔ other products unloads
+the Q5_K_S base cleanly.
+
+`python scripts/test_sketch_style.py {sketch-mistoline,sketch-union,style-cn,
+style-stacked,style-oom,all}` is the runnable manual test matrix (one command
+per case, mock-runnable here and real on the GPU box): it drives the real
+endpoints, polls each job, prints the base quant + whether the sequential path
+ran + peak VRAM (asserting < 16GB), and asserts the sequential peak is lighter
+than the stacked estimate and that the Q4_K_M fallback fired for `style-oom`.
