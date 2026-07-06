@@ -19,5 +19,6 @@ plain Python, no Docker, no Node).
 | `verify_offline_install.py` | offline import/app-boot + model-file check (called by `install_offline.bat`) | Task 0.12 |
 | `demo_packaging.py` | mock-mode demo: download plan + gated notes + integrity check (fail/green) + verifier | Task 0.12 |
 | `verify_phase0.py` | Phase-0 offline verification: boots the app + prints PASS/FAIL for 14 API-level checks (dashboard, meters, VLM text+streaming, memory guard, KB ingest/query/delete/clear, session wipe, Release VRAM, restart empties KB) — pairs with `docs/VERIFY_PHASE0.md` | Task 0.14 |
-| `verify_phase*.py` | later per-phase offline checks (authored in-phase, run for real in Phase 8) | Tasks 1.7, 2.10, ... |
+| `verify_phase1.py` | Phase-1 (Text Hub) offline verification: boots the app in-process + prints PASS/FAIL for 13 API-level checks (personas + routing, chat streaming/recall, persona-switch clear, seven-language translation, essay + 2-chapter novel, KB-grounded answer offline, chatbot/service idle unload, Release VRAM, session wipe, peak VRAM) — pairs with `docs/VERIFY_PHASE1.md` | Task 1.7 |
+| `verify_phase*.py` | later per-phase offline checks (authored in-phase, run for real in Phase 8) | Tasks 2.10, 3.7, ... |
 

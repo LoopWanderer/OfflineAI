@@ -76,6 +76,10 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-064 | 1.6 | **The risk-register go/no-go** (`02_DEVELOPMENT_PLAN.md` "7B brain vs 14B text depth"): with the full consistency machinery running for real (bible injected every call + rolling summaries + previous-chapter tail + semantic draft retrieval), does the real 7B VLM hold names/timeline/threads consistent well enough across the validation novella to GREENLIGHT the 200–300pp path — or does the machinery need strengthening (e.g. a VLM-authored prose chapter-summary, deeper retrieval, a model-driven bible update)? A design-input decision, not a strict pass/fail (mirrors DV-051). | In real mode, run the 5-chapter validation novella (DV-060) and specifically audit cross-chapter consistency: pick 3–4 canon facts (a character trait, a timeline fact, an open thread) and check each is honored in every later chapter | Record whether the 7B model + this machinery hold consistency across 5 chapters; if yes, greenlight the long path; if drift appears, log which mechanism to strengthen (the decision + evidence recorded here) before running a full-length book | ⬜ pending |
 | DV-065 | 1.6 | A real FULL-LENGTH run (a 200–300 page book — hundreds of chapters/scenes, each a real ~7B generation) completes with peak VRAM < 16GB throughout, the CHECKPOINTED job lets the user download the draft-so-far mid-run, and the projected wall-clock (README table) is confirmed or updated. Also confirms the 5-chapter validation run's peak VRAM < 16GB. The sandbox meter is the Model-Manager estimate only; the token budget guarantees no context overflow, but real gigabytes/hours need the card. | In real mode, watch `nvidia-smi -l 1` while running a `target_chapters` sized for 200–300pp to completion; mid-run, poll `GET /job/{id}` and download the partial `.md`; time the whole run | Peak VRAM stays < 16GB across the entire run (no CUDA OOM on any scene), the mid-run download returns a valid partial draft, the run completes, and the measured wall-clock is recorded (updating the README projection if it differs) | ⬜ pending |
 | DV-066 | 1.6 | The real per-call generation time `seconds_per_call` that `project_full_length()` / the README table use is a PLACEHOLDER (20 s/call). Measure the real ~7B scene-generation seconds on the 16GB card and update the projection so the documented 200–300pp wall-clock is real. | In real mode, run the 5-chapter validation novella and read the per-call timing from the job progress / server log; average the scene-prose call seconds | The real seconds/call is measured and the module README's full-length projection table + `project_full_length(seconds_per_call=…)` default are updated to match (the call COUNTS are already exact — only the per-call seconds were an estimate) | ⬜ pending |
+| DV-067 | 1.7 | **Phase-1 acceptance gate:** `scripts/verify_phase1.py` passes ALL 13 checks in REAL mode on the production 16GB machine with the network cable OUT (the sandbox proves the same 13 checks in mock mode — real engines/weights/VRAM are what this adds). This is the aggregate that ties together the per-feature rows DV-040…DV-066 | On the production machine: complete Phase 0's offline install + verify (`docs/VERIFY_PHASE0.md`), **physically disconnect the network**, `set OFFLINE_AI_EXECUTION_MODE=real` (and export generous idle windows per DV-043), then `python scripts\verify_phase1.py` — paste the full output back | The script prints `PHASE 1 OFFLINE VERIFY: PASS (13/13 checks passed)` and exits 0; every P1-xx line is PASS with REAL engines (real persona-steered replies, real translations, real essay/novel prose, real KB-grounded answers) | ⬜ pending |
+| DV-068 | 1.7 | The entire Phase-1 verify + a manual whole-Text-Hub round-trip run with the network **PHYSICALLY DISCONNECTED** and make ZERO outbound network requests (the sandbox cannot prove absence-of-network; it only sets the offline switches — mirrors DV-037) | With the Ethernet cable OUT and Wi-Fi OFF, run `python scripts\verify_phase1.py` AND open Text Hub in the browser and use all four cards; optionally watch a host firewall / `netstat -b` / Resource Monitor for outbound connection attempts from `python.exe`/`llama-server.exe` | Every checklist item passes with no network; no outbound connection attempts appear; no operation hangs waiting on a fetch | ⬜ pending |
+| DV-069 | 1.7 | REAL peak VRAM stays < 16GB across a FULL `verify_phase1.py` real run (chat across all 14 personas + translate + essay + novel + KB grounding, none co-resident with anything heavier) and returns to baseline after Release VRAM (the sandbox meter is the Model-Manager estimate only — leans on DV-012/DV-023/DV-038 but observed across the whole Phase-1 verify) | Watch `nvidia-smi -l 1` (or the dashboard VRAM bar) through an entire `python scripts\verify_phase1.py` real run | Peak VRAM < 16GB at every point; after the Release-VRAM check the bar returns to the pre-load baseline; no CUDA OOM in `engines\llama_cpp\llama-server.log` | ⬜ pending |
+| DV-070 | 1.7 | The browser-observed items `verify_phase1.py` cannot automate all hold on the real machine: each persona chip visibly renders + steers the real VLM in character, the reply visibly types out token-by-token, the "session cleared" banner shows on a persona switch, the essay/novel per-section/chapter progress bars advance live, the download buttons work, and the in-page Release VRAM button drops the bar (the API-level checks pass in the sandbox; the visual UX needs a human at the production machine) | Follow `docs/VERIFY_PHASE1.md` §2-§9 by hand in the browser on the production machine (cable out) | The chatbot reply visibly types out; each of the 14 persona chips is selectable and re-frames the next answer in character; the "session cleared" affordance shows on switch; the essay/novel progress bars advance per section/chapter; the download-as-.md/.txt buttons work; clicking Release VRAM visibly drops the VRAM bar to baseline | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -1194,3 +1198,105 @@ its isolation from the shared KB, the token budgeting + overflow guard, the
 checkpointed job/progress framework, the consistency gate, and the assembly/
 download are all proven in the sandbox; only the real model's output quality,
 real semantic retrieval, and real gigabytes/wall-clock are deferred.
+
+## Task 1.7 — Phase 1 offline verification
+
+Verified directly in the sandbox (mock mode, per
+`dev_phases/01_SANDBOX_WORKFLOW.md` §2 — the persona routing, session/
+idle-policy, KB-grounding, job/progress, and Model-Manager code paths all run
+**for real** here; only the engine *outputs* and the VRAM *numbers* are
+mocked): `python scripts/verify_phase1.py` boots the Text Hub app **in-process**
+via `fastapi.testclient.TestClient` (not a separate `uvicorn` subprocess like
+`verify_phase0.py` — see the script's own docstring for why: several checks
+need to inspect exactly which `messages` reached the sandbox `MockVLMClient`,
+which is only possible sharing a process with the app), drives every
+API-level check, and prints **`PHASE 1 OFFLINE VERIFY: PASS (13/13 checks
+passed)`**, exit 0. The 13 checks are:
+
+- **P1-01** offline environment switches set (no outbound network access
+  anywhere in the run);
+- **P1-02** the fourteen personas + general are listed, and selecting each
+  one routes a DISTINCT system prompt to the model (proven by inspecting the
+  sandbox mock's recorded call — the mock's spoken reply never varies by
+  persona, so this is the only way to prove ROUTING without real weights);
+- **P1-03** the chatbot streams token-by-token over SSE and a later turn
+  RECALLS a fact stated in an earlier one, within one session — proven the
+  same way (the turn-3 prompt SENT to the model provably carries turn-1's
+  fact; in real mode this same check reads the REPLY's own text instead,
+  since a real model's reply *would* use it);
+- **P1-04** selecting a different persona CLEARS the chat session, both by
+  the public API contract (`turns_cleared`) and — in mock mode — provably in
+  the next prompt (a switch with nothing to clear correctly reports
+  `cleared=false`, not a hardcoded `true`);
+- **P1-05** all seven languages translate, with three (French/Chinese/
+  Japanese) additionally spot-checked against a longer, multi-paragraph
+  passage that must chunk into several VLM calls;
+- **P1-06** an Essay Writer job runs outline → per-section → assembly to a
+  complete, well-formed result;
+- **P1-07** a Novel Writer job generates a 2-chapter novel (a quick smoke
+  test distinct from Task 1.6's own 5-chapter validation) whose STRUCTURAL
+  consistency check (named cast, timeline, every thread resolved, zero
+  token-budget overflows) passes;
+- **P1-08** a KB-grounded answer works OFFLINE: model-only on an empty KB
+  (no `sources` SSE event), then grounded + attributed once the correcting
+  document is added (a `sources` event naming it) — the grounding
+  *mechanism*, proven entirely with local FAISS + local files;
+- **P1-09** the chatbot-style idle window (shortened for the run) unloads
+  the VLM with no further activity;
+- **P1-10** a service-style feature (translation) unloads immediately on
+  leaving the product, and also on its own idle window with no further
+  submissions;
+- **P1-11** `POST /api/vram/release` frees every Text Hub model and returns
+  the meter to baseline;
+- **P1-12** leaving Text Hub wipes a dropped chat image's temp file and an
+  in-flight job (a later poll 404s) while an unrelated document added to the
+  shared Knowledge Base in the SAME run is left untouched (session wipe never
+  touches shared state);
+- **P1-13** the peak VRAM sampled at every check boundary (plus every
+  idle-unload poll) across the whole run never exceeded the 16GB budget.
+
+`pytest tests/test_verify_phase1.py` covers this: a side-effect-free syntax
+check, and two integration tests that run the script **as a real subprocess**
+(`python scripts/verify_phase1.py`) — deliberately, not by importing it
+in-process like `tests/test_verify_phase0.py` does. The script shortens the
+chatbot/service idle-unload windows via `os.environ.setdefault(...)` before
+its own `from backend import config` line, so `backend/config.py`'s
+module-level constants pick up the SHORTENED values only when read for the
+FIRST time in a given process; merely importing the script into the shared
+pytest process (which already imported `backend.config` with its un-shortened
+defaults via dozens of other test modules) would either have no effect or —
+depending on collection order — permanently mutate `os.environ` and freeze
+`backend.config` on the shortened values for the rest of the test session,
+breaking unrelated tests (`tests/test_idle_policy.py`, `tests/test_config.py`)
+that assert the DEFAULT 600s/300s windows. (This exact failure mode was hit
+and fixed while building this task — the first draft of the test file loaded
+the script in-process for a few fast unit tests and broke `test_idle_policy.py`
+depending on which test module pytest happened to collect first; the fix was
+to test the script exclusively via subprocess, matching how the four Task
+1.2–1.6 demo scripts are already treated — run, never imported piecemeal.)
+Full suite green (644/644, up from 641 — 3 new tests in
+`tests/test_verify_phase1.py`; no other test file changed).
+
+`python scripts/verify_phase1.py` is the runnable mock-mode demo/acceptance
+script itself: peak VRAM 6.05GB (the VLM alone — Text Hub never loads
+anything heavier) over ~80 samples, all 13 checks green in under 10 seconds.
+`docs/VERIFY_PHASE1.md` is the human checklist (chatbot streaming + recall →
+all fourteen personas answering in character → persona-switch clearing →
+seven-language translation → essay + a 2-chapter novel → a KB-grounded
+answer offline → VRAM ≤ 16GB with idle unloads firing → Release VRAM →
+session wipe) walked with the cable out.
+
+Deferred to Phase 8 (rows DV-067 … DV-070 above, plus the per-feature rows
+DV-040 … DV-066 each PASS line names): the same `verify_phase1.py` passing
+**in real mode** on the 16GB production machine (DV-067 — the aggregate
+acceptance gate tying together every Task 1.2–1.6 per-feature row); the whole
+verify + a manual Text Hub round-trip running with the network **physically
+disconnected** and making zero outbound requests (DV-068 — absence-of-network
+is not provable in the sandbox); real peak VRAM staying < 16GB across the
+full run and returning to baseline (DV-069); and the browser-observed UX the
+script cannot automate — each persona chip visibly steering the real model in
+character, the token-by-token typing effect, the "session cleared" banner,
+the essay/novel live progress bars, the download buttons, and the in-page
+Release VRAM button (DV-070). The verification harness, every API-level
+check, and the checklist are all proven in the sandbox; only the real
+engines, the real gigabytes, and the physical cable-out run are deferred.
