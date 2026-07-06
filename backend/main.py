@@ -43,6 +43,7 @@ from backend import (
 )
 from backend.knowledge_base import kb_service
 from backend.knowledge_base import lifecycle as kb_lifecycle
+from backend.products.image_studio import service as image_studio_service
 from backend.products.text_hub import service as text_hub_service
 
 
@@ -412,6 +413,21 @@ app.include_router(text_hub_service.router)
 # polls these routes for the progress bar.
 
 app.include_router(comfy_driver.router)
+
+
+# ---------------------------------------------------------------------------
+# Image Studio (Task 2.2 -- mode-switcher shell)
+# ---------------------------------------------------------------------------
+# One stub endpoint per mode under /api/image_studio/* -- generate / inpaint /
+# removebg / upscale / facerestore / tryon / subject train+infer / faceswap /
+# childface -- plus the shared GET /api/image_studio/job/{id} poll every mode
+# pane's progress bar reads (backend/products/image_studio/service.py). Each
+# stub validates input and renders a placeholder image with no Model Manager
+# involvement; Tasks 2.3-2.9 replace each stub's job runner with a real
+# ComfyUI-driven render without changing this router's mount point or the
+# request/response shapes.
+
+app.include_router(image_studio_service.router)
 
 
 # ---------------------------------------------------------------------------

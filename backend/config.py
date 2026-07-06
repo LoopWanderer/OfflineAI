@@ -1226,6 +1226,71 @@ COMFY_MOCK_FORCE_OOM: bool = _env_flag("OFFLINE_AI_COMFY_MOCK_FORCE_OOM", False)
 
 
 # ---------------------------------------------------------------------------
+# 15. Image Studio — mode switcher + stub job progress (Task 2.2)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §4.2 "Modes / Features" and §4.4 "UX / User
+# Journey". Consumed by `backend/products/image_studio/service.py`: one stub
+# endpoint per mode (Generate / Edit's four sub-tools / Try-On / Custom
+# Subject train+infer / Face Swap + child-face) behind the frontend's mode
+# switcher. Tasks 2.3-2.9 replace each stub body with a real ComfyUI-driven
+# render while keeping this same request/response shape and the shared
+# `GET /api/image_studio/job/{id}` poll — later phases only add the real
+# workflow call inside `_start_job`'s runner.
+#
+# NO Model Manager / ComfyUI touchpoint anywhere in this module: a stub job
+# runs a few simulated progress steps (mirrors comfy_driver's
+# COMFY_MOCK_STEPS/_STEP_DELAY_S pattern) and renders a Pillow placeholder
+# PNG, so opening the page, switching modes, AND submitting a form all load
+# zero models — the lazy-load rule holds trivially until a later task wires
+# a real `manager.acquire(...)` call on submit.
+
+# Batch / image-count ceilings the stub endpoints clamp/validate against
+# (mirrors the VLM memory guard's VLM_MAX_IMAGES_PER_PROMPT pattern).
+IMAGE_STUDIO_MAX_BATCH: int = int(os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MAX_BATCH", 4))
+IMAGE_STUDIO_MAX_IMAGES_PER_REQUEST: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MAX_IMAGES_PER_REQUEST", 4)
+)
+# Custom Subject training image-count bounds. The design doc's real minimum
+# is 10-30 (§4.2 "Custom Subject"); Task 2.7 enforces that for real. This
+# stub keeps the floor low (3) so the mock-mode demo/tests stay cheap while
+# still exercising the "not enough images" validation path.
+IMAGE_STUDIO_MIN_SUBJECT_IMAGES: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MIN_SUBJECT_IMAGES", 3)
+)
+IMAGE_STUDIO_MAX_SUBJECT_IMAGES: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MAX_SUBJECT_IMAGES", 30)
+)
+
+# The stub's simulated render: N synthetic progress steps so the shared
+# progress bar has something real to poll (mirrors
+# COMFY_MOCK_STEPS/COMFY_MOCK_STEP_DELAY_S). 0 delay keeps pytest instant; a
+# demo run may raise it to make the bar visibly advance.
+IMAGE_STUDIO_STUB_STEPS: int = int(os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STUB_STEPS", 6))
+IMAGE_STUDIO_STUB_STEP_DELAY_S: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STUB_STEP_DELAY_S", 0.0)
+)
+
+# Placeholder PNG sizing (Pillow-rendered, labelled with the mode + injected
+# params — the same mock convention as comfy_driver.MockComfyClient). The max
+# edge bounds a placeholder derived from an uploaded image's own dimensions
+# (edit/try-on/face-swap echo the input's aspect ratio); the flat size is the
+# fallback when no input image drives the shape (e.g. text-to-image).
+IMAGE_STUDIO_STUB_IMAGE_SIZE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STUB_IMAGE_SIZE", 512)
+)
+IMAGE_STUDIO_STUB_MAX_PLACEHOLDER_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STUB_MAX_PLACEHOLDER_EDGE", 768)
+)
+
+# Custom Subject training stub: simulated epoch count driving the "training
+# epoch N/M — loss ..." progress phases. No real FluxGym subprocess until
+# Task 2.7 — this only proves the trainer pane's long-running-job UX.
+IMAGE_STUDIO_STUB_TRAIN_EPOCHS: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STUB_TRAIN_EPOCHS", 5)
+)
+
+
+# ---------------------------------------------------------------------------
 # 12. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
@@ -1309,6 +1374,10 @@ def _print_summary() -> None:
           f"(mode: {component_mode('comfy')}), python='{COMFY_PYTHON_EXE.name}', "
           f"startup<= {COMFY_STARTUP_TIMEOUT_S:.0f}s, exec<= {COMFY_EXECUTION_TIMEOUT_S:.0f}s, "
           f"manifest {len(set(COMFY_AUX_MODEL_FILES))} aux file(s)")
+    print(f"[backend.config] Image Studio stub   = {IMAGE_STUDIO_STUB_STEPS} step(s)/job, "
+          f"max batch {IMAGE_STUDIO_MAX_BATCH}, max {IMAGE_STUDIO_MAX_IMAGES_PER_REQUEST} "
+          f"image(s)/request, subject training {IMAGE_STUDIO_MIN_SUBJECT_IMAGES}-"
+          f"{IMAGE_STUDIO_MAX_SUBJECT_IMAGES} images (no Model Manager touchpoint)")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 

@@ -1,11 +1,25 @@
 <!DOCTYPE html>
 <!--
-  Image Studio -- stub product page.
+  Image Studio -- mode-switcher shell (Task 2.2, dev_phases/PHASE_2_IMAGE_STUDIO_CORE.md).
+  01_PROJECT_DESIGN.md §4.2 "Modes / Features" and §4.4 "UX / User Journey".
 
-  The real page (generate/edit/upscale/face/try-on/custom-subject, plus
-  Virtual Staging, Image-to-3D, and rPPG modes) is built starting Phase 2
-  (dev_phases/PHASE_2_IMAGE_STUDIO_CORE.md onward). This Task 0.2 stub
-  only proves the dashboard tile navigates here.
+  Eight modes across the top: Generate, Edit, Try-On, Custom Subject, Face
+  Swap are ACTIVE; Virtual Staging, Image-to-3D, rPPG are visible but marked
+  "coming soon" (Phases 3-4). Switching modes is pure client-side view
+  toggling (frontend/js/image_studio.js) -- nothing is fetched, so opening
+  this page or clicking through every mode loads no models (the lazy-load
+  rule). Each active mode has a form pane (prompt / image upload+preview /
+  sliders, varying per mode) and a shared results pane (a progress bar
+  driven by polling GET /api/comfy/job/{id}'s sibling for this product,
+  GET /api/image_studio/job/{id}; a grid of outputs with click-to-zoom,
+  download, and "use as input" for iterative chains).
+
+  Every submit endpoint (backend/products/image_studio/service.py) is a
+  STUB today: it validates input and renders a placeholder image with NO
+  Model Manager involvement, so VRAM stays flat even through Submit.
+  Tasks 2.3-2.9 wire the real Flux/ComfyUI render behind these same forms.
+
+  No frameworks, no build step, no CDN links -- every asset is local.
 -->
 <html lang="en">
 <head>
@@ -34,24 +48,628 @@
     </button>
   </header>
 
-  <main class="product-page">
+  <main class="studio-page">
     <a class="back-link" href="/">&larr; Back to dashboard</a>
     <h1>&#x1F5BC;&#xFE0F; Image Studio</h1>
-    <p>Generate, edit, upscale, and restore images -- plus Virtual Staging, Image-to-3D, and rPPG.</p>
-    <div class="stub-note">
-      This is a stub page (Task 0.2). The full Image Studio UI lands in
-      Phase 2 -- see <code>dev_phases/PHASE_2_IMAGE_STUDIO_CORE.md</code>.
+    <p class="studio-intro">
+      Generate, edit, try on, train a custom subject, and swap faces &mdash;
+      all on one Flux-based engine. Pick a mode below &mdash; nothing loads
+      until you press its submit button.
+    </p>
+
+    <!-- The mode switcher. Five active modes + three "coming soon"
+         placeholders (Virtual Staging / Image-to-3D / rPPG land in Phases
+         3-4). Clicking one toggles which .studio-view is visible -- pure
+         client-side switching, no fetch. -->
+    <div class="studio-nav" id="studio-nav" role="group" aria-label="Image Studio modes">
+      <button type="button" class="studio-mode is-active" data-mode="generate" aria-pressed="true">
+        <span class="studio-mode-icon" aria-hidden="true">&#x1F3A8;</span>
+        <span class="studio-mode-name">Generate</span>
+      </button>
+      <button type="button" class="studio-mode" data-mode="edit" aria-pressed="false">
+        <span class="studio-mode-icon" aria-hidden="true">&#x1F58C;&#xFE0F;</span>
+        <span class="studio-mode-name">Edit</span>
+      </button>
+      <button type="button" class="studio-mode" data-mode="tryon" aria-pressed="false">
+        <span class="studio-mode-icon" aria-hidden="true">&#x1F455;</span>
+        <span class="studio-mode-name">Try-On</span>
+      </button>
+      <button type="button" class="studio-mode" data-mode="subject" aria-pressed="false">
+        <span class="studio-mode-icon" aria-hidden="true">&#x1F9CD;</span>
+        <span class="studio-mode-name">Custom Subject</span>
+      </button>
+      <button type="button" class="studio-mode" data-mode="faceswap" aria-pressed="false">
+        <span class="studio-mode-icon" aria-hidden="true">&#x1F3AD;</span>
+        <span class="studio-mode-name">Face Swap</span>
+      </button>
+      <button type="button" class="studio-mode studio-mode-soon" data-mode="virtual_staging" aria-pressed="false">
+        <span class="studio-mode-icon" aria-hidden="true">&#x1F3E0;</span>
+        <span class="studio-mode-name">Virtual Staging</span>
+        <span class="studio-mode-badge">Coming soon</span>
+      </button>
+      <button type="button" class="studio-mode studio-mode-soon" data-mode="image3d" aria-pressed="false">
+        <span class="studio-mode-icon" aria-hidden="true">&#x1F9CA;</span>
+        <span class="studio-mode-name">Image-to-3D</span>
+        <span class="studio-mode-badge">Coming soon</span>
+      </button>
+      <button type="button" class="studio-mode studio-mode-soon" data-mode="rppg" aria-pressed="false">
+        <span class="studio-mode-icon" aria-hidden="true">&#x2764;&#xFE0F;</span>
+        <span class="studio-mode-name">rPPG</span>
+        <span class="studio-mode-badge">Coming soon</span>
+      </button>
     </div>
+
+    <!-- ==================================================================
+         Generate -- text-to-image / image-to-image / reference-guided
+         (Task 2.3 wires the real Flux fp8/GGUF recipes). -->
+    <section class="studio-view" id="view-generate" data-mode="generate">
+      <div class="studio-layout">
+
+        <div class="studio-form-pane">
+          <h2>Generate</h2>
+          <p class="studio-view-intro">
+            Text-to-image, image-to-image, or reference-guided generation on
+            Flux. Submitting loads the model; nothing loads while you type.
+          </p>
+          <div class="studio-pills" id="generate-submode-pills" data-value="t2i">
+            <button type="button" class="studio-pill is-active" data-value="t2i">Text-to-image</button>
+            <button type="button" class="studio-pill" data-value="i2i">Image-to-image</button>
+            <button type="button" class="studio-pill" data-value="reference">Reference-guided</button>
+          </div>
+
+          <form class="studio-form" id="generate-form">
+            <div class="hub-field">
+              <label for="generate-prompt">Prompt</label>
+              <textarea
+                id="generate-prompt"
+                class="hub-textarea"
+                placeholder="Describe the image you want&hellip;"
+                required
+              ></textarea>
+            </div>
+
+            <div class="studio-upload-field" data-show-for="i2i,reference">
+              <label>Input image</label>
+              <div
+                class="studio-dropzone"
+                data-upload-slot="generate-input"
+                data-max-images="1"
+                tabindex="0"
+                role="button"
+                aria-label="Upload the input image"
+              >
+                <span class="studio-dropzone-icon" aria-hidden="true">&#x1F4F7;</span>
+                <span class="studio-dropzone-text">Drag &amp; drop, or click to choose</span>
+                <input type="file" accept="image/*" hidden />
+              </div>
+              <div class="studio-thumb-row" data-preview-slot="generate-input"></div>
+            </div>
+
+            <div class="studio-upload-field" data-show-for="reference">
+              <label>Reference image(s) &mdash; up to 2</label>
+              <div
+                class="studio-dropzone"
+                data-upload-slot="generate-ref"
+                data-max-images="2"
+                tabindex="0"
+                role="button"
+                aria-label="Upload reference image(s)"
+              >
+                <span class="studio-dropzone-icon" aria-hidden="true">&#x1F4F7;</span>
+                <span class="studio-dropzone-text">Drag &amp; drop, or click to choose (IP-Adapter/ControlNet)</span>
+                <input type="file" accept="image/*" multiple hidden />
+              </div>
+              <div class="studio-thumb-row" data-preview-slot="generate-ref"></div>
+            </div>
+
+            <div class="hub-field-row">
+              <div class="hub-field">
+                <label for="generate-size">Size</label>
+                <select id="generate-size" class="hub-select">
+                  <option value="1024x1024" selected>Square (1024&times;1024)</option>
+                  <option value="832x1216">Portrait (832&times;1216)</option>
+                  <option value="1216x832">Landscape (1216&times;832)</option>
+                </select>
+              </div>
+              <div class="hub-field">
+                <label for="generate-batch">Batch</label>
+                <select id="generate-batch" class="hub-select">
+                  <option value="1" selected>1 image</option>
+                  <option value="2">2 images</option>
+                  <option value="3">3 images</option>
+                  <option value="4">4 images</option>
+                </select>
+              </div>
+              <div class="hub-field">
+                <label for="generate-seed">Seed (optional)</label>
+                <input type="number" id="generate-seed" class="hub-input" placeholder="random" />
+              </div>
+            </div>
+
+            <div class="studio-slider-row">
+              <div class="studio-slider-field">
+                <label for="generate-steps">Steps <span class="studio-slider-value" id="generate-steps-value">25</span></label>
+                <input type="range" id="generate-steps" min="10" max="40" step="1" value="25" />
+              </div>
+              <div class="studio-slider-field">
+                <label for="generate-guidance">Guidance <span class="studio-slider-value" id="generate-guidance-value">3.5</span></label>
+                <input type="range" id="generate-guidance" min="1" max="10" step="0.5" value="3.5" />
+              </div>
+            </div>
+
+            <button type="submit" class="hub-submit" id="generate-submit">Generate</button>
+          </form>
+          <p class="hub-error" id="generate-error" role="alert" hidden></p>
+        </div>
+
+        <div class="studio-results-pane">
+          <h3 class="studio-results-title">Results</h3>
+          <div class="studio-progress" id="generate-progress" hidden aria-live="polite">
+            <div class="studio-progress-phase" id="generate-phase">Starting&hellip;</div>
+            <div class="kb-progress"><div class="kb-progress-fill" id="generate-progress-fill"></div></div>
+          </div>
+          <p class="hub-error" id="generate-job-error" role="alert" hidden></p>
+          <div class="studio-grid" id="generate-grid"></div>
+          <p class="studio-empty" id="generate-empty">No results yet &mdash; submit the form to generate images.</p>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ==================================================================
+         Edit -- inpaint/outpaint, background removal/replace, upscale,
+         face restore (Task 2.4 wires FLUX.1-Fill / BiRefNet / Real-ESRGAN /
+         GFPGAN). One shared image upload; the sub-tool picks the backend
+         route. -->
+    <section class="studio-view" id="view-edit" data-mode="edit" hidden>
+      <div class="studio-layout">
+
+        <div class="studio-form-pane">
+          <h2>Edit</h2>
+          <p class="studio-view-intro">
+            Inpaint/outpaint, remove or replace a background, upscale, or
+            restore a face. Upscale/restore/background-removal run without
+            the Flux base loaded once Task 2.4 lands.
+          </p>
+          <div class="studio-pills" id="edit-submode-pills" data-value="inpaint">
+            <button type="button" class="studio-pill is-active" data-value="inpaint">Inpaint / Outpaint</button>
+            <button type="button" class="studio-pill" data-value="bg">Background</button>
+            <button type="button" class="studio-pill" data-value="upscale">Upscale</button>
+            <button type="button" class="studio-pill" data-value="facerestore">Face Restore</button>
+          </div>
+
+          <form class="studio-form" id="edit-form">
+            <div class="studio-upload-field">
+              <label>Image to edit</label>
+              <div
+                class="studio-dropzone"
+                data-upload-slot="edit-image"
+                data-max-images="1"
+                tabindex="0"
+                role="button"
+                aria-label="Upload the image to edit"
+              >
+                <span class="studio-dropzone-icon" aria-hidden="true">&#x1F4F7;</span>
+                <span class="studio-dropzone-text">Drag &amp; drop, or click to choose</span>
+                <input type="file" accept="image/*" hidden />
+              </div>
+              <div class="studio-thumb-row" data-preview-slot="edit-image"></div>
+            </div>
+
+            <div data-show-for="inpaint">
+              <div class="hub-field">
+                <label for="edit-inpaint-prompt">Prompt</label>
+                <input
+                  type="text"
+                  id="edit-inpaint-prompt"
+                  class="hub-input"
+                  placeholder="What should the painted region become?"
+                />
+              </div>
+              <label class="studio-checkbox">
+                <input type="checkbox" id="edit-outpaint-toggle" />
+                Outpaint (extend the canvas) instead of inpainting
+              </label>
+              <div class="hub-field" id="edit-direction-field" hidden>
+                <label for="edit-direction">Direction</label>
+                <select id="edit-direction" class="hub-select">
+                  <option value="all" selected>All sides</option>
+                  <option value="up">Up</option>
+                  <option value="down">Down</option>
+                  <option value="left">Left</option>
+                  <option value="right">Right</option>
+                </select>
+              </div>
+              <p class="studio-note">
+                Precise mask-brush painting arrives in Task 2.4 &mdash; for
+                now the whole image guides the edit.
+              </p>
+            </div>
+
+            <div data-show-for="bg">
+              <label class="studio-checkbox">
+                <input type="checkbox" id="edit-bg-replace-toggle" />
+                Replace the background instead of just removing it
+              </label>
+              <div class="hub-field" id="edit-bg-prompt-field" hidden>
+                <label for="edit-bg-prompt">New background</label>
+                <input
+                  type="text"
+                  id="edit-bg-prompt"
+                  class="hub-input"
+                  placeholder="e.g. a sunlit studio backdrop"
+                />
+              </div>
+            </div>
+
+            <div data-show-for="upscale">
+              <div class="hub-field">
+                <label for="edit-upscale-factor">Factor</label>
+                <select id="edit-upscale-factor" class="hub-select">
+                  <option value="2" selected>2&times;</option>
+                  <option value="4">4&times;</option>
+                </select>
+              </div>
+            </div>
+
+            <div data-show-for="facerestore">
+              <div class="studio-slider-field">
+                <label for="edit-restore-strength">Strength <span class="studio-slider-value" id="edit-restore-strength-value">0.7</span></label>
+                <input type="range" id="edit-restore-strength" min="0" max="1" step="0.05" value="0.7" />
+              </div>
+            </div>
+
+            <button type="submit" class="hub-submit" id="edit-submit">Remove background</button>
+          </form>
+          <p class="hub-error" id="edit-error" role="alert" hidden></p>
+        </div>
+
+        <div class="studio-results-pane">
+          <h3 class="studio-results-title">Results</h3>
+          <div class="studio-progress" id="edit-progress" hidden aria-live="polite">
+            <div class="studio-progress-phase" id="edit-phase">Starting&hellip;</div>
+            <div class="kb-progress"><div class="kb-progress-fill" id="edit-progress-fill"></div></div>
+          </div>
+          <p class="hub-error" id="edit-job-error" role="alert" hidden></p>
+          <div class="studio-grid" id="edit-grid"></div>
+          <p class="studio-empty" id="edit-empty">No results yet &mdash; upload an image and submit.</p>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ==================================================================
+         Try-On -- person photo + garment photo (Task 2.6 wires CatVTON-Flux
+         on FLUX.1-Fill). -->
+    <section class="studio-view" id="view-tryon" data-mode="tryon" hidden>
+      <div class="studio-layout">
+
+        <div class="studio-form-pane">
+          <h2>Try-On</h2>
+          <p class="studio-view-intro">
+            Upload a person photo and a garment photo to see the garment worn.
+          </p>
+          <form class="studio-form" id="tryon-form">
+            <div class="studio-upload-field">
+              <label>Person photo</label>
+              <div
+                class="studio-dropzone"
+                data-upload-slot="tryon-person"
+                data-max-images="1"
+                tabindex="0"
+                role="button"
+                aria-label="Upload the person photo"
+              >
+                <span class="studio-dropzone-icon" aria-hidden="true">&#x1F4F7;</span>
+                <span class="studio-dropzone-text">Drag &amp; drop, or click to choose</span>
+                <input type="file" accept="image/*" hidden />
+              </div>
+              <div class="studio-thumb-row" data-preview-slot="tryon-person"></div>
+            </div>
+            <div class="studio-upload-field">
+              <label>Garment photo</label>
+              <div
+                class="studio-dropzone"
+                data-upload-slot="tryon-garment"
+                data-max-images="1"
+                tabindex="0"
+                role="button"
+                aria-label="Upload the garment photo"
+              >
+                <span class="studio-dropzone-icon" aria-hidden="true">&#x1F455;</span>
+                <span class="studio-dropzone-text">Drag &amp; drop, or click to choose</span>
+                <input type="file" accept="image/*" hidden />
+              </div>
+              <div class="studio-thumb-row" data-preview-slot="tryon-garment"></div>
+            </div>
+            <button type="submit" class="hub-submit" id="tryon-submit">Try it on</button>
+          </form>
+          <p class="hub-error" id="tryon-error" role="alert" hidden></p>
+        </div>
+
+        <div class="studio-results-pane">
+          <h3 class="studio-results-title">Results</h3>
+          <div class="studio-progress" id="tryon-progress" hidden aria-live="polite">
+            <div class="studio-progress-phase" id="tryon-phase">Starting&hellip;</div>
+            <div class="kb-progress"><div class="kb-progress-fill" id="tryon-progress-fill"></div></div>
+          </div>
+          <p class="hub-error" id="tryon-job-error" role="alert" hidden></p>
+          <div class="studio-grid" id="tryon-grid"></div>
+          <p class="studio-empty" id="tryon-empty">No results yet &mdash; upload both photos and submit.</p>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ==================================================================
+         Custom Subject -- Person/Object LoRA trainer (Task 2.7, FluxGym) +
+         infer (Task 2.8). Train produces no images (a progress + summary
+         card instead); Infer uses the shared results grid. -->
+    <section class="studio-view" id="view-subject" data-mode="subject" hidden>
+      <div class="studio-layout">
+
+        <div class="studio-form-pane">
+          <h2>Custom Subject</h2>
+          <p class="studio-view-intro">
+            Train a LoRA on 10-30 photos of a person or object, then generate
+            with its trigger word. Training takes hours on real hardware
+            &mdash; this stub simulates the progress so the trainer pane is
+            provable before Task 2.7 wires FluxGym.
+          </p>
+          <div class="studio-pills" id="subject-submode-pills" data-value="train">
+            <button type="button" class="studio-pill is-active" data-value="train">Train</button>
+            <button type="button" class="studio-pill" data-value="infer">Infer</button>
+          </div>
+
+          <div data-show-for="train">
+            <div class="studio-pills studio-pills-small" id="subject-kind-pills" data-value="person">
+              <button type="button" class="studio-pill is-active" data-value="person">Person</button>
+              <button type="button" class="studio-pill" data-value="object">Object</button>
+            </div>
+            <form class="studio-form" id="subject-train-form">
+              <div class="hub-field-row">
+                <div class="hub-field">
+                  <label for="subject-name">Name</label>
+                  <input type="text" id="subject-name" class="hub-input" placeholder="e.g. Marco" required />
+                </div>
+                <div class="hub-field">
+                  <label for="subject-trigger">Trigger word</label>
+                  <input type="text" id="subject-trigger" class="hub-input" placeholder="e.g. mrc0person" required />
+                </div>
+              </div>
+              <div class="studio-upload-field">
+                <label>Training images (10-30 recommended)</label>
+                <div
+                  class="studio-dropzone"
+                  data-upload-slot="subject-train-images"
+                  data-max-images="30"
+                  tabindex="0"
+                  role="button"
+                  aria-label="Upload training images"
+                >
+                  <span class="studio-dropzone-icon" aria-hidden="true">&#x1F5BC;&#xFE0F;</span>
+                  <span class="studio-dropzone-text">Drag &amp; drop multiple images, or click to choose</span>
+                  <input type="file" accept="image/*" multiple hidden />
+                </div>
+                <div class="studio-thumb-row" data-preview-slot="subject-train-images"></div>
+              </div>
+              <p class="studio-note">
+                Auto-caption + a review step before training arrives in Task
+                2.7 &mdash; this stub trains straight from the uploaded set.
+              </p>
+              <button type="submit" class="hub-submit" id="subject-train-submit">Start training</button>
+            </form>
+            <p class="hub-error" id="subject-train-error" role="alert" hidden></p>
+
+            <div class="studio-progress" id="subject-train-progress" hidden aria-live="polite">
+              <div class="studio-progress-phase" id="subject-train-phase">Starting&hellip;</div>
+              <div class="kb-progress"><div class="kb-progress-fill" id="subject-train-progress-fill"></div></div>
+            </div>
+            <div class="studio-train-summary" id="subject-train-summary" hidden></div>
+          </div>
+
+          <div data-show-for="infer" hidden>
+            <form class="studio-form" id="subject-infer-form">
+              <div class="hub-field">
+                <label for="subject-lora">Trained LoRA</label>
+                <select id="subject-lora" class="hub-select">
+                  <option value="">No trained LoRAs yet</option>
+                </select>
+              </div>
+              <div class="hub-field">
+                <label for="subject-infer-prompt">Prompt</label>
+                <textarea
+                  id="subject-infer-prompt"
+                  class="hub-textarea"
+                  placeholder="Describe a scene using the LoRA's trigger word&hellip;"
+                  required
+                ></textarea>
+              </div>
+              <div class="studio-slider-field">
+                <label for="subject-infer-strength">LoRA strength <span class="studio-slider-value" id="subject-infer-strength-value">0.8</span></label>
+                <input type="range" id="subject-infer-strength" min="0" max="1.5" step="0.05" value="0.8" />
+              </div>
+              <button type="submit" class="hub-submit" id="subject-infer-submit">Generate</button>
+            </form>
+            <p class="hub-error" id="subject-infer-error" role="alert" hidden></p>
+          </div>
+        </div>
+
+        <div class="studio-results-pane" data-show-for="infer" hidden>
+          <h3 class="studio-results-title">Results</h3>
+          <div class="studio-progress" id="subject-infer-job-progress" hidden aria-live="polite">
+            <div class="studio-progress-phase" id="subject-infer-phase">Starting&hellip;</div>
+            <div class="kb-progress"><div class="kb-progress-fill" id="subject-infer-progress-fill"></div></div>
+          </div>
+          <p class="hub-error" id="subject-infer-job-error" role="alert" hidden></p>
+          <div class="studio-grid" id="subject-grid"></div>
+          <p class="studio-empty" id="subject-empty">No results yet &mdash; pick a LoRA (or upload one once Task 2.8 lands) and submit.</p>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ==================================================================
+         Face Swap -- ReActor swap + PuLID-Flux child-face novelty (Task 2.9). -->
+    <section class="studio-view" id="view-faceswap" data-mode="faceswap" hidden>
+      <div class="studio-layout">
+
+        <div class="studio-form-pane">
+          <h2>Face Swap</h2>
+          <p class="studio-view-intro">
+            Swap a face onto a target photo, or blend two parents' faces into
+            a child-face guess (a novelty, not a prediction).
+          </p>
+          <div class="studio-pills" id="faceswap-submode-pills" data-value="swap">
+            <button type="button" class="studio-pill is-active" data-value="swap">Swap</button>
+            <button type="button" class="studio-pill" data-value="childface">Child-Face (novelty)</button>
+          </div>
+
+          <form class="studio-form" id="faceswap-swap-form" data-show-for="swap">
+            <div class="studio-upload-field">
+              <label>Source face</label>
+              <div
+                class="studio-dropzone"
+                data-upload-slot="faceswap-source"
+                data-max-images="1"
+                tabindex="0"
+                role="button"
+                aria-label="Upload the source face"
+              >
+                <span class="studio-dropzone-icon" aria-hidden="true">&#x1F4F7;</span>
+                <span class="studio-dropzone-text">Drag &amp; drop, or click to choose</span>
+                <input type="file" accept="image/*" hidden />
+              </div>
+              <div class="studio-thumb-row" data-preview-slot="faceswap-source"></div>
+            </div>
+            <div class="studio-upload-field">
+              <label>Target image</label>
+              <div
+                class="studio-dropzone"
+                data-upload-slot="faceswap-target"
+                data-max-images="1"
+                tabindex="0"
+                role="button"
+                aria-label="Upload the target image"
+              >
+                <span class="studio-dropzone-icon" aria-hidden="true">&#x1F4F7;</span>
+                <span class="studio-dropzone-text">Drag &amp; drop, or click to choose</span>
+                <input type="file" accept="image/*" hidden />
+              </div>
+              <div class="studio-thumb-row" data-preview-slot="faceswap-target"></div>
+            </div>
+            <button type="submit" class="hub-submit" id="faceswap-swap-submit">Swap face</button>
+          </form>
+
+          <form class="studio-form" id="faceswap-childface-form" data-show-for="childface" hidden>
+            <p class="studio-note studio-note-fun">
+              &#x1F389; For fun &mdash; not a prediction.
+            </p>
+            <div class="studio-upload-field">
+              <label>Parent A</label>
+              <div
+                class="studio-dropzone"
+                data-upload-slot="childface-a"
+                data-max-images="1"
+                tabindex="0"
+                role="button"
+                aria-label="Upload parent A's photo"
+              >
+                <span class="studio-dropzone-icon" aria-hidden="true">&#x1F4F7;</span>
+                <span class="studio-dropzone-text">Drag &amp; drop, or click to choose</span>
+                <input type="file" accept="image/*" hidden />
+              </div>
+              <div class="studio-thumb-row" data-preview-slot="childface-a"></div>
+            </div>
+            <div class="studio-upload-field">
+              <label>Parent B</label>
+              <div
+                class="studio-dropzone"
+                data-upload-slot="childface-b"
+                data-max-images="1"
+                tabindex="0"
+                role="button"
+                aria-label="Upload parent B's photo"
+              >
+                <span class="studio-dropzone-icon" aria-hidden="true">&#x1F4F7;</span>
+                <span class="studio-dropzone-text">Drag &amp; drop, or click to choose</span>
+                <input type="file" accept="image/*" hidden />
+              </div>
+              <div class="studio-thumb-row" data-preview-slot="childface-b"></div>
+            </div>
+            <div class="studio-slider-field">
+              <label for="childface-age">Approximate age <span class="studio-slider-value" id="childface-age-value">6</span></label>
+              <input type="range" id="childface-age" min="0" max="17" step="1" value="6" />
+            </div>
+            <button type="submit" class="hub-submit" id="faceswap-childface-submit">Generate child face</button>
+          </form>
+
+          <p class="hub-error" id="faceswap-error" role="alert" hidden></p>
+        </div>
+
+        <div class="studio-results-pane">
+          <h3 class="studio-results-title">Results</h3>
+          <div class="studio-progress" id="faceswap-progress" hidden aria-live="polite">
+            <div class="studio-progress-phase" id="faceswap-phase">Starting&hellip;</div>
+            <div class="kb-progress"><div class="kb-progress-fill" id="faceswap-progress-fill"></div></div>
+          </div>
+          <p class="hub-error" id="faceswap-job-error" role="alert" hidden></p>
+          <div class="studio-grid" id="faceswap-grid"></div>
+          <p class="studio-empty" id="faceswap-empty">No results yet &mdash; upload the photo(s) and submit.</p>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ==================================================================
+         "Coming soon" placeholders -- visible in the switcher, no form, no
+         fetch at all (Phases 3-4: dev_phases/PHASE_3_VIRTUAL_STAGING.md,
+         PHASE_4_IMAGE3D_RPPG.md). -->
+    <section class="studio-view studio-view-soon" id="view-virtual_staging" data-mode="virtual_staging" hidden>
+      <h2>&#x1F3E0; Virtual Staging <span class="studio-badge-inline">Coming soon</span></h2>
+      <p class="studio-view-intro">
+        Furnish, restyle, or exterior-stage a room photo; Place My Furniture
+        (masked placement); multi-view sweeps. Exports carry the "virtually
+        staged / digitally altered" disclosure plus the retained original.
+        Lands in Phase 3 &mdash; see <code>dev_phases/PHASE_3_VIRTUAL_STAGING.md</code>.
+      </p>
+    </section>
+
+    <section class="studio-view studio-view-soon" id="view-image3d" data-mode="image3d" hidden>
+      <h2>&#x1F9CA; Image-to-3D <span class="studio-badge-inline">Coming soon</span></h2>
+      <p class="studio-view-intro">
+        One photo of a single object &rarr; a mesh + turntable, via TripoSR.
+        Lands in Phase 4 &mdash; see <code>dev_phases/PHASE_4_IMAGE3D_RPPG.md</code>.
+      </p>
+    </section>
+
+    <section class="studio-view studio-view-soon" id="view-rppg" data-mode="rppg" hidden>
+      <h2>&#x2764;&#xFE0F; rPPG <span class="studio-badge-inline">Coming soon</span></h2>
+      <p class="studio-view-intro">
+        Estimate a heart rate + waveform from a short face clip
+        (rPPG-Toolbox, POS algorithm) &mdash; wellness/novelty, not medical.
+        Lands in Phase 4 &mdash; see <code>dev_phases/PHASE_4_IMAGE3D_RPPG.md</code>.
+      </p>
+    </section>
+
   </main>
+
+  <!-- Shared lightbox: click any result thumbnail to zoom. One overlay for
+       the whole page (not per-mode) -- opened/closed by image_studio.js. -->
+  <div class="studio-lightbox" id="studio-lightbox" hidden>
+    <button type="button" class="studio-lightbox-close" id="studio-lightbox-close" aria-label="Close">&times;</button>
+    <img class="studio-lightbox-img" id="studio-lightbox-img" src="" alt="Full-size result" />
+  </div>
 
   <script src="/js/api.js"></script>
   <script src="/js/resource_meter.js"></script>
   <script src="/js/release_vram.js"></script>
   <script src="/js/session_wipe.js"></script>
+  <script src="/js/image_studio.js"></script>
   <script>
-    // Task 0.8: leaving this product wipes its ephemeral session (chat
-    // turns, rolling summary, temp uploads) via a pagehide sendBeacon to
-    // POST /api/session/wipe (frontend/js/session_wipe.js).
+    // Task 0.8: leaving this product wipes its ephemeral session (transient
+    // job results) via a pagehide sendBeacon to POST /api/session/wipe
+    // (frontend/js/session_wipe.js) -- the exit-wipe hook this task asks for.
     OfflineAI.wipeOnExit("image_studio");
   </script>
 </body>
