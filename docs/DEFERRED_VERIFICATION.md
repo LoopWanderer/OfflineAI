@@ -45,6 +45,10 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-033 | 0.13 | The visual-pack weights actually download over the network via `--packs` and load: `google/siglip2-*` and `vidore/colqwen2.5-v0.2` (a PEFT adapter over Qwen2.5-VL — confirm whether the base resolves separately) land in the shared HF cache and the exact published filenames match (the sandbox `--packs --dry-run` validates the plan/repo-ids but fetches nothing) | On the dev machine (online): `python scripts\download_all.py --packs` then `python scripts\download_all.py --packs --check-only`; inspect `hf_home\hub\models--google--siglip2-*` and `models--vidore--colqwen2.5-v0.2` | Both snapshots present; SigLIP sentinel (`model.safetensors`) at/above its min floor; ColQwen adapter (+ base if separate) loads via colpali-engine with no missing-file error — pin the exact ColQwen files/base into the manifest if they differ (blind-authored per §5) | ⬜ pending |
 | DV-034 | 0.13 | The ColQwen VLM-unload LOAD-SWAP frees and reclaims REAL VRAM in the proven order: VLM (~6GB) unloads to ~baseline, ColQwen (~16GB) loads under the 16GB budget, indexes the pages, unloads to baseline, and the VLM LAZY-RELOADS only on the next use (the sandbox proves the ORDERING + bookkeeping with mock engines; real gigabytes need the card) | In real mode with `OFFLINE_AI_KB_COLQWEN_ENABLED=1`, hold a chat (VLM resident), then ingest a chart-heavy PDF via `POST /api/kb/add` while watching `nvidia-smi -l 1` and the server log | The log shows `one-product-at-a-time: 'knowledge_base_visual_pdf' … unloading 'knowledge_base' (vlm) first` → llama-server stops → `loading 'colqwen'` → `unload_product … (colqwen)` → `ColQwen unloaded -- VLM will lazy-reload on next use`; `nvidia-smi` shows VLM VRAM drop, ColQwen peak < 16GB, then baseline; the next chat message re-loads the VLM | ⬜ pending |
 | DV-035 | 0.13 | REAL ColQwen2.5 page-as-image retrieval (multi-vector MaxSim late interaction over real page RASTERS via PyMuPDF/pdf2image) returns the correct chart/table page for a visual query, grounded on the real page image (the sandbox mock indexes page TEXT with a single pooled vector and synthesises placeholder page images; the second index, page storage, `resolve_media`, and blend run for real) | In real mode, ingest a visually-dense PDF whose key fact lives in a CHART/figure (not the extractable text), then `POST /api/kb/query` for that fact and inspect the `pdf_page` hit + `resolve_media` path | The matching page is returned as a `pdf_page` hit blended into the KB results, and `resolve_media` points at the real rendered page raster (not a synthetic label) so the VLM can answer grounded on the chart the text parser missed | ⬜ pending |
+| DV-036 | 0.14 | **Phase-0 acceptance gate:** `scripts/verify_phase0.py` passes ALL 14 checks in REAL mode on the production 16GB machine with the network cable OUT (the sandbox proves the same 14 checks in mock mode — real engines/weights/VRAM are what this adds). This is the aggregate that ties together the per-feature rows DV-001/002/003/008/010-015/018-024/029/030 | On the production machine: complete the offline install (`scripts\install_offline.bat`), **physically disconnect the network**, `set OFFLINE_AI_EXECUTION_MODE=real`, launch `start_offline_ai.bat`, then `python scripts\verify_phase0.py --base-url http://127.0.0.1:8000` (or standalone `python scripts\verify_phase0.py`) — paste the full output back | The script prints `PHASE 0 OFFLINE VERIFY: PASS (14/14 checks passed)` and exits 0; every P0-xx line is PASS with REAL engines (a real streamed VLM answer, real KB captions/transcripts, real `pynvml` meter) | ⬜ pending |
+| DV-037 | 0.14 | The entire Phase-0 verify + a manual whole-product round-trip run with the network **PHYSICALLY DISCONNECTED** and make ZERO outbound network requests — nothing "phones home" at runtime (the sandbox cannot prove absence-of-network; it only sets the offline switches) | With the Ethernet cable OUT and Wi-Fi OFF, run `python scripts\verify_phase0.py` AND open a product in the browser and run one action; optionally watch a host firewall / `netstat -b` / Resource Monitor for outbound connection attempts from `python.exe`/`llama-server.exe` | Every checklist item passes with no network; no outbound connection attempts appear; no operation hangs waiting on a fetch (`HF_HUB_OFFLINE=1`/`TRANSFORMERS_OFFLINE=1` hold; models load from the local `hf_home\`/`models_gguf\`) | ⬜ pending |
+| DV-038 | 0.14 | REAL peak VRAM stays < 16GB across a FULL `verify_phase0.py` real run and returns to baseline after Release VRAM (the sandbox meter shows only the Model-Manager estimate; real gigabytes need the card — leans on DV-012/013 but observed across the whole phase-0 verify, incl. co-resident VLM+whisper during video ingest, DV-023) | Watch `nvidia-smi -l 1` (or the dashboard VRAM bar) through an entire `python scripts\verify_phase0.py` real run | Peak VRAM < 16GB at every point (VLM chat, image prompt, KB video ingest with VLM+whisper co-resident); after the Release-VRAM check the bar returns to the pre-load baseline; no CUDA OOM in `engines\llama_cpp\llama-server.log` | ⬜ pending |
+| DV-039 | 0.14 | The browser-observed items `verify_phase0.py` cannot automate all hold on the real machine: the dashboard auto-opens, the meters visibly move, the reply types out token-by-token, and the in-page Release VRAM button drops the bar (the API-level checks pass in the sandbox; the visual UX needs a human at the production machine) | Follow `docs/VERIFY_PHASE0.md` §3-§11 by hand in the browser on the production machine (cable out) | Dashboard opens automatically at `127.0.0.1:8000`; VRAM/RAM bars update live; the dev-chat reply fills token-by-token (visible typing); clicking Release VRAM visibly drops the VRAM bar to baseline; the KB page shows per-item progress and Open/Download/Delete/Clear all work | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -653,3 +657,69 @@ MaxSim page retrieval over real page rasters grounded on the actual chart
 (DV-035). The second index, the blend, the swap ordering/bookkeeping, page
 storage, `resolve_media`, and the packs download plan are all proven in the
 sandbox; only the real model outputs and real gigabytes are deferred.
+
+## Task 0.14 — Phase 0 offline verification
+
+Verified directly in the sandbox (mock mode, per
+`dev_phases/01_SANDBOX_WORKFLOW.md` §2 — the routing, KB, session,
+Model-Manager, streaming, and lifecycle code paths all run **for real**
+here; only the engine *outputs* and the VRAM *numbers* are mocked):
+`python scripts/verify_phase0.py` boots the real app under `uvicorn
+backend.main:app` (exactly as `start_offline_ai.bat` does, minus the
+browser), drives every API-level check, and prints **`PHASE 0 OFFLINE
+VERIFY: PASS (14/14 checks passed)`**, exit 0. The 14 checks are:
+
+- **P0-01** offline env switches set + the whole app import graph loads
+  (through `import backend.main`);
+- **P0-02** the six-tile dashboard renders with every asset local (no CDN /
+  external URL);
+- **P0-03** live VRAM/RAM meters (`GET /api/resources`), which also captures
+  the VRAM baseline for P0-13;
+- **P0-04** the VLM answers a TEXT prompt, streamed token-by-token over SSE
+  (`POST /api/dev/chat` → ≥2 `data:` token events then `data: [DONE]`),
+  lazy-loading on the first message;
+- **P0-05** the VLM lazy-loaded and its estimated footprint (6.05GB) sits
+  within the 16GB budget, reflected on the meter;
+- **P0-06** the VLM memory guard (pure Python — identical in mock/real)
+  downscales a 2000px image to the 1024px cap and refuses >4 images/prompt;
+- **P0-07** the KB ingests one document / image / video / audio each, every
+  one reaching `complete` with ≥1 indexed chunk;
+- **P0-08** a grounded KB query returns hits AND serves the ingested image's
+  original back (`GET /api/kb/file/{id}` → `image/*`) for pixel-grounding;
+- **P0-09** per-item delete removes exactly one doc; re-deleting 404s;
+- **P0-10** Clear empties the store;
+- **P0-11** the session-wipe endpoint accepts a product id and a bare call;
+- **P0-12** session-wipe semantics against the real `SessionStore` (memory
+  cleared, the temp upload securely deleted, the temp root removed);
+- **P0-13** Release VRAM returns the meter to baseline (`POST
+  /api/vram/release` → `loaded_models == []`, `estimated_vram_gb == 0`, meter
+  back to the P0-03 baseline);
+- **P0-14** a server restart empties the KB (add a doc → bounce the uvicorn
+  subprocess → the fresh server's `GET /api/kb/list` is empty; the startup +
+  shutdown wipes both fire).
+
+`--base-url` runs the same checks against an already-running instance (e.g.
+one launched by `start_offline_ai.bat`); there P0-14 proves the
+`lifecycle.wipe_store` code the server runs on start/stop in-process (the
+live restart is the manual checklist step). `pytest
+tests/test_verify_phase0.py` covers all of this in CI: the in-process checks
+(memory guard, session-wipe semantics, restart-wipe logic) run server-free,
+and an integration test boots the real app under uvicorn and asserts all 14
+checks pass (356/356 full suite green). `docs/VERIFY_PHASE0.md` is the human
+checklist (offline install → boot → meters → VLM text+image → streaming → KB
+ingest/query → delete/Clear → session wipe → Release VRAM → restart empties
+the KB) walked with the cable out.
+
+Deferred to Phase 8 (rows DV-036 … DV-039 above): the same
+`verify_phase0.py` passing **in real mode** on the 16GB production machine
+(DV-036 — the aggregate acceptance gate tying together the per-feature rows
+DV-001/002/003/008/010-015/018-024/029/030); the whole verify + a manual
+product round-trip running with the network **physically disconnected** and
+making zero outbound requests (DV-037 — absence-of-network is not provable in
+the sandbox); real peak VRAM staying < 16GB across the full run and returning
+to baseline (DV-038); and the browser-observed UX the script cannot automate
+— dashboard auto-open, meters visibly moving, the token-by-token typing
+effect, the in-page Release VRAM button dropping the bar (DV-039). The
+verification harness, every API-level check, and the checklist are all proven
+in the sandbox; only the real engines, the real gigabytes, and the physical
+cable-out run are deferred.
