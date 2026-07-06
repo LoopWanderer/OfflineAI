@@ -40,6 +40,11 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-028 | 0.12 | `build_wheelhouse.bat` produces a COMPLETE wheelhouse on a Windows dev machine whose Python minor + arch (+ CUDA build for later phases) match production (authored blind; never executed in the Linux sandbox) | On the Windows dev box: `scripts\build_wheelhouse.bat` | `pip download -r requirements.txt -d wheelhouse` exits 0; `wheelhouse\` holds every requirement + transitive dependency as `.whl`/`.tar.gz`; the printed file count is non-zero | ⬜ pending |
 | DV-029 | 0.12 | `install_offline.bat` creates the venv and installs everything from the wheelhouse with the NETWORK DISABLED, then `verify_offline_install.py` passes core + models (authored blind; the sandbox proves the verifier's import/app-boot tier for real, not the Windows venv/pip step) | On the production machine, network cable OUT: `scripts\install_offline.bat`, then `python scripts\verify_offline_install.py --require-models --phase 1` | `env\` is created; `pip install --no-index --find-links=.\wheelhouse -r requirements.txt` succeeds with no network; the verifier prints `VERIFY: PASS` for the offline-env, core-import (through `import backend.main`), and model-file tiers | ⬜ pending |
 | DV-030 | 0.12 | **Done-when headline:** on a clean machine (or clean venv) with the network disabled the offline install completes AND `start_offline_ai.bat` boots the app | Clean machine, network cable OUT: run `scripts\install_offline.bat` then double-click `start_offline_ai.bat` | The six-tile dashboard renders at `http://127.0.0.1:8000/` with the VRAM/RAM meters live and ZERO network access; opening a product and acting loads then (on Release VRAM) unloads the VLM — the full offline round-trip (ties in DV-001) | ⬜ pending |
+| DV-031 | 0.13 | The REAL `google/siglip2-*` dual encoder loads offline (CPU) and its retrieval is SEMANTIC: a visual-description query finds an image by its real learned APPEARANCE, even when the caption shares no words (the sandbox mock ranks by a crude pixel-colour hash; the second FAISS index, the blend, and the ingest/query plumbing all run for real in the sandbox — only the embedding vectors are mocked) | On the production machine with the pack fetched (`scripts\download_all.py --packs`): flip `COMPONENT_MODE["siglip"]` to `"real"` (or `OFFLINE_AI_EXECUTION_MODE=real`) and set `OFFLINE_AI_KB_SIGLIP_ENABLED=1`, ingest a photo whose caption omits a salient visual trait, then `POST /api/kb/query` describing that trait | The image is returned as a top hit with `metadata.retrieval_sources` including `siglip`, proving real visual-semantic retrieval (not the mock's colour heuristic); a missing model raises the clear `SiglipWeightsMissingError` and the pack degrades to a no-op | ⬜ pending |
+| DV-032 | 0.13 | SigLIP-2 stays genuinely CO-RESIDENT with the VLM within the 16GB budget during image/keyframe ingest AND at query time (the sandbox meter shows only the Model-Manager estimate; real footprint needs hardware) | With both the VLM resident and `OFFLINE_AI_KB_SIGLIP_ENABLED=1` in real mode, ingest an image-heavy library and watch `nvidia-smi -l 1` | Peak VRAM < 16GB with the VLM (~6GB) and SigLIP-2 co-resident; no CUDA OOM; SigLIP runs on CPU (or a small VRAM slice) without evicting the VLM | ⬜ pending |
+| DV-033 | 0.13 | The visual-pack weights actually download over the network via `--packs` and load: `google/siglip2-*` and `vidore/colqwen2.5-v0.2` (a PEFT adapter over Qwen2.5-VL — confirm whether the base resolves separately) land in the shared HF cache and the exact published filenames match (the sandbox `--packs --dry-run` validates the plan/repo-ids but fetches nothing) | On the dev machine (online): `python scripts\download_all.py --packs` then `python scripts\download_all.py --packs --check-only`; inspect `hf_home\hub\models--google--siglip2-*` and `models--vidore--colqwen2.5-v0.2` | Both snapshots present; SigLIP sentinel (`model.safetensors`) at/above its min floor; ColQwen adapter (+ base if separate) loads via colpali-engine with no missing-file error — pin the exact ColQwen files/base into the manifest if they differ (blind-authored per §5) | ⬜ pending |
+| DV-034 | 0.13 | The ColQwen VLM-unload LOAD-SWAP frees and reclaims REAL VRAM in the proven order: VLM (~6GB) unloads to ~baseline, ColQwen (~16GB) loads under the 16GB budget, indexes the pages, unloads to baseline, and the VLM LAZY-RELOADS only on the next use (the sandbox proves the ORDERING + bookkeeping with mock engines; real gigabytes need the card) | In real mode with `OFFLINE_AI_KB_COLQWEN_ENABLED=1`, hold a chat (VLM resident), then ingest a chart-heavy PDF via `POST /api/kb/add` while watching `nvidia-smi -l 1` and the server log | The log shows `one-product-at-a-time: 'knowledge_base_visual_pdf' … unloading 'knowledge_base' (vlm) first` → llama-server stops → `loading 'colqwen'` → `unload_product … (colqwen)` → `ColQwen unloaded -- VLM will lazy-reload on next use`; `nvidia-smi` shows VLM VRAM drop, ColQwen peak < 16GB, then baseline; the next chat message re-loads the VLM | ⬜ pending |
+| DV-035 | 0.13 | REAL ColQwen2.5 page-as-image retrieval (multi-vector MaxSim late interaction over real page RASTERS via PyMuPDF/pdf2image) returns the correct chart/table page for a visual query, grounded on the real page image (the sandbox mock indexes page TEXT with a single pooled vector and synthesises placeholder page images; the second index, page storage, `resolve_media`, and blend run for real) | In real mode, ingest a visually-dense PDF whose key fact lives in a CHART/figure (not the extractable text), then `POST /api/kb/query` for that fact and inspect the `pdf_page` hit + `resolve_media` path | The matching page is returned as a `pdf_page` hit blended into the KB results, and `resolve_media` points at the real rendered page raster (not a synthetic label) so the VLM can answer grounded on the chart the text parser missed | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -577,3 +582,74 @@ network disabled and the verifier passing core+models (DV-029); and the
 cable out (DV-030). The plan/manifest/integrity/verify logic is all proven in
 the sandbox; only the real fetch, the Windows venv/pip, and real hardware are
 deferred.
+
+## Task 0.13 — Optional visual packs: SigLIP-2 co-resident + ColQwen load-swap
+
+Verified directly in the sandbox (mock mode — per
+`dev_phases/01_SANDBOX_WORKFLOW.md` §2 the SECOND FAISS index
+(`retrieve.VisualIndex`), the rank-fusion blend (`retrieve.blend_hits`,
+Reciprocal Rank Fusion), the Model-Manager VLM-unload load-swap and its
+ordering, PDF page rendering/storage, `resolve_media` grounding of `pdf_page`
+hits, the delete/clear/lifecycle-wipe plumbing, and the `download_all.py
+--packs` plan/integrity logic ALL run **for real**; only the embedding VECTORS
+and the real GPU/model loads are mocked). Both packs are **feature-flagged OFF
+by default** and the KB works fully without them.
+
+`pytest tests/test_visual_packs.py` (26 tests) covers:
+
+- **Flags OFF ⇒ nothing changes.** With both flags off (the default), ingesting
+  an image creates NO second index file (`kb_siglip.faiss`/`kb_colqwen.faiss`
+  absent) and `KnowledgeBase.query` returns EXACTLY `Retriever.query` (identical
+  list, no `retrieval_sources` tag). The disabled visual stores are pure
+  no-ops (`index_image` → 0, `query_text` → []), never touching disk.
+- **SigLIP-2 the "Done when".** The `MockSiglipEmbedder` derives colour tokens
+  from an image's ACTUAL pixels (Pillow) and feature-hashes them into the same
+  space as query word tokens, so a red image genuinely out-scores a blue image
+  for a "red round shape" query — a real appearance-based match on CPU with no
+  weights. End-to-end (`test_kb_siglip_finds_image_by_look_not_by_caption`): a
+  red image ingested alongside six unrelated text distractors is surfaced for
+  the query *"a photo of a bright red round shape"* with `siglip` in its
+  `metadata.retrieval_sources`, while its bge-m3 caption (the mock VLM
+  placeholder) provably never contains "red"/"circle" — the image is found by
+  how it LOOKS, not by its caption words.
+- **ColQwen the swap ordering.** `test_colqwen_swap_ordering_and_reload_nothing`
+  drives the swap with a recording llama backend + a recording ColQwen model
+  and asserts the exact event sequence `["vlm.load", "vlm.unload",
+  "colqwen.load", "colqwen.unload"]` — the VLM is unloaded BEFORE ColQwen loads
+  (one-product-at-a-time, ColQwen acquired under the distinct
+  `KB_COLQWEN_PRODUCT_ID`), ColQwen is unloaded after indexing, and NOTHING is
+  reloaded (`status.loaded_models == []`); the VLM lazy-reloads on next use.
+  Page hits return and `resolve_media` grounds a `pdf_page` hit on the stored
+  rendered page image.
+- **Degradation.** Real-mode-with-missing-weights degrades to a clean no-op
+  (SigLIP: caught at first use → store marks itself unavailable; ColQwen: caught
+  at the swap's acquire/load → `ingest_pdf` returns 0, ColQwen still unloaded in
+  the `finally`), never a crash.
+- **KB integration.** Delete removes a doc's visual/page vectors; Clear empties
+  both indexes; `stats()` reports `siglip_vectors`/`colqwen_pages` when enabled;
+  the lifecycle wipe removes the second-index files (README survives) and resets
+  the visual singletons.
+- **`download_all.py --packs`.** `build_packs_manifest()` carries both packs
+  (repo ids tracking `config.KB_SIGLIP_MODEL`/`KB_COLQWEN_MODEL`, `pack=True`,
+  valid `owner/name`), they are ABSENT from the phase manifest (so the normal
+  per-phase set is unchanged), `--packs` adds exactly `{siglip, colqwen}` on top
+  of `--phase 1`, and the integrity check reports them missing in the sandbox.
+
+Full suite green (348/348, up from 322 — 26 new tests; the two `test_config.py`
+rows for the MODEL_TABLE/COMPONENT_MODE counts were updated for the two new
+optional entries). `python scripts/demo_visual_packs.py` is the runnable
+mock-mode demo: (1) flags off — no second index, query unchanged; (2) SigLIP on
+— the red image surfaced via the visual channel with a caption that never says
+"red"; (3) ColQwen on — the full VLM-unload → ColQwen load → index → unload →
+reload-nothing log sequence printed, then a page hit grounded on the stored
+page image.
+
+Deferred to Phase 8 (rows DV-031 … DV-035 above): the REAL `google/siglip2-*`
+loading offline with genuinely SEMANTIC visual retrieval (DV-031) and staying
+co-resident within 16GB (DV-032); the real `--packs` network download + exact
+ColQwen file/base resolution (DV-033); the ColQwen swap freeing/reclaiming REAL
+VRAM in order with the VLM lazy-reload (DV-034); and real ColQwen multi-vector
+MaxSim page retrieval over real page rasters grounded on the actual chart
+(DV-035). The second index, the blend, the swap ordering/bookkeeping, page
+storage, `resolve_media`, and the packs download plan are all proven in the
+sandbox; only the real model outputs and real gigabytes are deferred.

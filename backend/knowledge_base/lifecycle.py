@@ -70,6 +70,9 @@ def _reset_singletons() -> None:
     try:
         from backend.knowledge_base import retrieve
         retrieve.reset()
+        # Task 0.13: the optional SigLIP-2 visual store singleton is ephemeral
+        # too -- drop it so it rebuilds from the freshly-wiped store.
+        retrieve.reset_siglip_store()
     except Exception:  # pragma: no cover - defensive; a reset must never crash boot
         log.exception("KB wipe: retriever reset failed (continuing)")
     try:
@@ -77,6 +80,13 @@ def _reset_singletons() -> None:
         kb_service.reset()
     except Exception:  # pragma: no cover - defensive
         log.exception("KB wipe: kb_service reset failed (continuing)")
+    try:
+        # Task 0.13: the optional ColQwen page-store + model singletons are
+        # ephemeral -- reset them so a restart starts with no visual-PDF state.
+        from backend.knowledge_base import colqwen_index
+        colqwen_index.reset_colqwen_store()
+    except Exception:  # pragma: no cover - defensive
+        log.exception("KB wipe: colqwen reset failed (continuing)")
     try:
         # Task 0.10: the pollable ingestion progress + the whisper
         # transcriber are ephemeral too -- clear them so a restart starts

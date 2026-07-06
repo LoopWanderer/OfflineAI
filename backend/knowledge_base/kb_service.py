@@ -43,7 +43,7 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from backend import config
-from backend.knowledge_base import file_server, retrieve
+from backend.knowledge_base import colqwen_index, file_server, retrieve
 from backend.knowledge_base.retrieve import Chunk
 
 log = logging.getLogger("offline_ai.kb.service")
@@ -294,12 +294,18 @@ class KnowledgeBase:
         *,
         store_dir: Optional[Path] = None,
         retriever: Optional[retrieve.Retriever] = None,
+        siglip_store: Optional[retrieve.SiglipVisualStore] = None,
+        colqwen_store: Optional[colqwen_index.ColqwenPageStore] = None,
     ) -> None:
         self.store_dir = Path(store_dir) if store_dir is not None else config.KB_STORE_DIR
         self.originals_dir = self.store_dir / config.KB_ORIGINALS_DIR.name
         self.index_dir = self.store_dir / config.KB_INDEX_DIR.name
         self.docs_path = self.index_dir / config.KB_DOCS_PATH.name
         self._explicit_retriever = retriever
+        self._explicit_siglip = siglip_store
+        self._explicit_colqwen = colqwen_store
+        self._siglip_local: Optional[retrieve.SiglipVisualStore] = None
+        self._colqwen_local: Optional[colqwen_index.ColqwenPageStore] = None
         self._lock = threading.RLock()
         self._docs: dict = {}
         self._load_docs()
@@ -309,6 +315,32 @@ class KnowledgeBase:
         if self._explicit_retriever is not None:
             return self._explicit_retriever
         return retrieve.get_retriever()
+
+    # Optional visual packs (Task 0.13). Both resolve to an injected store, the
+    # app-wide singleton (default store), or a per-instance store bound to this
+    # KB's own index/store dir (tests using a custom store_dir). All three
+    # no-op when the pack's feature flag is off.
+    @property
+    def siglip_store(self) -> retrieve.SiglipVisualStore:
+        if self._explicit_siglip is not None:
+            return self._explicit_siglip
+        if self.store_dir == config.KB_STORE_DIR:
+            return retrieve.get_siglip_store()
+        if self._siglip_local is None:
+            self._siglip_local = retrieve.SiglipVisualStore(index_dir=self.index_dir)
+        return self._siglip_local
+
+    @property
+    def colqwen_store(self) -> colqwen_index.ColqwenPageStore:
+        if self._explicit_colqwen is not None:
+            return self._explicit_colqwen
+        if self.store_dir == config.KB_STORE_DIR:
+            return colqwen_index.get_colqwen_store()
+        if self._colqwen_local is None:
+            self._colqwen_local = colqwen_index.ColqwenPageStore(
+                index_dir=self.index_dir, store_dir=self.store_dir
+            )
+        return self._colqwen_local
 
     # -- manifest persistence -------------------------------------------------
 
@@ -417,6 +449,11 @@ class KnowledgeBase:
                 doc_id, result.chunks,
                 source_file=record.stored_path, media_type=result.media_type,
             )
+            # Optional visual packs (Task 0.13): SigLIP-2 visual embeddings for
+            # images/keyframes, ColQwen2.5 page-as-image indexing for PDFs.
+            # Both no-op when their flag is off; a failure never fails the base
+            # ingest, which is already indexed above.
+            self._index_visual_packs(doc_id, record, result, progress)
             with self._lock:
                 record.num_chunks = len(ids)
                 record.media_type = result.media_type
@@ -433,6 +470,90 @@ class KnowledgeBase:
                     self._persist_docs_locked()
             progress.fail(doc_id, str(exc))
         return self.get_doc(doc_id)  # type: ignore[return-value]
+
+    # -- optional visual packs (Task 0.13, §8.3) -----------------------------
+
+    @staticmethod
+    def _is_pdf(record: DocRecord) -> bool:
+        return Path(record.filename).suffix.lower() == ".pdf"
+
+    def _index_visual_packs(
+        self, doc_id: str, record: DocRecord, result: IngestResult, progress
+    ) -> None:
+        """Run the optional SigLIP-2 / ColQwen2.5 indexing for this doc. Each
+        pack is gated by its OWN store's enabled state (off by default -> a
+        pure no-op) and isolated in its own try/except so a visual-pack failure
+        never fails the base bge-m3 ingest, which has already succeeded."""
+        if self.siglip_store.available:
+            try:
+                self._siglip_index_doc(doc_id, record, result, progress)
+            except Exception:  # noqa: BLE001 - optional pack; base ingest stands
+                log.exception("SigLIP visual indexing failed for doc %s "
+                              "(continuing; base ingest complete)", doc_id)
+        if self.colqwen_store.enabled and self._is_pdf(record):
+            try:
+                self._colqwen_index_pdf(doc_id, record, progress)
+            except Exception:  # noqa: BLE001 - optional pack; base ingest stands
+                log.exception("ColQwen visual-PDF indexing failed for doc %s "
+                              "(continuing; base ingest complete)", doc_id)
+
+    def _siglip_index_doc(
+        self, doc_id: str, record: DocRecord, result: IngestResult, progress
+    ) -> None:
+        """Visually embed a doc's image original / video keyframes into the
+        SigLIP index. No-op unless the pack is available (flag on + weights)."""
+        store = self.siglip_store
+        if not store.available:
+            return
+        items: List[dict] = []
+        if result.media_type == "image":
+            data = file_server.safe_resolve(self.store_dir, record.stored_path).read_bytes()
+            caption = result.chunks[0].text if result.chunks else ""
+            items.append({
+                "image_bytes": data,
+                "source_file": record.stored_path,
+                "media_type": "image",
+                "chunk_index": 0,
+                "chunk_text": caption,
+                "metadata": {"caption": caption,
+                             "source_filename": record.original_filename},
+            })
+        elif result.media_type == "video":
+            for chunk in result.chunks:
+                if chunk.media_type != "video_keyframe":
+                    continue
+                frame_rel = (chunk.metadata or {}).get("frame_path")
+                if not frame_rel:
+                    continue
+                try:
+                    data = file_server.safe_resolve(self.store_dir, frame_rel).read_bytes()
+                except (file_server.PathTraversalError, OSError):
+                    continue
+                items.append({
+                    "image_bytes": data,
+                    "source_file": record.stored_path,
+                    "media_type": "video_keyframe",
+                    "chunk_index": int((chunk.metadata or {}).get("frame_index", 0)),
+                    "chunk_text": chunk.text,
+                    "metadata": {
+                        "frame_path": frame_rel,
+                        "timecode": (chunk.metadata or {}).get("timecode"),
+                    },
+                })
+        if items:
+            progress.update(doc_id, stage="visual embedding (SigLIP-2)")
+            store.index_images(doc_id, items)
+
+    def _colqwen_index_pdf(self, doc_id: str, record: DocRecord, progress) -> None:
+        """Index a PDF's pages as images via the ColQwen VLM-unload swap. No-op
+        unless the pack is enabled (flag on). The swap ordering is logged by
+        the Model Manager."""
+        store = self.colqwen_store
+        if not store.enabled:
+            return
+        progress.update(doc_id, stage="visual-PDF indexing (ColQwen swap)")
+        pdf_path = file_server.safe_resolve(self.store_dir, record.stored_path)
+        store.ingest_pdf(doc_id, pdf_path, source_file=record.stored_path)
 
     def add(self, *, filename: str, content_type: Optional[str], data: bytes) -> DocRecord:
         """Synchronous ingest end-to-end: `stage_upload` then `run_ingest`.
@@ -470,6 +591,10 @@ class KnowledgeBase:
             if record is None:
                 return False
             self.retriever.remove_doc(doc_id)
+            # Optional visual packs: drop the doc's visual/page vectors too
+            # (no-op when the pack was never used -- the index is simply absent).
+            self.siglip_store.remove_doc(doc_id)
+            self.colqwen_store.remove_doc(doc_id)
             try:
                 # Containment check before rmtree (doc_id is ours, but be safe).
                 safe_dir = file_server.safe_resolve(self.originals_dir, doc_id)
@@ -492,6 +617,9 @@ class KnowledgeBase:
             count = len(self._docs)
             self._docs.clear()
             self.retriever.clear()
+            # Optional visual packs: empty their indexes too (no-op if unused).
+            self.siglip_store.clear()
+            self.colqwen_store.clear()
             if self.originals_dir.exists():
                 shutil.rmtree(self.originals_dir, ignore_errors=True)
             self.originals_dir.mkdir(parents=True, exist_ok=True)
@@ -503,9 +631,28 @@ class KnowledgeBase:
         return count
 
     def query(self, text: str, k: Optional[int] = None) -> List[dict]:
-        """Retrieve the top-k chunks for `text` (delegates to the
-        Retriever). Each hit carries a `score` and source references."""
-        return self.retriever.query(text, k)
+        """Retrieve the top-k chunks for `text`.
+
+        With BOTH visual packs off (the default), this is exactly the
+        Retriever's bge-m3 text search -- nothing changes. With SigLIP-2
+        and/or ColQwen2.5 on, the text hits are BLENDED (rank fusion) with the
+        visual-similarity hits (images found by look; PDF pages found as
+        images), so a query can surface a hit the text index alone would miss.
+        Each hit carries a `score`, source references, and
+        `metadata.retrieval_sources`."""
+        siglip_on = self.siglip_store.available
+        colqwen_on = self.colqwen_store.enabled
+        if not (siglip_on or colqwen_on):
+            return self.retriever.query(text, k)
+        top_k = config.KB_DEFAULT_QUERY_K if k is None else int(k)
+        # A deeper text slice gives the rank fusion more material to blend.
+        text_hits = self.retriever.query(text, max(top_k, config.KB_VISUAL_QUERY_K))
+        visual_lists: List[Tuple[str, List[dict]]] = []
+        if siglip_on:
+            visual_lists.append(("siglip", self.siglip_store.query_text(text)))
+        if colqwen_on:
+            visual_lists.append(("colqwen", self.colqwen_store.query_text(text)))
+        return retrieve.blend_hits(text_hits, visual_lists, k=top_k)
 
     def resolve_media(self, hits: Sequence[dict]) -> List[dict]:
         """Attach the original on-disk `media_path` to image / video-keyframe
@@ -543,7 +690,14 @@ class KnowledgeBase:
 
     def stats(self) -> dict:
         with self._lock:
-            return {"documents": len(self._docs), **self.retriever.stats()}
+            base = {"documents": len(self._docs), **self.retriever.stats()}
+        # Surface the visual-pack index sizes when a pack is enabled (the
+        # frontend/demo can show them; both keys are absent when off).
+        if self.siglip_store.enabled_flag:
+            base["siglip_vectors"] = self.siglip_store.count()
+        if self.colqwen_store.enabled:
+            base["colqwen_pages"] = self.colqwen_store.count()
+        return base
 
 
 # ---------------------------------------------------------------------------

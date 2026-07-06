@@ -188,6 +188,95 @@ KB_MOCK_INGEST_STAGE_DELAY_S: float = float(
     os.environ.get("OFFLINE_AI_KB_MOCK_INGEST_STAGE_DELAY_S", 0.0)
 )
 
+# ---------------------------------------------------------------------------
+# 1c. Optional Knowledge Base visual packs (Task 0.13)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §8.3 "Using SigLIP-2 AND ColQwen2.5". Two OPTIONAL
+# upgrades to the KB, BOTH default OFF -- the caption-and-index pipeline
+# (VLM captions -> bge-m3 index) already does multi-modal RAG with no extra
+# models, so the KB must work fully with these flags off or the weights
+# absent (both degrade to a clean no-op):
+#
+#  * SigLIP-2 -- co-resident, always usable. Small (CPU or a sliver of VRAM),
+#    so it runs ALONGSIDE the VLM. At ingest each image/keyframe is also
+#    embedded VISUALLY into a SECOND FAISS index; at query time visual hits
+#    are blended with the bge-m3 text hits, so images become findable by how
+#    they LOOK, not only by their caption words.
+#  * ColQwen2.5 -- an ingestion-time LOAD-SWAP. It is ~16GB and cannot sit in
+#    VRAM next to the VLM, so a "visual PDF" ingest asks the Model Manager to
+#    unload the VLM -> load ColQwen -> index each page as an image -> unload
+#    ColQwen -> reload nothing (the VLM lazy-reloads on next use). Page hits
+#    merge into KB queries. Captures charts/tables/layout that text parsing
+#    loses.
+#
+# Turn either on with its OFFLINE_AI_* env var (or set the flag True on the
+# production machine). Weights are fetched by `scripts/download_all.py
+# --packs` (Task 0.13) into the shared HF_HOME cache; missing weights with
+# the flag ON still degrade to a no-op (a logged warning, not a crash).
+
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    """Parse an on/off env var. Accepts 1/true/yes/on (any case) as True."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+# The two master feature flags (both OFF by default).
+KB_SIGLIP_ENABLED: bool = _env_flag("OFFLINE_AI_KB_SIGLIP_ENABLED", False)
+KB_COLQWEN_ENABLED: bool = _env_flag("OFFLINE_AI_KB_COLQWEN_ENABLED", False)
+
+# MODEL_TABLE keys for the two packs (see section 6).
+KB_SIGLIP_KEY: str = "siglip"
+KB_COLQWEN_KEY: str = "colqwen"
+
+# --- SigLIP-2 (visual image/keyframe embeddings) ---------------------------
+# A compact SigLIP-2 checkpoint; runs on CPU by default so it truly
+# co-resides with the VLM. The real embedder reports its own projection dim;
+# KB_SIGLIP_DIM only sizes the deterministic sandbox mock's FAISS geometry.
+KB_SIGLIP_MODEL: str = os.environ.get(
+    "OFFLINE_AI_KB_SIGLIP_MODEL", "google/siglip2-base-patch16-224"
+)
+KB_SIGLIP_DEVICE: str = os.environ.get("OFFLINE_AI_KB_SIGLIP_DEVICE", "cpu")
+KB_SIGLIP_DIM: int = int(os.environ.get("OFFLINE_AI_KB_SIGLIP_DIM", 768))
+
+# --- ColQwen2.5 (page-as-image visual-PDF indexing via a load-swap) --------
+KB_COLQWEN_MODEL: str = os.environ.get(
+    "OFFLINE_AI_KB_COLQWEN_MODEL", "vidore/colqwen2.5-v0.2"
+)
+KB_COLQWEN_DEVICE: str = os.environ.get("OFFLINE_AI_KB_COLQWEN_DEVICE", "auto")
+# ColQwen is a ColBERT-style late-interaction model (many 128-d vectors per
+# page). The sandbox mock indexes a single pooled 128-d vector per page so
+# the FAISS plumbing runs for real; real multi-vector MaxSim is Phase 8.
+KB_COLQWEN_DIM: int = int(os.environ.get("OFFLINE_AI_KB_COLQWEN_DIM", 128))
+# The distinct Model-Manager product id the visual-PDF swap acquires ColQwen
+# under. It MUST differ from KB_INGEST_PRODUCT_ID so acquiring ColQwen trips
+# the one-product-at-a-time rule and unloads the VLM first (the swap the task
+# asks us to prove). The VLM then lazy-reloads on next use.
+KB_COLQWEN_PRODUCT_ID: str = os.environ.get(
+    "OFFLINE_AI_KB_COLQWEN_PRODUCT_ID", "knowledge_base_visual_pdf"
+)
+# Cap pages indexed per PDF so a huge document can't explode the page index.
+KB_COLQWEN_MAX_PAGES: int = int(os.environ.get("OFFLINE_AI_KB_COLQWEN_MAX_PAGES", 50))
+
+# --- The two second FAISS indexes (live in the same store/index/ dir, so
+# the lifecycle wipe clears them with everything else). ---------------------
+KB_SIGLIP_FAISS_PATH: Path = KB_INDEX_DIR / "kb_siglip.faiss"
+KB_SIGLIP_META_PATH: Path = KB_INDEX_DIR / "kb_siglip_meta.json"
+KB_COLQWEN_FAISS_PATH: Path = KB_INDEX_DIR / "kb_colqwen.faiss"
+KB_COLQWEN_META_PATH: Path = KB_INDEX_DIR / "kb_colqwen_meta.json"
+
+# --- Query blend (Reciprocal Rank Fusion) ----------------------------------
+# Text (bge-m3) and visual (SigLIP / ColQwen) scores live on different
+# scales, so their hit lists are fused by RANK, not raw score. RRF: a hit at
+# rank r contributes 1/(KB_BLEND_RRF_K + r) from each list it appears in.
+# Scale-free and robust; KB_VISUAL_QUERY_K caps how many visual hits each
+# pack contributes before fusion.
+KB_VISUAL_QUERY_K: int = int(os.environ.get("OFFLINE_AI_KB_VISUAL_QUERY_K", 10))
+KB_BLEND_RRF_K: int = int(os.environ.get("OFFLINE_AI_KB_BLEND_RRF_K", 60))
+
+
 # Static frontend (no build step — served directly by FastAPI).
 FRONTEND_DIR: Path = BASE_DIR / "frontend"
 FRONTEND_PAGES_DIR: Path = FRONTEND_DIR / "pages"
@@ -256,6 +345,11 @@ COMPONENT_MODE: dict[str, str] = {
     "music": "mock",
     "triposr": "mock",
     "embeddings": "mock",
+    # Optional Knowledge-Base visual packs (Task 0.13, both feature-flagged
+    # OFF by default -- see section 1c). SigLIP-2 gives images a visual
+    # embedding; ColQwen2.5 indexes visually-dense PDF pages as images.
+    "siglip": "mock",
+    "colqwen": "mock",
 }
 
 
@@ -426,6 +520,37 @@ MODEL_TABLE: dict[str, ModelSpec] = {
         engine="embeddings",
         vram_gb=0.0,
         vram_note="~0 (CPU only)",
+    ),
+    # Optional Knowledge-Base visual packs (Task 0.13, §8.3). Both are
+    # feature-flagged OFF by default (section 1c). SigLIP-2 co-resides with
+    # the VLM (small); ColQwen2.5 is loaded ONLY via the ingestion-time
+    # VLM-unload swap (it cannot co-reside). Neither is in any product's
+    # baseline model set -- the KB works fully without them.
+    "siglip": ModelSpec(
+        key="siglip",
+        job=(
+            "Optional KB visual pack: SigLIP-2 visual embeddings for "
+            "images/keyframes (co-resident with the VLM; ingest + retrieval)"
+        ),
+        model_id="google/siglip2-base-patch16-224",
+        format="as published (CPU or a sliver of VRAM)",
+        engine="siglip",
+        vram_gb=0.5,
+        vram_note="~0-0.5GB; co-resident with the VLM (CPU by default)",
+        optional=True,
+    ),
+    "colqwen": ModelSpec(
+        key="colqwen",
+        job=(
+            "Optional KB visual pack: ColQwen2.5 page-as-image visual-PDF "
+            "indexing (loaded via a VLM-unload swap at ingestion only)"
+        ),
+        model_id="vidore/colqwen2.5-v0.2",
+        format="as published (~16GB; cannot co-reside with the VLM)",
+        engine="colqwen",
+        vram_gb=16.0,
+        vram_note="~16GB; VLM-unload load-swap at ingest, never co-resident",
+        optional=True,
     ),
     "image_primary": ModelSpec(
         key="image_primary",
@@ -665,6 +790,10 @@ def _print_summary() -> None:
           f"(overlap {KB_CHUNK_OVERLAP_TOKENS}), keyframe every "
           f"{KB_VIDEO_KEYFRAME_INTERVAL_S}s (max {KB_VIDEO_MAX_KEYFRAMES}), "
           f"whisper='{KB_WHISPER_MODEL}' (mode: {component_mode('whisper')})")
+    print(f"[backend.config] KB visual packs       = SigLIP-2 "
+          f"{'ON' if KB_SIGLIP_ENABLED else 'OFF'} (mode: {component_mode('siglip')}), "
+          f"ColQwen2.5 {'ON' if KB_COLQWEN_ENABLED else 'OFF'} "
+          f"(mode: {component_mode('colqwen')}) -- both default OFF")
     print(f"[backend.config] FRONTEND_DIR          = {FRONTEND_DIR}")
     print(f"[backend.config] SCRIPTS_DIR           = {SCRIPTS_DIR}")
     print(f"[backend.config] DOCS_DIR              = {DOCS_DIR}")

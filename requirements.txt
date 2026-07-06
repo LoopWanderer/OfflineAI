@@ -39,3 +39,14 @@ opencv-python-headless  # video keyframe extraction (headless: no GUI libs on th
 # extractor and is also what faster-whisper uses to decode audio; install it
 # on the production machine (bundled with the ComfyUI portable, or a static
 # build on PATH) -- see docs/INSTALL_OFFLINE.md (Task 0.12).
+
+# --- Optional Knowledge-Base visual packs (Task 0.13, §8.3) ------------
+# BOTH feature-flagged OFF by default; the KB works fully without them and
+# these deps are only needed when a pack is turned on (real mode). Left
+# COMMENTED so the base install stays lean; uncomment + add to the
+# wheelhouse when enabling a pack on the production machine, and fetch the
+# weights with `python scripts/download_all.py --packs`.
+#   transformers       # SigLIP-2 dual encoder (google/siglip2-*), CPU
+#   torch              # backs transformers / colpali-engine (CUDA build)
+#   colpali-engine     # ColQwen2.5 (vidore/colqwen2.5-v0.2) page embeddings
+#   PyMuPDF            # real PDF page rasterisation for ColQwen (else synthetic)

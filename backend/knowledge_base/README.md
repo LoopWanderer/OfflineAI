@@ -94,3 +94,36 @@ DV-019..DV-023).
 Run `python scripts/test_kb_ingest.py` for the mock-mode acceptance
 walkthrough (one of each media type ingested with visible progress + a
 query per type + a grounded image answer). The frontend page is Task 0.11.
+
+## Task 0.13 status — optional visual packs (built, both default OFF)
+
+Two OPTIONAL KB upgrades from `01_PROJECT_DESIGN.md` §8.3, behind config
+feature flags (`OFFLINE_AI_KB_SIGLIP_ENABLED` / `OFFLINE_AI_KB_COLQWEN_ENABLED`,
+both **OFF by default**). The KB works fully without them, and each degrades
+to a clean no-op when its flag is off or its weights are absent.
+
+- **SigLIP-2 — co-resident visual image search (`retrieve.py`).** At ingest,
+  each image/keyframe is also embedded VISUALLY into a **second FAISS index**
+  (`store/index/kb_siglip.faiss`) by `SiglipVisualStore`. At query time
+  `KnowledgeBase.query` **blends** those visual hits with the bge-m3 text hits
+  via Reciprocal Rank Fusion (`retrieve.blend_hits`), so an image is findable
+  by how it LOOKS, not only by its caption words. SigLIP is small (CPU by
+  default) and runs alongside the VLM. Mock: `MockSiglipEmbedder` derives
+  colour tokens from real pixels (a genuine appearance match on CPU); real:
+  `google/siglip2-*` via transformers (Phase 8).
+- **ColQwen2.5 — visual-PDF indexing via a VLM-unload load-swap
+  (`colqwen_index.py`).** For a visually-dense PDF, `ColqwenPageStore.ingest_pdf`
+  asks the Model Manager to **unload the VLM → load ColQwen (~16GB, acquired
+  under `config.KB_COLQWEN_PRODUCT_ID` so one-product-at-a-time evicts the VLM)
+  → index each page as an image → unload ColQwen → reload nothing** (the VLM
+  lazy-reloads on next use). Page hits (`media_type="pdf_page"`) merge into KB
+  queries and `resolve_media` grounds them on the stored page image. Query
+  encoding is light (no swap). Mock: `MockColqwenEmbedder` + synthetic page
+  rasters; real: `vidore/colqwen2.5-v0.2` via colpali-engine + PyMuPDF (Phase 8).
+
+Weights are fetched by **`python scripts/download_all.py --packs`**. Run
+`python scripts/demo_visual_packs.py` for the mock-mode walkthrough — flags
+off (nothing changes) → SigLIP on (image found by look) → ColQwen on (the
+printed VLM-unload → swap → reload-nothing Model-Manager sequence). Real
+model quality and the real GPU swap are deferred to Phase 8
+(`docs/DEFERRED_VERIFICATION.md` DV-031..DV-035).

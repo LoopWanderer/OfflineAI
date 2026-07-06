@@ -880,11 +880,13 @@ def resolve_media(hits: Sequence[dict], *, store_dir: Optional[Path] = None) -> 
     """Attach the ORIGINAL file path to image / video-keyframe query hits.
 
     For an image hit, the pixels are the stored original; for a video
-    keyframe, they are the stored frame image (`metadata['frame_path']`).
-    Each applicable hit gains an absolute `media_path` (validated inside
-    the store via `file_server.safe_resolve`) the caller reads + base64s
-    into the VLM prompt so the answer is grounded on the actual pixels
-    (01_PROJECT_DESIGN.md §8.2). Non-visual hits pass through unchanged.
+    keyframe, they are the stored frame image (`metadata['frame_path']`); for
+    a ColQwen visual-PDF page hit (Task 0.13), they are the stored rendered
+    page image (`metadata['page_path']`). Each applicable hit gains an
+    absolute `media_path` (validated inside the store via
+    `file_server.safe_resolve`) the caller reads + base64s into the VLM prompt
+    so the answer is grounded on the actual pixels (01_PROJECT_DESIGN.md §8.2).
+    Non-visual hits pass through unchanged.
     """
     store = Path(store_dir) if store_dir is not None else config.KB_STORE_DIR
     resolved: List[dict] = []
@@ -896,6 +898,8 @@ def resolve_media(hits: Sequence[dict], *, store_dir: Optional[Path] = None) -> 
             rel = out.get("source_file")
         elif media_type == "video_keyframe":
             rel = (out.get("metadata") or {}).get("frame_path")
+        elif media_type == "pdf_page":
+            rel = (out.get("metadata") or {}).get("page_path")
         if rel:
             try:
                 path = file_server.safe_resolve(store, rel)

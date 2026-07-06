@@ -30,6 +30,9 @@ Usage (from the repo root)::
     python scripts/download_all.py --phase 1 --dry-run  # preview only, no network
     python scripts/download_all.py --check-only         # integrity check on-disk
     python scripts/download_all.py --list               # alias for --dry-run
+    python scripts/download_all.py --phase 1 --packs    # + the optional visual
+                                                        #   packs (Task 0.13)
+    python scripts/download_all.py --packs --only siglip --only colqwen  # packs only
 
 Sandbox note (dev_phases/01_SANDBOX_WORKFLOW.md §5): download/packaging
 tasks are **authored and dry-run-tested** in Claude Code on web — the real
@@ -128,6 +131,7 @@ class ModelDownload:
     license: str
     gated: bool = False
     scaffold: bool = False
+    pack: bool = False  # an OPTIONAL visual pack (Task 0.13), fetched via --packs
     notes: str = ""
     # kind == "gguf_files"
     dest_dir: Path | None = None
@@ -334,6 +338,64 @@ def models_for_phase(
     return [m for m in manifest if m.phase_introduced <= phase]
 
 
+def build_packs_manifest(hf_home_dir: Path | None = None) -> list[ModelDownload]:
+    """The OPTIONAL Knowledge-Base visual packs (Task 0.13, 01_PROJECT_DESIGN
+    §8.3), fetched ONLY with ``--packs``. Both are feature-flagged OFF in the
+    app by default -- the KB works fully without them -- and both snapshot into
+    the shared ``HF_HOME`` cache. Kept OUT of the phase manifest so the normal
+    per-phase download set is unchanged; ``--packs`` adds them on top.
+
+    Repo ids track ``backend.config`` so a fetch lands where the app loads it:
+    ``KB_SIGLIP_MODEL`` (google/siglip2-*) and ``KB_COLQWEN_MODEL``
+    (vidore/colqwen2.5-v0.2).
+    """
+    hf_home_dir = hf_home_dir or config.HF_HOME_DIR
+    return [
+        ModelDownload(
+            key="siglip",
+            title="KB visual pack — SigLIP-2 visual image embeddings (co-resident)",
+            repo_id=config.KB_SIGLIP_MODEL,
+            kind="hf_snapshot",
+            phase_introduced=0,
+            license="Apache-2.0 (SigLIP-2)",
+            gated=False,
+            pack=True,
+            hf_home=hf_home_dir,
+            sentinels=(
+                SnapshotSentinel(
+                    names=("model.safetensors", "pytorch_model.bin"),
+                    approx_bytes=810_000_000,   # ~0.8GB (base checkpoint)
+                    min_bytes=200_000_000,
+                ),
+            ),
+            notes=(
+                "OPTIONAL (feature-flagged OFF: OFFLINE_AI_KB_SIGLIP_ENABLED). "
+                "Loaded on CPU by transformers from the shared HF cache; gives "
+                "images a visual embedding for look-based retrieval."
+            ),
+        ),
+        ModelDownload(
+            key="colqwen",
+            title="KB visual pack — ColQwen2.5 page-as-image visual-PDF indexing",
+            repo_id=config.KB_COLQWEN_MODEL,
+            kind="hf_snapshot",
+            phase_introduced=0,
+            license="Apache-2.0 (ColQwen2.5 adapter; Qwen2.5-VL base terms apply)",
+            gated=False,
+            pack=True,
+            scaffold=True,  # adapter + base file resolution refined in Phase 8
+            hf_home=hf_home_dir,
+            sentinels=(),   # presence check; exact files pinned in Phase 8 (DV-033)
+            notes=(
+                "OPTIONAL (feature-flagged OFF: OFFLINE_AI_KB_COLQWEN_ENABLED). "
+                "~16GB; loaded ONLY via the ingestion-time VLM-unload swap. "
+                "v0.2 is a PEFT adapter over Qwen2.5-VL — the base may resolve "
+                "separately; verify the exact files in Phase 8."
+            ),
+        ),
+    ]
+
+
 def validate_repo_id(repo_id: str) -> bool:
     """True if ``repo_id`` is a syntactically valid HF ``owner/name`` id."""
     return bool(_REPO_ID_RE.match(repo_id))
@@ -456,6 +518,8 @@ def format_plan(phase: int, models: list[ModelDownload]) -> str:
     gated_any = False
     for model in models:
         flags = []
+        if model.pack:
+            flags.append("visual pack (optional)")
         if model.gated:
             flags.append("GATED")
             gated_any = True
@@ -662,6 +726,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="download the cumulative model set through phase N (default: 1)",
     )
     parser.add_argument(
+        "--packs", action="store_true",
+        help="also fetch the OPTIONAL Knowledge-Base visual packs "
+             "(SigLIP-2 + ColQwen2.5, Task 0.13); both are feature-flagged OFF "
+             "in the app -- the KB works without them",
+    )
+    parser.add_argument(
         "--dry-run", "--list", dest="dry_run", action="store_true",
         help="print the plan and validate repo ids syntactically; no network, "
              "no huggingface_hub import (sandbox-safe)",
@@ -688,15 +758,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def select_models(args: argparse.Namespace) -> list[ModelDownload]:
     manifest = build_manifest(models_gguf_dir=args.models_dir, hf_home_dir=args.hf_home)
     models = models_for_phase(args.phase, manifest)
+    # --packs adds the OPTIONAL visual packs on top of the phase set (Task 0.13).
+    if getattr(args, "packs", False):
+        models = models + build_packs_manifest(hf_home_dir=args.hf_home)
     if args.only:
+        available = list(models)
         wanted = set(args.only)
         models = [m for m in models if m.key in wanted]
         missing = wanted - {m.key for m in models}
         if missing:
+            hint = "--phase %d%s" % (args.phase, " --packs" if getattr(args, "packs", False) else "")
             raise SystemExit(
                 f"unknown/out-of-phase model key(s): {', '.join(sorted(missing))}. "
-                f"Available at --phase {args.phase}: "
-                f"{', '.join(m.key for m in models_for_phase(args.phase, manifest))}"
+                f"Available at {hint}: {', '.join(m.key for m in available)}"
             )
     return models
 
