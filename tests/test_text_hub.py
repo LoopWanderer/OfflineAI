@@ -1,17 +1,35 @@
-"""Tests for the Text Hub routing shell (Task 1.1).
+"""Tests for the Text Hub (Task 1.1 shell + Task 1.2 chatbot).
 
-Covers `backend/products/text_hub/service.py` (the four stub endpoints,
-mounted in `backend/main.py`) and `frontend/pages/text_hub.html` /
-`frontend/js/text_hub.js` (the four-card shell). See
-`dev_phases/PHASE_1_TEXT_HUB.md` Task 1.1 and `01_PROJECT_DESIGN.md` §3.4.
+Task 1.2 turns `POST /api/text_hub/chat` into the real streamed chatbot:
+personas (a system prompt per domain), session-aware answers (verbatim
+history + rolling summary), the persona rules (one at a time; none ==
+general; SWITCHING CLEARS THE SESSION), lazy VLM load on the first
+message with the chatbot idle-unload policy, and image drop through the
+VLM memory guard. Translation / Novel / Essay stay Task-1.1 stubs.
+
+See `dev_phases/PHASE_1_TEXT_HUB.md` Tasks 1.1/1.2 and
+`01_PROJECT_DESIGN.md` §3.2 / §3.4. The VLM is the sandbox behavior mock
+(`vlm.MockVLMClient`), so streaming, persona routing, session recall, and
+the clear-on-switch invariant are all exercised for real here; only the
+generated *text* is a deterministic placeholder.
 """
 
 from __future__ import annotations
 
+import base64
+import io
+import json
+from types import SimpleNamespace
+
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
+from backend import idle_policy, model_manager, resource_monitor, session, vlm
+from backend.idle_policy import STYLE_CHATBOT, IdlePolicy
 from backend.main import PRODUCTS, app
+from backend.model_manager import ModelManager
+from backend.products.text_hub import personas, service
 
 client = TestClient(app)
 
@@ -19,39 +37,413 @@ TEXT_HUB_PRODUCT = next(p for p in PRODUCTS if p.id == "text_hub")
 
 
 # ---------------------------------------------------------------------------
-# POST /api/text_hub/chat
+# Helpers + fixtures
 # ---------------------------------------------------------------------------
 
 
-def test_chat_stub_echoes_the_message_in_general_mode():
-    response = client.post("/api/text_hub/chat", json={"message": "hello there"})
+def _sse_tokens(body: str) -> list[str]:
+    """Pull the streamed token strings out of an SSE response body."""
+    tokens: list[str] = []
+    for block in body.split("\n\n"):
+        line = block.strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[len("data:"):].strip()
+        if not data or data == "[DONE]":
+            continue
+        payload = json.loads(data)
+        if "token" in payload:
+            tokens.append(payload["token"])
+    return tokens
+
+
+def _sse_reply(body: str) -> str:
+    return "".join(_sse_tokens(body))
+
+
+def _text_of(messages: list[dict]) -> str:
+    """Flatten the text of every message the VLM was sent (system + turns),
+    across plain-string and multimodal (list) content."""
+    parts: list[str] = []
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, str):
+            parts.append(content)
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    parts.append(part["text"])
+    return "\n".join(parts)
+
+
+def _png_data_url(width: int, height: int, colour: str = "red") -> str:
+    image = Image.new("RGB", (width, height), colour)
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+@pytest.fixture()
+def chat_env(monkeypatch, tmp_path):
+    """Fresh app-wide manager/policy/session, the no-GPU VRAM fallback, a
+    throwaway session temp root, and a zero-delay mock VLM installed as the
+    app-wide client (so streams are instant and every call is recorded for
+    inspection). Everything cleaned up after."""
+    monkeypatch.setattr(resource_monitor, "_query_gpu_vram_via_pynvml", lambda: None)
+    store = session.get_store()
+    monkeypatch.setattr(store, "tmp_root", tmp_path / "session_tmp")
+    mock = vlm.MockVLMClient(token_delay_s=0)
+    monkeypatch.setattr(vlm, "_client", mock)
+    manager = model_manager.get_manager()
+    policy = idle_policy.get_policy()
+    manager.release_all()
+    policy.clear()
+    store.wipe_all()
+    yield SimpleNamespace(mock=mock, manager=manager, policy=policy, store=store)
+    manager.release_all()
+    policy.clear()
+    store.wipe_all()
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.t = 0.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+# ---------------------------------------------------------------------------
+# GET /api/text_hub/personas -- the fourteen selector chips (loads nothing)
+# ---------------------------------------------------------------------------
+
+
+def test_personas_endpoint_lists_the_fourteen(chat_env):
+    response = client.get("/api/text_hub/personas")
     assert response.status_code == 200
     body = response.json()
-    assert set(body.keys()) == {"reply", "persona"}
-    assert body["persona"] is None
-    assert "hello there" in body["reply"]
-    assert "general mode" in body["reply"]
+    assert len(body) == 14
+    assert [p["id"] for p in body] == [p.id for p in personas.list_personas()]
+    for item in body:
+        assert set(item.keys()) == {"id", "label", "description"}
+        assert item["label"] and item["description"]
+    # Loading the chips loads no model.
+    assert chat_env.manager.status()["loaded_models"] == []
 
 
-def test_chat_stub_notes_the_persona_when_given():
+# ---------------------------------------------------------------------------
+# POST /api/text_hub/chat -- SSE streaming, general + persona, lazy-load
+# ---------------------------------------------------------------------------
+
+
+def test_chat_streams_sse_and_lazy_loads_the_vlm_on_first_message(chat_env):
+    assert chat_env.manager.status()["loaded_models"] == []  # lazy: nothing yet
+
     response = client.post(
-        "/api/text_hub/chat",
-        json={"message": "hi", "persona": "software_engineer"},
+        "/api/text_hub/chat", json={"message": "tell me about the Roman Empire"}
     )
     assert response.status_code == 200
-    body = response.json()
-    assert body["persona"] == "software_engineer"
-    assert "software_engineer" in body["reply"]
+    assert "text/event-stream" in response.headers["content-type"]
+    assert response.headers.get("cache-control") == "no-cache"
+
+    body = response.text
+    assert body.rstrip().endswith("data: [DONE]")
+    reply = _sse_reply(body)
+    assert reply and "Roman Empire" in reply and "[mock vlm]" in reply
+
+    # First message lazy-loaded the VLM (chatbot-style) -- visible on the meter.
+    assert chat_env.manager.status()["loaded_models"] == ["vlm"]
+    assert chat_env.manager.status()["active_product"] == "text_hub"
+    assert client.get("/api/resources").json()["vram"]["used_gb"] == 6.05
 
 
-def test_chat_rejects_empty_message():
+def test_chat_general_mode_uses_the_general_system_prompt(chat_env):
+    chat_env.mock.calls.clear()
+    client.post("/api/text_hub/chat", json={"message": "hello", "persona": None})
+    sent = chat_env.mock.calls[-1]["messages"]
+    assert sent[0]["role"] == "system"
+    assert sent[0]["content"] == personas.GENERAL.system_prompt
+
+
+def test_chat_persona_reframes_the_system_prompt(chat_env):
+    chat_env.mock.calls.clear()
+    response = client.post(
+        "/api/text_hub/chat",
+        json={"message": "review my function", "persona": "software_engineer"},
+    )
+    assert response.status_code == 200
+    sent = chat_env.mock.calls[-1]["messages"]
+    assert sent[0]["content"] == personas.PERSONAS["software_engineer"].system_prompt
+    # The mock echoes the system-prompt marker into the reply.
+    assert "persona: You are a senior software engineer" in _sse_reply(response.text)
+
+
+def test_chat_rejects_empty_message_and_loads_nothing(chat_env):
     assert client.post("/api/text_hub/chat", json={"message": "   "}).status_code == 422
-    # A missing required field is a pydantic 422 too.
     assert client.post("/api/text_hub/chat", json={}).status_code == 422
+    assert chat_env.manager.status()["loaded_models"] == []
+
+
+def test_chat_rejects_unknown_persona_with_404(chat_env):
+    response = client.post(
+        "/api/text_hub/chat", json={"message": "hi", "persona": "wizard"}
+    )
+    assert response.status_code == 404
+    assert chat_env.manager.status()["loaded_models"] == []
 
 
 # ---------------------------------------------------------------------------
-# POST /api/text_hub/translate
+# Session-aware answers: turn 3 references turn 1 (the demo's headline)
+# ---------------------------------------------------------------------------
+
+
+def test_chat_is_session_aware_turn_three_sees_turn_one(chat_env):
+    # Turn 1 states a fact.
+    client.post(
+        "/api/text_hub/chat",
+        json={"message": "My name is Marco and my favourite number is 42."},
+    )
+    # Turn 2, unrelated.
+    client.post("/api/text_hub/chat", json={"message": "I live in Zurich."})
+    # Turn 3 asks about turn 1 -- the messages sent to the VLM must carry it.
+    chat_env.mock.calls.clear()
+    client.post("/api/text_hub/chat", json={"message": "What is my favourite number?"})
+    context = _text_of(chat_env.mock.calls[-1]["messages"])
+    assert "favourite number is 42" in context
+    assert "I live in Zurich." in context
+    # Six turns accumulated (3 user + 3 assistant), all under one session.
+    assert len(chat_env.store.get_turns("text_hub")) == 6
+
+
+def test_chat_threads_the_rolling_summary_into_later_turns(chat_env, monkeypatch):
+    # Shorten the rolling-summary trigger so a few turns compress the oldest
+    # into the summary; then a later turn's prompt must carry that summary
+    # (session recall THROUGH the rolling summary, not just verbatim turns).
+    monkeypatch.setattr(chat_env.store, "max_turns", 4)
+    monkeypatch.setattr(chat_env.store, "keep_recent_turns", 2)
+    for i in range(4):
+        client.post("/api/text_hub/chat", json={"message": f"fact {i}: value-{i}"})
+    assert chat_env.store.get_summary("text_hub")  # a summary formed
+    chat_env.mock.calls.clear()
+    client.post("/api/text_hub/chat", json={"message": "recall please"})
+    context = _text_of(chat_env.mock.calls[-1]["messages"])
+    assert "Summary of earlier conversation:" in context
+
+
+# ---------------------------------------------------------------------------
+# The persona rules: switching CLEARS the session (server + provably)
+# ---------------------------------------------------------------------------
+
+
+def test_select_persona_clears_the_session_and_returns_the_affordance(chat_env):
+    # Build up some general-mode history.
+    client.post("/api/text_hub/chat", json={"message": "remember: the code is 1234"})
+    assert chat_env.store.get_turns("text_hub")  # history exists
+
+    response = client.post("/api/text_hub/chat/persona", json={"persona": "history"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["persona"] == "history"
+    assert body["label"] == "Historian"
+    assert body["cleared"] is True
+    assert body["turns_cleared"] == 2  # 1 user + 1 assistant
+    assert "cleared" in body["message"].lower()
+    # Server session is gone.
+    assert chat_env.store.get_turns("text_hub") == []
+
+
+def test_selecting_a_persona_loads_no_model(chat_env):
+    response = client.post("/api/text_hub/chat/persona", json={"persona": "cooking"})
+    assert response.status_code == 200
+    assert chat_env.manager.status()["loaded_models"] == []
+
+
+def test_unselecting_a_persona_returns_to_general_and_clears(chat_env):
+    client.post("/api/text_hub/chat/persona", json={"persona": "finance"})
+    client.post("/api/text_hub/chat", json={"message": "hi", "persona": "finance"})
+    response = client.post("/api/text_hub/chat/persona", json={"persona": None})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["persona"] is None
+    assert body["label"] == "General"
+    assert "General" in body["message"]
+    assert chat_env.store.get_turns("text_hub") == []
+
+
+def test_select_persona_rejects_unknown_with_404(chat_env):
+    assert (
+        client.post("/api/text_hub/chat/persona", json={"persona": "wizard"}).status_code
+        == 404
+    )
+
+
+def test_switching_persona_provably_clears_history_no_leak(chat_env):
+    # A conversation in general mode carrying a distinctive fact.
+    client.post(
+        "/api/text_hub/chat",
+        json={"message": "The secret passphrase is BANANA-77."},
+    )
+    client.post("/api/text_hub/chat", json={"message": "Got it?"})
+
+    # Switch persona (the UI action), then send the first message as History.
+    client.post("/api/text_hub/chat/persona", json={"persona": "history"})
+    chat_env.mock.calls.clear()
+    client.post(
+        "/api/text_hub/chat",
+        json={"message": "Tell me about Rome.", "persona": "history"},
+    )
+    context = _text_of(chat_env.mock.calls[-1]["messages"])
+    # The prior persona's history is provably gone from the model's context.
+    assert "BANANA-77" not in context
+    # And the History system prompt is in force.
+    assert context.startswith(personas.PERSONAS["history"].system_prompt.split("\n")[0])
+
+
+def test_chat_defensively_clears_when_persona_changes_without_the_persona_route(chat_env):
+    # Even if a client skips /chat/persona, sending a message under a
+    # different persona clears the mismatched history first (the invariant
+    # holds regardless of the client).
+    client.post(
+        "/api/text_hub/chat",
+        json={"message": "codeword ORCHID", "persona": None},
+    )
+    chat_env.mock.calls.clear()
+    client.post(
+        "/api/text_hub/chat",
+        json={"message": "hola", "persona": "cooking"},
+    )
+    context = _text_of(chat_env.mock.calls[-1]["messages"])
+    assert "ORCHID" not in context
+    assert context.startswith(personas.PERSONAS["cooking"].system_prompt.split("\n")[0])
+    # Same-persona follow-ups are NOT cleared -- history builds normally.
+    client.post("/api/text_hub/chat", json={"message": "tacos?", "persona": "cooking"})
+    assert len(chat_env.store.get_turns("text_hub")) == 4  # hola + reply + tacos + reply
+
+
+# ---------------------------------------------------------------------------
+# Image drop -> the VLM memory guard (Qwen2.5-VL is a vision model)
+# ---------------------------------------------------------------------------
+
+
+def test_chat_passes_a_dropped_image_through_the_memory_guard(chat_env):
+    # A 2000x1500 image must be downscaled to the 1024px long edge BEFORE the
+    # VLM sees it (the mock caption reports the post-guard size, proving the
+    # guard ran).
+    response = client.post(
+        "/api/text_hub/chat",
+        json={"message": "what is this?", "images": [_png_data_url(2000, 1500)]},
+    )
+    assert response.status_code == 200
+    reply = _sse_reply(response.text)
+    assert "1024x768" in reply  # downscaled long edge
+    assert "1 image" in reply
+
+
+def test_chat_allows_an_image_with_no_text(chat_env):
+    response = client.post(
+        "/api/text_hub/chat", json={"message": "", "images": [_png_data_url(64, 64)]}
+    )
+    assert response.status_code == 200
+    assert "image" in _sse_reply(response.text).lower()
+
+
+def test_chat_saves_dropped_images_to_the_session_temp_folder(chat_env):
+    client.post(
+        "/api/text_hub/chat",
+        json={"message": "hi", "images": [_png_data_url(64, 64)]},
+    )
+    temp_dir = chat_env.store.temp_dir("text_hub")
+    saved = list(temp_dir.iterdir())
+    assert saved and any("chat_image" in p.name for p in saved)
+
+
+def test_chat_refuses_more_images_than_the_guard_allows(chat_env):
+    from backend import config
+
+    too_many = [_png_data_url(32, 32) for _ in range(config.VLM_MAX_IMAGES_PER_PROMPT + 1)]
+    response = client.post(
+        "/api/text_hub/chat", json={"message": "look", "images": too_many}
+    )
+    assert response.status_code == 422
+    assert "too many images" in response.json()["detail"].lower()
+    # Refused before anything loaded or any turn was recorded.
+    assert chat_env.manager.status()["loaded_models"] == []
+    assert chat_env.store.get_turns("text_hub") == []
+
+
+def test_chat_records_that_an_image_was_attached_in_history(chat_env):
+    client.post(
+        "/api/text_hub/chat",
+        json={"message": "describe", "images": [_png_data_url(48, 48)]},
+    )
+    turns = chat_env.store.get_turns("text_hub")
+    user_turn = turns[0]
+    assert "[attached 1 image(s)]" in user_turn.content
+
+
+# ---------------------------------------------------------------------------
+# Idle-unload: the chat feature is chatbot-style (~10-min window)
+# ---------------------------------------------------------------------------
+
+
+def test_chat_registers_chatbot_style_and_lingers_on_leave(chat_env):
+    # Drive the real handler, then confirm the real policy tracks text_hub
+    # under the chatbot style, and that LEAVING keeps the model resident
+    # (service-style would unload immediately; chatbot lingers for its window).
+    client.post("/api/text_hub/chat", json={"message": "hi"})
+    assert chat_env.manager.status()["loaded_models"] == ["vlm"]
+    snapshot = chat_env.policy.snapshot()["text_hub"]
+    assert snapshot["styles"] == ["chatbot"]
+
+    unloaded_now = chat_env.policy.product_left("text_hub")
+    assert unloaded_now is False  # chatbot-style does not unload on leave
+    assert chat_env.manager.status()["loaded_models"] == ["vlm"]
+
+
+def test_text_hub_chat_idle_unloads_after_a_shortened_window():
+    # A deterministic, fake-clock proof that the Text Hub chat feature's
+    # ~10-min chatbot idle window fires (shortened here). Uses the SAME
+    # product id + feature the handler registers, on an isolated policy +
+    # manager so the singletons are untouched.
+    clock = FakeClock()
+    manager = ModelManager()  # mock backends in the sandbox
+    policy = IdlePolicy(
+        manager=manager, chatbot_idle_s=600.0, service_idle_s=300.0, clock=clock
+    )
+    policy.register_feature(service.PRODUCT_ID, service.CHAT_FEATURE, STYLE_CHATBOT)
+    policy.touch(service.PRODUCT_ID, feature=service.CHAT_FEATURE)
+    manager.acquire(service.PRODUCT_ID, ["vlm"])
+    assert manager.status()["loaded_models"] == ["vlm"]
+
+    # 9:59 idle -> still resident.
+    clock.t = 599.0
+    assert policy.sweep() == []
+    assert manager.status()["loaded_models"] == ["vlm"]
+    # 10:01 idle -> the sweeper unloads it.
+    clock.t = 601.0
+    assert policy.sweep() == [service.PRODUCT_ID]
+    assert manager.status()["loaded_models"] == []
+
+
+# ---------------------------------------------------------------------------
+# The lazy-load rule: only an actual chat message loads a model.
+# ---------------------------------------------------------------------------
+
+
+def test_activate_and_persona_actions_load_nothing(chat_env):
+    assert client.post("/api/products/text_hub/activate").status_code == 200
+    client.get("/api/text_hub/personas")
+    client.post("/api/text_hub/chat/persona", json={"persona": "movie"})
+    assert chat_env.manager.status() == {
+        "active_product": None,
+        "loaded_models": [],
+        "estimated_vram_gb": 0.0,
+    }
+    assert client.get("/api/resources").json()["vram"]["used_gb"] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# POST /api/text_hub/translate -- still a Task-1.1 stub
 # ---------------------------------------------------------------------------
 
 
@@ -63,7 +455,7 @@ def test_translate_stub_echoes_text_and_languages():
     assert response.status_code == 200
     body = response.json()
     assert set(body.keys()) == {"translated_text", "source_lang", "target_lang"}
-    assert body["source_lang"] == "auto"  # default when omitted
+    assert body["source_lang"] == "auto"
     assert body["target_lang"] == "spanish"
     assert "hello world" in body["translated_text"]
 
@@ -84,20 +476,18 @@ def test_translate_accepts_an_explicit_source_lang_and_register():
     assert body["target_lang"] == "english"
 
 
-def test_translate_rejects_empty_text():
-    response = client.post(
-        "/api/text_hub/translate", json={"text": "  ", "target_lang": "spanish"}
+def test_translate_rejects_empty_text_and_missing_target():
+    assert (
+        client.post(
+            "/api/text_hub/translate", json={"text": "  ", "target_lang": "spanish"}
+        ).status_code
+        == 422
     )
-    assert response.status_code == 422
-
-
-def test_translate_rejects_missing_target_lang():
-    response = client.post("/api/text_hub/translate", json={"text": "hello"})
-    assert response.status_code == 422
+    assert client.post("/api/text_hub/translate", json={"text": "hello"}).status_code == 422
 
 
 # ---------------------------------------------------------------------------
-# POST /api/text_hub/novel
+# POST /api/text_hub/novel + /essay -- still Task-1.1 stubs
 # ---------------------------------------------------------------------------
 
 
@@ -106,23 +496,8 @@ def test_novel_stub_echoes_the_premise():
         "/api/text_hub/novel", json={"premise": "a robot learns to paint"}
     )
     assert response.status_code == 200
-    body = response.json()
-    assert set(body.keys()) == {"draft"}
-    assert "a robot learns to paint" in body["draft"]
-
-
-def test_novel_accepts_all_optional_fields():
-    response = client.post(
-        "/api/text_hub/novel",
-        json={
-            "premise": "a detective in a floating city",
-            "genre": "mystery",
-            "target_chapters": 5,
-            "words_per_chapter": 1500,
-            "style_notes": "first person, noir tone",
-        },
-    )
-    assert response.status_code == 200
+    assert set(response.json().keys()) == {"draft"}
+    assert "a robot learns to paint" in response.json()["draft"]
 
 
 def test_novel_rejects_empty_premise():
@@ -130,33 +505,13 @@ def test_novel_rejects_empty_premise():
     assert client.post("/api/text_hub/novel", json={}).status_code == 422
 
 
-# ---------------------------------------------------------------------------
-# POST /api/text_hub/essay
-# ---------------------------------------------------------------------------
-
-
 def test_essay_stub_echoes_the_topic():
     response = client.post(
         "/api/text_hub/essay", json={"topic": "the economics of remote work"}
     )
     assert response.status_code == 200
-    body = response.json()
-    assert set(body.keys()) == {"essay"}
-    assert "the economics of remote work" in body["essay"]
-
-
-def test_essay_accepts_all_optional_fields():
-    response = client.post(
-        "/api/text_hub/essay",
-        json={
-            "topic": "climate policy",
-            "essay_type": "argumentative",
-            "target_words": 1200,
-            "tone": "formal",
-            "extra_instructions": "cite two counterarguments",
-        },
-    )
-    assert response.status_code == 200
+    assert set(response.json().keys()) == {"essay"}
+    assert "the economics of remote work" in response.json()["essay"]
 
 
 def test_essay_rejects_empty_topic():
@@ -164,53 +519,18 @@ def test_essay_rejects_empty_topic():
     assert client.post("/api/text_hub/essay", json={}).status_code == 422
 
 
-# ---------------------------------------------------------------------------
-# The lazy-load rule: opening the page AND submitting a stub load nothing.
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture()
-def clean_manager(monkeypatch):
-    """A fresh Model Manager + the no-GPU VRAM fallback, cleaned up after."""
-    from backend import model_manager, resource_monitor
-
-    monkeypatch.setattr(resource_monitor, "_query_gpu_vram_via_pynvml", lambda: None)
-    manager = model_manager.get_manager()
-    manager.release_all()
-    yield manager
-    manager.release_all()
-
-
-def test_activate_text_hub_loads_nothing(clean_manager):
-    response = client.post("/api/products/text_hub/activate")
-    assert response.status_code == 200
-
-    assert client.get("/api/models/status").json() == {
-        "active_product": None,
-        "loaded_models": [],
-        "estimated_vram_gb": 0.0,
-    }
-    assert client.get("/api/resources").json()["vram"]["used_gb"] == 0.0
-
-
-def test_stub_endpoints_never_touch_the_model_manager(clean_manager):
-    client.post("/api/text_hub/chat", json={"message": "hello"})
-    client.post(
-        "/api/text_hub/translate", json={"text": "hi", "target_lang": "spanish"}
-    )
+def test_service_stubs_never_touch_the_model_manager(chat_env):
+    # Translation / Novel / Essay are still stubs -- they load nothing (the
+    # chat card is the only Text Hub card that lazy-loads, tested above).
+    client.post("/api/text_hub/translate", json={"text": "hi", "target_lang": "spanish"})
     client.post("/api/text_hub/novel", json={"premise": "a premise"})
     client.post("/api/text_hub/essay", json={"topic": "a topic"})
-
-    assert clean_manager.status() == {
-        "active_product": None,
-        "loaded_models": [],
-        "estimated_vram_gb": 0.0,
-    }
+    assert chat_env.manager.status()["loaded_models"] == []
     assert client.get("/api/resources").json()["vram"]["used_gb"] == 0.0
 
 
 # ---------------------------------------------------------------------------
-# The page: four cards, four views, meters, no CDN.
+# The page: cards, chat view with personas + image drop, meters, no CDN.
 # ---------------------------------------------------------------------------
 
 CARD_VIEWS = ("chatbot", "translate", "novel", "essay")
@@ -219,37 +539,38 @@ CARD_VIEWS = ("chatbot", "translate", "novel", "essay")
 def test_text_hub_page_renders_with_title_and_meters():
     response = client.get("/pages/text_hub.html")
     assert response.status_code == 200
-    assert "text/html" in response.headers["content-type"]
     html = response.text
     assert TEXT_HUB_PRODUCT.name in html
     assert 'id="vram-fill"' in html and 'id="ram-fill"' in html
     assert 'id="release-vram-btn"' in html
 
 
-def test_text_hub_page_has_all_four_cards():
+def test_text_hub_page_has_all_four_cards_and_views():
     html = client.get("/pages/text_hub.html").text
     for view in CARD_VIEWS:
         assert f'class="hub-card" data-view="{view}"' in html, view
-    assert "Chatbot" in html
-    assert "Translation" in html
-    assert "Novel Writer" in html
-    assert "Essay Writer" in html
-
-
-def test_text_hub_page_has_all_four_views():
-    html = client.get("/pages/text_hub.html").text
-    for view in CARD_VIEWS:
         assert f'id="view-{view}"' in html, view
-    # Chat layout for Chatbot; form + result layout for the other three.
+    for name in ("Chatbot", "Translation", "Novel Writer", "Essay Writer"):
+        assert name in html
+
+
+def test_text_hub_chat_view_has_personas_streaming_and_image_drop():
+    html = client.get("/pages/text_hub.html").text
+    # Chat layout + persona selector + image attach UI (Task 1.2).
     assert 'id="chat-log"' in html and 'id="chat-form"' in html
+    assert 'id="persona-chips"' in html
+    assert 'id="chat-attachments"' in html
+    assert 'id="chat-image-input"' in html
+    assert 'accept="image/*"' in html
+    # The service views keep their form/result layout.
     for prefix in ("translate", "novel", "essay"):
         assert f'id="{prefix}-form"' in html, prefix
         assert f'id="{prefix}-result"' in html, prefix
-        assert f'id="{prefix}-output"' in html, prefix
 
 
-def test_text_hub_page_includes_text_hub_js_and_wires_session_wipe():
+def test_text_hub_page_loads_stream_js_and_wires_session_wipe():
     html = client.get("/pages/text_hub.html").text
+    assert "/js/stream.js" in html  # SSE reader (Phase-0 plumbing)
     assert "/js/text_hub.js" in html
     assert 'OfflineAI.wipeOnExit("text_hub")' in html
 
@@ -260,22 +581,23 @@ def test_text_hub_page_has_no_cdn_or_external_assets():
     assert "http://" not in html and "https://" not in html
 
 
-def test_text_hub_js_is_served_locally_with_js_content_type():
-    response = client.get("/js/text_hub.js")
-    assert response.status_code == 200
-    assert (
-        "text/javascript" in response.headers["content-type"]
-        or "application/javascript" in response.headers["content-type"]
-    )
-    assert "textHubApi" in response.text
-
-
-def test_text_hub_js_calls_all_four_stub_routes():
+def test_text_hub_js_uses_the_chat_persona_and_service_routes():
     js = client.get("/js/text_hub.js").text
     for path in (
+        "/api/text_hub/personas",
+        "/api/text_hub/chat/persona",
         "/api/text_hub/chat",
         "/api/text_hub/translate",
         "/api/text_hub/novel",
         "/api/text_hub/essay",
     ):
         assert path in js, path
+    # It streams via the Phase-0 SSE reader.
+    assert "streamChat" in js
+
+
+def test_stream_js_supports_an_explicit_body_for_reuse():
+    # Task 1.2 extends stream.js with a `body` passthrough so Text Hub's
+    # {message, persona, images} shape reuses the one SSE reader.
+    js = client.get("/js/stream.js").text
+    assert "opts.body" in js

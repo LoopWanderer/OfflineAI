@@ -787,6 +787,147 @@ a {
   height: 360px;
 }
 
+/* A highlighted drop target while an image is dragged over the chat log. */
+.chat-log-dragover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* Persona selector chips (Task 1.2) -- one selectable at a time; none = general. */
+.persona-selector {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+
+.persona-selector-label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding-top: 6px;
+}
+
+.persona-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: 1;
+}
+
+.persona-chip {
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 5px 13px;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.persona-chip:hover,
+.persona-chip:focus-visible {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.persona-chip.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* The "session cleared" affordance -- a centred system line, not a bubble. */
+.chat-system {
+  align-self: center;
+  max-width: 90%;
+  text-align: center;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  background: var(--bg-tile);
+  border: 1px dashed var(--border);
+  border-radius: 999px;
+  padding: 5px 14px;
+  margin: 2px 0;
+}
+
+/* Queued image attachments (thumbnails) shown above the input before send. */
+.chat-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.chat-attachment {
+  position: relative;
+  display: inline-block;
+}
+
+.chat-attachment img {
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  display: block;
+}
+
+.chat-attachment-remove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: none;
+  background: #e04c4c;
+  color: #fff;
+  font-size: 0.75rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+}
+
+/* Image thumbnails shown inside a sent user bubble. */
+.bubble-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.bubble-images img {
+  max-width: 140px;
+  max-height: 140px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  display: block;
+}
+
+/* The attach-image (paperclip) button inside the chat form. */
+.chat-attach-btn {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 1.1rem;
+  cursor: pointer;
+  user-select: none;
+}
+
+.chat-attach-btn:hover {
+  border-color: var(--accent);
+}
+
 /* Service-style views (Translation / Novel / Essay): form + result. */
 
 .hub-form {
