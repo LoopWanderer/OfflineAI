@@ -112,6 +112,15 @@ class ImageJob:
             if phase:
                 self.phase = phase
 
+    def set_meta(self, **updates: Any) -> None:
+        """Thread-safe merge into `meta`. The background worker and the poll
+        handler (`to_public`, which does `dict(self.meta)`) touch `meta` from
+        different threads, so every write must hold `_lock` -- a raw
+        `job.meta[k] = v` can race a poll's dict copy ("dictionary changed size
+        during iteration" -> a 500 mid-poll)."""
+        with self._lock:
+            self.meta.update(updates)
+
     def complete(self, images: List[ImageResult], *, phase: str = "") -> None:
         with self._lock:
             self.status = STATUS_COMPLETE

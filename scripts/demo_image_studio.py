@@ -12,26 +12,25 @@ pane would render:
 
 1. confirms opening the product + listing the LoRA picker loads nothing --
    the VRAM meter (Model Manager estimate) stays at 0;
-2. submits one job per mode (all five sub-tools of Edit, both Custom-
-   Subject actions, both Face-Swap actions), polls `GET
-   /api/image_studio/job/{id}` to completion, and prints the resulting
-   placeholder image size / training summary;
-3. exercises input validation (empty prompt, missing images, out-of-range
+2. **Generate is REAL (Task 2.3):** t2i / i2i / reference-guided each lazy-load
+   the fp8 Flux base through the Model Manager and run a real ComfyUI recipe --
+   the VRAM meter RISES to the fp8 footprint on submit and stays warm across
+   iterative generation; then the fp8 -> Q5_K_S OOM fallback is forced by
+   raising the resolution; then leaving the product unloads it (service policy);
+3. submits one job per STILL-STUB mode (all five sub-tools of Edit, both
+   Custom-Subject actions, both Face-Swap actions) -- these load nothing;
+4. exercises input validation (empty prompt, missing images, out-of-range
    values that clamp rather than error);
-4. confirms the Model Manager / VRAM meter is STILL at baseline after every
-   single submission above -- the sandbox-tier "VRAM flat until submit"
-   holds in the strongest form here, because this stub never wires a
-   Model-Manager acquire() at all (that lands with each mode's real recipe,
-   Tasks 2.3-2.9);
-5. wipes the session (the exit-wipe hook) and confirms a job from step 2 is
-   gone.
+5. confirms the Model Manager / VRAM meter is back at baseline after the stub
+   modes (Generate's base was unloaded on leaving the product in step 2);
+6. wipes the session (the exit-wipe hook) and confirms a job is gone.
 
 This runs against the real FastAPI app via `TestClient` (no separate server
 process, no network). In the sandbox (`EXECUTION_MODE="mock"`) every image
 is a Pillow-rendered placeholder PNG labelled with the mode + injected
-params; only the routing, job/progress plumbing, and the lazy-load
-guarantee are being demonstrated here -- the real Flux/ComfyUI renders land
-in Tasks 2.3-2.9.
+params; the routing, job/progress plumbing, the Model-Manager lazy-load +
+service-policy unload, and the OOM->fallback path are all real. The real
+Flux/ComfyUI renders land on the GPU machine (Phase 8).
 """
 
 from __future__ import annotations
@@ -71,6 +70,14 @@ def print_models_status(client: TestClient, label: str) -> None:
         "estimated_vram_gb": 0.0,
     }, "the lazy-load rule was violated -- something got loaded"
     assert vram["used_gb"] == 0.0
+
+
+def print_models_loaded(client: TestClient, label: str, expected_keys: list) -> None:
+    status = client.get("/api/models/status").json()
+    vram = client.get("/api/resources").json()["vram"]
+    print(f"  {label}: models/status={status}  vram.used_gb={vram['used_gb']}")
+    assert status["loaded_models"] == expected_keys, (label, status)
+    assert 0 < status["estimated_vram_gb"] < 16, (label, status)
 
 
 def submit_and_wait(client: TestClient, path: str, payload: dict, label: str) -> dict:
@@ -117,16 +124,33 @@ def main() -> int:
         print(f"  {loras} (empty until Task 2.7 trains one)")
         print_models_status(client, "after listing LoRAs (still nothing loaded)")
 
-        rule("3. Generate -- t2i / i2i / reference-guided")
+        rule("3. Generate (REAL, Task 2.3) -- t2i / i2i / reference-guided")
+        print("  Generate now loads the fp8 Flux base through the Model Manager")
+        print("  and runs a real ComfyUI workflow recipe (VRAM rises on submit).")
         submit_and_wait(client, "/api/image_studio/generate", {
             "prompt": "a red fox in a snowy forest", "width": 768, "height": 512,
         }, "generate (t2i)")
         submit_and_wait(client, "/api/image_studio/generate", {
-            "mode": "i2i", "prompt": "make it wintery", "images": [png_data_url()],
+            "mode": "i2i", "prompt": "make it wintery", "images": [png_data_url()], "denoise": 0.5,
         }, "generate (i2i)")
         submit_and_wait(client, "/api/image_studio/generate", {
-            "mode": "reference", "prompt": "in this exact style", "images": [png_data_url(colour="blue")],
-        }, "generate (reference)")
+            "mode": "reference", "prompt": "in this exact style",
+            "images": [png_data_url(colour="blue")], "control": "depth",
+        }, "generate (reference + ControlNet depth)")
+        print_models_loaded(client, "after 3 generations (fp8 base warm)", ["image_primary"])
+
+        rule("3b. fp8 -> Q5_K_S OOM fallback (force it by RAISING the resolution)")
+        fb = submit_and_wait(client, "/api/image_studio/generate", {
+            "mode": "reference", "prompt": "a portrait in this style",
+            "images": [png_data_url()], "width": 1536, "height": 1536, "control": "depth",
+        }, "generate (reference @1536 -> OOM)")
+        assert fb["meta"]["variant"] == "fallback" and fb["meta"]["base"] == "Q5_K_S", fb["meta"]
+        print(f"  downgraded={fb['meta']['downgraded']}, base now Q5_K_S (image_control)")
+        print_models_loaded(client, "after the downgrade (Q5_K_S, fp8 freed first)", ["image_control"])
+
+        rule("3c. Leaving the product unloads the base (service policy)")
+        client.post("/api/session/wipe", json={"product_id": "image_studio"})
+        print_models_status(client, "after leaving Image Studio (VRAM back to baseline)")
 
         rule("4. Edit -- inpaint/outpaint, background, upscale, face restore")
         submit_and_wait(client, "/api/image_studio/inpaint", {
@@ -201,10 +225,11 @@ def main() -> int:
         print(f"  after wipe:  GET job -> {after.status_code}")
         assert after.status_code == 404
 
-    rule("DONE -- all five active modes, VRAM flat throughout, exit-wipe verified")
+    rule("DONE -- Generate real (fp8 + Q5_K_S fallback), stubs flat, exit-wipe OK")
     print(
-        "  page-open lazy-load rule, every mode endpoint, input validation, and "
-        "the exit-wipe hook: OK"
+        "  page-open lazy-load rule, Generate's real Model-Manager load + "
+        "OOM fallback + service-policy unload, every stub mode endpoint, input "
+        "validation, and the exit-wipe hook: OK"
     )
     return 0
 

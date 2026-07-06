@@ -1291,6 +1291,104 @@ IMAGE_STUDIO_STUB_TRAIN_EPOCHS: int = int(
 
 
 # ---------------------------------------------------------------------------
+# 15b. Image Studio — Generate (Task 2.3: T2I / img2img / reference-guided)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §4.2 "Generate", §4.2b (Text-to-image / Image-to-image
+# / Reference-guided gen rows) and §4.3's VRAM note. Consumed by
+# `backend/products/image_studio/service.py`'s `generate` endpoint, which — for
+# THIS mode only (Task 2.3) — replaces the Task-2.2 placeholder job with a real
+# ComfyUI workflow submission through the Model Manager (service policy) and
+# `backend/comfy_driver.py`.
+#
+# The "One Model & Format Rule" mapping: T2I, img2img, and reference-guided all
+# run on the **fp8** base (`image_primary`); reference-guided at 1024px sits at
+# the fp8 edge, so on a CUDA OOM the driver retries once with the **GGUF
+# Q5_K_S** variant (`image_control`) of the same recipe and logs the downgrade
+# (§4.3). The MODEL_TABLE keys the Model Manager loads:
+IMAGE_STUDIO_GEN_PRIMARY_KEY: str = "image_primary"    # Flux.1-dev fp8 (~11GB)
+IMAGE_STUDIO_GEN_FALLBACK_KEY: str = "image_control"   # Flux.1-dev GGUF Q5_K_S
+
+# Sensible defaults per Flux.1-dev norms (guidance-distilled: cfg=1.0, low
+# guidance, ~20-30 steps). Every value env-overridable for Phase-8 tuning.
+IMAGE_STUDIO_GEN_DEFAULT_WIDTH: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_GEN_DEFAULT_WIDTH", 1024)
+)
+IMAGE_STUDIO_GEN_DEFAULT_HEIGHT: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_GEN_DEFAULT_HEIGHT", 1024)
+)
+IMAGE_STUDIO_GEN_DEFAULT_STEPS: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_GEN_DEFAULT_STEPS", 25)
+)
+IMAGE_STUDIO_GEN_DEFAULT_GUIDANCE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_GEN_DEFAULT_GUIDANCE", 3.5)
+)
+# img2img denoise strength: how much the input image is re-imagined
+# (0 = identity, 1 = ignore the input). 0.6 keeps structure while restyling.
+IMAGE_STUDIO_GEN_DEFAULT_I2I_DENOISE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_GEN_DEFAULT_I2I_DENOISE", 0.6)
+)
+# Reference-guided defaults: IP-Adapter content/style weight + ControlNet
+# structure strength (the design doc's reference row: IP-Adapter + optional
+# ControlNet Union Pro 2.0 in depth/canny/pose mode).
+IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT", 0.85)
+)
+IMAGE_STUDIO_GEN_DEFAULT_CONTROL_STRENGTH: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_GEN_DEFAULT_CONTROL_STRENGTH", 0.55)
+)
+
+# Resolution / step clamps. Max edge is 2048 (not 1024/1536) precisely so the
+# OOM-fallback path can be forced by RAISING the resolution above the fp8 edge
+# (the Task-2.3 "Done when": "force it by raising resolution").
+IMAGE_STUDIO_GEN_MIN_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_GEN_MIN_EDGE", 256)
+)
+IMAGE_STUDIO_GEN_MAX_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_GEN_MAX_EDGE", 2048)
+)
+IMAGE_STUDIO_GEN_MIN_STEPS: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_GEN_MIN_STEPS", 1)
+)
+IMAGE_STUDIO_GEN_MAX_STEPS: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_GEN_MAX_STEPS", 60)
+)
+IMAGE_STUDIO_GEN_MAX_GUIDANCE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_GEN_MAX_GUIDANCE", 20.0)
+)
+
+# Aspect-ratio presets the frontend offers (label -> WxH). Flux-friendly ~1MP
+# resolutions on multiples of 16. The service accepts any WxH within the edge
+# clamps; these are just the one-click UI choices.
+IMAGE_STUDIO_GEN_ASPECT_PRESETS: tuple[tuple[str, int, int], ...] = (
+    ("Square (1:1)", 1024, 1024),
+    ("Portrait (2:3)", 832, 1216),
+    ("Landscape (3:2)", 1216, 832),
+    ("Wide (16:9)", 1344, 768),
+    ("Tall (9:16)", 768, 1344),
+)
+
+# Reference-guided ControlNet modes -> (SetUnionControlNetType `type`,
+# controlnet_aux `AIO_Preprocessor` preprocessor). "none" means IP-Adapter only
+# (the service injects ControlNet strength 0 and skips the structure pass).
+# Blind-authored node/preprocessor names (reconciled in Phase 8, §5).
+IMAGE_STUDIO_GEN_CONTROL_MODES: dict[str, tuple[str, str]] = {
+    "depth": ("depth", "DepthAnythingV2Preprocessor"),
+    "canny": ("canny", "CannyEdgePreprocessor"),
+    "pose": ("openpose", "OpenposePreprocessor"),
+}
+
+# Sandbox-only: the resolution at/above which the MOCK ComfyUI forces a CUDA
+# OOM on the fp8 primary so the documented fp8->Q5_K_S fallback is EXERCISED in
+# the sandbox (real hardware OOMs on genuine VRAM pressure — this is the mock
+# stand-in for "reference-guided at 1024px sits at the fp8 edge", forced by
+# raising the resolution). Set to 0 to disable the forced-OOM behaviour.
+# Ignored entirely once component_mode('comfy') == 'real'. Read dynamically.
+IMAGE_STUDIO_GEN_FP8_OOM_EDGE_PX: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_GEN_FP8_OOM_EDGE_PX", 1536)
+)
+
+
+# ---------------------------------------------------------------------------
 # 12. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved

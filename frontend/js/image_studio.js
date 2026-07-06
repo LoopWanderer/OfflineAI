@@ -27,8 +27,11 @@
  * and unload" -- the lazy-load rule): clicking a mode button only toggles
  * which `.studio-view` is visible, and clicking a sub-mode pill only toggles
  * which `[data-show-for]` fields are visible -- neither fetches anything.
- * Only a form's Submit does, and even then this Task-2.2 stub never touches
- * the Model Manager (that lands with each mode's real recipe, Tasks 2.3-2.9).
+ * Only a form's Submit loads a model. Generate is REAL as of Task 2.3: its
+ * Submit lazy-loads the Flux fp8 base through the Model Manager and runs a
+ * ComfyUI workflow recipe (with the fp8->Q5_K_S OOM fallback). The other modes
+ * are still Task-2.2 stubs that touch no Model Manager (Tasks 2.4-2.9 wire
+ * their real recipes the same way).
  *
  * Plain JS, no framework, no build step, no CDN.
  */
@@ -494,6 +497,9 @@
     const stepsValue = document.getElementById("generate-steps-value");
     const guidanceInput = document.getElementById("generate-guidance");
     const guidanceValue = document.getElementById("generate-guidance-value");
+    const denoiseInput = document.getElementById("generate-denoise");
+    const denoiseValue = document.getElementById("generate-denoise-value");
+    const controlSelect = document.getElementById("generate-control");
     const pills = document.getElementById("generate-submode-pills");
 
     stepsInput.addEventListener("input", () => {
@@ -501,6 +507,9 @@
     });
     guidanceInput.addEventListener("input", () => {
       guidanceValue.textContent = guidanceInput.value;
+    });
+    denoiseInput.addEventListener("input", () => {
+      denoiseValue.textContent = denoiseInput.value;
     });
 
     form.addEventListener("submit", async (event) => {
@@ -537,6 +546,10 @@
           guidance: Number(guidanceInput.value),
           seed: numberOrNull(document.getElementById("generate-seed").value),
           batch: Number(document.getElementById("generate-batch").value),
+          // img2img denoise strength (backend ignores it for t2i/reference);
+          // reference structure control mode (backend forces "none" otherwise).
+          denoise: Number(denoiseInput.value),
+          control: controlSelect.value,
         });
         pollJob(
           "generate",
