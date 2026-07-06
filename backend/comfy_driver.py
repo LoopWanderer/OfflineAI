@@ -865,7 +865,7 @@ class ComfyClient:
             node_errors = body.get("node_errors") or {}
             raise ComfyPromptRejectedError(
                 f"ComfyUI rejected the workflow (HTTP {resp.status_code}): "
-                f"{body.get('error') or resp.text[:400]}"
+                f"{_format_prompt_error(body.get('error')) or resp.text[:400]}"
                 + (f"; node_errors={_format_node_errors(node_errors)}" if node_errors else ""),
                 node_errors=node_errors,
             )
@@ -1116,7 +1116,18 @@ class ComfyClient:
         errors."""
         timeout = timeout_s if timeout_s is not None else self._exec_timeout
         save_path = Path(save_dir) if save_dir is not None else None
-        ws = self._open_ws()
+        # The WS is opened before any HTTP call, so a down engine surfaces
+        # here first -- convert the raw socket/handshake failure to the typed
+        # ComfyNotRunningError (a ComfyError) the rest of the API promises, so
+        # run_workflow's handler marks the job failed instead of leaking a
+        # bare ConnectionRefusedError. A ComfyError from _open_ws (e.g. the
+        # websocket-client package missing) is re-raised unchanged.
+        try:
+            ws = self._open_ws()
+        except ComfyError:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- connect refused / handshake failed
+            raise self._not_running(exc) from exc
         try:
             prompt_id = self.submit_prompt(workflow)
             outputs = self._track(ws, prompt_id, on_event, timeout)
@@ -1183,6 +1194,17 @@ class ComfyClient:
                 return resp.json()
         except httpx.ConnectError as exc:
             raise self._not_running(exc) from exc
+
+
+def _format_prompt_error(error: Any) -> str:
+    """Render ComfyUI's `/prompt` 400 `error` field readably. Real ComfyUI
+    returns a dict (`{type, message, details, ...}`); older/edge cases return
+    a plain string. Prefer the human message over the raw dict repr."""
+    if isinstance(error, dict):
+        message = error.get("message") or error.get("type") or ""
+        details = error.get("details")
+        return f"{message}{f' ({details})' if details else ''}".strip()
+    return str(error) if error else ""
 
 
 def _format_node_errors(node_errors: dict) -> str:
@@ -1823,28 +1845,29 @@ def run_workflow(
     OOM is `ComfyOutOfMemoryError` (use `run_workflow_with_fallback`).
     """
     active_client = client if client is not None else get_client()
-    wf, name = _load_workflow_arg(workflow, workflow_name)
-
-    if input_images:
-        for selector, local_path in input_images.items():
-            uploaded = upload_image(local_path, client=active_client)
-            params = _append_injection(params, selector, {"image": uploaded.name})
-
-    wf = inject_params(wf, params)
-    validate_workflow(wf, strict_models=strict_models)
-
-    save_target = Path(save_dir) if save_dir is not None else _default_results_dir()
 
     def handle(event: ProgressEvent) -> None:
         _apply_event_to_job(job, event)
         if on_progress is not None:
             on_progress(event)
 
+    # The ENTIRE body is guarded so a `ComfyError` from ANY stage -- the
+    # pre-flight upload / inject / validate as well as execution -- marks the
+    # pollable job failed. Otherwise a bad selector or an unknown model file
+    # would leave the job stuck at PENDING and the frontend poll would hang.
     if job is not None:
         job.mark_running()
-    log.info("running ComfyUI workflow '%s' (%d node(s), client=%s)",
-             name, len(wf), type(active_client).__name__)
     try:
+        wf, name = _load_workflow_arg(workflow, workflow_name)
+        if input_images:
+            for selector, local_path in input_images.items():
+                uploaded = upload_image(local_path, client=active_client)
+                params = _append_injection(params, selector, {"image": uploaded.name})
+        wf = inject_params(wf, params)
+        validate_workflow(wf, strict_models=strict_models)
+        save_target = Path(save_dir) if save_dir is not None else _default_results_dir()
+        log.info("running ComfyUI workflow '%s' (%d node(s), client=%s)",
+                 name, len(wf), type(active_client).__name__)
         images = active_client.execute_workflow(
             wf,
             workflow_name=name,
@@ -1855,7 +1878,7 @@ def run_workflow(
     except ComfyError as exc:
         if job is not None:
             job.fail(str(exc), error_type=type(exc).__name__)
-        log.warning("ComfyUI workflow '%s' failed: %s: %s", name, type(exc).__name__, exc)
+        log.warning("ComfyUI workflow failed: %s: %s", type(exc).__name__, exc)
         raise
     if job is not None:
         job.complete(images)
