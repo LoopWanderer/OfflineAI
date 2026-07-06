@@ -24,6 +24,13 @@ psutil
 httpx                   # async client for llama-server's OpenAI-compatible API + /health polling
 pillow                  # memory guard: image downscaling before every VLM request
 
+# --- Image/video engine: ComfyUI in API mode (Task 2.1) ----------------
+# ComfyUI runs as its own portable subprocess; the driver talks to it over
+# HTTP (httpx, above) + a WebSocket for live execution progress. Only the
+# REAL path imports this (the sandbox mock needs neither ComfyUI nor a WS),
+# so it is import-lazy in backend/comfy_driver.py.
+websocket-client        # ComfyUI /ws progress tracking (run_workflow)
+
 # --- Shared Knowledge Base (Task 0.9 / 0.10) ---------------------------
 faiss-cpu               # on-disk vector index (runs for real in the sandbox)
 numpy                   # embedding arrays for FAISS (also a faiss-cpu dep)

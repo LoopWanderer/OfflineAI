@@ -33,6 +33,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from backend import (
+    comfy_driver,
     config,
     idle_policy,
     model_manager,
@@ -66,6 +67,10 @@ async def lifespan(app: FastAPI):
         app.state.idle_sweeper.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await app.state.idle_sweeper
+        # Task 2.1: full-stop the ComfyUI portable subprocess on shutdown
+        # (release_all only frees its VRAM and keeps it warm; a clean exit
+        # must kill the process). A no-op in mock mode / when never started.
+        comfy_driver.shutdown()
         kb_lifecycle.on_shutdown()
 
 
@@ -395,6 +400,18 @@ app.include_router(kb_service.router)
 # one stub's body with real logic without changing this router's mount point.
 
 app.include_router(text_hub_service.router)
+
+
+# ---------------------------------------------------------------------------
+# ComfyUI driver -- image/video job progress poll (Task 2.1)
+# ---------------------------------------------------------------------------
+# The shared image/video engine's async progress surface: GET
+# /api/comfy/job/{id} (and /api/comfy/jobs) report a running workflow's live
+# progress (backend/comfy_driver.py). Phase-2 Image Studio endpoints (Task
+# 2.3+) submit jobs via comfy_driver.submit_workflow_job() and the frontend
+# polls these routes for the progress bar.
+
+app.include_router(comfy_driver.router)
 
 
 # ---------------------------------------------------------------------------

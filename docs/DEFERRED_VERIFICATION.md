@@ -80,6 +80,12 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-068 | 1.7 | The entire Phase-1 verify + a manual whole-Text-Hub round-trip run with the network **PHYSICALLY DISCONNECTED** and make ZERO outbound network requests (the sandbox cannot prove absence-of-network; it only sets the offline switches — mirrors DV-037) | With the Ethernet cable OUT and Wi-Fi OFF, run `python scripts\verify_phase1.py` AND open Text Hub in the browser and use all four cards; optionally watch a host firewall / `netstat -b` / Resource Monitor for outbound connection attempts from `python.exe`/`llama-server.exe` | Every checklist item passes with no network; no outbound connection attempts appear; no operation hangs waiting on a fetch | ⬜ pending |
 | DV-069 | 1.7 | REAL peak VRAM stays < 16GB across a FULL `verify_phase1.py` real run (chat across all 14 personas + translate + essay + novel + KB grounding, none co-resident with anything heavier) and returns to baseline after Release VRAM (the sandbox meter is the Model-Manager estimate only — leans on DV-012/DV-023/DV-038 but observed across the whole Phase-1 verify) | Watch `nvidia-smi -l 1` (or the dashboard VRAM bar) through an entire `python scripts\verify_phase1.py` real run | Peak VRAM < 16GB at every point; after the Release-VRAM check the bar returns to the pre-load baseline; no CUDA OOM in `engines\llama_cpp\llama-server.log` | ⬜ pending |
 | DV-070 | 1.7 | The browser-observed items `verify_phase1.py` cannot automate all hold on the real machine: each persona chip visibly renders + steers the real VLM in character, the reply visibly types out token-by-token, the "session cleared" banner shows on a persona switch, the essay/novel per-section/chapter progress bars advance live, the download buttons work, and the in-page Release VRAM button drops the bar (the API-level checks pass in the sandbox; the visual UX needs a human at the production machine) | Follow `docs/VERIFY_PHASE1.md` §2-§9 by hand in the browser on the production machine (cable out) | The chatbot reply visibly types out; each of the 14 persona chips is selectable and re-frames the next answer in character; the "session cleared" affordance shows on switch; the essay/novel progress bars advance per section/chapter; the download-as-.md/.txt buttons work; clicking Release VRAM visibly drops the VRAM bar to baseline | ⬜ pending |
+| DV-071 | 2.1 | The shipped ComfyUI portable starts headless via the Model Manager and stops cleanly on the real machine: `acquire('image_studio', ['image_primary'])` spawns `engines\comfyui\python_embeded\python.exe -s ComfyUI\main.py --listen 127.0.0.1 --port 8188 --disable-auto-launch ...`, reaches `/system_stats`, and `comfy_driver.shutdown()` (app exit) kills it (the sandbox drives ComfyUIManager start/stop against injected fake processes/health checks — the real launch flags + readiness are blind-authored per §5) | On the dev GPU machine: `set OFFLINE_AI_EXECUTION_MODE=real` (or flip `COMPONENT_MODE["comfy"]`), then `python scripts\test_comfy_driver.py` — paste the full output; also confirm `engines\comfyui\comfyui.log` shows the server ready and Task Manager shows the process gone after the run | ComfyUI reaches readiness within the timeout (`/system_stats` 200); the acceptance script's acquire prints the started engine; the process is gone from Task Manager after `release_all()` + shutdown; no console errors; reconcile any launch-flag mismatch (§5) | ⬜ pending |
+| DV-072 | 2.1 | A workflow round-trips through the REAL ComfyUI HTTP+WebSocket API with live progress events and a fetched result image (the sandbox proves submit→progress→executed→fetch against an httpx.MockTransport + a fake WebSocket; only the real engine proves the wire protocol matches this ComfyUI build) | In real mode `python scripts\test_comfy_driver.py` runs the bundled `trivial.json` (EmptyImage→SaveImage, no weights, so it runs without Flux); read the printed progress lines + result path, and open the PNG under `engines\comfyui\ComfyUI\output\` | The `/prompt` submit returns a `prompt_id`, the WebSocket streams `execution_start`/`progress`/`executing`/`executed` events (progress advances 0→100%), and `/view` returns a real saved PNG at the printed path; no `node_errors` | ⬜ pending |
+| DV-073 | 2.1 | ComfyUI's free-memory API drops REAL VRAM (the "release = POST /free" contract): after a WEIGHTED Flux workflow loads models, `release_all()`→ComfyUI `/free` (unload_models + soft cache clear) returns the VRAM bar toward baseline, visible on the meter (the sandbox meter is the Model-Manager estimate; `trivial.json` loads no weights, so real gigabytes need a real recipe — pair with the Task 2.3 generate recipe) | In real mode, run a real Flux recipe (Task 2.3 `generate_t2i.json`) so ComfyUI loads the fp8 base, watch `nvidia-smi -l 1` / the dashboard VRAM bar, then click Release VRAM (or `curl -X POST /api/vram/release`) and watch the bar | VRAM rises to the Flux footprint on the run, then drops toward baseline within seconds of `/free`; the server log shows `ComfyUI /free called`; the process stays alive (warm) — a full stop only happens on app shutdown | ⬜ pending |
+| DV-074 | 2.1 | A real node error surfaces as a readable typed `ComfyExecutionError` (not a bare 500): a workflow whose node raises during execution propagates ComfyUI's `execution_error` with the node id/type + exception message (the sandbox proves the WS `execution_error` → typed-exception mapping against a fake WebSocket; only real ComfyUI proves the message shape matches) | In real mode, submit a workflow with a deliberately bad input (e.g. a KSampler referencing a missing latent, or an out-of-range value) via the driver and read the raised exception | The driver raises `ComfyExecutionError` naming the offending node id + `node_type` and ComfyUI's exception message, surfaced to the caller as a clean error (no hung WebSocket, no unhandled 500) | ⬜ pending |
+| DV-075 | 2.1 | A real CUDA OOM surfaces as the typed `ComfyOutOfMemoryError` AND the documented fallback hook retries the lighter variant (the sandbox forces OOM via a sentinel node + `run_workflow_with_fallback` for real; only the GPU proves a genuine `torch.cuda.OutOfMemoryError` is classified as OOM by `_classify_execution_error`) | In real mode, force an OOM (e.g. reference-guided at 1024px on the fp8 edge, or raise resolution) and drive it through `run_workflow_with_fallback(primary_fp8, fallback_q5ks, ...)` (the Task 2.3 generate path) while watching the server log | ComfyUI's OOM `execution_error` (exception_type contains `OutOfMemory` / message "CUDA out of memory") raises `ComfyOutOfMemoryError`; the fallback hook logs the downgrade and the Q5_K_S variant completes; the final image is produced from the lighter recipe | ⬜ pending |
+| DV-076 | 2.1 | The required custom nodes install into the offline portable and load with ZERO network access: ComfyUI-GGUF (+ a MultiGPU/DisTorch T5→RAM offload node), controlnet_aux, x-flux-comfyui, MistoControlNet-Flux-dev, ReActor, PuLID-Flux (+ InsightFace AntelopeV2) — and ComfyUI-Manager is in offline mode (blind-authored install steps per `docs/COMFYUI_CUSTOM_NODES.md`, reconciled here) | On the production machine, network cable OUT: follow `docs/COMFYUI_CUSTOM_NODES.md` (custom_nodes copied in, deps installed into `python_embeded`, Manager `network_mode=offline`), start ComfyUI, and read `engines\comfyui\comfyui.log` | Every listed custom node loads without error and with no download attempt; `GET /object_info` lists their node classes (UnetLoaderGGUF, the DisTorch/MultiGPU loader, the controlnet_aux preprocessors, XLabs IP-Adapter/sampler, MistoLine, ReActor, PuLID-Flux); confirm/rename any model filename that differs from the manifest in `config.COMFY_AUX_MODEL_FILES` | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -1300,3 +1306,73 @@ the essay/novel live progress bars, the download buttons, and the in-page
 Release VRAM button (DV-070). The verification harness, every API-level
 check, and the checklist are all proven in the sandbox; only the real
 engines, the real gigabytes, and the physical cable-out run are deferred.
+
+## Task 2.1 — ComfyUI API driver
+
+Verified directly in the sandbox (mock mode, per
+`dev_phases/01_SANDBOX_WORKFLOW.md` §2 — the whole driver runs **for real**
+here except the ComfyUI process/HTTP/WebSocket touchpoints, which are mocked):
+`pytest tests/test_comfy_driver.py` (76 tests) covers all five pieces of
+`backend/comfy_driver.py`. **Workflow loading + injection** (pure Python):
+API-format load with the `{"prompt": …}` unwrap, the UI-graph export rejected
+with a pointer to *Save (API Format)*, missing-file / bad-JSON / missing-
+`class_type` errors; node addressing by id / `#id` / `title:` / `class:` /
+bare-then-title with ambiguity + not-found errors naming the available
+ids/titles; injection in list / `{selector: {field: value}}` / dotted /
+`field`+`value` forms, a deep-copy that never mutates the caller's workflow,
+and typo guards on unknown node/field. **Model-file manifest**: `MODEL_TABLE`
+base ∪ `config.COMFY_AUX_MODEL_FILES`, loader-node reference collection, and
+strict-in-mock validation that rejects an unknown filename (warns in real).
+**MockComfyClient** (the sandbox behavior mock): a full round-trip returning a
+valid Pillow placeholder PNG at the injected size + a sidecar, the ordered
+progress event stream (`start`→`progress`×N→`executed`→`complete`), batch-size
+honoured, injected params recorded, and the input-image upload+inject path.
+**Robust error surfacing + OOM fallback**: the sentinel/`COMFY_MOCK_FORCE_OOM`
+raise a typed `ComfyOutOfMemoryError` (a `ComfyExecutionError` subclass) with
+node id/type; a node-error sentinel raises a non-OOM `ComfyExecutionError`;
+`run_workflow_with_fallback` retries the lighter variant on OOM, fires the
+`on_downgrade` hook, and does NOT swallow non-OOM errors. **The REAL
+ComfyClient** is exercised against an `httpx.MockTransport` (submit `/prompt`
+with `node_errors`→`ComfyPromptRejectedError`, HTTP 400, connect-error→
+`ComfyNotRunningError`, `/view` bytes, `/free` posted + connect-error swallowed,
+`/upload/image`, `/system_stats`, ws→wss URL derivation) **and a fake
+WebSocket** (progress/executed/executing-null tracking, other-prompt-id
+filtering, OOM vs generic `execution_error` classification, a deadline
+`ComfyTimeoutError`, and a full submit→track→fetch→history-merge
+`execute_workflow`). **ComfyUIManager** (against injected fake processes /
+health checks / clocks — no ComfyUI binary): the pinned launch command
+(`--listen`/`--port`/`--disable-auto-launch`), `ComfyFilesMissingError` naming
+the missing portable files, readiness polling, process-exit-during-startup and
+startup-timeout→kill, graceful `stop()` + `BackendStopTimeout` on a wedged
+process, `kill()`, idempotent `start()`, lazy `load()`, and `free_memory()`
+delegating to the client. **Model Manager integration**: a `ModelManager` over
+a comfy MODEL_TABLE drives `ComfyUIManager` — `acquire` starts ComfyUI,
+`release_all` calls `/free` while keeping the process warm, a separate `stop()`
+kills it — plus the wiring assertions that `_default_comfy_backend()` resolves
+to `ComfyUIManager` in real mode and `MockComfyUIBackend` in mock, and
+`get_client()` returns the real client in real mode. **The poll router**
+(`GET /api/comfy/job/{id}` + `/api/comfy/jobs`) returns a completed job and
+404s a missing one. Full suite green (720/720).
+`python scripts/test_comfy_driver.py` is the runnable mock-mode acceptance
+demo (also the GPU smoke script): estimated VRAM 0.00 → 14.50GB on acquire, the
+bundled `trivial.json` round-tripping with a printed 0→100% progress stream and
+a saved placeholder PNG, the typed `ComfyOutOfMemoryError` + fallback to the
+lighter variant, and back to 0.00GB after `release_all()`.
+
+Deferred to Phase 8 (rows DV-071 … DV-076 above): everything needing the real
+`engines/comfyui/` portable, the real HTTP+WebSocket wire protocol of this
+ComfyUI build, and the 16GB card — the real headless start/stop via the Model
+Manager (DV-071, launch flags blind-authored per §5), a real workflow
+round-trip with live WebSocket progress + a fetched `/view` image (DV-072),
+ComfyUI `/free` dropping real VRAM after a weighted Flux recipe loads (DV-073,
+paired with Task 2.3), a real node error surfacing as a typed
+`ComfyExecutionError` (DV-074), a genuine CUDA OOM classified as
+`ComfyOutOfMemoryError` with the fallback retrying the Q5_K_S variant (DV-075),
+and the custom-node bundle (ComfyUI-GGUF + a MultiGPU/DisTorch T5→RAM offload
+node, controlnet_aux, x-flux-comfyui, MistoControlNet-Flux-dev, ReActor,
+PuLID-Flux) installing into the portable and loading offline with ComfyUI-
+Manager in offline mode (DV-076, `docs/COMFYUI_CUSTOM_NODES.md`). Every
+interface, the injection/validation/progress/fallback plumbing, the job-poll
+surface, and both the pytest suite and the acceptance script already exist —
+Phase 8 is a config flip plus the blind-authored-artifact reconciliation the
+workflow budgets for.
