@@ -233,6 +233,12 @@ _LOADER_FILENAME_FIELDS: Dict[str, Tuple[str, ...]] = {
     # class/widget names are a Phase-8 reconciliation row (docs/DEFERRED_*.md).
     "LoadRembgByBiRefNetModel": ("model",),
     "ReActorRestoreFace": ("model",),
+    # Try-on automatic mask/densepose prep (Task 2.6, tryon_mask.json). The
+    # CatVTON automasker bundles SCHP human-parsing + DensePose and names both
+    # model files on the node; it builds the agnostic clothing mask by cloth_type.
+    # Blind-authored class/widget names (docs/COMFYUI_CUSTOM_NODES.md / catvton-flux)
+    # -- reconciled in Phase 8 (docs/DEFERRED_VERIFICATION.md).
+    "CatVTONAutoMasker": ("densepose_ckpt", "schp_ckpt"),
     # ComfyUI-MultiGPU / GGUF-DisTorch loader variants (docs/COMFYUI_CUSTOM_NODES.md
     # row 1b) -- the device-override loaders that offload the T5 text encoder to
     # system RAM ("T5 always offloaded to system RAM", §4.3). Same filename

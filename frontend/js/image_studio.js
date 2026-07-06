@@ -95,6 +95,9 @@
     tryon(payload) {
       return postJSON("/api/image_studio/tryon", payload);
     },
+    tryonMask(payload) {
+      return postJSON("/api/image_studio/tryon/mask", payload);
+    },
     subjectTrain(payload) {
       return postJSON("/api/image_studio/subject/train", payload);
     },
@@ -402,7 +405,7 @@
         const useButton = document.createElement("button");
         useButton.type = "button";
         useButton.className = "studio-thumb-btn";
-        useButton.textContent = "Use as input";
+        useButton.textContent = opts.primaryLabel || "Use as input";
         useButton.addEventListener("click", () => {
           const slotId = typeof opts.primarySlot === "function" ? opts.primarySlot() : opts.primarySlot;
           if (slotId) {
@@ -887,7 +890,65 @@
   }
 
   // -------------------------------------------------------------------------
-  // Try-On -- person photo + garment photo.
+  // Before/after slider -- drag to wipe between an original and a result image
+  // (Task 2.6 Try-On result view). Pure client-side; no fetch.
+  // -------------------------------------------------------------------------
+
+  function showBeforeAfter(key, beforeUrl, afterUrl) {
+    const figure = document.getElementById(`${key}-beforeafter`);
+    const beforeImg = document.getElementById(`${key}-ba-before`);
+    const afterImg = document.getElementById(`${key}-ba-after`);
+    const wrap = afterImg && afterImg.closest(".ba-wrap");
+    const clip = document.getElementById(`${key}-ba-clip`);
+    const divider = document.getElementById(`${key}-ba-divider`);
+    const slider = document.getElementById(`${key}-ba-slider`);
+    if (!figure || !beforeImg || !afterImg || !clip || !slider || !wrap) {
+      return;
+    }
+    beforeImg.src = beforeUrl;
+    afterImg.src = afterUrl;
+
+    function apply(value) {
+      clip.style.width = value + "%";
+      if (divider) {
+        divider.style.left = value + "%";
+      }
+    }
+    // Pin the (absolutely-positioned) before image to the wrap's pixel width so
+    // its visible slice lines up 1:1 with the after image beneath it. Recompute
+    // once the after image has laid out, and on window resize.
+    function sizeBefore() {
+      const px = wrap.clientWidth;
+      if (px > 0) {
+        beforeImg.style.width = px + "px";
+      }
+    }
+    afterImg.onload = sizeBefore;
+    if (afterImg.complete) {
+      sizeBefore();
+    }
+    if (!showBeforeAfter._resizeBound) {
+      window.addEventListener("resize", () => {
+        document.querySelectorAll(".studio-beforeafter:not([hidden]) .ba-wrap").forEach((w) => {
+          const bImg = w.querySelector(".ba-before");
+          if (bImg && w.clientWidth > 0) {
+            bImg.style.width = w.clientWidth + "px";
+          }
+        });
+      });
+      showBeforeAfter._resizeBound = true;
+    }
+
+    slider.value = 50;
+    apply(50);
+    // Rebind cleanly on each result (avoid stacking listeners across submits).
+    slider.oninput = () => apply(Number(slider.value));
+    figure.hidden = false;
+  }
+
+  // -------------------------------------------------------------------------
+  // Try-On -- CatVTON-Flux: person + garment (uploaded or designed), automatic
+  // clothing mask with a manual mask-brush fallback, before/after result.
   // -------------------------------------------------------------------------
 
   function wireTryOn() {
@@ -897,6 +958,93 @@
     }
     const submit = document.getElementById("tryon-submit");
     const errorEl = document.getElementById("tryon-error");
+    const categoryEl = document.getElementById("tryon-category");
+    const maskModeEl = document.getElementById("tryon-mask-mode");
+    const brushSize = document.getElementById("tryon-brush-size");
+    const brushSizeValue = document.getElementById("tryon-brush-size-value");
+    const maskClear = document.getElementById("tryon-mask-clear");
+    const maskHint = document.getElementById("tryon-mask-hint");
+    const previewBtn = document.getElementById("tryon-mask-preview-btn");
+    const previewWrap = document.getElementById("tryon-mask-preview");
+    const previewImg = document.getElementById("tryon-mask-preview-img");
+
+    function maskMode() {
+      return maskModeEl ? maskModeEl.dataset.value : "auto";
+    }
+
+    // The manual mask-brush canvas (shared frontend/js/mask_brush.js): paint the
+    // clothing region to replace directly over the person photo.
+    const maskBrush =
+      global.OfflineAI && global.OfflineAI.createMaskBrush
+        ? global.OfflineAI.createMaskBrush({ stage: "tryon-mask-stage", brushSize: Number(brushSize && brushSize.value) || 36 })
+        : null;
+
+    if (brushSize) {
+      brushSize.addEventListener("input", () => {
+        if (brushSizeValue) {
+          brushSizeValue.textContent = brushSize.value;
+        }
+        if (maskBrush) {
+          maskBrush.setBrushSize(Number(brushSize.value));
+        }
+      });
+    }
+    if (maskClear && maskBrush) {
+      maskClear.addEventListener("click", () => maskBrush.clear());
+    }
+
+    // Keep the mask brush + preview in sync with the person upload slot.
+    function syncPerson() {
+      const person = slotImages("tryon-person")[0] || null;
+      if (maskBrush) {
+        maskBrush.setImage(person);
+      }
+      if (maskHint) {
+        maskHint.hidden = !!person;
+      }
+      // A new person invalidates any shown auto-mask preview.
+      if (previewWrap) {
+        previewWrap.hidden = true;
+      }
+    }
+    document.addEventListener("studio-slot-change", (event) => {
+      if (event.detail && event.detail.slotId === "tryon-person") {
+        syncPerson();
+      }
+    });
+
+    // Automatic mask preview (design: "automatic first"). Loads no Flux base.
+    if (previewBtn) {
+      previewBtn.addEventListener("click", async () => {
+        errorEl.hidden = true;
+        const person = slotImages("tryon-person")[0];
+        if (!person) {
+          errorEl.textContent = "Upload a person photo first.";
+          errorEl.hidden = false;
+          return;
+        }
+        previewBtn.disabled = true;
+        previewBtn.textContent = "Detecting…";
+        try {
+          const result = await imageStudioApi.tryonMask({
+            person_image: person,
+            category: categoryEl ? categoryEl.value : "upper",
+          });
+          if (previewImg) {
+            previewImg.src = result.mask;
+          }
+          if (previewWrap) {
+            previewWrap.hidden = false;
+          }
+        } catch (err) {
+          errorEl.textContent = err.message;
+          errorEl.hidden = false;
+        } finally {
+          previewBtn.disabled = false;
+          previewBtn.textContent = "Preview detected mask";
+        }
+      });
+    }
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -904,24 +1052,107 @@
       const person = slotImages("tryon-person")[0];
       const garment = slotImages("tryon-garment")[0];
       if (!person || !garment) {
-        errorEl.textContent = "Upload both a person photo and a garment photo.";
+        errorEl.textContent = "Add both a person photo and a garment (upload or design one).";
         errorEl.hidden = false;
         return;
       }
+
+      // Manual mask mode: require a painted mask (else the auto path would run
+      // anyway -- make the user's intent explicit, mirroring the Edit inpaint UX).
+      let manualMask = null;
+      if (maskMode() === "manual") {
+        manualMask = maskBrush ? maskBrush.exportMask() : null;
+        if (!manualMask) {
+          errorEl.textContent = "Paint the clothing region to replace, or switch the mask to Automatic.";
+          errorEl.hidden = false;
+          return;
+        }
+      }
+
       submit.disabled = true;
       showJobError("tryon", null);
       try {
-        const job = await imageStudioApi.tryon({ person_image: person, garment_image: garment });
+        const job = await imageStudioApi.tryon({
+          person_image: person,
+          garment_image: garment,
+          category: categoryEl ? categoryEl.value : "upper",
+          mask: manualMask, // null -> the backend auto-detects the clothing region
+        });
         pollJob(
           "tryon",
           job.id,
           { progressId: "tryon-progress", phaseId: "tryon-phase", fillId: "tryon-progress-fill" },
           (finished) => {
             renderResultsGrid("tryon", finished.images, { primarySlot: "tryon-person" });
+            // Compare the original person with the try-on result.
+            if (finished.images && finished.images.length) {
+              showBeforeAfter("tryon", person, finished.images[0].data_url);
+            }
             submit.disabled = false;
           },
           (message) => {
             showJobError("tryon", message);
+            submit.disabled = false;
+          }
+        );
+      } catch (err) {
+        errorEl.textContent = err.message;
+        errorEl.hidden = false;
+        submit.disabled = false;
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Clothes designer -- generate a garment via the Generate T2I recipe, then
+  // feed it into the try-on garment slot in one click (Task 2.6, §4.2).
+  // -------------------------------------------------------------------------
+
+  function wireTryOnDesigner() {
+    const submit = document.getElementById("tryon-design-submit");
+    if (!submit) {
+      return;
+    }
+    const promptEl = document.getElementById("tryon-design-prompt");
+    const errorEl = document.getElementById("tryon-design-error");
+
+    submit.addEventListener("click", async () => {
+      errorEl.hidden = true;
+      const prompt = (promptEl.value || "").trim();
+      if (!prompt) {
+        errorEl.textContent = "Describe the garment to design.";
+        errorEl.hidden = false;
+        return;
+      }
+      submit.disabled = true;
+      showJobError("tryon-design", null);
+      try {
+        // The Generate T2I recipe, with a garment-isolating suffix so the output
+        // is a clean garment (the best raw material for the try-on concat).
+        const job = await imageStudioApi.generate({
+          mode: "t2i",
+          prompt:
+            prompt +
+            ", isolated on a plain white background, product photo, full garment visible, flat lay, studio lighting, no person",
+        });
+        pollJob(
+          "tryon-design",
+          job.id,
+          {
+            progressId: "tryon-design-progress",
+            phaseId: "tryon-design-phase",
+            fillId: "tryon-design-progress-fill",
+          },
+          (finished) => {
+            // One click feeds the designed garment into the try-on garment slot.
+            renderResultsGrid("tryon-design", finished.images, {
+              primarySlot: "tryon-garment",
+              primaryLabel: "Use for try-on",
+            });
+            submit.disabled = false;
+          },
+          (message) => {
+            showJobError("tryon-design", message);
             submit.disabled = false;
           }
         );
@@ -1197,6 +1428,7 @@
     wireSketch();
     wireStyle();
     wireTryOn();
+    wireTryOnDesigner();
     wireSubject();
     wireFaceSwap();
   }

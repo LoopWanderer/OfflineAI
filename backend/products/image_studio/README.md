@@ -14,7 +14,7 @@ swap -- plus Virtual Staging, Image-to-3D, and rPPG as modes.
 | **Edit** (inpaint/outpaint, bg, upscale, face restore) | `inpaint` / `removebg` / `upscale` / `facerestore` | **Real** (Task 2.4) |
 | **Sketch → Image** | `POST /api/image_studio/sketch` | **Real** (Task 2.5) |
 | **Style Transfer** | `POST /api/image_studio/style` | **Real** (Task 2.5) |
-| Try-On | `tryon` | Stub (Task 2.6) |
+| **Try-On** (CatVTON-Flux) | `tryon` / `tryon/mask` | **Real** (Task 2.6) |
 | Custom Subject (train / infer) | `subject/train` / `subject/infer` | Stub (Tasks 2.7/2.8) |
 | Face Swap / child-face | `faceswap` / `childface` | Stub (Task 2.9) |
 | Virtual Staging / Image-to-3D / rPPG | — | Phases 3-4 |
@@ -79,3 +79,34 @@ See `workflows/README.md` for the recipe/injection tables and
 `scripts/test_sketch_style.py` for the per-case manual test matrix (mock-runnable
 here, real on the GPU box). Recipes/node names are **blind-authored** and
 reconciled in Phase 8 (`docs/DEFERRED_VERIFICATION.md` rows DV-090…DV-096).
+
+## Try-On (Task 2.6)
+
+Virtual try-on (§4.2b) on the **FLUX.1-Fill-dev fp8** base (`image_inpaint`,
+**shared with Edit**) + the **CatVTON-Flux LoRA**. The risk register prefers
+CatVTON over IDM-VTON on 16GB — a small LoRA on a base already in the bundle vs
+~40GB of full IDM-VTON weights — so the meter shows only the ~11GB Fill base.
+
+- **`POST /tryon`** — person + garment (uploaded or designed) + `category`
+  (upper/lower/overall) + optional `mask` (the painted manual fallback). CatVTON
+  is an inpainting try-on: it regenerates the person's clothing region
+  conditioned on the garment concatenated beside them (`tryon.json`), then crops
+  back to the person.
+- **`POST /tryon/mask`** — auto-detect the clothing region and return the agnostic
+  mask so the UI can preview it ("automatic first"). Loads **no Fill base**.
+
+**Mask/densepose prep** (`tryon_prep.build_agnostic_mask`) is one contract with
+two implementations (`config.component_mode("tryon_mask")`): **real** runs the
+SCHP+DensePose `tryon_mask.json` recipe via the driver; **mock** builds a
+deterministic geometric clothing mask (pure Pillow) so the whole flow runs in the
+sandbox. The **manual fallback** reuses the Task 2.4 mask-brush canvas. The
+**clothes-designer** flow generates a garment via the Generate **T2I** recipe
+(`POST /generate`) and feeds it into the garment slot in one click (a frontend
+orchestration, no new recipe).
+
+See `workflows/README.md` for the recipe/injection tables and
+`scripts/test_tryon.py` for the **2 people × 2 garments** manual test matrix
+(mock-runnable here, real on the GPU box); `python scripts/demo_tryon.py` narrates
+the flow. Recipes/node names (`ImageConcanate`, `CatVTONAutoMasker`, …) are
+**blind-authored** and reconciled in Phase 8 (`docs/DEFERRED_VERIFICATION.md` rows
+DV-097…DV-102).

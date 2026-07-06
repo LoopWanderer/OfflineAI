@@ -350,6 +350,14 @@ COMPONENT_MODE: dict[str, str] = {
     # embedding; ColQwen2.5 indexes visually-dense PDF pages as images.
     "siglip": "mock",
     "colqwen": "mock",
+    # Try-On mask/densepose prep (Task 2.6, backend/products/image_studio/
+    # tryon_prep.py). The automatic clothing-region agnostic mask the CatVTON-Flux
+    # workflow expects: the REAL path runs the SCHP human-parsing + DensePose
+    # agnostic-mask recipe (tryon_mask.json) via the ComfyUI driver; the MOCK path
+    # builds a deterministic geometric mask (pure Pillow) so the masking, the
+    # manual-brush fallback, and the whole try-on flow run end to end in the
+    # sandbox. Flipped to 'real' with the rest of the image stack in Phase 8.
+    "tryon_mask": "mock",
 }
 
 
@@ -1241,6 +1249,13 @@ COMFY_AUX_MODEL_FILES: tuple[str, ...] = tuple(
                 "clip_vision_l.safetensors",
                 # Try-on / inpaint LoRA + fill base.
                 "catvton-flux-lora.safetensors",
+                # Try-on automatic mask/densepose prep (Task 2.6, tryon_mask.json):
+                # the CatVTON automasker's SCHP human-parsing + DensePose weights
+                # that build the agnostic clothing mask. Small, base-independent,
+                # never co-resident with the Fill base. Blind-authored filenames
+                # (catvton-flux / original CatVTON) -- reconciled in Phase 8.
+                "densepose_rcnn_R_50_FPN_s1x.pkl",
+                "exp-schp-201908301523-atr.pth",
                 # Base-independent edit tools (Task 2.4): Real-ESRGAN 4x AND 2x,
                 # GFPGAN face restore, BiRefNet bg removal.
                 "RealESRGAN_x4plus.pth",
@@ -1689,6 +1704,116 @@ IMAGE_STUDIO_CN_STACK_EDGE_PX: int = int(
 # 'real'. Read dynamically.
 IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX: int = int(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX", 1536)
+)
+
+
+# ---------------------------------------------------------------------------
+# 15e. Image Studio — Try-On (Task 2.6: CatVTON-Flux on FLUX.1-Fill-dev)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §4.2 "Try-On" and §4.2b row "Virtual try-on"
+# (FLUX.1-Fill-dev fp8 + CatVTON-Flux LoRA + mask/densepose prep). Consumed by
+# `backend/products/image_studio/service.py`'s `tryon` / `tryon/mask` endpoints
+# and the mask/densepose prep helper `backend/products/image_studio/tryon_prep.py`.
+#
+# The risk-register note (`02_DEVELOPMENT_PLAN.md`) prefers **CatVTON-Flux over
+# IDM-VTON on 16GB**: CatVTON adds only a small LoRA on the FLUX.1-Fill-dev base
+# (full IDM-VTON weights need ~40GB), so try-on reuses the SAME `image_inpaint`
+# base the Edit inpaint/outpaint modes load — the CatVTON LoRA attaches inside the
+# workflow (a `LoraLoaderModelOnly` node), not as its own Model-Manager row. So
+# the meter shows the ~11GB Fill base and nothing more; <16GB throughout.
+IMAGE_STUDIO_TRYON_KEY: str = "image_inpaint"  # FLUX.1-Fill-dev fp8 (shared with Edit)
+# The CatVTON-Flux LoRA file (in models/loras/, already in COMFY_AUX_MODEL_FILES)
+# and how strongly it is applied. The recipe's `Apply CatVTON LoRA`
+# (LoraLoaderModelOnly) node loads it onto the Fill base.
+IMAGE_STUDIO_TRYON_LORA: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_TRYON_LORA", "catvton-flux-lora.safetensors"
+)
+IMAGE_STUDIO_TRYON_LORA_STRENGTH: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_TRYON_LORA_STRENGTH", 1.0)
+)
+
+# Try-On sampler defaults. Like the Edit inpaint modes this is FLUX.1-Fill-dev
+# (guidance-distilled, cfg=1.0), so the Fill task wants a HIGH guidance to respect
+# the garment mask boundary; denoise is 1.0 (Fill fully regenerates the masked
+# clothing region conditioned on the garment). Env-overridable for Phase-8 tuning.
+IMAGE_STUDIO_TRYON_STEPS: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_TRYON_STEPS", 30)
+)
+IMAGE_STUDIO_TRYON_GUIDANCE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_TRYON_GUIDANCE", 30.0)
+)
+IMAGE_STUDIO_TRYON_DENOISE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_TRYON_DENOISE", 1.0)
+)
+# A short caption steering the fill; CatVTON conditions mainly on the concatenated
+# garment reference, so the prompt is minimal. The garment category is substituted
+# into `{garment}` (see IMAGE_STUDIO_TRYON_CATEGORIES `prompt_noun`).
+IMAGE_STUDIO_TRYON_PROMPT_TEMPLATE: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_TRYON_PROMPT_TEMPLATE",
+    "a photo of a person wearing the {garment}, natural fit, photorealistic",
+)
+
+# Working resolution for the PERSON canvas the try-on runs at: the person image
+# (and its agnostic mask) is resized to fit this max edge — floored to a multiple
+# of 16 (Flux latents are /16). CatVTON concatenates the garment beside the person
+# so the combined canvas is ~2x wide; this edge is kept conservative (768) so the
+# doubled canvas's activations stay < 16GB on the Fill base. Output is cropped back
+# to the person half at this resolution. (The REAL peak is a Phase-8 measurement.)
+IMAGE_STUDIO_TRYON_MAX_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_TRYON_MAX_EDGE", 768)
+)
+
+# Garment categories (`cloth_type` in CatVTON / the original SCHP+DensePose
+# automasker). Each names which body region the agnostic mask covers, the SCHP
+# human-parsing labels the real masker keeps, and — for the MOCK geometric masker
+# — the vertical band of the person silhouette to white out, as (top, bottom)
+# fractions of image height. `prompt_noun` fills IMAGE_STUDIO_TRYON_PROMPT_TEMPLATE.
+#   * upper  — tops/shirts/jackets: shoulders → hips.
+#   * lower  — trousers/skirts: hips → ankles.
+#   * overall— dresses/full outfits: shoulders → knees.
+# The real SCHP label sets + the DensePose body-part mask are reconciled in Phase 8
+# (blind-authored per §5); the mock band fractions give a plausible, testable mask.
+IMAGE_STUDIO_TRYON_CATEGORIES: dict[str, dict] = {
+    "upper": {
+        "prompt_noun": "upper-body garment",
+        "cloth_type": "upper",
+        "schp_labels": ("Upper-clothes", "Coat", "Dress"),
+        "band": (0.18, 0.55),
+    },
+    "lower": {
+        "prompt_noun": "lower-body garment",
+        "cloth_type": "lower",
+        "schp_labels": ("Pants", "Skirt", "Dress"),
+        "band": (0.50, 0.92),
+    },
+    "overall": {
+        "prompt_noun": "outfit",
+        "cloth_type": "overall",
+        "schp_labels": ("Upper-clothes", "Coat", "Dress", "Pants", "Skirt", "Jumpsuits"),
+        "band": (0.18, 0.90),
+    },
+}
+IMAGE_STUDIO_TRYON_DEFAULT_CATEGORY: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_TRYON_DEFAULT_CATEGORY", "upper"
+)
+# The mock geometric masker inscribes the clothing band as a rounded torso/limb
+# region inset from the image edges by this fraction of the image width (so the
+# mask reads as a body region, not a full-width rectangle). Real masking ignores
+# this. Purely a sandbox-demo/test aesthetic + geometry knob.
+IMAGE_STUDIO_TRYON_MASK_SIDE_INSET: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_TRYON_MASK_SIDE_INSET", 0.22)
+)
+
+# Clothes-designer flow (§4.2 "Try-On": "clothes designer + virtual try-on"): the
+# "design a garment" sub-pane generates a garment image via the Generate **T2I**
+# recipe (reusing POST /generate), then feeds it into try-on in one click. This
+# suffix is appended to the user's garment prompt so the T2I output is a clean,
+# isolated garment (best raw material for the concat reference). The frontend owns
+# the flow; this is the shared, documented prompt convention.
+IMAGE_STUDIO_TRYON_GARMENT_PROMPT_SUFFIX: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_TRYON_GARMENT_PROMPT_SUFFIX",
+    ", isolated on a plain white background, product photo, full garment visible, "
+    "flat lay, studio lighting, no person",
 )
 
 

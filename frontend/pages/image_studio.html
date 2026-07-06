@@ -574,16 +574,48 @@
     </section>
 
     <!-- ==================================================================
-         Try-On -- person photo + garment photo (Task 2.6 wires CatVTON-Flux
-         on FLUX.1-Fill). -->
+         Try-On -- CatVTON-Flux on FLUX.1-Fill-dev (Task 2.6): person photo +
+         garment (uploaded OR designed) -> the garment worn. The clothing region
+         is masked automatically (mask/densepose prep), with a manual mask-brush
+         fallback reusing the Task 2.4 canvas. A before/after slider compares the
+         original person with the result. -->
     <section class="studio-view" id="view-tryon" data-mode="tryon" hidden>
       <div class="studio-layout">
 
         <div class="studio-form-pane">
           <h2>Try-On</h2>
           <p class="studio-view-intro">
-            Upload a person photo and a garment photo to see the garment worn.
+            Upload a person photo and a garment &mdash; or <strong>design a
+            garment</strong> below &mdash; to see it worn. Runs on
+            <strong>FLUX.1-Fill-dev</strong> + the CatVTON-Flux LoRA. The clothing
+            region is detected automatically; switch the mask to
+            <strong>Manual</strong> to paint it yourself. Submitting loads the model.
           </p>
+
+          <!-- Clothes designer: generate a garment via the Generate T2I recipe,
+               then feed it into the garment slot in one click. -->
+          <details class="studio-designer" id="tryon-designer">
+            <summary>&#x1F9E5; Design a garment to try on</summary>
+            <div class="studio-designer-body">
+              <div class="hub-field">
+                <label for="tryon-design-prompt">Describe the garment</label>
+                <textarea
+                  id="tryon-design-prompt"
+                  class="hub-textarea"
+                  placeholder="e.g. a red silk evening dress, elegant, floor length"
+                ></textarea>
+              </div>
+              <button type="button" class="hub-submit" id="tryon-design-submit">Design garment</button>
+              <div class="studio-progress" id="tryon-design-progress" hidden aria-live="polite">
+                <div class="studio-progress-phase" id="tryon-design-phase">Starting&hellip;</div>
+                <div class="kb-progress"><div class="kb-progress-fill" id="tryon-design-progress-fill"></div></div>
+              </div>
+              <p class="hub-error" id="tryon-design-error" role="alert" hidden></p>
+              <p class="hub-error" id="tryon-design-job-error" role="alert" hidden></p>
+              <div class="studio-grid" id="tryon-design-grid"></div>
+            </div>
+          </details>
+
           <form class="studio-form" id="tryon-form">
             <div class="studio-upload-field">
               <label>Person photo</label>
@@ -602,7 +634,7 @@
               <div class="studio-thumb-row" data-preview-slot="tryon-person"></div>
             </div>
             <div class="studio-upload-field">
-              <label>Garment photo</label>
+              <label>Garment photo (or design one above)</label>
               <div
                 class="studio-dropzone"
                 data-upload-slot="tryon-garment"
@@ -617,6 +649,53 @@
               </div>
               <div class="studio-thumb-row" data-preview-slot="tryon-garment"></div>
             </div>
+
+            <div class="hub-field">
+              <label for="tryon-category">Garment type</label>
+              <select id="tryon-category" class="hub-select">
+                <option value="upper" selected>Top / upper body</option>
+                <option value="lower">Bottom / lower body</option>
+                <option value="overall">Dress / full outfit</option>
+              </select>
+            </div>
+
+            <div class="hub-field">
+              <label>Clothing mask</label>
+              <div class="studio-pills" id="tryon-mask-mode" data-value="auto">
+                <button type="button" class="studio-pill is-active" data-value="auto">Automatic</button>
+                <button type="button" class="studio-pill" data-value="manual">Manual (paint)</button>
+              </div>
+            </div>
+
+            <!-- Automatic: preview the detected clothing mask (the design's
+                 "automatic first"). Loads no Flux base -- just the mask prep. -->
+            <div data-show-for="auto">
+              <button type="button" class="studio-thumb-btn" id="tryon-mask-preview-btn">Preview detected mask</button>
+              <div class="studio-mask-preview" id="tryon-mask-preview" hidden>
+                <img id="tryon-mask-preview-img" alt="Detected clothing mask" />
+                <p class="studio-note">
+                  White = the region that will be replaced. Not right? Switch the
+                  mask to <strong>Manual</strong> and paint it.
+                </p>
+              </div>
+            </div>
+
+            <!-- Manual fallback: paint the clothing region on the person photo
+                 (reuses the Task 2.4 mask-brush canvas, frontend/js/mask_brush.js). -->
+            <div data-show-for="manual">
+              <div class="mask-brush-toolbar">
+                <div class="studio-slider-field mask-brush-size">
+                  <label for="tryon-brush-size">Brush <span class="studio-slider-value" id="tryon-brush-size-value">36</span></label>
+                  <input type="range" id="tryon-brush-size" min="6" max="120" step="2" value="36" />
+                </div>
+                <button type="button" class="studio-thumb-btn" id="tryon-mask-clear">Clear mask</button>
+              </div>
+              <div class="mask-brush-stage" id="tryon-mask-stage" hidden></div>
+              <p class="studio-note" id="tryon-mask-hint">
+                Upload a person photo, then paint over the clothes you want to replace.
+              </p>
+            </div>
+
             <button type="submit" class="hub-submit" id="tryon-submit">Try it on</button>
           </form>
           <p class="hub-error" id="tryon-error" role="alert" hidden></p>
@@ -629,8 +708,33 @@
             <div class="kb-progress"><div class="kb-progress-fill" id="tryon-progress-fill"></div></div>
           </div>
           <p class="hub-error" id="tryon-job-error" role="alert" hidden></p>
+
+          <!-- Before/after slider: drag to wipe between the original person and
+               the try-on result. -->
+          <figure class="studio-beforeafter" id="tryon-beforeafter" hidden>
+            <div class="ba-wrap">
+              <img class="ba-img ba-after" id="tryon-ba-after" alt="Try-on result" />
+              <div class="ba-clip" id="tryon-ba-clip">
+                <img class="ba-img ba-before" id="tryon-ba-before" alt="Original person" />
+              </div>
+              <div class="ba-divider" id="tryon-ba-divider" aria-hidden="true"></div>
+              <input
+                type="range"
+                class="ba-slider"
+                id="tryon-ba-slider"
+                min="0"
+                max="100"
+                value="50"
+                aria-label="Before / after comparison slider"
+              />
+            </div>
+            <figcaption class="studio-note">
+              <span>Before</span> &middot; drag to compare &middot; <span>After</span>
+            </figcaption>
+          </figure>
+
           <div class="studio-grid" id="tryon-grid"></div>
-          <p class="studio-empty" id="tryon-empty">No results yet &mdash; upload both photos and submit.</p>
+          <p class="studio-empty" id="tryon-empty">No results yet &mdash; add both photos and submit.</p>
         </div>
 
       </div>

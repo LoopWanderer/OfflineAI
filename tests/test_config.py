@@ -65,11 +65,13 @@ def test_execution_mode_defaults_to_mock():
 def test_component_mode_dict_matches_sandbox_workflow_spec():
     # The 8 base components from dev_phases/01_SANDBOX_WORKFLOW.md §2, plus the
     # two optional Knowledge-Base visual packs added in Task 0.13 (siglip,
-    # colqwen) -- each its own engine wrapper keying off component_mode().
+    # colqwen), plus the Try-On mask/densepose prep added in Task 2.6
+    # (tryon_mask) -- each its own engine wrapper keying off component_mode().
     expected_keys = {
         "vlm", "comfy", "whisper", "tts",
         "rvc", "music", "triposr", "embeddings",
         "siglip", "colqwen",
+        "tryon_mask",
     }
     assert set(config.COMPONENT_MODE.keys()) == expected_keys
     assert all(v == "mock" for v in config.COMPONENT_MODE.values())

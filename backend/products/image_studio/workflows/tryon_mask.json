@@ -1,0 +1,27 @@
+{
+  "17": {
+    "class_type": "LoadImage",
+    "inputs": { "image": "person.png" },
+    "_meta": { "title": "Person Image" }
+  },
+  "40": {
+    "class_type": "CatVTONAutoMasker",
+    "inputs": {
+      "image": ["17", 0],
+      "cloth_type": "upper",
+      "densepose_ckpt": "densepose_rcnn_R_50_FPN_s1x.pkl",
+      "schp_ckpt": "exp-schp-201908301523-atr.pth"
+    },
+    "_meta": { "title": "Cloth Type" }
+  },
+  "41": {
+    "class_type": "MaskToImage",
+    "inputs": { "mask": ["40", 0] },
+    "_meta": { "title": "Mask To Image" }
+  },
+  "9": {
+    "class_type": "SaveImage",
+    "inputs": { "filename_prefix": "offline_ai_tryon_mask", "images": ["41", 0] },
+    "_meta": { "title": "Save" }
+  }
+}
