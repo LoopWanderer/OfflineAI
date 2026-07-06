@@ -1,0 +1,24 @@
+{
+  "1": {
+    "class_type": "EmptyImage",
+    "inputs": {
+      "width": 512,
+      "height": 512,
+      "batch_size": 1,
+      "color": 4210752
+    },
+    "_meta": {
+      "title": "Canvas"
+    }
+  },
+  "2": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "filename_prefix": "offline_ai_comfy_test",
+      "images": ["1", 0]
+    },
+    "_meta": {
+      "title": "Save"
+    }
+  }
+}

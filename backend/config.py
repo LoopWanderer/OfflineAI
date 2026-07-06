@@ -1075,6 +1075,157 @@ NOVEL_DRAFT_INDEX_DIRNAME: str = os.environ.get(
 
 
 # ---------------------------------------------------------------------------
+# 14. Image / video engine — ComfyUI in API mode (Task 2.1)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` "Backend → Image/video engine: ComfyUI in API mode"
+# and §4.3. Consumed by `backend/comfy_driver.py` — the shared engine wrapper
+# every Flux image job (Phase 2) and Wan2.2 video job (Phase 7) runs through.
+# ComfyUI portable is started headless as a localhost subprocess, driven by
+# saved API-format workflow JSON "recipes" over its HTTP + WebSocket API, and
+# told to FREE GPU MEMORY between products (the Model Manager `comfyui`
+# backend). Every value is env-overridable (`OFFLINE_AI_COMFY_*`) so Phase 8
+# hardware tuning never edits code.
+#
+# Windows note (production): the portable ships an embedded interpreter at
+# `engines/comfyui/python_embeded/python.exe` and the repo at
+# `engines/comfyui/ComfyUI/main.py`. Paths are built with pathlib so the same
+# code is OS-agnostic; the launch flags are authored blind from ComfyUI docs
+# and reconciled in Phase 8 (`dev_phases/01_SANDBOX_WORKFLOW.md` §5).
+
+COMFY_HOST: str = os.environ.get("OFFLINE_AI_COMFY_HOST", "127.0.0.1")
+COMFY_PORT: int = int(os.environ.get("OFFLINE_AI_COMFY_PORT", 8188))
+COMFY_BASE_URL: str = f"http://{COMFY_HOST}:{COMFY_PORT}"
+
+# The portable's embedded interpreter and the ComfyUI entry point. On a Linux
+# dev box the embedded interpreter may instead be `python` inside a venv; both
+# are overridable so the same driver runs on either OS.
+COMFY_PYTHON_EXE: Path = Path(
+    os.environ.get(
+        "OFFLINE_AI_COMFY_PYTHON_EXE",
+        str(COMFYUI_DIR / "python_embeded" / ("python.exe" if os.name == "nt" else "python")),
+    )
+)
+COMFY_MAIN_SCRIPT: Path = Path(
+    os.environ.get("OFFLINE_AI_COMFY_MAIN_SCRIPT", str(COMFYUI_DIR / "ComfyUI" / "main.py"))
+)
+
+# ComfyUI's own input/output folders (under the ComfyUI repo dir). Uploaded
+# input images land in COMFY_INPUT_DIR; SaveImage writes to COMFY_OUTPUT_DIR.
+# The real driver fetches results over the /view HTTP API rather than reading
+# these directly, so they are informational + used by the mock's file plumbing.
+COMFY_INPUT_DIR: Path = Path(
+    os.environ.get("OFFLINE_AI_COMFY_INPUT_DIR", str(COMFYUI_DIR / "ComfyUI" / "input"))
+)
+COMFY_OUTPUT_DIR: Path = Path(
+    os.environ.get("OFFLINE_AI_COMFY_OUTPUT_DIR", str(COMFYUI_DIR / "ComfyUI" / "output"))
+)
+
+# First start loads the frontend + custom nodes off disk; readiness is polled
+# against ComfyUI's /system_stats endpoint (200 == ready). Generous default
+# for a cold portable on a budget machine.
+COMFY_STARTUP_TIMEOUT_S: float = float(
+    os.environ.get("OFFLINE_AI_COMFY_STARTUP_TIMEOUT_S", 180)
+)
+# Per-workflow execution ceiling (a full Flux sampling pass on a 16GB card is
+# slow; progress events keep the UI alive well before this trips).
+COMFY_EXECUTION_TIMEOUT_S: float = float(
+    os.environ.get("OFFLINE_AI_COMFY_EXECUTION_TIMEOUT_S", 600)
+)
+# Short ceiling for individual HTTP calls (/prompt, /view, /free, /upload).
+COMFY_HTTP_TIMEOUT_S: float = float(
+    os.environ.get("OFFLINE_AI_COMFY_HTTP_TIMEOUT_S", 60)
+)
+
+# ComfyUI stdout/stderr land here (gitignored with engines/) so a Phase 8
+# bring-up failure has a log to paste back.
+COMFY_LOG: Path = COMFYUI_DIR / "comfyui.log"
+
+# Where the driver writes fetched result images by default (gitignored temp
+# root, wiped with the session). A caller may override per run.
+COMFY_RESULTS_DIR: Path = Path(
+    os.environ.get("OFFLINE_AI_COMFY_RESULTS_DIR", str(SESSION_TMP_DIR / "comfy_results"))
+)
+
+# Launch flags for the headless portable. `--listen`/`--port` bind localhost;
+# the rest DISABLE any update/network/telemetry behaviour so nothing "phones
+# home" (Rule #1). Split into base flags (always applied) + a free-form extra
+# list so Phase 8 can add/remove a flag via the env var without a code edit.
+#   --listen 127.0.0.1 --port <port>   localhost only (never 0.0.0.0)
+#   --disable-auto-launch              don't open a browser (FastAPI is the UI)
+#   --dont-print-server                quieter server log
+# ComfyUI-Manager's network features (update checks, node install) are turned
+# off via its own config.ini `network_mode = offline` — see
+# docs/COMFYUI_CUSTOM_NODES.md; there is no core CLI flag for it.
+COMFY_DISABLE_AUTO_LAUNCH: bool = _env_flag("OFFLINE_AI_COMFY_DISABLE_AUTO_LAUNCH", True)
+COMFY_EXTRA_ARGS: tuple[str, ...] = tuple(
+    a for a in os.environ.get("OFFLINE_AI_COMFY_EXTRA_ARGS", "").split() if a
+)
+
+# --- The model-file manifest (sandbox workflow validation) -----------------
+# `dev_phases/01_SANDBOX_WORKFLOW.md` §2: the ComfyUI mock "validates the
+# workflow JSON ... referenced model filenames exist in the MODEL_TABLE
+# manifest". MODEL_TABLE only names the Flux BASE files; a real recipe also
+# references the shared T5/CLIP/VAE and the ControlNet/IP-Adapter/LoRA toolkit
+# (Phase-2 download list, §4.3). This tuple is those AUXILIARY filenames the
+# offline bundle ships, so the driver can resolve every loader node's filename
+# against `known_model_files()` (= MODEL_TABLE files ∪ this tuple). Blind-
+# authored from the design doc; the exact published filenames are reconciled
+# in Phase 8. Env-overridable (space-separated) so a new toolkit file needs no
+# code edit.
+COMFY_AUX_MODEL_FILES: tuple[str, ...] = tuple(
+    os.environ.get(
+        "OFFLINE_AI_COMFY_AUX_MODEL_FILES",
+        " ".join(
+            (
+                # T5 text encoder (GGUF, offloaded to RAM) + clip_l + VAE.
+                "t5xxl_fp16.safetensors",
+                "t5-v1_1-xxl-encoder-Q5_K_M.gguf",
+                "clip_l.safetensors",
+                "ae.safetensors",
+                "flux1-dev-fp8.safetensors",
+                # ControlNet toolkit (Union Pro 2.0 FP8 + MistoLine).
+                "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors",
+                "mistoline_flux.dev_v1.safetensors",
+                # IP-Adapter + its CLIP-vision.
+                "flux-ip-adapter.safetensors",
+                "clip_vision_l.safetensors",
+                # Try-on / inpaint LoRA + fill base.
+                "catvton-flux-lora.safetensors",
+                # Base-independent edit tools.
+                "RealESRGAN_x4plus.pth",
+                "GFPGANv1.4.pth",
+                "BiRefNet.safetensors",
+                # Face / identity.
+                "inswapper_128.onnx",
+                "pulid_flux_v0.9.1.safetensors",
+            )
+        ),
+    ).split()
+)
+
+# --- Mock (sandbox) behaviour ----------------------------------------------
+# `MockComfyClient` simulates progress events and returns Pillow placeholder
+# PNGs (labelled with the workflow name + injected params). These tune the
+# sandbox simulation only; ignored entirely in real mode.
+# Number of synthetic sampler steps the mock emits `progress` events for.
+COMFY_MOCK_STEPS: int = int(os.environ.get("OFFLINE_AI_COMFY_MOCK_STEPS", 8))
+# Default placeholder size when the workflow injects no width/height.
+COMFY_MOCK_IMAGE_SIZE: int = int(os.environ.get("OFFLINE_AI_COMFY_MOCK_IMAGE_SIZE", 512))
+# Optional per-step pause so a sandbox demo shows progress advancing (mirrors
+# MOCK_STREAM_TOKEN_DELAY_S / KB_MOCK_INGEST_STAGE_DELAY_S). 0 = instant (the
+# pytest suite leaves it at 0); the acceptance script may set it for a visible
+# demo. Read dynamically by the mock so a caller can override at runtime.
+COMFY_MOCK_STEP_DELAY_S: float = float(
+    os.environ.get("OFFLINE_AI_COMFY_MOCK_STEP_DELAY_S", 0.0)
+)
+# Global "force every mock run to OOM" switch — a quick way to exercise the
+# typed ComfyOutOfMemoryError + fallback path in a demo. Deterministic per-
+# workflow forcing (for the fallback test) uses a sentinel node instead (see
+# comfy_driver.MOCK_OOM_SENTINEL). Read dynamically.
+COMFY_MOCK_FORCE_OOM: bool = _env_flag("OFFLINE_AI_COMFY_MOCK_FORCE_OOM", False)
+
+
+# ---------------------------------------------------------------------------
 # 12. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
@@ -1154,6 +1305,10 @@ def _print_summary() -> None:
           f"{NOVEL_BIBLE_BUDGET_TOKENS}/{NOVEL_SUMMARIES_BUDGET_TOKENS}/"
           f"{NOVEL_PREV_TAIL_BUDGET_TOKENS}/{NOVEL_RETRIEVAL_BUDGET_TOKENS} tok "
           f"(window {VLM_CTX_SIZE}, safety {NOVEL_CTX_SAFETY_MARGIN_TOKENS})")
+    print(f"[backend.config] ComfyUI engine      = {COMFY_BASE_URL} "
+          f"(mode: {component_mode('comfy')}), python='{COMFY_PYTHON_EXE.name}', "
+          f"startup<= {COMFY_STARTUP_TIMEOUT_S:.0f}s, exec<= {COMFY_EXECUTION_TIMEOUT_S:.0f}s, "
+          f"manifest {len(set(COMFY_AUX_MODEL_FILES))} aux file(s)")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 

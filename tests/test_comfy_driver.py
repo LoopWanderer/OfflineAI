@@ -1,0 +1,953 @@
+"""Tests for backend/comfy_driver.py (Task 2.1).
+
+Everything here runs for real in the sandbox (dev_phases/01_SANDBOX_WORKFLOW.md
+§2): the workflow load/inject/validate helpers are pure Python; the
+MockComfyClient is the sandbox behavior mock itself (it validates the workflow,
+simulates progress, and returns real Pillow PNGs); the REAL ComfyClient is
+exercised against an httpx.MockTransport (HTTP) + a fake WebSocket (progress);
+the ComfyUIManager is driven against injected fake processes / health checks /
+clocks (no ComfyUI binary, no GPU). Real-engine behavior is deferred to Phase 8
+(docs/DEFERRED_VERIFICATION.md rows DV-071..DV-076).
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+
+import httpx
+import pytest
+from PIL import Image
+
+from backend import comfy_driver as cd
+from backend import config, model_manager
+
+
+# ---------------------------------------------------------------------------
+# helpers / fixtures
+# ---------------------------------------------------------------------------
+
+
+def png_bytes(width: int = 8, height: int = 8, color="red") -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (width, height), color).save(out, format="PNG")
+    return out.getvalue()
+
+
+def trivial_workflow() -> dict:
+    return {
+        "1": {
+            "class_type": "EmptyImage",
+            "inputs": {"width": 512, "height": 512, "batch_size": 1, "color": 0},
+            "_meta": {"title": "Canvas"},
+        },
+        "2": {
+            "class_type": "SaveImage",
+            "inputs": {"filename_prefix": "x", "images": ["1", 0]},
+            "_meta": {"title": "Save"},
+        },
+    }
+
+
+class FakeWS:
+    """A stand-in for a websocket-client connection: yields scripted frames."""
+
+    def __init__(self, frames):
+        self._frames = list(frames)
+        self.closed = False
+        self.timeouts = []
+
+    def settimeout(self, value):
+        self.timeouts.append(value)
+
+    def recv(self):
+        if not self._frames:
+            return ""  # connection closed
+        return self._frames.pop(0)
+
+    def close(self):
+        self.closed = True
+
+
+class RaisingWS(FakeWS):
+    """recv() raises a timeout-named exception forever (deadline test)."""
+
+    class _Timeout(Exception):
+        pass
+
+    def recv(self):
+        raise self._Timeout("recv timed out")
+
+
+def frame(mtype, **data):
+    return json.dumps({"type": mtype, "data": data})
+
+
+class FakeProc:
+    """A stand-in for subprocess.Popen."""
+
+    def __init__(self, exit_code=None):
+        self.pid = 4242
+        self._poll = exit_code
+        self.terminated = False
+        self.killed = False
+        self.wait_hangs = False
+
+    def poll(self):
+        return self._poll
+
+    def terminate(self):
+        self.terminated = True
+        if not self.wait_hangs:
+            self._poll = 0
+
+    def wait(self, timeout=None):
+        if self._poll is None:
+            raise subprocess.TimeoutExpired(cmd="comfy", timeout=timeout)
+        return self._poll
+
+    def kill(self):
+        self.killed = True
+        self._poll = -9
+
+
+@pytest.fixture
+def portable_files(tmp_path):
+    """Real files standing in for the portable interpreter + main.py so
+    ensure_files() passes without a real ComfyUI."""
+    py = tmp_path / "python.exe"
+    main = tmp_path / "main.py"
+    py.write_text("#!fake")
+    main.write_text("# fake ComfyUI main")
+    return py, main
+
+
+@pytest.fixture(autouse=True)
+def isolate_registry(monkeypatch):
+    """Each test gets a fresh progress registry + mock client singleton."""
+    monkeypatch.setattr(cd, "_registry", None)
+    monkeypatch.setattr(cd, "_mock_client", None)
+    yield
+
+
+# ---------------------------------------------------------------------------
+# workflow loading + format
+# ---------------------------------------------------------------------------
+
+
+def test_load_workflow_reads_api_format(tmp_path):
+    p = tmp_path / "wf.json"
+    p.write_text(json.dumps(trivial_workflow()))
+    wf = cd.load_workflow(p)
+    assert set(wf) == {"1", "2"}
+    assert wf["1"]["class_type"] == "EmptyImage"
+
+
+def test_load_workflow_unwraps_prompt_wrapper(tmp_path):
+    p = tmp_path / "wf.json"
+    p.write_text(json.dumps({"prompt": trivial_workflow()}))
+    assert set(cd.load_workflow(p)) == {"1", "2"}
+
+
+def test_load_workflow_rejects_ui_graph_format(tmp_path):
+    p = tmp_path / "ui.json"
+    p.write_text(json.dumps({"nodes": [{"id": 1}], "links": []}))
+    with pytest.raises(cd.ComfyWorkflowError, match="UI-GRAPH"):
+        cd.load_workflow(p)
+
+
+def test_load_workflow_rejects_node_without_class_type(tmp_path):
+    p = tmp_path / "bad.json"
+    p.write_text(json.dumps({"1": {"inputs": {}}}))
+    with pytest.raises(cd.ComfyWorkflowError, match="class_type"):
+        cd.load_workflow(p)
+
+
+def test_load_workflow_missing_file():
+    with pytest.raises(cd.ComfyWorkflowError, match="workflow file not found"):
+        cd.load_workflow("/no/such/workflow.json")
+
+
+def test_load_workflow_bad_json(tmp_path):
+    p = tmp_path / "bad.json"
+    p.write_text("{not json")
+    with pytest.raises(cd.ComfyWorkflowError, match="not valid JSON"):
+        cd.load_workflow(p)
+
+
+def test_bundled_trivial_workflow_is_valid():
+    p = config.PRODUCTS_DIR / "image_studio" / "workflows" / "trivial.json"
+    wf = cd.load_workflow(p)
+    cd.validate_workflow(wf, strict_models=True)  # no model refs -> passes
+    assert wf["1"]["class_type"] == "EmptyImage"
+
+
+# ---------------------------------------------------------------------------
+# node resolution + injection
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_node_by_id_and_hash():
+    wf = trivial_workflow()
+    assert cd.resolve_node(wf, "1") == "1"
+    assert cd.resolve_node(wf, "#2") == "2"
+
+
+def test_resolve_node_by_title_and_class():
+    wf = trivial_workflow()
+    assert cd.resolve_node(wf, "title:Canvas") == "1"
+    assert cd.resolve_node(wf, "class:SaveImage") == "2"
+    assert cd.resolve_node(wf, "Save") == "2"  # bare -> title
+
+
+def test_resolve_node_missing_lists_available():
+    with pytest.raises(cd.ComfyWorkflowError, match="Available ids"):
+        cd.resolve_node(trivial_workflow(), "title:Nope")
+
+
+def test_resolve_node_ambiguous_title():
+    wf = {
+        "1": {"class_type": "A", "inputs": {}, "_meta": {"title": "dup"}},
+        "2": {"class_type": "B", "inputs": {}, "_meta": {"title": "dup"}},
+    }
+    with pytest.raises(cd.ComfyWorkflowError, match="ambiguous"):
+        cd.resolve_node(wf, "title:dup")
+
+
+def test_inject_params_list_form():
+    wf = cd.inject_params(
+        trivial_workflow(),
+        [
+            {"title": "Canvas", "inputs": {"width": 256, "height": 128}},
+            {"id": "2", "inputs": {"filename_prefix": "hello"}},
+        ],
+    )
+    assert wf["1"]["inputs"]["width"] == 256
+    assert wf["1"]["inputs"]["height"] == 128
+    assert wf["2"]["inputs"]["filename_prefix"] == "hello"
+
+
+def test_inject_params_dict_and_dotted_forms():
+    wf = cd.inject_params(trivial_workflow(), {"title:Canvas": {"color": 42}})
+    assert wf["1"]["inputs"]["color"] == 42
+    wf2 = cd.inject_params(trivial_workflow(), {"1.width": 99})
+    assert wf2["1"]["inputs"]["width"] == 99
+
+
+def test_inject_params_field_value_shorthand():
+    wf = cd.inject_params(
+        trivial_workflow(), [{"node": "1", "field": "width", "value": 300}]
+    )
+    assert wf["1"]["inputs"]["width"] == 300
+
+
+def test_inject_params_does_not_mutate_original():
+    original = trivial_workflow()
+    cd.inject_params(original, {"title:Canvas": {"width": 1}})
+    assert original["1"]["inputs"]["width"] == 512
+
+
+def test_inject_params_unknown_node_raises():
+    with pytest.raises(cd.ComfyWorkflowError, match="no node with title 'ghost'"):
+        cd.inject_params(trivial_workflow(), {"title:ghost": {"width": 1}})
+    # a bare selector reports the id-or-title lookup
+    with pytest.raises(cd.ComfyWorkflowError, match="id or title"):
+        cd.inject_params(trivial_workflow(), {"ghost.width": 1})
+
+
+def test_inject_params_unknown_field_raises():
+    with pytest.raises(cd.ComfyWorkflowError, match="no input 'bogus'"):
+        cd.inject_params(trivial_workflow(), [{"id": "1", "inputs": {"bogus": 1}}])
+
+
+# ---------------------------------------------------------------------------
+# model-file manifest validation
+# ---------------------------------------------------------------------------
+
+
+def test_known_model_files_includes_base_and_aux():
+    known = cd.known_model_files()
+    assert "flux1-dev-fp8.safetensors" in known  # MODEL_TABLE base
+    assert "flux1-dev-Q5_K_S.gguf" in known
+    assert "ae.safetensors" in known  # aux manifest
+
+
+def test_collect_model_references_reads_loader_fields():
+    wf = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "flux1-dev-fp8.safetensors"}},
+        "2": {"class_type": "DualCLIPLoader",
+              "inputs": {"clip_name1": "t5xxl_fp16.safetensors", "clip_name2": "clip_l.safetensors"}},
+        "3": {"class_type": "KSampler", "inputs": {"seed": 1}},  # not a loader
+    }
+    refs = {r.filename for r in cd.collect_model_references(wf)}
+    assert refs == {"flux1-dev-fp8.safetensors", "t5xxl_fp16.safetensors", "clip_l.safetensors"}
+
+
+def test_validate_workflow_strict_rejects_unknown_model():
+    wf = {"1": {"class_type": "UNETLoader", "inputs": {"unet_name": "ghost.safetensors"}}}
+    with pytest.raises(cd.ComfyWorkflowError, match="not in the offline-bundle manifest"):
+        cd.validate_workflow(wf, strict_models=True)
+
+
+def test_validate_workflow_nonstrict_warns_only(caplog):
+    wf = {"1": {"class_type": "UNETLoader", "inputs": {"unet_name": "ghost.safetensors"}}}
+    report = cd.validate_workflow(wf, strict_models=False)
+    assert report.unknown_models and report.unknown_models[0].filename == "ghost.safetensors"
+
+
+def test_validate_workflow_default_strict_in_mock_mode():
+    # component_mode('comfy') is 'mock' in the sandbox -> default strict.
+    wf = {"1": {"class_type": "UNETLoader", "inputs": {"unet_name": "ghost.safetensors"}}}
+    with pytest.raises(cd.ComfyWorkflowError):
+        cd.validate_workflow(wf)
+
+
+# ---------------------------------------------------------------------------
+# MockComfyClient round-trip + progress + placeholders
+# ---------------------------------------------------------------------------
+
+
+def test_mock_run_workflow_round_trip(tmp_path):
+    events = []
+    images = cd.run_workflow(
+        trivial_workflow(),
+        {"title:Canvas": {"width": 320, "height": 200}},
+        client=cd.MockComfyClient(),
+        on_progress=events.append,
+        save_dir=tmp_path,
+        workflow_name="trivial",
+    )
+    assert len(images) == 1
+    img = images[0]
+    assert img.size == (320, 200)  # injected size honored
+    assert img.path is not None and img.path.exists()
+    assert img.path.with_suffix(".png.json").exists()  # sidecar
+    types = [e.type for e in events]
+    assert types[0] == "start" and types[-1] == "complete"
+    assert types.count("progress") == config.COMFY_MOCK_STEPS
+    # progress is monotonic 0..1
+    fractions = [e.fraction for e in events if e.type == "progress"]
+    assert fractions == sorted(fractions) and fractions[-1] == 1.0
+
+
+def test_mock_placeholder_is_valid_png(tmp_path):
+    images = cd.run_workflow(trivial_workflow(), client=cd.MockComfyClient(), save_dir=tmp_path)
+    with Image.open(io.BytesIO(images[0].data)) as im:
+        assert im.format == "PNG"
+
+
+def test_mock_respects_batch_size(tmp_path):
+    wf = trivial_workflow()
+    wf["1"]["inputs"]["batch_size"] = 3
+    images = cd.run_workflow(wf, client=cd.MockComfyClient(), save_dir=tmp_path)
+    assert len(images) == 3
+    assert len({i.filename for i in images}) == 3  # distinct filenames
+
+
+def test_mock_records_injected_params(tmp_path):
+    client = cd.MockComfyClient()
+    cd.run_workflow(
+        trivial_workflow(),
+        {"title:Canvas": {"width": 128}},
+        client=client,
+        save_dir=tmp_path,
+        workflow_name="wfname",
+    )
+    call = client.calls[-1]
+    assert call["workflow"] == "wfname"
+    assert call["params"]["Canvas.width"] == 128
+
+
+def test_run_workflow_from_path(tmp_path):
+    p = config.PRODUCTS_DIR / "image_studio" / "workflows" / "trivial.json"
+    images = cd.run_workflow(p, client=cd.MockComfyClient(), save_dir=tmp_path)
+    assert len(images) == 1
+
+
+def test_default_client_is_mock_in_sandbox():
+    assert isinstance(cd.get_client(), cd.MockComfyClient)
+
+
+# ---------------------------------------------------------------------------
+# uploads
+# ---------------------------------------------------------------------------
+
+
+def test_mock_upload_image_copies_and_returns_name(tmp_path):
+    src = tmp_path / "photo.png"
+    src.write_bytes(png_bytes())
+    client = cd.MockComfyClient()
+    uploaded = cd.upload_image(src, client=client)
+    assert uploaded.name == "photo.png"
+    assert uploaded.type == "input"
+    assert client.uploads == [{"name": "photo.png", "subfolder": ""}]
+
+
+def test_mock_upload_missing_file_raises(tmp_path):
+    with pytest.raises(cd.ComfyFilesMissingError):
+        cd.upload_image(tmp_path / "nope.png", client=cd.MockComfyClient())
+
+
+def test_run_workflow_uploads_and_injects_input_image(tmp_path):
+    wf = {
+        "1": {"class_type": "LoadImage", "inputs": {"image": ""}, "_meta": {"title": "In"}},
+        "2": {"class_type": "SaveImage", "inputs": {"filename_prefix": "y", "images": ["1", 0]}},
+    }
+    src = tmp_path / "input.png"
+    src.write_bytes(png_bytes())
+    client = cd.MockComfyClient()
+    # We can't read the final workflow back, but the upload must have happened
+    # and the mock's execute must have seen the injected image name.
+    cd.run_workflow(
+        wf, input_images={"title:In": src}, client=client, save_dir=tmp_path
+    )
+    assert client.uploads and client.uploads[0]["name"] == "input.png"
+    assert client.calls[-1]["params"].get("In.image") == "input.png"
+
+
+# ---------------------------------------------------------------------------
+# OOM + node errors + fallback hook
+# ---------------------------------------------------------------------------
+
+
+def oom_workflow() -> dict:
+    return {
+        "1": {"class_type": "KSampler", "inputs": {"seed": 1, "steps": 8}},
+        "2": {"class_type": cd.MOCK_OOM_SENTINEL, "inputs": {}, "_meta": {"title": cd.MOCK_OOM_TITLE}},
+    }
+
+
+def test_mock_oom_sentinel_raises_typed_exception(tmp_path):
+    with pytest.raises(cd.ComfyOutOfMemoryError) as excinfo:
+        cd.run_workflow(oom_workflow(), client=cd.MockComfyClient(), save_dir=tmp_path)
+    exc = excinfo.value
+    assert isinstance(exc, cd.ComfyExecutionError)  # OOM is a kind of exec error
+    assert exc.node_type == "KSampler"
+    assert "OutOfMemory" in (exc.exception_type or "")
+
+
+def test_mock_force_oom_config_flag(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "COMFY_MOCK_FORCE_OOM", True)
+    with pytest.raises(cd.ComfyOutOfMemoryError):
+        cd.run_workflow(trivial_workflow(), client=cd.MockComfyClient(), save_dir=tmp_path)
+
+
+def test_mock_node_error_sentinel_is_not_oom(tmp_path):
+    wf = {
+        "1": {"class_type": "KSampler", "inputs": {"seed": 1}},
+        "2": {"class_type": cd.MOCK_NODE_ERROR_SENTINEL, "inputs": {},
+              "_meta": {"title": cd.MOCK_NODE_ERROR_TITLE}},
+    }
+    with pytest.raises(cd.ComfyExecutionError) as excinfo:
+        cd.run_workflow(wf, client=cd.MockComfyClient(), save_dir=tmp_path)
+    assert not isinstance(excinfo.value, cd.ComfyOutOfMemoryError)
+
+
+def test_fallback_retries_lighter_variant_on_oom(tmp_path):
+    downgrades = []
+    client = cd.MockComfyClient()
+    images, variant = cd.run_workflow_with_fallback(
+        oom_workflow(),
+        trivial_workflow(),
+        client=client,
+        save_dir=tmp_path,
+        on_downgrade=downgrades.append,
+    )
+    assert variant == "fallback"
+    assert len(images) == 1
+    assert len(downgrades) == 1
+    assert isinstance(downgrades[0], cd.ComfyOutOfMemoryError)
+
+
+def test_fallback_primary_success_uses_primary(tmp_path):
+    images, variant = cd.run_workflow_with_fallback(
+        trivial_workflow(), oom_workflow(), client=cd.MockComfyClient(), save_dir=tmp_path
+    )
+    assert variant == "primary" and len(images) == 1
+
+
+def test_fallback_does_not_swallow_non_oom_errors(tmp_path):
+    # A workflow-addressing error is not an OOM -> must propagate, no fallback.
+    with pytest.raises(cd.ComfyWorkflowError):
+        cd.run_workflow_with_fallback(
+            trivial_workflow(),
+            trivial_workflow(),
+            {"title:ghost": {"width": 1}},
+            client=cd.MockComfyClient(),
+            save_dir=tmp_path,
+        )
+
+
+# ---------------------------------------------------------------------------
+# ComfyJob + progress registry + pollable submission
+# ---------------------------------------------------------------------------
+
+
+def test_job_updates_and_completes(tmp_path):
+    job = cd.get_registry().create("wf")
+    cd.run_workflow(trivial_workflow(), client=cd.MockComfyClient(), save_dir=tmp_path, job=job)
+    pub = job.to_public()
+    assert pub["status"] == "complete"
+    assert pub["progress"] == 1.0
+    assert len(pub["images"]) == 1
+    assert pub["images"][0]["path"]
+
+
+def test_job_fails_on_error(tmp_path):
+    job = cd.get_registry().create("wf")
+    with pytest.raises(cd.ComfyOutOfMemoryError):
+        cd.run_workflow(oom_workflow(), client=cd.MockComfyClient(), save_dir=tmp_path, job=job)
+    pub = job.to_public()
+    assert pub["status"] == "error"
+    assert pub["error_type"] == "ComfyOutOfMemoryError"
+    assert "out of memory" in pub["error"].lower()
+
+
+def test_registry_evicts_oldest():
+    reg = cd.ProgressRegistry(max_jobs=2)
+    a = reg.create("a")
+    b = reg.create("b")
+    c = reg.create("c")
+    assert reg.get(a.id) is None  # evicted
+    assert reg.get(b.id) is not None and reg.get(c.id) is not None
+
+
+def test_submit_workflow_job_and_join(tmp_path):
+    job = cd.submit_workflow_job(
+        trivial_workflow(), client=cd.MockComfyClient(), save_dir=tmp_path, workflow_name="bg"
+    )
+    assert cd.join_job(job.id, timeout=10)
+    assert cd.get_registry().get(job.id).to_public()["status"] == "complete"
+
+
+def test_apply_event_to_job_progress_mapping():
+    job = cd.ComfyJob(id="j", workflow="w")
+    cd._apply_event_to_job(job, cd.ProgressEvent(type="progress", value=3, max=6, node="9"))
+    pub = job.to_public()
+    assert pub["step"] == 3 and pub["total_steps"] == 6 and pub["node"] == "9"
+    assert pub["progress"] == 0.5
+
+
+# ---------------------------------------------------------------------------
+# REAL ComfyClient: HTTP (httpx.MockTransport) + WebSocket (FakeWS)
+# ---------------------------------------------------------------------------
+
+
+def make_http_client(handler, ws_factory=None):
+    return cd.ComfyClient(
+        "http://comfy.test:8188",
+        client_id="cid",
+        http_transport=httpx.MockTransport(handler),
+        ws_factory=ws_factory,
+    )
+
+
+def test_ws_url_scheme():
+    assert make_http_client(lambda r: httpx.Response(200)).ws_url == (
+        "ws://comfy.test:8188/ws?clientId=cid"
+    )
+    https = cd.ComfyClient("https://comfy.test:8188", client_id="cid")
+    assert https.ws_url.startswith("wss://")
+
+
+def test_submit_prompt_success():
+    def handler(request):
+        assert request.url.path == "/prompt"
+        body = json.loads(request.content)
+        assert body["client_id"] == "cid" and "prompt" in body
+        return httpx.Response(200, json={"prompt_id": "abc", "node_errors": {}})
+
+    assert make_http_client(handler).submit_prompt(trivial_workflow()) == "abc"
+
+
+def test_submit_prompt_node_errors_rejected():
+    def handler(request):
+        return httpx.Response(200, json={"prompt_id": None, "node_errors": {
+            "3": {"class_type": "KSampler", "errors": [{"message": "missing input"}]}}})
+
+    with pytest.raises(cd.ComfyPromptRejectedError, match="missing input"):
+        make_http_client(handler).submit_prompt(trivial_workflow())
+
+
+def test_submit_prompt_http_400_rejected():
+    def handler(request):
+        return httpx.Response(400, json={"error": "bad", "node_errors": {}})
+
+    with pytest.raises(cd.ComfyPromptRejectedError):
+        make_http_client(handler).submit_prompt(trivial_workflow())
+
+
+def test_submit_prompt_connect_error_is_not_running():
+    def handler(request):
+        raise httpx.ConnectError("refused")
+
+    with pytest.raises(cd.ComfyNotRunningError):
+        make_http_client(handler).submit_prompt(trivial_workflow())
+
+
+def test_fetch_image_returns_bytes():
+    data = png_bytes()
+
+    def handler(request):
+        assert request.url.path == "/view"
+        assert request.url.params["filename"] == "r.png"
+        return httpx.Response(200, content=data)
+
+    assert make_http_client(handler).fetch_image("r.png") == data
+
+
+def test_free_memory_swallows_connect_error():
+    def handler(request):
+        raise httpx.ConnectError("down")
+
+    make_http_client(handler).free_memory()  # must NOT raise (safe when down)
+
+
+def test_free_memory_posts_free():
+    seen = {}
+
+    def handler(request):
+        seen["path"] = request.url.path
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={})
+
+    make_http_client(handler).free_memory()
+    assert seen["path"] == "/free"
+    assert seen["body"] == {"unload_models": True, "free_memory": True}
+
+
+def test_real_upload_image(tmp_path):
+    src = tmp_path / "in.png"
+    src.write_bytes(png_bytes())
+
+    def handler(request):
+        assert request.url.path == "/upload/image"
+        return httpx.Response(200, json={"name": "in.png", "subfolder": "", "type": "input"})
+
+    up = make_http_client(handler).upload_image(src)
+    assert up.name == "in.png" and up.type == "input"
+
+
+def test_classify_execution_error_oom_vs_generic():
+    oom = cd.ComfyClient._classify_execution_error(
+        {"exception_type": "torch.cuda.OutOfMemoryError",
+         "exception_message": "CUDA out of memory", "node_id": "3", "node_type": "KSampler"}
+    )
+    assert isinstance(oom, cd.ComfyOutOfMemoryError)
+    generic = cd.ComfyClient._classify_execution_error(
+        {"exception_type": "ValueError", "exception_message": "bad shape",
+         "node_id": "4", "node_type": "VAEDecode"}
+    )
+    assert isinstance(generic, cd.ComfyExecutionError)
+    assert not isinstance(generic, cd.ComfyOutOfMemoryError)
+
+
+def test_track_collects_outputs_and_progress():
+    frames = [
+        frame("execution_start", prompt_id="abc"),
+        frame("progress", value=1, max=2, prompt_id="abc", node="3"),
+        frame("progress", value=2, max=2, prompt_id="abc", node="3"),
+        frame("executed", node="9", prompt_id="abc",
+              output={"images": [{"filename": "r.png", "subfolder": "", "type": "output"}]}),
+        frame("executing", node=None, prompt_id="abc"),
+    ]
+    client = make_http_client(lambda r: httpx.Response(200), ws_factory=lambda url: FakeWS(frames))
+    events = []
+    outputs = client._track(FakeWS(frames), "abc", events.append, timeout=5)
+    assert outputs["9"][0]["filename"] == "r.png"
+    assert [e.type for e in events] == ["start", "progress", "progress", "executed", "executing"]
+
+
+def test_track_ignores_other_prompt_ids():
+    frames = [
+        frame("progress", value=1, max=2, prompt_id="OTHER", node="3"),
+        frame("executing", node=None, prompt_id="abc"),
+    ]
+    client = make_http_client(lambda r: httpx.Response(200))
+    events = []
+    client._track(FakeWS(frames), "abc", events.append, timeout=5)
+    assert [e.type for e in events] == ["executing"]  # the OTHER progress skipped
+
+
+def test_track_execution_error_oom_raises_typed():
+    frames = [
+        frame("execution_error", prompt_id="abc", node_id="3", node_type="KSampler",
+              exception_type="torch.cuda.OutOfMemoryError",
+              exception_message="CUDA out of memory"),
+    ]
+    client = make_http_client(lambda r: httpx.Response(200))
+    with pytest.raises(cd.ComfyOutOfMemoryError):
+        client._track(FakeWS(frames), "abc", None, timeout=5)
+
+
+def test_track_execution_error_generic_raises_execution_error():
+    frames = [
+        frame("execution_error", prompt_id="abc", node_id="4", node_type="VAEDecode",
+              exception_type="RuntimeError", exception_message="boom"),
+    ]
+    client = make_http_client(lambda r: httpx.Response(200))
+    with pytest.raises(cd.ComfyExecutionError) as excinfo:
+        client._track(FakeWS(frames), "abc", None, timeout=5)
+    assert not isinstance(excinfo.value, cd.ComfyOutOfMemoryError)
+
+
+def test_track_timeout():
+    clock = iter([0.0, 0.5, 1.0, 100.0, 200.0])
+    client = cd.ComfyClient("http://comfy.test:8188", clock=lambda: next(clock))
+    with pytest.raises(cd.ComfyTimeoutError):
+        client._track(RaisingWS([]), "abc", None, timeout=10)
+
+
+def test_execute_workflow_end_to_end(tmp_path):
+    data = png_bytes(4, 4)
+    frames = [
+        frame("execution_start", prompt_id="abc"),
+        frame("progress", value=1, max=1, prompt_id="abc", node="3"),
+        frame("executed", node="9", prompt_id="abc",
+              output={"images": [{"filename": "r.png", "subfolder": "", "type": "output"}]}),
+        frame("executing", node=None, prompt_id="abc"),
+    ]
+
+    def handler(request):
+        if request.url.path == "/prompt":
+            return httpx.Response(200, json={"prompt_id": "abc", "node_errors": {}})
+        if request.url.path == "/view":
+            return httpx.Response(200, content=data)
+        if request.url.path.startswith("/history/"):
+            return httpx.Response(200, json={"abc": {"outputs": {}}})
+        return httpx.Response(404)
+
+    client = make_http_client(handler, ws_factory=lambda url: FakeWS(frames))
+    events = []
+    images = client.execute_workflow(
+        trivial_workflow(), workflow_name="wf", on_event=events.append, save_dir=tmp_path
+    )
+    assert len(images) == 1
+    assert images[0].data == data
+    assert images[0].path.exists()
+    assert events[-1].type == "complete"
+
+
+def test_execute_workflow_merges_history_when_ws_missed_output(tmp_path):
+    data = png_bytes(4, 4)
+    frames = [frame("executing", node=None, prompt_id="abc")]  # no 'executed' seen
+
+    def handler(request):
+        if request.url.path == "/prompt":
+            return httpx.Response(200, json={"prompt_id": "abc"})
+        if request.url.path == "/view":
+            return httpx.Response(200, content=data)
+        if request.url.path.startswith("/history/"):
+            return httpx.Response(200, json={"abc": {"outputs": {
+                "9": {"images": [{"filename": "h.png", "subfolder": "", "type": "output"}]}}}})
+        return httpx.Response(404)
+
+    client = make_http_client(handler, ws_factory=lambda url: FakeWS(frames))
+    images = client.execute_workflow(trivial_workflow(), save_dir=tmp_path)
+    assert len(images) == 1 and images[0].filename == "h.png"
+
+
+# ---------------------------------------------------------------------------
+# ComfyUIManager -- process lifecycle against injected fakes
+# ---------------------------------------------------------------------------
+
+
+def make_manager(portable_files, **kwargs):
+    py, main = portable_files
+    defaults = dict(
+        python_exe=py,
+        main_script=main,
+        host="127.0.0.1",
+        port=8188,
+        popen_factory=lambda *a, **k: FakeProc(),
+        health_check=lambda url: True,
+        sleep=lambda s: None,
+    )
+    defaults.update(kwargs)
+    return cd.ComfyUIManager(**defaults)
+
+
+def test_build_command_has_listen_and_flags(portable_files):
+    mgr = make_manager(portable_files)
+    cmd = mgr.build_command()
+    assert "--listen" in cmd and "127.0.0.1" in cmd
+    assert "--port" in cmd and "8188" in cmd
+    assert "--disable-auto-launch" in cmd
+
+
+def test_ensure_files_missing_raises(tmp_path):
+    mgr = cd.ComfyUIManager(python_exe=tmp_path / "nope.exe", main_script=tmp_path / "nope.py")
+    with pytest.raises(cd.ComfyFilesMissingError, match="required file"):
+        mgr.ensure_files()
+
+
+def test_start_waits_for_ready_then_running(portable_files):
+    proc = FakeProc()
+    mgr = make_manager(portable_files, popen_factory=lambda *a, **k: proc, health_check=lambda u: True)
+    mgr.start()
+    assert mgr.is_running()
+
+
+def test_start_is_idempotent(portable_files):
+    calls = []
+    mgr = make_manager(
+        portable_files,
+        popen_factory=lambda *a, **k: calls.append(1) or FakeProc(),
+        health_check=lambda u: True,
+    )
+    mgr.start()
+    mgr.start()
+    assert len(calls) == 1
+
+
+def test_start_process_exits_during_startup(portable_files):
+    mgr = make_manager(
+        portable_files,
+        popen_factory=lambda *a, **k: FakeProc(exit_code=1),
+        health_check=lambda u: False,
+    )
+    with pytest.raises(cd.ComfyServerStartupError, match="exited with code 1"):
+        mgr.start()
+
+
+def test_start_timeout_kills_process(portable_files):
+    proc = FakeProc()
+    clock = iter([0.0, 0.1, 0.2, 100.0, 200.0])
+    mgr = make_manager(
+        portable_files,
+        popen_factory=lambda *a, **k: proc,
+        health_check=lambda u: False,  # never ready
+        clock=lambda: next(clock),
+        startup_timeout_s=1.0,
+    )
+    with pytest.raises(cd.ComfyServerStartupError, match="did not become ready"):
+        mgr.start()
+    assert proc.killed
+
+
+def test_stop_graceful(portable_files):
+    proc = FakeProc()
+    mgr = make_manager(portable_files, popen_factory=lambda *a, **k: proc)
+    mgr.start()
+    mgr.stop(timeout_s=5)
+    assert proc.terminated and not mgr.is_running()
+
+
+def test_stop_wedged_raises_backend_timeout(portable_files):
+    proc = FakeProc()
+    proc.wait_hangs = True
+    mgr = make_manager(portable_files, popen_factory=lambda *a, **k: proc)
+    mgr.start()
+    with pytest.raises(model_manager.BackendStopTimeout):
+        mgr.stop(timeout_s=1)
+
+
+def test_kill(portable_files):
+    proc = FakeProc()
+    mgr = make_manager(portable_files, popen_factory=lambda *a, **k: proc)
+    mgr.start()
+    mgr.kill()
+    assert proc.killed and not mgr.is_running()
+
+
+def test_load_starts_when_not_running(portable_files):
+    calls = []
+    mgr = make_manager(
+        portable_files, popen_factory=lambda *a, **k: calls.append(1) or FakeProc()
+    )
+    mgr.load()
+    assert mgr.is_running() and len(calls) == 1
+    mgr.load()  # already running -> no second spawn
+    assert len(calls) == 1
+
+
+class _FreeRecordingClient:
+    def __init__(self):
+        self.freed = 0
+
+    def free_memory(self, **kwargs):
+        self.freed += 1
+
+
+def test_free_memory_delegates_to_client(portable_files):
+    client = _FreeRecordingClient()
+    mgr = make_manager(portable_files, client=client)
+    mgr.free_memory()
+    assert client.freed == 1
+
+
+# ---------------------------------------------------------------------------
+# Model Manager integration + backend wiring
+# ---------------------------------------------------------------------------
+
+
+def comfy_table():
+    return {
+        "img": config.ModelSpec(
+            key="img", job="image", model_id="m", format="fp8", engine="comfy",
+            vram_gb=14.0, vram_note="",
+        )
+    }
+
+
+def test_model_manager_acquire_starts_and_release_frees(portable_files):
+    proc = FakeProc()
+    client = _FreeRecordingClient()
+    backend = make_manager(portable_files, popen_factory=lambda *a, **k: proc, client=client)
+    mm = model_manager.ModelManager(
+        model_table=comfy_table(),
+        llama_server=model_manager.MockLlamaServerBackend(),
+        comfyui=backend,
+        clear_cuda_cache=lambda: False,
+    )
+    mm.acquire("image_studio", ["img"])
+    assert backend.is_running()  # ComfyUI started via the Model Manager
+    mm.release_all()
+    assert client.freed >= 1  # release_all -> ComfyUI /free
+    # release keeps ComfyUI warm (process not stopped); full stop is separate
+    assert backend.is_running()
+    backend.stop(timeout_s=5)
+    assert not backend.is_running()
+
+
+def test_default_comfy_backend_real_is_manager(monkeypatch):
+    monkeypatch.setitem(config.COMPONENT_MODE, "comfy", "real")
+    backend = model_manager._default_comfy_backend()
+    assert isinstance(backend, cd.ComfyUIManager)
+
+
+def test_default_comfy_backend_mock():
+    assert isinstance(model_manager._default_comfy_backend(), model_manager.MockComfyUIBackend)
+
+
+def test_get_client_real_returns_manager_client(monkeypatch):
+    monkeypatch.setitem(config.COMPONENT_MODE, "comfy", "real")
+    assert isinstance(cd.get_client(), cd.ComfyClient)
+
+
+def test_shutdown_is_noop_in_mock(monkeypatch):
+    monkeypatch.setattr(cd, "_manager", None)
+    cd.shutdown()  # nothing started -> must not raise
+
+
+# ---------------------------------------------------------------------------
+# FastAPI poll router
+# ---------------------------------------------------------------------------
+
+
+def test_router_get_job_and_404(tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(cd.router)
+    job = cd.submit_workflow_job(
+        trivial_workflow(), client=cd.MockComfyClient(), save_dir=tmp_path
+    )
+    cd.join_job(job.id, timeout=10)
+    with TestClient(app) as client:
+        resp = client.get(f"/api/comfy/job/{job.id}")
+        assert resp.status_code == 200 and resp.json()["status"] == "complete"
+        assert client.get("/api/comfy/job/missing").status_code == 404
+        assert len(client.get("/api/comfy/jobs").json()["jobs"]) >= 1

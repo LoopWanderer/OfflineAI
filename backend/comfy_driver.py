@@ -1,0 +1,2005 @@
+"""comfy_driver.py -- the shared ComfyUI API-mode engine wrapper (Task 2.1).
+
+ComfyUI is the project's single image/video engine (`01_PROJECT_DESIGN.md`
+"Backend -> Image/video engine: ComfyUI in API mode" and §4.3). Every Flux
+image job (Phase 2: Generate / Edit / Try-On / Custom-Subject / Face-swap /
+Virtual Staging) and the Wan2.2 video job (Phase 7) run through this one
+wrapper by submitting a saved **API-format workflow JSON "recipe"** with
+parameters injected, then collecting the output images. Later phases only add
+recipes -- the plumbing lives here.
+
+Five pieces the task asks for:
+
+1. **ComfyUIManager** -- owns the `engines/comfyui/` portable headless
+   subprocess (`--listen 127.0.0.1 --port <config>` + offline/no-update
+   flags), waits for `/system_stats` readiness, and stops cleanly. It
+   satisfies `model_manager.ComfyUIBackend` (load / free_memory / is_running)
+   so the Model Manager's lazy-load, idle-unload, and Release VRAM drive it:
+   "release" = POST ComfyUI's `/free` API (unload models + soft cache clear);
+   a **full stop** kills the process (app shutdown, `comfy_driver.shutdown()`).
+
+2. **run_workflow(workflow, params) -> images** -- load an API-format
+   workflow JSON from a product's `workflows/` folder, inject parameters
+   (prompt text, seeds, input-image names, LoRA names, denoise, sizes) by
+   addressing node **ids or `_meta.title`s**, submit via `/prompt`, track
+   execution over the **WebSocket** for progress callbacks, and fetch the
+   resulting images over `/view`.
+
+3. **upload_image(path)** -- POST an input image to ComfyUI's `/upload/image`
+   so a LoadImage node can reference it by name.
+
+4. **Robust error surfacing** -- node errors and OOM propagate as READABLE
+   typed exceptions; OOM raises `ComfyOutOfMemoryError`, and
+   `run_workflow_with_fallback()` is the documented hook the caller uses to
+   retry with a lighter workflow variant (design doc §4.3: fp8 edge -> Q5_K_S
+   on OOM).
+
+5. **An async progress interface the frontend can poll per job** -- a
+   thread-safe `ComfyJob` in a `ProgressRegistry`, updated as WebSocket events
+   arrive, exposed at `GET /api/comfy/job/{id}` (this module's `router`).
+   `submit_workflow_job()` runs a workflow in a worker thread and returns the
+   pollable job (the pattern Phase-2 product endpoints use).
+
+Required custom nodes + how to install them into the offline portable are
+documented in `docs/COMFYUI_CUSTOM_NODES.md` (ComfyUI-GGUF + a MultiGPU/
+DisTorch T5->RAM offload node, controlnet_aux, x-flux-comfyui,
+MistoControlNet-Flux-dev, ReActor, PuLID-Flux).
+
+Sandbox note (`dev_phases/01_SANDBOX_WORKFLOW.md` §2): there is NO GPU, no
+ComfyUI binary, and no model weights in the sandbox. `component_mode("comfy")`
+selects the implementation. In mock mode `MockComfyClient` runs for real: it
+**validates the workflow JSON** (parses, every injection target node id/title
+resolves, referenced model filenames exist in the manifest), **simulates
+progress events**, and returns **Pillow placeholder PNGs** labelled with the
+workflow name + injected params -- so every line of plumbing (injection,
+progress, job polling, the OOM->fallback path, uploads) is exercised end to
+end without hardware. The real HTTP+WebSocket path is written now and first
+exercised in Phase 8 (`docs/DEFERRED_VERIFICATION.md`); the launch flags and
+WebSocket wiring are blind-authored from ComfyUI docs per §5.
+
+Windows/offline: paths use pathlib (OS-agnostic); model files are never
+downloaded here; `httpx` is the HTTP client (already a project dep) and the
+real WebSocket uses `websocket-client` (imported lazily -- only the real path
+needs it, so the sandbox never imports it).
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import io
+import json
+import logging
+import os
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
+
+import httpx
+
+from backend import config
+from backend.config import ModelSpec
+from backend.model_manager import BackendStopTimeout
+
+log = logging.getLogger("offline_ai.comfy_driver")
+
+# How long a graceful ComfyUI stop may take before a hard kill (the app
+# shutdown / Release-VRAM full-stop must never hang on a wedged process).
+GRACEFUL_STOP_TIMEOUT_S: float = 10.0
+
+# Sandbox-only OOM / node-error triggers a workflow can carry so the mock
+# raises the typed exception deterministically (see MockComfyClient). A node
+# whose class_type is one of these (or whose _meta.title matches) forces the
+# mock to fail -- used by the OOM->fallback demo/tests. The REAL ComfyUI would
+# reject these unknown node types, so they only ever appear in mock fixtures.
+MOCK_OOM_SENTINEL = "MockOutOfMemory"
+MOCK_OOM_TITLE = "__MOCK_OOM__"
+MOCK_NODE_ERROR_SENTINEL = "MockNodeError"
+MOCK_NODE_ERROR_TITLE = "__MOCK_NODE_ERROR__"
+
+
+# =============================================================================
+# Errors -- everything surfaces as a readable, typed exception (task item 4)
+# =============================================================================
+
+
+class ComfyError(RuntimeError):
+    """Base class for everything raised by this module."""
+
+
+class ComfyFilesMissingError(ComfyError, FileNotFoundError):
+    """The ComfyUI portable, its interpreter, or an input file is absent.
+    Never triggers a download (the production machine may be offline)."""
+
+
+class ComfyServerStartupError(ComfyError):
+    """ComfyUI exited or failed to become ready within the timeout."""
+
+
+class ComfyNotRunningError(ComfyError):
+    """A request was made but ComfyUI is not reachable -- the caller skipped
+    the Model Manager lazy-load (`manager.acquire(product, ['image_*'])`)."""
+
+
+class ComfyWorkflowError(ComfyError, ValueError):
+    """The workflow JSON is malformed, an injection target does not resolve,
+    or a referenced model file is not in the offline bundle manifest."""
+
+
+class ComfyPromptRejectedError(ComfyWorkflowError):
+    """ComfyUI's `/prompt` refused the workflow at validation time
+    (`node_errors`) -- e.g. a missing input link or an unknown node."""
+
+    def __init__(self, message: str, node_errors: Optional[dict] = None) -> None:
+        super().__init__(message)
+        self.node_errors = node_errors or {}
+
+
+class ComfyExecutionError(ComfyError):
+    """A node raised during execution. Carries the offending node id/type and
+    ComfyUI's exception details so the failure is readable, not a bare 500."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        node_id: Optional[str] = None,
+        node_type: Optional[str] = None,
+        exception_type: Optional[str] = None,
+        exception_message: Optional[str] = None,
+        traceback: Optional[Sequence[str]] = None,
+    ) -> None:
+        super().__init__(message)
+        self.node_id = node_id
+        self.node_type = node_type
+        self.exception_type = exception_type
+        self.exception_message = exception_message
+        self.traceback = list(traceback) if traceback else []
+
+
+class ComfyOutOfMemoryError(ComfyExecutionError):
+    """A CUDA/HIP out-of-memory during execution. The typed signal the caller
+    catches to retry with a lighter workflow variant (see
+    `run_workflow_with_fallback` and design doc §4.3 fp8 edge -> Q5_K_S)."""
+
+
+class ComfyTimeoutError(ComfyError):
+    """Execution did not finish within the execution timeout."""
+
+
+# =============================================================================
+# Workflow loading + parameter injection (address nodes by id or title)
+# =============================================================================
+# The class_type -> filename-input-field(s) map for the loader nodes whose
+# model files we validate against the offline-bundle manifest. Extend as new
+# recipe loaders appear (blind-authored per §5; reconciled in Phase 8).
+_LOADER_FILENAME_FIELDS: Dict[str, Tuple[str, ...]] = {
+    "CheckpointLoaderSimple": ("ckpt_name",),
+    "CheckpointLoader": ("ckpt_name",),
+    "UNETLoader": ("unet_name",),
+    "UnetLoaderGGUF": ("unet_name",),
+    "UnetLoaderGGUFAdvanced": ("unet_name",),
+    "VAELoader": ("vae_name",),
+    "CLIPLoader": ("clip_name",),
+    "CLIPLoaderGGUF": ("clip_name",),
+    "DualCLIPLoader": ("clip_name1", "clip_name2"),
+    "DualCLIPLoaderGGUF": ("clip_name1", "clip_name2"),
+    "ControlNetLoader": ("control_net_name",),
+    "LoraLoader": ("lora_name",),
+    "LoraLoaderModelOnly": ("lora_name",),
+    "CLIPVisionLoader": ("clip_name",),
+    "UpscaleModelLoader": ("model_name",),
+    "IPAdapterModelLoader": ("ipadapter_file",),
+    "StyleModelLoader": ("style_model_name",),
+}
+
+
+@dataclass(frozen=True)
+class ModelRef:
+    node_id: str
+    class_type: str
+    field: str
+    filename: str
+
+
+@dataclass
+class ValidationReport:
+    node_count: int
+    model_refs: List[ModelRef]
+    unknown_models: List[ModelRef]
+
+
+def known_model_files() -> FrozenSet[str]:
+    """Every model filename the offline bundle ships: the MODEL_TABLE base
+    files ∪ `config.COMFY_AUX_MODEL_FILES` (T5/CLIP/VAE + the ControlNet/
+    IP-Adapter/LoRA/edit toolkit). A workflow loader referencing anything
+    outside this set is flagged (sandbox-strict) or warned (real)."""
+    files: set[str] = set()
+    for spec in config.MODEL_TABLE.values():
+        files.update(spec.files)
+    files.update(config.COMFY_AUX_MODEL_FILES)
+    return frozenset(files)
+
+
+def _looks_like_api_workflow(obj: Any) -> bool:
+    return (
+        isinstance(obj, dict)
+        and bool(obj)
+        and all(isinstance(v, dict) and "class_type" in v for v in obj.values())
+    )
+
+
+def _as_api_workflow(raw: Any, *, source: str) -> Dict[str, dict]:
+    """Coerce/validate a parsed JSON blob into an API-format prompt dict
+    (`{node_id: {class_type, inputs, _meta}}`). Accepts a `{"prompt": {...}}`
+    wrapper; rejects the UI-graph export with a pointer to 'Save (API
+    Format)'."""
+    if (
+        isinstance(raw, dict)
+        and "prompt" in raw
+        and _looks_like_api_workflow(raw["prompt"])
+    ):
+        raw = raw["prompt"]
+    if isinstance(raw, dict) and "nodes" in raw and "links" in raw:
+        raise ComfyWorkflowError(
+            f"{source}: this is a UI-GRAPH ComfyUI workflow, not the API "
+            f"format the driver needs. In ComfyUI enable dev mode "
+            f"(Settings -> 'Enable Dev mode Options') and use "
+            f"'Save (API Format)'."
+        )
+    if not isinstance(raw, dict) or not raw:
+        raise ComfyWorkflowError(
+            f"{source}: not an API-format ComfyUI workflow (expected a JSON "
+            f"object mapping node ids to node objects)."
+        )
+    for node_id, node in raw.items():
+        if not isinstance(node, dict) or "class_type" not in node:
+            raise ComfyWorkflowError(
+                f"{source}: node '{node_id}' is missing 'class_type' -- not a "
+                f"valid API-format node."
+            )
+        if "inputs" in node and not isinstance(node["inputs"], dict):
+            raise ComfyWorkflowError(
+                f"{source}: node '{node_id}' has a non-object 'inputs'."
+            )
+    return raw
+
+
+def load_workflow(path: Union[str, os.PathLike]) -> Dict[str, dict]:
+    """Load + validate an API-format workflow JSON from disk (a product's
+    `workflows/` folder). Raises `ComfyWorkflowError` on a missing file, a
+    JSON parse error, or a non-API-format document."""
+    p = Path(path)
+    if not p.is_file():
+        raise ComfyWorkflowError(
+            f"workflow file not found: {p}. API-format workflow JSON recipes "
+            f"live in a product's workflows/ folder (e.g. "
+            f"backend/products/image_studio/workflows/)."
+        )
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ComfyWorkflowError(f"workflow {p} is not valid JSON: {exc}") from exc
+    return _as_api_workflow(raw, source=str(p))
+
+
+def _titles(workflow: Dict[str, dict]) -> List[str]:
+    return sorted(
+        {
+            str(node.get("_meta", {}).get("title"))
+            for node in workflow.values()
+            if isinstance(node, dict) and node.get("_meta", {}).get("title")
+        }
+    )
+
+
+def resolve_node(workflow: Dict[str, dict], selector: Union[str, int]) -> str:
+    """Resolve a node SELECTOR to a node id. A selector is one of:
+
+    - a raw node id (`"6"`) or `"#6"`;
+    - `"title:<title>"` -- match `_meta.title` (must be unique);
+    - `"class:<class_type>"` -- match `class_type` (must be unique);
+    - a bare string tried as an id first, then as a title.
+
+    Raises `ComfyWorkflowError` naming the available ids/titles when the
+    selector does not resolve, or when a title/class is ambiguous.
+    """
+    s = str(selector)
+
+    def _unique(matches: List[str], what: str, value: str) -> str:
+        if len(matches) == 1:
+            return matches[0]
+        if not matches:
+            raise ComfyWorkflowError(
+                f"no node with {what} {value!r}. Available ids: "
+                f"{sorted(workflow)}; titles: {_titles(workflow)}."
+            )
+        raise ComfyWorkflowError(
+            f"{what} {value!r} is ambiguous -- it matches node ids {matches}. "
+            f"Address it by id instead."
+        )
+
+    if s.startswith("#"):
+        nid = s[1:]
+        if nid in workflow:
+            return nid
+        raise ComfyWorkflowError(
+            f"no node with id {nid!r}. Available ids: {sorted(workflow)}."
+        )
+    if s.startswith("title:"):
+        title = s[len("title:"):]
+        return _unique(
+            [
+                nid
+                for nid, node in workflow.items()
+                if isinstance(node, dict)
+                and node.get("_meta", {}).get("title") == title
+            ],
+            "title",
+            title,
+        )
+    if s.startswith("class:"):
+        ct = s[len("class:"):]
+        return _unique(
+            [
+                nid
+                for nid, node in workflow.items()
+                if isinstance(node, dict) and node.get("class_type") == ct
+            ],
+            "class_type",
+            ct,
+        )
+    if s in workflow:
+        return s
+    return _unique(
+        [
+            nid
+            for nid, node in workflow.items()
+            if isinstance(node, dict) and node.get("_meta", {}).get("title") == s
+        ],
+        "id or title",
+        s,
+    )
+
+
+def _selector_from_item(item: dict) -> str:
+    if "id" in item:
+        return f"#{item['id']}"
+    if "title" in item:
+        return f"title:{item['title']}"
+    if "class" in item:
+        return f"class:{item['class']}"
+    if "node" in item:
+        return str(item["node"])
+    raise ComfyWorkflowError(
+        "each injection item needs one of: 'node' (id/title/selector), 'id', "
+        "'title', or 'class'."
+    )
+
+
+def _normalize_params(params: Any) -> List[dict]:
+    """Normalize the flexible `params` argument into a canonical list of
+    `{"node": <selector>, "inputs": {field: value}}` injections.
+
+    Accepted forms:
+      - a list of `{"node"/"id"/"title"/"class": ..., "inputs": {...}}`
+        (or `{..., "field": f, "value": v}` shorthand);
+      - a dict `{selector: {field: value, ...}}`;
+      - a dict `{"selector.field": value, ...}` (dotted, scalar values).
+    """
+    if params is None:
+        return []
+    if isinstance(params, dict):
+        out: List[dict] = []
+        for key, value in params.items():
+            if isinstance(value, dict):
+                out.append({"node": str(key), "inputs": dict(value)})
+            else:
+                if "." not in str(key):
+                    raise ComfyWorkflowError(
+                        f"param key {key!r} maps to a scalar, so it must be "
+                        f"'selector.field' (e.g. 'title:Positive.text'); or map "
+                        f"the selector to a {{field: value}} dict instead."
+                    )
+                sel, fieldname = str(key).rsplit(".", 1)
+                out.append({"node": sel, "inputs": {fieldname: value}})
+        return out
+    if isinstance(params, (list, tuple)):
+        out = []
+        for item in params:
+            if not isinstance(item, dict):
+                raise ComfyWorkflowError(
+                    f"each injection must be a dict, got {type(item).__name__}"
+                )
+            inputs = item.get("inputs")
+            if inputs is None:
+                if "field" in item and "value" in item:
+                    inputs = {item["field"]: item["value"]}
+                else:
+                    raise ComfyWorkflowError(
+                        f"injection {item!r} has no 'inputs' dict (or "
+                        f"'field'/'value' pair)."
+                    )
+            out.append({"node": _selector_from_item(item), "inputs": dict(inputs)})
+        return out
+    raise ComfyWorkflowError(
+        f"params must be a list or dict, got {type(params).__name__}"
+    )
+
+
+def inject_params(workflow: Dict[str, dict], params: Any) -> Dict[str, dict]:
+    """Return a DEEP COPY of `workflow` with every injection applied. Each
+    injection addresses a node (by id/title/class), then sets one or more of
+    its `inputs`. Raises `ComfyWorkflowError` if a target node does not
+    resolve or a target input widget is absent (typo guard)."""
+    wf = copy.deepcopy(workflow)
+    for inj in _normalize_params(params):
+        node_id = resolve_node(wf, inj["node"])
+        node = wf[node_id]
+        inputs = node.setdefault("inputs", {})
+        for fieldname, value in inj["inputs"].items():
+            if fieldname not in inputs:
+                raise ComfyWorkflowError(
+                    f"node '{node_id}' ({node.get('class_type')}) has no input "
+                    f"'{fieldname}' to inject into. Available inputs: "
+                    f"{sorted(inputs)}. (API-format workflows list every widget; "
+                    f"if this is a new widget, add it to the JSON first.)"
+                )
+            inputs[fieldname] = value
+    return wf
+
+
+def collect_model_references(workflow: Dict[str, dict]) -> List[ModelRef]:
+    """Every model filename a recognized loader node references (literal
+    string widgets only -- `[node, idx]` links are connections, not files)."""
+    refs: List[ModelRef] = []
+    for node_id, node in workflow.items():
+        if not isinstance(node, dict):
+            continue
+        fields = _LOADER_FILENAME_FIELDS.get(str(node.get("class_type")))
+        if not fields:
+            continue
+        inputs = node.get("inputs", {})
+        for fieldname in fields:
+            value = inputs.get(fieldname)
+            if isinstance(value, str) and value:
+                refs.append(
+                    ModelRef(node_id, str(node["class_type"]), fieldname, value)
+                )
+    return refs
+
+
+def validate_workflow(
+    workflow: Dict[str, dict], *, strict_models: Optional[bool] = None
+) -> ValidationReport:
+    """Validate a workflow's structure and its model references against the
+    offline-bundle manifest.
+
+    `strict_models` defaults to True in mock mode (the sandbox's job is to
+    catch a broken recipe before Phase 8) and False in real mode (ComfyUI's
+    own `/prompt` validation is the authority there, and a not-yet-manifested
+    toolkit file should warn, not block). Raises `ComfyWorkflowError` on a
+    structural problem, or on an unknown model file when strict.
+    """
+    if strict_models is None:
+        strict_models = config.component_mode("comfy") == "mock"
+    for node_id, node in workflow.items():
+        if not isinstance(node, dict) or "class_type" not in node:
+            raise ComfyWorkflowError(
+                f"node '{node_id}' is not a valid API-format node "
+                f"(needs a 'class_type')."
+            )
+    refs = collect_model_references(workflow)
+    known = known_model_files()
+    unknown = [r for r in refs if r.filename not in known]
+    if unknown:
+        detail = ", ".join(
+            f"{r.filename} (node {r.node_id} {r.class_type}.{r.field})"
+            for r in unknown
+        )
+        message = (
+            f"workflow references model file(s) not in the offline-bundle "
+            f"manifest: {detail}. Known files: {sorted(known)}. Add the file to "
+            f"config.COMFY_AUX_MODEL_FILES (or MODEL_TABLE) and ship it in the "
+            f"bundle."
+        )
+        if strict_models:
+            raise ComfyWorkflowError(message)
+        log.warning("%s", message)
+    return ValidationReport(
+        node_count=len(workflow), model_refs=refs, unknown_models=unknown
+    )
+
+
+# =============================================================================
+# Results + progress event types
+# =============================================================================
+
+
+@dataclass
+class ComfyImage:
+    """One result image fetched from ComfyUI (or a mock placeholder). `data`
+    is the raw PNG/JPEG bytes; `path` is set once `save()`d to disk."""
+
+    filename: str
+    subfolder: str = ""
+    type: str = "output"
+    data: bytes = b""
+    path: Optional[Path] = None
+    node_id: Optional[str] = None
+    meta: Dict[str, Any] = field(default_factory=dict)
+
+    def save(self, directory: Union[str, os.PathLike]) -> Path:
+        directory = Path(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        dest = directory / self.filename
+        stem, suffix = dest.stem, dest.suffix
+        counter = 1
+        while dest.exists():
+            dest = directory / f"{stem}_{counter}{suffix}"
+            counter += 1
+        dest.write_bytes(self.data)
+        self.path = dest
+        return dest
+
+    @property
+    def size(self) -> Optional[Tuple[int, int]]:
+        if not self.data:
+            return None
+        from PIL import Image
+
+        with Image.open(io.BytesIO(self.data)) as img:
+            return img.size
+
+    def public_ref(self) -> dict:
+        return {
+            "filename": self.filename,
+            "subfolder": self.subfolder,
+            "type": self.type,
+            "node_id": self.node_id,
+            "path": str(self.path) if self.path else None,
+        }
+
+
+@dataclass
+class UploadedImage:
+    """The reference ComfyUI returns after an `/upload/image`, to drop into a
+    LoadImage node's `image` widget."""
+
+    name: str
+    subfolder: str = ""
+    type: str = "input"
+
+
+@dataclass
+class ProgressEvent:
+    """One tracked-execution event handed to `on_progress` / applied to a
+    `ComfyJob`. `type` is start | executing | progress | executed | cached |
+    preview | complete."""
+
+    type: str
+    node: Optional[str] = None
+    value: int = 0
+    max: int = 0
+    fraction: Optional[float] = None
+    prompt_id: Optional[str] = None
+    message: str = ""
+
+
+def _emit(on_event: Optional[Callable[[ProgressEvent], None]], event: ProgressEvent) -> None:
+    """Call a progress callback, swallowing its errors (progress is
+    best-effort and must never abort a running job)."""
+    if on_event is None:
+        return
+    try:
+        on_event(event)
+    except Exception:  # noqa: BLE001 -- a progress hook must not break the run
+        log.debug("comfy progress callback raised (ignored)", exc_info=True)
+
+
+# =============================================================================
+# The pollable job + registry (task item 5)
+# =============================================================================
+
+JOB_PENDING = "pending"
+JOB_RUNNING = "running"
+JOB_COMPLETE = "complete"
+JOB_ERROR = "error"
+JOB_CANCELLED = "cancelled"
+_JOB_TERMINAL = frozenset({JOB_COMPLETE, JOB_ERROR, JOB_CANCELLED})
+
+
+@dataclass
+class ComfyJob:
+    """One image/video job's live progress, polled by the frontend. The worker
+    thread and the polling request handler touch it from different threads, so
+    every access goes through `_lock` and `to_public()` returns a coherent
+    snapshot."""
+
+    id: str
+    workflow: str
+    status: str = JOB_PENDING
+    progress: float = 0.0  # 0..1
+    step: int = 0
+    total_steps: int = 0
+    node: str = ""
+    images: List[ComfyImage] = field(default_factory=list)
+    error: str = ""
+    error_type: str = ""
+    meta: Dict[str, Any] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def mark_running(self) -> None:
+        with self._lock:
+            self.status = JOB_RUNNING
+            self.error = ""
+            self.error_type = ""
+
+    def update(
+        self,
+        *,
+        step: Optional[int] = None,
+        total: Optional[int] = None,
+        node: Optional[str] = None,
+        fraction: Optional[float] = None,
+    ) -> None:
+        with self._lock:
+            if self.status not in _JOB_TERMINAL:
+                self.status = JOB_RUNNING
+            if step is not None:
+                self.step = int(step)
+            if total is not None:
+                self.total_steps = int(total)
+            if node is not None:
+                self.node = str(node)
+            if fraction is not None:
+                self.progress = max(0.0, min(1.0, float(fraction)))
+            elif total:
+                self.progress = max(0.0, min(1.0, self.step / float(total)))
+
+    def set_node(self, node: Optional[str]) -> None:
+        with self._lock:
+            if node:
+                self.node = str(node)
+
+    def complete(self, images: List[ComfyImage]) -> None:
+        with self._lock:
+            self.status = JOB_COMPLETE
+            self.progress = 1.0
+            self.images = list(images)
+            self.node = ""
+
+    def fail(self, error: str, *, error_type: str = "") -> None:
+        with self._lock:
+            self.status = JOB_ERROR
+            self.error = str(error)
+            self.error_type = error_type
+
+    def cancel(self) -> None:
+        with self._lock:
+            if self.status not in _JOB_TERMINAL:
+                self.status = JOB_CANCELLED
+
+    @property
+    def is_terminal(self) -> bool:
+        with self._lock:
+            return self.status in _JOB_TERMINAL
+
+    def to_public(self) -> dict:
+        with self._lock:
+            return {
+                "id": self.id,
+                "workflow": self.workflow,
+                "status": self.status,
+                "progress": round(self.progress, 4),
+                "step": self.step,
+                "total_steps": self.total_steps,
+                "node": self.node,
+                "images": [img.public_ref() for img in self.images],
+                "error": self.error,
+                "error_type": self.error_type,
+                "meta": dict(self.meta),
+            }
+
+
+class ProgressRegistry:
+    """In-memory, thread-safe registry of `ComfyJob`s (ephemeral -- lives only
+    while the server runs, like everything else). Bounded so a long session
+    can't accumulate jobs without limit (oldest evicted)."""
+
+    def __init__(self, max_jobs: int = 256) -> None:
+        self._jobs: Dict[str, ComfyJob] = {}
+        self._order: List[str] = []
+        self._max = max_jobs
+        self._lock = threading.Lock()
+
+    def create(self, workflow_name: str, meta: Optional[dict] = None) -> ComfyJob:
+        job = ComfyJob(
+            id=f"comfy-{uuid.uuid4().hex[:12]}",
+            workflow=workflow_name,
+            meta=dict(meta or {}),
+        )
+        with self._lock:
+            self._jobs[job.id] = job
+            self._order.append(job.id)
+            while len(self._order) > self._max:
+                oldest = self._order.pop(0)
+                self._jobs.pop(oldest, None)
+        return job
+
+    def get(self, job_id: str) -> Optional[ComfyJob]:
+        with self._lock:
+            return self._jobs.get(job_id)
+
+    def public_all(self) -> List[dict]:
+        with self._lock:
+            jobs = list(self._jobs.values())
+        return [j.to_public() for j in jobs]
+
+    def drop(self, job_id: str) -> None:
+        with self._lock:
+            self._jobs.pop(job_id, None)
+            if job_id in self._order:
+                self._order.remove(job_id)
+
+
+_registry: Optional[ProgressRegistry] = None
+_registry_guard = threading.Lock()
+
+
+def get_registry() -> ProgressRegistry:
+    global _registry
+    with _registry_guard:
+        if _registry is None:
+            _registry = ProgressRegistry()
+        return _registry
+
+
+def _apply_event_to_job(job: Optional[ComfyJob], event: ProgressEvent) -> None:
+    if job is None:
+        return
+    if event.type == "start":
+        job.mark_running()
+    elif event.type == "progress":
+        job.update(
+            step=event.value, total=event.max, node=event.node, fraction=event.fraction
+        )
+    elif event.type in ("executing", "executed"):
+        job.set_node(event.node)
+
+
+# =============================================================================
+# The REAL HTTP + WebSocket client
+# =============================================================================
+
+
+class ComfyClient:
+    """REAL client for a running ComfyUI's HTTP + WebSocket API.
+
+    `http_transport` (an `httpx` transport) and `ws_factory` (a callable
+    `url -> websocket`) are injectable so request building, prompt submission,
+    WebSocket tracking, OOM/node-error classification, image fetching, and
+    uploads are all pytest-verifiable without a real engine. On hardware both
+    are None: httpx talks to localhost and `websocket-client` opens the WS.
+    """
+
+    def __init__(
+        self,
+        base_url: Optional[str] = None,
+        *,
+        client_id: Optional[str] = None,
+        http_transport: Optional[httpx.BaseTransport] = None,
+        ws_factory: Optional[Callable[[str], Any]] = None,
+        http_timeout_s: Optional[float] = None,
+        execution_timeout_s: Optional[float] = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.base_url = (base_url or config.COMFY_BASE_URL).rstrip("/")
+        self.client_id = client_id or uuid.uuid4().hex
+        self._transport = http_transport
+        self._ws_factory = ws_factory
+        self._http_timeout = (
+            http_timeout_s if http_timeout_s is not None else config.COMFY_HTTP_TIMEOUT_S
+        )
+        self._exec_timeout = (
+            execution_timeout_s
+            if execution_timeout_s is not None
+            else config.COMFY_EXECUTION_TIMEOUT_S
+        )
+        self._clock = clock
+
+    @property
+    def ws_url(self) -> str:
+        scheme = "wss" if self.base_url.startswith("https") else "ws"
+        host = self.base_url.split("://", 1)[-1]
+        return f"{scheme}://{host}/ws?clientId={self.client_id}"
+
+    def _http(self) -> httpx.Client:
+        return httpx.Client(
+            base_url=self.base_url,
+            timeout=httpx.Timeout(self._http_timeout, connect=5.0),
+            transport=self._transport,
+        )
+
+    def _not_running(self, exc: Exception) -> ComfyNotRunningError:
+        return ComfyNotRunningError(
+            f"ComfyUI is not reachable at {self.base_url} ({exc}). Image/video "
+            f"jobs lazy-load through the Model Manager -- call "
+            f"manager.acquire(product_id, ['image_*']) first (it starts the "
+            f"ComfyUI portable)."
+        )
+
+    # -- prompt submission ----------------------------------------------------
+
+    def submit_prompt(self, workflow: Dict[str, dict]) -> str:
+        """POST the workflow to `/prompt`; return its `prompt_id`. A
+        validation failure (unknown node, missing link) raises
+        `ComfyPromptRejectedError` with ComfyUI's `node_errors`."""
+        payload = {"prompt": workflow, "client_id": self.client_id}
+        try:
+            with self._http() as client:
+                resp = client.post("/prompt", json=payload)
+        except httpx.ConnectError as exc:
+            raise self._not_running(exc) from exc
+        if resp.status_code >= 400:
+            body: dict = {}
+            try:
+                body = resp.json()
+            except (json.JSONDecodeError, ValueError):
+                pass
+            node_errors = body.get("node_errors") or {}
+            raise ComfyPromptRejectedError(
+                f"ComfyUI rejected the workflow (HTTP {resp.status_code}): "
+                f"{body.get('error') or resp.text[:400]}"
+                + (f"; node_errors={_format_node_errors(node_errors)}" if node_errors else ""),
+                node_errors=node_errors,
+            )
+        body = resp.json()
+        node_errors = body.get("node_errors") or {}
+        if node_errors:
+            raise ComfyPromptRejectedError(
+                f"ComfyUI reported node errors: {_format_node_errors(node_errors)}",
+                node_errors=node_errors,
+            )
+        prompt_id = body.get("prompt_id")
+        if not prompt_id:
+            raise ComfyError(f"ComfyUI /prompt returned no prompt_id: {body}")
+        return str(prompt_id)
+
+    # -- WebSocket tracking ---------------------------------------------------
+
+    def _open_ws(self) -> Any:
+        if self._ws_factory is not None:
+            return self._ws_factory(self.ws_url)
+        try:
+            import websocket  # websocket-client
+        except ImportError as exc:  # pragma: no cover -- only the real path
+            raise ComfyError(
+                "the real ComfyUI driver needs the 'websocket-client' package "
+                "for progress tracking (it is in requirements.txt). Install it "
+                "into the production env / wheelhouse."
+            ) from exc
+        ws = websocket.WebSocket()
+        ws.connect(self.ws_url, timeout=self._http_timeout)
+        return ws
+
+    def _track(
+        self,
+        ws: Any,
+        prompt_id: str,
+        on_event: Optional[Callable[[ProgressEvent], None]],
+        timeout: float,
+    ) -> Dict[str, List[dict]]:
+        """Consume WebSocket events until this prompt finishes (an `executing`
+        with `node is None`), returning `{node_id: [image dicts]}`. Raises the
+        typed execution/OOM/timeout errors."""
+        deadline = self._clock() + timeout
+        outputs: Dict[str, List[dict]] = {}
+        set_timeout = getattr(ws, "settimeout", None)
+        while True:
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                raise ComfyTimeoutError(
+                    f"ComfyUI execution exceeded {timeout:.0f}s (prompt "
+                    f"{prompt_id}). Raise OFFLINE_AI_COMFY_EXECUTION_TIMEOUT_S "
+                    f"if a heavy workflow is just slow."
+                )
+            if set_timeout is not None:
+                try:
+                    set_timeout(min(remaining, 5.0))
+                except Exception:  # noqa: BLE001 -- best-effort recv timeout
+                    pass
+            try:
+                message = ws.recv()
+            except Exception as exc:  # noqa: BLE001
+                if "timeout" in type(exc).__name__.lower():
+                    continue  # no message this window; re-check the deadline
+                raise ComfyError(
+                    f"WebSocket error while tracking prompt {prompt_id}: {exc}"
+                ) from exc
+            if isinstance(message, (bytes, bytearray)):
+                # A binary preview image frame.
+                _emit(on_event, ProgressEvent(type="preview", prompt_id=prompt_id))
+                continue
+            if not message:
+                break  # connection closed; fall through to history
+            try:
+                data = json.loads(message)
+            except json.JSONDecodeError:
+                continue
+            done = self._handle_ws_message(data, prompt_id, outputs, on_event)
+            if done:
+                break
+        return outputs
+
+    def _handle_ws_message(
+        self,
+        data: dict,
+        prompt_id: str,
+        outputs: Dict[str, List[dict]],
+        on_event: Optional[Callable[[ProgressEvent], None]],
+    ) -> bool:
+        """Handle one parsed WS message; return True when this prompt is done."""
+        mtype = data.get("type")
+        d = data.get("data") or {}
+        mpid = d.get("prompt_id")
+        if mpid is not None and mpid != prompt_id:
+            return False  # an event for a different prompt (be defensive)
+        if mtype == "execution_start":
+            _emit(on_event, ProgressEvent(type="start", prompt_id=prompt_id))
+        elif mtype == "execution_cached":
+            _emit(
+                on_event,
+                ProgressEvent(
+                    type="cached", prompt_id=prompt_id, message=str(d.get("nodes"))
+                ),
+            )
+        elif mtype == "progress":
+            value = int(d.get("value", 0))
+            maximum = int(d.get("max", 0))
+            fraction = value / maximum if maximum else None
+            _emit(
+                on_event,
+                ProgressEvent(
+                    type="progress",
+                    node=d.get("node"),
+                    value=value,
+                    max=maximum,
+                    fraction=fraction,
+                    prompt_id=prompt_id,
+                ),
+            )
+        elif mtype == "executing":
+            node = d.get("node")
+            if node is None:
+                _emit(on_event, ProgressEvent(type="executing", node=None, prompt_id=prompt_id))
+                return True  # this prompt finished executing
+            _emit(on_event, ProgressEvent(type="executing", node=str(node), prompt_id=prompt_id))
+        elif mtype == "executed":
+            node = str(d.get("node"))
+            images = (d.get("output") or {}).get("images") or []
+            if images:
+                outputs.setdefault(node, []).extend(images)
+            _emit(on_event, ProgressEvent(type="executed", node=node, prompt_id=prompt_id))
+        elif mtype == "execution_error":
+            raise self._classify_execution_error(d)
+        elif mtype == "execution_interrupted":
+            raise ComfyExecutionError(
+                f"ComfyUI reported the execution was interrupted (prompt "
+                f"{prompt_id}, node {d.get('node_id')}).",
+                node_id=d.get("node_id"),
+                node_type=d.get("node_type"),
+            )
+        return False
+
+    @staticmethod
+    def _classify_execution_error(d: dict) -> ComfyExecutionError:
+        exc_type = str(d.get("exception_type", ""))
+        exc_msg = str(d.get("exception_message", ""))
+        node_id = d.get("node_id")
+        node_type = d.get("node_type")
+        traceback = d.get("traceback")
+        blob = f"{exc_type} {exc_msg}".lower()
+        oom_markers = (
+            "out of memory",
+            "outofmemory",
+            "cuda error: out of memory",
+            "hip out of memory",
+            "cublas_status_alloc_failed",
+            "cudamalloc",
+            "not enough memory",
+        )
+        readable = (
+            f"ComfyUI node '{node_type or '?'}' (id {node_id}) failed: "
+            f"{exc_type}: {exc_msg}"
+        )
+        if any(marker in blob for marker in oom_markers):
+            return ComfyOutOfMemoryError(
+                readable
+                + " -- OUT OF MEMORY. Retry with the lighter workflow variant "
+                "(Q5_K_S / lower resolution / sequential passes); see "
+                "run_workflow_with_fallback and design doc §4.3.",
+                node_id=node_id,
+                node_type=node_type,
+                exception_type=exc_type,
+                exception_message=exc_msg,
+                traceback=traceback,
+            )
+        return ComfyExecutionError(
+            readable,
+            node_id=node_id,
+            node_type=node_type,
+            exception_type=exc_type,
+            exception_message=exc_msg,
+            traceback=traceback,
+        )
+
+    # -- history + image fetch ------------------------------------------------
+
+    def get_history(self, prompt_id: str) -> dict:
+        try:
+            with self._http() as client:
+                resp = client.get(f"/history/{prompt_id}")
+                resp.raise_for_status()
+                return resp.json()
+        except httpx.ConnectError as exc:
+            raise self._not_running(exc) from exc
+
+    def fetch_image(
+        self, filename: str, subfolder: str = "", folder_type: str = "output"
+    ) -> bytes:
+        params = {"filename": filename, "subfolder": subfolder, "type": folder_type}
+        try:
+            with self._http() as client:
+                resp = client.get("/view", params=params)
+                resp.raise_for_status()
+                return resp.content
+        except httpx.ConnectError as exc:
+            raise self._not_running(exc) from exc
+
+    def _collect_images(
+        self,
+        outputs: Dict[str, List[dict]],
+        save_dir: Optional[Path],
+        workflow_name: str,
+    ) -> List[ComfyImage]:
+        images: List[ComfyImage] = []
+        for node_id, image_dicts in outputs.items():
+            for img in image_dicts:
+                filename = img.get("filename")
+                if not filename:
+                    continue
+                subfolder = img.get("subfolder", "")
+                folder_type = img.get("type", "output")
+                data = self.fetch_image(filename, subfolder, folder_type)
+                result = ComfyImage(
+                    filename=filename,
+                    subfolder=subfolder,
+                    type=folder_type,
+                    data=data,
+                    node_id=node_id,
+                    meta={"workflow": workflow_name, "mode": "real"},
+                )
+                if save_dir is not None:
+                    result.save(save_dir)
+                images.append(result)
+        return images
+
+    # -- the high-level execute ----------------------------------------------
+
+    def execute_workflow(
+        self,
+        workflow: Dict[str, dict],
+        *,
+        workflow_name: str = "workflow",
+        on_event: Optional[Callable[[ProgressEvent], None]] = None,
+        save_dir: Optional[Union[str, os.PathLike]] = None,
+        timeout_s: Optional[float] = None,
+    ) -> List[ComfyImage]:
+        """Open the WS, submit the prompt, track execution to completion, then
+        fetch every output image. Raises the typed workflow/execution/OOM
+        errors."""
+        timeout = timeout_s if timeout_s is not None else self._exec_timeout
+        save_path = Path(save_dir) if save_dir is not None else None
+        ws = self._open_ws()
+        try:
+            prompt_id = self.submit_prompt(workflow)
+            outputs = self._track(ws, prompt_id, on_event, timeout)
+        finally:
+            _close_ws_quietly(ws)
+        # The WS can miss the final `executed` (e.g. cached outputs); the
+        # history is the authoritative record, so merge it in.
+        try:
+            history = self.get_history(prompt_id)
+            outputs = _merge_history_outputs(outputs, history, prompt_id)
+        except Exception:  # noqa: BLE001 -- history is a best-effort backstop
+            log.debug("history fetch failed after execution (using WS outputs)", exc_info=True)
+        images = self._collect_images(outputs, save_path, workflow_name)
+        _emit(on_event, ProgressEvent(type="complete", fraction=1.0, prompt_id=prompt_id))
+        return images
+
+    # -- uploads + memory -----------------------------------------------------
+
+    def upload_image(
+        self, path: Union[str, os.PathLike], *, subfolder: str = "", overwrite: bool = True
+    ) -> UploadedImage:
+        p = Path(path)
+        if not p.is_file():
+            raise ComfyFilesMissingError(f"input image not found: {p}")
+        files = {"image": (p.name, p.read_bytes(), _guess_image_mime(p))}
+        data = {"overwrite": "true" if overwrite else "false"}
+        if subfolder:
+            data["subfolder"] = subfolder
+        try:
+            with self._http() as client:
+                resp = client.post("/upload/image", files=files, data=data)
+                resp.raise_for_status()
+                body = resp.json()
+        except httpx.ConnectError as exc:
+            raise self._not_running(exc) from exc
+        return UploadedImage(
+            name=body.get("name", p.name),
+            subfolder=body.get("subfolder", subfolder),
+            type=body.get("type", "input"),
+        )
+
+    def free_memory(self, *, unload_models: bool = True, free_memory: bool = True) -> None:
+        """POST `/free` -- unload models + soft-clear ComfyUI's cache. Safe to
+        call when ComfyUI is not running (connection errors are swallowed --
+        the Model Manager invokes this unconditionally as a release safety
+        net)."""
+        payload = {"unload_models": unload_models, "free_memory": free_memory}
+        try:
+            with self._http() as client:
+                resp = client.post("/free", json=payload)
+                resp.raise_for_status()
+            log.info("ComfyUI /free called (unload_models=%s, free_memory=%s)",
+                     unload_models, free_memory)
+        except httpx.ConnectError:
+            log.info("ComfyUI /free: server not reachable -- nothing to free (ok)")
+        except httpx.HTTPError as exc:
+            log.warning("ComfyUI /free call failed: %s (continuing)", exc)
+
+    def system_stats(self) -> dict:
+        try:
+            with self._http() as client:
+                resp = client.get("/system_stats")
+                resp.raise_for_status()
+                return resp.json()
+        except httpx.ConnectError as exc:
+            raise self._not_running(exc) from exc
+
+
+def _format_node_errors(node_errors: dict) -> str:
+    parts = []
+    for node_id, err in (node_errors or {}).items():
+        if isinstance(err, dict):
+            errors = err.get("errors") or []
+            msgs = "; ".join(str(e.get("message", e)) for e in errors) if errors else str(err)
+            parts.append(f"node {node_id} ({err.get('class_type', '?')}): {msgs}")
+        else:
+            parts.append(f"node {node_id}: {err}")
+    return " | ".join(parts) or "(no detail)"
+
+
+def _merge_history_outputs(
+    outputs: Dict[str, List[dict]], history: dict, prompt_id: str
+) -> Dict[str, List[dict]]:
+    entry = (history or {}).get(prompt_id) or {}
+    hist_outputs = entry.get("outputs") or {}
+    for node_id, node_out in hist_outputs.items():
+        images = node_out.get("images") or []
+        if images and node_id not in outputs:
+            outputs[node_id] = images
+    return outputs
+
+
+def _close_ws_quietly(ws: Any) -> None:
+    close = getattr(ws, "close", None)
+    if close is None:
+        return
+    try:
+        close()
+    except Exception:  # noqa: BLE001 -- teardown noise only
+        log.debug("closing comfy websocket failed (ignored)", exc_info=True)
+
+
+def _guess_image_mime(path: Path) -> str:
+    ext = path.suffix.lower()
+    return {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+        ".bmp": "image/bmp",
+    }.get(ext, "application/octet-stream")
+
+
+# =============================================================================
+# The MOCK client (sandbox behavior mock -- 01_SANDBOX_WORKFLOW.md §2)
+# =============================================================================
+
+
+class MockComfyClient:
+    """Sandbox stand-in: no subprocess, no HTTP, no WebSocket. It validates
+    the workflow, simulates a progress event stream, and returns Pillow
+    placeholder PNGs labelled with the workflow name + injected params, so
+    tests can assert the whole plumbing. OOM / node errors are triggered
+    deterministically via a sentinel node (or `config.COMFY_MOCK_FORCE_OOM`),
+    so the typed-exception and fallback paths run for real in the sandbox."""
+
+    def __init__(self) -> None:
+        self.calls: List[dict] = []
+        self.uploads: List[dict] = []
+        self.freed = 0
+
+    # -- helpers --------------------------------------------------------------
+
+    @staticmethod
+    def _has_marker(workflow: Dict[str, dict], class_name: str, title: str) -> bool:
+        for node in workflow.values():
+            if not isinstance(node, dict):
+                continue
+            if node.get("class_type") == class_name:
+                return True
+            if node.get("_meta", {}).get("title") == title:
+                return True
+        return False
+
+    def _wants_oom(self, workflow: Dict[str, dict]) -> bool:
+        return bool(config.COMFY_MOCK_FORCE_OOM) or self._has_marker(
+            workflow, MOCK_OOM_SENTINEL, MOCK_OOM_TITLE
+        )
+
+    def _wants_node_error(self, workflow: Dict[str, dict]) -> bool:
+        return self._has_marker(workflow, MOCK_NODE_ERROR_SENTINEL, MOCK_NODE_ERROR_TITLE)
+
+    @staticmethod
+    def _first_node(workflow: Dict[str, dict], class_types: set) -> Optional[str]:
+        for node_id, node in workflow.items():
+            if isinstance(node, dict) and node.get("class_type") in class_types:
+                return node_id
+        return None
+
+    @staticmethod
+    def _param_summary(workflow: Dict[str, dict]) -> Dict[str, Any]:
+        """A compact readout of the notable injected inputs, so a test can
+        assert plumbing and the placeholder image can be labelled."""
+        summary: Dict[str, Any] = {}
+        interesting = (
+            "text", "seed", "denoise", "width", "height", "batch_size",
+            "cfg", "steps", "sampler_name", "lora_name", "strength_model",
+            "filename_prefix", "image", "color",
+        )
+        for node in workflow.values():
+            if not isinstance(node, dict):
+                continue
+            title = node.get("_meta", {}).get("title") or node.get("class_type", "?")
+            for fieldname, value in (node.get("inputs") or {}).items():
+                if fieldname in interesting and not isinstance(value, (list, dict)):
+                    summary[f"{title}.{fieldname}"] = value
+        return summary
+
+    def _dimensions(self, workflow: Dict[str, dict]) -> Tuple[int, int, int]:
+        width = height = None
+        batch = 1
+        for node in workflow.values():
+            if not isinstance(node, dict):
+                continue
+            inputs = node.get("inputs") or {}
+            if isinstance(inputs.get("width"), (int, float)):
+                width = int(inputs["width"])
+            if isinstance(inputs.get("height"), (int, float)):
+                height = int(inputs["height"])
+            if isinstance(inputs.get("batch_size"), (int, float)):
+                batch = max(1, min(4, int(inputs["batch_size"])))
+        size = int(config.COMFY_MOCK_IMAGE_SIZE)
+        return (width or size, height or size, batch)
+
+    def _render_placeholder(
+        self, width: int, height: int, workflow_name: str, summary: Dict[str, Any], index: int
+    ) -> bytes:
+        from PIL import Image, ImageDraw
+
+        width = max(64, min(2048, width))
+        height = max(64, min(2048, height))
+        image = Image.new("RGB", (width, height), (32, 34, 40))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle([2, 2, width - 3, height - 3], outline=(120, 130, 200), width=3)
+        lines = [
+            "OFFLINE AI - mock ComfyUI",
+            f"workflow: {workflow_name}",
+            f"placeholder #{index + 1} ({width}x{height})",
+            "run EXECUTION_MODE='real' on the GPU box",
+            "for a real render. Injected params:",
+        ]
+        for key, value in list(summary.items())[:8]:
+            text = f"  {key} = {value}"
+            lines.append(text if len(text) <= 48 else text[:45] + "...")
+        y = 12
+        for line in lines:
+            draw.text((12, y), line, fill=(220, 224, 235))
+            y += 16
+            if y > height - 18:
+                break
+        out = io.BytesIO()
+        image.save(out, format="PNG")
+        return out.getvalue()
+
+    # -- the client surface (mirrors ComfyClient) -----------------------------
+
+    def submit_prompt(self, workflow: Dict[str, dict]) -> str:
+        return "mock-" + hashlib.sha256(
+            json.dumps(workflow, sort_keys=True, default=str).encode("utf-8")
+        ).hexdigest()[:12]
+
+    def execute_workflow(
+        self,
+        workflow: Dict[str, dict],
+        *,
+        workflow_name: str = "workflow",
+        on_event: Optional[Callable[[ProgressEvent], None]] = None,
+        save_dir: Optional[Union[str, os.PathLike]] = None,
+        timeout_s: Optional[float] = None,
+    ) -> List[ComfyImage]:
+        prompt_id = self.submit_prompt(workflow)
+        summary = self._param_summary(workflow)
+        self.calls.append(
+            {
+                "action": "execute",
+                "workflow": workflow_name,
+                "prompt_id": prompt_id,
+                "nodes": list(workflow.keys()),
+                "params": summary,
+            }
+        )
+        _emit(on_event, ProgressEvent(type="start", prompt_id=prompt_id))
+
+        steps = max(1, int(config.COMFY_MOCK_STEPS))
+        delay = float(config.COMFY_MOCK_STEP_DELAY_S)
+        oom = self._wants_oom(workflow)
+        node_error = self._wants_node_error(workflow)
+        sampler = self._first_node(
+            workflow,
+            {"KSampler", "KSamplerAdvanced", "SamplerCustom", "SamplerCustomAdvanced", "XlabsSampler"},
+        ) or next(iter(workflow), "1")
+
+        for i in range(1, steps + 1):
+            if delay > 0:
+                time.sleep(delay)
+            _emit(
+                on_event,
+                ProgressEvent(
+                    type="progress",
+                    node=sampler,
+                    value=i,
+                    max=steps,
+                    fraction=i / steps,
+                    prompt_id=prompt_id,
+                ),
+            )
+            if (oom or node_error) and i >= max(1, steps // 2):
+                if oom:
+                    raise ComfyOutOfMemoryError(
+                        "CUDA out of memory (SIMULATED in EXECUTION_MODE='mock') "
+                        "-- the sampler ran out of VRAM. Retry with the lighter "
+                        "workflow variant (Q5_K_S / lower resolution); see "
+                        "run_workflow_with_fallback and design doc §4.3.",
+                        node_id=sampler,
+                        node_type="KSampler",
+                        exception_type="torch.cuda.OutOfMemoryError",
+                        exception_message="CUDA out of memory (simulated)",
+                    )
+                raise ComfyExecutionError(
+                    "node execution failed (SIMULATED in EXECUTION_MODE='mock').",
+                    node_id=sampler,
+                    node_type="KSampler",
+                    exception_type="RuntimeError",
+                    exception_message="simulated node failure",
+                )
+
+        width, height, batch = self._dimensions(workflow)
+        save_path = Path(save_dir) if save_dir is not None else _default_results_dir()
+        save_node = self._first_node(workflow, {"SaveImage", "PreviewImage"}) or sampler
+        images: List[ComfyImage] = []
+        for index in range(batch):
+            data = self._render_placeholder(width, height, workflow_name, summary, index)
+            filename = f"{_slug(workflow_name)}_{prompt_id}_{index:02d}.png"
+            result = ComfyImage(
+                filename=filename,
+                subfolder="",
+                type="output",
+                data=data,
+                node_id=save_node,
+                meta={"workflow": workflow_name, "mode": "mock", "params": summary},
+            )
+            result.save(save_path)
+            _write_sidecar(result, workflow_name, summary, prompt_id)
+            images.append(result)
+        _emit(on_event, ProgressEvent(type="executed", node=save_node, prompt_id=prompt_id))
+        _emit(on_event, ProgressEvent(type="complete", fraction=1.0, prompt_id=prompt_id))
+        return images
+
+    def upload_image(
+        self, path: Union[str, os.PathLike], *, subfolder: str = "", overwrite: bool = True
+    ) -> UploadedImage:
+        p = Path(path)
+        if not p.is_file():
+            raise ComfyFilesMissingError(f"input image not found: {p}")
+        dest_dir = _mock_input_dir() / subfolder if subfolder else _mock_input_dir()
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(p, dest_dir / p.name)
+        self.uploads.append({"name": p.name, "subfolder": subfolder})
+        log.info("[mock comfyui] uploaded input image '%s' (subfolder=%r)", p.name, subfolder)
+        return UploadedImage(name=p.name, subfolder=subfolder, type="input")
+
+    def free_memory(self, *, unload_models: bool = True, free_memory: bool = True) -> None:
+        self.freed += 1
+        log.info("[mock comfyui] /free called (no real VRAM to free in mock mode)")
+
+    def system_stats(self) -> dict:
+        return {
+            "system": {"comfyui_version": "mock", "os": os.name},
+            "devices": [{"name": "mock-gpu", "type": "cuda", "vram_total": 16 * 1024**3}],
+        }
+
+
+def _slug(text: str) -> str:
+    keep = [c if c.isalnum() or c in "-_" else "_" for c in text]
+    return "".join(keep)[:48] or "workflow"
+
+
+def _write_sidecar(
+    image: ComfyImage, workflow_name: str, summary: Dict[str, Any], prompt_id: str
+) -> None:
+    if image.path is None:
+        return
+    sidecar = image.path.with_suffix(image.path.suffix + ".json")
+    try:
+        sidecar.write_text(
+            json.dumps(
+                {
+                    "workflow": workflow_name,
+                    "prompt_id": prompt_id,
+                    "params": summary,
+                    "size": list(image.size or ()),
+                    "mode": "mock",
+                },
+                indent=2,
+                default=str,
+            ),
+            encoding="utf-8",
+        )
+    except OSError:  # pragma: no cover -- a sidecar failure must not break a run
+        log.debug("mock sidecar write failed for %s", image.path, exc_info=True)
+
+
+def _default_results_dir() -> Path:
+    directory = config.COMFY_RESULTS_DIR
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _mock_input_dir() -> Path:
+    return config.SESSION_TMP_DIR / "comfy_mock_input"
+
+
+# =============================================================================
+# ComfyUIManager -- the process manager + the Model Manager `comfyui` backend
+# =============================================================================
+
+
+class ComfyUIManager:
+    """Owns the ComfyUI portable subprocess and IS the Model Manager's
+    `comfyui` backend (load / free_memory / is_running from the
+    `model_manager.ComfyUIBackend` protocol) plus start / stop / kill.
+
+    Lazy-load: the Model Manager calls `load()` when an image/video model is
+    acquired -> `start()` spawns ComfyUI headless (if not already up) and waits
+    for `/system_stats`. Release: `free_memory()` POSTs `/free` (unload models
+    + soft cache clear) -- the process stays WARM between products (starting
+    ComfyUI is expensive; the design keeps it resident and just frees VRAM). A
+    FULL stop (`stop()`/`kill()`) kills the process and happens on app
+    shutdown (`comfy_driver.shutdown()`).
+
+    `popen_factory`, `health_check`, `sleep`, and `clock` are injectable so the
+    pytest suite drives startup/readiness/stop without a real binary
+    (mirrors `vlm.LlamaServerManager`).
+    """
+
+    def __init__(
+        self,
+        *,
+        python_exe: Optional[Path] = None,
+        main_script: Optional[Path] = None,
+        host: Optional[str] = None,
+        port: Optional[int] = None,
+        startup_timeout_s: Optional[float] = None,
+        log_path: Optional[Path] = None,
+        extra_args: Optional[Sequence[str]] = None,
+        disable_auto_launch: Optional[bool] = None,
+        client: Optional[ComfyClient] = None,
+        client_id: Optional[str] = None,
+        popen_factory: Optional[Callable[..., Any]] = None,
+        health_check: Optional[Callable[[str], bool]] = None,
+        http_transport: Optional[httpx.BaseTransport] = None,
+        ws_factory: Optional[Callable[[str], Any]] = None,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.python_exe = Path(python_exe) if python_exe is not None else config.COMFY_PYTHON_EXE
+        self.main_script = Path(main_script) if main_script is not None else config.COMFY_MAIN_SCRIPT
+        self.host = host if host is not None else config.COMFY_HOST
+        self.port = port if port is not None else config.COMFY_PORT
+        self.startup_timeout_s = (
+            startup_timeout_s if startup_timeout_s is not None else config.COMFY_STARTUP_TIMEOUT_S
+        )
+        self.log_path = Path(log_path) if log_path is not None else config.COMFY_LOG
+        self.extra_args = tuple(extra_args) if extra_args is not None else config.COMFY_EXTRA_ARGS
+        self.disable_auto_launch = (
+            config.COMFY_DISABLE_AUTO_LAUNCH if disable_auto_launch is None else disable_auto_launch
+        )
+        self._client_id = client_id or uuid.uuid4().hex
+        self._http_transport = http_transport
+        self._ws_factory = ws_factory
+        self._client = client
+        self._popen = popen_factory if popen_factory is not None else subprocess.Popen
+        self._health_check = health_check if health_check is not None else _http_health_check
+        self._sleep = sleep
+        self._clock = clock
+        self._lock = threading.RLock()
+        self._process: Optional[Any] = None
+        self._log_file: Optional[Any] = None
+
+    @property
+    def base_url(self) -> str:
+        return f"http://{self.host}:{self.port}"
+
+    @property
+    def client(self) -> ComfyClient:
+        """The HTTP+WS client bound to this server (lazy)."""
+        with self._lock:
+            if self._client is None:
+                self._client = ComfyClient(
+                    self.base_url,
+                    client_id=self._client_id,
+                    http_transport=self._http_transport,
+                    ws_factory=self._ws_factory,
+                )
+            return self._client
+
+    # -- file checks (never download) -----------------------------------------
+
+    def ensure_files(self) -> None:
+        missing = [p for p in (self.python_exe, self.main_script) if not p.is_file()]
+        if missing:
+            lines = "\n".join(f"  - {p}" for p in missing)
+            raise ComfyFilesMissingError(
+                f"cannot start ComfyUI -- required file(s) missing:\n{lines}\n"
+                f"No download is attempted (this machine may be offline). Unpack "
+                f"the ComfyUI portable into {config.COMFYUI_DIR} and install the "
+                f"custom nodes per docs/COMFYUI_CUSTOM_NODES.md, then copy over "
+                f"the model files (scripts/download_all.py on the dev machine)."
+            )
+
+    # -- command line ----------------------------------------------------------
+
+    def build_command(self, spec: Optional[ModelSpec] = None) -> List[str]:
+        command = [
+            str(self.python_exe),
+            "-s",  # ignore user site-packages (portable convention)
+            str(self.main_script),
+            "--listen", self.host,
+            "--port", str(self.port),
+        ]
+        if self.disable_auto_launch:
+            command.append("--disable-auto-launch")
+        command.append("--dont-print-server")
+        if os.name == "nt":
+            command.append("--windows-standalone-build")
+        command.extend(self.extra_args)
+        return command
+
+    # -- ComfyUIBackend protocol (Model Manager drives these) -----------------
+
+    def load(self, spec: Optional[ModelSpec] = None) -> None:
+        """Model Manager lazy-load: ensure the ComfyUI process is running.
+        ComfyUI loads the actual model weights when a workflow runs, so this
+        just starts the engine (readiness awaited inside)."""
+        if not self.is_running():
+            self.start(spec)
+        else:
+            log.info("ComfyUI already running on %s -- '%s' reuses it",
+                     self.base_url, getattr(spec, "key", "?"))
+
+    def free_memory(self) -> None:
+        """Release path (Model Manager release_all / product switch / idle):
+        POST `/free`. Safe when ComfyUI is not running. Does NOT stop the
+        process -- ComfyUI is kept warm; a full stop is `stop()`/`kill()`."""
+        self.client.free_memory()
+
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._process is not None and self._process.poll() is None
+
+    # -- lifecycle -------------------------------------------------------------
+
+    def start(self, spec: Optional[ModelSpec] = None) -> None:
+        """Spawn ComfyUI headless and block until `/system_stats` is ready (or
+        raise `ComfyServerStartupError`). Idempotent while running."""
+        with self._lock:
+            if self.is_running():
+                log.info("ComfyUI already running on %s -- reusing", self.base_url)
+                return
+            self.ensure_files()
+            command = self.build_command(spec)
+            log.info("starting ComfyUI: %s", " ".join(command))
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            self._log_file = open(self.log_path, "ab")
+            popen_kwargs: Dict[str, Any] = dict(
+                stdin=subprocess.DEVNULL,
+                stdout=self._log_file,
+                stderr=subprocess.STDOUT,
+                cwd=str(self.main_script.parent) if self.main_script.parent.is_dir() else None,
+            )
+            if os.name == "nt":
+                popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            try:
+                self._process = self._popen(command, **popen_kwargs)
+            except OSError as exc:
+                self._close_log()
+                raise ComfyServerStartupError(
+                    f"failed to spawn ComfyUI ({self.python_exe} {self.main_script}): {exc}"
+                ) from exc
+            try:
+                self._wait_ready()
+            except ComfyServerStartupError:
+                self.kill()
+                raise
+            log.info("ComfyUI ready on %s", self.base_url)
+
+    def _wait_ready(self) -> None:
+        deadline = self._clock() + self.startup_timeout_s
+        while True:
+            exit_code = self._process.poll()
+            if exit_code is not None:
+                raise ComfyServerStartupError(
+                    f"ComfyUI exited with code {exit_code} during startup. Last "
+                    f"log lines ({self.log_path}):\n{self._log_tail()}"
+                )
+            if self._health_check(self.base_url):
+                return
+            if self._clock() >= deadline:
+                raise ComfyServerStartupError(
+                    f"ComfyUI did not become ready within {self.startup_timeout_s:.0f}s "
+                    f"(cold custom-node load can be slow -- raise "
+                    f"OFFLINE_AI_COMFY_STARTUP_TIMEOUT_S if the machine is just "
+                    f"slow). Last log lines ({self.log_path}):\n{self._log_tail()}"
+                )
+            self._sleep(0.5)
+
+    def stop(self, timeout_s: float) -> None:
+        """Graceful full stop: terminate then wait. Raises `BackendStopTimeout`
+        if the process outlives `timeout_s` (the caller then `kill()`s)."""
+        with self._lock:
+            if self._process is None:
+                return
+            log.info("stopping ComfyUI (pid %s)", getattr(self._process, "pid", "?"))
+            self._process.terminate()
+            try:
+                self._process.wait(timeout=timeout_s)
+            except subprocess.TimeoutExpired as exc:
+                raise BackendStopTimeout(
+                    f"ComfyUI still alive {timeout_s:.0f}s after terminate()"
+                ) from exc
+            self._process = None
+            self._close_log()
+            log.info("ComfyUI stopped")
+
+    def kill(self) -> None:
+        """Hard-kill. Safe at any time, even with nothing running."""
+        with self._lock:
+            if self._process is None:
+                self._close_log()
+                return
+            log.warning("hard-killing ComfyUI (pid %s)", getattr(self._process, "pid", "?"))
+            try:
+                self._process.kill()
+                self._process.wait(timeout=5)
+            except Exception:  # noqa: BLE001
+                log.exception("ComfyUI hard kill failed")
+            self._process = None
+            self._close_log()
+
+    def _close_log(self) -> None:
+        if self._log_file is not None:
+            try:
+                self._log_file.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._log_file = None
+
+    def _log_tail(self, lines: int = 20) -> str:
+        try:
+            text = self.log_path.read_text(errors="replace")
+        except OSError:
+            return "(no log file)"
+        return "\n".join(text.splitlines()[-lines:]) or "(log empty)"
+
+
+def _http_health_check(base_url: str) -> bool:
+    """ComfyUI readiness: GET /system_stats -> 200 once the server is up."""
+    try:
+        return httpx.get(f"{base_url}/system_stats", timeout=2.0).status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+# =============================================================================
+# The high-level entry points (run_workflow, fallback, upload) + singletons
+# =============================================================================
+
+_manager: Optional[ComfyUIManager] = None
+_mock_client: Optional[MockComfyClient] = None
+_singleton_guard = threading.Lock()
+
+
+def get_manager() -> ComfyUIManager:
+    """The app-wide ComfyUIManager. `model_manager` registers this as its
+    `comfyui` backend when `component_mode('comfy') == 'real'`."""
+    global _manager
+    with _singleton_guard:
+        if _manager is None:
+            _manager = ComfyUIManager()
+        return _manager
+
+
+def get_client() -> Union[ComfyClient, MockComfyClient]:
+    """The client `run_workflow` talks to by default: the real manager's
+    HTTP+WS client in real mode, else the sandbox `MockComfyClient`."""
+    global _mock_client
+    if config.component_mode("comfy") == "real":
+        return get_manager().client
+    with _singleton_guard:
+        if _mock_client is None:
+            _mock_client = MockComfyClient()
+        return _mock_client
+
+
+def _load_workflow_arg(
+    workflow: Union[str, os.PathLike, Dict[str, dict]], workflow_name: Optional[str]
+) -> Tuple[Dict[str, dict], str]:
+    if isinstance(workflow, dict):
+        return copy.deepcopy(workflow), workflow_name or "inline-workflow"
+    path = Path(workflow)
+    return load_workflow(path), workflow_name or path.stem
+
+
+def _append_injection(params: Any, selector: Union[str, int], inputs: dict) -> List[dict]:
+    normalized = _normalize_params(params)
+    normalized.append({"node": str(selector), "inputs": dict(inputs)})
+    return normalized
+
+
+def run_workflow(
+    workflow: Union[str, os.PathLike, Dict[str, dict]],
+    params: Any = None,
+    *,
+    input_images: Optional[Dict[Union[str, int], Union[str, os.PathLike]]] = None,
+    client: Optional[Union[ComfyClient, MockComfyClient]] = None,
+    job: Optional[ComfyJob] = None,
+    on_progress: Optional[Callable[[ProgressEvent], None]] = None,
+    save_dir: Optional[Union[str, os.PathLike]] = None,
+    timeout_s: Optional[float] = None,
+    strict_models: Optional[bool] = None,
+    workflow_name: Optional[str] = None,
+) -> List[ComfyImage]:
+    """Run a saved API-format workflow and return its output images.
+
+    Steps: load the recipe (path or inline dict) -> upload any `input_images`
+    and inject their names -> inject `params` (addressing nodes by id/title) ->
+    validate -> submit + track over the WebSocket (progress -> `on_progress`
+    and/or the pollable `job`) -> fetch the result images.
+
+    `params` addresses nodes by id or `_meta.title` (see `inject_params`).
+    `input_images` is `{node_selector: local_path}` -- each is uploaded via
+    `upload_image` and its returned name injected into that node's `image`
+    widget. Node errors and OOM propagate as typed `ComfyError` subclasses;
+    OOM is `ComfyOutOfMemoryError` (use `run_workflow_with_fallback`).
+    """
+    active_client = client if client is not None else get_client()
+    wf, name = _load_workflow_arg(workflow, workflow_name)
+
+    if input_images:
+        for selector, local_path in input_images.items():
+            uploaded = upload_image(local_path, client=active_client)
+            params = _append_injection(params, selector, {"image": uploaded.name})
+
+    wf = inject_params(wf, params)
+    validate_workflow(wf, strict_models=strict_models)
+
+    save_target = Path(save_dir) if save_dir is not None else _default_results_dir()
+
+    def handle(event: ProgressEvent) -> None:
+        _apply_event_to_job(job, event)
+        if on_progress is not None:
+            on_progress(event)
+
+    if job is not None:
+        job.mark_running()
+    log.info("running ComfyUI workflow '%s' (%d node(s), client=%s)",
+             name, len(wf), type(active_client).__name__)
+    try:
+        images = active_client.execute_workflow(
+            wf,
+            workflow_name=name,
+            on_event=handle,
+            save_dir=save_target,
+            timeout_s=timeout_s,
+        )
+    except ComfyError as exc:
+        if job is not None:
+            job.fail(str(exc), error_type=type(exc).__name__)
+        log.warning("ComfyUI workflow '%s' failed: %s: %s", name, type(exc).__name__, exc)
+        raise
+    if job is not None:
+        job.complete(images)
+    log.info("ComfyUI workflow '%s' produced %d image(s)", name, len(images))
+    return images
+
+
+def run_workflow_with_fallback(
+    primary: Union[str, os.PathLike, Dict[str, dict]],
+    fallback: Union[str, os.PathLike, Dict[str, dict]],
+    params: Any = None,
+    *,
+    on_downgrade: Optional[Callable[[ComfyOutOfMemoryError], None]] = None,
+    job: Optional[ComfyJob] = None,
+    **run_kwargs: Any,
+) -> Tuple[List[ComfyImage], str]:
+    """The documented OOM fallback hook (design doc §4.3): run `primary`; on
+    `ComfyOutOfMemoryError`, log the downgrade, invoke `on_downgrade`, and
+    retry once with the lighter `fallback` variant. Returns
+    `(images, "primary" | "fallback")`. Non-OOM errors propagate unchanged."""
+    try:
+        images = run_workflow(primary, params, job=job, **run_kwargs)
+        return images, "primary"
+    except ComfyOutOfMemoryError as exc:
+        log.warning(
+            "ComfyUI OOM on the primary workflow -- downgrading to the lighter "
+            "variant (%s). Reason: %s",
+            getattr(fallback, "name", fallback),
+            exc,
+        )
+        if on_downgrade is not None:
+            try:
+                on_downgrade(exc)
+            except Exception:  # noqa: BLE001 -- the hook must not mask the retry
+                log.exception("on_downgrade hook raised (continuing with fallback)")
+        if job is not None:
+            job.mark_running()  # reset from the transient failed state
+        images = run_workflow(fallback, params, job=job, **run_kwargs)
+        return images, "fallback"
+
+
+def upload_image(
+    path: Union[str, os.PathLike],
+    *,
+    subfolder: str = "",
+    overwrite: bool = True,
+    client: Optional[Union[ComfyClient, MockComfyClient]] = None,
+) -> UploadedImage:
+    """Upload an input image to ComfyUI (`/upload/image`) so a LoadImage node
+    can reference it by the returned `name`. Task item (3)."""
+    active_client = client if client is not None else get_client()
+    return active_client.upload_image(path, subfolder=subfolder, overwrite=overwrite)
+
+
+# -- pollable worker-thread submission (async progress interface) ------------
+
+_job_threads: Dict[str, threading.Thread] = {}
+_job_threads_lock = threading.Lock()
+
+
+def submit_workflow_job(
+    workflow: Union[str, os.PathLike, Dict[str, dict]],
+    params: Any = None,
+    *,
+    workflow_name: Optional[str] = None,
+    **run_kwargs: Any,
+) -> ComfyJob:
+    """Run a workflow in a background daemon thread and return its pollable
+    `ComfyJob` (registered in `get_registry()`; poll `GET /api/comfy/job/{id}`).
+    This is the async progress interface Phase-2 product endpoints use so a
+    `POST /generate` returns a job id immediately and the frontend polls it."""
+    registry = get_registry()
+    if isinstance(workflow, dict):
+        name = workflow_name or "inline-workflow"
+    else:
+        name = workflow_name or Path(workflow).stem
+    job = registry.create(name)
+
+    def worker() -> None:
+        try:
+            run_workflow(workflow, params, job=job, workflow_name=name, **run_kwargs)
+        except ComfyError as exc:
+            log.info("comfy job %s ended in error: %s", job.id, exc)
+        except Exception as exc:  # noqa: BLE001 -- never let the worker die silently
+            log.exception("comfy job %s crashed", job.id)
+            if not job.is_terminal:
+                job.fail(f"internal error: {exc}", error_type=type(exc).__name__)
+        finally:
+            with _job_threads_lock:
+                _job_threads.pop(job.id, None)
+
+    thread = threading.Thread(target=worker, name=f"comfy-{job.id}", daemon=True)
+    with _job_threads_lock:
+        _job_threads[job.id] = thread
+    thread.start()
+    return job
+
+
+def join_job(job_id: str, timeout: Optional[float] = None) -> bool:
+    """Wait for a submitted job's worker thread (test/demo helper). True if
+    done (or never tracked), False if still running after `timeout`."""
+    with _job_threads_lock:
+        thread = _job_threads.get(job_id)
+    if thread is None:
+        return True
+    thread.join(timeout)
+    return not thread.is_alive()
+
+
+def shutdown() -> None:
+    """Full-stop the ComfyUI process on app shutdown (lifespan). Graceful stop
+    with a hard-kill fallback; a no-op in mock mode (nothing was started)."""
+    global _manager
+    with _singleton_guard:
+        manager = _manager
+    if manager is None or not manager.is_running():
+        return
+    log.info("comfy_driver.shutdown(): stopping the ComfyUI process")
+    try:
+        manager.stop(timeout_s=GRACEFUL_STOP_TIMEOUT_S)
+    except Exception:  # noqa: BLE001 -- shutdown must always finish
+        log.warning("graceful ComfyUI stop failed -- hard-killing")
+        manager.kill()
+
+
+# =============================================================================
+# FastAPI router -- the per-job poll surface the frontend reads (task item 5)
+# =============================================================================
+
+from fastapi import APIRouter, HTTPException  # noqa: E402 -- kept with its route defs
+
+router = APIRouter(prefix="/api/comfy", tags=["comfy"])
+
+
+@router.get("/job/{job_id}")
+def get_comfy_job(job_id: str) -> dict:
+    """Poll one image/video job's live progress (frontend progress bar)."""
+    job = get_registry().get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no comfy job '{job_id}'")
+    return job.to_public()
+
+
+@router.get("/jobs")
+def list_comfy_jobs() -> dict:
+    """All tracked jobs this session (introspection / dashboards)."""
+    return {"jobs": get_registry().public_all()}

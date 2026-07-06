@@ -16,8 +16,10 @@ How each model is *served* (01_PROJECT_DESIGN.md "How models are served"):
   `backend/vlm.py` `LlamaServerManager` (wired in via
   `_default_llama_backend()` when `component_mode("vlm") == "real"`).
 - ``comfyui`` -- image/video models run inside ComfyUI (workflow engine).
-  Unloading means calling its free-memory API. Real HTTP integration is a
-  Phase 2 task; this module defines the `ComfyUIBackend` protocol.
+  Unloading means calling its free-memory API. This module defines the
+  `ComfyUIBackend` protocol; the real implementation is Task 2.1's
+  `backend/comfy_driver.py` `ComfyUIManager` (wired in via
+  `_default_comfy_backend()` when `component_mode("comfy") == "real"`).
 - ``inprocess`` -- everything else (whisper, XTTS, RVC, ACE-Step,
   TripoSR, MediaPipe, ...) loads directly in Python via a
   loader/unloader callable pair that each product task registers with
@@ -193,24 +195,6 @@ class MockComfyUIBackend:
 # ---------------------------------------------------------------------------
 
 
-class ComfyUIHttpBackend:
-    """REAL ComfyUI free-memory/API integration -- implemented in Phase 2
-    (the ComfyUI driver task). Same fail-loudly rationale as above."""
-
-    def load(self, spec: ModelSpec) -> None:
-        raise NotImplementedError(
-            "Real ComfyUI integration lands in Phase 2 (comfy driver task)"
-        )
-
-    def free_memory(self) -> None:
-        raise NotImplementedError(
-            "Real ComfyUI integration lands in Phase 2 (comfy driver task)"
-        )
-
-    def is_running(self) -> bool:
-        return False
-
-
 def _default_llama_backend() -> LlamaServerBackend:
     if config.component_mode("vlm") == "real":
         # Imported lazily: backend.vlm imports this module for the
@@ -224,7 +208,12 @@ def _default_llama_backend() -> LlamaServerBackend:
 
 def _default_comfy_backend() -> ComfyUIBackend:
     if config.component_mode("comfy") == "real":
-        return ComfyUIHttpBackend()
+        # Imported lazily: backend.comfy_driver imports this module for the
+        # BackendStopTimeout, so a top-level import here would be circular.
+        # Task 2.1's ComfyUIManager IS the real backend (start/free/stop).
+        from backend import comfy_driver
+
+        return comfy_driver.get_manager()
     return MockComfyUIBackend()
 
 
