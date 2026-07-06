@@ -63,9 +63,13 @@ def test_execution_mode_defaults_to_mock():
 
 
 def test_component_mode_dict_matches_sandbox_workflow_spec():
+    # The 8 base components from dev_phases/01_SANDBOX_WORKFLOW.md §2, plus the
+    # two optional Knowledge-Base visual packs added in Task 0.13 (siglip,
+    # colqwen) -- each its own engine wrapper keying off component_mode().
     expected_keys = {
         "vlm", "comfy", "whisper", "tts",
         "rvc", "music", "triposr", "embeddings",
+        "siglip", "colqwen",
     }
     assert set(config.COMPONENT_MODE.keys()) == expected_keys
     assert all(v == "mock" for v in config.COMPONENT_MODE.values())
@@ -89,9 +93,24 @@ def test_model_table_has_one_entry_per_job_in_the_rule_table():
         "image_inpaint", "tts", "tts_emotional", "stt",
         "voice_conversion", "music", "video", "image_to_3d",
         "dance_pose", "acting_emotion", "rppg", "lip_sync", "slides",
+        # Optional Knowledge-Base visual packs (Task 0.13, §8.3) -- both flagged
+        # OFF by default; ColQwen needs a MODEL_TABLE entry so the Model Manager
+        # can drive its VLM-unload load-swap.
+        "siglip", "colqwen",
     }
     assert set(config.MODEL_TABLE.keys()) == expected_keys
-    assert len(config.MODEL_TABLE) == 17
+    assert len(config.MODEL_TABLE) == 19
+
+
+def test_visual_pack_specs_are_optional_and_flagged_off_by_default():
+    # Task 0.13: both packs are optional and default OFF; the KB works without.
+    assert config.MODEL_TABLE["siglip"].optional is True
+    assert config.MODEL_TABLE["colqwen"].optional is True
+    assert config.KB_SIGLIP_ENABLED is False
+    assert config.KB_COLQWEN_ENABLED is False
+    # ColQwen cannot co-reside with the VLM (~16GB); SigLIP is small/co-resident.
+    assert config.MODEL_TABLE["colqwen"].vram_gb >= 15.0
+    assert config.MODEL_TABLE["siglip"].vram_gb <= 1.0
 
 
 def test_model_table_entries_are_well_formed():
