@@ -69,6 +69,13 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-057 | 1.5 | A real single-section revision genuinely changes ONLY the targeted section's prose per the instruction, while staying consistent with the unchanged sections. The sandbox proves the MECHANISM (only section N is re-generated; the others are byte-identical) but the mock text may not visibly change; real weights show a real, instruction-following rewrite. | In real mode, complete an essay, then `POST /api/text_hub/essay/{id}/revise {"section_index": 2, "instruction": "add concrete figures"}` and diff section 2 before/after | Section 2's prose visibly changes to follow the instruction (e.g. now contains concrete figures) while every other section is unchanged and the essay still reads consistently | ⬜ pending |
 | DV-058 | 1.5 | Grounding actually STEERS essay content — the real model weaves the retrieved KB facts into the prose (not just receives them in the prompt) — AND per-section retrieval is SEMANTIC, not lexical (a section retrieves relevant KB material even without exact word overlap). Essay companions to DV-049 (steering) and DV-050/DV-018 (semantic retrieval). | In real mode with `COMPONENT_MODE["embeddings"]="real"`, add two KB documents with distinctive facts, generate an essay on the topic, and check whether those specific facts appear in the prose | The essay's prose reflects facts drawn from BOTH KB documents; the "grounded on: X" sources list both; a section retrieves the relevant document even when phrased differently from it | ⬜ pending |
 | DV-059 | 1.5 | Real peak VRAM stays < 16GB across a FULL essay job (outline + every section + a revision, VLM resident throughout for refinement) and returns to baseline on leaving the product (service-style) / Release VRAM; and the async-job per-section wall-clock is UX-acceptable with the live poll (the sandbox meter is the Model-Manager estimate only; the job just paces faster/slower). | In real mode, watch `nvidia-smi -l 1` while running an essay job to completion + one revision, then leave the product; also note the per-section timing the progress poll shows | Peak VRAM < 16GB throughout (no CUDA OOM on any section's generation), VRAM drops to baseline immediately on leaving the product, and the per-section progress advances at a UX-acceptable pace | ⬜ pending |
+| DV-060 | 1.6 | **Done-when headline:** the real Qwen2.5-VL writes COHERENT novel prose whose 5-chapter validation novella actually READS consistently — names, voice, timeline, and threads hold across chapters, not just in the structural bible (the sandbox mock echoes the prompt, so `check_consistency()` proves the structural machinery — bible/timeline/threads-resolve — but readable-prose consistency ultimately rests on this). This is the `02_DEVELOPMENT_PLAN.md` risk-register gate "7B brain vs 14B text depth" before the 200–300pp path is trusted. | In real mode (`set OFFLINE_AI_EXECUTION_MODE=real`, flip `COMPONENT_MODE["vlm"]`), `POST /api/text_hub/novel {"premise": "...", "genre": "mystery", "target_chapters": 5, "words_per_chapter": 1500}`, poll to completion, download the `.md` and READ it end to end | The novella reads as one coherent story: the same characters keep their names/traits, the timeline is consistent, the plot threads set up early are resolved by chapter 5, and there are no contradictions/blatant repetitions between chapters — the 7B model holds long-range consistency well enough to trust the long path (or the gap is recorded as a design input) | ⬜ pending |
+| DV-061 | 1.6 | The real VLM's STORY BIBLE JSON path: `parse_bible` uses the model's structured bible (`model_authored=True`) with a real premise-specific cast/settings/style-rules/threads rather than the deterministic fallback template, AND the per-chapter bible UPDATE reflects what actually happened in the chapter (a real model authoring the update, vs the sandbox's deterministic merge). The sandbox always falls back (the mock emits no JSON). | In real mode, run a novel and check the server log `novel bible: '<title>', N character(s), M thread(s), model-authored` (not "fallback template"); inspect `result.story_bible` after each chapter | The bible is `model-authored` with a coherent premise-specific cast and threads scheduled to resolve within the book; after each chapter the timeline/threads/synopsis reflect that chapter's real events | ⬜ pending |
+| DV-062 | 1.6 | The real VLM's book-outline and chapter-outline JSON paths (`parse_book_outline` / `parse_chapter_outline`, `model_authored=True`): a real setup→climax→resolution arc across chapters and real scene beats within a chapter, versus the sandbox's deterministic beat/scene templates. Off-canon characters/settings the model volunteers are still dropped to bible canon (the consistency guard runs in both modes). | In real mode, run a novel and check the logs `novel book outline: N chapter(s), model-authored` and `novel ch.K outline: M scene(s), model-authored`; read the resulting arcs/beats | The book outline forms a real dramatic arc and each chapter's scenes are topic-specific beats (not the generic template), while every scene still references only bible-canon characters/settings | ⬜ pending |
+| DV-063 | 1.6 | Real bge-m3 makes the SESSION-LOCAL draft retrieval SEMANTIC: a scene retrieves a continuity-relevant EARLIER passage from the draft-so-far even when it shares few exact words (the sandbox mock embedder ranks by lexical overlap only). Companion to DV-018/DV-044/DV-050/DV-051 — but over the SEPARATE draft index, never the shared KB. | In real mode (flip `COMPONENT_MODE["embeddings"]` to `"real"`), run a multi-chapter novel where a later scene concerns something established earlier in different words; inspect the retrieved passages folded into that scene's prompt (server log / the `retrieved` count) | The earlier passage is retrieved on meaning, not lexical overlap, and the real model uses it to keep the later scene consistent with the earlier one; the retrieval stays entirely within the session-local index (the shared KB is untouched) | ⬜ pending |
+| DV-064 | 1.6 | **The risk-register go/no-go** (`02_DEVELOPMENT_PLAN.md` "7B brain vs 14B text depth"): with the full consistency machinery running for real (bible injected every call + rolling summaries + previous-chapter tail + semantic draft retrieval), does the real 7B VLM hold names/timeline/threads consistent well enough across the validation novella to GREENLIGHT the 200–300pp path — or does the machinery need strengthening (e.g. a VLM-authored prose chapter-summary, deeper retrieval, a model-driven bible update)? A design-input decision, not a strict pass/fail (mirrors DV-051). | In real mode, run the 5-chapter validation novella (DV-060) and specifically audit cross-chapter consistency: pick 3–4 canon facts (a character trait, a timeline fact, an open thread) and check each is honored in every later chapter | Record whether the 7B model + this machinery hold consistency across 5 chapters; if yes, greenlight the long path; if drift appears, log which mechanism to strengthen (the decision + evidence recorded here) before running a full-length book | ⬜ pending |
+| DV-065 | 1.6 | A real FULL-LENGTH run (a 200–300 page book — hundreds of chapters/scenes, each a real ~7B generation) completes with peak VRAM < 16GB throughout, the CHECKPOINTED job lets the user download the draft-so-far mid-run, and the projected wall-clock (README table) is confirmed or updated. Also confirms the 5-chapter validation run's peak VRAM < 16GB. The sandbox meter is the Model-Manager estimate only; the token budget guarantees no context overflow, but real gigabytes/hours need the card. | In real mode, watch `nvidia-smi -l 1` while running a `target_chapters` sized for 200–300pp to completion; mid-run, poll `GET /job/{id}` and download the partial `.md`; time the whole run | Peak VRAM stays < 16GB across the entire run (no CUDA OOM on any scene), the mid-run download returns a valid partial draft, the run completes, and the measured wall-clock is recorded (updating the README projection if it differs) | ⬜ pending |
+| DV-066 | 1.6 | The real per-call generation time `seconds_per_call` that `project_full_length()` / the README table use is a PLACEHOLDER (20 s/call). Measure the real ~7B scene-generation seconds on the 16GB card and update the projection so the documented 200–300pp wall-clock is real. | In real mode, run the 5-chapter validation novella and read the per-call timing from the job progress / server log; average the scene-prose call seconds | The real seconds/call is measured and the module README's full-length projection table + `project_full_length(seconds_per_call=…)` default are updated to match (the call COUNTS are already exact — only the per-call seconds were an estimate) | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -1141,3 +1148,49 @@ DV-047. The pipeline, the job/progress framework, the assembly, the revision
 mechanism, the KB-grounding mechanism, the Model-Manager lazy-load, and the
 idle policy are all proven in the sandbox; only the real model's output
 quality, real semantic retrieval, and real gigabytes/wall-clock are deferred.
+
+## Task 1.6 — Novel Writer + long-book pipeline (200–300 pages)
+
+Verified in the sandbox (`pytest tests/test_longform.py` — 43 tests — plus the
+runnable `scripts/demo_novel.py`): the whole long-book MACHINERY runs for real
+against the mock VLM + the mock feature-hash embedder. The **StoryBible** is
+generated from the premise and **UPDATED after every chapter** (revision counter
+== chapter count; timeline advances one event per chapter; threads scheduled and
+resolved on schedule), rendered as a **token-budgeted** canon block. The
+**hierarchical generation** (premise → book outline → chapter outline → scene
+beats → scene prose) runs with the deterministic structural planners under the
+VLM JSON path, threading one named cast through the whole book. **Rolling
+summaries** (1..N−1) + the **full previous-chapter ending** reach chapter N's
+prompt. **Draft retrieval** runs over a real FAISS index in a **session-local
+`DraftIndex` that is provably SEPARATE from the shared Knowledge Base** (a full
+run leaves the KB at zero chunks) and is wiped with the session. The
+**checkpointed async job** republishes the draft-so-far after every chapter (a
+mid-run poll can download it), progress shows chapter/scene, and cancellation
+stops the worker. **Token budgeting** logs every call's prompt+output estimate
+against the 16 384-token window and the run asserts **zero overflows** (peak
+~2.8k tokens on the validation novella). The **5-chapter validation-run
+consistency gate** (`check_consistency`: named cast, timeline advances in order,
+every thread resolved with the central one at the finale, bible updated per
+chapter, no empty chapter) passes, and the **full-length 200–300pp projection**
+(chapters × calls × per-call seconds) is computed and documented in the module
+README.
+
+Deferred to Phase 8 (rows DV-060 … DV-066 above): everything that needs the
+real Qwen2.5-VL weights, the real `BAAI/bge-m3` embedder, and the 16GB card —
+real novel **prose quality** and whether the 5-chapter validation **reads**
+consistently (DV-060, the headline the structural machinery ultimately serves);
+the real model's **JSON bible** path + real per-chapter bible updates (DV-061)
+and **book/chapter-outline** JSON paths (DV-062), versus the sandbox's
+deterministic templates; **semantic** draft retrieval over the session-local
+index (DV-063); the **risk-register go/no-go** on whether the 7B model + this
+machinery hold long-range consistency well enough for the long path (DV-064, a
+design-input decision mirroring DV-051); the real **full-length** 200–300pp run
+with peak **VRAM** < 16GB and the checkpointed mid-run download (DV-065); and
+the real per-call **wall-clock** measurement that feeds the projection (DV-066 —
+the call COUNTS are already exact; only the per-call seconds were an estimate).
+The StoryBible generate/update, the hierarchical planners + JSON parsing, the
+rolling-summary + previous-tail assembly, the session-local FAISS retrieval and
+its isolation from the shared KB, the token budgeting + overflow guard, the
+checkpointed job/progress framework, the consistency gate, and the assembly/
+download are all proven in the sandbox; only the real model's output quality,
+real semantic retrieval, and real gigabytes/wall-clock are deferred.

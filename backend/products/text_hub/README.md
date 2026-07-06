@@ -8,9 +8,10 @@ All text work: chatbot personas (general + expert) plus service-style translatio
 ## Status
 
 **Tasks 1.1 (page + routing shell), 1.2 (Chatbot), 1.3 (KB grounding),
-1.4 (Translation), and 1.5 (Essay Writer) are built.** `service.py` is an
-`APIRouter` (mounted in `backend/main.py`) behind the four cards on
-`frontend/pages/text_hub.html` (+ `frontend/js/text_hub.js`):
+1.4 (Translation), 1.5 (Essay Writer), and 1.6 (Novel Writer + long-book
+pipeline) are built.** `service.py` is an `APIRouter` (mounted in
+`backend/main.py`) behind the four cards on `frontend/pages/text_hub.html`
+(+ `frontend/js/text_hub.js`):
 
 | Route | Card | Status |
 |---|---|---|
@@ -19,9 +20,9 @@ All text work: chatbot personas (general + expert) plus service-style translatio
 | `POST /api/text_hub/chat` | Chatbot | **Task 1.2** streaming + **Task 1.3** KB grounding |
 | `POST /api/text_hub/translate` | Translation | **Task 1.4** — chunk → ground → translate → reassemble |
 | `POST /api/text_hub/essay` | Essay Writer | **Task 1.5** — start an async essay job |
-| `GET  /api/text_hub/job/{id}` | Essay Writer | **Task 1.5** — poll live per-section progress + result |
+| `GET  /api/text_hub/job/{id}` | Essay + Novel | **Task 1.5/1.6** — poll live progress + result (shared) |
 | `POST /api/text_hub/essay/{id}/revise` | Essay Writer | **Task 1.5** — regenerate a single section |
-| `POST /api/text_hub/novel` | Novel Writer | Task 1.6 (stub) |
+| `POST /api/text_hub/novel` | Novel Writer | **Task 1.6** — start a checkpointed async novel job |
 
 ### Chatbot (Task 1.2)
 
@@ -136,4 +137,105 @@ chips → `.md`/`.txt` download → revise, no console errors). Real-weight chec
 coherence, a real revision rewrite, grounding steering, real VRAM) are deferred
 to Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows DV-054…DV-059.
 
-Not yet built: `longform.py` + the real Novel Writer (Task 1.6).
+### Novel Writer + long-book pipeline (Task 1.6)
+
+- **`longform.py`** — the long-book engine `POST /api/text_hub/novel` calls
+  into (the novel sibling of `writers.py`'s essay engine), implementing the
+  §3.3 "Long-book method" with the extra machinery a 200–300 page book needs:
+
+  1. **StoryBible** (`StoryBible`) — characters, settings, timeline, style
+     rules, and open plot threads, **generated from the premise** (VLM JSON →
+     `parse_bible`, with a deterministic structural fallback) and **UPDATED
+     after every chapter** (`update_after_chapter`: fold in new cast/settings,
+     append a timeline event, resolve the threads scheduled for that chapter,
+     bump a `revision` counter). Its `render(budget_tokens=…)` is the compact,
+     **token-budgeted** canon block injected into *every* generation call.
+  2. **Hierarchical generation** — premise → **book outline** (per-chapter
+     dramatic arcs) → **per-chapter outline** (scene beats) → **scene prose**.
+     Each level asks the VLM for compact JSON and falls back to a deterministic
+     **structural planner** when the reply can't be parsed (the sandbox mock
+     emits no JSON) — a real template planner that threads **one named cast**
+     through every chapter, gives the book a setup→climax→resolution arc, and
+     schedules plot threads to open early and resolve by the finale.
+  3. **Rolling chapter summaries** — chapter *N*'s prompt carries the summaries
+     of chapters 1..*N*−1 **plus the full text of chapter *N*−1's ending**
+     (`_prev_tail_block`), so later chapters stay coherent without re-sending
+     the whole draft. Summaries are a deterministic structural trim
+     (`summarize_chapter`); a VLM-authored prose summary is a real-mode quality
+     enhancement (deferred).
+  4. **Draft retrieval** (`DraftIndex`) — the draft-so-far is indexed in a
+     **session-local FAISS index** that **reuses the KB embedding utilities**
+     (`retrieve.Retriever` + `build_embedder`) **but is a completely SEPARATE
+     index** (its own dir under the session temp tree) — **never the shared
+     Knowledge Base**. Each scene retrieves the most relevant earlier passages
+     for continuity; the index is securely deleted with the session on exit.
+  5. **Checkpointed async job** — reuses `jobs.py`. Chapters are written
+     **incrementally**: after every finished chapter the job **republishes** its
+     public result (`Job.checkpoint`), so a poll mid-run can read *and download*
+     the draft-so-far. Progress shows chapter/scene; cancellation is cooperative
+     (a wiped session stops the worker at the next boundary). The job survives
+     within the server session but is **wiped on exit** — the UI carries a
+     persistent "download the draft to keep it" warning.
+  6. **Token budgeting** (`TokenAccountant`) — every call's estimated
+     prompt+output tokens are **computed, logged, and checked against
+     `VLM_CTX_SIZE`**; each injected block (bible / summaries / previous-chapter
+     tail / retrieved passages) is packed to its own token budget so the prompt
+     **never overflows**. The per-call records ride out on the result
+     (`token_log` / `token_summary`), so "no context overflows" is an assertable
+     fact. A `ContextBudgetError` guard refuses any would-be overflow up front.
+
+- **The VALIDATION RUN** — the first deliverable is a **5-chapter novella** we
+  check for structural consistency **before** trusting the long path (the
+  `02_DEVELOPMENT_PLAN.md` risk-register row *"7B brain vs 14B text depth"*).
+  `check_consistency()` gates it: a named cast; a timeline that advances one
+  event per chapter, in order; **every plot thread resolved** (the central one
+  at the finale); the bible updated once per chapter; no empty chapter.
+
+- **Model policy** — service-style: **load on submit**, unload on leaving the
+  product / ~5-min idle (`backend/idle_policy.py`; the job re-touches the window
+  each chapter/scene).
+
+#### Full-length run projection (200–300 pages)
+
+`project_full_length()` projects the wall-clock from the run's real call
+profile; the numbers below assume **~275 words/page** and the default
+**1500 words/chapter** (override in the request). Up front the pipeline makes
+**2 setup calls** (StoryBible + book outline); then **per chapter** it makes
+**one chapter-outline call + one call per scene** (scenes/chapter ≈
+`words_per_chapter / NOVEL_WORDS_PER_SCENE`, default **2** for a 1500-word
+chapter → **3 calls/chapter**). The bible UPDATE after each chapter and the
+rolling summary are **deterministic** (no VLM call). Every call stays far under
+the 16 384-token context window (the validation run peaks at ~2.8k tokens — see
+the token log), so a full book **never** approaches an overflow.
+
+| Book size | Words (~275/pg) | Chapters @1500 w/ch | VLM calls* | Wall-clock @ ~20 s/call† |
+|---|---|---|---|---|
+| 200 pages | ~55,000 | ~37 | ~113 | ~38 min |
+| 250 pages | ~68,750 | ~46 | ~140 | ~47 min |
+| 300 pages | ~82,500 | ~55 | ~167 | ~56 min |
+
+\* `2 + chapters × (scenes/chapter + 1)` calls (2 setup + per chapter: 1
+chapter-outline + 1/scene; 2 scenes/chapter at 1500 words). † **`seconds_per_call`
+is a placeholder for the real ~7B per-call generation time — a Phase-8
+measurement (DV-066).** On the 16 GB card, a scene call generates ~1000–2600
+output tokens; the real per-call seconds (and hence the real wall-clock — which
+is why the job is checkpointed and downloadable mid-run) are measured in Phase
+8. Fewer/longer chapters cut the call count (e.g. 2500 words/chapter → ~22–33
+chapters for 200–300 pp).
+
+Verified by `pytest tests/test_longform.py` (43 tests: spec/clamping, the
+StoryBible generate/render-budget/update/parse, name mining, book + chapter
+outline fallback and JSON-parse with off-canon dropping, the token-budget guard
++ a full-run "no overflows" assertion, rolling summaries, the **session-local
+draft index isolated from the shared KB**, the end-to-end pipeline, the
+**5-chapter validation-run consistency gate**, checkpointing, cancellation,
+rendering/download, negative consistency cases, the full-length projection, KB
+worldbuilding grounding, and the routes) and the runnable demo
+`scripts/demo_novel.py` (the 5-chapter validation run with live chapter/scene
+progress, the consistency report, the token-budget log, the evolving story
+bible, draft-index isolation, the full-length projection, a `.md`/`.txt`
+download, and the session wipe). Real-weight checks (real prose quality +
+reading-level consistency, the model's JSON bible/outline path, real semantic
+draft retrieval, real per-chapter wall-clock + the full 200–300 pp run, real
+VRAM) are deferred to Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows
+DV-060…DV-066.

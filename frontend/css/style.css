@@ -1239,3 +1239,87 @@ a {
 .essay-revise .hub-submit {
   margin-top: 4px;
 }
+
+/* ---------------------------------------------------------------------------
+   Novel Writer (Task 1.6) -- the ephemeral-draft warning + the collapsible
+   story bible. The novel view otherwise reuses the essay job-progress /
+   result / grounding-chip styles above.
+   --------------------------------------------------------------------------- */
+
+.hub-warning {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--text);
+  background: rgba(224, 165, 61, 0.12);
+  border: 1px solid var(--meter-fill-warn);
+  border-radius: 8px;
+}
+
+.hub-warning code {
+  padding: 1px 5px;
+  background: var(--bg-tile);
+  border-radius: 4px;
+  font-size: 0.9em;
+}
+
+.novel-bible {
+  margin: 4px 0 16px;
+  padding: 10px 12px;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.85rem;
+}
+
+.novel-bible > summary {
+  cursor: pointer;
+  color: var(--text);
+  font-weight: 600;
+  list-style: revert;
+}
+
+.novel-bible > summary span {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.novel-bible-body {
+  margin-top: 10px;
+  color: var(--text-muted);
+  line-height: 1.55;
+}
+
+.novel-bible-body h5 {
+  margin: 12px 0 4px;
+  font-size: 0.82rem;
+  color: var(--text);
+}
+
+.novel-bible-body h5:first-child {
+  margin-top: 0;
+}
+
+.novel-bible-body ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.novel-bible-body li {
+  margin: 2px 0;
+}
+
+.novel-bible-thread-resolved {
+  color: var(--text-muted);
+}
+
+.novel-bible-thread-open::before {
+  content: "○ ";
+  color: var(--meter-fill-warn);
+}
+
+.novel-bible-thread-resolved::before {
+  content: "● ";
+  color: var(--accent);
+}

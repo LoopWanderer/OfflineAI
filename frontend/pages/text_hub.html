@@ -206,13 +206,25 @@
     </section>
 
     <!-- ==================================================================
-         Novel Writer -- form + result layout. -->
+         Novel Writer -- form + async-job progress + result layout (Task 1.6).
+         Submitting starts a CHECKPOINTED background job (story bible -> book
+         outline -> per-chapter {scene beats -> scene prose} -> bible update,
+         with rolling summaries + retrieval over the draft-so-far); the page
+         polls GET /api/text_hub/job/{id} and shows WHICH CHAPTER/SCENE is being
+         written, then renders the assembled draft with download-as-.md/.txt.
+         The draft lives ONLY in the server session and is wiped on exit -- the
+         UI warns the user to download it. -->
     <section class="hub-view" id="view-novel" data-view="novel" hidden>
       <h2>Novel Writer</h2>
       <p class="hub-view-intro">
-        Describe a premise to start a long-form draft. This routing shell
-        returns a stub response; the story-bible + chapter pipeline lands
-        in Task 1.6.
+        Describe a premise and press <strong>Start draft</strong>. The model
+        first builds a <em>story bible</em> (characters, settings, timeline,
+        style rules, plot threads) and a chapter outline, then writes each
+        chapter scene by scene &mdash; you'll see which chapter and scene is
+        being written &mdash; keeping a rolling summary and retrieving earlier
+        passages so names, timeline, and threads stay consistent. The story
+        bible is updated after every chapter. Start with a short book (a few
+        chapters) to check consistency before a full-length run.
       </p>
       <form class="hub-form" id="novel-form">
         <div class="hub-field">
@@ -245,12 +257,41 @@
         <button type="submit" class="hub-submit" id="novel-submit">Start draft</button>
       </form>
       <p class="hub-error" id="novel-error" role="alert" hidden></p>
+
+      <!-- Live chapter/scene progress (shown while a job runs). -->
+      <div class="essay-progress" id="novel-progress" hidden aria-live="polite">
+        <div class="essay-progress-phase" id="novel-phase">Starting&hellip;</div>
+        <div class="kb-progress"><div class="kb-progress-fill" id="novel-progress-fill"></div></div>
+        <ol class="essay-plan" id="novel-plan"></ol>
+      </div>
+
+      <!-- The assembled draft. -->
       <div class="hub-result" id="novel-result" hidden>
+        <!-- Ephemeral-session warning: the draft is wiped on exit. -->
+        <p class="hub-warning" id="novel-warning" role="note">
+          ⚠️ This draft lives only in this session and is <strong>wiped when you
+          leave the page</strong>. Download the <code>.md</code> or
+          <code>.txt</code> to keep it.
+        </p>
         <div class="hub-result-header">
-          <h3>Draft</h3>
-          <button type="button" class="hub-copy-btn" data-copy-target="novel-output">Copy</button>
+          <h3 id="novel-title">Draft</h3>
+          <div class="essay-actions">
+            <span class="essay-wordcount" id="novel-wordcount"></span>
+            <button type="button" class="hub-copy-btn" data-download="md" id="novel-download-md">Download .md</button>
+            <button type="button" class="hub-copy-btn" data-download="txt" id="novel-download-txt">Download .txt</button>
+            <button type="button" class="hub-copy-btn" id="novel-copy-btn">Copy</button>
+          </div>
         </div>
-        <p class="hub-result-text" id="novel-output"></p>
+        <!-- "grounded on: X" chips -- any Knowledge-Base worldbuilding this
+             draft drew on; empty and hidden when nothing was relevant. -->
+        <div class="grounded-chips" id="novel-grounded-chips" hidden></div>
+        <!-- The story bible (collapsible): the canon the draft was kept
+             consistent with, updated after every chapter. -->
+        <details class="novel-bible" id="novel-bible" hidden>
+          <summary>Story bible <span id="novel-bible-summary"></span></summary>
+          <div class="novel-bible-body" id="novel-bible-body"></div>
+        </details>
+        <div class="hub-result-text essay-body" id="novel-output"></div>
       </div>
     </section>
 

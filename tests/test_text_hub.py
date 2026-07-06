@@ -5,8 +5,10 @@ personas (a system prompt per domain), session-aware answers (verbatim
 history + rolling summary), the persona rules (one at a time; none ==
 general; SWITCHING CLEARS THE SESSION), lazy VLM load on the first
 message with the chatbot idle-unload policy, and image drop through the
-VLM memory guard. Novel / Essay stay Task-1.1 stubs; Translation is real
-too (Task 1.4) -- its dedicated test module is tests/test_translate.py.
+VLM memory guard. Translation (Task 1.4), Essay (Task 1.5), and Novel (Task
+1.6) are real too -- their dedicated test modules are tests/test_translate.py,
+tests/test_writers.py, and tests/test_longform.py; only their router
+validation/wiring contract is (re)checked here.
 
 See `dev_phases/PHASE_1_TEXT_HUB.md` Tasks 1.1/1.2 and
 `01_PROJECT_DESIGN.md` §3.2 / §3.4. The VLM is the sandbox behavior mock
@@ -30,7 +32,7 @@ from backend import idle_policy, model_manager, resource_monitor, session, vlm
 from backend.idle_policy import STYLE_CHATBOT, IdlePolicy
 from backend.main import PRODUCTS, app
 from backend.model_manager import ModelManager
-from backend.products.text_hub import personas, service
+from backend.products.text_hub import jobs, personas, service
 
 client = TestClient(app)
 
@@ -463,20 +465,32 @@ def test_translate_rejects_empty_text_and_missing_target():
 
 
 # ---------------------------------------------------------------------------
-# POST /api/text_hub/novel -- still a Task-1.1 stub (Task 1.6 lands the real
-# longform pipeline). Essay is now REAL (Task 1.5): its route + async-job
-# coverage lives in tests/test_writers.py; only its empty-topic 422 is kept
-# here alongside novel's, since the router owns that validation contract.
+# POST /api/text_hub/novel -- now the REAL Task-1.6 longform pipeline (an
+# async job, like essay). Its full engine + async-job coverage lives in
+# tests/test_longform.py; here the router owns the validation + wiring
+# contract (empty-premise 422, a job is returned, the VLM lazy-loads on
+# submit). Essay's empty-topic 422 is kept alongside for the same reason.
 # ---------------------------------------------------------------------------
 
 
-def test_novel_stub_echoes_the_premise():
+def test_novel_returns_a_job_and_completes(chat_env):
+    # Submit returns a job immediately (novel is drafted chapter by chapter);
+    # the premise rides in meta, and the background job finishes with a draft.
     response = client.post(
-        "/api/text_hub/novel", json={"premise": "a robot learns to paint"}
+        "/api/text_hub/novel",
+        json={"premise": "a robot learns to paint", "target_chapters": 1,
+              "words_per_chapter": 300},
     )
-    assert response.status_code == 200
-    assert set(response.json().keys()) == {"draft"}
-    assert "a robot learns to paint" in response.json()["draft"]
+    assert response.status_code == 200, response.text
+    job = response.json()
+    assert job["kind"] == "novel"
+    assert job["status"] in ("pending", "running", "complete")
+    assert job["meta"]["premise"] == "a robot learns to paint"
+    assert jobs.join(job["id"], timeout=20), "novel job did not finish"
+    final = client.get(f"/api/text_hub/job/{job['id']}").json()
+    assert final["status"] == "complete"
+    assert final["result"]["chapter_count"] == 1
+    assert final["result"]["draft_markdown"]
 
 
 def test_novel_rejects_empty_premise():
@@ -489,14 +503,17 @@ def test_essay_rejects_empty_topic():
     assert client.post("/api/text_hub/essay", json={}).status_code == 422
 
 
-def test_novel_stub_never_touches_the_model_manager(chat_env):
-    # Novel is still a stub -- it loads nothing. (Chat, Translate since Task
-    # 1.4, and Essay since Task 1.5 are the Text Hub cards that lazy-load; see
-    # tests/test_translate.py and tests/test_writers.py for their Model-Manager
-    # coverage.)
-    client.post("/api/text_hub/novel", json={"premise": "a premise"})
-    assert chat_env.manager.status()["loaded_models"] == []
-    assert client.get("/api/resources").json()["vram"]["used_gb"] == 0.0
+def test_novel_lazy_loads_the_vlm_on_submit(chat_env):
+    # Novel is service-style (Task 1.6): submitting lazy-loads the VLM through
+    # the Model Manager (like Translate/Essay). Opening the page loads nothing;
+    # only a submission does.
+    response = client.post(
+        "/api/text_hub/novel",
+        json={"premise": "a premise", "target_chapters": 1, "words_per_chapter": 300},
+    )
+    assert response.status_code == 200
+    assert "vlm" in chat_env.manager.status()["loaded_models"]
+    jobs.join(response.json()["id"], timeout=20)
 
 
 # ---------------------------------------------------------------------------

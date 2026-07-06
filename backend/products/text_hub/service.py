@@ -68,10 +68,24 @@ summaries, assembly, revision) lives in `writers.py`; the generic async-job
 machinery in `jobs.py`; this router only adds the Model-Manager lazy-load, the
 idle-policy bookkeeping, and the job/session wiring.
 
-Novel Writer stays a Task-1.1 STUB here -- its longform pipeline lands in
-Task 1.6 without changing the request/response shape:
+Task 1.6 -- the **Novel Writer** long-book pipeline -- is now real too, and is
+the second ASYNC-JOB feature (a novel is drafted chapter by chapter with a
+story bible, rolling summaries, and draft retrieval -- far too slow for one
+HTTP round-trip, and CHECKPOINTED so a poll mid-run can read/download the
+draft-so-far):
 
-    POST /api/text_hub/novel      -- Task 1.6 (longform pipeline).
+    POST /api/text_hub/novel  -- {premise, genre, target_chapters,
+                                 words_per_chapter, style_notes}. Loads the VLM
+                                 on submit (service policy), builds a
+                                 SESSION-LOCAL draft FAISS index (never the
+                                 shared KB), creates a checkpointed background
+                                 job (bible -> book outline -> per-chapter
+                                 {scene beats -> scene prose} -> bible update)
+                                 and returns the job immediately. The frontend
+                                 polls the SAME GET /job/{id} for chapter/scene
+                                 progress and, when complete, the assembled
+                                 draft (+ download-as-.md/.txt). The long-book
+                                 ENGINE lives in `longform.py`.
 
 The chat handler follows the reference chatbot-style feature handler
 `backend/main.py::dev_chat` (Task 0.7/0.8): register the feature's style,
@@ -103,7 +117,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from backend import config, idle_policy, model_manager, session, vlm
-from backend.products.text_hub import jobs, kb_client, personas
+from backend.products.text_hub import jobs, kb_client, longform, personas
 from backend.products.text_hub import translate as translate_engine
 from backend.products.text_hub import writers
 
@@ -475,34 +489,12 @@ async def translate(
     )
 
 
-# ===========================================================================
-# Novel Writer (Task 1.6 replaces this stub with the longform pipeline)
-# ===========================================================================
-
-
-class NovelRequest(BaseModel):
-    premise: str
-    genre: Optional[str] = None
-    target_chapters: Optional[int] = None
-    words_per_chapter: Optional[int] = None
-    style_notes: Optional[str] = None
-
-
-class NovelResponse(BaseModel):
-    draft: str
-
-
-@router.post("/novel", response_model=NovelResponse)
-def novel(payload: NovelRequest) -> NovelResponse:
-    if not payload.premise.strip():
-        raise HTTPException(status_code=422, detail="premise must not be empty")
-    return NovelResponse(
-        draft=(
-            f"[stub] Novel Writer is routing-only for now. Premise: "
-            f"'{payload.premise.strip()}'. The story-bible + rolling-"
-            f"summary + chapter pipeline lands in Task 1.6."
-        )
-    )
+# Novel Writer (Task 1.6) is the second ASYNC-JOB feature and lands at the
+# BOTTOM of this module (after the essay job machinery it reuses: JobResponse,
+# the GET /job/{id} poll, the Model-Manager lazy-load + idle-policy pattern).
+# Its long-book ENGINE -- the StoryBible, hierarchical generation, rolling
+# summaries, the session-local draft FAISS index, and the token budgeting --
+# lives in `longform.py`.
 
 
 # ===========================================================================
@@ -539,12 +531,15 @@ class JobResponse(BaseModel):
 
 
 def _job_key(job_id: str) -> str:
-    """Session-results key the Job object is stored under (wiped on page
-    exit with the rest of the session -- the privacy rule). The internal
-    `writers.EssayResult` (needed by revision) rides ON the job as its
+    """Session-results key a Text Hub Job (essay OR novel) is stored under
+    (wiped on page exit with the rest of the session -- the privacy rule). Job
+    ids are globally unique (`<kind>-<uuid12>`), so ONE key namespace serves
+    both async-job features, which is what lets the SHARED `GET /job/{id}` poll
+    find either kind. The internal result object (writers.EssayResult /
+    longform.NovelResult, needed by revision / download) rides ON the job as its
     artifact, so it is dropped ATOMICALLY with the job on a wipe -- no second
     key a wipe could race."""
-    return f"essay_job:{job_id}"
+    return f"text_hub_job:{job_id}"
 
 
 def _touch_essay_idle() -> None:
@@ -756,4 +751,187 @@ async def revise_essay(job_id: str, payload: writers.ReviseRequest) -> JobRespon
     )
     _touch_essay_idle()
     log.info("essay job %s: revised section %d", job_id, section_number)
+    return JobResponse(**job.to_public())
+
+
+# ===========================================================================
+# Novel Writer (Task 1.6): checkpointed async job -> bible -> book outline ->
+# per-chapter {scene beats -> scene prose} -> bible update -> assemble
+# ===========================================================================
+# The long-book ENGINE (StoryBible, hierarchical generation, rolling summaries,
+# session-local draft FAISS retrieval, token budgeting) lives in `longform.py`.
+# This router adds the service-style Model-Manager lazy-load + idle-policy
+# bookkeeping (like essay) PLUS the checkpointed job wiring: a novel is drafted
+# chapter by chapter (far too slow for one HTTP response), and each finished
+# chapter REPUBLISHES the job's public result so a poll mid-run can read and
+# download the draft-so-far. It reuses the SAME JobResponse + GET /job/{id}.
+
+NOVEL_FEATURE = "novel"
+
+
+def _touch_novel_idle() -> None:
+    """Re-touch the service idle window so a long, many-chapter novel can't have
+    its ~5-min window expire out from under an in-flight job."""
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=NOVEL_FEATURE)
+
+
+def _make_novel_reporter(job: jobs.Job):
+    """Map `longform.NovelEvent`s onto the async `Job`'s progress (jobs.py):
+    chapters become the plan items, and the phase line shows chapter/scene."""
+
+    def on_event(event: longform.NovelEvent) -> None:
+        if event.stage == "bible":
+            job.set_stage("bible", phase="Building the story bible")
+        elif event.stage == "outline" and event.outline is not None:
+            job.set_plan([
+                {"index": p.number, "heading": p.title or f"Chapter {p.number}"}
+                for p in event.outline.chapters
+            ])
+            job.set_stage("chapters", phase="Story bible + outline ready — writing chapters")
+        elif event.stage == "chapter_start":
+            job.mark_section(
+                event.chapter, jobs.SECTION_WRITING,
+                phase=f"Writing chapter {event.chapter} of {event.total_chapters}: {event.title}",
+            )
+        elif event.stage == "scene":
+            # Re-mark the SAME chapter writing (idempotent) to refresh the phase
+            # with the scene sub-progress and keep `current` on this chapter.
+            job.mark_section(
+                event.chapter, jobs.SECTION_WRITING,
+                phase=(
+                    f"Chapter {event.chapter} of {event.total_chapters} · "
+                    f"scene {event.scene} of {event.total_scenes}"
+                ),
+            )
+        elif event.stage == "chapter_done":
+            job.mark_section(event.chapter, jobs.SECTION_DONE)
+        elif event.stage == "assembling":
+            job.set_stage("assembling", phase="Assembling the novel")
+        _touch_novel_idle()
+
+    return on_event
+
+
+async def _run_novel_job(
+    job: jobs.Job, spec: longform.NovelSpec, store: session.SessionStore
+) -> None:
+    """The background worker body (run via `asyncio.run` in a jobs.py worker
+    thread). Builds the SESSION-LOCAL draft FAISS index under the session temp
+    tree (wiped on exit -- NEVER the shared KB), drives `longform.run_novel`
+    with per-chapter checkpointing, mirrors its progress onto the job, and -- on
+    success -- stores the result. Cancellation is cooperative (the session was
+    wiped -> the Job is no longer the one stored under its id) and, either way,
+    the draft index is securely deleted when the worker finishes."""
+
+    def is_cancelled() -> bool:
+        return store.get_result(PRODUCT_ID, _job_key(job.id)) is not job
+
+    # Session-local draft index: <session temp>/novel_draft/<job id>/. It lives
+    # inside the session temp tree, so the page-exit / session wipe securely
+    # deletes it with everything else; it is never the shared Knowledge Base.
+    draft_dir = (
+        store.temp_dir(PRODUCT_ID) / config.NOVEL_DRAFT_INDEX_DIRNAME / job.id
+    )
+
+    def checkpoint(result: longform.NovelResult) -> None:
+        # Republish the draft-so-far (the privacy warning tells the user to
+        # download it); the job stays RUNNING until the final chapter.
+        job.checkpoint(
+            result.to_public(),
+            phase=(
+                f"Chapter {len(result.chapters)} of {spec.target_chapters} done "
+                f"— {result.word_count} words so far (downloadable)"
+            ),
+        )
+
+    job.mark_running(stage="bible", phase="Building the story bible")
+    try:
+        draft_index = await asyncio.to_thread(
+            longform.DraftIndex.session_local, draft_dir
+        )
+        result = await longform.run_novel(
+            spec, draft_index=draft_index,
+            on_event=_make_novel_reporter(job), is_cancelled=is_cancelled,
+            checkpoint=checkpoint,
+        )
+    except longform.NovelCancelled:
+        log.info("novel job %s cancelled (session wiped mid-generation)", job.id)
+        job.cancel()
+        return
+    except Exception as exc:  # noqa: BLE001 -- a generation failure ends this job, not the app
+        log.exception("novel job %s failed", job.id)
+        job.fail(str(exc))
+        return
+    finally:
+        # The finished draft lives in job.result; the working index is no longer
+        # needed. Securely delete it now (best-effort -- the session wipe is the
+        # guarantee if this races a concurrent wipe).
+        try:
+            await asyncio.to_thread(session.secure_delete_tree, draft_dir)
+        except Exception:  # noqa: BLE001 -- cleanup is best-effort
+            log.debug("novel job %s: draft index cleanup skipped", job.id, exc_info=True)
+
+    job.set_artifact(result)
+    job.complete(
+        result.to_public(),
+        phase=(
+            f"Done — {result.word_count} words, {len(result.chapters)} chapters "
+            f"(download to keep; wiped on exit)"
+        ),
+    )
+
+
+@router.post("/novel", response_model=JobResponse)
+async def novel(payload: longform.NovelRequest) -> JobResponse:
+    """Start a novel job: validate, lazy-load the VLM (service policy: load on
+    submit, unload on leaving the product / ~5-min idle), create the
+    checkpointed background job, and return it immediately. The frontend polls
+    the SAME `GET /job/{id}` for chapter/scene progress and the assembled draft.
+    """
+    try:
+        spec = longform.NovelSpec.build(
+            premise=payload.premise,
+            genre=payload.genre,
+            target_chapters=payload.target_chapters,
+            words_per_chapter=payload.words_per_chapter,
+            style_notes=payload.style_notes,
+        )
+    except longform.NovelSpecError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, NOVEL_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=NOVEL_FEATURE)
+
+    manager = model_manager.get_manager()
+    try:
+        await asyncio.to_thread(manager.acquire, PRODUCT_ID, ["vlm"])
+    except vlm.VLMError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    store = session.get_store()
+    job = jobs.new_job(
+        PRODUCT_ID, "novel",
+        meta={
+            "premise": spec.premise,
+            "genre": spec.genre_display,
+            "target_chapters": spec.target_chapters,
+            "words_per_chapter": spec.words_per_chapter,
+            "target_words": spec.target_words,
+        },
+    )
+    job.mark_running(stage="bible", phase="Building the story bible")
+    store.record_result(PRODUCT_ID, _job_key(job.id), job)
+
+    # Background worker THREAD (not asyncio.create_task) -- same rationale as the
+    # essay job (jobs.py): the request loop does not keep pumping create_task
+    # work after the response is returned. Its own asyncio.run drives the async
+    # pipeline.
+    jobs.run_in_thread(job, lambda: asyncio.run(_run_novel_job(job, spec, store)))
+
+    log.info(
+        "novel job %s started: '%s' (%s, %d chapters × ~%d words)",
+        job.id, spec.premise[:60], spec.genre_display,
+        spec.target_chapters, spec.words_per_chapter,
+    )
     return JobResponse(**job.to_public())
