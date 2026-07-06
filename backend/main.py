@@ -42,6 +42,7 @@ from backend import (
 )
 from backend.knowledge_base import kb_service
 from backend.knowledge_base import lifecycle as kb_lifecycle
+from backend.products.text_hub import service as text_hub_service
 
 
 @contextlib.asynccontextmanager
@@ -383,6 +384,17 @@ async def dev_chat(payload: DevChatRequest, request: Request) -> StreamingRespon
 # so the API routes win.
 
 app.include_router(kb_service.router)
+
+
+# ---------------------------------------------------------------------------
+# Text Hub (Task 1.1 -- routing shell)
+# ---------------------------------------------------------------------------
+# Four stub endpoints under /api/text_hub/* -- chat/translate/novel/essay --
+# behind the four cards on frontend/pages/text_hub.html
+# (backend/products/text_hub/service.py). Every later Phase-1 task replaces
+# one stub's body with real logic without changing this router's mount point.
+
+app.include_router(text_hub_service.router)
 
 
 # ---------------------------------------------------------------------------

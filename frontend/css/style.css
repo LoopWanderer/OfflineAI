@@ -681,3 +681,247 @@ a {
     order: 2;
   }
 }
+
+/* ---------------------------------------------------------------------- */
+/* Text Hub page (Task 1.1 -- four-card routing shell)                     */
+/* ---------------------------------------------------------------------- */
+
+.hub-page {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 40px 28px 64px;
+}
+
+.hub-page h1 {
+  margin: 0 0 8px;
+}
+
+.hub-intro {
+  margin: 0 0 28px;
+  color: var(--text-muted);
+  font-size: 0.92rem;
+}
+
+/* The four cards -- a persistent switcher, not a one-way navigation like
+   the dashboard tiles (.tile): clicking one toggles which .hub-view is
+   visible below, in place. */
+.hub-nav {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: var(--gap);
+  margin-bottom: 32px;
+}
+
+.hub-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 18px;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+
+.hub-card:hover,
+.hub-card:focus-visible {
+  background: var(--bg-tile-hover);
+  border-color: var(--accent);
+  transform: translateY(-2px);
+}
+
+.hub-card.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.hub-card-icon {
+  font-size: 1.5rem;
+  line-height: 1;
+}
+
+.hub-card-name {
+  font-size: 0.98rem;
+  font-weight: 700;
+}
+
+.hub-card-description {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+/* The active feature's view. */
+.hub-view {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 24px;
+}
+
+.hub-view[hidden] {
+  display: none;
+}
+
+.hub-view h2 {
+  margin: 0 0 6px;
+  font-size: 1.15rem;
+}
+
+.hub-view-intro {
+  margin: 0 0 20px;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+/* Chatbot view reuses .chat-log / .bubble / .chat-form / .chat-input /
+   .chat-send from the Dev Chat page (Task 0.7) -- same visual pattern,
+   scoped inside #view-chatbot. .chat-log normally flex-grows inside the
+   full-height .chat-page; here it sits inside a bordered .hub-view, so
+   it gets a fixed height instead. */
+.hub-chat-log {
+  flex: none;
+  height: 360px;
+}
+
+/* Service-style views (Translation / Novel / Essay): form + result. */
+
+.hub-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 640px;
+}
+
+.hub-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hub-field label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.hub-field-row {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.hub-field-row .hub-field {
+  flex: 1;
+  min-width: 160px;
+}
+
+.hub-input,
+.hub-select,
+.hub-textarea {
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  color: var(--text);
+  font-size: 0.92rem;
+  font-family: inherit;
+}
+
+.hub-input:focus,
+.hub-select:focus,
+.hub-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.hub-textarea {
+  resize: vertical;
+  min-height: 110px;
+  font-family: inherit;
+}
+
+.hub-submit {
+  align-self: flex-start;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 10px 22px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.hub-submit:hover:not(:disabled) {
+  background: rgba(91, 140, 255, 0.28);
+}
+
+.hub-submit:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.hub-error {
+  margin: 16px 0 0;
+  color: #e04c4c;
+  font-size: 0.85rem;
+}
+
+.hub-error[hidden] {
+  display: none;
+}
+
+.hub-result {
+  margin-top: 24px;
+}
+
+.hub-result[hidden] {
+  display: none;
+}
+
+.hub-result-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.hub-result-header h3 {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--text-muted);
+}
+
+.hub-copy-btn {
+  flex-shrink: 0;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 12px;
+  font-size: 0.78rem;
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.hub-copy-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.hub-result-text {
+  margin: 0;
+  padding: 16px;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
