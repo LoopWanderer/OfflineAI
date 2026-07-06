@@ -7,15 +7,16 @@ All text work: chatbot personas (general + expert) plus service-style translatio
 
 ## Status
 
-**Task 1.1 (page + routing shell) and Task 1.2 (Chatbot) are built.**
-`service.py` is an `APIRouter` (mounted in `backend/main.py`) behind the
-four cards on `frontend/pages/text_hub.html` (+ `frontend/js/text_hub.js`):
+**Tasks 1.1 (page + routing shell), 1.2 (Chatbot), and 1.3 (KB grounding)
+are built.** `service.py` is an `APIRouter` (mounted in `backend/main.py`)
+behind the four cards on `frontend/pages/text_hub.html`
+(+ `frontend/js/text_hub.js`):
 
 | Route | Card | Status |
 |---|---|---|
 | `GET  /api/text_hub/personas` | Chatbot | **Task 1.2** — the fourteen selector personas |
 | `POST /api/text_hub/chat/persona` | Chatbot | **Task 1.2** — select/unselect (clears the session) |
-| `POST /api/text_hub/chat` | Chatbot | **Task 1.2** — SSE streaming, session-aware, image drop |
+| `POST /api/text_hub/chat` | Chatbot | **Task 1.2** streaming + **Task 1.3** KB grounding |
 | `POST /api/text_hub/translate` | Translation | Task 1.4 (stub) |
 | `POST /api/text_hub/novel` | Novel Writer | Task 1.6 (stub) |
 | `POST /api/text_hub/essay` | Essay Writer | Task 1.5 (stub) |
@@ -53,5 +54,37 @@ guard, and a shortened-window idle unload). Real-weight checks (persona
 behaviour, real vision, real recall, real VRAM idle-unload) are deferred to
 Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows DV-040…DV-043.
 
-Not yet built: `translate.py`, `writers.py`, `kb_client.py`, `longform.py`
-(Tasks 1.3–1.6).
+### KB grounding with automatic fallback (Task 1.3)
+
+- **`kb_client.py`** — the one grounding entry point every Text Hub feature
+  calls: `ground(query, budget_tokens) -> GroundingResult`. It queries the
+  shared Knowledge Base (§8), keeps hits at/above a relevance threshold
+  (`config.TEXT_HUB_KB_MIN_SCORE`), and assembles a **bounded context
+  block** — retrieved text chunks tagged with their **source names** (+ a
+  page/timecode locator), and for image/keyframe/PDF-page hits the **actual
+  original files** (via `kb.resolve_media`, read into `data:` URLs) so the
+  VLM answers grounded on the real pixels. It returns **source metadata**
+  for the UI's "grounded on: X" chips. When the KB is empty, or nothing
+  clears the threshold, it returns an **empty grounding** and the caller
+  answers **model-only with zero user-visible difference** — the automatic
+  fallback. There is **no toggle**: grounding is always attempted.
+- **Wired into `/api/text_hub/chat`**: every user message is grounded before
+  generation. `GroundingResult.apply_to_messages()` folds the context block
+  into the current user turn (the model reads the retrieved context right
+  before the question) and appends the KB image parts (capped to the memory
+  guard budget REMAINING after any user-dropped images). The source
+  attributions ride out ahead of the reply as an SSE `{"sources": [...]}`
+  prelude event → the chips (`frontend/js/{stream.js,text_hub.js}` +
+  `.grounded-chip` in `style.css`). Grounding never breaks the chat — a KB
+  error degrades to the model-only fallback.
+
+Verified by `pytest tests/test_kb_client.py` (the three named cases — empty
+KB → model-only, relevant hits → context included, image hit → media
+attached — against both a hermetic `FakeKB` and a real temp KB, plus the
+chat-route integration and the no-toggle UI contract) and the runnable demo
+`scripts/demo_kb_grounding.py` (both paths on the same question). Real-weight
+checks (semantic retrieval, the wrong→right grounded answer, the real
+grounded image answer, threshold tuning) are deferred to Phase 8 — see
+`docs/DEFERRED_VERIFICATION.md` rows DV-044…DV-047.
+
+Not yet built: `translate.py`, `writers.py`, `longform.py` (Tasks 1.4–1.6).
