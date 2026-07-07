@@ -3501,6 +3501,145 @@ RPPG_MOCK_STAGE_DELAY_S: float = float(
 
 
 # ---------------------------------------------------------------------------
+# 16. Audio Studio -- tab shell (Task 5.1)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §5 "Audio Studio" (§5.2 Features, §5.3 Technical
+# Stack, §5.4 UX): five tabs -- Text-to-Speech / Transcribe / Clone Voice /
+# Convert Voice / Make Music -- opening with NO model loaded
+# (backend/products/audio_studio/service.py). Every endpoint this task adds
+# is a STUB, mirroring the Task 1.1 / 2.2 routing-shell precedent: it
+# validates input and returns a short placeholder WAV (or, for Transcribe, a
+# placeholder transcript; for Convert Voice training, a simulated
+# epoch/loss progression) via a background job, with NO Model Manager
+# involvement at all. Tasks 5.2-5.5 replace each stub's job runner with the
+# real engine (XTTS-v2, faster-whisper, RVC, ACE-Step) without changing
+# these request/response shapes. `tts`/`stt`/`voice_conversion`/`music` are
+# already MODEL_TABLE keys (section 6); this task never acquires any of
+# them, so the VRAM meter stays flat through every tab's submit.
+
+AUDIO_STUDIO_PRODUCT_ID: str = "audio_studio"
+
+# The 7 languages XTTS-v2 covers here (Task 5.2, §5.3 "all 7 languages") --
+# code -> display label, in Text-to-Speech picker order.
+AUDIO_STUDIO_LANGUAGES: dict = {
+    "en": "English",
+    "es": "Spanish",
+    "fr": "French",
+    "de": "German",
+    "ru": "Russian",
+    "zh": "Chinese",
+    "ja": "Japanese",
+}
+AUDIO_STUDIO_DEFAULT_LANGUAGE: str = os.environ.get(
+    "OFFLINE_AI_AUDIO_STUDIO_DEFAULT_LANGUAGE", "en"
+)
+
+# Text-to-Speech input ceiling. Long text is chunked at sentence boundaries by
+# Task 5.2's real synthesize() -- this only bounds one request's payload.
+AUDIO_STUDIO_TTS_MAX_CHARS: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_TTS_MAX_CHARS", 20000)
+)
+
+# Every uploaded/recorded clip (Clone Voice reference, Convert Voice source,
+# Transcribe upload/recording, RVC training dataset file) is capped here --
+# generous for a several-minute recording but bounded against a huge upload.
+AUDIO_STUDIO_MAX_UPLOAD_MB: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MAX_UPLOAD_MB", 64)
+)
+
+# Clone Voice: XTTS-v2 clones from a ~6s reference clip (§5.4). Real clips
+# arrive compressed (webm/opus) so the Task-5.1 stub cannot probe their true
+# duration to enforce a min/max range (`audio_io.probe_wav_duration_s` only
+# reads WAV) -- this is the honest fallback duration when probing fails,
+# shown to the user as a plain estimate, not a validated bound.
+AUDIO_STUDIO_CLONE_RECOMMENDED_SECONDS: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_CLONE_RECOMMENDED_SECONDS", 6.0)
+)
+# Max saved (session-scoped, in-memory) cloned voices -- bounds an unbounded
+# record-and-save loop; the library is wiped on leaving Audio Studio anyway.
+AUDIO_STUDIO_MAX_SAVED_VOICES: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MAX_SAVED_VOICES", 20)
+)
+
+# Convert Voice (Task 5.4): the pitch/transpose slider range (semitones, both
+# Speech and Singing) and the default index rate (RVC's "how closely to
+# follow the target voice index").
+AUDIO_STUDIO_CONVERT_MIN_TRANSPOSE: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_CONVERT_MIN_TRANSPOSE", -12)
+)
+AUDIO_STUDIO_CONVERT_MAX_TRANSPOSE: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_CONVERT_MAX_TRANSPOSE", 12)
+)
+AUDIO_STUDIO_CONVERT_DEFAULT_INDEX_RATE: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_CONVERT_DEFAULT_INDEX_RATE", 0.75)
+)
+
+# Convert Voice -- train-a-voice (Task 5.4). Dataset upload bounds + the
+# simulated epoch count for the Task-5.1 stub's progress (mirrors the
+# deleted IMAGE_STUDIO_STUB_TRAIN_EPOCHS Custom-Subject once used at its own
+# Task-2.2 stub stage).
+AUDIO_STUDIO_TRAIN_MIN_FILES: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_TRAIN_MIN_FILES", 1)
+)
+AUDIO_STUDIO_TRAIN_MAX_FILES: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_TRAIN_MAX_FILES", 50)
+)
+AUDIO_STUDIO_STUB_TRAIN_EPOCHS: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_STUB_TRAIN_EPOCHS", 5)
+)
+
+# Make Music (Task 5.5): duration slider range/default (seconds) + lyrics cap.
+AUDIO_STUDIO_MUSIC_MIN_DURATION_S: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MUSIC_MIN_DURATION_S", 5.0)
+)
+AUDIO_STUDIO_MUSIC_MAX_DURATION_S: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MUSIC_MAX_DURATION_S", 180.0)
+)
+AUDIO_STUDIO_MUSIC_DEFAULT_DURATION_S: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MUSIC_DEFAULT_DURATION_S", 30.0)
+)
+AUDIO_STUDIO_MUSIC_MAX_LYRICS_CHARS: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MUSIC_MAX_LYRICS_CHARS", 4000)
+)
+
+# --- Task-5.1 STUB placeholder audio ---------------------------------------
+# `dev_phases/01_SANDBOX_WORKFLOW.md` §2's mock-behavior table ("XTTS/TTS:
+# writes a valid short WAV (tone or silence)... RVC/ACE-Step: same pattern").
+# `backend/products/audio_studio/audio_io.py`'s `write_tone_wav_bytes()` is
+# the ONE placeholder-audio generator every Task-5.1 stub endpoint shares;
+# Tasks 5.2-5.5 may keep calling it from their own engine module's
+# `component_mode(...) == "mock"` branch, or grow their own.
+AUDIO_STUDIO_MOCK_SAMPLE_RATE: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MOCK_SAMPLE_RATE", 16000)
+)
+AUDIO_STUDIO_MOCK_TONE_HZ: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MOCK_TONE_HZ", 440.0)
+)
+AUDIO_STUDIO_MOCK_MIN_DURATION_S: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MOCK_MIN_DURATION_S", 0.5)
+)
+AUDIO_STUDIO_MOCK_MAX_DURATION_S: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MOCK_MAX_DURATION_S", 12.0)
+)
+# The Text-to-Speech placeholder's duration scales with input text length (a
+# rough speaking rate) so a longer script yields a longer (still short)
+# placeholder clip, clamped to the min/max above.
+AUDIO_STUDIO_MOCK_SECONDS_PER_CHAR: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MOCK_SECONDS_PER_CHAR", 0.05)
+)
+
+# Simulated progress steps + per-step delay for every stub async job (mirrors
+# the deleted IMAGE_STUDIO_STUB_STEPS/STEP_DELAY_S). 0 delay keeps pytest
+# instant; the demo script dials it up for a visible progress bar.
+AUDIO_STUDIO_STUB_STEPS: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_STUB_STEPS", 3)
+)
+AUDIO_STUDIO_STUB_STEP_DELAY_S: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_STUB_STEP_DELAY_S", 0.0)
+)
+
+
+# ---------------------------------------------------------------------------
 # 12. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
@@ -3659,6 +3798,12 @@ def _print_summary() -> None:
           f"{component_mode('rppg')}); band {RPPG_MIN_BPM:.0f}-{RPPG_MAX_BPM:.0f} BPM, "
           f"gates coverage>={RPPG_MIN_FACE_COVERAGE:.0%}/motion<={RPPG_MAX_MOTION}/"
           f"SNR>={RPPG_MIN_SNR_DB}dB -> else \"unreliable\"; wellness/novelty, NOT medical")
+    print(f"[backend.config] Audio Studio shell  = 5 tabs (tts/transcribe/clone/"
+          f"convert/music), languages={list(AUDIO_STUDIO_LANGUAGES)}, max upload "
+          f"{AUDIO_STUDIO_MAX_UPLOAD_MB}MB, clone ~{AUDIO_STUDIO_CLONE_RECOMMENDED_SECONDS:.0f}s "
+          f"recommended, music {AUDIO_STUDIO_MUSIC_MIN_DURATION_S:.0f}-"
+          f"{AUDIO_STUDIO_MUSIC_MAX_DURATION_S:.0f}s -- all stub endpoints, no Model "
+          f"Manager involvement yet (Tasks 5.2-5.5 wire tts/stt/voice_conversion/music)")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 

@@ -1,0 +1,650 @@
+"""Tests for Audio Studio (Task 5.1 -- tab shell).
+
+`01_PROJECT_DESIGN.md` §5.2 "Features" and §5.4 "UX / User Journey".
+Every tab endpoint here is a STUB (mirrors the Task 1.1 Text Hub / Task 2.2
+Image Studio routing-shell precedent): it validates input and renders a
+placeholder WAV (via `audio_io.write_tone_wav_bytes`), a placeholder
+transcript, or a simulated epoch/loss training run, with NO Model Manager
+involvement. Tasks 5.2-5.5 replace each stub's job runner with the real
+engine without changing these request/response shapes.
+
+Covers: the page renders all five tabs with no CDN/external links; the
+session-scoped voice library (clone/list/delete, builtin always present,
+the max-saved-voices cap); every job endpoint (tts/transcribe/convert/
+convert-train/music) round-trips through the shared
+`GET /api/audio_studio/job/{id}` poll to a `complete` status with the
+expected payload shape; input validation (empty text/name/prompt, bad
+base64 audio, out-of-range sliders clamp rather than error, an oversized
+upload is rejected); the Model Manager / VRAM meter stay at baseline
+through every single one of those round-trips (the lazy-load rule,
+sandbox-tier: "VRAM flat until submit" -- and here it stays flat even
+*through* submit, since no later task has wired a real acquire() call
+yet); and a session wipe drops both a job and the saved-voice library (the
+exit-wipe hook, `01_PROJECT_DESIGN.md` §5.4 "Wiped on exit").
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import wave
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from backend import config, model_manager, resource_monitor, session
+from backend.main import PRODUCTS, app
+from backend.products.audio_studio import audio_io, jobs, service
+
+client = TestClient(app)
+
+AUDIO_STUDIO_PRODUCT = next(p for p in PRODUCTS if p.id == "audio_studio")
+
+
+# ---------------------------------------------------------------------------
+# Helpers + fixtures
+# ---------------------------------------------------------------------------
+
+
+def _wav_data_url(seconds: float = 1.0, *, sample_rate: int = 8000) -> str:
+    data = audio_io.write_tone_wav_bytes(seconds, sample_rate=sample_rate)
+    return audio_io.audio_bytes_to_data_url(data, "audio/wav")
+
+
+def _decode_wav(data_url: str) -> wave.Wave_read:
+    raw = base64.b64decode(data_url.split(",", 1)[1])
+    return wave.open(io.BytesIO(raw), "rb")
+
+
+@pytest.fixture()
+def studio_env(monkeypatch, tmp_path):
+    """Fresh Model Manager / session / no-GPU VRAM fallback for every test,
+    cleaned up after (mirrors tests/test_image_studio.py's studio_env)."""
+    monkeypatch.setattr(resource_monitor, "_query_gpu_vram_via_pynvml", lambda: None)
+    store = session.get_store()
+    monkeypatch.setattr(store, "tmp_root", tmp_path / "session_tmp")
+    manager = model_manager.get_manager()
+    manager.release_all()
+    store.wipe_all()
+    yield
+    manager.release_all()
+    store.wipe_all()
+
+
+def _poll_to_terminal(job_id: str, timeout: float = 5.0) -> dict:
+    """Wait for the job's worker thread, then read its final poll payload."""
+    assert jobs.join(job_id, timeout=timeout), f"job {job_id} did not finish in {timeout}s"
+    response = client.get(f"/api/audio_studio/job/{job_id}")
+    assert response.status_code == 200
+    return response.json()
+
+
+def _assert_nothing_loaded() -> None:
+    status = client.get("/api/models/status").json()
+    assert status == {"active_product": None, "loaded_models": [], "estimated_vram_gb": 0.0}
+    assert client.get("/api/resources").json()["vram"]["used_gb"] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Page content -- all five tabs, no CDN/network
+# ---------------------------------------------------------------------------
+
+
+def test_audio_studio_page_lists_all_five_tabs():
+    response = client.get("/pages/audio_studio.html")
+    assert response.status_code == 200
+    text = response.text
+    for name in ("Text", "Speech", "Transcribe", "Clone Voice", "Convert Voice", "Make Music"):
+        assert name in text, name
+    assert "cdn." not in text.lower()
+    assert "http://" not in text and "https://" not in text
+
+
+def test_dashboard_tile_still_links_to_audio_studio():
+    response = client.get(f"/pages/{AUDIO_STUDIO_PRODUCT.id}.html")
+    assert response.status_code == 200
+    assert AUDIO_STUDIO_PRODUCT.name in response.text
+
+
+def test_audio_studio_js_and_recorder_js_served_locally():
+    for path in ("/js/audio_studio.js", "/js/recorder.js"):
+        js = client.get(path)
+        assert js.status_code == 200
+        assert "javascript" in js.headers["content-type"]
+
+
+# ---------------------------------------------------------------------------
+# Opening the product / listing voices+voice_models loads no model
+# ---------------------------------------------------------------------------
+
+
+def test_opening_the_product_and_listing_pickers_loads_nothing(studio_env):
+    activate = client.post("/api/products/audio_studio/activate")
+    assert activate.status_code == 200
+    voices = client.get("/api/audio_studio/voices")
+    assert voices.status_code == 200
+    assert [v["id"] for v in voices.json()["voices"]] == ["default"]
+    voice_models = client.get("/api/audio_studio/voice_models")
+    assert voice_models.status_code == 200
+    assert voice_models.json() == {"voice_models": []}
+    _assert_nothing_loaded()
+
+
+# ---------------------------------------------------------------------------
+# Voices -- Clone Voice's session-scoped library
+# ---------------------------------------------------------------------------
+
+
+def test_clone_voice_round_trips_and_probes_real_wav_duration(studio_env):
+    clip = _wav_data_url(2.0)
+    response = client.post("/api/audio_studio/clone", json={"name": "My Voice", "audio": clip})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["kind"] == "cloned"
+    assert body["name"] == "My Voice"
+    assert body["duration_s"] == pytest.approx(2.0, abs=0.05)
+    assert body["preview_data_url"].startswith("data:audio/wav;base64,")
+
+    voices = client.get("/api/audio_studio/voices").json()["voices"]
+    ids = {v["id"] for v in voices}
+    assert "default" in ids
+    assert body["id"] in ids
+    assert len(voices) == 2
+    _assert_nothing_loaded()
+
+
+def test_clone_voice_rejects_blank_name(studio_env):
+    response = client.post(
+        "/api/audio_studio/clone", json={"name": "   ", "audio": _wav_data_url()}
+    )
+    assert response.status_code == 422
+
+
+def test_clone_voice_rejects_malformed_audio(studio_env):
+    response = client.post(
+        "/api/audio_studio/clone", json={"name": "x", "audio": "not-a-data-url"}
+    )
+    assert response.status_code == 422
+
+
+def test_clone_voice_rejects_non_audio_data_url(studio_env):
+    response = client.post(
+        "/api/audio_studio/clone",
+        json={"name": "x", "audio": "data:image/png;base64,aGVsbG8="},
+    )
+    assert response.status_code == 422
+
+
+def test_clone_voice_rejects_empty_audio_payload(studio_env):
+    response = client.post(
+        "/api/audio_studio/clone", json={"name": "x", "audio": "data:audio/wav;base64,"}
+    )
+    assert response.status_code == 422
+
+
+def test_clone_voice_enforces_the_max_saved_voices_cap(studio_env, monkeypatch):
+    monkeypatch.setattr(config, "AUDIO_STUDIO_MAX_SAVED_VOICES", 2)
+    for i in range(2):
+        response = client.post(
+            "/api/audio_studio/clone", json={"name": f"voice-{i}", "audio": _wav_data_url()}
+        )
+        assert response.status_code == 200
+    response = client.post(
+        "/api/audio_studio/clone", json={"name": "one-too-many", "audio": _wav_data_url()}
+    )
+    assert response.status_code == 422
+
+
+def test_delete_voice_removes_it_and_404s_on_repeat(studio_env):
+    cloned = client.post(
+        "/api/audio_studio/clone", json={"name": "temp", "audio": _wav_data_url()}
+    ).json()
+    delete = client.delete(f"/api/audio_studio/voices/{cloned['id']}")
+    assert delete.status_code == 200
+    assert delete.json() == {"status": "ok"}
+    voices = client.get("/api/audio_studio/voices").json()["voices"]
+    assert [v["id"] for v in voices] == ["default"]
+
+    again = client.delete(f"/api/audio_studio/voices/{cloned['id']}")
+    assert again.status_code == 404
+
+
+def test_delete_unknown_voice_404s(studio_env):
+    response = client.delete("/api/audio_studio/voices/does-not-exist")
+    assert response.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Text -> Speech (Task 5.2 wires the real XTTS-v2 synthesize())
+# ---------------------------------------------------------------------------
+
+
+def test_tts_round_trips_to_a_decodable_wav(studio_env):
+    response = client.post(
+        "/api/audio_studio/tts", json={"text": "Hello, this is a test.", "language": "en"}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["mode"] == "tts"
+    assert body["status"] in ("pending", "running")
+    job = _poll_to_terminal(body["id"])
+    assert job["status"] == "complete"
+    assert job["audio"]["mime"] == "audio/wav"
+    with _decode_wav(job["audio"]["data_url"]) as wav_file:
+        assert wav_file.getnchannels() == 1
+        assert wav_file.getframerate() == config.AUDIO_STUDIO_MOCK_SAMPLE_RATE
+    _assert_nothing_loaded()
+
+
+@pytest.mark.parametrize("language", sorted(config.AUDIO_STUDIO_LANGUAGES))
+def test_tts_accepts_every_supported_language(studio_env, language):
+    response = client.post(
+        "/api/audio_studio/tts", json={"text": "text", "language": language}
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    assert job["meta"]["language"] == language
+
+
+def test_tts_rejects_empty_text(studio_env):
+    response = client.post("/api/audio_studio/tts", json={"text": "   "})
+    assert response.status_code == 422
+
+
+def test_tts_rejects_unknown_language(studio_env):
+    response = client.post(
+        "/api/audio_studio/tts", json={"text": "hi", "language": "xx"}
+    )
+    assert response.status_code == 422
+
+
+def test_tts_rejects_text_over_the_configured_limit(studio_env, monkeypatch):
+    monkeypatch.setattr(config, "AUDIO_STUDIO_TTS_MAX_CHARS", 10)
+    response = client.post("/api/audio_studio/tts", json={"text": "x" * 11})
+    assert response.status_code == 422
+
+
+def test_tts_duration_scales_with_text_length_and_clamps(studio_env):
+    short = _poll_to_terminal(
+        client.post("/api/audio_studio/tts", json={"text": "hi"}).json()["id"]
+    )
+    long = _poll_to_terminal(
+        client.post("/api/audio_studio/tts", json={"text": "x" * 5000}).json()["id"]
+    )
+    assert short["audio"]["duration_s"] < long["audio"]["duration_s"]
+    assert long["audio"]["duration_s"] <= config.AUDIO_STUDIO_MOCK_MAX_DURATION_S
+    assert short["audio"]["duration_s"] >= config.AUDIO_STUDIO_MOCK_MIN_DURATION_S
+
+
+def test_tts_defaults_speaker_to_default_and_accepts_a_cloned_voice_id(studio_env):
+    cloned = client.post(
+        "/api/audio_studio/clone", json={"name": "x", "audio": _wav_data_url()}
+    ).json()
+    no_speaker = _poll_to_terminal(
+        client.post("/api/audio_studio/tts", json={"text": "hi"}).json()["id"]
+    )
+    assert no_speaker["meta"]["speaker"] == "default"
+
+    with_speaker = _poll_to_terminal(
+        client.post(
+            "/api/audio_studio/tts", json={"text": "hi", "speaker": cloned["id"]}
+        ).json()["id"]
+    )
+    assert with_speaker["meta"]["speaker"] == cloned["id"]
+
+
+# ---------------------------------------------------------------------------
+# Transcribe (Task 5.3 wires real faster-whisper large-v3)
+# ---------------------------------------------------------------------------
+
+
+def test_transcribe_round_trips_with_a_segment_and_exports(studio_env):
+    response = client.post(
+        "/api/audio_studio/transcribe", json={"audio": _wav_data_url(3.0)}
+    )
+    assert response.status_code == 200
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    assert job["audio"] is None
+    transcript = job["transcript"]
+    assert transcript["text"]
+    assert transcript["txt"] == transcript["text"]
+    assert len(transcript["segments"]) == 1
+    assert transcript["segments"][0]["end"] > 0
+    assert "-->" in transcript["srt"]
+    _assert_nothing_loaded()
+
+
+def test_transcribe_honors_the_language_hint(studio_env):
+    response = client.post(
+        "/api/audio_studio/transcribe", json={"audio": _wav_data_url(), "language_hint": "es"}
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["transcript"]["language"] == "es"
+
+
+def test_transcribe_defaults_language_to_en_without_a_hint(studio_env):
+    response = client.post("/api/audio_studio/transcribe", json={"audio": _wav_data_url()})
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["transcript"]["language"] == "en"
+
+
+def test_transcribe_rejects_malformed_audio(studio_env):
+    response = client.post("/api/audio_studio/transcribe", json={"audio": "garbage"})
+    assert response.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# Convert Voice -- conversion (Task 5.4 wires real RVC)
+# ---------------------------------------------------------------------------
+
+
+def test_convert_speech_round_trips(studio_env):
+    response = client.post(
+        "/api/audio_studio/convert",
+        json={"mode": "speech", "audio": _wav_data_url(), "transpose": 3},
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    assert job["mode"] == "convert"
+    assert job["meta"]["sub_mode"] == "speech"
+    assert job["meta"]["transpose"] == 3
+    assert job["audio"]["mime"] == "audio/wav"
+    _assert_nothing_loaded()
+
+
+def test_convert_singing_round_trips(studio_env):
+    response = client.post(
+        "/api/audio_studio/convert", json={"mode": "singing", "audio": _wav_data_url()}
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["meta"]["sub_mode"] == "singing"
+
+
+def test_convert_clamps_transpose_and_index_rate(studio_env):
+    response = client.post(
+        "/api/audio_studio/convert",
+        json={"mode": "speech", "audio": _wav_data_url(), "transpose": 999, "index_rate": 42},
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["meta"]["transpose"] == config.AUDIO_STUDIO_CONVERT_MAX_TRANSPOSE
+    assert job["meta"]["index_rate"] == 1.0
+
+
+def test_convert_rejects_malformed_audio(studio_env):
+    response = client.post(
+        "/api/audio_studio/convert", json={"mode": "speech", "audio": "garbage"}
+    )
+    assert response.status_code == 422
+
+
+def test_voice_models_starts_empty(studio_env):
+    response = client.get("/api/audio_studio/voice_models")
+    assert response.status_code == 200
+    assert response.json() == {"voice_models": []}
+
+
+# ---------------------------------------------------------------------------
+# Convert Voice -- train-a-voice (Task 5.4)
+# ---------------------------------------------------------------------------
+
+
+def test_convert_train_round_trips_with_a_loss_summary(studio_env):
+    dataset = [_wav_data_url(0.2), _wav_data_url(0.2), _wav_data_url(0.2)]
+    response = client.post(
+        "/api/audio_studio/convert/train", json={"name": "My Model", "dataset": dataset}
+    )
+    assert response.status_code == 200
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    assert job["audio"] is None
+    assert job["meta"]["epoch"] == config.AUDIO_STUDIO_STUB_TRAIN_EPOCHS
+    assert "loss" in job["meta"]
+    assert "Training complete" in job["phase"]
+    _assert_nothing_loaded()
+
+
+def test_convert_train_rejects_blank_name(studio_env):
+    response = client.post(
+        "/api/audio_studio/convert/train",
+        json={"name": "  ", "dataset": [_wav_data_url()]},
+    )
+    assert response.status_code == 422
+
+
+def test_convert_train_requires_the_configured_minimum_files(studio_env):
+    response = client.post(
+        "/api/audio_studio/convert/train", json={"name": "x", "dataset": []}
+    )
+    assert response.status_code == 422
+
+
+def test_convert_train_rejects_too_many_files(studio_env, monkeypatch):
+    monkeypatch.setattr(config, "AUDIO_STUDIO_TRAIN_MAX_FILES", 2)
+    response = client.post(
+        "/api/audio_studio/convert/train",
+        json={"name": "x", "dataset": [_wav_data_url()] * 3},
+    )
+    assert response.status_code == 422
+
+
+def test_convert_train_rejects_a_malformed_dataset_item(studio_env):
+    response = client.post(
+        "/api/audio_studio/convert/train",
+        json={"name": "x", "dataset": [_wav_data_url(), "garbage"]},
+    )
+    assert response.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# Make Music (Task 5.5 wires ACE-Step)
+# ---------------------------------------------------------------------------
+
+
+def test_music_instrumental_round_trips(studio_env):
+    response = client.post(
+        "/api/audio_studio/music", json={"prompt": "upbeat folk", "duration": 8}
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    assert job["audio"]["duration_s"] == 8.0
+    assert "instrumental" in job["phase"]
+    _assert_nothing_loaded()
+
+
+def test_music_with_lyrics_is_reported_as_sung(studio_env):
+    response = client.post(
+        "/api/audio_studio/music",
+        json={"prompt": "ballad", "lyrics": "[verse]\nhello", "duration": 6},
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["meta"]["has_lyrics"] is True
+    assert "sung" in job["phase"]
+
+
+def test_music_duration_clamps_to_the_configured_range(studio_env):
+    too_short = _poll_to_terminal(
+        client.post("/api/audio_studio/music", json={"prompt": "x", "duration": 0}).json()["id"]
+    )
+    assert too_short["audio"]["duration_s"] == config.AUDIO_STUDIO_MUSIC_MIN_DURATION_S
+
+    too_long = _poll_to_terminal(
+        client.post(
+            "/api/audio_studio/music", json={"prompt": "x", "duration": 99999}
+        ).json()["id"]
+    )
+    assert too_long["audio"]["duration_s"] == config.AUDIO_STUDIO_MUSIC_MAX_DURATION_S
+
+
+def test_music_rejects_empty_prompt(studio_env):
+    response = client.post("/api/audio_studio/music", json={"prompt": "  "})
+    assert response.status_code == 422
+
+
+def test_music_rejects_lyrics_over_the_configured_limit(studio_env, monkeypatch):
+    monkeypatch.setattr(config, "AUDIO_STUDIO_MUSIC_MAX_LYRICS_CHARS", 5)
+    response = client.post(
+        "/api/audio_studio/music", json={"prompt": "x", "lyrics": "x" * 6}
+    )
+    assert response.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# Upload-size guard (shared by every endpoint that decodes audio)
+# ---------------------------------------------------------------------------
+
+
+def test_oversized_upload_is_rejected(studio_env, monkeypatch):
+    monkeypatch.setattr(config, "AUDIO_STUDIO_MAX_UPLOAD_MB", 0)
+    response = client.post(
+        "/api/audio_studio/transcribe", json={"audio": _wav_data_url(0.1)}
+    )
+    assert response.status_code == 422
+    assert "MB upload limit" in response.json()["detail"]
+
+
+# ---------------------------------------------------------------------------
+# The shared job poll + session wipe (the exit-wipe hook)
+# ---------------------------------------------------------------------------
+
+
+def test_unknown_job_id_returns_404(studio_env):
+    response = client.get("/api/audio_studio/job/does-not-exist")
+    assert response.status_code == 404
+
+
+def test_session_wipe_drops_a_completed_job_and_the_voice_library(studio_env):
+    job_response = client.post("/api/audio_studio/tts", json={"text": "wipe me"})
+    job_id = job_response.json()["id"]
+    _poll_to_terminal(job_id)
+    assert client.get(f"/api/audio_studio/job/{job_id}").status_code == 200
+
+    client.post("/api/audio_studio/clone", json={"name": "temp", "audio": _wav_data_url()})
+    voices_before = client.get("/api/audio_studio/voices").json()["voices"]
+    assert any(v["kind"] == "cloned" for v in voices_before)
+
+    wipe = client.post("/api/session/wipe", json={"product_id": "audio_studio"})
+    assert wipe.status_code == 200
+
+    assert client.get(f"/api/audio_studio/job/{job_id}").status_code == 404
+    voices_after = client.get("/api/audio_studio/voices").json()["voices"]
+    assert [v["id"] for v in voices_after] == ["default"]
+
+
+# ---------------------------------------------------------------------------
+# Sweep: every tab endpoint leaves the Model Manager / VRAM meter untouched
+# ---------------------------------------------------------------------------
+
+
+def test_every_tab_endpoint_leaves_vram_and_model_manager_at_baseline(studio_env):
+    clip = _wav_data_url()
+    calls = [
+        ("/api/audio_studio/tts", {"text": "a cat"}),
+        ("/api/audio_studio/clone", {"name": "sweep-voice", "audio": clip}),
+        ("/api/audio_studio/transcribe", {"audio": clip}),
+        ("/api/audio_studio/convert", {"mode": "speech", "audio": clip}),
+        ("/api/audio_studio/convert/train", {"name": "sweep-model", "dataset": [clip]}),
+        ("/api/audio_studio/music", {"prompt": "a tune"}),
+    ]
+    for path, payload in calls:
+        response = client.post(path, json=payload)
+        assert response.status_code == 200, (path, response.text)
+        body = response.json()
+        if "id" in body and path != "/api/audio_studio/clone":
+            job = _poll_to_terminal(body["id"])
+            assert job["status"] == "complete", (path, job)
+    _assert_nothing_loaded()
+
+
+# ---------------------------------------------------------------------------
+# Pure-Python helpers (no FastAPI round-trip needed)
+# ---------------------------------------------------------------------------
+
+
+def test_write_tone_wav_bytes_produces_a_decodable_wav_of_the_right_length():
+    data = audio_io.write_tone_wav_bytes(1.0, sample_rate=8000)
+    with wave.open(io.BytesIO(data), "rb") as wav_file:
+        assert wav_file.getnchannels() == 1
+        assert wav_file.getsampwidth() == 2
+        assert wav_file.getframerate() == 8000
+        assert wav_file.getnframes() == 8000
+
+
+def test_write_tone_wav_bytes_silent_is_all_zero_samples():
+    data = audio_io.write_tone_wav_bytes(0.1, sample_rate=8000, silent=True)
+    with wave.open(io.BytesIO(data), "rb") as wav_file:
+        frames = wav_file.readframes(wav_file.getnframes())
+    assert frames == b"\x00\x00" * int(0.1 * 8000)
+
+
+def test_audio_data_url_round_trip():
+    original = b"\x01\x02\x03\x04"
+    url = audio_io.audio_bytes_to_data_url(original, "audio/wav")
+    assert url.startswith("data:audio/wav;base64,")
+    decoded, mime = audio_io.data_url_to_audio_bytes(url)
+    assert decoded == original
+    assert mime == "audio/wav"
+
+
+def test_data_url_to_audio_bytes_accepts_a_mediarecorder_style_codecs_param():
+    # Real browsers' MediaRecorder reports a mimeType like
+    # "audio/webm;codecs=opus", and FileReader.readAsDataURL() carries that
+    # exact type straight into the data: URL -- caught by a live headless-
+    # Chromium Playwright pass (a real recorded clip 422'd here before this
+    # regex learned to tolerate the extra ";codecs=..." parameter).
+    original = b"\x01\x02\x03"
+    url = "data:audio/webm;codecs=opus;base64," + base64.b64encode(original).decode()
+    decoded, mime = audio_io.data_url_to_audio_bytes(url)
+    assert decoded == original
+    assert mime == "audio/webm;codecs=opus"
+
+
+def test_clone_voice_accepts_a_mediarecorder_style_webm_clip(studio_env):
+    payload_bytes = audio_io.write_tone_wav_bytes(1.0, sample_rate=8000)
+    clip = "data:audio/webm;codecs=opus;base64," + base64.b64encode(payload_bytes).decode()
+    response = client.post(
+        "/api/audio_studio/clone", json={"name": "webm voice", "audio": clip}
+    )
+    assert response.status_code == 200
+
+
+def test_data_url_to_audio_bytes_rejects_a_non_audio_mime():
+    with pytest.raises(audio_io.AudioDataError):
+        audio_io.data_url_to_audio_bytes("data:image/png;base64,aGVsbG8=")
+
+
+def test_data_url_to_audio_bytes_rejects_invalid_base64():
+    with pytest.raises(audio_io.AudioDataError):
+        audio_io.data_url_to_audio_bytes("data:audio/wav;base64,not-valid-base64!!")
+
+
+def test_probe_wav_duration_returns_zero_for_unparseable_bytes():
+    assert audio_io.probe_wav_duration_s(b"not a wav file") == 0.0
+
+
+def test_probe_wav_duration_matches_a_real_wav():
+    data = audio_io.write_tone_wav_bytes(2.5, sample_rate=8000)
+    assert audio_io.probe_wav_duration_s(data) == pytest.approx(2.5, abs=1e-6)
+
+
+def test_srt_timestamp_formats_hours_minutes_seconds_millis():
+    assert service._srt_timestamp(0.0) == "00:00:00,000"
+    assert service._srt_timestamp(65.5) == "00:01:05,500"
+    assert service._srt_timestamp(3661.25) == "01:01:01,250"
+
+
+def test_segments_to_srt_renders_valid_looking_blocks():
+    segments = [
+        jobs.TranscriptSegment(index=0, start=0.0, end=1.5, text="hello"),
+        jobs.TranscriptSegment(index=1, start=1.5, end=3.0, text="world"),
+    ]
+    srt = service._segments_to_srt(segments)
+    assert "1\n00:00:00,000 --> 00:00:01,500\nhello" in srt
+    assert "2\n00:00:01,500 --> 00:00:03,000\nworld" in srt
+
+
+def test_decode_audio_rejects_a_non_data_url():
+    with pytest.raises(HTTPException) as exc_info:
+        service._decode_audio("https://example.com/clip.wav")
+    assert exc_info.value.status_code == 422

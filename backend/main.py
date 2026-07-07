@@ -43,6 +43,7 @@ from backend import (
 )
 from backend.knowledge_base import kb_service
 from backend.knowledge_base import lifecycle as kb_lifecycle
+from backend.products.audio_studio import service as audio_studio_service
 from backend.products.image_studio import service as image_studio_service
 from backend.products.image_studio.image_3d import service as image_3d_service
 from backend.products.image_studio.rppg import service as rppg_service
@@ -485,6 +486,21 @@ app.include_router(image_3d_service.router)
 # Studio's session + the GET /api/image_studio/job/{id} poll.
 
 app.include_router(rppg_service.router)
+
+
+# ---------------------------------------------------------------------------
+# Audio Studio (Phase 5 -- Task 5.1 tab shell)
+# ---------------------------------------------------------------------------
+# One stub endpoint per tab under /api/audio_studio/* -- tts / transcribe /
+# clone / convert (+ convert/train) / music -- plus the shared voices/
+# voice_models pickers and the GET /api/audio_studio/job/{id} poll every
+# tab's progress bar reads (backend/products/audio_studio/service.py). Each
+# stub validates input and renders a placeholder WAV (or transcript, or a
+# simulated training run) with NO Model Manager involvement; Tasks 5.2-5.5
+# replace each stub's job runner with a real XTTS-v2/faster-whisper/RVC/
+# ACE-Step call without changing this router's mount point or shapes.
+
+app.include_router(audio_studio_service.router)
 
 
 # ---------------------------------------------------------------------------
