@@ -1,0 +1,296 @@
+{
+  "10": {
+    "class_type": "UnetLoaderGGUF",
+    "inputs": {
+      "unet_name": "flux1-dev-Q5_K_S.gguf"
+    },
+    "_meta": {
+      "title": "Load Diffusion Model"
+    }
+  },
+  "11": {
+    "class_type": "DualCLIPLoaderGGUFMultiGPU",
+    "inputs": {
+      "clip_name1": "t5-v1_1-xxl-encoder-Q5_K_M.gguf",
+      "clip_name2": "clip_l.safetensors",
+      "type": "flux",
+      "device": "cpu"
+    },
+    "_meta": {
+      "title": "T5 (GGUF -> RAM) + CLIP-L"
+    }
+  },
+  "12": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "ae.safetensors"
+    },
+    "_meta": {
+      "title": "Load VAE"
+    }
+  },
+  "20": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "10",
+        0
+      ],
+      "lora_name": "placeholder.safetensors",
+      "strength_model": 0.8
+    },
+    "_meta": {
+      "title": "Style LoRA"
+    }
+  },
+  "6": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "a professionally staged room",
+      "clip": [
+        "11",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Positive Prompt"
+    }
+  },
+  "33": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "",
+      "clip": [
+        "11",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Negative Prompt"
+    }
+  },
+  "26": {
+    "class_type": "FluxGuidance",
+    "inputs": {
+      "conditioning": [
+        "6",
+        0
+      ],
+      "guidance": 3.5
+    },
+    "_meta": {
+      "title": "Flux Guidance"
+    }
+  },
+  "50": {
+    "class_type": "ControlNetLoader",
+    "inputs": {
+      "control_net_name": "mistoline_flux.dev_v1.safetensors"
+    },
+    "_meta": {
+      "title": "Load MistoLine"
+    }
+  },
+  "51": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "line.png"
+    },
+    "_meta": {
+      "title": "Line Map"
+    }
+  },
+  "52": {
+    "class_type": "ControlNetApplyAdvanced",
+    "inputs": {
+      "positive": [
+        "26",
+        0
+      ],
+      "negative": [
+        "33",
+        0
+      ],
+      "control_net": [
+        "50",
+        0
+      ],
+      "image": [
+        "51",
+        0
+      ],
+      "vae": [
+        "12",
+        0
+      ],
+      "strength": 0.9,
+      "start_percent": 0.0,
+      "end_percent": 1.0
+    },
+    "_meta": {
+      "title": "Apply MistoLine"
+    }
+  },
+  "53": {
+    "class_type": "ControlNetLoader",
+    "inputs": {
+      "control_net_name": "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors"
+    },
+    "_meta": {
+      "title": "Load Union ControlNet"
+    }
+  },
+  "54": {
+    "class_type": "SetUnionControlNetType",
+    "inputs": {
+      "control_net": [
+        "53",
+        0
+      ],
+      "type": "depth"
+    },
+    "_meta": {
+      "title": "Union Type"
+    }
+  },
+  "55": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "depth.png"
+    },
+    "_meta": {
+      "title": "Depth Map"
+    }
+  },
+  "56": {
+    "class_type": "ControlNetApplyAdvanced",
+    "inputs": {
+      "positive": [
+        "52",
+        0
+      ],
+      "negative": [
+        "52",
+        1
+      ],
+      "control_net": [
+        "54",
+        0
+      ],
+      "image": [
+        "55",
+        0
+      ],
+      "vae": [
+        "12",
+        0
+      ],
+      "strength": 0.72,
+      "start_percent": 0.0,
+      "end_percent": 1.0
+    },
+    "_meta": {
+      "title": "Apply Union Depth"
+    }
+  },
+  "60": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "room.png"
+    },
+    "_meta": {
+      "title": "Room Image"
+    }
+  },
+  "61": {
+    "class_type": "ImageScale",
+    "inputs": {
+      "image": [
+        "60",
+        0
+      ],
+      "upscale_method": "lanczos",
+      "width": 1024,
+      "height": 1024,
+      "crop": "disabled"
+    },
+    "_meta": {
+      "title": "Resize Input"
+    }
+  },
+  "62": {
+    "class_type": "VAEEncode",
+    "inputs": {
+      "pixels": [
+        "61",
+        0
+      ],
+      "vae": [
+        "12",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Encode Input"
+    }
+  },
+  "3": {
+    "class_type": "KSampler",
+    "inputs": {
+      "seed": 0,
+      "steps": 28,
+      "cfg": 1.0,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 0.75,
+      "model": [
+        "20",
+        0
+      ],
+      "positive": [
+        "56",
+        0
+      ],
+      "negative": [
+        "56",
+        1
+      ],
+      "latent_image": [
+        "62",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Sampler"
+    }
+  },
+  "8": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "3",
+        0
+      ],
+      "vae": [
+        "12",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  },
+  "9": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "filename_prefix": "offline_ai_restyle",
+      "images": [
+        "8",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Save"
+    }
+  }
+}

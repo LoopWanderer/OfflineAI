@@ -1014,69 +1014,156 @@
         <div class="studio-form-pane">
           <h2>&#x1F3E0; Virtual Staging</h2>
           <p class="studio-view-intro">
-            Upload a room photo to extract its <strong>structure</strong> &mdash;
-            an MLSD/lineart map (walls, windows, door frames, for MistoLine Flux)
-            and a depth map (for ControlNet Union Pro 2.0). These lock the
-            room's geometry so the upcoming furnish / restyle / exterior and
-            Place-My-Furniture steps can restyle the contents without warping the
-            walls. The maps are cached per photo, so every staging op reuses them.
-          </p>
-          <p class="studio-note" id="staging-phase-note">
-            Phase 3 in progress &mdash; <strong>structure extraction is live</strong>;
-            furnish / restyle / exterior, Place My Furniture, multi-view, and the
-            &ldquo;virtually staged&rdquo; disclosure export land in the following
-            tasks (see <code>dev_phases/PHASE_3_VIRTUAL_STAGING.md</code>).
+            Upload a room or exterior photo, then <strong>furnish</strong> an
+            empty room, <strong>restyle</strong> a furnished one, or dress a home's
+            <strong>exterior</strong>. Geometry stays locked &mdash; MistoLine
+            lineart + ControlNet Union depth hold the walls, windows and doors
+            &mdash; while Flux (GGUF Q5_K_S) restyles the contents to your chosen
+            look. The structure maps are cached per photo, so &ldquo;refine
+            again&rdquo; reuses them with no reload.
           </p>
           <form class="studio-form" id="staging-form">
             <div class="studio-upload-field">
-              <label>Room photo</label>
+              <label>Room / exterior photo</label>
               <div
                 class="studio-dropzone"
                 data-upload-slot="staging-image"
                 data-max-images="1"
                 tabindex="0"
                 role="button"
-                aria-label="Upload a room photo"
+                aria-label="Upload a room or exterior photo"
               >
                 <span class="studio-dropzone-icon" aria-hidden="true">&#x1F3E0;</span>
-                <span class="studio-dropzone-text">Drag &amp; drop a room photo, or click to choose</span>
+                <span class="studio-dropzone-text">Drag &amp; drop a photo, or click to choose</span>
                 <input type="file" accept="image/*" hidden />
               </div>
               <div class="studio-thumb-row" data-preview-slot="staging-image"></div>
             </div>
 
+            <!-- Mode: furnish (empty room) / restyle (furnished) / exterior. -->
+            <div class="studio-pills" id="staging-mode-pills" data-value="furnish">
+              <button type="button" class="studio-pill is-active" data-value="furnish">Furnish</button>
+              <button type="button" class="studio-pill" data-value="restyle">Restyle</button>
+              <button type="button" class="studio-pill" data-value="exterior">Exterior</button>
+            </div>
+
             <div class="hub-field-row">
               <div class="hub-field">
-                <label for="staging-line-preprocessor">Line detector</label>
+                <label for="staging-style">Style preset</label>
+                <select id="staging-style" class="hub-select"></select>
+              </div>
+              <div class="hub-field" data-show-for="furnish,restyle">
+                <label for="staging-room">Room type</label>
+                <select id="staging-room" class="hub-select"></select>
+              </div>
+            </div>
+
+            <div class="hub-field">
+              <label for="staging-palette">Palette</label>
+              <select id="staging-palette" class="hub-select"></select>
+            </div>
+
+            <!-- Exterior only: which parts of the setting to dress. -->
+            <div class="hub-field" data-show-for="exterior">
+              <label>Exterior dressing</label>
+              <div class="studio-checkbox-row" id="staging-aspects"></div>
+            </div>
+
+            <!-- Control-strength sliders: safe defaults biased to geometry. -->
+            <div class="studio-slider-field">
+              <label for="staging-fidelity">
+                Structure fidelity
+                <span class="studio-slider-value" id="staging-fidelity-value">0.85</span>
+              </label>
+              <input type="range" id="staging-fidelity" min="0" max="1" step="0.05" value="0.85" />
+              <p class="studio-hint">Higher keeps walls, windows and doors locked (recommended).</p>
+            </div>
+            <div class="studio-slider-field">
+              <label for="staging-creativity">
+                Creativity
+                <span class="studio-slider-value" id="staging-creativity-value">0.35</span>
+              </label>
+              <input type="range" id="staging-creativity" min="0" max="1" step="0.05" value="0.35" />
+              <p class="studio-hint">Higher lets the restyle diverge further from the source.</p>
+            </div>
+
+            <!-- Optional IP-Adapter reference (runs as a sequential 2nd pass). -->
+            <details class="studio-advanced">
+              <summary>Style reference &amp; structure options</summary>
+              <div class="studio-upload-field">
+                <label>Style reference (optional &mdash; IP-Adapter)</label>
+                <div
+                  class="studio-dropzone studio-dropzone-small"
+                  data-upload-slot="staging-reference"
+                  data-max-images="1"
+                  tabindex="0"
+                  role="button"
+                  aria-label="Upload an optional style reference image"
+                >
+                  <span class="studio-dropzone-text">A photo whose look to echo (optional)</span>
+                  <input type="file" accept="image/*" hidden />
+                </div>
+                <div class="studio-thumb-row" data-preview-slot="staging-reference"></div>
+              </div>
+              <div class="hub-field">
+                <label for="staging-line-preprocessor">Line detector (structure)</label>
                 <select id="staging-line-preprocessor" class="hub-select">
                   <option value="mlsd" selected>MLSD (straight architectural lines)</option>
                   <option value="lineart">Lineart (softer, general)</option>
                 </select>
               </div>
-              <div class="hub-field">
-                <label class="studio-checkbox">
-                  <input type="checkbox" id="staging-force" />
-                  Re-extract (ignore cache)
-                </label>
-              </div>
-            </div>
+            </details>
 
-            <button type="submit" class="hub-submit" id="staging-submit">Extract structure</button>
+            <button type="submit" class="hub-submit" id="staging-submit">Stage room</button>
+            <button type="button" class="hub-secondary" id="staging-preview-structure">
+              Preview structure maps
+            </button>
           </form>
           <p class="hub-error" id="staging-error" role="alert" hidden></p>
         </div>
 
         <div class="studio-results-pane">
-          <h3 class="studio-results-title">Structure</h3>
+          <h3 class="studio-results-title">Result</h3>
           <div class="studio-progress" id="staging-progress" hidden aria-live="polite">
             <div class="studio-progress-phase" id="staging-phase">Starting&hellip;</div>
             <div class="kb-progress"><div class="kb-progress-fill" id="staging-progress-fill"></div></div>
           </div>
           <p class="hub-error" id="staging-job-error" role="alert" hidden></p>
 
+          <!-- Before/after slider: drag to wipe between the original photo and
+               the staged result (overlay-friendly for the geometry check). -->
+          <figure class="studio-beforeafter" id="staging-beforeafter" hidden>
+            <div class="ba-wrap">
+              <img class="ba-img ba-after" id="staging-ba-after" alt="Staged result" />
+              <div class="ba-clip" id="staging-ba-clip">
+                <img class="ba-img ba-before" id="staging-ba-before" alt="Original photo" />
+              </div>
+              <div class="ba-divider" id="staging-ba-divider" aria-hidden="true"></div>
+              <input
+                type="range"
+                class="ba-slider"
+                id="staging-ba-slider"
+                min="0"
+                max="100"
+                value="50"
+                aria-label="Before / after comparison slider"
+              />
+            </div>
+            <figcaption class="studio-note">
+              <span>Before</span> &middot; drag to compare &middot; <span>After</span>
+            </figcaption>
+          </figure>
+
+          <div class="studio-staging-actions" id="staging-actions" hidden>
+            <button type="button" class="studio-thumb-btn" id="staging-refine">Refine again</button>
+            <a class="studio-thumb-btn" id="staging-download" download="staged.png">Download</a>
+            <span class="studio-note" id="staging-vram-note"></span>
+          </div>
+
           <!-- The collapsible "structure" preview: line + depth maps side by
-               side, plus the extraction summary. Open by default once a photo
-               is processed so the maps are visible for a quality check. -->
+               side, plus the extraction summary. Carried on every staged job's
+               meta (or shown by "Preview structure maps") so geometry-lock
+               quality is inspectable. -->
           <details class="studio-structure" id="staging-structure" hidden>
             <summary class="studio-structure-summary">
               Structure preview
@@ -1095,8 +1182,7 @@
           </details>
 
           <p class="studio-empty" id="staging-empty">
-            No structure yet &mdash; upload a room photo and extract to see the
-            line + depth maps.
+            No staging yet &mdash; upload a photo, pick a style, and stage.
           </p>
         </div>
 

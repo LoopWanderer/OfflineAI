@@ -136,6 +136,14 @@
     stagingStructure(payload) {
       return postJSON("/api/image_studio/staging/structure", payload);
     },
+    /** GET /api/image_studio/staging/presets -> style/room/palette/aspect pickers (Task 3.2). */
+    stagingPresets() {
+      return requestJSON("/api/image_studio/staging/presets");
+    },
+    /** POST /api/image_studio/staging/{furnish|restyle|exterior} -> a JOB (Task 3.2). */
+    staging(mode, payload) {
+      return postJSON(`/api/image_studio/staging/${encodeURIComponent(mode)}`, payload);
+    },
     getJob(jobId) {
       return requestJSON(`/api/image_studio/job/${encodeURIComponent(jobId)}`);
     },
@@ -1742,50 +1750,282 @@
     }
   }
 
+  // Populate the style / room / palette selects + the exterior aspect
+  // checkboxes from GET /staging/presets (once, on first init). The prompt
+  // fragments stay server-side; the UI only shows labels.
+  async function loadStagingPresets() {
+    const styleSel = document.getElementById("staging-style");
+    if (!styleSel) {
+      return;
+    }
+    let presets;
+    try {
+      presets = await imageStudioApi.stagingPresets();
+    } catch (err) {
+      return; // leave the empty selects; the submit will still validate server-side
+    }
+    function fill(sel, entries, selected) {
+      sel.innerHTML = "";
+      Object.keys(entries).forEach((key) => {
+        const opt = document.createElement("option");
+        opt.value = key;
+        const entry = entries[key];
+        opt.textContent = typeof entry === "string" ? entry : entry.label || key;
+        if (key === selected) {
+          opt.selected = true;
+        }
+        sel.appendChild(opt);
+      });
+    }
+    fill(styleSel, presets.styles || {}, presets.default_style);
+    fill(document.getElementById("staging-room"), presets.rooms || {}, presets.default_room);
+    fill(document.getElementById("staging-palette"), presets.palettes || {}, presets.default_palette);
+    const aspectsEl = document.getElementById("staging-aspects");
+    if (aspectsEl) {
+      aspectsEl.innerHTML = "";
+      const on = new Set(presets.default_exterior_aspects || []);
+      Object.keys(presets.exterior_aspects || {}).forEach((key) => {
+        const label = document.createElement("label");
+        label.className = "studio-checkbox";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.value = key;
+        cb.checked = on.has(key);
+        cb.dataset.stagingAspect = "1";
+        label.appendChild(cb);
+        label.appendChild(document.createTextNode(" " + (presets.exterior_aspects[key] || key)));
+        aspectsEl.appendChild(label);
+      });
+    }
+    const d = presets.defaults || {};
+    if (d.structure_fidelity !== undefined) {
+      setSlider("staging-fidelity", d.structure_fidelity);
+    }
+    if (d.creativity !== undefined) {
+      setSlider("staging-creativity", d.creativity);
+    }
+  }
+
+  function setSlider(id, value) {
+    const input = document.getElementById(id);
+    const label = document.getElementById(`${id}-value`);
+    if (input) {
+      input.value = value;
+    }
+    if (label) {
+      label.textContent = Number(value).toFixed(2);
+    }
+  }
+
   function wireStaging() {
     const form = document.getElementById("staging-form");
     if (!form) {
       return;
     }
     const submit = document.getElementById("staging-submit");
+    const previewBtn = document.getElementById("staging-preview-structure");
+    const refineBtn = document.getElementById("staging-refine");
     const errorEl = document.getElementById("staging-error");
+    const modePills = document.getElementById("staging-mode-pills");
 
-    form.addEventListener("submit", async (event) => {
+    loadStagingPresets();
+
+    // Live slider value read-outs.
+    ["staging-fidelity", "staging-creativity"].forEach((id) => {
+      const input = document.getElementById(id);
+      const label = document.getElementById(`${id}-value`);
+      if (input && label) {
+        input.addEventListener("input", () => {
+          label.textContent = Number(input.value).toFixed(2);
+        });
+      }
+    });
+
+    function activeMode() {
+      return (modePills && modePills.dataset.value) || "furnish";
+    }
+
+    // Read the whole staging form into the request payload the endpoint takes.
+    function collectPayload() {
+      const aspects = Array.from(
+        document.querySelectorAll('#staging-aspects input[data-staging-aspect]:checked')
+      ).map((cb) => cb.value);
+      const reference = slotImages("staging-reference")[0];
+      const payload = {
+        image: slotImages("staging-image")[0],
+        style: document.getElementById("staging-style").value || undefined,
+        room: document.getElementById("staging-room").value || undefined,
+        palette: document.getElementById("staging-palette").value || undefined,
+        exterior_aspects: aspects,
+        structure_fidelity: Number(document.getElementById("staging-fidelity").value),
+        creativity: Number(document.getElementById("staging-creativity").value),
+        line_preprocessor: document.getElementById("staging-line-preprocessor").value,
+      };
+      if (reference) {
+        payload.reference = reference;
+      }
+      return payload;
+    }
+
+    // The staging job and the structure-preview job share the same pollJob key
+    // ("staging" -- one progress bar), so starting one supersedes the other's
+    // poll and its terminal callback never fires. Gate ALL three action buttons
+    // through one busy flag so whichever poll DOES complete re-enables the whole
+    // pane -- no button can get stuck disabled by a superseded poll.
+    function setBusy(busy) {
+      submit.disabled = busy;
+      if (refineBtn) {
+        // Refine has nothing to repeat until the first stage; keep it disabled
+        // while busy, and only enable it once there's a lastStaging to repeat.
+        refineBtn.disabled = busy || !lastStaging;
+      }
+      if (previewBtn) {
+        previewBtn.disabled = busy;
+      }
+    }
+
+    // Submit a furnish/restyle/exterior job, poll it, and render the before/
+    // after + the refine controls + the structure preview on completion.
+    function runStaging(mode, payload) {
+      setBusy(true);
+      showJobError("staging", null);
+      const before = payload.image;
+      imageStudioApi
+        .staging(mode, payload)
+        .then((job) => {
+          pollJob(
+            "staging",
+            job.id,
+            { progressId: "staging-progress", phaseId: "staging-phase", fillId: "staging-progress-fill" },
+            (finished) => {
+              setBusy(false);
+              renderStaged(finished, before);
+            },
+            (message) => {
+              showJobError("staging", message);
+              setBusy(false);
+            }
+          );
+        })
+        .catch((err) => {
+          errorEl.textContent = err.message;
+          errorEl.hidden = false;
+          setBusy(false);
+        });
+    }
+
+    form.addEventListener("submit", (event) => {
       event.preventDefault();
       errorEl.hidden = true;
-      const image = slotImages("staging-image")[0];
-      if (!image) {
-        errorEl.textContent = "Upload a room photo first.";
+      const payload = collectPayload();
+      if (!payload.image) {
+        errorEl.textContent = "Upload a photo first.";
         errorEl.hidden = false;
         return;
       }
-      submit.disabled = true;
-      showJobError("staging", null);
-      try {
-        const job = await imageStudioApi.stagingStructure({
-          image: image,
-          line_preprocessor: document.getElementById("staging-line-preprocessor").value,
-          force: document.getElementById("staging-force").checked,
-        });
-        pollJob(
-          "staging",
-          job.id,
-          { progressId: "staging-progress", phaseId: "staging-phase", fillId: "staging-progress-fill" },
-          (finished) => {
-            renderStructurePreview(finished);
-            submit.disabled = false;
-          },
-          (message) => {
-            showJobError("staging", message);
-            submit.disabled = false;
-          }
-        );
-      } catch (err) {
-        errorEl.textContent = err.message;
-        errorEl.hidden = false;
-        submit.disabled = false;
-      }
+      lastStaging = { mode: activeMode(), payload: payload };
+      runStaging(lastStaging.mode, payload);
     });
+
+    // "Refine again" -- re-run the same mode + selections (a fresh seed, so a new
+    // variation) with NO reload: the control base stays resident and the
+    // structure maps are reused from cache.
+    if (refineBtn) {
+      refineBtn.addEventListener("click", () => {
+        if (!lastStaging) {
+          return;
+        }
+        errorEl.hidden = true;
+        runStaging(lastStaging.mode, lastStaging.payload);
+      });
+    }
+
+    // "Preview structure maps" -- run the base-independent structure extraction
+    // so the line + depth maps are inspectable before/without staging.
+    if (previewBtn) {
+      previewBtn.addEventListener("click", () => {
+        errorEl.hidden = true;
+        const image = slotImages("staging-image")[0];
+        if (!image) {
+          errorEl.textContent = "Upload a photo first.";
+          errorEl.hidden = false;
+          return;
+        }
+        setBusy(true);
+        showJobError("staging", null);
+        imageStudioApi
+          .stagingStructure({
+            image: image,
+            line_preprocessor: document.getElementById("staging-line-preprocessor").value,
+          })
+          .then((job) => {
+            pollJob(
+              "staging",
+              job.id,
+              { progressId: "staging-progress", phaseId: "staging-phase", fillId: "staging-progress-fill" },
+              (finished) => {
+                renderStructurePreview(finished);
+                setBusy(false);
+              },
+              (message) => {
+                showJobError("staging", message);
+                setBusy(false);
+              }
+            );
+          })
+          .catch((err) => {
+            errorEl.textContent = err.message;
+            errorEl.hidden = false;
+            setBusy(false);
+          });
+      });
+    }
+
+    // Initial button state: nothing to "refine" until the first stage.
+    setBusy(false);
+  }
+
+  // The last staging submission, so "Refine again" can repeat it verbatim.
+  let lastStaging = null;
+
+  // Render a completed staging job: the before/after slider (original vs staged),
+  // the download link + VRAM note, and (from the job meta) the structure preview.
+  function renderStaged(job, beforeUrl) {
+    const images = job.images || [];
+    const empty = document.getElementById("staging-empty");
+    if (empty) {
+      empty.hidden = true;
+    }
+    if (images[0]) {
+      showBeforeAfter("staging", beforeUrl || images[0].data_url, images[0].data_url);
+      const download = document.getElementById("staging-download");
+      if (download) {
+        download.href = images[0].data_url;
+        download.download = images[0].filename || "staged.png";
+      }
+    }
+    const actions = document.getElementById("staging-actions");
+    if (actions) {
+      actions.hidden = images.length === 0;
+    }
+    const note = document.getElementById("staging-vram-note");
+    const meta = job.meta || {};
+    if (note) {
+      const bits = [];
+      if (meta.base) {
+        bits.push(`base ${meta.base}`);
+      }
+      if (meta.sequential_passes) {
+        bits.push("sequential ControlNet + IP-Adapter");
+      }
+      if (typeof meta.est_peak_vram_gb === "number") {
+        bits.push(`~${meta.est_peak_vram_gb.toFixed(1)}GB peak (< 16GB)`);
+      }
+      note.textContent = bits.join(" · ");
+    }
+    // The staged job carries the structure maps on its meta, but not as images
+    // (those are the staged result). Show the preview only if a prior structure
+    // extraction populated it; the "Preview structure maps" button does that.
   }
 
   // -------------------------------------------------------------------------

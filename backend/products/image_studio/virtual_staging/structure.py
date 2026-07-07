@@ -309,8 +309,17 @@ def peek_cache(
     try:
         with Image.open(io.BytesIO(image_bytes)) as img:
             size = img.size  # header only -- no full decode
+            orientation = img.getexif().get(0x0112)  # EXIF Orientation tag
     except (UnidentifiedImageError, OSError, ValueError):
         return None  # let extract_structure raise the proper StructureError
+    # `extract_structure` applies `ImageOps.exif_transpose` BEFORE measuring,
+    # which SWAPS width/height for the 90°/270° orientations (tags 5-8) -- the
+    # common portrait-phone / real-estate case. Mirror that swap from the tag
+    # alone (still no full decode) so a rotated photo isn't a false cache MISS;
+    # otherwise peek_cache and extract_structure disagree on the working size and
+    # the "second op skips preprocessing" fast path never fires for such photos.
+    if orientation in (5, 6, 7, 8):
+        size = (size[1], size[0])
     cache_key = _cache_key(upload_key, working_size(*size), line_key, mode)
     cached = store.get_result(product_id, CACHE_KEY_PREFIX + upload_key)
     if (
