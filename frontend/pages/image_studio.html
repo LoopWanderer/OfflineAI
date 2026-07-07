@@ -1223,6 +1223,56 @@
             <span class="studio-note" id="staging-vram-note"></span>
           </div>
 
+          <!-- Multi-view (Task 3.4): consistent extra ANGLES (depth-locked
+               re-renders, seed/style/LoRA locked) + an optional Wan2.2 camera
+               SWEEP clip, under the staged result. The honest-limit notice is
+               verbatim-close to the design doc (§4.4): consistent stills + a short
+               clip, NOT a 3D walkthrough. Revealed once a staged result exists. -->
+          <div class="studio-multiview" id="staging-multiview" hidden>
+            <div class="studio-multiview-head">
+              <h4 class="studio-multiview-title">Multi-view</h4>
+              <p class="studio-note studio-multiview-limit" id="staging-multiview-limit">
+                Multi-view gives you consistent stills and a short clip &mdash; not
+                a 3D walkthrough. There is no free-roam 3D navigation from a single
+                photo.
+              </p>
+            </div>
+            <div class="studio-multiview-controls">
+              <label class="studio-inline-label" for="staging-angle-count">
+                Extra angles
+                <span class="studio-slider-value" id="staging-angle-count-value">3</span>
+              </label>
+              <input type="range" id="staging-angle-count" min="1" max="6" step="1" value="3" />
+              <button type="button" class="studio-thumb-btn" id="staging-angles-btn">
+                Generate angles
+              </button>
+              <button type="button" class="studio-thumb-btn" id="staging-sweep-btn">
+                Generate sweep
+              </button>
+              <span class="studio-note" id="staging-sweep-note"></span>
+            </div>
+            <p class="hub-error" id="staging-multiview-error" role="alert" hidden></p>
+
+            <!-- The angles strip: the extra viewpoints as thumbnails (click to
+                 zoom). Same room, same furniture/palette/style from each angle. -->
+            <div class="studio-angles" id="staging-angles" hidden>
+              <p class="studio-note studio-angles-caption" id="staging-angles-caption">
+                Extra angles &mdash; the same staged room, consistent furniture &amp; style.
+              </p>
+              <div class="studio-angles-strip" id="staging-angles-strip"></div>
+            </div>
+
+            <!-- The sweep clip: a short gentle camera pan (a &lt;video&gt; for the
+                 real Wan mp4, an animated image for the sandbox preview). -->
+            <figure class="studio-sweep" id="staging-sweep-figure" hidden>
+              <div class="studio-sweep-media" id="staging-sweep-media"></div>
+              <figcaption class="studio-note">
+                A short gentle camera sweep &mdash; a clip, not a walkthrough.
+                <a class="studio-sweep-download" id="staging-sweep-download" download="staging_sweep" hidden>Download clip</a>
+              </figcaption>
+            </figure>
+          </div>
+
           <!-- The collapsible "structure" preview: line + depth maps side by
                side, plus the extraction summary. Carried on every staged job's
                meta (or shown by "Preview structure maps") so geometry-lock

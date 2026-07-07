@@ -815,12 +815,18 @@ MODEL_TABLE: dict[str, ModelSpec] = {
     ),
     "video": ModelSpec(
         key="video",
-        job="Short video",
+        job="Short video (Video Studio, Phase 7; the Virtual-Staging camera sweep, Task 3.4)",
         model_id="Wan-AI/Wan2.2-TI2V-5B",
         format="GGUF Q8",
         engine="comfy",
         vram_gb=13.0,
-        vram_note="~12-14GB",
+        vram_note="~12-14GB (cannot co-reside with the ~14GB Flux control base -- load-swap)",
+        # The Wan2.2 TI2V-5B diffusion GGUF (Q8) the recipes' UnetLoaderGGUF loads.
+        # Its umt5 text encoder + Wan VAE are auxiliary bundle files
+        # (COMFY_AUX_MODEL_FILES). Blind-authored filename -- reconciled in Phase 7
+        # (Video Studio) / Phase 8 (docs/DEFERRED_VERIFICATION.md). Task 3.4's
+        # optional staging sweep is the FIRST consumer; Phase 7 builds the rest.
+        files=("wan2.2-ti2v-5b-Q8_0.gguf",),
     ),
     "image_to_3d": ModelSpec(
         key="image_to_3d",
@@ -1401,6 +1407,15 @@ COMFY_AUX_MODEL_FILES: tuple[str, ...] = tuple(
                 # Face / identity.
                 "inswapper_128.onnx",
                 "pulid_flux_v0.9.1.safetensors",
+                # Wan2.2 TI2V-5B video toolkit (Video Studio Phase 7; the optional
+                # Virtual-Staging camera sweep, Task 3.4): the umt5 text encoder
+                # (GGUF, offloaded like Flux's T5) + the Wan VAE that the sweep
+                # recipe pairs with the Wan diffusion GGUF (MODEL_TABLE["video"]).
+                # Blind-authored filenames -- reconciled in Phase 7/8
+                # (docs/DEFERRED_VERIFICATION.md). The Wan diffusion GGUF itself is
+                # the MODEL_TABLE["video"] `files` entry, so it need not repeat here.
+                "umt5-xxl-encoder-Q8_0.gguf",
+                "wan2.2_vae.safetensors",
             )
         ),
     ).split()
@@ -2916,6 +2931,229 @@ IMAGE_STUDIO_PLACE_CUTOUT_KEY_THRESHOLD: int = int(
 
 
 # ---------------------------------------------------------------------------
+# 15k. Image Studio -> Virtual Staging -- Multi-view: angles + optional sweep (Task 3.4)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §4.2b row "Multi-view staging" (Flux.1-dev GGUF Q5_K_S +
+# depth ControlNet, seed/style locked; Wan2.2 sweep) and §4.4's HONEST LIMIT
+# ("no free-roam 3D walkthrough from one photo"); `02_DEVELOPMENT_PLAN.md` Phase 3
+# risk "Single-photo 3D navigation -> multi-view = consistent stills + short clip;
+# say so in UI". Consumed by `.../virtual_staging/multiview.py` + `.../service.py`.
+#
+# Two features, one honest promise -- consistent extra STILLS + a short CLIP, NOT
+# a 3D walkthrough:
+#   1. ANGLES -- from the staged still, generate N alternate viewpoints by warping
+#      the room's depth map to simulate a MODEST camera shift (small translations/
+#      rotations only -- the plausible range below), then re-rendering with the
+#      SAME seed + style prompt + LoRAs + ControlNet stack LOCKED so the furnishing
+#      stays consistent across angles (the risk-register mitigation). Runs on the
+#      shared Flux.1-dev GGUF Q5_K_S control base (image_control) + Union depth
+#      ControlNet (on the WARPED depth map), img2img from the staged still; Q4_K_M
+#      on OOM -- exactly like Task-3.2 staging.
+#   2. SWEEP -- optional: feed the staged still into Wan2.2 TI2V-5B (GGUF Q8) for a
+#      short (~3-5s) gentle camera-sweep clip. Wan needs ~12-14GB and CANNOT
+#      co-reside with the ~14GB Flux stack, so the Model Manager UNLOADS the Flux
+#      control base first, loads Wan, and reloads the control base on return (an
+#      explicit, logged load-swap -- the ColQwen-ingest precedent). Gated behind a
+#      capability check so the button degrades gracefully until Phase 7 installs Wan.
+
+# -- Angles ------------------------------------------------------------------
+# The control base is SHARED with staging/sketch/style/child-face (Flux.1-dev
+# GGUF Q5_K_S). Acquiring it for multi-view reuses the warm staging base with no
+# reload (service policy) -- "refine again" and "generate angles" stay on one base.
+IMAGE_STUDIO_MULTIVIEW_KEY: str = "image_control"  # Flux.1-dev GGUF Q5_K_S (shared)
+# The depth-locked re-render recipe (blind-authored per §5; reconciled in Phase 8).
+IMAGE_STUDIO_MULTIVIEW_WORKFLOW: str = "multiview"
+
+# How many EXTRA angles the "generate angles" button produces by default (the
+# Task-3.4 "Done when": "3 extra angles per room"), and the hard ceiling a request
+# may ask for (each angle is a full re-render, so bound the batch).
+IMAGE_STUDIO_MULTIVIEW_DEFAULT_ANGLES: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_DEFAULT_ANGLES", 3)
+)
+IMAGE_STUDIO_MULTIVIEW_MAX_ANGLES: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_MAX_ANGLES", 6)
+)
+
+# THE PLAUSIBLE VIEWPOINT RANGE (documented -- the honest limit made concrete).
+# A single photo carries no true 3D, so ONLY a MODEST parallax is believable:
+# beyond this the warp tears (disocclusion holes the re-render can't invent). The
+# angle presets below stay within these bounds; a request can nudge within them.
+#   * pan   -- horizontal camera shift as a fraction of image width (a small
+#     left/right dolly). +/-0.08 = up to an ~8% shift.
+#   * tilt  -- vertical shift as a fraction of image height (raise/lower the
+#     camera a touch). +/-0.05.
+#   * yaw   -- a small horizontal ROTATION, in degrees (turn the camera slightly).
+#     +/-6 deg. Applied as a perspective (keystone) skew of the depth map.
+#   * zoom  -- a gentle dolly in/out as a scale factor around 1.0. 0.06 = +/-6%.
+IMAGE_STUDIO_MULTIVIEW_MAX_PAN: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_MAX_PAN", 0.08)
+)
+IMAGE_STUDIO_MULTIVIEW_MAX_TILT: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_MAX_TILT", 0.05)
+)
+IMAGE_STUDIO_MULTIVIEW_MAX_YAW_DEG: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_MAX_YAW_DEG", 6.0)
+)
+IMAGE_STUDIO_MULTIVIEW_MAX_ZOOM: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_MAX_ZOOM", 0.06)
+)
+
+# The named angle presets the "generate angles" button cycles through, in order
+# (the default 3 = the first 3). Each is a MODEST camera move within the range
+# above: (pan, tilt, yaw_deg, zoom) as fractions/degrees. A JSON blob so Phase-8
+# tuning needs no code edit. Order matters -- the first N are used.
+IMAGE_STUDIO_MULTIVIEW_ANGLES: tuple[dict, ...] = (
+    {"key": "pan_left",  "label": "Pan left",   "pan": -0.07, "tilt": 0.0,   "yaw": -4.0, "zoom": 0.0},
+    {"key": "pan_right", "label": "Pan right",  "pan": 0.07,  "tilt": 0.0,   "yaw": 4.0,  "zoom": 0.0},
+    {"key": "step_back", "label": "Step back",  "pan": 0.0,   "tilt": 0.0,   "yaw": 0.0,  "zoom": -0.05},
+    {"key": "step_in",   "label": "Step closer", "pan": 0.0,  "tilt": 0.0,   "yaw": 0.0,  "zoom": 0.05},
+    {"key": "high",      "label": "Raise view", "pan": 0.0,   "tilt": -0.04, "yaw": 0.0,  "zoom": 0.0},
+    {"key": "low",       "label": "Lower view", "pan": 0.0,   "tilt": 0.04,  "yaw": 0.0,  "zoom": 0.0},
+)
+_multiview_angles_override = os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_ANGLES")
+if _multiview_angles_override:
+    import json as _json
+
+    IMAGE_STUDIO_MULTIVIEW_ANGLES = tuple(_json.loads(_multiview_angles_override))
+
+# The re-render sampler shape. Multi-view img2img's FROM the staged still (so the
+# furnishing/palette/style are anchored to the SAME staged room) at a MODEST
+# denoise -- high enough for the warped-depth ControlNet to shift the viewpoint,
+# low enough to keep the room's contents. The SAME seed is locked across every
+# angle so they read as one consistent room (Phase-3 risk mitigation).
+IMAGE_STUDIO_MULTIVIEW_DENOISE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_DENOISE", 0.45)
+)
+# The Union depth ControlNet strength for the re-render (keep the warped
+# geometry honest without over-constraining the furnishing carried from the still).
+IMAGE_STUDIO_MULTIVIEW_DEPTH_STRENGTH: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_DEPTH_STRENGTH", 0.6)
+)
+IMAGE_STUDIO_MULTIVIEW_GUIDANCE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_GUIDANCE", 3.5)
+)
+IMAGE_STUDIO_MULTIVIEW_STEPS: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_STEPS", 26)
+)
+# The Union ControlNet type for the depth pass (mirrors staging's depth type).
+IMAGE_STUDIO_MULTIVIEW_UNION_DEPTH_TYPE: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_UNION_DEPTH_TYPE", "depth"
+)
+# The GGUF quants + OOM fallback are the SHARED control-base ones
+# (IMAGE_STUDIO_CN_Q5KS_UNET / IMAGE_STUDIO_CN_Q4KM_UNET) -- multi-view runs on the
+# same Flux.1-dev GGUF control base as staging, so it downgrades the same way.
+# The re-render prompt keeps the staged look consistent; the per-angle move is
+# carried entirely by the warped depth map, so the prompt names no viewpoint.
+IMAGE_STUDIO_MULTIVIEW_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_PROMPT",
+    "the same photorealistic interior real-estate photograph, identical furniture, "
+    "decor, palette and styling, consistent lighting, seen from a slightly "
+    "different camera position, magazine-quality, sharp focus, high detail",
+)
+IMAGE_STUDIO_MULTIVIEW_NEGATIVE_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_NEGATIVE_PROMPT",
+    "different furniture, changed layout, new objects, inconsistent style, warped "
+    "walls, distorted architecture, torn geometry, blurry, low quality, watermark, "
+    "text, people, cartoon",
+)
+
+# --- Mock (sandbox) representative-angle tuning ----------------------------
+# The MOCK re-render (component_mode('comfy') == 'mock') produces a genuinely-
+# representative angle by warping the ACTUAL staged still with the SAME viewpoint
+# transform used on the depth map (pure Pillow) -- so the sandbox angles read as
+# THE SAME staged room from a modest shift, not a generic labelled placeholder
+# (the structure.py / place_furniture.py mock philosophy). Real Flux depth-locked
+# re-rendering is Phase 8 (docs/DEFERRED_VERIFICATION.md). The disoccluded margin
+# the warp opens is filled by an edge-clamp so the angle has no black border.
+IMAGE_STUDIO_MULTIVIEW_MOCK_EDGE_CLAMP: bool = _env_flag(
+    "OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_MOCK_EDGE_CLAMP", True
+)
+
+# -- Sweep (optional Wan2.2 camera-sweep clip) -------------------------------
+# `01_PROJECT_DESIGN.md` §4.2b "Wan2.2 sweep"; §4.4 (short clip, not a walkthrough).
+# The staged still -> a short gentle camera-sweep clip on Wan2.2 TI2V-5B (GGUF Q8).
+IMAGE_STUDIO_SWEEP_KEY: str = "video"  # Wan2.2 TI2V-5B GGUF Q8 (MODEL_TABLE["video"])
+IMAGE_STUDIO_SWEEP_WORKFLOW: str = "sweep"
+# The base the sweep swaps BACK to on return (the staging control base), so a
+# staging session stays warm for "refine again" after a sweep (design: "reload on
+# return"). Set empty ("") to skip the reload and let the next staging op
+# lazy-load instead (the ColQwen "reload nothing" variant).
+IMAGE_STUDIO_SWEEP_RELOAD_KEY: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_SWEEP_RELOAD_KEY", "image_control"
+)
+
+# Capability gate. The button is offered ONLY when the sweep is available:
+#   * mock mode  -> available (a representative clip renders in the sandbox so the
+#     whole flow + the Flux<->Wan swap are demonstrable; real Wan is Phase 7).
+#   * real mode  -> available ONLY if ENABLED and the Wan diffusion GGUF is present
+#     under WAN22_VIDEO_GGUF_DIR (Phase 7 setup). Missing -> the button is cleanly
+#     gated with an honest "lands with Phase 7" reason, the feature degrades
+#     gracefully (the Task-3.4 "or the button is cleanly gated").
+IMAGE_STUDIO_SWEEP_ENABLED: bool = _env_flag("OFFLINE_AI_IMAGE_STUDIO_SWEEP_ENABLED", True)
+# The Wan diffusion GGUF filename the capability check probes for under
+# WAN22_VIDEO_GGUF_DIR (real mode) -- matches MODEL_TABLE["video"].files[0].
+IMAGE_STUDIO_SWEEP_WAN_UNET: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_SWEEP_WAN_UNET", "wan2.2-ti2v-5b-Q8_0.gguf"
+)
+
+# Clip shape (~3-5s gentle sweep). Wan2.2 TI2V-5B is a 24fps model; keep the
+# staging sweep short + light so it stays within the ~12-14GB budget.
+IMAGE_STUDIO_SWEEP_SECONDS: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SWEEP_SECONDS", 4.0)
+)
+IMAGE_STUDIO_SWEEP_FPS: int = int(os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SWEEP_FPS", 24))
+# The working long-edge the sweep renders at (Wan TI2V-5B is happiest ~704px;
+# lower than the 1024px staging edge to stay within the video VRAM budget).
+IMAGE_STUDIO_SWEEP_EDGE: int = int(os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SWEEP_EDGE", 704))
+IMAGE_STUDIO_SWEEP_STEPS: int = int(os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SWEEP_STEPS", 30))
+# The camera-sweep prompt (a GENTLE move -- the honest short clip, not a fly-through).
+IMAGE_STUDIO_SWEEP_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_SWEEP_PROMPT",
+    "a slow gentle cinematic camera pan across the room, smooth steady motion, "
+    "the furniture and decor holding still, realistic natural lighting, "
+    "real-estate walkthrough b-roll",
+)
+IMAGE_STUDIO_SWEEP_NEGATIVE_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_SWEEP_NEGATIVE_PROMPT",
+    "fast motion, shaky camera, warping furniture, morphing objects, flicker, "
+    "distortion, blurry, low quality, watermark, text",
+)
+# The estimated peak VRAM while the sweep renders lives in ONE place -- the
+# MODEL_TABLE["video"] row's `vram_gb` (~13GB) -- so the meter + job meta report
+# the Model Manager's estimate (the Flux stack is unloaded first, so the two bases
+# never stack). Phase 8 reconciles the measured peak by editing that row.
+
+# --- Mock (sandbox) representative-clip tuning ------------------------------
+# The MOCK sweep (component_mode('comfy') == 'mock') produces a genuinely-viewable
+# short clip from the ACTUAL staged still with pure Pillow -- a gentle "Ken Burns"
+# pan+zoom across the frames, written as an animated WebP (GIF fallback) -- NOT a
+# labelled placeholder. So the whole sweep flow, the Flux<->Wan swap, and the UI
+# clip player are demonstrable in the sandbox; real Wan2.2 render is Phase 7/8.
+IMAGE_STUDIO_SWEEP_MOCK_FRAMES: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SWEEP_MOCK_FRAMES", 16)
+)
+# The mock clip's long edge (kept small so the base64 data-URL stays light).
+IMAGE_STUDIO_SWEEP_MOCK_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SWEEP_MOCK_EDGE", 384)
+)
+# How far the mock Ken-Burns move pans/zooms across the clip (fraction of the
+# frame) -- a gentle sweep, matching the honest "not a fly-through" promise.
+IMAGE_STUDIO_SWEEP_MOCK_PAN: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SWEEP_MOCK_PAN", 0.12)
+)
+
+# The verbatim-close honest-limit notice the staging pane shows under the angles/
+# sweep controls (§4.4 "no free-roam 3D walkthrough from one photo"; the risk row
+# "say so in UI"). Surfaced to the frontend via /presets so the copy has ONE
+# server-side source of truth.
+IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT",
+    "Multi-view gives you consistent stills and a short clip — not a 3D "
+    "walkthrough. There is no free-roam 3D navigation from a single photo.",
+)
+
+
+# ---------------------------------------------------------------------------
 # 12. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
@@ -3047,6 +3285,18 @@ def _print_summary() -> None:
           f"vs sequential peak ~"
           f"{IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB + IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB:.1f}GB "
           f"(< {IMAGE_STUDIO_CN_VRAM_LIMIT_GB:.0f}GB)")
+    print(f"[backend.config] Multi-view angles  = '{IMAGE_STUDIO_MULTIVIEW_KEY}' "
+          f"(Flux GGUF Q5_K_S + depth ControlNet, seed/style/LoRA locked); "
+          f"{IMAGE_STUDIO_MULTIVIEW_DEFAULT_ANGLES} extra angle(s) default "
+          f"(max {IMAGE_STUDIO_MULTIVIEW_MAX_ANGLES}); plausible range pan+/-"
+          f"{IMAGE_STUDIO_MULTIVIEW_MAX_PAN:.0%}, tilt+/-{IMAGE_STUDIO_MULTIVIEW_MAX_TILT:.0%}, "
+          f"yaw+/-{IMAGE_STUDIO_MULTIVIEW_MAX_YAW_DEG:.0f}deg, zoom+/-{IMAGE_STUDIO_MULTIVIEW_MAX_ZOOM:.0%}")
+    print(f"[backend.config] Multi-view sweep   = '{IMAGE_STUDIO_SWEEP_KEY}' "
+          f"(Wan2.2 TI2V-5B GGUF Q8, ~{MODEL_TABLE['video'].vram_gb:.0f}GB); enabled="
+          f"{IMAGE_STUDIO_SWEEP_ENABLED}, ~{IMAGE_STUDIO_SWEEP_SECONDS:.0f}s@"
+          f"{IMAGE_STUDIO_SWEEP_FPS}fps; Flux<->Wan LOAD-SWAP (unload control base "
+          f"-> Wan -> reload '{IMAGE_STUDIO_SWEEP_RELOAD_KEY or 'nothing'}'); "
+          f"gated behind capability until Phase 7")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 

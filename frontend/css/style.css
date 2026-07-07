@@ -1827,6 +1827,120 @@ a {
   display: block;
 }
 
+/* Virtual Staging -- Multi-view (Task 3.4): consistent extra ANGLES + an optional
+   camera SWEEP clip under the staged result, with the honest-limit notice. */
+.studio-multiview {
+  margin: 16px 0;
+  padding: 14px 16px;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.studio-multiview[hidden] {
+  display: none;
+}
+
+.studio-multiview-title {
+  margin: 0 0 4px;
+  font-size: 0.95rem;
+}
+
+/* The honest-limit notice -- a touch more prominent than a plain note so the
+   "consistent stills + a short clip, NOT a 3D walkthrough" copy is read. */
+.studio-multiview-limit {
+  margin: 0 0 10px;
+  padding-left: 10px;
+  border-left: 3px solid var(--accent);
+  color: var(--text-muted);
+}
+
+.studio-multiview-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.studio-inline-label {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.studio-multiview-controls input[type="range"] {
+  max-width: 140px;
+}
+
+/* The angles strip: the extra viewpoints laid out as a horizontally-scrollable
+   row of thumbnails (the page body never scrolls sideways -- the strip does). */
+.studio-angles[hidden] {
+  display: none;
+}
+
+.studio-angles-caption {
+  margin: 12px 0 6px;
+}
+
+.studio-angles-strip {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+}
+
+.studio-angle {
+  flex: 0 0 auto;
+  width: 160px;
+  margin: 0;
+}
+
+.studio-angle-img {
+  width: 100%;
+  height: auto;
+  border-radius: calc(var(--radius) - 2px);
+  border: 1px solid var(--border);
+  background: #000;
+  display: block;
+  cursor: zoom-in;
+}
+
+.studio-angle figcaption {
+  margin-top: 4px;
+  text-align: center;
+}
+
+/* The sweep clip player (a <video> for the real mp4, an <img> for the sandbox
+   animated preview). */
+.studio-sweep {
+  margin: 14px 0 0;
+}
+
+.studio-sweep[hidden] {
+  display: none;
+}
+
+.studio-sweep-video,
+.studio-sweep-img {
+  width: 100%;
+  max-width: 480px;
+  height: auto;
+  border-radius: calc(var(--radius) - 2px);
+  border: 1px solid var(--border);
+  background: #000;
+  display: block;
+}
+
+.studio-sweep-download {
+  margin-left: 8px;
+}
+
+.studio-sweep-download[hidden] {
+  display: none;
+}
+
 /* Shared progress bar (reuses .kb-progress / .kb-progress-fill for the bar
    itself -- same component every async job in the app polls into). */
 .studio-progress {
