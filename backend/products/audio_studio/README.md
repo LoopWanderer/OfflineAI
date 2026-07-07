@@ -7,43 +7,58 @@ TTS + voice cloning, transcription, voice/singing conversion, and music generati
 
 ## Status
 
-**Task 5.1 (page + tab shell) is built.** `service.py` is an `APIRouter`
-(mounted in `backend/main.py`) with one STUB endpoint per tab on
-`frontend/pages/audio_studio.html` (+ `frontend/js/audio_studio.js` and the
-shared `frontend/js/recorder.js` microphone component):
+**Tasks 5.1-5.3 are built.** `service.py` is an `APIRouter` (mounted in
+`backend/main.py`) behind `frontend/pages/audio_studio.html` (+
+`frontend/js/audio_studio.js` and the shared `frontend/js/recorder.js`
+microphone component). Text->Speech (Task 5.2) and Transcribe (Task 5.3) are
+LIVE -- they drive real engines (mock backend in the sandbox, real in Phase
+8) through the Model Manager; Convert Voice and Make Music remain Task-5.1
+STUBS:
 
 | Route | Tab | Real logic lands in |
 |---|---|---|
-| `GET  /api/audio_studio/voices` | Text→Speech, Clone Voice | pure data (builtin + session-saved cloned voices) |
-| `POST /api/audio_studio/clone` | Clone Voice | Task 5.2 (real XTTS-v2 cloning + disk export/import) |
+| `GET  /api/audio_studio/voices` | Text->Speech, Clone Voice | pure data (builtin + session-saved cloned voices) |
+| `POST /api/audio_studio/clone` | Clone Voice | **Task 5.2 LIVE** (real XTTS-v2 cloning + disk export/import) |
 | `DELETE /api/audio_studio/voices/{id}` | Clone Voice | -- |
-| `POST /api/audio_studio/tts` | Text→Speech | Task 5.2 (XTTS-v2, all 7 languages) |
-| `POST /api/audio_studio/transcribe` | Transcribe | Task 5.3 (faster-whisper large-v3, reusing the Phase-0 KB loader) |
+| `POST /api/audio_studio/tts` | Text->Speech | **Task 5.2 LIVE** (XTTS-v2, all 7 languages -- `tts.py`) |
+| `POST /api/audio_studio/transcribe` | Transcribe | **Task 5.3 LIVE** (faster-whisper large-v3, reusing the Phase-0 KB loader -- `stt.py`) |
 | `GET  /api/audio_studio/voice_models` | Convert Voice | pure data (RVC voice-model picker) |
 | `POST /api/audio_studio/convert` | Convert Voice | Task 5.4 (RVC speech/singing conversion) |
 | `POST /api/audio_studio/convert/train` | Convert Voice | Task 5.4 (RVC train-a-voice) |
 | `POST /api/audio_studio/music` | Make Music | Task 5.5 (ACE-Step) |
 | `GET  /api/audio_studio/job/{id}` | every tab | shared async-job poll |
 
-Every stub validates its input and starts a small background job (
-`jobs.py`'s `AudioJob`) that renders a short placeholder WAV (via
-`audio_io.write_tone_wav_bytes` -- a valid sine tone, stdlib `wave` only, no
-numpy/ffmpeg), a placeholder transcript (Transcribe), or a simulated
-epoch/loss training run (Convert Voice's train sub-pane) -- **no Model
-Manager involvement**, so opening the page and even submitting every tab's
-form loads no models (the lazy-load rule in `01_PROJECT_DESIGN.md` "When
-models load and unload"). The request/response shapes already match what
-each later task's prompt specifies, so the frontend built against them
-today does not need to change shape later, only substance.
+The two still-stub endpoints (Convert Voice, Make Music) validate input and
+start a small background job (`jobs.py`'s `AudioJob`) that renders a short
+placeholder WAV (via `audio_io.write_tone_wav_bytes` -- a valid sine tone,
+stdlib `wave` only) or a simulated epoch/loss training run (Convert Voice's
+train sub-pane) -- **no Model Manager involvement**, so submitting either
+loads no models (the lazy-load rule in `01_PROJECT_DESIGN.md` "When models
+load and unload"). Their request/response shapes already match what Tasks
+5.4-5.5's prompts specify, so the frontend built against them today does
+not need to change shape later, only substance.
+
+`tts.py` (Task 5.2) is the single voice engine: `synthesize(text, lang,
+voice) -> Path` is the clean internal API Atelier imports in Phase 6.
+`stt.py` (Task 5.3) reuses the whisper integration Task 0.10 built for the
+Knowledge Base (`backend/knowledge_base/ingest.py`) -- the SAME `stt`
+MODEL_TABLE key, transcriber singleton, and Model-Manager registration, not
+a duplicate: it only adds Audio-Studio-facing acquisition (its own product
+id + idle-unload feature), a language hint alongside auto-detection, and
+`.srt`/`.txt` export. `transcribe(path, language=...) -> TranscriptResult`
+is its own clean internal API Atelier imports in Phase 6 (Language Teacher's
+speaking practice, Acting Coach's scene-line advancement + pacing).
+Transcribe accepts an audio (mp3/wav/m4a) OR video (its audio track --
+faster-whisper decodes any container directly, no separate extraction step)
+upload, or a mic recording.
 
 The reusable microphone recorder (`frontend/js/recorder.js`,
 `OfflineAI.createAudioRecorder(...)`) wires the Transcribe, Clone Voice, and
-Convert Voice tabs' "Record" option (getUserMedia → MediaRecorder → a
+Convert Voice tabs' "Record" option (getUserMedia -> MediaRecorder -> a
 staged webm clip, played back and handed to the tab's own submit as a
 base64 `data:audio/webm` URL -- the same in-memory, no-upload-endpoint
 convention every other Audio Studio clip travels through); each tab also
 offers a plain file-upload alternative. It is built to be reused again by
 Atelier (Phase 6, `dev_phases/PHASE_6_ATELIER.md`).
 
-Not yet built: `tts.py`, `stt.py`, `voice_convert.py`, `music.py` (Tasks
-5.2-5.5).
+Not yet built: `voice_convert.py`, `music.py` (Tasks 5.4-5.5).

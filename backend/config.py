@@ -3757,9 +3757,15 @@ AUDIO_STUDIO_TTS_MOCK_MAX_CHUNK_S: float = float(
     os.environ.get("OFFLINE_AI_AUDIO_STUDIO_TTS_MOCK_MAX_CHUNK_S", 2.0)
 )
 
+# --- Transcribe (Task 5.3): faster-whisper large-v3, reusing the Phase-0 KB
+# whisper integration (`backend/knowledge_base/ingest.py`, Task 0.10) -- the
+# SAME `stt` MODEL_TABLE key/model instance, not a second one. See
+# `backend/products/audio_studio/stt.py`.
 
-# ---------------------------------------------------------------------------
-# 12. Import-time side effects
+# Idle-policy feature name (service-style, mirrors AUDIO_STUDIO_TTS_FEATURE).
+AUDIO_STUDIO_STT_FEATURE: str = "stt"
+
+
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
 # paths so `python -c "import backend.config"` is a self-contained smoke

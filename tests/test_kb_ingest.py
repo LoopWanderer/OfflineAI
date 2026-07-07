@@ -263,14 +263,36 @@ def test_mock_transcriber_deterministic_timestamped_segments(tmp_path):
     wav = tmp_path / "a.wav"
     wav.write_bytes(make_wav(seconds=8.0))
     t = ingest.MockTranscriber()
-    segs = t.transcribe(wav)
+    segs = t.transcribe(wav).segments
     assert len(segs) == math.ceil(8.0 / config.KB_MOCK_SEGMENT_S)
     # monotonic, non-overlapping timecodes inside the clip
     assert segs[0].start == 0.0
     assert all(s.end <= 8.05 for s in segs)
     assert all(segs[i].end <= segs[i + 1].start + 1e-6 for i in range(len(segs) - 1))
     # deterministic
-    assert [s.text for s in t.transcribe(wav)] == [s.text for s in segs]
+    assert [s.text for s in t.transcribe(wav).segments] == [s.text for s in segs]
+
+
+def test_mock_transcriber_language_hint_pins_and_auto_detect_is_deterministic(tmp_path):
+    wav = tmp_path / "a.wav"
+    wav.write_bytes(make_wav(seconds=2.0))
+    t = ingest.MockTranscriber()
+    hinted = t.transcribe(wav, language="fr")
+    assert hinted.language == "fr"
+    assert hinted.language_probability == 1.0
+    auto1 = t.transcribe(wav)
+    auto2 = t.transcribe(wav)
+    assert auto1.language == auto2.language  # deterministic, content-derived
+    assert auto1.language_probability < 1.0
+
+
+def test_mock_transcriber_on_segment_callback_fires_per_segment(tmp_path):
+    wav = tmp_path / "a.wav"
+    wav.write_bytes(make_wav(seconds=8.0))
+    t = ingest.MockTranscriber()
+    seen = []
+    result = t.transcribe(wav, on_segment=seen.append)
+    assert seen == result.segments
 
 
 def test_build_transcriber_defaults_to_mock():

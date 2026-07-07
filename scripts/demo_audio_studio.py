@@ -14,28 +14,29 @@ results pane would render:
    Manager estimate) stays at 0;
 2. clones a voice from a synthetic reference clip, lists it, and uses it as
    a Text->Speech speaker;
-3. synthesizes speech in a few of the 7 languages;
-4. transcribes a clip (language auto-detect and an explicit hint);
+3. synthesizes speech in a few of the 7 languages (Task 5.2: loads XTTS-v2);
+4. transcribes a clip -- language auto-detect and an explicit hint (Task 5.3:
+   loads whisper, reusing the Phase-0 KB registration -- see `demo_stt.py`
+   for the full Task-5.3 proof);
 5. converts a clip in both Speech and Singing modes, and runs the
    train-a-voice sub-flow (a simulated epoch/loss progression -- no images,
-   like Custom-Subject training's own stub once did);
-6. generates an instrumental and a "sung" (lyrics-bearing) track;
+   like Custom-Subject training's own stub once did) -- still a Task-5.4 stub;
+6. generates an instrumental and a "sung" (lyrics-bearing) track -- still a
+   Task-5.5 stub;
 7. exercises input validation (empty text, missing audio, out-of-range
    values that clamp rather than error);
-8. confirms the Model Manager / VRAM meter is STILL at baseline after every
-   single call above -- the sandbox-tier "VRAM flat until submit" holds in
-   the strongest form here, because this stub never wires a Model-Manager
-   acquire() at all (that lands with each tab's real engine, Tasks 5.2-5.5);
+8. confirms the Model Manager / VRAM meter holds EXACTLY XTTS-v2 (Task 5.2)
+   + whisper (Task 5.3) resident -- the two real engines used above -- and
+   nothing more (Convert Voice / Make Music are still stubs and load
+   nothing); Release VRAM then returns the meter to baseline;
 9. wipes the session (the exit-wipe hook) and confirms the cloned voice and
    a job from step 3 are both gone.
 
 This runs against the real FastAPI app via `TestClient` (no separate server
-process, no network). In the sandbox (`EXECUTION_MODE="mock"`) every audio
-result is a `wave`-module placeholder tone (or, for Transcribe, a
-placeholder transcript) -- only the routing, job/progress plumbing, the
-session-scoped voice library, and the lazy-load guarantee are being
-demonstrated here; the real XTTS-v2/faster-whisper/RVC/ACE-Step engines
-land in Tasks 5.2-5.5.
+process, no network). In the sandbox (`EXECUTION_MODE="mock"`) Text->Speech
+and Transcribe are real (mock-backend) engines through the Model Manager;
+Convert Voice's output is still a `wave`-module placeholder tone and Make
+Music's a placeholder track -- those land in Tasks 5.4-5.5.
 """
 
 from __future__ import annotations
@@ -71,16 +72,24 @@ def wav_data_url(seconds: float = 1.0, *, sample_rate: int = 8000) -> str:
     return "data:audio/wav;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
-def print_models_status(client: TestClient, label: str) -> None:
+def print_models_status(client: TestClient, label: str, *, expect_loaded: list | None = None) -> None:
+    """Assert the Model Manager's resident set exactly matches
+    `expect_loaded` (default: nothing -- the lazy-load rule). Load order
+    matters (`loaded_models` is insertion order), matching how a real user's
+    click-through would acquire each engine."""
+    from backend import config as _config
+
+    expect_loaded = expect_loaded or []
     status = client.get("/api/models/status").json()
     vram = client.get("/api/resources").json()["vram"]
     print(f"  {label}: models/status={status}  vram.used_gb={vram['used_gb']}")
+    expected_vram = round(sum(_config.MODEL_TABLE[k].vram_gb for k in expect_loaded), 2)
     assert status == {
-        "active_product": None,
-        "loaded_models": [],
-        "estimated_vram_gb": 0.0,
-    }, "the lazy-load rule was violated -- something got loaded"
-    assert vram["used_gb"] == 0.0
+        "active_product": "audio_studio" if expect_loaded else None,
+        "loaded_models": expect_loaded,
+        "estimated_vram_gb": expected_vram,
+    }, f"expected exactly {expect_loaded} resident -- got {status}"
+    assert vram["used_gb"] == expected_vram
 
 
 def _short(value):
@@ -169,12 +178,20 @@ def main() -> int:
         )
 
         rule("4. Transcribe -- auto-detect and an explicit language hint")
-        submit_and_wait(
+        auto = submit_and_wait(
             client, "/api/audio_studio/transcribe", {"audio": clip}, "transcribe (auto-detect)"
         )
-        submit_and_wait(
+        hinted = submit_and_wait(
             client, "/api/audio_studio/transcribe",
             {"audio": clip, "language_hint": "es"}, "transcribe (hint=es)",
+        )
+        assert hinted["transcript"]["language"] == "es"
+        assert hinted["meta"]["language_probability"] == 1.0  # a hint pins it
+        assert auto["meta"]["language_probability"] < 1.0  # genuinely detected
+        print(
+            f"  -> hint 'es' pinned the language; auto-detect found "
+            f"{auto['transcript']['language']!r} (see demo_stt.py for the full "
+            f"Task-5.3 proof: a 10-minute file, srt export, idle-unload)"
         )
 
         rule("5. Convert Voice -- Speech + Singing, then train-a-voice")
@@ -221,8 +238,10 @@ def main() -> int:
             print(f"  POST {path}  {_short(payload)}  ->  {r.status_code}")
             assert r.status_code == 422
 
-        rule("8. Still nothing loaded after every tab was used")
-        print_models_status(client, "after submitting every tab's form")
+        rule("8. XTTS-v2 + whisper resident (the two real engines used above); Release VRAM -> baseline")
+        print_models_status(client, "after submitting every tab's form", expect_loaded=["tts", "stt"])
+        client.post("/api/vram/release")
+        print_models_status(client, "after Release VRAM")
 
         rule("9. Exit-wipe hook -- leaving Audio Studio drops the voice library + jobs")
         last_job = client.post(
@@ -245,10 +264,11 @@ def main() -> int:
         assert after_job.status_code == 404
         assert not any(v["kind"] == "cloned" for v in after_voices["voices"])
 
-    rule("DONE -- all five tabs, VRAM flat throughout, exit-wipe verified")
+    rule("DONE -- all five tabs, lazy-load + Release VRAM verified, exit-wipe verified")
     print(
         "  page-open lazy-load rule, every tab's endpoint(s), input validation, "
-        "and the exit-wipe hook (jobs + the cloned-voice library): OK"
+        "Release VRAM back to baseline, and the exit-wipe hook (jobs + the "
+        "cloned-voice library): OK"
     )
     return 0
 

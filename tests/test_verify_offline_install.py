@@ -62,9 +62,20 @@ def test_main_core_tier_passes_in_sandbox(capsys):
     assert "VERIFY: PASS" in out
 
 
-def test_main_strict_fails_when_heavy_wheels_absent(capsys):
-    # sentence-transformers / faster-whisper are not installed in the sandbox,
-    # so --strict (which makes the KB tier fatal) must fail honestly.
+def test_main_strict_fails_when_heavy_wheels_absent(capsys, monkeypatch):
+    # Simulate sentence-transformers / faster-whisper being absent (rather
+    # than assuming this sandbox's venv never has them installed -- Task
+    # 0.10 lists both as plain requirements.txt dependencies, so a fully
+    # provisioned venv legitimately has them) -- --strict (which makes the
+    # KB tier fatal) must fail honestly when a heavy wheel is missing.
+    real_import_module = voi.importlib.import_module
+
+    def fake_import_module(name, *args, **kwargs):
+        if name in ("sentence_transformers", "faster_whisper"):
+            raise ImportError(f"simulated missing wheel: {name}")
+        return real_import_module(name, *args, **kwargs)
+
+    monkeypatch.setattr(voi.importlib, "import_module", fake_import_module)
     rc = voi.main(["--strict"])
     assert rc == 1
     assert "VERIFY: FAIL" in capsys.readouterr().out
