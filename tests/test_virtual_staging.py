@@ -30,14 +30,15 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
-from backend import config, idle_policy, model_manager, resource_monitor, session
+from backend import comfy_driver, config, idle_policy, model_manager, resource_monitor, session
 from backend.main import app
 from backend.products.image_studio import jobs
-from backend.products.image_studio.virtual_staging import structure
+from backend.products.image_studio.virtual_staging import staging, structure
 
 client = TestClient(app)
 
 STRUCTURE_KEY = config.IMAGE_STUDIO_STRUCTURE_KEY
+STAGING_KEY = config.IMAGE_STUDIO_STAGING_KEY
 
 
 # ---------------------------------------------------------------------------
@@ -467,3 +468,309 @@ def test_switching_from_a_flux_base_unloads_it_before_extraction(staging_env):
     )
     assert job["status"] == "complete"
     assert _loaded() == [STRUCTURE_KEY]  # the fp8 base was unloaded first
+
+
+# ===========================================================================
+# Task 3.2 -- furnish / restyle / exterior staging ⭐
+# ===========================================================================
+# `01_PROJECT_DESIGN.md` §4.2b row "Virtual Staging" (Flux GGUF Q5_K_S + MistoLine
+# lineart + Union depth + IP-Adapter, sequential), §4.3's VRAM note. The core
+# generation: geometry-locked furnish/restyle/exterior on Q5_K_S, style presets
+# (+ optional interior LoRAs), control-strength sliders, sequential passes, and
+# the Q4_K_M OOM fallback. Everything runs in mock mode; real render quality +
+# measured VRAM are Phase-8 ledger rows (DV-133..).
+
+
+# --- the module contract: presets / prompt / sliders / VRAM (no HTTP) ------
+
+
+def test_style_room_palette_presets_resolve_and_default():
+    assert staging.resolve_style(None) == config.IMAGE_STUDIO_STAGING_DEFAULT_STYLE
+    assert staging.resolve_style("Scandinavian") == "scandinavian"
+    assert staging.resolve_room(None) == config.IMAGE_STUDIO_STAGING_DEFAULT_ROOM
+    assert staging.resolve_palette("cool") == "cool"
+    # The public views the presets endpoint serves (labels only).
+    styles = staging.style_presets()
+    assert "modern" in styles and "label" in styles["modern"] and "has_lora" in styles["modern"]
+    assert set(staging.exterior_aspects()) == {"lawn", "facade", "sky"}
+
+
+def test_build_prompt_furnish_restyle_exterior():
+    furnish = staging.build_prompt("furnish", style="modern", room="living_room", palette="neutral")
+    assert "living room" in furnish and "modern" in furnish and "neutral" in furnish
+    restyle = staging.build_prompt("restyle", style="luxury", room="bedroom", palette="warm")
+    assert "restyled in" in restyle and "layout" in restyle
+    exterior = staging.build_prompt("exterior", style="farmhouse", room="auto",
+                                    palette="none", aspects=["lawn", "sky"])
+    # exterior uses the short style LABEL + the aspect fragments, no interior wording.
+    assert "farmhouse home" in exterior and "lawn" in exterior and "sky" in exterior
+    assert "interior design" not in exterior
+
+
+def test_build_prompt_drops_empty_fragments():
+    # room "auto" + palette "none" contribute nothing -> no dangling ", ," holes.
+    text = staging.build_prompt("furnish", style="minimalist", room="auto", palette="none")
+    assert ", ," not in text and not text.strip().startswith(",")
+    assert "minimalist" in text
+
+
+def test_control_strength_is_biased_to_geometry_fidelity():
+    # The floor is HIGH: even fidelity 0 keeps a meaningful control strength.
+    assert staging.control_strength(0.0) == config.IMAGE_STUDIO_STAGING_MIN_CONTROL_STRENGTH
+    assert staging.control_strength(1.0) == config.IMAGE_STUDIO_STAGING_MAX_CONTROL_STRENGTH
+    default = staging.control_strength(config.IMAGE_STUDIO_STAGING_DEFAULT_STRUCTURE_FIDELITY)
+    assert default >= 0.85, "the default fidelity must lock geometry firmly"
+    # Depth CN is scaled below the lineart CN.
+    assert staging.depth_strength(0.85) < staging.control_strength(0.85)
+
+
+def test_sampler_params_map_per_mode():
+    # furnish: denoise fixed 1.0 (empty latent), creativity loosens guidance.
+    d0, g0 = staging.sampler_params("furnish", 0.0)
+    d1, g1 = staging.sampler_params("furnish", 1.0)
+    assert d0 == 1.0 and d1 == 1.0
+    assert g1 < g0, "more creativity -> lower guidance for furnish"
+    # restyle/exterior: creativity IS the denoise (monotonic), guidance fixed.
+    assert staging.sampler_params("restyle", 0.0)[0] < staging.sampler_params("restyle", 1.0)[0]
+    assert staging.sampler_params("exterior", 0.0)[0] < staging.sampler_params("exterior", 1.0)[0]
+
+
+def test_vram_estimate_sequential_fits_stacked_busts():
+    # The whole point of the sequential split: the geometry pass fits, but the
+    # would-be stacked (both CNs + IP-Adapter) busts the 16GB ceiling.
+    limit = config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
+    assert staging.geometry_pass_vram_gb("Q5_K_S") < limit
+    assert staging.reference_pass_vram_gb("Q5_K_S") < limit
+    assert staging.stacked_vram_gb("Q5_K_S") > limit
+    # Q4_K_M is the deep recovery -- comfortably under.
+    assert staging.geometry_pass_vram_gb("Q4_K_M") < staging.geometry_pass_vram_gb("Q5_K_S")
+
+
+def test_resolve_style_lora_none_by_default_and_resolves_when_present(monkeypatch, tmp_path):
+    # No LoRA files in the sandbox store -> prompt-only (never an error).
+    monkeypatch.setattr(config, "IMAGE_STUDIO_LORAS_DIR", tmp_path)
+    assert staging.resolve_style_lora("modern") is None
+    # Point the preset at a file AND place it in the store -> it resolves.
+    monkeypatch.setitem(config.IMAGE_STUDIO_STAGING_STYLE_PRESETS, "modern",
+                        {**config.IMAGE_STUDIO_STAGING_STYLE_PRESETS["modern"],
+                         "lora": "interior-modern.safetensors", "lora_strength": 0.7})
+    assert staging.resolve_style_lora("modern") is None  # named but absent -> None
+    (tmp_path / "interior-modern.safetensors").write_bytes(b"\x00")
+    lora = staging.resolve_style_lora("modern")
+    assert lora is not None and lora.filename == "interior-modern.safetensors" and lora.strength == 0.7
+
+
+def test_plan_defaults_and_validation():
+    opt = staging.plan(mode="furnish")
+    assert opt.mode == "furnish" and opt.control_strength >= 0.85 and opt.denoise == 1.0
+    assert opt.seed is not None and opt.prompt
+    for bad in (dict(mode="nope"), dict(mode="furnish", style="nope"),
+                dict(mode="restyle", palette="nope"),
+                dict(mode="exterior", exterior_aspects=["moon"])):
+        with pytest.raises(staging.StagingError):
+            staging.plan(**bad)
+
+
+# --- the recipes: geometry lock, manifest, LoRA variants, reference pass ----
+
+
+def _staging_wf(name):
+    return comfy_driver.load_workflow(staging.WORKFLOWS_DIR / f"{name}.json")
+
+
+def test_staging_recipes_lock_geometry_on_q5ks_and_reference_manifest():
+    for name in ("furnish", "restyle", "exterior"):
+        wf = _staging_wf(name)
+        comfy_driver.validate_workflow(wf, strict_models=True)  # base: all files known
+        files = {r.filename for r in comfy_driver.collect_model_references(wf)}
+        # Q5_K_S base + BOTH geometry ControlNets present.
+        assert config.IMAGE_STUDIO_CN_Q5KS_UNET in files, name
+        assert "mistoline_flux.dev_v1.safetensors" in files, name
+        assert "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors" in files, name
+        # Two ControlNetApplyAdvanced (double stack) chained into the sampler.
+        applies = [n for n in wf.values() if n.get("class_type") == "ControlNetApplyAdvanced"]
+        assert len(applies) == 2, name
+        # The injection targets the service/staging.py addresses all resolve.
+        for sel in ("title:Apply MistoLine", "title:Apply Union Depth", "title:Union Type",
+                    "title:Line Map", "title:Depth Map", "title:Positive Prompt",
+                    "title:Negative Prompt", "title:Sampler"):
+            comfy_driver.resolve_node(wf, sel)
+
+
+def test_furnish_is_empty_latent_restyle_exterior_are_img2img():
+    furnish = _staging_wf("furnish")
+    assert any(n.get("class_type") == "EmptySD3LatentImage" for n in furnish.values())
+    for name in ("restyle", "exterior"):
+        wf = _staging_wf(name)
+        assert any(n.get("class_type") == "VAEEncode" for n in wf.values()), name
+        comfy_driver.resolve_node(wf, "title:Room Image")
+        comfy_driver.resolve_node(wf, "title:Resize Input")
+
+
+def test_staging_lora_variants_need_extra_known_models():
+    for name in ("furnish_lora", "restyle_lora", "exterior_lora"):
+        wf = _staging_wf(name)
+        comfy_driver.resolve_node(wf, "title:Style LoRA")  # the LoRA splice exists
+        # The placeholder filename fails strict validation on its own...
+        with pytest.raises(comfy_driver.ComfyWorkflowError):
+            comfy_driver.validate_workflow(wf, strict_models=True)
+        # ...but passes once a real store LoRA is injected + declared known.
+        injected = comfy_driver.inject_params(
+            wf, {"title:Style LoRA": {"lora_name": "interior.safetensors"}}
+        )
+        comfy_driver.validate_workflow(
+            injected, strict_models=True, extra_known_models=["interior.safetensors"]
+        )
+
+
+def test_staging_reference_recipe_is_ipadapter_with_no_controlnet():
+    wf = _staging_wf(config.IMAGE_STUDIO_STAGING_REF_WORKFLOW)
+    comfy_driver.validate_workflow(wf, strict_models=True)
+    types = {n.get("class_type") for n in wf.values()}
+    assert "ApplyFluxIPAdapter" in types
+    assert "ControlNetApplyAdvanced" not in types  # geometry already locked in pass 1
+    files = {r.filename for r in comfy_driver.collect_model_references(wf)}
+    assert "flux-ip-adapter.safetensors" in files and "clip_vision_l.safetensors" in files
+
+
+# --- the HTTP surface: the three endpoints as pollable jobs -----------------
+
+
+def _stage(mode, **body):
+    body.setdefault("image", _room_png())
+    resp = client.post(f"/api/image_studio/staging/{mode}", json=body)
+    assert resp.status_code == 200, resp.text
+    return _poll(resp.json()["id"], timeout=10.0)
+
+
+def test_furnish_round_trips_and_loads_only_the_control_base(staging_env):
+    job = _stage("furnish", style="scandinavian", room="living_room", palette="cool")
+    assert job["status"] == "complete"
+    assert job["mode"] == "staging_furnish"
+    assert len(job["images"]) == 1
+    # Only the Q5_K_S control base is resident (never fp8 + the small preprocessors).
+    assert _loaded() == [STAGING_KEY]
+    meta = job["meta"]
+    assert meta["base"] == "Q5_K_S"
+    assert meta["sequential_passes"] is False  # no reference -> single geometry pass
+    assert meta["passes"][0]["name"] == "geometry_controlnet"
+    assert 0 < meta["est_peak_vram_gb"] < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
+    assert meta["est_stacked_vram_gb"] > config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
+    assert "scandinavian" in meta["staging"]["prompt"].lower()
+    assert meta["staging"]["control_strength"] >= 0.85  # biased to fidelity
+    # The structure maps were extracted + carried on the meta (geometry-lock check).
+    assert meta["structure"]["line_preprocessor"] == "mlsd"
+
+
+def test_furnish_reuses_structure_cache_and_refine_keeps_base_resident(staging_env):
+    image = _room_png()
+    first = _stage("furnish", image=image, style="modern")
+    assert first["meta"]["from_cache"] is False
+    assert _loaded() == [STAGING_KEY]
+    # "Refine again": same photo, different style -> the structure maps are REUSED
+    # from cache (no re-preprocessing) and the control base STAYS resident (no
+    # reload) -- the "iterative refine works without reloads" acceptance item.
+    second = _stage("furnish", image=image, style="luxury")
+    assert second["status"] == "complete"
+    assert second["meta"]["from_cache"] is True
+    assert _loaded() == [STAGING_KEY]
+    assert "luxury" in second["meta"]["staging"]["prompt"]
+
+
+def test_restyle_with_reference_runs_sequential_passes(staging_env):
+    job = _stage(
+        "restyle", style="industrial", reference=_room_png(colour=(120, 110, 100)),
+        structure_fidelity=0.9, creativity=0.5,
+    )
+    assert job["status"] == "complete"
+    meta = job["meta"]
+    assert meta["sequential_passes"] is True
+    assert [p["name"] for p in meta["passes"]] == ["geometry_controlnet", "ipadapter_reference"]
+    assert meta["freed_between_passes"] is True  # VRAM freed so the CNs unload before IP-Adapter
+    # Sequential peak stays under the ceiling; the stacked alternative would bust it.
+    assert meta["est_peak_vram_gb"] < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
+    assert meta["est_stacked_vram_gb"] > config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
+
+
+def test_exterior_stages_with_the_aspect_toggles(staging_env):
+    job = _stage("exterior", style="coastal", exterior_aspects=["lawn", "facade"])
+    assert job["status"] == "complete" and job["mode"] == "staging_exterior"
+    prompt = job["meta"]["staging"]["prompt"]
+    assert "coastal home" in prompt and "lawn" in prompt and "facade" in prompt
+    assert "sky" not in prompt  # only the toggled aspects
+
+
+def test_staging_q4km_oom_fallback_downgrades(staging_env, monkeypatch):
+    # Force the mock ComfyUI to OOM on the Q5_K_S primary (lower the OOM edge
+    # below the ~1024 working size), so the documented Q5_K_S->Q4_K_M fallback
+    # runs for real in the sandbox.
+    monkeypatch.setattr(config, "IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX", 256)
+    job = _stage("furnish", style="modern")
+    assert job["status"] == "complete"
+    meta = job["meta"]
+    assert meta["base"] == "Q4_K_M" and meta["downgraded"] is True
+    assert meta["passes"][0]["base"] == "Q4_K_M"
+    assert meta["est_peak_vram_gb"] < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
+
+
+def test_reference_pass_stays_on_q4km_once_pass1_downgrades(staging_env, monkeypatch):
+    monkeypatch.setattr(config, "IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX", 256)
+    job = _stage("restyle", style="luxury", reference=_room_png(colour=(90, 90, 90)))
+    assert job["status"] == "complete"
+    passes = job["meta"]["passes"]
+    assert len(passes) == 2 and all(p["base"] == "Q4_K_M" for p in passes)
+
+
+def test_staging_presets_endpoint(staging_env):
+    body = client.get("/api/image_studio/staging/presets").json()
+    assert "modern" in body["styles"] and body["default_style"] == config.IMAGE_STUDIO_STAGING_DEFAULT_STYLE
+    assert "living_room" in body["rooms"] and "neutral" in body["palettes"]
+    assert set(body["exterior_aspects"]) == {"lawn", "facade", "sky"}
+    # The control-strength defaults are surfaced (biased toward fidelity).
+    assert body["defaults"]["structure_fidelity"] >= 0.7
+    assert "creativity" in body["defaults"]
+
+
+def test_staging_rejects_bad_selections_with_422(staging_env):
+    assert client.post("/api/image_studio/staging/furnish",
+                       json={"image": _room_png(), "style": "nope"}).status_code == 422
+    assert client.post("/api/image_studio/staging/exterior",
+                       json={"image": _room_png(), "exterior_aspects": ["moon"]}).status_code == 422
+    # A bad/undecodable image is a 422 too, before any model loads.
+    assert client.post("/api/image_studio/staging/furnish",
+                       json={"image": "data:image/png;base64,nope!!"}).status_code == 422
+    assert _loaded() == []
+
+
+def test_staging_returns_503_when_the_base_fails_to_load(staging_env, monkeypatch):
+    manager = model_manager.get_manager()
+
+    def boom(*_a, **_k):
+        raise comfy_driver.ComfyFilesMissingError("ComfyUI portable missing")
+
+    monkeypatch.setattr(manager, "acquire", boom)
+    resp = client.post("/api/image_studio/staging/furnish", json={"image": _room_png()})
+    assert resp.status_code == 503
+    assert "ComfyUI portable missing" in resp.json()["detail"]
+    assert _loaded() == []
+
+
+def test_staging_attaches_an_interior_lora_when_present_in_the_store(staging_env, monkeypatch, tmp_path):
+    # Point the "modern" preset at a store LoRA and place the file there: the job
+    # runs the *_lora recipe and records the attached LoRA on its meta.
+    monkeypatch.setattr(config, "IMAGE_STUDIO_LORAS_DIR", tmp_path)
+    monkeypatch.setitem(config.IMAGE_STUDIO_STAGING_STYLE_PRESETS, "modern",
+                        {**config.IMAGE_STUDIO_STAGING_STYLE_PRESETS["modern"],
+                         "lora": "interior-modern.safetensors", "lora_strength": 0.7})
+    (tmp_path / "interior-modern.safetensors").write_bytes(b"\x00")
+    job = _stage("furnish", style="modern")
+    assert job["status"] == "complete"
+    assert job["meta"]["staging"]["lora"] == "interior-modern.safetensors"
+    assert job["meta"]["staging"]["lora_strength"] == 0.7
+
+
+def test_leaving_the_product_unloads_the_staging_base(staging_env):
+    _stage("furnish", style="modern")
+    assert _loaded() == [STAGING_KEY]
+    client.post("/api/session/wipe", json={"product_id": "image_studio"})
+    assert _loaded() == []

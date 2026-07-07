@@ -1678,6 +1678,66 @@ a {
   accent-color: var(--accent);
 }
 
+/* Virtual Staging (Task 3.2): the small hint under a slider, the exterior
+   aspect checkbox row, the collapsible advanced block, the small reference
+   dropzone, the secondary button, and the staged-result action row. */
+.studio-hint {
+  margin: 0;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.studio-checkbox-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+
+.studio-advanced {
+  margin: 4px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+
+.studio-advanced > summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.studio-dropzone-small {
+  padding: 12px;
+  min-height: 0;
+  font-size: 0.8rem;
+}
+
+.hub-secondary {
+  margin-top: 8px;
+  width: 100%;
+  padding: 9px 14px;
+  background: transparent;
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.hub-secondary:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.studio-staging-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0;
+}
+
 .studio-note {
   margin: 4px 0 0;
   font-size: 0.78rem;

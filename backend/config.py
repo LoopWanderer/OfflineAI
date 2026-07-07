@@ -2386,6 +2386,331 @@ IMAGE_STUDIO_STRUCTURE_MOCK_DEPTH_GRADIENT: float = float(
 
 
 # ---------------------------------------------------------------------------
+# 15j. Image Studio -> Virtual Staging -- furnish / restyle / exterior (Task 3.2 ⭐)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §4.2 "Virtual Staging", §4.2b row "Virtual Staging"
+# (Flux GGUF Q5_K_S + MistoLine lineart + Union depth + IP-Adapter, sequential),
+# §4.3's VRAM note; `02_DEVELOPMENT_PLAN.md` Phase 3 (geometry drift is risk #1).
+# Consumed by `backend/products/image_studio/virtual_staging/staging.py` +
+# `.../virtual_staging/service.py` (the furnish/restyle/exterior endpoints).
+#
+# The #1-priority workflow's core generation step. Every mode locks geometry
+# with the SAME control stack -- MistoLine (lineart/MLSD, straight architectural
+# lines) + ControlNet Union Pro 2.0 (depth) conditioned on the Task-3.1 structure
+# maps -- so walls/windows/doors don't drift while the contents are furnished or
+# restyled. Runs on the shared Flux.1-dev **GGUF Q5_K_S** control base
+# (`image_control`, shared with sketch/style/child-face) with T5 offloaded to
+# system RAM; Q4_K_M on OOM. At 1024px the ControlNet pass and the optional
+# IP-Adapter/reference pass run as SEQUENTIAL passes (§4.3) so the stacked
+# MistoLine + Union + IP-Adapter never co-resides (that stack busts 16GB).
+IMAGE_STUDIO_STAGING_KEY: str = "image_control"  # Flux.1-dev GGUF Q5_K_S (shared)
+
+# The three mode recipes (pass 1) + the shared optional IP-Adapter reference
+# recipe (pass 2). Blind-authored per §5; reconciled in Phase 8.
+IMAGE_STUDIO_STAGING_REF_WORKFLOW: str = "staging_ref"
+
+# --- The two geometry-locking ControlNets (conditioned on the Task-3.1 maps) --
+# The lineart CN keeps the hard architectural edges (walls/windows/door frames);
+# the depth CN keeps the 3D plane layout. Both filenames are already in
+# COMFY_AUX_MODEL_FILES (MistoLine + Union Pro 2.0). The Union type injected for
+# the depth pass mirrors IMAGE_STUDIO_STYLE_STRUCTURE["depth"] (reconcile once).
+IMAGE_STUDIO_STAGING_UNION_DEPTH_TYPE: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_STAGING_UNION_DEPTH_TYPE", "depth"
+)
+# How many ControlNets co-reside in the geometry pass (MistoLine + Union depth).
+# Drives the per-pass VRAM estimate (base + N x ControlNet) -- the number that
+# makes the SEQUENTIAL split necessary (base + 2 CN + IP-Adapter busts 16GB).
+IMAGE_STUDIO_STAGING_CONTROLNET_COUNT: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_CONTROLNET_COUNT", 2)
+)
+
+# --- Control-strength sliders (structure fidelity vs. creativity) -----------
+# Two UI sliders, both in [0,1], with SAFE DEFAULTS BIASED TOWARD GEOMETRY
+# FIDELITY (geometry drift is Phase 3's risk #1):
+#   * structure_fidelity -> the ControlNet `strength` for BOTH CNs. It maps
+#     linearly onto [MIN_CONTROL_STRENGTH, MAX_CONTROL_STRENGTH]; the floor is
+#     deliberately HIGH (0.5) so even the most "creative" setting still locks
+#     walls/windows/doors meaningfully -- the slider trades fidelity for
+#     creativity, never abandons the structure.
+#   * creativity -> how far the render may diverge from the source: for the
+#     img2img modes (restyle/exterior) it is the sampler `denoise`; for furnish
+#     (generated from the locked structure, empty latent) it loosens prompt
+#     adherence (`guidance`) instead.
+IMAGE_STUDIO_STAGING_MIN_CONTROL_STRENGTH: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_MIN_CONTROL_STRENGTH", 0.5)
+)
+IMAGE_STUDIO_STAGING_MAX_CONTROL_STRENGTH: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_MAX_CONTROL_STRENGTH", 1.0)
+)
+IMAGE_STUDIO_STAGING_DEFAULT_STRUCTURE_FIDELITY: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_DEFAULT_STRUCTURE_FIDELITY", 0.85)
+)
+# The depth CN's strength is scaled relative to the lineart CN's: the lineart
+# carries the hard edges (weighted full), depth is a softer 3D-plane assist.
+IMAGE_STUDIO_STAGING_DEPTH_STRENGTH_FACTOR: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_DEPTH_STRENGTH_FACTOR", 0.8)
+)
+IMAGE_STUDIO_STAGING_DEFAULT_CREATIVITY: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_DEFAULT_CREATIVITY", 0.35)
+)
+
+# --- Per-mode sampler shape ------------------------------------------------
+# furnish  -- an EMPTY room + its structure maps -> a furnished room generated
+#             from the locked structure (empty latent, denoise fixed 1.0);
+#             creativity loosens `guidance` in [guidance_min, guidance_max].
+# restyle  -- a FURNISHED room -> a style swap that keeps the layout (img2img);
+#             "higher denoise" than a light refine, in [denoise_min, denoise_max]
+#             driven by creativity, so the style changes while ControlNet + the
+#             img2img base hold the layout.
+# exterior -- an exterior photo -> lawn / facade / sky dressing (img2img) at a
+#             MORE conservative denoise band (keep the house, dress its setting).
+# One JSON blob so Phase-8 tuning needs no code edit.
+IMAGE_STUDIO_STAGING_MODE_SAMPLER: dict[str, dict] = {
+    "furnish": {
+        "workflow": "furnish", "latent": "empty", "denoise": 1.0,
+        "guidance_min": 2.5, "guidance_max": 4.5,
+    },
+    "restyle": {
+        "workflow": "restyle", "latent": "img2img",
+        "denoise_min": 0.6, "denoise_max": 0.9, "guidance": 3.5,
+    },
+    "exterior": {
+        "workflow": "exterior", "latent": "img2img",
+        "denoise_min": 0.45, "denoise_max": 0.75, "guidance": 3.5,
+    },
+}
+_staging_sampler_override = os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_MODE_SAMPLER")
+if _staging_sampler_override:
+    import json as _json
+
+    IMAGE_STUDIO_STAGING_MODE_SAMPLER.update(_json.loads(_staging_sampler_override))
+
+# Sampler step count (Flux.1-dev norms; staging wants clean detail).
+IMAGE_STUDIO_STAGING_STEPS: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_STEPS", 28)
+)
+
+# --- Style presets: prompt fragment + OPTIONAL interior style LoRA ----------
+# `01_PROJECT_DESIGN.md` §4.2b: presets "map to prompt fragments + optional
+# interior style LoRAs from loras/". Each preset carries a `prompt` fragment
+# (always applied) and an OPTIONAL `lora` filename in the shared LoRA store
+# (`IMAGE_STUDIO_LORAS_DIR`, §4.5). The LoRA is resolved AT RUN TIME against the
+# store and attached only if the file actually exists (staging.py); by default
+# every preset ships with `lora=None` (prompt-only) because the interior LoRAs
+# are optional Civitai downloads (Phase 8), NOT part of the offline bundle
+# manifest -- so a missing LoRA is never an error, the preset simply runs
+# prompt-only. Operators point a preset at a store LoRA via the env JSON blob
+# below (no code edit). `lora_strength` applies when a LoRA IS attached.
+IMAGE_STUDIO_STAGING_STYLE_PRESETS: dict[str, dict] = {
+    "modern": {
+        "label": "Modern",
+        "prompt": "modern contemporary interior design, clean straight lines, "
+                  "uncluttered, sleek furniture, matte finishes",
+        "lora": None, "lora_strength": 0.8,
+    },
+    "scandinavian": {
+        "label": "Scandinavian",
+        "prompt": "Scandinavian interior design, light natural wood, white walls, "
+                  "cozy minimal hygge styling, functional furniture",
+        "lora": None, "lora_strength": 0.8,
+    },
+    "farmhouse": {
+        "label": "Farmhouse",
+        "prompt": "modern farmhouse interior design, rustic reclaimed wood, "
+                  "shiplap accents, warm cozy country styling, wrought-iron details",
+        "lora": None, "lora_strength": 0.8,
+    },
+    "luxury": {
+        "label": "Luxury",
+        "prompt": "luxury high-end interior design, elegant refined furnishings, "
+                  "marble and brass accents, plush textures, statement lighting",
+        "lora": None, "lora_strength": 0.8,
+    },
+    "minimalist": {
+        "label": "Minimalist",
+        "prompt": "minimalist interior design, spare and calm, a few carefully "
+                  "chosen pieces, neutral tones, lots of negative space",
+        "lora": None, "lora_strength": 0.8,
+    },
+    "industrial": {
+        "label": "Industrial",
+        "prompt": "industrial loft interior design, exposed brick and ductwork, "
+                  "raw concrete, black metal, leather and aged wood",
+        "lora": None, "lora_strength": 0.8,
+    },
+    "midcentury": {
+        "label": "Mid-century modern",
+        "prompt": "mid-century modern interior design, walnut wood, tapered legs, "
+                  "warm retro palette, iconic 1960s furniture silhouettes",
+        "lora": None, "lora_strength": 0.8,
+    },
+    "coastal": {
+        "label": "Coastal",
+        "prompt": "coastal interior design, breezy and light, white and soft blue, "
+                  "natural linen and rattan, relaxed beach-house styling",
+        "lora": None, "lora_strength": 0.8,
+    },
+    "bohemian": {
+        "label": "Bohemian",
+        "prompt": "bohemian interior design, layered textiles, rattan and macrame, "
+                  "plants, warm eclectic patterns, relaxed collected styling",
+        "lora": None, "lora_strength": 0.8,
+    },
+    "traditional": {
+        "label": "Traditional",
+        "prompt": "traditional interior design, classic tailored furniture, warm "
+                  "wood tones, symmetrical arrangement, tasteful timeless decor",
+        "lora": None, "lora_strength": 0.8,
+    },
+}
+_staging_presets_override = os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_STYLE_PRESETS")
+if _staging_presets_override:
+    import json as _json
+
+    IMAGE_STUDIO_STAGING_STYLE_PRESETS.update(_json.loads(_staging_presets_override))
+IMAGE_STUDIO_STAGING_DEFAULT_STYLE: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_STAGING_DEFAULT_STYLE", "modern"
+)
+# The applied LoRA strength is clamped into this range (a defensive bound on the
+# per-preset `lora_strength` / any request override).
+IMAGE_STUDIO_STAGING_MAX_LORA_STRENGTH: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_MAX_LORA_STRENGTH", 1.5)
+)
+
+# --- Room types (the furnish/restyle subject) ------------------------------
+# Each maps to a prompt fragment naming the room + its typical furniture, so the
+# furnishing prompt is concrete. "auto" contributes nothing (let the model read
+# the room from the structure). Env-overridable JSON blob.
+IMAGE_STUDIO_STAGING_ROOM_TYPES: dict[str, dict] = {
+    "living_room": {"label": "Living room",
+                    "prompt": "a living room with a sofa, armchairs, a coffee "
+                              "table, a rug, and soft lighting"},
+    "bedroom": {"label": "Bedroom",
+                "prompt": "a bedroom with a made bed, nightstands, a dresser, "
+                          "and warm lighting"},
+    "kitchen": {"label": "Kitchen",
+                "prompt": "a kitchen with clean counters, tasteful accessories, "
+                          "and bar stools"},
+    "dining_room": {"label": "Dining room",
+                    "prompt": "a dining room with a dining table, chairs, and a "
+                              "centerpiece"},
+    "bathroom": {"label": "Bathroom",
+                 "prompt": "a bathroom with fresh towels, plants, and tidy "
+                           "styled accessories"},
+    "home_office": {"label": "Home office",
+                    "prompt": "a home office with a desk, an ergonomic chair, "
+                              "shelving, and task lighting"},
+    "nursery": {"label": "Nursery / kids room",
+                "prompt": "a nursery with a crib, soft rug, and gentle decor"},
+    "auto": {"label": "Auto (read the room)", "prompt": ""},
+}
+_staging_rooms_override = os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_ROOM_TYPES")
+if _staging_rooms_override:
+    import json as _json
+
+    IMAGE_STUDIO_STAGING_ROOM_TYPES.update(_json.loads(_staging_rooms_override))
+IMAGE_STUDIO_STAGING_DEFAULT_ROOM: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_STAGING_DEFAULT_ROOM", "living_room"
+)
+
+# --- Palettes (an optional colour steer) -----------------------------------
+IMAGE_STUDIO_STAGING_PALETTES: dict[str, dict] = {
+    "neutral": {"label": "Neutral", "prompt": "a warm neutral palette of beige, "
+                                              "cream, taupe and soft grey"},
+    "warm": {"label": "Warm", "prompt": "a warm palette of terracotta, ochre, "
+                                        "and honey wood tones"},
+    "cool": {"label": "Cool", "prompt": "a cool palette of soft blues, greys, "
+                                        "and greens"},
+    "monochrome": {"label": "Monochrome", "prompt": "a monochrome black, white "
+                                                    "and grey palette"},
+    "earthy": {"label": "Earthy", "prompt": "an earthy palette of olive, clay, "
+                                            "and natural wood"},
+    "pastel": {"label": "Pastel", "prompt": "a soft pastel palette of blush, "
+                                            "sage, and pale blue"},
+    "bold": {"label": "Bold", "prompt": "a bold palette with rich saturated "
+                                        "accent colours"},
+    "none": {"label": "No preference", "prompt": ""},
+}
+_staging_palettes_override = os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_PALETTES")
+if _staging_palettes_override:
+    import json as _json
+
+    IMAGE_STUDIO_STAGING_PALETTES.update(_json.loads(_staging_palettes_override))
+IMAGE_STUDIO_STAGING_DEFAULT_PALETTE: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_STAGING_DEFAULT_PALETTE", "neutral"
+)
+
+# --- Exterior aspects (the exterior dressing toggles: lawn / facade / sky) ---
+# `01_PROJECT_DESIGN.md` §4.2: exterior staging = "lawn, facade dressing, sky".
+# Each is a prompt fragment the user can toggle; defaults to all three on.
+IMAGE_STUDIO_STAGING_EXTERIOR_ASPECTS: dict[str, dict] = {
+    "lawn": {"label": "Lush lawn & landscaping",
+             "prompt": "a lush healthy green manicured lawn with tidy "
+                       "landscaping and clean garden beds"},
+    "facade": {"label": "Facade dressing",
+               "prompt": "a clean well-maintained facade with fresh paint, tidy "
+                         "trim and a clear driveway"},
+    "sky": {"label": "Bright sky",
+            "prompt": "a bright clear blue sky with soft natural daylight"},
+}
+IMAGE_STUDIO_STAGING_DEFAULT_EXTERIOR_ASPECTS: tuple[str, ...] = tuple(
+    os.environ.get(
+        "OFFLINE_AI_IMAGE_STUDIO_STAGING_DEFAULT_EXTERIOR_ASPECTS", "lawn facade sky"
+    ).split()
+)
+
+# --- Prompt templates -------------------------------------------------------
+# The furnishing/restyle/exterior prompt is assembled from the selections above
+# via these templates. Placeholders are filled from the resolved fragments;
+# empty fragments (e.g. room "auto", palette "none") are dropped cleanly.
+IMAGE_STUDIO_STAGING_FURNISH_TEMPLATE: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_STAGING_FURNISH_TEMPLATE",
+    "a photorealistic interior real-estate photograph of {room}, {style}, "
+    "{palette}, professionally staged with tasteful furniture and decor, "
+    "realistic natural lighting, magazine-quality, sharp focus, high detail",
+)
+IMAGE_STUDIO_STAGING_RESTYLE_TEMPLATE: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_STAGING_RESTYLE_TEMPLATE",
+    "a photorealistic interior real-estate photograph of {room} restyled in "
+    "{style}, {palette}, keeping the existing room layout and furniture "
+    "placement, professionally staged, realistic natural lighting, "
+    "magazine-quality, sharp focus",
+)
+IMAGE_STUDIO_STAGING_EXTERIOR_TEMPLATE: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_STAGING_EXTERIOR_TEMPLATE",
+    "a photorealistic exterior real-estate photograph of a {style} home, "
+    "{aspects}, {palette}, professionally presented with great curb appeal, "
+    "realistic natural daylight, magazine-quality, sharp focus",
+)
+# The negative prompt guards Phase 3's risk #1 (geometry drift): it explicitly
+# rejects warped architecture / extra openings so the ControlNet lock is
+# reinforced by the conditioning, not just the control image.
+IMAGE_STUDIO_STAGING_NEGATIVE_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_STAGING_NEGATIVE_PROMPT",
+    "warped walls, distorted architecture, extra windows, extra doors, crooked "
+    "lines, deformed furniture, clutter, blurry, low quality, watermark, text, "
+    "people, cartoon, oversaturated",
+)
+
+# --- Working resolution -----------------------------------------------------
+# Staging reuses the control-heavy edge clamps (Task 2.5): default 1024 (the
+# resolution the design's stability/VRAM math is stated at), floored to /16, and
+# 1024 is also the CN_STACK_EDGE_PX at/above which the ControlNet + IP-Adapter
+# split into sequential passes -- so the DEFAULT staging path IS sequential.
+IMAGE_STUDIO_STAGING_DEFAULT_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_DEFAULT_EDGE", 1024)
+)
+# The IP-Adapter reference pass (pass 2) is a light img2img restyle of pass 1's
+# output toward a supplied reference image; low denoise keeps pass 1's geometry.
+IMAGE_STUDIO_STAGING_REF_WEIGHT: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_REF_WEIGHT", 0.7)
+)
+IMAGE_STUDIO_STAGING_REF_DENOISE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_REF_DENOISE", 0.55)
+)
+
+
+# ---------------------------------------------------------------------------
 # 12. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved

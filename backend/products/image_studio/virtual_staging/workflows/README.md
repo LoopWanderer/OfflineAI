@@ -60,3 +60,78 @@ pytest suite only asserts that each recipe **parses, validates, and injects**
 - Verify the line map is clean straight lines on typical interiors and the depth
   map is plausible (near/far), then eyeball an overlay on a staged output
   (Task 3.2's geometry-fidelity check).
+
+## Task 3.2 — furnish / restyle / exterior staging (the core generation)
+
+The product's #1-priority workflow's core step (`01_PROJECT_DESIGN.md` §4.2b row
+"Virtual Staging": Flux GGUF Q5_K_S + MistoLine lineart + Union depth + IP-Adapter,
+**sequential**; §4.3's VRAM note). Every mode locks geometry with the SAME control
+stack conditioned on the Task-3.1 maps — **MistoLine** (lineart, `Line Map`) chained
+into **ControlNet Union Pro 2.0** in **depth** mode (`Depth Map`) — so walls,
+windows and doors don't drift (geometry drift is Phase 3's risk #1). All load the
+Flux GGUF via `UnetLoaderGGUF` + the RAM-offloaded T5 (`DualCLIPLoaderGGUFMultiGPU`
+`device=cpu`) + `clip_l` + the Flux VAE. Driven by `virtual_staging/staging.py`
+(orchestration + the Q4_K_M fallback) behind the `virtual_staging/service.py`
+`furnish` / `restyle` / `exterior` endpoints.
+
+| Recipe | Mode | Latent | Adds |
+|--------|------|--------|------|
+| `furnish.json` | empty room → furnished | empty (`EmptySD3LatentImage`, denoise 1.0) | MistoLine + Union depth, generated from the locked structure |
+| `restyle.json` | furnished → style swap | img2img (`Room Image` → `VAEEncode`) | same stack, higher denoise keeps the layout |
+| `exterior.json` | exterior dressing | img2img | same stack, lawn/facade/sky prompt |
+| `{furnish,restyle,exterior}_lora.json` | + interior style LoRA | — | adds a `Style LoRA` `LoraLoaderModelOnly` (the subject_infer.json precedent — a placeholder filename that fails strict validation unless a real store LoRA is injected + passed via `extra_known_models`) |
+| `staging_ref.json` | IP-Adapter reference pass 2 | img2img (`Base Image` = pass-1 output) | **IP-Adapter** restyle toward a `Reference Image`, **no ControlNet** |
+
+### The sequential-pass pattern + the Q4_K_M OOM fallback (§4.3)
+
+The stacked MistoLine + Union depth + IP-Adapter would bust 16GB, so at 1024px
+`staging.run_staging` runs them as **sequential passes**: pass 1 is the geometry
+ControlNet render (base + both ControlNets ≈15.5GB); if a reference image is
+supplied, ComfyUI's VRAM is **freed** and pass 2 (`staging_ref.json`) img2img-
+restyles pass 1's output via IP-Adapter with **no ControlNet loaded** (base +
+IP-Adapter ≈12.1GB). Peak = base + **max**(2×ControlNet, IP-Adapter) ≈15.5GB
+instead of the stacked ≈17.1GB. Both passes carry the **Q5_K_S → Q4_K_M** OOM
+fallback (a `unet_name` swap on the same recipe, `staging._q4km_variant`); once
+pass 1 downgrades, pass 2 stays on Q4_K_M. In the sandbox the OOM is forced by
+raising the resolution to/above `config.IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX`.
+
+### Control-strength sliders → injected params (safe defaults biased to fidelity)
+
+- **structure_fidelity** → `Apply MistoLine` / `Apply Union Depth` `strength`
+  (mapped onto `[MIN, MAX]` with a **high** floor, so even the most creative
+  setting keeps geometry locked). The depth CN is scaled by a factor of the lineart's.
+- **creativity** → the `Sampler` `denoise` (restyle/exterior) or `Flux Guidance`
+  `guidance` (furnish, generated from the locked structure).
+
+### Injectable nodes (titles)
+
+| Title | Node type | Injectable inputs | Recipe(s) |
+|-------|-----------|-------------------|-----------|
+| `Load Diffusion Model` | `UnetLoaderGGUF` | `unet_name` (Q5_K_S ↔ Q4_K_M fallback) | all |
+| `Positive Prompt` / `Negative Prompt` | `CLIPTextEncode` | `text` | all |
+| `Flux Guidance` | `FluxGuidance` | `guidance` | all |
+| `Apply MistoLine` | `ControlNetApplyAdvanced` | `strength` | furnish/restyle/exterior |
+| `Union Type` | `SetUnionControlNetType` | `type` (`depth`) | furnish/restyle/exterior |
+| `Apply Union Depth` | `ControlNetApplyAdvanced` | `strength` | furnish/restyle/exterior |
+| `Empty Latent` | `EmptySD3LatentImage` | `width`, `height`, `batch_size` | furnish |
+| `Resize Input` | `ImageScale` | `width`, `height` | restyle/exterior/staging_ref |
+| `Style LoRA` | `LoraLoaderModelOnly` | `lora_name`, `strength_model` | `*_lora.json` |
+| `IP-Adapter Apply` | `ApplyFluxIPAdapter` | `weight` | staging_ref |
+| `Sampler` | `KSampler` | `seed`, `steps`, `denoise` | all |
+| `Save` | `SaveImage` | `filename_prefix` | all |
+
+Input **images** via `run_workflow(input_images={selector: path})`: the structure
+maps → `Line Map` / `Depth Map` (all mode recipes); the source photo → `Room Image`
+(restyle/exterior); pass-1's output → `Base Image` and the style reference →
+`Reference Image` (staging_ref).
+
+> **Blind-authored, reconciled in Phase 8** (§5). The MistoLine apply graph
+> (dedicated `ControlNetLoader` + core `ControlNetApplyAdvanced`), the Union
+> `SetUnionControlNetType` `type` string (`depth`), the XLabs `ApplyFluxIPAdapter`
+> node, the `LoraLoaderModelOnly` LoRA splice, and the filenames
+> (`flux1-dev-Q5_K_S.gguf`, `flux1-dev-Q4_K_M.gguf`, `mistoline_flux.dev_v1.safetensors`,
+> `FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors`, `flux-ip-adapter.safetensors`,
+> `clip_vision_l.safetensors`) are the expected values to confirm on real hardware
+> — see `docs/DEFERRED_VERIFICATION.md` (DV-133…) and `docs/COMFYUI_CUSTOM_NODES.md`.
+> Render *quality*, the geometry-lock overlay check, and measured peak VRAM are
+> Phase-8 work.
