@@ -839,10 +839,21 @@
           <div data-show-for="infer" hidden>
             <form class="studio-form" id="subject-infer-form">
               <div class="hub-field">
-                <label for="subject-lora">Trained LoRA</label>
+                <label for="subject-lora">LoRA</label>
                 <select id="subject-lora" class="hub-select">
                   <option value="">No trained LoRAs yet</option>
                 </select>
+              </div>
+              <div class="studio-upload-field">
+                <label>Or upload a LoRA (.safetensors)</label>
+                <div class="hub-field-row">
+                  <input type="file" id="subject-lora-file" class="hub-input" accept=".safetensors" />
+                  <input type="text" id="subject-lora-upload-label" class="hub-input" placeholder="Label (optional)" />
+                  <input type="text" id="subject-lora-upload-trigger" class="hub-input" placeholder="Trigger word (optional)" />
+                  <button type="button" class="hub-submit" id="subject-lora-upload-submit">Upload</button>
+                </div>
+                <p class="hub-error" id="subject-lora-upload-error" role="alert" hidden></p>
+                <p class="studio-note" id="subject-lora-upload-status" hidden></p>
               </div>
               <div class="hub-field">
                 <label for="subject-infer-prompt">Prompt</label>
@@ -871,7 +882,7 @@
           </div>
           <p class="hub-error" id="subject-infer-job-error" role="alert" hidden></p>
           <div class="studio-grid" id="subject-grid"></div>
-          <p class="studio-empty" id="subject-empty">No results yet &mdash; pick a LoRA (or upload one once Task 2.8 lands) and submit.</p>
+          <p class="studio-empty" id="subject-empty">No results yet &mdash; pick a LoRA (or upload one, or leave it blank for plain text-to-image) and submit.</p>
         </div>
 
       </div>

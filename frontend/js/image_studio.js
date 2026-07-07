@@ -14,6 +14,7 @@
  *   POST /api/image_studio/style                  -> a JOB (Q5_K_S + ControlNet [+IP-Adapter, sequential])
  *   POST /api/image_studio/tryon                  -> a JOB
  *   POST /api/image_studio/subject/train          -> a JOB (no images; epoch/loss meta)
+ *   POST /api/image_studio/subject/lora/upload    -> {id, label, trigger_word, ...} (multipart, synchronous)
  *   POST /api/image_studio/subject/infer          -> a JOB
  *   POST /api/image_studio/faceswap               -> a JOB
  *   POST /api/image_studio/childface               -> a JOB
@@ -115,6 +116,15 @@
     },
     listLoras() {
       return requestJSON("/api/image_studio/subject/loras");
+    },
+    /** POST /api/image_studio/subject/lora/upload (multipart) -> the LoraInfo entry. */
+    uploadLora(file, meta) {
+      const form = new FormData();
+      // The route params are `file: UploadFile`, `label`/`trigger_word`: Form(str).
+      form.append("file", file, file.name);
+      form.append("label", (meta && meta.label) || "");
+      form.append("trigger_word", (meta && meta.trigger_word) || "");
+      return requestJSON("/api/image_studio/subject/lora/upload", { method: "POST", body: form });
     },
     faceswap(payload) {
       return postJSON("/api/image_studio/faceswap", payload);
@@ -1301,6 +1311,10 @@
             downloadLink.hidden = false;
           }
           trainSubmit.disabled = false;
+          // The freshly trained LoRA belongs in the Infer picker without a
+          // page reload -- force the next (or an already-open) Infer tab to
+          // refetch the store instead of trusting the cached list.
+          refreshLoras({ force: true });
         },
         (message) => {
           showTrainError(message);
@@ -1426,45 +1440,117 @@
     const loraSelect = document.getElementById("subject-lora");
     const strengthInput = document.getElementById("subject-infer-strength");
     const strengthValue = document.getElementById("subject-infer-strength-value");
+    const promptInput = document.getElementById("subject-infer-prompt");
+    const NO_LORA_OPTION_LABEL = "No LoRA (plain text-to-image)";
 
     strengthInput.addEventListener("input", () => {
       strengthValue.textContent = strengthInput.value;
     });
 
-    let lorasLoaded = false;
-    function loadLorasOnce() {
-      if (lorasLoaded) {
+    // Pre-insert the selected LoRA's trigger word into the prompt (§4.2b
+    // "prompt box that pre-inserts the trigger token when known") -- additive
+    // only: it never overwrites what the user already typed, and never
+    // duplicates a trigger that's already present.
+    function applyTriggerToPrompt(trigger) {
+      if (!trigger) {
         return;
       }
+      const current = promptInput.value;
+      if (current.includes(trigger)) {
+        return;
+      }
+      promptInput.value = current ? `${trigger}, ${current}` : `${trigger}, `;
+    }
+
+    let lorasLoaded = false;
+    // `force` re-fetches even if already loaded (after training completes, or
+    // after an upload); `selectId` selects that entry once the list repopulates
+    // (and pre-fills its trigger, exactly like picking it by hand would).
+    function refreshLoras({ force = false, selectId = null } = {}) {
+      if (lorasLoaded && !force) {
+        return Promise.resolve();
+      }
       lorasLoaded = true;
-      imageStudioApi
+      return imageStudioApi
         .listLoras()
         .then((result) => {
-          if (result.loras && result.loras.length) {
-            loraSelect.innerHTML = "";
-            result.loras.forEach((lora) => {
-              const option = document.createElement("option");
-              option.value = lora.id;
-              option.textContent = lora.label;
-              loraSelect.appendChild(option);
-            });
+          const loras = result.loras || [];
+          loraSelect.innerHTML = "";
+          const noneOption = document.createElement("option");
+          noneOption.value = "";
+          noneOption.textContent = loras.length ? NO_LORA_OPTION_LABEL : "No trained LoRAs yet";
+          loraSelect.appendChild(noneOption);
+          loras.forEach((lora) => {
+            const option = document.createElement("option");
+            option.value = lora.id;
+            option.textContent = lora.label;
+            option.dataset.trigger = lora.trigger_word || "";
+            loraSelect.appendChild(option);
+          });
+          if (selectId) {
+            loraSelect.value = selectId;
           }
+          const selected = loraSelect.selectedOptions[0];
+          applyTriggerToPrompt(selected ? selected.dataset.trigger : "");
         })
         .catch((err) => console.error("image_studio: could not load LoRAs", err));
     }
     subPills.addEventListener("studio-pill-change", (event) => {
       if (event.detail.value === "infer") {
-        loadLorasOnce();
+        refreshLoras();
       }
     });
     if (subPills.dataset.value === "infer") {
-      loadLorasOnce();
+      refreshLoras();
     }
+
+    loraSelect.addEventListener("change", () => {
+      const selected = loraSelect.selectedOptions[0];
+      applyTriggerToPrompt(selected ? selected.dataset.trigger : "");
+    });
+
+    // -- upload an external LoRA (§4.4 "...or upload a LoRA and generate") ----
+
+    const uploadFileInput = document.getElementById("subject-lora-file");
+    const uploadLabelInput = document.getElementById("subject-lora-upload-label");
+    const uploadTriggerInput = document.getElementById("subject-lora-upload-trigger");
+    const uploadSubmit = document.getElementById("subject-lora-upload-submit");
+    const uploadError = document.getElementById("subject-lora-upload-error");
+    const uploadStatus = document.getElementById("subject-lora-upload-status");
+
+    uploadSubmit.addEventListener("click", async () => {
+      uploadError.hidden = true;
+      uploadStatus.hidden = true;
+      const file = uploadFileInput.files && uploadFileInput.files[0];
+      if (!file) {
+        uploadError.textContent = "Choose a .safetensors file first.";
+        uploadError.hidden = false;
+        return;
+      }
+      uploadSubmit.disabled = true;
+      try {
+        const entry = await imageStudioApi.uploadLora(file, {
+          label: uploadLabelInput.value.trim(),
+          trigger_word: uploadTriggerInput.value.trim(),
+        });
+        await refreshLoras({ force: true, selectId: entry.id });
+        uploadStatus.textContent = `Uploaded "${entry.label}" — selected below.`;
+        uploadStatus.hidden = false;
+        uploadFileInput.value = "";
+        uploadLabelInput.value = "";
+        uploadTriggerInput.value = "";
+      } catch (err) {
+        uploadError.textContent = err.message;
+        uploadError.hidden = false;
+      } finally {
+        uploadSubmit.disabled = false;
+      }
+    });
 
     inferForm.addEventListener("submit", async (event) => {
       event.preventDefault();
       inferError.hidden = true;
-      const prompt = document.getElementById("subject-infer-prompt").value.trim();
+      const prompt = promptInput.value.trim();
       if (!prompt) {
         return;
       }

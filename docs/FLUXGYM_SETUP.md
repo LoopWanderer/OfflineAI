@@ -204,6 +204,15 @@ offline_ai:
 `LoraLoaderModelOnly` node resolves `<lora-id>.safetensors` directly from the
 shared store.
 
+**Uploading instead of copying by hand (Task 2.8):** the Infer pane's upload
+slot (`POST /api/image_studio/subject/lora/upload`) does steps 4's file-drop
+for you from the browser — pick any Flux LoRA `.safetensors` (this project's
+own trainer output, or a LoRA trained/downloaded elsewhere), optionally name
+its label and trigger word, and it lands in the same store with the same
+sidecar shape, immediately selectable in the picker. The manual copy above is
+still there for when you'd rather not go through the browser (or are
+scripting an import).
+
 ## 6. Operational notes
 
 - **Exclusive GPU**: while a run is live, the Model Manager refuses every

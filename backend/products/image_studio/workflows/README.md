@@ -407,3 +407,72 @@ slot in one click — a frontend orchestration reusing the proven Generate plumb
 > see `docs/DEFERRED_VERIFICATION.md` (DV-097…) and `docs/COMFYUI_CUSTOM_NODES.md`.
 > The exact CatVTON-Flux ComfyUI graph may fold the concat/crop/mask into a
 > dedicated node pair; reconcile `tryon.json` against it in Phase 8.
+
+## Custom Subject inference (Task 2.8)
+
+The **Custom Subject → infer** half (`backend/products/image_studio/service.py`
+`subject_infer_endpoint`; the LoRA resolution/upload/plan logic lives in the
+sibling module `backend/products/image_studio/subject_infer.py`, not here).
+`01_PROJECT_DESIGN.md` §4.2b row "Custom Subject — inference": the SAME
+Flux.1-dev **fp8** base Generate uses (`image_primary`), plus a trained
+(Task 2.7) or uploaded `.safetensors` LoRA. Deliberately a small delta on
+Task 2.3's Generate T2I recipe — no separate Model-Manager row for the LoRA
+(it attaches inside the graph, exactly like Try-On's CatVTON LoRA above) and
+no documented Q5_K_S OOM fallback (the design doc's row names none — a small
+LoRA rides comfortably inside the headroom Generate T2I already fits).
+
+| Recipe | When | Adds |
+|--------|------|------|
+| `generate_t2i.json` | no LoRA picked (`lora_id` omitted/blank) | — the EXACT SAME recipe Task 2.3's t2i sub-mode runs |
+| `subject_infer.json` | a LoRA picked (store or uploaded) | `LoraLoaderModelOnly` (`Load Subject LoRA`) spliced between the fp8 loader and the sampler |
+
+### Where the LoRA filename comes from
+
+Unlike every other loader in this folder, the LoRA's filename is **not** a
+fixed offline-bundle file — it's user/runtime state: a Task-2.7 trained LoRA
+or a Task-2.8 uploaded one, both living in the shared store
+(`backend/products/image_studio/loras/`; `docs/FLUXGYM_SETUP.md` §5's
+`extra_model_paths.yaml` mapping is what lets real ComfyUI resolve
+`<lora-id>.safetensors` from it). `subject_infer.resolve_lora()` verifies the
+file actually exists in the store before the workflow is ever built, then the
+service passes `extra_known_models=[lora.filename]` to
+`comfy_driver.run_workflow` — a small generic hook
+(`known_model_files(extra=...)` / `validate_workflow(...,
+extra_known_models=...)`) that lets one call's dynamic filename pass
+mock-mode strict validation without weakening it for every other (genuinely
+fixed) loader in the same recipe. Future dynamic-LoRA recipes (e.g.
+Storyforge's character/style LoRAs, §4.2b) reuse the same hook.
+
+### Injectable nodes (titles — identical to Generate T2I, plus one)
+
+| Title | Node type | Injectable inputs | Present in |
+|-------|-----------|-------------------|------------|
+| `Positive Prompt` | `CLIPTextEncode` | `text` | both |
+| `Flux Guidance` | `FluxGuidance` | `guidance` | both |
+| `Empty Latent` | `EmptySD3LatentImage` | `width`, `height`, `batch_size` | both |
+| `Sampler` | `KSampler` | `seed`, `steps`, `denoise` | both |
+| `Load Subject LoRA` | `LoraLoaderModelOnly` | `lora_name`, `strength_model` | `subject_infer.json` only |
+| `Save` | `SaveImage` | `filename_prefix` | both |
+
+No input images — Custom-Subject inference is pure text-to-image (with or
+without the LoRA), so there is nothing to upload into the recipe itself.
+
+### The upload slot (§4.4 "...or upload a LoRA and generate")
+
+`POST /api/image_studio/subject/lora/upload` (multipart,
+`subject_infer.publish_uploaded_lora`) validates an externally supplied
+`.safetensors` — a **real, engine-independent structural check** (the
+safetensors header parses and names at least one real tensor; no GPU or
+model weights needed to verify this) plus a size cap — and writes it into the
+SAME shared store Task 2.7's trainer publishes to, with a sidecar in the same
+shape. It immediately lists in `GET /subject/loras`, downloads, and selects
+in the Infer picker exactly like a trained LoRA; the dev-machine manual-import
+path (`docs/FLUXGYM_SETUP.md` §4) is now also reachable from the UI.
+
+> **Blind-authored, reconciled in Phase 8** (§5). `LoraLoaderModelOnly` is a
+> **core** ComfyUI node (no new custom node — already used by Try-On's
+> CatVTON LoRA above), so this recipe needs no new install step. What's
+> unverified until real hardware: the trigger token actually steering the
+> fp8 base toward the trained subject, and the strength slider's perceptual
+> effect on a real render — see `docs/DEFERRED_VERIFICATION.md`
+> (DV-111…DV-116).

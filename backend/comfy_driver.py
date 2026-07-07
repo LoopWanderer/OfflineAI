@@ -269,15 +269,22 @@ class ValidationReport:
     unknown_models: List[ModelRef]
 
 
-def known_model_files() -> FrozenSet[str]:
+def known_model_files(extra: Optional[Sequence[str]] = None) -> FrozenSet[str]:
     """Every model filename the offline bundle ships: the MODEL_TABLE base
     files ∪ `config.COMFY_AUX_MODEL_FILES` (T5/CLIP/VAE + the ControlNet/
-    IP-Adapter/LoRA/edit toolkit). A workflow loader referencing anything
-    outside this set is flagged (sandbox-strict) or warned (real)."""
+    IP-Adapter/LoRA/edit toolkit) ∪ `extra` (caller-supplied, for filenames
+    that are legitimately dynamic rather than shipped in the bundle -- e.g. a
+    Custom-Subject LoRA trained by Task 2.7 or uploaded by Task 2.8: its
+    presence is verified independently, on disk, by the caller, so it isn't
+    (and can't be) enumerated in the static manifest). A workflow loader
+    referencing anything outside this combined set is flagged (sandbox-strict)
+    or warned (real)."""
     files: set[str] = set()
     for spec in config.MODEL_TABLE.values():
         files.update(spec.files)
     files.update(config.COMFY_AUX_MODEL_FILES)
+    if extra:
+        files.update(extra)
     return frozenset(files)
 
 
@@ -530,10 +537,13 @@ def collect_model_references(workflow: Dict[str, dict]) -> List[ModelRef]:
 
 
 def validate_workflow(
-    workflow: Dict[str, dict], *, strict_models: Optional[bool] = None
+    workflow: Dict[str, dict],
+    *,
+    strict_models: Optional[bool] = None,
+    extra_known_models: Optional[Sequence[str]] = None,
 ) -> ValidationReport:
     """Validate a workflow's structure and its model references against the
-    offline-bundle manifest.
+    offline-bundle manifest (∪ `extra_known_models`, see `known_model_files`).
 
     `strict_models` defaults to True in mock mode (the sandbox's job is to
     catch a broken recipe before Phase 8) and False in real mode (ComfyUI's
@@ -550,7 +560,7 @@ def validate_workflow(
                 f"(needs a 'class_type')."
             )
     refs = collect_model_references(workflow)
-    known = known_model_files()
+    known = known_model_files(extra_known_models)
     unknown = [r for r in refs if r.filename not in known]
     if unknown:
         detail = ", ".join(
@@ -1874,6 +1884,7 @@ def run_workflow(
     save_dir: Optional[Union[str, os.PathLike]] = None,
     timeout_s: Optional[float] = None,
     strict_models: Optional[bool] = None,
+    extra_known_models: Optional[Sequence[str]] = None,
     workflow_name: Optional[str] = None,
 ) -> List[ComfyImage]:
     """Run a saved API-format workflow and return its output images.
@@ -1886,8 +1897,13 @@ def run_workflow(
     `params` addresses nodes by id or `_meta.title` (see `inject_params`).
     `input_images` is `{node_selector: local_path}` -- each is uploaded via
     `upload_image` and its returned name injected into that node's `image`
-    widget. Node errors and OOM propagate as typed `ComfyError` subclasses;
-    OOM is `ComfyOutOfMemoryError` (use `run_workflow_with_fallback`).
+    widget. `extra_known_models` names filenames this call's loader nodes may
+    reference that are legitimately NOT in the static offline-bundle manifest
+    -- e.g. a user-selected Custom-Subject LoRA (Task 2.8) whose presence the
+    caller already verified on disk -- so mock-mode strict validation doesn't
+    reject a dynamic-but-real filename (see `known_model_files`). Node errors
+    and OOM propagate as typed `ComfyError` subclasses; OOM is
+    `ComfyOutOfMemoryError` (use `run_workflow_with_fallback`).
     """
     active_client = client if client is not None else get_client()
 
@@ -1909,7 +1925,7 @@ def run_workflow(
                 uploaded = upload_image(local_path, client=active_client)
                 params = _append_injection(params, selector, {"image": uploaded.name})
         wf = inject_params(wf, params)
-        validate_workflow(wf, strict_models=strict_models)
+        validate_workflow(wf, strict_models=strict_models, extra_known_models=extra_known_models)
         save_target = Path(save_dir) if save_dir is not None else _default_results_dir()
         log.info("running ComfyUI workflow '%s' (%d node(s), client=%s)",
                  name, len(wf), type(active_client).__name__)
