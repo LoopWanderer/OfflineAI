@@ -133,6 +133,11 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-121 | 2.9 | The age slider (0-17) actually conditions the apparent age of the guessed child on a real render (the sandbox proves the age -> prompt-phrase mapping, e.g. 6 -> "a 6-year-old young child"; only the real model shows the age steering the image) | In real mode, generate the SAME two parents at age ~2, ~8, and ~15 | The three renders show visibly different apparent ages (toddler vs young child vs teenager) tracking the slider, while both parents' blended likeness persists | ⬜ pending |
 | DV-122 | 2.9 | **Peak VRAM < 16GB** for the child-face blend: the Q5_K_S base (~8.3GB) + the PuLID stack (PuLID-Flux + EVA-CLIP + InsightFace AntelopeV2) stays within budget, and the Q5_K_S -> Q4_K_M OOM fallback fires cleanly if it doesn't (the sandbox logs the ~13.5GB ESTIMATE + exercises the forced fallback; real gigabytes need the card) | Watch `nvidia-smi -l 1` while a child-face render runs in real mode; if it OOMs, confirm the log shows the `Q5_K_S OOM -- retrying on Q4_K_M` downgrade and the retry completing | Peak VRAM < 16GB throughout (base + PuLID stack); no unrecovered CUDA OOM -- either the Q5_K_S run fits, or the documented Q4_K_M fallback catches it and completes; `loaded_models` shows only `image_control` | ⬜ pending |
 | DV-123 | 2.9 | The blind-authored `faceswap.json` + `childface.json` nodes load + run on the real ComfyUI build (reconciliation, §5): ReActor's `ReActorFaceSwap` (`swap_model`/`facedetection`/`face_restore_model` widgets) and the PuLID-Flux node set (`PulidFluxModelLoader` `pulid_file`, `PulidFluxEvaClipLoader`, `PulidFluxInsightFaceLoader` `provider`, `ApplyPulidFlux` `weight`/`start_at`/`end_at`) resolve against the installed custom nodes, with InsightFace AntelopeV2 + EVA-CLIP present in their model dirs | In real mode run one face swap and one child-face; if a node/class/widget name or a model path mismatches the installed ComfyUI-ReActor / ComfyUI-PuLID-Flux, reconcile the JSON + `docs/COMFYUI_CUSTOM_NODES.md` and re-run | Both recipes submit with no `node_errors`; the ReActor swap + the two-parent PuLID blend execute end to end; any class/widget/filename drift from the blind-authored values is corrected and noted here | ⬜ pending |
+| DV-124 | 2.10 | **Done-when headline:** `scripts\verify_phase2.py` passes all 21 checks in REAL mode on the production machine with the network physically disconnected -- the single-command Phase-2 acceptance gate (mirrors DV-036 for Phase 0, DV-067 for Phase 1) | `set OFFLINE_AI_EXECUTION_MODE=real` (ComfyUI + the Flux fp8/GGUF weights installed per Phase 8), network cable out, then `python scripts\verify_phase2.py` | Prints `PHASE 2 OFFLINE VERIFY: PASS (21/21 checks passed)` and exits 0; every P2-03..P2-17 mode row shows the §4.2b-prescribed Model-Manager key(s) and base, now with REAL rendered images instead of Pillow placeholders | ⬜ pending |
+| DV-125 | 2.10 | The network is physically disconnected for the ENTIRE Phase-2 walkthrough (mirrors DV-037 for Phase 0, DV-068 for Phase 1) -- every one of the fourteen Flux/ComfyUI modes plus Custom-Subject inference must complete with zero outbound network access | Pull the Ethernet cable / disable Wi-Fi before `scripts\verify_phase2.py` and before working through `docs\VERIFY_PHASE2.md` §2-§10 by hand; watch for any DNS/connection attempt in a packet monitor if available | Every mode completes; no outbound connection attempt is observed; `HF_HUB_OFFLINE=1` / `TRANSFORMERS_OFFLINE=1` hold throughout (P2-01) | ⬜ pending |
+| DV-126 | 2.10 | **The committed VRAM table** (`docs\VERIFY_PHASE2.md` §11): real per-mode peak VRAM (nvidia-smi), for all fifteen rows, replacing the sandbox `MODEL_TABLE` estimates -- the task's own "Done when": "the VRAM table is committed into the doc" | Watch `nvidia-smi -l 1` (or the dashboard VRAM bar) while running each of the fifteen modes once (T2I, img2img, reference, inpaint, outpaint, bg removal, bg replace, upscale, face restore, sketch, style transfer [incl. the sequential-pass case], try-on, subject infer, face swap, child-face); record each mode's peak | Every mode's REAL peak VRAM < 16GB and reasonably close to its logged/estimated figure (`est_vram_gb` / `est_peak_vram_gb` in the job's `meta`); the "Real peak VRAM (Phase 8)" column in `docs\VERIFY_PHASE2.md` §11 is filled in for all fifteen rows and committed | ⬜ pending |
+| DV-127 | 2.10 | Every remaining hand-eyeball item in `docs\VERIFY_PHASE2.md`'s manual checklist (§2-§10) -- mode-switcher lazy-load, mask-brush painting, the sequential-pass style transfer, the try-on before/after, the child-face "For fun -- not a prediction." disclaimer, base-independent VRAM dips -- ticked on the production machine | Work through `docs\VERIFY_PHASE2.md` §2-§10 in the UI with the network out, ticking each box as observed | All boxes ticked; any mismatch between what the UI shows and what P2-03..P2-20 asserted is investigated and fixed before tagging `phase-2-complete` | ⬜ pending |
+| DV-128 | 2.10 | Image Studio -> Text Hub product switch (Task 2.10's own checklist item) re-confirmed with BOTH REAL engines resident -- not just the Model-Manager's bookkeeping (already proven generically by DV-004 in Phase 0, before Image Studio/the real VLM both existed with real weights) | In real mode: run a Generate T2I (loads the real ~11GB fp8 checkpoint into ComfyUI), then send a Text Hub chat message; watch `nvidia-smi` and the server log side by side | The log shows `image_studio` (ComfyUI) unloaded -- ComfyUI's free-memory API called, VRAM drops -- BEFORE `llama-server` starts for the VLM; the meter never shows both the ~11GB Flux checkpoint and the ~6GB VLM resident at once | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -1896,3 +1901,66 @@ one command per case — a plain T2I render, a store-LoRA render, the same
 prompt/seed at three strengths, the upload-then-infer round trip, and the
 unknown-`lora_id` 404 — printing the resolved recipe (with/without the LoRA
 node), the injected `strength_model`, and peak VRAM per run.
+
+## Task 2.10 — Phase 2 offline verification
+
+Rows **DV-124…DV-128**. The phase-closing gate (`02_DEVELOPMENT_PLAN.md`
+"Phase 2 → Offline verify" + "Definition of Done";
+`dev_phases/PHASE_2_IMAGE_STUDIO_CORE.md` Task 2.10): `docs/VERIFY_PHASE2.md`
+(the human checklist) + `scripts/verify_phase2.py` (its 21-check automated
+half) confirm, with the network disconnected, that every one of the fourteen
+Flux/ComfyUI modes plus Custom-Subject inference runs one job successfully;
+each mode's fp8-vs-Q5_K_S/base-independent selection matches
+`01_PROJECT_DESIGN.md` §4.2b's per-task model map EXACTLY (checked three
+ways per mode: the Model Manager's `loaded_models`, the job's own
+`meta["base"]`/`meta["base_independent"]`, and the literal
+`offline_ai.image_studio`/`offline_ai.model_manager` log line a Phase-8
+operator would read — the task's own "(assert from logs)" wording); the four
+base-independent tools (upscale, face restore, background removal, face
+swap) never pull in a Flux checkpoint; switching Image Studio → Text Hub
+unloads the image models before the VLM loads (a cross-PRODUCT
+one-product-at-a-time swap, not just a swap between Image Studio's own
+sub-modes); Release VRAM returns to baseline; and leaving Image Studio wipes
+both an in-flight job's uploaded image/mask AND its rendered result. Per the
+task's own instruction, Custom Subject **training** (Task 2.7) is
+deliberately NOT one of the runnable modes here — it is "verified separately
+by its own overnight run log" (rows DV-103…DV-110); P2-17 instead proves
+Custom Subject *inference*'s real LoRA-loader-node path by uploading a tiny
+external `.safetensors` (the same Task-2.8 "upload a LoRA and generate"
+mechanism a real trained/downloaded LoRA would use), never touching the
+FluxGym subprocess. The task's "the VRAM table is committed into the doc"
+requirement is met by `docs/VERIFY_PHASE2.md` §11: all fifteen
+Flux/ComfyUI-mode rows with their Model-Manager key(s), §4.2b format, and
+sandbox-estimated peak VRAM (from `config.MODEL_TABLE`, summed exactly as
+the Model Manager does), with a "Real peak VRAM (Phase 8)" column left for
+DV-126 to fill in.
+
+**Verified in the sandbox (mock):** all 21 checks green
+(`scripts/verify_phase2.py`) — every mode's job completes with a decodable
+placeholder image; the Model Manager's `loaded_models` matches §4.2b for
+every mode (never stacking two bases, verified by leaving the product
+between modes); the four base-independent tools' footprint stays ≤2GB
+(never showing the ~11-14.5GB a Flux base would); the log-capture handler
+confirms the literal log line each mode's real ComfyUI console would print;
+the Image-Studio → Text-Hub product switch shows the Model Manager's own
+`"one-product-at-a-time: 'text_hub' is switching in -- unloading
+'image_studio' ... first"` line; Release VRAM and the session-wipe
+uploads/results check both pass against the real `SessionStore`/
+`ModelManager` code paths; and the whole run's peak sandbox-estimated VRAM
+(14.50GB, the fp8 base) stays under the 16GB budget.
+`tests/test_verify_phase2.py` runs the script as a subprocess (mirroring
+`tests/test_verify_phase1.py`, since the script redirects
+`OFFLINE_AI_IMAGE_STUDIO_LORAS_DIR` via `os.environ.setdefault(...)` before
+importing `backend.config` and must not leak that redirect into the shared
+pytest process) and also asserts it never writes into the real
+`backend/products/image_studio/loras/` store.
+
+**Deferred to Phase 8 (the GPU):** DV-124 the **done-when headline** — all
+21 checks green in real mode with the network out; DV-125 the network
+physically disconnected for the whole walkthrough; DV-126 the committed
+VRAM table's real-GB column filled in from `nvidia-smi` for all fifteen
+modes; DV-127 every hand-eyeball item in `docs/VERIFY_PHASE2.md` §2-§10;
+DV-128 the Image-Studio → Text-Hub switch re-confirmed with BOTH real Flux
+(ComfyUI) and real llama.cpp genuinely resident. Training's own gate
+(DV-103…DV-110) is walked separately, per the task's own instruction, not as
+part of this script.
