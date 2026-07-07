@@ -67,8 +67,9 @@ def test_component_mode_dict_matches_sandbox_workflow_spec():
     # two optional Knowledge-Base visual packs added in Task 0.13 (siglip,
     # colqwen), plus the Try-On mask/densepose prep added in Task 2.6
     # (tryon_mask), plus the FluxGym LoRA trainer added in Task 2.7 (fluxgym),
-    # plus the Virtual Staging structure extractor added in Task 3.1 (structure)
-    # -- each its own engine wrapper keying off component_mode().
+    # plus the Virtual Staging structure extractor added in Task 3.1 (structure),
+    # plus the rPPG face-ROI extractor added in Task 4.2 (rppg) -- each its own
+    # engine wrapper keying off component_mode().
     expected_keys = {
         "vlm", "comfy", "whisper", "tts",
         "rvc", "music", "triposr", "embeddings",
@@ -76,6 +77,7 @@ def test_component_mode_dict_matches_sandbox_workflow_spec():
         "tryon_mask",
         "fluxgym",
         "structure",
+        "rppg",
     }
     assert set(config.COMPONENT_MODE.keys()) == expected_keys
     assert all(v == "mock" for v in config.COMPONENT_MODE.values())

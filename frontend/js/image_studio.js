@@ -172,6 +172,10 @@
     reconstruct3d(payload) {
       return postJSON("/api/image_studio/image_3d/reconstruct", payload);
     },
+    /** POST /api/image_studio/rppg/estimate -> a JOB carrying BPM + waveform (Task 4.2). */
+    rppgEstimate(payload) {
+      return postJSON("/api/image_studio/rppg/estimate", payload);
+    },
     getJob(jobId) {
       return requestJSON(`/api/image_studio/job/${encodeURIComponent(jobId)}`);
     },
@@ -358,7 +362,10 @@
   }
 
   function wireAllUploadSlots() {
-    document.querySelectorAll(".studio-dropzone").forEach(wireUploadSlot);
+    // Only wire dropzones that declare a `data-upload-slot` -- the generic slot
+    // handler keys off `dataset.uploadSlot` and is image-only, so a mode with a
+    // bespoke dropzone (e.g. rPPG's video upload) manages its own input.
+    document.querySelectorAll(".studio-dropzone[data-upload-slot]").forEach(wireUploadSlot);
   }
 
   function slotImages(slotId) {
@@ -2956,6 +2963,305 @@
   }
 
   // -------------------------------------------------------------------------
+  // rPPG -- heart rate from a short face clip (Task 4.2). Record via the webcam
+  // (getUserMedia + MediaRecorder, dependency-free) OR upload a clip; POST it as
+  // a base64 data URL; the backend runs MediaPipe ROI + POS on the CPU and
+  // returns a BPM (or an honest "unreliable" result) + a server-rendered
+  // waveform PNG. Wellness/novelty, NOT medical -- the notices live in the HTML.
+  // -------------------------------------------------------------------------
+
+  function wireRppg() {
+    const form = document.getElementById("view-rppg");
+    if (!form) {
+      return;
+    }
+    const tabRecord = document.getElementById("rppg-tab-record");
+    const tabUpload = document.getElementById("rppg-tab-upload");
+    const recordPanel = document.getElementById("rppg-record-panel");
+    const uploadPanel = document.getElementById("rppg-upload-panel");
+    const cameraBtn = document.getElementById("rppg-camera-btn");
+    const recordBtn = document.getElementById("rppg-record-btn");
+    const liveVideo = document.getElementById("rppg-video");
+    const countdown = document.getElementById("rppg-countdown");
+    const cameraError = document.getElementById("rppg-camera-error");
+    const dropzone = document.getElementById("rppg-dropzone");
+    const fileInput = document.getElementById("rppg-file");
+    const preview = document.getElementById("rppg-clip-preview");
+    const clipVideo = document.getElementById("rppg-clip-video");
+    const clipLabel = document.getElementById("rppg-clip-label");
+    const submit = document.getElementById("rppg-submit");
+    const errorEl = document.getElementById("rppg-error");
+    const resultBox = document.getElementById("rppg-result");
+    const bpmBox = document.getElementById("rppg-bpm-box");
+    const bpmValue = document.getElementById("rppg-bpm-value");
+    const unreliableEl = document.getElementById("rppg-unreliable");
+    const waveFig = document.getElementById("rppg-wave-fig");
+    const waveImg = document.getElementById("rppg-wave-img");
+    const qualityEl = document.getElementById("rppg-quality");
+    const resultNotice = document.getElementById("rppg-result-notice");
+    const emptyEl = document.getElementById("rppg-empty");
+
+    // Recommended capture length (seconds) -- matches the backend's target.
+    const RECORD_SECONDS = 25;
+
+    let stream = null; // live MediaStream while the camera is on
+    let recorder = null; // active MediaRecorder
+    let pendingClip = null; // the staged clip data URL (recorded or uploaded)
+
+    function setSubmitEnabled() {
+      submit.disabled = !pendingClip;
+    }
+
+    function stopStream() {
+      if (recorder && recorder.state !== "inactive") {
+        try {
+          recorder.stop();
+        } catch (err) {
+          /* already stopped */
+        }
+      }
+      if (stream) {
+        stream.getTracks().forEach((track) => track.stop());
+        stream = null;
+      }
+      if (liveVideo) {
+        liveVideo.srcObject = null;
+      }
+    }
+
+    function showClip(dataUrl, label) {
+      pendingClip = dataUrl;
+      if (clipVideo) {
+        clipVideo.src = dataUrl;
+      }
+      if (clipLabel) {
+        clipLabel.textContent = label || "Clip ready.";
+      }
+      preview.hidden = false;
+      setSubmitEnabled();
+    }
+
+    // -- Tab switching: Record vs Upload -------------------------------------
+    function selectTab(which) {
+      const recording = which === "record";
+      tabRecord.classList.toggle("is-active", recording);
+      tabUpload.classList.toggle("is-active", !recording);
+      tabRecord.setAttribute("aria-pressed", String(recording));
+      tabUpload.setAttribute("aria-pressed", String(!recording));
+      recordPanel.hidden = !recording;
+      uploadPanel.hidden = recording;
+      if (!recording) {
+        stopStream();
+      }
+    }
+    tabRecord.addEventListener("click", () => selectTab("record"));
+    tabUpload.addEventListener("click", () => selectTab("upload"));
+
+    // -- Webcam capture (getUserMedia + MediaRecorder) -----------------------
+    cameraBtn.addEventListener("click", async () => {
+      cameraError.hidden = true;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        cameraError.textContent = "This browser does not support webcam capture — use Upload instead.";
+        cameraError.hidden = false;
+        return;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
+          audio: false,
+        });
+        liveVideo.srcObject = stream;
+        await liveVideo.play();
+        recordBtn.disabled = false;
+        cameraBtn.textContent = "Camera on";
+      } catch (err) {
+        cameraError.textContent = "Could not access the camera: " + (err.message || err.name);
+        cameraError.hidden = false;
+      }
+    });
+
+    recordBtn.addEventListener("click", () => {
+      if (!stream) {
+        return;
+      }
+      if (!window.MediaRecorder) {
+        cameraError.textContent = "This browser cannot record — use Upload instead.";
+        cameraError.hidden = false;
+        return;
+      }
+      const chunks = [];
+      // Prefer webm; fall back to the browser default if unsupported.
+      let options = {};
+      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported("video/webm")) {
+        options = { mimeType: "video/webm" };
+      }
+      try {
+        recorder = new MediaRecorder(stream, options);
+      } catch (err) {
+        recorder = new MediaRecorder(stream);
+      }
+      recorder.addEventListener("dataavailable", (event) => {
+        if (event.data && event.data.size > 0) {
+          chunks.push(event.data);
+        }
+      });
+      recorder.addEventListener("stop", () => {
+        const blob = new Blob(chunks, { type: recorder.mimeType || "video/webm" });
+        const reader = new FileReader();
+        reader.onload = () => showClip(reader.result, `Recorded ${RECORD_SECONDS}s clip ready.`);
+        reader.readAsDataURL(blob);
+        recordBtn.disabled = false;
+        recordBtn.textContent = `Record ${RECORD_SECONDS}s`;
+        countdown.hidden = true;
+      });
+
+      recorder.start();
+      recordBtn.disabled = true;
+      let remaining = RECORD_SECONDS;
+      countdown.hidden = false;
+      countdown.textContent = "● " + remaining + "s";
+      const timer = setInterval(() => {
+        remaining -= 1;
+        countdown.textContent = "● " + remaining + "s";
+        if (remaining <= 0) {
+          clearInterval(timer);
+          if (recorder && recorder.state !== "inactive") {
+            recorder.stop();
+          }
+        }
+      }, 1000);
+    });
+
+    // -- File upload path ----------------------------------------------------
+    if (dropzone && fileInput) {
+      dropzone.addEventListener("click", () => fileInput.click());
+      dropzone.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          fileInput.click();
+        }
+      });
+      fileInput.addEventListener("change", () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) {
+          return;
+        }
+        // Accept by MIME when the browser provides it; otherwise fall back to the
+        // file extension (some OSes report an empty type for video files).
+        const extMime = {
+          mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime",
+          avi: "video/x-msvideo", mkv: "video/x-matroska", ogv: "video/ogg",
+          m4v: "video/mp4", mpeg: "video/mpeg", mpg: "video/mpeg",
+        };
+        const ext = (file.name.split(".").pop() || "").toLowerCase();
+        const looksVideo = file.type.startsWith("video/") || extMime[ext];
+        if (!looksVideo) {
+          errorEl.textContent = "Please choose a video clip.";
+          errorEl.hidden = false;
+          return;
+        }
+        errorEl.hidden = true;
+        const reader = new FileReader();
+        reader.onload = () => {
+          let dataUrl = reader.result;
+          // Patch a missing/non-video MIME onto the data URL so the backend
+          // (which requires video/*) accepts an extension-only upload.
+          if (!/^data:video\//.test(dataUrl)) {
+            const mime = extMime[ext] || "video/mp4";
+            const comma = dataUrl.indexOf(",");
+            if (comma !== -1) {
+              dataUrl = "data:" + mime + ";base64," + dataUrl.slice(comma + 1);
+            }
+          }
+          showClip(dataUrl, `${file.name} ready.`);
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    // -- Submit --------------------------------------------------------------
+    function renderResult(job) {
+      const meta = job.meta || {};
+      const result = meta.result || {};
+      const reliable = !!result.reliable;
+      const poster = (job.images || [])[0] || null;
+
+      resultBox.hidden = false;
+      resultNotice.hidden = false;
+      emptyEl.hidden = true;
+
+      bpmBox.classList.toggle("is-unreliable", !reliable);
+      if (reliable && result.bpm != null) {
+        bpmValue.textContent = Math.round(result.bpm);
+        unreliableEl.hidden = true;
+      } else {
+        bpmValue.textContent = "—";
+        unreliableEl.textContent = result.reason || meta.reason ||
+          "Unreliable reading — retry with steady lighting and stillness.";
+        unreliableEl.hidden = false;
+      }
+
+      if (poster) {
+        waveImg.src = poster.data_url;
+        waveFig.hidden = false;
+      } else {
+        waveFig.hidden = true;
+      }
+
+      // A compact quality line (motion / lighting / SNR) for transparency.
+      const q = (result.quality && result.quality.summary) || {};
+      const bits = [];
+      if (q.mean_motion != null) bits.push(`motion ${q.mean_motion.toFixed(3)}`);
+      if (q.mean_brightness != null) bits.push(`brightness ${Math.round(q.mean_brightness)}`);
+      if (result.snr_db != null) bits.push(`SNR ${result.snr_db.toFixed(1)} dB`);
+      if (q.duration_s != null) bits.push(`${q.duration_s.toFixed(1)}s @ ${Math.round(q.fps || 0)}fps`);
+      qualityEl.textContent = bits.join(" · ");
+    }
+
+    submit.addEventListener("click", async () => {
+      if (!pendingClip) {
+        return;
+      }
+      errorEl.hidden = true;
+      submit.disabled = true;
+      stopStream();
+      showJobError("rppg", null);
+      resultBox.hidden = true;
+      try {
+        const job = await imageStudioApi.rppgEstimate({ clip: pendingClip });
+        pollJob(
+          "rppg",
+          job.id,
+          { progressId: "rppg-progress", phaseId: "rppg-phase", fillId: "rppg-progress-fill" },
+          (finished) => {
+            renderResult(finished);
+            submit.disabled = false;
+          },
+          (message) => {
+            showJobError("rppg", message);
+            submit.disabled = false;
+          }
+        );
+      } catch (err) {
+        errorEl.textContent = err.message;
+        errorEl.hidden = false;
+        submit.disabled = false;
+      }
+    });
+
+    // Privacy: release the camera when leaving the rPPG mode or the page (the
+    // whole product is ephemeral -- nothing should keep the webcam live).
+    document.querySelectorAll(".studio-mode").forEach((button) => {
+      if (button.dataset.mode !== "rppg") {
+        button.addEventListener("click", stopStream);
+      }
+    });
+    window.addEventListener("pagehide", stopStream);
+
+    setSubmitEnabled();
+  }
+
+  // -------------------------------------------------------------------------
   // Init
   // -------------------------------------------------------------------------
 
@@ -2974,6 +3280,7 @@
     wireFaceSwap();
     wireStaging();
     wireImage3d();
+    wireRppg();
   }
 
   if (document.readyState === "loading") {

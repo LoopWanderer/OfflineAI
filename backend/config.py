@@ -344,6 +344,18 @@ COMPONENT_MODE: dict[str, str] = {
     "rvc": "mock",
     "music": "mock",
     "triposr": "mock",
+    # rPPG face-ROI extraction (Task 4.2, backend/products/image_studio/rppg/
+    # roi.py). The ONE engine touchpoint in the rPPG mode: the REAL path runs
+    # MediaPipe FaceMesh landmarks to trace the forehead/cheek ROI per frame; the
+    # MOCK path uses a fixed geometric forehead/cheek box (no MediaPipe) that
+    # still reads REAL pixels from the decoded clip, so the whole pipeline --
+    # video decode -> ROI RGB trace + motion/lighting quality metrics -> the POS
+    # algorithm -> BPM + waveform + the matplotlib plot -- runs end to end in the
+    # sandbox. POS itself is deterministic signal processing (pure numpy/scipy),
+    # NOT a model, so it runs REAL in mock mode too; only the landmark ROI is
+    # mocked. CPU-only either way -- zero VRAM. Flipped to 'real' in Phase 8 once
+    # MediaPipe is installed (docs/DEFERRED_VERIFICATION.md).
+    "rppg": "mock",
     "embeddings": "mock",
     # Optional Knowledge-Base visual packs (Task 0.13, both feature-flagged
     # OFF by default -- see section 1c). SigLIP-2 gives images a visual
@@ -3335,6 +3347,160 @@ IMAGE_STUDIO_3D_THREEJS_BUNDLE_DIR: Path = FRONTEND_JS_DIR / "vendor" / "three"
 
 
 # ---------------------------------------------------------------------------
+# 15h. rPPG heart-rate mode (Task 4.2)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §4.2 "rPPG (rPPG-Toolbox, POS) -- estimate heart rate
+# from a short face clip; wellness/novelty, not medical" + the risk row "rPPG
+# accuracy -- light/motion-sensitive; not medical; wellness/novelty only; say
+# so". Consumed by backend/products/image_studio/rppg/{roi.py, estimate.py,
+# service.py}. The pipeline is: a 20-30s face clip (recorded in the browser via
+# getUserMedia / MediaRecorder and uploaded, OR a plain file upload) -> decode
+# frames (opencv) -> per-frame forehead/cheek ROI mean RGB + motion/lighting
+# quality metrics (MediaPipe FaceMesh landmarks in real mode; a fixed geometric
+# box in mock mode -- roi.py) -> the POS algorithm (Wang et al. 2017, faithful
+# vendored rPPG-Toolbox implementation, pure numpy/scipy -- estimate.py) ->
+# a bandpass-filtered pulse waveform + estimated BPM, GATED by signal-quality
+# checks so a too-dark / too-shaky clip yields an honest "unreliable" result
+# instead of a bogus number -> a matplotlib waveform PNG (server-side, so the
+# frontend stays dependency-free).
+#
+# rPPG is CPU-ONLY (MODEL_TABLE key `rppg`, engine `inprocess`, vram_gb=0.0):
+# roi.py registers a loader/unloader pair with the Model Manager exactly like
+# TripoSR, but at 0GB -- so acquiring it keeps the VRAM meter FLAT (the Task-4.2
+# "No GPU load ... zero VRAM use"). Every constant is env-overridable so Phase-8
+# tuning never edits code.
+
+# The Model-Manager MODEL_TABLE key + idle-policy feature name. Service-style
+# (like every other Image Studio mode): submitting a clip lazy-loads the ROI
+# extractor (MediaPipe in real mode; a no-op in mock) and keeps it warm for
+# repeat estimates until the user leaves Image Studio / the ~5-min idle window
+# expires. vram_gb is 0.0 in MODEL_TABLE, so this never moves the meter.
+RPPG_KEY: str = "rppg"
+RPPG_FEATURE: str = "rppg"
+
+# Max upload size for the face clip. Clips are larger than images (a 20-30s
+# webm/mp4 is a few MB, but a high-bitrate phone capture can be tens of MB), so
+# this is generous but bounded so a huge upload can't exhaust memory.
+RPPG_MAX_UPLOAD_MB: int = int(os.environ.get("OFFLINE_AI_RPPG_MAX_UPLOAD_MB", 128))
+
+# The recommended capture length surfaced in the UI (§4.2 "a short face clip",
+# the task's "20-30s clip"). Guidance only -- shorter clips still run if they
+# clear RPPG_MIN_DURATION_S.
+RPPG_TARGET_DURATION_S: float = float(
+    os.environ.get("OFFLINE_AI_RPPG_TARGET_DURATION_S", 25.0)
+)
+# Below this, a clip is too short to estimate a rate from -> unreliable.
+RPPG_MIN_DURATION_S: float = float(
+    os.environ.get("OFFLINE_AI_RPPG_MIN_DURATION_S", 6.0)
+)
+# Analyse at most this many seconds (trims a very long upload so POS stays fast
+# and bounded); the leading window of the clip is used when it is longer.
+RPPG_MAX_ANALYSIS_SECONDS: float = float(
+    os.environ.get("OFFLINE_AI_RPPG_MAX_ANALYSIS_SECONDS", 40.0)
+)
+# Below this decoded frame rate the sampling is too coarse for a plausible pulse
+# estimate -> unreliable.
+RPPG_MIN_FPS: float = float(os.environ.get("OFFLINE_AI_RPPG_MIN_FPS", 10.0))
+
+# The plausible human-pulse band the POS waveform is bandpassed to and the BPM
+# peak is searched in (45-180 BPM == 0.75-3.0 Hz -- the rPPG-Toolbox POS band).
+RPPG_MIN_BPM: float = float(os.environ.get("OFFLINE_AI_RPPG_MIN_BPM", 45.0))
+RPPG_MAX_BPM: float = float(os.environ.get("OFFLINE_AI_RPPG_MAX_BPM", 180.0))
+
+# POS temporal-normalisation window (Wang et al. 2017 use 1.6s) and the
+# smoothness-priors detrend strength (Tarvainen 2002; rPPG-Toolbox default 100).
+RPPG_POS_WINDOW_S: float = float(os.environ.get("OFFLINE_AI_RPPG_POS_WINDOW_S", 1.6))
+RPPG_DETREND_LAMBDA: float = float(os.environ.get("OFFLINE_AI_RPPG_DETREND_LAMBDA", 100.0))
+
+# --- Signal-quality gates (the "unreliable instead of a bogus number" logic) --
+# A clip must clear ALL of these to yield a BPM; otherwise the mode returns the
+# honest "unreliable -- retry with steady lighting and stillness" result. The
+# thresholds are deliberately env-overridable so Phase-8 field testing can tune
+# them against real webcam captures without editing code.
+#
+#  * face coverage: fraction of frames in which a face ROI was located. A clip
+#    where the face leaves the frame / is never found is not analysable.
+#  * motion: mean inter-frame ROI change (0..1; a genuine, engine-agnostic
+#    motion proxy -- high when the head/camera moves, low when still). This is
+#    the primary discriminator for the "deliberately moving" bad clip.
+#  * brightness: ROI mean luminance must sit inside a usable band (too dark ->
+#    no signal; too bright -> clipped) ...
+#  * clip fraction: ... and not too many ROI pixels may be blown-out / crushed.
+#  * SNR: after POS+bandpass, the pulse peak must stand far enough above the
+#    in-band noise floor (dB) to be a real periodicity rather than noise.
+RPPG_MIN_FACE_COVERAGE: float = float(
+    os.environ.get("OFFLINE_AI_RPPG_MIN_FACE_COVERAGE", 0.7)
+)
+RPPG_MAX_MOTION: float = float(os.environ.get("OFFLINE_AI_RPPG_MAX_MOTION", 0.12))
+RPPG_MIN_BRIGHTNESS: float = float(os.environ.get("OFFLINE_AI_RPPG_MIN_BRIGHTNESS", 40.0))
+RPPG_MAX_BRIGHTNESS: float = float(os.environ.get("OFFLINE_AI_RPPG_MAX_BRIGHTNESS", 245.0))
+RPPG_MAX_CLIP_FRAC: float = float(os.environ.get("OFFLINE_AI_RPPG_MAX_CLIP_FRAC", 0.35))
+RPPG_MIN_SNR_DB: float = float(os.environ.get("OFFLINE_AI_RPPG_MIN_SNR_DB", 6.0))
+
+# Frames are downscaled so the long edge is at most this before ROI averaging
+# (rPPG needs a colour trace, not detail -- this keeps a 1080p clip cheap).
+RPPG_MAX_FRAME_LONG_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_RPPG_MAX_FRAME_LONG_EDGE", 320)
+)
+
+# --- Mock ROI box (sandbox / component_mode('rppg') == 'mock') ----------------
+# The geometric forehead/cheek ROI the mock extractor averages, as (x0, y0, x1,
+# y1) fractions of the frame -- an upper-central band over where a head-on face's
+# forehead/upper-cheeks sit. No MediaPipe; it still reads REAL pixels, so POS
+# runs on a real colour trace. Real landmark ROIs replace this in Phase 8.
+RPPG_MOCK_ROI_BOX: tuple = (0.30, 0.12, 0.70, 0.42)
+
+# --- Real MediaPipe FaceMesh ROI (blind-authored; Phase-8 reconciled) --------
+# FaceMesh 468-landmark indices bounding the forehead and both cheeks -- the
+# skin regions with the strongest, least-occluded pulse signal (rPPG-Toolbox and
+# the rPPG literature use forehead + cheeks). Used only by RealFaceROI; the mesh
+# runs on CPU. Reconciled against the live mesh in Phase 8.
+RPPG_FOREHEAD_LANDMARKS: tuple = (10, 67, 69, 104, 108, 151, 337, 299, 333, 297, 338)
+RPPG_LEFT_CHEEK_LANDMARKS: tuple = (50, 101, 118, 117, 123, 147, 187, 205, 36)
+RPPG_RIGHT_CHEEK_LANDMARKS: tuple = (280, 330, 347, 346, 352, 376, 411, 425, 266)
+# MediaPipe FaceMesh detection/tracking confidence for the real extractor.
+RPPG_FACE_MIN_DETECTION_CONFIDENCE: float = float(
+    os.environ.get("OFFLINE_AI_RPPG_FACE_MIN_DETECTION_CONFIDENCE", 0.5)
+)
+
+# --- Server-side waveform plot (matplotlib -> PNG; frontend stays dep-free) ---
+RPPG_PLOT_WIDTH_PX: int = int(os.environ.get("OFFLINE_AI_RPPG_PLOT_WIDTH_PX", 900))
+RPPG_PLOT_HEIGHT_PX: int = int(os.environ.get("OFFLINE_AI_RPPG_PLOT_HEIGHT_PX", 320))
+RPPG_PLOT_DPI: int = int(os.environ.get("OFFLINE_AI_RPPG_PLOT_DPI", 100))
+# Seconds of the pulse waveform to draw (a window is easier to read than 30s).
+RPPG_PLOT_WINDOW_S: float = float(os.environ.get("OFFLINE_AI_RPPG_PLOT_WINDOW_S", 8.0))
+
+# --- The mandatory notices (§4.2; the risk row "say so") ----------------------
+# Single source of truth: the pane renders these verbatim AND they ride on every
+# job's meta, so the "wellness/novelty, NOT medical" framing and the
+# lighting/motion/skin-tone sensitivity caveat are inseparable from a result.
+RPPG_NOTICE_NOT_MEDICAL: str = os.environ.get(
+    "OFFLINE_AI_RPPG_NOTICE_NOT_MEDICAL",
+    "Wellness/novelty feature -- NOT a medical device. Do not use it for any "
+    "medical purpose or decision.",
+)
+RPPG_NOTICE_SENSITIVITY: str = os.environ.get(
+    "OFFLINE_AI_RPPG_NOTICE_SENSITIVITY",
+    "Accuracy is highly sensitive to lighting and motion, and is known to vary "
+    "across skin tones. Sit still under steady, even light and treat any reading "
+    "as a rough novelty estimate only.",
+)
+# The honest "no bogus number" outcome (a specific cause is prepended per gate).
+RPPG_UNRELIABLE_MESSAGE: str = os.environ.get(
+    "OFFLINE_AI_RPPG_UNRELIABLE_MESSAGE",
+    "Unreliable reading -- retry with steady lighting and stillness.",
+)
+
+# Optional artificial per-stage pause so a MOCK sandbox estimate visibly advances
+# its progress bar (real decode+POS on a 30s clip is naturally slower). 0 = no
+# pause (the pytest default keeps runs instant); the demo dials it up. Read
+# dynamically so a caller can override it.
+RPPG_MOCK_STAGE_DELAY_S: float = float(
+    os.environ.get("OFFLINE_AI_RPPG_MOCK_STAGE_DELAY_S", 0.0)
+)
+
+
+# ---------------------------------------------------------------------------
 # 12. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
@@ -3488,6 +3654,11 @@ def _print_summary() -> None:
           f"policy) via BiRefNet removal ('{IMAGE_STUDIO_3D_REMOVEBG_KEY}') -> mesh "
           f".glb/.obj -> local three.js {IMAGE_STUDIO_3D_THREEJS_REVISION} turntable "
           f"(no CDN, offline)")
+    print(f"[backend.config] rPPG heart-rate    = '{RPPG_KEY}' (POS on CPU, "
+          f"~{MODEL_TABLE['rppg'].vram_gb:.0f}GB -- zero VRAM; ROI mode: "
+          f"{component_mode('rppg')}); band {RPPG_MIN_BPM:.0f}-{RPPG_MAX_BPM:.0f} BPM, "
+          f"gates coverage>={RPPG_MIN_FACE_COVERAGE:.0%}/motion<={RPPG_MAX_MOTION}/"
+          f"SNR>={RPPG_MIN_SNR_DB}dB -> else \"unreliable\"; wellness/novelty, NOT medical")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 
