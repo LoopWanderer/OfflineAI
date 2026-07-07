@@ -110,6 +110,12 @@ def test_model_table_has_one_entry_per_job_in_the_rule_table():
         # too, base-independent -- extracting a room's control maps never pulls
         # the ~8GB Flux Q5_K_S control base into VRAM.
         "image_structure",
+        # Virtual Staging -- Place My Furniture (Task 3.3, §4.2b row "Place My
+        # Furniture (masked)"): FLUX.1-Fill-dev GGUF Q5_K_S -- the stacked
+        # (Fill inpaint + depth ControlNet + IP-Adapter) case the format rule
+        # exists for. A SEPARATE base from image_control (dev Q5_K_S) and
+        # image_inpaint (fp8 Fill).
+        "image_place",
         # Optional Knowledge-Base visual packs (Task 0.13, §8.3) -- both flagged
         # OFF by default; ColQwen needs a MODEL_TABLE entry so the Model Manager
         # can drive its VLM-unload load-swap.
@@ -121,7 +127,7 @@ def test_model_table_has_one_entry_per_job_in_the_rule_table():
         "lora_train",
     }
     assert set(config.MODEL_TABLE.keys()) == expected_keys
-    assert len(config.MODEL_TABLE) == 25
+    assert len(config.MODEL_TABLE) == 26
 
 
 def test_visual_pack_specs_are_optional_and_flagged_off_by_default():

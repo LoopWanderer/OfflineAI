@@ -144,6 +144,10 @@
     staging(mode, payload) {
       return postJSON(`/api/image_studio/staging/${encodeURIComponent(mode)}`, payload);
     },
+    /** POST /api/image_studio/staging/place_furniture -> a JOB (Task 3.3). */
+    placeFurniture(payload) {
+      return postJSON("/api/image_studio/staging/place_furniture", payload);
+    },
     getJob(jobId) {
       return requestJSON(`/api/image_studio/job/${encodeURIComponent(jobId)}`);
     },
@@ -1780,6 +1784,15 @@
     fill(styleSel, presets.styles || {}, presets.default_style);
     fill(document.getElementById("staging-room"), presets.rooms || {}, presets.default_room);
     fill(document.getElementById("staging-palette"), presets.palettes || {}, presets.default_palette);
+    // Place My Furniture (Task 3.3): the placement picker + the default object.
+    const placementSel = document.getElementById("place-placement");
+    if (placementSel) {
+      fill(placementSel, presets.placements || {}, presets.default_placement);
+    }
+    const objectInput = document.getElementById("place-object");
+    if (objectInput && presets.default_object && !objectInput.placeholder) {
+      objectInput.placeholder = "e.g. " + presets.default_object;
+    }
     const aspectsEl = document.getElementById("staging-aspects");
     if (aspectsEl) {
       aspectsEl.innerHTML = "";
@@ -1823,6 +1836,7 @@
       return;
     }
     const submit = document.getElementById("staging-submit");
+    const placeSubmit = document.getElementById("staging-place-submit");
     const previewBtn = document.getElementById("staging-preview-structure");
     const refineBtn = document.getElementById("staging-refine");
     const errorEl = document.getElementById("staging-error");
@@ -1843,6 +1857,61 @@
 
     function activeMode() {
       return (modePills && modePills.dataset.value) || "furnish";
+    }
+
+    // -- Place My Furniture (Task 3.3): the mask-brush canvas over the room
+    // photo. Reuses frontend/js/mask_brush.js (Task 2.4) exactly like Edit/Try-On.
+    const placeBrushSize = document.getElementById("place-brush-size");
+    const placeBrushSizeValue = document.getElementById("place-brush-size-value");
+    const placeMaskClear = document.getElementById("place-mask-clear");
+    const placeMaskHint = document.getElementById("place-mask-hint");
+    const placeMaskBrush =
+      global.OfflineAI && global.OfflineAI.createMaskBrush
+        ? global.OfflineAI.createMaskBrush({
+            stage: "place-mask-stage",
+            brushSize: Number(placeBrushSize && placeBrushSize.value) || 40,
+          })
+        : null;
+    if (placeBrushSize) {
+      placeBrushSize.addEventListener("input", () => {
+        if (placeBrushSizeValue) {
+          placeBrushSizeValue.textContent = placeBrushSize.value;
+        }
+        if (placeMaskBrush) {
+          placeMaskBrush.setBrushSize(Number(placeBrushSize.value));
+        }
+      });
+    }
+    if (placeMaskClear && placeMaskBrush) {
+      placeMaskClear.addEventListener("click", () => placeMaskBrush.clear());
+    }
+    // Keep the mask brush in sync with the shared room-photo upload slot.
+    function syncPlaceRoom() {
+      const room = slotImages("staging-image")[0] || null;
+      if (placeMaskBrush) {
+        placeMaskBrush.setImage(room);
+      }
+      if (placeMaskHint) {
+        placeMaskHint.hidden = !!room;
+      }
+    }
+    document.addEventListener("studio-slot-change", (event) => {
+      if (event.detail && event.detail.slotId === "staging-image") {
+        syncPlaceRoom();
+      }
+    });
+    // When the user switches TO the place pill, show the room in the brush.
+    if (modePills) {
+      modePills.addEventListener("studio-pill-change", (event) => {
+        if (event.detail && event.detail.value === "place") {
+          syncPlaceRoom();
+        }
+        // Relabel "Refine again" -> "Regenerate placement" in place mode.
+        if (refineBtn) {
+          refineBtn.textContent =
+            (event.detail && event.detail.value) === "place" ? "Regenerate placement" : "Refine again";
+        }
+      });
     }
 
     // Read the whole staging form into the request payload the endpoint takes.
@@ -1867,6 +1936,22 @@
       return payload;
     }
 
+    // The Place-My-Furniture payload (Task 3.3): the room photo, the brushed
+    // mask, the furniture image, and the object/placement. No seed pinned, so
+    // "Regenerate placement" gives a fresh variation each time.
+    function collectPlacePayload() {
+      const object = (document.getElementById("place-object") || {}).value || "";
+      const placementSel = document.getElementById("place-placement");
+      return {
+        image: slotImages("staging-image")[0],
+        mask: placeMaskBrush ? placeMaskBrush.exportMask() : null,
+        furniture: slotImages("place-furniture")[0],
+        object: object.trim() || undefined,
+        placement: placementSel ? placementSel.value : undefined,
+        line_preprocessor: document.getElementById("staging-line-preprocessor").value,
+      };
+    }
+
     // The staging job and the structure-preview job share the same pollJob key
     // ("staging" -- one progress bar), so starting one supersedes the other's
     // poll and its terminal callback never fires. Gate ALL three action buttons
@@ -1874,6 +1959,9 @@
     // pane -- no button can get stuck disabled by a superseded poll.
     function setBusy(busy) {
       submit.disabled = busy;
+      if (placeSubmit) {
+        placeSubmit.disabled = busy;
+      }
       if (refineBtn) {
         // Refine has nothing to repeat until the first stage; keep it disabled
         // while busy, and only enable it once there's a lastStaging to repeat.
@@ -1914,29 +2002,102 @@
         });
     }
 
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      errorEl.hidden = true;
+    // Submit a Place-My-Furniture job (Task 3.3), poll it, and render the
+    // before/after (original room vs the composited placement) + the refine
+    // controls on completion. Reuses the shared before/after + actions pane.
+    function runPlace(payload) {
+      setBusy(true);
+      showJobError("staging", null);
+      const before = payload.image;
+      imageStudioApi
+        .placeFurniture(payload)
+        .then((job) => {
+          pollJob(
+            "staging",
+            job.id,
+            { progressId: "staging-progress", phaseId: "staging-phase", fillId: "staging-progress-fill" },
+            (finished) => {
+              setBusy(false);
+              renderStaged(finished, before);
+            },
+            (message) => {
+              showJobError("staging", message);
+              setBusy(false);
+            }
+          );
+        })
+        .catch((err) => {
+          errorEl.textContent = err.message;
+          errorEl.hidden = false;
+          setBusy(false);
+        });
+    }
+
+    // Read the active mode's payload, validate the mode-specific required inputs,
+    // and dispatch to the right runner. Shared by Submit + Refine/Regenerate.
+    function startActive() {
+      const mode = activeMode();
+      if (mode === "place") {
+        const payload = collectPlacePayload();
+        if (!payload.image) {
+          errorEl.textContent = "Upload a room photo first.";
+          errorEl.hidden = false;
+          return false;
+        }
+        if (!payload.furniture) {
+          errorEl.textContent = "Upload the furniture piece to place.";
+          errorEl.hidden = false;
+          return false;
+        }
+        if (!payload.mask) {
+          errorEl.textContent = "Brush the region where the furniture should go.";
+          errorEl.hidden = false;
+          return false;
+        }
+        lastStaging = { mode: "place", payload: payload };
+        runPlace(payload);
+        return true;
+      }
       const payload = collectPayload();
       if (!payload.image) {
         errorEl.textContent = "Upload a photo first.";
         errorEl.hidden = false;
-        return;
+        return false;
       }
-      lastStaging = { mode: activeMode(), payload: payload };
-      runStaging(lastStaging.mode, payload);
+      lastStaging = { mode: mode, payload: payload };
+      runStaging(mode, payload);
+      return true;
+    }
+
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      errorEl.hidden = true;
+      startActive();
     });
 
-    // "Refine again" -- re-run the same mode + selections (a fresh seed, so a new
-    // variation) with NO reload: the control base stays resident and the
-    // structure maps are reused from cache.
+    // "Refine again" (furnish/restyle/exterior) / "Regenerate placement" (place)
+    // -- re-run the last submission (a fresh seed, so a new variation) with NO
+    // reload: the control base stays resident and the structure maps are reused
+    // from cache. For place, re-collecting picks up any mask edits ("adjust mask").
     if (refineBtn) {
       refineBtn.addEventListener("click", () => {
         if (!lastStaging) {
           return;
         }
         errorEl.hidden = true;
-        runStaging(lastStaging.mode, lastStaging.payload);
+        if (lastStaging.mode === "place") {
+          // Re-collect so an edited mask / object is picked up ("adjust mask").
+          const payload = collectPlacePayload();
+          if (!payload.image || !payload.furniture || !payload.mask) {
+            // Fall back to the last known-good place payload.
+            runPlace(lastStaging.payload);
+          } else {
+            lastStaging = { mode: "place", payload: payload };
+            runPlace(payload);
+          }
+        } else {
+          runStaging(lastStaging.mode, lastStaging.payload);
+        }
       });
     }
 
@@ -2012,11 +2173,20 @@
     const meta = job.meta || {};
     if (note) {
       const bits = [];
+      if (meta.place && meta.place.object) {
+        bits.push(`placed “${meta.place.object}”`);
+      }
       if (meta.base) {
         bits.push(`base ${meta.base}`);
       }
       if (meta.sequential_passes) {
-        bits.push("sequential ControlNet + IP-Adapter");
+        // Place uses depth ControlNet + IP-Adapter; furnish/restyle/exterior use
+        // the geometry ControlNet + IP-Adapter reference. Both are sequential.
+        bits.push(meta.place ? "sequential depth ControlNet + IP-Adapter"
+                             : "sequential ControlNet + IP-Adapter");
+      }
+      if (meta.place && meta.composited) {
+        bits.push("rest of the room untouched");
       }
       if (typeof meta.est_peak_vram_gb === "number") {
         bits.push(`~${meta.est_peak_vram_gb.toFixed(1)}GB peak (< 16GB)`);

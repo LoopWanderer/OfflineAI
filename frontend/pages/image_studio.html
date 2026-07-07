@@ -1040,14 +1040,16 @@
               <div class="studio-thumb-row" data-preview-slot="staging-image"></div>
             </div>
 
-            <!-- Mode: furnish (empty room) / restyle (furnished) / exterior. -->
+            <!-- Mode: furnish (empty room) / restyle (furnished) / exterior /
+                 place (masked placement of a specific piece, Task 3.3). -->
             <div class="studio-pills" id="staging-mode-pills" data-value="furnish">
               <button type="button" class="studio-pill is-active" data-value="furnish">Furnish</button>
               <button type="button" class="studio-pill" data-value="restyle">Restyle</button>
               <button type="button" class="studio-pill" data-value="exterior">Exterior</button>
+              <button type="button" class="studio-pill" data-value="place">Place furniture</button>
             </div>
 
-            <div class="hub-field-row">
+            <div class="hub-field-row" data-show-for="furnish,restyle,exterior">
               <div class="hub-field">
                 <label for="staging-style">Style preset</label>
                 <select id="staging-style" class="hub-select"></select>
@@ -1058,7 +1060,7 @@
               </div>
             </div>
 
-            <div class="hub-field">
+            <div class="hub-field" data-show-for="furnish,restyle,exterior">
               <label for="staging-palette">Palette</label>
               <select id="staging-palette" class="hub-select"></select>
             </div>
@@ -1070,7 +1072,7 @@
             </div>
 
             <!-- Control-strength sliders: safe defaults biased to geometry. -->
-            <div class="studio-slider-field">
+            <div class="studio-slider-field" data-show-for="furnish,restyle,exterior">
               <label for="staging-fidelity">
                 Structure fidelity
                 <span class="studio-slider-value" id="staging-fidelity-value">0.85</span>
@@ -1078,7 +1080,7 @@
               <input type="range" id="staging-fidelity" min="0" max="1" step="0.05" value="0.85" />
               <p class="studio-hint">Higher keeps walls, windows and doors locked (recommended).</p>
             </div>
-            <div class="studio-slider-field">
+            <div class="studio-slider-field" data-show-for="furnish,restyle,exterior">
               <label for="staging-creativity">
                 Creativity
                 <span class="studio-slider-value" id="staging-creativity-value">0.35</span>
@@ -1087,8 +1089,68 @@
               <p class="studio-hint">Higher lets the restyle diverge further from the source.</p>
             </div>
 
-            <!-- Optional IP-Adapter reference (runs as a sequential 2nd pass). -->
-            <details class="studio-advanced">
+            <!-- ============================================================
+                 Place My Furniture (Task 3.3): brush a mask on the room
+                 image, upload a specific furniture piece, and composite it
+                 into the masked region -- FLUX.1-Fill-dev GGUF Q5_K_S +
+                 IP-Adapter (the piece's identity) + depth ControlNet
+                 (perspective/floor), sequential passes. The MASK SIZE is the
+                 size cue: a bigger brushed region places a bigger object. -->
+            <div data-show-for="place">
+              <p class="studio-hint">
+                Brush where the piece should go on the room photo below, then
+                upload the furniture. <strong>The size of the region you brush is
+                the size cue</strong> &mdash; a bigger mask places a bigger
+                object; a tall or wide mask nudges a tall or wide piece. Only the
+                masked region changes; the rest of the room stays untouched.
+              </p>
+
+              <div class="studio-upload-field">
+                <label>Furniture photo (the specific piece)</label>
+                <div
+                  class="studio-dropzone studio-dropzone-small"
+                  data-upload-slot="place-furniture"
+                  data-max-images="1"
+                  tabindex="0"
+                  role="button"
+                  aria-label="Upload the furniture piece to place"
+                >
+                  <span class="studio-dropzone-icon" aria-hidden="true">&#x1FA91;</span>
+                  <span class="studio-dropzone-text">The piece to place (its background is removed automatically)</span>
+                  <input type="file" accept="image/*" hidden />
+                </div>
+                <div class="studio-thumb-row" data-preview-slot="place-furniture"></div>
+              </div>
+
+              <div class="hub-field-row">
+                <div class="hub-field">
+                  <label for="place-object">What is it?</label>
+                  <input type="text" id="place-object" class="hub-input" placeholder="e.g. blue velvet sofa" />
+                </div>
+                <div class="hub-field">
+                  <label for="place-placement">Where does it sit?</label>
+                  <select id="place-placement" class="hub-select"></select>
+                </div>
+              </div>
+
+              <!-- The mask-brush canvas (shared frontend/js/mask_brush.js) over
+                   the uploaded room photo -- paint the placement region. Reuses
+                   the Try-On / Edit toolbar layout. -->
+              <div class="mask-brush-toolbar">
+                <div class="studio-slider-field mask-brush-size">
+                  <label for="place-brush-size">Brush
+                    <span class="studio-slider-value" id="place-brush-size-value">40</span></label>
+                  <input type="range" id="place-brush-size" min="8" max="140" step="2" value="40" />
+                </div>
+                <button type="button" class="studio-thumb-btn" id="place-mask-clear">Clear mask</button>
+              </div>
+              <div class="mask-brush-stage" id="place-mask-stage" hidden></div>
+              <p class="studio-note" id="place-mask-hint">Upload a room photo above to brush the placement mask.</p>
+            </div>
+
+            <!-- Optional IP-Adapter style reference (furnish/restyle/exterior
+                 only -- a sequential 2nd pass). -->
+            <details class="studio-advanced" data-show-for="furnish,restyle,exterior">
               <summary>Style reference &amp; structure options</summary>
               <div class="studio-upload-field">
                 <label>Style reference (optional &mdash; IP-Adapter)</label>
@@ -1114,7 +1176,8 @@
               </div>
             </details>
 
-            <button type="submit" class="hub-submit" id="staging-submit">Stage room</button>
+            <button type="submit" class="hub-submit" id="staging-submit" data-show-for="furnish,restyle,exterior">Stage room</button>
+            <button type="submit" class="hub-submit" id="staging-place-submit" data-show-for="place" hidden>Place furniture</button>
             <button type="button" class="hub-secondary" id="staging-preview-structure">
               Preview structure maps
             </button>

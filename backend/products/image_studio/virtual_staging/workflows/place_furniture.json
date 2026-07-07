@@ -1,0 +1,144 @@
+{
+  "10": {
+    "class_type": "UnetLoaderGGUF",
+    "inputs": { "unet_name": "flux1-fill-dev-Q5_K_S.gguf" },
+    "_meta": { "title": "Load Fill Model" }
+  },
+  "11": {
+    "class_type": "DualCLIPLoaderGGUFMultiGPU",
+    "inputs": {
+      "clip_name1": "t5-v1_1-xxl-encoder-Q5_K_M.gguf",
+      "clip_name2": "clip_l.safetensors",
+      "type": "flux",
+      "device": "cpu"
+    },
+    "_meta": { "title": "T5 (GGUF -> RAM) + CLIP-L" }
+  },
+  "12": {
+    "class_type": "VAELoader",
+    "inputs": { "vae_name": "ae.safetensors" },
+    "_meta": { "title": "Load VAE" }
+  },
+  "17": {
+    "class_type": "LoadImage",
+    "inputs": { "image": "room.png" },
+    "_meta": { "title": "Room Image" }
+  },
+  "20": {
+    "class_type": "LoadImage",
+    "inputs": { "image": "mask.png" },
+    "_meta": { "title": "Mask Image" }
+  },
+  "55": {
+    "class_type": "LoadImage",
+    "inputs": { "image": "depth.png" },
+    "_meta": { "title": "Depth Map" }
+  },
+  "16": {
+    "class_type": "ImageScale",
+    "inputs": {
+      "image": ["17", 0],
+      "upscale_method": "lanczos",
+      "width": 1024,
+      "height": 1024,
+      "crop": "disabled"
+    },
+    "_meta": { "title": "Resize Input" }
+  },
+  "23": {
+    "class_type": "ImageScale",
+    "inputs": {
+      "image": ["20", 0],
+      "upscale_method": "nearest-exact",
+      "width": 1024,
+      "height": 1024,
+      "crop": "disabled"
+    },
+    "_meta": { "title": "Resize Mask" }
+  },
+  "21": {
+    "class_type": "ImageToMask",
+    "inputs": { "image": ["23", 0], "channel": "red" },
+    "_meta": { "title": "Mask To Channel" }
+  },
+  "6": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "a piece of furniture standing on the floor against the wall, matching the room's lighting and perspective, photorealistic",
+      "clip": ["11", 0]
+    },
+    "_meta": { "title": "Positive Prompt" }
+  },
+  "33": {
+    "class_type": "CLIPTextEncode",
+    "inputs": { "text": "", "clip": ["11", 0] },
+    "_meta": { "title": "Negative Prompt" }
+  },
+  "26": {
+    "class_type": "FluxGuidance",
+    "inputs": { "conditioning": ["6", 0], "guidance": 30.0 },
+    "_meta": { "title": "Flux Guidance" }
+  },
+  "53": {
+    "class_type": "ControlNetLoader",
+    "inputs": { "control_net_name": "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors" },
+    "_meta": { "title": "Load Union ControlNet" }
+  },
+  "54": {
+    "class_type": "SetUnionControlNetType",
+    "inputs": { "control_net": ["53", 0], "type": "depth" },
+    "_meta": { "title": "Union Type" }
+  },
+  "56": {
+    "class_type": "ControlNetApplyAdvanced",
+    "inputs": {
+      "positive": ["26", 0],
+      "negative": ["33", 0],
+      "control_net": ["54", 0],
+      "image": ["55", 0],
+      "vae": ["12", 0],
+      "strength": 0.55,
+      "start_percent": 0.0,
+      "end_percent": 1.0
+    },
+    "_meta": { "title": "Apply Union Depth" }
+  },
+  "30": {
+    "class_type": "InpaintModelConditioning",
+    "inputs": {
+      "positive": ["56", 0],
+      "negative": ["56", 1],
+      "vae": ["12", 0],
+      "pixels": ["16", 0],
+      "mask": ["21", 0],
+      "noise_mask": true
+    },
+    "_meta": { "title": "Fill Inpaint Conditioning" }
+  },
+  "3": {
+    "class_type": "KSampler",
+    "inputs": {
+      "seed": 0,
+      "steps": 28,
+      "cfg": 1.0,
+      "sampler_name": "euler",
+      "scheduler": "normal",
+      "denoise": 1.0,
+      "model": ["10", 0],
+      "positive": ["30", 0],
+      "negative": ["30", 1],
+      "latent_image": ["30", 2]
+    },
+    "_meta": { "title": "Sampler" }
+  },
+  "8": {
+    "class_type": "VAEDecode",
+    "inputs": { "samples": ["3", 0], "vae": ["12", 0] },
+    "_meta": { "title": "VAE Decode" }
+  },
+  "9": {
+    "class_type": "SaveImage",
+    "inputs": { "filename_prefix": "offline_ai_place_furniture", "images": ["8", 0] },
+    "_meta": { "title": "Save" }
+  }
+}

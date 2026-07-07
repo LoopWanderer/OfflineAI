@@ -797,3 +797,385 @@ def test_leaving_the_product_unloads_the_staging_base(staging_env):
     assert _loaded() == [STAGING_KEY]
     client.post("/api/session/wipe", json={"product_id": "image_studio"})
     assert _loaded() == []
+
+
+# ===========================================================================
+# Task 3.3 -- Place My Furniture (masked placement) ⭐
+# ===========================================================================
+# `01_PROJECT_DESIGN.md` §4.2b row "Place My Furniture (masked)" (FLUX.1-Fill-dev
+# GGUF Q5_K_S + IP-Adapter + depth ControlNet + Fill inpaint -- the stacked case
+# the format rule exists for) + the Phase 3 risk "furniture placement realism".
+# The differentiator: brush a mask, upload a specific furniture image, composite
+# it into the masked region realistically. Everything runs in mock mode; real
+# render quality (recognisably THE piece, plausible shadowing) + measured VRAM
+# are Phase-8 ledger rows (DV-141..). The sandbox proves: the cutout, the
+# sequential passes, the Q4_K_M fallback, the VRAM accounting, and -- with real
+# Pillow -- the "untouched outside the mask" composite guarantee + the size cue.
+
+from backend.products.image_studio.virtual_staging import place_furniture  # noqa: E402
+
+PLACE_KEY = config.IMAGE_STUDIO_PLACE_KEY
+REMOVEBG_KEY = config.IMAGE_STUDIO_PLACE_REMOVEBG_KEY
+
+
+def _mask_image(width: int, height: int, box_frac=(0.55, 0.45, 0.9, 0.85)) -> Image.Image:
+    """A brushed placement mask (white region = where the furniture goes)."""
+    mask = Image.new("L", (width, height), 0)
+    l, t, r, b = box_frac
+    ImageDraw.Draw(mask).rectangle(
+        [int(width * l), int(height * t), int(width * r), int(height * b)], fill=255
+    )
+    return mask.convert("RGB")
+
+
+def _mask_png(width: int = 1600, height: int = 1000, box_frac=(0.55, 0.45, 0.9, 0.85)) -> str:
+    return "data:image/png;base64," + base64.b64encode(
+        _png_bytes(_mask_image(width, height, box_frac))
+    ).decode("ascii")
+
+
+def _furniture_image(colour=(120, 80, 50)) -> Image.Image:
+    """A synthetic furniture product photo: a coloured object on a white backdrop
+    (so the corner-key mock cutout drops the background)."""
+    img = Image.new("RGB", (400, 400), (255, 255, 255))
+    ImageDraw.Draw(img).rectangle([100, 110, 300, 340], fill=colour)
+    return img
+
+
+def _furniture_png(colour=(120, 80, 50)) -> str:
+    return "data:image/png;base64," + base64.b64encode(
+        _png_bytes(_furniture_image(colour))
+    ).decode("ascii")
+
+
+def _place(**body):
+    body.setdefault("image", _room_png())
+    body.setdefault("mask", _mask_png())
+    body.setdefault("furniture", _furniture_png())
+    resp = client.post("/api/image_studio/staging/place_furniture", json=body)
+    assert resp.status_code == 200, resp.text
+    return _poll(resp.json()["id"], timeout=15.0)
+
+
+# --- the module contract: placements / prompt / mask / cutout / plan / VRAM ---
+
+
+def test_placements_resolve_and_default():
+    assert place_furniture.resolve_placement(None) == config.IMAGE_STUDIO_PLACE_DEFAULT_PLACEMENT
+    assert place_furniture.resolve_placement("Floor") == "floor"
+    with pytest.raises(place_furniture.PlaceFurnitureError):
+        place_furniture.resolve_placement("on the moon")
+    pubs = place_furniture.placements()
+    assert "floor_wall" in pubs and isinstance(pubs["floor_wall"], str)
+
+
+def test_build_prompt_matches_the_design_examples():
+    text = place_furniture.build_prompt("sofa", "floor_wall")
+    assert "a sofa standing on the floor against the wall" in text
+    assert "matching the room's lighting" in text
+    # A blank object falls back to the generic noun.
+    assert config.IMAGE_STUDIO_PLACE_DEFAULT_OBJECT in place_furniture.build_prompt("", "floor")
+    # The orientation hint from the mask shape is folded in.
+    assert place_furniture.build_prompt("bookshelf", "floor_wall", orientation_hint="tall") \
+        .startswith("a tall bookshelf")
+    # ...but not duplicated when the object already carries it ("tall floor lamp").
+    assert place_furniture.build_prompt("tall floor lamp", "floor", orientation_hint="tall") \
+        .startswith("a tall floor lamp standing")
+
+
+def test_prepare_mask_stats_and_alignment(tmp_path):
+    stats = place_furniture.prepare_mask(
+        _png_bytes(_mask_image(800, 600)), working=(1024, 640), out_path=tmp_path / "m.png"
+    )
+    # Aligned to the working size; the saved mask is a real binary region.
+    assert (stats.width, stats.height) == (1024, 640)
+    assert 0.0 < stats.coverage < 1.0
+    assert stats.bbox_width > 0 and stats.bbox_height > 0
+    with Image.open(tmp_path / "m.png") as saved:
+        assert saved.size == (1024, 640)
+        assert saved.convert("L").getextrema() == (0, 255)  # black + white, a real mask
+
+
+def test_prepare_mask_rejects_empty_and_tiny(tmp_path):
+    # Fully black -> empty.
+    with pytest.raises(place_furniture.PlaceFurnitureError):
+        place_furniture.prepare_mask(
+            _png_bytes(Image.new("RGB", (400, 300), (0, 0, 0))),
+            working=(512, 384), out_path=tmp_path / "e.png",
+        )
+    # A single-pixel dot -> below the min-coverage floor.
+    dot = Image.new("L", (400, 300), 0)
+    dot.putpixel((10, 10), 255)
+    with pytest.raises(place_furniture.PlaceFurnitureError):
+        place_furniture.prepare_mask(
+            _png_bytes(dot.convert("RGB")), working=(512, 384), out_path=tmp_path / "d.png"
+        )
+
+
+def test_validate_mask_returns_coverage_and_rejects_bad():
+    cov = place_furniture.validate_mask(_png_bytes(_mask_image(800, 600)))
+    assert cov > config.IMAGE_STUDIO_PLACE_MIN_MASK_COVERAGE
+    with pytest.raises(place_furniture.PlaceFurnitureError):
+        place_furniture.validate_mask(b"not an image")
+    with pytest.raises(place_furniture.PlaceFurnitureError):
+        place_furniture.validate_mask(_png_bytes(Image.new("RGB", (100, 100), (0, 0, 0))))
+
+
+def test_mock_cutout_is_rgba_object_on_transparent_background(tmp_path):
+    src = tmp_path / "furniture.png"
+    _furniture_image().save(src)
+    out = place_furniture.cutout_furniture(src, out_dir=tmp_path)
+    with Image.open(out) as opened:
+        cut = opened.convert("RGBA")
+    assert cut.mode == "RGBA"
+    alpha = cut.getchannel("A")
+    lo, hi = alpha.getextrema()
+    assert lo == 0 and hi == 255, "cutout must have transparent + opaque regions"
+    # The plain-white corners drop out; the coloured object at the centre survives.
+    assert cut.getpixel((2, 2))[3] == 0, "corner (background) should be transparent"
+    assert cut.getpixel((cut.width // 2, cut.height // 2))[3] == 255, "object centre opaque"
+
+
+def test_plan_defaults_seed_and_orientation_from_mask(tmp_path):
+    # A wide mask (bbox aspect >= WIDE) folds a "wide" hint into the prompt.
+    wide = place_furniture.prepare_mask(
+        _png_bytes(_mask_image(1000, 1000, box_frac=(0.1, 0.6, 0.9, 0.8))),
+        working=(1024, 1024), out_path=tmp_path / "w.png",
+    )
+    opt = place_furniture.plan(object_label="rug", placement="rug", mask_stats=wide)
+    assert opt.orientation_hint == "wide" and "wide rug" in opt.prompt
+    assert opt.seed is not None and opt.ip_weight == config.IMAGE_STUDIO_PLACE_IP_WEIGHT
+    # No mask_stats -> no orientation hint; bad placement raises.
+    assert place_furniture.plan(object_label="lamp").orientation_hint == ""
+    with pytest.raises(place_furniture.PlaceFurnitureError):
+        place_furniture.plan(placement="floating in the air")
+
+
+def test_place_vram_estimate_sequential_fits_stacked_is_the_13_15gb_case():
+    limit = config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
+    # Each sequential pass fits with headroom...
+    assert place_furniture.placement_pass_vram_gb("Q5_K_S") < limit
+    assert place_furniture.identity_pass_vram_gb("Q5_K_S") < limit
+    # ...and the would-be stacked peak is the design's ~13-15GB case (still < 16,
+    # but the split is what gives 1024px headroom).
+    stacked = place_furniture.stacked_vram_gb("Q5_K_S")
+    assert 13.0 <= stacked <= 15.5, stacked
+    assert place_furniture.placement_pass_vram_gb("Q5_K_S") < stacked
+    # Q4_K_M is the deep recovery -- comfortably lighter.
+    assert place_furniture.placement_pass_vram_gb("Q4_K_M") < place_furniture.placement_pass_vram_gb("Q5_K_S")
+
+
+def test_composite_leaves_everything_outside_the_mask_untouched(tmp_path):
+    # The headline "Done when": the rest of the image is untouched outside the mask.
+    original = Image.new("RGB", (256, 256), (200, 190, 170))
+    original.save(tmp_path / "orig.png")
+    mask = _mask_image(256, 256, box_frac=(0.5, 0.5, 0.95, 0.95))
+    mask.convert("L").save(tmp_path / "mask.png")
+    render = Image.new("RGB", (256, 256), (10, 20, 30))
+    rbuf = io.BytesIO()
+    render.save(rbuf, format="PNG")
+    merged = place_furniture.composite_over_original(
+        original_path=tmp_path / "orig.png", rendered=rbuf.getvalue(),
+        mask_path=tmp_path / "mask.png", working=(256, 256),
+    )
+    with Image.open(io.BytesIO(merged)) as opened:
+        out = opened.convert("RGB")
+    # The feather is clipped INSIDE the brush, so EVERY pixel outside the brushed
+    # region (mask x,y in [128,243]) is byte-identical -- even just outside it.
+    assert out.getpixel((3, 3)) == (200, 190, 170)  # far corner
+    assert out.getpixel((100, 100)) == (200, 190, 170)  # just outside the brush
+    assert out.getpixel((124, 124)) == (200, 190, 170)  # 4px outside the brush edge
+    # The interior of the masked region (well inside the inner feather) is the render.
+    assert out.getpixel((185, 185)) == (10, 20, 30)
+
+
+# --- the recipes: sequential split, Fill Q5_K_S base, Q4_K_M swap -----------
+
+
+def _place_wf(name):
+    return comfy_driver.load_workflow(place_furniture.WORKFLOWS_DIR / f"{name}.json")
+
+
+def test_place_recipes_are_the_sequential_split_on_fill_q5ks():
+    placement = _place_wf(config.IMAGE_STUDIO_PLACE_PLACEMENT_WORKFLOW)
+    identity = _place_wf(config.IMAGE_STUDIO_PLACE_IDENTITY_WORKFLOW)
+    comfy_driver.validate_workflow(placement, strict_models=True)
+    comfy_driver.validate_workflow(identity, strict_models=True)
+    # Both run on the FILL Q5_K_S base (not the dev Q5_K_S).
+    for wf in (placement, identity):
+        files = {r.filename for r in comfy_driver.collect_model_references(wf)}
+        assert config.IMAGE_STUDIO_PLACE_Q5KS_UNET in files
+    # Pass 1 = Fill inpaint + depth ControlNet (NO IP-Adapter).
+    p_types = {n.get("class_type") for n in placement.values()}
+    assert "InpaintModelConditioning" in p_types
+    assert "ControlNetApplyAdvanced" in p_types
+    assert "ApplyFluxIPAdapter" not in p_types
+    # Pass 2 = Fill inpaint + IP-Adapter (NO ControlNet) -- never co-resident.
+    i_types = {n.get("class_type") for n in identity.values()}
+    assert "InpaintModelConditioning" in i_types
+    assert "ApplyFluxIPAdapter" in i_types
+    assert "ControlNetApplyAdvanced" not in i_types
+    ifiles = {r.filename for r in comfy_driver.collect_model_references(identity)}
+    assert "flux-ip-adapter.safetensors" in ifiles and "clip_vision_l.safetensors" in ifiles
+    # The service/place_furniture.py injection targets all resolve.
+    for sel in ("title:Positive Prompt", "title:Negative Prompt", "title:Flux Guidance",
+                "title:Resize Input", "title:Resize Mask", "title:Sampler", "title:Load Fill Model"):
+        comfy_driver.resolve_node(placement, sel)
+        comfy_driver.resolve_node(identity, sel)
+    comfy_driver.resolve_node(placement, "title:Apply Union Depth")
+    comfy_driver.resolve_node(placement, "title:Depth Map")
+    comfy_driver.resolve_node(identity, "title:IP-Adapter Apply")
+    comfy_driver.resolve_node(identity, "title:Furniture Cutout")
+
+
+def test_place_recipes_q4km_unet_swap_validates():
+    for name in (config.IMAGE_STUDIO_PLACE_PLACEMENT_WORKFLOW,
+                 config.IMAGE_STUDIO_PLACE_IDENTITY_WORKFLOW):
+        wf = _place_wf(name)
+        swapped = comfy_driver.inject_params(
+            wf, {"title:Load Fill Model": {"unet_name": config.IMAGE_STUDIO_PLACE_Q4KM_UNET}}
+        )
+        comfy_driver.validate_workflow(swapped, strict_models=True)
+
+
+def test_place_model_table_row_is_the_fill_q5ks_stacked_case():
+    spec = config.MODEL_TABLE[PLACE_KEY]
+    assert spec.engine == "comfy"
+    assert spec.files == ("flux1-fill-dev-Q5_K_S.gguf",)
+    assert spec.vram_gb < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
+    # Both Fill GGUF quants are in the offline-bundle manifest.
+    known = comfy_driver.known_model_files()
+    assert "flux1-fill-dev-Q5_K_S.gguf" in known
+    assert "flux1-fill-dev-Q4_K_M.gguf" in known
+
+
+# --- the HTTP surface: the endpoint as a pollable job -----------------------
+
+
+def test_place_furniture_round_trips_sequential_and_composited(staging_env):
+    job = _place(object="brown armchair", placement="floor_wall")
+    assert job["status"] == "complete"
+    assert job["mode"] == "staging_place_furniture"
+    assert len(job["images"]) == 1
+    # Only the Fill Q5_K_S control base is resident at the end (the cutout tool +
+    # the structure preprocessors were swapped out one at a time).
+    assert _loaded() == [PLACE_KEY]
+    meta = job["meta"]
+    assert meta["base"] == "Q5_K_S"
+    # Sequential: placement (depth ControlNet) then identity (IP-Adapter).
+    assert meta["sequential_passes"] is True
+    assert [p["name"] for p in meta["passes"]] == \
+        ["placement_depth_controlnet", "ipadapter_identity"]
+    assert meta["freed_between_passes"] is True  # depth CN unloads before IP-Adapter
+    assert meta["composited"] is True
+    # The sequential peak fits; the would-be stacked is the ~13-15GB case.
+    assert 0 < meta["est_peak_vram_gb"] < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
+    assert 13.0 <= meta["est_stacked_vram_gb"] <= 15.5
+    # The placement prompt + the mask size cue are recorded.
+    assert "brown armchair standing on the floor against the wall" in meta["place"]["prompt"]
+    assert 0 < meta["mask"]["coverage"] < 1
+    assert meta["structure"]["line_preprocessor"] == "mlsd"  # depth from the Task-3.1 cache
+
+
+def test_place_furniture_leaves_the_room_untouched_outside_the_mask(staging_env):
+    # The headline "Done when", proven through the whole HTTP stack: the composited
+    # result's pixels OUTSIDE the brushed mask are byte-identical to the room (the
+    # working-size source served by the structure debug endpoint).
+    job = _place(image=_room_png(1600, 1000), mask=_mask_png(1600, 1000),
+                 object="side table")
+    key = job["meta"]["structure"]["upload_key"]
+    src = client.get(f"/api/image_studio/staging/structure/{key}/map/source")
+    assert src.status_code == 200
+    with Image.open(io.BytesIO(src.content)) as opened:
+        source = opened.convert("RGB")
+    result_raw = base64.b64decode(job["images"][0]["data_url"].split(",", 1)[1])
+    with Image.open(io.BytesIO(result_raw)) as opened:
+        result = opened.convert("RGB")
+    assert result.size == source.size, "composite is at the structure working size"
+    # The mask was brushed bottom-right (0.55..0.9 x, 0.45..0.85 y); the top-left
+    # corner is far outside it -> identical to the original room.
+    assert result.getpixel((3, 3)) == source.getpixel((3, 3))
+    assert result.getpixel((3, source.height - 3)) == source.getpixel((3, source.height - 3))
+
+
+def test_place_furniture_reuses_structure_cache_and_keeps_base_resident(staging_env):
+    image = _room_png()
+    first = _place(image=image, object="sofa")
+    assert first["meta"]["from_cache"] is False
+    assert _loaded() == [PLACE_KEY]
+    # "Regenerate placement" / "adjust mask": same room -> the structure maps are
+    # REUSED from cache and the control base STAYS resident (no reload).
+    second = _place(image=image, object="sofa", mask=_mask_png(box_frac=(0.1, 0.5, 0.5, 0.9)))
+    assert second["status"] == "complete"
+    assert second["meta"]["from_cache"] is True
+    assert _loaded() == [PLACE_KEY]
+
+
+def test_place_furniture_uses_a_fresh_seed_each_time_unless_pinned(staging_env):
+    image = _room_png()
+    a = _place(image=image, object="lamp")
+    b = _place(image=image, object="lamp")
+    # No seed pinned -> "regenerate placement" gives a new variation.
+    assert a["meta"]["place"]["seed"] != b["meta"]["place"]["seed"]
+    # A pinned seed reproduces.
+    c = _place(image=image, object="lamp", seed=4242)
+    assert c["meta"]["place"]["seed"] == 4242
+
+
+def test_place_furniture_q4km_oom_fallback_downgrades_both_passes(staging_env, monkeypatch):
+    # Force the mock ComfyUI to OOM on the Q5_K_S primary (lower the OOM edge below
+    # the ~1024 working size) so the Q5_K_S->Q4_K_M fallback runs for real.
+    monkeypatch.setattr(config, "IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX", 256)
+    job = _place(object="cabinet")
+    assert job["status"] == "complete"
+    meta = job["meta"]
+    assert meta["base"] == "Q4_K_M" and meta["downgraded"] is True
+    # Once pass 1 downgrades, pass 2 stays on Q4_K_M.
+    assert len(meta["passes"]) == 2 and all(p["base"] == "Q4_K_M" for p in meta["passes"])
+    assert meta["est_peak_vram_gb"] < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
+
+
+def test_place_furniture_rejects_bad_inputs_with_422(staging_env):
+    good = {"image": _room_png(), "mask": _mask_png(), "furniture": _furniture_png()}
+    # Empty mask.
+    empty_mask = "data:image/png;base64," + base64.b64encode(
+        _png_bytes(Image.new("RGB", (400, 300), (0, 0, 0)))
+    ).decode("ascii")
+    assert client.post("/api/image_studio/staging/place_furniture",
+                       json={**good, "mask": empty_mask}).status_code == 422
+    # Bad placement.
+    assert client.post("/api/image_studio/staging/place_furniture",
+                       json={**good, "placement": "on the ceiling"}).status_code == 422
+    # Undecodable furniture image.
+    assert client.post("/api/image_studio/staging/place_furniture",
+                       json={**good, "furniture": "data:image/png;base64,nope!!"}).status_code == 422
+    # Nothing loaded after any rejection.
+    assert _loaded() == []
+
+
+def test_place_furniture_returns_503_when_the_base_fails_to_load(staging_env, monkeypatch):
+    manager = model_manager.get_manager()
+
+    def boom(*_a, **_k):
+        raise comfy_driver.ComfyFilesMissingError("ComfyUI portable missing")
+
+    monkeypatch.setattr(manager, "acquire", boom)
+    resp = client.post("/api/image_studio/staging/place_furniture",
+                       json={"image": _room_png(), "mask": _mask_png(), "furniture": _furniture_png()})
+    assert resp.status_code == 503
+    assert "ComfyUI portable missing" in resp.json()["detail"]
+    assert _loaded() == []
+
+
+def test_place_furniture_presets_expose_placements(staging_env):
+    body = client.get("/api/image_studio/staging/presets").json()
+    assert "floor_wall" in body["placements"]
+    assert body["default_placement"] == config.IMAGE_STUDIO_PLACE_DEFAULT_PLACEMENT
+    assert body["default_object"] == config.IMAGE_STUDIO_PLACE_DEFAULT_OBJECT
+
+
+def test_leaving_the_product_unloads_the_place_base(staging_env):
+    _place(object="ottoman")
+    assert _loaded() == [PLACE_KEY]
+    client.post("/api/session/wipe", json={"product_id": "image_studio"})
+    assert _loaded() == []

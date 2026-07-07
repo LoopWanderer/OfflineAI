@@ -57,7 +57,7 @@ from backend.products.image_studio.service import (
     _job_key,
     _to_response,
 )
-from backend.products.image_studio.virtual_staging import staging, structure
+from backend.products.image_studio.virtual_staging import place_furniture, staging, structure
 
 log = logging.getLogger("offline_ai.image_studio.virtual_staging")
 
@@ -554,8 +554,266 @@ def staging_presets() -> Dict[str, Any]:
         "default_palette": config.IMAGE_STUDIO_STAGING_DEFAULT_PALETTE,
         "exterior_aspects": staging.exterior_aspects(),
         "default_exterior_aspects": list(config.IMAGE_STUDIO_STAGING_DEFAULT_EXTERIOR_ASPECTS),
+        # Place My Furniture (Task 3.3): the placement pickers + defaults.
+        "placements": place_furniture.placements(),
+        "default_placement": config.IMAGE_STUDIO_PLACE_DEFAULT_PLACEMENT,
+        "default_object": config.IMAGE_STUDIO_PLACE_DEFAULT_OBJECT,
         "defaults": {
             "structure_fidelity": config.IMAGE_STUDIO_STAGING_DEFAULT_STRUCTURE_FIDELITY,
             "creativity": config.IMAGE_STUDIO_STAGING_DEFAULT_CREATIVITY,
         },
     }
+
+
+# ===========================================================================
+# Place My Furniture (Task 3.3 ⭐) -- masked placement of a specific piece
+# ===========================================================================
+# `01_PROJECT_DESIGN.md` §4.2b row "Place My Furniture (masked)": FLUX.1-Fill-dev
+# **GGUF Q5_K_S** + IP-Adapter + depth ControlNet + Fill inpaint -- the stacked
+# case the format rule exists for. The user brushes a placement mask on the
+# (staged or original) room image and uploads a specific furniture product image;
+# the piece is composited into the masked region realistically. The heavy lifting
+# lives in `place_furniture.py` (the cutout contract, the sequential passes, the
+# mask composite); this is the thin HTTP layer:
+#
+#   1. reuse the Task-3.1 structure maps (depth keeps perspective honest) -- the
+#      per-upload cache, extracted on a miss (base-independent preprocessors);
+#   2. background-remove the furniture image (BiRefNet, base-independent
+#      `image_removebg`) so ONLY the object conditions the IP-Adapter;
+#   3. swap to the Fill Q5_K_S control base (`image_place`) and run the placement
+#      (depth ControlNet) + identity (IP-Adapter) passes SEQUENTIALLY, Q4_K_M on
+#      OOM, then composite back onto the original through the mask.
+#
+#   POST /api/image_studio/staging/place_furniture   room + mask + furniture -> a JOB
+#
+# The base stays RESIDENT between submissions (service policy), so "regenerate
+# placement" / "adjust mask" re-run with NO reload and the cached maps skip
+# re-preprocessing.
+
+# Idle-policy feature name for Place My Furniture. Service-style; distinct from
+# the structure preprocessors and the staging control base (it loads the Fill
+# control base + the cutout tool, different models).
+STAGING_PLACE_FEATURE = "staging_place_furniture"
+
+
+def _touch_staging_place_idle() -> None:
+    """Re-touch the place-furniture idle window so a slow sequential render (or
+    the Q4_K_M fallback / the cutout) can't have the ~5-min window expire mid-job."""
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=STAGING_PLACE_FEATURE)
+
+
+def _place_results_dir(job_id: str) -> Path:
+    """Per-job output dir under the session temp folder (wiped on product exit)."""
+    directory = session.get_store().temp_dir(PRODUCT_ID) / "place_furniture" / job_id
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+class PlaceFurnitureRequest(BaseModel):
+    """A Place-My-Furniture request (`01_PROJECT_DESIGN.md` §4.2b). `image` is the
+    staged or original room photo, `mask` the brushed placement region (white =
+    where the piece goes), `furniture` the specific product image (base64 data
+    URLs). `object` names the piece for the prompt (e.g. "sofa"); `placement`
+    picks where it sits (on the floor / against the wall / ...). The mask SIZE is
+    the size cue -- a bigger brushed region places a bigger object. `line_preprocessor`
+    aligns the reused Task-3.1 structure cache (the depth map). `seed` (optional)
+    fixes the render; omit for a fresh variation on "regenerate placement"."""
+
+    image: str
+    mask: str
+    furniture: str
+    object: Optional[str] = None
+    placement: Optional[str] = None
+    seed: Optional[int] = None
+    line_preprocessor: Literal["mlsd", "lineart"] = config.IMAGE_STUDIO_STRUCTURE_DEFAULT_LINE
+
+
+def _run_place_furniture_job(
+    job: jobs.ImageJob,
+    *,
+    options: place_furniture.PlaceOptions,
+    image_bytes: bytes,
+    mask_bytes: bytes,
+    furniture_bytes: bytes,
+    line_preprocessor: str,
+) -> None:
+    """Background worker: ensure the structure maps (depth), background-remove the
+    furniture (BiRefNet), swap to the Fill Q5_K_S control base, run the sequential
+    placement + identity passes, and composite back onto the original through the
+    mask. Peak VRAM (estimate) is logged for the Task-3.3 "<16GB / sequential"
+    evidence."""
+    manager = model_manager.get_manager()
+    store = session.get_store()
+    save_dir = _place_results_dir(job.id)
+
+    def on_struct_progress(stage: str, fraction: float) -> None:
+        job.update(progress=min(0.08, 0.08 * fraction), phase=stage)
+        _touch_staging_place_idle()
+
+    def on_progress(event: comfy_driver.ProgressEvent) -> None:
+        _apply_comfy_progress(job, event)
+        _touch_staging_place_idle()
+
+    def on_phase(text: str) -> None:
+        job.update(phase=text)
+        _touch_staging_place_idle()
+
+    # -- 1. ensure the geometry-locking structure maps (depth; Task 3.1 cache) --
+    try:
+        maps = structure.extract_structure(
+            image_bytes, line_preprocessor=line_preprocessor, store=store,
+            on_progress=on_struct_progress,
+        )
+    except structure.StructureError as exc:
+        log.warning("place furniture job %s: bad room photo: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+    except comfy_driver.ComfyError as exc:
+        log.warning("place furniture job %s: structure extraction failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+
+    working = (maps.working_width, maps.working_height)
+
+    # -- 2. align the brushed mask to the working size + its size-cue stats ------
+    try:
+        mask_stats = place_furniture.prepare_mask(
+            mask_bytes, working=working, out_path=save_dir / "place_mask.png"
+        )
+    except place_furniture.PlaceFurnitureError as exc:
+        log.warning("place furniture job %s: bad mask: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+    # Fold the size-cue shape (tall/wide) into the prompt now that we know the
+    # working-size mask aspect (the endpoint planned without it).
+    options = place_furniture.plan(
+        object_label=options.object_label, placement=options.placement,
+        mask_stats=mask_stats, seed=options.seed,
+    )
+    mask_path = save_dir / "place_mask.png"
+
+    # -- 3. background-remove the furniture (BiRefNet, base-independent) ----------
+    on_phase("Removing the furniture background (BiRefNet)…")
+    try:
+        _acquire_edit_models(manager, [config.IMAGE_STUDIO_PLACE_REMOVEBG_KEY])
+    except comfy_driver.ComfyError as exc:
+        log.warning("place furniture job %s: BiRefNet load failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+    furniture_path = store.save_upload(PRODUCT_ID, "place_furniture_src.png", furniture_bytes)
+    try:
+        cutout_path = place_furniture.cutout_furniture(
+            furniture_path, out_dir=save_dir, on_progress=on_progress
+        )
+    except comfy_driver.ComfyError as exc:
+        log.warning("place furniture job %s: cutout failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+
+    # -- 4. swap to the Fill Q5_K_S control base + run the sequential passes ------
+    try:
+        _acquire_edit_models(manager, [config.IMAGE_STUDIO_PLACE_KEY])
+    except comfy_driver.ComfyError as exc:
+        log.warning("place furniture job %s: Fill base load failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+
+    est = manager.estimated_vram_gb()
+    job.update_meta(
+        place=options.to_public(), mask=mask_stats.to_public(),
+        structure=maps.to_public(), est_vram_gb=est,
+        est_peak_vram_gb=place_furniture.placement_pass_vram_gb("Q5_K_S"),
+        est_stacked_vram_gb=place_furniture.stacked_vram_gb("Q5_K_S"),
+    )
+    on_phase("Placing (Fill Q5_K_S + depth ControlNet)…")
+
+    try:
+        result = place_furniture.run_place_furniture(
+            options=options, maps=maps, mask_path=mask_path, mask_stats=mask_stats,
+            cutout_path=cutout_path, save_dir=save_dir,
+            on_progress=on_progress, on_phase=on_phase,
+        )
+    except comfy_driver.ComfyError as exc:
+        log.warning("place furniture job %s failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+
+    results = [_comfy_image_to_result(img, i) for i, img in enumerate(result.images)]
+    job.update_meta(
+        base=result.base_used, passes=result.passes,
+        est_peak_vram_gb=result.est_peak_vram_gb,
+        est_stacked_vram_gb=result.est_stacked_vram_gb,
+        freed_between_passes=result.freed_between_passes,
+        sequential_passes=len(result.passes) > 1,
+        composited=result.composited,
+        downgraded=(result.base_used == "Q4_K_M"),
+        est_vram_gb=manager.estimated_vram_gb(),
+        from_cache=maps.from_cache,
+    )
+    tag = " (Q4_K_M fallback)" if result.base_used == "Q4_K_M" else ""
+    job.complete(results, phase=f"Furniture placed — {options.object_label}{tag}")
+    log.info(
+        "place furniture job %s: placed %r via %s, est peak VRAM %.2fGB (< %.0fGB), "
+        "%d pass(es), composited=%s, maps from_cache=%s",
+        job.id, options.object_label, result.base_used, result.est_peak_vram_gb,
+        config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB, len(result.passes), result.composited,
+        maps.from_cache,
+    )
+
+
+@router.post("/place_furniture", response_model=JobResponse)
+def place_furniture_endpoint(payload: PlaceFurnitureRequest) -> JobResponse:
+    """Place a SPECIFIC furniture image into a brushed mask on the room photo
+    (Task 3.3). Validates the room/mask/furniture uploads + the placement/object
+    (422 before any model loads), decides the FIRST model to make resident (the
+    base-independent preprocessors on a structure-cache miss, else BiRefNet for
+    the cutout), then starts the pollable job. The mask SIZE is the size cue."""
+    data, _mime, _size = _decode_uploaded_image(payload.image, field="image")
+    mask_data, _mmime, _msize = _decode_uploaded_image(payload.mask, field="mask")
+    furniture_data, _fmime, _fsize = _decode_uploaded_image(payload.furniture, field="furniture")
+
+    # Validate the selections + the mask up front (a bad placement/object or an
+    # empty/tiny mask -> 422, not a silent job failure).
+    try:
+        line_key = structure.resolve_line_preprocessor(payload.line_preprocessor)
+        place_furniture.validate_mask(mask_data)
+        # plan without mask_stats here (the working-size aspect is only known once
+        # structure runs); the worker re-plans with the size-cue shape folded in.
+        options = place_furniture.plan(
+            object_label=payload.object, placement=payload.placement, seed=payload.seed,
+        )
+    except (structure.StructureError, place_furniture.PlaceFurnitureError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # First-load decision: reuse the Task-3.1 cache if it already holds this
+    # photo's maps (-> load BiRefNet for the cutout straight away), else load the
+    # small base-independent preprocessors first (the worker extracts, then swaps).
+    cached = structure.peek_cache(data, line_preprocessor=line_key)
+    first_key = (
+        config.IMAGE_STUDIO_PLACE_REMOVEBG_KEY if cached is not None
+        else config.IMAGE_STUDIO_STRUCTURE_KEY
+    )
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, STAGING_PLACE_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=STAGING_PLACE_FEATURE)
+    manager = model_manager.get_manager()
+    try:
+        _acquire_edit_models(manager, [first_key])
+    except comfy_driver.ComfyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    job = jobs.new_job("staging_place_furniture", product_id=PRODUCT_ID, meta={
+        "sub_mode": "place_furniture", "place": options.to_public(),
+        "base": "Q5_K_S", "model_keys": [config.IMAGE_STUDIO_PLACE_KEY],
+        "from_cache": cached is not None,
+    })
+    job.mark_running(phase="Removing the furniture background…" if cached is not None
+                     else "Preparing structure…")
+    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
+    jobs.run_in_thread(job, lambda: _run_place_furniture_job(
+        job, options=options, image_bytes=data, mask_bytes=mask_data,
+        furniture_bytes=furniture_data, line_preprocessor=line_key,
+    ))
+    log.info("place furniture: started job %s (structure %s, object=%r)",
+             job.id, "cached" if cached is not None else "extract", options.object_label)
+    return _to_response(job)
