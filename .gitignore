@@ -56,3 +56,6 @@ Thumbs.db
 # --- Local secrets / overrides -------------------------------------------
 .env
 .env.local
+
+# Task 4.1 Image-to-3D demo output (scripts/demo_image_3d.py)
+scratch_image3d/

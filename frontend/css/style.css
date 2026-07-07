@@ -1965,6 +1965,66 @@ a {
   display: none;
 }
 
+/* Image-to-3D (Task 4.1): the interactive three.js turntable + mesh actions.
+   The single-object limitation note is a highlighted .studio-note. */
+.studio-3d-limit {
+  border-left: 3px solid var(--accent, #6c8cff);
+  padding-left: 10px;
+  margin: 6px 0 14px;
+}
+
+.studio-3d {
+  margin: 0 0 12px;
+}
+
+.studio-3d-viewer {
+  width: 100%;
+  max-width: 520px;
+  aspect-ratio: 4 / 3;
+  border-radius: calc(var(--radius) - 2px);
+  border: 1px solid var(--border);
+  background: #181a20;
+  overflow: hidden;
+  position: relative;
+}
+
+.studio-3d-canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  cursor: grab;
+}
+
+.studio-3d-canvas:active {
+  cursor: grabbing;
+}
+
+.studio-3d-poster {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.studio-3d-fallback {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+}
+
+.studio-3d-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 12px;
+}
+
+.studio-3d-actions[hidden] {
+  display: none;
+}
+
 /* Shared progress bar (reuses .kb-progress / .kb-progress-fill for the bar
    itself -- same component every async job in the app polls into). */
 .studio-progress {
