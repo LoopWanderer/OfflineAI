@@ -66,7 +66,8 @@ def test_component_mode_dict_matches_sandbox_workflow_spec():
     # The 8 base components from dev_phases/01_SANDBOX_WORKFLOW.md §2, plus the
     # two optional Knowledge-Base visual packs added in Task 0.13 (siglip,
     # colqwen), plus the Try-On mask/densepose prep added in Task 2.6
-    # (tryon_mask), plus the FluxGym LoRA trainer added in Task 2.7 (fluxgym)
+    # (tryon_mask), plus the FluxGym LoRA trainer added in Task 2.7 (fluxgym),
+    # plus the Virtual Staging structure extractor added in Task 3.1 (structure)
     # -- each its own engine wrapper keying off component_mode().
     expected_keys = {
         "vlm", "comfy", "whisper", "tts",
@@ -74,6 +75,7 @@ def test_component_mode_dict_matches_sandbox_workflow_spec():
         "siglip", "colqwen",
         "tryon_mask",
         "fluxgym",
+        "structure",
     }
     assert set(config.COMPONENT_MODE.keys()) == expected_keys
     assert all(v == "mock" for v in config.COMPONENT_MODE.values())
@@ -103,6 +105,11 @@ def test_model_table_has_one_entry_per_job_in_the_rule_table():
         # Manager accounts for their footprints separately -- acquiring one
         # never pulls the ~11GB Flux/Fill base into VRAM.
         "image_removebg", "image_upscale", "image_facerestore", "image_faceswap",
+        # Virtual Staging structure extraction (Task 3.1): the controlnet_aux
+        # MLSD/lineart + Depth-Anything-V2 preprocessors get their OWN small row
+        # too, base-independent -- extracting a room's control maps never pulls
+        # the ~8GB Flux Q5_K_S control base into VRAM.
+        "image_structure",
         # Optional Knowledge-Base visual packs (Task 0.13, §8.3) -- both flagged
         # OFF by default; ColQwen needs a MODEL_TABLE entry so the Model Manager
         # can drive its VLM-unload load-swap.
@@ -114,7 +121,7 @@ def test_model_table_has_one_entry_per_job_in_the_rule_table():
         "lora_train",
     }
     assert set(config.MODEL_TABLE.keys()) == expected_keys
-    assert len(config.MODEL_TABLE) == 24
+    assert len(config.MODEL_TABLE) == 25
 
 
 def test_visual_pack_specs_are_optional_and_flagged_off_by_default():

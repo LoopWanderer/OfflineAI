@@ -6,8 +6,9 @@ then wired each mode to a REAL ComfyUI-driven recipe through the Model
 Manager (the last stubs -- Face Swap + child-face -- went real in Task 2.9),
 without changing the request/response shapes these tests pin.
 
-Covers: the page renders all modes with the three "coming soon" badges and
-no CDN/external links; opening the product and listing LoRAs loads nothing;
+Covers: the page renders all modes with the two remaining "coming soon" badges
+(Image-to-3D, rPPG -- Virtual Staging went live in Phase 3) and no CDN/external
+links; opening the product and listing LoRAs loads nothing;
 every mode endpoint (generate/inpaint/removebg/upscale/facerestore/sketch/
 style/tryon/subject-train/subject-infer/faceswap/childface) round-trips
 through the shared `GET /api/image_studio/job/{id}` poll to a `complete`
@@ -103,7 +104,7 @@ def _assert_nothing_loaded() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Page content -- all eight modes, three "coming soon" badges, no CDN/network
+# Page content -- all eight modes, two "coming soon" badges, no CDN/network
 # ---------------------------------------------------------------------------
 
 
@@ -116,8 +117,9 @@ def test_image_studio_page_lists_all_eight_modes():
         "Virtual Staging", "Image-to-3D", "rPPG",
     ):
         assert name in text, name
-    # Exactly the three deferred modes carry the "coming soon" badge.
-    assert text.count("studio-mode-badge") == 3
+    # Virtual Staging went live in Phase 3 (Task 3.1: structure extraction), so
+    # only the two Phase-4 modes (Image-to-3D, rPPG) still carry the badge.
+    assert text.count("studio-mode-badge") == 2
     assert "cdn." not in text.lower()
     assert "http://" not in text and "https://" not in text
 
@@ -979,8 +981,8 @@ def test_tryon_pane_has_designer_category_mask_modes_and_beforeafter():
     # The category selector offers all three garment types.
     for cat in config.IMAGE_STUDIO_TRYON_CATEGORIES:
         assert f'value="{cat}"' in text, cat
-    # Try-On is ACTIVE (no "coming soon" badge) -- still exactly the three deferred modes.
-    assert text.count("studio-mode-badge") == 3
+    # Try-On is ACTIVE (no "coming soon" badge); only Image-to-3D + rPPG remain deferred.
+    assert text.count("studio-mode-badge") == 2
     assert "cdn." not in text.lower()
     assert "http://" not in text and "https://" not in text
 
@@ -1956,8 +1958,8 @@ def test_image_studio_page_lists_the_control_modes():
         'id="style-structure"', 'data-upload-slot="style-ref"',
     ):
         assert needle in text, needle
-    # The two new modes are ACTIVE (no "coming soon" badge) -- still exactly 3.
-    assert text.count("studio-mode-badge") == 3
+    # These modes are ACTIVE (no "coming soon" badge); only Image-to-3D + rPPG remain.
+    assert text.count("studio-mode-badge") == 2
     assert "cdn." not in text.lower()
     assert "http://" not in text and "https://" not in text
 

@@ -58,10 +58,11 @@
       submit button.
     </p>
 
-    <!-- The mode switcher. Five active modes + three "coming soon"
-         placeholders (Virtual Staging / Image-to-3D / rPPG land in Phases
-         3-4). Clicking one toggles which .studio-view is visible -- pure
-         client-side switching, no fetch. -->
+    <!-- The mode switcher. The active modes + two "coming soon" placeholders
+         (Image-to-3D / rPPG land in Phase 4). Virtual Staging went live in
+         Phase 3 (Task 3.1: structure extraction; furnish/restyle/place/multi-
+         view land in the following 3.x tasks). Clicking one toggles which
+         .studio-view is visible -- pure client-side switching, no fetch. -->
     <div class="studio-nav" id="studio-nav" role="group" aria-label="Image Studio modes">
       <button type="button" class="studio-mode is-active" data-mode="generate" aria-pressed="true">
         <span class="studio-mode-icon" aria-hidden="true">&#x1F3A8;</span>
@@ -91,10 +92,9 @@
         <span class="studio-mode-icon" aria-hidden="true">&#x1F3AD;</span>
         <span class="studio-mode-name">Face Swap</span>
       </button>
-      <button type="button" class="studio-mode studio-mode-soon" data-mode="virtual_staging" aria-pressed="false">
+      <button type="button" class="studio-mode" data-mode="virtual_staging" aria-pressed="false">
         <span class="studio-mode-icon" aria-hidden="true">&#x1F3E0;</span>
         <span class="studio-mode-name">Virtual Staging</span>
-        <span class="studio-mode-badge">Coming soon</span>
       </button>
       <button type="button" class="studio-mode studio-mode-soon" data-mode="image3d" aria-pressed="false">
         <span class="studio-mode-icon" aria-hidden="true">&#x1F9CA;</span>
@@ -1001,19 +1001,111 @@
     </section>
 
     <!-- ==================================================================
-         "Coming soon" placeholders -- visible in the switcher, no form, no
-         fetch at all (Phases 3-4: dev_phases/PHASE_3_VIRTUAL_STAGING.md,
-         PHASE_4_IMAGE3D_RPPG.md). -->
-    <section class="studio-view studio-view-soon" id="view-virtual_staging" data-mode="virtual_staging" hidden>
-      <h2>&#x1F3E0; Virtual Staging <span class="studio-badge-inline">Coming soon</span></h2>
-      <p class="studio-view-intro">
-        Furnish, restyle, or exterior-stage a room photo; Place My Furniture
-        (masked placement); multi-view sweeps. Exports carry the "virtually
-        staged / digitally altered" disclosure plus the retained original.
-        Lands in Phase 3 &mdash; see <code>dev_phases/PHASE_3_VIRTUAL_STAGING.md</code>.
-      </p>
+         Virtual Staging (Phase 3, the #1-priority workflow). Task 3.1 wires
+         STRUCTURE EXTRACTION: upload a room photo -> the line (MLSD/lineart,
+         for MistoLine) + depth (for ControlNet Union Pro 2.0) control maps
+         that keep geometry locked, cached per upload and shown in a
+         collapsible "structure" preview. Furnish/restyle/exterior, Place My
+         Furniture, multi-view, and the AB-723 disclosure export land in the
+         following 3.x tasks. -->
+    <section class="studio-view" id="view-virtual_staging" data-mode="virtual_staging" hidden>
+      <div class="studio-layout">
+
+        <div class="studio-form-pane">
+          <h2>&#x1F3E0; Virtual Staging</h2>
+          <p class="studio-view-intro">
+            Upload a room photo to extract its <strong>structure</strong> &mdash;
+            an MLSD/lineart map (walls, windows, door frames, for MistoLine Flux)
+            and a depth map (for ControlNet Union Pro 2.0). These lock the
+            room's geometry so the upcoming furnish / restyle / exterior and
+            Place-My-Furniture steps can restyle the contents without warping the
+            walls. The maps are cached per photo, so every staging op reuses them.
+          </p>
+          <p class="studio-note" id="staging-phase-note">
+            Phase 3 in progress &mdash; <strong>structure extraction is live</strong>;
+            furnish / restyle / exterior, Place My Furniture, multi-view, and the
+            &ldquo;virtually staged&rdquo; disclosure export land in the following
+            tasks (see <code>dev_phases/PHASE_3_VIRTUAL_STAGING.md</code>).
+          </p>
+          <form class="studio-form" id="staging-form">
+            <div class="studio-upload-field">
+              <label>Room photo</label>
+              <div
+                class="studio-dropzone"
+                data-upload-slot="staging-image"
+                data-max-images="1"
+                tabindex="0"
+                role="button"
+                aria-label="Upload a room photo"
+              >
+                <span class="studio-dropzone-icon" aria-hidden="true">&#x1F3E0;</span>
+                <span class="studio-dropzone-text">Drag &amp; drop a room photo, or click to choose</span>
+                <input type="file" accept="image/*" hidden />
+              </div>
+              <div class="studio-thumb-row" data-preview-slot="staging-image"></div>
+            </div>
+
+            <div class="hub-field-row">
+              <div class="hub-field">
+                <label for="staging-line-preprocessor">Line detector</label>
+                <select id="staging-line-preprocessor" class="hub-select">
+                  <option value="mlsd" selected>MLSD (straight architectural lines)</option>
+                  <option value="lineart">Lineart (softer, general)</option>
+                </select>
+              </div>
+              <div class="hub-field">
+                <label class="studio-checkbox">
+                  <input type="checkbox" id="staging-force" />
+                  Re-extract (ignore cache)
+                </label>
+              </div>
+            </div>
+
+            <button type="submit" class="hub-submit" id="staging-submit">Extract structure</button>
+          </form>
+          <p class="hub-error" id="staging-error" role="alert" hidden></p>
+        </div>
+
+        <div class="studio-results-pane">
+          <h3 class="studio-results-title">Structure</h3>
+          <div class="studio-progress" id="staging-progress" hidden aria-live="polite">
+            <div class="studio-progress-phase" id="staging-phase">Starting&hellip;</div>
+            <div class="kb-progress"><div class="kb-progress-fill" id="staging-progress-fill"></div></div>
+          </div>
+          <p class="hub-error" id="staging-job-error" role="alert" hidden></p>
+
+          <!-- The collapsible "structure" preview: line + depth maps side by
+               side, plus the extraction summary. Open by default once a photo
+               is processed so the maps are visible for a quality check. -->
+          <details class="studio-structure" id="staging-structure" hidden>
+            <summary class="studio-structure-summary">
+              Structure preview
+              <span class="studio-structure-meta" id="staging-structure-meta"></span>
+            </summary>
+            <div class="studio-structure-body">
+              <figure class="studio-structure-map">
+                <figcaption>Line map <span class="studio-structure-tag" id="staging-line-tag"></span></figcaption>
+                <img id="staging-line-img" alt="Extracted architectural line map" />
+              </figure>
+              <figure class="studio-structure-map">
+                <figcaption>Depth map</figcaption>
+                <img id="staging-depth-img" alt="Extracted depth map" />
+              </figure>
+            </div>
+          </details>
+
+          <p class="studio-empty" id="staging-empty">
+            No structure yet &mdash; upload a room photo and extract to see the
+            line + depth maps.
+          </p>
+        </div>
+
+      </div>
     </section>
 
+    <!-- ==================================================================
+         "Coming soon" placeholders -- visible in the switcher, no form, no
+         fetch at all (Phase 4: dev_phases/PHASE_4_IMAGE3D_RPPG.md). -->
     <section class="studio-view studio-view-soon" id="view-image3d" data-mode="image3d" hidden>
       <h2>&#x1F9CA; Image-to-3D <span class="studio-badge-inline">Coming soon</span></h2>
       <p class="studio-view-intro">

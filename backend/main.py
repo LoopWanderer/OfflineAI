@@ -44,6 +44,7 @@ from backend import (
 from backend.knowledge_base import kb_service
 from backend.knowledge_base import lifecycle as kb_lifecycle
 from backend.products.image_studio import service as image_studio_service
+from backend.products.image_studio.virtual_staging import service as virtual_staging_service
 from backend.products.text_hub import service as text_hub_service
 
 
@@ -440,6 +441,19 @@ app.include_router(comfy_driver.router)
 # request/response shapes.
 
 app.include_router(image_studio_service.router)
+
+
+# ---------------------------------------------------------------------------
+# Virtual Staging (Phase 3 -- the #1-priority Image Studio mode)
+# ---------------------------------------------------------------------------
+# The staging sub-router under /api/image_studio/staging/* -- Task 3.1 wires
+# structure extraction (room photo -> the cached line + depth control maps that
+# lock geometry) + its debug map endpoint; later 3.x tasks add furnish/restyle/
+# exterior, Place My Furniture, multi-view, and the AB-723 disclosure export
+# alongside it (backend/products/image_studio/virtual_staging/service.py). Its
+# jobs share Image Studio's session + the GET /api/image_studio/job/{id} poll.
+
+app.include_router(virtual_staging_service.router)
 
 
 # ---------------------------------------------------------------------------
