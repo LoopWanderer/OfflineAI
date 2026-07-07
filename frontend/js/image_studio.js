@@ -148,6 +148,18 @@
     placeFurniture(payload) {
       return postJSON("/api/image_studio/staging/place_furniture", payload);
     },
+    /** POST /api/image_studio/staging/multiview -> a JOB of N angle stills (Task 3.4). */
+    multiview(payload) {
+      return postJSON("/api/image_studio/staging/multiview", payload);
+    },
+    /** POST /api/image_studio/staging/sweep -> a JOB carrying a short clip (Task 3.4). */
+    sweep(payload) {
+      return postJSON("/api/image_studio/staging/sweep", payload);
+    },
+    /** GET /api/image_studio/staging/sweep/capability -> is the sweep offered? (Task 3.4). */
+    sweepCapability() {
+      return requestJSON("/api/image_studio/staging/sweep/capability");
+    },
     getJob(jobId) {
       return requestJSON(`/api/image_studio/job/${encodeURIComponent(jobId)}`);
     },
@@ -1817,6 +1829,47 @@
     if (d.creativity !== undefined) {
       setSlider("staging-creativity", d.creativity);
     }
+    // Multi-view (Task 3.4): the honest-limit copy (one server-side source of
+    // truth), the angle-count range/default, and the sweep capability gate.
+    applyMultiviewPresets(presets.multiview || {});
+  }
+
+  // The sweep is gated on this: cached from /presets (or /sweep/capability) so
+  // the button is disabled + explained when Wan2.2 isn't installed yet.
+  let sweepCapable = false;
+
+  function applyMultiviewPresets(mv) {
+    const limitEl = document.getElementById("staging-multiview-limit");
+    if (limitEl && mv.honest_limit) {
+      limitEl.textContent = mv.honest_limit;
+    }
+    const countInput = document.getElementById("staging-angle-count");
+    if (countInput) {
+      if (mv.max_angles) {
+        countInput.max = String(mv.max_angles);
+      }
+      if (mv.default_angles) {
+        setSlider("staging-angle-count", mv.default_angles);
+      }
+    }
+    applySweepCapability(mv.sweep || null);
+  }
+
+  // Enable/disable the "Generate sweep" button by capability, with an honest note
+  // when it's gated (Wan2.2 not installed yet -> "lands with Phase 7").
+  function applySweepCapability(cap) {
+    const btn = document.getElementById("staging-sweep-btn");
+    const note = document.getElementById("staging-sweep-note");
+    sweepCapable = !!(cap && cap.available);
+    if (btn) {
+      btn.disabled = !sweepCapable;
+      btn.title = cap && cap.reason ? cap.reason : "";
+    }
+    if (note) {
+      // Only surface the reason when the button is GATED (unavailable); when it's
+      // available the button speaks for itself.
+      note.textContent = sweepCapable ? "" : (cap && cap.reason ? cap.reason : "");
+    }
   }
 
   function setSlider(id, value) {
@@ -1969,6 +2022,17 @@
       }
       if (previewBtn) {
         previewBtn.disabled = busy;
+      }
+      // Multi-view (Task 3.4): the angles/sweep buttons act on a staged result, so
+      // they're only enabled once one exists AND nothing else is running (one job
+      // at a time). The sweep also needs the capability gate.
+      const anglesBtn = document.getElementById("staging-angles-btn");
+      const sweepBtn = document.getElementById("staging-sweep-btn");
+      if (anglesBtn) {
+        anglesBtn.disabled = busy || !lastStagedResult;
+      }
+      if (sweepBtn) {
+        sweepBtn.disabled = busy || !lastStagedResult || !sweepCapable;
       }
     }
 
@@ -2142,12 +2206,121 @@
       });
     }
 
+    // -- Multi-view (Task 3.4): consistent angles + optional sweep -------------
+    const angleCount = document.getElementById("staging-angle-count");
+    const angleCountValue = document.getElementById("staging-angle-count-value");
+    if (angleCount && angleCountValue) {
+      angleCount.addEventListener("input", () => {
+        angleCountValue.textContent = angleCount.value;
+      });
+    }
+    const mvError = document.getElementById("staging-multiview-error");
+    function showMvError(message) {
+      if (!mvError) {
+        return;
+      }
+      mvError.textContent = message || "";
+      mvError.hidden = !message;
+    }
+
+    // "Generate angles": re-render the staged still from N alternate viewpoints,
+    // locking the staging seed/style/LoRAs (carried on the staged job's meta) so
+    // the angles read as the same room. Reuses the shared "staging" progress bar.
+    const anglesBtn = document.getElementById("staging-angles-btn");
+    if (anglesBtn) {
+      anglesBtn.addEventListener("click", () => {
+        if (!lastStagedResult) {
+          return;
+        }
+        showMvError(null);
+        const payload = { image: lastStagedResult.image };
+        const count = Number(angleCount && angleCount.value) || undefined;
+        if (count) {
+          payload.angles = count;
+        }
+        // Lock the staging selections that produced the still (from its meta), so
+        // the re-render keeps the same style + seed. Absent for a placement result
+        // -> the server defaults, and img2img from the still still anchors it.
+        const s = lastStagedResult.staging || {};
+        ["style", "room", "palette", "lora", "seed"].forEach((k) => {
+          if (s[k] !== undefined && s[k] !== null) {
+            payload[k] = s[k];
+          }
+        });
+        payload.line_preprocessor = document.getElementById("staging-line-preprocessor").value;
+        setBusy(true);
+        showJobError("staging", null);
+        imageStudioApi
+          .multiview(payload)
+          .then((job) => {
+            pollJob(
+              "staging",
+              job.id,
+              { progressId: "staging-progress", phaseId: "staging-phase", fillId: "staging-progress-fill" },
+              (finished) => {
+                setBusy(false);
+                renderAngles(finished);
+              },
+              (message) => {
+                showMvError(message);
+                setBusy(false);
+              }
+            );
+          })
+          .catch((err) => {
+            showMvError(err.message);
+            setBusy(false);
+          });
+      });
+    }
+
+    // "Generate sweep": the optional Wan2.2 camera-sweep clip. The button is gated
+    // by capability (disabled + explained when Wan isn't installed yet); a direct
+    // call still 409s, surfaced here as a readable note rather than a crash.
+    const sweepBtn = document.getElementById("staging-sweep-btn");
+    if (sweepBtn) {
+      sweepBtn.addEventListener("click", () => {
+        if (!lastStagedResult || !sweepCapable) {
+          return;
+        }
+        showMvError(null);
+        setBusy(true);
+        showJobError("staging", null);
+        imageStudioApi
+          .sweep({ image: lastStagedResult.image })
+          .then((job) => {
+            pollJob(
+              "staging",
+              job.id,
+              { progressId: "staging-progress", phaseId: "staging-phase", fillId: "staging-progress-fill" },
+              (finished) => {
+                setBusy(false);
+                renderSweep(finished);
+              },
+              (message) => {
+                showMvError(message);
+                setBusy(false);
+              }
+            );
+          })
+          .catch((err) => {
+            // A 409 (gated) or any error -> show the reason, keep the pane usable.
+            showMvError(err.message);
+            setBusy(false);
+          });
+      });
+    }
+
     // Initial button state: nothing to "refine" until the first stage.
     setBusy(false);
   }
 
   // The last staging submission, so "Refine again" can repeat it verbatim.
   let lastStaging = null;
+  // The last completed staged RESULT (image + its locked staging selections), so
+  // "Generate angles" / "Generate sweep" (Task 3.4) act on it with the seed/style
+  // locked. Set by renderStaged; cleared implies the multi-view controls stay off.
+  let lastStagedResult = null;
 
   // Render a completed staging job: the before/after slider (original vs staged),
   // the download link + VRAM note, and (from the job meta) the structure preview.
@@ -2171,6 +2344,38 @@
     }
     const note = document.getElementById("staging-vram-note");
     const meta = job.meta || {};
+    // Multi-view (Task 3.4): a fresh staged result becomes the subject for
+    // "Generate angles" / "Generate sweep". Capture it + its LOCKED staging
+    // selections (seed/style/room/palette/lora, carried on furnish/restyle/
+    // exterior meta) so the angle re-renders keep the same look; reveal the
+    // controls and clear any angles/sweep from a previous result.
+    if (images[0]) {
+      lastStagedResult = { image: images[0].data_url, staging: meta.staging || null };
+      const mvSection = document.getElementById("staging-multiview");
+      if (mvSection) {
+        mvSection.hidden = false;
+      }
+      const anglesWrap = document.getElementById("staging-angles");
+      if (anglesWrap) {
+        anglesWrap.hidden = true;
+      }
+      const sweepFig = document.getElementById("staging-sweep-figure");
+      if (sweepFig) {
+        sweepFig.hidden = true;
+      }
+      const mvErr = document.getElementById("staging-multiview-error");
+      if (mvErr) {
+        mvErr.hidden = true;
+      }
+      const anglesBtn = document.getElementById("staging-angles-btn");
+      if (anglesBtn) {
+        anglesBtn.disabled = false;
+      }
+      const sweepBtn = document.getElementById("staging-sweep-btn");
+      if (sweepBtn) {
+        sweepBtn.disabled = !sweepCapable;
+      }
+    }
     if (note) {
       const bits = [];
       if (meta.place && meta.place.object) {
@@ -2196,6 +2401,93 @@
     // The staged job carries the structure maps on its meta, but not as images
     // (those are the staged result). Show the preview only if a prior structure
     // extraction populated it; the "Preview structure maps" button does that.
+  }
+
+  // Render a completed multi-view job (Task 3.4): the N extra angles as a
+  // thumbnail strip under the staged result. Each reads as the same staged room
+  // from a modest shift (the seed/style/LoRA were locked server-side).
+  function renderAngles(job) {
+    const strip = document.getElementById("staging-angles-strip");
+    const wrap = document.getElementById("staging-angles");
+    if (!strip || !wrap) {
+      return;
+    }
+    const images = job.images || [];
+    const meta = job.meta || {};
+    const angles = meta.angles || [];
+    strip.innerHTML = "";
+    images.forEach((img, index) => {
+      const fig = document.createElement("figure");
+      fig.className = "studio-angle";
+      const el = document.createElement("img");
+      el.className = "studio-angle-img";
+      el.src = img.data_url;
+      el.alt = "Alternate angle of the staged room";
+      el.addEventListener("click", () => openLightbox(img.data_url));
+      const cap = document.createElement("figcaption");
+      cap.className = "studio-note";
+      const angle = angles[index] || {};
+      cap.textContent = angle.label || `Angle ${index + 1}`;
+      fig.appendChild(el);
+      fig.appendChild(cap);
+      strip.appendChild(fig);
+    });
+    // A short line noting the consistency guarantee (seed locked) + VRAM.
+    const caption = document.getElementById("staging-angles-caption");
+    if (caption) {
+      const bits = ["The same staged room from each angle — furniture, palette & style held"];
+      if (meta.seed_locked) {
+        bits.push("seed locked");
+      }
+      if (typeof meta.est_peak_vram_gb === "number") {
+        bits.push(`~${meta.est_peak_vram_gb.toFixed(1)}GB peak (< 16GB)`);
+      }
+      caption.textContent = bits.join(" · ") + ".";
+    }
+    wrap.hidden = images.length === 0;
+  }
+
+  // Render a completed sweep job (Task 3.4): the short clip. Real Wan produces an
+  // mp4 (a <video>); the sandbox preview an animated image (an <img>) -- branch on
+  // the result mime. Honest-limit framing stays: a clip, not a walkthrough.
+  function renderSweep(job) {
+    const fig = document.getElementById("staging-sweep-figure");
+    const media = document.getElementById("staging-sweep-media");
+    if (!fig || !media) {
+      return;
+    }
+    const clip = (job.images || [])[0];
+    media.innerHTML = "";
+    if (!clip) {
+      fig.hidden = true;
+      return;
+    }
+    const mime = clip.mime || "";
+    let node;
+    if (mime.indexOf("video/") === 0) {
+      node = document.createElement("video");
+      node.src = clip.data_url;
+      node.controls = true;
+      node.autoplay = true;
+      node.loop = true;
+      node.muted = true;
+      node.playsInline = true;
+      node.className = "studio-sweep-video";
+    } else {
+      // Animated webp/gif -- an <img> loops on its own.
+      node = document.createElement("img");
+      node.src = clip.data_url;
+      node.alt = "A short gentle camera sweep of the staged room";
+      node.className = "studio-sweep-img";
+    }
+    media.appendChild(node);
+    const dl = document.getElementById("staging-sweep-download");
+    if (dl) {
+      dl.href = clip.data_url;
+      dl.download = clip.filename || "staging_sweep";
+      dl.hidden = false;
+    }
+    fig.hidden = false;
   }
 
   // -------------------------------------------------------------------------

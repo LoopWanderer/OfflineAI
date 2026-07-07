@@ -57,7 +57,12 @@ from backend.products.image_studio.service import (
     _job_key,
     _to_response,
 )
-from backend.products.image_studio.virtual_staging import place_furniture, staging, structure
+from backend.products.image_studio.virtual_staging import (
+    multiview,
+    place_furniture,
+    staging,
+    structure,
+)
 
 log = logging.getLogger("offline_ai.image_studio.virtual_staging")
 
@@ -562,6 +567,18 @@ def staging_presets() -> Dict[str, Any]:
             "structure_fidelity": config.IMAGE_STUDIO_STAGING_DEFAULT_STRUCTURE_FIDELITY,
             "creativity": config.IMAGE_STUDIO_STAGING_DEFAULT_CREATIVITY,
         },
+        # Multi-view (Task 3.4): the angle presets + count defaults, the DOCUMENTED
+        # plausible viewpoint range, the sweep capability (so the button gates
+        # gracefully), and the verbatim-close HONEST-LIMIT notice (§4.4). One
+        # server-side source of truth for the copy the pane shows.
+        "multiview": {
+            "angles": multiview.angle_presets(),
+            "default_angles": config.IMAGE_STUDIO_MULTIVIEW_DEFAULT_ANGLES,
+            "max_angles": config.IMAGE_STUDIO_MULTIVIEW_MAX_ANGLES,
+            "plausible_range": multiview.plausible_range(),
+            "honest_limit": config.IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT,
+            "sweep": multiview.sweep_capability(),
+        },
     }
 
 
@@ -816,4 +833,419 @@ def place_furniture_endpoint(payload: PlaceFurnitureRequest) -> JobResponse:
     ))
     log.info("place furniture: started job %s (structure %s, object=%r)",
              job.id, "cached" if cached is not None else "extract", options.object_label)
+    return _to_response(job)
+
+
+# ===========================================================================
+# Multi-view: consistent angles (Task 3.4) -- depth-locked re-renders
+# ===========================================================================
+# `01_PROJECT_DESIGN.md` §4.2b row "Multi-view staging" (Flux GGUF Q5_K_S + depth
+# ControlNet, seed/style locked) + §4.4's HONEST LIMIT. From the staged result,
+# generate N alternate viewpoints by warping the room's depth map to a MODEST
+# camera shift and re-rendering with the SAME seed/style/LoRAs/ControlNet LOCKED,
+# so the furnishing stays consistent across angles. The heavy lifting lives in
+# `multiview.py` (the angle plan + range clamp, the depth warp, the seed/style
+# lock, the per-angle Q4_K_M fallback, the representative mock); this is the thin
+# HTTP layer:
+#
+#   1. ensure the STAGED still's structure maps (depth) -- the per-upload cache,
+#      extracted on a miss (base-independent preprocessors);
+#   2. swap to the shared Flux Q5_K_S control base (`image_control`) -- reuses the
+#      warm staging base with NO reload (service policy);
+#   3. run the N depth-locked re-renders via `multiview.run_multiview`.
+#
+#   POST /api/image_studio/staging/multiview   staged still -> N angle stills (a JOB)
+
+# Idle-policy feature name for multi-view. Service-style; the control base it
+# loads is SHARED with staging, so a staging session's warm base is reused.
+STAGING_MULTIVIEW_FEATURE = "staging_multiview"
+
+
+def _touch_staging_multiview_idle() -> None:
+    """Re-touch the multi-view idle window so a slow multi-angle render (or the
+    Q4_K_M fallback) can't have the ~5-min window expire mid-job."""
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=STAGING_MULTIVIEW_FEATURE)
+
+
+def _multiview_results_dir(job_id: str) -> Path:
+    """Per-job output dir under the session temp folder (wiped on product exit)."""
+    directory = session.get_store().temp_dir(PRODUCT_ID) / "multiview" / job_id
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+class MultiviewRequest(BaseModel):
+    """A multi-view request (`01_PROJECT_DESIGN.md` §4.2b). `image` is the STAGED
+    still (base64 data URL) to generate alternate angles of. `angles` is the
+    number of extra viewpoints (default 3, capped). `style` / `room` / `palette` /
+    `lora` / `seed` are the staging selections that produced the still (from the
+    staging job's meta), so the re-render LOCKS the same look + seed across every
+    angle; omit `seed` for a fresh (still batch-locked) seed. `line_preprocessor`
+    aligns the reused Task-3.1 structure cache (the depth map)."""
+
+    image: str
+    angles: Optional[int] = None
+    style: Optional[str] = None
+    room: Optional[str] = None
+    palette: Optional[str] = None
+    lora: Optional[str] = None
+    seed: Optional[int] = None
+    line_preprocessor: Literal["mlsd", "lineart"] = config.IMAGE_STUDIO_STRUCTURE_DEFAULT_LINE
+
+
+def _run_multiview_job(
+    job: jobs.ImageJob,
+    *,
+    options: multiview.MultiviewOptions,
+    image_bytes: bytes,
+    line_preprocessor: str,
+) -> None:
+    """Background worker: ensure the staged still's structure maps (depth), swap
+    to the Q5_K_S control base, and run the N depth-locked re-renders with the
+    seed/style/LoRA/ControlNet LOCKED. Peak VRAM (estimate) is logged for the
+    Task-3.4 "<16GB" evidence."""
+    manager = model_manager.get_manager()
+    store = session.get_store()
+    save_dir = _multiview_results_dir(job.id)
+
+    def on_struct_progress(stage: str, fraction: float) -> None:
+        job.update(progress=min(0.08, 0.08 * fraction), phase=stage)
+        _touch_staging_multiview_idle()
+
+    def on_progress(event: comfy_driver.ProgressEvent) -> None:
+        _apply_comfy_progress(job, event)
+        _touch_staging_multiview_idle()
+
+    def on_phase(text: str) -> None:
+        job.update(phase=text)
+        _touch_staging_multiview_idle()
+
+    # -- 1. ensure the staged still's structure maps (depth; Task-3.1 cache) -----
+    try:
+        maps = structure.extract_structure(
+            image_bytes, line_preprocessor=line_preprocessor, store=store,
+            on_progress=on_struct_progress,
+        )
+    except structure.StructureError as exc:
+        log.warning("multiview job %s: bad staged still: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+    except comfy_driver.ComfyError as exc:
+        log.warning("multiview job %s: structure extraction failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+
+    # -- 2. swap to the shared Q5_K_S control base (reuses the warm staging base) -
+    try:
+        _acquire_edit_models(manager, [config.IMAGE_STUDIO_MULTIVIEW_KEY])
+    except comfy_driver.ComfyError as exc:
+        log.warning("multiview job %s: control base load failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+
+    est = manager.estimated_vram_gb()
+    job.update_meta(
+        multiview=options.to_public(), structure=maps.to_public(),
+        plausible_range=multiview.plausible_range(),
+        honest_limit=config.IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT,
+        est_vram_gb=est, est_peak_vram_gb=multiview.angle_pass_vram_gb("Q5_K_S"),
+    )
+    on_phase("Generating consistent angles (depth-locked re-render)…")
+
+    # -- 3. run the depth-locked re-renders (the Q4_K_M fallback lives in run_) ---
+    try:
+        result = multiview.run_multiview(
+            options=options, maps=maps, save_dir=save_dir,
+            on_progress=on_progress, on_phase=on_phase,
+        )
+    except comfy_driver.ComfyError as exc:
+        log.warning("multiview job %s failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+
+    results = [_comfy_image_to_result(img, i) for i, img in enumerate(result.images)]
+    job.update_meta(
+        base=result.base_used, passes=result.passes,
+        angles=[a.to_public() for a in result.angles],
+        est_peak_vram_gb=result.est_peak_vram_gb,
+        downgraded=(result.base_used == "Q4_K_M"),
+        seed=result.options.seed, seed_locked=True,
+        est_vram_gb=manager.estimated_vram_gb(), from_cache=maps.from_cache,
+    )
+    tag = " (Q4_K_M fallback)" if result.base_used == "Q4_K_M" else ""
+    job.complete(
+        results,
+        phase=f"{len(results)} consistent angle(s) — same room, seed locked{tag}",
+    )
+    log.info(
+        "multiview job %s: %d angle(s) via %s, est peak VRAM %.2fGB (< %.0fGB), "
+        "seed %d locked, maps from_cache=%s",
+        job.id, len(results), result.base_used, result.est_peak_vram_gb,
+        config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB, result.options.seed, maps.from_cache,
+    )
+
+
+@router.post("/multiview", response_model=JobResponse)
+def multiview_endpoint(payload: MultiviewRequest) -> JobResponse:
+    """Generate consistent extra angles of a staged room (Task 3.4). Validates the
+    staged still + the (optional) locked staging selections (422 before any model
+    loads), decides the FIRST model to make resident (the base-independent
+    preprocessors on a structure-cache miss, else the control base), then starts
+    the pollable job. The SAME seed / style / LoRAs / ControlNet are locked across
+    every angle so they read as one staged room -- NOT a 3D walkthrough."""
+    data, _mime, _size = _decode_uploaded_image(payload.image, field="image")
+
+    try:
+        line_key = structure.resolve_line_preprocessor(payload.line_preprocessor)
+        options = multiview.plan(
+            style=payload.style, room=payload.room, palette=payload.palette,
+            lora_filename=payload.lora, angle_count=payload.angles, seed=payload.seed,
+        )
+    except (structure.StructureError, multiview.MultiviewError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # First-load decision (mirrors staging): reuse the Task-3.1 cache if it already
+    # holds this staged still's maps (-> load the control base straight away), else
+    # load the small base-independent preprocessors first (the worker extracts,
+    # then swaps to the control base). Exactly ONE set is resident at a time.
+    cached = structure.peek_cache(data, line_preprocessor=line_key)
+    first_key = (
+        config.IMAGE_STUDIO_MULTIVIEW_KEY if cached is not None
+        else config.IMAGE_STUDIO_STRUCTURE_KEY
+    )
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, STAGING_MULTIVIEW_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=STAGING_MULTIVIEW_FEATURE)
+    manager = model_manager.get_manager()
+    try:
+        _acquire_edit_models(manager, [first_key])
+    except comfy_driver.ComfyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    job = jobs.new_job("staging_multiview", product_id=PRODUCT_ID, meta={
+        "sub_mode": "multiview", "multiview": options.to_public(), "base": "Q5_K_S",
+        "model_keys": [config.IMAGE_STUDIO_MULTIVIEW_KEY],
+        "honest_limit": config.IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT,
+        "from_cache": cached is not None,
+    })
+    job.mark_running(phase="Loading Flux (GGUF Q5_K_S)…" if cached is not None
+                     else "Preparing structure…")
+    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
+    jobs.run_in_thread(job, lambda: _run_multiview_job(
+        job, options=options, image_bytes=data, line_preprocessor=line_key,
+    ))
+    log.info("multiview: started job %s (%d angle(s), structure %s, seed=%d)",
+             job.id, options.angle_count, "cached" if cached is not None else "extract",
+             options.seed)
+    return _to_response(job)
+
+
+# ===========================================================================
+# Multi-view: the optional Wan2.2 camera sweep (Task 3.4) -- the Flux<->Wan swap
+# ===========================================================================
+# `01_PROJECT_DESIGN.md` §4.2b "Wan2.2 sweep"; §4.4 (short clip, not a walkthrough).
+# The staged still -> a short gentle camera-sweep clip on Wan2.2 TI2V-5B (GGUF Q8).
+# Wan needs ~12-14GB and CANNOT co-reside with the ~14GB Flux stack, so the Model
+# Manager UNLOADS the Flux control base FIRST, loads Wan, renders, and reloads the
+# control base ON RETURN -- an explicit, LOGGED load-swap (the ColQwen-ingest
+# precedent). Gated behind a capability check so the button degrades gracefully
+# until Phase 7 installs Wan.
+#
+#   POST /api/image_studio/staging/sweep             staged still -> a clip (a JOB)
+#   GET  /api/image_studio/staging/sweep/capability  is the sweep offered? (button gate)
+
+STAGING_SWEEP_FEATURE = "staging_sweep"
+
+
+def _touch_staging_sweep_idle() -> None:
+    """Re-touch the sweep idle window so a slow Wan render can't have the ~5-min
+    window expire mid-job."""
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=STAGING_SWEEP_FEATURE)
+
+
+def _sweep_results_dir(job_id: str) -> Path:
+    directory = session.get_store().temp_dir(PRODUCT_ID) / "sweep" / job_id
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+class SweepRequest(BaseModel):
+    """A camera-sweep request (`01_PROJECT_DESIGN.md` §4.2b). `image` is the STAGED
+    still (base64 data URL) to animate into a short gentle camera-sweep clip. No
+    other inputs -- the sweep is a Wan image-to-video of the staged room."""
+
+    image: str
+
+
+def _sweep_clip_result(clip: comfy_driver.ComfyImage, mime: str) -> jobs.ImageResult:
+    """Embed the sweep clip as an in-memory base64 `data:` URL, PRESERVING its
+    video/animation mime (`_comfy_image_to_result` would force image/png). Real
+    Wan produces `video/mp4`; the sandbox mock an animated `image/webp` -- the
+    frontend renders a `<video>` or `<img>` by this mime."""
+    return jobs.ImageResult(
+        index=0, filename=clip.filename, mime=mime,
+        data_url=vlm.image_bytes_to_data_url(clip.data, mime),
+    )
+
+
+def _swap_back_from_sweep(manager: model_manager.ModelManager, swap: Dict[str, Any]) -> None:
+    """RELOAD ON RETURN: unload Wan and reload the staging control base so the
+    staging session stays warm for "refine again" (design: "reload on return").
+    Best-effort -- a reload hiccup must never crash the worker or mask the sweep's
+    own outcome (mirrors the free_memory best-effort pattern). Records what
+    happened on `swap` for the job meta (the swap-ordering evidence)."""
+    reload_key = config.IMAGE_STUDIO_SWEEP_RELOAD_KEY
+    try:
+        if reload_key:
+            _acquire_edit_models(manager, [reload_key])  # unloads Wan, loads the control base
+            swap["reloaded_on_return"] = reload_key
+            log.info("staging sweep: Wan unloaded -- reloaded the Flux control base "
+                     "'%s' on return", reload_key)
+        else:
+            manager.unload_product(PRODUCT_ID)  # unload Wan; next staging op lazy-loads
+            swap["reloaded_on_return"] = None
+            log.info("staging sweep: Wan unloaded -- the control base will lazy-reload "
+                     "on the next staging op")
+    except Exception as exc:  # noqa: BLE001 -- best-effort; never crash the worker on reload
+        swap["reload_error"] = str(exc)
+        log.warning("staging sweep: reload-on-return failed (%s) -- Release VRAM / the "
+                    "next staging op will recover", exc)
+
+
+def _run_sweep_job(job: jobs.ImageJob, *, image_bytes: bytes) -> None:
+    """Background worker: the explicit, logged Flux<->Wan LOAD-SWAP + the sweep.
+
+    Ordering (proven in the server log by the Model Manager + recorded on the job
+    meta's `model_swap`): unload the Flux stack FIRST -> load Wan (~12-14GB) ->
+    render the clip -> reload the control base ON RETURN. Wan is swapped back in a
+    `finally` so a mid-sweep failure never leaves ~13GB resident. The two bases
+    never co-reside (that would bust 16GB)."""
+    manager = model_manager.get_manager()
+    store = session.get_store()
+    save_dir = _sweep_results_dir(job.id)
+
+    def on_progress(event: comfy_driver.ProgressEvent) -> None:
+        _apply_comfy_progress(job, event)
+        _touch_staging_sweep_idle()
+
+    def on_phase(text: str) -> None:
+        job.update(phase=text)
+        _touch_staging_sweep_idle()
+
+    # Capability guard (belt-and-suspenders; the endpoint already gated a 409).
+    cap = multiview.sweep_capability()
+    if not cap.get("available"):
+        job.fail(str(cap.get("reason", "The camera sweep is unavailable.")))
+        return
+
+    still_path = store.save_upload(PRODUCT_ID, "sweep_staged.png", image_bytes)
+
+    # -- the explicit Flux<->Wan LOAD-SWAP: unload the Flux stack FIRST ----------
+    pre = manager.status()["loaded_models"]
+    swap: Dict[str, Any] = {
+        "before": list(pre),
+        "unloaded_flux": [k for k in pre if k != config.IMAGE_STUDIO_SWEEP_KEY],
+        "loaded_for_sweep": config.IMAGE_STUDIO_SWEEP_KEY,
+    }
+    on_phase("Unloading the Flux stack, loading Wan2.2 TI2V-5B (~12–14GB)…")
+    try:
+        # _acquire_edit_models unloads the currently-resident DIFFERENT set (the
+        # Flux control base) BEFORE loading Wan -- so the two never co-reside. The
+        # Model Manager logs the unload-then-load ordering.
+        _acquire_edit_models(manager, [config.IMAGE_STUDIO_SWEEP_KEY])
+    except comfy_driver.ComfyError as exc:
+        log.warning("staging sweep job %s: Wan base load failed: %s", job.id, exc)
+        job.fail(str(exc))
+        _swap_back_from_sweep(manager, swap)  # nothing loaded, but restore the base
+        job.update_meta(model_swap=swap)
+        return
+
+    est = manager.estimated_vram_gb()
+    # Record the resident-VRAM estimate WITH Wan loaded (and Flux unloaded) -- this
+    # is the no-co-residence evidence: it is Wan's footprint ALONE (~13GB), never
+    # Flux (~14GB) + Wan (~13GB) = ~27GB, proving the Flux stack was unloaded FIRST.
+    swap["sweep_vram_gb"] = est
+    job.update_meta(
+        model_swap=swap, est_vram_gb=est, est_peak_vram_gb=multiview.sweep_vram_gb(),
+        base="Wan2.2-TI2V-5B", honest_limit=config.IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT,
+    )
+    log.info("staging sweep job %s: Flux stack unloaded, Wan resident -- est VRAM "
+             "%.2fGB (< %.0fGB; Flux+Wan never co-resident)", job.id, est,
+             config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB)
+
+    result = None
+    try:
+        result = multiview.run_sweep(
+            staged_still_path=still_path, save_dir=save_dir,
+            on_progress=on_progress, on_phase=on_phase,
+        )
+    except multiview.SweepUnavailableError as exc:
+        job.fail(str(exc))
+    except (multiview.MultiviewError, comfy_driver.ComfyError) as exc:
+        log.warning("staging sweep job %s failed: %s", job.id, exc)
+        job.fail(str(exc))
+    finally:
+        # RELOAD ON RETURN -- always (even on failure), so the ~13GB Wan is freed.
+        _swap_back_from_sweep(manager, swap)
+
+    job.update_meta(model_swap=swap, est_vram_gb=manager.estimated_vram_gb())
+    if result is None:
+        return  # the job already failed above
+
+    clip_result = _sweep_clip_result(result.clip, result.mime)
+    job.update_meta(
+        sweep={"seconds": result.seconds, "fps": result.fps, "frames": result.frames,
+               "mode": result.mode, "mime": result.mime},
+        est_peak_vram_gb=result.est_peak_vram_gb,
+    )
+    job.complete([clip_result], phase="Camera sweep ready — a short clip, not a walkthrough")
+    log.info(
+        "staging sweep job %s: %s clip (%s), swap %s -> reloaded '%s', est peak VRAM "
+        "%.2fGB (< %.0fGB)",
+        job.id, result.mode, result.mime, swap.get("unloaded_flux"),
+        swap.get("reloaded_on_return"), result.est_peak_vram_gb,
+        config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB,
+    )
+
+
+@router.get("/sweep/capability")
+def sweep_capability_endpoint() -> Dict[str, Any]:
+    """Is the camera-sweep button offered, and why (Task 3.4)? The frontend gates
+    the button on `available` so the feature degrades gracefully until Phase 7
+    installs Wan2.2 (the "or the button is cleanly gated")."""
+    return multiview.sweep_capability()
+
+
+@router.post("/sweep", response_model=JobResponse)
+def sweep_endpoint(payload: SweepRequest) -> JobResponse:
+    """Render a short gentle camera-sweep clip from a staged still (Task 3.4).
+
+    Gated by the capability check (409 if Wan2.2 is unavailable -- the button is
+    cleanly gated client-side too). Starts a pollable job that performs the
+    explicit Flux<->Wan load-swap (unload the Flux stack first, load Wan, render,
+    reload the control base on return). The honest limit stands: a short clip, NOT
+    a 3D walkthrough."""
+    data, _mime, _size = _decode_uploaded_image(payload.image, field="image")
+
+    cap = multiview.sweep_capability()
+    if not cap.get("available"):
+        # 409 Conflict: the request is well-formed but the feature isn't available
+        # in this environment yet (Wan not installed / disabled) -- a clean gate,
+        # not a 500. The frontend hides the button, but a direct call still gates.
+        raise HTTPException(status_code=409, detail=str(cap.get("reason",
+                            "The camera sweep is unavailable in this environment.")))
+
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, STAGING_SWEEP_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=STAGING_SWEEP_FEATURE)
+
+    job = jobs.new_job("staging_sweep", product_id=PRODUCT_ID, meta={
+        "sub_mode": "sweep", "model_keys": [config.IMAGE_STUDIO_SWEEP_KEY],
+        "base": "Wan2.2-TI2V-5B", "capability": cap,
+        "honest_limit": config.IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT,
+    })
+    job.mark_running(phase="Preparing the Flux↔Wan swap…")
+    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
+    jobs.run_in_thread(job, lambda: _run_sweep_job(job, image_bytes=data))
+    log.info("staging sweep: started job %s (mode=%s)", job.id, cap.get("mode"))
     return _to_response(job)

@@ -12,7 +12,8 @@ Furnish/restyle/exterior staging, Place My Furniture (masked placement), and mul
 | 3.1 ⭐ | `structure.py` + `service.py` (structure endpoint + debug map endpoint) + `workflows/structure_{lines,depth}.json` | **done** |
 | 3.2 ⭐ | `staging.py` + `service.py` (furnish/restyle/exterior + presets endpoints) + `workflows/{furnish,restyle,exterior}[.json / _lora.json]` + `workflows/staging_ref.json` | **done** |
 | 3.3 ⭐ | `place_furniture.py` + `service.py` (place_furniture endpoint) + `workflows/place_furniture{,_ip}.json` | **done** |
-| 3.4–3.6 | multi-view, refine/upscale, AB-723 disclosure export | to do |
+| 3.4 | `multiview.py` + `service.py` (multiview + sweep + sweep/capability endpoints) + `workflows/multiview{,_lora}.json` + `workflows/sweep.json` | **done** |
+| 3.5–3.6 | refine/upscale, AB-723 disclosure export | to do |
 
 ### Task 3.1 — structure extraction
 
@@ -139,3 +140,54 @@ format rule exists for) and a named Phase-3 risk ("furniture placement realism")
   IP-Adapter + inpaint recipe reconciliation, the measured sequential-pass peak
   VRAM (the ~13–15GB stacked case, <16GB), the real OOM fallback, and the
   identity-pass denoise tuning.
+
+### Task 3.4 — Multi-view: consistent angles + optional sweep
+
+`multiview.py` adds the two multi-view features under one **honest promise** —
+consistent extra **stills** + a short **clip**, *not* a 3D walkthrough
+(`01_PROJECT_DESIGN.md` §4.2b row "Multi-view staging", §4.4 "no free-roam 3D
+walkthrough from one photo"; the risk row "say so in UI"):
+
+1. **Angles.** From the staged result, generate N alternate viewpoints by
+   **warping/perturbing the room's depth map** to simulate a **modest** camera
+   shift (small translations/rotations only — the plausible range is
+   `pan ±8% · tilt ±5% · yaw ±6° · zoom ±6%`, clamped in code), then
+   **re-rendering** the staged still through the **depth ControlNet** with the
+   **SAME seed, style prompt, LoRAs and ControlNet stack LOCKED** (only the warped
+   depth differs) so the furnishing stays consistent across angles (the
+   risk-register mitigation). Runs on the shared Flux.1-dev **GGUF Q5_K_S** control
+   base (`image_control`), img2img from the still at a modest denoise; Q4_K_M on
+   OOM. Renders run one after another on the resident base (no reload). Real via
+   `multiview{,_lora}.json` / mock a **representative warp of the actual staged
+   still** (same room, modest shift — `config.component_mode("comfy")`).
+2. **Sweep (optional).** Feed the staged still into **Wan2.2 TI2V-5B (GGUF Q8)**
+   for a short (~3–5s) gentle camera-sweep clip. Wan needs ~12–14GB and **cannot
+   co-reside** with the ~14GB Flux stack, so the Model Manager does an **explicit,
+   logged load-swap**: **unload the Flux control base FIRST → load Wan → render →
+   reload the control base on return** (the ColQwen-ingest precedent; the two bases
+   never stack). Real via `sweep.json` / mock a genuinely-viewable animated-WebP
+   "Ken Burns" clip. Gated behind a **capability check** so the button degrades
+   gracefully (mock → available; real → only if the Wan GGUF is installed, else an
+   honest "lands with Phase 7" note) — *"or the button is cleanly gated"*.
+
+- **Endpoints** (`service.py`, under `/api/image_studio/staging`):
+  - `POST /multiview` — a pollable job: staged still → N angle stills (reuses the
+    Task-3.1 structure cache for the depth map; keeps the control base resident).
+  - `POST /sweep` — a pollable job performing the Flux↔Wan load-swap → a clip
+    (`video/mp4` real / animated `image/webp` mock; 409 when gated).
+  - `GET /sweep/capability` — is the sweep offered (the button gate)?
+  - `GET /presets` now also returns `multiview` (angle presets, count defaults, the
+    documented `plausible_range`, the sweep capability, and the **verbatim-close
+    honest-limit notice** — one server-side source of truth).
+- **UI:** under the staged before/after — a **Multi-view** panel with the honest-
+  limit notice, an **extra-angles** slider + **Generate angles** (→ an angles
+  strip of consistent viewpoints) and **Generate sweep** (gated; → a clip player,
+  `<video>` for mp4 / `<img>` for the animated preview).
+- **Manual test:** the mock-mode demo below drives 2 staged rooms → 3 angles each
+  + a sweep, and prints the Flux↔Wan swap ordering.
+- **Deferred to Phase 8** (`docs/DEFERRED_VERIFICATION.md` DV-148…DV-154): the 3
+  angles reading as the same staged room on real Flux depth-locked re-renders, the
+  plausible-range tuning before the warp tears, the measured per-angle peak VRAM
+  (<16GB), the real Q4_K_M fallback, the real Wan2.2 clip quality + the measured
+  Flux↔Wan swap on hardware (both bases never co-resident), and the blind-authored
+  `multiview.json` / `sweep.json` (Wan node) reconciliation.

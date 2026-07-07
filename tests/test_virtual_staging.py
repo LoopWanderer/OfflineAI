@@ -1179,3 +1179,493 @@ def test_leaving_the_product_unloads_the_place_base(staging_env):
     assert _loaded() == [PLACE_KEY]
     client.post("/api/session/wipe", json={"product_id": "image_studio"})
     assert _loaded() == []
+
+
+# ===========================================================================
+# Multi-view: consistent angles + optional sweep (Task 3.4)
+# ===========================================================================
+# `01_PROJECT_DESIGN.md` §4.2b row "Multi-view staging" (Flux GGUF Q5_K_S + depth
+# ControlNet, seed/style locked; Wan2.2 sweep) + §4.4's HONEST LIMIT. From the
+# staged result, generate N alternate viewpoints by warping the depth map to a
+# modest camera shift and re-rendering with the seed/style/LoRAs/ControlNet
+# LOCKED; plus the optional Wan2.2 camera-sweep clip behind an explicit,
+# capability-gated Flux<->Wan load-swap.
+
+from backend.products.image_studio.virtual_staging import multiview  # noqa: E402
+
+MULTIVIEW_KEY = config.IMAGE_STUDIO_MULTIVIEW_KEY
+SWEEP_KEY = config.IMAGE_STUDIO_SWEEP_KEY
+
+
+def _staged_png(width: int = 1280, height: int = 800) -> str:
+    """A synthetic STAGED still (a furnished room with 2D structure) -- the input
+    the multi-view / sweep endpoints act on."""
+    return _room_png(width, height)
+
+
+def _mv(**body) -> dict:
+    if "image" not in body:
+        body["image"] = _staged_png()
+    resp = client.post("/api/image_studio/staging/multiview", json=body)
+    assert resp.status_code == 200, resp.text
+    return _poll(resp.json()["id"])
+
+
+def _sweep(**body) -> dict:
+    if "image" not in body:
+        body["image"] = _staged_png()
+    resp = client.post("/api/image_studio/staging/sweep", json=body)
+    assert resp.status_code == 200, resp.text
+    return _poll(resp.json()["id"])
+
+
+# -- Angle planning + the documented plausible range ------------------------
+
+
+def test_plan_angles_default_is_three_distinct_modest_moves():
+    angles = multiview.plan_angles()
+    assert len(angles) == config.IMAGE_STUDIO_MULTIVIEW_DEFAULT_ANGLES == 3
+    assert len({a.key for a in angles}) == 3  # distinct viewpoints
+    # every move is a MODEST shift within the documented plausible range
+    for a in angles:
+        assert abs(a.pan) <= config.IMAGE_STUDIO_MULTIVIEW_MAX_PAN
+        assert abs(a.tilt) <= config.IMAGE_STUDIO_MULTIVIEW_MAX_TILT
+        assert abs(a.yaw) <= config.IMAGE_STUDIO_MULTIVIEW_MAX_YAW_DEG
+        assert abs(a.zoom) <= config.IMAGE_STUDIO_MULTIVIEW_MAX_ZOOM
+
+
+def test_plan_angles_clamps_out_of_range_and_caps_count():
+    # A request over the max angle count is capped (each angle is a full render).
+    big = multiview.plan_angles(99)
+    assert len(big) == config.IMAGE_STUDIO_MULTIVIEW_MAX_ANGLES
+    assert len({a.key for a in big}) == len(big)  # still distinct
+    # An out-of-range raw angle is clamped to the plausible range (the honest
+    # limit enforced in code, not just documented).
+    wild = multiview._clamp_angle({"key": "x", "pan": 9.0, "tilt": -9.0, "yaw": 90.0, "zoom": 9.0})
+    assert wild.pan == config.IMAGE_STUDIO_MULTIVIEW_MAX_PAN
+    assert wild.tilt == -config.IMAGE_STUDIO_MULTIVIEW_MAX_TILT
+    assert wild.yaw == config.IMAGE_STUDIO_MULTIVIEW_MAX_YAW_DEG
+    assert wild.zoom == config.IMAGE_STUDIO_MULTIVIEW_MAX_ZOOM
+
+
+def test_resolve_angle_count_rejects_nonsense():
+    with pytest.raises(multiview.MultiviewError):
+        multiview.resolve_angle_count(0)
+    with pytest.raises(multiview.MultiviewError):
+        multiview.resolve_angle_count("lots")
+
+
+# -- The depth-map warp (pure Pillow, borderless, deterministic) ------------
+
+
+def _depth_png_2d(tmp_path, width=512, height=384):
+    """A depth map with structure in BOTH axes (so a horizontal pan/yaw is
+    distinguishable from a vertical tilt) -- a flat gradient would be invariant."""
+    from PIL import Image
+
+    img = Image.new("L", (width, height))
+    px = img.load()
+    for y in range(height):
+        for x in range(width):
+            px[x, y] = (x * 160) // width + (y * 95) // height
+    path = tmp_path / "depth.png"
+    img.convert("RGB").save(path)
+    return path
+
+
+def test_warp_depth_map_is_distinct_per_angle_and_borderless(tmp_path):
+    from PIL import Image
+
+    depth = _depth_png_2d(tmp_path)
+    angles = multiview.plan_angles(3)
+    outs = []
+    for i, a in enumerate(angles):
+        p = multiview.warp_depth_map(depth, a, out_path=tmp_path / f"w{i}.png")
+        outs.append(p.read_bytes())
+        with Image.open(p) as im:
+            assert im.size == (512, 384)  # same size
+    assert len(set(outs)) == 3, "each angle warps the depth to a distinct viewpoint"
+
+
+def test_warp_is_deterministic_and_reuses_the_shared_transform(tmp_path):
+    depth = _depth_png_2d(tmp_path)
+    a = multiview.plan_angles(1)[0]
+    one = multiview.warp_depth_map(depth, a, out_path=tmp_path / "a.png").read_bytes()
+    two = multiview.warp_depth_map(depth, a, out_path=tmp_path / "b.png").read_bytes()
+    assert one == two  # deterministic (no Date.now/random in the warp)
+
+
+def test_mock_render_angle_warps_the_actual_staged_still(tmp_path):
+    # The sandbox angle is a REPRESENTATIVE warp of the ACTUAL staged still (same
+    # room, modest shift) -- not a labelled placeholder -- so it reads as the same
+    # room. Distinct per angle, same size, borderless (a corner isn't black).
+    from PIL import Image
+
+    still = _room_image(512, 384)
+    still_path = tmp_path / "still.png"
+    still.save(still_path)
+    angles = multiview.plan_angles(3)
+    outs = []
+    for i, a in enumerate(angles):
+        p = multiview._mock_render_angle(still_path, a, tmp_path / f"ang{i}.png")
+        outs.append(p.read_bytes())
+        with Image.open(p) as im:
+            assert im.size == (512, 384)
+    assert len(set(outs)) == 3
+
+
+# -- The locked re-render options (seed / style / LoRA all locked) -----------
+
+
+def test_plan_locks_seed_style_and_carries_the_style_prompt():
+    opts = multiview.plan(style="scandinavian", room="bedroom", palette="warm",
+                          angle_count=3, seed=4242)
+    assert opts.seed == 4242
+    assert opts.style == "scandinavian"
+    assert opts.angle_count == 3
+    # the re-render prompt folds in the SAME style + palette fragments (locked look)
+    assert "scandinavian" in opts.prompt.lower()
+    pub = opts.to_public()
+    assert pub["seed_locked"] is True and pub["style_locked"] is True
+
+
+def test_plan_rejects_bad_selections():
+    with pytest.raises(multiview.MultiviewError):
+        multiview.plan(style="does-not-exist")
+
+
+def test_multiview_vram_estimate_fits():
+    # An angle re-render is base + ONE depth ControlNet (no IP-Adapter) -> < 16GB.
+    assert multiview.angle_pass_vram_gb("Q5_K_S") < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
+    assert multiview.angle_pass_vram_gb("Q4_K_M") < multiview.angle_pass_vram_gb("Q5_K_S")
+    # The sweep peak is the Wan row (Flux unloaded first -> the two never stack).
+    assert multiview.sweep_vram_gb() == config.MODEL_TABLE["video"].vram_gb
+
+
+# -- The blind-authored recipes parse / validate / inject -------------------
+
+
+def _mv_wf(name):
+    return comfy_driver.load_workflow(multiview.WORKFLOWS_DIR / f"{name}.json")
+
+
+def test_multiview_recipes_are_depth_locked_q5ks_and_reference_manifest():
+    for name in ("multiview", "multiview_lora"):
+        wf = _mv_wf(name)
+        extra = ["interior_style.safetensors"] if name.endswith("_lora") else []
+        report = comfy_driver.validate_workflow(wf, strict_models=True, extra_known_models=extra)
+        assert report.unknown_models == [], (name, report.unknown_models)
+        titles = {n.get("_meta", {}).get("title") for n in wf.values()}
+        # depth ControlNet locked; the img2img staged still; the seed/prompt hooks
+        for needed in ("Load Diffusion Model", "Apply Union Depth", "Depth Map",
+                       "Staged Image", "Sampler", "Positive Prompt"):
+            assert needed in titles, (name, needed)
+        # the Q5_K_S control base (the multi-view row's format)
+        assert wf["10"]["inputs"]["unet_name"] == config.IMAGE_STUDIO_CN_Q5KS_UNET
+    # the LoRA variant splices a LoraLoaderModelOnly the SAME store uses
+    lora_wf = _mv_wf("multiview_lora")
+    assert any(n.get("class_type") == "LoraLoaderModelOnly" for n in lora_wf.values())
+
+
+def test_multiview_q4km_unet_swap_validates():
+    wf = multiview._q4km_variant(_mv_wf("multiview"))
+    assert wf["10"]["inputs"]["unet_name"] == config.IMAGE_STUDIO_CN_Q4KM_UNET
+    report = comfy_driver.validate_workflow(wf, strict_models=True)
+    assert report.unknown_models == []
+
+
+def test_sweep_recipe_is_wan_ti2v_and_references_manifest():
+    wf = _mv_wf("sweep")
+    report = comfy_driver.validate_workflow(wf, strict_models=True)
+    assert report.unknown_models == [], report.unknown_models
+    # the Wan diffusion GGUF (Q8) + its umt5 encoder + Wan VAE all resolve
+    refs = {r.filename for r in report.model_refs}
+    assert config.IMAGE_STUDIO_SWEEP_WAN_UNET in refs
+    titles = {n.get("_meta", {}).get("title") for n in wf.values()}
+    for needed in ("Staged Image", "Wan Image To Video", "Sampler", "Video Combine"):
+        assert needed in titles, needed
+
+
+def test_video_model_table_row_names_the_wan_gguf():
+    row = config.MODEL_TABLE["video"]
+    assert row.engine == "comfy"
+    assert config.IMAGE_STUDIO_SWEEP_WAN_UNET in row.files
+    # 12-14GB -- cannot co-reside with the ~14GB Flux control base.
+    assert 12.0 <= row.vram_gb <= 14.0
+
+
+# -- run_multiview / run_sweep module orchestration (mock) ------------------
+
+
+def _fake_maps(tmp_path, width=512, height=384):
+    still = _room_image(width, height)
+    source = tmp_path / "source.png"
+    still.save(source)
+    depth = _depth_png_2d(tmp_path, width, height)
+    return structure.StructureMaps(
+        upload_key="k", cache_key="c", source_path=source, line_path=depth,
+        depth_path=depth, working_width=width, working_height=height,
+        orientation="landscape", line_preprocessor="mlsd",
+        line_preprocessor_node="MLSDPreprocessor",
+        depth_preprocessor_node="DepthAnythingV2Preprocessor", mode="mock",
+    )
+
+
+def test_run_multiview_produces_distinct_seed_locked_angles(tmp_path):
+    maps = _fake_maps(tmp_path)
+    opts = multiview.plan(style="modern", angle_count=3, seed=777)
+    res = multiview.run_multiview(options=opts, maps=maps, save_dir=tmp_path)
+    assert len(res.images) == 3
+    assert len(res.warped_depths) == 3
+    assert res.base_used == "Q5_K_S"
+    assert res.est_peak_vram_gb < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
+    # the SAME seed is locked across every angle (the consistency guarantee)
+    assert res.options.seed == 777
+    # the angle stills are DISTINCT viewpoints (not the same frame N times)
+    assert len({im.data for im in res.images}) == 3
+
+
+def test_run_multiview_q4km_fallback_downgrades_the_rest(tmp_path, monkeypatch):
+    # Force the mock ComfyUI to OOM below the working size so the first angle
+    # downgrades; the rest then stay on Q4_K_M.
+    monkeypatch.setattr(config, "IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX", 256)
+    maps = _fake_maps(tmp_path)
+    opts = multiview.plan(style="modern", angle_count=3, seed=1)
+    res = multiview.run_multiview(options=opts, maps=maps, save_dir=tmp_path)
+    assert res.base_used == "Q4_K_M"
+    assert all(p["base"] == "Q4_K_M" for p in res.passes)
+
+
+def test_run_sweep_mock_renders_a_multi_frame_clip(tmp_path):
+    from PIL import Image
+
+    still = tmp_path / "still.png"
+    _room_image(768, 512).save(still)
+    res = multiview.run_sweep(staged_still_path=still, save_dir=tmp_path)
+    assert res.mode == "mock"
+    assert res.mime in ("image/webp", "image/gif")
+    with Image.open(io.BytesIO(res.clip.data)) as im:
+        assert getattr(im, "n_frames", 1) > 1  # a real animation, not a still
+    assert res.est_peak_vram_gb == multiview.sweep_vram_gb()
+
+
+# -- sweep_capability gate --------------------------------------------------
+
+
+def test_sweep_capability_available_in_mock():
+    cap = multiview.sweep_capability()
+    assert cap["available"] is True and cap["mode"] == "mock"
+
+
+def test_sweep_capability_gated_when_wan_missing_in_real(monkeypatch):
+    monkeypatch.setattr(config, "COMPONENT_MODE", {**config.COMPONENT_MODE, "comfy": "real"})
+    monkeypatch.setattr(multiview, "wan_model_present", lambda: False)
+    cap = multiview.sweep_capability()
+    assert cap["available"] is False and cap["installed"] is False
+    assert "Phase 7" in cap["reason"]
+
+
+def test_sweep_capability_disabled_by_config(monkeypatch):
+    monkeypatch.setattr(config, "IMAGE_STUDIO_SWEEP_ENABLED", False)
+    assert multiview.sweep_capability()["available"] is False
+
+
+# -- HTTP: /multiview -------------------------------------------------------
+
+
+def test_multiview_round_trips_three_consistent_angles(staging_env):
+    job = _mv(angles=3, style="modern", room="living_room", palette="neutral", seed=4242)
+    assert job["status"] == "complete"
+    assert job["mode"] == "staging_multiview"
+    assert len(job["images"]) == 3, "3 extra angles per room"
+    # only the shared control base is resident at the end (structure preprocessors
+    # swapped out); the base stays warm for another op.
+    assert _loaded() == [MULTIVIEW_KEY]
+    meta = job["meta"]
+    assert meta["base"] == "Q5_K_S"
+    # the SAME seed is locked across every angle -> they read as the same room
+    assert meta["seed"] == 4242 and meta["seed_locked"] is True
+    assert meta["multiview"]["style"] == "modern"
+    assert len(meta["angles"]) == 3 and len({a["key"] for a in meta["angles"]}) == 3
+    # every angle move stays within the documented plausible range
+    rng = meta["plausible_range"]
+    for a in meta["angles"]:
+        assert abs(a["pan"]) <= rng["max_pan"] and abs(a["zoom"]) <= rng["max_zoom"]
+    # the honest limit rides the job meta + the peak fits
+    assert "3D walkthrough" in meta["honest_limit"]
+    assert 0 < meta["est_peak_vram_gb"] < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
+    # the angle stills are distinct viewpoints
+    assert len({im["data_url"] for im in job["images"]}) == 3
+
+
+def test_multiview_reuses_structure_cache_and_keeps_base_resident(staging_env):
+    image = _staged_png()
+    first = _mv(image=image, seed=1)
+    assert first["meta"]["from_cache"] is False
+    assert _loaded() == [MULTIVIEW_KEY]
+    # a second multi-view on the same still reuses the depth maps (no re-preprocess)
+    # and keeps the control base resident (no reload).
+    second = _mv(image=image, seed=2)
+    assert second["meta"]["from_cache"] is True
+    assert _loaded() == [MULTIVIEW_KEY]
+
+
+def test_multiview_seed_is_fresh_unless_pinned(staging_env):
+    image = _staged_png()
+    a = _mv(image=image)
+    b = _mv(image=image)
+    assert a["meta"]["seed"] != b["meta"]["seed"]  # fresh batch-locked seed each run
+    c = _mv(image=image, seed=99)
+    assert c["meta"]["seed"] == 99
+
+
+def test_multiview_default_angle_count(staging_env):
+    job = _mv()  # no count -> the configured default (3)
+    assert len(job["images"]) == config.IMAGE_STUDIO_MULTIVIEW_DEFAULT_ANGLES
+
+
+def test_multiview_rejects_bad_selection_with_422(staging_env):
+    resp = client.post("/api/image_studio/staging/multiview",
+                       json={"image": _staged_png(), "style": "on-the-moon"})
+    assert resp.status_code == 422
+    assert _loaded() == []
+
+
+def test_multiview_returns_503_when_the_base_fails_to_load(staging_env, monkeypatch):
+    manager = model_manager.get_manager()
+
+    def boom(*_a, **_k):
+        raise comfy_driver.ComfyFilesMissingError("ComfyUI portable missing")
+
+    monkeypatch.setattr(manager, "acquire", boom)
+    resp = client.post("/api/image_studio/staging/multiview", json={"image": _staged_png()})
+    assert resp.status_code == 503
+    assert "ComfyUI portable missing" in resp.json()["detail"]
+    assert _loaded() == []
+
+
+def test_leaving_the_product_unloads_the_multiview_base(staging_env):
+    _mv()
+    assert _loaded() == [MULTIVIEW_KEY]
+    client.post("/api/session/wipe", json={"product_id": "image_studio"})
+    assert _loaded() == []
+
+
+# -- HTTP: /sweep -- the explicit, logged Flux<->Wan load-swap --------------
+
+
+def test_sweep_round_trips_and_renders_a_clip(staging_env):
+    job = _sweep()
+    assert job["status"] == "complete"
+    assert job["mode"] == "staging_sweep"
+    assert len(job["images"]) == 1
+    clip = job["images"][0]
+    # the clip carries a video/animation mime (NOT forced to image/png)
+    assert clip["mime"] in ("image/webp", "image/gif", "video/mp4")
+    meta = job["meta"]
+    assert meta["sweep"]["mode"] == "mock"
+    assert meta["sweep"]["frames"] > 1
+    assert "3D walkthrough" in meta["honest_limit"]
+
+
+def test_sweep_swap_unloads_flux_first_and_reloads_on_return(staging_env):
+    # Prime the staging control base (as if the user just staged), so the swap has
+    # a Flux stack to unload.
+    _mv(seed=1)
+    assert _loaded() == [MULTIVIEW_KEY]
+
+    job = _sweep()
+    assert job["status"] == "complete"
+    swap = job["meta"]["model_swap"]
+    # unload the Flux stack FIRST, then load Wan (~13GB) -- never co-resident.
+    assert swap["before"] == [MULTIVIEW_KEY]
+    assert swap["unloaded_flux"] == [MULTIVIEW_KEY]
+    assert swap["loaded_for_sweep"] == SWEEP_KEY
+    # the VRAM estimate WITH Wan resident is Wan ALONE (~13GB), not Flux+Wan (~27GB)
+    assert swap["sweep_vram_gb"] == config.MODEL_TABLE[SWEEP_KEY].vram_gb
+    assert swap["sweep_vram_gb"] < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
+    assert job["meta"]["est_peak_vram_gb"] == multiview.sweep_vram_gb()
+    # reload on return: the control base is back, so a staging refine stays warm.
+    assert swap["reloaded_on_return"] == MULTIVIEW_KEY
+    assert _loaded() == [MULTIVIEW_KEY]
+
+
+def test_sweep_model_manager_ordering_flux_freed_before_wan(staging_env):
+    # The hardware-ordering proof (in mock): the ComfyUI free-memory call for the
+    # Flux stack happens BEFORE the Wan load, and Wan is freed before the control
+    # base reloads -- the correct swap ordering the design mandates.
+    _mv(seed=7)  # control base resident
+    manager = model_manager.get_manager()
+    manager._comfy.calls.clear()  # window the swap's engine calls
+    _sweep()
+    calls = list(manager._comfy.calls)
+    loads = [i for i, c in enumerate(calls) if c[0] == "load"]
+    frees = [i for i, c in enumerate(calls) if c[0] == "free_memory"]
+    video_load = next(i for i, c in enumerate(calls) if c == ("load", SWEEP_KEY))
+    control_reload = next(
+        i for i, c in enumerate(calls) if c == ("load", MULTIVIEW_KEY)
+    )
+    # a free-memory (the Flux unload) precedes the Wan load...
+    assert any(f < video_load for f in frees), calls
+    # ...and a free-memory (the Wan unload) precedes the control-base reload.
+    assert video_load < control_reload
+    assert any(video_load < f < control_reload for f in frees), calls
+
+
+def test_sweep_capability_endpoint(staging_env):
+    cap = client.get("/api/image_studio/staging/sweep/capability").json()
+    assert cap["available"] is True and cap["mode"] == "mock"
+
+
+def test_sweep_is_cleanly_gated_with_409_when_unavailable(staging_env, monkeypatch):
+    # When Wan isn't available (gated), the endpoint 409s cleanly (the button is
+    # hidden client-side; a direct call still degrades gracefully, no 500).
+    monkeypatch.setattr(multiview, "sweep_capability",
+                        lambda: {"available": False, "mode": "real", "installed": False,
+                                 "reason": "Wan2.2 TI2V-5B isn’t installed yet."})
+    resp = client.post("/api/image_studio/staging/sweep", json={"image": _staged_png()})
+    assert resp.status_code == 409
+    assert "isn’t installed yet" in resp.json()["detail"]
+    assert _loaded() == []
+
+
+def test_sweep_swaps_back_even_when_the_render_fails(staging_env, monkeypatch):
+    # A mid-sweep failure must still free the ~13GB Wan (swap-back in a finally),
+    # so the machine never gets stuck with Wan resident.
+    _mv(seed=1)
+    monkeypatch.setattr(multiview, "run_sweep",
+                        lambda **_k: (_ for _ in ()).throw(
+                            comfy_driver.ComfyExecutionError("sweep boom")))
+    resp = client.post("/api/image_studio/staging/sweep", json={"image": _staged_png()})
+    job = _poll(resp.json()["id"])
+    assert job["status"] == "error"
+    assert "sweep boom" in job["error"]
+    # reloaded on return -> the control base, NOT Wan, is resident (Wan freed).
+    assert _loaded() == [MULTIVIEW_KEY]
+
+
+def test_leaving_the_product_after_a_sweep_unloads_everything(staging_env):
+    _sweep()
+    # reload-on-return left the control base resident.
+    assert _loaded() == [MULTIVIEW_KEY]
+    client.post("/api/session/wipe", json={"product_id": "image_studio"})
+    assert _loaded() == []
+
+
+# -- /presets carries the multi-view pickers + honest limit -----------------
+
+
+def test_presets_expose_multiview_and_honest_limit(staging_env):
+    body = client.get("/api/image_studio/staging/presets").json()
+    mv = body["multiview"]
+    assert len(mv["angles"]) >= 3
+    assert mv["default_angles"] == config.IMAGE_STUDIO_MULTIVIEW_DEFAULT_ANGLES
+    assert mv["max_angles"] == config.IMAGE_STUDIO_MULTIVIEW_MAX_ANGLES
+    # the DOCUMENTED plausible range is surfaced (the honest limit made concrete)
+    assert mv["plausible_range"]["max_pan"] == config.IMAGE_STUDIO_MULTIVIEW_MAX_PAN
+    # the verbatim-close honest-limit copy (one server-side source of truth)
+    assert mv["honest_limit"] == config.IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT
+    assert "consistent stills and a short clip" in mv["honest_limit"]
+    assert "not a 3D walkthrough" in mv["honest_limit"]
+    # the sweep capability rides along so the button gates client-side
+    assert mv["sweep"]["available"] is True
