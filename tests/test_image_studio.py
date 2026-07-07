@@ -1206,20 +1206,92 @@ def test_subject_train_cancel_endpoint_404s_when_idle(studio_env):
     assert response.status_code == 404
 
 
+def _seed_store_lora(lora_id="marco-ab12", *, trigger="mrc0person", label="Marco", kind="person"):
+    """Write a store LoRA directly (mirrors a Task-2.7 trained/published one)
+    without running a full train job -- `studio_env` already points
+    `IMAGE_STUDIO_LORAS_DIR` at the test's tmp dir."""
+    import json as _json
+
+    from scripts.mock_fluxgym import write_minimal_safetensors
+
+    store = config.IMAGE_STUDIO_LORAS_DIR
+    store.mkdir(parents=True, exist_ok=True)
+    write_minimal_safetensors(store / f"{lora_id}.safetensors", lora_id, 16)
+    (store / f"{lora_id}.json").write_text(
+        _json.dumps({"label": label, "trigger_word": trigger, "kind": kind}), encoding="utf-8"
+    )
+    return lora_id
+
+
 def test_subject_infer_requires_a_prompt(studio_env):
     response = client.post("/api/image_studio/subject/infer", json={"prompt": "   "})
     assert response.status_code == 422
 
 
-def test_subject_infer_round_trips(studio_env):
+def test_subject_infer_unknown_lora_returns_404(studio_env):
     response = client.post(
         "/api/image_studio/subject/infer",
-        json={"prompt": "mrc0person in a garden", "lora_id": "abc"},
+        json={"prompt": "mrc0person in a garden", "lora_id": "does-not-exist"},
+    )
+    assert response.status_code == 404
+
+
+def test_subject_infer_round_trips_with_no_lora(studio_env):
+    # No lora_id -> a plain T2I render, identical in shape to Generate's t2i.
+    response = client.post(
+        "/api/image_studio/subject/infer",
+        json={"prompt": "a lighthouse at dusk"},
     )
     job = _poll_to_terminal(response.json()["id"])
     assert job["status"] == "complete"
     assert len(job["images"]) == 1
-    assert job["meta"]["lora_id"] == "abc"
+    assert job["meta"]["lora_id"] is None
+    assert job["meta"]["trigger_word"] is None
+    assert job["meta"]["strength"] is None
+    assert job["meta"]["base"] == "fp8"
+
+
+def test_subject_infer_round_trips_with_a_stored_lora(studio_env):
+    _seed_store_lora("marco-ab12", trigger="mrc0person")
+    response = client.post(
+        "/api/image_studio/subject/infer",
+        json={"prompt": "mrc0person in a garden", "lora_id": "marco-ab12", "strength": 0.65},
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    assert len(job["images"]) == 1
+    assert job["meta"]["lora_id"] == "marco-ab12"
+    assert job["meta"]["trigger_word"] == "mrc0person"
+    assert job["meta"]["strength"] == 0.65
+
+
+def test_subject_infer_strength_is_clamped_into_range(studio_env):
+    _seed_store_lora("marco-ab12")
+    response = client.post(
+        "/api/image_studio/subject/infer",
+        json={"prompt": "mrc0person portrait", "lora_id": "marco-ab12", "strength": 99.0},
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["meta"]["strength"] == config.IMAGE_STUDIO_SUBJECT_INFER_MAX_STRENGTH
+
+
+def test_subject_infer_different_strengths_are_both_honored(studio_env):
+    # The "strength slider visibly changes influence" bar, at the job-meta
+    # level: two otherwise-identical requests differing only in strength each
+    # report back their OWN requested value, not a shared/cached one.
+    _seed_store_lora("marco-ab12")
+    low = client.post(
+        "/api/image_studio/subject/infer",
+        json={"prompt": "mrc0person portrait", "lora_id": "marco-ab12", "strength": 0.1},
+    )
+    low_job = _poll_to_terminal(low.json()["id"])
+    high = client.post(
+        "/api/image_studio/subject/infer",
+        json={"prompt": "mrc0person portrait", "lora_id": "marco-ab12", "strength": 1.4},
+    )
+    high_job = _poll_to_terminal(high.json()["id"])
+    assert low_job["meta"]["strength"] == 0.1
+    assert high_job["meta"]["strength"] == 1.4
 
 
 def test_subject_infer_honors_the_requested_size_like_generate_does(studio_env):
@@ -1235,10 +1307,169 @@ def test_subject_infer_honors_the_requested_size_like_generate_does(studio_env):
     assert _decode_png_size(job["images"][0]["data_url"]) == (1024, 1024)
 
 
+def test_subject_infer_loads_the_fp8_base_through_the_model_manager(studio_env):
+    # No separate Model-Manager row for the LoRA (config.py §15g) -- it rides
+    # inside the SAME fp8 base Generate uses, so the meter shows only that.
+    _assert_nothing_loaded()
+    _seed_store_lora("marco-ab12")
+    response = client.post(
+        "/api/image_studio/subject/infer",
+        json={"prompt": "mrc0person portrait", "lora_id": "marco-ab12"},
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    status = client.get("/api/models/status").json()
+    assert status["active_product"] == "image_studio"
+    assert status["loaded_models"] == ["image_primary"]
+    assert 0 < status["estimated_vram_gb"] < 16
+    assert job["meta"]["est_vram_gb"] < 16
+
+
+def test_subject_infer_swaps_out_a_warm_vlm_from_captioning(studio_env):
+    # The §4.4 journey puts captioning (VLM) and infer (fp8 base) in the SAME
+    # pane -- infer must swap the base, never stack the VLM on top of fp8.
+    images = [_png_data_url()] * config.IMAGE_STUDIO_MIN_SUBJECT_IMAGES
+    client.post(
+        "/api/image_studio/subject/caption",
+        json={"kind": "person", "name": "Marco", "images": images},
+    )
+    assert _loaded_models() == ["vlm"]
+
+    response = client.post(
+        "/api/image_studio/subject/infer", json={"prompt": "a plain render"}
+    )
+    _poll_to_terminal(response.json()["id"])
+    assert _loaded_models() == ["image_primary"]
+    assert _est_vram() < 16
+
+
+def test_leaving_the_product_unloads_the_subject_infer_base(studio_env):
+    response = client.post("/api/image_studio/subject/infer", json={"prompt": "a plain render"})
+    _poll_to_terminal(response.json()["id"])
+    assert _loaded_models() == ["image_primary"]
+    wipe = client.post("/api/session/wipe", json={"product_id": "image_studio"})
+    assert wipe.status_code == 200
+    _assert_nothing_loaded()
+
+
+def test_release_vram_frees_the_subject_infer_base(studio_env):
+    client.post("/api/image_studio/subject/infer", json={"prompt": "a plain render"})
+    assert _loaded_models() == ["image_primary"]
+    assert client.post("/api/vram/release").status_code == 200
+    _assert_nothing_loaded()
+
+
+def test_subject_infer_returns_503_when_the_base_fails_to_load(studio_env, monkeypatch):
+    from backend import comfy_driver as cd
+
+    manager = model_manager.get_manager()
+
+    def boom(*_args, **_kwargs):
+        raise cd.ComfyFilesMissingError("ComfyUI portable missing")
+
+    monkeypatch.setattr(manager, "acquire", boom)
+    response = client.post("/api/image_studio/subject/infer", json={"prompt": "x"})
+    assert response.status_code == 503
+    assert "ComfyUI portable missing" in response.json()["detail"]
+    _assert_nothing_loaded()
+
+
 def test_subject_loras_starts_empty(studio_env):
     response = client.get("/api/image_studio/subject/loras")
     assert response.status_code == 200
     assert response.json() == {"loras": []}
+
+
+# ---------------------------------------------------------------------------
+# The LoRA upload slot (Task 2.8, §4.4 "...or upload a LoRA and generate")
+# ---------------------------------------------------------------------------
+
+
+def _safetensors_upload_bytes(name="upload", dim=16) -> bytes:
+    import tempfile as _tempfile
+    from pathlib import Path as _Path
+
+    from scripts.mock_fluxgym import write_minimal_safetensors
+
+    with _tempfile.TemporaryDirectory() as d:
+        p = _Path(d) / "x.safetensors"
+        write_minimal_safetensors(p, name, dim)
+        return p.read_bytes()
+
+
+def test_upload_lora_stores_and_lists_it(studio_env):
+    data = _safetensors_upload_bytes()
+    response = client.post(
+        "/api/image_studio/subject/lora/upload",
+        files={"file": ("my_subject.safetensors", data, "application/octet-stream")},
+        data={"label": "My Subject", "trigger_word": "mysubj01"},
+    )
+    assert response.status_code == 200
+    entry = response.json()
+    assert entry["label"] == "My Subject"
+    assert entry["trigger_word"] == "mysubj01"
+    assert entry["size_bytes"] == len(data)
+
+    listed = client.get("/api/image_studio/subject/loras").json()["loras"]
+    assert any(item["id"] == entry["id"] for item in listed)
+
+
+def test_upload_lora_then_infer_generates_with_it(studio_env):
+    data = _safetensors_upload_bytes()
+    uploaded = client.post(
+        "/api/image_studio/subject/lora/upload",
+        files={"file": ("subject.safetensors", data, "application/octet-stream")},
+        data={"label": "Uploaded Subject", "trigger_word": "up5ubj"},
+    ).json()
+
+    response = client.post(
+        "/api/image_studio/subject/infer",
+        json={"prompt": "up5ubj at the beach", "lora_id": uploaded["id"], "strength": 1.1},
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    assert job["meta"]["lora_id"] == uploaded["id"]
+    assert job["meta"]["trigger_word"] == "up5ubj"
+    assert job["meta"]["strength"] == 1.1
+
+
+def test_upload_lora_rejects_a_non_safetensors_extension(studio_env):
+    response = client.post(
+        "/api/image_studio/subject/lora/upload",
+        files={"file": ("model.ckpt", b"whatever", "application/octet-stream")},
+    )
+    assert response.status_code == 422
+
+
+def test_upload_lora_rejects_invalid_content(studio_env):
+    response = client.post(
+        "/api/image_studio/subject/lora/upload",
+        files={"file": ("fake.safetensors", b"not a real safetensors file", "application/octet-stream")},
+    )
+    assert response.status_code == 422
+
+
+def test_upload_lora_rejects_oversize(studio_env, monkeypatch):
+    monkeypatch.setattr(config, "IMAGE_STUDIO_SUBJECT_INFER_MAX_UPLOAD_MB", 0)
+    data = _safetensors_upload_bytes()
+    response = client.post(
+        "/api/image_studio/subject/lora/upload",
+        files={"file": ("big.safetensors", data, "application/octet-stream")},
+    )
+    assert response.status_code == 413
+
+
+def test_upload_lora_does_not_touch_the_model_manager(studio_env):
+    # The upload is a plain validated file write -- no Model Manager / ComfyUI
+    # touchpoint, unlike every generate-a-job endpoint.
+    _assert_nothing_loaded()
+    data = _safetensors_upload_bytes()
+    response = client.post(
+        "/api/image_studio/subject/lora/upload",
+        files={"file": ("subject.safetensors", data, "application/octet-stream")},
+    )
+    assert response.status_code == 200
+    _assert_nothing_loaded()
 
 
 # ---------------------------------------------------------------------------
@@ -1299,8 +1530,10 @@ def test_session_wipe_drops_a_completed_job(studio_env):
 
 
 def test_every_stub_mode_endpoint_leaves_vram_and_model_manager_at_baseline(studio_env):
+    # subject/infer moved to the REAL column in Task 2.8 (it loads the fp8
+    # base) -- its own VRAM/model-manager coverage lives with the rest of its
+    # tests above. Only Face Swap / Child-face (Task 2.9) remain stubs here.
     calls = [
-        ("/api/image_studio/subject/infer", {"prompt": "x"}),
         (
             "/api/image_studio/faceswap",
             {"source_image": _png_data_url(), "target_image": _png_data_url()},

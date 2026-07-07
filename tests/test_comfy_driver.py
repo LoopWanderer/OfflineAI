@@ -304,6 +304,51 @@ def test_validate_workflow_default_strict_in_mock_mode():
 
 
 # ---------------------------------------------------------------------------
+# extra_known_models -- dynamic (trained/uploaded) filenames the offline
+# bundle manifest can never enumerate (Task 2.8: Custom-Subject LoRAs)
+# ---------------------------------------------------------------------------
+
+
+def test_known_model_files_extra_argument_adds_without_polluting_default():
+    assert "my-subject-lora.safetensors" not in cd.known_model_files()
+    with_extra = cd.known_model_files(["my-subject-lora.safetensors"])
+    assert "my-subject-lora.safetensors" in with_extra
+    # The base manifest is untouched -- extra is additive per call, not global.
+    assert "my-subject-lora.safetensors" not in cd.known_model_files()
+
+
+def test_validate_workflow_extra_known_models_permits_a_dynamic_lora_filename():
+    wf = {
+        "1": {"class_type": "LoraLoaderModelOnly",
+              "inputs": {"model": ["2", 0], "lora_name": "my-subject-lora.safetensors", "strength_model": 0.8}},
+    }
+    with pytest.raises(cd.ComfyWorkflowError, match="not in the offline-bundle manifest"):
+        cd.validate_workflow(wf, strict_models=True)
+    # Naming it as extra-known lets the SAME workflow pass strict validation.
+    report = cd.validate_workflow(
+        wf, strict_models=True, extra_known_models=["my-subject-lora.safetensors"]
+    )
+    assert not report.unknown_models
+
+
+def test_run_workflow_extra_known_models_flows_through_to_validation(tmp_path):
+    wf = {
+        "1": {"class_type": "LoraLoaderModelOnly",
+              "inputs": {"model": ["2", 0], "lora_name": "my-subject-lora.safetensors", "strength_model": 0.8},
+              "_meta": {"title": "Load Subject LoRA"}},
+        "2": {"class_type": "SaveImage", "inputs": {"filename_prefix": "x", "images": ["1", 0]}},
+    }
+    client = cd.MockComfyClient()
+    with pytest.raises(cd.ComfyWorkflowError, match="not in the offline-bundle manifest"):
+        cd.run_workflow(wf, client=client, save_dir=tmp_path)
+    # The identical workflow round-trips once the dynamic filename is named.
+    images = cd.run_workflow(
+        wf, client=client, save_dir=tmp_path, extra_known_models=["my-subject-lora.safetensors"]
+    )
+    assert len(images) == 1
+
+
+# ---------------------------------------------------------------------------
 # MockComfyClient round-trip + progress + placeholders
 # ---------------------------------------------------------------------------
 

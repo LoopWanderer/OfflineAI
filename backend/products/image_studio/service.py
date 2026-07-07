@@ -35,7 +35,8 @@ Endpoint -> task map (so each later task's diff here stays small):
     GET  /api/image_studio/subject/train/status   Task 2.7 (re-attach to an overnight run)
     POST /api/image_studio/subject/train/cancel   Task 2.7 (abort the run)
     GET  /api/image_studio/subject/lora/{id}/download  Task 2.7 (the .safetensors)
-    POST /api/image_studio/subject/infer   Task 2.8 (LoRA picker + Flux fp8)
+    POST /api/image_studio/subject/lora/upload  Task 2.8 (upload an external .safetensors)  [REAL]
+    POST /api/image_studio/subject/infer   Task 2.8 (LoRA picker + Flux fp8)  [REAL]
     GET  /api/image_studio/subject/loras   Task 2.7/2.8 (the shared loras/ store)  [REAL]
     POST /api/image_studio/faceswap        Task 2.9 (ReActor, base-independent)
     POST /api/image_studio/childface       Task 2.9 (PuLID-Flux novelty)
@@ -61,12 +62,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from backend import comfy_driver, config, idle_policy, model_manager, session, vlm
-from backend.products.image_studio import caption, jobs, subject_train, tryon_prep
+from backend.products.image_studio import caption, jobs, subject_infer, subject_train, tryon_prep
 
 log = logging.getLogger("offline_ai.image_studio")
 
@@ -111,6 +112,15 @@ TRYON_FEATURE = "tryon"
 # acquisition (its own product id), and only completion, Cancel, or Release
 # VRAM may end it (see backend/products/image_studio/subject_train.py).
 SUBJECT_FEATURE = "subject"
+
+# Idle-policy feature name for Custom-Subject INFERENCE (Task 2.8). Service-style
+# like Generate: each infer submit lazy-loads the fp8 base (`image_primary`,
+# SHARED with Generate -- a LoRA is not its own Model-Manager row, see config.py
+# §15g) and keeps it warm for iterative generation until the user leaves Image
+# Studio / the ~5-min idle window expires. Distinct from SUBJECT_FEATURE
+# (captioning, VLM) even though both live under the Custom Subject pane -- they
+# load different models.
+SUBJECT_INFER_FEATURE = "subject_infer"
 
 
 def _job_key(job_id: str) -> str:
@@ -2326,30 +2336,139 @@ def subject_train_cancel(payload: SubjectTrainCancelRequest) -> SubjectTrainStat
 
 
 class SubjectInferRequest(BaseModel):
+    """`01_PROJECT_DESIGN.md` §4.2b "Custom Subject -- inference": the Generate
+    T2I recipe (Task 2.3) plus a LoRA loader. `lora_id` names an entry in the
+    shared `loras/` store (a Task-2.7 trained LoRA, or one uploaded via
+    `POST /subject/lora/upload`); omitted/blank runs a plain T2I render with no
+    LoRA attached (byte-identical to Generate's t2i sub-mode)."""
+
     lora_id: Optional[str] = None
     prompt: str
-    strength: float = 0.8
-    width: int = 1024
-    height: int = 1024
+    strength: float = config.IMAGE_STUDIO_SUBJECT_INFER_DEFAULT_STRENGTH
+    width: int = config.IMAGE_STUDIO_GEN_DEFAULT_WIDTH
+    height: int = config.IMAGE_STUDIO_GEN_DEFAULT_HEIGHT
+    steps: int = config.IMAGE_STUDIO_GEN_DEFAULT_STEPS
+    guidance: float = config.IMAGE_STUDIO_GEN_DEFAULT_GUIDANCE
+    seed: Optional[int] = None
+    batch: int = 1
+
+
+def _touch_subject_infer_idle() -> None:
+    """Re-touch the Custom-Subject INFER idle window (mirrors
+    `_touch_generate_idle`) so a slow LoRA render can't have the ~5-min window
+    expire out from under it."""
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=SUBJECT_INFER_FEATURE)
+
+
+def _run_subject_infer_job(job: jobs.ImageJob, plan: subject_infer.InferPlan) -> None:
+    """Background worker: submit the T2I-or-LoRA recipe via the driver. No
+    fp8->Q5_K_S fallback here (unlike Generate) -- the design doc's inference
+    row names none; a small LoRA rides comfortably inside the fp8 headroom
+    Generate T2I already fits."""
+    manager = model_manager.get_manager()
+    est = manager.estimated_vram_gb()
+    lora_bit = ""
+    if plan.lora is not None:
+        strength = plan.params[subject_infer.LORA_NODE_TITLE]["strength_model"]
+        lora_bit = f" + LoRA '{plan.lora.id}' (strength {strength})"
+    log.info("subject_infer job %s: fp8 base%s, est peak VRAM %.2fGB", job.id, lora_bit, est)
+    job.update_meta(est_vram_gb=est)
+
+    def on_progress(event: comfy_driver.ProgressEvent) -> None:
+        _apply_comfy_progress(job, event)
+        _touch_subject_infer_idle()
+
+    try:
+        images = comfy_driver.run_workflow(
+            plan.workflow_path,
+            plan.params,
+            on_progress=on_progress,
+            save_dir=_generate_results_dir(job.id),
+            workflow_name="subject_infer" if plan.lora else "subject_infer_t2i",
+            extra_known_models=plan.extra_known_models or None,
+        )
+    except comfy_driver.ComfyError as exc:
+        log.warning("subject_infer job %s failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+
+    results = [_comfy_image_to_result(img, i) for i, img in enumerate(images)]
+    job.update_meta(est_vram_gb=manager.estimated_vram_gb())
+    job.complete(
+        results,
+        phase=f"Done — {len(results)} image{'s' if len(results) != 1 else ''}",
+    )
+    log.info("subject_infer job %s: %d image(s), est peak VRAM %.2fGB",
+             job.id, len(results), manager.estimated_vram_gb())
 
 
 @router.post("/subject/infer", response_model=JobResponse)
-def subject_infer(payload: SubjectInferRequest) -> JobResponse:
+def subject_infer_endpoint(payload: SubjectInferRequest) -> JobResponse:
+    """Generate on the Flux fp8 base, optionally through a Custom-Subject LoRA
+    (Task 2.7 trained or Task 2.8 uploaded). Loads the SAME fp8 base Generate
+    uses (`image_primary`) through the Model Manager and runs the matching
+    recipe via the ComfyUI driver -- a plain T2I render (`generate_t2i.json`)
+    when no LoRA is picked, or `subject_infer.json` (T2I + a
+    `LoraLoaderModelOnly` node) when one is. An unknown `lora_id` is a 404
+    (mirrors the download endpoint's error for the same case)."""
     prompt = payload.prompt.strip()
     if not prompt:
         raise HTTPException(status_code=422, detail="prompt must not be empty")
-    strength = max(0.0, min(1.5, payload.strength))
-    # Like generate() -- there is no input image here, so the requested
-    # canvas size is honored directly rather than run through _clamp_size
-    # (that helper is for echoing an UPLOADED image's own dimensions in
-    # edit/try-on/face-swap, not for a text-prompted render).
-    width = max(256, min(1536, int(payload.width)))
-    height = max(256, min(1536, int(payload.height)))
-    job = _start_job(
-        "subject_infer",
-        {"lora_id": payload.lora_id, "prompt": prompt, "strength": strength},
-        runner=lambda j: _run_render_job(j, batch=1, size=(width, height)),
+    try:
+        lora = subject_infer.resolve_lora(payload.lora_id)
+    except subject_train.UnknownLoraError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    strength = max(
+        config.IMAGE_STUDIO_SUBJECT_INFER_MIN_STRENGTH,
+        min(config.IMAGE_STUDIO_SUBJECT_INFER_MAX_STRENGTH, float(payload.strength)),
     )
+    # Like generate() -- there is no input image here, so the requested canvas
+    # size/steps/guidance are clamped exactly like Generate's (never run
+    # through _clamp_size, which is for echoing an UPLOADED image's own
+    # dimensions in edit/try-on/face-swap, not a text-prompted render).
+    width = _clamp_edge(payload.width)
+    height = _clamp_edge(payload.height)
+    steps = max(config.IMAGE_STUDIO_GEN_MIN_STEPS, min(config.IMAGE_STUDIO_GEN_MAX_STEPS, int(payload.steps)))
+    guidance = max(0.0, min(config.IMAGE_STUDIO_GEN_MAX_GUIDANCE, float(payload.guidance)))
+    seed = int(payload.seed) if payload.seed is not None else random.randint(0, 2**32 - 1)
+    batch = max(1, min(config.IMAGE_STUDIO_MAX_BATCH, int(payload.batch)))
+
+    plan = subject_infer.build_plan(
+        prompt=prompt, width=width, height=height, steps=steps, guidance=guidance,
+        seed=seed, batch=batch, strength=strength, lora=lora,
+    )
+
+    # Service policy: register the Infer feature, touch its idle window, and
+    # lazy-load EXACTLY the fp8 base -- unloading a warm VLM left over from
+    # captioning, or a Q5_K_S base from Edit/Control, first (the LoRA itself is
+    # not a separate Model-Manager row, config.py §15g). A real load failure,
+    # or an in-progress EXCLUSIVE training run holding the whole GPU, surfaces
+    # as a clean 503 before the job starts.
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, SUBJECT_INFER_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=SUBJECT_INFER_FEATURE)
+    manager = model_manager.get_manager()
+    try:
+        _acquire_edit_models(manager, [config.IMAGE_STUDIO_GEN_PRIMARY_KEY])
+    except (comfy_driver.ComfyError, model_manager.ExclusiveGpuLockError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    job = jobs.new_job(
+        "subject_infer", product_id=PRODUCT_ID,
+        meta={
+            "lora_id": lora.id if lora else None,
+            "trigger_word": lora.trigger_word if lora else None,
+            "prompt": prompt, "strength": strength if lora else None,
+            "width": width, "height": height, "steps": steps, "guidance": guidance,
+            "seed": seed, "batch": batch, "base": "fp8",
+        },
+    )
+    job.mark_running(phase="Loading Flux (fp8)…")
+    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
+    jobs.run_in_thread(job, lambda: _run_subject_infer_job(job, plan))
+    log.info("image_studio: started 'subject_infer' job %s (lora=%s)",
+             job.id, lora.id if lora else None)
     return _to_response(job)
 
 
@@ -2390,6 +2509,38 @@ def download_lora(lora_id: str) -> FileResponse:
         media_type="application/octet-stream",
         filename=path.name,
     )
+
+
+@router.post("/subject/lora/upload", response_model=LoraInfo)
+async def upload_lora(
+    file: UploadFile = File(...),
+    label: str = Form(""),
+    trigger_word: str = Form(""),
+    kind: str = Form(""),
+) -> LoraInfo:
+    """Upload an external Flux LoRA `.safetensors` into the shared store (the
+    §4.4 "...or upload a LoRA and generate" slot) -- validated (a real
+    safetensors header sniff + a size cap, `subject_infer.publish_uploaded_lora`)
+    and published exactly like a Task-2.7 trained LoRA: immediately visible in
+    `GET /subject/loras`, the Infer picker (with `trigger_word` pre-filling the
+    prompt when supplied), and the download endpoint. Synchronous -- this is a
+    validated file write, no Model Manager / ComfyUI touchpoint and no job."""
+    data = await file.read()
+    try:
+        entry = subject_infer.publish_uploaded_lora(
+            data,
+            filename=file.filename or "upload.safetensors",
+            max_bytes=config.IMAGE_STUDIO_SUBJECT_INFER_MAX_UPLOAD_MB * 1024 * 1024,
+            label=label.strip() or None,
+            trigger_word=trigger_word.strip() or None,
+            kind=kind.strip() or None,
+        )
+    except subject_infer.LoraTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except subject_infer.InvalidLoraFileError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    log.info("image_studio: uploaded LoRA '%s' published to the shared store", entry["id"])
+    return LoraInfo(**entry)
 
 
 # ===========================================================================

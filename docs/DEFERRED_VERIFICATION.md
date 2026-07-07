@@ -120,6 +120,12 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-108 | 2.7 | VLM auto-captioning quality on real photos: captions are accurate one-liners (trigger token first), the memory guard downscales each photo and keeps captioning ≤ the VLM budget | Real mode: upload 10+ real photos, click Auto-caption; watch the VRAM meter and read the caption table | Captions describe pose/clothing/setting usably (light edits at most); every caption starts with the trigger token; VRAM stays at the VLM's ~6GB footprint (one image per prompt, downscaled to 1024px) | ⬜ pending |
 | DV-109 | 2.7 | The dev-machine alternate path: a LoRA trained externally (FluxGym UI on the dev machine) imports by file-drop into the shared store and works end to end | Follow `docs/FLUXGYM_SETUP.md` §4 on the dev machine; copy the `.safetensors` (+ optional sidecar) into `backend/products/image_studio/loras/`; open the Infer pane | The imported LoRA lists in the picker (with the sidecar's trigger pre-filled when present), downloads, and generates its subject via Task 2.8 | ⬜ pending |
 | DV-110 | 2.7 | An overnight run SURVIVES leaving the page and re-attaches: session wipe kills neither the subprocess nor the pollable job, and the idle sweeper never unloads the training row | Start a real run; close the Image Studio tab (wipe fires), wait >10 min, reopen the page | The trainer subprocess kept running the whole time (`train.log` kept growing); reopening the Custom Subject pane auto-re-attaches (progress + loss curve resume); the Model Manager still shows `lora_train` held by `image_studio_training` | ⬜ pending |
+| DV-111 | 2.8 | **Done-when headline:** a LoRA from Task 2.7 (or any downloaded Flux LoRA) generates its subject on real hardware -- the trigger token in the prompt visibly steers the fp8 base toward the trained likeness/object. The sandbox proves the plumbing (LoRA resolution, recipe injection, upload validation) but returns a Pillow placeholder -- only the GPU shows real LoRA-conditioned output | On the GPU box in real mode (`set OFFLINE_AI_EXECUTION_MODE=real`), open Custom Subject -> Infer, pick a Task-2.7 trained LoRA (or one imported per `docs/FLUXGYM_SETUP.md` §4), prompt with its trigger word, submit; or `python scripts\test_subject_infer.py lora --lora-id <id>` | The rendered image clearly resembles the trained subject/object; the SAME prompt with `lora_id` omitted renders a generic/unrelated image by comparison | ⬜ pending |
+| DV-112 | 2.8 | The strength slider's measured perceptual effect on a REAL render: low strength (~0.1-0.3) barely nudges the output toward the subject, high strength (~1.2-1.5) dominates it (and may over-saturate/distort at the top of the range) | In real mode, generate the SAME prompt+seed at strength 0.2, 0.8, and 1.4 (`python scripts\test_subject_infer.py strengths --lora-id <id>` runs all three) | The three renders visibly differ in how strongly the subject's likeness comes through, tracking the slider | ⬜ pending |
+| DV-113 | 2.8 | Peak VRAM stays within budget with the LoRA attached -- no separate Model-Manager row (config.py §15g): the meter should show ONLY the ~11GB fp8 footprint (+ the LoRA's small tensor overhead), matching Generate's own footprint | Watch `nvidia-smi -l 1` (or the dashboard bar) while running an Infer submit with a LoRA selected; compare against a plain Generate T2I run at the same resolution | Peak VRAM for the LoRA'd render is within a fraction of a GB of the plain T2I run's peak (both < 16GB); `loaded_models` shows only `image_primary` | ⬜ pending |
+| DV-114 | 2.8 | The `extra_model_paths.yaml` mapping (`docs/FLUXGYM_SETUP.md` §5) actually resolves `<lora-id>.safetensors` from the shared store for ComfyUI's real `LoraLoaderModelOnly` node -- the blind-authored bridge between the app's LoRA store and the ComfyUI portable's own model search path | On the production machine, point `engines/comfyui/ComfyUI/extra_model_paths.yaml` at the store per the doc, drop/train a LoRA, run an Infer submit | ComfyUI resolves the filename with no "model not found" node error; the LoRA visibly applies (see DV-111) | ⬜ pending |
+| DV-115 | 2.8 | The upload slot accepts a REAL downloaded Flux LoRA (a community Flux dreambooth/style LoRA, not just this project's own trainer output) and it generates correctly end to end -- the sandbox only proves the header-sniff logic + store-write plumbing against the mock trainer's own minimal file shape | In real mode, download any Flux.1-dev LoRA `.safetensors` from a public source, upload it via the Infer pane's upload slot, then generate with its documented trigger word | The upload is accepted (no false-positive rejection of a real-world file's header/metadata shape) and the render shows the LoRA's effect | ⬜ pending |
+| DV-116 | 2.8 | Switching between Custom-Subject Infer and Image Studio's other modes (Generate, Edit, Try-On, Custom-Subject captioning) swaps REAL engines/models cleanly (one-product-at-a-time), never stacking a warm VLM or a Q5_K_S base under the fp8 base Infer needs | In real mode: caption a few images (loads the VLM), then submit an Infer render; watch the log + `nvidia-smi` side by side | The log shows the VLM unloaded BEFORE the fp8 base loads; the meter dips toward baseline between them, never stacking; the same holds swapping from/to Edit's Q5_K_S or Fill bases | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -1813,3 +1819,73 @@ exclusive lock + Cancel/Release-VRAM abort on hardware; DV-107 the
 blind-authored kohya flags + stdout-parsing reconciliation; DV-108 real-photo
 VLM caption quality under the guard; DV-109 the dev-machine import path;
 DV-110 overnight wipe-survival + re-attach on the real machine.
+
+## Task 2.8 — Custom Subject inference (LoRA upload + generate)
+
+Rows **DV-111…DV-116**. The infer half of Custom Subject
+(`01_PROJECT_DESIGN.md` §4.2b row "Custom Subject — inference": Flux.1-dev
+**fp8** + a trained/uploaded `.safetensors` LoRA), a deliberately small delta
+on Task 2.3's Generate T2I plumbing (`backend/products/image_studio/
+subject_infer.py`): `resolve_lora()` maps an optional `lora_id` onto the
+shared store Task 2.7 writes to (`None` runs a plain T2I render — literally
+`generate_t2i.json`, byte-identical to Generate's t2i sub-mode); picking a
+LoRA instead targets `workflows/subject_infer.json` (the same recipe plus a
+`LoraLoaderModelOnly` node, `Load Subject LoRA`) with `lora_name` +
+`strength_model` injected from the request. `POST /subject/lora/upload`
+(multipart) is the §4.4 "...or upload a LoRA and generate" slot: a REAL,
+engine-independent structural check (the safetensors 8-byte header length +
+JSON tensor-map parses and names at least one real tensor — no GPU/model
+weights needed) plus a size cap, then the file is published into the SAME
+shared store with a sidecar in the same shape, so it lists/downloads/selects
+exactly like a trained LoRA with no separate code path. No separate
+Model-Manager row for the LoRA — like Try-On's CatVTON LoRA it attaches
+inside the workflow graph, so the meter shows only the ~11GB fp8 footprint
+Generate already fits, and there is no documented Q5_K_S OOM fallback for
+this row (a small LoRA rides comfortably inside that headroom). Because the
+LoRA's filename is legitimately dynamic (trained/uploaded runtime state, not
+a shipped bundle file), `backend/comfy_driver.py` gained a small generic hook
+— `known_model_files(extra=...)` / `validate_workflow(...,
+extra_known_models=...)` / `run_workflow(..., extra_known_models=...)` — so a
+per-call dynamic filename passes mock-mode strict validation without
+weakening it for every other (genuinely fixed) loader in the same recipe;
+future dynamic-LoRA recipes (e.g. Storyforge's character/style LoRAs, §4.2b)
+reuse the same hook.
+
+**Verified in the sandbox (mock):** the LoRA-vs-no-LoRA routing (an unknown
+`lora_id` 404s, mirroring the download endpoint; omitting it runs the exact
+Generate T2I recipe); the safetensors header sniff (accepts the mock
+trainer's own valid minimal file, rejects garbage/truncated/malformed-tensor/
+metadata-only content); the upload endpoint (extension/size/content
+rejection, successful publish + sidecar shape, immediate listing via the
+SAME `list_loras()` Task 2.7 uses, immediate use in a subsequent Infer
+submit); `build_plan`'s pure param-shaping (two different requested
+strengths inject two different `strength_model` values into the identical
+LoRA node — the plumbing-level proof behind "the strength slider visibly
+changes influence"); the recipe parses/validates/injects (both with a LoRA,
+using `extra_known_models`, and without one); the Model-Manager acquisition
+(no separate row; swaps out a warm VLM left over from captioning; leaving the
+product / Release VRAM frees it; a load failure surfaces as a 503); and the
+`comfy_driver.extra_known_models` hook itself (known_model_files/
+validate_workflow/run_workflow, end to end). `tests/test_subject_infer.py` +
+the updated `tests/test_image_studio.py` and `tests/test_comfy_driver.py`
+cover all of it; `python scripts/demo_subject_infer.py` narrates it end to
+end (train a quick mock LoRA, infer with no LoRA / a low-strength store LoRA
+/ a high-strength one / an uploaded external one, plus the 404 and
+upload-rejection error paths).
+
+**Deferred to Phase 8 (the GPU):** DV-111 the **done-when headline** (a real
+LoRA's trigger token visibly generates its subject); DV-112 the strength
+slider's measured perceptual effect on a real render; DV-113 measured peak
+VRAM confirms no separate footprint for the LoRA; DV-114 the
+`extra_model_paths.yaml` bridge actually resolves the store for ComfyUI's
+real `LoraLoaderModelOnly`; DV-115 the upload slot accepts a real
+third-party Flux LoRA, not just this project's own trainer output;
+DV-116 base-swapping with real engines when Infer follows captioning or
+another Image Studio mode.
+
+`python scripts/test_subject_infer.py {none,lora,strengths,upload,404,all}`
+is the runnable manual test matrix (mock-runnable here, real on the GPU box):
+one command per case — a plain T2I render, a store-LoRA render, the same
+prompt/seed at three strengths, the upload-then-infer round trip, and the
+unknown-`lora_id` 404 — printing the resolved recipe (with/without the LoRA
+node), the injected `strength_model`, and peak VRAM per run.

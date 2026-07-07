@@ -2055,6 +2055,42 @@ IMAGE_STUDIO_CAPTION_MAX_TOKENS: int = int(
 
 
 # ---------------------------------------------------------------------------
+# 15g. Image Studio — Custom Subject inference (Task 2.8: LoRA upload +
+#      generate)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §4.2b row "Custom Subject — inference": Flux.1-dev
+# **fp8** (the SAME base + key as Generate, `IMAGE_STUDIO_GEN_PRIMARY_KEY`) +
+# a trained/uploaded `.safetensors` LoRA. This is deliberately a small delta
+# on Task 2.3's Generate T2I plumbing (`backend/products/image_studio/
+# subject_infer.py`): no separate Model-Manager row for the LoRA (like
+# Try-On's CatVTON LoRA, it attaches inside the workflow via
+# `LoraLoaderModelOnly`, so the meter shows only the ~11GB fp8 base) and no
+# documented Q5_K_S OOM fallback (the design doc's row names none — a small
+# LoRA rides comfortably inside the fp8 headroom Generate T2I already fits).
+IMAGE_STUDIO_SUBJECT_INFER_DEFAULT_STRENGTH: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SUBJECT_INFER_DEFAULT_STRENGTH", 0.8)
+)
+IMAGE_STUDIO_SUBJECT_INFER_MIN_STRENGTH: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SUBJECT_INFER_MIN_STRENGTH", 0.0)
+)
+IMAGE_STUDIO_SUBJECT_INFER_MAX_STRENGTH: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SUBJECT_INFER_MAX_STRENGTH", 1.5)
+)
+
+# The "upload an external LoRA" slot (§4.4: "or upload a LoRA and generate").
+# It lands in the SAME shared store Task 2.7 writes to (`IMAGE_STUDIO_LORAS_DIR`)
+# via `subject_infer.publish_uploaded_lora` -- immediately visible in the Infer
+# picker, downloadable, and reusable, exactly like a trained LoRA (the
+# dev-machine manual-import path documented in `docs/FLUXGYM_SETUP.md` §4, now
+# also reachable from the UI). Flux LoRAs at the trainer's documented ranks
+# (dim 16/8) run ~50-300MB; the cap is generous headroom above that, not a
+# tight fit, so a legitimate LoRA is never rejected for size.
+IMAGE_STUDIO_SUBJECT_INFER_MAX_UPLOAD_MB: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SUBJECT_INFER_MAX_UPLOAD_MB", 512)
+)
+
+
+# ---------------------------------------------------------------------------
 # 12. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
