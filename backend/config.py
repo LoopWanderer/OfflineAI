@@ -2693,13 +2693,13 @@ IMAGE_STUDIO_STAGING_NEGATIVE_PROMPT: str = os.environ.get(
 )
 
 # --- Working resolution -----------------------------------------------------
-# Staging reuses the control-heavy edge clamps (Task 2.5): default 1024 (the
-# resolution the design's stability/VRAM math is stated at), floored to /16, and
-# 1024 is also the CN_STACK_EDGE_PX at/above which the ControlNet + IP-Adapter
-# split into sequential passes -- so the DEFAULT staging path IS sequential.
-IMAGE_STUDIO_STAGING_DEFAULT_EDGE: int = int(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_DEFAULT_EDGE", 1024)
-)
+# Staging does NOT clamp the render to its own edge: it renders at the Task-3.1
+# structure maps' working size (`IMAGE_STUDIO_STRUCTURE_WORKING_EDGE`, default
+# 1024, floored to /16), so the staged output is pixel-aligned with the line map
+# for the geometry-lock overlay check. 1024 is also `IMAGE_STUDIO_CN_STACK_EDGE_PX`,
+# at/above which the ControlNet + IP-Adapter passes split -- so the default
+# staging path IS sequential.
+
 # The IP-Adapter reference pass (pass 2) is a light img2img restyle of pass 1's
 # output toward a supplied reference image; low denoise keeps pass 1's geometry.
 IMAGE_STUDIO_STAGING_REF_WEIGHT: float = float(

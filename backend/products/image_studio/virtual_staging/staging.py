@@ -47,7 +47,7 @@ from __future__ import annotations
 
 import logging
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -362,6 +362,7 @@ class StagingOptions:
     """A validated staging request the orchestrator runs (built by `plan()`)."""
 
     mode: str
+    latent: str  # "empty" (furnish, from-scratch) | "img2img" (restyle/exterior)
     style: str
     room: str
     palette: str
@@ -432,6 +433,7 @@ def plan(
     denoise, guidance = sampler_params(mode_key, creative)
     return StagingOptions(
         mode=mode_key,
+        latent=config.IMAGE_STUDIO_STAGING_MODE_SAMPLER[mode_key].get("latent", "img2img"),
         style=style_key,
         room=room_key,
         palette=palette_key,
@@ -453,7 +455,9 @@ def plan(
 
 @dataclass
 class StagingResult:
-    """The staged render + the evidence the service records on the job."""
+    """The staged render + the evidence the service records on the job. The
+    service derives working size / upload key / downgraded from `maps` and
+    `base_used` itself, so those are deliberately NOT duplicated here."""
 
     images: List[comfy_driver.ComfyImage]
     options: StagingOptions
@@ -463,7 +467,6 @@ class StagingResult:
     est_peak_vram_gb: float
     est_stacked_vram_gb: float
     freed_between_passes: bool
-    meta: Dict[str, object] = field(default_factory=dict)
 
 
 # ===========================================================================
@@ -575,7 +578,7 @@ def _pass1_params(options: StagingOptions, maps: structure.StructureMaps) -> Dic
         "title:Sampler": {"seed": options.seed, "steps": config.IMAGE_STUDIO_STAGING_STEPS,
                           "denoise": options.denoise},
     }
-    if config.IMAGE_STUDIO_STAGING_MODE_SAMPLER[options.mode].get("latent") == "empty":
+    if options.latent == "empty":
         params["title:Empty Latent"] = {"width": width, "height": height, "batch_size": 1}
     else:
         params["title:Resize Input"] = {"width": width, "height": height}
@@ -594,7 +597,7 @@ def _pass1_input_images(options: StagingOptions, maps: structure.StructureMaps) 
         "title:Line Map": maps.line_path,
         "title:Depth Map": maps.depth_path,
     }
-    if config.IMAGE_STUDIO_STAGING_MODE_SAMPLER[options.mode].get("latent") != "empty":
+    if options.latent != "empty":
         images["title:Room Image"] = maps.source_path
     return images
 
@@ -709,7 +712,18 @@ def run_staging(
             result_images = p2_images
             passes.append({"name": "ipadapter_reference", "base": p2_base,
                            "est_vram_gb": reference_pass_vram_gb(p2_base)})
+        else:
+            # The reference pass produced nothing -- keep pass 1's geometry render
+            # (better than failing the whole job for an optional restyle pass) but
+            # do NOT claim the pass ran (below, sequential_passes reflects what
+            # actually contributed, not what was requested).
+            log.warning("staging %s: IP-Adapter reference pass produced no image -- "
+                        "returning the geometry render only", options.mode)
 
+    # `sequential_passes` reflects the passes that ACTUALLY contributed (pass 2
+    # may have produced nothing), so the job never mislabels a geometry-only
+    # result as a sequential ControlNet + IP-Adapter render.
+    sequential = len(passes) > 1
     base_used = "Q4_K_M" if any(p["base"] == "Q4_K_M" for p in passes) else "Q5_K_S"
     est_peak = max(p["est_vram_gb"] for p in passes)
     log.info(
@@ -722,15 +736,9 @@ def run_staging(
         images=result_images,
         options=options,
         base_used=base_used,
-        sequential_passes=with_reference,
+        sequential_passes=sequential,
         passes=passes,
         est_peak_vram_gb=est_peak,
         est_stacked_vram_gb=est_stacked,
         freed_between_passes=freed_between,
-        meta={
-            "working_width": width,
-            "working_height": height,
-            "upload_key": maps.upload_key,
-            "downgraded": base_used == "Q4_K_M",
-        },
     )

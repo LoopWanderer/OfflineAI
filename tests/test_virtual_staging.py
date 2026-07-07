@@ -212,6 +212,25 @@ def test_exif_orientation_is_applied_so_maps_are_not_sideways(tmp_path):
     assert maps.working_height > maps.working_width
 
 
+def test_peek_cache_agrees_with_extract_for_an_exif_rotated_photo(tmp_path):
+    # A portrait phone photo stored landscape with EXIF Orientation=6 (the common
+    # real-estate case): extract_structure transposes it before measuring, so
+    # peek_cache MUST transpose too -- else it computes a different working size,
+    # a false cache MISS, and the "second op skips preprocessing" fast path never
+    # fires for rotated photos (and staging picks the wrong first model to load).
+    store = _fresh_store(tmp_path)
+    exif = Image.Exif()
+    exif[0x0112] = 6  # rotate 90° CW to display -> portrait
+    buffer = io.BytesIO()
+    _room_image(800, 400).save(buffer, format="JPEG", exif=exif)
+    data = buffer.getvalue()
+    assert structure.peek_cache(data, store=store) is None  # cold: a true miss
+    maps = structure.extract_structure(data, store=store)
+    hit = structure.peek_cache(data, store=store)
+    assert hit is not None, "peek_cache must agree with extract on a rotated photo"
+    assert hit.cache_key == maps.cache_key
+
+
 def test_unknown_line_preprocessor_is_rejected(tmp_path):
     store = _fresh_store(tmp_path)
     with pytest.raises(structure.StructureError):
@@ -564,6 +583,10 @@ def test_plan_defaults_and_validation():
     opt = staging.plan(mode="furnish")
     assert opt.mode == "furnish" and opt.control_strength >= 0.85 and opt.denoise == 1.0
     assert opt.seed is not None and opt.prompt
+    # `latent` is resolved once onto the options (empty for furnish, img2img else).
+    assert opt.latent == "empty"
+    assert staging.plan(mode="restyle").latent == "img2img"
+    assert staging.plan(mode="exterior").latent == "img2img"
     for bad in (dict(mode="nope"), dict(mode="furnish", style="nope"),
                 dict(mode="restyle", palette="nope"),
                 dict(mode="exterior", exterior_aspects=["moon"])):

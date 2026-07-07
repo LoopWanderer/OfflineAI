@@ -1738,6 +1738,14 @@ a {
   margin: 12px 0;
 }
 
+/* The author `display: flex` above beats the UA `[hidden] { display: none }` on
+   the same element (origin trumps specificity), so restore `hidden` explicitly
+   -- else the actions row shows before any staging has run (same fix the file
+   applies to .studio-form / .studio-beforeafter / .studio-progress). */
+.studio-staging-actions[hidden] {
+  display: none;
+}
+
 .studio-note {
   margin: 4px 0 0;
   font-size: 0.78rem;

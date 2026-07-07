@@ -1867,11 +1867,27 @@
       return payload;
     }
 
+    // The staging job and the structure-preview job share the same pollJob key
+    // ("staging" -- one progress bar), so starting one supersedes the other's
+    // poll and its terminal callback never fires. Gate ALL three action buttons
+    // through one busy flag so whichever poll DOES complete re-enables the whole
+    // pane -- no button can get stuck disabled by a superseded poll.
+    function setBusy(busy) {
+      submit.disabled = busy;
+      if (refineBtn) {
+        // Refine has nothing to repeat until the first stage; keep it disabled
+        // while busy, and only enable it once there's a lastStaging to repeat.
+        refineBtn.disabled = busy || !lastStaging;
+      }
+      if (previewBtn) {
+        previewBtn.disabled = busy;
+      }
+    }
+
     // Submit a furnish/restyle/exterior job, poll it, and render the before/
     // after + the refine controls + the structure preview on completion.
     function runStaging(mode, payload) {
-      submit.disabled = true;
-      refineBtn.disabled = true;
+      setBusy(true);
       showJobError("staging", null);
       const before = payload.image;
       imageStudioApi
@@ -1882,22 +1898,19 @@
             job.id,
             { progressId: "staging-progress", phaseId: "staging-phase", fillId: "staging-progress-fill" },
             (finished) => {
-              submit.disabled = false;
-              refineBtn.disabled = false;
+              setBusy(false);
               renderStaged(finished, before);
             },
             (message) => {
               showJobError("staging", message);
-              submit.disabled = false;
-              refineBtn.disabled = false;
+              setBusy(false);
             }
           );
         })
         .catch((err) => {
           errorEl.textContent = err.message;
           errorEl.hidden = false;
-          submit.disabled = false;
-          refineBtn.disabled = false;
+          setBusy(false);
         });
     }
 
@@ -1938,7 +1951,7 @@
           errorEl.hidden = false;
           return;
         }
-        previewBtn.disabled = true;
+        setBusy(true);
         showJobError("staging", null);
         imageStudioApi
           .stagingStructure({
@@ -1952,21 +1965,24 @@
               { progressId: "staging-progress", phaseId: "staging-phase", fillId: "staging-progress-fill" },
               (finished) => {
                 renderStructurePreview(finished);
-                previewBtn.disabled = false;
+                setBusy(false);
               },
               (message) => {
                 showJobError("staging", message);
-                previewBtn.disabled = false;
+                setBusy(false);
               }
             );
           })
           .catch((err) => {
             errorEl.textContent = err.message;
             errorEl.hidden = false;
-            previewBtn.disabled = false;
+            setBusy(false);
           });
       });
     }
+
+    // Initial button state: nothing to "refine" until the first stage.
+    setBusy(false);
   }
 
   // The last staging submission, so "Refine again" can repeat it verbatim.
