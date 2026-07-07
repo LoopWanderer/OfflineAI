@@ -2598,3 +2598,252 @@ a {
   border-radius: var(--radius);
   background: #fff;
 }
+
+/* ------------------------------------------------------------------------ */
+/* Audio Studio (Task 5.1): the Record/Upload audio-source sub-tabs, the    */
+/* shared audio-player result card, the Clone Voice saved-voice list, the   */
+/* Transcribe transcript view, and Convert Voice's training file chips.     */
+/* ------------------------------------------------------------------------ */
+
+/* Audio source -- Record/Upload sub-tabs shared by Transcribe, Clone Voice,
+   and Convert Voice. `.audio-source-tab` layers onto `.studio-pill` for the
+   pill look; the CONTAINER is deliberately its own class (not
+   `.studio-pills`) so audio_studio.js's generic pill auto-wiring never
+   double-wires it (see wireAudioSource's own comment). */
+.audio-source {
+  margin: 14px 0 10px;
+}
+
+.audio-source-tabs {
+  display: inline-flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.audio-source-panel {
+  margin-top: 4px;
+}
+
+/* The reusable microphone recorder widget (frontend/js/recorder.js) builds
+   its own DOM into a `.recorder` container -- style it here rather than in
+   JS so it can be restyled without touching the component. */
+.recorder-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.recorder-btn {
+  width: auto;
+  margin-top: 0;
+}
+
+.recorder-timer {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: #c0392b;
+}
+
+.recorder-hint {
+  margin-top: 8px;
+}
+
+.recorder-error {
+  margin-top: 8px;
+}
+
+.recorder-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.recorder-preview[hidden] {
+  display: none;
+}
+
+.recorder-audio {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+}
+
+.recorder-rerecord {
+  width: auto;
+  margin-top: 0;
+  flex-shrink: 0;
+}
+
+/* The shared audio player result card (01_PROJECT_DESIGN.md §5.4: "a
+   results area using a shared audio player component -- HTML5 <audio>,
+   download button"). Reused by Text->Speech, Convert Voice, Make Music, and
+   (for source-clip playback) Transcribe. */
+.audio-player {
+  margin: 8px 0 14px;
+  padding: 14px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.audio-player[hidden] {
+  display: none;
+}
+
+.audio-player audio {
+  width: 100%;
+}
+
+.audio-player-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.audio-player-meta {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.audio-download {
+  width: auto;
+  margin-top: 0;
+}
+
+/* Clone Voice -- the saved (session-scoped) voice list. */
+.voice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.voice-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  flex-wrap: wrap;
+}
+
+.voice-row-name {
+  font-size: 0.85rem;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.voice-row audio {
+  flex: 1;
+  min-width: 160px;
+  height: 32px;
+}
+
+.voice-row-delete {
+  width: auto;
+  margin-top: 0;
+  flex-shrink: 0;
+}
+
+/* Transcribe -- the transcript view: .txt/.srt downloads, the full text,
+   and clickable timestamped segments that seek the shared player above. */
+.transcript-result {
+  margin-top: 8px;
+}
+
+.transcript-result[hidden] {
+  display: none;
+}
+
+.transcript-downloads {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.transcript-downloads .hub-secondary {
+  width: auto;
+  margin-top: 0;
+}
+
+.transcript-text {
+  font-size: 0.85rem;
+  color: var(--text);
+  white-space: pre-wrap;
+  margin: 0 0 12px;
+}
+
+.transcript-segments {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.transcript-segment {
+  text-align: left;
+  padding: 6px 10px;
+  background: transparent;
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.transcript-segment:hover,
+.transcript-segment:focus-visible {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+/* Convert Voice -- the training dataset's file chips (no thumbnail; audio
+   files are named, not pictured). */
+.audio-file-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.audio-file-list:empty {
+  margin-top: 0;
+}
+
+.audio-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 10px;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  max-width: 220px;
+}
+
+.audio-file-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audio-file-chip-remove {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 1rem;
+  line-height: 1;
+  padding: 2px 4px;
+}
+
+.audio-file-chip-remove:hover {
+  color: var(--text);
+}
