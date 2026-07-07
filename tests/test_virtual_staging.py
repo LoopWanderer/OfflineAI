@@ -1669,3 +1669,269 @@ def test_presets_expose_multiview_and_honest_limit(staging_env):
     assert "not a 3D walkthrough" in mv["honest_limit"]
     # the sweep capability rides along so the button gates client-side
     assert mv["sweep"]["available"] is True
+
+
+# ===========================================================================
+# Refine + upscale finishing loop (Task 3.5)
+# ===========================================================================
+# `01_PROJECT_DESIGN.md` §4.4's staging journey ("refine -> upscale -> export").
+# (1) "Touch up" -- the Task-2.4 mask-brush inpaint reopened on the CURRENT
+# staged/placed result, but on the Fill GGUF Q5_K_S base (SHARED MODEL_TABLE row
+# with Place My Furniture) instead of Task 2.4's fp8 base, staying in the
+# control-heavy format; a single plain pass, no ControlNet/IP-Adapter. (2)
+# "Upscale" -- Task 2.4's Real-ESRGAN recipe composed verbatim, base-independent
+# (the Flux base is unloaded FIRST). (3) The results-chain + undo stack are
+# frontend-only (frontend/js/image_studio.js) -- nothing to unit-test here beyond
+# the HTTP contract each finishing step returns, which the frontend chains.
+
+from backend.products.image_studio.virtual_staging import finishing  # noqa: E402
+
+TOUCHUP_KEY = config.IMAGE_STUDIO_TOUCHUP_KEY
+UPSCALE_KEY = config.IMAGE_STUDIO_EDIT_UPSCALE_KEY
+
+
+def _result_size(job: dict, index: int = 0) -> tuple:
+    raw = base64.b64decode(job["images"][index]["data_url"].split(",", 1)[1])
+    with Image.open(io.BytesIO(raw)) as opened:
+        return opened.size
+
+
+def _touch_up(**body) -> dict:
+    body.setdefault("image", _room_png())
+    body.setdefault("mask", _mask_png())
+    resp = client.post("/api/image_studio/staging/touch_up", json=body)
+    assert resp.status_code == 200, resp.text
+    return _poll(resp.json()["id"], timeout=15.0)
+
+
+def _staging_upscale(**body) -> dict:
+    body.setdefault("image", _room_png())
+    body.setdefault("scale", 2)
+    resp = client.post("/api/image_studio/staging/upscale", json=body)
+    assert resp.status_code == 200, resp.text
+    return _poll(resp.json()["id"], timeout=15.0)
+
+
+# --- the module contract: working size / VRAM estimate / the recipe --------
+
+
+def test_touchup_working_size_matches_the_fill_family_budget():
+    # Same budget + /16 alignment as Task 2.4's inpaint (image_studio.service.
+    # _edit_working_size) -- touch-up only changes the BASE format, not the size.
+    edge = config.IMAGE_STUDIO_EDIT_FILL_MAX_EDGE
+    w, h = finishing.working_size((1600, 1000))
+    assert max(w, h) <= edge
+    assert w % 16 == 0 and h % 16 == 0
+    # A degenerate (0,0) input still returns a valid square working size.
+    dw, dh = finishing.working_size((0, 0))
+    assert dw == dh == (edge // 16) * 16
+
+
+def test_touchup_vram_estimate_reuses_place_furniture_figures():
+    # No ControlNet/IP-Adapter stack here -- base-only IS the true peak, and it
+    # reuses Place My Furniture's per-quant Fill-base estimates verbatim (the
+    # SAME weights file).
+    assert finishing.base_vram_gb("Q5_K_S") == config.IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB
+    assert finishing.base_vram_gb("Q4_K_M") == config.IMAGE_STUDIO_PLACE_Q4KM_BASE_VRAM_GB
+    assert finishing.base_vram_gb("Q4_K_M") < finishing.base_vram_gb("Q5_K_S")
+    assert finishing.base_vram_gb("Q5_K_S") < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
+
+
+def test_touchup_recipe_is_a_plain_fill_q5ks_pass_no_controlnet_or_ipadapter():
+    wf = comfy_driver.load_workflow(finishing.WORKFLOWS_DIR / f"{config.IMAGE_STUDIO_TOUCHUP_WORKFLOW}.json")
+    comfy_driver.validate_workflow(wf, strict_models=True)
+    # Runs on the FILL Q5_K_S base (shared with Place My Furniture).
+    files = {r.filename for r in comfy_driver.collect_model_references(wf)}
+    assert config.IMAGE_STUDIO_PLACE_Q5KS_UNET in files
+    # A PLAIN inpaint -- no depth ControlNet, no IP-Adapter (unlike place_furniture).
+    types = {n.get("class_type") for n in wf.values()}
+    assert "InpaintModelConditioning" in types
+    assert "ControlNetApplyAdvanced" not in types
+    assert "ApplyFluxIPAdapter" not in types
+    # The service's injection targets all resolve.
+    for sel in ("title:Positive Prompt", "title:Negative Prompt", "title:Flux Guidance",
+                "title:Resize Input", "title:Resize Mask", "title:Sampler",
+                "title:Load Fill Model", "title:Input Image", "title:Mask Image"):
+        comfy_driver.resolve_node(wf, sel)
+
+
+def test_touchup_recipe_q4km_unet_swap_validates():
+    wf = comfy_driver.load_workflow(finishing.WORKFLOWS_DIR / f"{config.IMAGE_STUDIO_TOUCHUP_WORKFLOW}.json")
+    swapped = comfy_driver.inject_params(
+        wf, {"title:Load Fill Model": {"unet_name": config.IMAGE_STUDIO_PLACE_Q4KM_UNET}}
+    )
+    comfy_driver.validate_workflow(swapped, strict_models=True)
+
+
+def test_touchup_key_is_the_shared_fill_q5ks_model_table_row():
+    # touch-up reuses the SAME MODEL_TABLE row as Place My Furniture -- no new
+    # row, no new manifest entries needed.
+    assert TOUCHUP_KEY == config.IMAGE_STUDIO_PLACE_KEY
+    assert config.MODEL_TABLE[TOUCHUP_KEY].files == ("flux1-fill-dev-Q5_K_S.gguf",)
+
+
+# --- the HTTP surface: touch-up -- the pollable job -------------------------
+
+
+def test_touch_up_round_trips_on_the_shared_fill_q5ks_base(staging_env):
+    job = _touch_up(prompt="a plain wall, no lamp")
+    assert job["status"] == "complete"
+    assert job["mode"] == "staging_touch_up"
+    assert len(job["images"]) == 1
+    assert _loaded() == [TOUCHUP_KEY]
+    meta = job["meta"]
+    assert meta["base"] == "Q5_K_S"
+    assert meta["prompt"] == "a plain wall, no lamp"
+    assert meta["model_keys"] == [TOUCHUP_KEY]
+    assert 0 < meta["est_peak_vram_gb"] < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
+    assert meta["est_peak_vram_gb"] == config.IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB
+
+
+def test_touch_up_prompt_is_optional_for_a_context_aware_fill(staging_env):
+    job = _touch_up(prompt="")
+    assert job["status"] == "complete"
+    # Mirrors Task 2.4's inpaint convention: a blank prompt is recorded as None.
+    assert job["meta"]["prompt"] is None
+
+
+def test_touch_up_requires_a_painted_mask(staging_env):
+    # An EMPTY mask and an OMITTED mask both hit the SAME clear 422 (mask is
+    # Optional[str], mirroring Task 2.4's InpaintRequest -- an omitted field
+    # must not fall through to FastAPI's generic "field required" error).
+    resp = client.post("/api/image_studio/staging/touch_up",
+                       json={"image": _room_png(), "mask": "", "prompt": "x"})
+    assert resp.status_code == 422
+    assert "painted mask is required" in resp.json()["detail"]
+    resp2 = client.post("/api/image_studio/staging/touch_up", json={"image": _room_png()})
+    assert resp2.status_code == 422
+    assert "painted mask is required" in resp2.json()["detail"]
+    assert _loaded() == []
+
+
+def test_touch_up_rejects_undecodable_inputs(staging_env):
+    good = {"image": _room_png(), "mask": _mask_png()}
+    assert client.post("/api/image_studio/staging/touch_up",
+                       json={**good, "image": "data:image/png;base64,####"}).status_code == 422
+    assert client.post("/api/image_studio/staging/touch_up",
+                       json={**good, "mask": "data:image/png;base64,####"}).status_code == 422
+
+
+def test_touch_up_shares_the_warm_fill_base_with_place_furniture(staging_env):
+    # Place My Furniture and touch-up load the literal SAME MODEL_TABLE row
+    # ('image_place') -- running one after the other must NOT reload the base.
+    place_job = _place(object="sofa")
+    assert place_job["status"] == "complete"
+    assert _loaded() == [config.IMAGE_STUDIO_PLACE_KEY]
+    manager = model_manager.get_manager()
+    manager._comfy.calls.clear()  # window the touch-up call for the "no reload" proof
+    touchup_job = _touch_up(image=place_job["images"][0]["data_url"])
+    assert touchup_job["status"] == "complete"
+    assert _loaded() == [TOUCHUP_KEY]
+    loads = [c for c in manager._comfy.calls if c[0] == "load"]
+    assert loads == [], f"touch-up reloaded the Fill base unnecessarily: {loads}"
+
+
+def test_touch_up_q4km_oom_fallback_recovers(staging_env, monkeypatch):
+    # Force the mock ComfyUI to OOM on the Q5_K_S primary (lower the OOM edge
+    # below the working size) so the Q5_K_S->Q4_K_M fallback runs for real.
+    monkeypatch.setattr(config, "IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX", 256)
+    job = _touch_up()
+    assert job["status"] == "complete"
+    meta = job["meta"]
+    assert meta["base"] == "Q4_K_M" and meta["downgraded"] is True
+    assert meta["est_peak_vram_gb"] == config.IMAGE_STUDIO_PLACE_Q4KM_BASE_VRAM_GB
+    assert meta["est_peak_vram_gb"] < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
+
+
+def test_touch_up_returns_503_when_the_base_fails_to_load(staging_env, monkeypatch):
+    manager = model_manager.get_manager()
+
+    def boom(*_a, **_k):
+        raise comfy_driver.ComfyFilesMissingError("ComfyUI portable missing")
+
+    monkeypatch.setattr(manager, "acquire", boom)
+    resp = client.post("/api/image_studio/staging/touch_up",
+                       json={"image": _room_png(), "mask": _mask_png()})
+    assert resp.status_code == 503
+    assert _loaded() == []
+
+
+def test_leaving_the_product_unloads_the_touch_up_base(staging_env):
+    _touch_up()
+    assert _loaded() == [TOUCHUP_KEY]
+    client.post("/api/session/wipe", json={"product_id": "image_studio"})
+    assert _loaded() == []
+
+
+# --- the HTTP surface: upscale -- Task 2.4's recipe, composed verbatim -----
+
+
+def test_staging_upscale_scales_the_output_dimensions(staging_env):
+    job = _staging_upscale(image=_room_png(200, 100), scale=4)
+    assert _result_size(job) == (800, 400)
+
+
+def test_staging_upscale_mode_and_meta_are_staging_scoped(staging_env):
+    job = _staging_upscale(scale=2)
+    assert job["status"] == "complete"
+    assert job["mode"] == "staging_upscale"
+    meta = job["meta"]
+    assert meta["sub_mode"] == "upscale"
+    assert meta["scale"] == 2
+    assert meta["base_independent"] is True
+    assert meta["model_keys"] == [UPSCALE_KEY]
+
+
+def test_staging_upscale_unloads_a_warm_flux_control_base_first(staging_env):
+    # Prime the staging control base (as if the user had just staged a room), so
+    # the "Flux unloaded first" claim is meaningful, not just "never loaded".
+    _stage("furnish")
+    assert _loaded() == [config.IMAGE_STUDIO_STAGING_KEY]
+
+    job = _staging_upscale()
+    assert job["status"] == "complete"
+    # Real-ESRGAN ONLY -- the control base is gone, never co-resident with it.
+    assert _loaded() == [UPSCALE_KEY]
+
+
+def test_staging_upscale_rejects_an_unsupported_factor(staging_env):
+    resp = client.post("/api/image_studio/staging/upscale", json={"image": _room_png(), "scale": 3})
+    assert resp.status_code == 422
+    assert _loaded() == []
+
+
+def test_leaving_the_product_unloads_the_staging_upscale_tool(staging_env):
+    _staging_upscale()
+    assert _loaded() == [UPSCALE_KEY]
+    client.post("/api/session/wipe", json={"product_id": "image_studio"})
+    assert _loaded() == []
+
+
+# --- end-to-end: the finishing loop chains on a staged result ---------------
+
+
+def test_finishing_loop_chains_touch_up_then_upscale_on_a_staged_result(staging_env):
+    # The Task-3.5 "Done when": brush-fix and upscale work on STAGED outputs,
+    # composed one after another exactly as the frontend's undo-stack chain
+    # would submit them (each step's input is the PRIOR step's output).
+    staged_job = _stage("furnish")
+    assert staged_job["status"] == "complete"
+    staged_size = _result_size(staged_job)
+
+    touched_up = _touch_up(image=staged_job["images"][0]["data_url"])
+    assert touched_up["status"] == "complete"
+    assert touched_up["meta"]["base"] in ("Q5_K_S", "Q4_K_M")
+    # Touch-up's working size (IMAGE_STUDIO_EDIT_FILL_MAX_EDGE) and staging's
+    # (IMAGE_STUDIO_STRUCTURE_WORKING_EDGE) are independently configured but
+    # share the same 1024 default, so the plain touch-up pass doesn't resize
+    # here -- same canvas as the staged input.
+    assert _result_size(touched_up) == staged_size
+
+    upscaled = _staging_upscale(image=touched_up["images"][0]["data_url"], scale=2)
+    assert upscaled["status"] == "complete"
+    assert upscaled["meta"]["base_independent"] is True
+    w, h = staged_size
+    assert _result_size(upscaled) == (w * 2, h * 2)
+    # The finishing loop never left the Flux control/Fill base resident once
+    # Real-ESRGAN (base-independent) ran -- consistent with "Flux unloaded first".
+    assert _loaded() == [UPSCALE_KEY]

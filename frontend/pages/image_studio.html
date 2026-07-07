@@ -1219,8 +1219,50 @@
 
           <div class="studio-staging-actions" id="staging-actions" hidden>
             <button type="button" class="studio-thumb-btn" id="staging-refine">Refine again</button>
+            <button type="button" class="studio-thumb-btn" id="staging-touchup-btn">Touch up</button>
+            <button type="button" class="studio-thumb-btn" id="staging-upscale-btn">Upscale</button>
+            <select id="staging-upscale-factor" class="hub-select" aria-label="Upscale factor">
+              <option value="2" selected>2&times;</option>
+              <option value="4">4&times;</option>
+            </select>
+            <button type="button" class="studio-thumb-btn" id="staging-undo-btn" disabled>Undo</button>
             <a class="studio-thumb-btn" id="staging-download" download="staged.png">Download</a>
             <span class="studio-note" id="staging-vram-note"></span>
+          </div>
+
+          <!-- Touch up (Task 3.5): reopens the Task-2.4 mask-brush inpaint on
+               the CURRENT result, on the Fill GGUF Q5_K_S base (staying in the
+               control-heavy format) -- paint the artifact away (or describe
+               what it should become) and re-render just that region. The
+               output becomes the new current result; "Undo" steps back. -->
+          <div class="studio-touchup" id="staging-touchup" hidden>
+            <p class="studio-hint">
+              Brush over the area to fix, optionally describe what it should
+              become, then apply. Only the painted region changes.
+            </p>
+            <div class="hub-field">
+              <label for="staging-touchup-prompt">What should this region become? (optional)</label>
+              <input
+                type="text"
+                id="staging-touchup-prompt"
+                class="hub-input"
+                placeholder="e.g. a plain wall, no lamp"
+              />
+            </div>
+            <div class="mask-brush-toolbar">
+              <div class="studio-slider-field mask-brush-size">
+                <label for="staging-touchup-brush-size">Brush
+                  <span class="studio-slider-value" id="staging-touchup-brush-size-value">32</span></label>
+                <input type="range" id="staging-touchup-brush-size" min="8" max="140" step="2" value="32" />
+              </div>
+              <button type="button" class="studio-thumb-btn" id="staging-touchup-clear">Clear mask</button>
+            </div>
+            <div class="mask-brush-stage" id="staging-touchup-stage" hidden></div>
+            <div class="studio-touchup-actions">
+              <button type="button" class="hub-submit" id="staging-touchup-apply">Apply touch-up</button>
+              <button type="button" class="hub-secondary" id="staging-touchup-cancel">Cancel</button>
+            </div>
+            <p class="hub-error" id="staging-touchup-error" role="alert" hidden></p>
           </div>
 
           <!-- Multi-view (Task 3.4): consistent extra ANGLES (depth-locked

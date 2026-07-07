@@ -729,7 +729,9 @@ MODEL_TABLE: dict[str, ModelSpec] = {
         key="image_place",
         job=(
             "Virtual Staging -- Place My Furniture (masked placement of a specific "
-            "furniture image): Fill inpaint + depth ControlNet + IP-Adapter, sequential"
+            "furniture image): Fill inpaint + depth ControlNet + IP-Adapter, sequential; "
+            "also the Task-3.5 finishing-loop 'touch up' (a plain single-pass Fill "
+            "inpaint, no ControlNet/IP-Adapter, staying in this control-heavy format)"
         ),
         model_id="QuantStack/FLUX.1-Fill-dev-GGUF",
         format="GGUF Q5_K_S -- the stacked place-furniture case (fp8 Fill + control busts 16GB)",
@@ -3154,6 +3156,45 @@ IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT: str = os.environ.get(
 
 
 # ---------------------------------------------------------------------------
+# 15l. Image Studio -> Virtual Staging -- Refine + upscale finishing loop (Task 3.5)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §4.4's staging journey ("refine -> upscale -> export").
+# The finishing tools scoped to a staged/placed result -- composed almost
+# entirely from EXISTING pieces (dev_phases/PHASE_3_VIRTUAL_STAGING.md Task 3.5:
+# "mostly composition of existing pieces -- keep it thin"):
+#
+#   * TOUCH UP -- the Task-2.4 mask-brush inpaint, reopened on the CURRENT
+#     staged/placed result, but on the Fill **GGUF Q5_K_S** base (`image_place`
+#     -- the SAME MODEL_TABLE row / weights file Place My Furniture already
+#     loads) instead of Task 2.4's fp8 Fill base, so a touch-up stays in the
+#     control-heavy format every other staging op uses (§4.3) and shares a warm
+#     base with Place My Furniture (no reload if it's already resident). A
+#     single PLAIN masked-inpaint pass -- no ControlNet / IP-Adapter stack --
+#     with the SAME sampler shape (steps/guidance/denoise) as Task 2.4's
+#     `IMAGE_STUDIO_EDIT_INPAINT_*` (see §15b), so only the base format changes.
+#     Q5_K_S -> Q4_K_M is the OOM fallback, mirroring every other staging pass
+#     (`staging.py` / `place_furniture.py`'s `_run_pass`); its GGUF quants reuse
+#     Place My Furniture's `IMAGE_STUDIO_PLACE_Q5KS_UNET` /
+#     `IMAGE_STUDIO_PLACE_Q4KM_UNET` + per-quant VRAM estimates verbatim (§15h)
+#     -- no new quant filenames or estimates to maintain.
+#   * UPSCALE -- Task 2.4's Real-ESRGAN 2x/4x recipe verbatim (`image_upscale`,
+#     base-independent, §15b); `virtual_staging/service.py` composes
+#     `image_studio.service._build_upscale_plan` directly, so the Model
+#     Manager's pre-unload (`_acquire_edit_models`) drops any resident Flux
+#     base FIRST -- upscale never needs it resident (the Task-3.5 "Flux
+#     unloaded first" guarantee, verifiable on the meter). No new MODEL_TABLE
+#     row, workflow file, or config here -- there is nothing to add.
+#   * RESULTS CHAIN + UNDO -- every touch-up/upscale output becomes the staging
+#     pane's new "current result", pushed onto a client-side undo stack
+#     (frontend/js/image_studio.js). Session-held: plain in-memory pane state,
+#     gone the moment the page is left/reloaded -- exactly the "wiped on exit"
+#     lifecycle every other Image Studio result already has (§4.4), so there is
+#     no backend state to add for it either.
+IMAGE_STUDIO_TOUCHUP_KEY: str = "image_place"  # FLUX.1-Fill-dev GGUF Q5_K_S (shared w/ Place)
+IMAGE_STUDIO_TOUCHUP_WORKFLOW: str = "touch_up"
+
+
+# ---------------------------------------------------------------------------
 # 12. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
@@ -3297,6 +3338,11 @@ def _print_summary() -> None:
           f"{IMAGE_STUDIO_SWEEP_FPS}fps; Flux<->Wan LOAD-SWAP (unload control base "
           f"-> Wan -> reload '{IMAGE_STUDIO_SWEEP_RELOAD_KEY or 'nothing'}'); "
           f"gated behind capability until Phase 7")
+    print(f"[backend.config] Staging finishing  = touch-up on "
+          f"'{IMAGE_STUDIO_TOUCHUP_KEY}' (FLUX.1-Fill-dev GGUF Q5_K_S, shared "
+          f"with Place My Furniture, Q4_K_M fallback, no ControlNet/IP-Adapter); "
+          f"upscale via Task 2.4's base-independent '{IMAGE_STUDIO_EDIT_UPSCALE_KEY}' "
+          f"(Flux unloaded first); results chain + undo stack held client-side")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 

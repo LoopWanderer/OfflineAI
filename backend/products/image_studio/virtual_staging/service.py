@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
@@ -52,12 +52,16 @@ from backend.products.image_studio.service import (
     JobResponse,
     _acquire_edit_models,
     _apply_comfy_progress,
+    _build_upscale_plan,
     _comfy_image_to_result,
     _decode_uploaded_image,
     _job_key,
+    _persist_edit_input,
+    _run_edit_workflow,
     _to_response,
 )
 from backend.products.image_studio.virtual_staging import (
+    finishing,
     multiview,
     place_furniture,
     staging,
@@ -1248,4 +1252,212 @@ def sweep_endpoint(payload: SweepRequest) -> JobResponse:
     session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
     jobs.run_in_thread(job, lambda: _run_sweep_job(job, image_bytes=data))
     log.info("staging sweep: started job %s (mode=%s)", job.id, cap.get("mode"))
+    return _to_response(job)
+
+
+# ===========================================================================
+# Refine + upscale finishing loop (Task 3.5) -- touch-up + upscale on the
+# CURRENT staged/placed result
+# ===========================================================================
+# `01_PROJECT_DESIGN.md` §4.4's staging journey ("refine -> upscale -> export").
+# The finishing tools scoped to whatever the pane currently shows as the staged
+# result -- composed almost entirely from EXISTING pieces (Task 3.5: "mostly
+# composition of existing pieces -- keep it thin"):
+#
+#   POST /api/image_studio/staging/touch_up   mask-brush inpaint (Fill Q5_K_S)
+#   POST /api/image_studio/staging/upscale    Real-ESRGAN 2x/4x (base-independent)
+#
+# Touch-up reopens the Task-2.4 mask-brush inpaint, but on the Fill GGUF Q5_K_S
+# base (`finishing.py`, `config.IMAGE_STUDIO_TOUCHUP_KEY` -- the SAME MODEL_TABLE
+# row Place My Furniture loads) so it stays in the control-heavy format every
+# other staging op uses. Upscale is Task 2.4's Real-ESRGAN recipe composed
+# VERBATIM via `image_studio.service._build_upscale_plan` -- the Model Manager's
+# pre-unload (`_acquire_edit_models`) drops any resident Flux base FIRST, so
+# upscale runs with NO Flux base loaded (verifiable on the meter). Both endpoints
+# return the shared pollable image job; the frontend chains every output as the
+# pane's new "current result" with a client-side undo stack (session-held,
+# wiped on leaving the page -- there is no server-side "current result" state).
+
+# Idle-policy feature names (service-style, like every other staging feature):
+# distinct from STAGING_PLACE_FEATURE / EDIT_FEATURE even though touch-up SHARES
+# the `image_place` model key with Place My Furniture and upscale shares the
+# `image_upscale` recipe with Edit -- each pane/capability gets its own feature
+# name for clarity (the idle timer itself only tracks per-style activity, so this
+# is a naming convenience, not a functional split).
+STAGING_TOUCHUP_FEATURE = "staging_touch_up"
+STAGING_UPSCALE_FEATURE = "staging_upscale"
+
+
+def _touch_staging_touchup_idle() -> None:
+    """Re-touch the touch-up idle window so a slow Fill render (or the Q4_K_M
+    fallback) can't have the ~5-min window expire mid-job."""
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=STAGING_TOUCHUP_FEATURE)
+
+
+def _touch_staging_upscale_idle() -> None:
+    """Re-touch the upscale idle window (mirrors `_touch_staging_touchup_idle`)."""
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=STAGING_UPSCALE_FEATURE)
+
+
+def _finishing_results_dir(job_id: str) -> Path:
+    """Per-job output dir under the session temp folder (wiped on product exit)."""
+    directory = session.get_store().temp_dir(PRODUCT_ID) / "finishing" / job_id
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+# ---------------------------------------------------------------------------
+# Touch up -- the Task-2.4 mask-brush inpaint, on the Fill GGUF Q5_K_S base
+# ---------------------------------------------------------------------------
+
+
+class TouchUpRequest(BaseModel):
+    """A staging "Touch up" request (Task 3.5). `image` is the CURRENT staged/
+    placed result to fix; `mask` is the brushed region to regenerate (white =
+    repaint) -- mirrors Task 2.4's `InpaintRequest` exactly: `Optional` so a
+    missing OR empty mask both hit the same clear 422 below (paint precisely,
+    or nothing happens), rather than an omitted field surfacing a generic
+    Pydantic "field required" error instead. `prompt` guides what the region
+    becomes (may be empty for a context-aware fill, same as Task 2.4)."""
+
+    image: str
+    mask: Optional[str] = None
+    prompt: str = ""
+
+
+def _run_touch_up_job(
+    job: jobs.ImageJob, *, image_path: Path, mask_path: Path, prompt: str, size: Tuple[int, int],
+) -> None:
+    """Background worker: run the single-pass Fill Q5_K_S touch-up inpaint (the
+    Q5_K_S -> Q4_K_M OOM fallback lives in `finishing.run_touch_up`). Peak VRAM
+    (estimate) is logged for the Task-3.5 evidence."""
+    manager = model_manager.get_manager()
+    job.update_meta(est_vram_gb=manager.estimated_vram_gb())
+
+    def on_progress(event: comfy_driver.ProgressEvent) -> None:
+        _apply_comfy_progress(job, event)
+        _touch_staging_touchup_idle()
+
+    try:
+        result = finishing.run_touch_up(
+            image_path=image_path, mask_path=mask_path, prompt=prompt, size=size,
+            save_dir=_finishing_results_dir(job.id), on_progress=on_progress,
+        )
+    except comfy_driver.ComfyError as exc:
+        log.warning("staging touch-up job %s failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+
+    results = [_comfy_image_to_result(img, i) for i, img in enumerate(result.images)]
+    working_w, working_h = result.working_size
+    job.update_meta(
+        base=result.base_used, downgraded=(result.base_used == "Q4_K_M"),
+        est_peak_vram_gb=result.est_peak_vram_gb, est_vram_gb=manager.estimated_vram_gb(),
+        working_width=working_w, working_height=working_h,
+    )
+    tag = " (Q4_K_M fallback)" if result.base_used == "Q4_K_M" else ""
+    job.complete(results, phase=f"Touch-up applied — Fill {result.base_used}{tag}")
+    log.info(
+        "staging touch-up job %s: done via %s, est peak VRAM %.2fGB (< %.0fGB)",
+        job.id, result.base_used, result.est_peak_vram_gb, config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB,
+    )
+
+
+@router.post("/touch_up", response_model=JobResponse)
+def touch_up(payload: TouchUpRequest) -> JobResponse:
+    """The staging pane's "Touch up" action (Task 3.5): the Task-2.4
+    mask-brush inpaint reopened on the current staged/placed result, staying
+    in the control-heavy Fill GGUF Q5_K_S format
+    (`config.IMAGE_STUDIO_TOUCHUP_KEY` -- SHARED with Place My Furniture, so no
+    reload if it's already resident). Requires a painted mask (422 otherwise,
+    the same contract as Task 2.4's inpaint). The output becomes the pane's new
+    "current result" (the frontend chains it with an undo stack)."""
+    # Unlike Task 2.4's inpaint (whose outpaint branch legitimately skips the
+    # mask), touch-up always requires one -- check the cheap string first so a
+    # request that's guaranteed to 422 doesn't pay for a full image decode.
+    if not payload.mask or not payload.mask.strip():
+        raise HTTPException(
+            status_code=422,
+            detail="a painted mask is required for touch-up (paint the region to "
+            "fix on the current result, then try again)",
+        )
+    data, mime, size = _decode_uploaded_image(payload.image)
+    mask_data, mask_mime, _mask_size = _decode_uploaded_image(payload.mask, field="mask")
+
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, STAGING_TOUCHUP_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=STAGING_TOUCHUP_FEATURE)
+    manager = model_manager.get_manager()
+    try:
+        _acquire_edit_models(manager, [config.IMAGE_STUDIO_TOUCHUP_KEY])
+    except comfy_driver.ComfyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    image_path = _persist_edit_input(data, mime, "staging_touchup_input")
+    mask_path = _persist_edit_input(mask_data, mask_mime, "staging_touchup_mask")
+
+    job = jobs.new_job("staging_touch_up", product_id=PRODUCT_ID, meta={
+        "sub_mode": "touch_up", "prompt": payload.prompt.strip() or None,
+        "base": "Q5_K_S", "model_keys": [config.IMAGE_STUDIO_TOUCHUP_KEY],
+    })
+    job.mark_running(phase="Loading Fill (GGUF Q5_K_S)…")
+    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
+    jobs.run_in_thread(job, lambda: _run_touch_up_job(
+        job, image_path=image_path, mask_path=mask_path, prompt=payload.prompt.strip(), size=size,
+    ))
+    log.info("staging touch-up: started job %s", job.id)
+    return _to_response(job)
+
+
+# ---------------------------------------------------------------------------
+# Upscale -- Task 2.4's Real-ESRGAN 2x/4x recipe, composed verbatim
+# ---------------------------------------------------------------------------
+
+
+class StagingUpscaleRequest(BaseModel):
+    """A staging "Upscale" request (Task 3.5). `image` is the CURRENT staged/
+    placed/touched-up result to upscale."""
+
+    image: str
+    scale: Literal[2, 4] = 2
+
+
+@router.post("/upscale", response_model=JobResponse)
+def staging_upscale(payload: StagingUpscaleRequest) -> JobResponse:
+    """Upscale the current staged/placed/touched-up result 2x/4x (Task 3.5) via
+    Task 2.4's base-independent Real-ESRGAN recipe -- composed verbatim: the
+    SAME plan builder (`_build_upscale_plan`) AND the SAME job runner
+    (`_run_edit_workflow`, parameterized with this pane's own idle-touch
+    callback / results dir / phase string instead of Edit's). Loads ONLY the
+    small `image_upscale` tool: `_acquire_edit_models`'s pre-unload drops any
+    resident Flux base FIRST (staging's control base, Place's Fill base, or
+    touch-up's Fill base) -- upscale runs with NO Flux base resident,
+    verifiable on the meter (the Task-3.5 "Flux unloaded first" guarantee)."""
+    data, mime, size = _decode_uploaded_image(payload.image)
+    input_path = _persist_edit_input(data, mime, "staging_upscale_input")
+    plan = _build_upscale_plan(input_path, int(payload.scale), size)
+
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, STAGING_UPSCALE_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=STAGING_UPSCALE_FEATURE)
+    manager = model_manager.get_manager()
+    try:
+        _acquire_edit_models(manager, plan.model_keys)
+    except comfy_driver.ComfyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    job = jobs.new_job("staging_upscale", product_id=PRODUCT_ID, meta={
+        "sub_mode": "upscale", "scale": int(payload.scale), "base": plan.base_label,
+        "base_independent": plan.base_independent, "model_keys": list(plan.model_keys),
+    })
+    job.mark_running(phase="Loading Real-ESRGAN…")
+    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
+    jobs.run_in_thread(job, lambda: _run_edit_workflow(
+        job, plan, on_idle_touch=_touch_staging_upscale_idle,
+        results_dir=_finishing_results_dir(job.id),
+        complete_phase=f"Upscaled {payload.scale}× — Flux base not loaded",
+        log_prefix="staging",
+    ))
+    log.info("staging upscale: started job %s (%sx, base_independent=%s)",
+             job.id, payload.scale, plan.base_independent)
     return _to_response(job)
