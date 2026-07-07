@@ -879,21 +879,39 @@ def _build_facerestore_plan(input_path: Path, strength: float) -> _EditPlan:
     )
 
 
-def _run_edit_workflow(job: jobs.ImageJob, plan: _EditPlan) -> None:
+def _run_edit_workflow(
+    job: jobs.ImageJob,
+    plan: _EditPlan,
+    *,
+    on_idle_touch: Optional[Callable[[], None]] = None,
+    results_dir: Optional[Path] = None,
+    complete_phase: Optional[str] = None,
+    log_prefix: str = "edit",
+) -> None:
     """Background worker: submit the Edit recipe via the driver and complete the
     job with the result image(s). Peak VRAM (the Model Manager estimate) is
     logged per run for the Task-2.4 "<16GB / base-independent" evidence. No
     fp8->Q5_K_S fallback here (unlike Generate): the Fill base fits 16GB and the
-    base-independent tools are tiny, so an OOM would surface as a readable error."""
+    base-independent tools are tiny, so an OOM would surface as a readable error.
+
+    `on_idle_touch` / `results_dir` / `complete_phase` / `log_prefix` default to
+    Edit's own (touch `_touch_edit_idle`, Edit's per-job results dir, "Done — N
+    image(s)", the `"edit_"`-prefixed workflow name + `"edit ..."` log lines).
+    Task 3.5's staging finishing loop reuses this function VERBATIM for its
+    "Upscale" endpoint (Task 2.4's Real-ESRGAN recipe, composed verbatim) by
+    overriding all four, rather than duplicating the whole function for a
+    different idle-touch callback / results dir / phase string / log label."""
     manager = model_manager.get_manager()
     est = manager.estimated_vram_gb()
-    log.info("edit %s job %s: %s, est peak VRAM %.2fGB (base_independent=%s)",
-             plan.sub_mode, job.id, plan.base_label, est, plan.base_independent)
+    log.info("%s %s job %s: %s, est peak VRAM %.2fGB (base_independent=%s)",
+             log_prefix, plan.sub_mode, job.id, plan.base_label, est, plan.base_independent)
     job.update_meta(est_vram_gb=est)
+
+    touch_idle = on_idle_touch or _touch_edit_idle
 
     def on_progress(event: comfy_driver.ProgressEvent) -> None:
         _apply_comfy_progress(job, event)
-        _touch_edit_idle()
+        touch_idle()
 
     try:
         images = comfy_driver.run_workflow(
@@ -901,22 +919,20 @@ def _run_edit_workflow(job: jobs.ImageJob, plan: _EditPlan) -> None:
             plan.params or None,
             input_images=plan.input_images or None,
             on_progress=on_progress,
-            save_dir=_edit_results_dir(job.id),
-            workflow_name=f"edit_{plan.workflow_name}",
+            save_dir=results_dir or _edit_results_dir(job.id),
+            workflow_name=f"{log_prefix}_{plan.workflow_name}",
         )
     except comfy_driver.ComfyError as exc:
-        log.warning("edit %s job %s failed: %s", plan.sub_mode, job.id, exc)
+        log.warning("%s %s job %s failed: %s", log_prefix, plan.sub_mode, job.id, exc)
         job.fail(str(exc))
         return
 
     results = [_comfy_image_to_result(img, i) for i, img in enumerate(images)]
     job.update_meta(est_vram_gb=manager.estimated_vram_gb())
-    job.complete(
-        results,
-        phase=f"Done — {len(results)} image{'s' if len(results) != 1 else ''}",
-    )
-    log.info("edit %s job %s: %d image(s) via %s, est peak VRAM %.2fGB",
-             plan.sub_mode, job.id, len(results), plan.base_label,
+    default_phase = f"Done — {len(results)} image{'s' if len(results) != 1 else ''}"
+    job.complete(results, phase=complete_phase or default_phase)
+    log.info("%s %s job %s: %d image(s) via %s, est peak VRAM %.2fGB",
+             log_prefix, plan.sub_mode, job.id, len(results), plan.base_label,
              manager.estimated_vram_gb())
 
 

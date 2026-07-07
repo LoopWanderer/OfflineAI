@@ -1752,6 +1752,30 @@ a {
   color: var(--text-muted);
 }
 
+/* Touch up (Task 3.5): the finishing-loop mask-brush panel over the CURRENT
+   staged/placed result -- paint the artifact away, optionally describe what it
+   should become, re-render just that region on the Fill GGUF Q5_K_S base. */
+.studio-touchup {
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-tile);
+}
+
+.studio-touchup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.studio-touchup-actions .hub-submit,
+.studio-touchup-actions .hub-secondary {
+  width: auto;
+  margin-top: 0;
+}
+
 .studio-note-fun {
   color: var(--accent);
   font-weight: 600;

@@ -160,6 +160,14 @@
     sweepCapability() {
       return requestJSON("/api/image_studio/staging/sweep/capability");
     },
+    /** POST /api/image_studio/staging/touch_up -> a JOB (Task 3.5, Fill Q5_K_S). */
+    stagingTouchUp(payload) {
+      return postJSON("/api/image_studio/staging/touch_up", payload);
+    },
+    /** POST /api/image_studio/staging/upscale -> a JOB (Task 3.5, base-independent). */
+    stagingUpscale(payload) {
+      return postJSON("/api/image_studio/staging/upscale", payload);
+    },
     getJob(jobId) {
       return requestJSON(`/api/image_studio/job/${encodeURIComponent(jobId)}`);
     },
@@ -2034,6 +2042,28 @@
       if (sweepBtn) {
         sweepBtn.disabled = busy || !lastStagedResult || !sweepCapable;
       }
+      // Finishing loop (Task 3.5): touch-up / upscale act on the current result;
+      // undo needs at least one finishing step already applied (a non-empty stack).
+      const touchupBtn = document.getElementById("staging-touchup-btn");
+      const touchupApplyBtn = document.getElementById("staging-touchup-apply");
+      const upscaleBtn = document.getElementById("staging-upscale-btn");
+      if (touchupBtn) {
+        touchupBtn.disabled = busy || !lastStagedResult;
+      }
+      if (touchupApplyBtn) {
+        touchupApplyBtn.disabled = busy;
+      }
+      if (upscaleBtn) {
+        upscaleBtn.disabled = busy || !lastStagedResult;
+      }
+      if (busy) {
+        const undoBtn = document.getElementById("staging-undo-btn");
+        if (undoBtn) {
+          undoBtn.disabled = true;
+        }
+      } else {
+        updateUndoButton();
+      }
     }
 
     // Submit a furnish/restyle/exterior job, poll it, and render the before/
@@ -2311,6 +2341,202 @@
       });
     }
 
+    // -- Refine + upscale finishing loop (Task 3.5) -----------------------------
+    // "Touch up" reopens the Task-2.4 mask-brush inpaint on the CURRENT result
+    // (whatever the pane shows right now -- freshly staged, refined, or already
+    // touched-up/upscaled), on the Fill GGUF Q5_K_S base (staying in the
+    // control-heavy format). "Upscale" runs Task 2.4's base-independent
+    // Real-ESRGAN recipe on the current result (the Flux base is unloaded first
+    // server-side). Both outputs become the pane's new "current result" via
+    // applyFinishingResult, which pushes onto the undo stack defined above.
+
+    const touchupPanel = document.getElementById("staging-touchup");
+    const touchupBtn = document.getElementById("staging-touchup-btn");
+    const touchupApplyBtn = document.getElementById("staging-touchup-apply");
+    const touchupCancelBtn = document.getElementById("staging-touchup-cancel");
+    const touchupErrorEl = document.getElementById("staging-touchup-error");
+    const touchupPromptEl = document.getElementById("staging-touchup-prompt");
+    const touchupBrushSize = document.getElementById("staging-touchup-brush-size");
+    const touchupBrushSizeValue = document.getElementById("staging-touchup-brush-size-value");
+    const touchupMaskClear = document.getElementById("staging-touchup-clear");
+
+    // Reuses frontend/js/mask_brush.js exactly like Edit/Try-On/Place -- the
+    // brush canvas is seeded with the CURRENT result (lastStagedResult.image),
+    // not the original upload, when "Touch up" is opened.
+    const touchupMaskBrush =
+      global.OfflineAI && global.OfflineAI.createMaskBrush
+        ? global.OfflineAI.createMaskBrush({
+            stage: "staging-touchup-stage",
+            brushSize: Number(touchupBrushSize && touchupBrushSize.value) || 32,
+          })
+        : null;
+
+    function showTouchupError(message) {
+      if (touchupErrorEl) {
+        touchupErrorEl.textContent = message || "";
+        touchupErrorEl.hidden = !message;
+      }
+    }
+
+    if (touchupBrushSize) {
+      touchupBrushSize.addEventListener("input", () => {
+        if (touchupBrushSizeValue) {
+          touchupBrushSizeValue.textContent = touchupBrushSize.value;
+        }
+        if (touchupMaskBrush) {
+          touchupMaskBrush.setBrushSize(Number(touchupBrushSize.value));
+        }
+      });
+    }
+    if (touchupMaskClear && touchupMaskBrush) {
+      touchupMaskClear.addEventListener("click", () => touchupMaskBrush.clear());
+    }
+
+    if (touchupBtn) {
+      touchupBtn.addEventListener("click", () => {
+        if (!lastStagedResult || !touchupPanel) {
+          return;
+        }
+        if (touchupMaskBrush) {
+          touchupMaskBrush.setImage(lastStagedResult.image);
+        }
+        showTouchupError(null);
+        touchupPanel.hidden = false;
+      });
+    }
+    // Cancel stays clickable even while an "Apply touch-up" request is in
+    // flight (setBusy doesn't disable it -- the panel must always be
+    // dismissable). Bumping this token invalidates that request's eventual
+    // completion callback below, so a job that finishes AFTER the user
+    // cancelled is never silently applied as the pane's new current result.
+    let touchupRequestToken = 0;
+    if (touchupCancelBtn) {
+      touchupCancelBtn.addEventListener("click", () => {
+        touchupRequestToken += 1;
+        if (touchupPanel) {
+          touchupPanel.hidden = true;
+        }
+        if (touchupMaskBrush) {
+          touchupMaskBrush.clear();
+        }
+        showTouchupError(null);
+      });
+    }
+    if (touchupApplyBtn) {
+      touchupApplyBtn.addEventListener("click", () => {
+        if (!lastStagedResult) {
+          return;
+        }
+        const mask = touchupMaskBrush ? touchupMaskBrush.exportMask() : null;
+        if (!mask) {
+          showTouchupError("Paint the area to fix first.");
+          return;
+        }
+        showTouchupError(null);
+        const before = lastStagedResult.image;
+        const myToken = ++touchupRequestToken;
+        setBusy(true);
+        showJobError("staging", null);
+        imageStudioApi
+          .stagingTouchUp({
+            image: before,
+            mask: mask,
+            prompt: touchupPromptEl ? touchupPromptEl.value : "",
+          })
+          .then((job) => {
+            pollJob(
+              "staging",
+              job.id,
+              { progressId: "staging-progress", phaseId: "staging-phase", fillId: "staging-progress-fill" },
+              (finished) => {
+                setBusy(false);
+                if (myToken !== touchupRequestToken) {
+                  return; // cancelled while in flight -- don't apply it
+                }
+                if (finished.images[0]) {
+                  // applyFinishingResult also closes the touch-up panel (a
+                  // successful apply always starts the next one fresh).
+                  applyFinishingResult(finished.images[0], before, finishingNote(finished.meta || {}));
+                }
+                if (touchupMaskBrush) {
+                  touchupMaskBrush.clear();
+                }
+              },
+              (message) => {
+                setBusy(false);
+                if (myToken !== touchupRequestToken) {
+                  return;
+                }
+                showJobError("staging", message);
+              }
+            );
+          })
+          .catch((err) => {
+            setBusy(false);
+            if (myToken !== touchupRequestToken) {
+              return;
+            }
+            showJobError("staging", err.message);
+          });
+      });
+    }
+
+    // "Upscale": Task 2.4's Real-ESRGAN recipe on the current result, 2x/4x.
+    const upscaleBtn = document.getElementById("staging-upscale-btn");
+    const upscaleFactorEl = document.getElementById("staging-upscale-factor");
+    if (upscaleBtn) {
+      upscaleBtn.addEventListener("click", () => {
+        if (!lastStagedResult) {
+          return;
+        }
+        const before = lastStagedResult.image;
+        setBusy(true);
+        showJobError("staging", null);
+        imageStudioApi
+          .stagingUpscale({
+            image: before,
+            scale: Number((upscaleFactorEl && upscaleFactorEl.value) || 2),
+          })
+          .then((job) => {
+            pollJob(
+              "staging",
+              job.id,
+              { progressId: "staging-progress", phaseId: "staging-phase", fillId: "staging-progress-fill" },
+              (finished) => {
+                setBusy(false);
+                if (finished.images[0]) {
+                  applyFinishingResult(finished.images[0], before, finishingNote(finished.meta || {}));
+                }
+              },
+              (message) => {
+                showJobError("staging", message);
+                setBusy(false);
+              }
+            );
+          })
+          .catch((err) => {
+            showJobError("staging", err.message);
+            setBusy(false);
+          });
+      });
+    }
+
+    // "Undo": pop the finishing-loop stack (no request -- just restore the
+    // prior "current result" + VRAM note that was pushed before the last
+    // touch-up/upscale).
+    const undoBtn = document.getElementById("staging-undo-btn");
+    if (undoBtn) {
+      undoBtn.addEventListener("click", () => {
+        if (!undoStack.length || !lastStagedResult) {
+          return;
+        }
+        const before = lastStagedResult.image;
+        const restored = undoStack.pop();
+        setCurrentResult(restored.image, before, undefined, restored.note);
+        updateUndoButton();
+      });
+    }
+
     // Initial button state: nothing to "refine" until the first stage.
     setBusy(false);
   }
@@ -2321,6 +2547,119 @@
   // "Generate angles" / "Generate sweep" (Task 3.4) act on it with the seed/style
   // locked. Set by renderStaged; cleared implies the multi-view controls stay off.
   let lastStagedResult = null;
+
+  // The finishing-loop (Task 3.5) undo stack: every PRIOR "current result"
+  // image, oldest first, pushed right before a touch-up/upscale replaces it
+  // ("Undo" == pop). `lastStagedResult.image` above is the ONE source of truth
+  // for "the current result" throughout the pane (multiview/sweep/refine and
+  // the finishing loop all read it); this stack only ever holds what it used
+  // to be. Session-held (plain in-memory pane state) -- gone the moment the
+  // page is left/reloaded, the same "wiped on exit" lifecycle every other
+  // Image Studio result already has. A fresh base result (a new Stage/Place/
+  // "Refine again") clears it -- see renderStaged below.
+  let undoStack = [];
+
+  // Enable/disable "Undo" by whether there is a prior result to step back to.
+  function updateUndoButton() {
+    const undoBtn = document.getElementById("staging-undo-btn");
+    if (undoBtn) {
+      undoBtn.disabled = undoStack.length === 0;
+    }
+  }
+
+  // Hide the multi-view angle strip / sweep clip / their error banner -- shared
+  // by renderStaged (a fresh base result) and setCurrentResult (a finishing
+  // step): both invalidate whatever angles/sweep were generated from whatever
+  // the pane was showing before, so stale thumbnails don't silently keep
+  // describing an image no longer on screen.
+  function hideMultiviewArtifacts() {
+    const anglesWrap = document.getElementById("staging-angles");
+    if (anglesWrap) {
+      anglesWrap.hidden = true;
+    }
+    const sweepFig = document.getElementById("staging-sweep-figure");
+    if (sweepFig) {
+      sweepFig.hidden = true;
+    }
+    const mvErr = document.getElementById("staging-multiview-error");
+    if (mvErr) {
+      mvErr.hidden = true;
+    }
+  }
+
+  // Make `dataUrl` the pane's "current result": update lastStagedResult (so
+  // multiview/sweep/further touch-ups/upscales act on it), the before/after
+  // view, the download link, and the VRAM/recipe note (`note`, undefined ->
+  // leave it as-is). Also invalidates artifacts generated from whatever the
+  // PRIOR current result was (they were the case as of that JOB, not this
+  // one): the angle strip / sweep clip, and an open touch-up panel (its mask
+  // is painted against a now-stale canvas -- "Touch up" reseeds fresh on
+  // reopen). Shared by applyFinishingResult and Undo so there is exactly one
+  // place that does all of this.
+  function setCurrentResult(dataUrl, beforeUrl, filename, note) {
+    if (lastStagedResult) {
+      lastStagedResult.image = dataUrl;
+    }
+    showBeforeAfter("staging", beforeUrl || dataUrl, dataUrl);
+    const download = document.getElementById("staging-download");
+    if (download) {
+      download.href = dataUrl;
+      download.download = filename || "staged.png";
+    }
+    if (note !== undefined) {
+      const vramNote = document.getElementById("staging-vram-note");
+      if (vramNote) {
+        vramNote.textContent = note;
+      }
+    }
+    hideMultiviewArtifacts();
+    const touchupPanel = document.getElementById("staging-touchup");
+    if (touchupPanel) {
+      touchupPanel.hidden = true;
+    }
+  }
+
+  // A short "base · VRAM" note from a touch-up/upscale job's meta, mirroring
+  // the bits renderStaged already surfaces for a fresh stage/place result.
+  // Touch-up sets `est_peak_vram_gb` (finishing.run_touch_up's own estimate);
+  // upscale (composed via image_studio.service._run_edit_workflow) only sets
+  // `est_vram_gb` -- fall back to that so both actions get a VRAM figure.
+  function finishingNote(meta) {
+    const bits = [];
+    if (meta.base) {
+      bits.push(`base ${meta.base}`);
+    }
+    if (meta.downgraded) {
+      bits.push("Q4_K_M fallback");
+    }
+    // Upscale's `base` is already the descriptive "Real-ESRGAN (base-independent)"
+    // label (image_studio.service._build_upscale_plan's base_label) -- only add
+    // this bit when `base` doesn't already say so, so the note doesn't repeat
+    // "independent" twice back-to-back.
+    if (meta.base_independent && !/independent/i.test(meta.base || "")) {
+      bits.push("Flux base not loaded");
+    }
+    const vram = typeof meta.est_peak_vram_gb === "number" ? meta.est_peak_vram_gb
+      : typeof meta.est_vram_gb === "number" ? meta.est_vram_gb : null;
+    if (vram !== null) {
+      bits.push(`~${vram.toFixed(1)}GB peak (< 16GB)`);
+    }
+    return bits.join(" · ");
+  }
+
+  // Record a completed touch-up/upscale job's single result image as the
+  // pane's new "current result": push what it (and its VRAM note) used to be
+  // onto the undo stack, then hand off to setCurrentResult. `image` is the
+  // job's ImageResult (data_url + filename); `beforeUrl` is what this
+  // finishing step's input was; `note` is this step's own "base · VRAM" text.
+  function applyFinishingResult(image, beforeUrl, note) {
+    if (lastStagedResult) {
+      const vramNote = document.getElementById("staging-vram-note");
+      undoStack.push({ image: lastStagedResult.image, note: vramNote ? vramNote.textContent : "" });
+    }
+    setCurrentResult(image.data_url, beforeUrl, image.filename, note);
+    updateUndoButton();
+  }
 
   // Render a completed staging job: the before/after slider (original vs staged),
   // the download link + VRAM note, and (from the job meta) the structure preview.
@@ -2351,22 +2690,19 @@
     // controls and clear any angles/sweep from a previous result.
     if (images[0]) {
       lastStagedResult = { image: images[0].data_url, staging: meta.staging || null };
+      // Task 3.5: a fresh base result (Stage/Place/"Refine again") starts a new
+      // finishing-loop history -- prior touch-up/upscale undo steps don't carry over.
+      undoStack = [];
+      updateUndoButton();
+      const touchupPanel = document.getElementById("staging-touchup");
+      if (touchupPanel) {
+        touchupPanel.hidden = true;
+      }
       const mvSection = document.getElementById("staging-multiview");
       if (mvSection) {
         mvSection.hidden = false;
       }
-      const anglesWrap = document.getElementById("staging-angles");
-      if (anglesWrap) {
-        anglesWrap.hidden = true;
-      }
-      const sweepFig = document.getElementById("staging-sweep-figure");
-      if (sweepFig) {
-        sweepFig.hidden = true;
-      }
-      const mvErr = document.getElementById("staging-multiview-error");
-      if (mvErr) {
-        mvErr.hidden = true;
-      }
+      hideMultiviewArtifacts();
       const anglesBtn = document.getElementById("staging-angles-btn");
       if (anglesBtn) {
         anglesBtn.disabled = false;
