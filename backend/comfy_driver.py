@@ -233,6 +233,18 @@ _LOADER_FILENAME_FIELDS: Dict[str, Tuple[str, ...]] = {
     # class/widget names are a Phase-8 reconciliation row (docs/DEFERRED_*.md).
     "LoadRembgByBiRefNetModel": ("model",),
     "ReActorRestoreFace": ("model",),
+    # Face swap + identity/child-face blend (Task 2.9). ReActor's `ReActorFaceSwap`
+    # (ComfyUI-ReActor, docs/COMFYUI_CUSTOM_NODES.md #5) names its InSwapper ONNX
+    # model on the `swap_model` widget -- validated against the manifest. Its
+    # `face_restore_model` widget is deliberately NOT listed here: it carries the
+    # sentinel string "none" when the optional GFPGAN pass is off (the restore is a
+    # separate chained `ReActorRestoreFace` node above), and "none" is not a bundle
+    # file. `PulidFluxModelLoader` (balazik/ComfyUI-PuLID-Flux, #6) names the PuLID
+    # identity model on `pulid_file`; its sibling EVA-CLIP / InsightFace loaders take
+    # a provider enum (not a filename), so only this file is validated. Blind-authored
+    # per §5; the exact class/widget names are a Phase-8 reconciliation row.
+    "ReActorFaceSwap": ("swap_model",),
+    "PulidFluxModelLoader": ("pulid_file",),
     # Try-on automatic mask/densepose prep (Task 2.6, tryon_mask.json). The
     # CatVTON automasker bundles SCHP human-parsing + DensePose and names both
     # model files on the node; it builds the agnostic clothing mask by cloth_type.
