@@ -559,6 +559,15 @@
     return `data:${mime};charset=utf-8,${encodeURIComponent(text)}`;
   }
 
+  // Display names for the language picker's 7 codes, plus the extra codes
+  // the sandbox mock's "auto-detect" cycle can land on -- anything else
+  // (a real whisper run can detect ~99 languages) just falls back to the
+  // raw code so the label is never blank.
+  const LANGUAGE_NAMES = {
+    en: "English", es: "Spanish", fr: "French", de: "German", ru: "Russian",
+    zh: "Chinese", ja: "Japanese", pt: "Portuguese", it: "Italian", ko: "Korean",
+  };
+
   function renderTranscript(key, transcript) {
     const resultEl = document.getElementById(`${key}-transcript-result`);
     if (!resultEl) {
@@ -570,11 +579,17 @@
     }
     resultEl.hidden = false;
     const textEl = document.getElementById(`${key}-text`);
+    const languageEl = document.getElementById(`${key}-language`);
     const segmentsEl = document.getElementById(`${key}-segments`);
     const downloadTxt = document.getElementById(`${key}-download-txt`);
     const downloadSrt = document.getElementById(`${key}-download-srt`);
     if (textEl) {
       textEl.textContent = transcript.text;
+    }
+    if (languageEl) {
+      const code = transcript.language || "";
+      const name = LANGUAGE_NAMES[code];
+      languageEl.textContent = code ? `Language: ${name ? `${name} (${code})` : code}` : "";
     }
     if (segmentsEl) {
       segmentsEl.innerHTML = "";

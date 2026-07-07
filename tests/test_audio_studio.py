@@ -16,12 +16,13 @@ convert-train/music) round-trips through the shared
 expected payload shape; input validation (empty text/name/prompt, bad
 base64 audio, out-of-range sliders clamp rather than error, an oversized
 upload is rejected); the Model Manager / VRAM meter stay at baseline
-through the STILL-STUB tab round-trips (Transcribe / Convert / Make Music /
-Clone -- the lazy-load rule). Text->Speech is no longer a stub as of Task
-5.2: submitting it loads XTTS-v2 through the Model Manager and the clip is a
-real (mock) synthesis -- those paths are covered here and in
-`tests/test_tts.py`. A session wipe drops a job, the saved-voice library,
-AND any resident TTS engine (the exit-wipe hook, `01_PROJECT_DESIGN.md`
+through the STILL-STUB tab round-trips (Convert / Make Music / Clone -- the
+lazy-load rule). Text->Speech (Task 5.2) and Transcribe (Task 5.3) are no
+longer stubs: submitting either loads its engine (XTTS-v2 / whisper)
+through the Model Manager and the result is a real (mock) synthesis /
+transcription -- those paths are covered here and in `tests/test_tts.py` /
+`tests/test_stt.py`. A session wipe drops a job, the saved-voice library,
+AND any resident TTS/STT engine (the exit-wipe hook, `01_PROJECT_DESIGN.md`
 §5.4 "Wiped on exit").
 """
 
@@ -336,6 +337,15 @@ def test_transcribe_round_trips_with_a_segment_and_exports(studio_env):
     assert len(transcript["segments"]) == 1
     assert transcript["segments"][0]["end"] > 0
     assert "-->" in transcript["srt"]
+    # Task 5.3: submitting NOW loads whisper through the Model Manager (the
+    # lazy-load-on-submit rule), reusing the Phase-0 KB 'stt' key -- it stays
+    # resident (service policy) until the user leaves Audio Studio / Release
+    # VRAM, exactly like Text->Speech's XTTS-v2 (Task 5.2).
+    assert job["meta"]["backend"] == "mock"  # sandbox: component_mode('whisper')=mock
+    status = client.get("/api/models/status").json()
+    assert status["loaded_models"] == ["stt"]
+    assert status["estimated_vram_gb"] == config.MODEL_TABLE["stt"].vram_gb
+    client.post("/api/vram/release")
     _assert_nothing_loaded()
 
 
@@ -345,17 +355,49 @@ def test_transcribe_honors_the_language_hint(studio_env):
     )
     job = _poll_to_terminal(response.json()["id"])
     assert job["transcript"]["language"] == "es"
+    assert job["meta"]["language_probability"] == 1.0  # a hint pins it -- nothing to detect
 
 
-def test_transcribe_defaults_language_to_en_without_a_hint(studio_env):
-    response = client.post("/api/audio_studio/transcribe", json={"audio": _wav_data_url()})
-    job = _poll_to_terminal(response.json()["id"])
-    assert job["transcript"]["language"] == "en"
+def test_transcribe_rejects_an_unknown_language_hint(studio_env):
+    response = client.post(
+        "/api/audio_studio/transcribe",
+        json={"audio": _wav_data_url(), "language_hint": "xx"},
+    )
+    assert response.status_code == 422
+
+
+def test_transcribe_auto_detects_a_language_without_a_hint(studio_env):
+    # No hint -> the mock genuinely "auto-detects" (deterministically, keyed
+    # on the clip's content) rather than defaulting to a fixed language.
+    first = _poll_to_terminal(
+        client.post("/api/audio_studio/transcribe", json={"audio": _wav_data_url()}).json()["id"]
+    )
+    assert first["transcript"]["language"]
+    assert first["meta"]["language_probability"] < 1.0  # genuinely detected, not pinned
+    second = _poll_to_terminal(
+        client.post("/api/audio_studio/transcribe", json={"audio": _wav_data_url()}).json()["id"]
+    )
+    assert second["transcript"]["language"] == first["transcript"]["language"]
 
 
 def test_transcribe_rejects_malformed_audio(studio_env):
     response = client.post("/api/audio_studio/transcribe", json={"audio": "garbage"})
     assert response.status_code == 422
+
+
+def test_transcribe_accepts_a_video_upload(studio_env):
+    # §5.2 "video -- extract audio track": a video/mp4 data URL is accepted
+    # (its audio track would be transcribed directly by real faster-whisper);
+    # in the sandbox, probe_duration's ffprobe/OpenCV-less fallback still
+    # yields a plausible duration so the segment/timestamp plumbing runs.
+    fake_mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"\x00" * 128
+    video_clip = "data:video/mp4;base64," + base64.b64encode(fake_mp4).decode("ascii")
+    response = client.post("/api/audio_studio/transcribe", json={"audio": video_clip})
+    assert response.status_code == 200
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    assert job["transcript"]["segments"]
+    client.post("/api/vram/release")
 
 
 # ---------------------------------------------------------------------------
@@ -557,9 +599,10 @@ def test_session_wipe_drops_a_completed_job_and_the_voice_library(studio_env):
 
 # ---------------------------------------------------------------------------
 # Sweep: the STILL-STUB tab endpoints leave the Model Manager / VRAM meter
-# untouched (Text->Speech now loads XTTS-v2 -- see test_tts_round_trips... --
-# but Transcribe / Convert / Make Music stay stubs until Tasks 5.3-5.5, and
-# Clone Voice is a save action that loads no model).
+# untouched (Text->Speech (5.2) and Transcribe (5.3) now load real engines --
+# see test_tts_round_trips... / test_transcribe_round_trips... -- but Convert
+# / Make Music stay stubs until Task 5.4/5.5, and Clone Voice is a save
+# action that loads no model).
 # ---------------------------------------------------------------------------
 
 
@@ -567,7 +610,6 @@ def test_stub_tab_endpoints_leave_vram_and_model_manager_at_baseline(studio_env)
     clip = _wav_data_url()
     calls = [
         ("/api/audio_studio/clone", {"name": "sweep-voice", "audio": clip}),
-        ("/api/audio_studio/transcribe", {"audio": clip}),
         ("/api/audio_studio/convert", {"mode": "speech", "audio": clip}),
         ("/api/audio_studio/convert/train", {"name": "sweep-model", "dataset": [clip]}),
         ("/api/audio_studio/music", {"prompt": "a tune"}),
@@ -651,22 +693,6 @@ def test_probe_wav_duration_returns_zero_for_unparseable_bytes():
 def test_probe_wav_duration_matches_a_real_wav():
     data = audio_io.write_tone_wav_bytes(2.5, sample_rate=8000)
     assert audio_io.probe_wav_duration_s(data) == pytest.approx(2.5, abs=1e-6)
-
-
-def test_srt_timestamp_formats_hours_minutes_seconds_millis():
-    assert service._srt_timestamp(0.0) == "00:00:00,000"
-    assert service._srt_timestamp(65.5) == "00:01:05,500"
-    assert service._srt_timestamp(3661.25) == "01:01:01,250"
-
-
-def test_segments_to_srt_renders_valid_looking_blocks():
-    segments = [
-        jobs.TranscriptSegment(index=0, start=0.0, end=1.5, text="hello"),
-        jobs.TranscriptSegment(index=1, start=1.5, end=3.0, text="world"),
-    ]
-    srt = service._segments_to_srt(segments)
-    assert "1\n00:00:00,000 --> 00:00:01,500\nhello" in srt
-    assert "2\n00:00:01,500 --> 00:00:03,000\nworld" in srt
 
 
 def test_decode_audio_rejects_a_non_data_url():

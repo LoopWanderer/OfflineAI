@@ -61,6 +61,7 @@ from pydantic import BaseModel, Field
 
 from backend import config, idle_policy, model_manager, session
 from backend.products.audio_studio import audio_io, jobs
+from backend.products.audio_studio import stt as stt_engine
 from backend.products.audio_studio import tts as tts_engine
 
 log = logging.getLogger("offline_ai.audio_studio")
@@ -95,11 +96,17 @@ def _job_key(job_id: str) -> str:
 # ===========================================================================
 
 
-def _decode_audio(data_url: str, *, field: str = "audio") -> tuple[bytes, str]:
+def _decode_audio(
+    data_url: str, *, field: str = "audio", allow_video: bool = False
+) -> tuple[bytes, str]:
     """Decode a base64 `data:audio/...` URL, raising a clean 422 for a
     malformed URL -- the same contract `audio_io` defines, so a broken
-    recording/upload never reaches a background job."""
+    recording/upload never reaches a background job. `allow_video=True`
+    (Transcribe only, Task 5.3) also accepts `data:video/...` -- its audio
+    track is transcribed directly, no separate extraction step needed."""
     try:
+        if allow_video:
+            return audio_io.data_url_to_media_bytes(data_url)
         return audio_io.data_url_to_audio_bytes(data_url)
     except audio_io.AudioDataError as exc:
         raise HTTPException(status_code=422, detail=f"{field}: {exc}") from exc
@@ -117,8 +124,10 @@ def _check_upload_size(data: bytes, *, field: str = "audio") -> None:
         )
 
 
-def _decode_and_check(data_url: str, *, field: str = "audio") -> tuple[bytes, str]:
-    data, mime = _decode_audio(data_url, field=field)
+def _decode_and_check(
+    data_url: str, *, field: str = "audio", allow_video: bool = False
+) -> tuple[bytes, str]:
+    data, mime = _decode_audio(data_url, field=field, allow_video=allow_video)
     if not data:
         raise HTTPException(status_code=422, detail=f"{field}: empty recording/upload")
     _check_upload_size(data, field=field)
@@ -497,7 +506,11 @@ def _tts_results_dir(job_id: str) -> Path:
     return directory
 
 
-_REFERENCE_EXT_BY_MIME = {
+# mime -> file extension, shared by every place Audio Studio writes a
+# decoded clip to disk under a real-looking name: TTS's cloned-voice
+# reference clip below, and Transcribe's uploaded file (Task 5.3, which also
+# adds video containers -- its audio track is transcribed directly).
+_MEDIA_EXT_BY_MIME = {
     "audio/wav": ".wav",
     "audio/x-wav": ".wav",
     "audio/wave": ".wav",
@@ -508,12 +521,17 @@ _REFERENCE_EXT_BY_MIME = {
     "audio/mp4": ".m4a",
     "audio/x-m4a": ".m4a",
     "audio/flac": ".flac",
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
+    "video/quicktime": ".mov",
+    "video/x-matroska": ".mkv",
+    "video/x-msvideo": ".avi",
 }
 
 
-def _reference_ext(mime: str) -> str:
+def _media_ext(mime: str) -> str:
     base = (mime or "").split(";", 1)[0].strip().lower()
-    return _REFERENCE_EXT_BY_MIME.get(base, ".bin")
+    return _MEDIA_EXT_BY_MIME.get(base, ".bin")
 
 
 def _resolve_speaker(
@@ -531,7 +549,7 @@ def _resolve_speaker(
                 if not ref_url:
                     break
                 data, mime = audio_io.data_url_to_audio_bytes(ref_url)
-                ref_path = out_dir / f"reference{_reference_ext(mime)}"
+                ref_path = out_dir / f"reference{_media_ext(mime)}"
                 ref_path.write_bytes(data)
                 return ref_path, None, voice.get("name", sid), True
     # "default" or an unknown/stale id -> the built-in narrator.
@@ -669,65 +687,122 @@ def tts(payload: TTSRequest) -> JobResponse:
 
 
 # ===========================================================================
-# Transcribe (Task 5.3 wires the real faster-whisper large-v3 path, reusing
-# the Phase-0 Knowledge-Base whisper loader/registration -- not duplicated
-# here)
+# Transcribe (Task 5.3: real faster-whisper large-v3, reusing the Phase-0
+# Knowledge-Base whisper loader/registration -- backend/products/audio_studio/
+# stt.py owns the engine + the SRT/TXT export; this only wires the tab's job
+# and wire shapes, mirroring Text->Speech's tts.py split).
 # ===========================================================================
 
 
 class TranscribeRequest(BaseModel):
+    """`audio` is a base64 `data:audio/...` OR `data:video/...` URL (a video
+    upload's audio track is transcribed directly -- §5.2 "video -- extract
+    audio track") or a mic recording. `language_hint` is one of
+    `config.AUDIO_STUDIO_LANGUAGES` (the same set Text->Speech's picker
+    shows); omitted/blank auto-detects."""
+
     audio: str
     language_hint: Optional[str] = None
 
 
-def _srt_timestamp(seconds: float) -> str:
-    total_ms = max(0, int(round(seconds * 1000)))
-    hours, rem_ms = divmod(total_ms, 3_600_000)
-    minutes, rem_ms = divmod(rem_ms, 60_000)
-    secs, ms = divmod(rem_ms, 1000)
-    return f"{hours:02d}:{minutes:02d}:{secs:02d},{ms:03d}"
+def _touch_stt_idle() -> None:
+    """Re-touch the STT service idle window so a long transcription can't
+    have the ~5-min service window expire mid-job (mirrors `_touch_tts_idle`)."""
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=config.AUDIO_STUDIO_STT_FEATURE)
 
 
-def _segments_to_srt(segments: List[jobs.TranscriptSegment]) -> str:
-    lines: List[str] = []
-    for segment in segments:
-        lines.append(str(segment.index + 1))
-        lines.append(f"{_srt_timestamp(segment.start)} --> {_srt_timestamp(segment.end)}")
-        lines.append(segment.text)
-        lines.append("")
-    return "\n".join(lines)
+def _stt_upload_path(job_id: str, mime: str) -> Path:
+    """Per-job upload path under the session temp folder (wiped on product
+    exit) -- whisper (mock or real) reads from a real file path, exactly
+    like the Knowledge Base's own ingestors."""
+    directory = session.get_store().temp_dir(PRODUCT_ID) / "stt" / job_id
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory / f"upload{_media_ext(mime)}"
 
 
-def _mock_transcript(*, language_hint: Optional[str], clip_duration_s: float) -> jobs.TranscriptResult:
-    language = language_hint or "en"
-    end = max(config.AUDIO_STUDIO_MOCK_MIN_DURATION_S, clip_duration_s)
-    text = (
-        "[stub transcript -- Task 5.3 wires real faster-whisper large-v3 "
-        "transcription with timestamps]"
+def _run_transcribe_job(
+    job: jobs.AudioJob, *, data: bytes, mime: str, language_hint: Optional[str]
+) -> None:
+    """Background worker: write the decoded upload to a real file (whisper --
+    mock or real -- reads from a path), transcribe via `stt.render` (the
+    engine was already acquired in the request handler), and carry the
+    resulting transcript + export strings on the job."""
+    job.mark_running(phase="Loading whisper…")
+    upload_path = _stt_upload_path(job.id, mime)
+    upload_path.write_bytes(data)
+
+    def on_progress(fraction: float, phase: str) -> None:
+        job.update(progress=max(0.0, min(1.0, fraction)), phase=phase)
+        _touch_stt_idle()
+
+    try:
+        result = stt_engine.render(upload_path, language=language_hint, on_progress=on_progress)
+    except stt_engine.STTError as exc:
+        log.warning("audio_studio stt job %s failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+
+    segments = [
+        jobs.TranscriptSegment(index=s.index, start=s.start, end=s.end, text=s.text)
+        for s in result.segments
+    ]
+    transcript = jobs.TranscriptResult(
+        text=result.text, language=result.language, segments=segments,
+        srt=result.srt, txt=result.txt,
     )
-    segments = [jobs.TranscriptSegment(index=0, start=0.0, end=end, text=text)]
-    return jobs.TranscriptResult(
-        text=text, language=language, segments=segments,
-        srt=_segments_to_srt(segments), txt=text,
+    manager = model_manager.get_manager()
+    job.update_meta(
+        language=result.language,
+        language_probability=round(result.language_probability, 4),
+        backend=result.backend,
+        model=result.model,
+        duration_s=round(result.duration_s, 2),
+        n_segments=len(segments),
+        est_vram_gb=manager.estimated_vram_gb(),
+        loaded_models=list(manager.status()["loaded_models"]),
     )
-
-
-def _run_transcribe_job(job: jobs.AudioJob, *, language_hint: Optional[str], clip_duration_s: float) -> None:
-    _simulate_progress(job, label="Transcribing")
-    transcript = _mock_transcript(language_hint=language_hint, clip_duration_s=clip_duration_s)
-    job.complete(transcript=transcript, phase="Done — 1 segment (stub)")
+    job.complete(
+        transcript=transcript,
+        phase=f"Done — {len(segments)} segment(s) ({result.language}, {result.backend})",
+    )
+    log.info(
+        "audio_studio stt job %s: complete (%s/%s, %s, %d segment(s), %.2fs, est VRAM %.2fGB)",
+        job.id, result.backend, result.model, result.language, len(segments),
+        result.duration_s, manager.estimated_vram_gb(),
+    )
 
 
 @router.post("/transcribe", response_model=JobResponse)
 def transcribe(payload: TranscribeRequest) -> JobResponse:
-    data, _mime = _decode_and_check(payload.audio)
-    duration = audio_io.probe_wav_duration_s(data)
+    """Transcribe an audio or video upload / mic recording via faster-whisper
+    large-v3, reusing the Phase-0 Knowledge-Base whisper integration (same
+    model instance, same Model-Manager registration). Loads the engine on
+    submit (service policy) before the background job starts, so a real load
+    failure 503s here instead of inside the job."""
+    data, mime = _decode_and_check(payload.audio, allow_video=True)
+    language_hint = (payload.language_hint or "").strip().lower() or None
+    if language_hint is not None and language_hint not in config.AUDIO_STUDIO_LANGUAGES:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"unknown language hint '{language_hint}' -- must be one of "
+                f"{sorted(config.AUDIO_STUDIO_LANGUAGES)}, or omitted to auto-detect"
+            ),
+        )
+
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, config.AUDIO_STUDIO_STT_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=config.AUDIO_STUDIO_STT_FEATURE)
+    manager = model_manager.get_manager()
+    try:
+        stt_engine.acquire(manager, PRODUCT_ID)
+    except stt_engine.STTError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
     job = _start_job(
         "transcribe",
-        {"language_hint": payload.language_hint},
-        runner=lambda j: _run_transcribe_job(
-            j, language_hint=payload.language_hint, clip_duration_s=duration
-        ),
+        {"language_hint": language_hint},
+        runner=lambda j: _run_transcribe_job(j, data=data, mime=mime, language_hint=language_hint),
     )
     return _to_response(job)
 

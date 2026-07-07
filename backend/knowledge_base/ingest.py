@@ -50,6 +50,7 @@ answers on the actual pixels are deferred to Phase 8
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import logging
 import math
@@ -58,7 +59,7 @@ import wave
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from backend import config, model_manager, vlm
 from backend.knowledge_base import file_server
@@ -317,6 +318,47 @@ class TranscriptSegment:
     text: str
 
 
+@dataclass
+class TranscriptionResult:
+    """A full transcription: every timestamped segment plus the language
+    that was used. `language` is either the caller's hint (pinned verbatim)
+    or whisper's own auto-detection; `language_probability` is whisper's
+    confidence in ITS detection (1.0 when a hint pinned the language -- there
+    is nothing to detect). Introduced for Task 5.3 (Audio Studio Transcribe,
+    `backend/products/audio_studio/stt.py`) alongside the KB's own Task-0.10
+    ingestion, which only ever reads `.segments` (it never needs language)."""
+
+    segments: List[TranscriptSegment]
+    language: str
+    language_probability: float = 1.0
+
+
+# A small, deterministic language cycle the MOCK transcriber "auto-detects"
+# into when no hint is given -- proves the auto-detection PLUMBING (two
+# different (fake) clips can detect as two different languages) without any
+# real audio analysis. Independent of Audio Studio's XTTS language set on
+# purpose (this module must not depend on a downstream product's config).
+_MOCK_LANGUAGE_CYCLE: Tuple[str, ...] = (
+    "en", "es", "fr", "de", "ru", "zh", "ja", "pt", "it", "ko",
+)
+
+
+def _mock_detect_language(path: Path) -> str:
+    """A stable, content-derived "detection" for the mock: hashes a bounded
+    prefix of the file's bytes (+ its size) so the SAME clip always detects
+    the same way, and a differently-sized/shaped clip can detect
+    differently -- exactly the property a real detector has, without
+    decoding any audio."""
+    try:
+        with open(path, "rb") as fh:
+            prefix = fh.read(65536)
+        size = Path(path).stat().st_size
+    except OSError:
+        prefix, size = b"", 0
+    digest = hashlib.sha1(prefix + str(size).encode("ascii")).hexdigest()
+    return _MOCK_LANGUAGE_CYCLE[int(digest, 16) % len(_MOCK_LANGUAGE_CYCLE)]
+
+
 class MockTranscriber:
     """Sandbox behavior mock (`dev_phases/01_SANDBOX_WORKFLOW.md` §2): no
     audio decoding. Fabricates deterministic timestamped segments derived
@@ -332,27 +374,46 @@ class MockTranscriber:
     def unload(self) -> None:
         log.info("[mock whisper] unloaded")
 
-    def transcribe(self, path: Path) -> List[TranscriptSegment]:
+    def transcribe(
+        self,
+        path: Path,
+        *,
+        language: Optional[str] = None,
+        on_segment: Optional[Callable[[TranscriptSegment], None]] = None,
+    ) -> TranscriptionResult:
+        """`language` pins the output (no detection needed); omitted/None
+        auto-detects via `_mock_detect_language`. `on_segment` (optional) is
+        called once per fabricated segment, in order -- Task 5.3's
+        `stt.render()` uses it to report incremental progress on a long
+        file; the KB's own ingestors (Task 0.10) omit it."""
         _mock_stage_pause()
         duration = probe_duration(path)
         seg_len = max(0.5, config.KB_MOCK_SEGMENT_S)
         count = max(1, int(math.ceil(duration / seg_len)))
         stem = Path(path).stem
+        detected = language or _mock_detect_language(path)
         segments: List[TranscriptSegment] = []
         for i in range(count):
             start = round(i * seg_len, 2)
             end = round(min((i + 1) * seg_len, duration), 2)
-            segments.append(TranscriptSegment(
+            segment = TranscriptSegment(
                 start=start, end=end,
                 text=(
                     f"[mock transcript] segment {i + 1} of '{stem}' "
                     f"({start:.1f}s-{end:.1f}s). Run with "
                     f"EXECUTION_MODE='real' for real faster-whisper output."
                 ),
-            ))
-        log.info("[mock whisper] '%s' -> %d segment(s) over %.1fs",
-                 Path(path).name, len(segments), duration)
-        return segments
+            )
+            segments.append(segment)
+            if on_segment is not None:
+                on_segment(segment)
+        log.info("[mock whisper] '%s' -> %d segment(s) over %.1fs (language=%s%s)",
+                 Path(path).name, len(segments), duration, detected,
+                 "" if language else " auto-detected")
+        return TranscriptionResult(
+            segments=segments, language=detected,
+            language_probability=1.0 if language else 0.9,
+        )
 
 
 class WhisperTranscriber:
@@ -412,20 +473,45 @@ class WhisperTranscriber:
             pass
         log.info("faster-whisper unloaded")
 
-    def transcribe(self, path: Path) -> List[TranscriptSegment]:  # pragma: no cover - Phase 8
+    def transcribe(
+        self,
+        path: Path,
+        *,
+        language: Optional[str] = None,
+        on_segment: Optional[Callable[[TranscriptSegment], None]] = None,
+    ) -> TranscriptionResult:  # pragma: no cover - Phase 8
+        """`language` (e.g. "es") pins faster-whisper's own language
+        detection; omitted/None auto-detects (`info.language` /
+        `info.language_probability`, per faster-whisper's documented
+        `WhisperModel.transcribe` API). `on_segment` (optional) is called
+        once per segment as whisper's segment GENERATOR yields it, so a
+        caller can report real incremental progress on a long file."""
         self.load()
-        segments, _info = self._model.transcribe(str(path), word_timestamps=False)
+        segments, info = self._model.transcribe(
+            str(path), language=language, word_timestamps=False,
+        )
         out: List[TranscriptSegment] = []
         for seg in segments:
             text = (seg.text or "").strip()
             if text:
-                out.append(TranscriptSegment(
+                segment = TranscriptSegment(
                     start=round(float(seg.start), 2),
                     end=round(float(seg.end), 2),
                     text=text,
-                ))
-        log.info("faster-whisper '%s' -> %d segment(s)", Path(path).name, len(out))
-        return out
+                )
+                out.append(segment)
+                if on_segment is not None:
+                    on_segment(segment)
+        detected = language or getattr(info, "language", None) or "en"
+        probability = (
+            1.0 if language
+            else float(getattr(info, "language_probability", 1.0) or 1.0)
+        )
+        log.info("faster-whisper '%s' -> %d segment(s) (language=%s%s)",
+                 Path(path).name, len(out), detected, "" if language else " auto-detected")
+        return TranscriptionResult(
+            segments=out, language=detected, language_probability=probability,
+        )
 
 
 _transcriber = None
@@ -811,7 +897,7 @@ class VideoIngestor:
 
         # (2) audio track -> whisper transcript (timestamped segments).
         prog.update(doc_id, stage="transcribing audio", progress=0.65, detail="")
-        for seg in get_transcriber().transcribe(path):
+        for seg in get_transcriber().transcribe(path).segments:
             chunks.append(Chunk(
                 text=seg.text, media_type="audio_segment",
                 metadata={"start": seg.start, "end": seg.end},
@@ -840,7 +926,7 @@ class AudioIngestor:
         acquire_models([config.KB_STT_KEY])
         prog.update(doc_id, stage="transcribing audio", progress=0.3)
         chunks: List[Chunk] = []
-        for seg in get_transcriber().transcribe(path):
+        for seg in get_transcriber().transcribe(path).segments:
             chunks.append(Chunk(
                 text=seg.text, media_type="audio_segment",
                 metadata={"start": seg.start, "end": seg.end},

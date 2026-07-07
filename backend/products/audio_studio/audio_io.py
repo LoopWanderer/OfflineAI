@@ -37,10 +37,19 @@ _DATA_URL_RE = re.compile(
     r"^data:(?P<mime>audio/[^;]+(?:;[^;]+)*?);base64,(?P<b64>.*)$", re.S
 )
 
+# Transcribe (Task 5.3) is the one Audio Studio endpoint that also accepts a
+# VIDEO upload (its audio track is transcribed -- faster-whisper decodes any
+# container directly, no separate extraction step needed); every other tab
+# stays audio-only via `data_url_to_audio_bytes` above.
+_MEDIA_DATA_URL_RE = re.compile(
+    r"^data:(?P<mime>(?:audio|video)/[^;]+(?:;[^;]+)*?);base64,(?P<b64>.*)$", re.S
+)
+
 
 class AudioDataError(ValueError):
-    """A string was not a valid base64 `data:audio/...` URL, or its base64
-    payload could not be decoded. Callers turn this into a clean 422."""
+    """A string was not a valid base64 `data:audio/...` (or, where accepted,
+    `data:video/...`) URL, or its base64 payload could not be decoded.
+    Callers turn this into a clean 422."""
 
 
 def audio_bytes_to_data_url(data: bytes, mime: str) -> str:
@@ -63,6 +72,27 @@ def data_url_to_audio_bytes(url: str) -> Tuple[bytes, str]:
         return base64.b64decode(match.group("b64")), match.group("mime")
     except ValueError as exc:  # binascii.Error is a ValueError subclass
         raise AudioDataError(f"audio data: URL holds invalid base64: {exc}") from exc
+
+
+def data_url_to_media_bytes(url: str) -> Tuple[bytes, str]:
+    """Decode a base64 `data:audio/...` OR `data:video/...` URL back to
+    `(bytes, mime)` -- Transcribe's video-upload allowance (§5.2 "video --
+    extract audio track"). faster-whisper decodes the audio track straight
+    out of any video container via its bundled PyAV, so no separate
+    extraction step happens here; this just widens what counts as a valid
+    upload."""
+    match = _MEDIA_DATA_URL_RE.match(url or "")
+    if match is None:
+        raise AudioDataError(
+            "expected a base64 'data:audio/<type>;base64,...' or "
+            "'data:video/<type>;base64,...' URL -- this app runs offline, so "
+            "media must be embedded inline (remote http(s) URLs and bare "
+            "file paths cannot be fetched)"
+        )
+    try:
+        return base64.b64decode(match.group("b64")), match.group("mime")
+    except ValueError as exc:  # binascii.Error is a ValueError subclass
+        raise AudioDataError(f"media data: URL holds invalid base64: {exc}") from exc
 
 
 def write_tone_wav_bytes(
