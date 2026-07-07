@@ -1,0 +1,394 @@
+# Verify Phase 3 — Virtual Staging offline checklist
+
+The phase-closing acceptance test for **Phase 3 — Image Studio → Virtual
+Staging mode** (the owner's #1-priority workflow). Run it on the
+**production-spec machine** (Windows, 16 GB NVIDIA card) with the **network
+cable physically out**, after `docs/VERIFY_PHASE0.md`, `VERIFY_PHASE1.md`, and
+`VERIFY_PHASE2.md` are green. When every box below is ticked, Phase 3 is done.
+
+> **What Phase 3 delivers (the thing under test):** the full staging journey on
+> one room photo — **upload → structure extraction → furnish / restyle /
+> exterior → Place My Furniture (masked placement) → multi-view (consistent
+> angles + the optional Wan2.2 camera sweep) → touch-up → upscale** — all
+> running **with the network unplugged**, each lazy-loading exactly the models
+> `01_PROJECT_DESIGN.md` §4.2b prescribes (Flux GGUF **Q5_K_S** control base +
+> MistoLine lineart + ControlNet Union Pro depth + IP-Adapter, run as
+> **sequential passes** at 1024px with a **Q4_K_M** OOM fallback) and nothing
+> more. Source: `02_DEVELOPMENT_PLAN.md` → "Phase 3 — Image Studio → Virtual
+> Staging mode" (Offline verify + VRAM budget) and "Definition of Done";
+> `dev_phases/PHASE_3_VIRTUAL_STAGING.md` Task 3.7.
+
+> **Sandbox status (read once).** This checklist and its helper
+> `scripts/verify_phase3.py` were authored in Claude Code on web (Linux, no GPU)
+> per `dev_phases/01_SANDBOX_WORKFLOW.md`. In the sandbox the script runs **for
+> real in mock mode** — every routing / Model-Manager / idle-policy / job /
+> session / **structure-cache** code path executes, including the **sequential-
+> pass split, the Q5_K_S→Q4_K_M OOM fallback, and the Flux↔Wan load-swap
+> ORDERING**; only the engine *outputs* (the rendered pixels / clip) and the
+> VRAM *numbers* (the Model Manager's `MODEL_TABLE` estimates, not a `pynvml`
+> reading) are mocked. So a green run here proves the **plumbing, the
+> sequential/fallback/swap orchestration, and the VRAM accounting** — not render
+> quality or the real gigabytes. Everything that needs the real
+> Flux/ComfyUI/Wan weights, the 16 GB card, or `nvidia-smi` is registered in
+> `docs/DEFERRED_VERIFICATION.md` (Phase-3 rows **DV-129…DV-158**, plus this
+> task's **DV-159…DV-165**) and confirmed by re-running this exact checklist in
+> **real mode** in Phase 8.
+
+> **Task 3.6 (AB-723 disclosure export + retained original) is intentionally
+> OUT OF SCOPE.** The project owner decided the disclosure-export path is not
+> needed for this project, so Task 3.6 was **not implemented** — there is no
+> `disclosure.py` and no `/api/image_studio/staging/export` route. The staging
+> journey therefore ends at **upscale**, not export. This checklist does not
+> fake that step: **§9 is a SKIP**, and `scripts/verify_phase3.py`'s **P3-15**
+> reports `SKIP` (never `PASS`) after confirming — from the app's OpenAPI schema
+> — that no export/disclosure route exists. If the disclosure export is ever
+> added, un-skip §9 and P3-15 (the label-on-every-export + retained-original +
+> no-bypass unit test would be verified here). ⚠️ If any staged image is ever
+> used in a real property listing, the California AB-723 "virtually staged"
+> disclosure obligation still applies — confirm with a professional; the code
+> not implementing it does not remove the legal duty (`01_PROJECT_DESIGN.md`
+> Appendix C).
+
+---
+
+## 0. Preconditions
+
+- [ ] **Phases 0, 1, and 2 are green** on this machine.
+- [ ] **Real mode is selected**, with the Phase-3 model files present:
+  `OFFLINE_AI_EXECUTION_MODE=real` (or the `COMPONENT_MODE` overrides for
+  `comfy` + `structure`) so the real ComfyUI + Flux GGUF Q5_K_S/Q4_K_M weights,
+  the MistoLine / Union-depth ControlNets, the IP-Adapter, BiRefNet, and (for
+  the sweep) Wan2.2 TI2V-5B are used. *(In the sandbox this stays `mock`; the
+  checklist still runs, proving plumbing + orchestration + VRAM accounting.)*
+- [ ] **The network is physically disconnected.** Pull the Ethernet cable and
+  disable Wi-Fi **before** running the checklist. **DV-159.**
+
+---
+
+## 1. One-command automated verification
+
+Most of this checklist is automated by `scripts/verify_phase3.py`. It boots
+Image Studio in-process, drives the **whole staging journey on one room photo
+in order** (without wiping between steps, so the per-upload structure cache is
+reused and the control base stays resident for "refine again"), and prints
+**PASS / FAIL / SKIP per item**.
+
+```bat
+python scripts\verify_phase3.py
+```
+
+- [ ] The script finishes with **`PHASE 3 OFFLINE VERIFY: PASS (17 passed, 1
+  skipped, 0 failed / 18 checks)`** and exit code 0. **DV-159.**
+  *(The 1 skip is P3-15 — the intentionally out-of-scope Task-3.6 export.)*
+
+The 18 automated checks and the manual/UI item each backs:
+
+| ID | Automated check | Manual/UI item | Real-HW row |
+|----|-----------------|----------------|-------------|
+| P3-01 | Offline environment | §0 | DV-159 |
+| P3-02 | Opening the staging pane loads no model | §2 | — |
+| P3-03 | Structure extraction (base-independent, no Flux base) | §3 | DV-129…DV-132 |
+| P3-04 | Structure cache reuse (2nd op skips preprocessing) | §3 | DV-132 |
+| P3-05 | Furnish (empty room → furnished) | §4 | DV-133…DV-136 |
+| P3-06 | Restyle **with a reference** — the sequential-pass path | §4 | DV-136 |
+| P3-07 | Exterior staging | §4 | DV-140 |
+| P3-08 | **Q4_K_M OOM fallback** path (forced downgrade) | §4 | DV-137/DV-145/DV-151/DV-157 |
+| P3-09 | Place My Furniture (masked placement, ~13–15GB stacked) | §5 | DV-141…DV-147 |
+| P3-10 | Multi-view (3 consistent angles, seed locked) | §6 | DV-148…DV-152 |
+| P3-11 | **Flux↔Wan swap ordering** (camera sweep, from logs) | §6 | DV-153/DV-154 |
+| P3-12 | Touch-up (Fill Q5_K_S finishing inpaint) | §7 | DV-155…DV-157 |
+| P3-13 | Upscale (base-independent, Flux unloaded first) | §7 | DV-158 |
+| P3-14 | Geometry-fidelity spot check (lineart overlay) | §8 | DV-133/DV-165 |
+| P3-15 | **Export with disclosure + original — SKIPPED (Task 3.6 out of scope)** | §9 | — |
+| P3-16 | Release VRAM → baseline | §10 | DV-159/DV-163 |
+| P3-17 | Session wipe clears uploads/results/**structure cache** | §11 | DV-160 |
+| P3-18 | Per-step peak VRAM stayed <16GB (~13–15GB cases flagged) | §12 | DV-161 |
+
+The remaining sections are the **human eyeball** checks the script cannot make
+(results look plausible, geometry doesn't drift, the sweep clip is a gentle pan)
+plus the exact per-item expectations. Tick each after you observe it. **DV-162.**
+
+---
+
+## 2. Opening the staging pane loads no model
+
+- [ ] Open `http://127.0.0.1:8000/pages/image_studio.html`, choose **Virtual
+  Staging**. The staging pane renders with the style / room / palette / aspect
+  pickers, the structure-fidelity vs creativity sliders (defaults biased toward
+  fidelity), and the multi-view **honest-limit** notice ("consistent stills and
+  a short clip — not a 3D walkthrough"). The VRAM meter stays at baseline until
+  a photo is submitted.
+
+*Automated echo:* **P3-02** (`GET /api/image_studio/staging/presets` after
+activating Image Studio → `loaded_models: []`, `estimated_vram_gb: 0`).
+
+## 3. Structure extraction + cached reuse
+
+- [ ] Upload a room photo. The **structure** step returns a clean **line map**
+  (straight architectural lines — walls, windows, door frames, via MistoLine's
+  MLSD preprocessor) and a **depth map** (near/far planes, via
+  Depth-Anything-V2), visible in the collapsible "structure" preview. The VRAM
+  meter shows only the **~1.5GB** base-independent preprocessors — **no ~8GB
+  Flux base**. **DV-129/DV-130/DV-131/DV-132.**
+- [ ] Run a second staging op on the **same** photo — the server log shows
+  `staging structure: CACHE HIT … WITHOUT loading models or preprocessing`; no
+  re-preprocessing, no model load. **DV-132.**
+
+*Automated echo:* **P3-03** (2 maps on EXACTLY `image_structure`, est ≤1.5GB,
+`from_cache == false`, the base-independent-preprocessors log line) and **P3-04**
+(re-POST → `from_cache == true`, the CACHE-HIT log line, nothing loaded).
+
+## 4. Furnish / restyle / exterior — geometry locked, sequential, Q4_K_M fallback
+
+- [ ] **Furnish** an empty room in a style preset → a coherent, style-faithful
+  furnished room; **walls/windows/doors stay put** (overlay the line map, §8).
+  Runs on **Flux GGUF Q5_K_S** (`image_control`). **DV-133/DV-134.**
+- [ ] **Restyle** a furnished room → the style changes while the layout is kept.
+  Add a **style-reference image** at 1024px and confirm the **sequential-pass**
+  split in the log/meta: pass 1 is the geometry ControlNet render, then ComfyUI's
+  VRAM is **freed** (`free_memory between staging passes`) before pass 2's
+  IP-Adapter reference render — MistoLine + Union + IP-Adapter never co-reside
+  (that busts 16GB). `meta.sequential_passes == true`, `meta.freed_between_passes
+  == true`. **DV-136.**
+- [ ] **Exterior** — lawn/facade/sky dressing keeps the house structure. **DV-140.**
+- [ ] **Force a Q5_K_S→Q4_K_M OOM fallback** (push the resolution / VRAM
+  headroom until the geometry pass OOMs): the log shows `Q5_K_S OOM … retrying on
+  Q4_K_M`, the render completes on Q4_K_M (`meta.base == "Q4_K_M"`,
+  `meta.downgraded == true`), and in a 2-pass run pass 2 stays on Q4_K_M.
+  **DV-137.**
+- [ ] **Refine again** re-submits the same photo with NO structure
+  re-preprocessing and NO Flux reload — the control base stays resident (service
+  policy). **DV-138.**
+
+*Automated echo:* **P3-05** (furnish → `image_control`, `base == "Q5_K_S"`, geometry
+peak ~15.5GB / would-be stacked ~17.1GB busts → sequential), **P3-06** (restyle
++reference → 2 sequential passes, VRAM freed between, would-be stacked >16GB),
+**P3-07** (exterior → `image_control`), **P3-08** (forced OOM → completes on
+Q4_K_M, downgraded, the `Q5_K_S OOM … retrying on Q4_K_M` log line).
+
+## 5. Place My Furniture — the ~13–15GB stacked case
+
+- [ ] Brush a placement mask on the room, upload a specific furniture product
+  image. The piece is **background-removed** (BiRefNet cutout) and composited
+  into the masked region: it reads as **THE uploaded piece** (IP-Adapter carries
+  its identity), sits on the floor with **plausible perspective + shadow** (depth
+  ControlNet), and **the rest of the image is untouched** outside the mask.
+  **DV-141/DV-142/DV-146.**
+- [ ] Confirm the **sequential-pass** split (placement depth-ControlNet pass, then
+  the IP-Adapter identity pass; VRAM freed between) and that it **composites** back
+  through the mask. This is the design doc's **~13–15GB stacked case**: peak
+  ~13.5GB, would-be stacked ~15.1GB — both <16GB. **DV-143.**
+- [ ] The **mask size** is the size cue — a bigger brushed region places a bigger
+  object. **DV-147.**
+
+*Automated echo:* **P3-09** (Fill Q5_K_S `image_place`, 2 sequential passes,
+`composited == true`, peak ~13.5GB / stacked ~15.1GB flagged as the ~13–15GB case).
+
+## 6. Multi-view — consistent angles + the Flux↔Wan camera sweep
+
+- [ ] Generate **3 extra angles** of the staged room — each reads as the **same
+  room** (same furniture, palette, style) from a modest shifted viewpoint, not a
+  re-imagined room. The SAME **seed / style / LoRA / ControlNet** are locked
+  across every angle. **DV-148/DV-149.**
+- [ ] The **honest-limit** notice is visible (consistent stills + a short clip,
+  not a 3D walkthrough). If Wan2.2 isn't installed, the **camera-sweep** button is
+  cleanly gated (no error). **DV-154.**
+- [ ] Trigger the **camera sweep** (Wan installed): the log shows the **Flux↔Wan
+  load-swap ORDERING** — the Flux control base's ComfyUI free-memory **BEFORE**
+  `loading 'video'`, then Wan renders (~13GB, `nvidia-smi` shows Flux drop → Wan
+  peak <16GB, **never both resident**), then the control base **reloads on
+  return**. `meta.model_swap` records `unloaded_flux` / `loaded_for_sweep` /
+  `reloaded_on_return`. The clip is a short gentle pan. **DV-153/DV-154.**
+
+*Automated echo:* **P3-10** (3 angles, seed locked, `image_control`, honest-limit
+in meta), **P3-11** (sweep: `model_swap` records the unload-Flux-first →
+load-`video` → reload-`image_control` order; the sampled VRAM with Wan loaded is
+Wan **alone** (~13GB), proving no co-residence; the `Flux stack unloaded, Wan
+resident` + `reloaded the Flux control base … on return` log lines).
+
+## 7. Touch-up + upscale (finishing loop)
+
+- [ ] **Touch up** — brush an artifact on the staged result and repaint it; the
+  masked region regenerates convincingly with no visible seam, on the **Fill GGUF
+  Q5_K_S** base (`image_place`, shared with Place My Furniture — no reload if warm;
+  a single plain pass ~11GB, no ControlNet/IP-Adapter). **DV-155/DV-157.**
+- [ ] **Upscale** 2×/4× — output dimensions are exactly input×scale with real
+  added detail. The VRAM bar visibly **drops** (the Flux/Fill base is unloaded
+  **first**) before Real-ESRGAN's ~0.5GB footprint rises — **no Flux base
+  loaded** during upscale. **DV-158.**
+- [ ] Every touch-up/upscale output becomes the pane's new "current result"; the
+  **undo** stack steps back through the chain (session-held, wiped on exit).
+
+*Automated echo:* **P3-12** (touch-up → `image_place`, `base == "Q5_K_S"`), **P3-13**
+(upscale → `image_upscale` alone, `base_independent == true`, est ~0.5GB — no
+~11–14GB base resident).
+
+## 8. Geometry-fidelity spot check (lineart overlay)
+
+- [ ] Overlay each photo's **line map** at ~50% opacity on its **staged result**
+  (`scripts\staging_demo.py --out staged`, then composite `staged\*_line.png` on
+  `staged\*_after.png` in an image editor). The staged render's walls, window
+  frames, and door frames sit **ON** the line-map edges — no warped/extra/moved
+  openings. MistoLine + Union depth held the geometry (the #1 quality bar). If any
+  drift, raise the fidelity default / `IMAGE_STUDIO_STAGING_*_CONTROL_STRENGTH`.
+  **DV-133/DV-165.**
+
+*Automated echo:* **P3-14** proves the **alignment precondition** the overlay
+depends on — the furnish render is sized to the structure line map (same working
+resolution / aspect), so an overlay lines up — and writes the actual overlay
+artifact (the line edges tinted over the render) to the run's scratch dir. The
+real geometry-DRIFT judgement is the human check above (**DV-133**).
+
+## 9. Export with disclosure + retained original — SKIPPED (Task 3.6 out of scope)
+
+- [x] **Intentionally not verified.** Task 3.6 (the AB-723 disclosure export +
+  retained original) was **not implemented** — the owner scoped it out as
+  unnecessary for this project. There is no export endpoint and no `disclosure.py`.
+  `scripts/verify_phase3.py` **P3-15** confirms this from the OpenAPI schema and
+  reports **SKIP** (not PASS) — the run never claims a capability that doesn't
+  exist. **No DV row** (nothing to defer). *If the export is ever built, restore
+  this section: every staged export path (furnish/restyle/exterior/placement/
+  multi-view stills) must carry the visible "Virtually Staged — image digitally
+  altered" label + ship the retained original + pass the no-bypass unit test, and
+  a new DV row would gate the real-mode run.* ⚠️ The AB-723 legal disclosure duty
+  for real listings is unaffected by this scoping decision — see the header note.
+
+## 10. Release VRAM returns to baseline
+
+- [ ] With a staging model resident (the ~13–15GB control base), click **Release
+  VRAM** on the dashboard. The bar drops to baseline within seconds and
+  `nvidia-smi` confirms the GPU memory is freed. **DV-163.**
+
+*Automated echo:* **P3-16** (stage → `POST /api/vram/release` → `loaded_models ==
+[]`, `estimated_vram_gb == 0`, meter back to baseline).
+
+## 11. Session wipe clears uploads, results, and the structure cache
+
+- [ ] Run a structure + furnish job, then **leave Image Studio** (close the tab /
+  navigate away). The per-session temp folder (uploads + rendered results) is
+  gone, a later poll of the job id 404s, **and** the cached structure maps are
+  gone (the debug map endpoint 404s). Nothing survives a page exit. **DV-160.**
+
+*Automated echo:* **P3-17** (uploads + result + cached line map all exist
+pre-wipe; after leaving the product the temp folder is gone, the job poll 404s,
+and `GET …/structure/{key}/map/line` 404s).
+
+---
+
+## 12. The committed VRAM table + the tuned settings
+
+Per `01_PROJECT_DESIGN.md` §4.2b / §4.3 — every staging step's Model-Manager
+key(s) and base format, with the sandbox's estimates next to the real Phase-8
+reading. **The "Resident" column is the Model Manager's rolled-up
+`MODEL_TABLE` estimate (what the meter shows); the "Pass peak" column is the
+finer per-pass estimate the module computes (base + the co-resident control
+models) — the conservative figure the <16GB budget is judged against; the
+"Would-be stacked" column is the non-sequential alternative that busts the
+budget and is exactly why the passes are split. Sandbox columns reproduced
+verbatim by `python scripts/verify_phase3.py`'s own printed table.**
+
+| Journey step | §4.2b format | MM key(s) | Base-indep | Resident | **Pass peak** | Would-be stacked | Real peak (Phase 8) |
+|---|---|---|:--:|--:|--:|--:|--:|
+| Structure extraction | controlnet_aux MLSD + Depth-Anything-V2 | `image_structure` | **yes** | 1.5 GB | 1.5 GB | — | ____ GB |
+| Furnish (geometry pass) | Flux GGUF **Q5_K_S** + MistoLine + Union depth | `image_control` | no | 14.0 GB | **15.5 GB** | 17.1 GB · busts→seq | ____ GB |
+| Restyle (geometry pass) | Flux GGUF **Q5_K_S** + MistoLine + Union depth | `image_control` | no | 14.0 GB | **15.5 GB** | 17.1 GB · busts→seq | ____ GB |
+| Restyle/furnish +reference (IP-Adapter pass) | Q5_K_S + IP-Adapter (no ControlNet) | `image_control` | no | 14.0 GB | 12.1 GB | *(2nd half of the split)* | ____ GB |
+| Exterior (geometry pass) | Flux GGUF **Q5_K_S** + MistoLine + Union depth | `image_control` | no | 14.0 GB | **15.5 GB** | 17.1 GB · busts→seq | ____ GB |
+| Any staging — **Q4_K_M OOM fallback** | Flux GGUF **Q4_K_M** + ControlNets | `image_control` | no | 14.0 GB | 11.9 GB | — | ____ GB |
+| Place My Furniture (placement pass) | FLUX.1-Fill **Q5_K_S** + depth ControlNet | `image_place` | no | 13.5 GB | **13.5 GB** | 15.1 GB · →seq | ____ GB |
+| Place My Furniture (identity pass) | FLUX.1-Fill **Q5_K_S** + IP-Adapter | `image_place` | no | 13.5 GB | 12.6 GB | *(2nd half of the split)* | ____ GB |
+| Multi-view (per angle) | Flux GGUF **Q5_K_S** + depth ControlNet | `image_control` | no | 14.0 GB | 13.0 GB | — | ____ GB |
+| Camera sweep (Flux↔Wan swap) | Wan2.2 TI2V-5B GGUF Q8 | `video` | no (swap) | 13.0 GB | 13.0 GB | *(Flux unloaded first)* | ____ GB |
+| Touch-up | FLUX.1-Fill **Q5_K_S** (plain inpaint) | `image_place` | no | 13.5 GB | 11.0 GB | — | ____ GB |
+| Upscale | Real-ESRGAN | `image_upscale` | **yes** | 0.5 GB | 0.5 GB | — | ____ GB |
+
+Every row's **Pass peak** sits under the 16GB budget in the sandbox estimate;
+the **peak of the whole journey is the furnish/restyle/exterior geometry pass at
+~15.5GB** (the two co-resident ControlNets), the tightest case. The **~13–15GB
+stacked cases** the task asks to identify are flagged automatically by
+`verify_phase3.py` P3-18: **the furnish/restyle/exterior geometry pass (~15.5GB)
+and Place My Furniture (~13.5GB peak / ~15.1GB would-be stacked)**. Every row's
+MM key matches §4.2b's per-task model map (asserted by P3-03…P3-13, each also
+cross-checked against the literal server-log line a Phase-8 operator reads).
+
+> Fill in the "Real peak VRAM (Phase 8)" column from `nvidia-smi -l 1` (or the
+> dashboard bar) while running each step once in real mode, network out — this is
+> **DV-161**.
+
+### Final tuned settings (what keeps every step <16GB)
+
+These are the shipped settings that hold the whole journey under budget. In the
+sandbox estimate **no step exceeds 16GB**, so no step-down was forced here; the
+tuning levers below are documented so Phase 8 can apply them if a **real** peak
+lands over budget (the task's "where a step exceeds budget, tune … and document
+the final settings"). All are `backend/config.py` knobs / env overrides.
+
+1. **Format — Q5_K_S, never fp8, T5 in RAM.** All staging control tasks use the
+   Flux GGUF **Q5_K_S** base (`image_control` / `image_place`), not fp8. fp8 +
+   ControlNet busts 16GB; Q5_K_S + ControlNet + IP-Adapter ≈ 13–15GB fits.
+2. **Working resolution = 1024px long edge**
+   (`IMAGE_STUDIO_STRUCTURE_WORKING_EDGE = 1024`). The structure maps and every
+   staging render are sized to this (each edge floored to /16 for the Flux
+   latents). **This is the resolution step-down lever:** if the real geometry
+   pass OOMs at 1024, step this down toward 896/768 and re-measure.
+3. **Sequential passes at ≥1024px** (`IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX` /
+   the per-op orchestration). The geometry ControlNet pass and the IP-Adapter /
+   identity pass run **one at a time**, freeing ComfyUI's VRAM between them —
+   this is what holds furnish at a **15.5GB** peak instead of the **17.1GB**
+   fully-stacked alternative, and Place My Furniture at **13.5GB** instead of
+   **15.1GB**. Pass ordering: geometry/placement first, reference/identity second.
+4. **Q4_K_M OOM fallback** (`IMAGE_STUDIO_CN_Q4KM_UNET` /
+   `IMAGE_STUDIO_PLACE_Q4KM_UNET`). On a CUDA OOM the service frees ComfyUI's
+   VRAM and retries the same recipe on the lighter Q4_K_M quant (geometry pass
+   drops to ~11.9GB); once one pass downgrades, the rest stay on Q4_K_M.
+5. **Flux↔Wan swap ordering** (`IMAGE_STUDIO_SWEEP_RELOAD_KEY = image_control`).
+   The camera sweep unloads the Flux control base **first**, loads Wan (~13GB),
+   renders, and reloads the control base on return — the two bases **never
+   co-reside** (which would be ~27GB).
+6. **Base-independent finishing.** Upscale unloads the Flux/Fill base first and
+   runs Real-ESRGAN alone (~0.5GB).
+
+**VRAM-estimate knobs** (tune in Phase 8 only if the measured peaks diverge from
+the estimates above): `IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB` (10.5),
+`IMAGE_STUDIO_CN_Q4KM_BASE_VRAM_GB` (6.9), `IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB`
+(11.0), `IMAGE_STUDIO_PLACE_Q4KM_BASE_VRAM_GB` (7.4),
+`IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB` (2.5), `IMAGE_STUDIO_CN_IPADAPTER_VRAM_GB`
+(1.6), staging ControlNet count (2 = MistoLine + Union). **DV-161/DV-164.**
+
+---
+
+## 13. Whole-product offline round-trip (Definition of Done)
+
+- [ ] With the **cable still out**, run the whole journey on one photo: upload →
+  structure → furnish → Place My Furniture → multi-view (+ sweep if Wan is
+  installed) → touch-up → upscale. Watch the VRAM meter **rise** on each
+  lazy-load and correctly **swap (never stack)** between steps (structure
+  preprocessors → Q5_K_S control base → Fill base → Wan via the load-swap →
+  Real-ESRGAN), then **Release VRAM** and watch it drop to baseline, then leave
+  the product and confirm the session is wiped. The full round-trip — open → load
+  → task → unload → wipe — completes offline. **DV-162/DV-165.**
+
+---
+
+## Exit criteria
+
+- [ ] `scripts\verify_phase3.py` → **PASS (17 passed, 1 skipped, 0 failed)** in
+  **real** mode with the network out (**DV-159**).
+- [ ] Every manual box above ticked (**DV-162** and the per-task rows they cite —
+  DV-129…DV-158).
+- [ ] The committed VRAM table (§12) has its "Real peak VRAM" column filled in
+  from the production machine, and any over-budget step tuned with the §12 levers
+  and re-documented (**DV-161/DV-164**).
+- [ ] The Flux↔Wan swap re-confirmed with both real bases (never co-resident)
+  (**DV-153**).
+- [ ] Committed and tagged **`phase-3-complete`**
+  (`dev_phases/PHASE_3_VIRTUAL_STAGING.md` → "Phase exit criteria").
+
+> **In the sandbox now:** `python scripts/verify_phase3.py` (mock mode) prints
+> `PHASE 3 OFFLINE VERIFY: PASS (17 passed, 1 skipped, 0 failed / 18 checks)` and
+> reports **peak VRAM 15.50GB / 16GB budget** — the furnish/restyle/exterior
+> geometry pass, the journey's tightest step — proving every staging step's
+> plumbing, the sequential-pass / Q4_K_M-fallback / Flux↔Wan-swap orchestration,
+> and the VRAM accounting. The 1 skip is the intentionally out-of-scope Task-3.6
+> export. The real-engine / real-VRAM / cable-out confirmations are
+> **DV-129…DV-165** in `docs/DEFERRED_VERIFICATION.md`, walked in Phase 8.
