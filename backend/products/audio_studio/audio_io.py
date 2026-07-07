@@ -109,3 +109,76 @@ def probe_wav_duration_s(data: bytes) -> float:
             return frames / float(rate)
     except (wave.Error, EOFError, ValueError):
         return 0.0
+
+
+def _read_wav_mono_pcm16(data: bytes) -> Tuple[bytes, int]:
+    """Return `(frames, sample_rate)` as mono 16-bit PCM for a WAV blob.
+
+    Stereo/multi-channel input is down-mixed by averaging channels; a
+    non-16-bit or unparseable blob raises `AudioDataError`. Pure stdlib
+    (`wave` + `struct`) so it runs identically on the sandbox and Windows.
+    """
+    try:
+        with wave.open(io.BytesIO(data), "rb") as wav_file:
+            n_channels = wav_file.getnchannels()
+            sampwidth = wav_file.getsampwidth()
+            rate = wav_file.getframerate()
+            frames = wav_file.readframes(wav_file.getnframes())
+    except (wave.Error, EOFError, ValueError) as exc:
+        raise AudioDataError(f"not a readable PCM WAV: {exc}") from exc
+    if sampwidth != 2:
+        raise AudioDataError(
+            f"expected 16-bit PCM WAV for concatenation, got {sampwidth * 8}-bit"
+        )
+    if n_channels <= 1:
+        return frames, rate
+    # Down-mix N channels -> mono by averaging each frame's channels.
+    total = len(frames) // 2
+    samples = struct.unpack("<%dh" % total, frames)
+    mono = [
+        int(sum(samples[i : i + n_channels]) / n_channels)
+        for i in range(0, total - (total % n_channels), n_channels)
+    ]
+    return struct.pack("<%dh" % len(mono), *mono), rate
+
+
+def concat_wav_bytes(
+    chunks: "list[bytes]", *, gap_s: float = 0.0, sample_rate: int = 16000
+) -> bytes:
+    """Concatenate mono PCM16 WAV blobs into ONE WAV, inserting `gap_s` of
+    silence between consecutive chunks.
+
+    This is the "concatenate so multi-page narration works" half of Task
+    5.2's chunk-then-join TTS pipeline: `tts.py` renders each sentence-chunk
+    to a WAV blob and this stitches them into the single clip the tab plays.
+    All chunks must share a sample rate (the engine produces uniform-rate
+    chunks; a mismatch raises rather than silently resampling). `sample_rate`
+    only sizes the (empty, silent) result when `chunks` is empty. Pure stdlib
+    -- no numpy/ffmpeg -- so it is deterministic across platforms.
+    """
+    frames_out = bytearray()
+    rate: int | None = None
+    gap_bytes = b""
+    present = [c for c in chunks if c]
+    for i, chunk in enumerate(present):
+        frames, chunk_rate = _read_wav_mono_pcm16(chunk)
+        if rate is None:
+            rate = chunk_rate
+            gap_samples = max(0, int(round(max(0.0, gap_s) * rate)))
+            gap_bytes = b"\x00\x00" * gap_samples
+        elif chunk_rate != rate:
+            raise AudioDataError(
+                f"cannot concatenate WAV chunks at different sample rates "
+                f"({rate} vs {chunk_rate}) -- resampling is out of scope"
+            )
+        if i > 0 and gap_bytes:
+            frames_out += gap_bytes
+        frames_out += frames
+    out_rate = rate if rate is not None else int(sample_rate)
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(out_rate)
+        wav_file.writeframes(bytes(frames_out))
+    return buffer.getvalue()

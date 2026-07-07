@@ -16,11 +16,13 @@ convert-train/music) round-trips through the shared
 expected payload shape; input validation (empty text/name/prompt, bad
 base64 audio, out-of-range sliders clamp rather than error, an oversized
 upload is rejected); the Model Manager / VRAM meter stay at baseline
-through every single one of those round-trips (the lazy-load rule,
-sandbox-tier: "VRAM flat until submit" -- and here it stays flat even
-*through* submit, since no later task has wired a real acquire() call
-yet); and a session wipe drops both a job and the saved-voice library (the
-exit-wipe hook, `01_PROJECT_DESIGN.md` §5.4 "Wiped on exit").
+through the STILL-STUB tab round-trips (Transcribe / Convert / Make Music /
+Clone -- the lazy-load rule). Text->Speech is no longer a stub as of Task
+5.2: submitting it loads XTTS-v2 through the Model Manager and the clip is a
+real (mock) synthesis -- those paths are covered here and in
+`tests/test_tts.py`. A session wipe drops a job, the saved-voice library,
+AND any resident TTS engine (the exit-wipe hook, `01_PROJECT_DESIGN.md`
+§5.4 "Wiped on exit").
 """
 
 from __future__ import annotations
@@ -233,7 +235,19 @@ def test_tts_round_trips_to_a_decodable_wav(studio_env):
     assert job["audio"]["mime"] == "audio/wav"
     with _decode_wav(job["audio"]["data_url"]) as wav_file:
         assert wav_file.getnchannels() == 1
-        assert wav_file.getframerate() == config.AUDIO_STUDIO_MOCK_SAMPLE_RATE
+        # Task 5.2: XTTS-v2 output rate (24kHz), not the Task-5.1 stub tone rate.
+        assert wav_file.getframerate() == config.AUDIO_STUDIO_TTS_SAMPLE_RATE
+    assert job["meta"]["engine"] == "xtts"
+    assert job["meta"]["backend"] == "mock"  # sandbox: EXECUTION_MODE=mock
+    assert job["meta"]["n_chunks"] >= 1
+    # Task 5.2: submitting NOW loads XTTS-v2 through the Model Manager (the
+    # lazy-load-on-submit rule) -- it stays resident (service policy) until the
+    # user leaves Audio Studio / Release VRAM.
+    status = client.get("/api/models/status").json()
+    assert status["loaded_models"] == ["tts"]
+    assert status["estimated_vram_gb"] == config.MODEL_TABLE["tts"].vram_gb
+    # ...and Release VRAM returns the meter to baseline.
+    client.post("/api/vram/release")
     _assert_nothing_loaded()
 
 
@@ -265,16 +279,25 @@ def test_tts_rejects_text_over_the_configured_limit(studio_env, monkeypatch):
     assert response.status_code == 422
 
 
-def test_tts_duration_scales_with_text_length_and_clamps(studio_env):
+def test_tts_long_text_is_chunked_and_concatenated(studio_env, monkeypatch):
+    # Task 5.2 "Done when": long text works via chunking. A small chunk budget
+    # forces multiple sentence-chunks out of a multi-sentence script; the
+    # engine concatenates them into one longer clip (multi-page narration).
+    monkeypatch.setattr(config, "AUDIO_STUDIO_TTS_CHUNK_MAX_CHARS", 40)
     short = _poll_to_terminal(
-        client.post("/api/audio_studio/tts", json={"text": "hi"}).json()["id"]
+        client.post("/api/audio_studio/tts", json={"text": "Hello there."}).json()["id"]
     )
+    long_text = " ".join(f"This is sentence number {i}." for i in range(12))
     long = _poll_to_terminal(
-        client.post("/api/audio_studio/tts", json={"text": "x" * 5000}).json()["id"]
+        client.post("/api/audio_studio/tts", json={"text": long_text}).json()["id"]
     )
-    assert short["audio"]["duration_s"] < long["audio"]["duration_s"]
-    assert long["audio"]["duration_s"] <= config.AUDIO_STUDIO_MOCK_MAX_DURATION_S
-    assert short["audio"]["duration_s"] >= config.AUDIO_STUDIO_MOCK_MIN_DURATION_S
+    assert short["meta"]["n_chunks"] == 1
+    assert long["meta"]["n_chunks"] > 1
+    # More chunks -> a longer concatenated clip, and it's still one valid WAV.
+    assert long["audio"]["duration_s"] > short["audio"]["duration_s"]
+    with _decode_wav(long["audio"]["data_url"]) as wav_file:
+        assert wav_file.getnchannels() == 1
+        assert wav_file.getnframes() > 0
 
 
 def test_tts_defaults_speaker_to_default_and_accepts_a_cloned_voice_id(studio_env):
@@ -533,14 +556,16 @@ def test_session_wipe_drops_a_completed_job_and_the_voice_library(studio_env):
 
 
 # ---------------------------------------------------------------------------
-# Sweep: every tab endpoint leaves the Model Manager / VRAM meter untouched
+# Sweep: the STILL-STUB tab endpoints leave the Model Manager / VRAM meter
+# untouched (Text->Speech now loads XTTS-v2 -- see test_tts_round_trips... --
+# but Transcribe / Convert / Make Music stay stubs until Tasks 5.3-5.5, and
+# Clone Voice is a save action that loads no model).
 # ---------------------------------------------------------------------------
 
 
-def test_every_tab_endpoint_leaves_vram_and_model_manager_at_baseline(studio_env):
+def test_stub_tab_endpoints_leave_vram_and_model_manager_at_baseline(studio_env):
     clip = _wav_data_url()
     calls = [
-        ("/api/audio_studio/tts", {"text": "a cat"}),
         ("/api/audio_studio/clone", {"name": "sweep-voice", "audio": clip}),
         ("/api/audio_studio/transcribe", {"audio": clip}),
         ("/api/audio_studio/convert", {"mode": "speech", "audio": clip}),

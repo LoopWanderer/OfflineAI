@@ -80,6 +80,15 @@
     tts(payload) {
       return postJSON("/api/audio_studio/tts", payload);
     },
+    listTTSEngines() {
+      return requestJSON("/api/audio_studio/tts_engines");
+    },
+    exportVoice(voiceId) {
+      return postJSON(`/api/audio_studio/voices/${encodeURIComponent(voiceId)}/export`, {});
+    },
+    importVoice(bundle) {
+      return postJSON("/api/audio_studio/voices/import", { bundle: bundle });
+    },
     transcribe(payload) {
       return postJSON("/api/audio_studio/transcribe", payload);
     },
@@ -193,6 +202,17 @@
     const reader = new FileReader();
     reader.onload = () => onLoaded({ dataUrl: reader.result, name: file.name });
     reader.readAsDataURL(file);
+  }
+
+  // Trigger a browser download of a data: URL (used by voice export -- the
+  // .oaivoice.json bundle travels as a data URL, no server file to fetch).
+  function triggerDownload(dataUrl, filename) {
+    const anchor = document.createElement("a");
+    anchor.href = dataUrl;
+    anchor.download = filename || "download";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
   }
 
   function wireAudioSource(prefix, opts) {
@@ -600,6 +620,31 @@
     });
   }
 
+  // Load the Text->Speech engine picker. It only shows when there is more
+  // than one engine to choose from (i.e. the optional Higgs pack is enabled +
+  // present) -- otherwise XTTS-v2 is the silent default.
+  function loadTTSEngines(selectEl, fieldEl) {
+    if (!selectEl) {
+      return Promise.resolve();
+    }
+    return audioStudioApi.listTTSEngines().then((result) => {
+      const engines = (result.engines || []).filter((e) => e.available);
+      selectEl.innerHTML = "";
+      engines.forEach((engine) => {
+        const option = document.createElement("option");
+        option.value = engine.id;
+        option.textContent = engine.label;
+        if (engine.default) {
+          option.selected = true;
+        }
+        selectEl.appendChild(option);
+      });
+      if (fieldEl) {
+        fieldEl.hidden = engines.length < 2;
+      }
+    });
+  }
+
   function wireTTS() {
     const form = document.getElementById("tts-form");
     if (!form) {
@@ -608,8 +653,13 @@
     const submit = document.getElementById("tts-submit");
     const errorEl = document.getElementById("tts-error");
     const speakerSelect = document.getElementById("tts-speaker");
+    const engineSelect = document.getElementById("tts-engine");
+    const engineField = document.getElementById("tts-engine-field");
 
     loadVoicesInto(speakerSelect).catch((err) => console.error("audio_studio: could not load voices", err));
+    loadTTSEngines(engineSelect, engineField).catch((err) =>
+      console.error("audio_studio: could not load engines", err)
+    );
     document.addEventListener("studio-tab-change", (event) => {
       if (event.detail.tab === "tts") {
         loadVoicesInto(speakerSelect).catch((err) => console.error("audio_studio: could not load voices", err));
@@ -632,6 +682,7 @@
           text: text,
           language: document.getElementById("tts-language").value,
           speaker: speakerSelect.value || null,
+          engine: (engineSelect && engineSelect.value) || "xtts",
         });
         pollJob(
           "tts",
@@ -744,12 +795,19 @@
         audioEl.src = voice.preview_data_url;
         row.appendChild(audioEl);
 
-        const exportLink = document.createElement("a");
-        exportLink.className = "hub-secondary";
-        exportLink.href = voice.preview_data_url;
-        exportLink.download = `${voice.name}.webm`;
-        exportLink.textContent = "Export";
-        row.appendChild(exportLink);
+        // Export as a self-contained .oaivoice.json bundle (name + reference
+        // clip) so the voice survives a restart via re-import.
+        const exportBtn = document.createElement("button");
+        exportBtn.type = "button";
+        exportBtn.className = "hub-secondary";
+        exportBtn.textContent = "Export";
+        exportBtn.addEventListener("click", () => {
+          audioStudioApi
+            .exportVoice(voice.id)
+            .then((bundle) => triggerDownload(bundle.data_url, bundle.filename))
+            .catch((err) => console.error("audio_studio: export voice failed", err));
+        });
+        row.appendChild(exportBtn);
       }
 
       const deleteBtn = document.createElement("button");
@@ -791,6 +849,34 @@
       hint: "~6 seconds is plenty -- speak naturally, one clean take.",
     });
     audioSources.push(source);
+
+    // Import a previously-exported .oaivoice.json bundle (the "reuse across
+    // restarts by re-uploading" path).
+    const importInput = document.getElementById("clone-import-input");
+    const importBtn = document.getElementById("clone-import-btn");
+    const importError = document.getElementById("clone-import-error");
+    if (importBtn && importInput) {
+      importBtn.addEventListener("click", () => importInput.click());
+      importInput.addEventListener("change", () => {
+        const file = importInput.files && importInput.files[0];
+        importInput.value = "";
+        if (!file) {
+          return;
+        }
+        if (importError) importError.hidden = true;
+        readFileAsDataUrl(file, (item) => {
+          audioStudioApi
+            .importVoice(item.dataUrl)
+            .then(refreshVoiceList)
+            .catch((err) => {
+              if (importError) {
+                importError.textContent = err.message;
+                importError.hidden = false;
+              }
+            });
+        });
+      });
+    }
 
     refreshVoiceList().catch((err) => console.error("audio_studio: could not load voices", err));
     document.addEventListener("studio-tab-change", (event) => {
