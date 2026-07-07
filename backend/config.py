@@ -3640,6 +3640,125 @@ AUDIO_STUDIO_STUB_STEP_DELAY_S: float = float(
 
 
 # ---------------------------------------------------------------------------
+# 16b. Audio Studio -- TTS + voice cloning (XTTS-v2, Task 5.2)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §5.3 "XTTS-v2 -- plain narration and voice cloning
+# everywhere; all 7 languages" + Appendix C (XTTS-v2 non-commercial -- fine
+# for the personal use assumed here). Consumed by
+# `backend/products/audio_studio/tts.py` -- the single voice engine behind
+# the Text->Speech and Clone Voice tabs and the internal `synthesize()` API
+# Atelier (Phase 6) imports. XTTS is served IN-PROCESS through the Model
+# Manager (MODEL_TABLE key `tts`, engine `tts`, ~4-6GB, service policy).
+#
+# Sandbox note (`dev_phases/01_SANDBOX_WORKFLOW.md` §2): the engine touchpoint
+# is behind `component_mode("tts")`; the mock synthesizer writes a valid WAV
+# tagged with the requested language/voice (+ a sidecar JSON), so the whole
+# path -- chunking, per-chunk render, concatenation, the session voice
+# library, the Model-Manager lazy-load + one-at-a-time engine swap -- runs
+# end to end here. Real XTTS-v2 / Higgs weights + audio quality are Phase-8
+# ledger rows (docs/DEFERRED_VERIFICATION.md).
+
+# The two MODEL_TABLE keys this engine drives (section 6). XTTS is the
+# always-available voice; Higgs is the optional heavier emotional-narration
+# pack that loads one-at-a-time in XTTS's place.
+AUDIO_STUDIO_TTS_KEY: str = "tts"
+AUDIO_STUDIO_TTS_EMOTIONAL_KEY: str = "tts_emotional"
+
+# Idle-policy feature name (service-style: models unload on leaving Audio
+# Studio, or after the ~5-min service idle window -- Task 0.5).
+AUDIO_STUDIO_TTS_FEATURE: str = "tts"
+
+# The two engine selectors the request/`synthesize()` API accept. "xtts" is
+# the default single voice engine; "higgs" is the optional pack.
+AUDIO_STUDIO_TTS_ENGINE_XTTS: str = "xtts"
+AUDIO_STUDIO_TTS_ENGINE_HIGGS: str = "higgs"
+
+# XTTS output sample rate (24kHz as published). Used by the mock synthesizer
+# and reported on the result; the real model reports its own rate at load.
+AUDIO_STUDIO_TTS_SAMPLE_RATE: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_TTS_SAMPLE_RATE", 24000)
+)
+
+# Silence (seconds) inserted between concatenated sentence-chunks so a
+# multi-page narration doesn't run its chunks together (Task 5.2 "chunk long
+# text at sentence boundaries and concatenate so multi-page narration works").
+AUDIO_STUDIO_TTS_CHUNK_GAP_S: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_TTS_CHUNK_GAP_S", 0.15)
+)
+# Max characters per synthesis chunk. Long text is split at sentence
+# boundaries into chunks no larger than this; a single sentence longer than
+# this is hard-wrapped at a word boundary. ~250 chars matches XTTS-v2's own
+# comfortable per-call length for most languages (it warns/truncates well
+# beyond that), so chunking here keeps each real XTTS call in its sweet spot.
+AUDIO_STUDIO_TTS_CHUNK_MAX_CHARS: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_TTS_CHUNK_MAX_CHARS", 250)
+)
+
+# --- XTTS-v2 (the real path; loaded in Phase 8) ----------------------------
+# The Coqui TTS model id. Loaded offline from the shared HF cache via the
+# `TTS` package; never downloaded at runtime.
+AUDIO_STUDIO_XTTS_MODEL_ID: str = os.environ.get(
+    "OFFLINE_AI_AUDIO_STUDIO_XTTS_MODEL_ID",
+    "tts_models/multilingual/multi-dataset/xtts_v2",
+)
+# device="auto" lets the real loader pick CUDA when present and fall back to
+# CPU (XTTS runs on CPU, just slowly -- useful for a Phase-8 smoke test).
+AUDIO_STUDIO_XTTS_DEVICE: str = os.environ.get(
+    "OFFLINE_AI_AUDIO_STUDIO_XTTS_DEVICE", "auto"
+)
+# The built-in XTTS-v2 studio speaker the "Default narrator" voice maps to.
+# XTTS-v2 ships a roster of built-in speakers; the exact name is confirmed
+# against the real weights in Phase 8 (docs/DEFERRED_VERIFICATION.md) -- it is
+# env-overridable so a mismatch is a config change, not a code edit.
+AUDIO_STUDIO_XTTS_DEFAULT_SPEAKER: str = os.environ.get(
+    "OFFLINE_AI_AUDIO_STUDIO_XTTS_DEFAULT_SPEAKER", "Claribel Dervla"
+)
+
+# --- Higgs Audio v2 (OPTIONAL rich-emotional narration pack) ----------------
+# `01_PROJECT_DESIGN.md` §5.3 "Optional emotional pack: Higgs Audio v2
+# (heavier; load-one-at-a-time)". OFF by default: turn on with the flag AND
+# have the weights present (`higgs_available()` in tts.py checks both). It is
+# ~14GB (MODEL_TABLE `tts_emotional`), so the Model Manager must swap XTTS out
+# before loading it -- never co-resident.
+AUDIO_STUDIO_HIGGS_ENABLED: bool = _env_flag(
+    "OFFLINE_AI_AUDIO_STUDIO_HIGGS_ENABLED", False
+)
+AUDIO_STUDIO_HIGGS_MODEL_ID: str = os.environ.get(
+    "OFFLINE_AI_AUDIO_STUDIO_HIGGS_MODEL_ID",
+    "bosonai/higgs-audio-v2-generation-3B-base",
+)
+AUDIO_STUDIO_HIGGS_TOKENIZER_ID: str = os.environ.get(
+    "OFFLINE_AI_AUDIO_STUDIO_HIGGS_TOKENIZER_ID",
+    "bosonai/higgs-audio-v2-tokenizer",
+)
+AUDIO_STUDIO_HIGGS_DEVICE: str = os.environ.get(
+    "OFFLINE_AI_AUDIO_STUDIO_HIGGS_DEVICE", "auto"
+)
+# Directory the real weights-present check probes (the shared HF cache by
+# default). In the sandbox the mock Higgs engine is always "present" when the
+# flag is on, so the load-swap is demonstrable without the ~14GB download.
+AUDIO_STUDIO_HIGGS_WEIGHTS_DIR: Path = HF_HOME_DIR / "hub"
+
+# Optional artificial per-chunk pause the MOCK synthesizer takes so a sandbox
+# synthesis visibly advances its progress bar (real synthesis is naturally
+# slow). 0 = no pause (the pytest default keeps runs instant); the demo dials
+# it up. Ignored entirely in real mode. Read dynamically so a caller can
+# override it (mirrors IMAGE_STUDIO_3D_MOCK_STAGE_DELAY_S / KB_MOCK_*).
+AUDIO_STUDIO_TTS_MOCK_STAGE_DELAY_S: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_TTS_MOCK_STAGE_DELAY_S", 0.0)
+)
+# Caps a single MOCK synthesis chunk's placeholder-tone length so a long
+# many-chunk narration stays a light in-memory clip in the sandbox (the mock
+# proves concatenation LENGTH grows with chunk count; it needn't be minutes
+# of tone). Ignored in real mode. Per-chunk mock duration scales with the
+# chunk's character count (AUDIO_STUDIO_MOCK_SECONDS_PER_CHAR) then clamps to
+# [AUDIO_STUDIO_MOCK_MIN_DURATION_S, this].
+AUDIO_STUDIO_TTS_MOCK_MAX_CHUNK_S: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_TTS_MOCK_MAX_CHUNK_S", 2.0)
+)
+
+
+# ---------------------------------------------------------------------------
 # 12. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved

@@ -86,3 +86,20 @@ matplotlib              # server-side pulse waveform -> PNG (Agg backend; no GUI
 # a geometric box (no MediaPipe). Left COMMENTED so the base install stays lean;
 # uncomment + add to the wheelhouse when flipping COMPONENT_MODE["rppg"]="real".
 #   mediapipe          # FaceMesh landmarks for the real forehead/cheek ROI (CPU)
+
+# --- Audio Studio: TTS + voice cloning (Phase 5, Task 5.2) -------------
+# XTTS-v2 is the single voice engine (text-to-speech + ~6s voice cloning, all
+# 7 languages). Only the REAL path (COMPONENT_MODE["tts"]="real", Phase 8)
+# needs these; the sandbox mock writes a valid WAV with the stdlib `wave`
+# module alone (no torch), so chunking, concatenation, the session voice
+# library, and the Model-Manager lazy-load/one-at-a-time swap all run FOR REAL
+# in the sandbox. The sentence chunker + WAV concatenation are pure stdlib (no
+# deps here). Left COMMENTED so the base install stays lean; uncomment + add to
+# the wheelhouse when enabling on the production machine, and fetch the weights
+# (coqui/XTTS-v2) into the shared HF cache with scripts/download_all.py.
+#   coqui-tts          # the maintained XTTS-v2 fork of Coqui TTS (`from TTS.api import TTS`)
+#   torch              # CUDA build (shared with the image/video stacks above)
+# Optional "rich emotional narration" pack -- Higgs Audio v2 (~14GB, heavy;
+# load-one-at-a-time, swapped in XTTS's place). OFF by default
+# (AUDIO_STUDIO_HIGGS_ENABLED); only needed when the pack is enabled + present.
+#   boson-multimodal   # Higgs Audio v2 serve engine (bosonai/higgs-audio-v2-*)

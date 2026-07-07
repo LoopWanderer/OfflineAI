@@ -6,24 +6,27 @@ Convert Voice / Make Music -- with no model loaded; **submitting a tab's
 form** is what lazy-loads models. This module is the router behind those
 five tabs, mounted in `backend/main.py`.
 
-Every endpoint below is a **stub**, mirroring the Task 1.1 Text Hub / Task
-2.2 Image Studio routing-shell precedent: it validates input and starts a
-small background job that simulates progress and renders a placeholder WAV
-(via `audio_io.write_tone_wav_bytes` -- a valid short sine tone, no
-engine), a placeholder transcript (Transcribe), or a simulated epoch/loss
-progression (Convert Voice training) -- with **no Model Manager
-involvement**. Tasks 5.2-5.5 swap each stub's job *runner* for the real
-engine (XTTS-v2, faster-whisper, RVC, ACE-Step) through the Model Manager's
-service policy, keeping this same request/response shape and the shared
-`GET /api/audio_studio/job/{id}` poll -- later phases only add the real
-model-loading call inside each `_run_*_job`.
+Text->Speech + Clone Voice are LIVE as of Task 5.2 -- they drive the real
+XTTS-v2 engine (`tts.py`) through the Model Manager's service policy (mock in
+the sandbox, real in Phase 8). The remaining endpoints are still **stubs**
+(the Task 1.1 Text Hub / Task 2.2 Image Studio routing-shell precedent):
+each validates input and starts a small background job that renders a
+placeholder WAV (via `audio_io.write_tone_wav_bytes`), a placeholder
+transcript (Transcribe), or a simulated epoch/loss progression (Convert
+Voice training) -- with no Model Manager involvement. Tasks 5.3-5.5 swap each
+remaining stub's job *runner* for its real engine (faster-whisper, RVC,
+ACE-Step), keeping this same request/response shape and the shared
+`GET /api/audio_studio/job/{id}` poll.
 
-Endpoint -> future task map (so each later task's diff here stays small):
+Endpoint -> task map:
 
-    GET    /api/audio_studio/voices             pure data (builtin + session-saved cloned)
-    POST   /api/audio_studio/clone               Task 5.2 (XTTS-v2 cloning -- save a reference)
-    DELETE /api/audio_studio/voices/{id}          remove a saved voice from the session library
-    POST   /api/audio_studio/tts                  Task 5.2 (XTTS-v2, all 7 languages)
+    GET    /api/audio_studio/voices               pure data (builtin + session-saved cloned)
+    POST   /api/audio_studio/clone                 Task 5.2 (save a reference clip for cloning)
+    DELETE /api/audio_studio/voices/{id}            remove a saved voice from the session library
+    POST   /api/audio_studio/voices/{id}/export    Task 5.2 (save voice to disk -- .oaivoice.json)
+    POST   /api/audio_studio/voices/import         Task 5.2 (re-import a saved voice file)
+    GET    /api/audio_studio/tts_engines           pure data (XTTS + optional Higgs picker)
+    POST   /api/audio_studio/tts                    Task 5.2 LIVE (XTTS-v2, all 7 languages, cloning)
     POST   /api/audio_studio/transcribe            Task 5.3 (faster-whisper large-v3)
     GET    /api/audio_studio/voice_models         pure data (RVC voice-model picker)
     POST   /api/audio_studio/convert               Task 5.4 (RVC speech/singing conversion)
@@ -43,16 +46,22 @@ leaves Audio Studio (`POST /api/session/wipe`), per
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
+import re
 import time
 import uuid
-from typing import Any, Dict, List, Literal, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Literal, Optional, Tuple
+from urllib.parse import unquote
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from backend import config, session
+from backend import config, idle_policy, model_manager, session
 from backend.products.audio_studio import audio_io, jobs
+from backend.products.audio_studio import tts as tts_engine
 
 log = logging.getLogger("offline_ai.audio_studio")
 
@@ -277,18 +286,14 @@ def list_voices() -> VoiceListResponse:
     return VoiceListResponse(voices=_builtin_voices() + [VoiceInfo(**v) for v in _get_saved_voices(store)])
 
 
-@router.post("/clone", response_model=VoiceInfo)
-def clone_voice(payload: CloneRequest) -> VoiceInfo:
-    """Save a ~6s reference clip (recorded or uploaded) into the session's
-    voice library under `name`. Synchronous (not a job) -- it is a save
-    action, not a generation. Task 5.2 wires the real XTTS-v2 clone path
-    (and the "export/import to disk" flow) behind this same shape."""
-    name = payload.name.strip()
-    if not name:
-        raise HTTPException(status_code=422, detail="name must not be empty")
-    data, mime = _decode_and_check(payload.audio)
-
-    store = session.get_store()
+def _store_cloned_voice(
+    store: session.SessionStore, name: str, data: bytes, mime: str
+) -> VoiceInfo:
+    """Build + persist one cloned voice in the session library (the reference
+    clip is stored verbatim as a data URL; XTTS-v2 computes its speaker latents
+    from that clip at synthesis time -- so cloning is a lightweight save, no
+    model load). Shared by `/clone` (record/upload) and `/voices/import`
+    (re-uploading an exported voice file)."""
     voices = _get_saved_voices(store)
     if len(voices) >= config.AUDIO_STUDIO_MAX_SAVED_VOICES:
         raise HTTPException(
@@ -312,6 +317,20 @@ def clone_voice(payload: CloneRequest) -> VoiceInfo:
     return voice
 
 
+@router.post("/clone", response_model=VoiceInfo)
+def clone_voice(payload: CloneRequest) -> VoiceInfo:
+    """Save a ~6s reference clip (recorded or uploaded) into the session's
+    voice library under `name`, ready for XTTS-v2 zero-shot cloning on any
+    Text->Speech call. Synchronous (not a job) and loads NO model -- it is a
+    save action; the clone is realized at synthesis time when XTTS derives its
+    speaker latents from this clip (so the VRAM meter stays flat here)."""
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="name must not be empty")
+    data, mime = _decode_and_check(payload.audio)
+    return _store_cloned_voice(session.get_store(), name, data, mime)
+
+
 @router.delete("/voices/{voice_id}", response_model=StatusResponse)
 def delete_voice(voice_id: str) -> StatusResponse:
     store = session.get_store()
@@ -324,6 +343,95 @@ def delete_voice(voice_id: str) -> StatusResponse:
     return StatusResponse(status="ok")
 
 
+# --- "Save voice to disk" export / import ----------------------------------
+# The session voice library is wiped on exit (Task 5.2 requirement 3), so a
+# cloned voice would be lost on restart. Export bundles a voice into a small
+# self-contained `.oaivoice.json` file (name + the reference clip inline) the
+# user downloads and keeps; re-uploading it via import re-creates the voice in
+# a later session -- "reused across restarts by re-uploading". No on-disk
+# server footprint: the bundle travels as a data URL like everything else.
+
+_VOICE_BUNDLE_MAGIC = "offline_ai_voice"
+
+
+class VoiceExportResponse(BaseModel):
+    filename: str
+    mime: str
+    data_url: str  # the .oaivoice.json bundle as a base64 data: URL to download
+
+
+class VoiceImportRequest(BaseModel):
+    # The exported bundle -- accepted either as a `data:` URL (what the file
+    # dropzone produces via FileReader) or as raw JSON text.
+    bundle: str
+
+
+@router.post("/voices/{voice_id}/export", response_model=VoiceExportResponse)
+def export_voice(voice_id: str) -> VoiceExportResponse:
+    """Export one saved cloned voice as a downloadable `.oaivoice.json` bundle
+    (its name + reference clip), so it survives a restart via re-import."""
+    store = session.get_store()
+    for voice in _get_saved_voices(store):
+        if voice["id"] == voice_id and voice.get("kind") == "cloned":
+            bundle = {
+                _VOICE_BUNDLE_MAGIC: 1,
+                "name": voice["name"],
+                "engine": "xtts-v2",
+                "duration_s": voice.get("duration_s"),
+                "reference": voice.get("preview_data_url"),
+            }
+            raw = json.dumps(bundle).encode("utf-8")
+            data_url = "data:application/json;base64," + base64.b64encode(raw).decode("ascii")
+            safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", voice["name"]).strip("_") or "voice"
+            log.info("audio_studio: exported voice '%s' (%s)", voice["name"], voice_id)
+            return VoiceExportResponse(
+                filename=f"{safe}.oaivoice.json", mime="application/json", data_url=data_url
+            )
+    raise HTTPException(status_code=404, detail=f"unknown cloned voice '{voice_id}'")
+
+
+def _decode_bundle_text(bundle: str) -> str:
+    """Return the JSON text of an uploaded bundle, whether it arrived as a
+    `data:` URL (base64 or percent-encoded) or as raw JSON."""
+    raw = (bundle or "").strip()
+    if not raw.startswith("data:"):
+        return raw
+    try:
+        header, payload = raw.split(",", 1)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="malformed voice bundle data URL") from exc
+    try:
+        if ";base64" in header:
+            return base64.b64decode(payload).decode("utf-8")
+        return unquote(payload)
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=422, detail=f"unreadable voice bundle: {exc}") from exc
+
+
+@router.post("/voices/import", response_model=VoiceInfo)
+def import_voice(payload: VoiceImportRequest) -> VoiceInfo:
+    """Re-create a cloned voice from a previously exported `.oaivoice.json`
+    bundle -- the "reused across restarts by re-uploading" path."""
+    try:
+        bundle = json.loads(_decode_bundle_text(payload.bundle))
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=422, detail=f"voice bundle is not valid JSON: {exc}") from exc
+    if not isinstance(bundle, dict) or _VOICE_BUNDLE_MAGIC not in bundle:
+        raise HTTPException(
+            status_code=422,
+            detail="not an OFFLINE AI voice bundle (missing marker) -- upload a "
+            "file exported from Clone Voice",
+        )
+    name = str(bundle.get("name") or "Imported voice").strip() or "Imported voice"
+    reference = bundle.get("reference")
+    if not reference:
+        raise HTTPException(status_code=422, detail="voice bundle has no reference clip")
+    data, mime = _decode_and_check(reference, field="reference")
+    voice = _store_cloned_voice(session.get_store(), name, data, mime)
+    log.info("audio_studio: imported voice '%s' (%s)", name, voice.id)
+    return voice
+
+
 # ===========================================================================
 # Text -> Speech (Task 5.2 wires the real XTTS-v2 synthesize())
 # ===========================================================================
@@ -332,30 +440,177 @@ def delete_voice(voice_id: str) -> StatusResponse:
 class TTSRequest(BaseModel):
     """`01_PROJECT_DESIGN.md` §5.4: "Models load on submit."
     `speaker` is a voice id from `GET /voices` (a builtin id OR a
-    previously-cloned voice's id); omitted/blank means "default"."""
+    previously-cloned voice's id); omitted/blank means "default".
+    `engine` picks the voice engine -- "xtts" (default) or the optional
+    "higgs" pack (rejected with a 422 unless enabled + present)."""
 
     text: str
     language: str = config.AUDIO_STUDIO_DEFAULT_LANGUAGE
     speaker: Optional[str] = None
+    engine: str = config.AUDIO_STUDIO_TTS_ENGINE_XTTS
 
 
-def _mock_tts_duration(text: str) -> float:
-    seconds = len(text) * config.AUDIO_STUDIO_MOCK_SECONDS_PER_CHAR
-    return max(
-        config.AUDIO_STUDIO_MOCK_MIN_DURATION_S,
-        min(config.AUDIO_STUDIO_MOCK_MAX_DURATION_S, seconds),
+class TTSEngineInfo(BaseModel):
+    id: str
+    label: str
+    available: bool
+    default: bool
+
+
+class TTSEnginesResponse(BaseModel):
+    engines: List[TTSEngineInfo]
+
+
+@router.get("/tts_engines", response_model=TTSEnginesResponse)
+def list_tts_engines() -> TTSEnginesResponse:
+    """The Text->Speech engine picker's options. XTTS-v2 is always available;
+    Higgs Audio v2 is available only when its flag is on AND weights are
+    present (`tts.higgs_available()`). Pure data -- loads no model."""
+    return TTSEnginesResponse(
+        engines=[
+            TTSEngineInfo(
+                id=config.AUDIO_STUDIO_TTS_ENGINE_XTTS,
+                label="XTTS-v2",
+                available=True,
+                default=True,
+            ),
+            TTSEngineInfo(
+                id=config.AUDIO_STUDIO_TTS_ENGINE_HIGGS,
+                label="Higgs Audio v2 (emotional)",
+                available=tts_engine.higgs_available(),
+                default=False,
+            ),
+        ]
     )
 
 
-def _run_tts_job(job: jobs.AudioJob, *, text: str, language: str) -> None:
-    _simulate_progress(job, label="Synthesizing speech")
-    duration = _mock_tts_duration(text)
-    result = _mock_wav_result(f"tts_{job.id}.wav", duration)
-    job.complete(audio=result, phase=f"Done — {duration:.1f}s ({language})")
+def _touch_tts_idle() -> None:
+    """Re-touch the TTS service idle window so a long multi-chunk narration
+    can't have the ~5-min service window expire mid-job (mirrors image_3d)."""
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=config.AUDIO_STUDIO_TTS_FEATURE)
+
+
+def _tts_results_dir(job_id: str) -> Path:
+    """Per-job output dir under the session temp folder (wiped on product exit)."""
+    directory = session.get_store().temp_dir(PRODUCT_ID) / "tts" / job_id
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+_REFERENCE_EXT_BY_MIME = {
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/wave": ".wav",
+    "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
+    "audio/webm": ".webm",
+    "audio/ogg": ".ogg",
+    "audio/mp4": ".m4a",
+    "audio/x-m4a": ".m4a",
+    "audio/flac": ".flac",
+}
+
+
+def _reference_ext(mime: str) -> str:
+    base = (mime or "").split(";", 1)[0].strip().lower()
+    return _REFERENCE_EXT_BY_MIME.get(base, ".bin")
+
+
+def _resolve_speaker(
+    store: session.SessionStore, speaker_id: str, out_dir: Path
+) -> Tuple[Optional[Path], Optional[str], str, bool]:
+    """Map a `GET /voices` speaker id to `(speaker_wav, builtin_speaker, label,
+    cloned)` for `tts.render`. A saved cloned-voice id -> its stored reference
+    clip written into `out_dir` (real XTTS clones from it); "default"/unknown
+    -> the built-in narrator."""
+    sid = (speaker_id or "default").strip() or "default"
+    if sid != "default":
+        for voice in _get_saved_voices(store):
+            if voice["id"] == sid and voice.get("kind") == "cloned":
+                ref_url = voice.get("preview_data_url")
+                if not ref_url:
+                    break
+                data, mime = audio_io.data_url_to_audio_bytes(ref_url)
+                ref_path = out_dir / f"reference{_reference_ext(mime)}"
+                ref_path.write_bytes(data)
+                return ref_path, None, voice.get("name", sid), True
+    # "default" or an unknown/stale id -> the built-in narrator.
+    return None, None, "default", False
+
+
+def _run_tts_job(
+    job: jobs.AudioJob, *, text: str, language: str, engine: str, speaker_id: str
+) -> None:
+    """Background worker: resolve the speaker, run XTTS/Higgs through the
+    engine (which chunks at sentence boundaries and concatenates), and carry
+    the resulting WAV on the job. The engine model was already acquired in the
+    request handler (service policy), so this only renders."""
+    manager = model_manager.get_manager()
+    out_dir = _tts_results_dir(job.id)
+    job.mark_running(phase=f"Synthesizing speech ({language})…")
+    store = session.get_store()
+    speaker_wav, builtin_speaker, label, cloned = _resolve_speaker(store, speaker_id, out_dir)
+
+    def on_progress(fraction: float, phase: str) -> None:
+        job.update(progress=max(0.0, min(1.0, fraction)), phase=phase)
+        _touch_tts_idle()
+
+    try:
+        result = tts_engine.render(
+            engine,
+            text,
+            language,
+            speaker_wav=speaker_wav,
+            builtin_speaker=builtin_speaker,
+            out_path=out_dir / "speech.wav",
+            on_progress=on_progress,
+            speaker_label=label,
+            cloned=cloned,
+        )
+    except tts_engine.TTSError as exc:
+        log.warning("audio_studio tts job %s failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+
+    wav_bytes = result.wav_path.read_bytes()
+    audio = jobs.AudioResult(
+        filename=f"tts_{job.id}.wav",
+        mime="audio/wav",
+        data_url=audio_io.audio_bytes_to_data_url(wav_bytes, "audio/wav"),
+        duration_s=result.duration_s,
+    )
+    job.update_meta(
+        engine=result.engine,
+        backend=result.backend,
+        cloned=result.cloned,
+        speaker_label=result.speaker_label,
+        n_chunks=result.n_chunks,
+        sample_rate=result.sample_rate,
+        est_vram_gb=manager.estimated_vram_gb(),
+        loaded_models=list(manager.status()["loaded_models"]),
+    )
+    voice_note = f"cloned '{result.speaker_label}'" if result.cloned else "default voice"
+    job.complete(
+        audio=audio,
+        phase=(
+            f"Done — {result.duration_s:.1f}s, {result.n_chunks} chunk(s) "
+            f"({language}, {result.engine}, {voice_note})"
+        ),
+    )
+    log.info(
+        "audio_studio tts job %s: complete (%s/%s, %s, %d chunk(s), %.2fs, est VRAM %.2fGB)",
+        job.id, result.engine, result.backend, language, result.n_chunks,
+        result.duration_s, manager.estimated_vram_gb(),
+    )
 
 
 @router.post("/tts", response_model=JobResponse)
 def tts(payload: TTSRequest) -> JobResponse:
+    """Text->Speech via XTTS-v2 (or the optional Higgs pack), all 7 languages,
+    with a built-in or cloned voice. Loads the engine on submit (service
+    policy; the Model Manager swaps any other TTS engine out first so the two
+    never co-reside), then renders in a background job -- long text is chunked
+    at sentence boundaries and concatenated inside the engine."""
     text = payload.text.strip()
     if not text:
         raise HTTPException(status_code=422, detail="text must not be empty")
@@ -372,11 +627,43 @@ def tts(payload: TTSRequest) -> JobResponse:
                 f"{sorted(config.AUDIO_STUDIO_LANGUAGES)}"
             ),
         )
+    engine = (payload.engine or config.AUDIO_STUDIO_TTS_ENGINE_XTTS).strip().lower()
+    if engine not in (
+        config.AUDIO_STUDIO_TTS_ENGINE_XTTS,
+        config.AUDIO_STUDIO_TTS_ENGINE_HIGGS,
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"unknown engine '{engine}' -- must be "
+                f"'{config.AUDIO_STUDIO_TTS_ENGINE_XTTS}' or "
+                f"'{config.AUDIO_STUDIO_TTS_ENGINE_HIGGS}'"
+            ),
+        )
     speaker = (payload.speaker or "default").strip() or "default"
+
+    # Service policy (mirrors image_3d): register the feature, touch the idle
+    # window, and lazy-load the engine through the Model Manager BEFORE the
+    # background job -- so a Higgs-unavailable request 422s and a real load
+    # failure 503s here, before the job starts. The engine swap (XTTS<->Higgs,
+    # never co-resident) happens inside acquire_engine.
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, config.AUDIO_STUDIO_TTS_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=config.AUDIO_STUDIO_TTS_FEATURE)
+    manager = model_manager.get_manager()
+    try:
+        tts_engine.acquire_engine(manager, engine, PRODUCT_ID)
+    except tts_engine.HiggsUnavailableError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except tts_engine.TTSError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
     job = _start_job(
         "tts",
-        {"language": payload.language, "speaker": speaker, "chars": len(text)},
-        runner=lambda j: _run_tts_job(j, text=text, language=payload.language),
+        {"language": payload.language, "speaker": speaker, "engine": engine, "chars": len(text)},
+        runner=lambda j: _run_tts_job(
+            j, text=text, language=payload.language, engine=engine, speaker_id=speaker
+        ),
     )
     return _to_response(job)
 

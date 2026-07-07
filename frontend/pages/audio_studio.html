@@ -131,6 +131,14 @@
                 </select>
               </div>
             </div>
+            <div class="hub-field" id="tts-engine-field" hidden>
+              <label for="tts-engine">Engine</label>
+              <select id="tts-engine" class="hub-select"></select>
+              <p class="studio-note">
+                XTTS-v2 is the default voice. Higgs Audio v2 (richer emotional
+                narration) appears here only when the optional pack is enabled.
+              </p>
+            </div>
             <p class="studio-note">
               Clone your own voice on the <strong>Clone Voice</strong> tab
               &mdash; it shows up here as soon as it's saved.
@@ -287,6 +295,17 @@
             <button type="submit" class="hub-submit" id="clone-submit">Save voice</button>
           </form>
           <p class="hub-error" id="clone-error" role="alert" hidden></p>
+
+          <div class="clone-import">
+            <p class="studio-note">
+              Voices are wiped when you leave. <strong>Export</strong> a saved
+              voice to a file to keep it, then <strong>Import</strong> it here
+              in a later session to reuse it.
+            </p>
+            <input type="file" id="clone-import-input" accept=".json,application/json" hidden />
+            <button type="button" class="hub-secondary" id="clone-import-btn">Import voice file&hellip;</button>
+            <p class="hub-error" id="clone-import-error" role="alert" hidden></p>
+          </div>
         </div>
 
         <div class="studio-results-pane">
