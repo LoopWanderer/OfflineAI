@@ -1,0 +1,222 @@
+# FluxGym setup — Custom-Subject LoRA training (Task 2.7)
+
+How the offline bundle installs and configures **FluxGym**
+(`cocktailpeanut/fluxgym`), how `backend/products/image_studio/subject_train.py`
+drives it headless in its **16GB low-VRAM profile** against the **fp8** base,
+and the documented **alternate path**: train on the dev machine and import the
+LoRA.
+
+> Reference: `01_PROJECT_DESIGN.md` §4.2 "Custom Subject" + §4.2b row
+> "Custom Subject — training" (Flux.1-dev **fp8 required — GGUF cannot
+> train**); `02_DEVELOPMENT_PLAN.md` research note "LoRA training" + risk row
+> "Flux LoRA training (GGUF can't train)". Everything here is blind-authored
+> per `dev_phases/01_SANDBOX_WORKFLOW.md` §5 and reconciled in Phase 8
+> (ledger rows DV-103…DV-110).
+
+---
+
+## 1. What FluxGym is (and how we drive it)
+
+FluxGym is a thin Gradio UI over **kohya-ss/sd-scripts** (the `sd3` branch's
+`flux_train_network.py`) with proven 12/16/20GB VRAM profiles. The UI's only
+real output is a generated `train.bat`/`train.sh` that runs
+`accelerate launch sd-scripts/flux_train_network.py <flags>`.
+
+**We never start the Gradio UI in production.** `subject_train.py` generates
+the same invocation the UI would generate for the **16GB profile** and runs it
+directly as a subprocess (FluxGym's own venv), parsing kohya's stdout
+(`epoch N/M`, `steps: …| cur/total [.., avr_loss=X]`) into the pollable job.
+The exact command used for any run is written to
+`training_runs/<job-id>/train_command.txt` for debugging/manual re-runs.
+
+## 2. Offline bundle install (production machine, Windows)
+
+All paths are the defaults from `backend/config.py` §15f — every one is
+env-overridable (`OFFLINE_AI_FLUXGYM_*`) so nothing below requires a code
+edit.
+
+### 2.1 Get the two checkouts (on the dev machine, with internet)
+
+```bat
+cd engines
+git clone https://github.com/cocktailpeanut/fluxgym
+cd fluxgym
+git clone -b sd3 https://github.com/kohya-ss/sd-scripts
+```
+
+Pin both (record the exact commits in the bundle manifest) — FluxGym's
+README pairs its requirements with the sd-scripts `sd3` branch.
+
+### 2.2 Build FluxGym's own venv (dev machine, then ship the wheelhouse)
+
+FluxGym pins its own torch/transformers — do NOT reuse the app's `env/`.
+Following the offline "venv + wheelhouse" pattern (`01_PROJECT_DESIGN.md`):
+
+```bat
+cd engines\fluxgym
+python -m venv env
+env\Scripts\pip download -r sd-scripts\requirements.txt -d ..\..\wheelhouse\fluxgym
+env\Scripts\pip download -r requirements.txt -d ..\..\wheelhouse\fluxgym
+:: torch with CUDA (FluxGym README: torch 2.4/cu121 class builds)
+env\Scripts\pip download torch torchvision --index-url https://download.pytorch.org/whl/cu121 -d ..\..\wheelhouse\fluxgym
+```
+
+On the production machine (no internet):
+
+```bat
+cd engines\fluxgym
+python -m venv env
+env\Scripts\pip install --no-index --find-links ..\..\wheelhouse\fluxgym -r sd-scripts\requirements.txt
+env\Scripts\pip install --no-index --find-links ..\..\wheelhouse\fluxgym -r requirements.txt
+env\Scripts\pip install --no-index --find-links ..\..\wheelhouse\fluxgym torch torchvision
+```
+
+> The Gradio-serving deps in `requirements.txt` are unused headless but keep
+> the install identical to a stock FluxGym, which is what its profiles were
+> tuned on. `HF_HUB_OFFLINE=1` is already set app-wide (`backend/config.py`);
+> kohya loads everything from the four local files below, so nothing phones
+> home.
+
+### 2.3 Model files (reference the bundle's copies — don't duplicate 11GB)
+
+kohya needs four files. FluxGym's stock layout:
+
+| File | FluxGym default path | Config override |
+|---|---|---|
+| Flux.1-dev **fp8** base (~11GB, GATED) | `engines/fluxgym/models/unet/flux1-dev-fp8.safetensors` | `OFFLINE_AI_FLUXGYM_BASE_MODEL` |
+| CLIP-L text encoder | `engines/fluxgym/models/clip/clip_l.safetensors` | `OFFLINE_AI_FLUXGYM_CLIP_L` |
+| T5-XXL fp16 text encoder (~9.8GB, loads to RAM for the one-off caching pass) | `engines/fluxgym/models/clip/t5xxl_fp16.safetensors` | `OFFLINE_AI_FLUXGYM_T5XXL` |
+| Flux VAE | `engines/fluxgym/models/vae/ae.safetensors` | `OFFLINE_AI_FLUXGYM_VAE` |
+
+The ComfyUI bundle already ships `flux1-dev-fp8.safetensors`, `clip_l`,
+`t5xxl_fp16`, and `ae` (see `config.COMFY_AUX_MODEL_FILES`). **Don't copy
+them** — either set the four env vars to the ComfyUI paths, or NTFS-hardlink:
+
+```bat
+mklink /H engines\fluxgym\models\unet\flux1-dev-fp8.safetensors engines\comfyui\ComfyUI\models\unet\flux1-dev-fp8.safetensors
+```
+
+(Repeat for clip_l / t5xxl_fp16 / ae. Hardlinks need same-volume; otherwise
+use the env vars.)
+
+### 2.4 Smoke test (Phase 8)
+
+```bat
+engines\fluxgym\env\Scripts\python -m accelerate.commands.launch --help
+engines\fluxgym\env\Scripts\python engines\fluxgym\sd-scripts\flux_train_network.py --help
+```
+
+Then flip `COMPONENT_MODE["fluxgym"]` to `"real"` (or
+`OFFLINE_AI_EXECUTION_MODE=real`) and run the DV-104 small-epoch end-to-end
+check from the ledger.
+
+## 3. The 16GB low-VRAM profile (what we generate, and why)
+
+`subject_train.build_train_command()` emits FluxGym's 16G profile:
+
+```
+<fluxgym-python> -m accelerate.commands.launch --mixed_precision bf16 --num_cpu_threads_per_process 1
+  sd-scripts/flux_train_network.py
+  --pretrained_model_name_or_path <fp8 base> --clip_l <clip_l> --t5xxl <t5xxl> --ae <vae>
+  --fp8_base                             # load the transformer in fp8 — the 16GB enabler
+  --optimizer_type adafactor --optimizer_args relative_step=False scale_parameter=False warmup_init=False
+  --lr_scheduler constant_with_warmup --max_grad_norm 0.0
+  --gradient_checkpointing --mixed_precision bf16 --save_precision bf16 --sdpa
+  --cache_latents_to_disk --cache_text_encoder_outputs --cache_text_encoder_outputs_to_disk
+                                         # T5 runs ONCE up front then leaves VRAM ("T5 offloaded")
+  --network_module networks.lora_flux --network_dim <preset> --learning_rate <preset>
+  --max_train_epochs <preset> --save_every_n_epochs <epochs — final only by default>
+  --dataset_config <run>/dataset.toml --output_dir <run>/outputs --output_name <lora-id>
+  --timestep_sampling shift --discrete_flow_shift 3.1582 --model_prediction_type raw --guidance_scale 1.0
+  --seed 42 --loss_type l2 --save_model_as safetensors
+  --persistent_data_loader_workers --max_data_loader_n_workers 2
+```
+
+**If 16GB still OOMs on the real card** (DV-105), drop to FluxGym's 12G
+profile by adding two flags to `build_train_command()`:
+`--split_mode --network_args train_blocks=single` (slower, same output
+format). That is the documented Phase-8 fallback.
+
+### Person vs Object presets (`config.IMAGE_STUDIO_TRAIN_PRESETS`)
+
+Sized for **10–30 images** at batch 1, resolution 512 (FluxGym's default
+training resolution — Flux LoRAs trained at 512 generalize to 1024 inference,
+at roughly half the VRAM/time of 1024):
+
+| | rank (`network_dim`) | lr | epochs | repeats | total steps @ 10–30 imgs |
+|---|---|---|---|---|---|
+| **Person** | 16 | 8e-4 | 16 | 10 | 1600–4800 |
+| **Object** | 8 | 8e-4 | 12 | 8 | 960–2880 |
+
+Rationale: facial identity needs more LoRA capacity than FluxGym's dim-4
+default (community consensus for Flux faces is 16–32; 16 keeps the file
+~150MB and a 20-image set finishes overnight at the profile's ~2–4s/it).
+Objects carry less fine detail — rank 8 halves the file and resists
+overfitting, and fewer epochs×repeats avoids "burning" the concept. lr 8e-4
+is FluxGym's proven adafactor default for both. Override any of it without a
+code edit: `OFFLINE_AI_IMAGE_STUDIO_TRAIN_PRESETS='{"person": {...}}'`.
+
+### Captions
+
+The VLM (Qwen2.5-VL — the design's one brain; FluxGym itself would use
+Florence-2) writes one line per image, **trigger token first**; the user
+reviews/edits every caption in the UI before training (mandatory).
+`dataset.toml` sets `shuffle_caption = false` + `keep_tokens = 1` so the
+trigger always survives as the first token, and `class_tokens = <trigger>` as
+the fallback.
+
+## 4. Training on the dev machine instead (the alternate path)
+
+The design doc's own advice for slow runs: train where the fast GPU is, then
+import the file.
+
+1. On the dev machine, install FluxGym normally (`git clone` + its README
+   install, or Pinokio) and start its UI: `python app.py`.
+2. Recreate the subject there: trigger word = whatever the app generated (or
+   pick your own rare token), upload the same 10–30 photos, caption (its
+   Florence-2 button or by hand), pick the matching preset values from the
+   table above (16G profile).
+3. Train; take `outputs/<name>.safetensors`.
+4. **Import**: copy the file into the shared store
+   `backend/products/image_studio/loras/<lora-id>.safetensors` on the
+   production machine (any `[A-Za-z0-9._-]` stem). Optionally add
+   `<lora-id>.json` beside it:
+
+   ```json
+   {"label": "Marco", "trigger_word": "marco_ab12", "kind": "person"}
+   ```
+
+   It immediately appears in `GET /api/image_studio/subject/loras`, the Infer
+   picker (Task 2.8, which pre-fills the trigger from the sidecar), and the
+   download endpoint. No restart needed — the store is scanned per request.
+
+## 5. ComfyUI inference against the store (referenced, not duplicated)
+
+Task 2.8 generates with these LoRAs through ComfyUI. Point ComfyUI at the
+store once, in `engines/comfyui/ComfyUI/extra_model_paths.yaml`:
+
+```yaml
+offline_ai:
+  loras: ../../../backend/products/image_studio/loras
+```
+
+(Relative to ComfyUI's base dir; an absolute path also works.) After that a
+`LoraLoaderModelOnly` node resolves `<lora-id>.safetensors` directly from the
+shared store.
+
+## 6. Operational notes
+
+- **Exclusive GPU**: while a run is live, the Model Manager refuses every
+  other product's load (`ExclusiveGpuLockError` → HTTP 503 "training in
+  progress"). Cancel (the pane button / `POST
+  /api/image_studio/subject/train/cancel`) or the dashboard's **Release
+  VRAM** aborts the subprocess and frees the lock.
+- **Leaving the page does NOT stop training.** The run + its job live outside
+  the session; reopening Image Studio re-attaches via
+  `GET /api/image_studio/subject/train/status`.
+- **Privacy**: the run's dataset folder (the uploaded photos + captions) is
+  deleted the moment the run ends; `training_runs/<job-id>/` keeps only
+  `dataset.toml`, `train_command.txt`, and `train.log` for debugging.
+- **Artifacts per run**: `training_runs/<job-id>/{dataset.toml,
+  train_command.txt, train.log, outputs/}` — attach `train.log` to any
+  Phase-8 bug report.

@@ -98,8 +98,17 @@
     tryonMask(payload) {
       return postJSON("/api/image_studio/tryon/mask", payload);
     },
+    subjectCaption(payload) {
+      return postJSON("/api/image_studio/subject/caption", payload);
+    },
     subjectTrain(payload) {
       return postJSON("/api/image_studio/subject/train", payload);
+    },
+    subjectTrainStatus() {
+      return requestJSON("/api/image_studio/subject/train/status");
+    },
+    subjectTrainCancel(payload) {
+      return postJSON("/api/image_studio/subject/train/cancel", payload || {});
     },
     subjectInfer(payload) {
       return postJSON("/api/image_studio/subject/infer", payload);
@@ -441,7 +450,9 @@
   const POLL_INTERVAL_MS = 400;
   const activePolls = {}; // key -> {jobId, timer}
 
-  function pollJob(key, jobId, ids, onDone, onError) {
+  // `onUpdate(job)` (optional) fires on every poll tick with the live job --
+  // the trainer pane uses it to render epoch/step/loss stats + the loss curve.
+  function pollJob(key, jobId, ids, onDone, onError, onUpdate) {
     const previous = activePolls[key];
     if (previous && previous.timer) {
       clearTimeout(previous.timer);
@@ -481,6 +492,9 @@
           }
           if (fillEl) {
             fillEl.style.width = Math.round((job.progress || 0) * 100) + "%";
+          }
+          if (onUpdate) {
+            onUpdate(job);
           }
           if (job.status === "complete") {
             finish(() => onDone(job));
@@ -1179,64 +1193,230 @@
     }
     const kindPills = document.getElementById("subject-kind-pills");
 
-    // -- train ---------------------------------------------------------------
+    // -- train: upload -> auto-caption -> REVIEW (mandatory) -> train ---------
 
     const trainForm = document.getElementById("subject-train-form");
     const trainSubmit = document.getElementById("subject-train-submit");
     const trainError = document.getElementById("subject-train-error");
     const trainSummary = document.getElementById("subject-train-summary");
+    const captionSubmit = document.getElementById("subject-caption-submit");
+    const captionReview = document.getElementById("subject-caption-review");
+    const captionTable = document.getElementById("subject-caption-table");
+    const triggerInput = document.getElementById("subject-trigger");
+    const statsEl = document.getElementById("subject-train-stats");
+    const lossSvg = document.getElementById("subject-loss-curve");
+    const lossLine = document.getElementById("subject-loss-polyline");
+    const cancelBtn = document.getElementById("subject-train-cancel");
+    const downloadLink = document.getElementById("subject-lora-download");
 
-    trainForm.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      trainError.hidden = true;
+    // The images the current caption set belongs to. Training sends THESE
+    // (not the live upload slot) so captions and images can never drift apart.
+    let captionedImages = [];
+
+    function showTrainError(message) {
+      trainError.textContent = message || "";
+      trainError.hidden = !message;
+    }
+
+    function renderCaptionTable(images, captions) {
+      captionTable.innerHTML = "";
+      images.forEach((dataUrl, index) => {
+        const row = document.createElement("div");
+        row.className = "studio-caption-row";
+        const img = document.createElement("img");
+        img.src = dataUrl;
+        img.alt = `Training image ${index + 1}`;
+        const textarea = document.createElement("textarea");
+        textarea.value = captions[index] || "";
+        textarea.dataset.captionIndex = String(index);
+        row.appendChild(img);
+        row.appendChild(textarea);
+        captionTable.appendChild(row);
+      });
+      captionReview.hidden = false;
+      trainSubmit.disabled = false;
+    }
+
+    function reviewedCaptions() {
+      return Array.from(captionTable.querySelectorAll("textarea")).map((el) => el.value.trim());
+    }
+
+    // Live epoch/step/loss stats + the loss curve, redrawn on every poll tick.
+    function renderTrainMeta(job) {
+      const meta = job.meta || {};
+      const bits = [];
+      if (meta.epoch) {
+        bits.push(`epoch ${meta.epoch}/${meta.epochs}`);
+      }
+      if (meta.step) {
+        bits.push(`step ${meta.step}/${meta.total_steps}`);
+      }
+      if (typeof meta.loss === "number") {
+        bits.push(`loss ${meta.loss.toFixed(3)}`);
+      }
+      if (meta.preset) {
+        bits.push(`rank ${meta.preset.network_dim}, lr ${meta.preset.learning_rate}`);
+      }
+      statsEl.textContent = bits.join(" — ");
+      const history = meta.loss_history || [];
+      if (history.length > 1) {
+        const steps = history.map((p) => p[0]);
+        const losses = history.map((p) => p[1]);
+        const minStep = Math.min.apply(null, steps);
+        const maxStep = Math.max.apply(null, steps);
+        const minLoss = Math.min.apply(null, losses);
+        const maxLoss = Math.max.apply(null, losses);
+        const spanStep = maxStep - minStep || 1;
+        const spanLoss = maxLoss - minLoss || 1;
+        const points = history
+          .map((p) => {
+            const x = ((p[0] - minStep) / spanStep) * 316 + 2;
+            const y = 92 - ((p[1] - minLoss) / spanLoss) * 88;
+            return `${x.toFixed(1)},${y.toFixed(1)}`;
+          })
+          .join(" ");
+        lossLine.setAttribute("points", points);
+        lossSvg.hidden = false;
+      }
+    }
+
+    function attachTrainPoll(jobId) {
+      cancelBtn.hidden = false;
+      pollJob(
+        "subject-train",
+        jobId,
+        {
+          progressId: "subject-train-progress",
+          phaseId: "subject-train-phase",
+          fillId: "subject-train-progress-fill",
+        },
+        (finished) => {
+          trainSummary.hidden = false;
+          trainSummary.textContent =
+            `${finished.meta.name || ""} (${finished.meta.trigger_word || ""}) — ${finished.phase}`;
+          if (finished.meta.download_url) {
+            downloadLink.href = finished.meta.download_url;
+            downloadLink.textContent =
+              `Download LoRA (${finished.meta.lora_filename || finished.meta.lora_id + ".safetensors"})`;
+            downloadLink.hidden = false;
+          }
+          trainSubmit.disabled = false;
+        },
+        (message) => {
+          showTrainError(message);
+          trainSubmit.disabled = false;
+        },
+        renderTrainMeta
+      );
+    }
+
+    // Step 1: auto-caption. The trigger word is minted server-side (unique +
+    // rare) unless the user typed their own; the captions come back for the
+    // MANDATORY review table -- the train button stays disabled until then.
+    captionSubmit.addEventListener("click", async () => {
+      showTrainError(null);
       const name = document.getElementById("subject-name").value.trim();
-      const trigger = document.getElementById("subject-trigger").value.trim();
       const images = slotImages("subject-train-images");
-      if (!name || !trigger) {
-        trainError.textContent = "Name and trigger word are required.";
-        trainError.hidden = false;
+      if (!name) {
+        showTrainError("Name is required before captioning.");
         return;
       }
       if (images.length < 3) {
-        trainError.textContent = `Upload at least 3 training images (10-30 recommended) -- got ${images.length}.`;
-        trainError.hidden = false;
+        showTrainError(`Upload at least 3 training images (10-30 recommended) -- got ${images.length}.`);
+        return;
+      }
+      captionSubmit.disabled = true;
+      trainSubmit.disabled = true;
+      captionReview.hidden = true;
+      try {
+        const job = await imageStudioApi.subjectCaption({
+          kind: kindPills.dataset.value,
+          name: name,
+          images: images,
+          trigger_word: triggerInput.value.trim() || null,
+        });
+        pollJob(
+          "subject-caption",
+          job.id,
+          {
+            progressId: "subject-caption-progress",
+            phaseId: "subject-caption-phase",
+            fillId: "subject-caption-progress-fill",
+          },
+          (finished) => {
+            captionedImages = images.slice();
+            triggerInput.value = finished.meta.trigger_word || "";
+            renderCaptionTable(captionedImages, finished.meta.captions || []);
+            captionSubmit.disabled = false;
+          },
+          (message) => {
+            showTrainError(message);
+            captionSubmit.disabled = false;
+          }
+        );
+      } catch (err) {
+        showTrainError(err.message);
+        captionSubmit.disabled = false;
+      }
+    });
+
+    // Step 3: train, with the reviewed captions.
+    trainForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      showTrainError(null);
+      const name = document.getElementById("subject-name").value.trim();
+      const trigger = triggerInput.value.trim();
+      const captions = reviewedCaptions();
+      if (!name || !trigger) {
+        showTrainError("Name and trigger word are required (caption first -- the trigger is generated there).");
+        return;
+      }
+      if (!captionedImages.length || captions.length !== captionedImages.length) {
+        showTrainError("Auto-caption the images and review the captions before training.");
         return;
       }
       trainSubmit.disabled = true;
       trainSummary.hidden = true;
+      downloadLink.hidden = true;
       try {
         const job = await imageStudioApi.subjectTrain({
           kind: kindPills.dataset.value,
           name: name,
           trigger_word: trigger,
-          images: images,
+          images: captionedImages,
+          captions: captions,
         });
-        pollJob(
-          "subject-train",
-          job.id,
-          {
-            progressId: "subject-train-progress",
-            phaseId: "subject-train-phase",
-            fillId: "subject-train-progress-fill",
-          },
-          (finished) => {
-            trainSummary.hidden = false;
-            trainSummary.textContent =
-              `${finished.meta.name || name} (${finished.meta.trigger_word || trigger}) — ${finished.phase}`;
-            trainSubmit.disabled = false;
-          },
-          (message) => {
-            trainError.textContent = message;
-            trainError.hidden = false;
-            trainSubmit.disabled = false;
-          }
-        );
+        attachTrainPoll(job.id);
       } catch (err) {
-        trainError.textContent = err.message;
-        trainError.hidden = false;
+        showTrainError(err.message);
         trainSubmit.disabled = false;
       }
     });
+
+    cancelBtn.addEventListener("click", async () => {
+      cancelBtn.disabled = true;
+      try {
+        await imageStudioApi.subjectTrainCancel({});
+      } catch (err) {
+        showTrainError(err.message);
+      } finally {
+        cancelBtn.disabled = false;
+      }
+    });
+
+    // Re-attach to an overnight run: the run survives leaving the page (only
+    // Cancel / Release VRAM abort it), so on load ask the backend whether one
+    // is live and resume its progress + loss curve if so.
+    imageStudioApi
+      .subjectTrainStatus()
+      .then((status) => {
+        if (status.active && status.job) {
+          document.getElementById("subject-name").value = status.job.meta.name || "";
+          triggerInput.value = status.job.meta.trigger_word || "";
+          attachTrainPoll(status.job.id);
+        }
+      })
+      .catch((err) => console.error("image_studio: train status check failed", err));
 
     // -- infer -----------------------------------------------------------------
 

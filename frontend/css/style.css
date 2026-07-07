@@ -1792,6 +1792,106 @@ a {
   display: none;
 }
 
+/* Custom Subject trainer (Task 2.7) -- caption review table, the "hours --
+   run it overnight" notice, live epoch/step/loss stats, the loss curve, and
+   the cancel/download actions. */
+.studio-caption-table {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 10px 0 4px;
+  max-height: 380px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.studio-caption-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px;
+}
+
+.studio-caption-row img {
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.studio-caption-row textarea {
+  flex: 1;
+  min-height: 58px;
+  resize: vertical;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.8rem;
+  padding: 6px 8px;
+}
+
+.studio-caption-row textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.studio-train-notice {
+  padding: 10px 12px;
+  background: rgba(255, 184, 76, 0.08);
+  border: 1px solid rgba(255, 184, 76, 0.55);
+  border-radius: var(--radius);
+  color: var(--text);
+  line-height: 1.45;
+}
+
+.studio-train-stats {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-top: 8px;
+}
+
+.studio-loss-curve {
+  display: block;
+  width: 100%;
+  height: 96px;
+  margin-top: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.studio-loss-curve[hidden] {
+  display: none;
+}
+
+.studio-loss-curve polyline {
+  stroke: var(--accent);
+}
+
+.studio-cancel-btn {
+  margin-top: 12px;
+  background: transparent;
+  border: 1px solid #d05b5b;
+  color: #d05b5b;
+}
+
+.studio-download-btn {
+  display: inline-block;
+  margin-top: 12px;
+  text-decoration: none;
+  text-align: center;
+}
+
+.studio-download-btn[hidden] {
+  display: none;
+}
+
 /* Lightbox -- click any result thumbnail to zoom; one overlay for the whole
    page. */
 .studio-lightbox {

@@ -86,6 +86,13 @@ class BackendStopTimeout(RuntimeError):
     exit within the timeout. The Model Manager reacts by hard-killing."""
 
 
+class ExclusiveGpuLockError(RuntimeError):
+    """Another product tried to load models while an exclusive acquisition
+    (Task 2.7: LoRA training needs the whole GPU) holds them all. Raised by
+    `acquire()`; `backend/main.py` maps it to a readable 503 so every
+    product's submit surfaces "training in progress" instead of a 500."""
+
+
 # ---------------------------------------------------------------------------
 # Serving-backend protocols (real implementations land in later tasks)
 # ---------------------------------------------------------------------------
@@ -281,6 +288,12 @@ class ModelManager:
         self._lock = threading.RLock()
         self._active_product: Optional[str] = None
         self._loaded: Dict[str, ManagedModel] = {}  # insertion order = load order
+        # The exclusive-GPU holder (Task 2.7 LoRA training). While set, only
+        # this product may acquire; everyone else gets ExclusiveGpuLockError.
+        # Cleared whenever the holder's models are unloaded (product switch-out
+        # is impossible -- that IS the point -- so in practice: unload_product
+        # by the holder, or release_all).
+        self._exclusive_product: Optional[str] = None
 
     # -- registry -----------------------------------------------------------
 
@@ -309,16 +322,32 @@ class ModelManager:
 
     # -- the three public operations ----------------------------------------
 
-    def acquire(self, product_id: str, model_keys: Iterable[str]) -> dict:
+    def acquire(
+        self, product_id: str, model_keys: Iterable[str], *, exclusive: bool = False
+    ) -> dict:
         """Make `model_keys` resident for `product_id`.
 
         One-product-at-a-time: if a *different* product currently holds
         models, they are ALL unloaded first. Idempotent: keys already
         loaded are skipped; asking again for the same set is free.
         Returns the post-acquire `status()` dict.
+
+        `exclusive=True` (Task 2.7 LoRA training -- "NOTHING else can load
+        during training; it needs the whole GPU"): after loading, the manager
+        refuses every OTHER product's acquire with `ExclusiveGpuLockError`
+        until the holder's models are unloaded (`unload_product(holder)` or
+        `release_all()` -- the panic button still works, and its unloader
+        hook is what aborts the training subprocess).
         """
         keys = list(dict.fromkeys(model_keys))  # dedupe, keep caller's order
         with self._lock:
+            if self._exclusive_product is not None and product_id != self._exclusive_product:
+                raise ExclusiveGpuLockError(
+                    f"'{self._exclusive_product}' holds the GPU exclusively "
+                    f"(LoRA training in progress -- it needs the whole 16GB "
+                    f"card). '{product_id}' cannot load models until training "
+                    f"finishes or is cancelled."
+                )
             unknown = [k for k in keys if k not in self.registry]
             if unknown:
                 raise UnknownModelKeyError(
@@ -341,7 +370,18 @@ class ModelManager:
                              "(idempotent acquire)", key, product_id)
                     continue
                 self._load_locked(key)
+            if exclusive:
+                self._exclusive_product = product_id
+                log.info(
+                    "exclusive GPU lock taken by '%s' -- no other product can "
+                    "load models until it releases", product_id,
+                )
             return self._status_locked()
+
+    def exclusive_product(self) -> Optional[str]:
+        """The product currently holding the exclusive GPU lock (or None)."""
+        with self._lock:
+            return self._exclusive_product
 
     def unload_product(self, product_id: str) -> bool:
         """Unload `product_id`'s models — but only if it is the product
@@ -488,6 +528,9 @@ class ModelManager:
 
         self._loaded.clear()
         self._active_product = None
+        if self._exclusive_product is not None:
+            log.info("exclusive GPU lock released (was '%s')", self._exclusive_product)
+            self._exclusive_product = None
 
     def _unload_inprocess(self, entry: ManagedModel) -> None:
         if entry.unloader is not None:

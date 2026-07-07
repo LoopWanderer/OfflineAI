@@ -15,6 +15,7 @@ import pytest
 from backend import config
 from backend.model_manager import (
     GRACEFUL_STOP_TIMEOUT_S,
+    ExclusiveGpuLockError,
     ModelManager,
     SERVING_COMFYUI,
     SERVING_INPROCESS,
@@ -204,6 +205,71 @@ def test_acquire_unknown_model_key_raises_and_loads_nothing(harness):
         manager.acquire("product_a", ["brain", "nonsense"])
     assert events == []
     assert manager.status()["loaded_models"] == []
+
+
+# ---------------------------------------------------------------------------
+# The exclusive-GPU lock (Task 2.7 -- LoRA training needs the whole card)
+# ---------------------------------------------------------------------------
+
+
+def test_exclusive_acquire_blocks_every_other_product(harness):
+    manager, _events, _llama, _comfy = harness
+    manager.acquire("trainer", ["image"], exclusive=True)
+    assert manager.exclusive_product() == "trainer"
+    with pytest.raises(ExclusiveGpuLockError):
+        manager.acquire(*PRODUCT_A)
+    # The refused product loaded NOTHING and did not steal active_product.
+    assert manager.status()["active_product"] == "trainer"
+    assert manager.status()["loaded_models"] == ["image"]
+
+
+def test_exclusive_holder_may_keep_acquiring(harness):
+    manager, _events, _llama, _comfy = harness
+    manager.acquire("trainer", ["image"], exclusive=True)
+    status = manager.acquire("trainer", ["pose"])  # same product: allowed
+    assert status["loaded_models"] == ["image", "pose"]
+    assert manager.exclusive_product() == "trainer"
+
+
+def test_exclusive_acquire_switches_out_the_previous_product_first(harness):
+    """Taking the lock rides the normal one-product-at-a-time path: whatever
+    was resident (e.g. the VLM from the captioning step) unloads FIRST."""
+    manager, events, _llama, _comfy = harness
+    manager.acquire(*PRODUCT_A)
+    events.clear()
+    manager.acquire("trainer", ["image"], exclusive=True)
+    unloads = [e for e in events if e[0] == "unload"]
+    loads = [e for e in events if e[0] == "load"]
+    assert ("unload", "brain") in unloads and ("unload", "voice") in unloads
+    assert loads == [("load", "image")]
+    assert manager.exclusive_product() == "trainer"
+
+
+def test_unload_product_by_the_holder_releases_the_lock(harness):
+    manager, _events, _llama, _comfy = harness
+    manager.acquire("trainer", ["image"], exclusive=True)
+    assert manager.unload_product("trainer") is True
+    assert manager.exclusive_product() is None
+    manager.acquire(*PRODUCT_A)  # no longer refused
+    assert manager.status()["active_product"] == "product_a"
+
+
+def test_unload_of_a_non_holder_leaves_the_lock_alone(harness):
+    manager, _events, _llama, _comfy = harness
+    manager.acquire("trainer", ["image"], exclusive=True)
+    assert manager.unload_product("product_a") is False
+    assert manager.exclusive_product() == "trainer"
+
+
+def test_release_all_breaks_the_exclusive_lock(harness):
+    """The panic button is never refused: it frees everything AND clears the
+    lock (its in-process unloader hook is what aborts the trainer)."""
+    manager, _events, _llama, _comfy = harness
+    manager.acquire("trainer", ["pose"], exclusive=True)
+    manager.release_all()
+    assert manager.exclusive_product() is None
+    manager.acquire(*PRODUCT_A)
+    assert manager.status()["active_product"] == "product_a"
 
 
 # ---------------------------------------------------------------------------

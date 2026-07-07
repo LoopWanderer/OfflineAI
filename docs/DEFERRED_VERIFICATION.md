@@ -112,6 +112,14 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-100 | 2.6 | **Peak VRAM < 16GB throughout** (the risk register's reason to prefer CatVTON over IDM-VTON on 16GB): the ~11GB FLUX.1-Fill-dev base + the small CatVTON LoRA (+ briefly the SCHP/DensePose mask models); NOT ~40GB of full IDM-VTON weights | Watch `nvidia-smi -l 1` (or the dashboard bar) while running `python scripts\test_tryon.py all` — note the mask-prep peak and the Fill-inpaint peak | Peak VRAM < 16GB for every case, matching the service's logged `est_vram_gb` (~11GB); only `image_inpaint` + the LoRA resident during the inpaint; the mask/densepose models are small and free before or coexist under 16GB; the `/tryon/mask` preview loads NO Fill base | ⬜ pending |
 | DV-101 | 2.6 | The blind-authored `tryon.json` + `tryon_mask.json` nodes load + run on the real ComfyUI build (reconciliation, §5): the concat (`ImageConcanate`, KJNodes), the combined-mask chain (`SolidMask` / `MaskComposite` / `ImageCrop`, core), `LoraLoaderModelOnly` (`catvton-flux-lora.safetensors`), `InpaintModelConditioning`, and the CatVTON automasker (`CatVTONAutoMasker` + its `cloth_type` widget + the SCHP/DensePose filenames `exp-schp-201908301523-atr.pth`, `densepose_rcnn_R_50_FPN_s1x.pkl`). The sandbox only validates the JSON parses + filenames resolve | In real mode run a try-on + a mask preview once and read `comfyui.log` + each recipe's node validation; where a node class / widget / filename differs from the blind-authored JSON, rename it in the recipe (and any filename in `config.COMFY_AUX_MODEL_FILES` / `comfy_driver._LOADER_FILENAME_FIELDS`) and re-run. The real CatVTON-Flux ComfyUI graph may fold the concat/crop/mask into a dedicated node pair — reconcile against it | Every try-on recipe node resolves against the installed CatVTON-Flux + KJNodes + core nodes (no "unknown node type" / missing-widget); the reconciled node/widget/filenames are committed back into `workflows/{tryon,tryon_mask}.json` | ⬜ pending |
 | DV-102 | 2.6 | The **clothes-designer flow** works end to end on the GPU: the "design a garment" sub-pane generates a garment via the Generate **T2I** recipe (`POST /generate`), then feeds it into try-on in one click; switching from the designer (fp8 base) to try-on (Fill base) swaps the base cleanly (one-product-at-a-time, no stacking) | In real mode: `python scripts\test_tryon.py designer` (or the UI: open "Design a garment", enter a prompt, Design, then "Use for try-on", add a person, submit) while watching `nvidia-smi` | A garment is generated (fp8 T2I) and then worn on the person (Fill + CatVTON LoRA); the meter shows `image_primary` unload before `image_inpaint` loads (never both), peak < 16GB | ⬜ pending |
+| DV-103 | 2.7 | FluxGym installs offline per `docs/FLUXGYM_SETUP.md`: the fluxgym + sd-scripts (sd3 branch) checkouts under `engines/fluxgym/`, its own venv built from the wheelhouse (no internet), and the four model files (fp8 base / clip_l / t5xxl_fp16 / ae) resolved — ideally hardlinked/env-pointed at the ComfyUI bundle's copies, not duplicated | On the production machine (network disconnected): follow `docs/FLUXGYM_SETUP.md` §2, then run its §2.4 smoke test (`engines\fluxgym\env\Scripts\python -m accelerate.commands.launch --help` and `... flux_train_network.py --help`) | Both `--help` invocations print usage with no import errors and no network attempt; `subject_train._loader`'s real-mode preflight (acquiring `lora_train` with `COMPONENT_MODE["fluxgym"]="real"`) reports nothing missing | ⬜ pending |
+| DV-104 | 2.7 | **Done-when headline:** an end-to-end training run on the GPU machine (small epoch count) produces a `.safetensors` whose trigger token generates the subject via Task 2.8 inference | Real mode, in the UI: Person preset, 10–15 photos, auto-caption → review → train, with `OFFLINE_AI_IMAGE_STUDIO_TRAIN_PRESETS='{"person": {"network_dim": 16, "learning_rate": "8e-4", "max_train_epochs": 2, "num_repeats": 5, "resolution": 512}}'` for a short test run; when it completes, open Infer (Task 2.8), pick the LoRA, prompt with the trigger token | The run completes; the LoRA lands in `backend/products/image_studio/loras/` with its sidecar; download works; a T2I prompt containing the trigger token clearly renders the trained subject (likeness improves further with the full 16-epoch preset) | ⬜ pending |
+| DV-105 | 2.7 | **Peak VRAM stays within the 16GB budget for the whole run** — the fp8 base + adafactor + `--fp8_base` + gradient checkpointing 16G profile, with the T5 pass only at the start (text-encoder outputs cached to disk) | Watch `nvidia-smi -l 5` across a real run's phases (caching latents → caching text encoder → stepping); paste min/max | No CUDA OOM; peak < 16GB during stepping; the T5 caching phase happens once up front and VRAM drops before stepping begins. If it OOMs: apply the documented 12G fallback (`--split_mode --network_args train_blocks=single`, `docs/FLUXGYM_SETUP.md` §3) and re-run | ⬜ pending |
+| DV-106 | 2.7 | **Exclusive-GPU lock verified on hardware:** while training runs, EVERY other product's model load is refused with a readable 503, and release paths behave (Cancel / Release VRAM abort the subprocess; completion frees the lock) | During a live real run: submit a Text Hub chat and an Image Studio Generate (both should 503 "training in progress"); then click Release VRAM and check `nvidia-smi` + the job status | Both submits return 503 naming the training lock (no 500, no model load, no OOM); Release VRAM kills the trainer process within ~10s, the job shows `cancelled`, VRAM returns to baseline, and a subsequent chat loads the VLM normally | ⬜ pending |
+| DV-107 | 2.7 | The blind-authored kohya invocation + stdout parsing reconcile against the REAL pinned FluxGym/sd-scripts: every flag in `subject_train.build_train_command()` is accepted, and the `steps:`/`epoch`/`avr_loss` regexes match the real tqdm output so the UI progress bar + loss curve advance | Start a real run; read `training_runs/<job-id>/train_command.txt` + `train.log`, and watch the trainer pane | The trainer starts without an unrecognized-argument error; the pane's progress %, epoch/step counters, and loss curve visibly track `train.log`; any renamed flag/output format is fixed in `build_train_command()` / `parse_progress_line()` and committed back | ⬜ pending |
+| DV-108 | 2.7 | VLM auto-captioning quality on real photos: captions are accurate one-liners (trigger token first), the memory guard downscales each photo and keeps captioning ≤ the VLM budget | Real mode: upload 10+ real photos, click Auto-caption; watch the VRAM meter and read the caption table | Captions describe pose/clothing/setting usably (light edits at most); every caption starts with the trigger token; VRAM stays at the VLM's ~6GB footprint (one image per prompt, downscaled to 1024px) | ⬜ pending |
+| DV-109 | 2.7 | The dev-machine alternate path: a LoRA trained externally (FluxGym UI on the dev machine) imports by file-drop into the shared store and works end to end | Follow `docs/FLUXGYM_SETUP.md` §4 on the dev machine; copy the `.safetensors` (+ optional sidecar) into `backend/products/image_studio/loras/`; open the Infer pane | The imported LoRA lists in the picker (with the sidecar's trigger pre-filled when present), downloads, and generates its subject via Task 2.8 | ⬜ pending |
+| DV-110 | 2.7 | An overnight run SURVIVES leaving the page and re-attaches: session wipe kills neither the subprocess nor the pollable job, and the idle sweeper never unloads the training row | Start a real run; close the Image Studio tab (wipe fires), wait >10 min, reopen the page | The trainer subprocess kept running the whole time (`train.log` kept growing); reopening the Custom Subject pane auto-re-attaches (progress + loss curve resume); the Model Manager still shows `lora_train` held by `image_studio_training` | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -1756,3 +1764,52 @@ each job, prints the mask source + garment category + peak VRAM (asserting the
 Fill base is the only thing resident and peak < 16GB), and asserts the `/tryon/
 mask` preview loads nothing. Use `--person PATH` / `--garment PATH` for real
 photos.
+
+## Task 2.7 — Custom Subject trainer (FluxGym + VLM captioning)
+
+Rows **DV-103…DV-110**. The Person/Object LoRA trainer (`01_PROJECT_DESIGN.md`
+§4.2 "Custom Subject", §4.2b "Custom Subject — training": Flux.1-dev **fp8**
+required — GGUF cannot train; FluxGym; VLM captioning): upload 10–30 images →
+`POST /subject/caption` VLM-auto-captions each one (memory-guarded, one image
+per prompt) with a unique trigger token minted per run → the captions surface
+in a **mandatory review table** (the train endpoint rejects caption sets that
+don't pair 1:1 with the images or that lost the trigger token) →
+`POST /subject/train` builds the kohya dataset (images + edited captions +
+`dataset.toml` with `keep_tokens=1`, shuffle off), acquires the `lora_train`
+row **exclusively** (`ModelManager.acquire(..., exclusive=True)` — every other
+product's load raises `ExclusiveGpuLockError` → a readable 503), and launches
+the FluxGym/kohya `flux_train_network.py` invocation headless in the **16GB
+low-VRAM profile** (adafactor, `--fp8_base`, gradient checkpointing, latents +
+text-encoder outputs cached to disk) with documented Person/Object presets
+(dim 16/8, lr 8e-4, 16/12 epochs, 10/8 repeats @ 512 — the rationale in
+`config.py` §15f + `docs/FLUXGYM_SETUP.md`) → kohya stdout is parsed
+(`epoch N/M`, `steps: …| cur/total`, `avr_loss=X`) into the pollable job with
+a bounded loss-history curve → the `.safetensors` moves into the shared
+`loras/` store with a JSON sidecar and is offered as a download. Training jobs
+live in a wipe-surviving registry (leaving the page never kills a run; the
+pane re-attaches via `GET /subject/train/status`); Cancel and Release VRAM
+(the row's unloader) abort the subprocess. `docs/FLUXGYM_SETUP.md` documents
+the offline FluxGym install and the dev-machine train-and-import alternate
+path.
+
+**Verified in the sandbox (mock):** the full flow end to end against
+`scripts/mock_fluxgym.py` — a REAL subprocess emitting FluxGym/kohya-shaped
+log lines and writing a valid minimal `.safetensors` — so the subprocess
+launch, line-by-line progress/loss parsing, cancellation, failure surfacing
+(non-zero exit → tail excerpt on the job), LoRA publication + sidecar +
+download, the caption endpoint (real memory guard; mock VLM captions), the
+mandatory-review validation (422s), the exclusive lock (other products 503
+during a run; released after complete/cancel/Release-VRAM), the
+one-at-a-time 409, wipe-survival + re-attach, and the loss-history cap.
+`tests/test_subject_train.py` + the updated `tests/test_image_studio.py` and
+`tests/test_model_manager.py` cover all of it; `python
+scripts/demo_subject_train.py` narrates it end to end.
+
+**Deferred to Phase 8 (the GPU):** DV-103 the offline FluxGym install; DV-104
+the **done-when headline** (a real small-epoch run whose trigger token
+generates the subject via Task 2.8); DV-105 measured peak VRAM within 16GB
+across all run phases (12G `--split_mode` fallback documented); DV-106 the
+exclusive lock + Cancel/Release-VRAM abort on hardware; DV-107 the
+blind-authored kohya flags + stdout-parsing reconciliation; DV-108 real-photo
+VLM caption quality under the guard; DV-109 the dev-machine import path;
+DV-110 overnight wipe-survival + re-attach on the real machine.

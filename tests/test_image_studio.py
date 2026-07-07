@@ -34,7 +34,7 @@ from PIL import Image
 
 from backend import config, idle_policy, model_manager, resource_monitor, session
 from backend.main import PRODUCTS, app
-from backend.products.image_studio import jobs, service
+from backend.products.image_studio import jobs, service, subject_train
 
 client = TestClient(app)
 
@@ -65,8 +65,12 @@ def studio_env(monkeypatch, tmp_path):
     """Fresh Model Manager / idle policy / session / no-GPU VRAM fallback for
     every test, cleaned up after (mirrors tests/test_text_hub.py's chat_env).
     The idle policy is cleared too now that Generate (Task 2.3) registers a
-    service-style feature and drives real acquire()/product_left() through it."""
+    service-style feature and drives real acquire()/product_left() through it.
+    Task 2.7 additions: the shared LoRA store + training-runs dir point at
+    tmp, and the trainer's wipe-surviving run registry is emptied."""
     monkeypatch.setattr(resource_monitor, "_query_gpu_vram_via_pynvml", lambda: None)
+    monkeypatch.setattr(config, "IMAGE_STUDIO_LORAS_DIR", tmp_path / "loras")
+    monkeypatch.setattr(config, "IMAGE_STUDIO_TRAIN_RUNS_DIR", tmp_path / "training_runs")
     store = session.get_store()
     monkeypatch.setattr(store, "tmp_root", tmp_path / "session_tmp")
     manager = model_manager.get_manager()
@@ -74,10 +78,15 @@ def studio_env(monkeypatch, tmp_path):
     manager.release_all()
     policy.clear()
     store.wipe_all()
+    with subject_train._runs_lock:
+        subject_train._runs.clear()
     yield
+    subject_train.cancel_training(reason="test teardown")
     manager.release_all()
     policy.clear()
     store.wipe_all()
+    with subject_train._runs_lock:
+        subject_train._runs.clear()
 
 
 def _poll_to_terminal(job_id: str, timeout: float = 5.0) -> dict:
@@ -987,41 +996,214 @@ def test_tryon_js_wires_the_designer_mask_preview_and_beforeafter():
 
 
 # ---------------------------------------------------------------------------
-# Custom Subject -- train (Task 2.7, FluxGym) + infer (Task 2.8, Flux fp8)
+# Custom Subject -- train (Task 2.7, FluxGym + VLM captioning) [REAL]
+#                 + infer (Task 2.8, Flux fp8)
+# The deep trainer coverage (dataset build, kohya parsing, exclusive lock,
+# cancellation, the LoRA store) lives in tests/test_subject_train.py; these
+# are the endpoint-contract checks in the full-app context.
 # ---------------------------------------------------------------------------
+
+
+def test_trainer_pane_has_caption_review_notice_losscurve_and_download():
+    """Task 2.7 pane requirements (§4.4 + the task's 'Done when'): the
+    caption-review table, the 'takes hours -- overnight' notice, the loss
+    curve, cancel, and the download link -- all served locally."""
+    text = client.get("/pages/image_studio.html").text
+    for needle in (
+        'id="subject-caption-submit"', 'id="subject-caption-table"',
+        'id="subject-train-notice"', "overnight",
+        'id="subject-loss-curve"', 'id="subject-train-cancel"',
+        'id="subject-lora-download"',
+    ):
+        assert needle in text, needle
+    js = client.get("/js/image_studio.js").text
+    for needle in (
+        "/api/image_studio/subject/caption",
+        "/api/image_studio/subject/train/status",
+        "/api/image_studio/subject/train/cancel",
+        "renderTrainMeta", "loss_history",
+    ):
+        assert needle in js, needle
+
+
+def _caption_then_train(images):
+    """Drive the mandatory §4.4 flow: caption -> (captions reviewed as-is) ->
+    train. Returns the terminal training job payload."""
+    cap = client.post(
+        "/api/image_studio/subject/caption",
+        json={"kind": "person", "name": "Marco", "images": images},
+    )
+    assert cap.status_code == 200, cap.text
+    cap_job = _poll_to_terminal(cap.json()["id"])
+    assert cap_job["status"] == "complete"
+    trigger = cap_job["meta"]["trigger_word"]
+    captions = cap_job["meta"]["captions"]
+    train = client.post(
+        "/api/image_studio/subject/train",
+        json={"kind": "person", "name": "Marco", "trigger_word": trigger,
+              "images": images, "captions": captions},
+    )
+    assert train.status_code == 200, train.text
+    return _poll_to_terminal(train.json()["id"], timeout=30.0)
 
 
 def test_subject_train_requires_the_configured_minimum_images(studio_env):
     response = client.post(
         "/api/image_studio/subject/train",
-        json={"name": "Marco", "trigger_word": "mrc0", "images": [_png_data_url()]},
+        json={"name": "Marco", "trigger_word": "mrc0", "images": [_png_data_url()],
+              "captions": ["mrc0 a photo"]},
     )
     assert response.status_code == 422
 
 
-def test_subject_train_round_trips_with_no_images_but_a_loss_summary(studio_env):
+def test_subject_caption_then_train_round_trips_to_a_downloadable_lora(studio_env):
     images = [_png_data_url(colour=c) for c in ("red", "green", "blue")]
-    response = client.post(
-        "/api/image_studio/subject/train",
-        json={"kind": "person", "name": "Marco", "trigger_word": "mrc0person", "images": images},
-    )
-    assert response.status_code == 200
-    job = _poll_to_terminal(response.json()["id"])
+    job = _caption_then_train(images)
     assert job["status"] == "complete"
-    assert job["images"] == []
-    assert job["meta"]["epoch"] == config.IMAGE_STUDIO_STUB_TRAIN_EPOCHS
-    assert "loss" in job["meta"]
-    assert "Training complete" in job["phase"]
+    assert job["images"] == []  # training produces a file, not render results
+    meta = job["meta"]
+    assert meta["step"] == meta["total_steps"]
+    assert len(meta["loss_history"]) > 1
+    assert meta["lora_id"]
+    assert meta["download_url"].endswith(f"/subject/lora/{meta['lora_id']}/download")
+    # The .safetensors is in the shared store, listed, and downloadable.
+    loras = client.get("/api/image_studio/subject/loras").json()["loras"]
+    assert [l["id"] for l in loras] == [meta["lora_id"]]
+    assert loras[0]["trigger_word"] == meta["trigger_word"]
+    download = client.get(meta["download_url"])
+    assert download.status_code == 200
+    assert download.content[:1]  # non-empty binary
+    # The exclusive lock is released once the run completes.
     _assert_nothing_loaded()
+    assert model_manager.get_manager().exclusive_product() is None
 
 
 def test_subject_train_rejects_blank_name_or_trigger(studio_env):
     images = [_png_data_url()] * config.IMAGE_STUDIO_MIN_SUBJECT_IMAGES
     response = client.post(
         "/api/image_studio/subject/train",
-        json={"name": "  ", "trigger_word": "mrc0", "images": images},
+        json={"name": "  ", "trigger_word": "mrc0", "images": images,
+              "captions": ["mrc0 x"] * len(images)},
     )
     assert response.status_code == 422
+
+
+def test_subject_train_demands_reviewed_captions(studio_env):
+    """The mandatory review step is enforced by the wire shape: no captions /
+    mismatched counts / a caption that lost the trigger word all 422."""
+    images = [_png_data_url()] * config.IMAGE_STUDIO_MIN_SUBJECT_IMAGES
+    base = {"kind": "person", "name": "Marco", "trigger_word": "mrc0_ab12", "images": images}
+    no_captions = client.post("/api/image_studio/subject/train", json=base)
+    assert no_captions.status_code == 422
+    assert "review" in no_captions.json()["detail"].lower()
+    mismatched = client.post(
+        "/api/image_studio/subject/train",
+        json={**base, "captions": ["mrc0_ab12 a photo"]},
+    )
+    assert mismatched.status_code == 422
+    lost_trigger = client.post(
+        "/api/image_studio/subject/train",
+        json={**base, "captions": ["mrc0_ab12 ok"] * (len(images) - 1) + ["a photo, no trigger"]},
+    )
+    assert lost_trigger.status_code == 422
+    assert "trigger" in lost_trigger.json()["detail"].lower()
+
+
+def test_subject_caption_loads_the_vlm_and_prefixes_the_trigger(studio_env):
+    images = [_png_data_url()] * config.IMAGE_STUDIO_MIN_SUBJECT_IMAGES
+    response = client.post(
+        "/api/image_studio/subject/caption",
+        json={"kind": "person", "name": "Marco", "images": images},
+    )
+    assert response.status_code == 200
+    # Captioning is a real VLM feature: the submit lazy-loaded the VLM.
+    status = client.get("/api/models/status").json()
+    assert status["active_product"] == "image_studio"
+    assert status["loaded_models"] == ["vlm"]
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    trigger = job["meta"]["trigger_word"]
+    assert trigger.startswith("marco_")
+    captions = job["meta"]["captions"]
+    assert len(captions) == len(images)
+    assert all(c.startswith(f"{trigger} ") for c in captions)
+
+
+def test_training_holds_the_exclusive_gpu_lock_against_other_products(studio_env, monkeypatch):
+    """While the (mock) trainer subprocess runs, any other product's acquire
+    is refused with a readable 503 -- and after completion it loads fine."""
+    monkeypatch.setattr(config, "FLUXGYM_MOCK_STEP_DELAY_S", 0.2)
+    # 2 epochs x 6 mock steps x 0.2s ≈ 2.4s of live training -- long enough to
+    # assert the lock while it runs, short enough for the suite.
+    monkeypatch.setitem(
+        config.IMAGE_STUDIO_TRAIN_PRESETS, "person",
+        {**config.IMAGE_STUDIO_TRAIN_PRESETS["person"], "max_train_epochs": 2},
+    )
+    images = [_png_data_url()] * config.IMAGE_STUDIO_MIN_SUBJECT_IMAGES
+    trigger = "marco_ab12"
+    captions = [f"{trigger} a photo"] * len(images)
+    train = client.post(
+        "/api/image_studio/subject/train",
+        json={"kind": "person", "name": "Marco", "trigger_word": trigger,
+              "images": images, "captions": captions},
+    )
+    assert train.status_code == 200, train.text
+    job_id = train.json()["id"]
+    try:
+        # Second training run -> 409 (one at a time).
+        again = client.post(
+            "/api/image_studio/subject/train",
+            json={"kind": "person", "name": "Other", "trigger_word": trigger,
+                  "images": images, "captions": captions},
+        )
+        assert again.status_code == 409
+        # Any OTHER product's submit that acquires models -> 503 via the
+        # app-wide ExclusiveGpuLockError handler (here: a Generate submit).
+        blocked = client.post("/api/image_studio/generate", json={"prompt": "x"})
+        assert blocked.status_code == 503
+        assert "training in progress" in blocked.json()["detail"]
+        assert model_manager.get_manager().exclusive_product() == \
+            config.IMAGE_STUDIO_TRAIN_PRODUCT_ID
+    finally:
+        job = _poll_to_terminal(job_id, timeout=60.0)
+    assert job["status"] == "complete"
+    assert model_manager.get_manager().exclusive_product() is None
+    unblocked = client.post("/api/image_studio/generate", json={"prompt": "x"})
+    assert unblocked.status_code == 200
+    _poll_to_terminal(unblocked.json()["id"])
+
+
+def test_training_job_survives_a_session_wipe_and_reattaches(studio_env):
+    """Leaving the page (session wipe) must never orphan an overnight run:
+    the shared poll falls back to the trainer registry, and
+    GET /subject/train/status re-attaches the pane."""
+    images = [_png_data_url()] * config.IMAGE_STUDIO_MIN_SUBJECT_IMAGES
+    trigger = "marco_cd34"
+    train = client.post(
+        "/api/image_studio/subject/train",
+        json={"kind": "object", "name": "Mug", "trigger_word": trigger,
+              "images": images, "captions": [f"{trigger} a mug"] * len(images)},
+    )
+    assert train.status_code == 200
+    job_id = train.json()["id"]
+    job = _poll_to_terminal(job_id, timeout=30.0)
+    assert job["status"] == "complete"
+
+    wipe = client.post("/api/session/wipe", json={"product_id": "image_studio"})
+    assert wipe.status_code == 200
+    # Still pollable (registry fallback) and re-attachable (status endpoint).
+    assert client.get(f"/api/image_studio/job/{job_id}").status_code == 200
+    status = client.get("/api/image_studio/subject/train/status").json()
+    assert status["active"] is False
+    assert status["job"]["id"] == job_id
+    # ...and the trained LoRA survived the wipe too (a durable artifact).
+    loras = client.get("/api/image_studio/subject/loras").json()["loras"]
+    assert len(loras) == 1
+
+
+def test_subject_train_cancel_endpoint_404s_when_idle(studio_env):
+    response = client.post("/api/image_studio/subject/train/cancel", json={})
+    assert response.status_code == 404
 
 
 def test_subject_infer_requires_a_prompt(studio_env):

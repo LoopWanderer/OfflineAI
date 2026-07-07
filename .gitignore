@@ -24,6 +24,14 @@ session_tmp/
 backend/knowledge_base/store/*
 !backend/knowledge_base/store/README.md
 
+# --- Custom-Subject trainer runtime state (Task 2.7) --------------------
+# Per-run working folders (dataset/config/log/raw outputs) live outside the
+# session tree so a page-exit wipe can't kill an overnight run; the shared
+# LoRA store keeps only its committed README under version control.
+training_runs/
+backend/products/image_studio/loras/*
+!backend/products/image_studio/loras/README.md
+
 # --- Demo output (mock-mode demos write sample images here) -------------
 scripts/_demo_out/
 
