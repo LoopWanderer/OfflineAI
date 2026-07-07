@@ -3195,6 +3195,146 @@ IMAGE_STUDIO_TOUCHUP_WORKFLOW: str = "touch_up"
 
 
 # ---------------------------------------------------------------------------
+# 15m. Image Studio -> Image-to-3D (TripoSR) -- single object photo -> mesh
+#      + turntable (Task 4.1)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §4.2 "Image-to-3D (TripoSR) -- single image -> mesh +
+# turntable (single objects)" + the risk row "TRELLIS needs >=24GB -- cut. Use
+# TripoSR". Consumed by backend/products/image_studio/image_3d/{triposr.py,
+# mesh_export.py,service.py}. The pipeline is: uploaded photo -> BiRefNet
+# background removal (REUSING the Phase-2 `image_removebg` tool, §4.2b) ->
+# TripoSR reconstruction (in-process, ~6GB, service policy -- NOTHING else may
+# be resident) -> export a `.glb` mesh (+ an `.obj` alternative) -> a turntable
+# PREVIEW rendered in the browser by a LOCALLY-BUNDLED three.js viewer (no CDN,
+# works fully offline; see IMAGE_STUDIO_3D_THREEJS_* below and the
+# DEFERRED_VERIFICATION.md rows for why the in-browser viewer is more robust on
+# Windows than a headless server-side pyrender orbit render).
+#
+# TripoSR is served IN-PROCESS (MODEL_TABLE key `image_to_3d`, engine
+# `triposr`): triposr.py registers the loader/unloader pair with the Model
+# Manager (register_inprocess), so acquiring it loads the ~6GB model and the
+# one-product-at-a-time rule guarantees nothing co-resides. Every constant is
+# env-overridable so Phase-8 hardware tuning never edits code.
+
+# The Model-Manager MODEL_TABLE keys the mode acquires: TripoSR itself, and the
+# base-independent BiRefNet removal tool it reuses for the pre-pass (§4.2b
+# "Base-independent (no Flux base loaded) ... bg removal BiRefNet"). Both are
+# acquired under the SHARED `image_studio` product id (the mode lives in Image
+# Studio), sequentially -- removal first (~1GB), then TripoSR (~6GB) with the
+# removal tool UNLOADED -- so the meter shows ~6GB during reconstruction and
+# nothing else is resident (the Task-4.1 "VRAM ~6GB during, baseline after").
+IMAGE_STUDIO_3D_KEY: str = "image_to_3d"            # TripoSR (in-process, ~6GB)
+IMAGE_STUDIO_3D_REMOVEBG_KEY: str = "image_removebg"  # BiRefNet (base-independent, ~1GB)
+
+# The BiRefNet removal recipe reused from Phase 2 (Task 2.4, workflows/removebg.json).
+IMAGE_STUDIO_3D_REMOVEBG_WORKFLOW: str = "removebg"
+
+# Idle-policy feature name (service-style, like every other Image Studio mode):
+# each reconstruct submit lazy-loads the mode's models and keeps TripoSR warm
+# for iterative reconstructions until the user leaves Image Studio / the ~5-min
+# idle window expires.
+IMAGE_STUDIO_3D_FEATURE: str = "image_3d"
+
+# The visible single-object limitation note (`01_PROJECT_DESIGN.md` §4.2: TripoSR
+# is for "single objects"). Surfaced verbatim in the mode pane AND carried on the
+# job meta so it is a single source of truth (the Task-4.1 "the single-object
+# note is visible").
+IMAGE_STUDIO_3D_SINGLE_OBJECT_NOTE: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_3D_SINGLE_OBJECT_NOTE",
+    "Works best on single objects photographed head-on -- full scenes are out "
+    "of scope.",
+)
+
+# Max upload size for the source photo (a single object photo; generous but
+# bounded so a huge upload can't exhaust memory before reconstruction).
+IMAGE_STUDIO_3D_MAX_UPLOAD_MB: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_3D_MAX_UPLOAD_MB", 32)
+)
+
+# --- Real TripoSR reconstruction knobs (blind-authored; Phase-8 reconciled) --
+# The stabilityai/TripoSR model id + the two headline inference parameters:
+# `foreground_ratio` (how much of the frame the object should fill after the
+# BiRefNet cutout is re-centred -- TripoSR's own preprocessing arg) and
+# `mc_resolution` (the marching-cubes grid resolution the implicit field is
+# meshed at; higher = finer mesh + more time/VRAM). Defaults follow TripoSR's
+# reference `run.py`. Real values are a Phase-8 measurement.
+IMAGE_STUDIO_3D_MODEL_ID: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_3D_MODEL_ID", "stabilityai/TripoSR"
+)
+IMAGE_STUDIO_3D_FOREGROUND_RATIO: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_3D_FOREGROUND_RATIO", 0.85)
+)
+IMAGE_STUDIO_3D_MC_RESOLUTION: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_3D_MC_RESOLUTION", 256)
+)
+IMAGE_STUDIO_3D_MC_RESOLUTION_MIN: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_3D_MC_RESOLUTION_MIN", 64)
+)
+IMAGE_STUDIO_3D_MC_RESOLUTION_MAX: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_3D_MC_RESOLUTION_MAX", 320)
+)
+# TripoSR renders at 512px internally; the model runs on CUDA in production.
+IMAGE_STUDIO_3D_RENDER_DEVICE: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_3D_RENDER_DEVICE", "cuda"
+)
+IMAGE_STUDIO_3D_CHUNK_SIZE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_3D_CHUNK_SIZE", 8192)
+)
+
+# --- Mock (sandbox) reconstruction shape -----------------------------------
+# The mock reconstructor (no torch, no weights) writes a VALID .glb + .obj
+# representing a deterministic UV-sphere "blob" sized to the source photo's
+# aspect ratio and vertex-coloured by sampling the cutout, so the WHOLE pipeline
+# -- background removal -> reconstruction -> mesh export -> the three.js
+# turntable viewer -> download -- runs end to end in the sandbox
+# (dev_phases/01_SANDBOX_WORKFLOW.md §2: "valid output file of the right type +
+# a sidecar recording the inputs received"). Mesh QUALITY is a Phase-8 ledger
+# row; the plumbing is real.
+IMAGE_STUDIO_3D_MOCK_SPHERE_RINGS: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_3D_MOCK_SPHERE_RINGS", 24)
+)
+IMAGE_STUDIO_3D_MOCK_SPHERE_SEGMENTS: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_3D_MOCK_SPHERE_SEGMENTS", 32)
+)
+# Optional artificial per-stage pause so a MOCK sandbox reconstruction visibly
+# advances its progress bar (real TripoSR is naturally slow). 0 = no pause (the
+# pytest default keeps runs instant); the demo script dials it up. Ignored in
+# real mode. Read dynamically so a caller can override it.
+IMAGE_STUDIO_3D_MOCK_STAGE_DELAY_S: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_3D_MOCK_STAGE_DELAY_S", 0.0)
+)
+
+# --- Turntable poster preview (pure-Python software render) ------------------
+# A single lightweight ORTHOGRAPHIC still of the mesh, rendered server-side with
+# numpy + Pillow (painter's algorithm, flat lambertian shading -- NO OpenGL, so
+# it is robust on the Linux sandbox AND on Windows). It is NOT the interactive
+# turntable (that is the client-side three.js viewer); it is the poster/thumbnail
+# shown in the results grid and behind the <canvas> while three.js parses the
+# GLB, and it gives the sandbox a visible artifact to assert on.
+IMAGE_STUDIO_3D_PREVIEW_SIZE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_3D_PREVIEW_SIZE", 512)
+)
+IMAGE_STUDIO_3D_PREVIEW_ELEV_DEG: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_3D_PREVIEW_ELEV_DEG", 20.0)
+)
+IMAGE_STUDIO_3D_PREVIEW_AZIM_DEG: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_3D_PREVIEW_AZIM_DEG", 30.0)
+)
+
+# --- Locally-bundled three.js turntable viewer (the offline requirement) -----
+# The interactive turntable renders in the browser's WebGL via three.js served
+# from frontend/js/vendor/three/ (three.min.js + GLTFLoader.js + OrbitControls.js
+# -- three.js r128 UMD globals, plain <script> tags, NO CDN, NO build step). This
+# is the Task-4.1 "LOCALLY BUNDLED three.js file (no CDN -- this must work
+# offline)"; the pinned revision is recorded so Phase 8 can confirm the bundle
+# and the zero-network load. The GLB is handed to GLTFLoader.parse() from an
+# in-memory ArrayBuffer (decoded from the job's base64 data URL), so loading the
+# mesh makes ZERO network requests even for the asset itself.
+IMAGE_STUDIO_3D_THREEJS_REVISION: str = "r128"
+IMAGE_STUDIO_3D_THREEJS_BUNDLE_DIR: Path = FRONTEND_JS_DIR / "vendor" / "three"
+
+
+# ---------------------------------------------------------------------------
 # 12. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
@@ -3343,6 +3483,11 @@ def _print_summary() -> None:
           f"with Place My Furniture, Q4_K_M fallback, no ControlNet/IP-Adapter); "
           f"upscale via Task 2.4's base-independent '{IMAGE_STUDIO_EDIT_UPSCALE_KEY}' "
           f"(Flux unloaded first); results chain + undo stack held client-side")
+    print(f"[backend.config] Image-to-3D        = '{IMAGE_STUDIO_3D_KEY}' "
+          f"(TripoSR in-process, ~{MODEL_TABLE['image_to_3d'].vram_gb:.0f}GB, service "
+          f"policy) via BiRefNet removal ('{IMAGE_STUDIO_3D_REMOVEBG_KEY}') -> mesh "
+          f".glb/.obj -> local three.js {IMAGE_STUDIO_3D_THREEJS_REVISION} turntable "
+          f"(no CDN, offline)")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 

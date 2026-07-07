@@ -57,3 +57,17 @@ opencv-python-headless  # video keyframe extraction (headless: no GUI libs on th
 #   torch              # backs transformers / colpali-engine (CUDA build)
 #   colpali-engine     # ColQwen2.5 (vidore/colqwen2.5-v0.2) page embeddings
 #   PyMuPDF            # real PDF page rasterisation for ColQwen (else synthetic)
+
+# --- Image-to-3D: TripoSR (Phase 4, Task 4.1) --------------------------
+# Only the REAL path (COMPONENT_MODE["triposr"]="real", Phase 8) needs these;
+# the sandbox mock builds a valid .glb/.obj with numpy + Pillow alone. The
+# mesh EXPORT + the software poster render are pure-Python (no deps here); the
+# turntable viewer is a LOCALLY BUNDLED three.js (frontend/js/vendor/three/, not
+# a pip package). Left COMMENTED so the base install stays lean; uncomment +
+# add to the wheelhouse when enabling on the production machine, and fetch the
+# weights (stabilityai/TripoSR) into the shared HF cache.
+#   torch              # CUDA build (shared with the visual packs above)
+#   tsr                # TripoSR (github.com/VAST-AI-Research/TripoSR) -- the model
+#   trimesh            # real .glb/.obj mesh export from the extracted mesh
+#   rembg / onnxruntime # (optional) TripoSR's own bg-removal; here we reuse BiRefNet
+#   torchmcubes        # marching-cubes mesh extraction used by tsr

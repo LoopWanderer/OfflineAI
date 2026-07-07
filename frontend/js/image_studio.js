@@ -168,6 +168,10 @@
     stagingUpscale(payload) {
       return postJSON("/api/image_studio/staging/upscale", payload);
     },
+    /** POST /api/image_studio/image_3d/reconstruct -> a JOB carrying a mesh (Task 4.1). */
+    reconstruct3d(payload) {
+      return postJSON("/api/image_studio/image_3d/reconstruct", payload);
+    },
     getJob(jobId) {
       return requestJSON(`/api/image_studio/job/${encodeURIComponent(jobId)}`);
     },
@@ -2827,6 +2831,131 @@
   }
 
   // -------------------------------------------------------------------------
+  // Image-to-3D -- TripoSR: one object photo -> mesh (.glb/.obj) + an
+  // interactive turntable rendered by the locally-bundled three.js (Task 4.1).
+  // -------------------------------------------------------------------------
+
+  function wireImage3d() {
+    const form = document.getElementById("image3d-form");
+    if (!form) {
+      return;
+    }
+    const submit = document.getElementById("image3d-submit");
+    const errorEl = document.getElementById("image3d-error");
+    const removeBgEl = document.getElementById("image3d-removebg");
+    const resolutionEl = document.getElementById("image3d-resolution");
+    const figure = document.getElementById("image3d-figure");
+    const viewerEl = document.getElementById("image3d-viewer");
+    const actions = document.getElementById("image3d-actions");
+    const downloadGlb = document.getElementById("image3d-download-glb");
+    const downloadObj = document.getElementById("image3d-download-obj");
+    const meshInfo = document.getElementById("image3d-mesh-info");
+    const resultLimit = document.getElementById("image3d-result-limit");
+    const emptyEl = document.getElementById("image3d-empty");
+
+    let viewer = null;
+
+    function renderMesh(job) {
+      const meta = job.meta || {};
+      const mesh = meta.mesh || {};
+      const info = meta.mesh_info || {};
+      const poster = (job.images || [])[0] || null;
+
+      // Wire the downloads (base64 data URLs -- no fetch, offline-safe).
+      if (mesh.glb && downloadGlb) {
+        downloadGlb.href = mesh.glb.data_url;
+        downloadGlb.download = mesh.glb.filename || "model.glb";
+      }
+      if (mesh.obj && downloadObj) {
+        downloadObj.href = mesh.obj.data_url;
+        downloadObj.download = mesh.obj.filename || "model.obj";
+      }
+      if (meshInfo) {
+        const bits = [];
+        if (info.face_count) {
+          bits.push(`${info.face_count.toLocaleString()} triangles`);
+        }
+        if (info.vertex_count) {
+          bits.push(`${info.vertex_count.toLocaleString()} vertices`);
+        }
+        if (mesh.glb && mesh.glb.bytes) {
+          bits.push(`${Math.max(1, Math.round(mesh.glb.bytes / 1024))} KB .glb`);
+        }
+        meshInfo.textContent = bits.join(" · ");
+      }
+      if (actions) {
+        actions.hidden = false;
+      }
+      if (resultLimit) {
+        resultLimit.hidden = false;
+      }
+      if (emptyEl) {
+        emptyEl.hidden = true;
+      }
+
+      // Spin up the interactive turntable from the GLB (in-memory, zero network).
+      if (figure) {
+        figure.hidden = false;
+      }
+      if (viewerEl && mesh.glb && global.OfflineAI && global.OfflineAI.createTurntableViewer) {
+        if (viewer && viewer.dispose) {
+          viewer.dispose();
+        }
+        viewer = global.OfflineAI.createTurntableViewer({
+          container: viewerEl,
+          glbDataUrl: mesh.glb.data_url,
+          posterUrl: poster ? poster.data_url : null,
+        });
+      } else if (viewerEl && poster) {
+        // No three.js available: show the still poster as a graceful fallback.
+        viewerEl.innerHTML = "";
+        const img = document.createElement("img");
+        img.className = "studio-3d-poster";
+        img.src = poster.data_url;
+        img.alt = "Rendered preview of the 3D model";
+        viewerEl.appendChild(img);
+      }
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errorEl.hidden = true;
+      const image = slotImages("image3d-image")[0];
+      if (!image) {
+        errorEl.textContent = "Upload a single-object photo first.";
+        errorEl.hidden = false;
+        return;
+      }
+      submit.disabled = true;
+      showJobError("image3d", null);
+      try {
+        const job = await imageStudioApi.reconstruct3d({
+          image: image,
+          remove_background: removeBgEl ? removeBgEl.checked : true,
+          mc_resolution: resolutionEl ? Number(resolutionEl.value) : undefined,
+        });
+        pollJob(
+          "image3d",
+          job.id,
+          { progressId: "image3d-progress", phaseId: "image3d-phase", fillId: "image3d-progress-fill" },
+          (finished) => {
+            renderMesh(finished);
+            submit.disabled = false;
+          },
+          (message) => {
+            showJobError("image3d", message);
+            submit.disabled = false;
+          }
+        );
+      } catch (err) {
+        errorEl.textContent = err.message;
+        errorEl.hidden = false;
+        submit.disabled = false;
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
   // Init
   // -------------------------------------------------------------------------
 
@@ -2844,6 +2973,7 @@
     wireSubject();
     wireFaceSwap();
     wireStaging();
+    wireImage3d();
   }
 
   if (document.readyState === "loading") {

@@ -96,10 +96,9 @@
         <span class="studio-mode-icon" aria-hidden="true">&#x1F3E0;</span>
         <span class="studio-mode-name">Virtual Staging</span>
       </button>
-      <button type="button" class="studio-mode studio-mode-soon" data-mode="image3d" aria-pressed="false">
+      <button type="button" class="studio-mode" data-mode="image3d" aria-pressed="false">
         <span class="studio-mode-icon" aria-hidden="true">&#x1F9CA;</span>
         <span class="studio-mode-name">Image-to-3D</span>
-        <span class="studio-mode-badge">Coming soon</span>
       </button>
       <button type="button" class="studio-mode studio-mode-soon" data-mode="rppg" aria-pressed="false">
         <span class="studio-mode-icon" aria-hidden="true">&#x2764;&#xFE0F;</span>
@@ -1345,16 +1344,111 @@
     </section>
 
     <!-- ==================================================================
-         "Coming soon" placeholders -- visible in the switcher, no form, no
-         fetch at all (Phase 4: dev_phases/PHASE_4_IMAGE3D_RPPG.md). -->
-    <section class="studio-view studio-view-soon" id="view-image3d" data-mode="image3d" hidden>
-      <h2>&#x1F9CA; Image-to-3D <span class="studio-badge-inline">Coming soon</span></h2>
-      <p class="studio-view-intro">
-        One photo of a single object &rarr; a mesh + turntable, via TripoSR.
-        Lands in Phase 4 &mdash; see <code>dev_phases/PHASE_4_IMAGE3D_RPPG.md</code>.
-      </p>
+         Image-to-3D -- TripoSR (Task 4.1): one photo of a single object ->
+         BiRefNet background removal -> TripoSR reconstruction (in-process,
+         ~6GB, service policy) -> a .glb mesh (+ .obj) + an interactive
+         turntable preview rendered by a LOCALLY BUNDLED three.js (no CDN,
+         works offline). -->
+    <section class="studio-view" id="view-image3d" data-mode="image3d" hidden>
+      <div class="studio-layout">
+
+        <div class="studio-form-pane">
+          <h2>&#x1F9CA; Image-to-3D</h2>
+          <p class="studio-view-intro">
+            Turn one photo of a single object into a 3D <strong>mesh</strong>
+            (download <code>.glb</code> or <code>.obj</code>) with an interactive
+            <strong>turntable</strong> preview, via <strong>TripoSR</strong>. The
+            background is removed automatically (BiRefNet), then the object is
+            reconstructed. Submitting loads the model (~6GB); nothing loads while
+            you set up.
+          </p>
+
+          <!-- The mandatory single-object limitation note (§4.2). -->
+          <p class="studio-note studio-3d-limit" id="image3d-limit">
+            &#9432; Works best on single objects photographed head-on &mdash;
+            full scenes are out of scope.
+          </p>
+
+          <form class="studio-form" id="image3d-form">
+            <div class="studio-upload-field">
+              <label>Object photo</label>
+              <div
+                class="studio-dropzone"
+                data-upload-slot="image3d-image"
+                data-max-images="1"
+                tabindex="0"
+                role="button"
+                aria-label="Upload a single-object photo"
+              >
+                <span class="studio-dropzone-icon" aria-hidden="true">&#x1F9CA;</span>
+                <span class="studio-dropzone-text">Drag &amp; drop a single object, or click to choose</span>
+                <input type="file" accept="image/*" hidden />
+              </div>
+              <div class="studio-thumb-row" data-preview-slot="image3d-image"></div>
+            </div>
+
+            <label class="studio-checkbox">
+              <input type="checkbox" id="image3d-removebg" checked />
+              Remove the background first (BiRefNet) &mdash; uncheck if the photo
+              is already a clean cutout
+            </label>
+
+            <div class="hub-field">
+              <label for="image3d-resolution">Mesh detail</label>
+              <select id="image3d-resolution" class="hub-select">
+                <option value="128">Fast (128)</option>
+                <option value="256" selected>Standard (256)</option>
+                <option value="320">Fine (320)</option>
+              </select>
+            </div>
+
+            <button type="submit" class="hub-submit" id="image3d-submit">Reconstruct 3D model</button>
+          </form>
+          <p class="hub-error" id="image3d-error" role="alert" hidden></p>
+        </div>
+
+        <div class="studio-results-pane">
+          <h3 class="studio-results-title">Result</h3>
+          <div class="studio-progress" id="image3d-progress" hidden aria-live="polite">
+            <div class="studio-progress-phase" id="image3d-phase">Starting&hellip;</div>
+            <div class="kb-progress"><div class="kb-progress-fill" id="image3d-progress-fill"></div></div>
+          </div>
+          <p class="hub-error" id="image3d-job-error" role="alert" hidden></p>
+
+          <!-- The interactive turntable: a three.js <canvas> (auto-rotate +
+               orbit/zoom), rendered from the bundled three.js. The still poster
+               shows behind it until the GLB parses / if WebGL is unavailable. -->
+          <figure class="studio-3d" id="image3d-figure" hidden>
+            <div class="studio-3d-viewer" id="image3d-viewer" aria-label="Interactive 3D turntable"></div>
+            <figcaption class="studio-note">
+              Drag to orbit &middot; scroll to zoom &middot; auto-rotating turntable.
+            </figcaption>
+          </figure>
+
+          <div class="studio-3d-actions" id="image3d-actions" hidden>
+            <a class="studio-thumb-btn" id="image3d-download-glb" download="model.glb">Download .glb</a>
+            <a class="studio-thumb-btn" id="image3d-download-obj" download="model.obj">Download .obj</a>
+            <span class="studio-note" id="image3d-mesh-info"></span>
+          </div>
+
+          <!-- The single-object note also lives with the result so it is
+               visible whichever pane the user is looking at (§4.2). -->
+          <p class="studio-note studio-3d-limit" id="image3d-result-limit" hidden>
+            &#9432; Works best on single objects photographed head-on &mdash;
+            full scenes are out of scope.
+          </p>
+
+          <p class="studio-empty" id="image3d-empty">
+            No model yet &mdash; upload a single-object photo and reconstruct.
+          </p>
+        </div>
+
+      </div>
     </section>
 
+    <!-- ==================================================================
+         "Coming soon" placeholder -- rPPG lands in Task 4.2
+         (dev_phases/PHASE_4_IMAGE3D_RPPG.md). -->
     <section class="studio-view studio-view-soon" id="view-rppg" data-mode="rppg" hidden>
       <h2>&#x2764;&#xFE0F; rPPG <span class="studio-badge-inline">Coming soon</span></h2>
       <p class="studio-view-intro">
@@ -1378,6 +1472,14 @@
   <script src="/js/release_vram.js"></script>
   <script src="/js/session_wipe.js"></script>
   <script src="/js/mask_brush.js"></script>
+  <!-- Image-to-3D turntable (Task 4.1): LOCALLY BUNDLED three.js r128 (no CDN,
+       works offline) + its GLTFLoader / OrbitControls addons, then the viewer.
+       `defer` so the ~600KB three.js never blocks the page; it is only used
+       when the Image-to-3D mode is opened. -->
+  <script defer src="/js/vendor/three/three.min.js"></script>
+  <script defer src="/js/vendor/three/GLTFLoader.js"></script>
+  <script defer src="/js/vendor/three/OrbitControls.js"></script>
+  <script defer src="/js/image3d_viewer.js"></script>
   <script src="/js/image_studio.js"></script>
   <script>
     // Task 0.8: leaving this product wipes its ephemeral session (transient
