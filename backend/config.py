@@ -367,6 +367,19 @@ COMPONENT_MODE: dict[str, str] = {
     # exclusive-GPU lock, and LoRA-store plumbing all run for real in the
     # sandbox (dev_phases/01_SANDBOX_WORKFLOW.md §5 "Training tasks").
     "fluxgym": "mock",
+    # Virtual Staging structure extraction (Task 3.1, backend/products/
+    # image_studio/virtual_staging/structure.py). The control maps that keep a
+    # staged room's geometry locked: an MLSD/lineart map (walls/windows/door
+    # frames, for MistoLine Flux) and a depth map (for ControlNet Union Pro 2.0
+    # depth). The REAL path runs the controlnet_aux preprocessors (MLSD /
+    # Depth-Anything-V2) through the ComfyUI driver (structure_lines.json /
+    # structure_depth.json -- base-independent, no Flux checkpoint loaded); the
+    # MOCK path produces genuinely-usable representative maps with pure Pillow
+    # (edge-detected lines; a smooth luminance/gradient depth proxy) derived from
+    # the actual photo, so the caching, the debug endpoint, and the UI structure
+    # preview all run end to end in the sandbox. Flipped to 'real' with the rest
+    # of the image stack in Phase 8 (docs/DEFERRED_VERIFICATION.md).
+    "structure": "mock",
 }
 
 
@@ -669,6 +682,35 @@ MODEL_TABLE: dict[str, ModelSpec] = {
             "GFPGAN); base-independent -- runs with NO Flux checkpoint loaded"
         ),
         files=("inswapper_128.onnx",),
+    ),
+    # Virtual Staging structure extraction (Task 3.1). The controlnet_aux
+    # preprocessors that turn one room photo into the geometry-locking control
+    # maps every staging op reuses: MLSD/lineart (straight architectural lines,
+    # for MistoLine Flux) + Depth-Anything-V2 (depth, for ControlNet Union Pro
+    # 2.0). Like the base-independent Edit tools this is its OWN small MODEL_TABLE
+    # row so acquiring it NEVER pulls the ~8GB Flux Q5_K_S control base into VRAM
+    # -- structure extraction runs before (and independently of) any staging
+    # generation, so the meter shows only the small preprocessors. `files` is
+    # empty: the controlnet_aux `AIO_Preprocessor` names its preprocessor by a
+    # STRING widget (`MLSDPreprocessor` / `DepthAnythingV2Preprocessor`) and loads
+    # the underlying model itself, so there is no loader-widget filename for the
+    # driver to validate against the manifest (the offline bundle still ships the
+    # preprocessor weights -- see IMAGE_STUDIO_STRUCTURE_PREPROCESSOR_MODELS and
+    # docs/DEFERRED_VERIFICATION.md).
+    "image_structure": ModelSpec(
+        key="image_structure",
+        job=(
+            "Virtual Staging structure extraction (controlnet_aux MLSD/lineart + "
+            "Depth-Anything-V2 preprocessors; base-independent -- no Flux base loaded)"
+        ),
+        model_id="Fannovel16/comfyui_controlnet_aux (MLSD + Depth-Anything-V2)",
+        format="as published; base-independent preprocessors",
+        engine="comfy",
+        vram_gb=1.5,
+        vram_note=(
+            "~1-1.5GB (MLSD + Depth-Anything-V2 preprocessors); base-independent "
+            "-- runs with NO Flux checkpoint loaded"
+        ),
     ),
     # Custom-Subject LoRA training (Task 2.7). NOT an inference model: this row
     # represents the FluxGym/kohya training subprocess, which loads the fp8
@@ -2227,6 +2269,123 @@ IMAGE_STUDIO_CHILDFACE_PULID_VRAM_GB: float = float(
 
 
 # ---------------------------------------------------------------------------
+# 15i. Image Studio -> Virtual Staging -- structure extraction (Task 3.1)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §4.2 "Virtual Staging" and §4.3 ("MistoLine Flux for
+# lineart/straight-line -- the MLSD-equivalent for architecture"), `02_DEVELOP
+# MENT_PLAN.md` Phase 3. Consumed by `backend/products/image_studio/virtual_
+# staging/structure.py` + `.../virtual_staging/service.py`.
+#
+# From one uploaded room photo, structure extraction produces the two control
+# maps that keep a staged room's geometry LOCKED so furniture/style changes
+# never warp the walls (geometry drift is Phase 3's risk #1):
+#   1. an MLSD/lineart map -- straight architectural lines (walls, windows,
+#      door frames) -- fed to **MistoLine Flux** (the MLSD-equivalent);
+#   2. a **depth** map -- fed to **ControlNet Union Pro 2.0**'s depth mode.
+# Both are cached per upload (structure.py) so every later staging op (furnish/
+# restyle/exterior/place-furniture/multi-view, Tasks 3.2-3.4) reuses them
+# without re-preprocessing.
+#
+# This is base-independent: the controlnet_aux preprocessors are small and load
+# NO Flux checkpoint, so the Model-Manager key here is its own small row
+# (image_structure), acquired the way the base-independent Edit tools are.
+IMAGE_STUDIO_STRUCTURE_KEY: str = "image_structure"  # controlnet_aux preprocessors (no Flux base)
+
+# The working resolution the photo is downscaled to BEFORE preprocessing
+# (handle portrait/landscape + large photos): the LONG edge is capped here and
+# the aspect ratio preserved, each edge floored to a multiple of 16 (the maps
+# feed Flux latents downstream, which are /16). Default 1024 = the staging
+# working resolution the design's stability/VRAM math is stated at (§4.3), and
+# matches IMAGE_STUDIO_CN_DEFAULT_EDGE so a map lines up with the staging canvas.
+# A small photo is NOT upscaled (min-edge floor only guards degenerate inputs).
+IMAGE_STUDIO_STRUCTURE_WORKING_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STRUCTURE_WORKING_EDGE", 1024)
+)
+IMAGE_STUDIO_STRUCTURE_MIN_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STRUCTURE_MIN_EDGE", 16)
+)
+
+# The line-map preprocessors: a controlnet_aux `AIO_Preprocessor` `preprocessor`
+# string. MLSD (straight architectural lines) is the default -- it is what the
+# design leads with for architecture/interiors; lineart is the softer general
+# alternative. Mirrors IMAGE_STUDIO_SKETCH_PREPROCESSORS (sketch-to-image, Task
+# 2.5) so the same blind-authored names are reconciled ONCE in Phase 8 (§5).
+IMAGE_STUDIO_STRUCTURE_LINE_PREPROCESSORS: dict[str, str] = {
+    "mlsd": "MLSDPreprocessor",
+    "lineart": "LineArtPreprocessor",
+}
+IMAGE_STUDIO_STRUCTURE_DEFAULT_LINE: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_STRUCTURE_DEFAULT_LINE", "mlsd"
+)
+# The depth preprocessor (controlnet_aux `AIO_Preprocessor`). Depth-Anything-V2
+# is the modern default; matches IMAGE_STUDIO_STYLE_STRUCTURE["depth"] (Task 2.5)
+# so it, too, reconciles once. Depth has a single option (no user choice needed).
+IMAGE_STUDIO_STRUCTURE_DEPTH_PREPROCESSOR: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_STRUCTURE_DEPTH_PREPROCESSOR", "DepthAnythingV2Preprocessor"
+)
+
+# The two preprocess-only recipes (LoadImage -> AIO_Preprocessor -> SaveImage;
+# NO Flux base, NO sampler) the REAL path runs through the ComfyUI driver.
+IMAGE_STUDIO_STRUCTURE_LINE_WORKFLOW: str = "structure_lines"
+IMAGE_STUDIO_STRUCTURE_DEPTH_WORKFLOW: str = "structure_depth"
+
+# The estimated peak VRAM while a structure map is extracted lives in ONE place
+# -- the MODEL_TABLE["image_structure"] row's `vram_gb` (~1.5GB, base-independent:
+# the small preprocessor only, NOT the ~8GB Flux base). That is what
+# `model_manager.estimated_vram_gb()` reports to the meter + the job meta, so
+# (like every other base-independent tool -- faceswap/removebg/upscale) it is the
+# single source of truth; there is no separate knob that could silently diverge
+# from it. Phase 8 reconciles the measured peak by editing that row.
+
+# The controlnet_aux preprocessor weights the OFFLINE BUNDLE must ship for the
+# REAL path (Phase 8). These are NOT loader-widget filenames -- the
+# `AIO_Preprocessor` node names its preprocessor by string and loads the model
+# itself into its own cache -- so they are NOT in COMFY_AUX_MODEL_FILES (the
+# driver never validates a loader widget against them) and NOT in the
+# image_structure MODEL_TABLE row's `files`. This tuple DOCUMENTS what to place
+# in the controlnet_aux model cache; the exact filenames + cache path are a
+# Phase-8 reconciliation item (docs/DEFERRED_VERIFICATION.md). Env-overridable.
+IMAGE_STUDIO_STRUCTURE_PREPROCESSOR_MODELS: tuple[str, ...] = tuple(
+    os.environ.get(
+        "OFFLINE_AI_IMAGE_STUDIO_STRUCTURE_PREPROCESSOR_MODELS",
+        " ".join(
+            (
+                "mlsd_large_512_fp32.pth",       # MLSD straight-line detector
+                "depth_anything_v2_vitl.pth",    # Depth-Anything-V2 (large)
+                "sk_model.pth",                  # lineart (detail) -- optional alt
+                "sk_model2.pth",                 # lineart (coarse)  -- optional alt
+            )
+        ),
+    ).split()
+)
+
+# --- Mock (sandbox) representative-map tuning ------------------------------
+# The MOCK path (structure.py, component_mode('structure') == 'mock') produces
+# genuinely-usable maps from the ACTUAL photo with pure Pillow -- NOT the generic
+# labelled ComfyUI placeholder -- so the UI structure preview and the "inspect
+# extraction quality" goal are demonstrable in the sandbox (the tryon_prep.py
+# precedent: a real output, not a stub). Real MLSD/depth quality is deferred to
+# Phase 8. These tune that mock only; ignored once the mode is 'real'.
+#   * line map: edge-detect -> autocontrast -> threshold to crisp white lines on
+#     black (the canny/MLSD-style convention). Higher threshold = sparser lines.
+IMAGE_STUDIO_STRUCTURE_MOCK_LINE_THRESHOLD: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STRUCTURE_MOCK_LINE_THRESHOLD", 40)
+)
+#   * depth map: a smooth grayscale proxy = heavily-blurred luminance blended
+#     with a vertical near/far gradient (a heuristic, honestly a proxy -- real
+#     monocular depth needs the model). Larger blur = smoother "depth".
+IMAGE_STUDIO_STRUCTURE_MOCK_DEPTH_BLUR: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STRUCTURE_MOCK_DEPTH_BLUR", 6.0)
+)
+# How strongly the vertical near/far gradient is blended into the mock depth
+# proxy (0 = luminance only; 1 = gradient only). Interior rooms tend nearer at
+# the bottom (floor) -- the gradient encodes that plausible prior.
+IMAGE_STUDIO_STRUCTURE_MOCK_DEPTH_GRADIENT: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STRUCTURE_MOCK_DEPTH_GRADIENT", 0.35)
+)
+
+
+# ---------------------------------------------------------------------------
 # 12. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
@@ -2343,6 +2502,13 @@ def _print_summary() -> None:
           f"age {IMAGE_STUDIO_CHILDFACE_MIN_AGE}-{IMAGE_STUDIO_CHILDFACE_MAX_AGE}, "
           f"est peak ~{IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB + IMAGE_STUDIO_CHILDFACE_PULID_VRAM_GB:.1f}GB "
           f"< {IMAGE_STUDIO_CN_VRAM_LIMIT_GB:.0f}GB) -- \"{IMAGE_STUDIO_CHILDFACE_DISCLAIMER}\"")
+    print(f"[backend.config] Virtual Staging     = structure extraction on "
+          f"'{IMAGE_STUDIO_STRUCTURE_KEY}' (mode: {component_mode('structure')}, "
+          f"base-independent ~{MODEL_TABLE[IMAGE_STUDIO_STRUCTURE_KEY].vram_gb:.1f}GB); line "
+          f"{list(IMAGE_STUDIO_STRUCTURE_LINE_PREPROCESSORS)} (default "
+          f"'{IMAGE_STUDIO_STRUCTURE_DEFAULT_LINE}') + depth "
+          f"'{IMAGE_STUDIO_STRUCTURE_DEPTH_PREPROCESSOR}', downscale long edge <= "
+          f"{IMAGE_STUDIO_STRUCTURE_WORKING_EDGE}px, cached per upload")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 

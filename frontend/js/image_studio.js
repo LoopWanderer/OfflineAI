@@ -132,6 +132,10 @@
     childface(payload) {
       return postJSON("/api/image_studio/childface", payload);
     },
+    /** POST /api/image_studio/staging/structure -> a shared image job (Task 3.1). */
+    stagingStructure(payload) {
+      return postJSON("/api/image_studio/staging/structure", payload);
+    },
     getJob(jobId) {
       return requestJSON(`/api/image_studio/job/${encodeURIComponent(jobId)}`);
     },
@@ -1685,6 +1689,106 @@
   }
 
   // -------------------------------------------------------------------------
+  // Virtual Staging -- structure extraction (Task 3.1). Upload a room photo ->
+  // the line (MLSD/lineart) + depth control maps that lock geometry, shown in a
+  // collapsible "structure" preview. Cached per upload, so a repeat extraction
+  // of the same photo returns instantly (from_cache) with no preprocessing.
+  // -------------------------------------------------------------------------
+
+  function renderStructurePreview(job) {
+    const images = job.images || [];
+    const meta = (job.meta && job.meta.structure) || {};
+    const details = document.getElementById("staging-structure");
+    const empty = document.getElementById("staging-empty");
+    const lineImg = document.getElementById("staging-line-img");
+    const depthImg = document.getElementById("staging-depth-img");
+    // images[0] = line, images[1] = depth (the service's fixed order). Use
+    // .onclick (not addEventListener) so a re-extraction replaces the handler
+    // instead of stacking one per run.
+    if (images[0]) {
+      lineImg.src = images[0].data_url;
+      lineImg.onclick = () => openLightbox(images[0].data_url);
+    }
+    if (images[1]) {
+      depthImg.src = images[1].data_url;
+      depthImg.onclick = () => openLightbox(images[1].data_url);
+    }
+    const lineTag = document.getElementById("staging-line-tag");
+    if (lineTag) {
+      lineTag.textContent = meta.line_preprocessor
+        ? `(${meta.line_preprocessor})`
+        : "";
+    }
+    const metaEl = document.getElementById("staging-structure-meta");
+    if (metaEl) {
+      const bits = [];
+      if (meta.working_width && meta.working_height) {
+        bits.push(`${meta.working_width}×${meta.working_height}`);
+      }
+      if (meta.orientation) {
+        bits.push(meta.orientation);
+      }
+      if (job.meta && job.meta.from_cache) {
+        bits.push("reused from cache — no preprocessing");
+      }
+      metaEl.textContent = bits.length ? `— ${bits.join(" · ")}` : "";
+    }
+    if (details) {
+      details.hidden = false;
+      details.open = true;
+    }
+    if (empty) {
+      empty.hidden = true;
+    }
+  }
+
+  function wireStaging() {
+    const form = document.getElementById("staging-form");
+    if (!form) {
+      return;
+    }
+    const submit = document.getElementById("staging-submit");
+    const errorEl = document.getElementById("staging-error");
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errorEl.hidden = true;
+      const image = slotImages("staging-image")[0];
+      if (!image) {
+        errorEl.textContent = "Upload a room photo first.";
+        errorEl.hidden = false;
+        return;
+      }
+      submit.disabled = true;
+      showJobError("staging", null);
+      try {
+        const job = await imageStudioApi.stagingStructure({
+          image: image,
+          line_preprocessor: document.getElementById("staging-line-preprocessor").value,
+          force: document.getElementById("staging-force").checked,
+        });
+        pollJob(
+          "staging",
+          job.id,
+          { progressId: "staging-progress", phaseId: "staging-phase", fillId: "staging-progress-fill" },
+          (finished) => {
+            renderStructurePreview(finished);
+            submit.disabled = false;
+          },
+          (message) => {
+            showJobError("staging", message);
+            submit.disabled = false;
+          }
+        );
+      } catch (err) {
+        errorEl.textContent = err.message;
+        errorEl.hidden = false;
+        submit.disabled = false;
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
   // Init
   // -------------------------------------------------------------------------
 
@@ -1701,6 +1805,7 @@
     wireTryOnDesigner();
     wireSubject();
     wireFaceSwap();
+    wireStaging();
   }
 
   if (document.readyState === "loading") {

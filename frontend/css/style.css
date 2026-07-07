@@ -1689,6 +1689,76 @@ a {
   font-weight: 600;
 }
 
+/* Virtual Staging -- the collapsible "structure" preview (Task 3.1): the
+   extracted line + depth control maps shown side by side under a <details>. */
+.studio-structure {
+  margin-bottom: 16px;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.studio-structure[hidden] {
+  display: none;
+}
+
+.studio-structure-summary {
+  padding: 12px 16px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.studio-structure-meta {
+  font-size: 0.78rem;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.studio-structure-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 14px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.studio-structure-map {
+  flex: 1;
+  min-width: 200px;
+  margin: 0;
+}
+
+.studio-structure-map figcaption {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.studio-structure-tag {
+  font-size: 0.72rem;
+  font-weight: 400;
+  color: var(--accent);
+}
+
+.studio-structure-map img {
+  width: 100%;
+  height: auto;
+  border-radius: calc(var(--radius) - 2px);
+  border: 1px solid var(--border);
+  background: #000;
+  display: block;
+}
+
 /* Shared progress bar (reuses .kb-progress / .kb-progress-fill for the bar
    itself -- same component every async job in the app polls into). */
 .studio-progress {

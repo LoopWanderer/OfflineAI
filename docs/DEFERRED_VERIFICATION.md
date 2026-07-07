@@ -138,6 +138,10 @@ on the real 16GB production machine and flips each `⬜ pending` to
 | DV-126 | 2.10 | **The committed VRAM table** (`docs\VERIFY_PHASE2.md` §11): real per-mode peak VRAM (nvidia-smi), for all fifteen rows, replacing the sandbox `MODEL_TABLE` estimates -- the task's own "Done when": "the VRAM table is committed into the doc" | Watch `nvidia-smi -l 1` (or the dashboard VRAM bar) while running each of the fifteen modes once (T2I, img2img, reference, inpaint, outpaint, bg removal, bg replace, upscale, face restore, sketch, style transfer [incl. the sequential-pass case], try-on, subject infer, face swap, child-face); record each mode's peak | Every mode's REAL peak VRAM < 16GB and reasonably close to its logged/estimated figure (`est_vram_gb` / `est_peak_vram_gb` in the job's `meta`); the "Real peak VRAM (Phase 8)" column in `docs\VERIFY_PHASE2.md` §11 is filled in for all fifteen rows and committed | ⬜ pending |
 | DV-127 | 2.10 | Every remaining hand-eyeball item in `docs\VERIFY_PHASE2.md`'s manual checklist (§2-§10) -- mode-switcher lazy-load, mask-brush painting, the sequential-pass style transfer, the try-on before/after, the child-face "For fun -- not a prediction." disclaimer, base-independent VRAM dips -- ticked on the production machine | Work through `docs\VERIFY_PHASE2.md` §2-§10 in the UI with the network out, ticking each box as observed | All boxes ticked; any mismatch between what the UI shows and what P2-03..P2-20 asserted is investigated and fixed before tagging `phase-2-complete` | ⬜ pending |
 | DV-128 | 2.10 | Image Studio -> Text Hub product switch (Task 2.10's own checklist item) re-confirmed with BOTH REAL engines resident -- not just the Model-Manager's bookkeeping (already proven generically by DV-004 in Phase 0, before Image Studio/the real VLM both existed with real weights) | In real mode: run a Generate T2I (loads the real ~11GB fp8 checkpoint into ComfyUI), then send a Text Hub chat message; watch `nvidia-smi` and the server log side by side | The log shows `image_studio` (ComfyUI) unloaded -- ComfyUI's free-memory API called, VRAM drops -- BEFORE `llama-server` starts for the VLM; the meter never shows both the ~11GB Flux checkpoint and the ~6GB VLM resident at once | ⬜ pending |
+| DV-129 | 3.1 | Virtual Staging structure extraction produces a CLEAN LINE MAP -- straight architectural lines (walls, windows, door frames) -- from a typical interior photo on the REAL controlnet_aux MLSD (and the lineart alternative) preprocessor via `structure_lines.json`. The sandbox only proves the plumbing with a Pillow edge-detect proxy | On the GPU box in real mode (`set OFFLINE_AI_EXECUTION_MODE=real`, flip `COMPONENT_MODE["structure"]="real"`): `python scripts\staging_structure_demo.py --out maps` then open `maps\*_line.png`; repeat with `line_preprocessor=lineart` in the UI | Each line map traces the room's real straight architectural lines (not the sandbox edge proxy) -- MLSD gives crisp straight lines, lineart a softer trace -- clean enough to lock geometry when overlaid on a staged output (the Task-3.2 fidelity check) | ⬜ pending |
+| DV-130 | 3.1 | Structure extraction produces a PLAUSIBLE DEPTH MAP (near/far ordering, honest floor/wall planes) from a typical interior photo on the REAL Depth-Anything-V2 preprocessor via `structure_depth.json`. The sandbox only proves the plumbing with a luminance/gradient proxy | Same real-mode run as DV-129; open `maps\*_depth.png` | Each depth map reads as real monocular depth (near surfaces brighter, far darker, planar floor/walls), usable for ControlNet Union Pro 2.0's depth mode in Task 3.2 -- not the sandbox gradient proxy | ⬜ pending |
+| DV-131 | 3.1 | The blind-authored structure recipe nodes resolve on the real ComfyUI build with `comfyui_controlnet_aux` installed: the `AIO_Preprocessor` class + the preprocessor strings (`MLSDPreprocessor`, `LineArtPreprocessor`, `DepthAnythingV2Preprocessor`) AND the preprocessor WEIGHTS (`config.IMAGE_STUDIO_STRUCTURE_PREPROCESSOR_MODELS`: `mlsd_large_512_fp32.pth`, `depth_anything_v2_vitl.pth`, `sk_model*.pth`) are present OFFLINE in the controlnet_aux model cache (these are loaded by string, not a loader widget, so the driver never validated them) | With ComfyUI + `comfyui_controlnet_aux` installed and the network cable OUT, run each structure recipe once (the DV-129 demo) and read `engines\comfyui\comfyui.log` | No unknown-node / unknown-preprocessor error and NO download attempt; where a real class/preprocessor name differs, reconcile it in `structure_{lines,depth}.json` + `config.IMAGE_STUDIO_STRUCTURE_*` (shared with the Task-2.5 sketch/style preprocessor names -- reconcile once) | ⬜ pending |
+| DV-132 | 3.1 | Structure extraction is BASE-INDEPENDENT on real hardware -- extracting a room's maps loads ONLY the small controlnet_aux preprocessors (~1-1.5GB), NEVER the ~8GB Flux control base -- and the per-upload cache truly skips a second run | In real mode, from a cold Model Manager (or after Release VRAM), POST `/api/image_studio/staging/structure`, watch `nvidia-smi` / the VRAM bar + the server log; then POST the SAME photo again | Peak VRAM stays ~1-2GB (`image_structure` only); the log shows `image_structure` acquired and NO `image_control`/Flux load; the second POST logs `staging structure: CACHE HIT ... SKIPPING preprocessing` and loads/renders nothing | ⬜ pending |
 
 ## Task 0.1 — Repository skeleton + config
 
@@ -1439,10 +1443,11 @@ item in its sandbox-tier "Done when" (all mode panes render and switch
 cleanly; forms POST to stub endpoints; VRAM flat until submit) is verified
 directly in the sandbox. No rows added.
 
-Verified directly in the sandbox: `pytest tests/test_image_studio.py` (37
-tests) covers `frontend/pages/image_studio.html` (all eight modes present,
-exactly the three deferred ones carry the "coming soon" badge, no CDN/
-external links, the JS/CSS are served locally) and every route in
+Verified directly in the sandbox: `pytest tests/test_image_studio.py` covers
+`frontend/pages/image_studio.html` (all eight modes present; the deferred
+modes carry the "coming soon" badge — three at Phase 2, two once Phase 3
+activated Virtual Staging; no CDN/external links, the JS/CSS are served
+locally) and every route in
 `backend/products/image_studio/service.py` — `generate` (t2i validates a
 non-empty prompt; i2i/reference require ≥1 image and reject an undecodable
 one; batch clamps to `IMAGE_STUDIO_MAX_BATCH`), `inpaint`/`outpaint`
@@ -1483,9 +1488,10 @@ then the same job 404s).
 
 A headless-Chromium (Playwright) run against a live uvicorn instance
 additionally confirmed on the real rendered page: all eight mode buttons
-render with the five active ones switching cleanly between their form/
-results panes and the three "coming soon" ones showing their placeholder
-text with no form at all; the VRAM meter reads exactly 0.0/16.0 GB on
+render with the active ones switching cleanly between their form/
+results panes and the "coming soon" ones (three at Phase 2; Virtual Staging
+later went live in Phase 3) showing their placeholder text with no form at
+all; the VRAM meter reads exactly 0.0/16.0 GB on
 open and stays there through clicking every mode button, every sub-mode
 pill, and uploading images into every dropzone; submitting Generate,
 Edit (each sub-tool), Try-On, Custom Subject (train + infer), and Face
