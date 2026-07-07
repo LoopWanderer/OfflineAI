@@ -8,6 +8,8 @@
 # is part of the pattern. Keep every comment on its own line so these
 # directories are actually excluded (Task 0.10 fix).
 env/
+.venv/
+venv/
 wheelhouse/
 hf_home/
 models_gguf/
@@ -59,3 +61,6 @@ Thumbs.db
 
 # Task 4.1 Image-to-3D demo output (scripts/demo_image_3d.py)
 scratch_image3d/
+
+# Task 4.2 rPPG demo output (scripts/demo_rppg.py)
+scratch_rppg/

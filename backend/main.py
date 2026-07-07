@@ -45,6 +45,7 @@ from backend.knowledge_base import kb_service
 from backend.knowledge_base import lifecycle as kb_lifecycle
 from backend.products.image_studio import service as image_studio_service
 from backend.products.image_studio.image_3d import service as image_3d_service
+from backend.products.image_studio.rppg import service as rppg_service
 from backend.products.image_studio.virtual_staging import service as virtual_staging_service
 from backend.products.text_hub import service as text_hub_service
 
@@ -469,6 +470,21 @@ app.include_router(virtual_staging_service.router)
 # Image Studio's session + the GET /api/image_studio/job/{id} poll.
 
 app.include_router(image_3d_service.router)
+
+
+# ---------------------------------------------------------------------------
+# rPPG heart-rate mode (Phase 4 -- Task 4.2)
+# ---------------------------------------------------------------------------
+# The rPPG sub-router under /api/image_studio/rppg/* -- a short face clip
+# (recorded via getUserMedia / MediaRecorder and uploaded, or a plain file
+# upload) -> MediaPipe forehead/cheek ROI (a geometric box in mock mode) -> the
+# POS algorithm (rPPG-Toolbox, CPU) -> estimated BPM + a matplotlib waveform
+# PNG, with signal-quality gates that yield an honest "unreliable" result and
+# the mandatory "wellness/novelty, NOT medical" + sensitivity notices. CPU-only
+# (MODEL_TABLE `rppg`, 0GB) so the VRAM meter stays flat. Its jobs share Image
+# Studio's session + the GET /api/image_studio/job/{id} poll.
+
+app.include_router(rppg_service.router)
 
 
 # ---------------------------------------------------------------------------

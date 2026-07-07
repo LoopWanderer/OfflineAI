@@ -71,3 +71,18 @@ opencv-python-headless  # video keyframe extraction (headless: no GUI libs on th
 #   trimesh            # real .glb/.obj mesh export from the extracted mesh
 #   rembg / onnxruntime # (optional) TripoSR's own bg-removal; here we reuse BiRefNet
 #   torchmcubes        # marching-cubes mesh extraction used by tsr
+
+# --- rPPG heart rate: POS + waveform (Phase 4, Task 4.2) ---------------
+# CPU-ONLY -- no GPU, no model download. The clip is decoded with the
+# opencv-python-headless already listed above; POS + the bandpass/detrend run on
+# numpy/scipy and the pulse waveform is rendered server-side with matplotlib
+# (headless "Agg"), so these two run FOR REAL even in mock mode (the frontend
+# stays dependency-free). scipy is used with a numpy-FFT fallback; matplotlib is
+# required for the waveform PNG.
+scipy                   # POS bandpass (butter/filtfilt) + smoothness-priors detrend
+matplotlib              # server-side pulse waveform -> PNG (Agg backend; no GUI)
+# The face ROI is the ONE mocked touchpoint: the REAL path uses MediaPipe
+# FaceMesh (CPU) to trace the forehead/cheek ROI per frame; the sandbox mock uses
+# a geometric box (no MediaPipe). Left COMMENTED so the base install stays lean;
+# uncomment + add to the wheelhouse when flipping COMPONENT_MODE["rppg"]="real".
+#   mediapipe          # FaceMesh landmarks for the real forehead/cheek ROI (CPU)

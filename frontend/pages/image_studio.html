@@ -3,9 +3,9 @@
   Image Studio -- mode-switcher shell (Task 2.2, dev_phases/PHASE_2_IMAGE_STUDIO_CORE.md).
   01_PROJECT_DESIGN.md §4.2 "Modes / Features" and §4.4 "UX / User Journey".
 
-  Eight modes across the top: Generate, Edit, Try-On, Custom Subject, Face
-  Swap are ACTIVE; Virtual Staging, Image-to-3D, rPPG are visible but marked
-  "coming soon" (Phases 3-4). Switching modes is pure client-side view
+  Modes across the top: Generate, Edit, Sketch, Style, Try-On, Custom Subject,
+  Face Swap, Virtual Staging, Image-to-3D, and rPPG are all ACTIVE (Phases 2-4).
+  Switching modes is pure client-side view
   toggling (frontend/js/image_studio.js) -- nothing is fetched, so opening
   this page or clicking through every mode loads no models (the lazy-load
   rule). Each active mode has a form pane (prompt / image upload+preview /
@@ -100,10 +100,9 @@
         <span class="studio-mode-icon" aria-hidden="true">&#x1F9CA;</span>
         <span class="studio-mode-name">Image-to-3D</span>
       </button>
-      <button type="button" class="studio-mode studio-mode-soon" data-mode="rppg" aria-pressed="false">
+      <button type="button" class="studio-mode" data-mode="rppg" aria-pressed="false">
         <span class="studio-mode-icon" aria-hidden="true">&#x2764;&#xFE0F;</span>
         <span class="studio-mode-name">rPPG</span>
-        <span class="studio-mode-badge">Coming soon</span>
       </button>
     </div>
 
@@ -1447,15 +1446,123 @@
     </section>
 
     <!-- ==================================================================
-         "Coming soon" placeholder -- rPPG lands in Task 4.2
-         (dev_phases/PHASE_4_IMAGE3D_RPPG.md). -->
-    <section class="studio-view studio-view-soon" id="view-rppg" data-mode="rppg" hidden>
-      <h2>&#x2764;&#xFE0F; rPPG <span class="studio-badge-inline">Coming soon</span></h2>
-      <p class="studio-view-intro">
-        Estimate a heart rate + waveform from a short face clip
-        (rPPG-Toolbox, POS algorithm) &mdash; wellness/novelty, not medical.
-        Lands in Phase 4 &mdash; see <code>dev_phases/PHASE_4_IMAGE3D_RPPG.md</code>.
-      </p>
+         rPPG -- heart rate from a short face clip (Task 4.2): record via the
+         webcam (getUserMedia + MediaRecorder) OR upload a clip -> MediaPipe
+         forehead/cheek ROI -> POS (rPPG-Toolbox, CPU) -> estimated BPM + a
+         server-rendered matplotlib waveform, with signal-quality gates that
+         yield an honest "unreliable" result. Wellness/novelty, NOT medical. -->
+    <section class="studio-view" id="view-rppg" data-mode="rppg" hidden>
+      <div class="studio-layout">
+
+        <div class="studio-form-pane">
+          <h2>&#x2764;&#xFE0F; rPPG heart rate</h2>
+          <p class="studio-view-intro">
+            Estimate a heart rate from a short face clip using
+            <strong>rPPG</strong> (remote photoplethysmography) &mdash; the tiny
+            colour changes in facial skin as blood pulses, read with the
+            <strong>POS</strong> algorithm. Record ~25&nbsp;seconds with your
+            webcam or upload a clip; everything runs on the CPU (no GPU, no
+            model download).
+          </p>
+
+          <!-- The two MANDATORY notices (§4.2 + the risk row "say so"). Shown
+               prominently here AND repeated with the result. -->
+          <p class="hub-warning" id="rppg-notice-medical">
+            &#9888;&#xFE0F; <strong>Wellness/novelty feature &mdash; NOT a medical
+            device.</strong> Do not use it for any medical purpose or decision.
+          </p>
+          <p class="hub-warning" id="rppg-notice-sensitivity">
+            &#9432; Accuracy is <strong>highly sensitive to lighting and
+            motion</strong>, and is <strong>known to vary across skin tones</strong>.
+            Sit still under steady, even light and treat any reading as a rough
+            novelty estimate only.
+          </p>
+
+          <!-- Input path 1: record with the webcam. -->
+          <div class="studio-rppg-source">
+            <div class="studio-rppg-tabs" role="group" aria-label="Clip source">
+              <button type="button" class="studio-pill is-active" id="rppg-tab-record" aria-pressed="true">Record</button>
+              <button type="button" class="studio-pill" id="rppg-tab-upload" aria-pressed="false">Upload</button>
+            </div>
+
+            <div class="studio-rppg-panel" id="rppg-record-panel">
+              <div class="studio-rppg-video-wrap">
+                <video id="rppg-video" class="studio-rppg-video" playsinline muted></video>
+                <span class="studio-rppg-countdown" id="rppg-countdown" hidden></span>
+              </div>
+              <div class="studio-rppg-controls">
+                <button type="button" class="hub-secondary" id="rppg-camera-btn">Start camera</button>
+                <button type="button" class="hub-secondary" id="rppg-record-btn" disabled>Record 25s</button>
+              </div>
+              <p class="studio-note" id="rppg-record-hint">
+                Face the camera in good, even light and hold still while recording.
+              </p>
+              <p class="hub-error" id="rppg-camera-error" role="alert" hidden></p>
+            </div>
+
+            <div class="studio-rppg-panel" id="rppg-upload-panel" hidden>
+              <div class="studio-upload-field">
+                <label>Face clip (video)</label>
+                <div
+                  class="studio-dropzone"
+                  id="rppg-dropzone"
+                  tabindex="0"
+                  role="button"
+                  aria-label="Upload a face clip"
+                >
+                  <span class="studio-dropzone-icon" aria-hidden="true">&#x1F3A5;</span>
+                  <span class="studio-dropzone-text">Click to choose a 20&ndash;30s face clip</span>
+                  <input type="file" id="rppg-file" accept="video/*,.mp4,.webm,.mov,.avi,.mkv,.ogv,.m4v" hidden />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- The staged clip (recorded or picked) previews here before submit. -->
+          <figure class="studio-rppg-preview" id="rppg-clip-preview" hidden>
+            <video id="rppg-clip-video" class="studio-rppg-video" controls playsinline></video>
+            <figcaption class="studio-note" id="rppg-clip-label">Clip ready.</figcaption>
+          </figure>
+
+          <button type="button" class="hub-submit" id="rppg-submit" disabled>Estimate heart rate</button>
+          <p class="hub-error" id="rppg-error" role="alert" hidden></p>
+        </div>
+
+        <div class="studio-results-pane">
+          <h3 class="studio-results-title">Result</h3>
+          <div class="studio-progress" id="rppg-progress" hidden aria-live="polite">
+            <div class="studio-progress-phase" id="rppg-phase">Starting&hellip;</div>
+            <div class="kb-progress"><div class="kb-progress-fill" id="rppg-progress-fill"></div></div>
+          </div>
+          <p class="hub-error" id="rppg-job-error" role="alert" hidden></p>
+
+          <!-- The BPM headline: a big number when reliable; an "Unreliable"
+               state + the reason when the signal-quality gates fail. -->
+          <div class="studio-rppg-result" id="rppg-result" hidden>
+            <div class="studio-rppg-bpm" id="rppg-bpm-box">
+              <span class="studio-rppg-bpm-value" id="rppg-bpm-value">&mdash;</span>
+              <span class="studio-rppg-bpm-unit">BPM</span>
+            </div>
+            <p class="hub-warning" id="rppg-unreliable" hidden></p>
+            <figure class="studio-rppg-wave" id="rppg-wave-fig" hidden>
+              <img id="rppg-wave-img" alt="Estimated pulse waveform" />
+            </figure>
+            <p class="studio-note" id="rppg-quality"></p>
+          </div>
+
+          <!-- The notices ride with the result too, so they are inseparable
+               from any number the tool shows (§4.2). -->
+          <p class="hub-warning" id="rppg-result-notice" hidden>
+            &#9888;&#xFE0F; <strong>Wellness/novelty &mdash; NOT a medical
+            device.</strong> Sensitive to lighting, motion, and skin tone.
+          </p>
+
+          <p class="studio-empty" id="rppg-empty">
+            No reading yet &mdash; record or upload a short, steady face clip.
+          </p>
+        </div>
+
+      </div>
     </section>
 
   </main>
