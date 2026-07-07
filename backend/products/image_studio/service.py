@@ -30,9 +30,13 @@ Endpoint -> task map (so each later task's diff here stays small):
     POST /api/image_studio/sketch          Task 2.5 (sketch-to-image, Q5_K_S + ControlNet)  [REAL]
     POST /api/image_studio/style           Task 2.5 (style transfer, Q5_K_S + ControlNet [+IP-Adapter])  [REAL]
     POST /api/image_studio/tryon           Task 2.6 (CatVTON-Flux)
-    POST /api/image_studio/subject/train   Task 2.7 (FluxGym + VLM captioning)
+    POST /api/image_studio/subject/caption Task 2.7 (VLM auto-caption + trigger token)  [REAL]
+    POST /api/image_studio/subject/train   Task 2.7 (FluxGym subprocess, exclusive GPU)  [REAL]
+    GET  /api/image_studio/subject/train/status   Task 2.7 (re-attach to an overnight run)
+    POST /api/image_studio/subject/train/cancel   Task 2.7 (abort the run)
+    GET  /api/image_studio/subject/lora/{id}/download  Task 2.7 (the .safetensors)
     POST /api/image_studio/subject/infer   Task 2.8 (LoRA picker + Flux fp8)
-    GET  /api/image_studio/subject/loras   Task 2.7/2.8 (the shared loras/ store)
+    GET  /api/image_studio/subject/loras   Task 2.7/2.8 (the shared loras/ store)  [REAL]
     POST /api/image_studio/faceswap        Task 2.9 (ReActor, base-independent)
     POST /api/image_studio/childface       Task 2.9 (PuLID-Flux novelty)
     GET  /api/image_studio/job/{id}        shared poll surface for all of the above
@@ -58,10 +62,11 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from backend import comfy_driver, config, idle_policy, model_manager, session, vlm
-from backend.products.image_studio import jobs, tryon_prep
+from backend.products.image_studio import caption, jobs, subject_train, tryon_prep
 
 log = logging.getLogger("offline_ai.image_studio")
 
@@ -98,6 +103,14 @@ CONTROL_FEATURE = "control"
 # workflow) and keeps it warm for iterative try-ons until the user leaves Image
 # Studio / the ~5-min idle window expires.
 TRYON_FEATURE = "tryon"
+
+# Idle-policy feature name for the Custom-Subject CAPTIONING step (Task 2.7).
+# Service-style: auto-captioning lazy-loads the VLM and keeps it warm while the
+# user iterates on the caption table. TRAINING itself is deliberately NOT an
+# idle-policy feature -- it runs for hours under the exclusive `lora_train`
+# acquisition (its own product id), and only completion, Cancel, or Release
+# VRAM may end it (see backend/products/image_studio/subject_train.py).
+SUBJECT_FEATURE = "subject"
 
 
 def _job_key(job_id: str) -> str:
@@ -242,27 +255,6 @@ def _run_render_job(job: jobs.ImageJob, *, batch: int, size: Tuple[int, int]) ->
     job.complete(results, phase=phase)
 
 
-def _run_training_job(job: jobs.ImageJob, *, epochs: int) -> None:
-    """Simulate Custom-Subject training progress (epoch/loss lines) -- no
-    images, no real FluxGym subprocess until Task 2.7."""
-    job.mark_running(phase="Preparing dataset...")
-    epochs = max(1, epochs)
-    loss = 0.45
-    for epoch in range(1, epochs + 1):
-        if config.IMAGE_STUDIO_STUB_STEP_DELAY_S:
-            time.sleep(config.IMAGE_STUDIO_STUB_STEP_DELAY_S)
-        loss = round(max(0.02, loss - 0.45 / epochs), 3)
-        job.update_meta(epoch=epoch, loss=loss)  # thread-safe (poll reads meta concurrently)
-        job.update(progress=epoch / epochs, phase=f"Training epoch {epoch}/{epochs} -- loss {loss}")
-    job.complete(
-        [],
-        phase=(
-            f"Training complete -- final loss {loss} "
-            f"(caption review + a downloadable .safetensors land in Task 2.7)"
-        ),
-    )
-
-
 def _start_job(mode: str, meta: Dict[str, Any], *, runner: Callable[[jobs.ImageJob], None]) -> jobs.ImageJob:
     """Create a job, stash it in the ephemeral session (wiped on product
     exit), and run `runner(job)` in a background thread. Any exception the
@@ -316,8 +308,13 @@ def _to_response(job: jobs.ImageJob) -> JobResponse:
 def get_job(job_id: str) -> JobResponse:
     """Poll one job's live progress + result -- shared by every mode's
     frontend pane. 404s once the session is wiped (page exit); jobs never
-    survive a restart either (in-memory only)."""
+    survive a restart either (in-memory only). Exception: TRAINING jobs
+    (Task 2.7) also live in `subject_train`'s registry, so an overnight run
+    stays pollable after a wipe dropped it from the session (the run itself
+    is never killed by leaving the page)."""
     job = session.get_store().get_result(PRODUCT_ID, _job_key(job_id))
+    if not isinstance(job, jobs.ImageJob):
+        job = subject_train.get_training_job(job_id)
     if not isinstance(job, jobs.ImageJob):
         raise HTTPException(
             status_code=404,
@@ -2070,19 +2067,131 @@ def tryon_mask(payload: TryOnMaskRequest) -> TryOnMaskResponse:
 
 
 # ===========================================================================
-# Custom Subject -- train (Task 2.7, FluxGym) + infer (Task 2.8, Flux fp8)
+# Custom Subject -- train (Task 2.7, FluxGym + VLM captioning) [REAL]
+#                    + infer (Task 2.8, Flux fp8)
 # ===========================================================================
+# The §4.4 journey, enforced by the endpoint shapes themselves: Person/Object
+# toggle -> upload 10-30 images -> POST /subject/caption (VLM auto-captions,
+# memory-guarded, unique trigger token) -> the UI's caption REVIEW table (the
+# mandatory step -- /subject/train REQUIRES the reviewed captions and rejects
+# any that lost the trigger token) -> POST /subject/train (FluxGym subprocess
+# on the fp8 base, exclusive-GPU lock, hours-long pollable job with a loss
+# curve) -> the .safetensors lands in the shared loras/ store -> GET
+# /subject/lora/{id}/download.
+
+
+def _touch_subject_idle() -> None:
+    """Re-touch the Custom-Subject CAPTIONING idle window (the VLM stays warm
+    while the user iterates on captions). Training never touches this -- it is
+    not idle-governed at all (subject_train.py)."""
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=SUBJECT_FEATURE)
+
+
+class SubjectCaptionRequest(BaseModel):
+    """`kind` picks the Person/Object caption prompt; `name` seeds the unique
+    trigger token (unless the caller pins `trigger_word` -- e.g. re-captioning
+    after an edit). `images` are the training photos as base64 data URLs."""
+
+    kind: Literal["person", "object"] = "person"
+    name: str
+    images: List[str] = Field(default_factory=list)
+    trigger_word: Optional[str] = None
+
+
+def _run_caption_job(job: jobs.ImageJob, images: List[str], kind: str, trigger_word: str) -> None:
+    """Background worker: VLM-caption every image (one guarded prompt each),
+    advancing the bar per image. The finished captions land in `meta.captions`
+    for the review table -- nothing is trained here."""
+    job.mark_running(phase=f"Captioning image 1/{len(images)}…")
+
+    def on_progress(done: int, total: int) -> None:
+        job.update(
+            progress=done / total,
+            phase=f"Captioning image {min(done + 1, total)}/{total}…" if done < total
+            else "Captions ready — review them before training",
+        )
+        _touch_subject_idle()
+
+    captions = caption.caption_images(
+        images, kind=kind, trigger_word=trigger_word, on_progress=on_progress
+    )
+    job.update_meta(captions=captions, trigger_word=trigger_word, kind=kind)
+    job.complete(
+        [],
+        phase=(
+            f"Captioned {len(captions)} image(s) — review/edit every caption, "
+            f"then start training"
+        ),
+    )
+
+
+@router.post("/subject/caption", response_model=JobResponse)
+def subject_caption(payload: SubjectCaptionRequest) -> JobResponse:
+    """Auto-caption the uploaded training images with the VLM (lazy-loaded
+    through the Model Manager; the memory guard downscales each image and
+    caps every prompt at one image). Returns a pollable job whose
+    `meta.captions` feed the MANDATORY review table -- training is a separate
+    POST that requires the (edited) captions back."""
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="name must not be empty")
+    images = _validate_images(
+        payload.images,
+        min_count=config.IMAGE_STUDIO_MIN_SUBJECT_IMAGES,
+        max_count=config.IMAGE_STUDIO_MAX_SUBJECT_IMAGES,
+        field="images",
+    )
+    for url in images:
+        _decode_uploaded_image(url, field="images")
+    trigger_word = (payload.trigger_word or "").strip() or caption.make_trigger_token(name)
+
+    # Service policy: captioning lazy-loads the VLM on submit (a training-set
+    # caption pass is real VLM work) and keeps it warm for caption iteration.
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, SUBJECT_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=SUBJECT_FEATURE)
+    manager = model_manager.get_manager()
+    try:
+        manager.acquire(PRODUCT_ID, [config.KB_VLM_KEY])
+    except model_manager.ExclusiveGpuLockError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    job = jobs.new_job(
+        "subject_caption",
+        product_id=PRODUCT_ID,
+        meta={"kind": payload.kind, "name": name, "trigger_word": trigger_word,
+              "image_count": len(images)},
+    )
+    job.mark_running(phase="Loading the VLM…")
+    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
+    jobs.run_in_thread(
+        job, lambda: _run_caption_job(job, images, payload.kind, trigger_word)
+    )
+    log.info("image_studio: started 'subject_caption' job %s (%d image(s), kind=%s)",
+             job.id, len(images), payload.kind)
+    return _to_response(job)
 
 
 class SubjectTrainRequest(BaseModel):
+    """The REVIEWED training request: `captions` must pair 1:1 with `images`
+    and every caption must still carry `trigger_word` -- the review step is
+    mandatory, not decorative (§4.4: auto-caption -> review -> train)."""
+
     kind: Literal["person", "object"] = "person"
     name: str
     trigger_word: str
     images: List[str] = Field(default_factory=list)
+    captions: List[str] = Field(default_factory=list)
 
 
 @router.post("/subject/train", response_model=JobResponse)
-def subject_train(payload: SubjectTrainRequest) -> JobResponse:
+def subject_train_endpoint(payload: SubjectTrainRequest) -> JobResponse:
+    """Start the FluxGym LoRA training run (hours -- the UI says so). Builds
+    the kohya dataset from the images + REVIEWED captions, acquires the
+    `lora_train` row EXCLUSIVELY (nothing else can load until the run ends),
+    and launches the trainer subprocess in the 16GB fp8 profile. Returns a
+    pollable job carrying step/epoch/loss progress and, on completion, the
+    stored LoRA's id + download URL."""
     name = payload.name.strip()
     trigger_word = payload.trigger_word.strip()
     if not name:
@@ -2095,15 +2204,125 @@ def subject_train(payload: SubjectTrainRequest) -> JobResponse:
         max_count=config.IMAGE_STUDIO_MAX_SUBJECT_IMAGES,
         field="images",
     )
+    captions = [c.strip() for c in payload.captions]
+    if len(captions) != len(images):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"captions ({len(captions)}) must pair 1:1 with images "
+                f"({len(images)}) — auto-caption first (POST /subject/caption), "
+                f"review the captions, then train (the review step is mandatory)"
+            ),
+        )
+    for index, text in enumerate(captions):
+        if not text:
+            raise HTTPException(
+                status_code=422, detail=f"captions[{index}] is empty — every image needs a caption"
+            )
+        if trigger_word not in text:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"captions[{index}] lost the trigger word '{trigger_word}' — "
+                    f"the LoRA only learns to answer to the trigger if every "
+                    f"caption contains it (re-add it, or re-run auto-caption)"
+                ),
+            )
+    decoded: List[tuple] = []
     for url in images:
-        _decode_uploaded_image(url, field="images")
+        data, mime, _size = _decode_uploaded_image(url, field="images")
+        decoded.append((data, mime))
 
-    job = _start_job(
+    preset = subject_train.resolve_preset(payload.kind)
+    job = jobs.new_job(
         "subject_train",
-        {"kind": payload.kind, "name": name, "trigger_word": trigger_word, "image_count": len(images)},
-        runner=lambda j: _run_training_job(j, epochs=config.IMAGE_STUDIO_STUB_TRAIN_EPOCHS),
+        product_id=PRODUCT_ID,
+        meta={
+            "kind": payload.kind, "name": name, "trigger_word": trigger_word,
+            "image_count": len(images),
+            "preset": {k: preset[k] for k in
+                       ("network_dim", "learning_rate", "max_train_epochs",
+                        "num_repeats", "resolution")},
+            "trainer_mode": config.component_mode("fluxgym"),
+            "exclusive_product": config.IMAGE_STUDIO_TRAIN_PRODUCT_ID,
+            "loss_history": [],
+        },
+    )
+    # One run at a time -- registering is the atomic check (409 on a second).
+    try:
+        run = subject_train.create_run(
+            job, kind=payload.kind, name=name, trigger_word=trigger_word,
+            images=decoded, captions=captions,
+        )
+    except subject_train.TrainingBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    # The exclusive-GPU acquisition (§4.2b: training needs the whole card).
+    # One-product-at-a-time unloads whatever Image Studio had resident (e.g.
+    # the VLM from captioning) FIRST; then the lock refuses every other
+    # product until the run ends. A preflight failure (FluxGym missing in
+    # real mode) surfaces as a clean 503 before the job starts.
+    manager = model_manager.get_manager()
+    subject_train.register_with_manager(manager)
+    try:
+        manager.acquire(
+            config.IMAGE_STUDIO_TRAIN_PRODUCT_ID,
+            [config.IMAGE_STUDIO_TRAIN_KEY],
+            exclusive=True,
+        )
+    except model_manager.ExclusiveGpuLockError as exc:
+        job.cancel()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except subject_train.TrainingError as exc:
+        job.cancel()
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    job.mark_running(phase="GPU reserved — preparing the training run…")
+    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
+    jobs.run_in_thread(job, lambda: subject_train.run_training(run))
+    log.info(
+        "image_studio: started 'subject_train' job %s (%s '%s', trigger=%s, "
+        "%d image(s), exclusive lock held by '%s')",
+        job.id, payload.kind, name, trigger_word, len(images),
+        config.IMAGE_STUDIO_TRAIN_PRODUCT_ID,
     )
     return _to_response(job)
+
+
+class SubjectTrainStatusResponse(BaseModel):
+    """`GET /subject/train/status`: whether a run is live, plus the active or
+    most recent run's job -- lets a reopened page re-attach to an overnight
+    run after the session wipe dropped it from the normal poll store."""
+
+    active: bool
+    job: Optional[JobResponse] = None
+
+
+@router.get("/subject/train/status", response_model=SubjectTrainStatusResponse)
+def subject_train_status() -> SubjectTrainStatusResponse:
+    run = subject_train.current_run()
+    if run is None:
+        return SubjectTrainStatusResponse(active=False, job=None)
+    return SubjectTrainStatusResponse(
+        active=not run.job.is_terminal, job=_to_response(run.job)
+    )
+
+
+class SubjectTrainCancelRequest(BaseModel):
+    job_id: Optional[str] = None  # default: the active run
+
+
+@router.post("/subject/train/cancel", response_model=SubjectTrainStatusResponse)
+def subject_train_cancel(payload: SubjectTrainCancelRequest) -> SubjectTrainStatusResponse:
+    """Abort the running training job (terminates the trainer subprocess and
+    releases the exclusive GPU lock). 404 when nothing is running."""
+    if not subject_train.cancel_training(payload.job_id, reason="cancel endpoint"):
+        raise HTTPException(status_code=404, detail="no training run is in progress")
+    run = subject_train.current_run()
+    return SubjectTrainStatusResponse(
+        active=run is not None and not run.job.is_terminal,
+        job=_to_response(run.job) if run else None,
+    )
 
 
 class SubjectInferRequest(BaseModel):
@@ -2138,6 +2357,9 @@ class LoraInfo(BaseModel):
     id: str
     label: str
     trigger_word: Optional[str] = None
+    kind: Optional[str] = None
+    filename: Optional[str] = None
+    size_bytes: Optional[int] = None
 
 
 class LoraListResponse(BaseModel):
@@ -2146,11 +2368,28 @@ class LoraListResponse(BaseModel):
 
 @router.get("/subject/loras", response_model=LoraListResponse)
 def list_loras() -> LoraListResponse:
-    """The shared `loras/` store's contents for the Infer picker -- pure data
-    (loads no model). Task 2.7 populates this store; nothing has been
-    trained yet in this stub, so it starts empty (the frontend shows an
-    empty-state hint rather than a broken picker)."""
-    return LoraListResponse(loras=[])
+    """The shared `loras/` store's contents (newest first) for the Infer
+    picker (Task 2.8) and the download list -- pure data, loads no model.
+    Trained runs land here with a sidecar carrying the trigger word; a
+    `.safetensors` dropped in manually (the dev-machine import path,
+    docs/FLUXGYM_SETUP.md) lists fine without one."""
+    return LoraListResponse(loras=[LoraInfo(**entry) for entry in subject_train.list_loras()])
+
+
+@router.get("/subject/lora/{lora_id}/download")
+def download_lora(lora_id: str) -> FileResponse:
+    """Download a stored LoRA's `.safetensors` (the §4.4 "download the LoRA"
+    step). Served STRICTLY from inside the shared store -- the id is a plain
+    validated stem, never a path."""
+    try:
+        path = subject_train.lora_path(lora_id)
+    except subject_train.UnknownLoraError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(
+        path,
+        media_type="application/octet-stream",
+        filename=path.name,
+    )
 
 
 # ===========================================================================

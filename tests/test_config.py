@@ -66,12 +66,14 @@ def test_component_mode_dict_matches_sandbox_workflow_spec():
     # The 8 base components from dev_phases/01_SANDBOX_WORKFLOW.md §2, plus the
     # two optional Knowledge-Base visual packs added in Task 0.13 (siglip,
     # colqwen), plus the Try-On mask/densepose prep added in Task 2.6
-    # (tryon_mask) -- each its own engine wrapper keying off component_mode().
+    # (tryon_mask), plus the FluxGym LoRA trainer added in Task 2.7 (fluxgym)
+    # -- each its own engine wrapper keying off component_mode().
     expected_keys = {
         "vlm", "comfy", "whisper", "tts",
         "rvc", "music", "triposr", "embeddings",
         "siglip", "colqwen",
         "tryon_mask",
+        "fluxgym",
     }
     assert set(config.COMPONENT_MODE.keys()) == expected_keys
     assert all(v == "mock" for v in config.COMPONENT_MODE.values())
@@ -104,9 +106,14 @@ def test_model_table_has_one_entry_per_job_in_the_rule_table():
         # OFF by default; ColQwen needs a MODEL_TABLE entry so the Model Manager
         # can drive its VLM-unload load-swap.
         "siglip", "colqwen",
+        # Custom-Subject LoRA training (Task 2.7, §4.2b "Custom Subject --
+        # training"): the FluxGym/kohya trainer subprocess gets its own row so
+        # it can be acquired EXCLUSIVELY (the whole GPU for hours) and aborted
+        # via its registered unloader (Release VRAM).
+        "lora_train",
     }
     assert set(config.MODEL_TABLE.keys()) == expected_keys
-    assert len(config.MODEL_TABLE) == 22
+    assert len(config.MODEL_TABLE) == 23
 
 
 def test_visual_pack_specs_are_optional_and_flagged_off_by_default():

@@ -750,10 +750,11 @@
         <div class="studio-form-pane">
           <h2>Custom Subject</h2>
           <p class="studio-view-intro">
-            Train a LoRA on 10-30 photos of a person or object, then generate
-            with its trigger word. Training takes hours on real hardware
-            &mdash; this stub simulates the progress so the trainer pane is
-            provable before Task 2.7 wires FluxGym.
+            Train a LoRA on 10-30 photos of a person or object (FluxGym on
+            the Flux fp8 base), then generate with its trigger word. The
+            flow: upload &rarr; auto-caption &rarr; <strong>review every
+            caption</strong> &rarr; train &rarr; download the
+            <code>.safetensors</code>.
           </p>
           <div class="studio-pills" id="subject-submode-pills" data-value="train">
             <button type="button" class="studio-pill is-active" data-value="train">Train</button>
@@ -772,8 +773,8 @@
                   <input type="text" id="subject-name" class="hub-input" placeholder="e.g. Marco" required />
                 </div>
                 <div class="hub-field">
-                  <label for="subject-trigger">Trigger word</label>
-                  <input type="text" id="subject-trigger" class="hub-input" placeholder="e.g. mrc0person" required />
+                  <label for="subject-trigger">Trigger word (auto-generated at captioning)</label>
+                  <input type="text" id="subject-trigger" class="hub-input" placeholder="generated when you caption" />
                 </div>
               </div>
               <div class="studio-upload-field">
@@ -792,19 +793,47 @@
                 </div>
                 <div class="studio-thumb-row" data-preview-slot="subject-train-images"></div>
               </div>
-              <p class="studio-note">
-                Auto-caption + a review step before training arrives in Task
-                2.7 &mdash; this stub trains straight from the uploaded set.
+              <button type="button" class="hub-submit" id="subject-caption-submit">1&#41; Auto-caption images</button>
+              <div class="studio-progress" id="subject-caption-progress" hidden aria-live="polite">
+                <div class="studio-progress-phase" id="subject-caption-phase">Captioning&hellip;</div>
+                <div class="kb-progress"><div class="kb-progress-fill" id="subject-caption-progress-fill"></div></div>
+              </div>
+
+              <div id="subject-caption-review" hidden>
+                <p class="studio-note">
+                  <strong>2&#41; Review every caption before training</strong>
+                  &mdash; this step is mandatory. Each caption must keep the
+                  trigger word as its first token; fix anything the
+                  auto-captioner got wrong.
+                </p>
+                <div id="subject-caption-table" class="studio-caption-table"></div>
+              </div>
+
+              <p class="studio-note studio-train-notice" id="subject-train-notice">
+                &#9888;&#65039; <strong>Training takes hours on the 16GB
+                card &mdash; leave it running overnight.</strong> While it
+                runs the trainer holds the <em>whole</em> GPU: every other
+                mode and product will refuse to load models until it
+                finishes. Leaving this page does <em>not</em> stop the run
+                (come back and it re-attaches); Cancel or the dashboard's
+                Release VRAM button <em>does</em> abort it.
               </p>
-              <button type="submit" class="hub-submit" id="subject-train-submit">Start training</button>
+              <button type="submit" class="hub-submit" id="subject-train-submit" disabled>3&#41; Start training (hours)</button>
             </form>
             <p class="hub-error" id="subject-train-error" role="alert" hidden></p>
 
             <div class="studio-progress" id="subject-train-progress" hidden aria-live="polite">
               <div class="studio-progress-phase" id="subject-train-phase">Starting&hellip;</div>
               <div class="kb-progress"><div class="kb-progress-fill" id="subject-train-progress-fill"></div></div>
+              <div class="studio-train-stats" id="subject-train-stats"></div>
+              <svg id="subject-loss-curve" class="studio-loss-curve" viewBox="0 0 320 96"
+                   preserveAspectRatio="none" role="img" aria-label="Training loss curve" hidden>
+                <polyline id="subject-loss-polyline" fill="none" stroke-width="1.5" points=""></polyline>
+              </svg>
+              <button type="button" class="hub-submit studio-cancel-btn" id="subject-train-cancel">Cancel training</button>
             </div>
             <div class="studio-train-summary" id="subject-train-summary" hidden></div>
+            <p><a id="subject-lora-download" class="hub-submit studio-download-btn" hidden download>Download LoRA (.safetensors)</a></p>
           </div>
 
           <div data-show-for="infer" hidden>

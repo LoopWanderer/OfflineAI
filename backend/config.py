@@ -358,6 +358,15 @@ COMPONENT_MODE: dict[str, str] = {
     # manual-brush fallback, and the whole try-on flow run end to end in the
     # sandbox. Flipped to 'real' with the rest of the image stack in Phase 8.
     "tryon_mask": "mock",
+    # Custom-Subject LoRA training (Task 2.7, backend/products/image_studio/
+    # subject_train.py). The REAL path launches FluxGym's kohya sd-scripts
+    # trainer (engines/fluxgym/) as a subprocess in its low-VRAM 16GB profile
+    # against the fp8 base; the MOCK path launches scripts/mock_fluxgym.py --
+    # a REAL subprocess that emits FluxGym/kohya-shaped log lines and writes a
+    # valid (tiny) .safetensors -- so the orchestration, progress/loss parsing,
+    # exclusive-GPU lock, and LoRA-store plumbing all run for real in the
+    # sandbox (dev_phases/01_SANDBOX_WORKFLOW.md §5 "Training tasks").
+    "fluxgym": "mock",
 }
 
 
@@ -637,6 +646,31 @@ MODEL_TABLE: dict[str, ModelSpec] = {
         vram_gb=1.0,
         vram_note="~1GB; base-independent -- runs with NO Flux checkpoint loaded",
         files=("GFPGANv1.4.pth",),
+    ),
+    # Custom-Subject LoRA training (Task 2.7). NOT an inference model: this row
+    # represents the FluxGym/kohya training subprocess, which loads the fp8
+    # Flux base + text encoders itself and needs effectively the WHOLE 16GB
+    # card (§4.2b "Custom Subject -- training"; risk row "Flux LoRA training
+    # (GGUF can't train)"). The trainer acquires it EXCLUSIVELY
+    # (ModelManager.acquire(..., exclusive=True)) so nothing else can load for
+    # the hours a run takes; its in-process unloader (registered by
+    # subject_train.py) cancels the training subprocess, which is what makes
+    # Release VRAM a real abort switch during an overnight run.
+    "lora_train": ModelSpec(
+        key="lora_train",
+        job=(
+            "Custom Subject (person/object) LoRA training -- FluxGym/kohya "
+            "flux_train_network.py on the fp8 base (exclusive: whole GPU)"
+        ),
+        model_id="cocktailpeanut/fluxgym",
+        format="fp8 safetensors base (GGUF cannot train) + kohya sd-scripts",
+        engine="fluxgym",
+        vram_gb=15.5,
+        vram_note=(
+            "~15.5GB peak in the 16GB low-VRAM profile (adafactor + fp8_base "
+            "+ gradient checkpointing); exclusive -- nothing may co-reside"
+        ),
+        gated=True,  # trains against the gated black-forest-labs/FLUX.1-dev fp8 file
     ),
     "tts": ModelSpec(
         key="tts",
@@ -1349,14 +1383,6 @@ IMAGE_STUDIO_STUB_MAX_PLACEHOLDER_EDGE: int = int(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STUB_MAX_PLACEHOLDER_EDGE", 768)
 )
 
-# Custom Subject training stub: simulated epoch count driving the "training
-# epoch N/M — loss ..." progress phases. No real FluxGym subprocess until
-# Task 2.7 — this only proves the trainer pane's long-running-job UX.
-IMAGE_STUDIO_STUB_TRAIN_EPOCHS: int = int(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STUB_TRAIN_EPOCHS", 5)
-)
-
-
 # ---------------------------------------------------------------------------
 # 15b. Image Studio — Generate (Task 2.3: T2I / img2img / reference-guided)
 # ---------------------------------------------------------------------------
@@ -1820,6 +1846,215 @@ IMAGE_STUDIO_TRYON_GARMENT_PROMPT_SUFFIX: str = os.environ.get(
 
 
 # ---------------------------------------------------------------------------
+# 15f. Image Studio — Custom Subject trainer (Task 2.7: FluxGym + VLM
+#      captioning)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §4.2 "Custom Subject", §4.2b row "Custom Subject —
+# training" (Flux.1-dev **fp8** REQUIRED — GGUF cannot train; FluxGym; VLM
+# captioning), §4.4's Custom Subject journey, and `02_DEVELOPMENT_PLAN.md`
+# research note "LoRA training" + risk row "Flux LoRA training (GGUF can't
+# train)". Consumed by `backend/products/image_studio/caption.py` (VLM
+# auto-captioning) and `subject_train.py` (FluxGym orchestration).
+#
+# The trainer is FluxGym (cocktailpeanut/fluxgym): a thin wrapper around
+# kohya-ss/sd-scripts' `flux_train_network.py` with proven low-VRAM profiles
+# (12/16/20GB). We do NOT drive its Gradio UI — `subject_train.py` generates
+# the SAME training invocation FluxGym's UI would generate for the 16GB
+# profile and launches it headless as a subprocess (docs/FLUXGYM_SETUP.md has
+# the install + the exact command shape). Every value is env-overridable so
+# Phase-8 hardware tuning never edits code.
+
+# Where FluxGym is installed in the offline bundle (gitignored with engines/).
+# Layout per docs/FLUXGYM_SETUP.md:
+#   engines/fluxgym/            the fluxgym checkout (app.py, models/, outputs/)
+#   engines/fluxgym/sd-scripts/ the pinned kohya sd-scripts checkout (sd3 branch)
+#   engines/fluxgym/env/        its own venv (its torch/deps differ from ours)
+FLUXGYM_DIR: Path = Path(os.environ.get("OFFLINE_AI_FLUXGYM_DIR", str(ENGINES_DIR / "fluxgym")))
+FLUXGYM_SDSCRIPTS_DIR: Path = Path(
+    os.environ.get("OFFLINE_AI_FLUXGYM_SDSCRIPTS_DIR", str(FLUXGYM_DIR / "sd-scripts"))
+)
+# FluxGym's own venv interpreter (NOT the app's env/ — kohya pins its own
+# torch/transformers). The training command is `<this python> -m accelerate ...`.
+FLUXGYM_PYTHON_EXE: Path = Path(
+    os.environ.get(
+        "OFFLINE_AI_FLUXGYM_PYTHON_EXE",
+        str(FLUXGYM_DIR / "env" / ("Scripts" if os.name == "nt" else "bin")
+            / ("python.exe" if os.name == "nt" else "python")),
+    )
+)
+
+# The four model files kohya's flux_train_network.py needs. Defaults follow
+# FluxGym's own models/ layout; docs/FLUXGYM_SETUP.md recommends pointing the
+# unet at THE SAME fp8 file the ComfyUI bundle ships (copy or NTFS hardlink)
+# so the ~11GB base isn't duplicated — these env vars are how, without a code
+# edit. NOTE: training requires the fp8 SAFETENSORS base; the GGUF Q5_K_S
+# inference file cannot train (the risk-register row this task exists for).
+FLUXGYM_BASE_MODEL: Path = Path(
+    os.environ.get(
+        "OFFLINE_AI_FLUXGYM_BASE_MODEL",
+        str(FLUXGYM_DIR / "models" / "unet" / "flux1-dev-fp8.safetensors"),
+    )
+)
+FLUXGYM_CLIP_L: Path = Path(
+    os.environ.get(
+        "OFFLINE_AI_FLUXGYM_CLIP_L",
+        str(FLUXGYM_DIR / "models" / "clip" / "clip_l.safetensors"),
+    )
+)
+FLUXGYM_T5XXL: Path = Path(
+    os.environ.get(
+        "OFFLINE_AI_FLUXGYM_T5XXL",
+        str(FLUXGYM_DIR / "models" / "clip" / "t5xxl_fp16.safetensors"),
+    )
+)
+FLUXGYM_VAE: Path = Path(
+    os.environ.get(
+        "OFFLINE_AI_FLUXGYM_VAE",
+        str(FLUXGYM_DIR / "models" / "vae" / "ae.safetensors"),
+    )
+)
+
+# The sandbox mock trainer (component_mode("fluxgym") == "mock"): a REAL
+# subprocess (scripts/mock_fluxgym.py, stdlib-only, launched with THIS
+# interpreter) that prints FluxGym/kohya-shaped progress lines and writes a
+# valid minimal .safetensors — so launch/parse/collect run the true code path.
+FLUXGYM_MOCK_SCRIPT: Path = Path(
+    os.environ.get("OFFLINE_AI_FLUXGYM_MOCK_SCRIPT", str(SCRIPTS_DIR / "mock_fluxgym.py"))
+)
+# Synthetic steps-per-epoch + per-step pause for the mock run. 0 delay keeps
+# pytest instant; the demo raises it so the loss curve visibly advances.
+FLUXGYM_MOCK_STEPS_PER_EPOCH: int = int(
+    os.environ.get("OFFLINE_AI_FLUXGYM_MOCK_STEPS_PER_EPOCH", 6)
+)
+FLUXGYM_MOCK_STEP_DELAY_S: float = float(
+    os.environ.get("OFFLINE_AI_FLUXGYM_MOCK_STEP_DELAY_S", 0.0)
+)
+
+# --- Model-Manager wiring ---------------------------------------------------
+# Training acquires the `lora_train` MODEL_TABLE row EXCLUSIVELY under its own
+# product id. The distinct id matters twice: (1) acquiring it trips the
+# one-product-at-a-time rule, so whatever Image Studio had resident (e.g. the
+# VLM from the captioning step) unloads BEFORE training starts; (2) it is
+# deliberately NOT registered with the idle policy, so the ~5-min service
+# sweep can never kill an overnight run — only completion, the Cancel button,
+# or Release VRAM (whose unloader aborts the subprocess) end it.
+IMAGE_STUDIO_TRAIN_KEY: str = "lora_train"
+IMAGE_STUDIO_TRAIN_PRODUCT_ID: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_TRAIN_PRODUCT_ID", "image_studio_training"
+)
+
+# --- The shared LoRA store (§4.5: "loras/ — shared LoRA store") --------------
+# Finished .safetensors land here with a JSON sidecar (trigger word, kind,
+# preset). Task 2.8's Infer picker lists this store; the download endpoint
+# serves strictly from inside it. Survives session wipes BY DESIGN (a trained
+# LoRA is a durable artifact like a KB document, not a live input — the
+# training photos themselves ARE wiped: the dataset dir is deleted after the
+# run). For ComfyUI inference the store is REFERENCED, not duplicated: point
+# an `extra_model_paths.yaml` loras entry at it (docs/FLUXGYM_SETUP.md).
+IMAGE_STUDIO_LORAS_DIR: Path = Path(
+    os.environ.get(
+        "OFFLINE_AI_IMAGE_STUDIO_LORAS_DIR",
+        str(PRODUCTS_DIR / "image_studio" / "loras"),
+    )
+)
+
+# Per-run working folders (dataset + generated config + trainer log + raw
+# outputs). Gitignored; OUTSIDE the session temp tree on purpose — a session
+# wipe (leaving the page) must never delete the dataset out from under a
+# running overnight job. The dataset (the user's photos) is deleted when the
+# run reaches a terminal state; the config + log are kept for Phase-8
+# debugging.
+IMAGE_STUDIO_TRAIN_RUNS_DIR: Path = Path(
+    os.environ.get(
+        "OFFLINE_AI_IMAGE_STUDIO_TRAIN_RUNS_DIR", str(BASE_DIR / "training_runs")
+    )
+)
+
+# --- Person vs Object presets (the documented choices) -----------------------
+# Sized for the design's 10–30 training images at batch size 1 on the 16GB
+# low-VRAM profile. total steps = images x num_repeats x epochs.
+#
+#  * person: network_dim (LoRA rank) 16 — facial identity needs more capacity
+#    than FluxGym's dim-4 default (community consensus for Flux face LoRAs is
+#    16–32; 16 keeps the file ~150MB and trains in one night); lr 8e-4 —
+#    FluxGym's proven default for adafactor; 16 epochs x 10 repeats -> 1600
+#    steps at 10 images / 4800 at 30 (~2–5h at the profile's ~2–4 s/it — the
+#    "train overnight" sizing).
+#  * object: network_dim 8 — products/props carry less fine detail, and the
+#    smaller rank both halves the file and resists overfitting a small set;
+#    12 epochs x 8 repeats -> 960–2880 steps (objects converge faster; more
+#    risks "burning" the concept).
+#
+# resolution 512 is FluxGym's default TRAINING resolution: Flux LoRAs trained
+# at 512 generalize to 1024 inference, and 512 roughly halves both VRAM and
+# step time vs 1024 on a 16GB card. All env-overridable via the single JSON
+# blob (Phase-8 tuning without a code edit).
+IMAGE_STUDIO_TRAIN_PRESETS: dict[str, dict] = {
+    "person": {
+        "network_dim": 16,
+        "learning_rate": "8e-4",
+        "max_train_epochs": 16,
+        "num_repeats": 10,
+        "resolution": 512,
+    },
+    "object": {
+        "network_dim": 8,
+        "learning_rate": "8e-4",
+        "max_train_epochs": 12,
+        "num_repeats": 8,
+        "resolution": 512,
+    },
+}
+_presets_override = os.environ.get("OFFLINE_AI_IMAGE_STUDIO_TRAIN_PRESETS")
+if _presets_override:
+    import json as _json
+
+    IMAGE_STUDIO_TRAIN_PRESETS.update(_json.loads(_presets_override))
+
+# Deterministic training seed (FluxGym default) + how many epochs between
+# checkpoint saves. 0 = save only the final epoch's LoRA (half-trained
+# checkpoints just eat the small disk budget; Phase 8 can dial it up to
+# compare epochs).
+IMAGE_STUDIO_TRAIN_SEED: int = int(os.environ.get("OFFLINE_AI_IMAGE_STUDIO_TRAIN_SEED", 42))
+IMAGE_STUDIO_TRAIN_SAVE_EVERY_N_EPOCHS: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_TRAIN_SAVE_EVERY_N_EPOCHS", 0)
+)
+
+# The pollable job's loss curve: every parsed `avr_loss` sample lands in
+# `meta.loss_history` as [step, loss]. Past this cap the history is thinned
+# (every 2nd point dropped) so a 5000-step overnight run can't grow the poll
+# payload without bound while the curve keeps its shape.
+IMAGE_STUDIO_TRAIN_LOSS_POINTS: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_TRAIN_LOSS_POINTS", 200)
+)
+
+# --- VLM auto-captioning (caption.py) ----------------------------------------
+# FluxGym's UI captions with Florence-2; we use the design's single brain (the
+# Qwen2.5-VL VLM, MODEL_TABLE "vlm") instead — one less model in the bundle,
+# same job (§4.2b: "FluxGym; VLM captioning"). One image per prompt, the
+# standard memory guard (downscale to VLM_IMAGE_MAX_LONG_EDGE, image cap)
+# applied inside the client. Captions are one line, FluxGym-style: the unique
+# trigger token FIRST, then the description (dataset keep_tokens=1 protects
+# the trigger; shuffle stays off).
+IMAGE_STUDIO_CAPTION_PROMPT_PERSON: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_CAPTION_PROMPT_PERSON",
+    "Write one line describing this photo of a person for image-generation "
+    "training: pose, expression, clothing, setting, lighting, framing. Do NOT "
+    "state their identity or name. Plain descriptive words only, no lists, "
+    "no quotes.",
+)
+IMAGE_STUDIO_CAPTION_PROMPT_OBJECT: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_CAPTION_PROMPT_OBJECT",
+    "Write one line describing this photo of an object for image-generation "
+    "training: what it is, materials, colours, angle, background, lighting. "
+    "Plain descriptive words only, no lists, no quotes.",
+)
+IMAGE_STUDIO_CAPTION_MAX_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CAPTION_MAX_TOKENS", 96)
+)
+
+
+# ---------------------------------------------------------------------------
 # 12. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
@@ -1923,6 +2158,13 @@ def _print_summary() -> None:
           f"vs sequential peak ~"
           f"{IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB + IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB:.1f}GB "
           f"(< {IMAGE_STUDIO_CN_VRAM_LIMIT_GB:.0f}GB)")
+    print(f"[backend.config] Image Studio trainer= FluxGym '{FLUXGYM_DIR.name}' "
+          f"(mode: {component_mode('fluxgym')}), key '{IMAGE_STUDIO_TRAIN_KEY}' "
+          f"(exclusive, product '{IMAGE_STUDIO_TRAIN_PRODUCT_ID}'); presets "
+          f"{ {k: (v['network_dim'], v['learning_rate'], v['max_train_epochs'], v['num_repeats']) for k, v in IMAGE_STUDIO_TRAIN_PRESETS.items()} } "
+          f"(dim, lr, epochs, repeats) @ res "
+          f"{IMAGE_STUDIO_TRAIN_PRESETS['person']['resolution']}; loras store "
+          f"= {IMAGE_STUDIO_LORAS_DIR}")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 

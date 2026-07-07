@@ -15,7 +15,8 @@ swap -- plus Virtual Staging, Image-to-3D, and rPPG as modes.
 | **Sketch → Image** | `POST /api/image_studio/sketch` | **Real** (Task 2.5) |
 | **Style Transfer** | `POST /api/image_studio/style` | **Real** (Task 2.5) |
 | **Try-On** (CatVTON-Flux) | `tryon` / `tryon/mask` | **Real** (Task 2.6) |
-| Custom Subject (train / infer) | `subject/train` / `subject/infer` | Stub (Tasks 2.7/2.8) |
+| **Custom Subject — train** (FluxGym + VLM captioning) | `subject/caption` / `subject/train` (+ `train/status`, `train/cancel`, `loras`, `lora/{id}/download`) | **Real** (Task 2.7) |
+| Custom Subject — infer | `subject/infer` | Stub (Task 2.8) |
 | Face Swap / child-face | `faceswap` / `childface` | Stub (Task 2.9) |
 | Virtual Staging / Image-to-3D / rPPG | — | Phases 3-4 |
 
@@ -110,3 +111,49 @@ See `workflows/README.md` for the recipe/injection tables and
 the flow. Recipes/node names (`ImageConcanate`, `CatVTONAutoMasker`, …) are
 **blind-authored** and reconciled in Phase 8 (`docs/DEFERRED_VERIFICATION.md` rows
 DV-097…DV-102).
+
+## Custom Subject trainer (Task 2.7)
+
+The Person/Object LoRA trainer (§4.2, §4.2b "Custom Subject — training": the
+**fp8** base is REQUIRED — GGUF cannot train). The §4.4 journey is enforced by
+the endpoint shapes:
+
+1. **`POST /subject/caption`** — the VLM (the design's one brain; FluxGym
+   itself would use Florence-2) auto-captions each uploaded image
+   (memory-guarded: one image per prompt, downscaled), minting a unique
+   **trigger token** (`caption.make_trigger_token`) and prefixing it to every
+   one-line caption. Loads the VLM through the Model Manager (service policy).
+2. **Review is mandatory** — the UI shows an editable caption table;
+   `POST /subject/train` 422s unless the captions pair 1:1 with the images and
+   every caption still contains the trigger token.
+3. **`POST /subject/train`** — `subject_train.py` builds the kohya dataset
+   (images + edited captions + `dataset.toml`, `keep_tokens=1`, shuffle off),
+   acquires MODEL_TABLE's `lora_train` row **exclusively**
+   (`ModelManager.acquire(..., exclusive=True)` under
+   `image_studio_training`) so NOTHING else can load for the hours a run
+   takes (other products get a readable 503), and launches the
+   FluxGym/kohya `flux_train_network.py` invocation headless in the **16GB
+   profile** (adafactor + `--fp8_base` + gradient checkpointing; presets:
+   person dim 16 / object dim 8, lr 8e-4, 16/12 epochs — rationale in
+   `config.py` §15f). kohya stdout is parsed into the pollable job (epoch/
+   step/loss + a bounded loss-curve history).
+4. **On completion** the `.safetensors` moves into the shared **`loras/`
+   store** with a JSON sidecar (trigger word, kind, preset, final loss) —
+   `GET /subject/loras` lists it, `GET /subject/lora/{id}/download` serves it.
+
+Long-run behaviour: the run + its job live in a **wipe-surviving registry**
+(leaving the page never kills an overnight run; the pane re-attaches via
+`GET /subject/train/status`); training is NOT idle-policy-governed — only
+completion, **`POST /subject/train/cancel`**, or **Release VRAM** (the row's
+registered unloader kills the subprocess) end it. The run's dataset (the
+user's photos) is deleted at terminal state; `training_runs/<job-id>/` keeps
+`dataset.toml` + `train_command.txt` + `train.log` for Phase-8 debugging.
+
+The sandbox seam is `config.component_mode("fluxgym")`: **mock** launches
+`scripts/mock_fluxgym.py` — a real subprocess emitting kohya-shaped log lines
+and writing a valid minimal `.safetensors` — so orchestration/parsing/lock/
+store all run for real here; **real** (Phase 8) launches the actual FluxGym
+venv per `docs/FLUXGYM_SETUP.md` (which also documents the offline install
+and the dev-machine train-and-import alternate path). `python
+scripts/demo_subject_train.py` narrates the whole flow; ledger rows
+DV-103…DV-110.
