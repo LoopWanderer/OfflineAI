@@ -1,0 +1,47 @@
+{
+  "17": {
+    "class_type": "LoadImage",
+    "inputs": { "image": "source.png" },
+    "_meta": { "title": "Source Face" }
+  },
+  "18": {
+    "class_type": "LoadImage",
+    "inputs": { "image": "target.png" },
+    "_meta": { "title": "Target Image" }
+  },
+  "60": {
+    "class_type": "ReActorFaceSwap",
+    "inputs": {
+      "enabled": true,
+      "input_image": ["18", 0],
+      "source_image": ["17", 0],
+      "swap_model": "inswapper_128.onnx",
+      "facedetection": "retinaface_resnet50",
+      "face_restore_model": "none",
+      "face_restore_visibility": 1.0,
+      "codeformer_weight": 0.5,
+      "detect_gender_input": "no",
+      "detect_gender_source": "no",
+      "source_faces_index": "0",
+      "input_faces_index": "0",
+      "console_log_level": 1
+    },
+    "_meta": { "title": "Face Swap" }
+  },
+  "61": {
+    "class_type": "ReActorRestoreFace",
+    "inputs": {
+      "image": ["60", 0],
+      "model": "GFPGANv1.4.pth",
+      "facedetection": "retinaface_resnet50",
+      "visibility": 1.0,
+      "codeformer_weight": 0.5
+    },
+    "_meta": { "title": "Restore Face (GFPGAN)" }
+  },
+  "9": {
+    "class_type": "SaveImage",
+    "inputs": { "filename_prefix": "offline_ai_faceswap", "images": ["61", 0] },
+    "_meta": { "title": "Save" }
+  }
+}

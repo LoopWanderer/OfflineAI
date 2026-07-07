@@ -1,24 +1,23 @@
-"""Tests for Image Studio (Task 2.2 -- mode-switcher shell).
+"""Tests for Image Studio (Task 2.2 shell -> Tasks 2.3-2.9 real recipes).
 
 `01_PROJECT_DESIGN.md` §4.2 "Modes / Features" and §4.4 "UX / User Journey".
-Every mode endpoint here is a STUB (mirrors the Task 1.1 Text Hub
-routing-shell precedent): it validates input and renders a placeholder
-image via a background job, with NO Model Manager / ComfyUI involvement.
-Tasks 2.3-2.9 replace each stub's job runner with a real ComfyUI-driven
-render without changing these request/response shapes.
+The Task-2.2 shell opened every mode as a placeholder stub; Tasks 2.3-2.9
+then wired each mode to a REAL ComfyUI-driven recipe through the Model
+Manager (the last stubs -- Face Swap + child-face -- went real in Task 2.9),
+without changing the request/response shapes these tests pin.
 
-Covers: the page renders all eight modes with the three "coming soon"
-badges and no CDN/external links; opening the product and listing LoRAs
-loads nothing; every mode endpoint (generate/inpaint/removebg/upscale/
-facerestore/tryon/subject-train/subject-infer/faceswap/childface) round-
-trips through the shared `GET /api/image_studio/job/{id}` poll to a
-`complete` status with a decodable PNG (training instead reports an
-epoch/loss summary with zero images); input validation (empty prompt,
-missing images, out-of-range sliders clamp rather than error); the Model
-Manager / VRAM meter stay at baseline through every single one of those
-round-trips (the lazy-load rule, sandbox-tier: "VRAM flat until submit" --
-and here it stays flat even *through* submit, since no later task has wired
-a real acquire() call yet); and a session wipe drops a job (the exit-wipe
+Covers: the page renders all modes with the three "coming soon" badges and
+no CDN/external links; opening the product and listing LoRAs loads nothing;
+every mode endpoint (generate/inpaint/removebg/upscale/facerestore/sketch/
+style/tryon/subject-train/subject-infer/faceswap/childface) round-trips
+through the shared `GET /api/image_studio/job/{id}` poll to a `complete`
+status with a decodable PNG (training instead reports an epoch/loss summary
+with zero images); each mode lazy-loads EXACTLY its own model set through the
+Model Manager on submit and unloads on leaving the product / Release VRAM
+(the base-independent tools -- upscale/restore/removebg/**face swap** -- load
+NO Flux base); input validation (empty prompt, missing images, out-of-range
+sliders clamp rather than error); the documented OOM fallbacks (fp8->Q5_K_S,
+Q5_K_S->Q4_K_M) are exercised; and a session wipe drops a job (the exit-wipe
 hook `01_PROJECT_DESIGN.md` §4.4 "Live inputs/outputs are wiped on exit").
 """
 
@@ -1473,30 +1472,302 @@ def test_upload_lora_does_not_touch_the_model_manager(studio_env):
 
 
 # ---------------------------------------------------------------------------
-# Face swap (Task 2.9, ReActor) + child-face novelty (Task 2.9, PuLID-Flux)
+# Face swap (Task 2.9 wires ReActor, base-independent) + child-face novelty
+# (Task 2.9 wires PuLID-Flux on Flux GGUF Q5_K_S)
 # ---------------------------------------------------------------------------
 
 
-def test_faceswap_round_trips(studio_env):
+# -- Face swap (ReActor, base-independent) ----------------------------------
+
+
+def test_faceswap_round_trips_base_independent(studio_env):
+    # Face swap runs on ReActor + InsightFace (image_faceswap) -- a small
+    # base-independent tool that loads NO Flux checkpoint (Task-2.9 "Done when":
+    # "face swap runs without the Flux base loaded"). The meter shows only the
+    # tool footprint; < 16GB.
+    response = client.post(
+        "/api/image_studio/faceswap",
+        json={"source_image": _png_data_url(), "target_image": _png_data_url(80, 80)},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["mode"] == "faceswap"
+    job = _poll_to_terminal(body["id"])
+    assert job["status"] == "complete"
+    assert len(job["images"]) == 1
+    assert job["images"][0]["mime"] == "image/png"
+    assert job["meta"]["base"] == "ReActor (base-independent)"
+    assert job["meta"]["base_independent"] is True
+    assert _loaded_models() == ["image_faceswap"]
+    assert 0 < _est_vram() < 16
+
+
+def test_faceswap_requires_both_images(studio_env):
+    response = client.post(
+        "/api/image_studio/faceswap", json={"source_image": _png_data_url()}
+    )
+    assert response.status_code == 422
+
+
+def test_faceswap_rejects_an_undecodable_target(studio_env):
+    response = client.post(
+        "/api/image_studio/faceswap",
+        json={"source_image": _png_data_url(), "target_image": "data:image/png;base64,not-an-image"},
+    )
+    assert response.status_code == 422
+
+
+def test_faceswap_restore_toggle_controls_the_gfpgan_visibility():
+    # The optional GFPGAN restore pass (§4.2): restore=True applies GFPGAN at the
+    # configured strength; restore=False nulls it with visibility 0.0 (the node
+    # stays in the static graph, inert -- mirrors Generate's strength-0 ControlNet).
+    on = service._faceswap_params(True)["title:Restore Face (GFPGAN)"]
+    off = service._faceswap_params(False)["title:Restore Face (GFPGAN)"]
+    assert on["visibility"] == config.IMAGE_STUDIO_FACESWAP_RESTORE_VISIBILITY
+    assert off["visibility"] == 0.0
+
+
+def test_faceswap_runs_with_the_flux_base_unloaded(studio_env):
+    # THE Task-2.9 "Done when": start on Generate (loads the ~11GB fp8 base),
+    # then a face swap must UNLOAD it and leave ONLY the small ReActor tool
+    # resident -- no Flux base under a face swap.
+    client.post("/api/image_studio/generate", json={"prompt": "hello"})
+    assert _loaded_models() == ["image_primary"]
     response = client.post(
         "/api/image_studio/faceswap",
         json={"source_image": _png_data_url(), "target_image": _png_data_url()},
     )
-    job = _poll_to_terminal(response.json()["id"])
+    _poll_to_terminal(response.json()["id"])
+    assert _loaded_models() == ["image_faceswap"]  # fp8 gone; only the ReActor tool
+
+
+def test_leaving_the_product_unloads_the_faceswap_tool(studio_env):
+    client.post(
+        "/api/image_studio/faceswap",
+        json={"source_image": _png_data_url(), "target_image": _png_data_url()},
+    )
+    assert _loaded_models() == ["image_faceswap"]
+    client.post("/api/session/wipe", json={"product_id": "image_studio"})
+    _assert_nothing_loaded()
+
+
+def test_release_vram_frees_the_faceswap_tool(studio_env):
+    client.post(
+        "/api/image_studio/faceswap",
+        json={"source_image": _png_data_url(), "target_image": _png_data_url()},
+    )
+    assert _loaded_models() == ["image_faceswap"]
+    client.post("/api/vram/release")
+    _assert_nothing_loaded()
+
+
+def test_faceswap_returns_503_when_the_tool_fails_to_load(studio_env, monkeypatch):
+    from backend import comfy_driver as cd
+
+    manager = model_manager.get_manager()
+
+    def boom(*_args, **_kwargs):
+        raise cd.ComfyFilesMissingError("ComfyUI portable missing")
+
+    monkeypatch.setattr(manager, "acquire", boom)
+    response = client.post(
+        "/api/image_studio/faceswap",
+        json={"source_image": _png_data_url(), "target_image": _png_data_url()},
+    )
+    assert response.status_code == 503
+    assert "ComfyUI portable missing" in response.json()["detail"]
+    _assert_nothing_loaded()
+
+
+def test_faceswap_recipe_loads_no_flux_checkpoint():
+    # The base-independent guarantee at the recipe level: faceswap.json references
+    # only ReActor's InSwapper + the shared GFPGAN, never a Flux base file.
+    from backend import comfy_driver as cd
+
+    workflow = cd.load_workflow(service.WORKFLOWS_DIR / "faceswap.json")
+    files = {r.filename for r in cd.collect_model_references(workflow)}
+    assert "inswapper_128.onnx" in files
+    assert not any("flux1-dev" in f or "flux1-fill" in f for f in files), files
+
+
+# -- Child-face novelty (PuLID-Flux on Q5_K_S) ------------------------------
+
+
+def test_childface_round_trips_on_q5ks_and_flags_the_novelty(studio_env):
+    # Child-face blends two parent faces on Flux GGUF Q5_K_S + PuLID-Flux
+    # (image_control, shared with sketch/style). A NOVELTY: the meta carries
+    # novelty=True + the "For fun -- not a prediction." disclaimer.
+    response = client.post(
+        "/api/image_studio/childface",
+        json={"parent_a_image": _png_data_url(), "parent_b_image": _png_data_url(), "age": 6},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["mode"] == "childface"
+    job = _poll_to_terminal(body["id"])
     assert job["status"] == "complete"
-    assert job["mode"] == "faceswap"
+    assert len(job["images"]) == 1
+    assert job["meta"]["novelty"] is True
+    assert job["meta"]["disclaimer"] == config.IMAGE_STUDIO_CHILDFACE_DISCLAIMER
+    assert job["meta"]["age"] == 6
+    assert job["meta"]["base"] == "Q5_K_S"
+    # The age-conditioned prompt mentions the age; the face comes from PuLID.
+    assert "6-year-old" in job["meta"]["prompt"]
+    assert _loaded_models() == ["image_control"]
+    assert job["meta"]["est_peak_vram_gb"] < 16
 
 
-def test_childface_clamps_age_and_flags_the_novelty(studio_env):
+def test_childface_requires_both_parents(studio_env):
+    response = client.post(
+        "/api/image_studio/childface", json={"parent_a_image": _png_data_url()}
+    )
+    assert response.status_code == 422
+
+
+def test_childface_clamps_the_age_into_range(studio_env):
     response = client.post(
         "/api/image_studio/childface",
         json={"parent_a_image": _png_data_url(), "parent_b_image": _png_data_url(), "age": 99},
     )
     job = _poll_to_terminal(response.json()["id"])
+    assert job["meta"]["age"] == config.IMAGE_STUDIO_CHILDFACE_MAX_AGE  # 17
+
+
+def test_childface_age_phrase_bands():
+    # Age 0 gets the dedicated newborn phrase; older ages read "a N-year-old <noun>".
+    assert service._childface_age_phrase(0) == config.IMAGE_STUDIO_CHILDFACE_NEWBORN_PHRASE
+    assert service._childface_age_phrase(1) == "a 1-year-old baby"
+    assert service._childface_age_phrase(3) == "a 3-year-old toddler"
+    assert service._childface_age_phrase(6) == "a 6-year-old young child"
+    assert service._childface_age_phrase(15) == "a 15-year-old teenager"
+
+
+def test_childface_oom_falls_back_to_q4km(studio_env):
+    # Child-face is a control-heavy Q5_K_S task, so it inherits the documented
+    # Q5_K_S -> Q4_K_M OOM fallback (§4.3). Force it by raising the resolution
+    # to/above the sandbox OOM edge (mock raises the typed OOM; the retry runs
+    # on Q4_K_M for real).
+    edge = config.IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX
+    response = client.post(
+        "/api/image_studio/childface",
+        json={
+            "parent_a_image": _png_data_url(), "parent_b_image": _png_data_url(),
+            "age": 6, "width": edge, "height": edge,
+        },
+    )
+    job = _poll_to_terminal(response.json()["id"])
     assert job["status"] == "complete"
-    assert job["mode"] == "childface"
-    assert job["meta"]["age"] == 17
-    assert job["meta"]["novelty"] is True
+    assert job["meta"]["base"] == "Q4_K_M"
+    assert job["meta"]["downgraded"] is True
+    assert job["meta"]["est_peak_vram_gb"] < 16
+    assert _loaded_models() == ["image_control"]
+
+
+def test_switching_from_generate_to_childface_swaps_to_q5ks(studio_env):
+    client.post("/api/image_studio/generate", json={"prompt": "hello"})
+    assert _loaded_models() == ["image_primary"]
+    response = client.post(
+        "/api/image_studio/childface",
+        json={"parent_a_image": _png_data_url(), "parent_b_image": _png_data_url()},
+    )
+    _poll_to_terminal(response.json()["id"])
+    assert _loaded_models() == ["image_control"]  # fp8 gone, Q5_K_S resident
+
+
+def test_childface_shares_the_control_base_with_sketch_style(studio_env):
+    # Both sketch/style and child-face run on the SAME Q5_K_S control base, so a
+    # sketch then a child-face never stacks two bases -- one image_control row.
+    client.post("/api/image_studio/sketch", json={"image": _png_data_url(), "prompt": "a room"})
+    assert _loaded_models() == ["image_control"]
+    response = client.post(
+        "/api/image_studio/childface",
+        json={"parent_a_image": _png_data_url(), "parent_b_image": _png_data_url()},
+    )
+    _poll_to_terminal(response.json()["id"])
+    assert _loaded_models() == ["image_control"]
+
+
+def test_leaving_the_product_unloads_the_childface_base(studio_env):
+    client.post(
+        "/api/image_studio/childface",
+        json={"parent_a_image": _png_data_url(), "parent_b_image": _png_data_url()},
+    )
+    assert _loaded_models() == ["image_control"]
+    client.post("/api/session/wipe", json={"product_id": "image_studio"})
+    _assert_nothing_loaded()
+
+
+def test_release_vram_frees_the_childface_base(studio_env):
+    client.post(
+        "/api/image_studio/childface",
+        json={"parent_a_image": _png_data_url(), "parent_b_image": _png_data_url()},
+    )
+    assert _loaded_models() == ["image_control"]
+    client.post("/api/vram/release")
+    _assert_nothing_loaded()
+
+
+def test_childface_returns_503_when_the_base_fails_to_load(studio_env, monkeypatch):
+    from backend import comfy_driver as cd
+
+    manager = model_manager.get_manager()
+
+    def boom(*_args, **_kwargs):
+        raise cd.ComfyServerStartupError("ComfyUI failed to start")
+
+    monkeypatch.setattr(manager, "acquire", boom)
+    response = client.post(
+        "/api/image_studio/childface",
+        json={"parent_a_image": _png_data_url(), "parent_b_image": _png_data_url()},
+    )
+    assert response.status_code == 503
+    assert "ComfyUI failed to start" in response.json()["detail"]
+    _assert_nothing_loaded()
+
+
+def test_childface_recipe_uses_q5ks_and_pulid_not_fp8():
+    # §4.2b: child-face is a Q5_K_S control task with PuLID-Flux. The recipe must
+    # load the Q5_K_S base (UnetLoaderGGUF, addressable for the Q4_K_M fallback)
+    # and the PuLID model -- and NOT the fp8 base.
+    from backend import comfy_driver as cd
+
+    workflow = cd.load_workflow(service.WORKFLOWS_DIR / "childface.json")
+    files = {r.filename for r in cd.collect_model_references(workflow)}
+    assert "flux1-dev-Q5_K_S.gguf" in files
+    assert "pulid_flux_v0.9.1.safetensors" in files
+    assert "flux1-dev-fp8.safetensors" not in files
+    # Two chained ApplyPulidFlux passes = the two-parent blend.
+    pulid_applies = [n for n in workflow.values() if n.get("class_type") == "ApplyPulidFlux"]
+    assert len(pulid_applies) == 2
+
+
+def test_faceswap_and_childface_recipes_parse_validate_and_inject():
+    # Both recipes parse, validate strictly against the offline-bundle manifest
+    # (no unknown model file), and every param the service injects resolves.
+    from backend import comfy_driver as cd
+
+    fs = cd.load_workflow(service.WORKFLOWS_DIR / "faceswap.json")
+    cd.validate_workflow(fs, strict_models=True)
+    cd.inject_params(fs, service._faceswap_params(True))
+
+    cf = cd.load_workflow(service.WORKFLOWS_DIR / "childface.json")
+    cd.validate_workflow(cf, strict_models=True)
+    cd.inject_params(cf, service._childface_params("a child", 1024, 1024))
+
+
+def test_faceswap_pane_has_swap_child_submodes_age_slider_and_disclaimer():
+    # The Task-2.9 "Done when": the novelty disclaimer is visible. The pane
+    # (built in the Task-2.2 shell) has both sub-modes, two uploads each, the age
+    # slider, and the "For fun -- not a prediction." disclaimer.
+    html = (config.FRONTEND_PAGES_DIR / "image_studio.html").read_text(encoding="utf-8")
+    assert 'id="view-faceswap"' in html
+    assert 'data-value="swap"' in html and 'data-value="childface"' in html
+    assert 'data-upload-slot="faceswap-source"' in html
+    assert 'data-upload-slot="faceswap-target"' in html
+    assert 'data-upload-slot="childface-a"' in html
+    assert 'data-upload-slot="childface-b"' in html
+    assert 'id="childface-age"' in html  # the age slider
+    assert "For fun" in html and "not a prediction" in html  # the novelty disclaimer
 
 
 # ---------------------------------------------------------------------------
@@ -1521,58 +1792,8 @@ def test_session_wipe_drops_a_completed_job(studio_env):
 
 
 # ---------------------------------------------------------------------------
-# Sweep: every STILL-STUB mode endpoint leaves the Model Manager / VRAM meter
-# untouched (Generate is real as of Task 2.3; Edit as of Task 2.4; sketch/style
-# as of Task 2.5; Try-On as of Task 2.6 -- all load through the Model Manager
-# and are covered by their own tests above; Tasks 2.7-2.9 move each remaining
-# mode off this list as they wire real recipes).
-# ---------------------------------------------------------------------------
-
-
-def test_every_stub_mode_endpoint_leaves_vram_and_model_manager_at_baseline(studio_env):
-    # subject/infer moved to the REAL column in Task 2.8 (it loads the fp8
-    # base) -- its own VRAM/model-manager coverage lives with the rest of its
-    # tests above. Only Face Swap / Child-face (Task 2.9) remain stubs here.
-    calls = [
-        (
-            "/api/image_studio/faceswap",
-            {"source_image": _png_data_url(), "target_image": _png_data_url()},
-        ),
-        (
-            "/api/image_studio/childface",
-            {"parent_a_image": _png_data_url(), "parent_b_image": _png_data_url()},
-        ),
-    ]
-    for path, payload in calls:
-        response = client.post(path, json=payload)
-        assert response.status_code == 200, (path, response.text)
-        job = _poll_to_terminal(response.json()["id"])
-        assert job["status"] == "complete", (path, job)
-    _assert_nothing_loaded()
-
-
-# ---------------------------------------------------------------------------
 # Pure-Python helpers (no FastAPI round-trip needed)
 # ---------------------------------------------------------------------------
-
-
-def test_clamp_size_preserves_aspect_ratio_and_caps_the_long_edge():
-    width, height = service._clamp_size((1600, 800))
-    assert max(width, height) <= config.IMAGE_STUDIO_STUB_MAX_PLACEHOLDER_EDGE
-    assert abs((width / height) - 2.0) < 0.05
-
-
-def test_clamp_size_never_upscales_an_already_small_image():
-    assert service._clamp_size((100, 90)) == (100, 90)
-
-
-def test_clamp_size_floors_a_tiny_dimension_to_a_usable_minimum():
-    # A very thin/degenerate input still renders a legible placeholder --
-    # the 64px floor kicks in on the short edge (a minor floor, not a
-    # meaningful "upscale").
-    width, height = service._clamp_size((80, 10))
-    assert width == 80
-    assert height == 64
 
 
 def test_decode_uploaded_image_rejects_garbage_base64():

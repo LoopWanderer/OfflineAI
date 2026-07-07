@@ -647,6 +647,29 @@ MODEL_TABLE: dict[str, ModelSpec] = {
         vram_note="~1GB; base-independent -- runs with NO Flux checkpoint loaded",
         files=("GFPGANv1.4.pth",),
     ),
+    # Face swap (Task 2.9). `01_PROJECT_DESIGN.md` §4.2b "Base-independent (no
+    # Flux base loaded): ... face swap ReActor (+ InsightFace)". ReActor's
+    # `ReActorFaceSwap` node swaps a source face onto a target photo using the
+    # InSwapper ONNX model + InsightFace detection/recognition (buffalo_l /
+    # antelopev2), plus an OPTIONAL GFPGAN restore pass (the shared
+    # GFPGANv1.4.pth from image_facerestore). Like the other base-independent
+    # Edit tools it is its OWN small MODEL_TABLE row so acquiring it never pulls
+    # the ~11GB Flux base into VRAM -- the Task-2.9 "Done when": "face swap runs
+    # without the Flux base loaded". Appendix C: ReActor/InsightFace are
+    # research/non-commercial -- fine for the personal use assumed here.
+    "image_faceswap": ModelSpec(
+        key="image_faceswap",
+        job="Face swap (base-independent; no Flux base loaded)",
+        model_id="Gourieff/ReActor (+ InsightFace)",
+        format="as published (research/non-commercial); base-independent",
+        engine="comfy",
+        vram_gb=2.0,
+        vram_note=(
+            "~1.5-2GB (InSwapper ONNX + InsightFace detect/recog + optional "
+            "GFPGAN); base-independent -- runs with NO Flux checkpoint loaded"
+        ),
+        files=("inswapper_128.onnx",),
+    ),
     # Custom-Subject LoRA training (Task 2.7). NOT an inference model: this row
     # represents the FluxGym/kohya training subprocess, which loads the fp8
     # Flux base + text encoders itself and needs effectively the WHOLE 16GB
@@ -1327,60 +1350,33 @@ COMFY_MOCK_FORCE_OOM: bool = _env_flag("OFFLINE_AI_COMFY_MOCK_FORCE_OOM", False)
 
 
 # ---------------------------------------------------------------------------
-# 15. Image Studio — mode switcher + stub job progress (Task 2.2)
+# 15. Image Studio — mode switcher + shared request ceilings (Task 2.2)
 # ---------------------------------------------------------------------------
 # `01_PROJECT_DESIGN.md` §4.2 "Modes / Features" and §4.4 "UX / User
-# Journey". Consumed by `backend/products/image_studio/service.py`: one stub
-# endpoint per mode (Generate / Edit's four sub-tools / Try-On / Custom
-# Subject train+infer / Face Swap + child-face) behind the frontend's mode
-# switcher. Tasks 2.3-2.9 replace each stub body with a real ComfyUI-driven
-# render while keeping this same request/response shape and the shared
-# `GET /api/image_studio/job/{id}` poll — later phases only add the real
-# workflow call inside `_start_job`'s runner.
-#
-# NO Model Manager / ComfyUI touchpoint anywhere in this module: a stub job
-# runs a few simulated progress steps (mirrors comfy_driver's
-# COMFY_MOCK_STEPS/_STEP_DELAY_S pattern) and renders a Pillow placeholder
-# PNG, so opening the page, switching modes, AND submitting a form all load
-# zero models — the lazy-load rule holds trivially until a later task wires
-# a real `manager.acquire(...)` call on submit.
+# Journey". Consumed by `backend/products/image_studio/service.py`: one
+# endpoint per mode (Generate / Edit's sub-tools / control-heavy sketch+style /
+# Try-On / Custom Subject train+infer / Face Swap + child-face) behind the
+# frontend's mode switcher. Every mode is now a REAL ComfyUI-driven render
+# (Tasks 2.3-2.9); this section holds the shared batch/image-count ceilings the
+# endpoints validate against before any model loads (opening the page or
+# switching modes still loads nothing — only Submit lazy-loads, the design's
+# lazy-load rule). Per-mode tuning lives in sections 15b-15h.
 
-# Batch / image-count ceilings the stub endpoints clamp/validate against
+# Batch / image-count ceilings the endpoints clamp/validate against
 # (mirrors the VLM memory guard's VLM_MAX_IMAGES_PER_PROMPT pattern).
 IMAGE_STUDIO_MAX_BATCH: int = int(os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MAX_BATCH", 4))
 IMAGE_STUDIO_MAX_IMAGES_PER_REQUEST: int = int(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MAX_IMAGES_PER_REQUEST", 4)
 )
 # Custom Subject training image-count bounds. The design doc's real minimum
-# is 10-30 (§4.2 "Custom Subject"); Task 2.7 enforces that for real. This
-# stub keeps the floor low (3) so the mock-mode demo/tests stay cheap while
-# still exercising the "not enough images" validation path.
+# is 10-30 (§4.2 "Custom Subject"); Task 2.7 enforces that for real. The floor
+# is kept low (3) so the mock-mode demo/tests stay cheap while still exercising
+# the "not enough images" validation path.
 IMAGE_STUDIO_MIN_SUBJECT_IMAGES: int = int(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MIN_SUBJECT_IMAGES", 3)
 )
 IMAGE_STUDIO_MAX_SUBJECT_IMAGES: int = int(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MAX_SUBJECT_IMAGES", 30)
-)
-
-# The stub's simulated render: N synthetic progress steps so the shared
-# progress bar has something real to poll (mirrors
-# COMFY_MOCK_STEPS/COMFY_MOCK_STEP_DELAY_S). 0 delay keeps pytest instant; a
-# demo run may raise it to make the bar visibly advance.
-IMAGE_STUDIO_STUB_STEPS: int = int(os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STUB_STEPS", 6))
-IMAGE_STUDIO_STUB_STEP_DELAY_S: float = float(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STUB_STEP_DELAY_S", 0.0)
-)
-
-# Placeholder PNG sizing (Pillow-rendered, labelled with the mode + injected
-# params — the same mock convention as comfy_driver.MockComfyClient). The max
-# edge bounds a placeholder derived from an uploaded image's own dimensions
-# (edit/try-on/face-swap echo the input's aspect ratio); the flat size is the
-# fallback when no input image drives the shape (e.g. text-to-image).
-IMAGE_STUDIO_STUB_IMAGE_SIZE: int = int(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STUB_IMAGE_SIZE", 512)
-)
-IMAGE_STUDIO_STUB_MAX_PLACEHOLDER_EDGE: int = int(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STUB_MAX_PLACEHOLDER_EDGE", 768)
 )
 
 # ---------------------------------------------------------------------------
@@ -2091,6 +2087,146 @@ IMAGE_STUDIO_SUBJECT_INFER_MAX_UPLOAD_MB: int = int(
 
 
 # ---------------------------------------------------------------------------
+# 15h. Image Studio — Face swap (ReActor) + child-face novelty (PuLID-Flux)
+#      (Task 2.9)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §4.2 "Face swap; child-face 'guess' (novelty)", §4.2b
+# row "Child-face novelty (blend)", and Appendix C (ReActor/InsightFace are
+# research/non-commercial -- fine for the personal use assumed here). Consumed by
+# `backend/products/image_studio/service.py`'s `faceswap` / `childface` endpoints
+# and the recipes `workflows/{faceswap,childface}.json`.
+#
+# Two distinct tasks share one pane (the frontend's Face Swap view with a
+# swap/child-face sub-mode toggle):
+#   * FACE SWAP -- ReActor's `ReActorFaceSwap` node swaps a source face onto a
+#     target photo (InSwapper ONNX + InsightFace), with an OPTIONAL GFPGAN
+#     restore pass. **Base-independent**: its own small `image_faceswap`
+#     MODEL_TABLE row loads NO Flux checkpoint, so the meter never shows an 11GB
+#     footprint -- the Task-2.9 "Done when": "face swap runs without the Flux
+#     base loaded".
+#   * CHILD-FACE NOVELTY -- PuLID-Flux (+ EVA-CLIP + InsightFace AntelopeV2) on
+#     the Flux **GGUF Q5_K_S** control base (`image_control`, SHARED with
+#     sketch/style, Task 2.5): two parent face embeddings are blended (two
+#     chained `ApplyPulidFlux` passes) with an age/child-conditioned prompt. A
+#     clearly-labelled NOVELTY -- "For fun -- not a prediction."
+
+# --- Face swap (ReActor, base-independent) ---------------------------------
+IMAGE_STUDIO_FACESWAP_KEY: str = "image_faceswap"  # ReActor + InsightFace (no Flux base)
+# The InSwapper ONNX swap model (in models/insightface/, COMFY_AUX_MODEL_FILES)
+# and ReActor's face detector. Blind-authored per §5 (reconciled in Phase 8).
+IMAGE_STUDIO_FACESWAP_SWAP_MODEL: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_FACESWAP_SWAP_MODEL", "inswapper_128.onnx"
+)
+IMAGE_STUDIO_FACESWAP_FACE_DETECTION: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_FACESWAP_FACE_DETECTION", "retinaface_resnet50"
+)
+# The OPTIONAL GFPGAN restore pass (§4.2 "optional GFPGAN restore pass"): the
+# SAME GFPGANv1.4.pth the base-independent Edit face-restore mode uses (Task
+# 2.4), applied by a chained `ReActorRestoreFace` node. `restore` defaults ON
+# (a swapped face usually benefits from a restore); when OFF the service injects
+# visibility 0.0 so the node is inert (the graph is static -- truly pruning it
+# is a Phase-8 optimisation, mirroring Generate's strength-0 ControlNet).
+IMAGE_STUDIO_FACESWAP_RESTORE_MODEL: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_FACESWAP_RESTORE_MODEL", "GFPGANv1.4.pth"
+)
+IMAGE_STUDIO_FACESWAP_RESTORE_DEFAULT: bool = _env_flag(
+    "OFFLINE_AI_IMAGE_STUDIO_FACESWAP_RESTORE_DEFAULT", True
+)
+IMAGE_STUDIO_FACESWAP_RESTORE_VISIBILITY: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_FACESWAP_RESTORE_VISIBILITY", 1.0)
+)
+IMAGE_STUDIO_FACESWAP_CODEFORMER_WEIGHT: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_FACESWAP_CODEFORMER_WEIGHT", 0.5)
+)
+
+# --- Child-face novelty (PuLID-Flux on Q5_K_S) -----------------------------
+# The base is the SAME Flux GGUF Q5_K_S control base sketch/style use
+# (`image_control`), so acquiring it swaps out any warm fp8/Fill base and the
+# meter shows the Q5_K_S footprint; PuLID/EVA-CLIP/InsightFace attach inside the
+# workflow (not their own Model-Manager row, like the CatVTON LoRA / IP-Adapter).
+IMAGE_STUDIO_CHILDFACE_KEY: str = "image_control"  # Flux.1-dev GGUF Q5_K_S (shared with sketch/style)
+# The PuLID-Flux identity model (in models/pulid/, COMFY_AUX_MODEL_FILES). EVA-CLIP
+# and InsightFace AntelopeV2 load via their own PuLID loader nodes (a provider
+# enum / hard-coded repo, NOT a filename widget), so only this file is validated
+# against the manifest. Blind-authored per §5 (reconciled in Phase 8).
+IMAGE_STUDIO_CHILDFACE_PULID_FILE: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_CHILDFACE_PULID_FILE", "pulid_flux_v0.9.1.safetensors"
+)
+IMAGE_STUDIO_CHILDFACE_STEPS: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CHILDFACE_STEPS", 25)
+)
+IMAGE_STUDIO_CHILDFACE_GUIDANCE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CHILDFACE_GUIDANCE", 4.0)
+)
+# How strongly each parent's identity is applied (the blend). Two chained
+# `ApplyPulidFlux` passes at ~equal weight blend the two faces roughly evenly;
+# the pair is env-overridable so Phase 8 can tune the mix.
+IMAGE_STUDIO_CHILDFACE_PULID_WEIGHT_A: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CHILDFACE_PULID_WEIGHT_A", 0.9)
+)
+IMAGE_STUDIO_CHILDFACE_PULID_WEIGHT_B: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CHILDFACE_PULID_WEIGHT_B", 0.9)
+)
+# Output canvas (square by default). Clamped by the shared CN edge clamps
+# (IMAGE_STUDIO_CN_MIN_EDGE..MAX_EDGE, floored to /16) like the other Q5_K_S tasks.
+IMAGE_STUDIO_CHILDFACE_DEFAULT_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CHILDFACE_DEFAULT_EDGE", 1024)
+)
+# The age slider bounds (a child, so 0-17; default 6). The frontend's
+# `#childface-age` range mirrors these; the endpoint clamps into them.
+IMAGE_STUDIO_CHILDFACE_MIN_AGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CHILDFACE_MIN_AGE", 0)
+)
+IMAGE_STUDIO_CHILDFACE_MAX_AGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CHILDFACE_MAX_AGE", 17)
+)
+IMAGE_STUDIO_CHILDFACE_DEFAULT_AGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CHILDFACE_DEFAULT_AGE", 6)
+)
+# The age -> descriptive-noun bands the age-conditioned prompt uses. Each entry
+# is (inclusive-max-age, noun); the first band whose max >= age wins. Age 0 gets
+# a dedicated "newborn baby" phrase (a "0-year-old baby" reads oddly). Tunable as
+# one JSON blob for Phase-8 prompt work.
+IMAGE_STUDIO_CHILDFACE_AGE_BANDS: tuple[tuple[int, str], ...] = (
+    (1, "baby"),
+    (4, "toddler"),
+    (9, "young child"),
+    (12, "child"),
+    (17, "teenager"),
+)
+IMAGE_STUDIO_CHILDFACE_NEWBORN_PHRASE: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_CHILDFACE_NEWBORN_PHRASE", "a newborn baby"
+)
+# The age/child-conditioned prompt. `{age_phrase}` is filled with e.g. "a
+# 6-year-old young child" (or the newborn phrase at age 0). The child's face
+# itself comes from the blended parent identities (PuLID), so the prompt only
+# sets age, framing, and photographic quality.
+IMAGE_STUDIO_CHILDFACE_PROMPT_TEMPLATE: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_CHILDFACE_PROMPT_TEMPLATE",
+    "a photorealistic studio portrait photograph of {age_phrase}, front-facing, "
+    "looking at the camera, natural skin, soft even lighting, plain neutral "
+    "background, sharp focus, high detail",
+)
+IMAGE_STUDIO_CHILDFACE_NEGATIVE_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_CHILDFACE_NEGATIVE_PROMPT",
+    "blurry, deformed, disfigured, extra faces, text, watermark, adult, elderly",
+)
+# The novelty disclaimer surfaced in the UI + carried in the job meta. Kept in
+# config so the Python side and the static page cite the SAME words (§4.2:
+# "label the UI clearly: 'For fun -- not a prediction.'").
+IMAGE_STUDIO_CHILDFACE_DISCLAIMER: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_CHILDFACE_DISCLAIMER", "For fun -- not a prediction."
+)
+# Peak-VRAM ESTIMATE overhead the PuLID stack (PuLID-Flux + EVA-CLIP + InsightFace
+# AntelopeV2) adds on top of the Q5_K_S base, for the per-run "<16GB" log line
+# (mirrors the Task-2.5 IMAGE_STUDIO_CN_* estimates). The REAL peak is a Phase-8
+# nvidia-smi measurement (docs/DEFERRED_VERIFICATION.md).
+IMAGE_STUDIO_CHILDFACE_PULID_VRAM_GB: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CHILDFACE_PULID_VRAM_GB", 3.0)
+)
+
+
+# ---------------------------------------------------------------------------
 # 12. Import-time side effects
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
@@ -2174,10 +2310,9 @@ def _print_summary() -> None:
           f"(mode: {component_mode('comfy')}), python='{COMFY_PYTHON_EXE.name}', "
           f"startup<= {COMFY_STARTUP_TIMEOUT_S:.0f}s, exec<= {COMFY_EXECUTION_TIMEOUT_S:.0f}s, "
           f"manifest {len(set(COMFY_AUX_MODEL_FILES))} aux file(s)")
-    print(f"[backend.config] Image Studio stub   = {IMAGE_STUDIO_STUB_STEPS} step(s)/job, "
-          f"max batch {IMAGE_STUDIO_MAX_BATCH}, max {IMAGE_STUDIO_MAX_IMAGES_PER_REQUEST} "
-          f"image(s)/request, subject training {IMAGE_STUDIO_MIN_SUBJECT_IMAGES}-"
-          f"{IMAGE_STUDIO_MAX_SUBJECT_IMAGES} images (no Model Manager touchpoint)")
+    print(f"[backend.config] Image Studio limits = max batch {IMAGE_STUDIO_MAX_BATCH}, "
+          f"max {IMAGE_STUDIO_MAX_IMAGES_PER_REQUEST} image(s)/request, subject training "
+          f"{IMAGE_STUDIO_MIN_SUBJECT_IMAGES}-{IMAGE_STUDIO_MAX_SUBJECT_IMAGES} images")
     print(f"[backend.config] Image Studio edit   = inpaint/outpaint on "
           f"'{IMAGE_STUDIO_EDIT_INPAINT_KEY}' (FLUX.1-Fill fp8, guidance "
           f"{IMAGE_STUDIO_EDIT_INPAINT_GUIDANCE}, <= {IMAGE_STUDIO_EDIT_FILL_MAX_EDGE}px); "
@@ -2201,6 +2336,13 @@ def _print_summary() -> None:
           f"(dim, lr, epochs, repeats) @ res "
           f"{IMAGE_STUDIO_TRAIN_PRESETS['person']['resolution']}; loras store "
           f"= {IMAGE_STUDIO_LORAS_DIR}")
+    print(f"[backend.config] Image Studio face  = swap on '{IMAGE_STUDIO_FACESWAP_KEY}' "
+          f"(ReActor+InsightFace, base-independent, restore default "
+          f"{'on' if IMAGE_STUDIO_FACESWAP_RESTORE_DEFAULT else 'off'}); child-face "
+          f"novelty on '{IMAGE_STUDIO_CHILDFACE_KEY}' (Flux GGUF Q5_K_S + PuLID-Flux, "
+          f"age {IMAGE_STUDIO_CHILDFACE_MIN_AGE}-{IMAGE_STUDIO_CHILDFACE_MAX_AGE}, "
+          f"est peak ~{IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB + IMAGE_STUDIO_CHILDFACE_PULID_VRAM_GB:.1f}GB "
+          f"< {IMAGE_STUDIO_CN_VRAM_LIMIT_GB:.0f}GB) -- \"{IMAGE_STUDIO_CHILDFACE_DISCLAIMER}\"")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 

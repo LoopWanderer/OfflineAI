@@ -7,18 +7,17 @@ soon" placeholders) with no model loaded; **submitting a mode's form** is
 what lazy-loads models. This module is the router behind the five active
 modes' forms, mounted in `backend/main.py`.
 
-**Generate is real as of Task 2.3**: `POST /generate` (T2I / img2img /
-reference-guided) loads the Flux base through the Model Manager (service
-policy) and submits a saved ComfyUI workflow recipe via `backend.comfy_driver`
--- including the documented fp8->Q5_K_S OOM fallback for reference-guided at
-the fp8 edge (`01_PROJECT_DESIGN.md` §4.3). Every OTHER submit endpoint below
-is still a **stub**, mirroring the Task 1.1 Text Hub routing-shell precedent:
-it validates input and starts a small background job that simulates progress
-and renders a Pillow placeholder image (or, for Custom-Subject training, a
-simulated epoch/loss progression) -- with **no Model Manager, ComfyUI, or
-Knowledge-Base involvement**. Tasks 2.4-2.9 swap each remaining stub's job
-*runner* for a real ComfyUI workflow submission the same way, keeping this
-request/response shape and the shared `GET /api/image_studio/job/{id}` poll.
+**Every submit endpoint is now REAL** (Tasks 2.3-2.9 wired them in turn):
+each loads exactly its mode's models through the Model Manager (service
+policy) and submits a saved API-format ComfyUI workflow recipe via
+`backend.comfy_driver` -- including the documented OOM fallbacks (fp8->Q5_K_S
+for reference-guided at the fp8 edge, Q5_K_S->Q4_K_M for the control-heavy
+Q5_K_S tasks; `01_PROJECT_DESIGN.md` §4.3). Custom-Subject *training* (Task
+2.7) is the one long-running exception: it orchestrates a FluxGym subprocess
+under an exclusive GPU lock rather than a single workflow submission. Every
+endpoint keeps the same request/response shape and the shared
+`GET /api/image_studio/job/{id}` poll, so the frontend never had to change as
+each mode went from the Task-2.2 shell to its real recipe.
 
 Endpoint -> task map (so each later task's diff here stays small):
 
@@ -29,7 +28,7 @@ Endpoint -> task map (so each later task's diff here stays small):
     POST /api/image_studio/facerestore     Task 2.4 (GFPGAN, base-independent)  [REAL]
     POST /api/image_studio/sketch          Task 2.5 (sketch-to-image, Q5_K_S + ControlNet)  [REAL]
     POST /api/image_studio/style           Task 2.5 (style transfer, Q5_K_S + ControlNet [+IP-Adapter])  [REAL]
-    POST /api/image_studio/tryon           Task 2.6 (CatVTON-Flux)
+    POST /api/image_studio/tryon           Task 2.6 (CatVTON-Flux)  [REAL]
     POST /api/image_studio/subject/caption Task 2.7 (VLM auto-caption + trigger token)  [REAL]
     POST /api/image_studio/subject/train   Task 2.7 (FluxGym subprocess, exclusive GPU)  [REAL]
     GET  /api/image_studio/subject/train/status   Task 2.7 (re-attach to an overnight run)
@@ -38,17 +37,17 @@ Endpoint -> task map (so each later task's diff here stays small):
     POST /api/image_studio/subject/lora/upload  Task 2.8 (upload an external .safetensors)  [REAL]
     POST /api/image_studio/subject/infer   Task 2.8 (LoRA picker + Flux fp8)  [REAL]
     GET  /api/image_studio/subject/loras   Task 2.7/2.8 (the shared loras/ store)  [REAL]
-    POST /api/image_studio/faceswap        Task 2.9 (ReActor, base-independent)
-    POST /api/image_studio/childface       Task 2.9 (PuLID-Flux novelty)
+    POST /api/image_studio/faceswap        Task 2.9 (ReActor, base-independent)  [REAL]
+    POST /api/image_studio/childface       Task 2.9 (PuLID-Flux novelty, Q5_K_S)  [REAL]
     GET  /api/image_studio/job/{id}        shared poll surface for all of the above
 
-Every image the stub produces is embedded as a base64 `data:` URL directly in
-the job's JSON payload -- no on-disk footprint and no file-serving route, so
-there is nothing here to path-traversal-guard; the job itself lives in the
-ephemeral `SessionStore` (`backend/session.py`) and is dropped the moment the
-user leaves Image Studio (`POST /api/session/wipe`), same as every other
-transient result (`01_PROJECT_DESIGN.md` §4.4 "Live inputs/outputs are wiped
-on exit").
+Every result image is embedded as a base64 `data:` URL directly in the job's
+JSON payload -- no on-disk footprint (beyond the driver's per-job save dir under
+the session temp tree) and no file-serving route, so there is nothing here to
+path-traversal-guard; the job itself lives in the ephemeral `SessionStore`
+(`backend/session.py`) and is dropped the moment the user leaves Image Studio
+(`POST /api/session/wipe`), same as every other transient result
+(`01_PROJECT_DESIGN.md` §4.4 "Live inputs/outputs are wiped on exit").
 """
 
 from __future__ import annotations
@@ -56,7 +55,6 @@ from __future__ import annotations
 import io
 import logging
 import random
-import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -122,6 +120,20 @@ SUBJECT_FEATURE = "subject"
 # load different models.
 SUBJECT_INFER_FEATURE = "subject_infer"
 
+# Idle-policy feature name for the Face Swap mode (Task 2.9). Service-style like
+# the base-independent Edit tools: each swap submit lazy-loads EXACTLY the small
+# `image_faceswap` tool (ReActor + InsightFace, NO Flux base) and keeps it warm
+# for iterative swaps until the user leaves Image Studio / the ~5-min idle window
+# expires. This is the "face swap runs without the Flux base loaded" guarantee.
+FACESWAP_FEATURE = "faceswap"
+
+# Idle-policy feature name for the Child-face novelty (Task 2.9). Service-style
+# like sketch/style: each child-face submit lazy-loads the Flux GGUF Q5_K_S
+# control base (`image_control`, SHARED with sketch/style -- PuLID-Flux attaches
+# inside the workflow) and keeps it warm until the user leaves Image Studio / the
+# ~5-min idle window expires.
+CHILDFACE_FEATURE = "childface"
+
 
 def _job_key(job_id: str) -> str:
     """Session-results key one Image Studio job is stored under -- wiped with
@@ -131,7 +143,7 @@ def _job_key(job_id: str) -> str:
 
 
 # ===========================================================================
-# Image decoding / placeholder rendering (pure Python + Pillow; no engine)
+# Image decoding (pure Python + Pillow; no engine)
 # ===========================================================================
 
 
@@ -176,114 +188,6 @@ def _validate_images(
             status_code=422, detail=f"{field}: at most {limit} image(s) allowed, got {len(items)}"
         )
     return items
-
-
-def _clamp_size(size: Tuple[int, int]) -> Tuple[int, int]:
-    """Scale `size` down to fit `IMAGE_STUDIO_STUB_MAX_PLACEHOLDER_EDGE` (never
-    up), preserving aspect ratio -- so an edit/try-on/face-swap placeholder
-    echoes the uploaded input's shape without ever rendering a huge canvas."""
-    width, height = size
-    if width <= 0 or height <= 0:
-        flat = config.IMAGE_STUDIO_STUB_IMAGE_SIZE
-        return flat, flat
-    max_edge = config.IMAGE_STUDIO_STUB_MAX_PLACEHOLDER_EDGE
-    scale = min(1.0, max_edge / max(width, height))
-    return max(64, int(width * scale)), max(64, int(height * scale))
-
-
-# Meta keys worth printing on a placeholder (kept short + stable so the
-# rendered PNG is a useful at-a-glance record of what was injected).
-_INTERESTING_META_KEYS: Tuple[str, ...] = (
-    "sub_mode", "prompt", "steps", "guidance", "width", "height", "seed",
-    "scale", "strength", "direction", "outpaint", "replace", "age", "kind",
-    "trigger_word", "lora_id",
-)
-
-
-def _render_placeholder(mode: str, meta: Dict[str, Any], index: int, size: Tuple[int, int]) -> bytes:
-    """A labelled Pillow placeholder PNG -- the same sandbox convention as
-    `comfy_driver.MockComfyClient._render_placeholder`: a bordered rect plus
-    a few text lines naming the mode and the notable injected params, so a
-    human (or a test) can tell at a glance what request produced it."""
-    from PIL import Image, ImageDraw
-
-    width, height = size
-    image = Image.new("RGB", (width, height), (32, 34, 40))
-    draw = ImageDraw.Draw(image)
-    draw.rectangle([2, 2, width - 3, height - 3], outline=(120, 130, 200), width=3)
-    lines = [
-        "OFFLINE AI -- mock Image Studio",
-        f"mode: {mode}",
-        f"placeholder #{index + 1} ({width}x{height})",
-        "Task 2.3+ wires the real Flux/ComfyUI render.",
-    ]
-    for key in _INTERESTING_META_KEYS:
-        value = meta.get(key)
-        if value in (None, ""):
-            continue
-        text = f"  {key} = {value}"
-        lines.append(text if len(text) <= 46 else text[:43] + "...")
-    y = 10
-    for line in lines:
-        draw.text((10, y), line, fill=(220, 224, 235))
-        y += 15
-        if y > height - 16:
-            break
-    out = io.BytesIO()
-    image.save(out, format="PNG")
-    return out.getvalue()
-
-
-# ===========================================================================
-# The shared stub job machinery
-# ===========================================================================
-
-
-def _run_render_job(job: jobs.ImageJob, *, batch: int, size: Tuple[int, int]) -> None:
-    """Simulate a render: a few progress steps (mirrors
-    `comfy_driver`'s `COMFY_MOCK_STEPS`/`COMFY_MOCK_STEP_DELAY_S` pattern), then
-    `batch` Pillow placeholder images."""
-    steps = max(1, config.IMAGE_STUDIO_STUB_STEPS)
-    delay = config.IMAGE_STUDIO_STUB_STEP_DELAY_S
-    job.mark_running(phase="Preparing...")
-    for i in range(1, steps + 1):
-        if delay:
-            time.sleep(delay)
-        job.update(progress=i / steps, phase=f"Rendering... step {i}/{steps}")
-    results = [
-        jobs.ImageResult(
-            index=idx,
-            filename=f"{job.mode}_{job.id}_{idx:02d}.png",
-            mime="image/png",
-            data_url=vlm.image_bytes_to_data_url(
-                _render_placeholder(job.mode, job.meta, idx, size), "image/png"
-            ),
-        )
-        for idx in range(batch)
-    ]
-    phase = f"Done -- {batch} image{'s' if batch != 1 else ''}" if batch else "Done"
-    job.complete(results, phase=phase)
-
-
-def _start_job(mode: str, meta: Dict[str, Any], *, runner: Callable[[jobs.ImageJob], None]) -> jobs.ImageJob:
-    """Create a job, stash it in the ephemeral session (wiped on product
-    exit), and run `runner(job)` in a background thread. Any exception the
-    runner lets escape fails the job instead of crashing the request (the
-    request already returned by the time the worker runs)."""
-    job = jobs.new_job(mode, product_id=PRODUCT_ID, meta=meta)
-    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
-
-    def worker() -> None:
-        try:
-            runner(job)
-        except Exception as exc:  # noqa: BLE001 -- a stub failure must not crash the thread
-            log.exception("image_studio job %s (%s) failed", job.id, job.mode)
-            if not job.is_terminal:
-                job.fail(str(exc))
-
-    jobs.run_in_thread(job, worker)
-    log.info("image_studio: started '%s' job %s", mode, job.id)
-    return job
 
 
 # ===========================================================================
@@ -1279,13 +1183,17 @@ def _run_control_workflow(
     save_dir: Path,
     force_base: Optional[str] = None,
     force_oom: bool = False,
+    touch_idle: Optional[Callable[[], None]] = None,
 ) -> Tuple[List[comfy_driver.ComfyImage], str]:
     """Run ONE Q5_K_S control recipe with the Q4_K_M OOM fallback (§4.3).
 
     Returns `(images, base_used)` where `base_used` is `"Q5_K_S"` or `"Q4_K_M"`.
     `force_base="q4km"` skips straight to Q4_K_M (used for a later sequential
     pass once an earlier pass already downgraded, so the whole run stays on the
-    lighter quant).
+    lighter quant). `touch_idle` re-touches the CALLER's service idle window on
+    the OOM retry (so a slow downgrade can't let the window expire mid-job);
+    defaults to the sketch/style control feature, but child-face (Task 2.9)
+    passes its own -- it reuses this helper but registers its own idle feature.
 
     This is the documented OOM-fallback contract (`comfy_driver.
     run_workflow_with_fallback`, design doc §4.3), inlined so (a) the Q5_K_S ->
@@ -1293,6 +1201,7 @@ def _run_control_workflow(
     file, and (b) the downgrade log names the file, not the whole graph. On a
     Q5_K_S OOM ComfyUI's VRAM is freed (POST /free) BEFORE the Q4_K_M reload, so
     the OOM'd weights never stack with the retry. Non-OOM errors propagate."""
+    touch_idle = touch_idle or _touch_control_idle
     if force_base == "q4km":
         wf = _q4km_variant(comfy_driver.load_workflow(workflow_path))
         images = comfy_driver.run_workflow(
@@ -1322,7 +1231,7 @@ def _run_control_workflow(
             comfy_driver.get_client().free_memory()
         except Exception:  # noqa: BLE001 -- the free is best-effort; the retry proceeds
             log.debug("free_memory before the Q4_K_M retry failed (continuing)", exc_info=True)
-        _touch_control_idle()
+        touch_idle()
         job.update(phase="Q5_K_S OOM — retrying on Q4_K_M…")
         # Retry once on a CLEAN Q4_K_M copy (built from the un-sentinelled q5).
         images = comfy_driver.run_workflow(
@@ -2424,9 +2333,8 @@ def subject_infer_endpoint(payload: SubjectInferRequest) -> JobResponse:
         min(config.IMAGE_STUDIO_SUBJECT_INFER_MAX_STRENGTH, float(payload.strength)),
     )
     # Like generate() -- there is no input image here, so the requested canvas
-    # size/steps/guidance are clamped exactly like Generate's (never run
-    # through _clamp_size, which is for echoing an UPLOADED image's own
-    # dimensions in edit/try-on/face-swap, not a text-prompted render).
+    # size/steps/guidance are clamped exactly like Generate's edge clamps (a
+    # text-prompted render, not one whose shape echoes an uploaded image).
     width = _clamp_edge(payload.width)
     height = _clamp_edge(payload.height)
     steps = max(config.IMAGE_STUDIO_GEN_MIN_STEPS, min(config.IMAGE_STUDIO_GEN_MAX_STEPS, int(payload.steps)))
@@ -2545,38 +2453,327 @@ async def upload_lora(
 
 # ===========================================================================
 # Face swap (Task 2.9, ReActor) + child-face novelty (Task 2.9, PuLID-Flux)
+# (REAL ComfyUI path)
 # ===========================================================================
+# `01_PROJECT_DESIGN.md` §4.2 "Face swap; child-face 'guess' (novelty)", §4.2b
+# row "Child-face novelty (blend)", and Appendix C (ReActor/InsightFace are
+# research/non-commercial -- fine for personal use). Two tasks under one pane:
+#
+#   * FACE SWAP (`/faceswap`) -- ReActor's `ReActorFaceSwap` swaps a source face
+#     onto a target photo (InSwapper ONNX + InsightFace) with an OPTIONAL GFPGAN
+#     restore pass (workflows/faceswap.json). **Base-independent**: only the
+#     small `image_faceswap` tool loads -- NO Flux checkpoint -- so the meter
+#     never shows an 11GB footprint. `_acquire_edit_models` makes exactly that
+#     key resident (unloading any warm Flux/Fill base first), the "face swap runs
+#     without the Flux base loaded" guarantee (Task-2.9 "Done when").
+#   * CHILD-FACE NOVELTY (`/childface`) -- PuLID-Flux (+ EVA-CLIP + InsightFace
+#     AntelopeV2) on the Flux **GGUF Q5_K_S** control base (`image_control`,
+#     SHARED with sketch/style): two parent face embeddings are blended by two
+#     chained `ApplyPulidFlux` passes, with an age/child-conditioned prompt
+#     (workflows/childface.json). A clearly-labelled NOVELTY -- the job meta and
+#     the UI both carry "For fun -- not a prediction." Q5_K_S -> Q4_K_M OOM
+#     fallback like the other control tasks (reuses `_run_control_workflow`).
+
+
+def _touch_faceswap_idle() -> None:
+    """Re-touch the Face Swap service idle window (mirrors `_touch_edit_idle`) so
+    a slow swap + restore can't have the ~5-min window expire mid-job."""
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=FACESWAP_FEATURE)
+
+
+def _touch_childface_idle() -> None:
+    """Re-touch the Child-face service idle window so a slow Q5_K_S PuLID render
+    (or the Q4_K_M fallback) can't have the ~5-min window expire mid-job."""
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=CHILDFACE_FEATURE)
+
+
+# --- Face swap -------------------------------------------------------------
 
 
 class FaceSwapRequest(BaseModel):
+    """`01_PROJECT_DESIGN.md` §4.2 "Face swap". `source_image` is the face to
+    swap FROM; `target_image` is the photo to swap it ONTO (both base64 data
+    URLs). `restore` runs the optional GFPGAN restore pass over the swapped face
+    (default on -- a swapped face usually benefits); set false to skip it."""
+
     source_image: str
     target_image: str
+    restore: bool = config.IMAGE_STUDIO_FACESWAP_RESTORE_DEFAULT
+
+
+def _faceswap_params(restore: bool) -> Dict[str, dict]:
+    """Inject the optional GFPGAN restore strength. The recipe always carries the
+    `ReActorRestoreFace` node; `restore=False` nulls it with visibility 0.0 (the
+    graph is static -- truly pruning the node is a Phase-8 optimisation, mirroring
+    Generate's strength-0 ControlNet). The swap itself is fixed by the recipe."""
+    visibility = config.IMAGE_STUDIO_FACESWAP_RESTORE_VISIBILITY if restore else 0.0
+    return {
+        "title:Restore Face (GFPGAN)": {
+            "visibility": visibility,
+            "codeformer_weight": config.IMAGE_STUDIO_FACESWAP_CODEFORMER_WEIGHT,
+        }
+    }
+
+
+def _run_faceswap_job(
+    job: jobs.ImageJob, source_path: Path, target_path: Path, restore: bool
+) -> None:
+    """Background worker: run the ReActor swap (base-independent) via the driver.
+    Peak VRAM (the Model Manager estimate) is logged for the Task-2.9
+    "base-independent / no Flux base" evidence -- no fp8/Q5_K_S fallback here (the
+    ReActor tool is tiny and loads no Flux base, so an OOM is a readable error)."""
+    manager = model_manager.get_manager()
+    est = manager.estimated_vram_gb()
+    log.info("faceswap job %s: ReActor + InsightFace (base-independent), restore=%s, "
+             "est peak VRAM %.2fGB", job.id, restore, est)
+    job.update_meta(est_vram_gb=est)
+
+    def on_progress(event: comfy_driver.ProgressEvent) -> None:
+        _apply_comfy_progress(job, event)
+        _touch_faceswap_idle()
+
+    try:
+        images = comfy_driver.run_workflow(
+            WORKFLOWS_DIR / "faceswap.json",
+            _faceswap_params(restore),
+            input_images={
+                "title:Source Face": source_path,
+                "title:Target Image": target_path,
+            },
+            on_progress=on_progress,
+            save_dir=_edit_results_dir(job.id),
+            workflow_name="faceswap",
+        )
+    except comfy_driver.ComfyError as exc:
+        log.warning("faceswap job %s failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+
+    results = [_comfy_image_to_result(img, i) for i, img in enumerate(images)]
+    job.update_meta(est_vram_gb=manager.estimated_vram_gb(), base="ReActor (base-independent)")
+    job.complete(
+        results,
+        phase=f"Done — {len(results)} swapped image{'s' if len(results) != 1 else ''}",
+    )
+    log.info("faceswap job %s: %d image(s) via ReActor (base-independent), est peak "
+             "VRAM %.2fGB", job.id, len(results), manager.estimated_vram_gb())
 
 
 @router.post("/faceswap", response_model=JobResponse)
 def faceswap(payload: FaceSwapRequest) -> JobResponse:
-    _decode_uploaded_image(payload.source_image, field="source_image")
-    _, _, size = _decode_uploaded_image(payload.target_image, field="target_image")
-    job = _start_job(
-        "faceswap", {}, runner=lambda j: _run_render_job(j, batch=1, size=_clamp_size(size))
+    """Face swap on ReActor (source face -> target photo) with an optional GFPGAN
+    restore pass. **Base-independent**: loads only the small `image_faceswap` tool
+    through the Model Manager -- NO Flux base -- and runs faceswap.json via the
+    driver. Returns a pollable job."""
+    source_data, source_mime, _source_size = _decode_uploaded_image(
+        payload.source_image, field="source_image"
     )
+    target_data, target_mime, _target_size = _decode_uploaded_image(
+        payload.target_image, field="target_image"
+    )
+    source_path = _persist_edit_input(source_data, source_mime, "faceswap_source")
+    target_path = _persist_edit_input(target_data, target_mime, "faceswap_target")
+
+    # Service policy: register the Face Swap feature, touch its idle window, and
+    # lazy-load EXACTLY the base-independent `image_faceswap` tool -- unloading any
+    # warm Flux/Fill base from another mode first, so the meter shows NO Flux
+    # footprint. A real load failure surfaces as a clean 503 before the job starts.
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, FACESWAP_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=FACESWAP_FEATURE)
+    manager = model_manager.get_manager()
+    try:
+        _acquire_edit_models(manager, [config.IMAGE_STUDIO_FACESWAP_KEY])
+    except comfy_driver.ComfyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    job = jobs.new_job(
+        "faceswap", product_id=PRODUCT_ID,
+        meta={
+            "sub_mode": "faceswap", "restore": payload.restore,
+            "base": "ReActor (base-independent)", "base_independent": True,
+            "model_keys": [config.IMAGE_STUDIO_FACESWAP_KEY],
+        },
+    )
+    job.mark_running(phase="Loading ReActor (face swap)…")
+    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
+    jobs.run_in_thread(
+        job, lambda: _run_faceswap_job(job, source_path, target_path, payload.restore)
+    )
+    log.info("image_studio: started 'faceswap' job %s (restore=%s, base-independent)",
+             job.id, payload.restore)
     return _to_response(job)
 
 
+# --- Child-face novelty ----------------------------------------------------
+
+
 class ChildFaceRequest(BaseModel):
+    """`01_PROJECT_DESIGN.md` §4.2b "Child-face novelty (blend)". `parent_a_image`
+    + `parent_b_image` are the two parents' photos (base64 data URLs); `age` (the
+    frontend's 0-17 slider) conditions the prompt for how old the guessed child
+    looks. A NOVELTY, not a prediction (the result carries the disclaimer)."""
+
     parent_a_image: str
     parent_b_image: str
-    age: int = 6
+    age: int = config.IMAGE_STUDIO_CHILDFACE_DEFAULT_AGE
+    width: int = config.IMAGE_STUDIO_CHILDFACE_DEFAULT_EDGE
+    height: int = config.IMAGE_STUDIO_CHILDFACE_DEFAULT_EDGE
+
+
+def _childface_age_phrase(age: int) -> str:
+    """Turn the clamped age into a descriptive noun phrase for the prompt, e.g.
+    6 -> "a 6-year-old young child"; 0 -> the dedicated newborn phrase (a
+    "0-year-old baby" reads oddly). Bands are `config.IMAGE_STUDIO_CHILDFACE_AGE_BANDS`."""
+    if age <= 0:
+        return config.IMAGE_STUDIO_CHILDFACE_NEWBORN_PHRASE
+    for max_age, noun in config.IMAGE_STUDIO_CHILDFACE_AGE_BANDS:
+        if age <= max_age:
+            return f"a {age}-year-old {noun}"
+    # Past the last band (shouldn't happen after clamping) -> the last noun.
+    return f"a {age}-year-old {config.IMAGE_STUDIO_CHILDFACE_AGE_BANDS[-1][1]}"
+
+
+def _childface_prompt(age: int) -> str:
+    return config.IMAGE_STUDIO_CHILDFACE_PROMPT_TEMPLATE.format(
+        age_phrase=_childface_age_phrase(age)
+    )
+
+
+def _childface_params(prompt: str, width: int, height: int) -> Dict[str, dict]:
+    """Map a child-face request onto childface.json's injection targets (by title;
+    the same titles the Q4_K_M fallback's loader swap addresses). The two parents'
+    identities are blended by the two `Apply PuLID Parent {A,B}` passes at the
+    configured weights; the prompt sets age/framing (the face comes from PuLID)."""
+    return {
+        "title:Positive Prompt": {"text": prompt},
+        "title:Negative Prompt": {"text": config.IMAGE_STUDIO_CHILDFACE_NEGATIVE_PROMPT},
+        "title:Flux Guidance": {"guidance": config.IMAGE_STUDIO_CHILDFACE_GUIDANCE},
+        "title:Sampler": {
+            "seed": _edit_seed(),
+            "steps": config.IMAGE_STUDIO_CHILDFACE_STEPS,
+            "denoise": 1.0,
+        },
+        "title:Empty Latent": {"width": width, "height": height, "batch_size": 1},
+        "title:Apply PuLID Parent A": {"weight": config.IMAGE_STUDIO_CHILDFACE_PULID_WEIGHT_A},
+        "title:Apply PuLID Parent B": {"weight": config.IMAGE_STUDIO_CHILDFACE_PULID_WEIGHT_B},
+    }
+
+
+def _childface_vram_estimate(base_used: str) -> float:
+    """Estimated peak VRAM (GB) = the Q5_K_S/Q4_K_M base + the PuLID stack
+    (PuLID-Flux + EVA-CLIP + InsightFace AntelopeV2). The finer per-run counterpart
+    to the Model Manager's coarse `image_control` estimate (mirrors the Task-2.5
+    `_cn_vram_estimate`); the REAL peak is a Phase-8 nvidia-smi measurement."""
+    return round(_cn_base_vram_gb(base_used) + config.IMAGE_STUDIO_CHILDFACE_PULID_VRAM_GB, 2)
+
+
+def _run_childface_job(
+    job: jobs.ImageJob, parent_a_path: Path, parent_b_path: Path, age: int,
+    width: int, height: int,
+) -> None:
+    """Background worker: the two-parent PuLID-Flux blend on Q5_K_S (Q4_K_M on
+    OOM), age-conditioned. Reuses `_run_control_workflow` (the shared control OOM
+    fallback) since child-face is a control-heavy Q5_K_S task. Peak VRAM (base +
+    PuLID stack estimate) is logged for the Task-2.9 "<16GB" evidence."""
+    manager = model_manager.get_manager()
+    prompt = _childface_prompt(age)
+    est = _childface_vram_estimate("Q5_K_S")
+    log.info("childface job %s: Q5_K_S + PuLID-Flux two-parent blend (age %d), est "
+             "peak VRAM %.2fGB (MM estimate %.2fGB) -- NOVELTY", job.id, age, est,
+             manager.estimated_vram_gb())
+    job.update_meta(
+        est_peak_vram_gb=est, est_vram_gb=manager.estimated_vram_gb(), prompt=prompt,
+    )
+
+    def on_progress(event: comfy_driver.ProgressEvent) -> None:
+        _apply_comfy_progress(job, event)
+        _touch_childface_idle()
+
+    try:
+        images, base_used = _run_control_workflow(
+            job,
+            workflow_name="childface",
+            workflow_path=WORKFLOWS_DIR / "childface.json",
+            params=_childface_params(prompt, width, height),
+            input_images={
+                "title:Parent A": parent_a_path,
+                "title:Parent B": parent_b_path,
+            },
+            on_progress=on_progress,
+            save_dir=_edit_results_dir(job.id),
+            force_oom=_should_force_cn_mock_oom(width, height),
+            touch_idle=_touch_childface_idle,
+        )
+    except comfy_driver.ComfyError as exc:
+        log.warning("childface job %s failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+
+    peak = _childface_vram_estimate(base_used)
+    results = [_comfy_image_to_result(img, i) for i, img in enumerate(images)]
+    job.update_meta(
+        base=base_used, downgraded=(base_used == "Q4_K_M"),
+        est_peak_vram_gb=peak, est_vram_gb=manager.estimated_vram_gb(),
+    )
+    tag = " (Q4_K_M fallback)" if base_used == "Q4_K_M" else ""
+    job.complete(
+        results,
+        phase=f"Done — {len(results)} child-face guess{'es' if len(results) != 1 else ''}"
+              f"{tag} · {config.IMAGE_STUDIO_CHILDFACE_DISCLAIMER}",
+    )
+    log.info("childface job %s: %d image(s) via %s base, est peak VRAM %.2fGB%s "
+             "(< %.0fGB: %s)", job.id, len(results), base_used, peak, tag,
+             config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB, peak < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB)
 
 
 @router.post("/childface", response_model=JobResponse)
 def childface(payload: ChildFaceRequest) -> JobResponse:
-    _, _, size = _decode_uploaded_image(payload.parent_a_image, field="parent_a_image")
-    _decode_uploaded_image(payload.parent_b_image, field="parent_b_image")
-    age = max(0, min(17, int(payload.age)))
-    job = _start_job(
-        "childface",
-        {"age": age, "novelty": True},
-        runner=lambda j: _run_render_job(j, batch=1, size=_clamp_size(size)),
+    """Child-face novelty: blend two parent faces into a plausible child, on Flux
+    GGUF Q5_K_S + PuLID-Flux, age-conditioned. Loads the Q5_K_S control base
+    through the Model Manager (service policy) and runs childface.json via the
+    driver (Q4_K_M on OOM). Clearly a NOVELTY, not a prediction -- the job meta
+    carries the disclaimer. Returns a pollable job."""
+    parent_a_data, parent_a_mime, _pa_size = _decode_uploaded_image(
+        payload.parent_a_image, field="parent_a_image"
     )
+    parent_b_data, parent_b_mime, _pb_size = _decode_uploaded_image(
+        payload.parent_b_image, field="parent_b_image"
+    )
+    age = max(
+        config.IMAGE_STUDIO_CHILDFACE_MIN_AGE,
+        min(config.IMAGE_STUDIO_CHILDFACE_MAX_AGE, int(payload.age)),
+    )
+    width, height = _cn_working_size(payload.width, payload.height)
+    parent_a_path = _persist_edit_input(parent_a_data, parent_a_mime, "childface_parent_a")
+    parent_b_path = _persist_edit_input(parent_b_data, parent_b_mime, "childface_parent_b")
+
+    # Service policy: register the Child-face feature, touch its idle window, and
+    # lazy-load EXACTLY the Q5_K_S control base -- unloading any warm fp8/Fill base
+    # from another mode first, so the meter shows only the Q5_K_S footprint (PuLID
+    # attaches inside the workflow). A real load failure surfaces as a clean 503.
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, CHILDFACE_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=CHILDFACE_FEATURE)
+    manager = model_manager.get_manager()
+    try:
+        _acquire_edit_models(manager, [config.IMAGE_STUDIO_CHILDFACE_KEY])
+    except comfy_driver.ComfyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    job = jobs.new_job(
+        "childface", product_id=PRODUCT_ID,
+        meta={
+            "sub_mode": "childface", "age": age, "novelty": True,
+            "disclaimer": config.IMAGE_STUDIO_CHILDFACE_DISCLAIMER,
+            "width": width, "height": height, "base": "Q5_K_S",
+            "model_keys": [config.IMAGE_STUDIO_CHILDFACE_KEY],
+        },
+    )
+    job.mark_running(phase="Loading Flux (GGUF Q5_K_S) + PuLID-Flux…")
+    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
+    jobs.run_in_thread(
+        job, lambda: _run_childface_job(job, parent_a_path, parent_b_path, age, width, height)
+    )
+    log.info("image_studio: started 'childface' job %s (age=%d, NOVELTY)", job.id, age)
     return _to_response(job)
