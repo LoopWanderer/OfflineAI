@@ -712,6 +712,33 @@ MODEL_TABLE: dict[str, ModelSpec] = {
             "-- runs with NO Flux checkpoint loaded"
         ),
     ),
+    # Virtual Staging -- Place My Furniture (Task 3.3, the differentiator). The
+    # design's ONE format-rule exception in the Fill family: masked placement of
+    # a specific furniture piece stacks Fill inpaint + depth ControlNet +
+    # IP-Adapter, which busts 16GB in fp8, so the Fill base drops to GGUF Q5_K_S
+    # (§4.2b row "Place My Furniture (masked)", §4.3 "or GGUF Q5_K_S for the
+    # stacked place-furniture case"). This is a SEPARATE base from image_control
+    # (that is Flux.1-DEV Q5_K_S; this is Flux.1-FILL-dev Q5_K_S -- a different
+    # file that takes the masked-latent + mask channels for inpainting) and from
+    # image_inpaint (the fp8 Fill base). Like staging it runs the depth-ControlNet
+    # placement pass and the IP-Adapter identity pass as SEQUENTIAL passes at
+    # 1024px so the stacked ~13-15GB never co-resides; Q4_K_M is the OOM fallback
+    # (a `unet_name` swap on the same recipe). The per-pass VRAM breakdown reuses
+    # the shared IMAGE_STUDIO_CN_* control estimates (see §15h).
+    "image_place": ModelSpec(
+        key="image_place",
+        job=(
+            "Virtual Staging -- Place My Furniture (masked placement of a specific "
+            "furniture image): Fill inpaint + depth ControlNet + IP-Adapter, sequential"
+        ),
+        model_id="QuantStack/FLUX.1-Fill-dev-GGUF",
+        format="GGUF Q5_K_S -- the stacked place-furniture case (fp8 Fill + control busts 16GB)",
+        engine="comfy",
+        vram_gb=13.5,
+        vram_note="~13-15GB stacked (Fill + depth ControlNet + IP-Adapter); sequential passes; Q4_K_M fallback",
+        gated=True,
+        files=("flux1-fill-dev-Q5_K_S.gguf",),
+    ),
     # Custom-Subject LoRA training (Task 2.7). NOT an inference model: this row
     # represents the FluxGym/kohya training subprocess, which loads the fp8
     # Flux base + text encoders itself and needs effectively the WHOLE 16GB
@@ -1340,6 +1367,16 @@ COMFY_AUX_MODEL_FILES: tuple[str, ...] = tuple(
                 # FLUX.1-Fill-dev fp8 base -- inpaint/outpaint/background-replace
                 # (Task 2.4) and try-on (Task 2.6).
                 "flux1-fill-dev-fp8.safetensors",
+                # FLUX.1-Fill-dev GGUF Q5_K_S + Q4_K_M fallback -- the stacked
+                # Place-My-Furniture case (Task 3.3, §4.2b): Fill inpaint + depth
+                # ControlNet + IP-Adapter busts 16GB in fp8, so the design's format
+                # rule drops the Fill base to GGUF Q5_K_S (repo QuantStack/
+                # FLUX.1-Fill-dev-GGUF, §4.3). The Q4_K_M is the OOM fallback (a
+                # `unet_name` swap on the same recipe, mirroring the dev-base
+                # sketch/style/staging fallback). Blind-authored filenames --
+                # reconciled in Phase 8 (docs/DEFERRED_VERIFICATION.md).
+                "flux1-fill-dev-Q5_K_S.gguf",
+                "flux1-fill-dev-Q4_K_M.gguf",
                 # ControlNet toolkit (Union Pro 2.0 FP8 + MistoLine).
                 "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors",
                 "mistoline_flux.dev_v1.safetensors",
@@ -2710,6 +2747,174 @@ IMAGE_STUDIO_STAGING_REF_DENOISE: float = float(
 )
 
 
+# --- 15h. Virtual Staging -- Place My Furniture (Task 3.3, the differentiator) --
+# `01_PROJECT_DESIGN.md` §4.2b row "Place My Furniture (masked)": FLUX.1-Fill-dev
+# **GGUF Q5_K_S** + IP-Adapter + depth ControlNet + Fill inpaint -- the stacked
+# case the format rule (§4.3 "base + stacked ControlNet/IP-Adapter -> GGUF
+# Q5_K_S") exists for. The user brushes a placement MASK on the (staged or
+# original) room image and uploads a specific furniture product image; the object
+# is placed into the masked region realistically, keeping perspective/floor plane
+# honest (depth ControlNet from the Task-3.1 cache) and carrying the object's
+# identity (IP-Adapter conditioned on the background-removed furniture cutout).
+#
+# SEQUENTIAL passes at 1024px (mirrors staging, §4.3): the stacked base + depth
+# ControlNet + IP-Adapter (~13-15GB) never co-resides. Pass 1 places the object
+# with the depth ControlNet (base + 1 CN); ComfyUI's VRAM is freed; pass 2
+# re-inpaints the SAME mask conditioned on the furniture cutout via IP-Adapter
+# (base + IP-Adapter), img2img-seeded from pass 1 so the placement/perspective
+# carry while the object's true appearance is pushed on. Both passes carry the
+# Q5_K_S -> Q4_K_M OOM fallback (a `unet_name` swap). The result is composited
+# back onto the original room through the mask (pure Pillow) so the rest of the
+# image is UNTOUCHED outside the mask (the Task-3.3 "Done when").
+IMAGE_STUDIO_PLACE_KEY: str = "image_place"  # FLUX.1-Fill-dev GGUF Q5_K_S (stacked)
+# BiRefNet background removal of the furniture image (base-independent, shared
+# with Edit's remove-background) -- so ONLY the object conditions the IP-Adapter.
+IMAGE_STUDIO_PLACE_REMOVEBG_KEY: str = "image_removebg"
+
+# The two sequential-pass recipes (blind-authored per §5; reconciled in Phase 8).
+IMAGE_STUDIO_PLACE_PLACEMENT_WORKFLOW: str = "place_furniture"      # Fill + depth ControlNet
+IMAGE_STUDIO_PLACE_IDENTITY_WORKFLOW: str = "place_furniture_ip"    # Fill + IP-Adapter
+# The furniture-cutout recipe reused from Edit's remove-background (BiRefNet).
+IMAGE_STUDIO_PLACE_CUTOUT_WORKFLOW: str = "removebg"
+
+# The Fill GGUF quants (primary + OOM fallback). Distinct from the dev-base
+# IMAGE_STUDIO_CN_* quants -- this is the FILL model (inpainting variant).
+IMAGE_STUDIO_PLACE_Q5KS_UNET: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_PLACE_Q5KS_UNET", "flux1-fill-dev-Q5_K_S.gguf"
+)
+IMAGE_STUDIO_PLACE_Q4KM_UNET: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_PLACE_Q4KM_UNET", "flux1-fill-dev-Q4_K_M.gguf"
+)
+
+# --- Per-pass VRAM estimates (the finer counterpart to the MM `image_place`
+# estimate; mirrors the staging estimates). The Fill GGUF base is a touch heavier
+# than the dev GGUF base (it takes the masked-latent + mask channels), so it has
+# its own base figure; the depth-ControlNet and IP-Adapter footprints reuse the
+# shared IMAGE_STUDIO_CN_* control estimates. Real peak VRAM is a Phase-8
+# measurement (docs/DEFERRED_VERIFICATION.md).
+IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB", 11.0)
+)
+IMAGE_STUDIO_PLACE_Q4KM_BASE_VRAM_GB: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_Q4KM_BASE_VRAM_GB", 7.4)
+)
+
+# Sampler step count (Fill inpainting norms).
+IMAGE_STUDIO_PLACE_STEPS: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_STEPS", 28)
+)
+# Flux guidance for the Fill passes (Fill-dev runs high guidance like inpaint).
+IMAGE_STUDIO_PLACE_GUIDANCE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_GUIDANCE", 30.0)
+)
+# Pass 1 (placement) denoise -- full regen of the masked region from the prompt,
+# constrained by the depth ControlNet.
+IMAGE_STUDIO_PLACE_PLACEMENT_DENOISE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_PLACEMENT_DENOISE", 1.0)
+)
+# Pass 2 (identity) denoise -- re-inpaint the mask seeded from pass 1 so the
+# placement/perspective carry while the IP-Adapter pushes the object's true
+# appearance on. High enough to transfer identity, low enough to keep the
+# pass-1 placement (a Phase-8 tuning knob).
+IMAGE_STUDIO_PLACE_IDENTITY_DENOISE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_IDENTITY_DENOISE", 0.85)
+)
+# The depth ControlNet strength for the placement pass (keep the floor plane /
+# perspective honest without over-constraining what the object looks like).
+IMAGE_STUDIO_PLACE_DEPTH_STRENGTH: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_DEPTH_STRENGTH", 0.55)
+)
+# IP-Adapter weight for the identity pass -- high, so the placed object reads as
+# THE uploaded piece (the Task-3.3 "Done when": "recognisably THE uploaded piece").
+IMAGE_STUDIO_PLACE_IP_WEIGHT: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_IP_WEIGHT", 0.9)
+)
+# The Union ControlNet type for the depth pass (mirrors staging's depth type).
+IMAGE_STUDIO_PLACE_UNION_DEPTH_TYPE: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_PLACE_UNION_DEPTH_TYPE", "depth"
+)
+
+# --- The placement prompt: "a <object> <placement>, matching the room's lighting"
+# The design doc's example prompt verbatim-close. `{object}` is the user's noun
+# (e.g. "sofa"); `{placement}` is the chosen placement phrase; the lighting/
+# realism tail keeps the composite believable.
+IMAGE_STUDIO_PLACE_PROMPT_TEMPLATE: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_PLACE_PROMPT_TEMPLATE",
+    "a {object} {placement}, matching the room's lighting and perspective, "
+    "realistic contact shadows, photorealistic, seamlessly integrated into the room",
+)
+# The default object noun when the user leaves the object field blank.
+IMAGE_STUDIO_PLACE_DEFAULT_OBJECT: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_PLACE_DEFAULT_OBJECT", "piece of furniture"
+)
+# Placement phrases (where the object sits) -- the {placement} fragment.
+IMAGE_STUDIO_PLACE_PLACEMENTS: dict[str, dict] = {
+    "floor_wall": {"label": "On the floor, against the wall",
+                   "prompt": "standing on the floor against the wall"},
+    "floor": {"label": "On the floor (freestanding)",
+              "prompt": "standing on the floor"},
+    "surface": {"label": "On a surface / table",
+                "prompt": "placed on a surface"},
+    "wall": {"label": "Mounted on the wall",
+             "prompt": "mounted on the wall"},
+    "rug": {"label": "On a rug / centred",
+            "prompt": "resting on the floor, centred in the space"},
+}
+_place_placements_override = os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_PLACEMENTS")
+if _place_placements_override:
+    import json as _json
+
+    IMAGE_STUDIO_PLACE_PLACEMENTS.update(_json.loads(_place_placements_override))
+IMAGE_STUDIO_PLACE_DEFAULT_PLACEMENT: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_PLACE_DEFAULT_PLACEMENT", "floor_wall"
+)
+# The negative prompt guards the placement realism risk: no floating/duplicated
+# objects, no warped room (the depth ControlNet + composite reinforce this).
+IMAGE_STUDIO_PLACE_NEGATIVE_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_PLACE_NEGATIVE_PROMPT",
+    "floating object, duplicated furniture, extra objects, distorted perspective, "
+    "wrong scale, warped walls, blurry, low quality, watermark, text, cut off",
+)
+
+# --- Mask handling ----------------------------------------------------------
+# The composite feathers the mask edge slightly (a Gaussian blur radius in
+# working-resolution px) so the placed object blends into the room; pixels
+# beyond the feathered edge stay byte-identical to the original (the "untouched
+# outside the mask" guarantee is asserted OUTSIDE this margin).
+IMAGE_STUDIO_PLACE_MASK_FEATHER_PX: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_MASK_FEATHER_PX", 6)
+)
+# A brushed mask must cover at least this fraction of the image to be a usable
+# placement region (a stray dot is rejected with a clear 422).
+IMAGE_STUDIO_PLACE_MIN_MASK_COVERAGE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_MIN_MASK_COVERAGE", 0.002)
+)
+# The mask's bounding-box aspect (width / height) folds a size-cue SHAPE hint
+# into the prompt: >= WIDE -> "wide", <= TALL -> "tall" (else no hint). So the
+# shape of the region the user brushes steers the object (a wide mask -> a wide
+# object, a tall mask -> a tall one) -- part of the documented size cue.
+IMAGE_STUDIO_PLACE_WIDE_ASPECT: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_WIDE_ASPECT", 1.6)
+)
+IMAGE_STUDIO_PLACE_TALL_ASPECT: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_TALL_ASPECT", 0.625)
+)
+
+# --- Furniture cutout (BiRefNet) mock tuning --------------------------------
+# The furniture cutout is capped to this long edge before conditioning (the
+# IP-Adapter's CLIP-vision resizes internally anyway) so a huge product photo
+# doesn't blow up the mock keying loop.
+IMAGE_STUDIO_PLACE_CUTOUT_MAX_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_CUTOUT_MAX_EDGE", 768)
+)
+# The mock cutout's background-keying threshold (sum of per-channel |pixel - bg|
+# over 0..765): a pixel this far from the corner backdrop colour is kept as the
+# object. Only tunes the SANDBOX Pillow proxy; real BiRefNet ignores it.
+IMAGE_STUDIO_PLACE_CUTOUT_KEY_THRESHOLD: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_CUTOUT_KEY_THRESHOLD", 48)
+)
+
+
 # ---------------------------------------------------------------------------
 # 12. Import-time side effects
 # ---------------------------------------------------------------------------
@@ -2834,6 +3039,14 @@ def _print_summary() -> None:
           f"'{IMAGE_STUDIO_STRUCTURE_DEFAULT_LINE}') + depth "
           f"'{IMAGE_STUDIO_STRUCTURE_DEPTH_PREPROCESSOR}', downscale long edge <= "
           f"{IMAGE_STUDIO_STRUCTURE_WORKING_EDGE}px, cached per upload")
+    print(f"[backend.config] Place My Furniture  = '{IMAGE_STUDIO_PLACE_KEY}' "
+          f"(FLUX.1-Fill-dev GGUF Q5_K_S, Q4_K_M fallback); cutout via "
+          f"'{IMAGE_STUDIO_PLACE_REMOVEBG_KEY}' (BiRefNet), depth ControlNet + "
+          f"IP-Adapter as SEQUENTIAL passes; est stacked ~"
+          f"{IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB + IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB + IMAGE_STUDIO_CN_IPADAPTER_VRAM_GB:.1f}GB "
+          f"vs sequential peak ~"
+          f"{IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB + IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB:.1f}GB "
+          f"(< {IMAGE_STUDIO_CN_VRAM_LIMIT_GB:.0f}GB)")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 
