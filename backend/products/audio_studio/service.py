@@ -6,17 +6,12 @@ Convert Voice / Make Music -- with no model loaded; **submitting a tab's
 form** is what lazy-loads models. This module is the router behind those
 five tabs, mounted in `backend/main.py`.
 
-Text->Speech + Clone Voice are LIVE as of Task 5.2 -- they drive the real
-XTTS-v2 engine (`tts.py`) through the Model Manager's service policy (mock in
-the sandbox, real in Phase 8). The remaining endpoints are still **stubs**
-(the Task 1.1 Text Hub / Task 2.2 Image Studio routing-shell precedent):
-each validates input and starts a small background job that renders a
-placeholder WAV (via `audio_io.write_tone_wav_bytes`), a placeholder
-transcript (Transcribe), or a simulated epoch/loss progression (Convert
-Voice training) -- with no Model Manager involvement. Tasks 5.3-5.5 swap each
-remaining stub's job *runner* for its real engine (faster-whisper, RVC,
-ACE-Step), keeping this same request/response shape and the shared
-`GET /api/audio_studio/job/{id}` poll.
+All five tabs are LIVE (Tasks 5.2-5.5): each drives a real engine -- XTTS-v2
+(`tts.py`), faster-whisper (`stt.py`), RVC (`voice_convert.py`), ACE-Step
+(`music.py`) -- through the Model Manager's service policy (mock in the
+sandbox, real in Phase 8), all sharing this same request/response shape and the
+`GET /api/audio_studio/job/{id}` poll. (Clone Voice is a pure save action that
+loads nothing.)
 
 Endpoint -> task map:
 
@@ -36,7 +31,12 @@ Endpoint -> task map:
     POST   /api/audio_studio/convert/train        Task 5.4 LIVE (RVC train-a-voice, exclusive GPU)
     GET    /api/audio_studio/convert/train/status  Task 5.4 (re-attach to a long-running run)
     POST   /api/audio_studio/convert/train/cancel  Task 5.4 (abort the run)
-    POST   /api/audio_studio/music                 Task 5.5 (ACE-Step)
+    GET    /api/audio_studio/music/tags            Task 5.5 LIVE (lyrics structure-tag hints)
+    POST   /api/audio_studio/music                 Task 5.5 LIVE (ACE-Step: text->music / +lyrics / +reference)
+    POST   /api/audio_studio/music/retake          Task 5.5 LIVE (a fresh seed)
+    POST   /api/audio_studio/music/repaint         Task 5.5 LIVE (regenerate a time range)
+    POST   /api/audio_studio/music/extend          Task 5.5 LIVE (append more music)
+    POST   /api/audio_studio/music/mix             Task 5.5 LIVE (your vocal over a generated backing)
     GET    /api/audio_studio/job/{id}             shared poll surface for all of the above
 
 Every clip -- uploaded, recorded, or produced -- travels as a base64
@@ -67,6 +67,7 @@ from pydantic import BaseModel, Field
 
 from backend import config, idle_policy, model_manager, session
 from backend.products.audio_studio import audio_io, jobs
+from backend.products.audio_studio import music as music_engine
 from backend.products.audio_studio import stt as stt_engine
 from backend.products.audio_studio import tts as tts_engine
 from backend.products.audio_studio import voice_convert as vc_engine
@@ -1219,46 +1220,557 @@ def convert_train_cancel(payload: ConvertTrainCancelRequest) -> ConvertTrainStat
 
 
 # ===========================================================================
-# Make Music (Task 5.5 wires ACE-Step)
+# Make Music (Task 5.5 wires real ACE-Step: text->music, text+lyrics->sung,
+# +reference-voice approximate, the "your singing + generated backing" vocal
+# mix, and the iterative ops retake / repaint / extend). backend/products/
+# audio_studio/music.py owns the engine + the mix DSP; this wires the tab's
+# jobs, the session-scoped result registry the iterative ops chain off, and
+# the wire shapes -- mirroring Text->Speech's tts.py split and Convert Voice's.
 # ===========================================================================
 
 
 class MusicRequest(BaseModel):
     """`01_PROJECT_DESIGN.md` §5.3's music sentence: text->music (`prompt`
-    only) or text+lyrics->sung (`lyrics` set, with structure tags like
-    [verse]/[chorus] -- Task 5.5). `duration` is in seconds."""
+    only), text+lyrics->sung (`lyrics` set, with structure tags like
+    [verse]/[chorus]), an optional `reference_audio` (a base64 `data:audio/...`
+    URL whose style/voice ACE-Step approximates), `instrumental` to force
+    backing-only (also the mix's bed), a `duration` in seconds, and an optional
+    `seed` (a random one is assigned + returned when omitted so a later Retake
+    genuinely differs)."""
 
     prompt: str
     lyrics: Optional[str] = None
     duration: float = config.AUDIO_STUDIO_MUSIC_DEFAULT_DURATION_S
     seed: Optional[int] = None
+    instrumental: bool = False
+    reference_audio: Optional[str] = None
 
 
-def _run_music_job(job: jobs.AudioJob, *, duration: float, has_lyrics: bool) -> None:
-    _simulate_progress(job, label="Composing")
-    result = _mock_wav_result(f"music_{job.id}.wav", duration)
-    kind = "sung" if has_lyrics else "instrumental"
-    job.complete(audio=result, phase=f"Done — {duration:.0f}s {kind} track")
+class MusicRetakeRequest(BaseModel):
+    """Retake a prior result with a fresh seed (ACE-Step's retake) -- same
+    prompt/lyrics/duration, different take. `result_id` is a prior job's id."""
+
+    result_id: str
+    seed: Optional[int] = None
 
 
-@router.post("/music", response_model=JobResponse)
-def music(payload: MusicRequest) -> JobResponse:
-    prompt = payload.prompt.strip()
-    if not prompt:
-        raise HTTPException(status_code=422, detail="prompt must not be empty")
-    lyrics = (payload.lyrics or "").strip()
+class MusicRepaintRequest(BaseModel):
+    """Regenerate ONLY the `[start_s, end_s)` range of a prior result
+    (ACE-Step's repaint; its edit when `prompt`/`lyrics` change the section),
+    keeping the rest. Optional `prompt`/`lyrics` re-word just this pass."""
+
+    result_id: str
+    start_s: float
+    end_s: float
+    seed: Optional[int] = None
+    prompt: Optional[str] = None
+    lyrics: Optional[str] = None
+
+
+class MusicExtendRequest(BaseModel):
+    """Append more music to a prior result (ACE-Step's extend). `extend_s`
+    defaults to the configured amount."""
+
+    result_id: str
+    extend_s: float = config.AUDIO_STUDIO_MUSIC_DEFAULT_EXTEND_S
+    seed: Optional[int] = None
+
+
+class MusicMixRequest(BaseModel):
+    """The "your own singing + generated backing" flow (§5.3). Provide EITHER a
+    `result_id` (mix your vocal over that existing track's audio -- no model
+    load, pure DSP) OR a `prompt` (generate a fresh instrumental, then mix).
+    `vocal` is a base64 `data:audio/...` URL (a WAV mixes in-sandbox; a
+    compressed recording needs ffmpeg -- Phase 8). `offset_s` is where the
+    vocal starts over the backing; `vocal_gain_db` trims its level."""
+
+    vocal: str
+    result_id: Optional[str] = None
+    prompt: Optional[str] = None
+    duration: float = config.AUDIO_STUDIO_MUSIC_DEFAULT_DURATION_S
+    seed: Optional[int] = None
+    offset_s: float = 0.0
+    vocal_gain_db: float = config.AUDIO_STUDIO_MUSIC_MIX_DEFAULT_VOCAL_GAIN_DB
+
+
+class MusicTagsResponse(BaseModel):
+    tags: List[str]
+    note: str
+
+
+def _music_result_key(result_id: str) -> str:
+    """Session-results key one produced music track is registered under -- the
+    iterative ops (retake/repaint/extend) + the mix's 'use current track' bed
+    look the prior result up here; wiped with the product's session on page
+    exit (so iterative history is ephemeral, like every Audio Studio result)."""
+    return f"audio_studio_music_result:{result_id}"
+
+
+def _music_results_dir(job_id: str) -> Path:
+    """Per-job output dir under the session temp folder (wiped on product
+    exit) -- ACE-Step (mock or real) + the mix write real WAV files here."""
+    directory = session.get_store().temp_dir(PRODUCT_ID) / "music" / job_id
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _touch_music_idle() -> None:
+    """Re-touch the Make Music service idle window so a long generation can't
+    have the ~5-min service window expire mid-job (mirrors `_touch_tts_idle`)."""
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=config.AUDIO_STUDIO_MUSIC_FEATURE)
+
+
+def _acquire_music_engine() -> model_manager.ModelManager:
+    """Service policy (mirrors Text->Speech / Convert Voice): register the
+    feature, touch the idle window, and lazy-load ACE-Step through the Model
+    Manager BEFORE the background job -- so a real load failure 503s here and
+    an in-progress EXCLUSIVE training run 503s here, before the job starts."""
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, config.AUDIO_STUDIO_MUSIC_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=config.AUDIO_STUDIO_MUSIC_FEATURE)
+    manager = model_manager.get_manager()
+    try:
+        music_engine.acquire(manager, PRODUCT_ID)
+    except model_manager.ExclusiveGpuLockError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except music_engine.MusicError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return manager
+
+
+def _load_music_record(result_id: str) -> Dict[str, Any]:
+    """Fetch a prior result's registry record (the iterative ops' source),
+    404ing cleanly if it is unknown/expired (the session was wiped)."""
+    record = session.get_store().get_result(PRODUCT_ID, _music_result_key(result_id))
+    if not isinstance(record, dict):
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"unknown or expired music result '{result_id}' -- results are "
+                f"wiped on leaving Audio Studio; generate a track first"
+            ),
+        )
+    return record
+
+
+def _store_music_record(job_id: str, result: "music_engine.MusicResult", *, gen_wav_path: Path) -> None:
+    """Register a produced track so the iterative ops + mix can find its audio
+    and generation spec. `gen_wav_path` is the CLEAN generated audio a later
+    repaint/extend reads as its source (for a mix that is the instrumental
+    bed, so an op on a mix operates on the backing, not the vocal-laden mix)."""
+    session.get_store().record_result(
+        PRODUCT_ID,
+        _music_result_key(job_id),
+        {
+            "id": job_id,
+            "wav_path": str(result.wav_path),
+            "gen_wav_path": str(gen_wav_path),
+            "prompt": result.prompt,
+            "lyrics": result.lyrics,
+            "duration_s": result.duration_s,
+            "seed": result.seed,
+            "instrumental": result.instrumental,
+            "has_lyrics": result.has_lyrics,
+            "sample_rate": result.sample_rate,
+        },
+    )
+
+
+def _music_audio_result(result: "music_engine.MusicResult", job_id: str) -> jobs.AudioResult:
+    wav_bytes = result.wav_path.read_bytes()
+    return jobs.AudioResult(
+        filename=f"music_{job_id}.wav",
+        mime="audio/wav",
+        data_url=audio_io.audio_bytes_to_data_url(wav_bytes, "audio/wav"),
+        duration_s=result.duration_s,
+    )
+
+
+def _finish_music_job(job: jobs.AudioJob, result: "music_engine.MusicResult", *, gen_wav_path: Path) -> None:
+    """Shared completion for every ACE-Step op: register the result, attach the
+    audio + meta, and set the done phase (carrying 'instrumental'/'sung' so the
+    UI and tests can read the kind)."""
+    _store_music_record(job.id, result, gen_wav_path=gen_wav_path)
+    manager = model_manager.get_manager()
+    kind = "sung" if result.has_lyrics else "instrumental"
+    job.update_meta(
+        result_id=job.id,
+        op=result.op,
+        backend=result.backend,
+        seed=result.seed,
+        has_lyrics=result.has_lyrics,
+        instrumental=result.instrumental,
+        structure_tags=result.structure_tags,
+        reference=result.reference,
+        sample_rate=result.sample_rate,
+        duration_s=result.duration_s,
+        est_vram_gb=manager.estimated_vram_gb(),
+        loaded_models=list(manager.status()["loaded_models"]),
+    )
+    job.complete(
+        audio=_music_audio_result(result, job.id),
+        phase=f"Done — {result.duration_s:.0f}s {kind} track ({result.op})",
+    )
+    log.info(
+        "audio_studio music job %s: complete (%s/%s, %s, %.2fs, est VRAM %.2fGB)",
+        job.id, result.op, result.backend, kind, result.duration_s,
+        manager.estimated_vram_gb(),
+    )
+
+
+def _run_music_job(
+    job: jobs.AudioJob,
+    *,
+    request: "music_engine.MusicRequest",
+    reference: Optional[Tuple[bytes, str]] = None,
+) -> None:
+    """Background worker for every ACE-Step op (generate/retake/repaint/
+    extend). The engine was acquired in the request handler (service policy),
+    so this writes the optional reference clip, renders, and finishes."""
+    out_dir = _music_results_dir(job.id)
+    job.mark_running(phase="Composing music…")
+    if reference is not None:
+        rdata, rmime = reference
+        ref_path = out_dir / f"reference{_media_ext(rmime)}"
+        ref_path.write_bytes(rdata)
+        request.reference_audio_path = ref_path
+
+    def on_progress(fraction: float, phase: str) -> None:
+        job.update(progress=max(0.0, min(1.0, fraction)), phase=phase)
+        _touch_music_idle()
+
+    try:
+        result = music_engine.render(request, out_path=out_dir / "track.wav", on_progress=on_progress)
+    except music_engine.MusicError as exc:
+        log.warning("audio_studio music job %s failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+    _finish_music_job(job, result, gen_wav_path=result.wav_path)
+
+
+def _validate_lyrics(lyrics: str) -> None:
     if len(lyrics) > config.AUDIO_STUDIO_MUSIC_MAX_LYRICS_CHARS:
         raise HTTPException(
             status_code=422,
             detail=f"lyrics exceed the {config.AUDIO_STUDIO_MUSIC_MAX_LYRICS_CHARS}-character limit",
         )
-    duration = max(
-        config.AUDIO_STUDIO_MUSIC_MIN_DURATION_S,
-        min(config.AUDIO_STUDIO_MUSIC_MAX_DURATION_S, payload.duration),
+
+
+@router.get("/music/tags", response_model=MusicTagsResponse)
+def music_tags() -> MusicTagsResponse:
+    """The lyrics structure tags the editor hints at (§5.3 "lyrics tags") --
+    the tab renders these as clickable chips that insert the tag."""
+    return MusicTagsResponse(
+        tags=list(config.AUDIO_STUDIO_MUSIC_LYRIC_TAGS),
+        note="Add these tags in the lyrics to shape the song's sections (optional).",
+    )
+
+
+@router.post("/music", response_model=JobResponse)
+def music(payload: MusicRequest) -> JobResponse:
+    """Generate music via ACE-Step: text->music, or text+lyrics->sung vocals
+    (structure tags shape the singing), with an optional reference clip whose
+    style is approximated. Loads ACE-Step on submit (service policy, <4GB)
+    BEFORE the background job, then renders."""
+    prompt = payload.prompt.strip()
+    if not prompt:
+        raise HTTPException(status_code=422, detail="prompt must not be empty")
+    lyrics = (payload.lyrics or "").strip()
+    _validate_lyrics(lyrics)
+    duration = music_engine.clamp_duration(payload.duration)
+    seed = music_engine.resolve_seed(payload.seed)
+    reference: Optional[Tuple[bytes, str]] = None
+    if payload.reference_audio:
+        reference = _decode_and_check(payload.reference_audio, field="reference_audio")
+
+    _acquire_music_engine()
+    request = music_engine.MusicRequest(
+        op=music_engine.OP_GENERATE,
+        prompt=prompt,
+        lyrics=lyrics,
+        duration_s=duration,
+        seed=seed,
+        instrumental=bool(payload.instrumental),
     )
     job = _start_job(
         "music",
-        {"prompt": prompt, "has_lyrics": bool(lyrics), "duration": duration, "seed": payload.seed},
-        runner=lambda j: _run_music_job(j, duration=duration, has_lyrics=bool(lyrics)),
+        {
+            "op": "generate",
+            "prompt": prompt,
+            "has_lyrics": bool(lyrics) and not payload.instrumental,
+            "instrumental": bool(payload.instrumental),
+            "duration": duration,
+            "seed": seed,
+        },
+        runner=lambda j: _run_music_job(j, request=request, reference=reference),
+    )
+    return _to_response(job)
+
+
+@router.post("/music/retake", response_model=JobResponse)
+def music_retake(payload: MusicRetakeRequest) -> JobResponse:
+    """Retake a prior result with a fresh seed (same prompt/lyrics/duration)."""
+    record = _load_music_record(payload.result_id)
+    seed = music_engine.resolve_seed(payload.seed)
+    _acquire_music_engine()
+    request = music_engine.MusicRequest(
+        op=music_engine.OP_RETAKE,
+        prompt=record["prompt"],
+        lyrics=record["lyrics"],
+        duration_s=music_engine.clamp_duration(record["duration_s"]),
+        seed=seed,
+        instrumental=bool(record["instrumental"]),
+        src_wav_path=Path(record["gen_wav_path"]),
+        src_duration_s=record["duration_s"],
+    )
+    job = _start_job(
+        "music",
+        {"op": "retake", "source_id": payload.result_id, "seed": seed},
+        runner=lambda j: _run_music_job(j, request=request),
+    )
+    return _to_response(job)
+
+
+@router.post("/music/repaint", response_model=JobResponse)
+def music_repaint(payload: MusicRepaintRequest) -> JobResponse:
+    """Regenerate just the `[start_s, end_s)` range of a prior result, keeping
+    the rest. Optional prompt/lyrics re-word only this section (ACE-Step edit)."""
+    record = _load_music_record(payload.result_id)
+    src_duration = float(record["duration_s"])
+    start = max(0.0, min(src_duration, float(payload.start_s)))
+    end = max(0.0, min(src_duration, float(payload.end_s)))
+    if end <= start:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"repaint range must be a non-empty span inside the track "
+                f"(0–{src_duration:.1f}s); got start={start:.1f}s, end={end:.1f}s"
+            ),
+        )
+    new_lyrics = record["lyrics"] if payload.lyrics is None else payload.lyrics.strip()
+    _validate_lyrics(new_lyrics or "")
+    seed = music_engine.resolve_seed(payload.seed)
+    _acquire_music_engine()
+    request = music_engine.MusicRequest(
+        op=music_engine.OP_REPAINT,
+        prompt=(payload.prompt.strip() if payload.prompt else record["prompt"]),
+        lyrics=new_lyrics,
+        duration_s=music_engine.clamp_duration(src_duration),
+        seed=seed,
+        instrumental=bool(record["instrumental"]),
+        src_wav_path=Path(record["gen_wav_path"]),
+        src_duration_s=src_duration,
+        repaint_start_s=start,
+        repaint_end_s=end,
+    )
+    job = _start_job(
+        "music",
+        {"op": "repaint", "source_id": payload.result_id, "start_s": start, "end_s": end, "seed": seed},
+        runner=lambda j: _run_music_job(j, request=request),
+    )
+    return _to_response(job)
+
+
+@router.post("/music/extend", response_model=JobResponse)
+def music_extend(payload: MusicExtendRequest) -> JobResponse:
+    """Append more music to a prior result (ACE-Step extend)."""
+    record = _load_music_record(payload.result_id)
+    src_duration = float(record["duration_s"])
+    extend_s = max(
+        config.AUDIO_STUDIO_MUSIC_MIN_DURATION_S,
+        min(config.AUDIO_STUDIO_MUSIC_MAX_DURATION_S, float(payload.extend_s)),
+    )
+    seed = music_engine.resolve_seed(payload.seed)
+    _acquire_music_engine()
+    request = music_engine.MusicRequest(
+        op=music_engine.OP_EXTEND,
+        prompt=record["prompt"],
+        lyrics=record["lyrics"],
+        duration_s=music_engine.clamp_duration(src_duration),
+        seed=seed,
+        instrumental=bool(record["instrumental"]),
+        src_wav_path=Path(record["gen_wav_path"]),
+        src_duration_s=src_duration,
+        extend_s=extend_s,
+    )
+    job = _start_job(
+        "music",
+        {"op": "extend", "source_id": payload.result_id, "extend_s": extend_s, "seed": seed},
+        runner=lambda j: _run_music_job(j, request=request),
+    )
+    return _to_response(job)
+
+
+def _run_music_mix_job(
+    job: jobs.AudioJob,
+    *,
+    vocal: Tuple[bytes, str],
+    bed_record: Optional[Dict[str, Any]],
+    gen_request: Optional["music_engine.MusicRequest"],
+    offset_s: float,
+    vocal_gain_db: float,
+) -> None:
+    """Background worker for the vocal mix. Either mixes over an existing
+    result's audio (`bed_record`, pure DSP) or generates a fresh instrumental
+    (`gen_request`, engine already acquired) first, then mixes the vocal over
+    it via `music.mix`."""
+    out_dir = _music_results_dir(job.id)
+    job.mark_running(phase="Preparing the mix…")
+
+    def on_progress(fraction: float, phase: str) -> None:
+        job.update(progress=max(0.0, min(1.0, fraction)), phase=phase)
+        _touch_music_idle()
+
+    if gen_request is not None:
+        try:
+            instrumental = music_engine.render(
+                gen_request,
+                out_path=out_dir / "instrumental.wav",
+                on_progress=lambda f, p: on_progress(0.5 * f, p),
+            )
+        except music_engine.MusicError as exc:
+            log.warning("audio_studio music mix job %s (gen) failed: %s", job.id, exc)
+            job.fail(str(exc))
+            return
+        bed_bytes = instrumental.wav_path.read_bytes()
+        bed_source = "generated"
+        gen_wav_path = instrumental.wav_path
+        gen_meta = {
+            "prompt": instrumental.prompt,
+            "lyrics": "",
+            "duration_s": instrumental.duration_s,
+            "seed": instrumental.seed,
+            "sample_rate": instrumental.sample_rate,
+        }
+    else:
+        bed_bytes = Path(bed_record["wav_path"]).read_bytes()
+        bed_source = "existing"
+        gen_wav_path = Path(bed_record["gen_wav_path"])
+        gen_meta = {
+            "prompt": bed_record["prompt"],
+            "lyrics": bed_record["lyrics"],
+            "duration_s": bed_record["duration_s"],
+            "seed": bed_record["seed"],
+            "sample_rate": bed_record["sample_rate"],
+        }
+
+    vdata, vmime = vocal
+    try:
+        mix_result = music_engine.mix(
+            bed_bytes,
+            vdata,
+            vmime,
+            out_path=out_dir / "mix.wav",
+            offset_s=offset_s,
+            vocal_gain_db=vocal_gain_db,
+            bed_source=bed_source,
+            on_progress=lambda f, p: on_progress(0.5 + 0.5 * f, p),
+        )
+    except music_engine.MusicVocalDecodeError as exc:
+        log.warning("audio_studio music mix job %s (mix) failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+
+    # Register the mix so the iterative ops can still operate (on the backing).
+    session.get_store().record_result(
+        PRODUCT_ID,
+        _music_result_key(job.id),
+        {
+            "id": job.id,
+            "wav_path": str(mix_result.wav_path),
+            "gen_wav_path": str(gen_wav_path),
+            "prompt": gen_meta["prompt"],
+            "lyrics": "",
+            "duration_s": mix_result.duration_s,
+            "seed": gen_meta["seed"],
+            "instrumental": True,
+            "has_lyrics": False,
+            "sample_rate": mix_result.sample_rate,
+        },
+    )
+    manager = model_manager.get_manager()
+    job.update_meta(
+        result_id=job.id,
+        op="mix",
+        bed_source=bed_source,
+        offset_s=mix_result.offset_s,
+        vocal_gain_db=mix_result.vocal_gain_db,
+        duration_s=mix_result.duration_s,
+        sample_rate=mix_result.sample_rate,
+        est_vram_gb=manager.estimated_vram_gb(),
+        loaded_models=list(manager.status()["loaded_models"]),
+    )
+    job.complete(
+        audio=_music_audio_result_from_mix(mix_result, job.id),
+        phase=(
+            f"Done — mixed your vocal over the {bed_source} backing "
+            f"({mix_result.duration_s:.0f}s, vocal at +{mix_result.offset_s:.1f}s)"
+        ),
+    )
+    log.info(
+        "audio_studio music mix job %s: complete (bed=%s, %.2fs, est VRAM %.2fGB)",
+        job.id, bed_source, mix_result.duration_s, manager.estimated_vram_gb(),
+    )
+
+
+def _music_audio_result_from_mix(mix_result: "music_engine.MixResult", job_id: str) -> jobs.AudioResult:
+    wav_bytes = mix_result.wav_path.read_bytes()
+    return jobs.AudioResult(
+        filename=f"music_mix_{job_id}.wav",
+        mime="audio/wav",
+        data_url=audio_io.audio_bytes_to_data_url(wav_bytes, "audio/wav"),
+        duration_s=mix_result.duration_s,
+    )
+
+
+@router.post("/music/mix", response_model=JobResponse)
+def music_mix(payload: MusicMixRequest) -> JobResponse:
+    """Mix a recorded/uploaded vocal over a backing track -- "your own singing
+    + generated backing" (§5.3). Either over an EXISTING result (`result_id`,
+    pure DSP, no model load) or a FRESH instrumental generated from `prompt`
+    (loads ACE-Step). The vocal is loudness-matched and summed at `offset_s`."""
+    vocal = _decode_and_check(payload.vocal, field="vocal")
+    offset_s = max(0.0, min(config.AUDIO_STUDIO_MUSIC_MIX_MAX_OFFSET_S, payload.offset_s))
+    vocal_gain_db = max(
+        -config.AUDIO_STUDIO_MUSIC_MIX_MAX_VOCAL_GAIN_DB,
+        min(config.AUDIO_STUDIO_MUSIC_MIX_MAX_VOCAL_GAIN_DB, payload.vocal_gain_db),
+    )
+
+    bed_record: Optional[Dict[str, Any]] = None
+    gen_request: Optional[music_engine.MusicRequest] = None
+    meta: Dict[str, Any] = {"op": "mix", "offset_s": offset_s}
+
+    if payload.result_id:
+        # Mix over an existing track -- pure DSP, loads NO model.
+        bed_record = _load_music_record(payload.result_id)
+        meta.update(bed_source="existing", source_id=payload.result_id)
+    else:
+        # Generate a fresh instrumental from the prompt, then mix -- loads ACE-Step.
+        prompt = (payload.prompt or "").strip()
+        if not prompt:
+            raise HTTPException(
+                status_code=422,
+                detail="provide a `result_id` to mix over an existing track, or a `prompt` to generate a backing",
+            )
+        duration = music_engine.clamp_duration(payload.duration)
+        seed = music_engine.resolve_seed(payload.seed)
+        _acquire_music_engine()
+        gen_request = music_engine.MusicRequest(
+            op=music_engine.OP_GENERATE,
+            prompt=prompt,
+            lyrics="",
+            duration_s=duration,
+            seed=seed,
+            instrumental=True,
+        )
+        meta.update(bed_source="generated", prompt=prompt, duration=duration, seed=seed)
+
+    job = _start_job(
+        "music_mix",
+        meta,
+        runner=lambda j: _run_music_mix_job(
+            j, vocal=vocal, bed_record=bed_record, gen_request=gen_request,
+            offset_s=offset_s, vocal_gain_db=vocal_gain_db,
+        ),
     )
     return _to_response(job)

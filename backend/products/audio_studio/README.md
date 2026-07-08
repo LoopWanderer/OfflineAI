@@ -7,13 +7,12 @@ TTS + voice cloning, transcription, voice/singing conversion, and music generati
 
 ## Status
 
-**Tasks 5.1-5.4 are built.** `service.py` is an `APIRouter` (mounted in
-`backend/main.py`) behind `frontend/pages/audio_studio.html` (+
-`frontend/js/audio_studio.js` and the shared `frontend/js/recorder.js`
-microphone component). Text->Speech (5.2), Transcribe (5.3), and Convert
-Voice (5.4) are LIVE -- they drive real engines (mock backend in the sandbox,
-real in Phase 8) through the Model Manager; only Make Music remains a Task-5.1
-STUB:
+**Tasks 5.1-5.5 are built -- all five tabs are LIVE.** `service.py` is an
+`APIRouter` (mounted in `backend/main.py`) behind
+`frontend/pages/audio_studio.html` (+ `frontend/js/audio_studio.js` and the
+shared `frontend/js/recorder.js` microphone component). Every tab drives a real
+engine (mock backend in the sandbox, real in Phase 8) through the Model
+Manager:
 
 | Route | Tab | Real logic lands in |
 |---|---|---|
@@ -29,17 +28,13 @@ STUB:
 | `POST /api/audio_studio/convert/train` | Convert Voice | **Task 5.4 LIVE** (RVC train-a-voice, exclusive-GPU job) |
 | `GET  /api/audio_studio/convert/train/status` | Convert Voice | **Task 5.4 LIVE** (re-attach to a long-running run) |
 | `POST /api/audio_studio/convert/train/cancel` | Convert Voice | **Task 5.4 LIVE** (abort the run) |
-| `POST /api/audio_studio/music` | Make Music | Task 5.5 (ACE-Step) |
+| `GET  /api/audio_studio/music/tags` | Make Music | **Task 5.5 LIVE** (lyrics structure-tag hints) |
+| `POST /api/audio_studio/music` | Make Music | **Task 5.5 LIVE** (ACE-Step text->music / +lyrics / +reference -- `music.py`) |
+| `POST /api/audio_studio/music/retake` | Make Music | **Task 5.5 LIVE** (a fresh seed) |
+| `POST /api/audio_studio/music/repaint` | Make Music | **Task 5.5 LIVE** (regenerate a time range) |
+| `POST /api/audio_studio/music/extend` | Make Music | **Task 5.5 LIVE** (append more music) |
+| `POST /api/audio_studio/music/mix` | Make Music | **Task 5.5 LIVE** (your vocal over a generated backing) |
 | `GET  /api/audio_studio/job/{id}` | every tab | shared async-job poll (falls back to the training registry) |
-
-The one still-stub endpoint (Make Music) validates input and starts a small
-background job (`jobs.py`'s `AudioJob`) that renders a short placeholder WAV
-(via `audio_io.write_tone_wav_bytes` -- a valid sine tone, stdlib `wave`
-only) -- **no Model Manager involvement**, so submitting it loads no models
-(the lazy-load rule in `01_PROJECT_DESIGN.md` "When models load and
-unload"). Its request/response shape already matches what Task 5.5's prompt
-specifies, so the frontend built against it today does not need to change
-shape later, only substance.
 
 `voice_convert.py` (Task 5.4) wraps the RVC project offline: (1) CONVERSION
 -- a source clip + a target voice model (`.pth`+`.index`) -> converted audio,
@@ -71,13 +66,32 @@ Transcribe accepts an audio (mp3/wav/m4a) OR video (its audio track --
 faster-whisper decodes any container directly, no separate extraction step)
 upload, or a mic recording.
 
-The reusable microphone recorder (`frontend/js/recorder.js`,
-`OfflineAI.createAudioRecorder(...)`) wires the Transcribe, Clone Voice, and
-Convert Voice tabs' "Record" option (getUserMedia -> MediaRecorder -> a
-staged webm clip, played back and handed to the tab's own submit as a
-base64 `data:audio/webm` URL -- the same in-memory, no-upload-endpoint
-convention every other Audio Studio clip travels through); each tab also
-offers a plain file-upload alternative. It is built to be reused again by
-Atelier (Phase 6, `dev_phases/PHASE_6_ATELIER.md`).
+`music.py` (Task 5.5) wraps ACE-Step offline: (1) generation -- text->music,
+text+lyrics->sung vocals (structure tags like `[verse]`/`[chorus]` shape the
+singing), with an optional reference clip whose style is approximated -- served
+in-process via the Model Manager (`music`, <4GB, service policy); (2) the
+iterative ops on a prior result -- retake (a fresh seed), repaint (regenerate
+only a `[start,end)` range -- also ACE-Step's edit when the range gets new
+lyrics), extend (append more music) -- chained off a session-scoped result
+registry; (3) the "your own singing + generated backing" MIX -- generate an
+instrumental, then loudness-normalize + sum the user's vocal over it at a
+chosen offset (`audio_io.mix_wav_over_bed`, real pure-stdlib DSP: decode,
+resample, normalize, duck, mix). Behind `component_mode("music")`: the mock
+writes a keyed placeholder WAV and does REAL byte-level splicing for
+repaint/extend (so the ops are observable in the sandbox); real ACE-Step +
+audio quality (and decoding a compressed recorded vocal via ffmpeg) are Phase-8
+ledger rows (`docs/DEFERRED_VERIFICATION.md` DV-202…DV-208). `music.generate(
+prompt, lyrics=..., duration=..., ...) -> MusicResult` is the clean internal API
+Atelier imports in Phase 6 (Wedding custom songs, Dance Coach practice music).
 
-Not yet built: `music.py` (Task 5.5).
+The reusable microphone recorder (`frontend/js/recorder.js`,
+`OfflineAI.createAudioRecorder(...)`) wires the Transcribe, Clone Voice,
+Convert Voice, and Make Music (the vocal mixer) tabs' "Record" option
+(getUserMedia -> MediaRecorder -> a staged webm clip, played back and handed to
+the tab's own submit as a base64 `data:audio/webm` URL -- the same in-memory,
+no-upload-endpoint convention every other Audio Studio clip travels through);
+each tab also offers a plain file-upload alternative. It is built to be reused
+again by Atelier (Phase 6, `dev_phases/PHASE_6_ATELIER.md`).
+
+All five tabs are built; Task 5.6 (the phase-closing offline-verification
+script) remains.

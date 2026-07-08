@@ -482,7 +482,8 @@
         <div class="studio-form-pane">
           <h2>Make Music</h2>
           <p class="studio-view-intro">
-            Describe the music you want; add lyrics for a sung track.
+            Describe the music you want; add lyrics for a sung track, or mix
+            your own vocal over a generated backing.
           </p>
           <form class="studio-form" id="music-form">
             <div class="hub-field">
@@ -496,12 +497,32 @@
             </div>
             <div class="hub-field">
               <label for="music-lyrics">Lyrics (optional)</label>
+              <div class="music-tag-hints" id="music-tag-hints" aria-label="Insert a structure tag into the lyrics"></div>
               <textarea
                 id="music-lyrics"
                 class="hub-textarea"
                 placeholder="[verse]&#10;...&#10;[chorus]&#10;..."
               ></textarea>
             </div>
+            <label class="studio-checkbox">
+              <input type="checkbox" id="music-instrumental" />
+              Instrumental only (ignore lyrics)
+            </label>
+            <details class="studio-import" id="music-ref">
+              <summary>Reference audio (optional &mdash; approximate its style/voice)</summary>
+              <div
+                class="studio-dropzone"
+                id="music-ref-dropzone"
+                tabindex="0"
+                role="button"
+                aria-label="Upload a reference clip"
+              >
+                <span class="studio-dropzone-icon" aria-hidden="true">&#x1F3B5;</span>
+                <span class="studio-dropzone-text">Drag &amp; drop, or click to choose an audio file</span>
+                <input type="file" accept="audio/*" hidden />
+              </div>
+              <p class="studio-note" id="music-ref-info" hidden></p>
+            </details>
             <div class="hub-field-row">
               <div class="studio-slider-field">
                 <label for="music-duration">Duration <span class="studio-slider-value" id="music-duration-value">30s</span></label>
@@ -515,6 +536,52 @@
             <button type="submit" class="hub-submit" id="music-submit">Generate</button>
           </form>
           <p class="hub-error" id="music-error" role="alert" hidden></p>
+
+          <!-- "Add my vocal" mixer sub-pane: sing over a generated backing. -->
+          <details class="studio-import studio-mixer" id="music-mixer">
+            <summary>Add my vocal (sing over the backing)</summary>
+            <p class="studio-note">
+              Record or upload your vocal; it&rsquo;s loudness-matched and mixed
+              over the current track (or a fresh instrumental from the prompt
+              above if there isn&rsquo;t one yet). A <code>.wav</code> mixes here
+              and now; a browser recording needs ffmpeg on the production machine.
+            </p>
+            <div class="audio-source" data-prefix="music-vocal">
+              <div class="audio-source-tabs" id="music-vocal-source-tabs" data-value="record" role="group" aria-label="Vocal source">
+                <button type="button" class="studio-pill audio-source-tab is-active" data-value="record" aria-pressed="true">Record</button>
+                <button type="button" class="studio-pill audio-source-tab" data-value="upload" aria-pressed="false">Upload</button>
+              </div>
+              <div class="audio-source-panel" id="music-vocal-record-panel">
+                <div id="music-vocal-recorder"></div>
+              </div>
+              <div class="audio-source-panel" id="music-vocal-upload-panel" hidden>
+                <div
+                  class="studio-dropzone"
+                  id="music-vocal-dropzone"
+                  tabindex="0"
+                  role="button"
+                  aria-label="Upload your vocal"
+                >
+                  <span class="studio-dropzone-icon" aria-hidden="true">&#x1F3A4;</span>
+                  <span class="studio-dropzone-text">Drag &amp; drop, or click to choose a vocal file</span>
+                  <input type="file" accept="audio/*" hidden />
+                </div>
+                <p class="studio-note" id="music-vocal-upload-info" hidden></p>
+              </div>
+            </div>
+            <div class="studio-slider-row">
+              <div class="studio-slider-field">
+                <label for="music-vocal-offset">Vocal start <span class="studio-slider-value" id="music-vocal-offset-value">0s</span></label>
+                <input type="range" id="music-vocal-offset" min="0" max="60" step="0.5" value="0" />
+              </div>
+              <div class="studio-slider-field">
+                <label for="music-vocal-gain">Vocal level <span class="studio-slider-value" id="music-vocal-gain-value">0 dB</span></label>
+                <input type="range" id="music-vocal-gain" min="-12" max="12" step="1" value="0" />
+              </div>
+            </div>
+            <button type="button" class="hub-submit" id="music-mix-submit">Mix my vocal</button>
+            <p class="hub-error" id="music-mix-error" role="alert" hidden></p>
+          </details>
         </div>
 
         <div class="studio-results-pane">
@@ -532,6 +599,37 @@
             </div>
           </div>
           <p class="studio-empty" id="music-empty">No track yet &mdash; describe what you want and submit.</p>
+
+          <!-- Iterative ops on the current result (revealed once one exists). -->
+          <div class="music-ops" id="music-ops" hidden>
+            <p class="studio-note">Refine this track:</p>
+            <div class="music-ops-row">
+              <button type="button" class="hub-secondary" id="music-retake">Retake (new take)</button>
+              <button type="button" class="hub-secondary" id="music-repaint-toggle">Repaint a section&hellip;</button>
+              <button type="button" class="hub-secondary" id="music-extend-toggle">Extend&hellip;</button>
+            </div>
+            <div class="music-op-panel" id="music-repaint-panel" hidden>
+              <div class="studio-slider-row">
+                <div class="studio-slider-field">
+                  <label for="music-repaint-start">Repaint from <span class="studio-slider-value" id="music-repaint-start-value">0s</span></label>
+                  <input type="range" id="music-repaint-start" min="0" max="30" step="1" value="0" />
+                </div>
+                <div class="studio-slider-field">
+                  <label for="music-repaint-end">to <span class="studio-slider-value" id="music-repaint-end-value">5s</span></label>
+                  <input type="range" id="music-repaint-end" min="0" max="30" step="1" value="5" />
+                </div>
+              </div>
+              <button type="button" class="hub-secondary" id="music-repaint-submit">Repaint this range</button>
+            </div>
+            <div class="music-op-panel" id="music-extend-panel" hidden>
+              <div class="studio-slider-field">
+                <label for="music-extend-s">Add <span class="studio-slider-value" id="music-extend-s-value">15s</span></label>
+                <input type="range" id="music-extend-s" min="5" max="60" step="5" value="15" />
+              </div>
+              <button type="button" class="hub-secondary" id="music-extend-submit">Extend the track</button>
+            </div>
+            <p class="hub-error" id="music-ops-error" role="alert" hidden></p>
+          </div>
         </div>
 
       </div>

@@ -113,6 +113,21 @@
     music(payload) {
       return postJSON("/api/audio_studio/music", payload);
     },
+    musicRetake(payload) {
+      return postJSON("/api/audio_studio/music/retake", payload);
+    },
+    musicRepaint(payload) {
+      return postJSON("/api/audio_studio/music/repaint", payload);
+    },
+    musicExtend(payload) {
+      return postJSON("/api/audio_studio/music/extend", payload);
+    },
+    musicMix(payload) {
+      return postJSON("/api/audio_studio/music/mix", payload);
+    },
+    musicTags() {
+      return requestJSON("/api/audio_studio/music/tags");
+    },
     getJob(jobId) {
       return requestJSON(`/api/audio_studio/job/${encodeURIComponent(jobId)}`);
     },
@@ -1247,8 +1262,74 @@
   }
 
   // -------------------------------------------------------------------------
-  // Make Music (Task 5.5 wires ACE-Step).
+  // Make Music (Task 5.5 wires real ACE-Step): text->music / text+lyrics->sung
+  // (with structure-tag hints) / optional reference audio; the iterative ops
+  // Retake / Repaint / Extend on the current result; and the "add my vocal"
+  // mixer sub-pane (generate an instrumental, then mix the user's vocal over
+  // it). Every op starts a job the shared poll drives, and updates the tracked
+  // current-result id so the next op chains off the freshest track.
   // -------------------------------------------------------------------------
+
+  // A minimal single-file dropzone (the reference clip) -- the upload half of
+  // wireAudioSource without a recorder, staged as a base64 data URL.
+  function wireSingleUpload(prefix) {
+    const dropzone = document.getElementById(`${prefix}-dropzone`);
+    const info = document.getElementById(`${prefix}-info`);
+    const fileInput = dropzone ? dropzone.querySelector("input[type=file]") : null;
+    let staged = null;
+    function set(item) {
+      staged = item;
+      if (info) {
+        info.textContent = item ? `${item.name} ready.` : "";
+        info.hidden = !item;
+      }
+    }
+    if (dropzone && fileInput) {
+      dropzone.addEventListener("click", () => fileInput.click());
+      dropzone.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          fileInput.click();
+        }
+      });
+      fileInput.addEventListener("change", () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (file) readFileAsDataUrl(file, set);
+        fileInput.value = "";
+      });
+      ["dragover", "dragleave", "drop"].forEach((type) => {
+        dropzone.addEventListener(type, (event) => {
+          event.preventDefault();
+          if (type === "dragover") {
+            dropzone.classList.add("studio-dropzone-active");
+          } else {
+            dropzone.classList.remove("studio-dropzone-active");
+            const file =
+              type === "drop" && event.dataTransfer && event.dataTransfer.files
+                ? event.dataTransfer.files[0]
+                : null;
+            if (file) readFileAsDataUrl(file, set);
+          }
+        });
+      });
+    }
+    return {
+      get: () => (staged ? staged.dataUrl : null),
+      reset: () => set(null),
+    };
+  }
+
+  function wireSliderLabel(inputId, labelId, suffix) {
+    const input = document.getElementById(inputId);
+    const label = document.getElementById(labelId);
+    if (!input || !label) return input;
+    const update = () => {
+      label.textContent = input.value + suffix;
+    };
+    input.addEventListener("input", update);
+    update();
+    return input;
+  }
 
   function wireMusic() {
     const form = document.getElementById("music-form");
@@ -1257,14 +1338,142 @@
     }
     const submit = document.getElementById("music-submit");
     const errorEl = document.getElementById("music-error");
-    const durationInput = document.getElementById("music-duration");
-    const durationValue = document.getElementById("music-duration-value");
-
-    durationInput.addEventListener("input", () => {
-      durationValue.textContent = durationInput.value + "s";
+    const lyricsEl = document.getElementById("music-lyrics");
+    const durationInput = wireSliderLabel("music-duration", "music-duration-value", "s");
+    const reference = wireSingleUpload("music-ref");
+    const vocalSource = wireAudioSource("music-vocal", {
+      hint: "Sing over the backing — around the track's length.",
     });
+    audioSources.push(vocalSource);
 
-    form.addEventListener("submit", async (event) => {
+    const offsetInput = wireSliderLabel("music-vocal-offset", "music-vocal-offset-value", "s");
+    const gainInput = wireSliderLabel("music-vocal-gain", "music-vocal-gain-value", " dB");
+    const repaintStart = wireSliderLabel("music-repaint-start", "music-repaint-start-value", "s");
+    const repaintEnd = wireSliderLabel("music-repaint-end", "music-repaint-end-value", "s");
+    const extendInput = wireSliderLabel("music-extend-s", "music-extend-s-value", "s");
+
+    const opsEl = document.getElementById("music-ops");
+    const opsError = document.getElementById("music-ops-error");
+    const opButtons = [
+      "music-retake",
+      "music-repaint-toggle",
+      "music-extend-toggle",
+      "music-repaint-submit",
+      "music-extend-submit",
+    ].map((id) => document.getElementById(id));
+    const mixSubmit = document.getElementById("music-mix-submit");
+    const mixError = document.getElementById("music-mix-error");
+
+    let currentResultId = null;
+    let currentDuration = 0;
+
+    // -- structure-tag hint chips (GET /music/tags) -------------------------
+    audioStudioApi
+      .musicTags()
+      .then((data) => {
+        const hints = document.getElementById("music-tag-hints");
+        if (!hints || !data || !Array.isArray(data.tags)) return;
+        data.tags.forEach((tag) => {
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.className = "music-tag";
+          chip.textContent = tag;
+          chip.addEventListener("click", () => insertLyricTag(tag));
+          hints.appendChild(chip);
+        });
+      })
+      .catch(() => {
+        /* tag hints are a nicety; the editor works without them */
+      });
+
+    function insertLyricTag(tag) {
+      if (!lyricsEl) return;
+      const start = typeof lyricsEl.selectionStart === "number" ? lyricsEl.selectionStart : lyricsEl.value.length;
+      const end = typeof lyricsEl.selectionEnd === "number" ? lyricsEl.selectionEnd : lyricsEl.value.length;
+      const before = lyricsEl.value.slice(0, start);
+      const needsNewline = before.length > 0 && !before.endsWith("\n");
+      const inserted = (needsNewline ? "\n" : "") + tag + "\n";
+      lyricsEl.value = before + inserted + lyricsEl.value.slice(end);
+      const caret = start + inserted.length;
+      lyricsEl.focus();
+      lyricsEl.setSelectionRange(caret, caret);
+    }
+
+    // -- shared busy state + result handling --------------------------------
+    function setBusy(busy) {
+      submit.disabled = busy;
+      if (mixSubmit) mixSubmit.disabled = busy;
+      opButtons.forEach((button) => {
+        if (button) button.disabled = busy;
+      });
+    }
+
+    function clampRangeSliders() {
+      const max = Math.max(1, Math.round(currentDuration));
+      [repaintStart, repaintEnd].forEach((slider) => {
+        if (slider) slider.max = String(max);
+      });
+      if (repaintEnd && Number(repaintEnd.value) > max) {
+        repaintEnd.value = String(max);
+      }
+      if (repaintStart && Number(repaintStart.value) > max) {
+        repaintStart.value = String(Math.max(0, max - 1));
+      }
+      if (offsetInput) {
+        offsetInput.max = String(Math.max(max, 60));
+      }
+      [
+        ["music-repaint-start", "music-repaint-start-value", "s"],
+        ["music-repaint-end", "music-repaint-end-value", "s"],
+      ].forEach(([iid, lid, suffix]) => {
+        const el = document.getElementById(iid);
+        const lbl = document.getElementById(lid);
+        if (el && lbl) lbl.textContent = el.value + suffix;
+      });
+    }
+
+    function onMusicResult(job) {
+      renderAudioResult("music", job.audio);
+      currentResultId = (job.meta && job.meta.result_id) || null;
+      currentDuration = (job.audio && job.audio.duration_s) || 0;
+      if (opsEl) opsEl.hidden = !currentResultId;
+      clampRangeSliders();
+      setBusy(false);
+    }
+
+    // Run a music op: disable the controls, poll the job, then refresh the
+    // current result (or surface the error). `errorTarget` is the pane whose
+    // inline error line shows a request-time failure.
+    function submitMusicOp(apiPromise, errorTarget) {
+      if (errorTarget) errorTarget.hidden = true;
+      showJobError("music", null);
+      setBusy(true);
+      apiPromise
+        .then((job) => {
+          pollJob(
+            "music",
+            job.id,
+            { progressId: "music-progress", phaseId: "music-phase", fillId: "music-progress-fill" },
+            (finished) => onMusicResult(finished),
+            (message) => {
+              showJobError("music", message);
+              setBusy(false);
+            }
+          );
+        })
+        .catch((err) => {
+          if (errorTarget) {
+            errorTarget.textContent = err.message;
+            errorTarget.hidden = false;
+          } else {
+            showJobError("music", err.message);
+          }
+          setBusy(false);
+        });
+    }
+
+    // -- Generate -----------------------------------------------------------
+    form.addEventListener("submit", (event) => {
       event.preventDefault();
       errorEl.hidden = true;
       const prompt = document.getElementById("music-prompt").value.trim();
@@ -1273,33 +1482,89 @@
         errorEl.hidden = false;
         return;
       }
-      submit.disabled = true;
-      showJobError("music", null);
-      try {
-        const job = await audioStudioApi.music({
+      submitMusicOp(
+        audioStudioApi.music({
           prompt: prompt,
-          lyrics: document.getElementById("music-lyrics").value || null,
+          lyrics: lyricsEl.value || null,
           duration: Number(durationInput.value),
           seed: numberOrNull(document.getElementById("music-seed").value),
-        });
-        pollJob(
-          "music",
-          job.id,
-          { progressId: "music-progress", phaseId: "music-phase", fillId: "music-progress-fill" },
-          (finished) => {
-            renderAudioResult("music", finished.audio);
-            submit.disabled = false;
-          },
-          (message) => {
-            showJobError("music", message);
-            submit.disabled = false;
-          }
-        );
-      } catch (err) {
-        errorEl.textContent = err.message;
-        errorEl.hidden = false;
-        submit.disabled = false;
+          instrumental: document.getElementById("music-instrumental").checked,
+          reference_audio: reference.get(),
+        }),
+        errorEl
+      );
+    });
+
+    // -- Retake / Repaint / Extend ------------------------------------------
+    document.getElementById("music-retake").addEventListener("click", () => {
+      if (!currentResultId) return;
+      submitMusicOp(audioStudioApi.musicRetake({ result_id: currentResultId }), opsError);
+    });
+
+    document.getElementById("music-repaint-toggle").addEventListener("click", () => {
+      togglePanel("music-repaint-panel");
+    });
+    document.getElementById("music-extend-toggle").addEventListener("click", () => {
+      togglePanel("music-extend-panel");
+    });
+
+    document.getElementById("music-repaint-submit").addEventListener("click", () => {
+      if (!currentResultId) return;
+      const start = Number(repaintStart.value);
+      const end = Number(repaintEnd.value);
+      if (end <= start) {
+        opsError.textContent = "Repaint end must be after the start.";
+        opsError.hidden = false;
+        return;
       }
+      submitMusicOp(
+        audioStudioApi.musicRepaint({ result_id: currentResultId, start_s: start, end_s: end }),
+        opsError
+      );
+    });
+
+    document.getElementById("music-extend-submit").addEventListener("click", () => {
+      if (!currentResultId) return;
+      submitMusicOp(
+        audioStudioApi.musicExtend({ result_id: currentResultId, extend_s: Number(extendInput.value) }),
+        opsError
+      );
+    });
+
+    function togglePanel(id) {
+      const panel = document.getElementById(id);
+      if (panel) panel.hidden = !panel.hidden;
+    }
+
+    // -- Add my vocal (mix) -------------------------------------------------
+    mixSubmit.addEventListener("click", () => {
+      if (mixError) mixError.hidden = true;
+      const vocal = vocalSource ? vocalSource.getAudio() : null;
+      if (!vocal) {
+        mixError.textContent = "Record or upload your vocal first.";
+        mixError.hidden = false;
+        return;
+      }
+      const payload = {
+        vocal: vocal,
+        offset_s: Number(offsetInput.value),
+        vocal_gain_db: Number(gainInput.value),
+      };
+      if (currentResultId) {
+        // Mix over the current track (no model load -- pure DSP).
+        payload.result_id = currentResultId;
+      } else {
+        // No track yet: generate a fresh instrumental from the prompt.
+        const prompt = document.getElementById("music-prompt").value.trim();
+        if (!prompt) {
+          mixError.textContent = "Add a prompt (or generate a track first) to make a backing.";
+          mixError.hidden = false;
+          return;
+        }
+        payload.prompt = prompt;
+        payload.duration = Number(durationInput.value);
+      }
+      submitMusicOp(audioStudioApi.musicMix(payload), mixError);
     });
   }
 
