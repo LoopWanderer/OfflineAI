@@ -1,11 +1,27 @@
 <!DOCTYPE html>
 <!--
-  Atelier -- stub product page.
+  Atelier -- sub-module picker + shell (Task 6.1, dev_phases/PHASE_6_ATELIER.md).
+  01_PROJECT_DESIGN.md §7.1 "Product Objective" / §7.4 "UX / User Journey".
 
-  The real page (Language Teacher, Wedding, Dance Coach, Acting Coach,
-  PPT Maker, Storyforge Studio -- each its own sub-module view) is built
-  starting Phase 6 (dev_phases/PHASE_6_ATELIER.md). This Task 0.2 stub
-  only proves the dashboard tile navigates here.
+  Six cards -- Language Teacher, Wedding, Dance Coach, Acting Coach, PPT
+  Maker, Storyforge Studio -- each opening its own EMPTY view WITHIN this
+  page (no navigation away, no page reload), exactly like Text Hub's
+  four-card shell. The crucial difference: Atelier is an UMBRELLA, not one
+  product (01_PROJECT_DESIGN.md §7.1) -- each sub-module is its OWN
+  product-scope with the Model Manager/idle policy/session store, so
+  opening a card is NOT pure client-side toggling. It calls
+  POST /api/atelier/switch (frontend/js/atelier.js), which fires the
+  UNLOAD hook and the SESSION-WIPE hook for whichever sub-module was open
+  before it (backend/products/atelier/service.py) -- observable as a log
+  line even before any sub-module has real models to free. Opening a view
+  itself still loads no model (the lazy-load rule): only a sub-module's own
+  submit button does, starting Task 6.2.
+
+  Every view here is intentionally EMPTY: real feature UI (course
+  authoring, invitations, pose scoring, ...) lands per-sub-module in Tasks
+  6.2-6.7 on top of this same shell, at these same `#view-<module>` ids.
+
+  No frameworks, no build step, no CDN links -- every asset is local.
 -->
 <html lang="en">
 <head>
@@ -34,25 +50,167 @@
     </button>
   </header>
 
-  <main class="product-page">
+  <main class="hub-page">
     <a class="back-link" href="/">&larr; Back to dashboard</a>
     <h1>&#x1F3AD; Atelier</h1>
-    <p>The creative &amp; coaching suite: Language Teacher, Wedding, Dance Coach, Acting Coach, PPT Maker, and Storyforge Studio.</p>
-    <div class="stub-note">
-      This is a stub page (Task 0.2). The full Atelier UI lands in Phase 6
-      -- see <code>dev_phases/PHASE_6_ATELIER.md</code>.
+    <p class="hub-intro" id="atelier-picker-intro">
+      Six creative &amp; coaching sub-modules, each loading only its own
+      models. Pick a card below &mdash; nothing loads until you use it, and
+      switching to a different sub-module unloads whatever the previous one
+      had resident.
+    </p>
+
+    <!-- The six cards. Clicking one calls POST /api/atelier/switch (fires
+         the unload + session-wipe hooks for whichever card was open before
+         it), then shows its view below -- frontend/js/atelier.js. -->
+    <div class="hub-nav" id="atelier-nav" role="group" aria-label="Atelier sub-modules">
+      <button type="button" class="hub-card" data-module="language_teacher" aria-pressed="false">
+        <span class="hub-card-icon" aria-hidden="true">&#x1F5E3;&#xFE0F;</span>
+        <span class="hub-card-name">Language Teacher</span>
+        <span class="hub-card-description">Self-authoring courses with flashcards, audio, and speaking practice.</span>
+      </button>
+      <button type="button" class="hub-card" data-module="wedding" aria-pressed="false">
+        <span class="hub-card-icon" aria-hidden="true">&#x1F492;</span>
+        <span class="hub-card-name">Wedding</span>
+        <span class="hub-card-description">Planning, invitations, photo touch-ups, songs, and keepsakes.</span>
+      </button>
+      <button type="button" class="hub-card" data-module="dance_coach" aria-pressed="false">
+        <span class="hub-card-icon" aria-hidden="true">&#x1F483;</span>
+        <span class="hub-card-name">Dance Coach</span>
+        <span class="hub-card-description">Record a practice attempt for a match score and per-limb feedback.</span>
+      </button>
+      <button type="button" class="hub-card" data-module="acting_coach" aria-pressed="false">
+        <span class="hub-card-icon" aria-hidden="true">&#x1F3AD;</span>
+        <span class="hub-card-name">Acting Coach</span>
+        <span class="hub-card-description">A voiced scene partner plus objective delivery signals.</span>
+      </button>
+      <button type="button" class="hub-card" data-module="ppt_maker" aria-pressed="false">
+        <span class="hub-card-icon" aria-hidden="true">&#x1F4CA;</span>
+        <span class="hub-card-name">PPT Maker</span>
+        <span class="hub-card-description">An outline becomes an editable slide deck (.pptx / PDF).</span>
+      </button>
+      <button type="button" class="hub-card" data-module="storyforge_studio" aria-pressed="false">
+        <span class="hub-card-icon" aria-hidden="true">&#x1F4D6;</span>
+        <span class="hub-card-name">Storyforge Studio</span>
+        <span class="hub-card-description">An illustrated storybook with a consistent recurring character.</span>
+      </button>
     </div>
+
+    <!-- ==================================================================
+         Each view below is an EMPTY shell (Task 6.1): opening it loads no
+         model. Its "Loaded models" line polls GET /api/atelier/{module}/status
+         once, right after the switch, so the manual VRAM-flat check has
+         something concrete to look at. Real feature UI replaces the
+         .stub-note per sub-module in Tasks 6.2-6.7. -->
+
+    <section class="hub-view" id="view-language_teacher" data-module="language_teacher" hidden>
+      <a href="#" class="back-link" data-atelier-back>&larr; Back to sub-modules</a>
+      <h2>&#x1F5E3;&#xFE0F; Language Teacher</h2>
+      <p class="hub-view-intro">
+        Self-authoring courses for English, Spanish, French, German,
+        Russian, Chinese, and Japanese: a VLM-authored course renders as
+        text, flashcard images, and XTTS audio, with speaking practice
+        scored word-by-word.
+      </p>
+      <p class="atelier-status" id="atelier-status-language_teacher">Loaded models: --</p>
+      <div class="stub-note">
+        This sub-module's course authoring, lesson rendering, and speaking
+        practice land in Task 6.2 -- see
+        <code>dev_phases/PHASE_6_ATELIER.md</code>.
+      </div>
+    </section>
+
+    <section class="hub-view" id="view-wedding" data-module="wedding" hidden>
+      <a href="#" class="back-link" data-atelier-back>&larr; Back to sub-modules</a>
+      <h2>&#x1F492; Wedding</h2>
+      <p class="hub-view-intro">
+        A full-lifecycle helper that orchestrates the existing engines --
+        no new heavy models: planning &amp; checklists, invitations, photo
+        retouch, a highlight reel, a first-dance song, and an optional
+        talking-photo keepsake.
+      </p>
+      <p class="atelier-status" id="atelier-status-wedding">Loaded models: --</p>
+      <div class="stub-note">
+        This sub-module lands in Task 6.5 -- see
+        <code>dev_phases/PHASE_6_ATELIER.md</code>.
+      </div>
+    </section>
+
+    <section class="hub-view" id="view-dance_coach" data-module="dance_coach" hidden>
+      <a href="#" class="back-link" data-atelier-back>&larr; Back to sub-modules</a>
+      <h2>&#x1F483; Dance Coach</h2>
+      <p class="hub-view-intro">
+        Record a practice attempt against a reference clip: pose tracking
+        + DTW alignment produce a match score and per-limb timing feedback.
+        <strong>An objective practice mirror, not expert critique.</strong>
+      </p>
+      <p class="atelier-status" id="atelier-status-dance_coach">Loaded models: --</p>
+      <div class="stub-note">
+        This sub-module lands in Task 6.6 -- see
+        <code>dev_phases/PHASE_6_ATELIER.md</code>.
+      </div>
+    </section>
+
+    <section class="hub-view" id="view-acting_coach" data-module="acting_coach" hidden>
+      <a href="#" class="back-link" data-atelier-back>&larr; Back to sub-modules</a>
+      <h2>&#x1F3AD; Acting Coach</h2>
+      <p class="hub-view-intro">
+        A VLM scene partner voices the other characters; per recorded line,
+        speech-emotion, facial-expression, and pacing signals compare
+        against your intended delivery.
+        <strong>Objective signals, not a judgment of "good acting."</strong>
+      </p>
+      <p class="atelier-status" id="atelier-status-acting_coach">Loaded models: --</p>
+      <div class="stub-note">
+        This sub-module lands in Task 6.7 -- see
+        <code>dev_phases/PHASE_6_ATELIER.md</code>.
+      </div>
+    </section>
+
+    <section class="hub-view" id="view-ppt_maker" data-module="ppt_maker" hidden>
+      <a href="#" class="back-link" data-atelier-back>&larr; Back to sub-modules</a>
+      <h2>&#x1F4CA; PPT Maker</h2>
+      <p class="hub-view-intro">
+        A topic becomes a schema-enforced slide outline you can edit, then
+        an editable .pptx (+ PDF) deck, with optional generated slide
+        images.
+      </p>
+      <p class="atelier-status" id="atelier-status-ppt_maker">Loaded models: --</p>
+      <div class="stub-note">
+        This sub-module lands in Task 6.3 -- see
+        <code>dev_phases/PHASE_6_ATELIER.md</code>.
+      </div>
+    </section>
+
+    <section class="hub-view" id="view-storyforge_studio" data-module="storyforge_studio" hidden>
+      <a href="#" class="back-link" data-atelier-back>&larr; Back to sub-modules</a>
+      <h2>&#x1F4D6; Storyforge Studio</h2>
+      <p class="hub-view-intro">
+        A premise becomes an illustrated storybook -- cartoon, cinematic,
+        or childbook -- with a consistent recurring character across
+        pages, exported as a narrated PDF book.
+      </p>
+      <p class="atelier-status" id="atelier-status-storyforge_studio">Loaded models: --</p>
+      <div class="stub-note">
+        This sub-module lands in Task 6.4 -- see
+        <code>dev_phases/PHASE_6_ATELIER.md</code>.
+      </div>
+    </section>
   </main>
 
   <script src="/js/api.js"></script>
   <script src="/js/resource_meter.js"></script>
   <script src="/js/release_vram.js"></script>
+  <script src="/js/atelier.js"></script>
   <script src="/js/session_wipe.js"></script>
   <script>
-    // Task 0.8: leaving this product wipes its ephemeral session (chat
-    // turns, rolling summary, temp uploads) via a pagehide sendBeacon to
-    // POST /api/session/wipe (frontend/js/session_wipe.js).
-    OfflineAI.wipeOnExit("atelier");
+    // Task 6.1: this page hosts SIX sub-module product-scopes, not one, so
+    // the pagehide wipe target is whichever one is open at exit time (null
+    // while the bare picker is showing -- nothing to wipe then). Switching
+    // BETWEEN sub-modules while the page stays open already fires the same
+    // unload + session-wipe hooks via POST /api/atelier/switch
+    // (frontend/js/atelier.js); this covers the final exit.
+    OfflineAI.wipeOnExit(() => OfflineAI.atelierActiveModule());
   </script>
 </body>
 </html>

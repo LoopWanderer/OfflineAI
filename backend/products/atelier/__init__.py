@@ -1,1 +1,29 @@
-"""Package marker."""
+"""Atelier -- router aggregation (Task 6.1).
+
+`backend/main.py` mounts a SINGLE router from this package
+(`from backend.products import atelier` / `app.include_router(atelier.router)`)
+under `/api/atelier/...`. This module is the aggregation point: Task 6.1's
+own routes (the picker + switch hook, `service.py`) live directly on it,
+and each sub-module task (6.2 Language Teacher, 6.3 PPT Maker, 6.4
+Storyforge Studio, 6.5 Wedding, 6.6 Dance Coach, 6.7 Acting Coach) adds its
+OWN router -- mounted under `/api/atelier/<its module id>/...`, matching
+`service.SUB_MODULES` -- via `router.include_router(...)` here, without
+ever changing this package's mount point in `backend/main.py`.
+
+See `01_PROJECT_DESIGN.md` §7 "Atelier" and `dev_phases/PHASE_6_ATELIER.md`.
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter
+
+from backend.products.atelier import service
+
+router = APIRouter()
+router.include_router(service.router)
+
+# Tasks 6.2-6.7 append here, e.g.:
+#   from backend.products.atelier.language_teacher import service as language_teacher_service
+#   router.include_router(language_teacher_service.router)
+
+__all__ = ["router", "service"]

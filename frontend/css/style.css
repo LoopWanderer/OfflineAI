@@ -777,6 +777,20 @@ a {
   font-size: 0.85rem;
 }
 
+/* Atelier (Task 6.1) -- the "Loaded models: ..." line each sub-module's
+   empty view shows right after a switch (GET /api/atelier/{module}/status),
+   proving opening the view loaded nothing. */
+.atelier-status {
+  margin: 0 0 16px;
+  padding: 8px 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  display: inline-block;
+}
+
 /* Chatbot view reuses .chat-log / .bubble / .chat-form / .chat-input /
    .chat-send from the Dev Chat page (Task 0.7) -- same visual pattern,
    scoped inside #view-chatbot. .chat-log normally flex-grows inside the

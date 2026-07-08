@@ -19,8 +19,18 @@
  *     the Blob with its own Content-Type, so we tag it `application/json`
  *     and the FastAPI route parses it as the `{product_id}` body.
  *
+ * `productId` may also be a function returning the id at exit time (Task
+ * 6.1's Atelier shell: the page hosts SIX sub-module product-scopes, and
+ * which one is active changes as the user switches cards, so a fixed
+ * string cannot name it). When the resolved id is falsy (e.g. the user
+ * left from the bare picker with no sub-module open), no beacon is sent
+ * at all -- there is nothing of that page's to wipe, and an empty
+ * `{product_id: null}` would wipe EVERY product's session app-wide
+ * (`backend/main.py`'s `wipe_session` no-id fallback), which a
+ * page-with-nothing-open must never trigger.
+ *
  * Plain JS, no framework, no build step, no CDN. Built in Task 0.8
- * (dev_phases/PHASE_0_FOUNDATION.md).
+ * (dev_phases/PHASE_0_FOUNDATION.md); the function form added in Task 6.1.
  */
 
 (function (global) {
@@ -29,15 +39,20 @@
   /**
    * Beacon a session wipe for `productId` whenever this page is left.
    *
-   * @param {string} productId  the product whose session to wipe (e.g. "text_hub").
+   * @param {string|function(): (string|null|undefined)} productId  the
+   *   product whose session to wipe (e.g. "text_hub"), or a function
+   *   returning it at exit time.
    */
   function wipeOnExit(productId) {
     function beacon() {
       try {
-        const body = productId
-          ? JSON.stringify({ product_id: productId })
-          : "{}";
-        const blob = new Blob([body], { type: "application/json" });
+        const id = typeof productId === "function" ? productId() : productId;
+        if (!id) {
+          return;
+        }
+        const blob = new Blob([JSON.stringify({ product_id: id })], {
+          type: "application/json",
+        });
         // Returns false if the browser could not queue the beacon; there
         // is nothing to fall back to while the page is unloading, so we
         // simply let it go.

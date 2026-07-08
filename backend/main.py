@@ -43,6 +43,7 @@ from backend import (
 )
 from backend.knowledge_base import kb_service
 from backend.knowledge_base import lifecycle as kb_lifecycle
+from backend.products import atelier
 from backend.products.audio_studio import service as audio_studio_service
 from backend.products.image_studio import service as image_studio_service
 from backend.products.image_studio.image_3d import service as image_3d_service
@@ -501,6 +502,22 @@ app.include_router(rppg_service.router)
 # ACE-Step call without changing this router's mount point or shapes.
 
 app.include_router(audio_studio_service.router)
+
+
+# ---------------------------------------------------------------------------
+# Atelier (Task 6.1 -- picker + sub-module switch shell)
+# ---------------------------------------------------------------------------
+# GET /api/atelier/modules + GET /api/atelier/{module}/status + POST
+# /api/atelier/switch (backend/products/atelier/service.py), aggregated via
+# backend/products/atelier/__init__.py. Each of the six sub-modules
+# (Language Teacher, Wedding, Dance Coach, Acting Coach, PPT Maker,
+# Storyforge Studio) is its OWN product-scope with the Model Manager/idle
+# policy/session store; switching sub-modules unloads + wipes the previous
+# one. Tasks 6.2-6.7 add each sub-module's real feature router under
+# /api/atelier/<module>/... alongside this shell without moving this mount
+# point.
+
+app.include_router(atelier.router)
 
 
 # ---------------------------------------------------------------------------
