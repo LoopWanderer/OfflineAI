@@ -364,12 +364,135 @@
       <p class="hub-view-intro">
         A premise becomes an illustrated storybook -- cartoon, cinematic,
         or childbook -- with a consistent recurring character across
-        pages, exported as a narrated PDF book.
+        pages, exported as a narrated PDF book, and an optional short clip.
       </p>
       <p class="atelier-status" id="atelier-status-storyforge_studio">Loaded models: --</p>
-      <div class="stub-note">
-        This sub-module lands in Task 6.4 -- see
-        <code>dev_phases/PHASE_6_ATELIER.md</code>.
+
+      <!-- ============ Step 1: the form (premise -> story) =============== -->
+      <div id="sf-home">
+        <form id="sf-story-form" class="ppt-form">
+          <h3>Describe your story</h3>
+          <label class="ppt-form-topic">Premise
+            <textarea id="sf-premise" name="premise" rows="2"
+                      placeholder="e.g. a small fox who sets out to see the ocean for the first time"
+                      maxlength="500" required></textarea>
+          </label>
+          <div class="ppt-form-row">
+            <label>Format
+              <select id="sf-format" name="format"></select>
+            </label>
+            <label>Mood
+              <select id="sf-mood" name="mood"></select>
+            </label>
+            <label>Reader age
+              <input type="number" id="sf-age" name="audience_age" min="2" max="99" value="6" />
+            </label>
+            <label>Pages
+              <input type="number" id="sf-pages-count" name="page_count" min="3" max="24" value="8" />
+            </label>
+          </div>
+          <div class="ppt-form-actions">
+            <button type="submit" class="hub-primary" id="sf-author-btn">Write the story</button>
+            <label class="hub-secondary ppt-import-label">
+              Import story JSON
+              <input type="file" id="sf-import-input" accept=".json,application/json" hidden />
+            </label>
+          </div>
+        </form>
+
+        <div class="lt-progress" id="sf-author-progress" hidden>
+          <div class="meter-bar"><div class="meter-fill" id="sf-author-fill"></div></div>
+          <span class="lt-phase" id="sf-author-phase">Writing…</span>
+        </div>
+        <p class="hub-error" id="sf-author-error" hidden></p>
+
+        <h3>Your stories</h3>
+        <p class="studio-note" id="sf-stories-empty">
+          No stories yet — write one above, or import a saved story. Stories
+          live only for this session; use <strong>Export</strong> to keep one
+          across restarts.
+        </p>
+        <ul class="lt-course-list" id="sf-story-list"></ul>
+      </div>
+
+      <!-- ============ Step 2: page-by-page review + export ============= -->
+      <div id="sf-book-view" hidden>
+        <a href="#" class="back-link" id="sf-book-back">&larr; Back to your stories</a>
+        <h3 id="sf-book-title">Story</h3>
+        <p class="hub-view-intro" id="sf-book-meta"></p>
+        <p class="hub-error" id="sf-book-error" hidden></p>
+
+        <!-- Illustration controls (style + character consistency). -->
+        <div class="ppt-render-panel">
+          <h4>Illustrate</h4>
+          <div class="ppt-form-row">
+            <label>Style
+              <select id="sf-style"></select>
+            </label>
+            <label>Character LoRA <span class="ppt-hint">(optional, for a trained character)</span>
+              <select id="sf-char-lora"><option value="">None</option></select>
+            </label>
+            <label class="hub-secondary ppt-import-label">
+              Upload character LoRA
+              <input type="file" id="sf-lora-input" accept=".safetensors" hidden />
+            </label>
+          </div>
+          <p class="studio-note" id="sf-consistency-note">
+            The recurring character is kept consistent across pages with a
+            canonical description injected into every page, a fixed per-character
+            seed, and — once the first page is accepted as the reference — an
+            IP-Adapter (which drops the base from fp8 to Q5_K_S). Re-illustrating
+            in a new style starts a fresh reference.
+          </p>
+          <div class="lt-progress" id="sf-illustrate-progress" hidden>
+            <div class="meter-bar"><div class="meter-fill" id="sf-illustrate-fill"></div></div>
+            <span class="lt-phase" id="sf-illustrate-phase">Illustrating…</span>
+          </div>
+          <div class="ppt-form-actions">
+            <button type="button" class="hub-primary" id="sf-illustrate-btn">Illustrate all pages</button>
+            <button type="button" class="hub-secondary" id="sf-save-btn">Save text edits</button>
+            <button type="button" class="hub-secondary" id="sf-export-btn">Export story JSON</button>
+          </div>
+        </div>
+
+        <!-- The page cards (one per page, filled by JS). -->
+        <div id="sf-pages"></div>
+
+        <!-- Narration + PDF export. -->
+        <div class="ppt-render-panel">
+          <h4>Narrate &amp; export</h4>
+          <div class="ppt-form-row">
+            <label>Narration language
+              <select id="sf-narrate-lang"></select>
+            </label>
+          </div>
+          <p class="studio-note" id="sf-higgs-note" hidden></p>
+          <div class="lt-progress" id="sf-narrate-progress" hidden>
+            <div class="meter-bar"><div class="meter-fill" id="sf-narrate-fill"></div></div>
+            <span class="lt-phase" id="sf-narrate-phase">Narrating…</span>
+          </div>
+          <p class="hub-error" id="sf-narrate-error" hidden></p>
+          <div class="ppt-form-actions">
+            <button type="button" class="hub-primary" id="sf-narrate-btn">Narrate the book</button>
+            <button type="button" class="hub-primary" id="sf-pdf-btn">Build picture-book PDF</button>
+          </div>
+          <div id="sf-narrate-result" hidden>
+            <audio id="sf-book-audio" controls preload="none"></audio>
+            <div class="ppt-downloads">
+              <a class="hub-secondary" id="sf-download-wav" download>Download .wav</a>
+              <a class="hub-secondary" id="sf-download-mp3" download hidden>Download .mp3</a>
+            </div>
+            <p class="studio-note" id="sf-mp3-note" hidden></p>
+          </div>
+          <div class="lt-progress" id="sf-pdf-progress" hidden>
+            <div class="meter-bar"><div class="meter-fill" id="sf-pdf-fill"></div></div>
+            <span class="lt-phase" id="sf-pdf-phase">Laying out…</span>
+          </div>
+          <p class="hub-error" id="sf-pdf-error" hidden></p>
+          <div class="ppt-downloads" id="sf-pdf-downloads" hidden>
+            <a class="hub-primary" id="sf-download-pdf" download>Download picture-book PDF</a>
+          </div>
+        </div>
       </div>
     </section>
   </main>
@@ -381,6 +504,7 @@
   <script src="/js/atelier.js"></script>
   <script src="/js/atelier_language_teacher.js"></script>
   <script src="/js/atelier_ppt_maker.js"></script>
+  <script src="/js/atelier_storyforge_studio.js"></script>
   <script src="/js/session_wipe.js"></script>
   <script>
     // Task 6.1: this page hosts SIX sub-module product-scopes, not one, so

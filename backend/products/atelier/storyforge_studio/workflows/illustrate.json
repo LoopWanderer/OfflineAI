@@ -1,0 +1,80 @@
+{
+  "10": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "flux1-dev-fp8.safetensors",
+      "weight_dtype": "fp8_e4m3fn"
+    },
+    "_meta": { "title": "Load Diffusion Model (fp8)" }
+  },
+  "20": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": ["10", 0],
+      "lora_name": "flux_pixar_3d_lora.safetensors",
+      "strength_model": 0.95
+    },
+    "_meta": { "title": "Load Style LoRA" }
+  },
+  "11": {
+    "class_type": "DualCLIPLoaderGGUFMultiGPU",
+    "inputs": {
+      "clip_name1": "t5-v1_1-xxl-encoder-Q5_K_M.gguf",
+      "clip_name2": "clip_l.safetensors",
+      "type": "flux",
+      "device": "cpu"
+    },
+    "_meta": { "title": "T5 (GGUF -> RAM) + CLIP-L" }
+  },
+  "12": {
+    "class_type": "VAELoader",
+    "inputs": { "vae_name": "ae.safetensors" },
+    "_meta": { "title": "Load VAE" }
+  },
+  "6": {
+    "class_type": "CLIPTextEncode",
+    "inputs": { "text": "a storybook illustration", "clip": ["11", 0] },
+    "_meta": { "title": "Positive Prompt" }
+  },
+  "26": {
+    "class_type": "FluxGuidance",
+    "inputs": { "conditioning": ["6", 0], "guidance": 3.5 },
+    "_meta": { "title": "Flux Guidance" }
+  },
+  "33": {
+    "class_type": "CLIPTextEncode",
+    "inputs": { "text": "", "clip": ["11", 0] },
+    "_meta": { "title": "Negative Prompt" }
+  },
+  "5": {
+    "class_type": "EmptySD3LatentImage",
+    "inputs": { "width": 1024, "height": 1024, "batch_size": 1 },
+    "_meta": { "title": "Empty Latent" }
+  },
+  "3": {
+    "class_type": "KSampler",
+    "inputs": {
+      "seed": 0,
+      "steps": 25,
+      "cfg": 1.0,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1.0,
+      "model": ["20", 0],
+      "positive": ["26", 0],
+      "negative": ["33", 0],
+      "latent_image": ["5", 0]
+    },
+    "_meta": { "title": "Sampler" }
+  },
+  "8": {
+    "class_type": "VAEDecode",
+    "inputs": { "samples": ["3", 0], "vae": ["12", 0] },
+    "_meta": { "title": "VAE Decode" }
+  },
+  "9": {
+    "class_type": "SaveImage",
+    "inputs": { "filename_prefix": "offline_ai_storyforge", "images": ["8", 0] },
+    "_meta": { "title": "Save" }
+  }
+}
