@@ -161,8 +161,11 @@ def acquire(manager=None, product_id: Optional[str] = None) -> dict:
     Studio) through the Model Manager. Registers the SAME whisper
     loader/unloader pair `backend/knowledge_base/ingest.py` (Task 0.10)
     already owns (idempotent -- `register_inprocess` just re-sets the
-    callable pair; no second loader is created) and then acquires it exactly
-    like any other Audio Studio engine (`tts.acquire_engine()`'s sibling).
+    callable pair; no second loader is created), SWAPS out whatever OTHER
+    Audio Studio engine is resident under this product first (`tts.
+    acquire_engine()`'s cross-engine sibling -- every Audio Studio tab shares
+    ONE product id, so the ordinary one-product-at-a-time rule alone would not
+    catch a Transcribe-after-TTS switch), and then acquires it.
 
     A DIFFERENT product_id (the Knowledge Base's own ingestion, or Atelier in
     Phase 6) acquiring "stt" triggers the ordinary one-product-at-a-time
@@ -172,6 +175,16 @@ def acquire(manager=None, product_id: Optional[str] = None) -> dict:
     manager = manager or model_manager.get_manager()
     product_id = product_id or config.AUDIO_STUDIO_PRODUCT_ID
     kb_ingest.register_whisper_with_manager(manager)
+    status = manager.status()
+    loaded = set(status["loaded_models"])
+    siblings_resident = loaded & (set(config.AUDIO_STUDIO_ENGINE_KEYS) - {STT_KEY})
+    if status["active_product"] == product_id and siblings_resident:
+        log.info(
+            "Audio Studio: swapping engine -- unloading %s before loading "
+            "'%s' (load one at a time, §5.3)",
+            sorted(siblings_resident), STT_KEY,
+        )
+        manager.unload_product(product_id)
     try:
         return manager.acquire(product_id, [STT_KEY])
     except kb_ingest.IngestError as exc:

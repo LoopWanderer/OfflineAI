@@ -4199,6 +4199,25 @@ AUDIO_STUDIO_ACE_REF_AUDIO_STRENGTH: float = float(
     os.environ.get("OFFLINE_AI_AUDIO_STUDIO_ACE_REF_AUDIO_STRENGTH", 0.5)
 )
 
+# --- One engine at a time (Task 5.6) ----------------------------------------
+# All five Audio Studio tabs share ONE product id (`AUDIO_STUDIO_PRODUCT_ID`),
+# so the Model Manager's ordinary one-PRODUCT-at-a-time rule (which only fires
+# on a *different* product_id) never sees a tab switch as a swap. Each engine's
+# own `acquire*()` (tts.acquire_engine / stt.acquire / voice_convert.
+# acquire_conversion / music.acquire) additionally checks this full set for a
+# resident SIBLING key and unloads it first -- "load one at a time" (§5.3/
+# §5.4/§5.5) across TTS<->STT<->RVC<->ACE-Step, not just within one engine's
+# own family (XTTS<->Higgs). `voice_train` is excluded: it runs under its OWN
+# product id (`AUDIO_STUDIO_TRAIN_PRODUCT_ID`) under the exclusive-GPU lock,
+# a different mechanism entirely.
+AUDIO_STUDIO_ENGINE_KEYS: tuple = (
+    AUDIO_STUDIO_TTS_KEY,
+    AUDIO_STUDIO_TTS_EMOTIONAL_KEY,
+    KB_STT_KEY,
+    AUDIO_STUDIO_CONVERT_KEY,
+    AUDIO_STUDIO_MUSIC_KEY,
+)
+
 
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved

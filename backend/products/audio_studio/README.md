@@ -93,5 +93,17 @@ no-upload-endpoint convention every other Audio Studio clip travels through);
 each tab also offers a plain file-upload alternative. It is built to be reused
 again by Atelier (Phase 6, `dev_phases/PHASE_6_ATELIER.md`).
 
-All five tabs are built; Task 5.6 (the phase-closing offline-verification
-script) remains.
+All five tabs are built. **Task 5.6 (the phase-closing offline verification)
+is also done:** `docs/VERIFY_PHASE5.md` + `scripts/verify_phase5.py` drive
+all 7 TTS languages, Clone Voice from a ~6s reference, Transcribe with
+timestamps + srt, Speech AND Singing conversion, all three Make Music flows,
+idle unload, Release VRAM, and the session wipe, and additionally fixed a
+real cross-engine gap: every tab shares one product id, so before this task
+only the XTTS<->Higgs pair swapped correctly on a tab switch (Transcribe
+after Text->Speech left both `tts` and `stt` resident at once). Each
+engine's `acquire*()` now checks `config.AUDIO_STUDIO_ENGINE_KEYS` (the full
+set: `tts`/`tts_emotional`/`stt`/`voice_conversion`/`music`) for a resident
+sibling and unloads it first -- XTTS->whisper->RVC->ACE-Step now swap
+one-at-a-time, verified from the Model Manager's own log lines (see
+`docs/VERIFY_PHASE5.md` §8's committed excerpt; the design gap was tracked
+as `docs/DEFERRED_VERIFICATION.md` DV-192, closed by DV-210).
