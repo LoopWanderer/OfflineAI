@@ -103,3 +103,14 @@ matplotlib              # server-side pulse waveform -> PNG (Agg backend; no GUI
 # load-one-at-a-time, swapped in XTTS's place). OFF by default
 # (AUDIO_STUDIO_HIGGS_ENABLED); only needed when the pack is enabled + present.
 #   boson-multimodal   # Higgs Audio v2 serve engine (bosonai/higgs-audio-v2-*)
+
+# --- Atelier: PPT Maker + Storyforge document rendering (Phase 6) -------
+# Pure-Python document builders -- NO GPU, NO model download. python-pptx builds
+# the editable .pptx (Task 6.3, PPT Maker); reportlab builds the storybook PDF
+# (Task 6.4, Storyforge). Both run FOR REAL in the sandbox (they render real,
+# openable files there), so PPT Maker's render + theme system are fully tested
+# without hardware. PDF export from a .pptx is a SEPARATE, capability-gated step
+# that shells out to a headless LibreOffice (`soffice`/`libreoffice`) if one is
+# on PATH -- not a pip package; documented pptx-only fallback when absent.
+python-pptx             # editable .pptx slide decks (Task 6.3)
+reportlab               # storybook / document PDFs (Task 6.4)
