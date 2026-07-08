@@ -255,9 +255,106 @@
         images.
       </p>
       <p class="atelier-status" id="atelier-status-ppt_maker">Loaded models: --</p>
-      <div class="stub-note">
-        This sub-module lands in Task 6.3 -- see
-        <code>dev_phases/PHASE_6_ATELIER.md</code>.
+
+      <!-- ============ Step 1: the form (topic -> outline) =============== -->
+      <div id="ppt-home">
+        <form id="ppt-outline-form" class="ppt-form">
+          <h3>Describe your deck</h3>
+          <label class="ppt-form-topic">Topic
+            <input type="text" id="ppt-topic" name="topic"
+                   placeholder="e.g. Retrieval-Augmented Generation for support teams"
+                   maxlength="300" required />
+          </label>
+          <div class="ppt-form-row">
+            <label>Audience
+              <input type="text" id="ppt-audience" name="audience"
+                     placeholder="e.g. engineers" maxlength="120" />
+            </label>
+            <label>Slides
+              <input type="number" id="ppt-slide-count" name="slide_count"
+                     min="4" max="30" value="10" />
+            </label>
+            <label>Tone
+              <select id="ppt-tone" name="tone"></select>
+            </label>
+          </div>
+          <label class="ppt-form-notes">Source notes <span class="ppt-hint">(optional — grounded on your Knowledge Base)</span>
+            <textarea id="ppt-source-notes" name="source_notes" rows="3"
+                      placeholder="Paste facts, quotes, or figures to ground the deck on. Leave blank to author from the topic alone."></textarea>
+          </label>
+          <div class="ppt-form-actions">
+            <button type="submit" class="hub-primary" id="ppt-outline-btn">Generate outline</button>
+            <label class="hub-secondary ppt-import-label">
+              Import outline JSON
+              <input type="file" id="ppt-import-input" accept=".json,application/json" hidden />
+            </label>
+          </div>
+        </form>
+
+        <div class="lt-progress" id="ppt-outline-progress" hidden>
+          <div class="meter-bar"><div class="meter-fill" id="ppt-outline-fill"></div></div>
+          <span class="lt-phase" id="ppt-outline-phase">Authoring…</span>
+        </div>
+        <p class="hub-error" id="ppt-outline-error" hidden></p>
+
+        <h3>Your decks</h3>
+        <p class="studio-note" id="ppt-decks-empty">
+          No decks yet — generate one above, or import a saved outline. Decks
+          live only for this session; use <strong>Export</strong> to keep an
+          outline across restarts.
+        </p>
+        <ul class="lt-course-list" id="ppt-deck-list"></ul>
+      </div>
+
+      <!-- ============ Step 2: the editable outline + render ============= -->
+      <div id="ppt-editor-view" hidden>
+        <a href="#" class="back-link" id="ppt-editor-back">&larr; Back to your decks</a>
+        <h3 id="ppt-deck-title">Deck</h3>
+        <p class="hub-view-intro" id="ppt-deck-meta"></p>
+
+        <p class="hub-error" id="ppt-editor-error" hidden></p>
+
+        <!-- The editable outline (one card per slide, filled by JS). -->
+        <div id="ppt-outline-editor"></div>
+
+        <div class="ppt-editor-actions">
+          <button type="button" class="hub-secondary" id="ppt-save-btn">Save edits</button>
+          <button type="button" class="hub-secondary" id="ppt-deck-export">Export outline JSON</button>
+        </div>
+
+        <!-- Render controls. -->
+        <div class="ppt-render-panel">
+          <h4>Render</h4>
+          <div class="ppt-form-row">
+            <label>Theme
+              <select id="ppt-theme"></select>
+            </label>
+            <label class="ppt-toggle">
+              <input type="checkbox" id="ppt-include-images" />
+              Generate slide images (Flux) <span class="ppt-hint" id="ppt-image-slot-count"></span>
+            </label>
+            <label class="ppt-toggle">
+              <input type="checkbox" id="ppt-include-pdf" />
+              Also export PDF <span class="ppt-hint" id="ppt-pdf-hint"></span>
+            </label>
+          </div>
+
+          <div class="lt-progress" id="ppt-render-progress" hidden>
+            <div class="meter-bar"><div class="meter-fill" id="ppt-render-fill"></div></div>
+            <span class="lt-phase" id="ppt-render-phase">Rendering…</span>
+          </div>
+          <p class="hub-error" id="ppt-render-error" hidden></p>
+          <p class="studio-note ppt-pdf-note" id="ppt-render-note" hidden></p>
+
+          <div class="ppt-form-actions">
+            <button type="button" class="hub-primary" id="ppt-render-btn">Render deck</button>
+          </div>
+
+          <div class="ppt-downloads" id="ppt-downloads" hidden>
+            <a class="hub-primary" id="ppt-download-pptx" download>Download .pptx</a>
+            <a class="hub-secondary" id="ppt-download-pdf" download hidden>Download .pdf</a>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -283,6 +380,7 @@
   <script src="/js/recorder.js"></script>
   <script src="/js/atelier.js"></script>
   <script src="/js/atelier_language_teacher.js"></script>
+  <script src="/js/atelier_ppt_maker.js"></script>
   <script src="/js/session_wipe.js"></script>
   <script>
     // Task 6.1: this page hosts SIX sub-module product-scopes, not one, so

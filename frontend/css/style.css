@@ -3136,3 +3136,130 @@ a {
 .lt-speaking-score {
   font-weight: 600;
 }
+
+/* ===================================================================
+   Atelier -> PPT Maker (Task 6.3)
+   =================================================================== */
+.ppt-form,
+.ppt-render-panel {
+  margin: 12px 0;
+  padding: 12px 14px;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.ppt-form-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+.ppt-form label,
+.ppt-render-panel label {
+  display: block;
+  margin: 6px 0;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+.ppt-form-topic input,
+.ppt-form-row input,
+.ppt-form-row select,
+.ppt-form-notes textarea {
+  display: block;
+  margin-top: 4px;
+  padding: 6px 8px;
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.ppt-form-row input[type="number"] {
+  width: 90px;
+}
+.ppt-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.ppt-import-label {
+  cursor: pointer;
+}
+.ppt-hint {
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-weight: normal;
+}
+.ppt-toggle {
+  display: flex !important;
+  align-items: center;
+  gap: 6px;
+}
+.ppt-toggle input {
+  width: auto;
+}
+.ppt-editor-actions,
+.ppt-downloads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+.ppt-slide-card {
+  padding: 10px 12px;
+  margin: 8px 0;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.ppt-slide-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.ppt-slide-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--accent, #3949ab);
+  color: #fff;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.ppt-slide-type {
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+.ppt-field {
+  display: block;
+  margin: 6px 0;
+}
+.ppt-field-label {
+  display: block;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  margin-bottom: 2px;
+}
+.ppt-field-input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font: inherit;
+}
+.ppt-pdf-note {
+  margin-top: 8px;
+}

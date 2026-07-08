@@ -4313,6 +4313,157 @@ LANGUAGE_TEACHER_PRONUNCIATION_NOTE: str = (
 )
 
 
+# ===========================================================================
+# Atelier -- PPT Maker (Phase 6, Task 6.3)
+# ===========================================================================
+# 01_PROJECT_DESIGN.md §7.2 item 5 + dev_phases/PHASE_6_ATELIER.md Task 6.3:
+# VLM -> schema-enforced slide JSON -> python-pptx -> editable .pptx (+ PDF
+# export) with optional Flux slide images. Like every Atelier sub-module it is
+# its OWN product-scope, loading only its own engines (the VLM to author the
+# outline, Flux to draw optional slide images), ONE at a time, so it never
+# exceeds the 16GB budget (§7.1).
+
+# The dashboard-tile id is the umbrella "atelier"; PPT Maker is its own scope.
+# This MUST equal `atelier.service.product_id_for("ppt_maker")` == "atelier_" +
+# module.
+PPT_MAKER_MODULE_ID: str = "ppt_maker"
+PPT_MAKER_PRODUCT_ID: str = "atelier_ppt_maker"
+
+# The two master-table engine keys PPT Maker drives, in the order a deck uses
+# them: the VLM authors the outline (llama-server), then Flux draws optional
+# slide images (ComfyUI). Both share the ONE product id above so -- exactly like
+# Language Teacher's four engines -- the Model Manager's one-PRODUCT rule never
+# sees a within-PPT-Maker engine change as a swap; `slide_images.acquire_engine`
+# unloads a resident SIBLING from this set first so the two NEVER co-reside.
+PPT_MAKER_VLM_KEY: str = "vlm"
+PPT_MAKER_IMAGE_KEY: str = IMAGE_STUDIO_GEN_PRIMARY_KEY   # Flux.1-dev fp8
+PPT_MAKER_ENGINE_KEYS: tuple = (PPT_MAKER_VLM_KEY, PPT_MAKER_IMAGE_KEY)
+
+# Outline authoring: how many times to re-prompt the VLM with the validation
+# error when its slide JSON does not satisfy the schema (§7.2 "validate +
+# auto-retry on schema violations"). Same small budget as the Language Teacher.
+PPT_MAKER_OUTLINE_MAX_RETRIES: int = int(
+    os.environ.get("OFFLINE_AI_PPT_MAKER_OUTLINE_MAX_RETRIES", 2)
+)
+
+# Deck size bounds. A deck is: 1 title slide + 1 agenda + N content slides + 1
+# closing, so `slide_count` is the TOTAL and must leave room for >=1 content
+# slide between the fixed title/agenda/closing trio.
+PPT_MAKER_MIN_SLIDES: int = int(os.environ.get("OFFLINE_AI_PPT_MAKER_MIN_SLIDES", 4))
+PPT_MAKER_MAX_SLIDES: int = int(os.environ.get("OFFLINE_AI_PPT_MAKER_MAX_SLIDES", 30))
+PPT_MAKER_DEFAULT_SLIDES: int = int(
+    os.environ.get("OFFLINE_AI_PPT_MAKER_DEFAULT_SLIDES", 10)
+)
+# Per-content-slide bullet ceiling the validator enforces (a runaway generation
+# can't author a 200-bullet slide the renderer then tries to lay out).
+PPT_MAKER_MAX_BULLETS: int = int(os.environ.get("OFFLINE_AI_PPT_MAKER_MAX_BULLETS", 8))
+# Session-scoped deck library cap (wiped on leaving the sub-module anyway).
+PPT_MAKER_MAX_DECKS: int = int(os.environ.get("OFFLINE_AI_PPT_MAKER_MAX_DECKS", 12))
+
+# The presentation tones the form offers (the VLM tunes voice + register to it).
+PPT_MAKER_TONES: tuple = (
+    "professional",
+    "friendly",
+    "academic",
+    "persuasive",
+    "playful",
+    "inspirational",
+)
+PPT_MAKER_DEFAULT_TONE: str = "professional"
+
+# The 2-3 clean BUILT-IN themes (§7.2 "2-3 clean built-in themes; bundled
+# fonts/colors; no downloads"). Each is a pure-data palette + font pair the
+# python-pptx renderer reads -- NO font file is downloaded; the font NAMES are
+# ones that ship with PowerPoint/LibreOffice, and the renderer sets them by name
+# (LibreOffice/PowerPoint substitute a close match if a name is absent, so a
+# deck is never broken by a missing font). Colors are hex RGB.
+PPT_MAKER_THEMES: dict = {
+    "aurora": {
+        "name": "Aurora",
+        "description": "Cool indigo on white — a crisp, professional default.",
+        "background": "FFFFFF",
+        "title_color": "1A237E",   # deep indigo
+        "body_color": "2E3440",    # near-black slate
+        "accent_color": "3949AB",  # indigo accent (agenda numbers, rules)
+        "title_font": "Calibri Light",
+        "body_font": "Calibri",
+    },
+    "graphite": {
+        "name": "Graphite",
+        "description": "Warm charcoal with amber accents — confident and modern.",
+        "background": "1C1C21",    # charcoal
+        "title_color": "FFFFFF",
+        "body_color": "E6E6EA",
+        "accent_color": "F0A202",  # amber
+        "title_font": "Corbel",
+        "body_font": "Corbel",
+    },
+    "meadow": {
+        "name": "Meadow",
+        "description": "Fresh green on cream — friendly and approachable.",
+        "background": "FCFBF4",    # cream
+        "title_color": "1B4332",   # forest
+        "body_color": "2D3A34",
+        "accent_color": "2D6A4F",  # green accent
+        "title_font": "Calibri",
+        "body_font": "Calibri",
+    },
+}
+PPT_MAKER_DEFAULT_THEME: str = "aurora"
+
+# Optional slide-image generation (§7.2 "generate images for slides that carry
+# an image-prompt via the Flux T2I recipe (user toggle; batch then release)").
+# A slide image is a wide banner-ish illustration; 1024x576 (16:9-ish) keeps a
+# deck's batch cheap and, like Language Teacher flashcards, well under the fp8
+# budget (no Q5_K_S fallback needed at this size).
+PPT_MAKER_IMAGE_WIDTH: int = int(os.environ.get("OFFLINE_AI_PPT_MAKER_IMAGE_WIDTH", 1024))
+PPT_MAKER_IMAGE_HEIGHT: int = int(os.environ.get("OFFLINE_AI_PPT_MAKER_IMAGE_HEIGHT", 576))
+PPT_MAKER_IMAGE_STEPS: int = int(os.environ.get("OFFLINE_AI_PPT_MAKER_IMAGE_STEPS", 20))
+PPT_MAKER_IMAGE_GUIDANCE: float = float(
+    os.environ.get("OFFLINE_AI_PPT_MAKER_IMAGE_GUIDANCE", 3.5)
+)
+# Appended to every slide image_prompt so a deck's images render as a coherent,
+# text-free set (the VLM writes the subject; this fixes the look).
+PPT_MAKER_IMAGE_STYLE: str = os.environ.get(
+    "OFFLINE_AI_PPT_MAKER_IMAGE_STYLE",
+    "clean modern editorial illustration, professional presentation graphic, "
+    "cohesive palette, uncluttered, no text, no words, no letters, no charts",
+)
+
+# KB grounding of the optional source notes (§7.2 "source notes (optional,
+# grounded via the shared KB)"). Reuses Text Hub's `kb_client.ground()`; these
+# tune the retrieval depth + relevance floor + text budget for the outline
+# prompt. Independent of Text Hub's own knobs so PPT Maker can be tuned alone.
+PPT_MAKER_KB_QUERY_K: int = int(os.environ.get("OFFLINE_AI_PPT_MAKER_KB_QUERY_K", 6))
+PPT_MAKER_KB_MIN_SCORE: float = float(
+    os.environ.get("OFFLINE_AI_PPT_MAKER_KB_MIN_SCORE", 0.30)
+)
+PPT_MAKER_KB_BUDGET_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_PPT_MAKER_KB_BUDGET_TOKENS", 1200)
+)
+
+# The verbatim honest-limit note the UI shows when LibreOffice is NOT available
+# to convert the deck to PDF (§7.2 "PDF export via LibreOffice headless if
+# bundled, else a documented pptx-only fallback"). The .pptx always renders;
+# only the PDF is capability-gated on a `soffice`/`libreoffice` binary on PATH.
+PPT_MAKER_PDF_UNAVAILABLE_NOTE: str = (
+    "PDF export needs LibreOffice (a headless `soffice` on PATH). It isn't "
+    "installed here, so this deck is available as an editable .pptx only — open "
+    "it in PowerPoint or LibreOffice Impress and use “Export as PDF” there."
+)
+# Explicit names/binaries the PDF exporter probes for, in order. Windows Office
+# bundles LibreOffice under this name; a system LibreOffice is `libreoffice`.
+PPT_MAKER_LIBREOFFICE_BINARIES: tuple = (
+    os.environ.get("OFFLINE_AI_PPT_MAKER_SOFFICE", "").strip() or "soffice",
+    "libreoffice",
+)
+# How long (seconds) a single LibreOffice PDF conversion may run before it is
+# killed (a hung headless soffice must not wedge the render job forever).
+PPT_MAKER_PDF_TIMEOUT_S: float = float(
+    os.environ.get("OFFLINE_AI_PPT_MAKER_PDF_TIMEOUT_S", 120)
+)
+
+
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
 # paths so `python -c "import backend.config"` is a self-contained smoke
@@ -4489,6 +4640,13 @@ def _print_summary() -> None:
           f"engines (1 at a time) {list(LANGUAGE_TEACHER_ENGINE_KEYS)}; flashcards "
           f"{LANGUAGE_TEACHER_FLASHCARD_EDGE}px via Flux T2I; author retries "
           f"{LANGUAGE_TEACHER_AUTHOR_MAX_RETRIES}")
+    print(f"[backend.config] Atelier PPT Maker = product '{PPT_MAKER_PRODUCT_ID}', "
+          f"themes={list(PPT_MAKER_THEMES)}, tones={list(PPT_MAKER_TONES)}; "
+          f"engines (1 at a time) {list(PPT_MAKER_ENGINE_KEYS)}; slides "
+          f"{PPT_MAKER_MIN_SLIDES}-{PPT_MAKER_MAX_SLIDES} (default "
+          f"{PPT_MAKER_DEFAULT_SLIDES}); images {PPT_MAKER_IMAGE_WIDTH}x"
+          f"{PPT_MAKER_IMAGE_HEIGHT} via Flux T2I; outline retries "
+          f"{PPT_MAKER_OUTLINE_MAX_RETRIES}")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 
