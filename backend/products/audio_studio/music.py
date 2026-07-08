@@ -782,10 +782,25 @@ def register_with_manager(manager) -> None:
 def acquire(manager, product_id: Optional[str] = None) -> dict:
     """Make the ACE-Step model resident for `product_id` through the Model
     Manager (service policy; the one-product-at-a-time rule unloads any other
-    product's models first). Returns the post-acquire status."""
+    PRODUCT's models first). Also SWAPS out whatever OTHER Audio Studio engine
+    is resident under this product (`tts.acquire_engine()`'s cross-engine
+    sibling -- every Audio Studio tab shares ONE product id, so a
+    Music-after-TTS/Transcribe/Convert switch needs this on top of the
+    ordinary one-product-at-a-time rule). Returns the post-acquire status."""
     product_id = product_id or config.AUDIO_STUDIO_MUSIC_PRODUCT_ID
     register_with_manager(manager)
-    return manager.acquire(product_id, [config.AUDIO_STUDIO_MUSIC_KEY])
+    target_key = config.AUDIO_STUDIO_MUSIC_KEY
+    status = manager.status()
+    loaded = set(status["loaded_models"])
+    siblings_resident = loaded & (set(config.AUDIO_STUDIO_ENGINE_KEYS) - {target_key})
+    if status["active_product"] == product_id and siblings_resident:
+        log.info(
+            "Audio Studio: swapping engine -- unloading %s before loading "
+            "'%s' (load one at a time, §5.5)",
+            sorted(siblings_resident), target_key,
+        )
+        manager.unload_product(product_id)
+    return manager.acquire(product_id, [target_key])
 
 
 # ---------------------------------------------------------------------------

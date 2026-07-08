@@ -95,10 +95,6 @@ _ENGINE_KEY: Dict[str, str] = {
     ENGINE_XTTS: config.AUDIO_STUDIO_TTS_KEY,
     ENGINE_HIGGS: config.AUDIO_STUDIO_TTS_EMOTIONAL_KEY,
 }
-# Both TTS engine keys -- used to spot "the sibling engine is resident" for
-# the one-at-a-time swap.
-_ALL_ENGINE_KEYS = frozenset(_ENGINE_KEY.values())
-
 # A voice argument to the public API: None / a builtin id / a path to a
 # reference clip (str or Path).
 VoiceArg = Union[None, str, Path]
@@ -837,13 +833,16 @@ def _higgs_weights_present() -> bool:  # pragma: no cover - real check, Phase 8
 
 def acquire_engine(manager, engine: str, product_id: Optional[str] = None) -> dict:
     """Make `engine`'s model resident for `product_id` through the Model
-    Manager, SWAPPING the other TTS engine out first if it is resident under
-    this product -- XTTS (~5GB) and Higgs (~14GB) must never co-reside on the
-    16GB card ("load one at a time", §5.3). Returns the post-acquire status.
+    Manager, SWAPPING out whatever OTHER Audio Studio engine is resident under
+    this product first -- XTTS (~5GB), Higgs (~14GB), whisper, RVC, and
+    ACE-Step must never co-reside on the 16GB card ("load one at a time",
+    §5.3/§5.4/§5.5, Task 5.6). Returns the post-acquire status.
 
     (A switch from a *different* product is handled by the Model Manager's own
-    one-product-at-a-time rule; this only adds the within-product engine swap,
-    which that rule does not cover.)"""
+    one-product-at-a-time rule; every Audio Studio tab shares ONE product id,
+    so this additionally covers the WITHIN-product swap that rule does not:
+    both the TTS-family swap -- XTTS<->Higgs -- and the cross-engine swap --
+    TTS<->STT<->RVC<->ACE-Step.)"""
     product_id = product_id or config.AUDIO_STUDIO_PRODUCT_ID
     if engine not in _ENGINE_KEY:
         raise UnknownEngineError(
@@ -859,10 +858,10 @@ def acquire_engine(manager, engine: str, product_id: Optional[str] = None) -> di
     target_key = _ENGINE_KEY[engine]
     status = manager.status()
     loaded = set(status["loaded_models"])
-    siblings_resident = loaded & (_ALL_ENGINE_KEYS - {target_key})
+    siblings_resident = loaded & (set(config.AUDIO_STUDIO_ENGINE_KEYS) - {target_key})
     if status["active_product"] == product_id and siblings_resident:
         log.info(
-            "Audio Studio: swapping TTS engine -- unloading %s before loading "
+            "Audio Studio: swapping engine -- unloading %s before loading "
             "'%s' (load one at a time, §5.3)",
             sorted(siblings_resident), target_key,
         )
