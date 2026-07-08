@@ -19,11 +19,16 @@ from fastapi import APIRouter
 
 from backend.products.atelier import service
 
+from backend.products.atelier.language_teacher import service as language_teacher_service
+
 router = APIRouter()
 router.include_router(service.router)
 
-# Tasks 6.2-6.7 append here, e.g.:
-#   from backend.products.atelier.language_teacher import service as language_teacher_service
-#   router.include_router(language_teacher_service.router)
+# Task 6.2 -- Language Teacher, mounted under /api/atelier/language_teacher/...
+router.include_router(language_teacher_service.router)
+
+# Tasks 6.3-6.7 append here, e.g.:
+#   from backend.products.atelier.ppt_maker import service as ppt_maker_service
+#   router.include_router(ppt_maker_service.router)
 
 __all__ = ["router", "service"]

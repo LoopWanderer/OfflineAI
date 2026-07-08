@@ -113,10 +113,89 @@
         scored word-by-word.
       </p>
       <p class="atelier-status" id="atelier-status-language_teacher">Loaded models: --</p>
-      <div class="stub-note">
-        This sub-module's course authoring, lesson rendering, and speaking
-        practice land in Task 6.2 -- see
-        <code>dev_phases/PHASE_6_ATELIER.md</code>.
+
+      <!-- ============ Author + library (the sub-module's home view) ======= -->
+      <div id="lt-home">
+        <form id="lt-author-form" class="lt-form">
+          <h3>Author a new course</h3>
+          <div class="lt-form-row">
+            <label>Language
+              <select id="lt-language" name="language"></select>
+            </label>
+            <label>Level
+              <select id="lt-level" name="level"></select>
+            </label>
+          </div>
+          <label class="lt-form-focus">Focus
+            <input type="text" id="lt-focus" name="focus"
+                   placeholder="e.g. travel and greetings" maxlength="200" required />
+          </label>
+          <div class="lt-form-actions">
+            <button type="submit" class="hub-primary" id="lt-author-btn">Author course</button>
+            <label class="hub-secondary lt-import-label">
+              Import course JSON
+              <input type="file" id="lt-import-input" accept=".json,application/json" hidden />
+            </label>
+          </div>
+        </form>
+
+        <div class="lt-progress" id="lt-author-progress" hidden>
+          <div class="meter-bar"><div class="meter-fill" id="lt-author-fill"></div></div>
+          <span class="lt-phase" id="lt-author-phase">Authoring…</span>
+        </div>
+        <p class="hub-error" id="lt-author-error" hidden></p>
+
+        <h3>Your courses</h3>
+        <p class="studio-note" id="lt-courses-empty">
+          No courses yet — author one above, or import a saved course. Courses
+          live only for this session; use <strong>Export</strong> to keep one
+          across restarts.
+        </p>
+        <ul class="lt-course-list" id="lt-course-list"></ul>
+      </div>
+
+      <!-- ================= One open course (hidden until opened) ========== -->
+      <div id="lt-course-view" hidden>
+        <a href="#" class="back-link" id="lt-course-back">&larr; Back to your courses</a>
+        <h3 id="lt-course-title">Course</h3>
+        <p class="hub-view-intro" id="lt-course-description"></p>
+        <div class="lt-lesson-picker">
+          <label>Lesson
+            <select id="lt-lesson-select"></select>
+          </label>
+          <button type="button" class="hub-secondary" id="lt-course-export">Export this course</button>
+        </div>
+
+        <div class="lt-progress" id="lt-media-progress" hidden>
+          <div class="meter-bar"><div class="meter-fill" id="lt-media-fill"></div></div>
+          <span class="lt-phase" id="lt-media-phase">Preparing…</span>
+        </div>
+        <p class="hub-error" id="lt-lesson-error" hidden></p>
+
+        <div id="lt-lesson-body"></div>
+
+        <!-- Speaking practice -->
+        <div class="lt-speaking" id="lt-speaking">
+          <h4>&#x1F3A4; Speaking practice</h4>
+          <p class="lt-honest-note" id="lt-pronunciation-note">
+            Offline pronunciation scoring is approximate &mdash; feedback is
+            word-level, not phoneme-level.
+          </p>
+          <label>Target sentence
+            <select id="lt-speaking-target"></select>
+          </label>
+          <div id="lt-recorder"></div>
+          <div class="lt-form-actions">
+            <button type="button" class="hub-primary" id="lt-speaking-check">Check pronunciation</button>
+          </div>
+          <p class="hub-error" id="lt-speaking-error" hidden></p>
+          <div id="lt-speaking-result" hidden>
+            <p class="lt-speaking-score" id="lt-speaking-score"></p>
+            <p class="lt-speaking-words" id="lt-speaking-words"></p>
+            <p class="studio-note" id="lt-speaking-transcript"></p>
+            <p class="lt-honest-note" id="lt-speaking-note"></p>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -201,7 +280,9 @@
   <script src="/js/api.js"></script>
   <script src="/js/resource_meter.js"></script>
   <script src="/js/release_vram.js"></script>
+  <script src="/js/recorder.js"></script>
   <script src="/js/atelier.js"></script>
+  <script src="/js/atelier_language_teacher.js"></script>
   <script src="/js/session_wipe.js"></script>
   <script>
     // Task 6.1: this page hosts SIX sub-module product-scopes, not one, so
