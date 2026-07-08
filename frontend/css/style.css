@@ -2882,3 +2882,70 @@ a {
 .audio-file-chip-remove:hover {
   color: var(--text);
 }
+
+/* -------------------------------------------------------------------------
+   Make Music (Task 5.5): lyrics structure-tag hint chips, the "add my vocal"
+   mixer sub-pane, and the iterative-op (Retake/Repaint/Extend) controls under
+   the result. Reuses the studio-* tokens so it matches the other tabs.
+   ------------------------------------------------------------------------- */
+.music-tag-hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.music-tag {
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  padding: 2px 10px;
+  cursor: pointer;
+}
+
+.music-tag:hover {
+  background: var(--accent);
+  color: #fff;
+}
+
+/* The mixer is a studio-import <details>; give its open body a touch more room. */
+.studio-mixer[open] {
+  padding: 12px;
+}
+
+.studio-mixer > summary {
+  font-weight: 600;
+}
+
+.music-ops {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.music-ops[hidden] {
+  display: none;
+}
+
+.music-ops-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.music-op-panel {
+  margin: 8px 0;
+  padding: 10px 12px;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.music-op-panel[hidden] {
+  display: none;
+}

@@ -39,6 +39,7 @@ from fastapi.testclient import TestClient
 from backend import config, model_manager, resource_monitor, session
 from backend.main import PRODUCTS, app
 from backend.products.audio_studio import audio_io, jobs, service
+from backend.products.audio_studio import music as music_engine
 from backend.products.audio_studio import voice_convert as vc_engine
 
 client = TestClient(app)
@@ -77,6 +78,7 @@ def studio_env(monkeypatch, tmp_path):
     manager.release_all()
     store.wipe_all()
     vc_engine.reset_converter()
+    music_engine.reset_generator()
     with vc_engine._runs_lock:
         vc_engine._runs.clear()
     yield
@@ -84,6 +86,7 @@ def studio_env(monkeypatch, tmp_path):
     manager.release_all()
     store.wipe_all()
     vc_engine.reset_converter()
+    music_engine.reset_generator()
     with vc_engine._runs_lock:
         vc_engine._runs.clear()
 
@@ -586,11 +589,23 @@ def test_convert_train_rejects_a_malformed_dataset_item(studio_env):
 
 
 # ---------------------------------------------------------------------------
-# Make Music (Task 5.5 wires ACE-Step)
+# Make Music (Task 5.5 wires real ACE-Step). Endpoint-level coverage here; the
+# engine contract, the mix DSP, and the iterative-op audio manipulation are in
+# tests/test_music.py. Unlike the Task-5.1 stub, submitting Make Music now
+# loads ACE-Step through the Model Manager (service policy).
 # ---------------------------------------------------------------------------
 
 
-def test_music_instrumental_round_trips(studio_env):
+def _generate_music(prompt: str = "a tune", **kwargs) -> dict:
+    """Submit a generate + poll it to completion (helper for the op tests)."""
+    payload = {"prompt": prompt}
+    payload.update(kwargs)
+    response = client.post("/api/audio_studio/music", json=payload)
+    assert response.status_code == 200, response.text
+    return _poll_to_terminal(response.json()["id"])
+
+
+def test_music_instrumental_round_trips_and_loads_the_engine(studio_env):
     response = client.post(
         "/api/audio_studio/music", json={"prompt": "upbeat folk", "duration": 8}
     )
@@ -598,17 +613,38 @@ def test_music_instrumental_round_trips(studio_env):
     assert job["status"] == "complete"
     assert job["audio"]["duration_s"] == 8.0
     assert "instrumental" in job["phase"]
-    _assert_nothing_loaded()
+    assert job["meta"]["backend"] == "mock"
+    assert job["meta"]["op"] == "generate"
+    assert job["meta"]["result_id"] == job["id"]
+    # Service policy: ACE-Step is resident after a submit (the Task-5.1 stub
+    # loaded nothing; Task 5.5 loads the <4GB music engine).
+    status = client.get("/api/models/status").json()
+    assert status["loaded_models"] == ["music"]
+    assert status["estimated_vram_gb"] == config.MODEL_TABLE["music"].vram_gb
 
 
 def test_music_with_lyrics_is_reported_as_sung(studio_env):
     response = client.post(
         "/api/audio_studio/music",
-        json={"prompt": "ballad", "lyrics": "[verse]\nhello", "duration": 6},
+        json={"prompt": "ballad", "lyrics": "[verse]\nhello\n[chorus]\nla la", "duration": 6},
     )
     job = _poll_to_terminal(response.json()["id"])
     assert job["meta"]["has_lyrics"] is True
+    assert job["meta"]["structure_tags"] == ["[verse]", "[chorus]"]
     assert "sung" in job["phase"]
+
+
+def test_music_instrumental_flag_forces_no_vocals(studio_env):
+    job = _generate_music("pop", lyrics="[verse]\nhi", instrumental=True)
+    assert job["meta"]["instrumental"] is True
+    assert job["meta"]["has_lyrics"] is False
+    assert "instrumental" in job["phase"]
+
+
+def test_music_reference_audio_is_recorded_on_the_result(studio_env):
+    job = _generate_music("cinematic", reference_audio=_wav_data_url(1.0))
+    assert job["status"] == "complete"
+    assert job["meta"]["reference"] is True
 
 
 def test_music_duration_clamps_to_the_configured_range(studio_env):
@@ -636,6 +672,142 @@ def test_music_rejects_lyrics_over_the_configured_limit(studio_env, monkeypatch)
         "/api/audio_studio/music", json={"prompt": "x", "lyrics": "x" * 6}
     )
     assert response.status_code == 422
+
+
+def test_music_tags_endpoint_lists_structure_tags(studio_env):
+    tags = client.get("/api/audio_studio/music/tags").json()["tags"]
+    assert "[verse]" in tags and "[chorus]" in tags
+
+
+# -- iterative ops on a prior result ----------------------------------------
+
+
+def test_music_retake_uses_a_fresh_seed_and_new_result_id(studio_env):
+    base = _generate_music("song", seed=7)
+    rid, seed = base["meta"]["result_id"], base["meta"]["seed"]
+    retake = _poll_to_terminal(
+        client.post("/api/audio_studio/music/retake", json={"result_id": rid}).json()["id"]
+    )
+    assert retake["status"] == "complete"
+    assert retake["meta"]["op"] == "retake"
+    assert retake["meta"]["seed"] != seed          # a different take
+    assert retake["meta"]["result_id"] != rid      # chains further ops
+
+
+def test_music_retake_honours_an_explicit_seed(studio_env):
+    base = _generate_music("song")
+    retake = _poll_to_terminal(
+        client.post(
+            "/api/audio_studio/music/retake",
+            json={"result_id": base["meta"]["result_id"], "seed": 999},
+        ).json()["id"]
+    )
+    assert retake["meta"]["seed"] == 999
+
+
+def test_music_repaint_preserves_duration_and_changes_the_audio(studio_env):
+    base = _generate_music("song", duration=10)
+    repaint = _poll_to_terminal(
+        client.post(
+            "/api/audio_studio/music/repaint",
+            json={"result_id": base["meta"]["result_id"], "start_s": 3, "end_s": 6},
+        ).json()["id"]
+    )
+    assert repaint["status"] == "complete"
+    assert repaint["meta"]["op"] == "repaint"
+    assert repaint["audio"]["duration_s"] == 10.0                 # duration preserved
+    assert repaint["audio"]["data_url"] != base["audio"]["data_url"]  # the range changed
+
+
+def test_music_repaint_rejects_an_empty_range(studio_env):
+    base = _generate_music("song", duration=8)
+    response = client.post(
+        "/api/audio_studio/music/repaint",
+        json={"result_id": base["meta"]["result_id"], "start_s": 4, "end_s": 4},
+    )
+    assert response.status_code == 422
+
+
+def test_music_extend_lengthens_the_track(studio_env):
+    base = _generate_music("song", duration=8)
+    extend = _poll_to_terminal(
+        client.post(
+            "/api/audio_studio/music/extend",
+            json={"result_id": base["meta"]["result_id"], "extend_s": 6},
+        ).json()["id"]
+    )
+    assert extend["status"] == "complete"
+    assert extend["meta"]["op"] == "extend"
+    assert extend["audio"]["duration_s"] == pytest.approx(14.0, abs=0.05)
+
+
+def test_music_iterative_ops_404_on_unknown_result(studio_env):
+    for path in ("retake", "extend"):
+        response = client.post(f"/api/audio_studio/music/{path}", json={"result_id": "nope"})
+        assert response.status_code == 404, path
+    response = client.post(
+        "/api/audio_studio/music/repaint", json={"result_id": "nope", "start_s": 0, "end_s": 1}
+    )
+    assert response.status_code == 404
+
+
+# -- the "add my vocal" mix flow --------------------------------------------
+
+
+def test_music_mix_over_existing_track_is_pure_dsp(studio_env):
+    base = _generate_music("backing", instrumental=True, duration=6)
+    rid = base["meta"]["result_id"]
+    # Release the engine that generate loaded -- a mix over an existing track is
+    # pure DSP and must NOT reload a model.
+    client.post("/api/vram/release")
+    mix = _poll_to_terminal(
+        client.post(
+            "/api/audio_studio/music/mix",
+            json={"result_id": rid, "vocal": _wav_data_url(3.0), "offset_s": 1.0},
+        ).json()["id"]
+    )
+    assert mix["status"] == "complete"
+    assert mix["meta"]["op"] == "mix"
+    assert mix["meta"]["bed_source"] == "existing"
+    assert mix["meta"]["offset_s"] == 1.0
+    assert mix["audio"]["duration_s"] >= 6.0
+    assert client.get("/api/models/status").json()["loaded_models"] == []
+
+
+def test_music_mix_generates_a_backing_from_a_prompt(studio_env):
+    mix = _poll_to_terminal(
+        client.post(
+            "/api/audio_studio/music/mix",
+            json={"prompt": "lofi beat", "duration": 6, "vocal": _wav_data_url(4.0)},
+        ).json()["id"]
+    )
+    assert mix["status"] == "complete"
+    assert mix["meta"]["bed_source"] == "generated"
+    # generating a backing loads the music engine (service policy)
+    assert client.get("/api/models/status").json()["loaded_models"] == ["music"]
+
+
+def test_music_mix_requires_a_result_or_prompt(studio_env):
+    response = client.post("/api/audio_studio/music/mix", json={"vocal": _wav_data_url(1.0)})
+    assert response.status_code == 422
+
+
+def test_music_mix_rejects_a_malformed_vocal(studio_env):
+    response = client.post(
+        "/api/audio_studio/music/mix", json={"result_id": "x", "vocal": "not-a-data-url"}
+    )
+    assert response.status_code == 422
+
+
+def test_music_result_and_engine_are_wiped_on_leaving_the_product(studio_env):
+    base = _generate_music("song")
+    rid = base["meta"]["result_id"]
+    assert client.get("/api/models/status").json()["loaded_models"] == ["music"]
+    wipe = client.post("/api/session/wipe", json={"product_id": "audio_studio"})
+    assert wipe.status_code == 200
+    # the engine unloaded (service-style) and the result is gone
+    assert client.get("/api/models/status").json()["loaded_models"] == []
+    assert client.post("/api/audio_studio/music/retake", json={"result_id": rid}).status_code == 404
 
 
 # ---------------------------------------------------------------------------
@@ -682,10 +854,10 @@ def test_session_wipe_drops_a_completed_job_and_the_voice_library(studio_env):
 
 # ---------------------------------------------------------------------------
 # Sweep: the endpoints that still load NO model leave the Model Manager / VRAM
-# meter untouched. Text->Speech (5.2), Transcribe (5.3), and Convert Voice
-# (5.4) now load real engines -- see their own tests. What stays at baseline:
-# Clone Voice (a save action) and Make Music (a Task-5.5 stub). The
-# lazy-load rule: opening a tab / a save action loads nothing.
+# meter untouched. Text->Speech (5.2), Transcribe (5.3), Convert Voice (5.4),
+# and Make Music (5.5) now load real engines -- see their own tests. What stays
+# at baseline: Clone Voice, a pure save action. The lazy-load rule: opening a
+# tab / a save action loads nothing.
 # ---------------------------------------------------------------------------
 
 
@@ -693,15 +865,11 @@ def test_no_model_endpoints_leave_vram_and_model_manager_at_baseline(studio_env)
     clip = _wav_data_url()
     calls = [
         ("/api/audio_studio/clone", {"name": "sweep-voice", "audio": clip}),
-        ("/api/audio_studio/music", {"prompt": "a tune"}),
     ]
     for path, payload in calls:
         response = client.post(path, json=payload)
         assert response.status_code == 200, (path, response.text)
-        body = response.json()
-        if "id" in body and path != "/api/audio_studio/clone":
-            job = _poll_to_terminal(body["id"])
-            assert job["status"] == "complete", (path, job)
+    _assert_nothing_loaded()
     _assert_nothing_loaded()
 
 

@@ -4033,6 +4033,174 @@ AUDIO_STUDIO_TRAIN_LOSS_POINTS: int = int(
 
 
 # ---------------------------------------------------------------------------
+# 16e. Audio Studio -- Make Music (ACE-Step, Task 5.5)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §5.3's music sentence: ACE-Step covers text->music,
+# text+lyrics->sung vocals, +reference-voice (approximate), the "your singing
+# + generated backing" flow (generate-instrumental-then-mix-your-vocal), plus
+# lyrics tags, duration control, reference audio, and the iterative ops
+# repaint / retake / edit / extend. Consumed by
+# `backend/products/audio_studio/music.py` -- the ACE-Step wrapper behind the
+# Make Music tab and the `music.generate()` internal API Atelier (Phase 6:
+# Wedding custom songs, Dance Coach practice music) imports.
+#
+# How it is served (`01_PROJECT_DESIGN.md` "How models are served"): ACE-Step
+# is an ``inprocess`` engine (MODEL_TABLE key `music`, engine `music`, <4GB,
+# service policy) -- it loads directly in Python via the Model Manager, exactly
+# like XTTS (`tts`) and RVC (`voice_conversion`); acquiring `music` loads it,
+# one-product-at-a-time guarantees nothing else is resident while it composes,
+# and Release VRAM / leaving Audio Studio unloads it.
+#
+# Sandbox note (`dev_phases/01_SANDBOX_WORKFLOW.md` §2/§5): the engine
+# touchpoint is behind `component_mode("music")`. The MOCK generator writes a
+# valid WAV whose pitch is keyed on the prompt/lyrics/seed/op (+ a sidecar
+# recording the inputs); crucially it performs REAL audio manipulation for the
+# iterative ops -- repaint splices a fresh tone into only the [start,end]
+# range of the prior WAV, extend appends fresh audio -- so the whole path
+# (generation, retake/repaint/extend, the vocal mix, the Model-Manager
+# lazy-load) runs end to end here. The mix itself is REAL pure-stdlib DSP
+# (`audio_io.mix_wav_over_bed`: decode, resample, loudness-normalize, duck,
+# sum) that runs in the sandbox on WAV; only real ACE-Step weights + audio
+# QUALITY and decoding a COMPRESSED (webm/opus) recorded vocal via ffmpeg are
+# Phase-8 ledger rows (docs/DEFERRED_VERIFICATION.md DV-202...DV-208).
+
+AUDIO_STUDIO_MUSIC_PRODUCT_ID: str = AUDIO_STUDIO_PRODUCT_ID
+# The MODEL_TABLE key music generation loads (section 6, <4GB, engine "music").
+AUDIO_STUDIO_MUSIC_KEY: str = "music"
+# Idle-policy feature name (service-style: unloads on leaving Audio Studio or
+# after the ~5-min service idle window -- Task 0.5).
+AUDIO_STUDIO_MUSIC_FEATURE: str = "music"
+
+# The iterative ACE-Step operations the tab exposes on a prior result
+# (§5.3 "repaint, retake, edit, extend"). `edit` (re-word lyrics keeping the
+# melody) is folded into `repaint` with new lyrics for the range, so the tab
+# surfaces these three.
+AUDIO_STUDIO_MUSIC_OP_GENERATE: str = "generate"
+AUDIO_STUDIO_MUSIC_OP_RETAKE: str = "retake"
+AUDIO_STUDIO_MUSIC_OP_REPAINT: str = "repaint"
+AUDIO_STUDIO_MUSIC_OP_EXTEND: str = "extend"
+AUDIO_STUDIO_MUSIC_OP_MIX: str = "mix"
+
+# ACE-Step publishes 44.1kHz stereo; the real path reports the model's own
+# rate after load. The MOCK writes a lighter mono clip so a long (up to
+# AUDIO_STUDIO_MUSIC_MAX_DURATION_S) placeholder stays a manageable in-memory
+# data URL in the sandbox -- only quality is deferred, not length.
+AUDIO_STUDIO_MUSIC_SAMPLE_RATE: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MUSIC_SAMPLE_RATE", 44100)
+)
+AUDIO_STUDIO_MUSIC_MOCK_SAMPLE_RATE: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MUSIC_MOCK_SAMPLE_RATE", 22050)
+)
+# Optional artificial per-stage pause the MOCK generator takes so a sandbox
+# generation visibly advances its progress bar (real generation is naturally
+# slow). 0 = no pause (pytest default). Ignored in real mode.
+AUDIO_STUDIO_MUSIC_MOCK_STAGE_DELAY_S: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MUSIC_MOCK_STAGE_DELAY_S", 0.0)
+)
+
+# Extend adds this-many seconds by default; bounded so one extend can't blow
+# past the duration ceiling. Repaint needs a non-empty [start,end) range.
+AUDIO_STUDIO_MUSIC_DEFAULT_EXTEND_S: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MUSIC_DEFAULT_EXTEND_S", 15.0)
+)
+
+# The lyrics structure tags the editor hints at + the tab's clickable chips
+# (§5.3 "lyrics tags", Task 5.5 "structure tags like [verse]/[chorus]").
+# ACE-Step reads these bracket tags to structure the sung vocals; they are
+# hints, never a hard requirement, so free-form lyrics work too.
+AUDIO_STUDIO_MUSIC_LYRIC_TAGS: tuple = (
+    "[verse]",
+    "[chorus]",
+    "[bridge]",
+    "[intro]",
+    "[outro]",
+    "[pre-chorus]",
+    "[hook]",
+    "[instrumental]",
+)
+
+# --- The vocal mix ("your singing + generated backing") ---------------------
+# `01_PROJECT_DESIGN.md` §5.3: implemented as generate-instrumental-then-mix-
+# your-vocal. `audio_io.mix_wav_over_bed` loudness-normalizes both stems to a
+# common target, ducks the instrumental a touch so the vocal sits on top, and
+# sums them at the user-chosen start offset. All pure-stdlib DSP (runs REAL in
+# the sandbox on WAV). Env-overridable for Phase-8 taste.
+# Target RMS loudness (dBFS) both stems are normalized toward before mixing.
+AUDIO_STUDIO_MUSIC_MIX_TARGET_DBFS: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MUSIC_MIX_TARGET_DBFS", -18.0)
+)
+# How far the instrumental is ducked (dB, negative) under the vocal so the
+# voice stays intelligible on top of the backing.
+AUDIO_STUDIO_MUSIC_MIX_BED_DUCK_DB: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MUSIC_MIX_BED_DUCK_DB", -3.0)
+)
+# Default + max user vocal-gain trim (dB) and the max start offset (seconds)
+# the mixer accepts (a generous bound against a silly request, not a musical
+# limit).
+AUDIO_STUDIO_MUSIC_MIX_DEFAULT_VOCAL_GAIN_DB: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MUSIC_MIX_DEFAULT_VOCAL_GAIN_DB", 0.0)
+)
+AUDIO_STUDIO_MUSIC_MIX_MAX_VOCAL_GAIN_DB: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MUSIC_MIX_MAX_VOCAL_GAIN_DB", 12.0)
+)
+AUDIO_STUDIO_MUSIC_MIX_MAX_OFFSET_S: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MUSIC_MIX_MAX_OFFSET_S", 60.0)
+)
+# The normalizer never boosts a near-silent stem by more than this (dB) -- so
+# a silent/quiet vocal doesn't get amplified into pure noise chasing the
+# target loudness.
+AUDIO_STUDIO_MUSIC_MIX_MAX_NORMALIZE_BOOST_DB: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_MUSIC_MIX_MAX_NORMALIZE_BOOST_DB", 20.0)
+)
+
+# --- ACE-Step (the REAL path; loaded/run in Phase 8) ------------------------
+# ACE-Step is fetched offline into the shared HF cache (`ace-step/ACE-Step-1.5`
+# + `ACE-Step/ACE-Step-v1-3.5B`, `scripts/download_all.py`) and driven by the
+# `acestep` package's `ACEStepPipeline`. Every knob is env-overridable so
+# Phase-8 bring-up never edits code. Blind-authored from the ACE-Step repo +
+# reconciled against the pinned checkout in Phase 8 (DV-207).
+AUDIO_STUDIO_ACE_CHECKPOINT_DIR: str = os.environ.get(
+    "OFFLINE_AI_AUDIO_STUDIO_ACE_CHECKPOINT_DIR",
+    str(HF_HOME_DIR / "hub"),
+)
+AUDIO_STUDIO_ACE_MODEL_ID: str = os.environ.get(
+    "OFFLINE_AI_AUDIO_STUDIO_ACE_MODEL_ID", "ACE-Step/ACE-Step-v1-3.5B"
+)
+# "auto" lets the real loader pick CUDA when present (ACE-Step can CPU-offload
+# for a slow Phase-8 smoke test). device_id is the CUDA ordinal.
+AUDIO_STUDIO_ACE_DEVICE_ID: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_ACE_DEVICE_ID", 0)
+)
+AUDIO_STUDIO_ACE_DTYPE: str = os.environ.get(
+    "OFFLINE_AI_AUDIO_STUDIO_ACE_DTYPE", "bfloat16"
+)
+# <4GB on the 16GB card is comfortable; these keep peak VRAM in budget and are
+# the ACE-Step defaults for a good result. cpu_offload/torch_compile stay off
+# by default (offload trades speed for VRAM; compile needs a warmup).
+AUDIO_STUDIO_ACE_INFER_STEPS: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_ACE_INFER_STEPS", 60)
+)
+AUDIO_STUDIO_ACE_GUIDANCE_SCALE: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_ACE_GUIDANCE_SCALE", 15.0)
+)
+AUDIO_STUDIO_ACE_CPU_OFFLOAD: bool = _env_flag(
+    "OFFLINE_AI_AUDIO_STUDIO_ACE_CPU_OFFLOAD", False
+)
+AUDIO_STUDIO_ACE_TORCH_COMPILE: bool = _env_flag(
+    "OFFLINE_AI_AUDIO_STUDIO_ACE_TORCH_COMPILE", False
+)
+# Retake variance (0..1, how far a retake departs from the prior seed) and the
+# reference-audio strength (0..1, how strongly a reference clip steers the
+# audio2audio conditioning -- the "+reference voice (approximate)" path).
+AUDIO_STUDIO_ACE_RETAKE_VARIANCE: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_ACE_RETAKE_VARIANCE", 0.5)
+)
+AUDIO_STUDIO_ACE_REF_AUDIO_STRENGTH: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_ACE_REF_AUDIO_STRENGTH", 0.5)
+)
+
+
+# ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
 # paths so `python -c "import backend.config"` is a self-contained smoke
 # test. No filesystem writes, no network calls, no other imports.
@@ -4199,6 +4367,10 @@ def _print_summary() -> None:
           f"{component_mode('rvc')}); Speech/Singing profiles "
           f"{ {m: p['f0_method'] + ' idx' + str(p['index_rate']) for m, p in AUDIO_STUDIO_CONVERT_PROFILES.items()} }; "
           f"voice-model library: {AUDIO_STUDIO_VOICE_MODELS_DIR}")
+    print(f"[backend.config] Audio Studio music  = ACE-Step (key '{AUDIO_STUDIO_MUSIC_KEY}', <4GB, "
+          f"mode: {component_mode('music')}); ops [generate/retake/repaint/extend] + vocal mix; "
+          f"lyric tags {list(AUDIO_STUDIO_MUSIC_LYRIC_TAGS)}; mix target {AUDIO_STUDIO_MUSIC_MIX_TARGET_DBFS:.0f}dBFS, "
+          f"bed duck {AUDIO_STUDIO_MUSIC_MIX_BED_DUCK_DB:.0f}dB")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 
