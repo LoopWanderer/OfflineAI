@@ -369,6 +369,24 @@
                 <select id="convert-voice-model" class="hub-select">
                   <option value="">No voice models yet</option>
                 </select>
+                <details class="studio-import" id="convert-import">
+                  <summary>Import a voice model (.pth + optional .index)</summary>
+                  <div class="hub-field">
+                    <label for="convert-import-name">Name</label>
+                    <input type="text" id="convert-import-name" class="hub-input" placeholder="e.g. Downloaded voice" />
+                  </div>
+                  <div class="hub-field">
+                    <label for="convert-import-pth">Model file (.pth)</label>
+                    <input type="file" id="convert-import-pth" accept=".pth" />
+                  </div>
+                  <div class="hub-field">
+                    <label for="convert-import-index">Retrieval index (.index, optional)</label>
+                    <input type="file" id="convert-import-index" accept=".index" />
+                  </div>
+                  <button type="button" class="hub-secondary" id="convert-import-submit">Import voice model</button>
+                  <p class="hub-error" id="convert-import-error" role="alert" hidden></p>
+                  <p class="studio-note" id="convert-import-info" hidden></p>
+                </details>
               </div>
               <div class="studio-slider-row">
                 <div class="studio-slider-field">
@@ -420,12 +438,16 @@
                 </div>
                 <div class="audio-file-list" id="convert-train-file-list"></div>
               </div>
-              <p class="studio-note">
-                Training runs for hours on real hardware &mdash; this stub
-                simulates the progress so the trainer pane is provable
-                before Task 5.4 wires real RVC training.
-              </p>
+              <div class="studio-train-notice" id="convert-train-notice">
+                <strong>Run this when you don't need the GPU.</strong>
+                Training a voice reserves the <em>whole</em> graphics card and
+                runs for a long time (best left overnight) &mdash; nothing else
+                can generate while it runs. You can leave this page; the run
+                keeps going and this pane re-attaches when you come back. Use
+                <em>Release&nbsp;VRAM</em> or Cancel to stop it.
+              </div>
               <button type="submit" class="hub-submit" id="convert-train-submit">Start training</button>
+              <button type="button" class="hub-secondary" id="convert-train-cancel" hidden>Cancel training</button>
             </form>
             <p class="hub-error" id="convert-train-error" role="alert" hidden></p>
             <div class="studio-progress" id="convert-train-progress" hidden aria-live="polite">
@@ -438,10 +460,14 @@
 
         <div class="studio-results-pane" data-show-for="train" hidden>
           <h3 class="studio-results-title">Training</h3>
-          <p class="studio-view-intro">
-            A downloadable voice model (.pth + index) lands with the real
-            trainer in Task 5.4.
+          <p class="studio-view-intro" id="convert-train-result-intro">
+            When training finishes, your voice model (.pth + retrieval index)
+            appears here to download and shows up in the Convert picker.
           </p>
+          <div class="studio-train-downloads" id="convert-train-downloads" hidden>
+            <a class="hub-secondary" id="convert-train-download-pth" download hidden>Download model (.pth)</a>
+            <a class="hub-secondary" id="convert-train-download-index" download hidden>Download index (.index)</a>
+          </div>
         </div>
 
       </div>
