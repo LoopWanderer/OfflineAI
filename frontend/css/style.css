@@ -2963,3 +2963,176 @@ a {
 .music-op-panel[hidden] {
   display: none;
 }
+
+/* ===================================================================
+   Atelier -> Language Teacher (Task 6.2)
+   =================================================================== */
+.lt-form,
+.lt-speaking {
+  margin: 12px 0;
+  padding: 12px 14px;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.lt-form-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.lt-form label,
+.lt-speaking label {
+  display: block;
+  margin: 6px 0;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+.lt-form-focus input,
+.lt-form select,
+.lt-speaking select,
+.lt-exercise-input {
+  display: block;
+  margin-top: 4px;
+  padding: 6px 8px;
+  min-width: 180px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.lt-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.lt-import-label {
+  cursor: pointer;
+}
+.lt-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0;
+}
+.lt-progress[hidden] {
+  display: none;
+}
+.lt-phase {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+.lt-course-list {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0;
+}
+.lt-course-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  margin: 6px 0;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.lt-course-info {
+  display: flex;
+  flex-direction: column;
+}
+.lt-course-meta {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+.lt-course-actions {
+  display: flex;
+  gap: 6px;
+}
+.lt-lesson-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin: 10px 0;
+}
+.lt-item {
+  padding: 10px 12px;
+  margin: 8px 0;
+  border-left: 3px solid var(--border);
+  background: var(--bg-tile);
+  border-radius: 8px;
+}
+.lt-item-vocab {
+  border-left-color: var(--accent);
+}
+.lt-vocab-head,
+.lt-vocab-example,
+.lt-example-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.lt-term,
+.lt-example-text {
+  font-weight: 600;
+  font-size: 1.05rem;
+}
+.lt-translation,
+.lt-pos {
+  color: var(--text-muted);
+}
+.lt-play {
+  padding: 2px 10px;
+  line-height: 1.4;
+}
+.lt-flashcard {
+  display: block;
+  margin-top: 8px;
+  max-width: 220px;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+.lt-grammar-explanation {
+  color: var(--text-muted);
+  margin: 4px 0 0;
+}
+.lt-exercise-feedback {
+  margin-left: 8px;
+  font-weight: 600;
+}
+.lt-exercise-feedback.is-ok,
+.lt-word.is-ok {
+  color: #4caf7d;
+}
+.lt-exercise-feedback.is-bad,
+.lt-word.is-bad {
+  color: #e0736a;
+}
+.lt-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}
+.lt-honest-note {
+  color: var(--text-muted);
+  font-style: italic;
+  font-size: 0.88rem;
+  border-left: 3px solid var(--accent);
+  padding-left: 10px;
+  margin: 8px 0;
+}
+.lt-speaking-words {
+  font-size: 1.1rem;
+  line-height: 1.9;
+}
+.lt-speaking-score {
+  font-weight: 600;
+}

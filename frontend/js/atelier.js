@@ -138,6 +138,13 @@
     if (moduleId) {
       refreshModuleStatus(moduleId);
     }
+    // Let a sub-module's own script react to being opened/left. The server-side
+    // switch above wiped the previous sub-module's session, so a sub-module
+    // that keeps client state (e.g. Language Teacher's course library) can
+    // reload/reset here. A plain CustomEvent keeps atelier.js sub-module-agnostic.
+    document.dispatchEvent(
+      new CustomEvent("atelier:switch", { detail: { module: moduleId, previous } })
+    );
   }
 
   function wireNav() {

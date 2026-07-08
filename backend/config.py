@@ -4219,6 +4219,100 @@ AUDIO_STUDIO_ENGINE_KEYS: tuple = (
 )
 
 
+# ===========================================================================
+# Atelier -> Language Teacher (Phase 6, Task 6.2)
+# ===========================================================================
+# `01_PROJECT_DESIGN.md` §7.2 item 1: self-authoring courses + multi-modal
+# lessons for the 7 languages -- the VLM writes a course as strict JSON,
+# lessons render with text + Flux flashcard images + XTTS audio, and speaking
+# practice runs faster-whisper with WORD-level (approximate) feedback. Every
+# heavy engine is one already in the master table (VLM / Flux / XTTS /
+# whisper); Language Teacher only orchestrates them, loading ONE at a time.
+
+# The dashboard-tile id is the umbrella "atelier"; each sub-module is its OWN
+# product-scope (§7.1). This MUST equal
+# `atelier.service.product_id_for("language_teacher")` == "atelier_" + module.
+LANGUAGE_TEACHER_MODULE_ID: str = "language_teacher"
+LANGUAGE_TEACHER_PRODUCT_ID: str = "atelier_language_teacher"
+
+# The 7 languages the Language Teacher authors + speaks -- exactly XTTS-v2's
+# coverage (§7.2 item 1: en/es/fr/de/ru/zh/ja), reusing the Audio Studio table
+# so there is one source of truth for "which languages does the voice engine
+# cover".
+LANGUAGE_TEACHER_LANGUAGES: dict = dict(AUDIO_STUDIO_LANGUAGES)
+
+# CEFR levels a course can target (A1 beginner -> C1 advanced). C2 is omitted:
+# the design names "A1-C1".
+LANGUAGE_TEACHER_LEVELS: tuple = ("A1", "A2", "B1", "B2", "C1")
+
+# The four master-table engine keys Language Teacher drives, in load order
+# across a lesson: the VLM authors (llama-server), Flux draws flashcards
+# (ComfyUI), XTTS narrates + whisper scores speaking (both in-process). All
+# four share this ONE product id, so -- exactly like Audio Studio's tabs --
+# the Model Manager's ordinary one-PRODUCT-at-a-time rule never sees a
+# within-Language-Teacher engine change as a swap; `lesson_render.acquire_engine`
+# unloads a resident SIBLING from this set first so the four NEVER co-reside
+# beyond the 16GB budget (§7.1 "never exceeds 16GB").
+LANGUAGE_TEACHER_VLM_KEY: str = "vlm"
+LANGUAGE_TEACHER_IMAGE_KEY: str = IMAGE_STUDIO_GEN_PRIMARY_KEY   # Flux.1-dev fp8
+LANGUAGE_TEACHER_TTS_KEY: str = AUDIO_STUDIO_TTS_KEY            # XTTS-v2
+LANGUAGE_TEACHER_STT_KEY: str = KB_STT_KEY                     # faster-whisper
+LANGUAGE_TEACHER_ENGINE_KEYS: tuple = (
+    LANGUAGE_TEACHER_VLM_KEY,
+    LANGUAGE_TEACHER_IMAGE_KEY,
+    LANGUAGE_TEACHER_TTS_KEY,
+    LANGUAGE_TEACHER_STT_KEY,
+)
+
+# Course-authoring: how many times to re-prompt the VLM with the validation
+# error when its JSON does not satisfy the schema (§7.2 "validate + auto-retry
+# malformed generations"). Kept small -- a well-behaved model gets it right in
+# 1-2 tries; a persistently broken model surfaces a clear error, not a hang.
+LANGUAGE_TEACHER_AUTHOR_MAX_RETRIES: int = int(
+    os.environ.get("OFFLINE_AI_LANGUAGE_TEACHER_AUTHOR_MAX_RETRIES", 2)
+)
+# Sanity ceilings the schema validator enforces so a runaway generation can't
+# author a 10,000-item course the renderer then tries to draw flashcards for.
+LANGUAGE_TEACHER_MAX_UNITS: int = 20
+LANGUAGE_TEACHER_MAX_LESSONS_PER_UNIT: int = 20
+LANGUAGE_TEACHER_MAX_ITEMS_PER_LESSON: int = 40
+# Session-scoped course library cap (wiped on leaving the sub-module anyway);
+# bounds an author-in-a-loop. Import counts against the same cap.
+LANGUAGE_TEACHER_MAX_COURSES: int = int(
+    os.environ.get("OFFLINE_AI_LANGUAGE_TEACHER_MAX_COURSES", 12)
+)
+
+# Flashcard image generation (the Flux T2I recipe, batch-queued). A flashcard
+# is a small square illustration; 768px keeps a lesson's batch cheap and well
+# under the fp8 budget (no Q5_K_S fallback needed at this size -- flashcards
+# never hit the fp8 OOM edge Image Studio's 1024px reference mode does).
+LANGUAGE_TEACHER_FLASHCARD_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_LANGUAGE_TEACHER_FLASHCARD_EDGE", 768)
+)
+LANGUAGE_TEACHER_FLASHCARD_STEPS: int = int(
+    os.environ.get("OFFLINE_AI_LANGUAGE_TEACHER_FLASHCARD_STEPS", 20)
+)
+LANGUAGE_TEACHER_FLASHCARD_GUIDANCE: float = float(
+    os.environ.get("OFFLINE_AI_LANGUAGE_TEACHER_FLASHCARD_GUIDANCE", 3.5)
+)
+# Appended to every vocab item's flashcard_prompt so the batch renders as a
+# consistent set of clean, text-free educational cards (the VLM writes the
+# subject; this fixes the look).
+LANGUAGE_TEACHER_FLASHCARD_STYLE: str = os.environ.get(
+    "OFFLINE_AI_LANGUAGE_TEACHER_FLASHCARD_STYLE",
+    "flat vector illustration, simple, bold, centered subject, plain white "
+    "background, educational flashcard, no text, no words, no letters",
+)
+
+# The verbatim honest-limit note the speaking-practice UI + API must show
+# (§7.2 item 1 "Honest note: offline pronunciation scoring is approximate"; the
+# Task-6.2 prompt pins the EXACT wording). Word-level, never phoneme-level.
+LANGUAGE_TEACHER_PRONUNCIATION_NOTE: str = (
+    "Offline pronunciation scoring is approximate — feedback is "
+    "word-level, not phoneme-level."
+)
+
+
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
 # paths so `python -c "import backend.config"` is a self-contained smoke
@@ -4390,6 +4484,11 @@ def _print_summary() -> None:
           f"mode: {component_mode('music')}); ops [generate/retake/repaint/extend] + vocal mix; "
           f"lyric tags {list(AUDIO_STUDIO_MUSIC_LYRIC_TAGS)}; mix target {AUDIO_STUDIO_MUSIC_MIX_TARGET_DBFS:.0f}dBFS, "
           f"bed duck {AUDIO_STUDIO_MUSIC_MIX_BED_DUCK_DB:.0f}dB")
+    print(f"[backend.config] Atelier Language Teacher = product '{LANGUAGE_TEACHER_PRODUCT_ID}', "
+          f"langs={list(LANGUAGE_TEACHER_LANGUAGES)}, levels={list(LANGUAGE_TEACHER_LEVELS)}; "
+          f"engines (1 at a time) {list(LANGUAGE_TEACHER_ENGINE_KEYS)}; flashcards "
+          f"{LANGUAGE_TEACHER_FLASHCARD_EDGE}px via Flux T2I; author retries "
+          f"{LANGUAGE_TEACHER_AUTHOR_MAX_RETRIES}")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 
