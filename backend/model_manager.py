@@ -344,7 +344,7 @@ class ModelManager:
             if self._exclusive_product is not None and product_id != self._exclusive_product:
                 raise ExclusiveGpuLockError(
                     f"'{self._exclusive_product}' holds the GPU exclusively "
-                    f"(LoRA training in progress -- it needs the whole 16GB "
+                    f"(training in progress -- it needs the whole 16GB "
                     f"card). '{product_id}' cannot load models until training "
                     f"finishes or is cancelled."
                 )

@@ -28,9 +28,14 @@ Endpoint -> task map:
     GET    /api/audio_studio/tts_engines           pure data (XTTS + optional Higgs picker)
     POST   /api/audio_studio/tts                    Task 5.2 LIVE (XTTS-v2, all 7 languages, cloning)
     POST   /api/audio_studio/transcribe            Task 5.3 (faster-whisper large-v3)
-    GET    /api/audio_studio/voice_models         pure data (RVC voice-model picker)
-    POST   /api/audio_studio/convert               Task 5.4 (RVC speech/singing conversion)
-    POST   /api/audio_studio/convert/train        Task 5.4 (RVC train-a-voice)
+    GET    /api/audio_studio/voice_models         Task 5.4 LIVE (RVC voice-model library scan)
+    POST   /api/audio_studio/voice_models/import   Task 5.4 LIVE (import a .pth + optional .index)
+    GET    /api/audio_studio/voice_model/{id}/download        Task 5.4 (the trained/imported .pth)
+    GET    /api/audio_studio/voice_model/{id}/index/download  Task 5.4 (the .index if present)
+    POST   /api/audio_studio/convert               Task 5.4 LIVE (RVC speech/singing conversion)
+    POST   /api/audio_studio/convert/train        Task 5.4 LIVE (RVC train-a-voice, exclusive GPU)
+    GET    /api/audio_studio/convert/train/status  Task 5.4 (re-attach to a long-running run)
+    POST   /api/audio_studio/convert/train/cancel  Task 5.4 (abort the run)
     POST   /api/audio_studio/music                 Task 5.5 (ACE-Step)
     GET    /api/audio_studio/job/{id}             shared poll surface for all of the above
 
@@ -57,12 +62,14 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from urllib.parse import unquote
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from backend import config, idle_policy, model_manager, session
 from backend.products.audio_studio import audio_io, jobs
 from backend.products.audio_studio import stt as stt_engine
 from backend.products.audio_studio import tts as tts_engine
+from backend.products.audio_studio import voice_convert as vc_engine
 
 log = logging.getLogger("offline_ai.audio_studio")
 
@@ -75,14 +82,6 @@ PRODUCT_ID = config.AUDIO_STUDIO_PRODUCT_ID
 # of the product's session on page exit (mirrors every other product's
 # `_job_key` convention for its own session-results namespace).
 _VOICES_RESULT_KEY = "audio_studio_voices"
-
-# The Convert Voice picker's voice-model library. Task 5.4 populates this
-# with bundled/pretrained + user-imported `.pth`+index models; the Task-5.1
-# stub starts empty (mirrors Image Studio's `subject/loras`, empty until its
-# own trainer task lands) -- the frontend shows an empty-state hint instead
-# of a broken picker.
-_VOICE_MODELS: List[Dict[str, str]] = []
-
 
 def _job_key(job_id: str) -> str:
     """Session-results key one Audio Studio job is stored under -- wiped
@@ -229,8 +228,13 @@ def _to_response(job: jobs.AudioJob) -> JobResponse:
 def get_job(job_id: str) -> JobResponse:
     """Poll one job's live progress + result -- shared by every tab's
     frontend pane. 404s once the session is wiped (page exit); jobs never
-    survive a restart either (in-memory only)."""
+    survive a restart either (in-memory only). Exception: voice-TRAINING jobs
+    (Task 5.4) also live in `voice_convert`'s registry, so a long-running run
+    stays pollable after a wipe dropped it from the session (the run itself is
+    never killed by leaving the page)."""
     job = session.get_store().get_result(PRODUCT_ID, _job_key(job_id))
+    if not isinstance(job, jobs.AudioJob):
+        job = vc_engine.get_training_job(job_id)
     if not isinstance(job, jobs.AudioJob):
         raise HTTPException(
             status_code=404,
@@ -808,102 +812,316 @@ def transcribe(payload: TranscribeRequest) -> JobResponse:
 
 
 # ===========================================================================
-# Convert Voice -- conversion (Task 5.4 wires RVC) + train-a-voice (Task 5.4)
+# Convert Voice -- conversion + train-a-voice (Task 5.4: REAL RVC via
+# backend/products/audio_studio/voice_convert.py -- the Speech/Singing toggle,
+# the shared voice-model library, and the exclusive-GPU training job).
 # ===========================================================================
 
 
 class VoiceModelInfo(BaseModel):
+    """One entry in the shared voice-model library (bundled/pretrained,
+    imported, or this trainer's output). `download_url` is present for every
+    listed model; `index_download_url` only when a retrieval `.index` exists."""
+
     id: str
     label: str
+    mode: Optional[str] = None
+    source: Optional[str] = None
+    sample_rate: Optional[str] = None
+    has_index: bool = False
+    size_bytes: Optional[int] = None
+    download_url: str
+    index_download_url: Optional[str] = None
 
 
 class VoiceModelListResponse(BaseModel):
     voice_models: List[VoiceModelInfo]
 
 
+def _voice_model_info(entry: Dict[str, Any]) -> VoiceModelInfo:
+    model_id = entry["id"]
+    return VoiceModelInfo(
+        id=model_id,
+        label=entry.get("label") or model_id,
+        mode=entry.get("mode"),
+        source=entry.get("source"),
+        sample_rate=entry.get("sample_rate"),
+        has_index=bool(entry.get("has_index")),
+        size_bytes=entry.get("size_bytes"),
+        download_url=f"/api/audio_studio/voice_model/{model_id}/download",
+        index_download_url=(
+            f"/api/audio_studio/voice_model/{model_id}/index/download"
+            if entry.get("has_index") else None
+        ),
+    )
+
+
 @router.get("/voice_models", response_model=VoiceModelListResponse)
 def list_voice_models() -> VoiceModelListResponse:
-    """The shared RVC voice-model library for the Convert Voice picker --
-    pure data (loads no model). Task 5.4 populates this store; nothing has
-    been trained/imported yet in this stub, so it starts empty."""
-    return VoiceModelListResponse(voice_models=[VoiceModelInfo(**m) for m in _VOICE_MODELS])
+    """The shared RVC voice-model library for the Convert Voice picker
+    (`voice_convert.list_voice_models`) -- bundled/pretrained models,
+    user-imported ones, and trained ones, newest first. Pure data -- loads no
+    model. Starts empty (mirrors Image Studio's `loras/`): the frontend shows
+    an empty-state hint until a voice is imported or trained."""
+    return VoiceModelListResponse(
+        voice_models=[_voice_model_info(m) for m in vc_engine.list_voice_models()]
+    )
+
+
+# --- Voice-model import (the "user-imported models" half of the library) ----
+# Mirrors Audio Studio's "everything travels as an inline data URL" convention
+# (no separate upload/file-serving route): the `.pth` (+ optional `.index`)
+# arrive as base64 `data:` URLs in the JSON body. The primary path for LARGE
+# pretrained models is the documented filesystem drop (docs/RVC_SETUP.md); this
+# is the browser convenience path, capped at
+# AUDIO_STUDIO_VOICE_MODEL_MAX_UPLOAD_MB.
+
+
+class VoiceModelImportRequest(BaseModel):
+    name: str
+    pth: str                       # base64 data: URL of the .pth (any mime)
+    index: Optional[str] = None    # optional base64 data: URL of the .index
+    mode: Optional[Literal["speech", "singing"]] = None
+
+
+def _decode_any_data_url(url: str, *, field: str) -> bytes:
+    """Decode a base64 `data:<anything>;base64,...` URL to raw bytes (the
+    voice-model files are application/octet-stream, not audio, so `audio_io`'s
+    audio-only codec doesn't apply). A malformed URL is a clean 422."""
+    raw = (url or "").strip()
+    if not raw.startswith("data:") or ";base64," not in raw:
+        raise HTTPException(
+            status_code=422,
+            detail=f"{field}: expected a base64 'data:...;base64,...' URL",
+        )
+    try:
+        return base64.b64decode(raw.split(";base64,", 1)[1])
+    except (ValueError, IndexError) as exc:
+        raise HTTPException(status_code=422, detail=f"{field}: invalid base64 ({exc})") from exc
+
+
+@router.post("/voice_models/import", response_model=VoiceModelInfo)
+def import_voice_model(payload: VoiceModelImportRequest) -> VoiceModelInfo:
+    """Import an external RVC voice model (`.pth` + optional `.index`) into the
+    shared library -- validated (a torch-`.pth` header sniff + a size cap) and
+    published exactly like a trained one: immediately visible in
+    `GET /voice_models`, the Convert picker, and the download endpoints.
+    Synchronous -- a validated file write, no Model Manager touchpoint, no
+    job."""
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="name must not be empty")
+    pth_bytes = _decode_any_data_url(payload.pth, field="pth")
+    index_bytes = _decode_any_data_url(payload.index, field="index") if payload.index else None
+    try:
+        entry = vc_engine.publish_uploaded_voice_model(
+            pth_bytes,
+            name=name,
+            index_bytes=index_bytes,
+            mode=payload.mode,
+            max_bytes=config.AUDIO_STUDIO_VOICE_MODEL_MAX_UPLOAD_MB * 1024 * 1024,
+        )
+    except vc_engine.VoiceModelTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except vc_engine.InvalidVoiceModelFileError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _voice_model_info(entry)
+
+
+@router.get("/voice_model/{model_id}/download")
+def download_voice_model(model_id: str) -> FileResponse:
+    """Download a stored voice model's `.pth` (the §5.4 "downloadable voice
+    model"). Served STRICTLY from inside the shared library -- the id is a
+    plain validated stem, never a path."""
+    try:
+        path = vc_engine.voice_model_path(model_id)
+    except vc_engine.UnknownVoiceModelError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(path, media_type="application/octet-stream", filename=path.name)
+
+
+@router.get("/voice_model/{model_id}/index/download")
+def download_voice_model_index(model_id: str) -> FileResponse:
+    """Download a stored voice model's FAISS `.index` (present for trained
+    models and imports that shipped one). 404 when the model has no index."""
+    path = vc_engine.voice_model_index_path(model_id)
+    if path is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"voice model '{model_id}' has no retrieval index",
+        )
+    return FileResponse(path, media_type="application/octet-stream", filename=path.name)
+
+
+# --- Conversion (the Speech/Singing toggle, REAL RVC) -----------------------
 
 
 class ConvertRequest(BaseModel):
     """`01_PROJECT_DESIGN.md` §5.4 "Speech / Singing toggle". `voice_model_id`
-    is a `GET /voice_models` id (unvalidated here -- any pretrained/imported
-    model works once Task 5.4 populates the store)."""
+    is a `GET /voice_models` id (the target voice); omitted/blank uses the
+    newest model in the library. `mode` selects the pitch-extraction profile
+    (RMVPE for both; singing uses a tuned higher index rate). `transpose`
+    (semitones) and `index_rate` override the profile defaults per call."""
 
     mode: Literal["speech", "singing"] = "speech"
     audio: str
     voice_model_id: Optional[str] = None
     transpose: int = 0
-    index_rate: float = config.AUDIO_STUDIO_CONVERT_DEFAULT_INDEX_RATE
+    index_rate: Optional[float] = None
 
 
-def _run_convert_job(job: jobs.AudioJob, *, mode: str, clip_duration_s: float) -> None:
-    _simulate_progress(job, label="Converting voice")
-    duration = clip_duration_s if clip_duration_s > 0 else config.AUDIO_STUDIO_MOCK_MIN_DURATION_S * 3
-    duration = max(config.AUDIO_STUDIO_MOCK_MIN_DURATION_S, min(config.AUDIO_STUDIO_MOCK_MAX_DURATION_S, duration))
-    # A distinct tone for singing vs. speech so the two mock outputs are at
-    # least audibly different (the real RVC pitch-extraction path differs
-    # sharply between the two -- RMVPE for singing vs. a speech f0 method).
-    freq = config.AUDIO_STUDIO_MOCK_TONE_HZ * (1.5 if mode == "singing" else 1.0)
-    result = _mock_wav_result(f"convert_{job.id}.wav", duration, freq_hz=freq)
-    job.complete(audio=result, phase=f"Done — {mode} conversion")
+def _touch_convert_idle() -> None:
+    """Re-touch the Convert service idle window so a long conversion can't have
+    the ~5-min service window expire mid-job (mirrors `_touch_tts_idle`)."""
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=config.AUDIO_STUDIO_CONVERT_FEATURE)
+
+
+def _convert_results_dir(job_id: str) -> Path:
+    """Per-job source+output dir under the session temp folder (wiped on
+    product exit) -- RVC (mock or real) reads/writes real file paths."""
+    directory = session.get_store().temp_dir(PRODUCT_ID) / "convert" / job_id
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _run_convert_job(
+    job: jobs.AudioJob, *, data: bytes, mime: str, mode: str, model_id: str,
+    transpose: int, index_rate: Optional[float],
+) -> None:
+    """Background worker: write the decoded source clip to a real file, run RVC
+    conversion (the engine was already acquired in the request handler), and
+    carry the resulting WAV on the job."""
+    out_dir = _convert_results_dir(job.id)
+    source_path = out_dir / f"source{_media_ext(mime)}"
+    source_path.write_bytes(data)
+    job.mark_running(phase=f"Converting voice ({mode})…")
+
+    def on_progress(fraction: float, phase: str) -> None:
+        job.update(progress=max(0.0, min(1.0, fraction)), phase=phase)
+        _touch_convert_idle()
+
+    try:
+        result = vc_engine.convert(
+            source_path,
+            mode=mode,
+            model_id=model_id,
+            transpose=transpose,
+            index_rate=index_rate,
+            out_path=out_dir / "converted.wav",
+            on_progress=on_progress,
+        )
+    except vc_engine.VoiceConvertError as exc:
+        log.warning("audio_studio convert job %s failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+
+    wav_bytes = result.wav_path.read_bytes()
+    audio = jobs.AudioResult(
+        filename=f"convert_{job.id}.wav",
+        mime="audio/wav",
+        data_url=audio_io.audio_bytes_to_data_url(wav_bytes, "audio/wav"),
+        duration_s=result.duration_s,
+    )
+    manager = model_manager.get_manager()
+    job.update_meta(
+        sub_mode=result.profile.mode,
+        backend=result.backend,
+        voice_model_id=result.voice_model_id,
+        voice_model_label=result.voice_model_label,
+        has_index=result.has_index,
+        f0_method=result.profile.f0_method,
+        transpose=result.profile.transpose,
+        index_rate=result.profile.index_rate,
+        sample_rate=result.sample_rate,
+        est_vram_gb=manager.estimated_vram_gb(),
+        loaded_models=list(manager.status()["loaded_models"]),
+    )
+    job.complete(
+        audio=audio,
+        phase=(
+            f"Done — {result.profile.mode} conversion to '{result.voice_model_label}' "
+            f"({result.profile.f0_method}, index {result.profile.index_rate:.2f}, "
+            f"transpose {result.profile.transpose:+d})"
+        ),
+    )
+    log.info(
+        "audio_studio convert job %s: complete (%s, model=%s, mode=%s, %.2fs, est VRAM %.2fGB)",
+        job.id, result.backend, result.voice_model_id, result.profile.mode,
+        result.duration_s, manager.estimated_vram_gb(),
+    )
 
 
 @router.post("/convert", response_model=JobResponse)
 def convert(payload: ConvertRequest) -> JobResponse:
-    data, _mime = _decode_and_check(payload.audio)
-    duration = audio_io.probe_wav_duration_s(data)
+    """Convert a recording/upload to a target voice via RVC. The Speech/Singing
+    toggle switches the pitch-extraction profile (RMVPE for both; singing uses a
+    tuned higher index rate -- the risk register). Loads the RVC engine on
+    submit (service policy, ~4GB) BEFORE the background job, so a
+    no-voice-model 422 or a real load failure 503s here, not inside the job."""
+    data, mime = _decode_and_check(payload.audio)
+    # Resolve the target voice model up front -- an empty library / unknown id
+    # fails cleanly here, before any model loads.
+    try:
+        model_id = vc_engine.resolve_voice_model(payload.voice_model_id)
+    except vc_engine.NoVoiceModelError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except vc_engine.UnknownVoiceModelError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
     transpose = max(
         config.AUDIO_STUDIO_CONVERT_MIN_TRANSPOSE,
         min(config.AUDIO_STUDIO_CONVERT_MAX_TRANSPOSE, payload.transpose),
     )
-    index_rate = max(0.0, min(1.0, payload.index_rate))
+    index_rate = None if payload.index_rate is None else max(0.0, min(1.0, payload.index_rate))
+
+    # Service policy (mirrors Text->Speech): register the feature, touch the
+    # idle window, and lazy-load the RVC engine through the Model Manager before
+    # the job. Blocked by an in-progress EXCLUSIVE training run -> readable 503.
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, config.AUDIO_STUDIO_CONVERT_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=config.AUDIO_STUDIO_CONVERT_FEATURE)
+    manager = model_manager.get_manager()
+    try:
+        vc_engine.acquire_conversion(manager, PRODUCT_ID)
+    except model_manager.ExclusiveGpuLockError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except vc_engine.VoiceConvertError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
     job = _start_job(
         "convert",
-        {
-            "sub_mode": payload.mode,
-            "voice_model_id": payload.voice_model_id,
-            "transpose": transpose,
-            "index_rate": index_rate,
-        },
-        runner=lambda j: _run_convert_job(j, mode=payload.mode, clip_duration_s=duration),
+        {"sub_mode": payload.mode, "voice_model_id": model_id, "transpose": transpose},
+        runner=lambda j: _run_convert_job(
+            j, data=data, mime=mime, mode=payload.mode, model_id=model_id,
+            transpose=transpose, index_rate=index_rate,
+        ),
     )
     return _to_response(job)
 
 
+# --- train-a-voice (the exclusive-GPU RVC training job, FluxGym pattern) -----
+
+
 class ConvertTrainRequest(BaseModel):
+    """`01_PROJECT_DESIGN.md` §5.4 "train-a-voice (downloadable voice model)".
+    `dataset` is 10+ min of clean audio (recommended) as base64 `data:audio/...`
+    URLs; `mode` records the voice's intended use (speech/singing) on the
+    produced model."""
+
     name: str
-    dataset: List[str] = Field(default_factory=list)  # base64 data:audio/... URLs
-
-
-def _run_convert_train_job(job: jobs.AudioJob, *, epochs: int) -> None:
-    """Simulate RVC training progress (epoch/loss lines) -- no audio, no
-    real training subprocess until Task 5.4 (mirrors Custom-Subject's
-    FluxGym-training stub, `01_SANDBOX_WORKFLOW.md` §5 "Training tasks")."""
-    job.mark_running(phase="Preparing dataset…")
-    epochs = max(1, epochs)
-    loss = 0.6
-    for epoch in range(1, epochs + 1):
-        if config.AUDIO_STUDIO_STUB_STEP_DELAY_S:
-            time.sleep(config.AUDIO_STUDIO_STUB_STEP_DELAY_S)
-        loss = round(max(0.02, loss - 0.6 / epochs), 3)
-        job.meta["epoch"] = epoch
-        job.meta["loss"] = loss
-        job.update(progress=epoch / epochs, phase=f"Training epoch {epoch}/{epochs} — loss {loss}")
-    job.complete(
-        phase=(
-            f"Training complete — final loss {loss} (a downloadable "
-            f".pth + index lands in Task 5.4)"
-        )
-    )
+    dataset: List[str] = Field(default_factory=list)
+    mode: Literal["speech", "singing"] = "speech"
 
 
 @router.post("/convert/train", response_model=JobResponse)
 def convert_train(payload: ConvertTrainRequest) -> JobResponse:
+    """Start the RVC train-a-voice run -- a LONG-RUNNING EXCLUSIVE-GPU job (the
+    FluxGym trainer pattern, `01_SANDBOX_WORKFLOW.md` §5): acquires the
+    `voice_train` row EXCLUSIVELY (nothing else can load until it ends), runs
+    RVC's preprocess -> extract -> train -> index pipeline as subprocess step(s)
+    whose stdout streams epoch/loss into the pollable job, and publishes a
+    downloadable `.pth` + `.index` to the library. Leaving the page does NOT
+    stop it (the run lives in `voice_convert`'s registry)."""
     name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=422, detail="name must not be empty")
@@ -924,15 +1142,80 @@ def convert_train(payload: ConvertTrainRequest) -> JobResponse:
                 f"allowed, got {len(files)}"
             ),
         )
+    clips: List[Tuple[bytes, str]] = []
     for i, url in enumerate(files):
-        _decode_and_check(url, field=f"dataset[{i}]")
+        data, mime = _decode_and_check(url, field=f"dataset[{i}]")
+        clips.append((data, mime))
 
-    job = _start_job(
-        "convert_train",
-        {"name": name, "file_count": len(files)},
-        runner=lambda j: _run_convert_train_job(j, epochs=config.AUDIO_STUDIO_STUB_TRAIN_EPOCHS),
+    job = jobs.new_job("convert_train", product_id=PRODUCT_ID, meta={"name": name, "loss_history": []})
+    # One run at a time -- create_run is the atomic check (409 on a second).
+    try:
+        run = vc_engine.create_run(job, name=name, mode=payload.mode, clips=clips)
+    except vc_engine.TrainingBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    # The exclusive-GPU acquisition (§5.4: train-a-voice needs the whole card).
+    # One-product-at-a-time unloads whatever was resident FIRST; then the lock
+    # refuses every other product. A preflight failure (RVC missing in real
+    # mode) surfaces as a clean 503 before the job starts.
+    manager = model_manager.get_manager()
+    vc_engine.register_train_with_manager(manager)
+    try:
+        manager.acquire(
+            config.AUDIO_STUDIO_TRAIN_PRODUCT_ID,
+            [config.AUDIO_STUDIO_TRAIN_KEY],
+            exclusive=True,
+        )
+    except model_manager.ExclusiveGpuLockError as exc:
+        job.cancel()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except vc_engine.TrainingError as exc:
+        job.cancel()
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    job.mark_running(phase="GPU reserved — preparing the training run…")
+    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
+    jobs.run_in_thread(job, lambda: vc_engine.run_training(run))
+    log.info(
+        "audio_studio: started 'convert_train' job %s ('%s', %d clip(s), mode=%s, "
+        "exclusive lock held by '%s')",
+        job.id, name, len(clips), payload.mode, config.AUDIO_STUDIO_TRAIN_PRODUCT_ID,
     )
     return _to_response(job)
+
+
+class ConvertTrainStatusResponse(BaseModel):
+    """`GET /convert/train/status`: whether a run is live, plus the active or
+    most recent run's job -- lets a reopened page re-attach to a long-running
+    run after the session wipe dropped it from the normal poll store."""
+
+    active: bool
+    job: Optional[JobResponse] = None
+
+
+@router.get("/convert/train/status", response_model=ConvertTrainStatusResponse)
+def convert_train_status() -> ConvertTrainStatusResponse:
+    run = vc_engine.current_run()
+    if run is None:
+        return ConvertTrainStatusResponse(active=False, job=None)
+    return ConvertTrainStatusResponse(active=not run.job.is_terminal, job=_to_response(run.job))
+
+
+class ConvertTrainCancelRequest(BaseModel):
+    job_id: Optional[str] = None  # default: the active run
+
+
+@router.post("/convert/train/cancel", response_model=ConvertTrainStatusResponse)
+def convert_train_cancel(payload: ConvertTrainCancelRequest) -> ConvertTrainStatusResponse:
+    """Abort the running voice-training job (terminates the trainer subprocess
+    and releases the exclusive GPU lock). 404 when nothing is running."""
+    if not vc_engine.cancel_training(payload.job_id, reason="cancel endpoint"):
+        raise HTTPException(status_code=404, detail="no voice-training run is in progress")
+    run = vc_engine.current_run()
+    return ConvertTrainStatusResponse(
+        active=run is not None and not run.job.is_terminal,
+        job=_to_response(run.job) if run else None,
+    )
 
 
 # ===========================================================================

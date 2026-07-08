@@ -34,6 +34,14 @@ training_runs/
 backend/products/image_studio/loras/*
 !backend/products/image_studio/loras/README.md
 
+# --- RVC voice-model library + trainer runtime state (Task 5.4) ---------
+# The shared voice-model store holds downloaded/imported/trained RVC models
+# (.pth + .index + .json sidecar) -- large binary artifacts that never belong
+# in version control; keep only the committed README that documents the
+# folder. (RVC training runs already fall under training_runs/ above.)
+backend/products/audio_studio/voice_models/*
+!backend/products/audio_studio/voice_models/README.md
+
 # --- Demo output (mock-mode demos write sample images here) -------------
 scripts/_demo_out/
 

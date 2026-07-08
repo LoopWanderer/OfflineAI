@@ -818,6 +818,22 @@ MODEL_TABLE: dict[str, ModelSpec] = {
         vram_gb=4.0,
         vram_note="~4GB",
     ),
+    # RVC *training* (Task 5.4 "train-a-voice") acquires this row EXCLUSIVELY
+    # under its own product id -- same pattern as `lora_train` (FluxGym, Task
+    # 2.7): acquiring it trips one-product-at-a-time (so any resident engine
+    # unloads first) AND takes the exclusive GPU lock (nothing else may load
+    # while a run is live). Training loads the pretrained base (f0G/f0D) +
+    # HuBERT + RMVPE, so it sits a little above the ~4GB conversion-only
+    # footprint; conversion itself stays ~4GB (the `voice_conversion` row).
+    "voice_train": ModelSpec(
+        key="voice_train",
+        job="Voice / singing conversion -- train-a-voice (RVC training)",
+        model_id="RVC-Project/Retrieval-based-Voice-Conversion-WebUI (training)",
+        format="as published",
+        engine="rvc",
+        vram_gb=6.0,
+        vram_note="~5-7GB during training (pretrained base + HuBERT + RMVPE); conversion is ~4GB",
+    ),
     "music": ModelSpec(
         key="music",
         job="Music generation",
@@ -3767,6 +3783,256 @@ AUDIO_STUDIO_STT_FEATURE: str = "stt"
 
 
 # ---------------------------------------------------------------------------
+# 16d. Audio Studio -- Voice / singing conversion (RVC, Task 5.4)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §5.2/§5.3/§5.4 (RVC; "Speech / Singing toggle;
+# use-pretrained or train-a-voice (downloadable voice model)") and
+# `02_DEVELOPMENT_PLAN.md`'s risk row "singing pitch (RMVPE + tuned index)".
+# Consumed by `backend/products/audio_studio/voice_convert.py` -- the RVC
+# wrapper behind the Convert Voice tab: conversion (a source clip + a target
+# voice model .pth+.index -> converted audio), the voice-model LIBRARY
+# (bundled/pretrained + user-imported + trained), and train-a-voice (a
+# long-running EXCLUSIVE-GPU job, same shape as the FluxGym trainer).
+#
+# How it is served (`01_PROJECT_DESIGN.md` "How models are served"): RVC is an
+# ``inprocess`` engine. CONVERSION acquires the `voice_conversion` row (~4GB,
+# service policy) through the Model Manager; TRAINING acquires the dedicated
+# `voice_train` row EXCLUSIVELY under its own product id (nothing else loads
+# while a run is live -- the FluxGym `lora_train` pattern).
+#
+# Sandbox note (`dev_phases/01_SANDBOX_WORKFLOW.md` §2/§5): the engine
+# touchpoints are behind `component_mode("rvc")`. MOCK conversion writes a
+# valid WAV whose pitch is keyed on the source clip + target model + the
+# resolved pitch profile (+ a sidecar recording the inputs), so the whole
+# path -- profile selection, model resolution, the Model-Manager lazy-load --
+# runs end to end here; MOCK training launches `scripts/mock_rvc_train.py` (a
+# REAL subprocess emitting RVC-shaped log lines + writing a valid minimal
+# .pth + .index), so launch/parse/cancel/collect + the exclusive lock run for
+# real. Real RVC (the `VC` inference class + the training pipeline) + audio
+# quality are Phase-8 ledger rows (docs/DEFERRED_VERIFICATION.md).
+
+AUDIO_STUDIO_CONVERT_PRODUCT_ID: str = AUDIO_STUDIO_PRODUCT_ID
+# The MODEL_TABLE key conversion loads (section 6, ~4GB, engine "rvc").
+AUDIO_STUDIO_CONVERT_KEY: str = "voice_conversion"
+# Idle-policy feature name (service-style: unloads on leaving Audio Studio or
+# after the ~5-min service idle window -- Task 0.5).
+AUDIO_STUDIO_CONVERT_FEATURE: str = "voice_convert"
+
+# The two conversion sub-modes the Speech/Singing toggle selects (§5.4).
+AUDIO_STUDIO_CONVERT_MODE_SPEECH: str = "speech"
+AUDIO_STUDIO_CONVERT_MODE_SINGING: str = "singing"
+
+# --- The Speech/Singing pitch-extraction profiles ---------------------------
+# The Speech/Singing toggle switches the whole PROFILE -- the pitch-extraction
+# method (`f0_method`) plus the retrieval `index_rate` and the RVC quality
+# knobs (`protect`, `filter_radius`, `rms_mix_rate`). Both ship with RMVPE
+# (the InterSpeech-2023 pitch method RVC documents as the best-quality f0 for
+# BOTH speech and singing -- accurate, fast, low-VRAM): SINGING *requires* it
+# (the "singing pitch (RMVPE + tuned index)" risk row) and additionally uses a
+# TUNED, higher index rate (0.75) so the converted voice tracks the target
+# timbre closely through sustained/vibrato notes; SPEECH uses RMVPE with a
+# lighter index rate (0.5) so consonants stay crisp. `f0_method` is a
+# first-class per-profile field so a Phase-8 operator on weak hardware can drop
+# SPEECH to a lighter method (e.g. "pm"/"harvest") via the env override without
+# a code edit -- the toggle machinery genuinely switches the method, not only
+# the index rate. The request's own transpose + index-rate sliders (below)
+# override the profile defaults per call. Env-overridable as one JSON blob.
+AUDIO_STUDIO_CONVERT_PROFILES: dict[str, dict] = {
+    "speech": {
+        "f0_method": "rmvpe",
+        "index_rate": 0.5,
+        "protect": 0.33,
+        "filter_radius": 3,
+        "rms_mix_rate": 0.25,
+        "resample_sr": 0,
+    },
+    "singing": {
+        "f0_method": "rmvpe",
+        "index_rate": 0.75,   # tuned higher -- the risk register's "tuned index"
+        "protect": 0.33,
+        "filter_radius": 3,
+        "rms_mix_rate": 0.25,
+        "resample_sr": 0,
+    },
+}
+_convert_profiles_override = os.environ.get("OFFLINE_AI_AUDIO_STUDIO_CONVERT_PROFILES")
+if _convert_profiles_override:
+    import json as _json
+
+    AUDIO_STUDIO_CONVERT_PROFILES.update(_json.loads(_convert_profiles_override))
+
+# The speaker id inside a single-speaker RVC model (RVC's `sid` -- 0 for the
+# one-voice models this project trains/imports).
+AUDIO_STUDIO_CONVERT_SPEAKER_ID: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_CONVERT_SPEAKER_ID", 0)
+)
+
+# --- The shared voice-model LIBRARY (§5.4 "voice-model library folder") ------
+# Each voice model = a `.pth` (the RVC generator weights) + an OPTIONAL `.index`
+# (the FAISS retrieval index) + a `.json` sidecar (label, mode, sample rate,
+# source). Bundled/pretrained models ship here; trained runs publish here;
+# users import here (browser upload OR the documented filesystem drop,
+# docs/RVC_SETUP.md). Mirrors Image Studio's shared `loras/` store: survives
+# session wipes BY DESIGN (a voice model is a durable downloadable artifact,
+# like a KB document -- the training DATASET is what gets wiped). The download
+# endpoints serve STRICTLY from inside this folder (validated stem, never a
+# path).
+AUDIO_STUDIO_VOICE_MODELS_DIR: Path = Path(
+    os.environ.get(
+        "OFFLINE_AI_AUDIO_STUDIO_VOICE_MODELS_DIR",
+        str(PRODUCTS_DIR / "audio_studio" / "voice_models"),
+    )
+)
+# Max size (MB) for an imported `.pth` / `.index` upload. A single-speaker RVC
+# `.pth` is ~55MB; a `.index` can be larger on a big dataset -- generous but
+# bounded. The primary import path for large models is the documented
+# filesystem drop; the browser upload is the convenience path.
+AUDIO_STUDIO_VOICE_MODEL_MAX_UPLOAD_MB: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_VOICE_MODEL_MAX_UPLOAD_MB", 200)
+)
+
+# --- Conversion mock knobs --------------------------------------------------
+# The mock converter's output sample rate + how its (deterministic, keyed)
+# placeholder tone's length relates to the source clip. Ignored in real mode.
+AUDIO_STUDIO_CONVERT_MOCK_SAMPLE_RATE: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_CONVERT_MOCK_SAMPLE_RATE", 40000)
+)
+# RVC's model sample rates are 32k/40k/48k; 40k is the community default.
+AUDIO_STUDIO_CONVERT_DEFAULT_SR: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_CONVERT_DEFAULT_SR", 40000)
+)
+
+# --- RVC install (the REAL path; loaded/run in Phase 8) ---------------------
+# RVC is a REPO, not a pip package (`01_PROJECT_DESIGN.md` §5.4 / this task's
+# prompt: "Document RVC's offline install ... it's a repo, not a pip package").
+# docs/RVC_SETUP.md has the offline install; every path is env-overridable so
+# Phase-8 bring-up never edits code. Layout mirrors FluxGym's:
+#   engines/rvc/                 the RVC-Project checkout (infer-web.py, infer/, assets/)
+#   engines/rvc/env/             its own venv (its torch/deps differ from ours)
+#   engines/rvc/assets/hubert/hubert_base.pt
+#   engines/rvc/assets/rmvpe/rmvpe.pt
+#   engines/rvc/assets/pretrained_v2/{f0G40k.pth,f0D40k.pth}
+AUDIO_STUDIO_RVC_DIR: Path = Path(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_RVC_DIR", str(ENGINES_DIR / "rvc"))
+)
+AUDIO_STUDIO_RVC_PYTHON_EXE: Path = Path(
+    os.environ.get(
+        "OFFLINE_AI_AUDIO_STUDIO_RVC_PYTHON_EXE",
+        str(AUDIO_STUDIO_RVC_DIR / "env" / ("Scripts" if os.name == "nt" else "bin")
+            / ("python.exe" if os.name == "nt" else "python")),
+    )
+)
+# HuBERT content encoder + RMVPE pitch model -- needed by BOTH conversion and
+# training (the two files every RVC install ships in assets/).
+AUDIO_STUDIO_RVC_HUBERT_PATH: Path = Path(
+    os.environ.get(
+        "OFFLINE_AI_AUDIO_STUDIO_RVC_HUBERT_PATH",
+        str(AUDIO_STUDIO_RVC_DIR / "assets" / "hubert" / "hubert_base.pt"),
+    )
+)
+AUDIO_STUDIO_RVC_RMVPE_PATH: Path = Path(
+    os.environ.get(
+        "OFFLINE_AI_AUDIO_STUDIO_RVC_RMVPE_PATH",
+        str(AUDIO_STUDIO_RVC_DIR / "assets" / "rmvpe" / "rmvpe.pt"),
+    )
+)
+# The v2 pretrained base the trainer fine-tunes FROM (the f0 generator +
+# discriminator at the model sample rate). Directory + the two filenames.
+AUDIO_STUDIO_RVC_PRETRAINED_DIR: Path = Path(
+    os.environ.get(
+        "OFFLINE_AI_AUDIO_STUDIO_RVC_PRETRAINED_DIR",
+        str(AUDIO_STUDIO_RVC_DIR / "assets" / "pretrained_v2"),
+    )
+)
+# Sample rate tag for the pretrained base + trained model ("40k"/"48k"/"32k").
+AUDIO_STUDIO_RVC_SAMPLE_RATE_TAG: str = os.environ.get(
+    "OFFLINE_AI_AUDIO_STUDIO_RVC_SAMPLE_RATE_TAG", "40k"
+)
+AUDIO_STUDIO_RVC_VERSION: str = os.environ.get(
+    "OFFLINE_AI_AUDIO_STUDIO_RVC_VERSION", "v2"
+)
+AUDIO_STUDIO_RVC_DEVICE: str = os.environ.get(
+    "OFFLINE_AI_AUDIO_STUDIO_RVC_DEVICE", "cuda:0"
+)
+# Half precision on the GPU (RVC's `is_half` -- True on CUDA, False on CPU).
+AUDIO_STUDIO_RVC_IS_HALF: bool = _env_flag("OFFLINE_AI_AUDIO_STUDIO_RVC_IS_HALF", True)
+
+# --- train-a-voice: the exclusive-GPU training job (FluxGym pattern) ---------
+# The dedicated MODEL_TABLE row + product id acquired EXCLUSIVELY for a run
+# (mirrors IMAGE_STUDIO_TRAIN_*). The distinct id trips one-product-at-a-time
+# (resident engines unload first) AND is deliberately NOT registered with the
+# idle policy, so the ~5-min service sweep can never kill an overnight run --
+# only completion, Cancel, or Release VRAM (whose unloader aborts the
+# subprocess) ends it.
+AUDIO_STUDIO_TRAIN_KEY: str = "voice_train"
+AUDIO_STUDIO_TRAIN_PRODUCT_ID: str = os.environ.get(
+    "OFFLINE_AI_AUDIO_STUDIO_TRAIN_PRODUCT_ID", "audio_studio_training"
+)
+# Per-run working folders (dataset + generated config + logs + raw outputs).
+# Gitignored; OUTSIDE the session temp tree on purpose -- a session wipe
+# (leaving the page) must never delete the dataset out from under a running
+# job. Reuses the shared training_runs/ root the FluxGym trainer uses, under
+# an `rvc/` subfolder so the two trainers never collide.
+AUDIO_STUDIO_TRAIN_RUNS_DIR: Path = Path(
+    os.environ.get(
+        "OFFLINE_AI_AUDIO_STUDIO_TRAIN_RUNS_DIR",
+        str(BASE_DIR / "training_runs" / "rvc"),
+    )
+)
+# The training preset: RVC trains a good single voice on <=10 min of clean
+# audio in ~20 epochs; batch size 8 fits the 16GB card. save_every_n_epochs
+# 0 -> save only the final checkpoint (half-trained ckpts just eat disk).
+# total_epochs is the "run a while / overnight-safe" sizing (RVC is far faster
+# than Flux LoRA training, but still a long exclusive-GPU job). Env-overridable
+# as one JSON blob for Phase-8 tuning without a code edit.
+AUDIO_STUDIO_TRAIN_PRESET: dict = {
+    "total_epochs": int(os.environ.get("OFFLINE_AI_AUDIO_STUDIO_TRAIN_EPOCHS", 20)),
+    "batch_size": int(os.environ.get("OFFLINE_AI_AUDIO_STUDIO_TRAIN_BATCH_SIZE", 8)),
+    "save_every_epoch": int(os.environ.get("OFFLINE_AI_AUDIO_STUDIO_TRAIN_SAVE_EVERY_EPOCH", 0)),
+    "sample_rate": AUDIO_STUDIO_RVC_SAMPLE_RATE_TAG,
+    "f0_method": "rmvpe",   # the accurate pitch method for feature extraction
+    "version": AUDIO_STUDIO_RVC_VERSION,
+}
+_train_preset_override = os.environ.get("OFFLINE_AI_AUDIO_STUDIO_TRAIN_PRESET")
+if _train_preset_override:
+    import json as _json
+
+    AUDIO_STUDIO_TRAIN_PRESET.update(_json.loads(_train_preset_override))
+
+# The design's dataset guidance: "10+ min of clean audio" recommended. We do
+# NOT reject a short dataset (a user experimenting with 2 min still gets a
+# model) -- the UI shows the 10-min recommendation and the job meta reports the
+# probed dataset minutes so an under-fed run is visible, not blocked. The
+# min/max FILE bounds already live in AUDIO_STUDIO_TRAIN_MIN/MAX_FILES (§16).
+AUDIO_STUDIO_TRAIN_RECOMMENDED_MINUTES: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_TRAIN_RECOMMENDED_MINUTES", 10.0)
+)
+
+# The sandbox mock trainer (component_mode("rvc") == "mock"): a REAL subprocess
+# (scripts/mock_rvc_train.py, stdlib-only, launched with THIS interpreter) that
+# prints RVC-shaped progress lines (preprocess -> feature/f0 -> per-epoch train
+# -> index) and writes a valid minimal .pth + .index -- so launch/parse/cancel/
+# collect run the true code path (dev_phases/01_SANDBOX_WORKFLOW.md §5).
+AUDIO_STUDIO_RVC_MOCK_SCRIPT: Path = Path(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_RVC_MOCK_SCRIPT", str(SCRIPTS_DIR / "mock_rvc_train.py"))
+)
+# Synthetic steps-per-epoch + per-step pause for the mock run. 0 delay keeps
+# pytest instant; the demo raises it so the loss curve visibly advances.
+AUDIO_STUDIO_RVC_MOCK_STEPS_PER_EPOCH: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_RVC_MOCK_STEPS_PER_EPOCH", 4)
+)
+AUDIO_STUDIO_RVC_MOCK_STEP_DELAY_S: float = float(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_RVC_MOCK_STEP_DELAY_S", 0.0)
+)
+# The pollable job's loss curve cap (mirrors IMAGE_STUDIO_TRAIN_LOSS_POINTS):
+# past this, the [step, loss] history is thinned so a long run's poll payload
+# stays bounded while the curve keeps its shape.
+AUDIO_STUDIO_TRAIN_LOSS_POINTS: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_TRAIN_LOSS_POINTS", 200)
+)
+
+
+# ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
 # paths so `python -c "import backend.config"` is a self-contained smoke
 # test. No filesystem writes, no network calls, no other imports.
@@ -3927,8 +4193,12 @@ def _print_summary() -> None:
           f"convert/music), languages={list(AUDIO_STUDIO_LANGUAGES)}, max upload "
           f"{AUDIO_STUDIO_MAX_UPLOAD_MB}MB, clone ~{AUDIO_STUDIO_CLONE_RECOMMENDED_SECONDS:.0f}s "
           f"recommended, music {AUDIO_STUDIO_MUSIC_MIN_DURATION_S:.0f}-"
-          f"{AUDIO_STUDIO_MUSIC_MAX_DURATION_S:.0f}s -- all stub endpoints, no Model "
-          f"Manager involvement yet (Tasks 5.2-5.5 wire tts/stt/voice_conversion/music)")
+          f"{AUDIO_STUDIO_MUSIC_MAX_DURATION_S:.0f}s")
+    print(f"[backend.config] Audio Studio RVC    = convert (key '{AUDIO_STUDIO_CONVERT_KEY}', "
+          f"~4GB) + train-a-voice (key '{AUDIO_STUDIO_TRAIN_KEY}', exclusive; mode: "
+          f"{component_mode('rvc')}); Speech/Singing profiles "
+          f"{ {m: p['f0_method'] + ' idx' + str(p['index_rate']) for m, p in AUDIO_STUDIO_CONVERT_PROFILES.items()} }; "
+          f"voice-model library: {AUDIO_STUDIO_VOICE_MODELS_DIR}")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 

@@ -7,13 +7,13 @@ TTS + voice cloning, transcription, voice/singing conversion, and music generati
 
 ## Status
 
-**Tasks 5.1-5.3 are built.** `service.py` is an `APIRouter` (mounted in
+**Tasks 5.1-5.4 are built.** `service.py` is an `APIRouter` (mounted in
 `backend/main.py`) behind `frontend/pages/audio_studio.html` (+
 `frontend/js/audio_studio.js` and the shared `frontend/js/recorder.js`
-microphone component). Text->Speech (Task 5.2) and Transcribe (Task 5.3) are
-LIVE -- they drive real engines (mock backend in the sandbox, real in Phase
-8) through the Model Manager; Convert Voice and Make Music remain Task-5.1
-STUBS:
+microphone component). Text->Speech (5.2), Transcribe (5.3), and Convert
+Voice (5.4) are LIVE -- they drive real engines (mock backend in the sandbox,
+real in Phase 8) through the Model Manager; only Make Music remains a Task-5.1
+STUB:
 
 | Route | Tab | Real logic lands in |
 |---|---|---|
@@ -22,21 +22,40 @@ STUBS:
 | `DELETE /api/audio_studio/voices/{id}` | Clone Voice | -- |
 | `POST /api/audio_studio/tts` | Text->Speech | **Task 5.2 LIVE** (XTTS-v2, all 7 languages -- `tts.py`) |
 | `POST /api/audio_studio/transcribe` | Transcribe | **Task 5.3 LIVE** (faster-whisper large-v3, reusing the Phase-0 KB loader -- `stt.py`) |
-| `GET  /api/audio_studio/voice_models` | Convert Voice | pure data (RVC voice-model picker) |
-| `POST /api/audio_studio/convert` | Convert Voice | Task 5.4 (RVC speech/singing conversion) |
-| `POST /api/audio_studio/convert/train` | Convert Voice | Task 5.4 (RVC train-a-voice) |
+| `GET  /api/audio_studio/voice_models` | Convert Voice | **Task 5.4 LIVE** (RVC voice-model library scan -- `voice_convert.py`) |
+| `POST /api/audio_studio/voice_models/import` | Convert Voice | **Task 5.4 LIVE** (import a `.pth` + optional `.index`) |
+| `GET  /api/audio_studio/voice_model/{id}/download` | Convert Voice | **Task 5.4 LIVE** (the `.pth`; `/index/download` for the index) |
+| `POST /api/audio_studio/convert` | Convert Voice | **Task 5.4 LIVE** (RVC speech/singing conversion, Speech/Singing toggle) |
+| `POST /api/audio_studio/convert/train` | Convert Voice | **Task 5.4 LIVE** (RVC train-a-voice, exclusive-GPU job) |
+| `GET  /api/audio_studio/convert/train/status` | Convert Voice | **Task 5.4 LIVE** (re-attach to a long-running run) |
+| `POST /api/audio_studio/convert/train/cancel` | Convert Voice | **Task 5.4 LIVE** (abort the run) |
 | `POST /api/audio_studio/music` | Make Music | Task 5.5 (ACE-Step) |
-| `GET  /api/audio_studio/job/{id}` | every tab | shared async-job poll |
+| `GET  /api/audio_studio/job/{id}` | every tab | shared async-job poll (falls back to the training registry) |
 
-The two still-stub endpoints (Convert Voice, Make Music) validate input and
-start a small background job (`jobs.py`'s `AudioJob`) that renders a short
-placeholder WAV (via `audio_io.write_tone_wav_bytes` -- a valid sine tone,
-stdlib `wave` only) or a simulated epoch/loss training run (Convert Voice's
-train sub-pane) -- **no Model Manager involvement**, so submitting either
-loads no models (the lazy-load rule in `01_PROJECT_DESIGN.md` "When models
-load and unload"). Their request/response shapes already match what Tasks
-5.4-5.5's prompts specify, so the frontend built against them today does
-not need to change shape later, only substance.
+The one still-stub endpoint (Make Music) validates input and starts a small
+background job (`jobs.py`'s `AudioJob`) that renders a short placeholder WAV
+(via `audio_io.write_tone_wav_bytes` -- a valid sine tone, stdlib `wave`
+only) -- **no Model Manager involvement**, so submitting it loads no models
+(the lazy-load rule in `01_PROJECT_DESIGN.md` "When models load and
+unload"). Its request/response shape already matches what Task 5.5's prompt
+specifies, so the frontend built against it today does not need to change
+shape later, only substance.
+
+`voice_convert.py` (Task 5.4) wraps the RVC project offline: (1) CONVERSION
+-- a source clip + a target voice model (`.pth`+`.index`) -> converted audio,
+with the Speech/Singing toggle switching the pitch-extraction profile (RMVPE
+for both; singing uses a tuned higher index rate -- the risk row "singing
+pitch (RMVPE + tuned index)"), served in-process via the Model Manager
+(`voice_conversion`, ~4GB, service policy); (2) the shared voice-model LIBRARY
+(`voice_models/`, bundled + imported + trained, survives session wipes); (3)
+train-a-voice -- a long-running EXCLUSIVE-GPU job (the FluxGym trainer pattern:
+the `voice_train` row acquired exclusively, RVC's preprocess->extract->train
+pipeline run as subprocess step(s) whose stdout streams epoch/loss into the
+job, producing a downloadable `.pth`+`.index`). Behind `component_mode("rvc")`:
+mock conversion writes a keyed placeholder WAV, mock training launches
+`scripts/mock_rvc_train.py` (a real subprocess); real RVC + audio quality are
+Phase-8 ledger rows (`docs/DEFERRED_VERIFICATION.md` DV-194…DV-201). Offline
+install: `docs/RVC_SETUP.md`.
 
 `tts.py` (Task 5.2) is the single voice engine: `synthesize(text, lang,
 voice) -> Path` is the clean internal API Atelier imports in Phase 6.
@@ -61,4 +80,4 @@ convention every other Audio Studio clip travels through); each tab also
 offers a plain file-upload alternative. It is built to be reused again by
 Atelier (Phase 6, `dev_phases/PHASE_6_ATELIER.md`).
 
-Not yet built: `voice_convert.py`, `music.py` (Tasks 5.4-5.5).
+Not yet built: `music.py` (Task 5.5).

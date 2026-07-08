@@ -101,6 +101,15 @@
     convertTrain(payload) {
       return postJSON("/api/audio_studio/convert/train", payload);
     },
+    convertTrainStatus() {
+      return requestJSON("/api/audio_studio/convert/train/status");
+    },
+    convertTrainCancel(jobId) {
+      return postJSON("/api/audio_studio/convert/train/cancel", { job_id: jobId || null });
+    },
+    importVoiceModel(payload) {
+      return postJSON("/api/audio_studio/voice_models/import", payload);
+    },
     music(payload) {
       return postJSON("/api/audio_studio/music", payload);
     },
@@ -956,32 +965,48 @@
     });
     audioSources.push(source);
 
+    // The Speech/Singing toggle's tuned index-rate defaults (singing tracks
+    // the target voice more closely -- "RMVPE + tuned index"). Reflected in the
+    // slider when the mode changes; the user can still override it.
+    const MODE_INDEX_RATE = { speech: 0.5, singing: 0.75 };
+
     transposeInput.addEventListener("input", () => {
       transposeValue.textContent = transposeInput.value;
     });
     indexRateInput.addEventListener("input", () => {
       indexRateValue.textContent = indexRateInput.value;
     });
+    modePills.addEventListener("studio-pill-change", () => {
+      const preset = MODE_INDEX_RATE[modePills.dataset.value];
+      if (preset !== undefined) {
+        indexRateInput.value = String(preset);
+        indexRateValue.textContent = String(preset);
+      }
+    });
 
     function loadVoiceModels() {
-      audioStudioApi
+      return audioStudioApi
         .listVoiceModels()
         .then((result) => {
+          const keep = voiceModelSelect.value;
           voiceModelSelect.innerHTML = "";
           const models = result.voice_models || [];
           if (!models.length) {
             const option = document.createElement("option");
             option.value = "";
-            option.textContent = "No voice models yet";
+            option.textContent = "No voice models yet — import or train one";
             voiceModelSelect.appendChild(option);
             return;
           }
           models.forEach((model) => {
             const option = document.createElement("option");
             option.value = model.id;
-            option.textContent = model.label;
+            option.textContent = model.label + (model.has_index ? "" : " (no index)");
             voiceModelSelect.appendChild(option);
           });
+          if (keep && models.some((m) => m.id === keep)) {
+            voiceModelSelect.value = keep;
+          }
         })
         .catch((err) => console.error("audio_studio: could not load voice models", err));
     }
@@ -1031,18 +1056,135 @@
       }
     });
 
-    // -- Train -------------------------------------------------------------------
+    // -- Import a voice model (.pth + optional .index) ---------------------------
+    const importPth = document.getElementById("convert-import-pth");
+    const importIndex = document.getElementById("convert-import-index");
+    const importName = document.getElementById("convert-import-name");
+    const importSubmit = document.getElementById("convert-import-submit");
+    const importError = document.getElementById("convert-import-error");
+    const importInfo = document.getElementById("convert-import-info");
+    if (importSubmit) {
+      importSubmit.addEventListener("click", async () => {
+        importError.hidden = true;
+        importInfo.hidden = true;
+        const name = (importName.value || "").trim();
+        const pthFile = importPth.files && importPth.files[0];
+        if (!name) {
+          importError.textContent = "Give the imported voice a name.";
+          importError.hidden = false;
+          return;
+        }
+        if (!pthFile) {
+          importError.textContent = "Choose a .pth model file.";
+          importError.hidden = false;
+          return;
+        }
+        importSubmit.disabled = true;
+        try {
+          const pth = await new Promise((res) => readFileAsDataUrl(pthFile, (r) => res(r.dataUrl)));
+          let index = null;
+          const indexFile = importIndex.files && importIndex.files[0];
+          if (indexFile) {
+            index = await new Promise((res) => readFileAsDataUrl(indexFile, (r) => res(r.dataUrl)));
+          }
+          const entry = await audioStudioApi.importVoiceModel({ name, pth, index });
+          await loadVoiceModels();
+          voiceModelSelect.value = entry.id;
+          importInfo.textContent = `Imported “${entry.label}”.`;
+          importInfo.hidden = false;
+          importName.value = "";
+          importPth.value = "";
+          importIndex.value = "";
+        } catch (err) {
+          importError.textContent = err.message;
+          importError.hidden = false;
+        } finally {
+          importSubmit.disabled = false;
+        }
+      });
+    }
+
+    // -- Train a voice (long-running exclusive-GPU job) --------------------------
     const trainForm = document.getElementById("convert-train-form");
     const trainSubmit = document.getElementById("convert-train-submit");
+    const trainCancel = document.getElementById("convert-train-cancel");
     const trainError = document.getElementById("convert-train-error");
     const trainSummary = document.getElementById("convert-train-summary");
     const trainNameInput = document.getElementById("convert-train-name");
+    const trainMode = document.getElementById("convert-mode-pills");
+    const downloadsBox = document.getElementById("convert-train-downloads");
+    const downloadPth = document.getElementById("convert-train-download-pth");
+    const downloadIndex = document.getElementById("convert-train-download-index");
     const dataset = wireAudioMultiDropzone("convert-train");
+    let activeTrainingJobId = null;
+
+    function showDownloads(meta) {
+      if (!downloadsBox) {
+        return;
+      }
+      const hasPth = Boolean(meta && meta.download_url);
+      const hasIndex = Boolean(meta && meta.index_download_url);
+      if (hasPth) {
+        downloadPth.href = meta.download_url;
+        downloadPth.hidden = false;
+      }
+      if (hasIndex) {
+        downloadIndex.href = meta.index_download_url;
+        downloadIndex.hidden = false;
+      }
+      downloadsBox.hidden = !(hasPth || hasIndex);
+    }
+
+    function attachTrainingJob(jobId, { resumed } = {}) {
+      activeTrainingJobId = jobId;
+      trainSubmit.disabled = true;
+      trainCancel.hidden = false;
+      trainError.hidden = true;
+      if (resumed) {
+        trainSummary.hidden = false;
+        trainSummary.textContent = "Re-attached to a training run in progress…";
+      }
+      pollJob(
+        "convert-train",
+        jobId,
+        {
+          progressId: "convert-train-progress",
+          phaseId: "convert-train-phase",
+          fillId: "convert-train-progress-fill",
+        },
+        (finished) => {
+          activeTrainingJobId = null;
+          trainSubmit.disabled = false;
+          trainCancel.hidden = true;
+          trainSummary.hidden = false;
+          trainSummary.textContent = finished.phase;
+          showDownloads(finished.meta || {});
+          loadVoiceModels(); // the new voice model shows up in the Convert picker
+        },
+        (message) => {
+          activeTrainingJobId = null;
+          trainSubmit.disabled = false;
+          trainCancel.hidden = true;
+          if (message === "cancelled") {
+            trainSummary.hidden = false;
+            trainSummary.textContent = "Training cancelled.";
+          } else {
+            trainError.textContent = message;
+            trainError.hidden = false;
+          }
+        }
+      );
+    }
 
     trainForm.addEventListener("submit", async (event) => {
       event.preventDefault();
       trainError.hidden = true;
       trainSummary.hidden = true;
+      if (downloadsBox) {
+        downloadsBox.hidden = true;
+        downloadPth.hidden = true;
+        downloadIndex.hidden = true;
+      }
       const name = trainNameInput.value.trim();
       const files = dataset ? dataset.getFiles() : [];
       if (!name) {
@@ -1057,30 +1199,49 @@
       }
       trainSubmit.disabled = true;
       try {
-        const job = await audioStudioApi.convertTrain({ name: name, dataset: files });
-        pollJob(
-          "convert-train",
-          job.id,
-          {
-            progressId: "convert-train-progress",
-            phaseId: "convert-train-phase",
-            fillId: "convert-train-progress-fill",
-          },
-          (finished) => {
-            trainSummary.hidden = false;
-            trainSummary.textContent = `${finished.meta.name || name} — ${finished.phase}`;
-            trainSubmit.disabled = false;
-          },
-          (message) => {
-            trainError.textContent = message;
-            trainError.hidden = false;
-            trainSubmit.disabled = false;
-          }
-        );
+        const job = await audioStudioApi.convertTrain({
+          name: name,
+          dataset: files,
+          mode: trainMode ? trainMode.dataset.value : "speech",
+        });
+        attachTrainingJob(job.id);
       } catch (err) {
         trainError.textContent = err.message;
         trainError.hidden = false;
         trainSubmit.disabled = false;
+      }
+    });
+
+    trainCancel.addEventListener("click", async () => {
+      trainCancel.disabled = true;
+      try {
+        await audioStudioApi.convertTrainCancel(activeTrainingJobId);
+      } catch (err) {
+        trainError.textContent = err.message;
+        trainError.hidden = false;
+      } finally {
+        trainCancel.disabled = false;
+      }
+    });
+
+    // Re-attach to a long-running run after a reload / navigating back (the run
+    // lives outside the session, so leaving the page never stops it).
+    function reattachRunningTraining() {
+      audioStudioApi
+        .convertTrainStatus()
+        .then((status) => {
+          if (status.active && status.job && status.job.id !== activeTrainingJobId) {
+            attachTrainingJob(status.job.id, { resumed: true });
+          }
+        })
+        .catch(() => {
+          /* no run in progress / endpoint unavailable -- nothing to re-attach */
+        });
+    }
+    reattachRunningTraining();
+    document.addEventListener("studio-tab-change", (event) => {
+      if (event.detail.tab === "convert" && !activeTrainingJobId) {
+        reattachRunningTraining();
       }
     });
   }

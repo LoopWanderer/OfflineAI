@@ -127,9 +127,14 @@ def test_model_table_has_one_entry_per_job_in_the_rule_table():
         # it can be acquired EXCLUSIVELY (the whole GPU for hours) and aborted
         # via its registered unloader (Release VRAM).
         "lora_train",
+        # RVC train-a-voice (Task 5.4, §5.4): the RVC trainer subprocess gets
+        # its own row (SEPARATE from the ~4GB `voice_conversion` inference row)
+        # so it too can be acquired EXCLUSIVELY and aborted via Release VRAM --
+        # the same pattern as `lora_train`.
+        "voice_train",
     }
     assert set(config.MODEL_TABLE.keys()) == expected_keys
-    assert len(config.MODEL_TABLE) == 26
+    assert len(config.MODEL_TABLE) == 27
 
 
 def test_visual_pack_specs_are_optional_and_flagged_off_by_default():

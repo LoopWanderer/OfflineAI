@@ -39,6 +39,7 @@ from fastapi.testclient import TestClient
 from backend import config, model_manager, resource_monitor, session
 from backend.main import PRODUCTS, app
 from backend.products.audio_studio import audio_io, jobs, service
+from backend.products.audio_studio import voice_convert as vc_engine
 
 client = TestClient(app)
 
@@ -63,16 +64,52 @@ def _decode_wav(data_url: str) -> wave.Wave_read:
 @pytest.fixture()
 def studio_env(monkeypatch, tmp_path):
     """Fresh Model Manager / session / no-GPU VRAM fallback for every test,
-    cleaned up after (mirrors tests/test_image_studio.py's studio_env)."""
+    cleaned up after (mirrors tests/test_image_studio.py's studio_env). The
+    RVC voice-model library + training-runs dirs are isolated to `tmp_path`
+    (they survive session wipes by design, so an un-isolated store would leak
+    between tests) and the cached converter + training registry are reset."""
     monkeypatch.setattr(resource_monitor, "_query_gpu_vram_via_pynvml", lambda: None)
+    monkeypatch.setattr(config, "AUDIO_STUDIO_VOICE_MODELS_DIR", tmp_path / "voice_models")
+    monkeypatch.setattr(config, "AUDIO_STUDIO_TRAIN_RUNS_DIR", tmp_path / "runs")
     store = session.get_store()
     monkeypatch.setattr(store, "tmp_root", tmp_path / "session_tmp")
     manager = model_manager.get_manager()
     manager.release_all()
     store.wipe_all()
+    vc_engine.reset_converter()
+    with vc_engine._runs_lock:
+        vc_engine._runs.clear()
     yield
+    vc_engine.cancel_training(reason="test teardown")
     manager.release_all()
     store.wipe_all()
+    vc_engine.reset_converter()
+    with vc_engine._runs_lock:
+        vc_engine._runs.clear()
+
+
+def _pth_data_url() -> str:
+    """A minimal but structurally valid torch `.pth` (a ZIP archive) as a
+    base64 data URL -- what the voice-model import endpoint validates + stores.
+    Mirrors what scripts/mock_rvc_train.py writes."""
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        zf.writestr("model/data.pkl", b"\x80\x04}\x94.")  # a tiny pickle stream
+        zf.writestr("model/version", "3\n")
+    return "data:application/octet-stream;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def _seed_voice_model(name: str = "Target Voice", mode: str = "speech") -> str:
+    """Import a placeholder voice model into the (isolated) library and return
+    its id -- so a convert test has a target voice to pick."""
+    response = client.post(
+        "/api/audio_studio/voice_models/import",
+        json={"name": name, "pth": _pth_data_url(), "mode": mode},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["id"]
 
 
 def _poll_to_terminal(job_id: str, timeout: float = 5.0) -> dict:
@@ -406,31 +443,64 @@ def test_transcribe_accepts_a_video_upload(studio_env):
 
 
 def test_convert_speech_round_trips(studio_env):
+    """Real RVC (mock backend): the engine loads on submit and the result is a
+    real (mock) conversion to the picked target voice."""
+    model_id = _seed_voice_model("Alice", mode="speech")
     response = client.post(
         "/api/audio_studio/convert",
-        json={"mode": "speech", "audio": _wav_data_url(), "transpose": 3},
+        json={"mode": "speech", "audio": _wav_data_url(), "voice_model_id": model_id, "transpose": 3},
     )
     job = _poll_to_terminal(response.json()["id"])
-    assert job["status"] == "complete"
+    assert job["status"] == "complete", job["error"]
     assert job["mode"] == "convert"
     assert job["meta"]["sub_mode"] == "speech"
     assert job["meta"]["transpose"] == 3
+    assert job["meta"]["f0_method"] == "rmvpe"
+    assert job["meta"]["voice_model_id"] == model_id
+    assert job["meta"]["backend"] == "mock"
     assert job["audio"]["mime"] == "audio/wav"
+    # The RVC conversion engine unloads when the product is left (exit-wipe).
+    client.post("/api/session/wipe", json={"product_id": "audio_studio"})
     _assert_nothing_loaded()
 
 
-def test_convert_singing_round_trips(studio_env):
-    response = client.post(
-        "/api/audio_studio/convert", json={"mode": "singing", "audio": _wav_data_url()}
+def test_convert_singing_uses_a_tuned_higher_index_rate(studio_env):
+    """The Speech/Singing toggle switches the pitch-extraction profile: singing
+    uses RMVPE with a tuned, HIGHER index rate than speech (the risk row)."""
+    model_id = _seed_voice_model("Singer", mode="singing")
+    singing = _poll_to_terminal(
+        client.post(
+            "/api/audio_studio/convert",
+            json={"mode": "singing", "audio": _wav_data_url(), "voice_model_id": model_id},
+        ).json()["id"]
     )
-    job = _poll_to_terminal(response.json()["id"])
-    assert job["meta"]["sub_mode"] == "singing"
+    speech = _poll_to_terminal(
+        client.post(
+            "/api/audio_studio/convert",
+            json={"mode": "speech", "audio": _wav_data_url(), "voice_model_id": model_id},
+        ).json()["id"]
+    )
+    assert singing["meta"]["sub_mode"] == "singing"
+    assert singing["meta"]["f0_method"] == "rmvpe"
+    assert singing["meta"]["index_rate"] > speech["meta"]["index_rate"]
+
+
+def test_convert_requires_a_target_voice_model(studio_env):
+    """An empty library -> a clean 422 (import or train a voice first), not a
+    broken conversion."""
+    response = client.post(
+        "/api/audio_studio/convert", json={"mode": "speech", "audio": _wav_data_url()}
+    )
+    assert response.status_code == 422
+    assert "import" in response.json()["detail"].lower() or "train" in response.json()["detail"].lower()
 
 
 def test_convert_clamps_transpose_and_index_rate(studio_env):
+    model_id = _seed_voice_model()
     response = client.post(
         "/api/audio_studio/convert",
-        json={"mode": "speech", "audio": _wav_data_url(), "transpose": 999, "index_rate": 42},
+        json={"mode": "speech", "audio": _wav_data_url(), "voice_model_id": model_id,
+              "transpose": 999, "index_rate": 42},
     )
     job = _poll_to_terminal(response.json()["id"])
     assert job["meta"]["transpose"] == config.AUDIO_STUDIO_CONVERT_MAX_TRANSPOSE
@@ -438,6 +508,7 @@ def test_convert_clamps_transpose_and_index_rate(studio_env):
 
 
 def test_convert_rejects_malformed_audio(studio_env):
+    _seed_voice_model()
     response = client.post(
         "/api/audio_studio/convert", json={"mode": "speech", "audio": "garbage"}
     )
@@ -455,18 +526,30 @@ def test_voice_models_starts_empty(studio_env):
 # ---------------------------------------------------------------------------
 
 
-def test_convert_train_round_trips_with_a_loss_summary(studio_env):
+def test_convert_train_round_trips_and_produces_a_downloadable_model(studio_env):
+    """Real RVC training (mock subprocess): the run completes, publishes a
+    downloadable `.pth` + `.index` to the library, and releases the exclusive
+    GPU lock -- the Task-5.4 "a training run completes and its model converts"
+    Done-when (the convert half is exercised in test_voice_convert.py)."""
     dataset = [_wav_data_url(0.2), _wav_data_url(0.2), _wav_data_url(0.2)]
     response = client.post(
-        "/api/audio_studio/convert/train", json={"name": "My Model", "dataset": dataset}
+        "/api/audio_studio/convert/train", json={"name": "My Model", "dataset": dataset, "mode": "singing"}
     )
     assert response.status_code == 200
-    job = _poll_to_terminal(response.json()["id"])
-    assert job["status"] == "complete"
+    job = _poll_to_terminal(response.json()["id"], timeout=20)
+    assert job["status"] == "complete", job["error"]
     assert job["audio"] is None
-    assert job["meta"]["epoch"] == config.AUDIO_STUDIO_STUB_TRAIN_EPOCHS
-    assert "loss" in job["meta"]
+    assert job["meta"]["epochs"] == config.AUDIO_STUDIO_TRAIN_PRESET["total_epochs"]
+    assert job["meta"]["voice_model_id"]
+    assert job["meta"]["has_index"] is True
     assert "Training complete" in job["phase"]
+    # The trained model is downloadable and listed in the library.
+    model_id = job["meta"]["voice_model_id"]
+    listing = client.get("/api/audio_studio/voice_models").json()["voice_models"]
+    assert any(m["id"] == model_id and m["source"] == "trained" for m in listing)
+    dl = client.get(f"/api/audio_studio/voice_model/{model_id}/download")
+    assert dl.status_code == 200 and len(dl.content) > 0
+    # The exclusive GPU lock is gone after the run.
     _assert_nothing_loaded()
 
 
@@ -598,20 +681,18 @@ def test_session_wipe_drops_a_completed_job_and_the_voice_library(studio_env):
 
 
 # ---------------------------------------------------------------------------
-# Sweep: the STILL-STUB tab endpoints leave the Model Manager / VRAM meter
-# untouched (Text->Speech (5.2) and Transcribe (5.3) now load real engines --
-# see test_tts_round_trips... / test_transcribe_round_trips... -- but Convert
-# / Make Music stay stubs until Task 5.4/5.5, and Clone Voice is a save
-# action that loads no model).
+# Sweep: the endpoints that still load NO model leave the Model Manager / VRAM
+# meter untouched. Text->Speech (5.2), Transcribe (5.3), and Convert Voice
+# (5.4) now load real engines -- see their own tests. What stays at baseline:
+# Clone Voice (a save action) and Make Music (a Task-5.5 stub). The
+# lazy-load rule: opening a tab / a save action loads nothing.
 # ---------------------------------------------------------------------------
 
 
-def test_stub_tab_endpoints_leave_vram_and_model_manager_at_baseline(studio_env):
+def test_no_model_endpoints_leave_vram_and_model_manager_at_baseline(studio_env):
     clip = _wav_data_url()
     calls = [
         ("/api/audio_studio/clone", {"name": "sweep-voice", "audio": clip}),
-        ("/api/audio_studio/convert", {"mode": "speech", "audio": clip}),
-        ("/api/audio_studio/convert/train", {"name": "sweep-model", "dataset": [clip]}),
         ("/api/audio_studio/music", {"prompt": "a tune"}),
     ]
     for path, payload in calls:

@@ -2128,6 +2128,41 @@ a {
   display: none;
 }
 
+/* Convert Voice (Task 5.4) -- the voice-model import disclosure + the trained
+   model's download links. */
+.studio-import {
+  margin-top: 10px;
+  font-size: 0.82rem;
+}
+
+.studio-import > summary {
+  cursor: pointer;
+  color: var(--accent);
+  padding: 4px 0;
+}
+
+.studio-import[open] {
+  padding: 8px 12px;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.studio-train-downloads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.studio-train-downloads[hidden] {
+  display: none;
+}
+
+.studio-train-downloads a[hidden] {
+  display: none;
+}
+
 /* Custom Subject trainer (Task 2.7) -- caption review table, the "hours --
    run it overnight" notice, live epoch/step/loss stats, the loss curve, and
    the cancel/download actions. */
