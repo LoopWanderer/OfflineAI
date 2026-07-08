@@ -549,7 +549,7 @@ def test_dev_chat_page_wires_the_pagehide_wipe():
 
 @pytest.mark.parametrize(
     "product_id",
-    ["text_hub", "image_studio", "audio_studio", "video_studio", "atelier",
+    ["text_hub", "image_studio", "audio_studio", "video_studio",
      "knowledge_base"],
 )
 def test_every_product_page_wires_the_pagehide_wipe(product_id):
@@ -557,3 +557,16 @@ def test_every_product_page_wires_the_pagehide_wipe(product_id):
     assert page.status_code == 200
     assert "/js/session_wipe.js" in page.text
     assert f'wipeOnExit("{product_id}")' in page.text
+
+
+def test_atelier_page_wires_a_dynamic_pagehide_wipe():
+    # Task 6.1: Atelier hosts SIX sub-module product-scopes on one page, so
+    # it cannot name a single fixed product id like every other page above
+    # -- it passes wipeOnExit a function that reads whichever sub-module is
+    # active at exit time (see tests/test_atelier.py for the full picker/
+    # switch-hook coverage).
+    page = client.get("/pages/atelier.html")
+    assert page.status_code == 200
+    assert "/js/session_wipe.js" in page.text
+    assert "/js/atelier.js" in page.text
+    assert "OfflineAI.wipeOnExit(() => OfflineAI.atelierActiveModule())" in page.text

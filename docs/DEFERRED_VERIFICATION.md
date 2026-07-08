@@ -2048,3 +2048,85 @@ DV-128 the Image-Studio → Text-Hub switch re-confirmed with BOTH real Flux
 (ComfyUI) and real llama.cpp genuinely resident. Training's own gate
 (DV-103…DV-110) is walked separately, per the task's own instruction, not as
 part of this script.
+
+## Task 6.1 — Atelier shell + sub-module picker
+
+No hardware-, model-, or GPU-dependent checks in this task -- same as
+Task 1.1. `backend/products/atelier/service.py` never calls
+`model_manager.acquire()`: it is a plain `APIRouter` with the picker's
+pure-data `GET /modules`, the introspection-only `GET /{module}/status`,
+and the switch hook `POST /switch`, which only calls
+`ModelManager.unload_product()` / `SessionStore.wipe()` / a bare
+`IdlePolicy.touch()` -- all three already real, non-mocked code paths in
+the sandbox (their own modules' docstrings explain why: acquisition
+ordering/locking/bookkeeping, the ephemeral session store, and the
+idle-window clock are pure Python with no engine underneath). There is no
+new `MODEL_TABLE` row, no new engine touchpoint, and nothing for Phase 8
+to flip from mock to real. Everything in this task's "Done when" --
+the picker and empty views render, switching modules fires the unload
+hook (log line), VRAM stays flat -- runs and is verified directly in the
+sandbox. No rows added.
+
+`pytest tests/test_atelier.py` (19 tests) covers: `GET /api/atelier/modules`
+lists exactly the six expected sub-modules with non-empty name/description/
+icon and loads nothing; `product_id_for()` scopes each sub-module to its
+own `atelier_<module>` id, distinct from the umbrella `"atelier"` dashboard
+tile; `GET /api/atelier/{module}/status` 404s on an unknown module, reports
+`active=False`/`loaded_models=[]`/`estimated_vram_gb=0.0` for all six with
+nothing resident, and -- after directly acquiring `vlm` under one
+sub-module's product-scope (simulating what a Task 6.2+ submit will do) --
+shows residency for ONLY that sub-module, never leaking into a sibling's
+status; `POST /api/atelier/switch` 404s on an unknown `to_module`/
+`from_module`, is a no-op when switching to the same module, and -- the
+headline case -- fires `ModelManager.unload_product()` (captured via
+`caplog` against the real `offline_ai.model_manager` logger) BOTH when
+something was actually resident (real unload, session wiped, `unloaded`/
+`wiped_turns`/`wiped_results` all reflect it, the Model Manager back to
+`active_product=None`) and when nothing was (the "nothing to unload" line
+still fires, proving the hook is observable before any sub-module has real
+models to free); returning to the bare picker (`to_module=null`) fires the
+same hooks for whatever was open. `tests/test_session.py` gained a
+dedicated `test_atelier_page_wires_a_dynamic_pagehide_wipe` replacing
+Atelier's entry in the generic fixed-string `wipeOnExit("<product_id>")`
+parametrized check (Atelier hosts six product-scopes on one page, so its
+page-exit wipe target is `OfflineAI.wipeOnExit(() =>
+OfflineAI.atelierActiveModule())`, a function read at exit time -- the
+`frontend/js/session_wipe.js` enhancement backing it is covered by the
+existing `test_session_wipe_js_is_served_locally_no_cdn`, still green
+against the extended file). Full suite green (see the commit's evidence).
+
+Runnable mock-mode demo -- `python scripts/demo_atelier.py` drives the
+exact `/api/atelier/*` calls `frontend/js/atelier.js` makes, with
+`logging.basicConfig(level=logging.INFO, ...)` turned on (mirroring
+`scripts/demo_model_manager.py`) so the unload hook's log line is visible
+in the console exactly as a Phase-8 operator watching the real server
+would see it: lists the six cards; opens Language Teacher from the bare
+picker (status shows nothing loaded, VRAM meter `0.0 / 16.0 GB`);
+simulates a future Task 6.2 submit by directly acquiring `vlm` under
+`atelier_language_teacher`; switches to Wedding -- the console shows
+`unload_product: unloading 'atelier_language_teacher' (vlm)` followed by
+the session-wipe log line, `unloaded: true` in the response, and both
+sub-modules' status back to nothing-loaded; switches again with nothing
+resident -- the console shows the same hook logging
+`unload_product('atelier_wedding'): nothing to unload`; returns to the
+bare picker (hooks fire once more); and confirms `GET /api/models/status`
++ the VRAM meter are back to the exact baseline throughout.
+
+Beyond pytest, this task's "Done when" is fundamentally a UI claim (the
+picker and six views render and switch, the meter stays flat) that a
+`TestClient` cannot fully exercise -- following the same precedent as
+Task 1.1, a headless-Chromium (Playwright) run against a live `uvicorn
+backend.main:app` additionally confirmed on the **real, rendered page**:
+the six cards render with no view visible on load (the bare-picker state);
+the VRAM meter reads exactly `0.0 / 16.0 GB`; clicking Language Teacher
+shows only its view (the other five hidden) with its status line reading
+"Loaded models: none -- nothing loads until this sub-module's own submit
+button is used."; clicking Wedding hides Language Teacher and shows only
+Wedding's view; the "← Back to sub-modules" link returns to the bare
+picker (no view visible); the VRAM meter is still `0.0 / 16.0 GB` after
+all of that clicking; and the browser raised zero uncaught JS errors, zero
+unexpected 404s (favicon aside), and made zero requests to any host other
+than the local server (no CDN, no external assets). This Playwright script
+is a throwaway verification aid (not committed), matching how Task 1.1's
+equivalent run is documented as evidence rather than shipped as a
+repository or CI artifact.
