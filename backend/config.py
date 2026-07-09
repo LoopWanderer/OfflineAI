@@ -4743,6 +4743,301 @@ STORYFORGE_VIDEO_NEGATIVE_PROMPT: str = os.environ.get(
 
 
 # ---------------------------------------------------------------------------
+# 15n. Atelier -> Wedding (Task 6.5)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §7.2 item 2: the full-lifecycle wedding helper that
+# **orchestrates existing engines (no new heavy models)**. Every heavy call goes
+# through an ALREADY-BUILT product service / shared engine API -- the VLM
+# (planning), the shared Flux T2I recipe (invitations), Image Studio's
+# restore/retouch/background recipes (photo tools), ACE-Step `music.generate()`
+# (songs) -- so Wedding adds NO new MODEL_TABLE row of its own. The ONE permitted
+# new integration is MuseTalk lip-sync (the optional talking-photo keepsake),
+# which reuses the existing `lip_sync` MODEL_TABLE row (§7.3) and is
+# capability-gated + load-swapped exactly like the optional Higgs/Wan packs.
+WEDDING_MODULE_ID: str = "wedding"
+WEDDING_PRODUCT_ID: str = "atelier_wedding"
+
+# The master-table engine keys Wedding drives, across its five lifecycle tabs.
+# All share the ONE product id above so -- exactly like the other Atelier
+# sub-modules -- the Model Manager's one-PRODUCT rule never sees a within-Wedding
+# engine change as a swap; every feature module unloads a resident SIBLING first
+# (`_acquire` helpers) so no two ever co-reside beyond the 16GB budget (§7.1).
+WEDDING_VLM_KEY: str = "vlm"                                  # planner (llama-server)
+WEDDING_IMAGE_KEY: str = IMAGE_STUDIO_GEN_PRIMARY_KEY         # Flux.1-dev fp8 (invitations)
+WEDDING_PHOTO_INPAINT_KEY: str = IMAGE_STUDIO_EDIT_INPAINT_KEY      # FLUX.1-Fill fp8 (retouch/bg-replace)
+WEDDING_PHOTO_UPSCALE_KEY: str = IMAGE_STUDIO_EDIT_UPSCALE_KEY      # Real-ESRGAN (base-independent)
+WEDDING_PHOTO_FACERESTORE_KEY: str = IMAGE_STUDIO_EDIT_FACERESTORE_KEY  # GFPGAN (base-independent)
+WEDDING_PHOTO_REMOVEBG_KEY: str = IMAGE_STUDIO_EDIT_REMOVEBG_KEY    # BiRefNet (base-independent)
+WEDDING_MUSIC_KEY: str = AUDIO_STUDIO_MUSIC_KEY              # ACE-Step (songs)
+WEDDING_TTS_KEY: str = AUDIO_STUDIO_TTS_KEY                  # XTTS-v2 (talking-photo voice line)
+WEDDING_LIPSYNC_KEY: str = "lip_sync"                        # MuseTalk (talking-photo; MODEL_TABLE row)
+# Every base/engine key Wedding may hold resident -- used by the within-product
+# swap helpers so a tab change (Planner VLM -> Invitations Flux -> Photos edit
+# tool -> Music ACE-Step -> Keepsakes MuseTalk) never leaves two engines
+# co-resident.
+WEDDING_ENGINE_KEYS: tuple = (
+    WEDDING_VLM_KEY,
+    WEDDING_IMAGE_KEY,
+    WEDDING_PHOTO_INPAINT_KEY,
+    WEDDING_PHOTO_UPSCALE_KEY,
+    WEDDING_PHOTO_FACERESTORE_KEY,
+    WEDDING_PHOTO_REMOVEBG_KEY,
+    WEDDING_MUSIC_KEY,
+    WEDDING_TTS_KEY,
+    WEDDING_LIPSYNC_KEY,
+)
+
+# ---- Planner (VLM chat + generated checklists/timelines/budget tables) -------
+# The three plan kinds the VLM authors from `presets.py` templates (§7.2 item 2
+# "generated checklists/timelines/budget tables"). Each is schema-validated with
+# the same parse -> validate -> auto-retry loop PPT Maker / Storyforge use.
+WEDDING_PLAN_KINDS: tuple = ("checklist", "timeline", "budget")
+WEDDING_DEFAULT_PLAN_KIND: str = "checklist"
+# How many times to re-prompt the VLM with the validation error when its plan
+# JSON does not satisfy the schema.
+WEDDING_PLAN_MAX_RETRIES: int = int(
+    os.environ.get("OFFLINE_AI_WEDDING_PLAN_MAX_RETRIES", 2)
+)
+# Session-scoped plan library cap (wiped on leaving the sub-module anyway).
+WEDDING_MAX_PLANS: int = int(os.environ.get("OFFLINE_AI_WEDDING_MAX_PLANS", 24))
+# Guest-list CSV bound (§7.2 "guest-list CSV in/out").
+WEDDING_MAX_GUESTS: int = int(os.environ.get("OFFLINE_AI_WEDDING_MAX_GUESTS", 1000))
+# KB grounding of the planner chat + plan authoring (§7.2 "grounded on the KB so
+# users can add vendor PDFs/quotes"). Reuses Text Hub's `kb_client.ground()`;
+# Wedding keeps no index of its own.
+WEDDING_KB_QUERY_K: int = int(os.environ.get("OFFLINE_AI_WEDDING_KB_QUERY_K", 6))
+WEDDING_KB_MIN_SCORE: float = float(
+    os.environ.get("OFFLINE_AI_WEDDING_KB_MIN_SCORE", 0.30)
+)
+WEDDING_KB_BUDGET_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_WEDDING_KB_BUDGET_TOKENS", 1200)
+)
+# The planner chat's system persona (grounds the VLM in the wedding-helper role).
+WEDDING_PLANNER_SYSTEM_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_WEDDING_PLANNER_SYSTEM_PROMPT",
+    "You are a warm, practical wedding planner. You help the couple plan their "
+    "day: checklists, timelines, budgets, vendors, and etiquette. Give concrete, "
+    "actionable, region-neutral advice; when the couple has shared vendor quotes "
+    "or documents, ground your answers on them.",
+)
+
+# ---- Invitations (Flux T2I + Pillow text overlay) ---------------------------
+# A few preset styles (§7.2 item 2 "a few preset styles"). Each drives the SHARED
+# Flux T2I recipe (`image_studio/workflows/generate_t2i.json`, reused like PPT
+# Maker's slide images) to render a TEXT-FREE decorative background, over which
+# `invitations.py` lays the couple's wording with Pillow + bundled fonts. The
+# `overlay` palette is the text/panel colour the overlay uses on that background.
+WEDDING_INVITE_STYLES: dict = {
+    "classic": {
+        "name": "Classic elegant",
+        "prompt": (
+            "an elegant classic wedding invitation background, cream and ivory "
+            "paper, delicate gold filigree border, soft symmetrical floral "
+            "flourishes in the corners, refined and timeless, lots of empty "
+            "centre space, no text"
+        ),
+        "overlay": {"text": "#6b4f2a", "accent": "#b08d4c", "panel": "#fffdf7"},
+    },
+    "floral": {
+        "name": "Botanical floral",
+        "prompt": (
+            "a romantic watercolour floral wedding invitation background, soft "
+            "blush and sage greenery, loose peonies and eucalyptus around the "
+            "edges, airy and light, generous empty centre, no text"
+        ),
+        "overlay": {"text": "#4a5d43", "accent": "#c98b93", "panel": "#fbf7f4"},
+    },
+    "modern": {
+        "name": "Modern minimal",
+        "prompt": (
+            "a modern minimalist wedding invitation background, clean off-white "
+            "paper, a single thin geometric arch line-frame, muted terracotta "
+            "and charcoal accents, lots of negative space, no text"
+        ),
+        "overlay": {"text": "#2f2f33", "accent": "#c06a4d", "panel": "#f6f4f1"},
+    },
+    "rustic": {
+        "name": "Rustic kraft",
+        "prompt": (
+            "a rustic wedding invitation background, warm kraft-paper texture, "
+            "pressed wildflowers and simple greenery sprigs in the corners, "
+            "hand-crafted and cosy, open centre area, no text"
+        ),
+        "overlay": {"text": "#5a4632", "accent": "#8a7a4f", "panel": "#f3ead9"},
+    },
+}
+WEDDING_DEFAULT_INVITE_STYLE: str = "classic"
+# Portrait invitation card (a 5x7-ish ratio). Well under the fp8 OOM edge, so no
+# Q5_K_S fallback is needed (same reasoning as PPT Maker slide images).
+WEDDING_INVITE_WIDTH: int = int(os.environ.get("OFFLINE_AI_WEDDING_INVITE_WIDTH", 768))
+WEDDING_INVITE_HEIGHT: int = int(os.environ.get("OFFLINE_AI_WEDDING_INVITE_HEIGHT", 1024))
+WEDDING_INVITE_STEPS: int = int(os.environ.get("OFFLINE_AI_WEDDING_INVITE_STEPS", 22))
+WEDDING_INVITE_GUIDANCE: float = float(
+    os.environ.get("OFFLINE_AI_WEDDING_INVITE_GUIDANCE", 3.5)
+)
+WEDDING_INVITE_NEGATIVE_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_WEDDING_INVITE_NEGATIVE_PROMPT",
+    "text, words, letters, typography, caption, watermark, signature, low "
+    "quality, blurry, cluttered centre",
+)
+# Session-scoped invitation library cap.
+WEDDING_MAX_INVITES: int = int(os.environ.get("OFFLINE_AI_WEDDING_MAX_INVITES", 24))
+# Bundled fonts (§7.2 "text overlay via Pillow (bundled fonts)"). The overlay
+# tries these TTFs (shipped under wedding/fonts/ on the production machine), and
+# falls back to Pillow's built-in default font when none is present -- so the
+# overlay ALWAYS renders in the sandbox (real branded fonts are a Phase-8
+# reconciliation item, DV-236). Filenames are blind-authored open-licence picks.
+WEDDING_INVITE_TITLE_FONT: str = os.environ.get(
+    "OFFLINE_AI_WEDDING_INVITE_TITLE_FONT", "GreatVibes-Regular.ttf"
+)
+WEDDING_INVITE_BODY_FONT: str = os.environ.get(
+    "OFFLINE_AI_WEDDING_INVITE_BODY_FONT", "EBGaramond-Regular.ttf"
+)
+
+# ---- Photo tools (reuse Image Studio recipes with wedding presets) ----------
+# §7.2 item 2 "Photo tools -- direct reuse of Image Studio's restore/retouch/
+# background recipes, surfaced with wedding presets". Each preset points at an
+# Image Studio recipe (the SAME workflow JSON + MODEL_TABLE key Image Studio's
+# Edit mode uses) with wedding-friendly defaults -- NO new recipe, NO new loader.
+# `recipe` selects the module's dispatch; `base_independent` drives the meter
+# claim (restore/upscale/removebg load no Flux base).
+WEDDING_PHOTO_PRESETS: dict = {
+    "restore": {
+        "name": "Restore an old photo",
+        "description": "Repair and sharpen a faded or damaged wedding photo (GFPGAN face restore + upscale).",
+        "recipe": "restore",
+        "base_independent": True,
+    },
+    "retouch": {
+        "name": "Retouch a portrait",
+        "description": "Gentle blemish/skin retouch of a portrait (GFPGAN face restore).",
+        "recipe": "facerestore",
+        "base_independent": True,
+    },
+    "enhance": {
+        "name": "Enhance & upscale",
+        "description": "Upscale a photo to a larger, print-ready size (Real-ESRGAN 2x/4x).",
+        "recipe": "upscale",
+        "base_independent": True,
+    },
+    "removebg": {
+        "name": "Cut out the couple",
+        "description": "Remove the background to a transparent PNG (BiRefNet).",
+        "recipe": "removebg",
+        "base_independent": True,
+    },
+    "replacebg": {
+        "name": "Replace the background",
+        "description": "Swap the background for a new scene described in words (BiRefNet + FLUX.1-Fill).",
+        "recipe": "replacebg",
+        "base_independent": False,
+    },
+}
+WEDDING_DEFAULT_PHOTO_PRESET: str = "restore"
+# GFPGAN restore strength for the retouch/restore presets (0..1).
+WEDDING_PHOTO_RESTORE_STRENGTH: float = float(
+    os.environ.get("OFFLINE_AI_WEDDING_PHOTO_RESTORE_STRENGTH", 0.7)
+)
+
+# ---- Music (ACE-Step wedding-tuned presets) ---------------------------------
+# §7.2 item 2 "Music -- ACE-Step 'first dance song' / background sets via
+# `music.generate()` with wedding-tuned prompt presets". Each preset is a tuned
+# prompt (+ default duration / instrumental flag) fed to the SHARED ACE-Step
+# `music.generate()` API (Task 5.5) -- Wedding writes no music engine of its own.
+WEDDING_MUSIC_PRESETS: dict = {
+    "first_dance": {
+        "name": "First-dance song",
+        "prompt": (
+            "a tender romantic first-dance wedding ballad, warm acoustic guitar "
+            "and gentle piano, soft strings, heartfelt and intimate, slow tempo"
+        ),
+        "instrumental": True,
+        "duration_s": 60.0,
+    },
+    "ceremony": {
+        "name": "Ceremony processional",
+        "prompt": (
+            "an elegant wedding ceremony processional, graceful solo piano and "
+            "warm strings, hopeful and dignified, gentle build, instrumental"
+        ),
+        "instrumental": True,
+        "duration_s": 45.0,
+    },
+    "cocktail": {
+        "name": "Cocktail-hour set",
+        "prompt": (
+            "a relaxed cocktail-hour background set for a wedding, light jazzy "
+            "acoustic, brushed drums and upright bass, warm and easy, mellow groove"
+        ),
+        "instrumental": True,
+        "duration_s": 60.0,
+    },
+    "party": {
+        "name": "Reception party set",
+        "prompt": (
+            "an upbeat wedding reception dance set, feel-good pop groove, bright "
+            "synths and a driving four-on-the-floor beat, celebratory and joyful"
+        ),
+        "instrumental": True,
+        "duration_s": 60.0,
+    },
+}
+WEDDING_DEFAULT_MUSIC_PRESET: str = "first_dance"
+# The manual test is "one 60s song"; the bounds mirror Audio Studio's Make Music.
+WEDDING_MUSIC_MIN_DURATION_S: float = AUDIO_STUDIO_MUSIC_MIN_DURATION_S
+WEDDING_MUSIC_MAX_DURATION_S: float = AUDIO_STUDIO_MUSIC_MAX_DURATION_S
+WEDDING_MUSIC_DEFAULT_DURATION_S: float = float(
+    os.environ.get("OFFLINE_AI_WEDDING_MUSIC_DEFAULT_DURATION_S", 60.0)
+)
+
+# ---- Talking photo (OPTIONAL pack: MuseTalk lip-sync) -----------------------
+# §7.2 item 2 (5): "Talking photo -- OPTIONAL pack: MuseTalk lip-sync (~6-8GB)
+# animating a portrait to a TTS/recorded voice line, capability-gated on weights
+# presence and load-swapped exclusively". This is the ONE permitted new
+# integration (the only new engine wrapper Wedding adds); it reuses the existing
+# `lip_sync` MODEL_TABLE row and is gated + swapped exactly like Higgs/Wan.
+WEDDING_TALKING_PHOTO_ENABLED: bool = _env_flag(
+    "OFFLINE_AI_WEDDING_TALKING_PHOTO_ENABLED", True
+)
+WEDDING_MUSETALK_MODEL_ID: str = MODEL_TABLE["lip_sync"].model_id  # TMElyralab/MuseTalk
+# Weights-present probe (the real-mode half of the capability gate; mirrors
+# `tts._higgs_weights_present`). The pack lands under the HF hub cache.
+WEDDING_MUSETALK_WEIGHTS_DIR: Path = HF_HOME_DIR / "hub"
+# Talking-photo clip shape. The voice line's LENGTH sets the real duration; this
+# caps how long a clip the sandbox mock synthesizes so the in-memory placeholder
+# stays manageable.
+WEDDING_TALKING_PHOTO_MAX_SECONDS: float = float(
+    os.environ.get("OFFLINE_AI_WEDDING_TALKING_PHOTO_MAX_SECONDS", 20.0)
+)
+WEDDING_TALKING_PHOTO_FPS: int = int(
+    os.environ.get("OFFLINE_AI_WEDDING_TALKING_PHOTO_FPS", 12)
+)
+# The talking-photo voice line is spoken by XTTS (shared 7 languages) unless the
+# couple records their own clip.
+WEDDING_TALKING_PHOTO_LANGUAGES: dict = dict(AUDIO_STUDIO_LANGUAGES)
+WEDDING_TALKING_PHOTO_DEFAULT_LANGUAGE: str = AUDIO_STUDIO_DEFAULT_LANGUAGE
+
+# ---- Honest-limit / capability notes ----------------------------------------
+WEDDING_TALKING_PHOTO_NOTE: str = (
+    "Talking-photo keepsakes need the optional MuseTalk lip-sync pack (~6-8GB). "
+    "When it isn't installed this keepsake is unavailable; the rest of the "
+    "Wedding tools work without it."
+)
+WEDDING_TALKING_PHOTO_MOCK_NOTE: str = (
+    "Sandbox preview -- a representative animation of the portrait plays here to "
+    "prove the pipeline; the real MuseTalk lip-sync render needs the pack + a GPU."
+)
+WEDDING_PHOTO_NOTE: str = (
+    "Wedding photo tools reuse Image Studio's restore/retouch/background engines "
+    "-- the same models, surfaced with wedding-friendly presets."
+)
+WEDDING_MP3_UNAVAILABLE_NOTE: str = (
+    "MP3 export needs ffmpeg. It isn't available here, so songs download as WAV "
+    "only -- a full-quality, universally-playable file."
+)
+
+
+# ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
 # paths so `python -c "import backend.config"` is a self-contained smoke
 # test. No filesystem writes, no network calls, no other imports.
@@ -4937,6 +5232,16 @@ def _print_summary() -> None:
           f"{STORYFORGE_IP_ADAPTER_WEIGHT}, char-LoRA {STORYFORGE_CHARACTER_LORA_STRENGTH}; "
           f"narrate via XTTS (Higgs auto if enabled), optional Wan2.2 clip "
           f"(enabled={STORYFORGE_VIDEO_ENABLED})")
+    print(f"[backend.config] Atelier Wedding   = product '{WEDDING_PRODUCT_ID}', "
+          f"orchestration-only (engines 1 at a time {list(WEDDING_ENGINE_KEYS)}); "
+          f"plans {list(WEDDING_PLAN_KINDS)} (VLM, KB-grounded, retries "
+          f"{WEDDING_PLAN_MAX_RETRIES}); invitations {list(WEDDING_INVITE_STYLES)} "
+          f"{WEDDING_INVITE_WIDTH}x{WEDDING_INVITE_HEIGHT} via Flux T2I + Pillow "
+          f"overlay; photo presets {list(WEDDING_PHOTO_PRESETS)} reuse Image Studio "
+          f"recipes; music {list(WEDDING_MUSIC_PRESETS)} via ACE-Step "
+          f"(default {WEDDING_MUSIC_DEFAULT_DURATION_S:.0f}s); talking-photo "
+          f"MuseTalk '{WEDDING_LIPSYNC_KEY}' (enabled={WEDDING_TALKING_PHOTO_ENABLED}, "
+          f"capability-gated, load-swapped)")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 

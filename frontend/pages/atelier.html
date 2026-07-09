@@ -209,9 +209,261 @@
         talking-photo keepsake.
       </p>
       <p class="atelier-status" id="atelier-status-wedding">Loaded models: --</p>
-      <div class="stub-note">
-        This sub-module lands in Task 6.5 -- see
-        <code>dev_phases/PHASE_6_ATELIER.md</code>.
+
+      <!-- Lifecycle tabs (§7.2: Plan / Invite / Photos / Music / Keepsakes). -->
+      <div class="wed-tabs" role="tablist" aria-label="Wedding lifecycle">
+        <button type="button" class="wed-tab is-active" data-wtab="plan" role="tab" aria-selected="true">Plan</button>
+        <button type="button" class="wed-tab" data-wtab="invite" role="tab" aria-selected="false">Invite</button>
+        <button type="button" class="wed-tab" data-wtab="photos" role="tab" aria-selected="false">Photos</button>
+        <button type="button" class="wed-tab" data-wtab="music" role="tab" aria-selected="false">Music</button>
+        <button type="button" class="wed-tab" data-wtab="keepsakes" role="tab" aria-selected="false">Keepsakes</button>
+      </div>
+
+      <!-- ================================ PLAN ============================ -->
+      <div class="wed-panel" id="wed-panel-plan" role="tabpanel">
+        <form id="wed-plan-form" class="ppt-form">
+          <h3>Generate a plan</h3>
+          <div class="ppt-form-row">
+            <label>Kind
+              <select id="wed-plan-kind" name="kind"></select>
+            </label>
+            <label>Couple
+              <input type="text" id="wed-plan-couple" name="couple" placeholder="e.g. Alex &amp; Sam" maxlength="120" />
+            </label>
+            <label>Date
+              <input type="text" id="wed-plan-date" name="date" placeholder="e.g. June 6, 2026" maxlength="60" />
+            </label>
+            <label>Guests
+              <input type="number" id="wed-plan-guests" name="guest_count" min="0" max="5000" />
+            </label>
+          </div>
+          <label class="ppt-form-notes">Notes <span class="ppt-hint">(optional — grounded on your Knowledge Base, e.g. vendor quotes)</span>
+            <textarea id="wed-plan-notes" name="notes" rows="2" placeholder="e.g. outdoor ceremony, ~120 guests, modest budget"></textarea>
+          </label>
+          <div class="ppt-form-actions">
+            <button type="submit" class="hub-primary" id="wed-plan-btn">Generate plan</button>
+            <label class="hub-secondary ppt-import-label">
+              Import plan JSON
+              <input type="file" id="wed-plan-import" accept=".json,application/json" hidden />
+            </label>
+          </div>
+        </form>
+        <div class="lt-progress" id="wed-plan-progress" hidden>
+          <div class="meter-bar"><div class="meter-fill" id="wed-plan-fill"></div></div>
+          <span class="lt-phase" id="wed-plan-phase">Authoring…</span>
+        </div>
+        <p class="hub-error" id="wed-plan-error" hidden></p>
+
+        <h3>Your plans</h3>
+        <p class="studio-note" id="wed-plans-empty">
+          No plans yet — generate one above, or import a saved plan. Plans live
+          only for this session; use <strong>Export</strong> to keep one across restarts.
+        </p>
+        <ul class="lt-course-list" id="wed-plan-list"></ul>
+
+        <!-- One open plan (table) -->
+        <div id="wed-plan-view" hidden>
+          <a href="#" class="back-link" id="wed-plan-back">&larr; Back to your plans</a>
+          <h3 id="wed-plan-title">Plan</h3>
+          <p class="hub-view-intro" id="wed-plan-meta"></p>
+          <div id="wed-plan-table"></div>
+          <div class="ppt-form-actions">
+            <button type="button" class="hub-secondary" id="wed-plan-save">Save edits</button>
+            <button type="button" class="hub-secondary" id="wed-plan-export">Export plan JSON</button>
+          </div>
+        </div>
+
+        <!-- Planner chat -->
+        <div class="ppt-render-panel">
+          <h4>&#x1F4AC; Ask the planner</h4>
+          <p class="studio-note">Grounded on your Knowledge Base — add vendor PDFs or quotes there and ask about them.</p>
+          <div id="wed-chat-log" class="wed-chat-log" aria-live="polite"></div>
+          <p class="wed-chat-sources" id="wed-chat-sources" hidden></p>
+          <form id="wed-chat-form" class="lt-form-actions">
+            <input type="text" id="wed-chat-input" placeholder="e.g. What should we do 3 months out?" maxlength="500" />
+            <button type="submit" class="hub-primary" id="wed-chat-send">Send</button>
+          </form>
+        </div>
+
+        <!-- Guest list (CSV in/out) -->
+        <div class="ppt-render-panel">
+          <h4>&#x1F465; Guest list</h4>
+          <div class="ppt-form-actions">
+            <label class="hub-secondary ppt-import-label">
+              Import guest CSV
+              <input type="file" id="wed-guests-import" accept=".csv,text/csv" hidden />
+            </label>
+            <button type="button" class="hub-secondary" id="wed-guests-add">Add guest</button>
+            <button type="button" class="hub-secondary" id="wed-guests-export">Export CSV</button>
+          </div>
+          <p class="studio-note" id="wed-guests-stats">No guests yet — import a CSV or add rows.</p>
+          <p class="hub-error" id="wed-guests-error" hidden></p>
+          <div id="wed-guests-table"></div>
+        </div>
+      </div>
+
+      <!-- =============================== INVITE ========================== -->
+      <div class="wed-panel" id="wed-panel-invite" role="tabpanel" hidden>
+        <form id="wed-invite-form" class="ppt-form">
+          <h3>Design an invitation</h3>
+          <div class="ppt-form-row">
+            <label>Couple's names
+              <input type="text" id="wed-invite-names" name="couple_names" placeholder="Alex &amp; Sam" maxlength="120" required />
+            </label>
+            <label>Style
+              <select id="wed-invite-style" name="style"></select>
+            </label>
+          </div>
+          <div class="ppt-form-row">
+            <label>Date
+              <input type="text" id="wed-invite-date" name="date" placeholder="June 6, 2026" maxlength="60" />
+            </label>
+            <label>Time
+              <input type="text" id="wed-invite-time" name="time" placeholder="4:00 PM" maxlength="40" />
+            </label>
+            <label>Venue
+              <input type="text" id="wed-invite-venue" name="venue" placeholder="The Garden Terrace" maxlength="120" />
+            </label>
+          </div>
+          <div class="ppt-form-row">
+            <label>Headline
+              <input type="text" id="wed-invite-headline" name="headline" value="Together with their families" maxlength="120" />
+            </label>
+            <label>Message
+              <input type="text" id="wed-invite-message" name="message" value="request the pleasure of your company" maxlength="200" />
+            </label>
+            <label>RSVP line
+              <input type="text" id="wed-invite-rsvp" name="rsvp" placeholder="RSVP by May 1" maxlength="120" />
+            </label>
+          </div>
+          <div class="ppt-form-actions">
+            <button type="submit" class="hub-primary" id="wed-invite-btn">Design invitation</button>
+          </div>
+        </form>
+        <div class="lt-progress" id="wed-invite-progress" hidden>
+          <div class="meter-bar"><div class="meter-fill" id="wed-invite-fill"></div></div>
+          <span class="lt-phase" id="wed-invite-phase">Designing…</span>
+        </div>
+        <p class="hub-error" id="wed-invite-error" hidden></p>
+        <div id="wed-invite-result" hidden>
+          <img id="wed-invite-image" class="wed-result-image" alt="Wedding invitation" />
+          <div class="ppt-downloads">
+            <a class="hub-primary" id="wed-invite-download" download>Download invitation</a>
+          </div>
+        </div>
+      </div>
+
+      <!-- =============================== PHOTOS ========================== -->
+      <div class="wed-panel" id="wed-panel-photos" role="tabpanel" hidden>
+        <form id="wed-photo-form" class="ppt-form">
+          <h3>Fix up a photo</h3>
+          <p class="studio-note" id="wed-photo-note"></p>
+          <div class="ppt-form-row">
+            <label>Tool
+              <select id="wed-photo-preset" name="preset"></select>
+            </label>
+            <label>Upscale
+              <select id="wed-photo-scale" name="scale">
+                <option value="2">2×</option>
+                <option value="4">4×</option>
+              </select>
+            </label>
+          </div>
+          <label class="ppt-form-notes" id="wed-photo-prompt-wrap" hidden>New background <span class="ppt-hint">(for “Replace the background”)</span>
+            <input type="text" id="wed-photo-prompt" name="prompt" placeholder="e.g. a sunlit garden at golden hour" maxlength="300" />
+          </label>
+          <label class="ppt-form-focus">Photo
+            <input type="file" id="wed-photo-file" accept="image/*" required />
+          </label>
+          <div class="ppt-form-actions">
+            <button type="submit" class="hub-primary" id="wed-photo-btn">Fix photo</button>
+          </div>
+        </form>
+        <div class="lt-progress" id="wed-photo-progress" hidden>
+          <div class="meter-bar"><div class="meter-fill" id="wed-photo-fill"></div></div>
+          <span class="lt-phase" id="wed-photo-phase">Working…</span>
+        </div>
+        <p class="hub-error" id="wed-photo-error" hidden></p>
+        <div id="wed-photo-result" hidden>
+          <div class="wed-photo-compare">
+            <figure><figcaption>Before</figcaption><img id="wed-photo-before" class="wed-result-image" alt="Before" /></figure>
+            <figure><figcaption>After</figcaption><img id="wed-photo-after" class="wed-result-image" alt="After" /></figure>
+          </div>
+          <div class="ppt-downloads">
+            <a class="hub-primary" id="wed-photo-download" download>Download photo</a>
+          </div>
+        </div>
+      </div>
+
+      <!-- =============================== MUSIC =========================== -->
+      <div class="wed-panel" id="wed-panel-music" role="tabpanel" hidden>
+        <form id="wed-music-form" class="ppt-form">
+          <h3>Compose a song</h3>
+          <div class="ppt-form-row">
+            <label>Preset
+              <select id="wed-music-preset" name="preset"></select>
+            </label>
+            <label>Length (s)
+              <input type="number" id="wed-music-duration" name="duration_s" min="5" max="180" value="60" />
+            </label>
+            <label class="ppt-toggle">
+              <input type="checkbox" id="wed-music-instrumental" checked />
+              Instrumental
+            </label>
+          </div>
+          <label class="ppt-form-notes">Extra direction <span class="ppt-hint">(optional)</span>
+            <input type="text" id="wed-music-prompt" name="prompt" placeholder="e.g. add a soft string swell at the end" maxlength="300" />
+          </label>
+          <div class="ppt-form-actions">
+            <button type="submit" class="hub-primary" id="wed-music-btn">Compose song</button>
+          </div>
+        </form>
+        <div class="lt-progress" id="wed-music-progress" hidden>
+          <div class="meter-bar"><div class="meter-fill" id="wed-music-fill"></div></div>
+          <span class="lt-phase" id="wed-music-phase">Composing…</span>
+        </div>
+        <p class="hub-error" id="wed-music-error" hidden></p>
+        <div id="wed-music-result" hidden>
+          <audio id="wed-music-audio" controls preload="none"></audio>
+          <div class="ppt-downloads">
+            <a class="hub-primary" id="wed-music-download" download>Download .wav</a>
+          </div>
+          <p class="studio-note" id="wed-music-mp3-note"></p>
+        </div>
+      </div>
+
+      <!-- ============================= KEEPSAKES ========================= -->
+      <div class="wed-panel" id="wed-panel-keepsakes" role="tabpanel" hidden>
+        <h3>&#x1F5BC;&#xFE0F; Talking-photo keepsake</h3>
+        <p class="lt-honest-note" id="wed-keepsake-cap"></p>
+        <form id="wed-keepsake-form" class="ppt-form">
+          <label class="ppt-form-focus">Portrait
+            <input type="file" id="wed-keepsake-file" accept="image/*" required />
+          </label>
+          <div class="ppt-form-row">
+            <label>Line to say
+              <input type="text" id="wed-keepsake-text" name="text" placeholder="e.g. We are so happy you are here!" maxlength="300" />
+            </label>
+            <label>Voice language
+              <select id="wed-keepsake-lang" name="language"></select>
+            </label>
+          </div>
+          <div class="ppt-form-actions">
+            <button type="submit" class="hub-primary" id="wed-keepsake-btn">Create keepsake</button>
+          </div>
+        </form>
+        <div class="lt-progress" id="wed-keepsake-progress" hidden>
+          <div class="meter-bar"><div class="meter-fill" id="wed-keepsake-fill"></div></div>
+          <span class="lt-phase" id="wed-keepsake-phase">Animating…</span>
+        </div>
+        <p class="hub-error" id="wed-keepsake-error" hidden></p>
+        <div id="wed-keepsake-result" hidden>
+          <img id="wed-keepsake-clip" class="wed-result-image" alt="Talking-photo keepsake" />
+          <div class="ppt-downloads">
+            <a class="hub-primary" id="wed-keepsake-download" download>Download keepsake</a>
+          </div>
+          <p class="studio-note" id="wed-keepsake-note"></p>
+        </div>
       </div>
     </section>
 
@@ -505,6 +757,7 @@
   <script src="/js/atelier_language_teacher.js"></script>
   <script src="/js/atelier_ppt_maker.js"></script>
   <script src="/js/atelier_storyforge_studio.js"></script>
+  <script src="/js/atelier_wedding.js"></script>
   <script src="/js/session_wipe.js"></script>
   <script>
     // Task 6.1: this page hosts SIX sub-module product-scopes, not one, so

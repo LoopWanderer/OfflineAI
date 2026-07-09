@@ -1,0 +1,860 @@
+/*
+ * atelier_wedding.js -- the Wedding sub-module view (Task 6.5).
+ *
+ * Drives the #view-wedding section of frontend/pages/atelier.html against
+ * backend/products/atelier/wedding/service.py. Five lifecycle tabs (§7.2):
+ *
+ *   Plan       POST /plan (VLM checklist/timeline/budget) + /chat (SSE) + guests CSV
+ *   Invite     POST /invitation (Flux background + Pillow overlay)
+ *   Photos     POST /photo (reused Image Studio restore/retouch/bg recipes)
+ *   Music      POST /music (ACE-Step wedding-tuned presets)
+ *   Keepsakes  POST /keepsake (XTTS voice line -> MuseTalk lip-sync, capability-gated)
+ *
+ * Each Atelier sub-module is its OWN product-scope; switching away wipes this
+ * one's session server-side, so this view resets on the "atelier:switch" event.
+ * Plain JS, no framework, no build step, no CDN.
+ */
+
+(function (global) {
+  "use strict";
+
+  const BASE = "/api/atelier/wedding";
+  const POLL_INTERVAL_MS = 500;
+
+  // ---- fetch helpers -----------------------------------------------------
+  async function requestJSON(path, options) {
+    const response = await fetch(path, options);
+    if (!response.ok) {
+      let detail = response.statusText;
+      try {
+        const body = await response.json();
+        if (typeof body.detail === "string") detail = body.detail;
+        else if (body.detail && body.detail.message) detail = body.detail.message;
+      } catch (err) {
+        /* keep statusText */
+      }
+      throw new Error(detail);
+    }
+    return response.json();
+  }
+  function postJSON(path, body) {
+    return requestJSON(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+  function putJSON(path, body) {
+    return requestJSON(path, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  const api = {
+    config: () => requestJSON(`${BASE}/config`),
+    job: (id) => requestJSON(`${BASE}/job/${encodeURIComponent(id)}`),
+    plans: () => requestJSON(`${BASE}/plans`),
+    plan: (id) => requestJSON(`${BASE}/plan/${encodeURIComponent(id)}`),
+    authorPlan: (body) => postJSON(`${BASE}/plan`, body),
+    updatePlan: (id, plan) => putJSON(`${BASE}/plan/${encodeURIComponent(id)}`, { plan }),
+    deletePlan: (id) => requestJSON(`${BASE}/plan/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    exportPlan: (id) => requestJSON(`${BASE}/plan/${encodeURIComponent(id)}/export`),
+    importPlan: (plan) => postJSON(`${BASE}/plan/import`, { plan }),
+    guests: () => requestJSON(`${BASE}/guests`),
+    putGuests: (guests) => putJSON(`${BASE}/guests`, { guests }),
+    importGuests: (csv) => postJSON(`${BASE}/guests/import`, { csv }),
+    exportGuests: () => requestJSON(`${BASE}/guests/export`),
+    invitation: (body) => postJSON(`${BASE}/invitation`, body),
+    photo: (body) => postJSON(`${BASE}/photo`, body),
+    music: (body) => postJSON(`${BASE}/music`, body),
+    keepsake: (body) => postJSON(`${BASE}/keepsake`, body),
+  };
+
+  // ---- state -------------------------------------------------------------
+  let cfg = null;
+  let guests = [];
+  let initialized = false;
+
+  // ---- DOM helpers -------------------------------------------------------
+  function $(id) {
+    return document.getElementById(id);
+  }
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+  function showError(id, message) {
+    const node = $(id);
+    if (!node) return;
+    node.textContent = message || "";
+    node.hidden = !message;
+  }
+  function fileToDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error("could not read the file"));
+      reader.readAsDataURL(file);
+    });
+  }
+  function triggerDownload(anchor, payload) {
+    anchor.href = payload.data_url;
+    anchor.download = payload.filename;
+    anchor.hidden = false;
+  }
+
+  // ---- job polling -------------------------------------------------------
+  function pollJob(jobId, ids, onDone, onError) {
+    const fillEl = ids.fillId ? $(ids.fillId) : null;
+    const phaseEl = ids.phaseId ? $(ids.phaseId) : null;
+    const progressEl = ids.progressId ? $(ids.progressId) : null;
+    if (progressEl) progressEl.hidden = false;
+    function finish(fn) {
+      if (progressEl) progressEl.hidden = true;
+      fn();
+    }
+    function tick() {
+      api
+        .job(jobId)
+        .then((job) => {
+          if (phaseEl) phaseEl.textContent = job.phase || "Working…";
+          if (fillEl) fillEl.style.width = Math.round((job.progress || 0) * 100) + "%";
+          if (job.status === "complete") finish(() => onDone(job));
+          else if (job.status === "error") finish(() => onError(job.error || "the job failed"));
+          else setTimeout(tick, POLL_INTERVAL_MS);
+        })
+        .catch((err) => finish(() => onError(err.message)));
+    }
+    tick();
+  }
+
+  // =======================================================================
+  // Tabs
+  // =======================================================================
+  function wireTabs() {
+    const tabs = Array.from(document.querySelectorAll(".wed-tab"));
+    tabs.forEach((tab) => {
+      tab.addEventListener("click", () => {
+        const name = tab.dataset.wtab;
+        tabs.forEach((t) => {
+          const on = t === tab;
+          t.classList.toggle("is-active", on);
+          t.setAttribute("aria-selected", String(on));
+        });
+        document.querySelectorAll(".wed-panel").forEach((panel) => {
+          panel.hidden = panel.id !== `wed-panel-${name}`;
+        });
+      });
+    });
+  }
+
+  // =======================================================================
+  // Config -> populate the selects
+  // =======================================================================
+  async function loadConfig() {
+    cfg = await api.config();
+
+    fillSelect($("wed-plan-kind"), cfg.plan_kinds.map((k) => ({ value: k.id, label: k.label })), cfg.default_plan_kind);
+    fillSelect($("wed-invite-style"), cfg.invite_styles.map((s) => ({ value: s.id, label: s.name })), cfg.default_invite_style);
+    fillSelect($("wed-photo-preset"), cfg.photo_presets.map((p) => ({ value: p.id, label: p.name })), cfg.default_photo_preset);
+    fillSelect($("wed-music-preset"), cfg.music_presets.map((m) => ({ value: m.id, label: m.name })), cfg.default_music_preset);
+    fillSelect($("wed-keepsake-lang"), cfg.talking_photo_languages.map((l) => ({ value: l.code, label: l.name })), "en");
+
+    const bounds = cfg.music_bounds || {};
+    const dur = $("wed-music-duration");
+    if (dur) {
+      dur.min = bounds.min_s || 5;
+      dur.max = bounds.max_s || 180;
+      dur.value = bounds.default_s || 60;
+    }
+    if ($("wed-photo-note")) $("wed-photo-note").textContent = cfg.photo_note || "";
+    if ($("wed-music-mp3-note")) $("wed-music-mp3-note").textContent = cfg.mp3_note || "";
+    updatePhotoFields();
+    applyKeepsakeCapability(cfg.talking_photo);
+  }
+
+  function fillSelect(sel, options, selected) {
+    if (!sel) return;
+    sel.innerHTML = "";
+    options.forEach((o) => {
+      const opt = el("option", null, o.label);
+      opt.value = o.value;
+      sel.appendChild(opt);
+    });
+    if (selected != null) sel.value = selected;
+  }
+
+  function applyKeepsakeCapability(cap) {
+    const note = $("wed-keepsake-cap");
+    const btn = $("wed-keepsake-btn");
+    if (note) note.textContent = (cap && cap.reason) || "";
+    if (btn) btn.disabled = !(cap && cap.available);
+  }
+
+  // =======================================================================
+  // PLAN tab
+  // =======================================================================
+  function wirePlan() {
+    $("wed-plan-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      showError("wed-plan-error", "");
+      const body = {
+        kind: $("wed-plan-kind").value,
+        couple: $("wed-plan-couple").value.trim(),
+        date: $("wed-plan-date").value.trim(),
+        notes: $("wed-plan-notes").value.trim(),
+      };
+      const g = parseInt($("wed-plan-guests").value, 10);
+      if (!Number.isNaN(g)) body.guest_count = g;
+      $("wed-plan-btn").disabled = true;
+      api
+        .authorPlan(body)
+        .then((job) =>
+          pollJob(
+            job.id,
+            { progressId: "wed-plan-progress", fillId: "wed-plan-fill", phaseId: "wed-plan-phase" },
+            (done) => {
+              $("wed-plan-btn").disabled = false;
+              refreshPlans().then(() => openPlanById(done.result.plan.id));
+            },
+            (err) => {
+              $("wed-plan-btn").disabled = false;
+              showError("wed-plan-error", err);
+            }
+          )
+        )
+        .catch((err) => {
+          $("wed-plan-btn").disabled = false;
+          showError("wed-plan-error", err.message);
+        });
+    });
+
+    $("wed-plan-import").addEventListener("change", (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      file
+        .text()
+        .then((text) => api.importPlan(JSON.parse(text)))
+        .then(() => refreshPlans())
+        .catch((err) => showError("wed-plan-error", `import failed: ${err.message}`));
+      e.target.value = "";
+    });
+
+    $("wed-plan-back").addEventListener("click", (e) => {
+      e.preventDefault();
+      $("wed-plan-view").hidden = true;
+    });
+  }
+
+  async function refreshPlans() {
+    const { plans } = await api.plans();
+    const list = $("wed-plan-list");
+    list.innerHTML = "";
+    $("wed-plans-empty").hidden = plans.length > 0;
+    plans.forEach((p) => {
+      const li = el("li", "lt-course-card");
+      const title = el("button", "lt-course-open", p.title || p.kind);
+      title.addEventListener("click", () => openPlanById(p.id));
+      const meta = el("span", "lt-course-meta", planCardMeta(p));
+      const del = el("button", "hub-secondary", "Delete");
+      del.addEventListener("click", () => api.deletePlan(p.id).then(() => refreshPlans()));
+      li.append(title, meta, del);
+      list.appendChild(li);
+    });
+  }
+
+  function planCardMeta(p) {
+    const s = p.summary || {};
+    if (p.kind === "budget") return `budget · ${s.item_count || 0} items · est ${money(s.total_estimate)}`;
+    if (p.kind === "checklist") return `checklist · ${s.done || 0}/${s.item_count || 0} done`;
+    return `${p.kind} · ${s.item_count || 0} items`;
+  }
+  function money(n) {
+    if (n == null) return "—";
+    return "$" + Number(n).toLocaleString();
+  }
+
+  async function openPlanById(id) {
+    const plan = await api.plan(id);
+    renderPlan(plan);
+    $("wed-plan-view").hidden = false;
+    $("wed-plan-view").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function renderPlan(plan) {
+    $("wed-plan-title").textContent = plan.title || plan.kind;
+    const s = plan.summary || {};
+    $("wed-plan-meta").textContent =
+      plan.kind === "budget"
+        ? `Estimated total ${money(s.total_estimate)} · actual ${money(s.total_actual)}`
+        : `${s.section_count || 0} sections · ${s.item_count || 0} items`;
+    const host = $("wed-plan-table");
+    host.innerHTML = "";
+    host.dataset.planId = plan.id;
+    host.dataset.kind = plan.kind;
+    plan.sections.forEach((section, si) => {
+      host.appendChild(el("h4", "wed-section-title", section.title));
+      const table = el("table", "wed-table");
+      section.items.forEach((item, ii) => {
+        const tr = el("tr");
+        tr.dataset.section = si;
+        tr.dataset.item = ii;
+        if (plan.kind === "checklist") {
+          tr.appendChild(checkboxCell(item.done, "done"));
+          tr.appendChild(inputCell(item.task, "task"));
+          tr.appendChild(inputCell(item.due || "", "due", "when"));
+        } else if (plan.kind === "timeline") {
+          tr.appendChild(inputCell(item.time, "time", "time"));
+          tr.appendChild(inputCell(item.activity, "activity", "activity"));
+        } else {
+          tr.appendChild(inputCell(item.category, "category", "line item"));
+          tr.appendChild(inputCell(item.estimate, "estimate", "0", "number"));
+          tr.appendChild(inputCell(item.actual != null ? item.actual : "", "actual", "0", "number"));
+          tr.appendChild(inputCell(item.notes || "", "notes", "notes"));
+        }
+        table.appendChild(tr);
+      });
+      host.appendChild(table);
+    });
+  }
+
+  function inputCell(value, field, placeholder, type) {
+    const td = el("td");
+    const input = el("input");
+    input.type = type || "text";
+    input.value = value == null ? "" : value;
+    input.dataset.field = field;
+    if (placeholder) input.placeholder = placeholder;
+    td.appendChild(input);
+    return td;
+  }
+  function checkboxCell(checked, field) {
+    const td = el("td", "wed-check-cell");
+    const cb = el("input");
+    cb.type = "checkbox";
+    cb.checked = !!checked;
+    cb.dataset.field = field;
+    td.appendChild(cb);
+    return td;
+  }
+
+  function collectPlan(plan) {
+    const host = $("wed-plan-table");
+    const kind = host.dataset.kind;
+    const out = JSON.parse(JSON.stringify(plan));
+    host.querySelectorAll("tr").forEach((tr) => {
+      const si = +tr.dataset.section;
+      const ii = +tr.dataset.item;
+      const item = out.sections[si].items[ii];
+      tr.querySelectorAll("input").forEach((inp) => {
+        const f = inp.dataset.field;
+        if (inp.type === "checkbox") item[f] = inp.checked;
+        else if (f === "estimate" || f === "actual") {
+          const n = parseFloat(inp.value);
+          item[f] = Number.isNaN(n) ? (f === "actual" ? 0 : 0) : n;
+        } else item[f] = inp.value;
+      });
+    });
+    return out;
+  }
+
+  function wirePlanActions() {
+    $("wed-plan-save").addEventListener("click", () => {
+      const id = $("wed-plan-table").dataset.planId;
+      if (!id) return;
+      api
+        .plan(id)
+        .then((plan) => api.updatePlan(id, collectPlan(plan)))
+        .then((res) => {
+          renderPlan(res.plan);
+          refreshPlans();
+        })
+        .catch((err) => showError("wed-plan-error", `save failed: ${err.message}`));
+    });
+    $("wed-plan-export").addEventListener("click", () => {
+      const id = $("wed-plan-table").dataset.planId;
+      if (!id) return;
+      api.exportPlan(id).then((p) => {
+        const a = el("a");
+        a.href = p.data_url;
+        a.download = p.filename;
+        a.click();
+      });
+    });
+  }
+
+  // =======================================================================
+  // Planner chat (SSE)
+  // =======================================================================
+  function wireChat() {
+    $("wed-chat-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const input = $("wed-chat-input");
+      const message = input.value.trim();
+      if (!message) return;
+      input.value = "";
+      appendChat("you", message);
+      const bubble = appendChat("planner", "…");
+      $("wed-chat-send").disabled = true;
+      streamChat(message, bubble)
+        .catch((err) => {
+          bubble.textContent = `Error: ${err.message}`;
+        })
+        .finally(() => {
+          $("wed-chat-send").disabled = false;
+        });
+    });
+  }
+
+  function appendChat(who, text) {
+    const log = $("wed-chat-log");
+    const row = el("div", `wed-chat-msg wed-chat-${who}`);
+    row.appendChild(el("span", "wed-chat-who", who === "you" ? "You" : "Planner"));
+    const body = el("span", "wed-chat-body", text);
+    row.appendChild(body);
+    log.appendChild(row);
+    log.scrollTop = log.scrollHeight;
+    return body;
+  }
+
+  async function streamChat(message, bubble) {
+    const resp = await fetch(`${BASE}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message }),
+    });
+    if (!resp.ok || !resp.body) {
+      let detail = resp.statusText;
+      try {
+        detail = (await resp.json()).detail || detail;
+      } catch (e) {
+        /* keep */
+      }
+      throw new Error(detail);
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let acc = "";
+    bubble.textContent = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf("\n\n")) !== -1) {
+        const event = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        const line = event.replace(/^data: ?/, "").trim();
+        if (!line || line === "[DONE]") continue;
+        try {
+          const obj = JSON.parse(line);
+          if (obj.token) {
+            acc += obj.token;
+            bubble.textContent = acc;
+          } else if (obj.error) {
+            bubble.textContent = `Error: ${obj.error}`;
+          } else if (obj.sources) {
+            showSources(obj.sources);
+          }
+        } catch (e) {
+          /* ignore a partial line */
+        }
+      }
+      $("wed-chat-log").scrollTop = $("wed-chat-log").scrollHeight;
+    }
+  }
+
+  function showSources(sources) {
+    const el2 = $("wed-chat-sources");
+    if (!sources || !sources.length) {
+      el2.hidden = true;
+      return;
+    }
+    const names = sources.map((s) => s.name || s.source || s).join(", ");
+    el2.textContent = `Grounded on: ${names}`;
+    el2.hidden = false;
+  }
+
+  // =======================================================================
+  // Guest list
+  // =======================================================================
+  function wireGuests() {
+    $("wed-guests-import").addEventListener("change", (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      file
+        .text()
+        .then((csv) => api.importGuests(csv))
+        .then((res) => setGuests(res))
+        .catch((err) => showError("wed-guests-error", `import failed: ${err.message}`));
+      e.target.value = "";
+    });
+    $("wed-guests-add").addEventListener("click", () => {
+      guests.push({ name: "", email: "", party_size: 1, rsvp: "pending", meal: "", table: "", notes: "" });
+      renderGuests();
+      saveGuests();
+    });
+    $("wed-guests-export").addEventListener("click", () => {
+      api.exportGuests().then((p) => {
+        const a = el("a");
+        a.href = p.data_url;
+        a.download = p.filename;
+        a.click();
+      });
+    });
+  }
+
+  function setGuests(res) {
+    guests = res.guests || [];
+    renderGuestStats(res.stats);
+    renderGuests();
+    showError("wed-guests-error", "");
+  }
+  function renderGuestStats(stats) {
+    stats = stats || { rows: guests.length, heads: 0, rsvp: {} };
+    const r = stats.rsvp || {};
+    $("wed-guests-stats").textContent = guests.length
+      ? `${stats.rows} rows · ${stats.heads} heads · yes ${r.yes || 0} / no ${r.no || 0} / pending ${r.pending || 0}`
+      : "No guests yet — import a CSV or add rows.";
+  }
+  function renderGuests() {
+    const host = $("wed-guests-table");
+    host.innerHTML = "";
+    if (!guests.length) return;
+    const table = el("table", "wed-table wed-guests");
+    const head = el("tr");
+    ["Name", "Email", "Party", "RSVP", "Meal", "Table", ""].forEach((h) => head.appendChild(el("th", null, h)));
+    table.appendChild(head);
+    guests.forEach((guest, gi) => {
+      const tr = el("tr");
+      tr.appendChild(guestInput(gi, "name", guest.name));
+      tr.appendChild(guestInput(gi, "email", guest.email));
+      tr.appendChild(guestInput(gi, "party_size", guest.party_size, "number"));
+      tr.appendChild(guestRsvp(gi, guest.rsvp));
+      tr.appendChild(guestInput(gi, "meal", guest.meal));
+      tr.appendChild(guestInput(gi, "table", guest.table));
+      const rm = el("td");
+      const btn = el("button", "hub-secondary", "✕");
+      btn.addEventListener("click", () => {
+        guests.splice(gi, 1);
+        renderGuests();
+        saveGuests();
+      });
+      rm.appendChild(btn);
+      tr.appendChild(rm);
+      table.appendChild(tr);
+    });
+    host.appendChild(table);
+  }
+  function guestInput(gi, field, value, type) {
+    const td = el("td");
+    const input = el("input");
+    input.type = type || "text";
+    input.value = value == null ? "" : value;
+    input.addEventListener("change", () => {
+      guests[gi][field] = type === "number" ? parseInt(input.value, 10) || 1 : input.value;
+      saveGuests();
+    });
+    td.appendChild(input);
+    return td;
+  }
+  function guestRsvp(gi, value) {
+    const td = el("td");
+    const sel = el("select");
+    ["pending", "yes", "no", "maybe"].forEach((v) => {
+      const opt = el("option", null, v);
+      opt.value = v;
+      sel.appendChild(opt);
+    });
+    sel.value = value || "pending";
+    sel.addEventListener("change", () => {
+      guests[gi].rsvp = sel.value;
+      saveGuests();
+    });
+    td.appendChild(sel);
+    return td;
+  }
+  function saveGuests() {
+    api
+      .putGuests(guests)
+      .then((res) => {
+        guests = res.guests;
+        renderGuestStats(res.stats);
+      })
+      .catch((err) => showError("wed-guests-error", err.message));
+  }
+
+  // =======================================================================
+  // INVITE tab
+  // =======================================================================
+  function wireInvite() {
+    $("wed-invite-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      showError("wed-invite-error", "");
+      const names = $("wed-invite-names").value.trim();
+      if (!names) {
+        showError("wed-invite-error", "the couple's names are required");
+        return;
+      }
+      const body = {
+        couple_names: names,
+        style: $("wed-invite-style").value,
+        date: $("wed-invite-date").value.trim(),
+        time: $("wed-invite-time").value.trim(),
+        venue: $("wed-invite-venue").value.trim(),
+        headline: $("wed-invite-headline").value.trim(),
+        message: $("wed-invite-message").value.trim(),
+        rsvp: $("wed-invite-rsvp").value.trim(),
+      };
+      $("wed-invite-btn").disabled = true;
+      $("wed-invite-result").hidden = true;
+      api
+        .invitation(body)
+        .then((job) =>
+          pollJob(
+            job.id,
+            { progressId: "wed-invite-progress", fillId: "wed-invite-fill", phaseId: "wed-invite-phase" },
+            (done) => {
+              $("wed-invite-btn").disabled = false;
+              $("wed-invite-image").src = done.result.invitation.data_url;
+              triggerDownload($("wed-invite-download"), done.result.invitation);
+              $("wed-invite-result").hidden = false;
+            },
+            (err) => {
+              $("wed-invite-btn").disabled = false;
+              showError("wed-invite-error", err);
+            }
+          )
+        )
+        .catch((err) => {
+          $("wed-invite-btn").disabled = false;
+          showError("wed-invite-error", err.message);
+        });
+    });
+  }
+
+  // =======================================================================
+  // PHOTOS tab
+  // =======================================================================
+  function updatePhotoFields() {
+    const preset = ($("wed-photo-preset") || {}).value;
+    const info = (cfg.photo_presets || []).find((p) => p.id === preset) || {};
+    const isReplace = preset === "replacebg";
+    const isEnhance = preset === "enhance" || preset === "restore";
+    $("wed-photo-prompt-wrap").hidden = !isReplace;
+    const scaleLabel = $("wed-photo-scale").closest("label");
+    if (scaleLabel) scaleLabel.hidden = !isEnhance;
+  }
+
+  function wirePhotos() {
+    $("wed-photo-preset").addEventListener("change", updatePhotoFields);
+    $("wed-photo-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      showError("wed-photo-error", "");
+      const file = $("wed-photo-file").files[0];
+      if (!file) {
+        showError("wed-photo-error", "choose a photo first");
+        return;
+      }
+      let dataUrl;
+      try {
+        dataUrl = await fileToDataUrl(file);
+      } catch (err) {
+        showError("wed-photo-error", err.message);
+        return;
+      }
+      const body = {
+        preset: $("wed-photo-preset").value,
+        image: dataUrl,
+        prompt: $("wed-photo-prompt").value.trim(),
+        scale: parseInt($("wed-photo-scale").value, 10) || 2,
+      };
+      $("wed-photo-btn").disabled = true;
+      $("wed-photo-result").hidden = true;
+      $("wed-photo-before").src = dataUrl;
+      api
+        .photo(body)
+        .then((job) =>
+          pollJob(
+            job.id,
+            { progressId: "wed-photo-progress", fillId: "wed-photo-fill", phaseId: "wed-photo-phase" },
+            (done) => {
+              $("wed-photo-btn").disabled = false;
+              $("wed-photo-after").src = done.result.photo.data_url;
+              triggerDownload($("wed-photo-download"), done.result.photo);
+              $("wed-photo-result").hidden = false;
+            },
+            (err) => {
+              $("wed-photo-btn").disabled = false;
+              showError("wed-photo-error", err);
+            }
+          )
+        )
+        .catch((err) => {
+          $("wed-photo-btn").disabled = false;
+          showError("wed-photo-error", err.message);
+        });
+    });
+  }
+
+  // =======================================================================
+  // MUSIC tab
+  // =======================================================================
+  function wireMusic() {
+    $("wed-music-preset").addEventListener("change", () => {
+      const preset = (cfg.music_presets || []).find((m) => m.id === $("wed-music-preset").value);
+      if (preset) {
+        $("wed-music-instrumental").checked = !!preset.instrumental;
+        $("wed-music-duration").value = preset.duration_s;
+      }
+    });
+    $("wed-music-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      showError("wed-music-error", "");
+      const body = {
+        preset: $("wed-music-preset").value,
+        prompt: $("wed-music-prompt").value.trim(),
+        duration_s: parseFloat($("wed-music-duration").value) || undefined,
+        instrumental: $("wed-music-instrumental").checked,
+      };
+      $("wed-music-btn").disabled = true;
+      $("wed-music-result").hidden = true;
+      api
+        .music(body)
+        .then((job) =>
+          pollJob(
+            job.id,
+            { progressId: "wed-music-progress", fillId: "wed-music-fill", phaseId: "wed-music-phase" },
+            (done) => {
+              $("wed-music-btn").disabled = false;
+              $("wed-music-audio").src = done.result.song.data_url;
+              triggerDownload($("wed-music-download"), done.result.song);
+              $("wed-music-mp3-note").textContent = done.result.mp3_note || "";
+              $("wed-music-result").hidden = false;
+            },
+            (err) => {
+              $("wed-music-btn").disabled = false;
+              showError("wed-music-error", err);
+            }
+          )
+        )
+        .catch((err) => {
+          $("wed-music-btn").disabled = false;
+          showError("wed-music-error", err.message);
+        });
+    });
+  }
+
+  // =======================================================================
+  // KEEPSAKES tab
+  // =======================================================================
+  function wireKeepsake() {
+    $("wed-keepsake-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      showError("wed-keepsake-error", "");
+      const file = $("wed-keepsake-file").files[0];
+      if (!file) {
+        showError("wed-keepsake-error", "choose a portrait photo first");
+        return;
+      }
+      const text = $("wed-keepsake-text").value.trim();
+      if (!text) {
+        showError("wed-keepsake-error", "type a short line for the portrait to say");
+        return;
+      }
+      let dataUrl;
+      try {
+        dataUrl = await fileToDataUrl(file);
+      } catch (err) {
+        showError("wed-keepsake-error", err.message);
+        return;
+      }
+      const body = { portrait: dataUrl, text, language: $("wed-keepsake-lang").value };
+      $("wed-keepsake-btn").disabled = true;
+      $("wed-keepsake-result").hidden = true;
+      api
+        .keepsake(body)
+        .then((job) =>
+          pollJob(
+            job.id,
+            { progressId: "wed-keepsake-progress", fillId: "wed-keepsake-fill", phaseId: "wed-keepsake-phase" },
+            (done) => {
+              $("wed-keepsake-btn").disabled = false;
+              $("wed-keepsake-clip").src = done.result.keepsake.data_url;
+              triggerDownload($("wed-keepsake-download"), done.result.keepsake);
+              $("wed-keepsake-note").textContent = done.result.note || "";
+              $("wed-keepsake-result").hidden = false;
+            },
+            (err) => {
+              $("wed-keepsake-btn").disabled = false;
+              showError("wed-keepsake-error", err);
+            }
+          )
+        )
+        .catch((err) => {
+          $("wed-keepsake-btn").disabled = false;
+          showError("wed-keepsake-error", err.message);
+        });
+    });
+  }
+
+  // =======================================================================
+  // Init + reset on sub-module switch
+  // =======================================================================
+  function resetView() {
+    ["wed-plan-view", "wed-invite-result", "wed-photo-result", "wed-music-result", "wed-keepsake-result"].forEach(
+      (id) => {
+        const node = $(id);
+        if (node) node.hidden = true;
+      }
+    );
+    ["wed-plan-error", "wed-invite-error", "wed-photo-error", "wed-music-error", "wed-keepsake-error", "wed-guests-error"].forEach(
+      (id) => showError(id, "")
+    );
+    const log = $("wed-chat-log");
+    if (log) log.innerHTML = "";
+    if ($("wed-chat-sources")) $("wed-chat-sources").hidden = true;
+    guests = [];
+  }
+
+  async function onOpen() {
+    resetView();
+    try {
+      await loadConfig();
+      await refreshPlans();
+      const g = await api.guests();
+      setGuests(g);
+    } catch (err) {
+      showError("wed-plan-error", `could not load Wedding: ${err.message}`);
+    }
+  }
+
+  function init() {
+    if (initialized) return;
+    initialized = true;
+    wireTabs();
+    wirePlan();
+    wirePlanActions();
+    wireChat();
+    wireGuests();
+    wireInvite();
+    wirePhotos();
+    wireMusic();
+    wireKeepsake();
+  }
+
+  document.addEventListener("atelier:switch", (e) => {
+    if (e.detail && e.detail.module === "wedding") {
+      init();
+      onOpen();
+    }
+  });
+
+  global.OfflineAI = global.OfflineAI || {};
+  global.OfflineAI.wedding = { onOpen };
+})(window);
