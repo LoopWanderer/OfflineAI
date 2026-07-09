@@ -114,3 +114,12 @@ matplotlib              # server-side pulse waveform -> PNG (Agg backend; no GUI
 # on PATH -- not a pip package; documented pptx-only fallback when absent.
 python-pptx             # editable .pptx slide decks (Task 6.3)
 reportlab               # storybook / document PDFs (Task 6.4)
+# Dance Coach (Task 6.6) pose tracking is CPU-ONLY (~0 GPU). The DTW + pose
+# normalization + scoring + overlay all run FOR REAL on numpy/Pillow (already
+# listed); the ONE mocked touchpoint is per-frame landmark DETECTION -- the REAL
+# path uses MediaPipe Pose (CPU), the sandbox mock recovers the skeleton from the
+# synthetic clips' markers (no MediaPipe). Left COMMENTED so the base install stays
+# lean; uncomment + add to the wheelhouse when flipping COMPONENT_MODE["dance_pose"]
+# to "real" on the production machine. MimicMotion reference generation is a
+# separate OPTIONAL GPU pack (capability-gated), fetched with the other packs.
+#   mediapipe          # BlazePose landmarks for Dance Coach (CPU; 33->13 projection)

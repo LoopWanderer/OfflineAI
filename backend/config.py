@@ -5038,6 +5038,304 @@ WEDDING_MP3_UNAVAILABLE_NOTE: str = (
 
 
 # ---------------------------------------------------------------------------
+# 15o. Atelier -> Dance Coach (Task 6.6)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §7.2 item 3 + the risk row "Dance/acting expert critique
+# -- not achievable; objective mirror + score only; say so". Dance Coach is a
+# feedback LOOP built on CPU pose tracking (MediaPipe, ~0 GPU) + DTW, NOT a heavy
+# generative product: record -> MediaPipe pose -> DTW comparison to a reference ->
+# match score + per-limb feedback. The only heavy touchpoints it orchestrates are
+# the SHARED VLM (text instruction chat), ACE-Step `music.generate()` (practice
+# music), and the OPTIONAL MimicMotion pack (reference-clip generation), each
+# through an already-built engine API. Pose extraction reuses the existing
+# `dance_pose` MODEL_TABLE row (engine `inprocess`, ~0 GPU CPU, §7.3).
+DANCE_MODULE_ID: str = "dance_coach"
+DANCE_PRODUCT_ID: str = "atelier_dance_coach"
+
+# The master-table engine keys Dance Coach may drive. Pose runs on CPU (~0 GPU)
+# but still registers with the Model Manager so the meter + lazy-load are
+# observable; VLM (instruction) + ACE-Step (practice music) share the ONE
+# product id so a within-module engine change never leaves two co-resident.
+DANCE_POSE_KEY: str = "dance_pose"                 # MediaPipe pose (CPU; MODEL_TABLE row)
+DANCE_VLM_KEY: str = "vlm"                         # instruction chat (llama-server)
+DANCE_MUSIC_KEY: str = AUDIO_STUDIO_MUSIC_KEY      # ACE-Step practice music
+DANCE_ENGINE_KEYS: tuple = (DANCE_POSE_KEY, DANCE_VLM_KEY, DANCE_MUSIC_KEY)
+
+# ---- Skeleton definition -----------------------------------------------------
+# The reduced, named keypoint set the whole module works in -- the joints that
+# matter for per-limb dance feedback. MediaPipe BlazePose emits 33 landmarks; the
+# real extractor maps its indices (right column) down to these 13, so the mock
+# and the real path share one skeleton shape. Order is fixed (it indexes every
+# skeleton array).
+DANCE_KEYPOINTS: tuple = (
+    "nose",            # BlazePose 0
+    "left_shoulder",   # 11
+    "right_shoulder",  # 12
+    "left_elbow",      # 13
+    "right_elbow",     # 14
+    "left_wrist",      # 15
+    "right_wrist",     # 16
+    "left_hip",        # 23
+    "right_hip",       # 24
+    "left_knee",       # 25
+    "right_knee",      # 26
+    "left_ankle",      # 27
+    "right_ankle",     # 28
+)
+# The MediaPipe BlazePose landmark index for each DANCE_KEYPOINTS entry, in the
+# same order (the real extractor's 33 -> 13 projection; DV row covers fidelity).
+DANCE_MEDIAPIPE_INDICES: tuple = (0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28)
+
+# Limb groups for the per-limb breakdown ("arms/legs/torso timing + position
+# deltas", §7.2 item 3). Each maps a human label -> the keypoint names it spans.
+# Arms = shoulder->elbow->wrist; legs = hip->knee->ankle; torso = the shoulder/hip
+# quad. Feedback is reported per group so a lagging left arm is nameable.
+DANCE_LIMB_GROUPS: dict = {
+    "left_arm": ("left_shoulder", "left_elbow", "left_wrist"),
+    "right_arm": ("right_shoulder", "right_elbow", "right_wrist"),
+    "left_leg": ("left_hip", "left_knee", "left_ankle"),
+    "right_leg": ("right_hip", "right_knee", "right_ankle"),
+    "torso": ("left_shoulder", "right_shoulder", "left_hip", "right_hip"),
+}
+# The "end effector" of each limb -- the joint whose motion signal drives the
+# timing-lag (cross-correlation) estimate ("left arm lags ~0.3s").
+DANCE_LIMB_END_EFFECTOR: dict = {
+    "left_arm": "left_wrist",
+    "right_arm": "right_wrist",
+    "left_leg": "left_ankle",
+    "right_leg": "right_ankle",
+    "torso": "left_shoulder",
+}
+DANCE_LIMB_LABELS: dict = {
+    "left_arm": "Left arm",
+    "right_arm": "Right arm",
+    "left_leg": "Left leg",
+    "right_leg": "Right leg",
+    "torso": "Torso",
+}
+
+# ---- Mock pose markers (sandbox pixel-recovery, no MediaPipe) -----------------
+# The sandbox mock cannot run MediaPipe on a real person, so the synthetic
+# demo/reference clips draw each keypoint as a saturated colored disc on black and
+# the MOCK extractor RECOVERS the skeleton by finding those colors per frame (real
+# pixel reading -- the same "mock reads real pixels" stance as the rPPG geometric
+# ROI). Colours are spaced far apart so nearest-colour assignment is unambiguous
+# even after GIF palette quantization. One RGB per DANCE_KEYPOINTS entry, in order.
+DANCE_MARKER_COLORS: tuple = (
+    (255, 0, 0),      # nose            -- red
+    (0, 200, 0),      # left_shoulder   -- green
+    (0, 90, 255),     # right_shoulder  -- blue
+    (255, 220, 0),    # left_elbow      -- yellow
+    (255, 0, 220),    # right_elbow     -- magenta
+    (0, 230, 230),    # left_wrist      -- cyan
+    (255, 130, 0),    # right_wrist     -- orange
+    (150, 90, 40),    # left_hip        -- brown
+    (150, 0, 255),    # right_hip       -- violet
+    (120, 255, 120),  # left_knee       -- mint
+    (255, 150, 190),  # right_knee      -- pink
+    (90, 90, 90),     # left_ankle      -- grey
+    (255, 255, 255),  # right_ankle     -- white
+)
+# Colour-match tolerance (sum of per-channel abs difference) for marker recovery,
+# and the marker disc radius (px) the synthesizer draws.
+DANCE_MARKER_COLOR_TOLERANCE: int = int(
+    os.environ.get("OFFLINE_AI_DANCE_MARKER_COLOR_TOLERANCE", 90)
+)
+DANCE_MARKER_RADIUS: int = int(os.environ.get("OFFLINE_AI_DANCE_MARKER_RADIUS", 5))
+# Pillow's animated encoders (GIF/WebP) drop consecutive BYTE-IDENTICAL frames,
+# which would silently collapse a held pose and corrupt timing. The synthesizer
+# stamps a unique per-frame "timecode" into the top few rows so every frame
+# differs; the MOCK extractor ignores that reserved band when recovering markers
+# (a matched sandbox-only pair -- real MediaPipe frames need no such trick). The
+# synthesizer keeps all skeleton joints below this band.
+DANCE_TIMECODE_ROWS: int = int(os.environ.get("OFFLINE_AI_DANCE_TIMECODE_ROWS", 3))
+
+# ---- Clip / extraction bounds ------------------------------------------------
+# Frames longer/bigger than these are decimated/downscaled so a long upload stays
+# a manageable CPU + in-memory job (pose math is O(T*K), overlay holds frames).
+DANCE_MAX_FRAMES: int = int(os.environ.get("OFFLINE_AI_DANCE_MAX_FRAMES", 300))
+DANCE_FRAME_MAX_EDGE: int = int(os.environ.get("OFFLINE_AI_DANCE_FRAME_MAX_EDGE", 320))
+DANCE_MIN_TRACKED_FRAMES: int = int(
+    os.environ.get("OFFLINE_AI_DANCE_MIN_TRACKED_FRAMES", 4)
+)
+# The minimum fraction of frames that must yield a trackable skeleton for an
+# extraction to be usable (guards against a clip the extractor can't read -- e.g.
+# a real webcam clip in mock mode, which carries no markers).
+DANCE_MIN_TRACKED_FRACTION: float = float(
+    os.environ.get("OFFLINE_AI_DANCE_MIN_TRACKED_FRACTION", 0.5)
+)
+DANCE_DEFAULT_FPS: float = float(os.environ.get("OFFLINE_AI_DANCE_DEFAULT_FPS", 12.0))
+# Overlay/synthesized clip playback frame rate + output canvas edge.
+DANCE_OVERLAY_MAX_EDGE: int = int(os.environ.get("OFFLINE_AI_DANCE_OVERLAY_MAX_EDGE", 320))
+
+# ---- DTW + scoring -----------------------------------------------------------
+# The Sakoe-Chiba band (as a fraction of the longer sequence) constrains the DTW
+# warp so timing can flex without the alignment collapsing; 0 disables the band.
+DANCE_DTW_BAND_FRACTION: float = float(
+    os.environ.get("OFFLINE_AI_DANCE_DTW_BAND_FRACTION", 0.25)
+)
+# The overall match score maps mean aligned skeleton distance (in torso-normalized
+# units) through score = 100 * exp(-dist / SCALE): SCALE sets how forgiving the
+# mapping is. Tuned so a faithful attempt scores high (>80) and an off attempt
+# with a planted limb error lands clearly lower.
+DANCE_SCORE_DISTANCE_SCALE: float = float(
+    os.environ.get("OFFLINE_AI_DANCE_SCORE_DISTANCE_SCALE", 0.28)
+)
+# The maximum timing lag (seconds) the per-limb cross-correlation searches over,
+# and the smallest lag worth mentioning in guidance.
+DANCE_MAX_LAG_S: float = float(os.environ.get("OFFLINE_AI_DANCE_MAX_LAG_S", 1.5))
+DANCE_MIN_REPORT_LAG_S: float = float(
+    os.environ.get("OFFLINE_AI_DANCE_MIN_REPORT_LAG_S", 0.12)
+)
+# The minimum end-effector motion (torso-normalized units, RMS about the mean) a
+# limb must show in BOTH the reference and the attempt for a timing lag to be
+# reported -- a near-static limb has no meaningful phase to lag.
+DANCE_LIMB_MOTION_MIN: float = float(
+    os.environ.get("OFFLINE_AI_DANCE_LIMB_MOTION_MIN", 0.06)
+)
+# The per-limb position delta (torso-normalized units) above which a limb is
+# flagged as noticeably off in the guidance text.
+DANCE_LIMB_DELTA_FLAG: float = float(
+    os.environ.get("OFFLINE_AI_DANCE_LIMB_DELTA_FLAG", 0.16)
+)
+
+# ---- Practice music presets (ACE-Step via music.generate()) ------------------
+# `01_PROJECT_DESIGN.md` §7.2 item 3 "practice music (ACE-Step)". Instrumental
+# beats to rehearse to; each is a tuned prompt handed to the shared
+# `music.generate()` (Task 5.5), exactly like Wedding's song presets.
+DANCE_MUSIC_PRESETS: dict = {
+    "practice_120": {
+        "name": "Steady practice beat (120 BPM)",
+        "prompt": (
+            "a steady 120 BPM instrumental practice beat, clear four-on-the-floor "
+            "kick, crisp hi-hats, simple bassline, even tempo, easy to count"
+        ),
+        "instrumental": True,
+        "duration_s": 30.0,
+    },
+    "warmup_100": {
+        "name": "Warm-up groove (100 BPM)",
+        "prompt": (
+            "a relaxed 100 BPM warm-up groove, light percussion, mellow synth pads, "
+            "gentle and steady for stretching and slow drills"
+        ),
+        "instrumental": True,
+        "duration_s": 30.0,
+    },
+    "uptempo_128": {
+        "name": "Up-tempo routine (128 BPM)",
+        "prompt": (
+            "an energetic 128 BPM dance-pop instrumental, driving beat, bright synths, "
+            "punchy claps, motivating for full-speed routine practice"
+        ),
+        "instrumental": True,
+        "duration_s": 30.0,
+    },
+    "hiphop_90": {
+        "name": "Hip-hop drill (90 BPM)",
+        "prompt": (
+            "a laid-back 90 BPM hip-hop instrumental, boom-bap drums, deep bass, "
+            "head-nod groove, good for isolations and slow choreography"
+        ),
+        "instrumental": True,
+        "duration_s": 30.0,
+    },
+}
+DANCE_DEFAULT_MUSIC_PRESET: str = "practice_120"
+DANCE_MUSIC_MIN_DURATION_S: float = AUDIO_STUDIO_MUSIC_MIN_DURATION_S
+DANCE_MUSIC_MAX_DURATION_S: float = AUDIO_STUDIO_MUSIC_MAX_DURATION_S
+DANCE_MUSIC_DEFAULT_DURATION_S: float = float(
+    os.environ.get("OFFLINE_AI_DANCE_MUSIC_DEFAULT_DURATION_S", 30.0)
+)
+
+# ---- VLM instruction chat ("teach me the basic step of X") -------------------
+DANCE_KB_QUERY_K: int = int(os.environ.get("OFFLINE_AI_DANCE_KB_QUERY_K", 5))
+DANCE_KB_MIN_SCORE: float = float(os.environ.get("OFFLINE_AI_DANCE_KB_MIN_SCORE", 0.30))
+DANCE_KB_BUDGET_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_DANCE_KB_BUDGET_TOKENS", 1000)
+)
+DANCE_INSTRUCTION_SYSTEM_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_DANCE_INSTRUCTION_SYSTEM_PROMPT",
+    (
+        "You are a friendly, practical dance instructor. When asked to teach a step "
+        "or a routine (for example \"teach me the basic step of salsa\"), give clear, "
+        "numbered, count-by-count text instructions a beginner can follow at home: "
+        "the starting stance, each weight change and foot placement on each beat, the "
+        "arm positions, common mistakes to avoid, and a simple way to practice slowly "
+        "and speed up. Keep it encouraging and concrete. You give TEXT guidance only -- "
+        "you cannot see the user; the app's practice mirror scores their movement "
+        "against a reference separately."
+    ),
+)
+
+# ---- Reference-clip generation (OPTIONAL MimicMotion pack) --------------------
+# `01_PROJECT_DESIGN.md` §7.2 item 3 "optional reference video (MimicMotion)".
+# Primary reference source is a user-uploaded dance video; MimicMotion generation
+# of a reference clip from a pose sequence is an OPTIONAL, capability-gated pack
+# (like MuseTalk/Higgs): mock mode renders a representative marker clip so the flow
+# is demoable in the sandbox; real mode requires the weights. No MODEL_TABLE row is
+# added -- the real MimicMotion Model-Manager integration is a Phase-8 ledger item.
+DANCE_MIMICMOTION_ENABLED: bool = _env_flag("OFFLINE_AI_DANCE_MIMICMOTION_ENABLED", True)
+DANCE_MIMICMOTION_MODEL_ID: str = os.environ.get(
+    "OFFLINE_AI_DANCE_MIMICMOTION_MODEL_ID", "tencent/MimicMotion"
+)
+DANCE_MIMICMOTION_WEIGHTS_DIR: Path = HF_HOME_DIR / "hub"
+DANCE_MIMICMOTION_VRAM_GB: float = float(
+    os.environ.get("OFFLINE_AI_DANCE_MIMICMOTION_VRAM_GB", 8.0)
+)
+DANCE_MIMICMOTION_NOTE: str = (
+    "Generating a reference clip needs the optional MimicMotion pack. When it "
+    "isn't installed, upload your own reference dance video instead -- that is the "
+    "primary reference source and needs no extra download."
+)
+DANCE_MIMICMOTION_MOCK_NOTE: str = (
+    "Sandbox preview -- a representative reference clip is synthesized here to prove "
+    "the pipeline; the real MimicMotion render needs the pack + a GPU."
+)
+
+# ---- Demo movement library (sandbox demoability + tests) ---------------------
+# Parametric simple movements the module can synthesize as marker clips so the
+# whole pick-reference -> attempt -> score loop is demoable in the sandbox WITHOUT
+# a camera or MediaPipe (the "record"/upload path is wired but real-video tracking
+# is a Phase-8 MediaPipe row). Each id names a simple, countable movement.
+DANCE_DEMO_MOVEMENTS: dict = {
+    "arm_raise": {
+        "name": "Both arms raise",
+        "description": "Raise both arms overhead and lower them, twice.",
+        "off_limb": "left_arm",   # the limb the "deliberately off" attempt plants an error on
+    },
+    "side_step": {
+        "name": "Side step touch",
+        "description": "Step side to side, touching feet together, with arm swings.",
+        "off_limb": "right_leg",
+    },
+    "squat": {
+        "name": "Squat and reach",
+        "description": "Bend the knees into a squat and reach the arms forward.",
+        "off_limb": "left_arm",
+    },
+}
+DANCE_DEMO_FRAMES: int = int(os.environ.get("OFFLINE_AI_DANCE_DEMO_FRAMES", 28))
+DANCE_DEMO_CYCLES: float = float(os.environ.get("OFFLINE_AI_DANCE_DEMO_CYCLES", 2.0))
+DANCE_CLIP_SIZE: int = int(os.environ.get("OFFLINE_AI_DANCE_CLIP_SIZE", 288))
+DANCE_DEFAULT_DEMO_MOVEMENT: str = "arm_raise"
+
+# ---- Honest-limit note (verbatim-close to the design doc) --------------------
+# `01_PROJECT_DESIGN.md` §7.2 item 3 "objective practice mirror, not expert
+# critique" + the risk row. Shown in the module view and stamped on every result.
+DANCE_HONEST_NOTE: str = (
+    "An objective practice mirror -- it measures match to the reference, it does "
+    "not judge artistry."
+)
+DANCE_MOCK_POSE_NOTE: str = (
+    "Sandbox pose tracking recovers the skeleton from the synthetic demo clips' "
+    "markers; real MediaPipe tracking of a recorded/uploaded video runs on the "
+    "production machine (docs/DEFERRED_VERIFICATION.md)."
+)
+DANCE_MAX_REFERENCES: int = int(os.environ.get("OFFLINE_AI_DANCE_MAX_REFERENCES", 12))
+
+
+# ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
 # paths so `python -c "import backend.config"` is a self-contained smoke
 # test. No filesystem writes, no network calls, no other imports.
@@ -5242,6 +5540,15 @@ def _print_summary() -> None:
           f"(default {WEDDING_MUSIC_DEFAULT_DURATION_S:.0f}s); talking-photo "
           f"MuseTalk '{WEDDING_LIPSYNC_KEY}' (enabled={WEDDING_TALKING_PHOTO_ENABLED}, "
           f"capability-gated, load-swapped)")
+    print(f"[backend.config] Atelier Dance Coach = product '{DANCE_PRODUCT_ID}', "
+          f"objective mirror (engines 1 at a time {list(DANCE_ENGINE_KEYS)}); "
+          f"pose '{DANCE_POSE_KEY}' (MediaPipe CPU ~0 GPU) -> {len(DANCE_KEYPOINTS)}-joint "
+          f"skeleton, torso-normalized; DTW band {DANCE_DTW_BAND_FRACTION:.0%}, score "
+          f"scale {DANCE_SCORE_DISTANCE_SCALE}; limbs {list(DANCE_LIMB_GROUPS)}; "
+          f"practice music {list(DANCE_MUSIC_PRESETS)} via ACE-Step "
+          f"(default {DANCE_MUSIC_DEFAULT_DURATION_S:.0f}s); MimicMotion reference "
+          f"(enabled={DANCE_MIMICMOTION_ENABLED}, capability-gated, Phase-8 real); "
+          f"mirror-not-artistry note")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 
