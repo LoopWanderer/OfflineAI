@@ -5336,6 +5336,175 @@ DANCE_MAX_REFERENCES: int = int(os.environ.get("OFFLINE_AI_DANCE_MAX_REFERENCES"
 
 
 # ---------------------------------------------------------------------------
+# 15p. Atelier -> Acting Coach (Task 6.7)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §7.2 item 4 + the risk row "Dance/acting expert critique
+# -- not achievable; objective mirror + score only; say so". Acting Coach pairs a
+# VLM SCENE PARTNER (authors/voices the other characters' cue lines) with a
+# DELIVERY-FEEDBACK loop of small, in-process classifiers: speech-emotion
+# (`Dpngtm/wav2vec2-emotion-recognition`) + facial-expression
+# (`mo-thecreator/vit-Facial-Expression-Recognition`) + whisper-timestamp pacing,
+# each objective signal compared to the "intended delivery" the user selects per
+# line. Every heavy touchpoint is an ALREADY-BUILT engine API: the shared VLM
+# (scene authoring, llama-server), XTTS `tts.synthesize()` (voiced cues, per
+# character), faster-whisper `stt.transcribe()` (advance the script + pacing
+# timestamps). The two classifiers share ONE small MODEL_TABLE row
+# (`acting_emotion`, engine `inprocess`, ~1GB) so they load together and swap
+# cleanly with XTTS/whisper -- one engine at a time under Acting Coach's OWN
+# product-scope.
+ACTING_MODULE_ID: str = "acting_coach"
+ACTING_PRODUCT_ID: str = "atelier_acting_coach"
+
+# The master-table engine keys Acting Coach may drive. VLM (scene authoring +
+# partner), XTTS (voiced cues), whisper (transcribe-to-advance + pacing), and the
+# two small classifiers (one shared row). All share the ONE product id so a
+# within-module engine change never leaves two co-resident beyond budget.
+ACTING_VLM_KEY: str = "vlm"                          # scene authoring / partner (llama-server)
+ACTING_TTS_KEY: str = AUDIO_STUDIO_TTS_KEY           # XTTS voiced cue lines
+ACTING_STT_KEY: str = KB_STT_KEY                     # faster-whisper (advance + pacing)
+ACTING_CLASSIFIER_KEY: str = "acting_emotion"        # SER + FER (both small, in-process)
+ACTING_ENGINE_KEYS: tuple = (
+    ACTING_VLM_KEY,
+    ACTING_TTS_KEY,
+    ACTING_STT_KEY,
+    ACTING_CLASSIFIER_KEY,
+)
+
+# Cue voicing covers XTTS's 7 languages (the shared set); a scene is voiced in
+# one language chosen at setup.
+ACTING_LANGUAGES: dict = dict(AUDIO_STUDIO_LANGUAGES)
+ACTING_DEFAULT_LANGUAGE: str = "en"
+
+# ---- The session voice library (a voice per character) -----------------------
+# `01_PROJECT_DESIGN.md` §7.2 item 4 "voice per character from the session voice
+# library". A small roster of XTTS-v2 built-in studio speakers so each non-user
+# character sounds distinct; the user assigns one per character at scene setup.
+# Each maps to a real XTTS-v2 studio-speaker name (`builtin_speaker` handed to
+# `tts.synthesize()`); in mock mode the placeholder-tone PITCH is keyed on that
+# name, so different characters are audibly different even in the sandbox. A
+# cloned voice from Audio Studio can also be assigned by passing its reference
+# clip -- but the built-in roster keeps Acting Coach self-contained (its own
+# product-scope, wiped on switch).
+ACTING_VOICE_LIBRARY: dict = {
+    "narrator": {"name": "Narrator (neutral)", "speaker": AUDIO_STUDIO_XTTS_DEFAULT_SPEAKER},
+    "warm_female": {"name": "Warm female", "speaker": "Daisy Studious"},
+    "bright_female": {"name": "Bright female", "speaker": "Sofia Hellen"},
+    "calm_male": {"name": "Calm male", "speaker": "Damien Black"},
+    "deep_male": {"name": "Deep male", "speaker": "Viktor Menelaos"},
+    "young_male": {"name": "Young male", "speaker": "Andrew Chipper"},
+}
+ACTING_DEFAULT_VOICE: str = "narrator"
+
+# ---- Speech-emotion recognition (SER) labels ---------------------------------
+# The 8 classes `Dpngtm/wav2vec2-emotion-recognition` emits (RAVDESS-style).
+# Order is fixed (indexes the mock distribution). The real model's `id2label`
+# is reconciled against this in Phase 8 (docs/DEFERRED_VERIFICATION.md).
+ACTING_SER_LABELS: tuple = (
+    "angry", "calm", "disgust", "fearful", "happy", "neutral", "sad", "surprised",
+)
+# ---- Facial-expression recognition (FER) labels ------------------------------
+# The 7 classes `mo-thecreator/vit-Facial-Expression-Recognition` emits (FER2013).
+ACTING_FER_LABELS: tuple = (
+    "angry", "disgust", "fear", "happy", "neutral", "sad", "surprise",
+)
+
+# ---- Intended-delivery vocabulary (what the user selects per line) -----------
+# `01_PROJECT_DESIGN.md` §7.2 item 4 "compared against an 'intended delivery' the
+# user selects per line (e.g. angry/sad/calm, fast/slow)". Each intended emotion
+# maps to its canonical SER class AND its canonical FER class (FER has no
+# 'calm'/'surprised' -> mapped to the nearest FER label) so the detected-vs-
+# intended comparison is well-defined for both signals.
+ACTING_INTENT_EMOTIONS: dict = {
+    "angry":     {"label": "Angry",     "ser": "angry",     "fer": "angry"},
+    "sad":       {"label": "Sad",       "ser": "sad",       "fer": "sad"},
+    "happy":     {"label": "Happy",     "ser": "happy",     "fer": "happy"},
+    "calm":      {"label": "Calm",      "ser": "calm",      "fer": "neutral"},
+    "fearful":   {"label": "Fearful",   "ser": "fearful",   "fer": "fear"},
+    "surprised": {"label": "Surprised", "ser": "surprised", "fer": "surprise"},
+    "neutral":   {"label": "Neutral",   "ser": "neutral",   "fer": "neutral"},
+}
+ACTING_DEFAULT_INTENT_EMOTION: str = "neutral"
+
+# Intended pace buckets, keyed to a words-per-minute band (below).
+ACTING_INTENT_PACES: dict = {
+    "slow":   {"label": "Slow"},
+    "medium": {"label": "Medium"},
+    "fast":   {"label": "Fast"},
+}
+ACTING_DEFAULT_INTENT_PACE: str = "medium"
+
+# ---- Pacing thresholds (words/min + pauses, from whisper timestamps) ---------
+# The words-per-minute band a delivery is bucketed into (slow < SLOW <= medium <=
+# FAST < fast) and the smallest inter-segment gap (seconds) that counts as a
+# deliberate pause. Tuned to typical conversational speech (~130-160 wpm).
+ACTING_PACE_SLOW_WPM: float = float(os.environ.get("OFFLINE_AI_ACTING_PACE_SLOW_WPM", 110.0))
+ACTING_PACE_FAST_WPM: float = float(os.environ.get("OFFLINE_AI_ACTING_PACE_FAST_WPM", 170.0))
+ACTING_PAUSE_MIN_S: float = float(os.environ.get("OFFLINE_AI_ACTING_PAUSE_MIN_S", 0.35))
+
+# ---- Fuzzy line-match (advance the script, tolerate paraphrase) --------------
+# `01_PROJECT_DESIGN.md` §7.2 item 4 "whisper transcribes to advance the script
+# (fuzzy-match the expected line, tolerate paraphrase)". The advance uses a
+# normalized-token similarity (difflib ratio blended with token-overlap); a match
+# at/above this threshold advances the run-through. Deliberately forgiving so a
+# close paraphrase still advances (the honest note frames it as approximate).
+ACTING_ADVANCE_MIN_RATIO: float = float(
+    os.environ.get("OFFLINE_AI_ACTING_ADVANCE_MIN_RATIO", 0.6)
+)
+
+# ---- Scene / script bounds ---------------------------------------------------
+ACTING_MAX_SCENES: int = int(os.environ.get("OFFLINE_AI_ACTING_MAX_SCENES", 12))
+ACTING_SCRIPT_MAX_CHARS: int = int(os.environ.get("OFFLINE_AI_ACTING_SCRIPT_MAX_CHARS", 20000))
+ACTING_SCRIPT_MAX_LINES: int = int(os.environ.get("OFFLINE_AI_ACTING_SCRIPT_MAX_LINES", 120))
+ACTING_SCRIPT_MAX_CHARACTERS: int = int(
+    os.environ.get("OFFLINE_AI_ACTING_SCRIPT_MAX_CHARACTERS", 8)
+)
+ACTING_MAX_UPLOAD_MB: int = int(os.environ.get("OFFLINE_AI_ACTING_MAX_UPLOAD_MB", 64))
+ACTING_GEN_DEFAULT_LINES: int = int(os.environ.get("OFFLINE_AI_ACTING_GEN_DEFAULT_LINES", 6))
+ACTING_GEN_MIN_LINES: int = int(os.environ.get("OFFLINE_AI_ACTING_GEN_MIN_LINES", 4))
+ACTING_GEN_MAX_LINES: int = int(os.environ.get("OFFLINE_AI_ACTING_GEN_MAX_LINES", 20))
+ACTING_AUTHOR_MAX_RETRIES: int = int(os.environ.get("OFFLINE_AI_ACTING_AUTHOR_MAX_RETRIES", 2))
+
+# ---- VLM scene-authoring system prompt ---------------------------------------
+ACTING_SCENE_SYSTEM_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_ACTING_SCENE_SYSTEM_PROMPT",
+    (
+        "You are a playwright writing a short two-hander scene for an actor to "
+        "rehearse. Return STRICT JSON only (no prose, no markdown fences): an "
+        "object with \"title\" (string), \"characters\" (array of 2-4 short "
+        "UPPERCASE character names), and \"lines\" (array of objects, each "
+        "{\"character\": <one of characters>, \"text\": <the spoken line>}). "
+        "Write natural, performable dialogue that alternates between the "
+        "characters, with clear emotional beats. No stage directions inside "
+        "\"text\" -- only spoken words."
+    ),
+)
+
+# ---- Honest-limit note (verbatim from the design doc / Task-6.7 prompt) -------
+# `01_PROJECT_DESIGN.md` §7.2 item 4 "objective signals, not a judgment of 'good
+# acting'". Shown in the module view and stamped on every delivery report.
+ACTING_HONEST_NOTE: str = (
+    "These are objective signals from small models -- not a judgment of good "
+    "acting."
+)
+ACTING_MOCK_CLASSIFIER_NOTE: str = (
+    "Sandbox emotion/expression signals are deterministic placeholders (the "
+    "wav2vec2 speech-emotion + ViT facial-expression models run on the "
+    "production machine, docs/DEFERRED_VERIFICATION.md)."
+)
+ACTING_MOCK_TRANSCRIBE_NOTE: str = (
+    "Sandbox whisper cannot really hear the recording; the demo supplies the "
+    "spoken text so the fuzzy-match advance is observable. Real faster-whisper "
+    "transcribes on the production machine."
+)
+
+# ---- Instruction / setup copy ------------------------------------------------
+ACTING_CAMERA_OFF_NOTE: str = (
+    "Camera off -- facial-expression signal skipped for this line. Enable the "
+    "camera to include it."
+)
+
+
+# ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
 # paths so `python -c "import backend.config"` is a self-contained smoke
 # test. No filesystem writes, no network calls, no other imports.
@@ -5549,6 +5718,13 @@ def _print_summary() -> None:
           f"(default {DANCE_MUSIC_DEFAULT_DURATION_S:.0f}s); MimicMotion reference "
           f"(enabled={DANCE_MIMICMOTION_ENABLED}, capability-gated, Phase-8 real); "
           f"mirror-not-artistry note")
+    print(f"[backend.config] Atelier Acting Coach= product '{ACTING_PRODUCT_ID}', "
+          f"objective signals (engines 1 at a time {list(ACTING_ENGINE_KEYS)}); "
+          f"scene partner (VLM author + XTTS cues, voices {list(ACTING_VOICE_LIBRARY)}); "
+          f"delivery feedback SER({len(ACTING_SER_LABELS)}) + FER({len(ACTING_FER_LABELS)}) "
+          f"'{ACTING_CLASSIFIER_KEY}' + whisper pacing (slow<{ACTING_PACE_SLOW_WPM:.0f}"
+          f"<=med<={ACTING_PACE_FAST_WPM:.0f}<fast wpm); advance ratio "
+          f"{ACTING_ADVANCE_MIN_RATIO}; signals-not-judgment note")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 
