@@ -14,6 +14,7 @@ imports it first.
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -5505,6 +5506,210 @@ ACTING_CAMERA_OFF_NOTE: str = (
 
 
 # ---------------------------------------------------------------------------
+# 17. Video Studio -- Wan2.2 TI2V-5B generation (T2V / I2V / V2V) (Task 7.1)
+# ---------------------------------------------------------------------------
+# `01_PROJECT_DESIGN.md` §6 (Video Studio -- "heaviest workload, most
+# constrained on 16GB") + `02_DEVELOPMENT_PLAN.md` Phase 7. The core generation
+# recipes on Wan2.2 TI2V-5B GGUF Q8 through the shared Phase-2 ComfyUI driver:
+# text-to-video, image-to-video, and short video-to-video, with HARD caps on
+# duration/resolution and honest expectation copy.
+#
+# The VRAM story (why this product runs ALONE): Wan2.2 TI2V-5B Q8 (~13GB, the
+# MODEL_TABLE["video"] row) plus its umt5-xxl text encoder and Wan VAE do not
+# leave room for anything else on a 16GB card, so Video Studio acquires the
+# `video` model EXCLUSIVELY -- the Model Manager unloads EVERYTHING else first
+# and refuses every other product's load while Wan is resident (§6.1, the
+# "Wan runs alone" budget line in PHASE_7_VIDEO_STUDIO.md). The offload story
+# lives in the recipes: the umt5 encoder is a GGUF loaded via CLIPLoaderGGUF and
+# kept in system RAM (the same "T5 always offloaded" trick Flux uses), and the
+# Wan VAE is small -- so only the ~13GB diffusion transformer sits in VRAM.
+VIDEO_STUDIO_PRODUCT_ID: str = "video_studio"
+# The MODEL_TABLE row Wan2.2 TI2V-5B is served under (shared with the Phase-3
+# staging sweep + the Storyforge clip button -- all three animate through the
+# SAME `video` row / weights file, one Wan at a time).
+VIDEO_STUDIO_MODEL_KEY: str = "video"
+VIDEO_STUDIO_ENABLED: bool = _env_flag("OFFLINE_AI_VIDEO_STUDIO_ENABLED", True)
+
+# Wan acquires the GPU EXCLUSIVELY (Model Manager `acquire(..., exclusive=True)`):
+# acquiring it unloads everything else first AND blocks any other product from
+# loading until Video Studio releases (leaving the page / idle unload / Release
+# VRAM). This is the one product where the exclusive lock is the whole point.
+VIDEO_STUDIO_EXCLUSIVE: bool = _env_flag("OFFLINE_AI_VIDEO_STUDIO_EXCLUSIVE", True)
+
+# The Wan diffusion GGUF filename the real-mode capability check probes for under
+# WAN22_VIDEO_GGUF_DIR (shared with the staging sweep + Storyforge clip so all
+# three gate on the same installed file). Matches MODEL_TABLE["video"].files[0].
+VIDEO_STUDIO_WAN_UNET: str = os.environ.get(
+    "OFFLINE_AI_VIDEO_STUDIO_WAN_UNET", "wan2.2-ti2v-5b-Q8_0.gguf"
+)
+
+# ---- HARD caps (the honest short-clip promise, enforced server-side) --------
+# A render takes SEVERAL MINUTES on 16GB, so the caps are deliberately tight and
+# clamped on every request -- a client cannot ask Wan for a long 1080p clip.
+#   * duration -- ~5s max (the "short clips" line in §6). Default a touch under.
+#   * resolution -- <=720p long edge is what Q8 sustains inside the 16GB budget
+#     (Wan TI2V-5B is happiest ~704px; 720 is the hard ceiling). Both are
+#     multiples of 16 (Wan's spatial requirement). The working edge is snapped
+#     DOWN to a multiple of 16.
+#   * frame rate -- 24fps (Wan2.2 TI2V-5B is a 24fps model).
+VIDEO_STUDIO_MAX_SECONDS: float = float(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_MAX_SECONDS", 5.0)
+)
+VIDEO_STUDIO_DEFAULT_SECONDS: float = float(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_DEFAULT_SECONDS", 4.0)
+)
+VIDEO_STUDIO_FPS: int = int(os.environ.get("OFFLINE_AI_VIDEO_STUDIO_FPS", 24))
+VIDEO_STUDIO_MAX_EDGE: int = int(os.environ.get("OFFLINE_AI_VIDEO_STUDIO_MAX_EDGE", 720))
+VIDEO_STUDIO_DEFAULT_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_DEFAULT_EDGE", 704)
+)
+VIDEO_STUDIO_MIN_EDGE: int = int(os.environ.get("OFFLINE_AI_VIDEO_STUDIO_MIN_EDGE", 256))
+
+# The verbatim expectation line the UI shows in EVERY mode, under the caps
+# (§6.4 "Expectations set up front: short, lower-resolution clips, several
+# minutes to render on 16GB"). ONE server-side source of truth, surfaced via
+# GET /api/video_studio/caps.
+VIDEO_STUDIO_EXPECTATION: str = os.environ.get(
+    "OFFLINE_AI_VIDEO_STUDIO_EXPECTATION",
+    "Short, lower-resolution clips — a render takes several minutes on this "
+    "hardware.",
+)
+
+# The base64 upload cap for a V2V input clip (keep V2V inputs short -- the whole
+# product is about short clips, and a big upload would exhaust memory on decode).
+VIDEO_STUDIO_MAX_UPLOAD_MB: int = int(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_MAX_UPLOAD_MB", 64)
+)
+
+# ---- Sampler shape (Wan2.2 TI2V-5B norms; blind-authored, reconciled Phase 8) ---
+VIDEO_STUDIO_STEPS: int = int(os.environ.get("OFFLINE_AI_VIDEO_STUDIO_STEPS", 30))
+# The hard ceiling on requested sampler steps (each step is slow on 16GB).
+VIDEO_STUDIO_MAX_STEPS: int = int(os.environ.get("OFFLINE_AI_VIDEO_STUDIO_MAX_STEPS", 40))
+VIDEO_STUDIO_CFG: float = float(os.environ.get("OFFLINE_AI_VIDEO_STUDIO_CFG", 5.0))
+VIDEO_STUDIO_SAMPLER: str = os.environ.get("OFFLINE_AI_VIDEO_STUDIO_SAMPLER", "uni_pc")
+VIDEO_STUDIO_SCHEDULER: str = os.environ.get("OFFLINE_AI_VIDEO_STUDIO_SCHEDULER", "simple")
+
+# ---- V2V bounded denoise (restyle/nudge motion WITHOUT losing the input) -----
+# Video-to-video runs a BOUNDED denoise so the input clip's motion + composition
+# survive -- too high and Wan invents a new clip; too low and nothing changes.
+VIDEO_STUDIO_V2V_DENOISE_DEFAULT: float = float(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_V2V_DENOISE_DEFAULT", 0.5)
+)
+VIDEO_STUDIO_V2V_DENOISE_MIN: float = float(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_V2V_DENOISE_MIN", 0.2)
+)
+VIDEO_STUDIO_V2V_DENOISE_MAX: float = float(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_V2V_DENOISE_MAX", 0.7)
+)
+
+# ---- Default prompts (per sub-mode) ----------------------------------------
+VIDEO_STUDIO_T2V_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_VIDEO_STUDIO_T2V_PROMPT",
+    "a short cinematic clip, smooth natural motion, realistic lighting, "
+    "high detail",
+)
+VIDEO_STUDIO_I2V_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_VIDEO_STUDIO_I2V_PROMPT",
+    "gently bring this image to life, subtle natural motion, the subject "
+    "holding steady, smooth cinematic movement",
+)
+VIDEO_STUDIO_V2V_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_VIDEO_STUDIO_V2V_PROMPT",
+    "restyle this clip while preserving its motion and composition, smooth "
+    "consistent frames",
+)
+VIDEO_STUDIO_NEGATIVE_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_VIDEO_STUDIO_NEGATIVE_PROMPT",
+    "fast motion, shaky camera, morphing, warping, flicker, distortion, "
+    "blurry, low quality, watermark, text",
+)
+
+# sub_mode -> recipe basename (the API-format ComfyUI workflow JSON in
+# backend/products/video_studio/workflows/). wan_i2v is also imported by the
+# Phase-3 staging sweep + the Storyforge clip button (see workflows/README.md).
+VIDEO_STUDIO_WORKFLOWS: dict = {
+    "t2v": "wan_t2v",
+    "i2v": "wan_i2v",
+    "v2v": "wan_v2v",
+}
+
+# --- Mock (sandbox) representative-clip tuning ------------------------------
+# The MOCK render (component_mode('comfy') == 'mock') produces a genuinely-
+# viewable short clip with pure Pillow -- NOT a labelled placeholder -- so the
+# whole flow (caps, exclusivity, the job/ETA pipeline, the clip player + mp4
+# download) is demonstrable in the sandbox. Real Wan2.2 render is Phase 7/8:
+#   * i2v -> a gentle "Ken Burns" pan/zoom of the ACTUAL uploaded image;
+#   * t2v -> a moving prompt-derived gradient card (no input image to animate);
+#   * v2v -> the uploaded clip's frames re-timed with a denoise-scaled restyle
+#     tint (preserving motion), or a Ken-Burns of its first frame as a fallback.
+# Written as an animated WebP (GIF fallback) so it plays inline everywhere.
+VIDEO_STUDIO_MOCK_FRAMES: int = int(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_MOCK_FRAMES", 16)
+)
+VIDEO_STUDIO_MOCK_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_MOCK_EDGE", 384)
+)
+VIDEO_STUDIO_MOCK_PAN: float = float(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_MOCK_PAN", 0.12)
+)
+# The mock render emits SYNTHETIC per-step progress events (so the step-progress
+# + ETA pipeline is exercised for real in the sandbox). This delay per synthetic
+# step lets the demo's progress bar + ETA visibly move; default 0.0 keeps the
+# pytest suite fast.
+VIDEO_STUDIO_MOCK_STEP_DELAY_S: float = float(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_MOCK_STEP_DELAY_S", 0.0)
+)
+
+
+def video_studio_working_edge(requested: Optional[int] = None) -> int:
+    """Clamp a requested long-edge to the Video Studio hard caps and snap DOWN
+    to a multiple of 16 (Wan's spatial requirement). None -> the default edge."""
+    edge = VIDEO_STUDIO_DEFAULT_EDGE if requested is None else int(requested)
+    edge = max(VIDEO_STUDIO_MIN_EDGE, min(VIDEO_STUDIO_MAX_EDGE, edge))
+    return max(16, (edge // 16) * 16)
+
+
+def video_studio_seconds(requested: Optional[float] = None) -> float:
+    """Clamp a requested duration to (0, VIDEO_STUDIO_MAX_SECONDS]. None -> the
+    default duration."""
+    seconds = VIDEO_STUDIO_DEFAULT_SECONDS if requested is None else float(requested)
+    if seconds <= 0:
+        seconds = VIDEO_STUDIO_DEFAULT_SECONDS
+    return min(VIDEO_STUDIO_MAX_SECONDS, seconds)
+
+
+def video_studio_frame_count(seconds: float, fps: Optional[int] = None) -> int:
+    """The Wan latent LENGTH for a clip of `seconds` at `fps`. Wan's temporal
+    VAE wants length = 4n+1, so the raw frame count is snapped DOWN to the
+    nearest valid length (>= 5). Duration is clamped to the cap first."""
+    fps = VIDEO_STUDIO_FPS if fps is None else int(fps)
+    raw = max(1, int(round(video_studio_seconds(seconds) * fps)))
+    length = ((raw - 1) // 4) * 4 + 1
+    return max(5, length)
+
+
+def video_studio_default_seed() -> int:
+    """A per-render default seed when the request omits one -- time-derived so
+    repeated submits vary, mirroring the image-generate default-seed policy."""
+    return int(time.time() * 1000) & 0x7FFFFFFF
+
+
+def video_studio_v2v_denoise(requested: Optional[float] = None) -> float:
+    """Clamp a V2V denoise strength to the bounded [min, max] window (so the
+    input clip's motion + composition survive). None -> the default."""
+    value = VIDEO_STUDIO_V2V_DENOISE_DEFAULT if requested is None else float(requested)
+    return max(VIDEO_STUDIO_V2V_DENOISE_MIN, min(VIDEO_STUDIO_V2V_DENOISE_MAX, value))
+
+
+def video_studio_est_peak_vram_gb() -> float:
+    """The estimated peak VRAM while a Wan clip renders -- the MODEL_TABLE
+    ['video'] row (~13GB). ONE source of truth for the meter + job meta; Phase 8
+    reconciles the measured peak by editing that row (margin = 16 - this)."""
+    spec = MODEL_TABLE.get(VIDEO_STUDIO_MODEL_KEY)
+    return float(getattr(spec, "vram_gb", 13.0)) if spec else 13.0
+
+
+# ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
 # paths so `python -c "import backend.config"` is a self-contained smoke
 # test. No filesystem writes, no network calls, no other imports.
@@ -5725,6 +5930,12 @@ def _print_summary() -> None:
           f"'{ACTING_CLASSIFIER_KEY}' + whisper pacing (slow<{ACTING_PACE_SLOW_WPM:.0f}"
           f"<=med<={ACTING_PACE_FAST_WPM:.0f}<fast wpm); advance ratio "
           f"{ACTING_ADVANCE_MIN_RATIO}; signals-not-judgment note")
+    print(f"[backend.config] Video Studio       = product '{VIDEO_STUDIO_PRODUCT_ID}', "
+          f"Wan2.2 TI2V-5B '{VIDEO_STUDIO_MODEL_KEY}' "
+          f"(exclusive={VIDEO_STUDIO_EXCLUSIVE}, est peak "
+          f"{video_studio_est_peak_vram_gb():.0f}GB); caps: <={VIDEO_STUDIO_MAX_SECONDS:.0f}s @ "
+          f"{VIDEO_STUDIO_FPS}fps, long edge <={VIDEO_STUDIO_MAX_EDGE}px; "
+          f"modes {list(VIDEO_STUDIO_WORKFLOWS)}")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 

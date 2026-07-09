@@ -50,6 +50,7 @@ from backend.products.image_studio.image_3d import service as image_3d_service
 from backend.products.image_studio.rppg import service as rppg_service
 from backend.products.image_studio.virtual_staging import service as virtual_staging_service
 from backend.products.text_hub import service as text_hub_service
+from backend.products.video_studio import service as video_studio_service
 
 
 @contextlib.asynccontextmanager
@@ -518,6 +519,20 @@ app.include_router(audio_studio_service.router)
 # point.
 
 app.include_router(atelier.router)
+
+
+# ---------------------------------------------------------------------------
+# Video Studio (Task 7.1 -- Wan2.2 TI2V-5B generation: T2V / I2V / V2V)
+# ---------------------------------------------------------------------------
+# POST /api/video_studio/generate (a pollable job) + /job/{id} + /caps +
+# /capability + /result/{id}/{name} download
+# (backend/products/video_studio/service.py). The heaviest product: Wan2.2
+# TI2V-5B GGUF Q8 acquires the GPU EXCLUSIVELY (unloads everything else first,
+# blocks other products while resident), with HARD caps on duration/resolution
+# and the honest render-time expectation copy. Tasks 7.2-7.4 (face swap /
+# upscale / style) add their routers alongside this mount without moving it.
+
+app.include_router(video_studio_service.router)
 
 
 # ---------------------------------------------------------------------------
