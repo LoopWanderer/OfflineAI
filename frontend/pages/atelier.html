@@ -471,14 +471,145 @@
       <a href="#" class="back-link" data-atelier-back>&larr; Back to sub-modules</a>
       <h2>&#x1F483; Dance Coach</h2>
       <p class="hub-view-intro">
-        Record a practice attempt against a reference clip: pose tracking
-        + DTW alignment produce a match score and per-limb timing feedback.
-        <strong>An objective practice mirror, not expert critique.</strong>
+        Pick or record a reference clip, then record your attempt: pose
+        tracking + DTW alignment produce a match score and per-limb timing
+        feedback, with a skeleton overlay for playback.
+      </p>
+      <p class="lt-honest-note" id="dc-honest-note">
+        An objective practice mirror &mdash; it measures match to the
+        reference, it does not judge artistry.
       </p>
       <p class="atelier-status" id="atelier-status-dance_coach">Loaded models: --</p>
-      <div class="stub-note">
-        This sub-module lands in Task 6.6 -- see
-        <code>dev_phases/PHASE_6_ATELIER.md</code>.
+      <p class="hub-error" id="dc-global-error" hidden></p>
+
+      <!-- ========================= 1) REFERENCE ========================= -->
+      <div class="ppt-render-panel">
+        <h3>1. Pick or record a reference</h3>
+        <p class="studio-note" id="dc-pose-note"></p>
+
+        <div class="ppt-form-row">
+          <label>Demo movement
+            <select id="dc-demo-movement"></select>
+          </label>
+          <button type="button" class="hub-primary" id="dc-demo-ref-btn">Use demo reference</button>
+          <button type="button" class="hub-secondary" id="dc-mimic-ref-btn">Generate with MimicMotion</button>
+        </div>
+        <p class="studio-note" id="dc-mimic-note"></p>
+
+        <div class="ppt-form-row">
+          <label class="ppt-form-focus">Upload a reference video
+            <input type="file" id="dc-ref-file" accept="video/*,image/gif,image/webp" />
+          </label>
+          <button type="button" class="hub-secondary" id="dc-ref-upload-btn">Upload reference</button>
+        </div>
+        <div class="ppt-form-row">
+          <span class="ppt-hint">or record from your webcam:</span>
+          <div id="dc-ref-recorder"></div>
+          <button type="button" class="hub-secondary" id="dc-ref-record-btn" disabled>Use recording as reference</button>
+        </div>
+
+        <div class="lt-progress" id="dc-ref-progress" hidden>
+          <div class="meter-bar"><div class="meter-fill" id="dc-ref-fill"></div></div>
+          <span class="lt-phase" id="dc-ref-phase">Working…</span>
+        </div>
+        <p class="hub-error" id="dc-ref-error" hidden></p>
+
+        <h4>Your references</h4>
+        <p class="studio-note" id="dc-refs-empty">
+          No references yet &mdash; use a demo movement above to try the whole
+          loop, or upload/record your own reference clip.
+        </p>
+        <ul class="lt-course-list" id="dc-ref-list"></ul>
+
+        <div id="dc-ref-active" hidden>
+          <p class="hub-view-intro" id="dc-ref-active-label"></p>
+          <img id="dc-ref-active-clip" class="wed-result-image" alt="Reference clip" />
+        </div>
+      </div>
+
+      <!-- ========================= 2) ATTEMPT =========================== -->
+      <div class="ppt-render-panel" id="dc-attempt-panel">
+        <h3>2. Record your attempt</h3>
+        <p class="studio-note" id="dc-attempt-hint">Select a reference above first.</p>
+
+        <div class="ppt-form-row" id="dc-demo-attempt-row" hidden>
+          <span class="ppt-hint">Demo reference &mdash; try a synthetic attempt:</span>
+          <button type="button" class="hub-primary" id="dc-demo-good-btn">Good match</button>
+          <button type="button" class="hub-secondary" id="dc-demo-off-btn">Deliberately off</button>
+        </div>
+
+        <div class="ppt-form-row">
+          <label class="ppt-form-focus">Upload an attempt video
+            <input type="file" id="dc-att-file" accept="video/*,image/gif,image/webp" />
+          </label>
+          <button type="button" class="hub-primary" id="dc-att-upload-btn">Score this attempt</button>
+        </div>
+        <div class="ppt-form-row">
+          <span class="ppt-hint">or record from your webcam:</span>
+          <div id="dc-att-recorder"></div>
+          <button type="button" class="hub-primary" id="dc-att-record-btn" disabled>Score the recording</button>
+        </div>
+
+        <div class="lt-progress" id="dc-att-progress" hidden>
+          <div class="meter-bar"><div class="meter-fill" id="dc-att-fill"></div></div>
+          <span class="lt-phase" id="dc-att-phase">Scoring…</span>
+        </div>
+        <p class="hub-error" id="dc-att-error" hidden></p>
+      </div>
+
+      <!-- ========================= 3) RESULT ============================ -->
+      <div class="ppt-render-panel" id="dc-result" hidden>
+        <h3>3. Score &amp; feedback</h3>
+        <p class="lt-speaking-score" id="dc-score"></p>
+        <p class="hub-view-intro" id="dc-summary"></p>
+        <div id="dc-limb-table"></div>
+        <div class="wed-photo-compare">
+          <figure><figcaption>Overlay (you vs reference)</figcaption><img id="dc-overlay" class="wed-result-image" alt="Skeleton overlay" /></figure>
+          <figure><figcaption>Your attempt</figcaption><img id="dc-attempt-clip" class="wed-result-image" alt="Attempt clip" /></figure>
+        </div>
+        <div class="ppt-downloads">
+          <a class="hub-secondary" id="dc-overlay-download" download>Download overlay</a>
+        </div>
+        <p class="lt-honest-note" id="dc-result-note"></p>
+      </div>
+
+      <!-- ========================= 4) PRACTICE MUSIC ==================== -->
+      <div class="ppt-render-panel">
+        <h4>&#x1F3B5; Practice music</h4>
+        <form id="dc-music-form" class="ppt-form">
+          <div class="ppt-form-row">
+            <label>Preset
+              <select id="dc-music-preset"></select>
+            </label>
+            <label>Length (s)
+              <input type="number" id="dc-music-duration" name="duration_s" min="5" max="180" value="30" />
+            </label>
+            <button type="submit" class="hub-primary" id="dc-music-btn">Generate beat</button>
+          </div>
+        </form>
+        <div class="lt-progress" id="dc-music-progress" hidden>
+          <div class="meter-bar"><div class="meter-fill" id="dc-music-fill"></div></div>
+          <span class="lt-phase" id="dc-music-phase">Composing…</span>
+        </div>
+        <p class="hub-error" id="dc-music-error" hidden></p>
+        <div id="dc-music-result" hidden>
+          <audio id="dc-music-audio" controls preload="none"></audio>
+          <div class="ppt-downloads">
+            <a class="hub-primary" id="dc-music-download" download>Download .wav</a>
+          </div>
+        </div>
+      </div>
+
+      <!-- ========================= 5) INSTRUCTION CHAT ================== -->
+      <div class="ppt-render-panel">
+        <h4>&#x1F4AC; Ask the instructor</h4>
+        <p class="studio-note">Text guidance only &mdash; e.g. &ldquo;teach me the basic step of salsa&rdquo;. Grounded on your Knowledge Base.</p>
+        <div id="dc-chat-log" class="wed-chat-log" aria-live="polite"></div>
+        <p class="wed-chat-sources" id="dc-chat-sources" hidden></p>
+        <form id="dc-chat-form" class="lt-form-actions">
+          <input type="text" id="dc-chat-input" placeholder="e.g. teach me the basic step of the two-step" maxlength="500" />
+          <button type="submit" class="hub-primary" id="dc-chat-send">Send</button>
+        </form>
       </div>
     </section>
 
@@ -758,6 +889,7 @@
   <script src="/js/atelier_ppt_maker.js"></script>
   <script src="/js/atelier_storyforge_studio.js"></script>
   <script src="/js/atelier_wedding.js"></script>
+  <script src="/js/atelier_dance_coach.js"></script>
   <script src="/js/session_wipe.js"></script>
   <script>
     // Task 6.1: this page hosts SIX sub-module product-scopes, not one, so

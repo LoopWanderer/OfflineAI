@@ -23,6 +23,7 @@ from backend.products.atelier.language_teacher import service as language_teache
 from backend.products.atelier.ppt_maker import service as ppt_maker_service
 from backend.products.atelier.storyforge_studio import service as storyforge_service
 from backend.products.atelier.wedding import service as wedding_service
+from backend.products.atelier.dance_coach import service as dance_coach_service
 
 router = APIRouter()
 router.include_router(service.router)
@@ -39,8 +40,11 @@ router.include_router(storyforge_service.router)
 # Task 6.5 -- Wedding, mounted under /api/atelier/wedding/...
 router.include_router(wedding_service.router)
 
-# Tasks 6.6-6.7 append here, e.g.:
-#   from backend.products.atelier.dance_coach import service as dance_service
-#   router.include_router(dance_service.router)
+# Task 6.6 -- Dance Coach, mounted under /api/atelier/dance_coach/...
+router.include_router(dance_coach_service.router)
+
+# Task 6.7 appends here, e.g.:
+#   from backend.products.atelier.acting_coach import service as acting_service
+#   router.include_router(acting_service.router)
 
 __all__ = ["router", "service"]
