@@ -1,0 +1,432 @@
+"""test_video_upscale.py -- Video Studio per-frame Real-ESRGAN upscale (Task 7.3).
+
+Everything that runs FOR REAL in the sandbox (01_SANDBOX_WORKFLOW.md): the
+Real-ESRGAN recipe (reused verbatim from Task 2.4 / Image Studio) validates,
+the hard caps clamp input length/resolution, the pollable job upscales every
+frame of a short clip with PER-FRAME progress + ETA, every frame is GENUINELY
+resized larger (not a labelled placeholder), the job is BASE-INDEPENDENT (only
+the ~0.5GB `image_upscale` tool resident -- NO Wan/Flux base, even when a Wan
+base was warm/exclusive), the audio-preservation plumbing + the ffmpeg-absent
+guards behave, the before/after clip pair + guarded download work, and the
+scale factor (2x/4x) clamps. The real per-frame Real-ESRGAN pass + real ffmpeg
+extraction/mux + VRAM/quality are docs/DEFERRED_VERIFICATION.md rows (DV-264..).
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from backend import comfy_driver, config, model_manager, session
+from backend.products.video_studio import render, upscale
+
+
+# ---------------------------------------------------------------------------
+# fixtures / helpers
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def client():
+    import backend.main as m
+
+    with TestClient(m.app) as c:
+        yield c
+    # Reset the shared Model Manager + session between tests.
+    model_manager.get_manager().release_all()
+    session.get_store().wipe_all()
+
+
+def _clip_data_url(frames: int = 6, w: int = 80, h: int = 60, duration: int = 100) -> str:
+    """A short clip as an animated WebP (distinct per-frame colours so a
+    genuine per-frame resize is easy to verify)."""
+    imgs = [Image.new("RGB", (w, h), (i * 37 % 255, 60, 180)) for i in range(frames)]
+    buf = io.BytesIO()
+    imgs[0].save(buf, "WEBP", save_all=True, append_images=imgs[1:], duration=duration, loop=0)
+    return "data:image/webp;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def _wait(client, job_id, *, timeout=15.0):
+    deadline = time.time() + timeout
+    body = client.get(f"/api/video_studio/upscale/job/{job_id}").json()
+    while body["status"] not in ("complete", "error", "cancelled") and time.time() < deadline:
+        time.sleep(0.02)
+        body = client.get(f"/api/video_studio/upscale/job/{job_id}").json()
+    return body
+
+
+def _start(client, **overrides):
+    payload = {"clip": _clip_data_url()}
+    payload.update(overrides)
+    return client.post("/api/video_studio/upscale", json=payload)
+
+
+def _decode_size(data_url: str):
+    raw = base64.b64decode(data_url.split(",", 1)[1])
+    with Image.open(io.BytesIO(raw)) as im:
+        return im.size
+
+
+def _wait_gen(client, job_id, *, timeout=15.0):
+    deadline = time.time() + timeout
+    body = client.get(f"/api/video_studio/job/{job_id}").json()
+    while body["status"] not in ("complete", "error", "cancelled") and time.time() < deadline:
+        time.sleep(0.02)
+        body = client.get(f"/api/video_studio/job/{job_id}").json()
+    return body
+
+
+# ---------------------------------------------------------------------------
+# 1. Recipe -- Task 2.4's reused workflow parses, validates strict
+# ---------------------------------------------------------------------------
+
+
+def test_reused_recipe_is_image_studios_task_2_4_upscale_json():
+    """`upscale.UPSCALE_WORKFLOW` points at the SAME file Image Studio's Edit
+    "Upscale" endpoint drives -- literally reused, not re-authored."""
+    assert upscale.UPSCALE_WORKFLOW.parent.name == "workflows"
+    assert upscale.UPSCALE_WORKFLOW.parent.parent.name == "image_studio"
+    assert upscale.UPSCALE_WORKFLOW.name == "upscale.json"
+    assert upscale.UPSCALE_WORKFLOW.is_file()
+
+
+def test_recipe_validates_strict():
+    wf = comfy_driver.load_workflow(upscale.UPSCALE_WORKFLOW)
+    report = comfy_driver.validate_workflow(wf, strict_models=True)
+    assert report.unknown_models == []
+    assert report.node_count >= 4
+
+
+def test_recipe_model_files_are_realesrgan_and_manifested():
+    wf = comfy_driver.load_workflow(upscale.UPSCALE_WORKFLOW)
+    files = {r.filename for r in comfy_driver.collect_model_references(wf)}
+    assert "RealESRGAN_x2plus.pth" in config.IMAGE_STUDIO_EDIT_UPSCALE_MODELS.values()
+    assert files <= comfy_driver.known_model_files()
+    assert not any("wan" in f.lower() or "flux" in f.lower() for f in files)
+
+
+def test_recipe_injection_targets_resolve():
+    wf = comfy_driver.load_workflow(upscale.UPSCALE_WORKFLOW)
+    for title in ("Input Image", "Load Upscaler", "Resize To Target"):
+        comfy_driver.resolve_node(wf, f"title:{title}")
+
+
+# ---------------------------------------------------------------------------
+# 2. Caps + capability -- hard limits + the honest expectation copy
+# ---------------------------------------------------------------------------
+
+
+def test_caps_endpoint_exposes_hard_caps_and_expectation(client):
+    body = client.get("/api/video_studio/upscale/caps").json()
+    caps = body["caps"]
+    assert caps["max_seconds"] == config.VIDEO_STUDIO_UPSCALE_MAX_SECONDS
+    assert caps["max_frames"] == config.VIDEO_STUDIO_UPSCALE_MAX_FRAMES
+    assert caps["max_edge"] == config.VIDEO_STUDIO_UPSCALE_MAX_EDGE
+    assert caps["expectation"] == config.VIDEO_STUDIO_UPSCALE_EXPECTATION
+    assert "slow" in caps["expectation"].lower()
+    assert caps["base_independent"] is True
+    assert caps["audio_preserved"] is True
+    assert caps["scales"] == [2, 4]
+    # ~0.5GB, base-independent -> a big margin under 16GB.
+    assert caps["est_peak_vram_gb"] <= 2.0
+    assert caps["vram_margin_gb"] == round(16.0 - caps["est_peak_vram_gb"], 2)
+    assert body["capability"]["available"] is True  # mock mode
+
+
+def test_capability_endpoint(client):
+    cap = client.get("/api/video_studio/upscale/capability").json()
+    assert cap["available"] is True
+    assert cap["mode"] == "mock"
+
+
+def test_caps_helpers_clamp():
+    assert config.video_studio_upscale_working_edge(9000) == config.VIDEO_STUDIO_UPSCALE_MAX_EDGE
+    assert config.video_studio_upscale_working_edge(64) == 64
+    assert config.video_studio_upscale_frame_cap(1) == int(round(config.VIDEO_STUDIO_UPSCALE_MAX_SECONDS))
+    assert config.video_studio_upscale_frame_cap(10_000) == config.VIDEO_STUDIO_UPSCALE_MAX_FRAMES
+
+
+def test_scale_helper_clamps_to_supported_factors():
+    assert config.video_studio_upscale_scale(None) == config.VIDEO_STUDIO_UPSCALE_SCALE_DEFAULT
+    assert config.video_studio_upscale_scale(2) == 2
+    assert config.video_studio_upscale_scale(4) == 4
+    assert config.video_studio_upscale_scale(3) == config.VIDEO_STUDIO_UPSCALE_SCALE_DEFAULT
+
+
+def test_output_size_helper_scales_and_clamps(monkeypatch):
+    assert config.video_studio_upscale_output_size(100, 50, 2) == (200, 100)
+    monkeypatch.setattr(config, "VIDEO_STUDIO_UPSCALE_MAX_OUTPUT_EDGE", 300)
+    w, h = config.video_studio_upscale_output_size(1000, 500, 4)
+    assert max(w, h) <= 300
+    assert round(w / h, 2) == round(1000 / 500, 2)  # aspect preserved
+
+
+# ---------------------------------------------------------------------------
+# 3. The upscale -- one clip, per-frame progress + ETA, GENUINE resize
+# ---------------------------------------------------------------------------
+
+
+def test_upscale_renders_before_and_after_clips(client):
+    r = _start(client, scale=2)
+    assert r.status_code == 200, r.text
+    done = _wait(client, r.json()["id"])
+    assert done["status"] == "complete", done
+    assert len(done["clips"]) == 2
+    before, after = done["clips"]
+    assert before["mime"].startswith(("video/", "image/"))
+    assert after["mime"].startswith(("video/", "image/"))
+    assert after["frames"] >= 2 and after["seconds"] > 0
+    assert before["data_url"].startswith("data:")
+    assert after["data_url"].startswith("data:")
+    assert done["progress"] == 1.0
+    assert done["total_steps"] == done["meta"]["processed_frames"] >= 2
+
+
+def test_after_clip_is_genuinely_scale_x_the_before_clip(client):
+    """The mock does a REAL Pillow resize -- not a labelled placeholder -- so
+    the after clip's decoded pixel size is exactly `scale`x the before clip's."""
+    done = _wait(client, _start(client, scale=2).json()["id"])
+    before_w, before_h = _decode_size(done["clips"][0]["data_url"])
+    after_w, after_h = _decode_size(done["clips"][1]["data_url"])
+    assert (after_w, after_h) == (before_w * 2, before_h * 2)
+
+
+def test_scale_4x_produces_a_4x_after_clip(client):
+    done = _wait(client, _start(client, scale=4).json()["id"])
+    before_w, before_h = _decode_size(done["clips"][0]["data_url"])
+    after_w, after_h = _decode_size(done["clips"][1]["data_url"])
+    assert (after_w, after_h) == (before_w * 4, before_h * 4)
+    assert done["meta"]["scale"] == 4
+
+
+def test_unsupported_scale_falls_back_to_default(client):
+    done = _wait(client, _start(client, scale=3).json()["id"])
+    assert done["status"] == "complete"
+    assert done["meta"]["scale"] == config.VIDEO_STUDIO_UPSCALE_SCALE_DEFAULT
+
+
+def test_per_frame_progress_and_eta_flow(client, monkeypatch):
+    """An upscale reports PER-FRAME progress AND an ETA -- the mock emits
+    synthetic per-frame events with a small delay so the pipeline is exercised
+    for real."""
+    monkeypatch.setattr(config, "VIDEO_STUDIO_UPSCALE_MOCK_STEP_DELAY_S", 0.03)
+    r = _start(client, clip=_clip_data_url(frames=8))
+    jid = r.json()["id"]
+    saw_partial = saw_eta = False
+    b = None
+    for _ in range(800):
+        b = client.get(f"/api/video_studio/upscale/job/{jid}").json()
+        if 0 < b["progress"] < 1.0:
+            saw_partial = True
+        if b["eta_seconds"] is not None and b["eta_seconds"] > 0:
+            saw_eta = True
+        if b["status"] == "complete":
+            break
+        time.sleep(0.005)
+    assert saw_partial, "never observed a partial per-frame progress snapshot"
+    assert saw_eta, "never observed a positive ETA"
+    assert b["elapsed_seconds"] is not None
+
+
+def test_audio_flags_honest_in_mock(client):
+    """The sandbox webp carries no audio; the meta says so honestly, and
+    records that the real path preserves the source track."""
+    done = _wait(client, _start(client).json()["id"])
+    meta = done["meta"]
+    assert meta["source_has_audio"] is False
+    assert meta["audio_preserved"] is False
+    assert "audio" in meta["audio_note"].lower()
+
+
+# ---------------------------------------------------------------------------
+# 4. Base-independence -- NO Wan/Flux base loaded (the Task-7.3 headline)
+# ---------------------------------------------------------------------------
+
+
+def test_upscale_is_base_independent_only_realesrgan_resident(client):
+    """After an upscale, ONLY the small (SHARED) `image_upscale` tool is
+    resident -- no Wan, no Flux. Loading a Flux base first must be unloaded
+    before the upscale."""
+    mgr = model_manager.get_manager()
+    mgr.acquire("image_studio", ["image_primary"])  # a warm ~11GB Flux base
+    assert "image_primary" in mgr.status()["loaded_models"]
+
+    done = _wait(client, _start(client).json()["id"])
+    assert done["status"] == "complete", done
+    swap = done["meta"]["model_swap"]
+    assert "image_primary" in swap["unloaded_others"]
+    assert swap["loaded"] == config.VIDEO_STUDIO_UPSCALE_KEY
+    loaded = mgr.status()["loaded_models"]
+    assert loaded == [config.VIDEO_STUDIO_UPSCALE_KEY]
+    assert config.VIDEO_STUDIO_MODEL_KEY not in loaded  # no Wan
+    assert "image_primary" not in loaded  # no Flux
+    assert done["meta"]["base_independent"] is True
+    assert done["meta"]["est_peak_vram_gb"] <= 2.0
+
+
+def test_upscale_unloads_a_warm_exclusive_wan(client):
+    """Even when a Wan base is warm AND holds the GPU EXCLUSIVELY (a prior
+    generation), starting an upscale frees it so the job runs base-independent
+    and the exclusive lock is cleared."""
+    mgr = model_manager.get_manager()
+    gen = client.post("/api/video_studio/generate", json={"mode": "t2v", "prompt": "x", "steps": 3})
+    _wait_gen(client, gen.json()["id"])
+    assert config.VIDEO_STUDIO_MODEL_KEY in mgr.status()["loaded_models"]
+    assert mgr.exclusive_product() == config.VIDEO_STUDIO_PRODUCT_ID
+
+    done = _wait(client, _start(client).json()["id"])
+    assert done["status"] == "complete", done
+    swap = done["meta"]["model_swap"]
+    assert config.VIDEO_STUDIO_MODEL_KEY in swap["unloaded_others"]  # Wan freed
+    assert mgr.status()["loaded_models"] == [config.VIDEO_STUDIO_UPSCALE_KEY]
+    assert mgr.exclusive_product() is None  # exclusive lock cleared
+
+
+def test_generation_after_upscale_runs_wan_alone(client):
+    """The reverse guarantee: a Wan render started AFTER an upscale (which
+    leaves its base-independent tool warm) frees that sibling first, so Wan
+    runs ALONE."""
+    mgr = model_manager.get_manager()
+    done = _wait(client, _start(client).json()["id"])
+    assert done["status"] == "complete"
+    assert mgr.status()["loaded_models"] == [config.VIDEO_STUDIO_UPSCALE_KEY]
+
+    gen = client.post("/api/video_studio/generate", json={"mode": "t2v", "prompt": "x", "steps": 3})
+    gdone = _wait_gen(client, gen.json()["id"])
+    assert gdone["status"] == "complete", gdone
+    assert config.VIDEO_STUDIO_UPSCALE_KEY in gdone["meta"]["model_swap"]["unloaded_others"]
+    assert mgr.status()["loaded_models"] == [config.VIDEO_STUDIO_MODEL_KEY]  # Wan alone
+
+
+def test_upscale_shares_the_key_with_image_studio_edit_upscale():
+    """Task 7.3 says "reuse the Phase-2 integration" -- confirm it is literally
+    the SAME MODEL_TABLE row Image Studio's Edit "Upscale" acquires, not a
+    parallel one."""
+    assert config.VIDEO_STUDIO_UPSCALE_KEY == config.IMAGE_STUDIO_EDIT_UPSCALE_KEY
+
+
+# ---------------------------------------------------------------------------
+# 5. Input caps -- truncation (length) + downscale (resolution)
+# ---------------------------------------------------------------------------
+
+
+def test_long_clip_is_capped_to_frame_limit(client, monkeypatch):
+    monkeypatch.setattr(config, "VIDEO_STUDIO_UPSCALE_MAX_FRAMES", 4)
+    done = _wait(client, _start(client, clip=_clip_data_url(frames=10)).json()["id"])
+    assert done["status"] == "complete", done
+    meta = done["meta"]
+    assert meta["processed_frames"] <= 4
+    assert meta["source_frames"] == 10
+    assert meta["truncated"] is True
+    assert "only the first" in meta["truncate_note"].lower()
+
+
+def test_high_res_clip_is_downscaled_before_scaling(client, monkeypatch):
+    monkeypatch.setattr(config, "VIDEO_STUDIO_UPSCALE_MAX_EDGE", 96)
+    done = _wait(client, _start(
+        client, clip=_clip_data_url(frames=4, w=320, h=240), scale=2,
+    ).json()["id"])
+    assert done["status"] == "complete", done
+    clip_meta = done["meta"]["clip"]
+    # capped source long edge (96) * scale (2) == 192
+    assert max(clip_meta["width"], clip_meta["height"]) == 192
+
+
+# ---------------------------------------------------------------------------
+# 6. Result download + path-traversal guard
+# ---------------------------------------------------------------------------
+
+
+def test_result_download_serves_both_clips(client):
+    done = _wait(client, _start(client).json()["id"])
+    for clip in done["clips"]:
+        dl = client.get(clip["download_url"])
+        assert dl.status_code == 200
+        assert len(dl.content) > 0
+        assert dl.headers["content-type"] == clip["mime"]
+
+
+def test_download_path_traversal_guard(client):
+    jid = _wait(client, _start(client).json()["id"])["id"]
+    bad = client.get(f"/api/video_studio/upscale/result/{jid}/..%2f..%2fsecret.txt")
+    assert bad.status_code in (400, 404)
+
+
+# ---------------------------------------------------------------------------
+# 7. Validation / gating
+# ---------------------------------------------------------------------------
+
+
+def test_missing_clip_is_422(client):
+    r = client.post("/api/video_studio/upscale", json={})
+    assert r.status_code == 422
+
+
+def test_unsupported_clip_type_is_422(client):
+    r = _start(client, clip="data:application/zip;base64,AAAA")
+    assert r.status_code == 422
+    assert "unsupported" in r.json()["detail"].lower()
+
+
+def test_oversize_upload_is_422(client, monkeypatch):
+    monkeypatch.setattr(config, "VIDEO_STUDIO_UPSCALE_MAX_UPLOAD_MB", 0)
+    r = _start(client)
+    assert r.status_code == 422
+    assert "cap" in r.json()["detail"].lower()
+
+
+def test_unknown_job_404(client):
+    assert client.get("/api/video_studio/upscale/job/vid-nope").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# 8. Unit: probe, capped source size, and the ffmpeg-absent guards
+# ---------------------------------------------------------------------------
+
+
+def test_probe_clip_reads_frames_and_fps(tmp_path):
+    p = tmp_path / "c.webp"
+    imgs = [Image.new("RGB", (200, 100), (i * 20, 40, 60)) for i in range(5)]
+    imgs[0].save(p, "WEBP", save_all=True, append_images=imgs[1:], duration=50, loop=0)
+    info = upscale.probe_clip(p)
+    assert info.frames == 5
+    assert info.width == 200 and info.height == 100
+    assert info.fps > 0
+    assert info.has_audio is False
+    assert info.source == "pillow"
+
+
+def test_capped_source_size(monkeypatch):
+    monkeypatch.setattr(config, "VIDEO_STUDIO_UPSCALE_MAX_EDGE", 100)
+    info = upscale.ClipInfo(400, 200, 24.0, 10, False, 0.4, "test")
+    assert upscale._capped_source_size(info) == (100, 50)
+    small = upscale.ClipInfo(80, 60, 24.0, 10, False, 0.4, "test")
+    assert upscale._capped_source_size(small) == (80, 60)  # within the cap -> native
+
+
+def test_extract_frames_requires_ffmpeg_when_absent(tmp_path, monkeypatch):
+    monkeypatch.setattr(render.shutil, "which", lambda name: None)
+    v = tmp_path / "v.mp4"
+    v.write_bytes(b"x")
+    with pytest.raises(render.FfmpegMissingError):
+        render.extract_frames(v, tmp_path / "frames", max_frames=8)
+
+
+def test_mux_audio_requires_ffmpeg_when_absent(tmp_path, monkeypatch):
+    monkeypatch.setattr(render.shutil, "which", lambda name: None)
+    v = tmp_path / "v.mp4"
+    v.write_bytes(b"x")
+    with pytest.raises(render.FfmpegMissingError):
+        render.mux_audio(v, v, out_path=tmp_path / "out.mp4")
+
+
+def test_realesrgan_present_checks_the_upscale_models_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "COMFY_UPSCALE_MODELS_DIR", tmp_path)
+    assert upscale.realesrgan_present() is False
+    (tmp_path / "RealESRGAN_x2plus.pth").write_bytes(b"x")
+    assert upscale.realesrgan_present() is True

@@ -1364,6 +1364,18 @@ COMFY_INSIGHTFACE_DIR: Path = Path(
         str(COMFYUI_DIR / "ComfyUI" / "models" / "insightface"),
     )
 )
+# Where Real-ESRGAN's upscale model .pth files live (ComfyUI's models/
+# upscale_models/). The real-mode capability probe for the Video Studio
+# per-frame upscale (Task 7.3) checks a file here -- base-independent, same
+# pattern as COMFY_INSIGHTFACE_DIR above. Shared with the Image Studio upscale
+# (Task 2.4), which loads the same files by name via UpscaleModelLoader without
+# a separate presence check of its own.
+COMFY_UPSCALE_MODELS_DIR: Path = Path(
+    os.environ.get(
+        "OFFLINE_AI_COMFY_UPSCALE_MODELS_DIR",
+        str(COMFYUI_DIR / "ComfyUI" / "models" / "upscale_models"),
+    )
+)
 
 # First start loads the frontend + custom nodes off disk; readiness is polled
 # against ComfyUI's /system_stats endpoint (200 == ready). Generous default
@@ -5861,6 +5873,136 @@ def video_studio_faceswap_working_edge(edge: int) -> int:
     is downscaled, aspect preserved). No multiple-of-16 snap -- ReActor has no
     such spatial requirement (unlike Wan)."""
     return max(16, min(VIDEO_STUDIO_FACESWAP_MAX_EDGE, int(edge)))
+
+
+# ===========================================================================
+# Video Studio -- Upscale (Task 7.3: ffmpeg frame extraction + per-frame
+# Real-ESRGAN 2x + ffmpeg reassembly, base-independent)
+# ===========================================================================
+# `01_PROJECT_DESIGN.md` §6.3 "Real-ESRGAN per-frame upscale". A short clip in
+# -> ffmpeg extracts every frame -> each frame runs through the SAME Real-ESRGAN
+# recipe Task 2.4 built for Image Studio (`image_studio/workflows/upscale.json`,
+# the `image_upscale` MODEL_TABLE row) -- literally REUSED, not re-authored --
+# -> ffmpeg reassembles the upscaled frames into an mp4 at the SOURCE fps with
+# the ORIGINAL audio muxed back in. **Base-independent**: acquiring
+# `image_upscale` for Video Studio loads NEITHER the Wan base NOR any Flux base
+# (~0.3-0.5GB only) -- the Task-7.3 "Done when": "VRAM small (ESRGAN only)".
+# Per-frame upscaling is SLOW (one ComfyUI submission per frame), so the caps
+# are tight and the expectation copy says so up front.
+
+VIDEO_STUDIO_UPSCALE_KEY: str = IMAGE_STUDIO_EDIT_UPSCALE_KEY  # reuse Task 2.4's Real-ESRGAN tool row verbatim
+
+# Real-ESRGAN scale factor: the design doc's "2x" is the default; 4x is also
+# offered (the same two models Image Studio's upscale already ships).
+VIDEO_STUDIO_UPSCALE_SCALE_DEFAULT: int = int(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_UPSCALE_SCALE_DEFAULT", 2)
+)
+
+# HARD caps (the honest short-clip promise, enforced server-side, mirroring the
+# face-swap caps). Per-frame Real-ESRGAN is slow -- one ComfyUI submission per
+# frame -- so even a short clip takes real time, and the caps + expectation
+# copy say so. A longer / higher-res upload is CAPPED not rejected: it is
+# upscaled up to VIDEO_STUDIO_UPSCALE_MAX_SECONDS / _MAX_FRAMES (an honest
+# "only the first Ns were upscaled" note), and a source above the resolution
+# cap is downscaled first (aspect preserved) before the scale factor applies.
+VIDEO_STUDIO_UPSCALE_MAX_SECONDS: float = float(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_UPSCALE_MAX_SECONDS", 4.0)
+)
+# The SOURCE long edge cap (before the scale factor is applied).
+VIDEO_STUDIO_UPSCALE_MAX_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_UPSCALE_MAX_EDGE", 960)
+)
+# An absolute frame ceiling (belt-and-braces: MAX_SECONDS alone isn't enough if
+# the source is 60fps). Per-frame upscale time scales directly with this.
+VIDEO_STUDIO_UPSCALE_MAX_FRAMES: int = int(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_UPSCALE_MAX_FRAMES", 96)
+)
+VIDEO_STUDIO_UPSCALE_MAX_UPLOAD_MB: int = int(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_UPSCALE_MAX_UPLOAD_MB", 96)
+)
+# Clamp the SCALED long edge so a big source at 4x can't ask ComfyUI for an
+# absurd per-frame canvas (mirrors IMAGE_STUDIO_EDIT_UPSCALE_MAX_EDGE).
+VIDEO_STUDIO_UPSCALE_MAX_OUTPUT_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_UPSCALE_MAX_OUTPUT_EDGE", 2560)
+)
+
+# The verbatim expectation line the Upscale pane shows UP FRONT -- per-frame
+# upscaling is slow, so say so (the Task-7.3 "say so in the UI"). ONE
+# server-side source of truth.
+VIDEO_STUDIO_UPSCALE_EXPECTATION: str = os.environ.get(
+    "OFFLINE_AI_VIDEO_STUDIO_UPSCALE_EXPECTATION",
+    "Per-frame upscaling is slow — every frame is processed one at a time, so "
+    "even a short clip can take several minutes. Keep clips short.",
+)
+
+# Frames per progress/idle-touch chunk on the real ffmpeg-extract -> per-frame
+# ComfyUI -> ffmpeg-reassemble path (Task-7.3 "batched"): the job phase text +
+# the idle window are refreshed every this-many completed frames, and it is
+# where a real build would parallelize/pipeline frame submissions in Phase 8.
+VIDEO_STUDIO_UPSCALE_BATCH_SIZE: int = int(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_UPSCALE_BATCH_SIZE", 4)
+)
+
+# --- Mock (sandbox) per-frame upscale tuning --------------------------------
+# The MOCK upscale (component_mode('comfy') == 'mock') produces a genuinely-
+# viewable representative clip with pure Pillow -- NOT a labelled placeholder:
+# every frame is REALLY resized to scale*(width, height) with LANCZOS, then
+# mildly sharpened (an UnsharpMask visual stand-in for Real-ESRGAN's
+# detail-recovery), so the before/after preview genuinely looks larger +
+# crisper. Real per-frame Real-ESRGAN is Phase 7/8.
+VIDEO_STUDIO_UPSCALE_MOCK_SHARPEN: bool = _env_flag(
+    "OFFLINE_AI_VIDEO_STUDIO_UPSCALE_MOCK_SHARPEN", True
+)
+# Per synthetic frame delay so the demo's per-frame progress bar + ETA visibly
+# move; default 0.0 keeps the pytest suite fast.
+VIDEO_STUDIO_UPSCALE_MOCK_STEP_DELAY_S: float = float(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_UPSCALE_MOCK_STEP_DELAY_S", 0.0)
+)
+
+
+def video_studio_upscale_frame_cap(fps: float) -> int:
+    """The max frames to process for a clip at `fps`: min(MAX_SECONDS*fps,
+    MAX_FRAMES). Belt-and-braces so a high-fps source cannot blow past the time
+    cap. Always >= 1."""
+    by_seconds = int(round(VIDEO_STUDIO_UPSCALE_MAX_SECONDS * max(1.0, float(fps))))
+    return max(1, min(VIDEO_STUDIO_UPSCALE_MAX_FRAMES, by_seconds))
+
+
+def video_studio_upscale_working_edge(edge: int) -> int:
+    """Clamp a source long-edge to the upscale SOURCE resolution cap (a frame
+    above it is downscaled, aspect preserved, before the scale factor is
+    applied). No multiple-of-16 snap -- Real-ESRGAN has no such requirement."""
+    return max(16, min(VIDEO_STUDIO_UPSCALE_MAX_EDGE, int(edge)))
+
+
+def video_studio_upscale_scale(requested: Optional[int] = None) -> int:
+    """Clamp a requested scale factor to the supported Real-ESRGAN choices (the
+    same 2x/4x models Image Studio's upscale offers). None or unsupported ->
+    the default (2x, the design doc's headline scale)."""
+    value = VIDEO_STUDIO_UPSCALE_SCALE_DEFAULT if requested is None else int(requested)
+    return value if value in IMAGE_STUDIO_EDIT_UPSCALE_MODELS else VIDEO_STUDIO_UPSCALE_SCALE_DEFAULT
+
+
+def video_studio_upscale_output_size(width: int, height: int, scale: int) -> tuple[int, int]:
+    """The upscaled frame size: input*scale, clamped to MAX_OUTPUT_EDGE (aspect
+    preserved) so a big source at a high scale factor can't ask for an absurd
+    per-frame canvas."""
+    target_w, target_h = max(1, int(width) * int(scale)), max(1, int(height) * int(scale))
+    longest = max(target_w, target_h)
+    if longest > VIDEO_STUDIO_UPSCALE_MAX_OUTPUT_EDGE:
+        shrink = VIDEO_STUDIO_UPSCALE_MAX_OUTPUT_EDGE / longest
+        target_w = max(1, int(target_w * shrink))
+        target_h = max(1, int(target_h * shrink))
+    return target_w, target_h
+
+
+def video_studio_upscale_est_peak_vram_gb() -> float:
+    """Estimated peak VRAM while a per-frame upscale runs -- the small, SHARED
+    `image_upscale` row (~0.3-0.5GB). Base-independent: NO Wan/Flux base. ONE
+    source of truth for the meter + job meta (Phase 8 reconciles the measured
+    peak by editing that one MODEL_TABLE row)."""
+    spec = MODEL_TABLE.get(VIDEO_STUDIO_UPSCALE_KEY)
+    return float(getattr(spec, "vram_gb", 0.5)) if spec else 0.5
 
 
 # ---------------------------------------------------------------------------

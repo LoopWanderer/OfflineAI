@@ -157,6 +157,61 @@ def assemble_frames_to_mp4(
     return out_path
 
 
+def extract_frames(
+    clip_path: Path, frames_dir: Path, *, max_frames: int, out_ext: str = "png",
+    scale_to: Optional[Tuple[int, int]] = None,
+) -> List[Path]:  # pragma: no cover - real path, no ffmpeg in the sandbox
+    """Extract up to `max_frames` frames from `clip_path` into `frames_dir` as
+    sequentially numbered images (`frame_000001.png`, ...) at the clip's SOURCE
+    frame rate -- no resampling, every decoded frame is kept up to the cap --
+    via ffmpeg (Task 7.3 "ffmpeg frame extraction"). `scale_to`, if given,
+    downscales each frame to that exact (width, height) on extraction (so a
+    source above a resolution cap is cheaper to run through a per-frame model
+    afterward). Raises `FfmpegMissingError` if ffmpeg is absent. Reconciled on
+    real hardware in Phase 8."""
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise FfmpegMissingError(
+            "ffmpeg is required to extract frames from the input clip but was "
+            "not found on PATH (it ships with the ComfyUI portable)."
+        )
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    pattern = frames_dir / f"frame_%06d.{out_ext}"
+    cmd = [ffmpeg, "-y", "-i", str(clip_path)]
+    if scale_to is not None:
+        cmd += ["-vf", f"scale={int(scale_to[0])}:{int(scale_to[1])}"]
+    cmd += ["-vframes", str(max(1, int(max_frames))), "-vsync", "0", str(pattern)]
+    log.info("extracting up to %d frame(s) from %s via ffmpeg%s", max_frames, clip_path.name,
+             f" (scaled to {scale_to[0]}x{scale_to[1]})" if scale_to else "")
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    return sorted(frames_dir.glob(f"frame_*.{out_ext}"))
+
+
+def mux_audio(
+    video_path: Path, source_with_audio: Path, *, out_path: Path
+) -> Path:  # pragma: no cover - real path, no ffmpeg in the sandbox
+    """Remux the ORIGINAL audio track from `source_with_audio` onto the silent
+    `video_path` with ffmpeg -- the "original audio muxed back in" step shared
+    by every video_studio flow that reassembles frames outside ComfyUI (Task
+    7.3 upscale; also usable by a future frame-reassembly flow). Raises
+    `FfmpegMissingError` if ffmpeg is absent. Reconciled on real hardware in
+    Phase 8."""
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise FfmpegMissingError(
+            "ffmpeg is required to remux the source audio onto the assembled "
+            "clip but was not found on PATH (it ships with the ComfyUI portable)."
+        )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        ffmpeg, "-y", "-i", str(video_path), "-i", str(source_with_audio),
+        "-c:v", "copy", "-map", "0:v:0", "-map", "1:a:0?", "-shortest", str(out_path),
+    ]
+    log.info("remuxing the source audio onto %s via ffmpeg", out_path.name)
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    return out_path
+
+
 # ---------------------------------------------------------------------------
 # Real render (Phase 7/8)
 # ---------------------------------------------------------------------------

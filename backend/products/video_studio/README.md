@@ -2,8 +2,9 @@
 
 Short text-, image-, and video-to-video on **Wan2.2 TI2V-5B GGUF Q8** through the
 shared Phase-2 ComfyUI driver — the heaviest, most VRAM-constrained product, so it
-runs **alone** on the 16GB card. **Face Swap** (Task 7.2) is base-independent and
-runs with **no** diffusion base loaded. Upscale / Style land in Tasks 7.3–7.4.
+runs **alone** on the 16GB card. **Face Swap** (Task 7.2) and **Upscale** (Task 7.3)
+are both base-independent and run with **no** diffusion base loaded. Style lands in
+Task 7.4.
 
 Reference: `01_PROJECT_DESIGN.md` §6, `dev_phases/PHASE_7_VIDEO_STUDIO.md`.
 
@@ -134,3 +135,78 @@ Deferred to Phase 8 (real GPU / ReActor weights): DV-259…263 in
 `docs/DEFERRED_VERIFICATION.md` — real per-frame swap quality (holds without
 flicker), face tracking across the clip, audio preserved in the real mux,
 base-independence in real VRAM/logs, and the blind-authored ReActor/VHS node names.
+
+## Task 7.3 — video upscale (per-frame Real-ESRGAN, base-independent)
+
+```
+upscale.py    FastAPI router + the pollable per-frame upscale job (base-independent acquire)
+              + the engine touchpoint: real ffmpeg-extract/per-frame-ESRGAN/ffmpeg-
+              reassemble vs a Pillow per-frame resize+sharpen mock
+              + ffprobe/Pillow clip probing
+render.py     + extract_frames() / mux_audio() -- the ffmpeg helpers this task adds,
+              alongside the assemble_frames_to_mp4() Task 7.1 already built
+```
+
+No workflow file of its own: `upscale.py` points straight at
+`image_studio/workflows/upscale.json` — **Task 2.4's Real-ESRGAN recipe, reused
+verbatim** — and submits it once per extracted frame (see
+`workflows/README.md`'s "upscale" section).
+
+### Endpoints
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET`  | `/api/video_studio/upscale/caps` | hard caps + the honest expectation copy + capability |
+| `GET`  | `/api/video_studio/upscale/capability` | is upscale offered? (button gate) |
+| `POST` | `/api/video_studio/upscale` | clip → a pollable per-frame job |
+| `GET`  | `/api/video_studio/upscale/job/{id}` | poll **per-frame** progress + ETA + the before/after clips |
+| `GET`  | `/api/video_studio/upscale/result/{id}/{name}` | download a clip (original or upscaled; mp4 / animated webp) |
+
+### What Task 7.3 asks for
+
+1. **ffmpeg frame extraction → Real-ESRGAN 2x per frame (batched) → ffmpeg
+   reassembly with audio muxed back** — `render.extract_frames()` pulls every
+   frame to disk (downscaled on extraction if the source exceeds the
+   resolution cap); each frame runs through Task 2.4's `upscale.json` recipe via
+   the shared ComfyUI driver, in `VIDEO_STUDIO_UPSCALE_BATCH_SIZE`-frame chunks;
+   `render.assemble_frames_to_mp4()` muxes the result at the source fps, and
+   `render.mux_audio()` remuxes the original audio track if the source had one.
+2. **A pollable job with frame-count progress** — reuses `jobs.VideoJob`, exactly
+   like Task 7.2's face swap.
+3. **A duration cap from config** — `VIDEO_STUDIO_UPSCALE_MAX_SECONDS` /
+   `_MAX_FRAMES` clamp the input server-side; the expectation copy says
+   per-frame upscaling is slow.
+4. **VRAM small (ESRGAN only)** — **base-independent**: acquires the SAME
+   `image_upscale` MODEL_TABLE row Task 2.4 already registered (~0.5GB), so it
+   loads **neither** the Wan base **nor** any Flux base; acquiring it unloads
+   Video Studio's own warm siblings (incl. any exclusive Wan) first.
+5. **Side-by-side before/after preview** — the job completes with **two**
+   clips (`clips[0]` = the original upload, `clips[1]` = the upscaled result),
+   both downloadable; the pane (`vs-upscale-panel` / `video_upscale.js`) renders
+   them in two columns.
+
+### VRAM budget
+
+`image_upscale` ≈ **0.5GB** (Real-ESRGAN) — the **same** `MODEL_TABLE["image_upscale"]`
+row Image Studio's Edit "Upscale" (Task 2.4) already registered. **No Wan or Flux
+base**, so the est peak is ~0.5GB and the margin under 16GB ≈ 15.5GB
+(`meta.vram_margin_gb`).
+
+### Sandbox behaviour (`01_SANDBOX_WORKFLOW.md`)
+
+Everything but the per-frame Real-ESRGAN pass + real ffmpeg extraction/mux runs
+**for real** here: the base-independent Model-Manager acquire (no Wan/Flux
+resident, shared with Image Studio's own upscale acquire), the caps clamping,
+the per-frame job/ETA pipeline, the before/after clip pair + download, the
+ffmpeg-absent extract/mux guards. `upscale.py`'s mock does a **real** Pillow
+LANCZOS resize + UnsharpMask on every frame — not a labelled placeholder — so
+the before/after preview is honest evidence: the "after" clip's decoded pixel
+size is exactly `scale`× the "before" clip's. `scripts/demo_video_upscale.py`
+runs the whole flow at 2x and 4x, proving base-independence (a warm
+Flux/exclusive-Wan base is freed) and the before/after pairing.
+
+Deferred to Phase 8 (real GPU / Real-ESRGAN weights / ffmpeg): DV-264…269 in
+`docs/DEFERRED_VERIFICATION.md` — real per-frame upscale quality, the real
+ffmpeg extract→upscale→reassemble round trip, audio preserved in the real mux,
+base-independence in real VRAM/logs, per-frame submission throughput/caching on
+the real ComfyUI build, and the blind-authored per-frame recipe submission.

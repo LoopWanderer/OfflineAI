@@ -142,3 +142,44 @@ exact ReActor/VHS class + widget names, batched per-frame swap behaviour, the
 `VHS_LoadVideo` audio output index, and the audio-preserving mux are the items most
 likely to need real-build tweaks. Blind-authored here from the ComfyUI-ReActor +
 VideoHelperSuite docs; validated (parse + injection + manifest) by the mock driver.
+
+---
+
+# Video Studio — upscale (Task 7.3): Task 2.4's recipe, reused verbatim
+
+Unlike the recipes above, per-frame upscale has **no workflow file of its own**
+here. `01_PROJECT_DESIGN.md` §6.3 ("Real-ESRGAN per-frame upscale") is served by
+`backend/products/video_studio/upscale.py`, which points `UPSCALE_WORKFLOW`
+straight at `backend/products/image_studio/workflows/upscale.json` — Task 2.4's
+`LoadImage` → `UpscaleModelLoader` → `ImageUpscaleWithModel` → `ImageScale` →
+`SaveImage` graph — and submits it **once per extracted frame** (see that
+workflow dir's README for the node-by-node breakdown). This is the literal
+"reuse the Phase-2 integration" the task asks for, not a re-authored copy.
+
+The pipeline around that per-frame call is ffmpeg, not ComfyUI:
+
+1. `render.extract_frames()` pulls every frame of the input clip to disk with
+   ffmpeg (downscaled on extraction if the source exceeds
+   `VIDEO_STUDIO_UPSCALE_MAX_EDGE` — cheaper to run through Real-ESRGAN
+   afterward), capped at `VIDEO_STUDIO_UPSCALE_MAX_FRAMES`.
+2. Each frame runs through the shared `upscale.json` recipe via
+   `comfy_driver.run_workflow`, injecting `title:Load Upscaler` (the 2x/4x
+   model file) and `title:Resize To Target` (the final per-frame size), in
+   `VIDEO_STUDIO_UPSCALE_BATCH_SIZE`-frame chunks for progress/idle-touch
+   cadence.
+3. `render.assemble_frames_to_mp4()` muxes the upscaled frames into an mp4 at
+   the source fps.
+4. `render.mux_audio()` remuxes the ORIGINAL audio track back in if the source
+   clip had one.
+
+**Base-independent**: `image_upscale` is the SAME MODEL_TABLE row Image Studio's
+Edit "Upscale" endpoint already registered — acquiring it for Video Studio loads
+NEITHER the Wan base NOR any Flux base, and unloads Video Studio's own warm
+siblings (incl. any exclusive Wan) first, exactly like the face-swap tool above.
+
+**Phase-8 reconciliation** (`docs/DEFERRED_VERIFICATION.md`, `DV-264…`): the
+per-frame submission cadence (whether a real ComfyUI build keeps
+`UpscaleModelLoader` warm across sequential submissions of the same model file,
+or whether an explicit batch-loader node is worth adding), the exact ffmpeg
+scale-filter interaction with odd source dimensions, and real audio-mux timing
+are the items most likely to need real-build tweaks.
