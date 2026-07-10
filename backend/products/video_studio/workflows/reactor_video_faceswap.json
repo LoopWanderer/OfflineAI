@@ -1,0 +1,64 @@
+{
+  "17": {
+    "class_type": "LoadImage",
+    "inputs": { "image": "source_face.png" },
+    "_meta": { "title": "Source Face" }
+  },
+  "20": {
+    "class_type": "VHS_LoadVideo",
+    "inputs": {
+      "video": "target.mp4",
+      "force_rate": 0,
+      "custom_width": 0,
+      "custom_height": 0,
+      "frame_load_cap": 180,
+      "skip_first_frames": 0,
+      "select_every_nth": 1
+    },
+    "_meta": { "title": "Load Target Video" }
+  },
+  "60": {
+    "class_type": "ReActorFaceSwap",
+    "inputs": {
+      "enabled": true,
+      "input_image": ["20", 0],
+      "source_image": ["17", 0],
+      "swap_model": "inswapper_128.onnx",
+      "facedetection": "retinaface_resnet50",
+      "face_restore_model": "none",
+      "face_restore_visibility": 1.0,
+      "codeformer_weight": 0.5,
+      "detect_gender_input": "no",
+      "detect_gender_source": "no",
+      "source_faces_index": "0",
+      "input_faces_index": "0",
+      "console_log_level": 1
+    },
+    "_meta": { "title": "Face Swap" }
+  },
+  "61": {
+    "class_type": "ReActorRestoreFace",
+    "inputs": {
+      "image": ["60", 0],
+      "model": "GFPGANv1.4.pth",
+      "facedetection": "retinaface_resnet50",
+      "visibility": 1.0,
+      "codeformer_weight": 0.5
+    },
+    "_meta": { "title": "Restore Face (GFPGAN)" }
+  },
+  "30": {
+    "class_type": "VHS_VideoCombine",
+    "inputs": {
+      "images": ["61", 0],
+      "audio": ["20", 2],
+      "frame_rate": 24,
+      "loop_count": 0,
+      "filename_prefix": "offline_ai_video_faceswap",
+      "format": "video/h264-mp4",
+      "pingpong": false,
+      "save_output": true
+    },
+    "_meta": { "title": "Video Combine" }
+  }
+}

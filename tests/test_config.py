@@ -107,6 +107,12 @@ def test_model_table_has_one_entry_per_job_in_the_rule_table():
         # Manager accounts for their footprints separately -- acquiring one
         # never pulls the ~11GB Flux/Fill base into VRAM.
         "image_removebg", "image_upscale", "image_facerestore", "image_faceswap",
+        # Video face swap (Task 7.2, §6.2/§6.3 "video face swap (ReActor)"): the
+        # SAME base-independent ReActor + InsightFace + GFPGAN stack applied per
+        # frame across a clip gets its OWN small row so acquiring it for Video
+        # Studio loads NEITHER the ~13GB Wan base NOR the ~11GB Flux base -- the
+        # Task-7.2 "runs without any diffusion base loaded".
+        "video_faceswap",
         # Virtual Staging structure extraction (Task 3.1): the controlnet_aux
         # MLSD/lineart + Depth-Anything-V2 preprocessors get their OWN small row
         # too, base-independent -- extracting a room's control maps never pulls
@@ -134,7 +140,7 @@ def test_model_table_has_one_entry_per_job_in_the_rule_table():
         "voice_train",
     }
     assert set(config.MODEL_TABLE.keys()) == expected_keys
-    assert len(config.MODEL_TABLE) == 27
+    assert len(config.MODEL_TABLE) == 28
 
 
 def test_visual_pack_specs_are_optional_and_flagged_off_by_default():

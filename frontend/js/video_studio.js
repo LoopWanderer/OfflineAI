@@ -81,10 +81,15 @@
 
   // ---- mode switching ------------------------------------------------------
   function setMode(next) {
-    mode = next;
     Array.prototype.forEach.call(document.querySelectorAll(".vs-mode-tab"), function (tab) {
       tab.classList.toggle("active", tab.dataset.mode === next);
     });
+    // Face Swap (Task 7.2) is a separate panel driven by video_faceswap.js.
+    var isFaceswap = next === "faceswap";
+    $("vs-generate-panel").classList.toggle("vs-hidden", isFaceswap);
+    $("vs-faceswap-panel").classList.toggle("vs-hidden", !isFaceswap);
+    if (isFaceswap) { return; }  // the generation form stays on its last video mode
+    mode = next;
     $("vs-image-field").classList.toggle("vs-hidden", next !== "i2v");
     $("vs-clip-field").classList.toggle("vs-hidden", next !== "v2v");
     $("vs-denoise-field").classList.toggle("vs-hidden", next !== "v2v");

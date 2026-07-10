@@ -859,6 +859,29 @@ MODEL_TABLE: dict[str, ModelSpec] = {
         # optional staging sweep is the FIRST consumer; Phase 7 builds the rest.
         files=("wan2.2-ti2v-5b-Q8_0.gguf",),
     ),
+    # Video face swap (Task 7.2). `01_PROJECT_DESIGN.md` §6.2/§6.3 "video face
+    # swap (ReActor)". The SAME ReActor + InsightFace stack the Image Studio face
+    # swap (Task 2.9) uses -- InSwapper ONNX + retinaface detect/recog -- applied
+    # per FRAME across a short clip, with an OPTIONAL GFPGAN restore pass per frame
+    # (the shared GFPGANv1.4.pth). Its OWN small MODEL_TABLE row (like
+    # image_faceswap) so acquiring it for Video Studio loads NEITHER the ~13GB Wan
+    # base NOR the ~11GB Flux base -- the Task-7.2 "Done when": "runs without any
+    # diffusion base loaded" (base-independent). InsightFace re-detects the face on
+    # every frame, so the swap follows (tracks) the subject across the clip.
+    "video_faceswap": ModelSpec(
+        key="video_faceswap",
+        job="Video face swap (per-frame ReActor; base-independent -- no Wan/Flux base loaded)",
+        model_id="Gourieff/ReActor (+ InsightFace) + TencentARC/GFPGAN",
+        format="as published (research/non-commercial); base-independent",
+        engine="comfy",
+        vram_gb=2.0,
+        vram_note=(
+            "~1.5-2GB (InSwapper ONNX + InsightFace detect/recog + optional GFPGAN "
+            "restore); base-independent -- runs with NO Wan or Flux base loaded, "
+            "one frame at a time"
+        ),
+        files=("inswapper_128.onnx",),
+    ),
     "image_to_3d": ModelSpec(
         key="image_to_3d",
         job="Image -> 3D",
@@ -1329,6 +1352,17 @@ COMFY_INPUT_DIR: Path = Path(
 )
 COMFY_OUTPUT_DIR: Path = Path(
     os.environ.get("OFFLINE_AI_COMFY_OUTPUT_DIR", str(COMFYUI_DIR / "ComfyUI" / "output"))
+)
+# Where ReActor's InSwapper ONNX + InsightFace models live (ComfyUI's
+# models/insightface/). The real-mode capability probe for BOTH the Image Studio
+# face swap and the Video Studio per-frame face swap (Task 7.2) checks the
+# InSwapper file here -- base-independent, so it does NOT depend on any Flux/Wan
+# base. Blind-authored path; reconciled in Phase 8.
+COMFY_INSIGHTFACE_DIR: Path = Path(
+    os.environ.get(
+        "OFFLINE_AI_COMFY_INSIGHTFACE_DIR",
+        str(COMFYUI_DIR / "ComfyUI" / "models" / "insightface"),
+    )
 )
 
 # First start loads the frontend + custom nodes off disk; readiness is polled
@@ -5709,6 +5743,126 @@ def video_studio_est_peak_vram_gb() -> float:
     return float(getattr(spec, "vram_gb", 13.0)) if spec else 13.0
 
 
+# ===========================================================================
+# Video Studio -- Face Swap (Task 7.2: per-frame ReActor, base-independent)
+# ===========================================================================
+# `01_PROJECT_DESIGN.md` §6.2/§6.3 "video face swap (ReActor)". A source face
+# image + a short target clip -> the source face swapped onto the subject on
+# EVERY frame (InsightFace re-detects the face per frame, so the swap tracks the
+# subject), with an OPTIONAL GFPGAN restore pass per frame, the original AUDIO
+# track preserved, and per-frame progress. **Base-independent**: its own small
+# `video_faceswap` MODEL_TABLE row loads NEITHER the Wan base NOR any Flux base
+# (Task-7.2 "Done when": "runs without any diffusion base loaded"). Reuses the
+# Phase-2 ReActor install (InSwapper ONNX + retinaface + the shared GFPGAN).
+
+VIDEO_STUDIO_FACESWAP_KEY: str = "video_faceswap"  # ReActor + InsightFace (+ GFPGAN); no Wan/Flux base
+
+# HARD caps (the honest short-clip promise, enforced server-side, mirroring the
+# generation caps). Per-frame ReActor is slow, so even a short clip takes a few
+# minutes -- the caps are tight and the expectation copy says so. A longer /
+# higher-res upload is CAPPED not rejected: the clip is processed up to
+# VIDEO_STUDIO_FACESWAP_MAX_SECONDS / _MAX_FRAMES (the remainder is dropped with
+# an honest "only the first Ns were swapped" note on the result), and frames
+# whose long edge exceeds the cap are downscaled (aspect preserved).
+VIDEO_STUDIO_FACESWAP_MAX_SECONDS: float = float(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_FACESWAP_MAX_SECONDS", 6.0)
+)
+VIDEO_STUDIO_FACESWAP_MAX_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_FACESWAP_MAX_EDGE", 1280)
+)
+# An absolute frame ceiling (belt-and-braces: MAX_SECONDS alone isn't enough if
+# the source is 60fps). Per-frame swap time scales directly with this.
+VIDEO_STUDIO_FACESWAP_MAX_FRAMES: int = int(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_FACESWAP_MAX_FRAMES", 180)
+)
+VIDEO_STUDIO_FACESWAP_MAX_UPLOAD_MB: int = int(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_FACESWAP_MAX_UPLOAD_MB", 128)
+)
+# The verbatim expectation line the Face Swap pane shows UP FRONT (the same
+# honest-expectation pattern as generation). ONE server-side source of truth.
+VIDEO_STUDIO_FACESWAP_EXPECTATION: str = os.environ.get(
+    "OFFLINE_AI_VIDEO_STUDIO_FACESWAP_EXPECTATION",
+    "Face swap runs on every frame — a short clip takes a few minutes, and the "
+    "original audio is kept. Keep clips short.",
+)
+
+# The optional GFPGAN restore pass (run per frame) -- defaults ON (a swapped
+# face usually benefits). Reuses the SAME GFPGANv1.4.pth + retinaface detector +
+# InSwapper ONNX the Image Studio face swap uses (blind-authored per §6.3,
+# reconciled on the real ComfyUI-ReActor build in Phase 8).
+VIDEO_STUDIO_FACESWAP_RESTORE_DEFAULT: bool = _env_flag(
+    "OFFLINE_AI_VIDEO_STUDIO_FACESWAP_RESTORE_DEFAULT", True
+)
+VIDEO_STUDIO_FACESWAP_SWAP_MODEL: str = os.environ.get(
+    "OFFLINE_AI_VIDEO_STUDIO_FACESWAP_SWAP_MODEL", "inswapper_128.onnx"
+)
+VIDEO_STUDIO_FACESWAP_FACE_DETECTION: str = os.environ.get(
+    "OFFLINE_AI_VIDEO_STUDIO_FACESWAP_FACE_DETECTION", "retinaface_resnet50"
+)
+VIDEO_STUDIO_FACESWAP_RESTORE_MODEL: str = os.environ.get(
+    "OFFLINE_AI_VIDEO_STUDIO_FACESWAP_RESTORE_MODEL", "GFPGANv1.4.pth"
+)
+VIDEO_STUDIO_FACESWAP_RESTORE_VISIBILITY: float = float(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_FACESWAP_RESTORE_VISIBILITY", 1.0)
+)
+VIDEO_STUDIO_FACESWAP_CODEFORMER_WEIGHT: float = float(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_FACESWAP_CODEFORMER_WEIGHT", 0.5)
+)
+
+# --- Mock (sandbox) per-frame swap tuning ----------------------------------
+# The MOCK swap (component_mode('comfy') == 'mock') produces a genuinely-viewable
+# representative clip with pure Pillow -- NOT a labelled placeholder -- so the
+# whole flow (caps, base-independence, per-frame job/ETA, audio-preservation
+# plumbing, the clip player + download) is demonstrable in the sandbox. It
+# composites a circular crop of the SOURCE face onto a CONSISTENT tracked region
+# of every frame (so the swap "holds" across frames WITHOUT flicker -- the
+# Task-7.2 headline), and, when restore is on, mildly sharpens the swapped region
+# (a visible GFPGAN-restore analogue). Real per-frame ReActor is Phase 7/8.
+VIDEO_STUDIO_FACESWAP_MOCK_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_FACESWAP_MOCK_EDGE", 384)
+)
+# The swapped-face inset diameter as a fraction of the frame's short edge, and
+# its centre as (x, y) fractions of the frame -- fixed across frames so the swap
+# is temporally stable (no flicker).
+VIDEO_STUDIO_FACESWAP_MOCK_FACE_FRAC: float = float(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_FACESWAP_MOCK_FACE_FRAC", 0.42)
+)
+VIDEO_STUDIO_FACESWAP_MOCK_FACE_CX: float = float(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_FACESWAP_MOCK_FACE_CX", 0.5)
+)
+VIDEO_STUDIO_FACESWAP_MOCK_FACE_CY: float = float(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_FACESWAP_MOCK_FACE_CY", 0.4)
+)
+# Per synthetic frame delay so the demo's per-frame progress bar + ETA visibly
+# move; default 0.0 keeps the pytest suite fast.
+VIDEO_STUDIO_FACESWAP_MOCK_STEP_DELAY_S: float = float(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_FACESWAP_MOCK_STEP_DELAY_S", 0.0)
+)
+
+
+def video_studio_faceswap_est_peak_vram_gb() -> float:
+    """Estimated peak VRAM while a per-frame face swap runs -- the small
+    `video_faceswap` row (~2GB). Base-independent: NO Wan/Flux base. ONE source
+    of truth for the meter + job meta (Phase 8 reconciles the measured peak)."""
+    spec = MODEL_TABLE.get(VIDEO_STUDIO_FACESWAP_KEY)
+    return float(getattr(spec, "vram_gb", 2.0)) if spec else 2.0
+
+
+def video_studio_faceswap_frame_cap(fps: float) -> int:
+    """The max frames to process for a clip at `fps`: min(MAX_SECONDS*fps,
+    MAX_FRAMES). Belt-and-braces so a high-fps source cannot blow past the time
+    cap. Always >= 1."""
+    by_seconds = int(round(VIDEO_STUDIO_FACESWAP_MAX_SECONDS * max(1.0, float(fps))))
+    return max(1, min(VIDEO_STUDIO_FACESWAP_MAX_FRAMES, by_seconds))
+
+
+def video_studio_faceswap_working_edge(edge: int) -> int:
+    """Clamp a source long-edge to the face-swap resolution cap (a frame above it
+    is downscaled, aspect preserved). No multiple-of-16 snap -- ReActor has no
+    such spatial requirement (unlike Wan)."""
+    return max(16, min(VIDEO_STUDIO_FACESWAP_MAX_EDGE, int(edge)))
+
+
 # ---------------------------------------------------------------------------
 # Intentionally minimal: set the offline switches, then print the resolved
 # paths so `python -c "import backend.config"` is a self-contained smoke
@@ -5936,6 +6090,12 @@ def _print_summary() -> None:
           f"{video_studio_est_peak_vram_gb():.0f}GB); caps: <={VIDEO_STUDIO_MAX_SECONDS:.0f}s @ "
           f"{VIDEO_STUDIO_FPS}fps, long edge <={VIDEO_STUDIO_MAX_EDGE}px; "
           f"modes {list(VIDEO_STUDIO_WORKFLOWS)}")
+    print(f"[backend.config] Video face swap    = per-frame ReActor '{VIDEO_STUDIO_FACESWAP_KEY}' "
+          f"(base-independent, est peak {video_studio_faceswap_est_peak_vram_gb():.0f}GB, "
+          f"GFPGAN restore {'on' if VIDEO_STUDIO_FACESWAP_RESTORE_DEFAULT else 'off'}); "
+          f"caps: <={VIDEO_STUDIO_FACESWAP_MAX_SECONDS:.0f}s / "
+          f"<={VIDEO_STUDIO_FACESWAP_MAX_FRAMES} frames, long edge "
+          f"<={VIDEO_STUDIO_FACESWAP_MAX_EDGE}px; audio preserved")
     print(f"[backend.config] MODEL_TABLE: {len(MODEL_TABLE)} job(s) registered "
           f"-> {', '.join(sorted(MODEL_TABLE))}")
 

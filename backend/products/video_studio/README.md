@@ -2,7 +2,8 @@
 
 Short text-, image-, and video-to-video on **Wan2.2 TI2V-5B GGUF Q8** through the
 shared Phase-2 ComfyUI driver — the heaviest, most VRAM-constrained product, so it
-runs **alone** on the 16GB card. Face Swap / Upscale / Style land in Tasks 7.2–7.4.
+runs **alone** on the 16GB card. **Face Swap** (Task 7.2) is base-independent and
+runs with **no** diffusion base loaded. Upscale / Style land in Tasks 7.3–7.4.
 
 Reference: `01_PROJECT_DESIGN.md` §6, `dev_phases/PHASE_7_VIDEO_STUDIO.md`.
 
@@ -66,3 +67,70 @@ Deferred to Phase 8 (real GPU / Wan weights): DV-251…258 in
 `docs/DEFERRED_VERIFICATION.md` — real T2V/I2V/V2V clip quality, peak-VRAM ≤16GB
 per mode with the margin recorded, exclusivity verified in real logs, the
 blind-authored Wan node names, and the ffmpeg frame→mp4 assembly.
+
+## Task 7.2 — video face swap (per-frame ReActor, base-independent)
+
+```
+faceswap.py   FastAPI router + the pollable per-frame swap job (base-independent acquire)
+              + the engine touchpoint: real ReActor recipe vs a Pillow per-frame mock
+              + ffprobe/Pillow clip probing + the ffmpeg audio-remux guard
+workflows/    reactor_video_faceswap.json (VHS_LoadVideo → batched ReActorFaceSwap
+              → optional ReActorRestoreFace → VHS_VideoCombine; see workflows/README.md)
+```
+
+### Endpoints
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET`  | `/api/video_studio/faceswap/caps` | hard caps + the honest expectation copy + capability |
+| `GET`  | `/api/video_studio/faceswap/capability` | is face swap offered? (button gate) |
+| `POST` | `/api/video_studio/faceswap` | source face + target clip → a pollable job |
+| `GET`  | `/api/video_studio/faceswap/job/{id}` | poll **per-frame** progress + ETA + the clip |
+| `GET`  | `/api/video_studio/faceswap/result/{id}/{name}` | download the swapped clip (mp4 / animated webp) |
+
+### What Task 7.2 asks for
+
+1. **Per-frame swap + reassembly, audio preserved** — the ReActor video path
+   (`reactor_video_faceswap.json`): `VHS_LoadVideo` → batched `ReActorFaceSwap`
+   (every frame) → optional `ReActorRestoreFace` → `VHS_VideoCombine`, which muxes
+   the **source clip's audio** back in. Frame→mp4 + audio remux via ffmpeg is the
+   fallback if a build emits frames.
+2. **Face tracking** — InsightFace (retinaface) re-detects the face on every frame,
+   so the swap follows the subject across the clip.
+3. **Optional GFPGAN restore pass per frame** — the chained `ReActorRestoreFace`
+   node (default on; `restore=false` nulls it with visibility 0.0).
+4. **Base-independent — no Wan/Flux loaded** — acquiring the small `video_faceswap`
+   tool (~2GB) **unloads everything else first** (incl. any warm Wan base), so no
+   diffusion base is resident (the Task-7.2 "Done when"). The reverse also holds: a
+   later Wan render frees the warm face-swap tool first, so Wan still runs alone.
+5. **Hard caps from config + honest expectation copy** — input length (seconds /
+   frame count) + resolution capped server-side; a longer/higher-res upload is
+   processed up to the cap with an honest *"only the first N frames were swapped"*
+   note, and frames above the long-edge cap are downscaled.
+6. **A pollable job with PER-FRAME progress + ETA** — reuses `jobs.VideoJob`
+   (frames map onto the step-progress + ETA pipeline).
+
+### VRAM budget
+
+`video_faceswap` ≈ **2GB** (InSwapper ONNX + InsightFace + optional GFPGAN) — the
+`MODEL_TABLE["video_faceswap"]` row. **No Wan or Flux base**, so the est peak is
+~2GB and the margin under 16GB ≈ 14GB (`meta.vram_margin_gb`). This is the whole
+point of "base-independent".
+
+### Sandbox behaviour (`01_SANDBOX_WORKFLOW.md`)
+
+Everything but the ReActor swap + real audio remux runs **for real** here: the
+base-independent Model-Manager acquire (no Wan/Flux resident), the caps clamping,
+the per-frame job/ETA pipeline, the clip player + download, the recipe validation,
+the ffmpeg-absent audio-remux guard. `faceswap.py`'s mock composites a circular
+crop of the source face onto a **consistent tracked region of every frame** — so
+the swap holds across frames **without flicker** — optionally sharpening the swapped
+region when restore is on. The sandbox animation carries no audio; the flags say so
+honestly and record that the real path preserves the source track.
+`scripts/demo_video_faceswap.py` runs the whole flow, proving base-independence
+(a warm Flux/exclusive-Wan base is freed) and restore on/off.
+
+Deferred to Phase 8 (real GPU / ReActor weights): DV-259…263 in
+`docs/DEFERRED_VERIFICATION.md` — real per-frame swap quality (holds without
+flicker), face tracking across the clip, audio preserved in the real mux,
+base-independence in real VRAM/logs, and the blind-authored ReActor/VHS node names.

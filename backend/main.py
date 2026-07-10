@@ -50,6 +50,7 @@ from backend.products.image_studio.image_3d import service as image_3d_service
 from backend.products.image_studio.rppg import service as rppg_service
 from backend.products.image_studio.virtual_staging import service as virtual_staging_service
 from backend.products.text_hub import service as text_hub_service
+from backend.products.video_studio import faceswap as video_studio_faceswap_service
 from backend.products.video_studio import service as video_studio_service
 
 
@@ -533,6 +534,20 @@ app.include_router(atelier.router)
 # upscale / style) add their routers alongside this mount without moving it.
 
 app.include_router(video_studio_service.router)
+
+
+# ---------------------------------------------------------------------------
+# Video Studio -- Face Swap (Task 7.2 -- per-frame ReActor, base-independent)
+# ---------------------------------------------------------------------------
+# POST /api/video_studio/faceswap (a pollable per-frame job) + /faceswap/job/{id}
+# + /faceswap/caps + /faceswap/capability + /faceswap/result/{id}/{name} download
+# (backend/products/video_studio/faceswap.py). A source face + a short target clip
+# -> the face swapped onto the subject on EVERY frame, with the original audio
+# kept. **Base-independent**: acquiring the small `video_faceswap` tool unloads
+# everything else first (incl. any warm Wan base), so NO diffusion base is
+# resident -- the Task-7.2 "runs without any diffusion base loaded".
+
+app.include_router(video_studio_faceswap_service.router)
 
 
 # ---------------------------------------------------------------------------
