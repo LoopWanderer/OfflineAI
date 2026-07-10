@@ -301,11 +301,23 @@ def acquire_wan_exclusive(
     "Wan runs alone"). Returns the swap evidence recorded on the job meta.
 
     If Video Studio itself already holds a resident sibling under this product
-    (defensive -- generation is the only feature today), it is unloaded first so
-    the acquire never sees a within-product no-op that would skip the swap."""
+    (e.g. the base-independent `video_faceswap` tool left warm by a prior Task-7.2
+    swap), it is unloaded first so Wan really does run ALONE -- a same-product
+    acquire would otherwise co-load Wan next to the sibling and break the
+    "one Wan in VRAM" guarantee."""
     manager = manager or model_manager.get_manager()
-    before = list(manager.status()["loaded_models"])
+    status0 = manager.status()
+    before = list(status0["loaded_models"])
     others = [k for k in before if k != VIDEO_KEY]
+    # A DIFFERENT product's models are unloaded by the acquire below
+    # (one-product-at-a-time). A SAME-product sibling (Video Studio's own
+    # base-independent face-swap tool) is not, so free everything first.
+    if status0["active_product"] == PRODUCT_ID and others:
+        log.info(
+            "video_studio: freeing Video Studio's warm sibling(s) %s so Wan runs "
+            "alone", others,
+        )
+        manager.release_all()
     log.info(
         "video_studio: acquiring Wan '%s' EXCLUSIVELY — unloading everything "
         "else first (%s)", VIDEO_KEY, others or "nothing resident",
