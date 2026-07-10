@@ -3,8 +3,9 @@
 Short text-, image-, and video-to-video on **Wan2.2 TI2V-5B GGUF Q8** through the
 shared Phase-2 ComfyUI driver — the heaviest, most VRAM-constrained product, so it
 runs **alone** on the 16GB card. **Face Swap** (Task 7.2) and **Upscale** (Task 7.3)
-are both base-independent and run with **no** diffusion base loaded. Style lands in
-Task 7.4.
+are both base-independent and run with **no** diffusion base loaded. **Style** (Task
+7.4) is a thin **preset layer over the V2V recipe** — the same exclusive Wan base, no
+new model.
 
 Reference: `01_PROJECT_DESIGN.md` §6, `dev_phases/PHASE_7_VIDEO_STUDIO.md`.
 
@@ -210,3 +211,103 @@ Deferred to Phase 8 (real GPU / Real-ESRGAN weights / ffmpeg): DV-264…269 in
 ffmpeg extract→upscale→reassemble round trip, audio preserved in the real mux,
 base-independence in real VRAM/logs, per-frame submission throughput/caching on
 the real ComfyUI build, and the blind-authored per-frame recipe submission.
+
+## Task 7.4 — style transfer (preset restyle over V2V)
+
+```
+service.py    + StyleRequest, style_caps(), the preset composers, and
+              POST /style — a THIN layer over Task 7.1's V2V render path (no new
+              module, no new engine touchpoint)
+config.py     VIDEO_STUDIO_STYLE_PRESETS + the strength→bounded-denoise helpers
+```
+
+No workflow file of its own and **no new model**: Style drives `wan_v2v.json`
+(Task 7.1) with a preset's prompt fragment + a tuned bounded denoise, and renders
+through the SAME exclusive-Wan `_run_generate_job` path as generation — so it
+inherits every guarantee (caps, exclusivity, the job/ETA pipeline, the player +
+download) rather than re-implementing them.
+
+### Endpoints
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET`  | `/api/video_studio/style/presets` | the style presets + caps + capability |
+| `GET`  | `/api/video_studio/style/caps` | alias of `/style/presets` |
+| `POST` | `/api/video_studio/style` | clip + preset + strength → a pollable job |
+| `GET`  | `/api/video_studio/job/{id}` | poll step progress + ETA + the clip (**shared** with generation) |
+| `GET`  | `/api/video_studio/result/{id}/{name}` | download the restyled clip (**shared**) |
+
+### What Task 7.4 asks for
+
+1. **Style presets → prompt fragments + tuned denoise** — `VIDEO_STUDIO_STYLE_PRESETS`
+   (config): 10 presets covering the design-doc / task looks (cinematic film-look,
+   watercolor, oil painting, anime, ink comic, flat vector, 3D animation, claymation,
+   pixel art, film-noir). Each maps to a positive `prompt` fragment, an extra
+   `negative` fragment, and a **tuned `denoise_lo`/`denoise_hi` window**.
+2. **A strength slider (subtle ↔ strong)** — a normalized 0..1 value that
+   interpolates within the preset's window via `config.video_studio_style_denoise`.
+   Every window is clamped to the **global bounded V2V window (0.2–0.7)**, so the
+   input clip's motion + composition **always** survive — subtle looks (film-look)
+   sit low, heavy transforms (claymation/pixar/pixel) sit higher, but none escapes
+   the motion-preserving band.
+3. **The same caps + expectation copy** — Style reuses the generation `caps()`
+   (≤5s, ≤720p, 24fps) and the honest *"short clips, several minutes to render"*
+   line; the pane shows them up front.
+4. **Pane** — `#vs-style-panel` / `video_style.js`: clip upload, a preset picker
+   (cards), the strength slider (which reflects the real mapped denoise), an
+   optional extra-detail box, the result player + download.
+
+### Preset denoise windows (blind-authored; Phase-8-tunable)
+
+| Preset | `denoise_lo`–`denoise_hi` | note |
+|--------|---------------------------|------|
+| `cinematic` | 0.25–0.45 | subtle grade — keeps most of the footage |
+| `noir` | 0.30–0.55 | monochrome regrade |
+| `watercolor` / `oil_painting` | 0.35–0.60 | painterly, moderate |
+| `anime` / `comic_ink` / `vector` | 0.40–0.65 | flatter 2D restyle |
+| `pixar_3d` / `claymation` / `pixel_art` | 0.45–0.70 | heavier transform |
+
+The looks themselves are blind guesses (§5 of the sandbox workflow): the real
+sweet spots are reconciled on the GPU in Phase 8 (DV-270…273) by editing these
+`config.py` numbers.
+
+### Fallback variant (documented, NOT built — Phase-8 decision)
+
+The task requires evaluating **one** fallback before anything heavier, *without*
+new model downloads. If a heavy-transform preset (anime/claymation) can't reach a
+convincing look while STILL preserving motion at ≤0.7 denoise, the chosen fallback
+is **keyframe-restyle-with-Flux + V2V interpolation**:
+
+- restyle a handful of **keyframes** with Image Studio's existing Flux style-transfer
+  (Task 2.5 ControlNet/IP-Adapter, **already in the bundle**), then
+- **propagate/interpolate** across the clip with Wan V2V (bounded denoise, the
+  keyframes as anchors).
+
+This reuses **only already-bundled models** (Flux GGUF + Wan) — **no new download**.
+It is deliberately **not built now**: the primary V2V-preset path is the whole
+point of "thin layer," and building the two-engine fallback is heavier work gated
+on real-hardware evidence (DV-272). If Phase 8 shows the primary look is good
+enough at preservable denoise, the fallback is never needed.
+
+### VRAM budget
+
+Identical to generation: the Wan `video` pack (~**13GB**), acquired **EXCLUSIVELY**
+(everything else unloads first, other products blocked while resident). Margin under
+16GB ≈ **3GB** (`meta.vram_margin_gb`). Style adds nothing to the footprint.
+
+### Sandbox behaviour (`01_SANDBOX_WORKFLOW.md`)
+
+Everything but the Wan render runs **for real** here: the preset→bounded-denoise
+mapping, the composed prompt, the caps clamping, the exclusive-Wan acquire, the
+job/ETA pipeline, the clip player + download (the **shared** `/job` + `/result`
+routes). The render itself is Task 7.1's V2V mock — the input clip's own frames
+re-timed with a denoise-scaled restyle tint — so **motion is preserved** and the
+whole flow is demonstrable without a GPU. `scripts/demo_video_style.py` runs the
+Task-7.4 manual test (one clip × two presets at contrasting strengths) with
+peak-VRAM logging and the exclusivity proof.
+
+Deferred to Phase 8 (real GPU / Wan weights): DV-270…273 in
+`docs/DEFERRED_VERIFICATION.md` — two presets restyle with recognizable
+content/motion, the strength slider modulates at bounded denoise, the per-preset
+windows produce their intended looks (re-tune / apply the Flux-keyframe fallback if
+not), and Style adds no new model download.
