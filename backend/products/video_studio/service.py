@@ -66,6 +66,10 @@ WORKFLOWS_DIR = Path(__file__).resolve().parent / "workflows"
 # the acquire is EXCLUSIVE, the idle/leave unload is also what releases the GPU
 # lock so another product can load again.
 GENERATE_FEATURE = "generate"
+# Style mode (Task 7.4) is the SAME exclusive Wan base driven through the V2V
+# recipe -- its own idle feature name, but it holds the identical exclusive GPU
+# lock as generation (leaving the page / the idle window releases it).
+STYLE_FEATURE = "style"
 
 _DATA_URL_RE = re.compile(r"^data:(?P<mime>[\w/.+-]+);base64,(?P<b64>.+)$", re.DOTALL)
 
@@ -347,10 +351,12 @@ def _results_dir(job_id: str) -> Path:
     return directory
 
 
-def _touch_idle() -> None:
+def _touch_idle(feature: str = GENERATE_FEATURE) -> None:
     """Re-touch the service idle window so a slow multi-minute render can't have
-    the ~5-min window expire out from under it."""
-    idle_policy.get_policy().touch(PRODUCT_ID, feature=GENERATE_FEATURE)
+    the ~5-min window expire out from under it. `feature` is the idle-policy
+    feature the job registered (`generate` for T2V/I2V/V2V, `style` for the
+    Task-7.4 restyle -- both hold the same exclusive Wan lock)."""
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=feature)
 
 
 def _apply_progress(job: jobs.VideoJob, event: comfy_driver.ProgressEvent) -> None:
@@ -364,16 +370,21 @@ def _apply_progress(job: jobs.VideoJob, event: comfy_driver.ProgressEvent) -> No
         job.update(phase="Decoding & assembling the clip…")
 
 
-def _clip_result(clip: render.ClipRender, *, job_id: str) -> jobs.ClipResult:
+def _clip_result(
+    clip: render.ClipRender, *, job_id: str, download_mode: Optional[str] = None
+) -> jobs.ClipResult:
     """Wrap a rendered clip into the poll-facing result: a base64 data-URL for
-    the inline player + a guarded download URL for the on-disk file."""
+    the inline player + a guarded download URL for the on-disk file.
+    `download_mode` overrides the download filename tag (Style mode renders
+    through the V2V recipe but downloads as `video_style_clip`)."""
     data_url = vlm.image_bytes_to_data_url(clip.data, clip.mime)
     download_url = f"/api/video_studio/result/{job_id}/{clip.filename}"
     ext = Path(clip.filename).suffix or ".webp"
+    tag = download_mode or clip.mode
     return jobs.ClipResult(
         filename=clip.filename, mime=clip.mime, data_url=data_url,
         seconds=clip.seconds, fps=clip.fps, frames=clip.frames,
-        download_url=download_url, download_name=f"video_{clip.mode}_clip{ext}",
+        download_url=download_url, download_name=f"video_{tag}_clip{ext}",
     )
 
 
@@ -391,23 +402,32 @@ def _run_generate_job(
     image_bytes: Optional[bytes],
     clip_bytes: Optional[bytes],
     clip_ext: str,
+    style: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Background worker: acquire Wan EXCLUSIVELY (unload everything else first),
     render the clip (real recipe or mock), and record the peak-VRAM estimate +
     exclusivity evidence on the job meta. Wan is left resident (service-style,
     warm for iterative generation); leaving the page / the idle window releases
-    it (and the exclusive lock)."""
+    it (and the exclusive lock).
+
+    `style` (Task 7.4): when present, this render IS a Style-mode restyle -- it
+    runs through the SAME V2V recipe (`mode="v2v"`) with the preset's composed
+    prompt + tuned denoise already baked into `prompt`/`negative`/`denoise`; the
+    dict is only for meta + the download/phase label, so Style stays a thin layer
+    with no new engine path."""
+    label = "style" if style else mode
+    feature = STYLE_FEATURE if style else GENERATE_FEATURE
     manager = model_manager.get_manager()
     store = session.get_store()
     save_dir = _results_dir(job.id)
 
     def on_progress(event: comfy_driver.ProgressEvent) -> None:
         _apply_progress(job, event)
-        _touch_idle()
+        _touch_idle(feature)
 
     def on_phase(text: str) -> None:
         job.update(phase=text)
-        _touch_idle()
+        _touch_idle(feature)
 
     # -- exclusive acquire: unload EVERYTHING else first ----------------------
     job.mark_running(phase="Unloading everything else, loading Wan2.2 TI2V-5B (~13GB)…")
@@ -430,6 +450,8 @@ def _run_generate_job(
         exclusive_holder=manager.exclusive_product(),
         expectation=config.VIDEO_STUDIO_EXPECTATION,
     )
+    if style is not None:
+        job.update_meta(style=style)
     log.info(
         "video_studio job %s: Wan resident EXCLUSIVELY (holder=%s), everything "
         "else unloaded (%s); est VRAM %.2fGB (peak est %.2fGB, margin %.2fGB < 16GB)",
@@ -460,7 +482,7 @@ def _run_generate_job(
         job.fail(str(exc))
         return
 
-    clip_result = _clip_result(result, job_id=job.id)
+    clip_result = _clip_result(result, job_id=job.id, download_mode=label)
     job.update_meta(
         clip={"seconds": result.seconds, "fps": result.fps, "frames": result.frames,
               "mode": result.mode, "mime": result.mime,
@@ -468,14 +490,16 @@ def _run_generate_job(
         render_mode=config.component_mode("comfy"),
         est_vram_gb=manager.estimated_vram_gb(),
     )
-    job.complete(
-        [clip_result],
-        phase=f"Clip ready — ~{result.seconds:.0f}s {mode.upper()} ({result.mime})",
-    )
+    if style is not None:
+        done_phase = (f"Styled clip ready — {style['label']} @ strength "
+                      f"{style['strength']:.2f} ({result.mime})")
+    else:
+        done_phase = f"Clip ready — ~{result.seconds:.0f}s {mode.upper()} ({result.mime})"
+    job.complete([clip_result], phase=done_phase)
     log.info(
         "video_studio job %s: %s %s clip (%s, ~%.0fs @ %dfps, %d frames, %dx%d), "
         "est peak VRAM %.2fGB (margin %.2fGB < 16GB)",
-        job.id, config.component_mode("comfy"), mode, result.mime, result.seconds,
+        job.id, config.component_mode("comfy"), label, result.mime, result.seconds,
         result.fps, result.frames, result.width, result.height,
         config.video_studio_est_peak_vram_gb(),
         16.0 - config.video_studio_est_peak_vram_gb(),
@@ -557,6 +581,180 @@ def _default_prompt(mode: str) -> str:
         "i2v": config.VIDEO_STUDIO_I2V_PROMPT,
         "v2v": config.VIDEO_STUDIO_V2V_PROMPT,
     }.get(mode, config.VIDEO_STUDIO_T2V_PROMPT)
+
+
+# ===========================================================================
+# Style mode (Task 7.4) -- a THIN preset layer over the Task-7.1 V2V recipe
+# ===========================================================================
+# `01_PROJECT_DESIGN.md` §6.2 ("video style transfer"). Style mode is NOT a new
+# pipeline: it is the Wan V2V recipe (`wan_v2v.json`) driven with a STYLE PRESET's
+# prompt fragment + a TUNED bounded denoise, plus a subtle<->strong strength
+# slider. The preset + strength are resolved to a composed prompt + a denoise
+# clamped inside the motion-preserving V2V window (`config.video_studio_style_*`),
+# then handed to the SAME exclusive-Wan render path (`_run_generate_job`) as
+# generation -- so every guarantee (caps, exclusivity, the job/ETA pipeline, the
+# player + download) is inherited, not re-implemented. Real restyle quality is a
+# Phase-8 ledger row (docs/DEFERRED_VERIFICATION.md DV-270..).
+
+
+class StyleRequest(BaseModel):
+    """Restyle a short input clip via a style PRESET (base64 `clip` data URL).
+    `preset` is a `VIDEO_STUDIO_STYLE_PRESETS` id; `strength` is the normalized
+    subtle<->strong slider (0..1, clamped) that positions the denoise inside the
+    preset's tuned window. `prompt` is OPTIONAL extra detail folded into the style
+    direction. `seconds`/`edge`/`steps`/`seed` are clamped to the same hard caps
+    as generation; a client cannot exceed them."""
+
+    clip: str
+    preset: str = config.VIDEO_STUDIO_STYLE_DEFAULT_PRESET
+    strength: Optional[float] = None
+    prompt: Optional[str] = None  # optional extra style detail
+    negative_prompt: Optional[str] = None
+    seconds: Optional[float] = None
+    edge: Optional[int] = None
+    steps: Optional[int] = None
+    seed: Optional[int] = None
+
+
+def style_caps() -> Dict[str, Any]:
+    """The Style pane's caps: the SAME generation caps (Style runs the exclusive
+    Wan base) plus the preset list + the strength-slider shape. ONE server-side
+    source of truth."""
+    return {
+        **caps(),
+        "presets": config.video_studio_style_presets_public(),
+        "default_preset": config.VIDEO_STUDIO_STYLE_DEFAULT_PRESET,
+        "strength": {
+            "default": config.VIDEO_STUDIO_STYLE_STRENGTH_DEFAULT,
+            "min": 0.0,
+            "max": 1.0,
+        },
+        "expectation": config.VIDEO_STUDIO_STYLE_EXPECTATION,
+        "mode": "style",
+    }
+
+
+@router.get("/style/presets")
+def get_style_presets() -> Dict[str, Any]:
+    """The style presets + caps + capability the Style pane shows (clip upload,
+    preset picker, strength). Capability mirrors generation (Style is the same
+    exclusive Wan base)."""
+    return {"caps": style_caps(), "capability": generation_capability()}
+
+
+@router.get("/style/caps")
+def get_style_caps() -> Dict[str, Any]:
+    """Alias of `/style/presets` (caps + presets + capability) for symmetry with
+    the other Video Studio modes' `/caps`."""
+    return {"caps": style_caps(), "capability": generation_capability()}
+
+
+def _compose_style_prompt(preset: Dict[str, Any], extra: str) -> str:
+    """The composed positive prompt: the preset's style fragment + any optional
+    user detail + the motion/composition-preserving clause (the honest V2V
+    promise). Deduped, non-empty parts joined."""
+    parts: List[str] = [str(preset.get("prompt", "")).strip()]
+    extra = (extra or "").strip()
+    if extra:
+        parts.append(extra)
+    parts.append("preserving the original motion and composition, smooth "
+                 "consistent frames")
+    return ", ".join(p for p in parts if p)
+
+
+def _compose_style_negative(preset: Dict[str, Any], base: str) -> str:
+    """The composed negative: the base V2V negative (or the user's override) +
+    the preset's own away-from-the-wrong-look fragment."""
+    base = (base or config.VIDEO_STUDIO_NEGATIVE_PROMPT).strip()
+    extra = str(preset.get("negative", "")).strip()
+    return f"{base}, {extra}" if extra else base
+
+
+@router.post("/style", response_model=JobResponse)
+def style_transfer(payload: StyleRequest) -> JobResponse:
+    """Restyle a short clip in a chosen STYLE PRESET at a subtle<->strong
+    strength -- a THIN layer over the Task-7.1 V2V recipe. Validates the preset +
+    clip, clamps every parameter to the hard caps, maps (preset, strength) -> a
+    bounded denoise + a composed prompt, then starts the SAME pollable
+    exclusive-Wan job generation uses. Poll it at `/api/video_studio/job/{id}`
+    and download at `/api/video_studio/result/{id}/{name}` (shared routes)."""
+    cap = generation_capability()
+    if not cap.get("available"):
+        raise HTTPException(status_code=409, detail=str(cap.get("reason",
+                            "Video style transfer is unavailable in this environment.")))
+
+    preset_id = (payload.preset or "").strip()
+    preset = config.video_studio_style_preset(preset_id)
+    if preset is None:
+        raise HTTPException(
+            status_code=422,
+            detail=f"unknown style preset '{preset_id}' (choose one of: "
+                   f"{', '.join(config.VIDEO_STUDIO_STYLE_PRESETS)})",
+        )
+    if not payload.clip:
+        raise HTTPException(status_code=422, detail="style transfer requires an input clip")
+    clip_bytes, clip_ext = _decode_clip(payload.clip, field="clip")
+
+    # Clamp to the hard caps (server-side; a client cannot exceed them).
+    seconds = config.video_studio_seconds(payload.seconds)
+    edge = config.video_studio_working_edge(payload.edge)
+    steps = max(1, min(config.VIDEO_STUDIO_MAX_STEPS,
+                       payload.steps if payload.steps else config.VIDEO_STUDIO_STEPS))
+    seed = int(payload.seed) if payload.seed is not None else config.video_studio_default_seed()
+
+    # (preset, strength) -> a bounded, motion-preserving denoise + composed prompt.
+    strength = config.video_studio_style_strength(payload.strength)
+    denoise = config.video_studio_style_denoise(preset_id, strength)
+    positive = _compose_style_prompt(preset, payload.prompt or "")
+    negative = _compose_style_negative(preset, payload.negative_prompt or "")
+
+    style_block: Dict[str, Any] = {
+        "preset": preset_id,
+        "label": preset["label"],
+        "description": preset.get("description", ""),
+        "strength": strength,
+        "denoise": denoise,
+        "denoise_window": [
+            config.video_studio_v2v_denoise(preset.get("denoise_lo", config.VIDEO_STUDIO_V2V_DENOISE_MIN)),
+            config.video_studio_v2v_denoise(preset.get("denoise_hi", config.VIDEO_STUDIO_V2V_DENOISE_MAX)),
+        ],
+        "prompt_fragment": preset.get("prompt", ""),
+        "extra_prompt": (payload.prompt or "").strip(),
+        "composed_prompt": positive,
+    }
+
+    # Service policy: register + touch the idle window. The EXCLUSIVE acquire
+    # itself happens inside the worker (it can take real time on hardware).
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, STYLE_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=STYLE_FEATURE)
+
+    est = config.video_studio_est_peak_vram_gb()
+    job = jobs.new_job("style", product_id=PRODUCT_ID, meta={
+        "mode": "style", "prompt": positive, "negative_prompt": negative,
+        "seconds": seconds, "edge": edge, "steps": steps, "seed": seed,
+        "denoise": denoise, "fps": config.VIDEO_STUDIO_FPS,
+        "frames": config.video_studio_frame_count(seconds), "base": "Wan2.2 TI2V-5B (GGUF Q8)",
+        "style": style_block, "capability": cap, "exclusive": config.VIDEO_STUDIO_EXCLUSIVE,
+        "est_peak_vram_gb": est, "vram_margin_gb": round(16.0 - est, 2),
+        "expectation": config.VIDEO_STUDIO_STYLE_EXPECTATION,
+    })
+    job.mark_running(phase=f"Queued — restyling as {preset['label']} (a render takes "
+                           f"several minutes on this hardware)")
+    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
+    # Style renders through the V2V recipe: same exclusive-Wan path, preset prompt
+    # + tuned denoise baked in, `style` carried only for meta + the download label.
+    jobs.run_in_thread(job, lambda: _run_generate_job(
+        job, mode="v2v", prompt=positive, negative=negative, seconds=seconds, edge=edge,
+        steps=steps, seed=seed, denoise=denoise, image_bytes=None,
+        clip_bytes=clip_bytes, clip_ext=clip_ext, style=style_block,
+    ))
+    log.info(
+        "video_studio: started 'style' job %s (preset=%s, strength=%.2f -> denoise "
+        "%.3f, ~%.0fs @ %dfps, edge %d, steps %d)", job.id, preset_id, strength,
+        denoise, seconds, config.VIDEO_STUDIO_FPS, edge, steps,
+    )
+    return _to_response(job)
 
 
 # ===========================================================================
