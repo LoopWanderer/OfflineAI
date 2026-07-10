@@ -84,11 +84,14 @@
     Array.prototype.forEach.call(document.querySelectorAll(".vs-mode-tab"), function (tab) {
       tab.classList.toggle("active", tab.dataset.mode === next);
     });
-    // Face Swap (Task 7.2) is a separate panel driven by video_faceswap.js.
+    // Face Swap (Task 7.2) and Upscale (Task 7.3) are separate panels driven by
+    // their own JS files.
     var isFaceswap = next === "faceswap";
-    $("vs-generate-panel").classList.toggle("vs-hidden", isFaceswap);
+    var isUpscale = next === "upscale";
+    $("vs-generate-panel").classList.toggle("vs-hidden", isFaceswap || isUpscale);
     $("vs-faceswap-panel").classList.toggle("vs-hidden", !isFaceswap);
-    if (isFaceswap) { return; }  // the generation form stays on its last video mode
+    $("vs-upscale-panel").classList.toggle("vs-hidden", !isUpscale);
+    if (isFaceswap || isUpscale) { return; }  // the generation form stays on its last video mode
     mode = next;
     $("vs-image-field").classList.toggle("vs-hidden", next !== "i2v");
     $("vs-clip-field").classList.toggle("vs-hidden", next !== "v2v");

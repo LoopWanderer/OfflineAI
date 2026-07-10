@@ -52,6 +52,7 @@ from backend.products.image_studio.virtual_staging import service as virtual_sta
 from backend.products.text_hub import service as text_hub_service
 from backend.products.video_studio import faceswap as video_studio_faceswap_service
 from backend.products.video_studio import service as video_studio_service
+from backend.products.video_studio import upscale as video_studio_upscale_service
 
 
 @contextlib.asynccontextmanager
@@ -548,6 +549,21 @@ app.include_router(video_studio_service.router)
 # resident -- the Task-7.2 "runs without any diffusion base loaded".
 
 app.include_router(video_studio_faceswap_service.router)
+
+
+# ---------------------------------------------------------------------------
+# Video Studio -- Upscale (Task 7.3 -- per-frame Real-ESRGAN, base-independent)
+# ---------------------------------------------------------------------------
+# POST /api/video_studio/upscale (a pollable per-frame job) + /upscale/job/{id}
+# + /upscale/caps + /upscale/capability + /upscale/result/{id}/{name} download
+# (backend/products/video_studio/upscale.py). A short clip in -> ffmpeg frame
+# extraction -> each frame through Task 2.4's Real-ESRGAN recipe (reused
+# verbatim) -> ffmpeg reassembly at the source fps with the original audio
+# muxed back in. **Base-independent**: acquiring the small, SHARED
+# `image_upscale` tool unloads everything else first (incl. any warm Wan
+# base), so VRAM stays small (ESRGAN only).
+
+app.include_router(video_studio_upscale_service.router)
 
 
 # ---------------------------------------------------------------------------
