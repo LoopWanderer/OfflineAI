@@ -1872,7 +1872,7 @@ def test_reference_recipe_carries_ip_adapter_and_controlnet_models():
     "control, union_type, preprocessor",
     [
         ("depth", "depth", "DepthAnythingV2Preprocessor"),
-        ("canny", "canny", "CannyEdgePreprocessor"),
+        ("canny", "canny/lineart/anime_lineart/mlsd", "CannyEdgePreprocessor"),
         ("pose", "openpose", "OpenposePreprocessor"),  # label != union type
     ],
 )
@@ -1883,7 +1883,7 @@ def test_generate_params_all_control_modes_map_union_and_preprocessor(
     assert params["title:Union Type"]["type"] == union_type
     assert params["title:Structure Preprocessor"]["preprocessor"] == preprocessor
     assert params["title:Apply ControlNet"]["strength"] == 0.55
-    assert params["title:IP-Adapter Apply"]["weight"] == 0.85
+    assert params["title:IP-Adapter Apply"]["ip_scale"] == 0.85
 
 
 def test_generate_params_reference_none_control_disables_controlnet():

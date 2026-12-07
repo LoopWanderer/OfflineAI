@@ -33,7 +33,7 @@
     "class_type": "AIO_Preprocessor",
     "inputs": {
       "image": ["52", 0],
-      "preprocessor": "MLSDPreprocessor",
+      "preprocessor": "M-LSDPreprocessor",
       "resolution": 1024
     },
     "_meta": { "title": "Line Preprocessor" }

@@ -135,7 +135,7 @@ def test_extract_produces_line_and_depth_maps_at_working_size(tmp_path):
             assert img.size == (1024, 640)
     # The preprocessor names are the design's MLSD (default) + Depth-Anything-V2.
     assert maps.line_preprocessor == "mlsd"
-    assert maps.line_preprocessor_node == "MLSDPreprocessor"
+    assert maps.line_preprocessor_node == "M-LSDPreprocessor"
     assert maps.depth_preprocessor_node == "DepthAnythingV2Preprocessor"
 
 
@@ -337,7 +337,7 @@ def test_structure_recipes_inject_into_the_real_nodes():
     from backend import comfy_driver as cd
 
     for name, node in (
-        (config.IMAGE_STUDIO_STRUCTURE_LINE_WORKFLOW, "MLSDPreprocessor"),
+        (config.IMAGE_STUDIO_STRUCTURE_LINE_WORKFLOW, "M-LSDPreprocessor"),
         (config.IMAGE_STUDIO_STRUCTURE_DEPTH_WORKFLOW, "DepthAnythingV2Preprocessor"),
     ):
         wf = cd.load_workflow(structure.WORKFLOWS_DIR / f"{name}.json")
@@ -1406,7 +1406,7 @@ def _fake_maps(tmp_path, width=512, height=384):
         upload_key="k", cache_key="c", source_path=source, line_path=depth,
         depth_path=depth, working_width=width, working_height=height,
         orientation="landscape", line_preprocessor="mlsd",
-        line_preprocessor_node="MLSDPreprocessor",
+        line_preprocessor_node="M-LSDPreprocessor",
         depth_preprocessor_node="DepthAnythingV2Preprocessor", mode="mock",
     )
 

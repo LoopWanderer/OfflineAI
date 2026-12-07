@@ -751,7 +751,7 @@ MODEL_TABLE: dict[str, ModelSpec] = {
     # -- structure extraction runs before (and independently of) any staging
     # generation, so the meter shows only the small preprocessors. `files` is
     # empty: the controlnet_aux `AIO_Preprocessor` names its preprocessor by a
-    # STRING widget (`MLSDPreprocessor` / `DepthAnythingV2Preprocessor`) and loads
+    # STRING widget (`M-LSDPreprocessor` / `DepthAnythingV2Preprocessor`) and loads
     # the underlying model itself, so there is no loader-widget filename for the
     # driver to validate against the manifest (the offline bundle still ships the
     # preprocessor weights -- see IMAGE_STUDIO_STRUCTURE_PREPROCESSOR_MODELS and
@@ -1379,10 +1379,16 @@ COMFY_BASE_URL: str = f"http://{COMFY_HOST}:{COMFY_PORT}"
 # The portable's embedded interpreter and the ComfyUI entry point. On a Linux
 # dev box the embedded interpreter may instead be `python` inside a venv; both
 # are overridable so the same driver runs on either OS.
+# Linux has no "portable" build: ComfyUI is a git checkout at
+# engines/comfyui/ComfyUI with its own venv at engines/comfyui/venv
+# (scripts/setup_comfyui_linux.sh, docs/INSTALL_LINUX.md).
 COMFY_PYTHON_EXE: Path = Path(
     os.environ.get(
         "OFFLINE_AI_COMFY_PYTHON_EXE",
-        str(COMFYUI_DIR / "python_embeded" / ("python.exe" if os.name == "nt" else "python")),
+        str(
+            COMFYUI_DIR / "python_embeded" / "python.exe" if os.name == "nt"
+            else COMFYUI_DIR / "venv" / "bin" / "python"
+        ),
     )
 )
 COMFY_MAIN_SCRIPT: Path = Path(
@@ -1691,10 +1697,12 @@ IMAGE_STUDIO_GEN_ASPECT_PRESETS: tuple[tuple[str, int, int], ...] = (
 # Reference-guided ControlNet modes -> (SetUnionControlNetType `type`,
 # controlnet_aux `AIO_Preprocessor` preprocessor). "none" means IP-Adapter only
 # (the service injects ControlNet strength 0 and skips the structure pass).
-# Blind-authored node/preprocessor names (reconciled in Phase 8, §5).
+# Union `type` strings + preprocessor names checked against a real ComfyUI
+# 0.47.0 /object_info (scripts/check_workflows.py, 2026-12-07): Union Pro 2.0's
+# canny slot is the combined 'canny/lineart/anime_lineart/mlsd' type.
 IMAGE_STUDIO_GEN_CONTROL_MODES: dict[str, tuple[str, str]] = {
     "depth": ("depth", "DepthAnythingV2Preprocessor"),
-    "canny": ("canny", "CannyEdgePreprocessor"),
+    "canny": ("canny/lineart/anime_lineart/mlsd", "CannyEdgePreprocessor"),
     "pose": ("openpose", "OpenposePreprocessor"),
 }
 
@@ -1860,11 +1868,12 @@ IMAGE_STUDIO_CN_VRAM_LIMIT_GB: float = float(
 # is the general alternative. Each maps to its own recipe file (MistoLine is a
 # dedicated ControlNet with no union-type node; Union needs SetUnionControlNetType).
 # `union_type` is the value injected into Union's `Union Type` node (None for
-# MistoLine). Blind-authored node/type names, reconciled in Phase 8 (§5).
+# MistoLine). Type + preprocessor names verified against a real ComfyUI 0.47.0
+# /object_info (scripts/check_workflows.py); M-LSD is spelled 'M-LSDPreprocessor'.
 IMAGE_STUDIO_SKETCH_CONTROL: dict[str, dict] = {
     "mistoline": {"workflow": "sketch", "union_type": None,
                   "label": "MistoLine (architecture / rooms)"},
-    "union": {"workflow": "sketch_union", "union_type": "canny/lineart/mlsd",
+    "union": {"workflow": "sketch_union", "union_type": "canny/lineart/anime_lineart/mlsd",
               "label": "ControlNet Union Pro 2.0 (general)"},
 }
 IMAGE_STUDIO_SKETCH_DEFAULT_CONTROL: str = os.environ.get(
@@ -1875,7 +1884,7 @@ IMAGE_STUDIO_SKETCH_DEFAULT_CONTROL: str = os.environ.get(
 # lines) is the default for a room sketch; lineart is general; scribble suits a
 # very rough doodle. Blind-authored preprocessor names, reconciled in Phase 8.
 IMAGE_STUDIO_SKETCH_PREPROCESSORS: dict[str, str] = {
-    "mlsd": "MLSDPreprocessor",
+    "mlsd": "M-LSDPreprocessor",
     "lineart": "LineArtPreprocessor",
     "scribble": "ScribblePreprocessor",
 }
@@ -1899,9 +1908,10 @@ IMAGE_STUDIO_SKETCH_CONTROL_STRENGTH: float = float(
 # optional style-reference image via IP-Adapter, run as SEQUENTIAL passes) ----
 # The structure control extracted from the CONTENT image, as (Union `type`,
 # `AIO_Preprocessor` preprocessor). Soft-edge preserves soft structure (best for
-# a free restyle); depth preserves 3D layout. Blind-authored; reconciled Phase 8.
+# a free restyle); depth preserves 3D layout. Union Pro 2.0 has no 'soft_edge'
+# type: soft edges are its 'hed/pidi/scribble/ted' slot (verified, ComfyUI 0.47.0).
 IMAGE_STUDIO_STYLE_STRUCTURE: dict[str, tuple[str, str]] = {
-    "softedge": ("soft_edge", "HEDPreprocessor"),
+    "softedge": ("hed/pidi/scribble/ted", "HEDPreprocessor"),
     "depth": ("depth", "DepthAnythingV2Preprocessor"),
 }
 IMAGE_STUDIO_STYLE_DEFAULT_STRUCTURE: str = os.environ.get(
@@ -2501,7 +2511,7 @@ IMAGE_STUDIO_STRUCTURE_MIN_EDGE: int = int(
 # alternative. Mirrors IMAGE_STUDIO_SKETCH_PREPROCESSORS (sketch-to-image, Task
 # 2.5) so the same blind-authored names are reconciled ONCE in Phase 8 (§5).
 IMAGE_STUDIO_STRUCTURE_LINE_PREPROCESSORS: dict[str, str] = {
-    "mlsd": "MLSDPreprocessor",
+    "mlsd": "M-LSDPreprocessor",
     "lineart": "LineArtPreprocessor",
 }
 IMAGE_STUDIO_STRUCTURE_DEFAULT_LINE: str = os.environ.get(

@@ -378,7 +378,7 @@ def _generate_params(spec: _GenerateSpec) -> Dict[str, dict]:
     if spec.sub_mode == "i2i":
         params["title:Resize Input"] = {"width": spec.width, "height": spec.height}
     if spec.sub_mode == "reference":
-        params["title:IP-Adapter Apply"] = {"weight": spec.ip_weight}
+        params["title:IP-Adapter Apply"] = {"ip_scale": spec.ip_weight}
         modes = config.IMAGE_STUDIO_GEN_CONTROL_MODES
         if spec.control in modes:
             union_type, preprocessor = modes[spec.control]
@@ -1414,7 +1414,7 @@ def _build_style_plan(
             "denoise": config.IMAGE_STUDIO_STYLE_IP_DENOISE,
         },
         "title:Resize Input": {"width": width, "height": height},
-        "title:IP-Adapter Apply": {"weight": config.IMAGE_STUDIO_STYLE_IP_WEIGHT},
+        "title:IP-Adapter Apply": {"ip_scale": config.IMAGE_STUDIO_STYLE_IP_WEIGHT},
     }
     return _StylePlan(
         structure=structure,

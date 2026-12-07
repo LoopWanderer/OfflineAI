@@ -29,19 +29,12 @@
       "title": "Load VAE"
     }
   },
-  "40": {
-    "class_type": "CLIPVisionLoader",
-    "inputs": {
-      "clip_name": "clip_vision_l.safetensors"
-    },
-    "_meta": {
-      "title": "CLIP-Vision"
-    }
-  },
   "41": {
-    "class_type": "IPAdapterModelLoader",
+    "class_type": "LoadFluxIPAdapter",
     "inputs": {
-      "ipadapter_file": "flux-ip-adapter.safetensors"
+      "ipadatper": "flux-ip-adapter.safetensors",
+      "clip_vision": "clip_vision_l.safetensors",
+      "provider": "CPU"
     },
     "_meta": {
       "title": "Load IP-Adapter"
@@ -63,19 +56,15 @@
         "10",
         0
       ],
-      "ipadapter": [
+      "ip_adapter_flux": [
         "41",
-        0
-      ],
-      "clip_vision": [
-        "40",
         0
       ],
       "image": [
         "42",
         0
       ],
-      "weight": 0.7
+      "ip_scale": 0.7
     },
     "_meta": {
       "title": "IP-Adapter Apply"

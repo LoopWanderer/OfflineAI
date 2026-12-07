@@ -608,7 +608,7 @@ def _ref_params(options: StagingOptions, maps: structure.StructureMaps) -> Dict[
         "title:Negative Prompt": {"text": options.negative_prompt},
         "title:Flux Guidance": {"guidance": options.guidance},
         "title:Resize Input": {"width": maps.working_width, "height": maps.working_height},
-        "title:IP-Adapter Apply": {"weight": config.IMAGE_STUDIO_STAGING_REF_WEIGHT},
+        "title:IP-Adapter Apply": {"ip_scale": config.IMAGE_STUDIO_STAGING_REF_WEIGHT},
         "title:Sampler": {"seed": options.seed, "steps": config.IMAGE_STUDIO_STAGING_STEPS,
                           "denoise": config.IMAGE_STUDIO_STAGING_REF_DENOISE},
     }

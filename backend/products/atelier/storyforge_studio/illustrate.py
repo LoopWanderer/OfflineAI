@@ -307,7 +307,7 @@ def build_page_plan(
         }
         extra_known.append(character_lora.filename)
     if use_ip and reference_image_path is not None:
-        params[_IP_APPLY_TITLE] = {"weight": float(config.STORYFORGE_IP_ADAPTER_WEIGHT)}
+        params[_IP_APPLY_TITLE] = {"ip_scale": float(config.STORYFORGE_IP_ADAPTER_WEIGHT)}
         input_images[_REFERENCE_IMAGE_TITLE] = Path(reference_image_path)
 
     return PagePlan(

@@ -1,0 +1,230 @@
+#!/usr/bin/env python
+"""download_comfy_models.py -- fetch the ComfyUI model files the image/video
+recipes reference, into engines/comfyui/ComfyUI/models/<folder>/<name>.
+
+Companion to scripts/download_all.py (which fetches the VLM / embeddings /
+whisper caches). Every recipe under backend/products/**/workflows/*.json loads
+its weights BY FILENAME; this manifest maps each of those filenames to where it
+is published and the ComfyUI models/ folder it must land in, renaming on the way
+when the published name differs.
+
+Run on a networked machine (dev / bring-up); the result copies verbatim to an
+offline box with the rest of engines/comfyui/.
+
+    python scripts/download_comfy_models.py --list            # plan + on-disk status
+    python scripts/download_comfy_models.py --group core      # download a group
+    python scripts/download_comfy_models.py --only ae --only clip_l
+    python scripts/download_comfy_models.py --check           # status only, exit 1 if missing
+
+Gated entries (Black Forest Labs' repos) need a Hugging Face account that has
+accepted the model license, logged in with
+    HF_HOME=<repo>/hf_home env/bin/hf auth login
+LICENSES: FLUX.1-dev and everything derived from it (fp8 / GGUF conversions,
+Fill, the ControlNets / IP-Adapter / PuLID trained for it) are under the
+FLUX.1-dev NON-COMMERCIAL license. See docs/MODEL_SOURCES.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+MODELS_DIR = Path(
+    os.environ.get(
+        "OFFLINE_AI_COMFY_MODELS_DIR",
+        str(REPO_ROOT / "engines" / "comfyui" / "ComfyUI" / "models"),
+    )
+)
+
+
+@dataclass(frozen=True)
+class ComfyModel:
+    key: str
+    group: str          # core | fill | control | reference | tools | faces | tryon | video
+    folder: str         # ComfyUI models/ sub-folder
+    name: str           # filename the recipes reference
+    repo: str           # Hugging Face repo id
+    filename: str       # path of the file inside the repo
+    approx_gb: float
+    license: str
+    gated: bool = False
+    note: str = ""
+    url: str = ""       # direct download (e.g. an official GitHub release) instead of the HF repo
+    unzip: bool = False # url is a .zip extracted into dest.parent; `name` is one file it contains
+
+    @property
+    def dest(self) -> Path:
+        return MODELS_DIR / self.folder / self.name
+
+
+MANIFEST: tuple[ComfyModel, ...] = (
+    # --- core: plain Flux generation (fp8) + the control-heavy base (Q5_K_S) ---
+    ComfyModel("flux_fp8", "core", "unet", "flux1-dev-fp8.safetensors",
+               "Kijai/flux-fp8", "flux1-dev-fp8.safetensors", 11.9,
+               "FLUX.1-dev Non-Commercial", note="fp8 (e4m3fn) diffusion model only"),
+    ComfyModel("flux_q5ks", "core", "unet", "flux1-dev-Q5_K_S.gguf",
+               "city96/FLUX.1-dev-gguf", "flux1-dev-Q5_K_S.gguf", 8.3,
+               "FLUX.1-dev Non-Commercial"),
+    ComfyModel("t5_q5km", "core", "clip", "t5-v1_1-xxl-encoder-Q5_K_M.gguf",
+               "city96/t5-v1_1-xxl-encoder-gguf", "t5-v1_1-xxl-encoder-Q5_K_M.gguf", 3.4,
+               "Apache-2.0"),
+    ComfyModel("clip_l", "core", "clip", "clip_l.safetensors",
+               "comfyanonymous/flux_text_encoders", "clip_l.safetensors", 0.25, "MIT (OpenAI CLIP)"),
+    ComfyModel("ae", "core", "vae", "ae.safetensors",
+               "black-forest-labs/FLUX.1-dev", "ae.safetensors", 0.34,
+               "FLUX.1-dev Non-Commercial", gated=True),
+    # --- fill: inpaint / outpaint / try-on / masked placement ---
+    ComfyModel("fill_fp8", "fill", "unet", "flux1-fill-dev-fp8.safetensors",
+               "boricuapab/flux1-fill-dev-fp8", "flux1-fill-dev-fp8.safetensors", 11.9,
+               "FLUX.1-dev Non-Commercial", gated=True),
+    # --- control: sketch / style-CN / staging structure ---
+    ComfyModel("cn_union_pro2_fp8", "control", "controlnet",
+               "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors",
+               "ABDALLALSWAITI/FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8",
+               "diffusion_pytorch_model.safetensors", 2.14, "FLUX.1-dev Non-Commercial"),
+    ComfyModel("mistoline", "control", "controlnet", "mistoline_flux.dev_v1.safetensors",
+               "TheMistoAI/MistoLine_Flux.dev", "mistoline_flux.dev_v1.safetensors", 2.79,
+               "FLUX.1-dev Non-Commercial"),
+    # --- reference: IP-Adapter ---
+    ComfyModel("flux_ip_adapter", "reference", "xlabs/ipadapters", "flux-ip-adapter.safetensors",
+               "XLabs-AI/flux-ip-adapter", "ip_adapter.safetensors", 1.0,
+               "FLUX.1-dev Non-Commercial"),
+    ComfyModel("clip_vision_l", "reference", "clip_vision", "clip_vision_l.safetensors",
+               "openai/clip-vit-large-patch14", "model.safetensors", 1.7, "MIT"),
+    # --- tools: base-independent Edit tools ---
+    ComfyModel("realesrgan_x4", "tools", "upscale_models", "RealESRGAN_x4plus.pth",
+               "lllyasviel/Annotators", "RealESRGAN_x4plus.pth", 0.07, "BSD-3-Clause"),
+    ComfyModel("realesrgan_x2", "tools", "upscale_models", "RealESRGAN_x2plus.pth",
+               "xinntao/Real-ESRGAN (GitHub release v0.2.1)", "RealESRGAN_x2plus.pth", 0.067,
+               "BSD-3-Clause",
+               url="https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth"),
+    # ReActorRestoreFace's face detector. ReActor fetches it from GitHub on first
+    # use (models/facedetection/), which fails on an offline machine.
+    ComfyModel("retinaface_r50", "tools", "facedetection", "detection_Resnet50_Final.pth",
+               "xinntao/facexlib (GitHub release v0.1.0)", "detection_Resnet50_Final.pth", 0.109,
+               "MIT",
+               url="https://github.com/xinntao/facexlib/releases/download/v0.1.0/detection_Resnet50_Final.pth"),
+    ComfyModel("gfpgan_14", "tools", "facerestore_models", "GFPGANv1.4.pth",
+               "gmk123/GFPGAN", "GFPGANv1.4.pth", 0.35, "Apache-2.0 (GFPGAN)"),
+    # ComfyUI_BiRefNet_ll registers models/BiRefNet (case matters on Linux).
+    ComfyModel("birefnet", "tools", "BiRefNet", "BiRefNet.safetensors",
+               "ZhengPeng7/BiRefNet", "model.safetensors", 0.44, "MIT"),
+    # --- faces: face swap / child-face identity blend ---
+    ComfyModel("inswapper", "faces", "insightface", "inswapper_128.onnx",
+               "ezioruan/inswapper_128.onnx", "inswapper_128.onnx", 0.55,
+               "non-commercial research (InsightFace)"),
+    # InsightFace analysis pack ReActor's face swap detects faces with. ReActor
+    # downloads + unzips it on first use; pre-fetch it for offline machines.
+    ComfyModel("buffalo_l", "faces", "insightface/models/buffalo_l", "det_10g.onnx",
+               "Gourieff/ReActor (HF dataset, models/buffalo_l.zip)", "models/buffalo_l.zip", 0.016,
+               "non-commercial research (InsightFace)", unzip=True,
+               url="https://huggingface.co/datasets/Gourieff/ReActor/resolve/main/models/buffalo_l.zip"),
+    ComfyModel("pulid_flux", "faces", "pulid", "pulid_flux_v0.9.1.safetensors",
+               "guozinan/PuLID", "pulid_flux_v0.9.1.safetensors", 1.1, "Apache-2.0"),
+)
+
+GROUPS = sorted({m.group for m in MANIFEST})
+
+
+def status(m: ComfyModel) -> str:
+    if not m.dest.is_file():
+        return "MISSING"
+    size = m.dest.stat().st_size / 1e9
+    if size < m.approx_gb * 0.8:
+        return f"TOO SMALL ({size:.2f}GB, expect ~{m.approx_gb}GB)"
+    return f"OK ({size:.2f}GB)"
+
+
+def _download_url(m: ComfyModel, staging: Path) -> Path:
+    import urllib.request
+
+    staging.mkdir(parents=True, exist_ok=True)
+    path = staging / (Path(m.url).name if m.unzip else m.name)
+    with urllib.request.urlopen(m.url, timeout=60) as resp, open(path, "wb") as out:
+        shutil.copyfileobj(resp, out, length=1 << 20)
+    return path
+
+
+def download(m: ComfyModel) -> None:
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import GatedRepoError, RepositoryNotFoundError
+
+    m.dest.parent.mkdir(parents=True, exist_ok=True)
+    staging = MODELS_DIR / ".download" / m.key
+    if m.url:
+        path = _download_url(m, staging)
+        if m.unzip:
+            import zipfile
+
+            with zipfile.ZipFile(path) as zf:
+                zf.extractall(m.dest.parent)
+        else:
+            shutil.move(path, m.dest)
+        shutil.rmtree(staging, ignore_errors=True)
+        return
+    try:
+        path = hf_hub_download(m.repo, m.filename, local_dir=staging)
+    except (GatedRepoError, RepositoryNotFoundError) as exc:
+        raise SystemExit(
+            f"[{m.key}] {m.repo} refused the download ({type(exc).__name__}). "
+            f"Gated repo: accept the license on https://huggingface.co/{m.repo} "
+            f"and log in: HF_HOME={REPO_ROOT / 'hf_home'} env/bin/hf auth login"
+        ) from exc
+    shutil.move(path, m.dest)
+    shutil.rmtree(staging, ignore_errors=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--group", action="append", choices=GROUPS, help="download a group (repeatable)")
+    ap.add_argument("--only", action="append", metavar="KEY", help="download one entry (repeatable)")
+    ap.add_argument("--list", action="store_true", help="print the plan + on-disk status")
+    ap.add_argument("--check", action="store_true", help="status only; exit 1 if any selected file is missing")
+    args = ap.parse_args(argv)
+
+    # Downloads need the network; the app's offline switches must not block it.
+    os.environ.pop("HF_HUB_OFFLINE", None)
+    os.environ.setdefault("HF_HOME", str(REPO_ROOT / "hf_home"))
+
+    selected = [
+        m for m in MANIFEST
+        if (not args.group and not args.only)
+        or (args.group and m.group in args.group)
+        or (args.only and m.key in args.only)
+    ]
+    if args.only:
+        unknown = set(args.only) - {m.key for m in MANIFEST}
+        if unknown:
+            ap.error(f"unknown key(s) {sorted(unknown)}; known: {[m.key for m in MANIFEST]}")
+
+    if args.list or args.check:
+        missing = 0
+        for m in selected:
+            st = status(m)
+            missing += not st.startswith("OK")
+            gate = " [GATED]" if m.gated else ""
+            print(f"{m.group:9s} {m.key:18s} {st:32s} models/{m.folder}/{m.name}  <- {m.repo}{gate}  ({m.license})")
+        print(f"models dir: {MODELS_DIR}")
+        return 1 if (args.check and missing) else 0
+
+    if not args.group and not args.only:
+        ap.error("choose --group/--only (or --list / --check)")
+    for m in selected:
+        if status(m).startswith("OK"):
+            print(f"[{m.key}] already present -- skip")
+            continue
+        print(f"[{m.key}] {m.repo}/{m.filename} -> models/{m.folder}/{m.name} (~{m.approx_gb}GB)", flush=True)
+        download(m)
+        print(f"[{m.key}] {status(m)}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

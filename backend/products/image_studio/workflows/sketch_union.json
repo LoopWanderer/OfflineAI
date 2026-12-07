@@ -26,7 +26,7 @@
   },
   "51": {
     "class_type": "SetUnionControlNetType",
-    "inputs": { "control_net": ["50", 0], "type": "canny/lineart/mlsd" },
+    "inputs": { "control_net": ["50", 0], "type": "canny/lineart/anime_lineart/mlsd" },
     "_meta": { "title": "Union Type" }
   },
   "52": {
@@ -38,7 +38,7 @@
     "class_type": "AIO_Preprocessor",
     "inputs": {
       "image": ["52", 0],
-      "preprocessor": "MLSDPreprocessor",
+      "preprocessor": "M-LSDPreprocessor",
       "resolution": 1024
     },
     "_meta": { "title": "Line Preprocessor" }

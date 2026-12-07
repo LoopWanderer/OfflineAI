@@ -26,7 +26,7 @@
   },
   "51": {
     "class_type": "SetUnionControlNetType",
-    "inputs": { "control_net": ["50", 0], "type": "soft_edge" },
+    "inputs": { "control_net": ["50", 0], "type": "hed/pidi/scribble/ted" },
     "_meta": { "title": "Union Type" }
   },
   "52": {

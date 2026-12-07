@@ -66,6 +66,11 @@ if [[ -n "$NV_LIBS" ]]; then
     export LD_LIBRARY_PATH="$NV_LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 
+# A cold ComfyUI start with every custom-node pack can take several minutes
+# on slow disks (ReActor/PuLID imports); the 180 s config default is too
+# short there (docs/KNOWN_ISSUES.md KI-086).
+export OFFLINE_AI_COMFY_STARTUP_TIMEOUT_S="${OFFLINE_AI_COMFY_STARTUP_TIMEOUT_S:-900}"
+
 export OFFLINE_AI_HOST="${OFFLINE_AI_HOST:-127.0.0.1}"
 export OFFLINE_AI_PORT="${OFFLINE_AI_PORT:-8000}"
 URL="http://$OFFLINE_AI_HOST:$OFFLINE_AI_PORT/"

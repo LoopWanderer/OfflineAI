@@ -223,6 +223,9 @@ _LOADER_FILENAME_FIELDS: Dict[str, Tuple[str, ...]] = {
     "CLIPVisionLoader": ("clip_name",),
     "UpscaleModelLoader": ("model_name",),
     "IPAdapterModelLoader": ("ipadapter_file",),
+    # XLabs Flux IP-Adapter loader (x-flux-comfyui). Note the upstream widget
+    # typo "ipadatper"; it also names the CLIP-Vision file it loads itself.
+    "LoadFluxIPAdapter": ("ipadatper", "clip_vision"),
     "StyleModelLoader": ("style_model_name",),
     # Base-independent Edit toolkit (Task 2.4) -- BiRefNet bg removal + GFPGAN
     # face restore. These name their model file on a widget the driver validates

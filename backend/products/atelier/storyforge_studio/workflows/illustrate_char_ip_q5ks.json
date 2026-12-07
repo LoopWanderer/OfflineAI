@@ -37,14 +37,13 @@
     "inputs": { "vae_name": "ae.safetensors" },
     "_meta": { "title": "Load VAE" }
   },
-  "40": {
-    "class_type": "CLIPVisionLoader",
-    "inputs": { "clip_name": "clip_vision_l.safetensors" },
-    "_meta": { "title": "CLIP-Vision" }
-  },
   "41": {
-    "class_type": "IPAdapterModelLoader",
-    "inputs": { "ipadapter_file": "flux-ip-adapter.safetensors" },
+    "class_type": "LoadFluxIPAdapter",
+    "inputs": {
+      "ipadatper": "flux-ip-adapter.safetensors",
+      "clip_vision": "clip_vision_l.safetensors",
+      "provider": "CPU"
+    },
     "_meta": { "title": "Load IP-Adapter" }
   },
   "42": {
@@ -56,10 +55,9 @@
     "class_type": "ApplyFluxIPAdapter",
     "inputs": {
       "model": ["21", 0],
-      "ipadapter": ["41", 0],
-      "clip_vision": ["40", 0],
+      "ip_adapter_flux": ["41", 0],
       "image": ["42", 0],
-      "weight": 0.75
+      "ip_scale": 0.75
     },
     "_meta": { "title": "IP-Adapter Apply" }
   },

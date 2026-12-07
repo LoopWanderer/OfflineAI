@@ -17,7 +17,7 @@ the Model-Manager key is `image_structure`, never the ~8GB Flux control base).
 
 | Recipe | Preprocessor (`AIO_Preprocessor`) | Feeds (Task 3.2+) |
 |---|---|---|
-| `structure_lines.json` | `MLSDPreprocessor` (default) / `LineArtPreprocessor` | **MistoLine Flux** — straight architectural lines (walls, windows, door frames) |
+| `structure_lines.json` | `M-LSDPreprocessor` (default) / `LineArtPreprocessor` | **MistoLine Flux** — straight architectural lines (walls, windows, door frames) |
 | `structure_depth.json` | `DepthAnythingV2Preprocessor` | **ControlNet Union Pro 2.0** depth mode |
 
 ### Injection points (addressed by `_meta.title`)
@@ -47,7 +47,7 @@ pytest suite only asserts that each recipe **parses, validates, and injects**
 ### Phase-8 reconciliation checklist (see `docs/DEFERRED_VERIFICATION.md`)
 
 - Confirm the node class name `AIO_Preprocessor` and the preprocessor **strings**
-  (`MLSDPreprocessor`, `LineArtPreprocessor`, `DepthAnythingV2Preprocessor`)
+  (`M-LSDPreprocessor`, `LineArtPreprocessor`, `DepthAnythingV2Preprocessor`)
   against the installed `comfyui_controlnet_aux` build; rename here + in
   `config.IMAGE_STUDIO_STRUCTURE_*` if they differ (these names are shared with
   the Task-2.5 sketch/style recipes, so reconcile once).
@@ -116,7 +116,7 @@ raising the resolution to/above `config.IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX`.
 | `Empty Latent` | `EmptySD3LatentImage` | `width`, `height`, `batch_size` | furnish |
 | `Resize Input` | `ImageScale` | `width`, `height` | restyle/exterior/staging_ref |
 | `Style LoRA` | `LoraLoaderModelOnly` | `lora_name`, `strength_model` | `*_lora.json` |
-| `IP-Adapter Apply` | `ApplyFluxIPAdapter` | `weight` | staging_ref |
+| `IP-Adapter Apply` | `ApplyFluxIPAdapter` | `ip_scale` | staging_ref |
 | `Sampler` | `KSampler` | `seed`, `steps`, `denoise` | all |
 | `Save` | `SaveImage` | `filename_prefix` | all |
 
@@ -179,7 +179,7 @@ Task-3.3 "Done when", enforced in code rather than trusted to the model.
 | `Flux Guidance` | `FluxGuidance` | `guidance` | both |
 | `Union Type` | `SetUnionControlNetType` | `type` (`depth`) | place_furniture |
 | `Apply Union Depth` | `ControlNetApplyAdvanced` | `strength` | place_furniture |
-| `IP-Adapter Apply` | `ApplyFluxIPAdapter` | `weight` | place_furniture_ip |
+| `IP-Adapter Apply` | `ApplyFluxIPAdapter` | `ip_scale` | place_furniture_ip |
 | `Resize Input` / `Resize Mask` | `ImageScale` | `width`, `height` (working size) | both |
 | `Sampler` | `KSampler` | `seed`, `steps`, `denoise` (placement 1.0 / identity ~0.85) | both |
 | `Save` | `SaveImage` | `filename_prefix` | both |

@@ -131,7 +131,7 @@ typed exception.
 | `Input Image` | `LoadImage` | `image` (uploaded) | i2i |
 | `Reference Image` | `LoadImage` | `image` (uploaded) | reference |
 | `Control Image` | `LoadImage` | `image` (uploaded) | reference |
-| `IP-Adapter Apply` | `ApplyFluxIPAdapter` | `weight` | reference |
+| `IP-Adapter Apply` | `ApplyFluxIPAdapter` | `ip_scale` | reference |
 | `Union Type` | `SetUnionControlNetType` | `type` (depth/canny/openpose) | reference |
 | `Structure Preprocessor` | `AIO_Preprocessor` | `preprocessor` | reference |
 | `Apply ControlNet` | `ControlNetApplyAdvanced` | `strength` (0 = ControlNet off) | reference |
@@ -253,7 +253,7 @@ fits**. All four recipes load the Flux GGUF via `UnetLoaderGGUF` + the shared T5
 
 ### Sketch-to-image (single ControlNet pass)
 
-A `controlnet_aux` preprocessor (`MLSDPreprocessor` for straight architectural
+A `controlnet_aux` preprocessor (`M-LSDPreprocessor` for straight architectural
 lines — the default for a room sketch — or `LineArtPreprocessor` / `Scribble`)
 cleans the user's sketch into a line map; MistoLine (architecture; "replaces
 SDXL's MLSD") or Union Pro 2.0 conditions Flux on it. Generated from an empty
@@ -308,19 +308,22 @@ sentinel to the Q5_K_S primary so the mock raises the typed exception.
 | `Union Type` | `SetUnionControlNetType` | `type` | sketch_union, style_cn |
 | `Apply ControlNet` | `ControlNetApplyAdvanced` | `strength` | sketch, sketch_union, style_cn |
 | `Resize Input` | `ImageScale` | `width`, `height` | style_cn_ip |
-| `IP-Adapter Apply` | `ApplyFluxIPAdapter` | `weight` | style_cn_ip |
+| `IP-Adapter Apply` | `ApplyFluxIPAdapter` | `ip_scale` | style_cn_ip |
 | `Save` | `SaveImage` | `filename_prefix` | all four |
 
 Input **images** via `run_workflow(input_images={selector: path})`: the sketch →
 `Sketch Image`; the style content → `Content Image`; pass-1's output → `Base
 Image`; the style reference → `Style Reference`.
 
-> **Blind-authored, reconciled in Phase 8** (§5). The MistoLine apply graph
+> **Checked against a real ComfyUI 0.47.0 on 2026-12-07** (`scripts/check_workflows.py`):
+> the node, input and type names below now match the installed packs. The IP-Adapter graphs
+> load with XLabs `LoadFluxIPAdapter` → `ApplyFluxIPAdapter` (`ip_scale`); see KI-044, KI-073
+> and KI-070 in `docs/KNOWN_ISSUES.md`. Originally blind-authored (§5). The MistoLine apply graph
 > (dedicated `ControlNetLoader` + core `ControlNetApplyAdvanced`), the
-> `AIO_Preprocessor` preprocessor names (`MLSDPreprocessor` / `LineArtPreprocessor`
+> `AIO_Preprocessor` preprocessor names (`M-LSDPreprocessor` / `LineArtPreprocessor`
 > / `ScribblePreprocessor` / `HEDPreprocessor` / `DepthAnythingV2Preprocessor`),
-> the `SetUnionControlNetType` `type` strings (`canny/lineart/mlsd` for the sketch
-> line group, `soft_edge` / `depth` for style), the XLabs `ApplyFluxIPAdapter`
+> the `SetUnionControlNetType` `type` strings (`canny/lineart/anime_lineart/mlsd` for the sketch
+> line group, `hed/pidi/scribble/ted` / `depth` for style), the XLabs `ApplyFluxIPAdapter`
 > node, and the filenames (`flux1-dev-Q5_K_S.gguf`, `flux1-dev-Q4_K_M.gguf`,
 > `mistoline_flux.dev_v1.safetensors`,
 > `FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors`,

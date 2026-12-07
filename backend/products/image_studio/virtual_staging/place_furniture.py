@@ -657,7 +657,7 @@ def _identity_params(options: PlaceOptions, working: Tuple[int, int]) -> Dict[st
         "title:Positive Prompt": {"text": options.prompt},
         "title:Negative Prompt": {"text": options.negative_prompt},
         "title:Flux Guidance": {"guidance": config.IMAGE_STUDIO_PLACE_GUIDANCE},
-        "title:IP-Adapter Apply": {"weight": options.ip_weight},
+        "title:IP-Adapter Apply": {"ip_scale": options.ip_weight},
         "title:Resize Input": {"width": width, "height": height},
         "title:Resize Mask": {"width": width, "height": height},
         "title:Sampler": {"seed": options.seed, "steps": config.IMAGE_STUDIO_PLACE_STEPS,

@@ -119,7 +119,7 @@ class StructureMaps:
     working_height: int
     orientation: str  # "portrait" | "landscape" | "square"
     line_preprocessor: str  # the selected key: "mlsd" | "lineart"
-    line_preprocessor_node: str  # the controlnet_aux name, e.g. "MLSDPreprocessor"
+    line_preprocessor_node: str  # the controlnet_aux name, e.g. "M-LSDPreprocessor"
     depth_preprocessor_node: str  # e.g. "DepthAnythingV2Preprocessor"
     mode: str  # "mock" | "real"
     from_cache: bool = False

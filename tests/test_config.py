@@ -152,6 +152,18 @@ def test_llama_server_binary_name_matches_platform():
         assert config.LLAMA_SERVER_EXE.name == expected
 
 
+def test_comfy_python_matches_platform_layout():
+    # Windows: the portable's embedded interpreter. Linux: the venv created by
+    # scripts/setup_comfyui_linux.sh (there is no Linux portable build).
+    if "OFFLINE_AI_COMFY_PYTHON_EXE" in os.environ:
+        pytest.skip("overridden by the environment")
+    rel = config.COMFY_PYTHON_EXE.relative_to(config.COMFYUI_DIR)
+    if os.name == "nt":
+        assert rel == Path("python_embeded") / "python.exe"
+    else:
+        assert rel == Path("venv") / "bin" / "python"
+
+
 def test_model_table_has_one_entry_per_job_in_the_rule_table():
     expected_keys = {
         "vlm", "embeddings", "image_primary", "image_control",

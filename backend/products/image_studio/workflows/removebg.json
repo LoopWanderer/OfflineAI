@@ -6,12 +6,12 @@
   },
   "40": {
     "class_type": "LoadRembgByBiRefNetModel",
-    "inputs": { "model": "BiRefNet.safetensors" },
+    "inputs": { "model": "BiRefNet.safetensors", "device": "AUTO" },
     "_meta": { "title": "Load BiRefNet" }
   },
   "41": {
     "class_type": "RembgByBiRefNet",
-    "inputs": { "birefnet": ["40", 0], "image": ["17", 0] },
+    "inputs": { "model": ["40", 0], "images": ["17", 0] },
     "_meta": { "title": "Remove Background" }
   },
   "9": {

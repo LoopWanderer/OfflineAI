@@ -37,7 +37,7 @@ in the log.
 | `Load Style LoRA` | `LoraLoaderModelOnly` | `lora_name`, `strength_model` — the chosen style (`STORYFORGE_STYLES`) |
 | `Load Character LoRA` | `LoraLoaderModelOnly` | `lora_name`, `strength_model` — *(`_char` variants)* the uploaded/trained LoRA |
 | `Reference Image` | `LoadImage` | `image` — *(`_ip_q5ks` variants)* the first accepted character image (uploaded by path) |
-| `IP-Adapter Apply` | `ApplyFluxIPAdapter` | `weight` — *(`_ip_q5ks` variants)* `STORYFORGE_IP_ADAPTER_WEIGHT` |
+| `IP-Adapter Apply` | `ApplyFluxIPAdapter` | `ip_scale` — *(`_ip_q5ks` variants)* `STORYFORGE_IP_ADAPTER_WEIGHT` |
 
 The style LoRA files ship in the offline bundle (`config.COMFY_AUX_MODEL_FILES`);
 the **uploaded** character LoRA is runtime state, so `illustrate.py` passes its
