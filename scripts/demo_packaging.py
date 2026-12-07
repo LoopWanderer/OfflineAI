@@ -66,7 +66,7 @@ def main() -> int:
         fake = [
             download_all.ModelDownload(
                 key="vlm", title="VLM (fabricated)",
-                repo_id="bartowski/Qwen2.5-VL-7B-Instruct-GGUF",
+                repo_id="ggml-org/Qwen2.5-VL-7B-Instruct-GGUF",
                 kind="gguf_files", phase_introduced=0, license="x", dest_dir=gguf,
                 gguf_files=(
                     download_all.GgufFile("backbone.gguf", ("backbone.gguf",), 16, 16),

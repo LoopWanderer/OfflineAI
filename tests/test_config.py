@@ -95,6 +95,63 @@ def test_component_mode_helper_overrides_and_falls_back():
         config.COMPONENT_MODE["vlm"] = "mock"
 
 
+import pytest
+
+
+@pytest.fixture
+def restore_modes(monkeypatch):
+    """Snapshot COMPONENT_MODE/EXECUTION_MODE and restore them afterwards, so
+    re-resolving modes from a patched environment can't leak into other tests."""
+    saved = dict(config.COMPONENT_MODE)
+    saved_exec = config.EXECUTION_MODE
+    yield monkeypatch
+    config.COMPONENT_MODE.clear()
+    config.COMPONENT_MODE.update(saved)
+    config.EXECUTION_MODE = saved_exec
+
+
+def test_execution_mode_real_flips_every_component(restore_modes):
+    restore_modes.delenv("OFFLINE_AI_COMPONENT_MODES", raising=False)
+    restore_modes.setattr(config, "EXECUTION_MODE", "real")
+    config._resolve_component_modes()
+    assert all(v == "real" for v in config.COMPONENT_MODE.values())
+    assert config.component_mode("vlm") == "real"
+
+
+def test_component_modes_env_overrides_individual_components(restore_modes):
+    restore_modes.setattr(config, "EXECUTION_MODE", "mock")
+    restore_modes.setenv(
+        "OFFLINE_AI_COMPONENT_MODES", " vlm=real, embeddings=real ,whisper=real"
+    )
+    config._resolve_component_modes()
+    assert config.component_mode("vlm") == "real"
+    assert config.component_mode("embeddings") == "real"
+    assert config.component_mode("whisper") == "real"
+    assert config.component_mode("comfy") == "mock"
+
+
+@pytest.mark.parametrize(
+    "raw", ["vlm=fake", "vlm", "nonexistent_engine=real", "=real"]
+)
+def test_component_modes_env_rejects_typos_loudly(restore_modes, raw):
+    restore_modes.setattr(config, "EXECUTION_MODE", "mock")
+    restore_modes.setenv("OFFLINE_AI_COMPONENT_MODES", raw)
+    with pytest.raises(ValueError):
+        config._resolve_component_modes()
+
+
+def test_bad_execution_mode_rejected(restore_modes):
+    restore_modes.setattr(config, "EXECUTION_MODE", "Real")
+    with pytest.raises(ValueError):
+        config._resolve_component_modes()
+
+
+def test_llama_server_binary_name_matches_platform():
+    expected = "llama-server.exe" if os.name == "nt" else "llama-server"
+    if "OFFLINE_AI_LLAMA_SERVER_EXE" not in os.environ:
+        assert config.LLAMA_SERVER_EXE.name == expected
+
+
 def test_model_table_has_one_entry_per_job_in_the_rule_table():
     expected_keys = {
         "vlm", "embeddings", "image_primary", "image_control",
@@ -169,7 +226,7 @@ def test_model_table_entries_are_well_formed():
 
 def test_vlm_spec_transcribed_correctly():
     vlm = config.MODEL_TABLE["vlm"]
-    assert vlm.model_id == "bartowski/Qwen2.5-VL-7B-Instruct-GGUF"
+    assert vlm.model_id == "ggml-org/Qwen2.5-VL-7B-Instruct-GGUF"
     assert "Q4_K_M" in vlm.format and "mmproj" in vlm.format
     assert vlm.engine == "vlm"
     assert len(vlm.files) == 2

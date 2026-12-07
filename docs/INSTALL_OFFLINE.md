@@ -5,6 +5,9 @@ production machine that **never touches the internet**. Windows-first (`.bat`
 / PowerShell), **no Docker, no Node.js/npm** — the frontend is static and the
 VLM is served by `llama.cpp`.
 
+> **Linux?** The same flow works with the `.sh` counterparts of every `.bat`
+> script -- see `docs/INSTALL_LINUX.md`.
+
 > Source of truth: `01_PROJECT_DESIGN.md` → "How to Install and Run the
 > Project on the Production Computer", the "Master Download List", and
 > Appendix B (code protection in transit). This document is the operational
@@ -98,7 +101,7 @@ Through **Phase 1** this fetches three models (Master Download List):
 
 | Job | Repo | Lands in |
 |---|---|---|
-| VLM brain (all text + vision) | `bartowski/Qwen2.5-VL-7B-Instruct-GGUF` — `…-Q4_K_M.gguf` **+** the `mmproj-f16` file | `models_gguf\` |
+| VLM brain (all text + vision) | `ggml-org/Qwen2.5-VL-7B-Instruct-GGUF` — `…-Q4_K_M.gguf` **+** the `mmproj-f16` file | `models_gguf\` |
 | RAG text embeddings (CPU) | `BAAI/bge-m3` | `hf_home\` |
 | Transcription (STT) | `Systran/faster-whisper-large-v3` | `hf_home\` |
 

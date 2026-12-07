@@ -15,7 +15,7 @@ Through **Phase 1** the required set is exactly three models
 
     | Job                    | Repo                                        |
     |------------------------|---------------------------------------------|
-    | VLM brain (all text +  | bartowski/Qwen2.5-VL-7B-Instruct-GGUF       |
+    | VLM brain (all text +  | ggml-org/Qwen2.5-VL-7B-Instruct-GGUF        |
     | vision)                |   Q4_K_M backbone + mmproj-f16 -> models_gguf/ |
     | RAG text embeddings    | BAAI/bge-m3                    -> HF_HOME    |
     | Transcription (STT)    | Systran/faster-whisper-large-v3 -> HF_HOME   |
@@ -201,7 +201,7 @@ def build_manifest(
         ModelDownload(
             key="vlm",
             title="VLM brain — Qwen2.5-VL-7B-Instruct (GGUF Q4_K_M + mmproj-f16)",
-            repo_id="bartowski/Qwen2.5-VL-7B-Instruct-GGUF",
+            repo_id="ggml-org/Qwen2.5-VL-7B-Instruct-GGUF",
             kind="gguf_files",
             phase_introduced=0,
             license="Qwen research license (accept on the model page; GGUF repo is open)",
@@ -210,7 +210,7 @@ def build_manifest(
             gguf_files=(
                 GgufFile(
                     local_name=config.VLM_BACKBONE_PATH.name,
-                    # bartowski publishes the backbone under this exact name.
+                    # ggml-org publishes the backbone under this exact name.
                     repo_candidates=(config.VLM_BACKBONE_PATH.name,),
                     approx_bytes=4_680_000_000,   # ~4.7 GB (design doc)
                     min_bytes=4_000_000_000,

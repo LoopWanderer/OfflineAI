@@ -191,8 +191,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     print("VERIFY: FAIL — see the FAIL lines above.")
     if not core_ok:
-        print("  Core imports failed: re-run scripts\\install_offline.bat "
-              "(pip install --no-index --find-links=.\\wheelhouse -r requirements.txt).")
+        if os.name == "nt":
+            print("  Core imports failed: re-run scripts\\install_offline.bat "
+                  "(pip install --no-index --find-links=.\\wheelhouse -r requirements.txt).")
+        else:
+            print("  Core imports failed: re-run scripts/install_offline.sh "
+                  "(pip install --no-index --find-links=./wheelhouse -r requirements.txt).")
     return 1
 
 

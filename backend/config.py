@@ -39,7 +39,15 @@ MODELS_GGUF_DIR: Path = BASE_DIR / "models_gguf"
 ENGINES_DIR: Path = BASE_DIR / "engines"
 COMFYUI_DIR: Path = ENGINES_DIR / "comfyui"
 LLAMA_CPP_DIR: Path = ENGINES_DIR / "llama_cpp"
-LLAMA_SERVER_EXE: Path = LLAMA_CPP_DIR / "llama-server.exe"
+# Platform-aware binary name: the Windows release ships `llama-server.exe`;
+# a Linux build (see docs/INSTALL_LINUX.md) produces a bare `llama-server`.
+# OFFLINE_AI_LLAMA_SERVER_EXE points at a binary anywhere else on disk.
+LLAMA_SERVER_EXE: Path = Path(
+    os.environ.get(
+        "OFFLINE_AI_LLAMA_SERVER_EXE",
+        str(LLAMA_CPP_DIR / ("llama-server.exe" if os.name == "nt" else "llama-server")),
+    )
+)
 
 # The VLM's two GGUF files (backbone + vision projector) live together in
 # models_gguf/ per "The One Model & Format Rule".
@@ -395,6 +403,44 @@ COMPONENT_MODE: dict[str, str] = {
     "structure": "mock",
 }
 
+# The literal values above document every switchable component; the
+# EFFECTIVE mode is resolved from the environment so flipping mock -> real
+# never needs a code edit (and works the same on Windows and Linux):
+#   OFFLINE_AI_EXECUTION_MODE=real            every component real
+#   OFFLINE_AI_COMPONENT_MODES=vlm=real,...   per-component overrides,
+#                                             applied on top of the default
+# e.g. Text Hub + Knowledge Base only:
+#   OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real
+# A typo fails loudly at import instead of silently staying in mock mode.
+_VALID_MODES = ("mock", "real")
+
+
+def _resolve_component_modes() -> None:
+    if EXECUTION_MODE not in _VALID_MODES:
+        raise ValueError(
+            f"OFFLINE_AI_EXECUTION_MODE={EXECUTION_MODE!r} -- must be one of "
+            f"{_VALID_MODES}"
+        )
+    for name in COMPONENT_MODE:
+        COMPONENT_MODE[name] = EXECUTION_MODE
+    raw = os.environ.get("OFFLINE_AI_COMPONENT_MODES", "")
+    for item in filter(None, (part.strip() for part in raw.split(","))):
+        name, sep, mode = (s.strip() for s in item.partition("="))
+        if not sep or mode not in _VALID_MODES or not name:
+            raise ValueError(
+                f"OFFLINE_AI_COMPONENT_MODES entry {item!r} -- expected "
+                f"'<component>=mock|real' (components: {sorted(COMPONENT_MODE)})"
+            )
+        if name not in COMPONENT_MODE:
+            raise ValueError(
+                f"OFFLINE_AI_COMPONENT_MODES names unknown component {name!r} "
+                f"(known: {sorted(COMPONENT_MODE)})"
+            )
+        COMPONENT_MODE[name] = mode
+
+
+_resolve_component_modes()
+
 
 def component_mode(name: str) -> str:
     """Resolve the effective mode ('mock' | 'real') for one engine component.
@@ -542,7 +588,7 @@ MODEL_TABLE: dict[str, ModelSpec] = {
             "persona, translation, writers, RAG answering, image/video "
             "captioning, document/image/video Q&A)"
         ),
-        model_id="bartowski/Qwen2.5-VL-7B-Instruct-GGUF",
+        model_id="ggml-org/Qwen2.5-VL-7B-Instruct-GGUF",
         format="GGUF Q4_K_M + mmproj-f16 (two files)",
         engine="vlm",
         vram_gb=6.05,

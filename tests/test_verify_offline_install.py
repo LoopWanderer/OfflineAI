@@ -81,13 +81,23 @@ def test_main_strict_fails_when_heavy_wheels_absent(capsys, monkeypatch):
     assert "VERIFY: FAIL" in capsys.readouterr().out
 
 
-def test_require_models_fails_when_weights_absent(capsys):
+def _empty_model_caches(tmp_path, monkeypatch):
+    # Hermetic: the real models_gguf/ + hf_home/ may be populated on a GPU box.
+    from backend import config
+
+    monkeypatch.setattr(config, "MODELS_GGUF_DIR", tmp_path / "models_gguf")
+    monkeypatch.setattr(config, "HF_HOME_DIR", tmp_path / "hf_home")
+
+
+def test_require_models_fails_when_weights_absent(capsys, tmp_path, monkeypatch):
+    _empty_model_caches(tmp_path, monkeypatch)
     rc = voi.main(["--require-models", "--phase", "1"])
     out = capsys.readouterr().out
     assert rc == 1
     assert "model" in out.lower()
 
 
-def test_check_models_reuses_download_all_and_reports_missing():
+def test_check_models_reuses_download_all_and_reports_missing(tmp_path, monkeypatch):
+    _empty_model_caches(tmp_path, monkeypatch)
     lines = voi.check_models(1)
     assert lines and all(not c.ok for c in lines)  # nothing downloaded in sandbox

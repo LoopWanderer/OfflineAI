@@ -31,7 +31,7 @@ from backend import config  # noqa: E402
 @pytest.mark.parametrize(
     "repo_id",
     [
-        "bartowski/Qwen2.5-VL-7B-Instruct-GGUF",
+        "ggml-org/Qwen2.5-VL-7B-Instruct-GGUF",
         "BAAI/bge-m3",
         "Systran/faster-whisper-large-v3",
         "black-forest-labs/FLUX.1-dev",
@@ -64,7 +64,7 @@ def test_phase1_has_exactly_the_three_required_models():
     keys = {m.key for m in models}
     assert keys == {"vlm", "embeddings", "stt"}
     by_key = {m.key: m for m in models}
-    assert by_key["vlm"].repo_id == "bartowski/Qwen2.5-VL-7B-Instruct-GGUF"
+    assert by_key["vlm"].repo_id == "ggml-org/Qwen2.5-VL-7B-Instruct-GGUF"
     assert by_key["embeddings"].repo_id == "BAAI/bge-m3"
     assert by_key["stt"].repo_id == "Systran/faster-whisper-large-v3"
 
@@ -227,9 +227,12 @@ def test_expectations_for_snapshot_globs_the_cache():
     assert any("model.bin" in p for p in exp.glob_patterns)
 
 
-def test_run_integrity_check_all_missing_in_sandbox():
-    # No weights are downloaded in the sandbox — the check must report that
-    # honestly (not a fake pass), and never raise.
+def test_run_integrity_check_all_missing_in_sandbox(tmp_path, monkeypatch):
+    # With no weights on disk the check must report that honestly (not a fake
+    # pass), and never raise. Point the caches at empty temp dirs so the test
+    # stays hermetic on a machine where the real models ARE downloaded.
+    monkeypatch.setattr(download_all.config, "MODELS_GGUF_DIR", tmp_path / "models_gguf")
+    monkeypatch.setattr(download_all.config, "HF_HOME_DIR", tmp_path / "hf_home")
     ok, results = download_all.run_integrity_check(download_all.models_for_phase(1))
     assert ok is False
     assert results and all(not r.ok for r in results)
@@ -243,7 +246,7 @@ def test_run_integrity_check_passes_with_fabricated_files(tmp_path, monkeypatch)
     hf = tmp_path / "hf_home"
 
     vlm = download_all.ModelDownload(
-        key="vlm", title="t", repo_id="bartowski/Qwen2.5-VL-7B-Instruct-GGUF",
+        key="vlm", title="t", repo_id="ggml-org/Qwen2.5-VL-7B-Instruct-GGUF",
         kind="gguf_files", phase_introduced=0, license="x", dest_dir=gguf,
         gguf_files=(
             download_all.GgufFile("backbone.gguf", ("backbone.gguf",), 10, 10),
@@ -277,7 +280,7 @@ def test_dry_run_returns_zero_and_lists_all_repos(capsys):
     assert rc == 0
     out = capsys.readouterr().out
     for repo in (
-        "bartowski/Qwen2.5-VL-7B-Instruct-GGUF",
+        "ggml-org/Qwen2.5-VL-7B-Instruct-GGUF",
         "BAAI/bge-m3",
         "Systran/faster-whisper-large-v3",
         "black-forest-labs/FLUX.1-dev",

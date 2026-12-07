@@ -308,7 +308,7 @@ offline_ai/
 
 | Job | Identifier | Note |
 |---|---|---|
-| **Text + vision brain (all text, captioning, RAG)** | Qwen2.5-VL-7B-Instruct **GGUF** — backbone `...-Q4_K_M.gguf` **+** `...-mmproj-f16.gguf` (both files, same folder) | served via llama.cpp; GGUF repo: `bartowski/Qwen2.5-VL-7B-Instruct-GGUF` |
+| **Text + vision brain (all text, captioning, RAG)** | Qwen2.5-VL-7B-Instruct **GGUF** — backbone `...-Q4_K_M.gguf` **+** `...-mmproj-f16.gguf` (both files, same folder) | served via llama.cpp; GGUF repo: `ggml-org/Qwen2.5-VL-7B-Instruct-GGUF` |
 | RAG text embeddings | `BAAI/bge-m3` | MIT; CPU |
 | Image base — primary (most tasks + training) | `black-forest-labs/FLUX.1-dev` → **flux1-dev fp8 safetensors (~11GB)** (`ComfyUI/models/unet/` for inference; also FluxGym for training) | GATED; the file training requires, reused for inference |
 | Image base — control-heavy tasks | `city96/FLUX.1-dev-gguf` → **flux1-dev-Q5_K_S.gguf (~8.3GB)** | used only where fp8 + ControlNet busts 16GB (staging, sketch, style-CN, multi-view, child-face) |

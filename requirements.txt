@@ -36,6 +36,7 @@ faiss-cpu               # on-disk vector index (runs for real in the sandbox)
 numpy                   # embedding arrays for FAISS (also a faiss-cpu dep)
 sentence-transformers   # bge-m3 embeddings on CPU (FlagEmbedding is the alternative)
 faster-whisper          # video/audio transcription (Task 0.10; loaded via the Model Manager)
+av<19                   # faster-whisper's audio decoder; PyAV 19 dropped av.open(metadata_errors=...) which faster-whisper 1.2.x passes (found in real-mode bring-up)
 
 # --- Multi-modal ingestion (Task 0.10) ---------------------------------
 pypdf                   # PDF text extraction (primary/fallback)
