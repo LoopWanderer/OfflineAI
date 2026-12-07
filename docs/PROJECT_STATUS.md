@@ -1,0 +1,169 @@
+# Project Status — read this first
+
+**Last updated:** 2026-12-07 · **Branch:** `linux-support` (based on `main` after Phase 7)
+
+This page says where the project stands and how to pick up any task. It links to the detailed
+docs rather than repeating them. Keep it current: whenever you finish or start a piece of work,
+update the tables below and add a dated entry to `docs/BRINGUP_LOG.md`.
+
+## 1. What OFFLINE AI is (one paragraph)
+
+A single-user, fully offline AI suite for one PC with a 16 GB NVIDIA GPU. A FastAPI backend
+(`backend/`) serves a static web UI (`frontend/`) on `127.0.0.1:8000`. There are six products:
+Text Hub, Image Studio (with Virtual Staging, Image-to-3D and rPPG modes), Audio Studio, Video
+Studio, Atelier, and the shared Knowledge Base. They run on local engines:
+
+- **llama.cpp** serves Qwen2.5-VL-7B (chat and vision);
+- **ComfyUI** runs FLUX.1-dev and the Wan2.2 video workflows;
+- **faster-whisper**, **bge-m3**, XTTS, RVC, ACE-Step, TripoSR and others run in-process or as
+  subprocesses.
+
+The **Model Manager** keeps only one product's models in VRAM at a time. Sessions are ephemeral:
+nothing is remembered across restarts. The full design is in `01_PROJECT_DESIGN.md` and the plan
+in `02_DEVELOPMENT_PLAN.md`.
+
+## 2. Phase status
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0–7 | Foundation, Text Hub, Image Studio, Virtual Staging, Image-to-3D + rPPG, Audio, Atelier, Video | **Built in mock mode** (sandbox, no GPU). Every feature runs end to end with placeholder engines; ~1,700 pytest tests. |
+| 8 | Hardware bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`) | **In progress**, on Linux (see §4). Windows bring-up not started. |
+| 9 | Final acceptance | Not started. |
+
+Phase 8 is being done in **stages**, cheapest first, so each stage proves one engine family on
+real hardware:
+
+| Stage | What | Status |
+|---|---|---|
+| 0 | Whole UI in mock mode on Linux | ✅ done (2026-12-07) |
+| 1 | Text Hub + Knowledge Base real (llama.cpp VLM, bge-m3, faster-whisper) | ✅ done, commit `0fd9f01` |
+| 2 | Image Studio on real ComfyUI + FLUX | 🟡 in progress. Done: ComfyUI and nodes installed, all non-gated model files present, driver round-trip passes, all recipes statically checked and fixed (`0bb3081`), the base-independent tools (remove background, upscale 2×/4×, face restore) run for real. **Blocked:** every Flux recipe needs the gated FLUX VAE (and Fill), which needs the owner's HF login |
+| 3 | Audio Studio (XTTS, RVC, ACE-Step) | not started |
+| 4 | Video Studio (Wan2.2 TI2V-5B) | not started |
+| 5 | Atelier, Image-to-3D, rPPG, remaining engines | not started |
+
+## 3. Engine (component) status
+
+Switch engines with `OFFLINE_AI_COMPONENT_MODES=name=real,...` or set everything at once with
+`OFFLINE_AI_EXECUTION_MODE=real` (`docs/INSTALL_LINUX.md` §2). Names are the keys of
+`COMPONENT_MODE` in `backend/config.py`.
+
+| Component | Engine | Real on Linux? | Evidence |
+|---|---|---|---|
+| `vlm` | llama.cpp `llama-server` + Qwen2.5-VL-7B Q4_K_M + mmproj | ✅ verified | chat, vision, KB grounding (`BRINGUP_LOG.md` Stage 1) |
+| `embeddings` | bge-m3 (CPU) | ✅ verified | KB ingest + retrieval |
+| `whisper` | faster-whisper large-v3 (GPU) | ✅ verified | KB audio ingest |
+| `comfy` | ComfyUI 0.47.0 + 10 node packs | 🟡 engine verified (start/run/stop). Remove background / upscale / face restore verified for real. All 46 recipes statically valid against the real nodes except missing model files and KI-049. Flux recipes not yet run (need `ae.safetensors`) | `scripts/test_comfy_driver.py`, `scripts/check_workflows.py` |
+| `tryon_mask` | ComfyUI recipe `tryon_mask.json` | ❌ needs a CatVTON node pack (KI-049) | — |
+| `structure` | ComfyUI controlnet_aux preprocessors | not yet run | — |
+| `fluxgym` | FluxGym LoRA trainer | not installed | `docs/FLUXGYM_SETUP.md` |
+| `tts`, `rvc`, `music` | XTTS-v2, RVC, ACE-Step | not installed | `docs/RVC_SETUP.md` |
+| `triposr`, `rppg` | TripoSR, MediaPipe | not installed | — |
+| `siglip`, `colqwen` | optional KB visual packs (feature-flagged off) | not installed | — |
+
+## 4. The bring-up machine
+
+RunPod container: Ubuntu 20.04, RTX 2000 Ada 16 GB, driver 595 / CUDA 13.2. Things that will
+surprise you:
+
+- **RAM is capped at 29.5 GB** by the container cgroup, even though `free` shows 251 GB. The design
+  assumes 64 GB, so watch RAM on Flux and video jobs. T5 is offloaded to system RAM.
+- **`/workspace` is persistent network storage and slow for small files.** Running tests there is
+  slow, and a cold ComfyUI start takes several minutes (KI-086). Everything outside `/workspace`
+  (apt packages, `/usr/local/cuda-12.8`, `/tmp`) is **wiped on pod restart**. Everything the app
+  needs lives under `/workspace/OfflineAI`.
+- **System Python is 3.8.** `env/` (app) and `engines/comfyui/venv/` (ComfyUI) use a uv-managed
+  Python 3.12 in `/workspace/.uv-python`.
+- **Never expose port 8000.** There is no login. Use an SSH tunnel, not the RunPod HTTP proxy.
+
+Where things are on disk (all gitignored):
+
+| Path | What |
+|---|---|
+| `env/` | app venv (Python 3.12) |
+| `engines/llama_cpp/llama-server`, `engines/llama_cpp/lib/` | llama.cpp build 13063 + bundled CUDA runtime |
+| `engines/comfyui/ComfyUI/`, `engines/comfyui/venv/` | ComfyUI checkout + its venv (torch 2.15.0+cu132) |
+| `engines/comfyui/ComfyUI/models/` | ComfyUI model files (`scripts/download_comfy_models.py --list`) |
+| `models_gguf/` | Qwen2.5-VL GGUF + mmproj |
+| `hf_home/` | Hugging Face cache (bge-m3, faster-whisper); HF login token goes here |
+
+## 5. How to resume
+
+**Run the app** (Stage 1 engines real, the rest mock):
+
+```bash
+cd /workspace/OfflineAI
+OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real,comfy=real ./start_offline_ai.sh
+# then from your PC: ssh -L 8000:127.0.0.1:8000 <pod>   and open http://127.0.0.1:8000
+```
+
+**After a pod restart:** nothing needs reinstalling to run the app. Only rebuilding llama.cpp
+needs the CUDA toolkit again (`docs/INSTALL_LINUX.md` §3a). For fast ComfyUI starts, run
+`scripts/localize_comfyui_venv.sh` once (~15 min), then
+`export OFFLINE_AI_COMFY_PYTHON_EXE=/tmp/oa-local/venv/bin/python` before starting the app. Without
+it, every ComfyUI start takes ~10 min here.
+
+**Run the tests** (copy to local disk first; on `/workspace` they're very slow):
+
+```bash
+mkdir -p /tmp/oa && cd /workspace/OfflineAI && \
+  tar cf - --exclude=./env --exclude=./engines --exclude=./models_gguf --exclude=./hf_home \
+           --exclude=./session_tmp --exclude=./.git . | tar xf - -C /tmp/oa
+cd /tmp/oa && /workspace/OfflineAI/env/bin/python -m pytest -q
+```
+
+Expected: everything passes except the 6 KI-020 failures (animated WebP frame count).
+
+**Bring-up scripts** (Linux):
+
+| Script | What |
+|---|---|
+| `scripts/build_llama_cpp_linux.sh` | build `llama-server` with CUDA |
+| `scripts/download_all.py --phase 1` | VLM, bge-m3 and whisper models |
+| `scripts/setup_comfyui_linux.sh` | ComfyUI + venv + the 10 node packs |
+| `scripts/download_comfy_models.py --list` | every ComfyUI model file: status, and download by `--group` / `--only` |
+| `scripts/check_workflows.py` | validate all recipes against the running ComfyUI (no execution) |
+| `scripts/localize_comfyui_venv.sh` | copy ComfyUI's venv to local disk for fast starts |
+| `scripts/test_comfy_driver.py`, `test_generate.py`, `test_edit.py`, ... | per-feature smoke matrices (set `OFFLINE_AI_COMPONENT_MODES=comfy=real`) |
+
+## 6. Next tasks, in order
+
+1. **Get the gated FLUX files.** The owner accepts the licenses on
+   `huggingface.co/black-forest-labs/FLUX.1-dev` and `.../FLUX.1-Fill-dev`, then runs
+   `HF_HOME=/workspace/OfflineAI/hf_home env/bin/hf auth login`. After that:
+   `env/bin/python scripts/download_comfy_models.py --only ae --group fill`.
+2. **Re-check, then run the recipes.** Start ComfyUI and run `env/bin/python scripts/check_workflows.py`.
+   Every error should now be a missing model file. Then reconcile the Flux recipes in Task 8.3 order: `generate_t2i` (fp8 and Q5_K_S) →
+   `generate_i2i` → `generate_ref` (KI-044 rewiring fixed, not yet run) → `inpaint` / `outpaint` → `replacebg` →
+   `sketch` / `style_cn` (checks KI-070) → `tryon` (KI-049) → `subject_infer` → `faceswap` /
+   `childface` (KI-071) → staging → place-furniture → multiview.
+   - Scripts: `scripts/test_generate.py`, `test_edit.py`, `test_sketch_style.py`, `test_tryon.py`,
+     `test_subject_infer.py`, `demo_*.py`.
+   - Record peak VRAM and RAM for each, and flip each ledger row (see §7).
+3. Work through the high-severity real-only issues in `docs/KNOWN_ISSUES.md` as they come up,
+   especially KI-040 (video outputs never collected), KI-041 (shared WebSocket clientId) and
+   KI-003 (ComfyUI input/output folders never wiped).
+4. Stages 3–5 (audio, video, the rest): install each engine, flip it to real, run its smoke script.
+
+## 7. Where everything is documented
+
+| Doc | Use it for |
+|---|---|
+| `README.md` (repo root) | entry point and quick start |
+| `docs/PROJECT_STATUS.md` | this page: current state and next steps |
+| `docs/BRINGUP_LOG.md` | dated history of real-hardware work, findings and fixes |
+| `docs/KNOWN_ISSUES.md` | every known defect (KI-xxx), with severity and status |
+| `docs/DEFERRED_VERIFICATION.md` | the ledger of checks that need real hardware (DV-xxx); 🐧 marks Linux passes |
+| `docs/INSTALL_LINUX.md` | Linux setup, stage by stage |
+| `docs/INSTALL_OFFLINE.md` | the Windows offline-bundle install (the design's target) |
+| `docs/MODEL_SOURCES.md` | every model file: source repo, folder, size, license |
+| `docs/COMFYUI_CUSTOM_NODES.md` | ComfyUI node packs and model layout |
+| `docs/VERIFY_PHASE0..7.md` | per-phase acceptance checklists |
+| `dev_phases/` | the task-by-task build plan, one file per phase |
+| `01_PROJECT_DESIGN.md`, `02_DEVELOPMENT_PLAN.md` | design and roadmap |
+
+## 8. Licensing reminder
+
+FLUX.1-dev and everything built on it (fp8/GGUF conversions, Fill, the ControlNets, the
+IP-Adapter) is under the **FLUX.1-dev Non-Commercial license**. InSwapper is research-only. Fine for
+a personal install; not for a commercial product. Details: `docs/MODEL_SOURCES.md`.

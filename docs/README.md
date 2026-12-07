@@ -1,10 +1,20 @@
 # docs/
 
-Generated as the build progresses (per `01_PROJECT_DESIGN.md` "Project
-Folder Structure"):
+Start with **`PROJECT_STATUS.md`**. It says where the project stands and what to do next.
 
-- `DEFERRED_VERIFICATION.md` -- the Phase-8 hardware-check ledger (initialized in Task 0.1; every sandbox task appends rows to it)
-- `INSTALL_OFFLINE.md` -- dev machine -> encrypted bundle -> offline install (Task 0.12)
-- `INSTALL_LINUX.md` -- running the suite on Linux: shell launchers, llama.cpp CUDA build, mock/real switches
-- `VERIFY_PHASE0.md` ... `VERIFY_PHASE7.md` -- per-phase offline checklists
-- `TROUBLESHOOTING.md`, `LICENSES.md`, `SIZE_REPORT.md`, `VRAM_MEASURED.md`, `ACCEPTANCE.md` -- later phases
+| Doc | What |
+|---|---|
+| `PROJECT_STATUS.md` | current state per phase, stage and engine; how to resume; next tasks |
+| `BRINGUP_LOG.md` | dated log of real-hardware work: what was run, found and fixed |
+| `KNOWN_ISSUES.md` | register of every known defect (KI-xxx): severity, location, status |
+| `DEFERRED_VERIFICATION.md` | the Phase-8 hardware-check ledger (DV-xxx); every sandbox task appended rows; 🐧 marks checks passed on Linux |
+| `INSTALL_LINUX.md` | running on Linux: launchers, llama.cpp CUDA build, ComfyUI setup, mock/real switches, verified results |
+| `INSTALL_OFFLINE.md` | Windows: dev machine → encrypted bundle → offline install (Task 0.12) |
+| `MODEL_SOURCES.md` | every model file: source repo, destination, size, license; what no downloader fetches yet |
+| `COMFYUI_CUSTOM_NODES.md` | ComfyUI node packs (with the versions tested), model folders, offline rules |
+| `FLUXGYM_SETUP.md`, `RVC_SETUP.md` | trainer installs (LoRA training, voice training) |
+| `VERIFY_PHASE0.md` … `VERIFY_PHASE7.md` | per-phase offline acceptance checklists (with `scripts/verify_phaseN.py`) |
+| `verify_phase6_screenshots/` | reference screenshots for the Phase 6 checklist |
+
+Still to be written in later phases: `TROUBLESHOOTING.md`, `LICENSES.md`, `SIZE_REPORT.md`,
+`VRAM_MEASURED.md` (Task 8.4) and `ACCEPTANCE.md` (Phase 9).

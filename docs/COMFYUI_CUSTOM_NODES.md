@@ -14,6 +14,49 @@ thing runs **fully offline** on the production machine — no `git clone`, no
 > (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`). Treat filenames as the expected
 > values to confirm, not gospel.
 
+## Reconciled on real hardware (Linux, 2026-12-07)
+
+The blind-authored list below has now been installed and loaded for real on Linux:
+ComfyUI **0.47.0** (commit `237920d`), torch 2.15.0+cu132, Python 3.12. Run
+`scripts/setup_comfyui_linux.sh` to reproduce it. All ten packs import with no errors, and the real
+`/object_info` lists 1,606 node types. Every node type the recipes use exists **except
+`CatVTONAutoMasker`** (KI-049).
+
+| Pack (folder under `custom_nodes/`) | Repo | Commit tested | Node types the recipes use |
+|---|---|---|---|
+| `ComfyUI-GGUF` | city96/ComfyUI-GGUF | `6ea2651` | `UnetLoaderGGUF`, `CLIPLoaderGGUF` |
+| `ComfyUI-MultiGPU` | pollockjj/ComfyUI-MultiGPU | `37a73fe` | `DualCLIPLoaderGGUFMultiGPU` (T5 on `cpu` = system RAM) |
+| `ComfyUI-KJNodes` | kijai/ComfyUI-KJNodes | `a0fc6e4` | `ImageConcanate` (**not in the original list**) |
+| `comfyui_controlnet_aux` | Fannovel16/comfyui_controlnet_aux | `c2655d2` | `AIO_Preprocessor` |
+| `ComfyUI_BiRefNet_ll` | lldacing/ComfyUI_BiRefNet_ll | `5443a2a` | `LoadRembgByBiRefNetModel`, `RembgByBiRefNet` |
+| `ComfyUI-VideoHelperSuite` | Kosinkadink/ComfyUI-VideoHelperSuite | `775ae69` | `VHS_LoadVideo`, `VHS_VideoCombine` (**not in the original list**) |
+| `x-flux-comfyui` | XLabs-AI/x-flux-comfyui | `0032855` | `ApplyFluxIPAdapter` (+ `LoadFluxIPAdapter`, see KI-044) |
+| `ComfyUI_IPAdapter_plus` | cubiq/ComfyUI_IPAdapter_plus | `a0f451a` | `IPAdapterModelLoader`: the recipes mix this with XLabs' apply node, which can't work (KI-044) |
+| `ComfyUI-ReActor` | Gourieff/ComfyUI-ReActor | `a321171` | `ReActorFaceSwap`, `ReActorRestoreFace` |
+| `ComfyUI-PuLID-Flux` | balazik/ComfyUI-PuLID-Flux | `a80912f` | `PulidFluxModelLoader`, `PulidFluxInsightFaceLoader`, `PulidFluxEvaClipLoader`, `ApplyPulidFlux` (EVA-CLIP + AntelopeV2 still to fetch, KI-071) |
+
+Differences from the blind list below:
+
+- **Not installed:** `MistoControlNet-Flux-dev`. The recipes load MistoLine with core
+  `ControlNetLoader`; whether that works is unverified (KI-070).
+- **Added:** `ComfyUI-KJNodes` and `ComfyUI-VideoHelperSuite`. The recipes use their nodes, but the
+  original list didn't name them.
+- **Missing:** a CatVTON pack for `CatVTONAutoMasker` (KI-049).
+- **Model folders:** the XLabs IP-Adapter loads from `models/xlabs/ipadapters/`, not
+  `models/ipadapter/`. The T5 encoder used is `t5-v1_1-xxl-encoder-Q5_K_M.gguf` in `models/clip/`.
+  Every filename, source and folder is now in `scripts/download_comfy_models.py` and
+  `docs/MODEL_SOURCES.md`.
+- **Linux layout:** no `python_embeded`. ComfyUI is at `engines/comfyui/ComfyUI/` and its venv at
+  `engines/comfyui/venv/`, which `config.COMFY_PYTHON_EXE` uses by default on Linux. There's no
+  ComfyUI-Manager to switch to offline mode, because it isn't installed.
+- **Recipe check:** `scripts/check_workflows.py` validates every recipe against the live
+  `/object_info`: node types, required inputs, link types, and allowed values including model
+  filenames. It led to the fixes for KI-044 (IP-Adapter), KI-072 (BiRefNet inputs and folder),
+  KI-073 (preprocessor and Union type names) and KI-074 (ReActor's first-use downloads). Run it
+  after any recipe edit or node-pack update.
+- **Cold start:** with these packs, a cold start takes minutes on slow disks (KI-086). Give it
+  `OFFLINE_AI_COMFY_STARTUP_TIMEOUT_S=900`; `start_offline_ai.sh` sets this by default.
+
 ## Portable layout
 
 The Windows portable unpacks to `engines/comfyui/` (gitignored). The driver
@@ -152,9 +195,9 @@ the dev machine:
 | `ae.safetensors` (Flux VAE) | `models/vae/` |
 | `FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors` | `models/controlnet/` |
 | `mistoline_flux.dev_v1.safetensors` | `models/controlnet/` |
-| `flux-ip-adapter.safetensors` (+ `clip_vision_l.safetensors`) | `models/ipadapter/`, `models/clip_vision/` |
-| `catvton-flux-lora.safetensors` | `models/loras/` |
-| `RealESRGAN_x4plus.pth`, `GFPGANv1.4.pth`, `BiRefNet.safetensors` | `models/upscale_models/`, `models/facerestore_models/`, `models/birefnet/` |
+| `flux-ip-adapter.safetensors` (+ `clip_vision_l.safetensors`) | `models/xlabs/ipadapters/` (XLabs loader; verified), `models/clip_vision/` |
+| `catvton-flux-lora.safetensors` | `models/loras/` (not in any downloader yet) |
+| `RealESRGAN_x4plus.pth`, `GFPGANv1.4.pth`, `BiRefNet.safetensors` | `models/upscale_models/`, `models/facerestore_models/`, `models/BiRefNet/` (capital; case matters on Linux) |
 | `inswapper_128.onnx`, `pulid_flux_v0.9.1.safetensors` | `models/insightface/`, `models/pulid/` |
 
 If a published filename differs from the expected name above, rename the file

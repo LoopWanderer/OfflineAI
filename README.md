@@ -1,0 +1,80 @@
+# OFFLINE AI
+
+A single-user AI suite that runs **fully offline** on one PC with a 16 GB NVIDIA GPU. It covers
+chat and documents, images, audio, video and a set of guided "Atelier" apps. Nothing leaves the
+machine, and nothing is remembered across restarts.
+
+| Product | What it does | Main engines |
+|---|---|---|
+| Text Hub | chat, essays, novels, translation, image questions | Qwen2.5-VL-7B on llama.cpp |
+| Knowledge Base | upload documents, images, audio and video; answers cite them | bge-m3, FAISS, faster-whisper |
+| Image Studio | generate, edit, try-on, face tools, Virtual Staging, Image-to-3D, rPPG | FLUX.1-dev on ComfyUI, TripoSR, MediaPipe |
+| Audio Studio | text-to-speech, transcription, voice cloning and conversion, music | XTTS-v2, faster-whisper, RVC, ACE-Step |
+| Video Studio | text/image/video-to-video, face swap, upscale, style transfer | Wan2.2 TI2V-5B on ComfyUI |
+| Atelier | Language Teacher, PPT Maker, Storyforge, Wedding, Dance Coach, Acting Coach | the engines above |
+
+A FastAPI backend (`backend/`) serves a static web UI (`frontend/`) at `http://127.0.0.1:8000`.
+A Model Manager loads one product's models at a time so the 16 GB VRAM budget holds.
+
+## Status
+
+Phases 0–7 are built and tested in **mock mode**: placeholder engines and no GPU needed. Phase 8,
+bringing up the real engines, is in progress on Linux. Text Hub and the Knowledge Base run for
+real; Image Studio is being brought up.
+
+**For the current state and the next task, read [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md).**
+
+## Quick start
+
+Linux ([`docs/INSTALL_LINUX.md`](docs/INSTALL_LINUX.md)):
+
+```bash
+uv venv -p 3.12 env && source env/bin/activate
+uv pip install -r requirements.txt huggingface_hub
+./start_offline_ai.sh                      # everything mock; open http://127.0.0.1:8000
+OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real ./start_offline_ai.sh   # real engines
+```
+
+Windows (the design target; [`docs/INSTALL_OFFLINE.md`](docs/INSTALL_OFFLINE.md)):
+`scripts\install_offline.bat`, then `start_offline_ai.bat`.
+
+Tests: `python -m pytest -q`. Six tests fail, all from KI-020 (animated WebP frame count); everything
+else passes.
+
+## Documentation map
+
+| Read | For |
+|---|---|
+| [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) | where things stand, how to resume, next tasks |
+| [`docs/BRINGUP_LOG.md`](docs/BRINGUP_LOG.md) | dated history of real-hardware work |
+| [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) | every known defect, with severity and status |
+| [`docs/DEFERRED_VERIFICATION.md`](docs/DEFERRED_VERIFICATION.md) | the checks that need real hardware, and which have passed |
+| [`docs/INSTALL_LINUX.md`](docs/INSTALL_LINUX.md) / [`docs/INSTALL_OFFLINE.md`](docs/INSTALL_OFFLINE.md) | installing on Linux / Windows |
+| [`docs/MODEL_SOURCES.md`](docs/MODEL_SOURCES.md) | every model file: where it comes from, its size, its license |
+| [`docs/COMFYUI_CUSTOM_NODES.md`](docs/COMFYUI_CUSTOM_NODES.md) | ComfyUI node packs and model folders |
+| [`01_PROJECT_DESIGN.md`](01_PROJECT_DESIGN.md), [`02_DEVELOPMENT_PLAN.md`](02_DEVELOPMENT_PLAN.md) | design and roadmap |
+| [`dev_phases/`](dev_phases/) | the task-by-task build plan; Phase 8 is the hardware bring-up |
+| [`docs/README.md`](docs/README.md) | index of everything in `docs/` |
+
+## Repository layout
+
+```
+backend/            FastAPI app, Model Manager, engine drivers (vlm.py, comfy_driver.py), products/
+frontend/           static HTML/JS UI (no CDN; works offline)
+scripts/            install, download, smoke-test (test_*.py), demo and verify_phaseN scripts
+tests/              pytest suite (runs in mock mode)
+docs/               install guides, ledgers, status
+dev_phases/         build plan per phase
+engines/            llama.cpp + ComfyUI installs           (gitignored)
+models_gguf/, hf_home/   model caches                      (gitignored)
+```
+
+## Licensing
+
+FLUX.1-dev and everything derived from it use the **FLUX.1-dev
+Non-Commercial license**. InSwapper is research-only. See [`docs/MODEL_SOURCES.md`](docs/MODEL_SOURCES.md).
+
+## Security
+
+There is no login. The app binds to `127.0.0.1`. Use an SSH tunnel for remote access, and never
+expose port 8000 publicly.

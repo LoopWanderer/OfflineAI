@@ -1,0 +1,158 @@
+# Bring-Up Log
+
+A dated record of what was done on real hardware, what broke, and how it was fixed. Newest stage
+last. For where things stand now, read `docs/PROJECT_STATUS.md`. For open defects, read
+`docs/KNOWN_ISSUES.md`.
+
+Machine for every entry so far: RunPod container (Ubuntu 20.04, x86_64) with an NVIDIA RTX 2000 Ada
+16 GB (70 W), driver 595 / CUDA 13.2. The container's RAM limit is **29.5 GB** (cgroup); `free`
+shows the host's 251 GB, which the container can't use. `/workspace` is persistent network
+storage (slow for many small files). Everything outside `/workspace` is wiped when the pod
+restarts. The design target is Windows with 64 GB RAM, so RAM-heavy steps need watching here.
+
+---
+
+## 2026-12-07 — Full code review (read-only)
+
+Five area reviews (Text Hub + KB, Image/Comfy, Audio, Video, Atelier) plus a core review
+(config, Model Manager, session, main, packaging). Key claims were re-checked against the code.
+Every finding is in `docs/KNOWN_ISSUES.md`. One draft finding was retracted after checking: the
+idle sweeper does **not** unload models under long jobs, because products refresh the idle clock
+from their progress callbacks (`_touch_*_idle()`).
+
+## 2026-12-07 — Stage 0: whole UI in mock mode on Linux
+
+- System Python is 3.8, which can't import the app (`list[str]` annotations etc.). Created
+  `env/` with a uv-managed Python 3.12: `uv venv -p 3.12 env`, then
+  `uv pip install -r requirements.txt huggingface_hub`.
+- Added the Linux launchers: `start_offline_ai.sh`, `scripts/install_offline.sh` and
+  `scripts/build_wheelhouse.sh` (mirrors of the `.bat` files).
+- Test suite: **1,686 passed, 6 failed**. All 6 failures are KI-020: ffprobe reports animated WebP
+  as one frame. This is pre-existing and also fails in the sandbox.
+- Tip: running pytest on `/workspace` is very slow (network FS). Copy the repo to local disk
+  (`/tmp/...`) to run the suite.
+
+## 2026-12-07 — Stage 1: real Text Hub + Knowledge Base
+
+- **Fix KI-081:** `OFFLINE_AI_EXECUTION_MODE=real` was ignored because every `COMPONENT_MODE`
+  was hardcoded to `"mock"`. `backend/config.py` `_resolve_component_modes()` now applies it and
+  also accepts per-engine overrides: `OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real`.
+  Typos raise at startup. Tests are in `tests/test_config.py`.
+- **llama.cpp:** upstream has no Linux CUDA binaries, so `scripts/build_llama_cpp_linux.sh` builds
+  from source. Two problems had to be solved first:
+  - Ubuntu 20.04's cmake 3.16 is too old, so cmake came from pip.
+  - nvcc wasn't installed. Added NVIDIA's ubuntu2004 apt repo (cuda-keyring) and installed
+    `cuda-nvcc-12-8 cuda-cudart-dev-12-8 libcublas-dev-12-8`.
+
+  The build is llama.cpp **build 13063**. The binary's name is now platform-aware
+  (`llama-server` vs `llama-server.exe`, or set `OFFLINE_AI_LLAMA_SERVER_EXE`).
+- **Pod-restart safety:** `/usr/local/cuda-12.8` lives on the wiped root disk. The build script
+  now copies `libcudart`/`libcublas`/`libcublasLt` into `engines/llama_cpp/lib/`, and
+  `start_offline_ai.sh` puts that folder on `LD_LIBRARY_PATH`.
+- **Fix KI-082:** the VLM repo `bartowski/Qwen2.5-VL-7B-Instruct-GGUF` returned 401 because it
+  doesn't exist. Switched to `ggml-org/Qwen2.5-VL-7B-Instruct-GGUF`. Its mmproj is published as
+  `mmproj-Qwen2.5-VL-7B-Instruct-f16.gguf` and saved locally as
+  `Qwen2.5-VL-7B-Instruct-mmproj-f16.gguf`.
+- **Fix KI-083:** PyAV 19 breaks faster-whisper 1.2.x (`metadata_errors` TypeError), so every
+  transcription failed. Pinned `av<19`. PyAV 16, 17 and 18 were each tested and work.
+- **Fix KI-084:** some download and verify tests assumed empty model caches. They now point the
+  caches at a temp folder.
+- **Results** (launched with `OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real ./start_offline_ai.sh`):
+
+  | Check | Result |
+  |---|---|
+  | Text Hub chat (Qwen2.5-VL-7B Q4_K_M) | streamed; first message 31 s including model load; 7.45 GB VRAM |
+  | Image question (mmproj vision) | shapes, colours and printed text read correctly |
+  | KB text ingest (bge-m3 on CPU) + grounded answer | correct, answer from the document only, relevance 0.77; first ingest ~4 min (bge-m3 loading from network storage) |
+  | KB audio ingest (faster-whisper large-v3, GPU) | accurate timestamped transcript; 3.8 GB VRAM |
+  | Ctrl+C shutdown | llama-server stopped, VRAM back to 2 MiB |
+
+- Committed and pushed as **`0fd9f01`** on branch `linux-support`.
+
+## 2026-12-07 — Stage 2: Image Studio on real ComfyUI (in progress)
+
+- **Config:** `COMFY_PYTHON_EXE` defaults to `engines/comfyui/venv/bin/python` on Linux.
+  Windows keeps `python_embeded\python.exe`.
+- **`scripts/setup_comfyui_linux.sh`** (new) does three things:
+  - clones ComfyUI to `engines/comfyui/ComfyUI`;
+  - creates its venv at `engines/comfyui/venv` (Python 3.12, torch **2.15.0+cu132**, ComfyUI
+    **0.47.0**);
+  - installs ten custom-node packs and creates the model folders.
+
+  Every pack imports without errors. The real `/object_info` lists **1,606 node types**. The only
+  node type a recipe needs that is missing is `CatVTONAutoMasker` (KI-049).
+- **`scripts/download_comfy_models.py`** (new) maps every model filename the recipes use to its
+  published source, folder and license (`docs/MODEL_SOURCES.md`). It has 15 entries; 13 are
+  downloaded and size-checked. The ControlNet Union Pro 2.0 fp8 file was verified byte-exact
+  against the published size.
+- **Waiting on the user:** `vae/ae.safetensors` and `unet/flux1-fill-dev-fp8.safetensors` come from
+  gated Black Forest Labs / derived repos. They need a Hugging Face login that has accepted the
+  FLUX.1-dev and FLUX.1-Fill-dev licenses. Every Flux recipe needs `ae.safetensors`, so text-to-image
+  can't run until it's downloaded.
+- **Driver round-trip (real ComfyUI):** `OFFLINE_AI_COMPONENT_MODES=comfy=real python scripts/test_comfy_driver.py`
+  passed:
+  - the Model Manager started ComfyUI headless;
+  - `trivial.json` ran with live WebSocket events (start → cached → executing → executed → done);
+  - the result image was fetched (384×256);
+  - `release_all()` + `shutdown()` stopped the process, and VRAM went back to baseline.
+
+  This covers DV-071, DV-072 and DV-076 (nodes load offline, `HF_HUB_OFFLINE=1`).
+- **Cold start is slow (KI-086).** The whole run took 10 m 46 s, almost all of it ComfyUI starting
+  from the network volume. ReActor imports in 50–113 s, PuLID in 30–60 s. The config default
+  startup timeout (180 s) is too short here, so `start_offline_ai.sh` now defaults
+  `OFFLINE_AI_COMFY_STARTUP_TIMEOUT_S` to 900.
+- ComfyUI detects 15,949 MB VRAM and 29,564 MB RAM (the cgroup limit). It pins about 13 GB of
+  host RAM for async weight offload ("Enabled pinned memory 13179"), which counts against that
+  limit.
+- **Timing breakdown** of one driver round-trip:
+
+  | Step | Time |
+  |---|---|
+  | ComfyUI start | 626 s |
+  | Run `trivial.json` | 1.6 s |
+  | `release_all()` | 79 s (lazy `import torch` in the app process for `empty_cache`, from network storage) |
+  | Shutdown | 0.3 s |
+
+  `import torch` alone takes 83 s from `/workspace`, even when warm. The network volume caches
+  little.
+- **Static recipe check against the real ComfyUI.** New `scripts/check_workflows.py` validates
+  every recipe against the live `/object_info`: node types, required inputs, link types, and
+  allowed values including model filenames. The first run passed 6 of 46 recipes. Fixed in the
+  repo:
+  - **KI-044**, IP-Adapter: 8 recipes rewired to XLabs `LoadFluxIPAdapter` → `ApplyFluxIPAdapter`
+    (`ip_scale`), and 5 service call sites now inject `ip_scale`.
+  - **KI-072**, BiRefNet: the inputs were renamed (`model`/`images`, plus the required `device`),
+    and the model folder is `models/BiRefNet/`, which is case-sensitive on Linux.
+  - **KI-073**, names: `M-LSDPreprocessor`, and Union types `canny/lineart/anime_lineart/mlsd` and
+    `hed/pidi/scribble/ted`.
+  - **KI-074**, ReActor's first-use downloads: the RetinaFace detector and InsightFace `buffalo_l`
+    are now pre-fetched. `RealESRGAN_x2plus.pth` (2× upscale) is added from the official GitHub
+    release. The downloader gained direct-URL and zip support.
+
+  After the fixes, every remaining error is a missing model file except `CatVTONAutoMasker`
+  (KI-049). The missing files are the gated `ae.safetensors` and Fill, Fill Q5_K_S, the Wan files,
+  and the style/CatVTON LoRAs.
+- **Code fixes committed and pushed as `0bb3081`.** Tests: 1,633 passed, plus 3 new checker
+  tests. The two video test files, which hold the 6 known KI-020 failures, were deselected.
+- **Base-independent Edit tools on real models.** All ran in one process after a single ComfyUI
+  start (535 s cold). Synthetic 512×512 input:
+
+  | Tool | Result | Time | Real VRAM (meter) | Resident |
+  |---|---|---|---|---|
+  | removebg (BiRefNet) | RGBA PNG, alpha 0–255 | 88 s (first load) | 1.40 GB | `image_removebg` only |
+  | upscale 2× (Real-ESRGAN x2plus) | 1024×1024 | 3.3 s | ≤ 1.40 GB | `image_upscale` only |
+  | upscale 4× (Real-ESRGAN x4plus) | 2048×2048 | 5.5 s | 0.62 GB | `image_upscale` only |
+  | facerestore (GFPGAN 1.4 via ReActor) | 512×512 | 9.9 s | 0.78 GB | `image_facerestore` only |
+
+  The Flux base never loaded, confirming the "a plain upscale never pulls the 11 GB base" rule. The
+  run surfaced two issues:
+  - ReActor downloaded `parsing_parsenet.pth` from GitHub on first use. It's now in the downloader
+    (KI-074).
+  - Every result also stays in `ComfyUI/output/`, which confirms KI-003.
+- **Faster ComfyUI start (RunPod only).** Copying `engines/comfyui/venv` to local disk takes
+  about 16 min once per pod start (tar pipe, 15 GB). After that, a cold `import torch` takes 14 s
+  instead of 83 s. A full driver round-trip using the copy (`OFFLINE_AI_COMFY_PYTHON_EXE` set to
+  the copy's python) took 97 s to start ComfyUI instead of 626 s, with ReActor importing in 8 s
+  and PuLID in 3 s. New helper: `scripts/localize_comfyui_venv.sh`.
+  `release_all()` still takes ~70 s the first time, because the app process imports torch from
+  `/workspace/OfflineAI/env` for `torch.cuda.empty_cache()`.

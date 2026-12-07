@@ -15,6 +15,7 @@ Python 3.12.
 | `scripts\build_wheelhouse.bat` | `scripts/build_wheelhouse.sh` |
 | prebuilt `engines\llama_cpp\llama-server.exe` | `scripts/build_llama_cpp_linux.sh` → `engines/llama_cpp/llama-server` |
 | `env\Scripts\python.exe` | `env/bin/python` |
+| ComfyUI portable (`engines\comfyui\python_embeded`) | `scripts/setup_comfyui_linux.sh` → `engines/comfyui/ComfyUI` + `engines/comfyui/venv` |
 
 ## 1. Python environment (Stage 0: the whole UI in mock mode)
 
@@ -109,18 +110,95 @@ Bring-up fixes found while running for real: the VLM download repo is
 held below 19 (`av<19` in `requirements.txt`) because PyAV 19 breaks faster-whisper 1.2.x's audio
 decoding.
 
-## 4. Later stages (Image / Audio / Video / Atelier)
+## 4. Stage 2: Image Studio (ComfyUI + FLUX)
+
+### 4a. ComfyUI and custom nodes
+
+There's no "portable" ComfyUI for Linux. The setup script clones ComfyUI, builds its own venv
+and installs the ten custom-node packs the recipes need:
+
+```bash
+scripts/setup_comfyui_linux.sh          # needs git + python3.12 or uv; re-runnable
+```
+
+| Result | Path |
+|---|---|
+| ComfyUI checkout | `engines/comfyui/ComfyUI/` |
+| ComfyUI's venv | `engines/comfyui/venv/` (the default `COMFY_PYTHON_EXE` on Linux) |
+| Node packs | `engines/comfyui/ComfyUI/custom_nodes/` |
+
+Options: `UPDATE=1` pulls existing clones, `COMFY_REF=<tag>` pins ComfyUI, and `NODES="..."`
+installs only some packs. The packs and the commits tested are in `docs/COMFYUI_CUSTOM_NODES.md`.
+The app starts ComfyUI itself; don't leave a manual ComfyUI running on port 8188.
+
+### 4b. Models (~45 GB)
+
+```bash
+env/bin/python scripts/download_comfy_models.py --list          # what's needed, what's on disk
+env/bin/python scripts/download_comfy_models.py --group core --group tools
+env/bin/python scripts/download_comfy_models.py --group control --group reference --group faces
+env/bin/python scripts/download_comfy_models.py --group fill
+```
+
+The FLUX VAE (`ae.safetensors`, group `core`) and FLUX.1-Fill (group `fill`) come from gated
+repos:
+
+1. Sign in on huggingface.co.
+2. Accept the license on the `black-forest-labs/FLUX.1-dev` and `black-forest-labs/FLUX.1-Fill-dev`
+   pages.
+3. Log in once on this machine. The token is stored under `hf_home/`.
+
+```bash
+HF_HOME=$PWD/hf_home env/bin/hf auth login
+```
+
+Every FLUX file is **non-commercial** (`docs/MODEL_SOURCES.md`).
+
+### 4c. Run and test
+
+```bash
+# driver round-trip: start ComfyUI, run a trivial graph, stop it
+OFFLINE_AI_COMPONENT_MODES=comfy=real OFFLINE_AI_COMFY_STARTUP_TIMEOUT_S=900 \
+    env/bin/python scripts/test_comfy_driver.py
+
+# the app with real Text Hub + Image Studio
+OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real,comfy=real ./start_offline_ai.sh
+
+# per-feature matrices (each starts ComfyUI itself)
+OFFLINE_AI_COMPONENT_MODES=comfy=real env/bin/python scripts/test_edit.py upscale
+OFFLINE_AI_COMPONENT_MODES=comfy=real env/bin/python scripts/test_generate.py t2i
+```
+
+- **Cold start:** the first image job after the app starts waits for ComfyUI to boot. On slow
+  disks that takes minutes, mostly importing torch, ReActor and PuLID (KI-086).
+  `start_offline_ai.sh` allows 900 s; when running the scripts directly, set
+  `OFFLINE_AI_COMFY_STARTUP_TIMEOUT_S` yourself.
+- **Faster start on network storage** (e.g. RunPod `/workspace`): copy ComfyUI's venv to local
+  disk once per boot, then point the app at it. This cut the start from 626 s to 97 s on the
+  bring-up pod:
+
+  ```bash
+  scripts/localize_comfyui_venv.sh                 # ~15 min copy; default /tmp/oa-local/venv
+  export OFFLINE_AI_COMFY_PYTHON_EXE=/tmp/oa-local/venv/bin/python
+  ```
+- **ComfyUI's log** is `engines/comfyui/comfyui.log`.
+- **RAM:** FLUX keeps T5 in system RAM. On a machine with less than the design's 64 GB, watch RAM
+  as well as VRAM.
+
+Results so far are in `docs/BRINGUP_LOG.md` and `docs/PROJECT_STATUS.md`.
+
+## 5. Later stages (Audio / Video / Atelier)
 
 The rest is the Phase 8 bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`). Linux notes:
 
-- **ComfyUI**: there's no "portable" Linux build. Clone ComfyUI into `engines/comfyui`, create its
-  venv, and point `OFFLINE_AI_COMFY_PYTHON_EXE` at that venv's `bin/python`. Custom nodes:
-  `docs/COMFYUI_CUSTOM_NODES.md`.
 - **FluxGym / RVC**: the trainer paths already resolve `env/bin/python` on Linux
   (`OFFLINE_AI_FLUXGYM_PYTHON_EXE`, `OFFLINE_AI_AUDIO_STUDIO_RVC_PYTHON_EXE`).
-- **Subprocesses**: engines are started without a console window on Windows and as ordinary child
-  processes on Linux. Stop the app with Ctrl+C so the shutdown path stops llama-server/ComfyUI and
-  wipes the Knowledge Base.
+- **Subprocesses**: on Windows, engines start without a console window. On Linux they are ordinary
+  child processes. Stop the app with Ctrl+C: the shutdown path then stops llama-server and ComfyUI
+  and wipes the Knowledge Base.
+- **Video Studio**: the Wan2.2 recipes need the VideoHelperSuite pack, which
+  `setup_comfyui_linux.sh` already installs, plus the Wan models, which no downloader fetches yet
+  (KI-085).
 
 ## Security
 

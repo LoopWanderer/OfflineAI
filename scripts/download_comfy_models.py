@@ -111,6 +111,12 @@ MANIFEST: tuple[ComfyModel, ...] = (
                "xinntao/facexlib (GitHub release v0.1.0)", "detection_Resnet50_Final.pth", 0.109,
                "MIT",
                url="https://github.com/xinntao/facexlib/releases/download/v0.1.0/detection_Resnet50_Final.pth"),
+    # ...and its face-parsing net (same first-use GitHub fetch, seen on the
+    # real Linux bring-up run of facerestore.json).
+    ComfyModel("parsenet", "tools", "facedetection", "parsing_parsenet.pth",
+               "sczhou/CodeFormer (GitHub release v0.1.0)", "parsing_parsenet.pth", 0.085,
+               "S-Lab License 1.0 (non-commercial)",
+               url="https://github.com/sczhou/CodeFormer/releases/download/v0.1.0/parsing_parsenet.pth"),
     ComfyModel("gfpgan_14", "tools", "facerestore_models", "GFPGANv1.4.pth",
                "gmk123/GFPGAN", "GFPGANv1.4.pth", 0.35, "Apache-2.0 (GFPGAN)"),
     # ComfyUI_BiRefNet_ll registers models/BiRefNet (case matters on Linux).
