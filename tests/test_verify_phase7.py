@@ -56,6 +56,7 @@ def test_all_jobs_covered():
     assert result.returncode == 0, output
     assert "one swap job completed" in output, output
     assert "one 2x upscale job completed" in output, output
+    assert "one Enhance + 2x job (3 enhance steps)" in output, output
     assert "one style job restyled" in output, output
     assert "sweep_capability().available == True" in output, output
     # Only the report itself: the config banner printed at import still

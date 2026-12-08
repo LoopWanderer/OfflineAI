@@ -401,6 +401,7 @@ Owner request ("like Google Maps' Street View: 2D images the user feels as 3D"; 
   the way (the viewer stretched by the grid row; the exported page's container collapsed).
 - **Ledger:** DV-280 (one photo → 360 quality), DV-281 (phone panorama; staging a whole 360), DV-282
   (viewer and export on real devices). Tally 282 rows.
+- **Full suite on this commit (9f47c60):** 1,654 passed, 0 failed, in 10 min.
 
 ## 2026-12-08 — Scope update, part 5: Video Upscale "Enhance too" option
 
@@ -429,3 +430,7 @@ Owner request ("add video enhance option for Video upscale"). Mock mode only.
   marked as skipped in the sandbox), no console errors.
 - **Ledger:** DV-283 (real footage: flicker, denoise speed at 1280 px, GFPGAN per frame). Tally
   283 rows.
+- **Full suite on 74deab6:** 1,666 passed, 1 failed: `test_verify_phase7.py::test_all_jobs_covered`
+  looks for "one 2x upscale job completed" in the P7-03 report, which the new wording had dropped.
+  Fixed in the next commit (the phrase is back, and the test now also checks the Enhance job);
+  `test_verify_phase7.py` 9 passed.

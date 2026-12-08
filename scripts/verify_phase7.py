@@ -354,9 +354,9 @@ def check_upscale(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
         return bad("P7-03", "Upscale: one capped job renders (base-independent)", "; ".join(problems))
     return ok(
         "P7-03", "Upscale: one capped job renders (base-independent)", (
-            f"expectation copy present ({caps['expectation']!r}); a 2x upscale job and an Enhance + "
-            f"2x job completed with ONLY '{config.VIDEO_STUDIO_UPSCALE_KEY}' resident (no Wan/Flux); "
-            f"peak VRAM {peak:.2f}GB"
+            f"expectation copy present ({caps['expectation']!r}); one 2x upscale job completed, and "
+            f"one Enhance + 2x job ({len(applied)} enhance steps), with ONLY "
+            f"'{config.VIDEO_STUDIO_UPSCALE_KEY}' resident (no Wan/Flux); peak VRAM {peak:.2f}GB"
         ),
         hardware_note=("REAL per-frame Real-ESRGAN detail-recovery quality is DV-264 (Task 7.3); "
                        "the Enhance option on real footage (flicker, denoise, GFPGAN per frame) is DV-283."),
