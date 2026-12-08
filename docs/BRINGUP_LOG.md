@@ -401,3 +401,31 @@ Owner request ("like Google Maps' Street View: 2D images the user feels as 3D"; 
   the way (the viewer stretched by the grid row; the exported page's container collapsed).
 - **Ledger:** DV-280 (one photo → 360 quality), DV-281 (phone panorama; staging a whole 360), DV-282
   (viewer and export on real devices). Tally 282 rows.
+
+## 2026-12-08 — Scope update, part 5: Video Upscale "Enhance too" option
+
+Owner request ("add video enhance option for Video upscale"). Mock mode only.
+
+- **Option:** `POST /api/video_studio/upscale` takes an optional `enhance` (`auto_fix`, `denoise`
+  off/light/strong, `sharpen`, `face_restore`). The pane has an "Enhance too" checkbox that opens
+  the settings. Before each frame is upscaled: one exposure/colour correction measured over up to 12
+  sample frames and applied to all (no flicker), OpenCV multi-frame denoise (3-frame window,
+  mirrored at the ends), sharpen, and optionally GFPGAN per frame (Image Studio's recipe; the key
+  loads beside Real-ESRGAN, still no base model). Everything off = a plain upscale.
+- **Shared code:** Image Studio's `enhance.py` gained `measure_fix` / `apply_fix` (its `auto_fix`
+  now uses them) and `enhance_frames`.
+- **Bug found and fixed (also in Image Studio's Enhance, commit 487d4cd):** the levels step
+  collapsed a channel with a very narrow histogram toward black (a fixed 0.05 floor on the span),
+  so a flat or foggy frame came out darker and greyer, with amplified noise specks. Found by
+  driving the pane in headless Chrome with a solid-colour clip. The stretch now fades out for
+  spans under 0.15. Regression test in `test_image_enhance.py`.
+- **Tests:** `tests/test_video_upscale.py` §8 (12: one correction for the clip, why per-frame
+  fixes would flicker, temporal denoise and its short-clip fallback, option clamping, an enhanced
+  job's steps and brightness, no-enhance unchanged, GFPGAN beside Real-ESRGAN with no base, a bad
+  denoise level, the reused recipe, the page). `verify_phase7.py` P7-03 now also runs an Enhance
+  job: PASS 9/9.
+- **Browser check:** headless Chrome against a local server on `127.0.0.1`: the checkbox opens the
+  settings, the slider label updates, the job completes and the notes list the steps (face restore
+  marked as skipped in the sandbox), no console errors.
+- **Ledger:** DV-283 (real footage: flicker, denoise speed at 1280 px, GFPGAN per frame). Tally
+  283 rows.

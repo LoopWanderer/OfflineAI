@@ -526,10 +526,10 @@ frontend/pages/audio_studio.html (+ js)
 Short video editing — heaviest workload, most constrained on 16GB.
 
 ### 6.2 Features
-Video face swap; video upscaling; video style transfer (a preset layer over Wan2.2 video-to-video). The text/image/video-to-video Generate mode was removed on 2026-12-08; its Wan recipes stay for Style and Virtual Staging's sweep clip.
+Video face swap; video upscaling, with an optional **Enhance** pass before it (added 2026-12-08: one exposure/colour correction for the whole clip so it cannot flicker, denoise using neighbouring frames, sharpen, optional GFPGAN face restore per frame); video style transfer (a preset layer over Wan2.2 video-to-video). The text/image/video-to-video Generate mode was removed on 2026-12-08; its Wan recipes stay for Style and Virtual Staging's sweep clip.
 
 ### 6.3 Technical Stack
-Wan2.2 TI2V-5B GGUF Q8; ReActor video face swap; Real-ESRGAN per-frame upscale. **Cut on 16GB:** full HunyuanVideo, Wan2.2 14B, long/high-res video.
+Wan2.2 TI2V-5B GGUF Q8; ReActor video face swap; Real-ESRGAN per-frame upscale (+ OpenCV and GFPGAN for Enhance). **Cut on 16GB:** full HunyuanVideo, Wan2.2 14B, long/high-res video.
 
 ### 6.4 UX / User Journey
 Dashboard → **Video Studio** → choose mode → upload → **submit** (loads the model) → render. Expectations set up front: short, lower-resolution clips, several minutes to render on 16GB. Wiped on exit.

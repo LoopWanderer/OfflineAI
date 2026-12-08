@@ -10,7 +10,7 @@ machine, and nothing is remembered across restarts.
 | Knowledge Base | upload documents, images, audio and video; answers cite them | bge-m3, FAISS, faster-whisper |
 | Image Studio | generate, edit, enhance, try-on, face tools, Virtual Staging (with a 360° look-around tour), Image-to-3D | FLUX.1-dev on ComfyUI, TripoSR |
 | Audio Studio | text-to-speech, transcription, voice cloning and conversion, music | XTTS-v2, faster-whisper, RVC, ACE-Step |
-| Video Studio | face swap, upscale, style transfer | Wan2.2 TI2V-5B, ReActor, Real-ESRGAN on ComfyUI |
+| Video Studio | face swap, upscale (with an optional enhance pass), style transfer | Wan2.2 TI2V-5B, ReActor, Real-ESRGAN on ComfyUI |
 | Atelier | Language Teacher, Storyforge, Wedding | the engines above |
 
 A FastAPI backend (`backend/`) serves a static web UI (`frontend/`) at `http://127.0.0.1:8000`.

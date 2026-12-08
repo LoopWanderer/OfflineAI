@@ -259,3 +259,14 @@ def test_page_and_js_offer_the_enhance_mode():
         assert needle in html, needle
     js = client.get("/js/image_studio.js").text
     assert "/api/image_studio/enhance" in js and "wireEnhance()" in js
+
+
+def test_auto_fix_leaves_a_flat_frame_its_brightness_and_hue():
+    """A flat or near-flat frame has nothing to stretch: the levels step must
+    not collapse it toward black (found driving the Video Upscale pane with a
+    solid test clip, 2026-12-08)."""
+    flat = Image.new("RGB", (64, 48), (32, 40, 56))
+    fixed, _ = enhance.auto_fix(flat)
+    r, g, b = np.asarray(fixed, dtype=np.float32).reshape(-1, 3).mean(axis=0)
+    assert (r + g + b) / 3 >= (32 + 40 + 56) / 3  # not darker
+    assert b > r  # still bluish (white balance is limited to +/-25%)

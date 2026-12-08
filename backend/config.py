@@ -5434,6 +5434,20 @@ VIDEO_STUDIO_UPSCALE_MOCK_STEP_DELAY_S: float = float(
     os.environ.get("OFFLINE_AI_VIDEO_STUDIO_UPSCALE_MOCK_STEP_DELAY_S", 0.0)
 )
 
+# --- The Upscale pane's "Enhance" option (owner request, 2026-12-08) ---------
+# Before the per-frame Real-ESRGAN pass: Image Studio Enhance's CPU steps on
+# every frame (`image_studio/enhance.py` enhance_frames). Exposure/colour is
+# measured ONCE over this many evenly spaced frames and applied to all, so it
+# cannot flicker; denoise uses OpenCV's multi-frame non-local means over a
+# window of this many frames (odd; 1 = per frame only). Optional face restore
+# runs Image Studio's GFPGAN recipe on each frame, with Real-ESRGAN (both
+# small, loaded together, still no diffusion base).
+VIDEO_STUDIO_ENHANCE_MEASURE_FRAMES: int = 12
+VIDEO_STUDIO_ENHANCE_TEMPORAL_WINDOW: int = int(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_ENHANCE_TEMPORAL_WINDOW", 3)
+)
+VIDEO_STUDIO_ENHANCE_FACERESTORE_KEY: str = IMAGE_STUDIO_EDIT_FACERESTORE_KEY
+
 
 def video_studio_upscale_frame_cap(fps: float) -> int:
     """The max frames to process for a clip at `fps`: min(MAX_SECONDS*fps,

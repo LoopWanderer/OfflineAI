@@ -92,7 +92,7 @@ The 9 automated checks and the manual/UI item each backs:
 |----|-----------------|----------------|-------------|
 | P7-01 | Offline environment | §0 | DV-274 |
 | P7-02 | Face Swap: one capped job renders, base-independent | §2 | DV-259, DV-260, DV-262 |
-| P7-03 | Upscale: one capped job renders, base-independent | §3 | DV-264, DV-267 |
+| P7-03 | Upscale: one capped job renders, base-independent (plain and with Enhance) | §3 | DV-264, DV-267, DV-283 |
 | P7-04 | Style: one capped job renders (preset over V2V); expectation copy present | §4 | DV-253, DV-270, DV-271, DV-272, DV-273 |
 | P7-05 | Wan exclusivity: unloads a resident VLM, and separately a resident Flux base, first (logged); holds the GPU alone | §5 | DV-254 |
 | P7-06 | Phase-3 staging sweep is now live (Flux↔Wan swap, produces a clip) | §6 | DV-154 |
@@ -132,10 +132,16 @@ resident; `job.meta.base_independent == true`).
   larger/sharper frames; progress is accurate. **DV-264.**
 - [ ] Confirm **no Wan or Flux base** is loaded — only Real-ESRGAN.
   **DV-267.**
+- [ ] Tick **Enhance too** on a dim, noisy phone clip (Light noise reduction,
+  sharpen 0.3) and upscale again. The after clip is brighter and cleaner, with
+  **no flicker in brightness or colour** and no crawling noise between frames.
+  Then tick **Restore faces** on a clip with a face: the face is cleaner, and
+  any flicker on small or turning faces is noted. **DV-283.**
 
-*Automated echo:* **P7-03** (`caps.base_independent == true`; after the job,
-`model_manager.status().loaded_models == ["image_upscale"]`; `job.meta.
-base_independent == true`).
+*Automated echo:* **P7-03** (`caps.base_independent == true`; after a plain
+job and an Enhance job, `model_manager.status().loaded_models ==
+["image_upscale"]`; `job.meta.base_independent == true`; the Enhance job's
+`meta.enhance_applied` lists exposure/colour, denoise and sharpen).
 
 ## 4. Style — a preset over the V2V recipe
 

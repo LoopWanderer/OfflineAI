@@ -27,7 +27,8 @@ The check ids (P7-xx) map 1:1 to `docs/VERIFY_PHASE7.md`:
     P7-02   Face Swap: one capped job renders, base-independent (no Wan/Flux
             resident); expectation copy present; peak VRAM logged
     P7-03   Upscale: one capped job renders, base-independent (no Wan/Flux
-            resident); expectation copy present; peak VRAM logged
+            resident), with and without the Enhance option; expectation
+            copy present; peak VRAM logged
     P7-04   Style: one capped job renders (a preset over the V2V recipe);
             expectation copy present; peak VRAM logged
     P7-05   Wan exclusivity: acquiring Wan unloads a resident VLM, and
@@ -331,6 +332,17 @@ def check_upscale(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
         problems.append(f"upscale status={job.get('status')} error={job.get('error')}")
     if job.get("meta", {}).get("base_independent") is not True:
         problems.append(f"job meta base_independent={job.get('meta', {}).get('base_independent')}")
+    # The Enhance option (2026-12-08): the CPU steps run before the upscale and
+    # load nothing extra (face restore off).
+    enhanced = api.submit(vs_jobs, f"{VS_BASE}/upscale", "", {
+        "clip": _clip_data_url(), "scale": 2,
+        "enhance": {"auto_fix": True, "denoise": "light", "sharpen": 0.3},
+    })
+    applied = enhanced.get("meta", {}).get("enhance_applied") or []
+    if enhanced.get("status") != "complete":
+        problems.append(f"enhanced upscale status={enhanced.get('status')} error={enhanced.get('error')}")
+    elif len(applied) != 3:
+        problems.append(f"enhanced upscale applied {applied}, expected exposure/denoise/sharpen")
     loaded = model_manager.get_manager().status()["loaded_models"]
     if loaded != [config.VIDEO_STUDIO_UPSCALE_KEY]:
         problems.append(f"expected only '{config.VIDEO_STUDIO_UPSCALE_KEY}' resident, got {loaded}")
@@ -342,10 +354,12 @@ def check_upscale(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
         return bad("P7-03", "Upscale: one capped job renders (base-independent)", "; ".join(problems))
     return ok(
         "P7-03", "Upscale: one capped job renders (base-independent)", (
-            f"expectation copy present ({caps['expectation']!r}); one 2x upscale job completed with "
-            f"ONLY '{config.VIDEO_STUDIO_UPSCALE_KEY}' resident (no Wan/Flux); peak VRAM {peak:.2f}GB"
+            f"expectation copy present ({caps['expectation']!r}); a 2x upscale job and an Enhance + "
+            f"2x job completed with ONLY '{config.VIDEO_STUDIO_UPSCALE_KEY}' resident (no Wan/Flux); "
+            f"peak VRAM {peak:.2f}GB"
         ),
-        hardware_note="REAL per-frame Real-ESRGAN detail-recovery quality is DV-264 (Task 7.3).",
+        hardware_note=("REAL per-frame Real-ESRGAN detail-recovery quality is DV-264 (Task 7.3); "
+                       "the Enhance option on real footage (flicker, denoise, GFPGAN per frame) is DV-283."),
     )
 
 

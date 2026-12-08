@@ -54,15 +54,16 @@ import logging
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from backend import comfy_driver, config, idle_policy, model_manager, session, vlm
+from backend.products.image_studio import enhance as image_enhance
 from backend.products.video_studio import jobs, render
 
 log = logging.getLogger("offline_ai.video_studio.upscale")
@@ -79,6 +80,10 @@ UPSCALE_KEY = config.VIDEO_STUDIO_UPSCALE_KEY
 UPSCALE_WORKFLOW = (
     Path(__file__).resolve().parent.parent / "image_studio" / "workflows" / "upscale.json"
 )
+# The Enhance option's optional per-frame face restore: Image Studio's GFPGAN
+# recipe, reused the same way.
+FACERESTORE_WORKFLOW = UPSCALE_WORKFLOW.with_name("facerestore.json")
+FACERESTORE_KEY = config.VIDEO_STUDIO_ENHANCE_FACERESTORE_KEY
 
 # Idle-policy feature name. Upscale is service-style: the base-independent
 # Real-ESRGAN tool loads on submit and unloads on leaving Video Studio / after
@@ -210,14 +215,57 @@ def _decode_clip(data_url: str, *, field: str = "clip") -> Tuple[bytes, str, str
 # ===========================================================================
 
 
+class EnhanceSettings(BaseModel):
+    """The Upscale pane's "Enhance" option (2026-12-08): before each frame is
+    upscaled, fix exposure/colour (one correction measured over the clip, so
+    it cannot flicker), denoise using neighbouring frames, sharpen, and
+    optionally restore faces with GFPGAN."""
+
+    auto_fix: bool = True
+    denoise: Literal["off", "light", "strong"] = "light"
+    sharpen: float = 0.3
+    face_restore: bool = False
+    face_strength: float = config.IMAGE_STUDIO_EDIT_FACERESTORE_DEFAULT_STRENGTH
+
+
 class UpscaleRequest(BaseModel):
     """`clip` is the short clip to upscale (base64 data URL). `scale` is the
     Real-ESRGAN factor (2x/4x, default 2x -- the design doc's headline scale).
-    Input length/resolution are capped server-side; a client cannot exceed
-    them."""
+    `enhance` (optional) cleans each frame up before the upscale. Input
+    length/resolution are capped server-side; a client cannot exceed them."""
 
     clip: str
     scale: int = config.VIDEO_STUDIO_UPSCALE_SCALE_DEFAULT
+    enhance: Optional[EnhanceSettings] = None
+
+
+@dataclass
+class VideoEnhance:
+    """A validated Enhance option: the CPU frame steps + the face restore."""
+
+    frames: image_enhance.FrameOptions
+    face_restore: bool
+    face_strength: float
+
+    @classmethod
+    def from_settings(cls, settings: Optional[EnhanceSettings]) -> Optional["VideoEnhance"]:
+        if settings is None:
+            return None
+        built = cls(
+            frames=image_enhance.FrameOptions.build(
+                auto_fix=settings.auto_fix, denoise=settings.denoise, sharpen=settings.sharpen,
+            ),
+            face_restore=bool(settings.face_restore),
+            face_strength=max(0.0, min(1.0, float(settings.face_strength))),
+        )
+        return built if (built.frames.active or built.face_restore) else None
+
+    def to_meta(self) -> Dict[str, Any]:
+        return {
+            "auto_fix": self.frames.auto_fix, "denoise": self.frames.denoise,
+            "sharpen": round(self.frames.sharpen, 3), "face_restore": self.face_restore,
+            "face_strength": round(self.face_strength, 3) if self.face_restore else None,
+        }
 
 
 class ClipOut(BaseModel):
@@ -290,7 +338,7 @@ def get_capability() -> Dict[str, Any]:
 
 
 def acquire_upscale_base_independent(
-    *, manager: Optional[model_manager.ModelManager] = None
+    *, manager: Optional[model_manager.ModelManager] = None, face_restore: bool = False,
 ) -> Dict[str, Any]:
     """Acquire the small `image_upscale` tool with NO diffusion base resident
     (the Task-7.3 "VRAM small (ESRGAN only)"). If Video Studio itself already
@@ -302,9 +350,10 @@ def acquire_upscale_base_independent(
     (LoRA training) makes the acquire raise `ExclusiveGpuLockError` -> a clean
     503. Returns the swap evidence recorded on the job meta."""
     manager = manager or model_manager.get_manager()
+    keys = [UPSCALE_KEY] + ([FACERESTORE_KEY] if face_restore else [])
     status0 = manager.status()
     before = list(status0["loaded_models"])
-    others = [k for k in before if k != UPSCALE_KEY]
+    others = [k for k in before if k not in keys]
     if status0["active_product"] == PRODUCT_ID and others:
         log.info(
             "video_studio upscale: freeing Video Studio's warm sibling(s) %s "
@@ -316,11 +365,12 @@ def acquire_upscale_base_independent(
         "everything else first (%s); NO Wan/Flux base loads",
         UPSCALE_KEY, others or "nothing resident",
     )
-    status = manager.acquire(PRODUCT_ID, [UPSCALE_KEY], exclusive=False)
+    status = manager.acquire(PRODUCT_ID, keys, exclusive=False)
     return {
         "before": before,
         "unloaded_others": others,
         "loaded": UPSCALE_KEY,
+        "loaded_keys": keys,
         "after": list(status["loaded_models"]),
         "base_independent": True,
         "exclusive": False,
@@ -476,15 +526,33 @@ class UpscaleResult:
     source_has_audio: bool
     audio_preserved: bool
     path: Optional[Path] = None
+    enhance_applied: List[str] = field(default_factory=list)
+    enhance_stats: Dict[str, Any] = field(default_factory=dict)
 
 
 ProgressFn = Callable[[comfy_driver.ProgressEvent], None]
 PhaseFn = Callable[[str], None]
 
 
+def _enhance_pil_frames(frames: list, enhance: Optional[VideoEnhance], on_phase: Optional[PhaseFn]):
+    """The CPU half of the Enhance option on in-memory frames. Returns
+    (frames, applied, stats); a no-op without the option."""
+    if enhance is None or not enhance.frames.active:
+        return frames, [], {}
+    if on_phase:
+        on_phase(f"Enhancing {len(frames)} frame(s) (exposure, noise, sharpness)…")
+
+    def on_frame(i: int, total: int) -> None:
+        if on_phase and (i % 8 == 0 or i == total):
+            on_phase(f"Cleaning noise: frame {i}/{total}…")
+
+    return image_enhance.enhance_frames(frames, enhance.frames, on_frame=on_frame)
+
+
 def _real_upscale(
     *, clip_path: Path, info: ClipInfo, frame_cap: int, scale: int, save_dir: Path,
     on_progress: Optional[ProgressFn], on_phase: Optional[PhaseFn],
+    enhance: Optional[VideoEnhance] = None,
 ) -> UpscaleResult:  # pragma: no cover - real path, Phase 7/8
     """ffmpeg extracts the input clip's frames (downscaled to the resolution
     cap) -> each frame runs through Task 2.4's Real-ESRGAN recipe via the
@@ -502,6 +570,19 @@ def _real_upscale(
     if not frames:
         raise UpscaleError("ffmpeg extracted no frames from the input clip")
 
+    applied: List[str] = []
+    stats: Dict[str, Any] = {}
+    if enhance is not None and enhance.frames.active:
+        from PIL import Image
+
+        loaded = []
+        for path in frames:
+            with Image.open(path) as opened:
+                loaded.append(opened.convert("RGB"))
+        cleaned, applied, stats = _enhance_pil_frames(loaded, enhance, on_phase)
+        for path, image in zip(frames, cleaned):
+            image.save(path)
+
     out_w, out_h = config.video_studio_upscale_output_size(src_w, src_h, scale)
     model_name = config.IMAGE_STUDIO_EDIT_UPSCALE_MODELS[scale]
     frames_out_dir = save_dir / "frames_out"
@@ -512,7 +593,19 @@ def _real_upscale(
     upscaled_paths: List[Path] = []
     if on_progress:
         on_progress(comfy_driver.ProgressEvent(type="start"))
+    restored_dir = save_dir / "frames_restored"
     for i, frame_path in enumerate(frames, start=1):
+        if enhance is not None and enhance.face_restore:
+            restored = comfy_driver.run_workflow(
+                FACERESTORE_WORKFLOW,
+                {"title:Restore Face (GFPGAN)": {"visibility": enhance.face_strength}},
+                input_images={"title:Input Image": frame_path},
+                save_dir=restored_dir, workflow_name="video_enhance_face",
+            )
+            if not restored:
+                raise UpscaleError(f"GFPGAN produced no output for frame {i}/{total}")
+            frame_path = restored_dir / f"restored_{i:06d}.png"
+            frame_path.write_bytes(restored[0].data)
         params = {
             "title:Load Upscaler": {"model_name": model_name},
             "title:Resize To Target": {"width": out_w, "height": out_h},
@@ -554,6 +647,9 @@ def _real_upscale(
         width=out_w, height=out_h, scale=scale, source_frames=info.frames,
         processed_frames=processed, truncated=info.frames > frame_cap,
         source_has_audio=info.has_audio, audio_preserved=audio_preserved, path=final,
+        enhance_applied=applied + (["face restore (GFPGAN, per frame)"]
+                                   if enhance is not None and enhance.face_restore else []),
+        enhance_stats=stats,
     )
 
 
@@ -624,7 +720,8 @@ def _emit_mock_frames(
 
 def _mock_upscale(
     *, clip_path: Path, info: ClipInfo, frame_cap: int, scale: int, save_dir: Path,
-    on_progress: Optional[ProgressFn],
+    on_progress: Optional[ProgressFn], on_phase: Optional[PhaseFn] = None,
+    enhance: Optional[VideoEnhance] = None,
 ) -> UpscaleResult:
     """Build a genuinely-viewable representative upscaled clip with Pillow (no
     engine): every frame is REALLY resized larger + sharpened, so the
@@ -639,6 +736,12 @@ def _mock_upscale(
     truncated = source_total > frame_cap
     if truncated:
         frames = frames[:frame_cap]
+
+    # The Enhance option's CPU steps run FOR REAL here too; only the per-frame
+    # GFPGAN face restore needs the engine (skipped in the sandbox preview).
+    frames, applied, stats = _enhance_pil_frames(frames, enhance, on_phase)
+    if enhance is not None and enhance.face_restore:
+        applied.append("face restore (skipped in the sandbox preview; runs on the real engine)")
 
     _emit_mock_frames(len(frames), on_progress)
 
@@ -662,12 +765,14 @@ def _mock_upscale(
         fps=fps, frames=processed, width=out_w, height=out_h, scale=scale,
         source_frames=source_total, processed_frames=processed, truncated=truncated,
         source_has_audio=info.has_audio, audio_preserved=False, path=out_path,
+        enhance_applied=applied, enhance_stats=stats,
     )
 
 
 def upscale_clip(
     *, clip_path: Path, info: ClipInfo, frame_cap: int, scale: int, save_dir: Path,
     on_progress: Optional[ProgressFn] = None, on_phase: Optional[PhaseFn] = None,
+    enhance: Optional[VideoEnhance] = None,
 ) -> UpscaleResult:
     """Upscale `clip_path` `scale`x. Dispatches real (ffmpeg extract -> Task
     2.4's Real-ESRGAN recipe per frame -> ffmpeg reassemble + audio mux) vs
@@ -680,11 +785,11 @@ def upscale_clip(
     if config.component_mode("comfy") == "mock":
         return _mock_upscale(
             clip_path=clip_path, info=info, frame_cap=frame_cap, scale=scale,
-            save_dir=save_dir, on_progress=on_progress,
+            save_dir=save_dir, on_progress=on_progress, on_phase=on_phase, enhance=enhance,
         )
     return _real_upscale(  # pragma: no cover - real path, Phase 7/8
         clip_path=clip_path, info=info, frame_cap=frame_cap, scale=scale,
-        save_dir=save_dir, on_progress=on_progress, on_phase=on_phase,
+        save_dir=save_dir, on_progress=on_progress, on_phase=on_phase, enhance=enhance,
     )
 
 
@@ -753,6 +858,7 @@ def _original_clip_result(
 
 def _run_upscale_job(
     job: jobs.VideoJob, *, clip_path: Path, clip_mime: str, scale: int,
+    enhance: Optional[VideoEnhance] = None,
 ) -> None:
     """Background worker: probe the clip, cap the frames/resolution, run the
     upscale (real recipe or mock), and record the before/after clips + the
@@ -795,7 +901,7 @@ def _run_upscale_job(
     try:
         result = upscale_clip(
             clip_path=clip_path, info=info, frame_cap=frame_cap, scale=scale,
-            save_dir=save_dir, on_progress=on_progress, on_phase=on_phase,
+            save_dir=save_dir, on_progress=on_progress, on_phase=on_phase, enhance=enhance,
         )
     except (UpscaleError, render.RenderError, comfy_driver.ComfyError) as exc:
         log.warning("video_studio upscale job %s failed: %s", job.id, exc)
@@ -825,10 +931,12 @@ def _run_upscale_job(
         truncated=result.truncated, truncate_note=truncate_note, scale=result.scale,
         source_has_audio=result.source_has_audio, audio_preserved=result.audio_preserved,
         audio_note=audio_note, render_mode=config.component_mode("comfy"), est_vram_gb=est,
+        enhance_applied=result.enhance_applied, enhance_stats=result.enhance_stats,
     )
     job.complete(
         [before, after],
-        phase=f"Upscaled — {result.processed_frames} frame(s) at {result.scale}x"
+        phase=f"{'Enhanced and upscaled' if enhance else 'Upscaled'} — "
+              f"{result.processed_frames} frame(s) at {result.scale}x"
               + (" · audio kept" if result.audio_preserved else ""),
     )
     log.info(
@@ -855,6 +963,7 @@ def upscale(payload: UpscaleRequest) -> JobResponse:
 
     clip_bytes, clip_ext, clip_mime = _decode_clip(payload.clip, field="clip")
     scale = config.video_studio_upscale_scale(payload.scale)
+    enhance = VideoEnhance.from_settings(payload.enhance)
 
     store = session.get_store()
     clip_path = store.save_upload(PRODUCT_ID, f"upscale_input{clip_ext}", clip_bytes)
@@ -867,15 +976,20 @@ def upscale(payload: UpscaleRequest) -> JobResponse:
     policy.touch(PRODUCT_ID, feature=UPSCALE_FEATURE)
     manager = model_manager.get_manager()
     try:
-        swap = acquire_upscale_base_independent(manager=manager)
+        swap = acquire_upscale_base_independent(
+            manager=manager, face_restore=bool(enhance and enhance.face_restore),
+        )
     except comfy_driver.ComfyError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     est = config.video_studio_upscale_est_peak_vram_gb()
     job = jobs.new_job("upscale", product_id=PRODUCT_ID, meta={
         "mode": "upscale", "scale": scale,
-        "base": "Real-ESRGAN (base-independent)", "base_independent": True,
-        "model_keys": [UPSCALE_KEY], "model_swap": swap,
+        "base": "Real-ESRGAN + GFPGAN (base-independent)" if (enhance and enhance.face_restore)
+                else "Real-ESRGAN (base-independent)",
+        "base_independent": True,
+        "model_keys": list(swap["loaded_keys"]), "model_swap": swap,
+        "enhance": enhance.to_meta() if enhance else None,
         "exclusive": False, "exclusive_holder": manager.exclusive_product(),
         "est_peak_vram_gb": est, "vram_margin_gb": round(16.0 - est, 2),
         "expectation": config.VIDEO_STUDIO_UPSCALE_EXPECTATION,
@@ -884,7 +998,7 @@ def upscale(payload: UpscaleRequest) -> JobResponse:
     job.mark_running(phase="Loading Real-ESRGAN — per-frame upscaling is slow…")
     session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
     jobs.run_in_thread(job, lambda: _run_upscale_job(
-        job, clip_path=clip_path, clip_mime=clip_mime, scale=scale,
+        job, clip_path=clip_path, clip_mime=clip_mime, scale=scale, enhance=enhance,
     ))
     log.info(
         "video_studio: started 'upscale' job %s (scale=%dx, unloaded %s)",

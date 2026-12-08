@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
@@ -135,49 +135,84 @@ def _with_alpha(rgb: Image.Image, alpha: Optional[Image.Image]) -> Image.Image:
     return out
 
 
+@dataclass
+class FixParams:
+    """The exposure/colour correction measured from one image or a set of
+    frames. Measured once and applied to every frame of a clip, the
+    correction cannot flicker from frame to frame."""
+
+    low: np.ndarray
+    high: np.ndarray
+    gains: np.ndarray
+    gamma: float
+    mean_luma: float
+
+    def to_stats(self) -> dict:
+        return {
+            "levels_low": [round(float(v), 3) for v in self.low],
+            "levels_high": [round(float(v), 3) for v in self.high],
+            "wb_gains": [round(float(g), 3) for g in self.gains],
+            "mean_luma_before": round(self.mean_luma, 3),
+            "gamma": round(self.gamma, 3),
+        }
+
+
+_LUMA = np.array([0.299, 0.587, 0.114], dtype=np.float32)
+
+
+def _levels(arr: np.ndarray, low: np.ndarray, high: np.ndarray) -> np.ndarray:
+    # Stretch each channel between its percentiles, blended 70/30 with the
+    # original so an already-full histogram barely moves. A channel with a
+    # very narrow histogram (a flat wall, fog, a solid test frame) is left
+    # alone: stretching it would only amplify noise or, at the old 0.05 floor,
+    # collapse it toward black.
+    span = high - low
+    weight = 0.7 * np.clip((span - 0.05) / 0.10, 0.0, 1.0)
+    stretched = np.clip((arr - low) / np.maximum(span, 1e-3), 0.0, 1.0)
+    return weight * stretched + (1.0 - weight) * arr
+
+
+def measure_fix(images: Sequence[Image.Image]) -> FixParams:
+    """Measure levels, white balance and exposure over `images` together."""
+    pixels = np.concatenate([
+        (np.asarray(_split_alpha(img)[0], dtype=np.float32) / 255.0).reshape(-1, 3)
+        for img in images
+    ])
+    low = np.percentile(pixels, 0.5, axis=0)
+    high = np.percentile(pixels, 99.5, axis=0)
+    levelled = _levels(pixels, low, high)
+    # White balance (grey world), half strength, gains limited to 0.8..1.25.
+    means = levelled.mean(axis=0)
+    gains = np.clip(float(means.mean()) / np.maximum(means, 1e-3), 0.8, 1.25)
+    gains = 1.0 + 0.5 * (gains - 1.0)
+    balanced = np.clip(levelled * gains, 0.0, 1.0)
+    # Exposure: a gamma that moves the mean luminance toward the target, limited.
+    mean_luma = float(np.clip((balanced @ _LUMA).mean(), 1e-3, 0.999))
+    target = config.IMAGE_STUDIO_ENHANCE_TARGET_LUMA
+    gamma = float(np.clip(np.log(target) / np.log(mean_luma), 0.7, 1.4))
+    return FixParams(low=low, high=high, gains=gains, gamma=gamma, mean_luma=mean_luma)
+
+
+def apply_fix(image: Image.Image, params: FixParams) -> Image.Image:
+    rgb, alpha = _split_alpha(image)
+    arr = np.asarray(rgb, dtype=np.float32) / 255.0
+    arr = np.clip(_levels(arr, params.low, params.high) * params.gains, 0.0, 1.0)
+    if abs(params.gamma - 1.0) > 0.03:
+        arr = np.power(arr, params.gamma)
+    # A gentle S-curve for contrast, and +6% saturation.
+    arr = arr + 0.08 * (arr - 0.5) * (1.0 - np.abs(2.0 * arr - 1.0))
+    luma = (arr @ _LUMA)[..., None]
+    arr = np.clip(luma + 1.06 * (arr - luma), 0.0, 1.0)
+    out = Image.fromarray((arr * 255.0 + 0.5).astype(np.uint8), "RGB")
+    return _with_alpha(out, alpha)
+
+
 def auto_fix(image: Image.Image) -> Tuple[Image.Image, dict]:
     """Exposure, white balance, contrast and a little saturation, each limited
     so a good photo changes little. Returns the fixed image and what was
     measured/applied (for the job meta and the tests)."""
-    rgb, alpha = _split_alpha(image)
-    arr = np.asarray(rgb, dtype=np.float32) / 255.0
-    stats: dict = {}
-
-    # Levels: stretch each channel between its 0.5th and 99.5th percentile,
-    # blended with the original so an already-full histogram barely moves.
-    low = np.percentile(arr, 0.5, axis=(0, 1))
-    high = np.percentile(arr, 99.5, axis=(0, 1))
-    span = np.maximum(high - low, 0.05)
-    stretched = np.clip((arr - low) / span, 0.0, 1.0)
-    arr = 0.7 * stretched + 0.3 * arr
-    stats["levels_low"] = [round(float(v), 3) for v in low]
-    stats["levels_high"] = [round(float(v), 3) for v in high]
-
-    # White balance (grey world), half strength, gains limited to 0.8..1.25.
-    means = arr.reshape(-1, 3).mean(axis=0)
-    grey = float(means.mean())
-    gains = np.clip(grey / np.maximum(means, 1e-3), 0.8, 1.25)
-    gains = 1.0 + 0.5 * (gains - 1.0)
-    arr = np.clip(arr * gains, 0.0, 1.0)
-    stats["wb_gains"] = [round(float(g), 3) for g in gains]
-
-    # Exposure: a gamma that moves the mean luminance toward ~0.46, limited.
-    luma = arr @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
-    mean_luma = float(np.clip(luma.mean(), 1e-3, 0.999))
-    target = config.IMAGE_STUDIO_ENHANCE_TARGET_LUMA
-    gamma = float(np.clip(np.log(target) / np.log(mean_luma), 0.7, 1.4))
-    if abs(gamma - 1.0) > 0.03:
-        arr = np.power(arr, gamma)
-    stats["mean_luma_before"] = round(mean_luma, 3)
-    stats["gamma"] = round(gamma, 3)
-
-    # A gentle S-curve for contrast, and +6% saturation.
-    arr = arr + 0.08 * (arr - 0.5) * (1.0 - np.abs(2.0 * arr - 1.0))
-    luma = (arr @ np.array([0.299, 0.587, 0.114], dtype=np.float32))[..., None]
-    arr = np.clip(luma + 1.06 * (arr - luma), 0.0, 1.0)
-
-    out = Image.fromarray((arr * 255.0 + 0.5).astype(np.uint8), "RGB")
-    return _with_alpha(out, alpha), stats
+    params = measure_fix([image])
+    return apply_fix(image, params), params.to_stats()
 
 
 # ---------------------------------------------------------------------------
@@ -262,3 +297,102 @@ def esrgan_factor(current: Tuple[int, int], target: Tuple[int, int]) -> int:
     if ratio <= 1.0:
         return 0
     return 2 if ratio <= 2.0 else 4
+
+
+# ---------------------------------------------------------------------------
+# Video frames (Video Studio's Upscale "Enhance" option, 2026-12-08)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class FrameOptions:
+    """The CPU part of Enhance for a clip (face restore is a model step the
+    video service runs per frame)."""
+
+    auto_fix: bool = True
+    denoise: str = "light"
+    sharpen: float = 0.3
+
+    @classmethod
+    def build(cls, *, auto_fix: bool = True, denoise: str = "light", sharpen: float = 0.3) -> "FrameOptions":
+        level = (denoise or "off").strip().lower()
+        if level not in DENOISE_LEVELS:
+            raise ValueError(f"denoise must be one of {list(DENOISE_LEVELS)}")
+        return cls(auto_fix=bool(auto_fix), denoise=level, sharpen=max(0.0, min(1.0, float(sharpen))))
+
+    @property
+    def active(self) -> bool:
+        return self.auto_fix or self.denoise != "off" or self.sharpen > 0
+
+
+def _sample_for_measure(frames: Sequence[Image.Image]) -> List[Image.Image]:
+    count = max(1, config.VIDEO_STUDIO_ENHANCE_MEASURE_FRAMES)
+    step = max(1, len(frames) // count)
+    picked = list(frames[::step])[:count]
+    edge = 480
+    small = []
+    for frame in picked:
+        ratio = min(1.0, edge / float(max(frame.size)))
+        small.append(frame if ratio >= 1.0 else frame.resize(
+            (max(1, int(frame.width * ratio)), max(1, int(frame.height * ratio))), Image.BILINEAR))
+    return small
+
+
+def _temporal_denoise(frames: List[Image.Image], level: str, on_frame: Optional[Callable[[int, int], None]]) -> List[Image.Image]:
+    """OpenCV's multi-frame non-local means: each frame is cleaned using its
+    neighbours too, so the noise is removed without crawling from frame to
+    frame. The window is mirrored at the clip's ends."""
+    import cv2
+
+    strength = config.IMAGE_STUDIO_ENHANCE_DENOISE_H[level]
+    window = max(1, config.VIDEO_STUDIO_ENHANCE_TEMPORAL_WINDOW) | 1  # odd
+    total = len(frames)
+    if total < window or window == 1:
+        out = [denoise(f, level) for f in frames]
+        if on_frame:
+            for i in range(total):
+                on_frame(i + 1, total)
+        return out
+    bgr = [cv2.cvtColor(np.asarray(f.convert("RGB")), cv2.COLOR_RGB2BGR) for f in frames]
+    half = window // 2
+    out = []
+    for i in range(total):
+        idx = []
+        for k in range(i - half, i + half + 1):
+            j = -k if k < 0 else (2 * (total - 1) - k if k >= total else k)
+            idx.append(j)
+        cleaned = cv2.fastNlMeansDenoisingColoredMulti(
+            [bgr[j] for j in idx], half, window, None, strength, strength, 7, 21
+        )
+        out.append(Image.fromarray(cv2.cvtColor(cleaned, cv2.COLOR_BGR2RGB)))
+        if on_frame:
+            on_frame(i + 1, total)
+    return out
+
+
+def enhance_frames(
+    frames: List[Image.Image],
+    options: FrameOptions,
+    on_frame: Optional[Callable[[int, int], None]] = None,
+) -> Tuple[List[Image.Image], List[str], dict]:
+    """Enhance a clip's frames on the CPU: ONE exposure/colour correction
+    measured over sample frames and applied to all (no flicker), temporal
+    denoise, then sharpen. Returns (frames, applied steps, stats)."""
+    applied: List[str] = []
+    stats: dict = {}
+    out = [f.convert("RGB") for f in frames]
+    if not out:
+        return out, applied, stats
+    if options.auto_fix:
+        params = measure_fix(_sample_for_measure(out))
+        out = [apply_fix(f, params) for f in out]
+        stats = params.to_stats()
+        applied.append("exposure and colour (one correction for the whole clip)")
+    if options.denoise != "off":
+        out = _temporal_denoise(out, options.denoise, on_frame)
+        applied.append(f"denoise ({options.denoise}, using neighbouring frames)")
+    if options.sharpen > 0:
+        out = [sharpen(f, options.sharpen) for f in out]
+        applied.append("sharpen")
+    return out, applied, stats
+

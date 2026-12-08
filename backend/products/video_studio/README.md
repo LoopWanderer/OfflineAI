@@ -209,6 +209,29 @@ ffmpeg extract→upscale→reassemble round trip, audio preserved in the real mu
 base-independence in real VRAM/logs, per-frame submission throughput/caching on
 the real ComfyUI build, and the blind-authored per-frame recipe submission.
 
+### Enhance option (added 2026-12-08)
+
+The Upscale pane has an **"Enhance too"** checkbox. When ticked, every frame is
+cleaned up before it is upscaled (`UpscaleRequest.enhance`, an
+`EnhanceSettings`):
+
+| Setting | Default | What it does |
+|---|---|---|
+| `auto_fix` | on | Exposure, white balance and contrast. **One** correction is measured over up to `VIDEO_STUDIO_ENHANCE_MEASURE_FRAMES` (12) sample frames and applied to every frame, so the brightness and colour cannot flicker. A flat or foggy frame is left mostly alone. |
+| `denoise` | `light` | `off` / `light` / `strong`. OpenCV's multi-frame non-local means: each frame is cleaned using its neighbours (`VIDEO_STUDIO_ENHANCE_TEMPORAL_WINDOW` = 3, mirrored at the clip's ends), so the noise does not crawl. Clips shorter than the window fall back to per-frame denoise. |
+| `sharpen` | 0.3 | Unsharp mask, 0–1. |
+| `face_restore` | off | GFPGAN on every frame (Image Studio's `facerestore.json`, key `image_facerestore`, loaded beside Real-ESRGAN; still no Wan or Flux base). Can flicker on small or turning faces. |
+
+The CPU steps are Image Studio's Enhance code (`image_studio/enhance.py`:
+`measure_fix`, `apply_fix`, `enhance_frames`). With every setting off the
+request is treated as a plain upscale. The job meta records `enhance` (the
+settings), `enhance_applied` (the steps in order, shown under the result) and
+`enhance_stats` (the measured correction).
+
+In the sandbox the CPU steps run for real on the mock path; the face restore is
+listed as "skipped in the sandbox preview". Tests: `tests/test_video_upscale.py`
+§8. Real-footage check: DV-283.
+
 ## Task 7.4 — style transfer (preset restyle over V2V)
 
 ```
