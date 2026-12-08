@@ -1,6 +1,8 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-07 · **Branch:** `linux-support` (based on `main` after Phase 7)
+**Last updated:** 2026-12-08 · **Branch:** `linux-support` (based on `main` after Phase 7) ·
+**Repo:** <https://github.com/LoopWanderer/OfflineAI> (**public**: never commit tokens; `hf_home/`,
+where the Hugging Face login token lives, is gitignored)
 
 This page says where the project stands and how to pick up any task. It links to the detailed
 docs rather than repeating them. Keep it current: whenever you finish or start a piece of work,

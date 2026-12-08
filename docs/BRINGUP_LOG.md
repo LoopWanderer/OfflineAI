@@ -156,3 +156,10 @@ from their progress callbacks (`_touch_*_idle()`).
   and PuLID in 3 s. New helper: `scripts/localize_comfyui_venv.sh`.
   `release_all()` still takes ~70 s the first time, because the app process imports torch from
   `/workspace/OfflineAI/env` for `torch.cuda.empty_cache()`.
+
+## 2026-12-08 — repository moved
+
+- `origin` is now `https://github.com/LoopWanderer/OfflineAI` (public). The old remote URL had a
+  GitHub token embedded in it; the new URL has none. Push with a credential helper or `gh auth login`.
+- Before the move, the full history was scanned for GitHub, Hugging Face, OpenAI and AWS token
+  patterns and private keys: none found.
