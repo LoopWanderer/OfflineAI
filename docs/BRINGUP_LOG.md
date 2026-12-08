@@ -217,3 +217,32 @@ A read-only check that the docs match the repo, the disk and git at `aa24fc9`.
 - `PROJECT_STATUS.md` now carries the ledger tally (17 pass / 6 partial / 252 pending of 275).
   `scripts/README.md` gained the Phase 8 bring-up scripts.
 
+## 2026-12-08 — Eight known issues fixed (no GPU needed)
+
+One commit per issue on `main`, each with a regression test that failed before the fix.
+
+| KI | Commit | Fix |
+|---|---|---|
+| KI-092 | `b558e2a` | `lip_sync`, `dance_pose`, `acting_ser`, `acting_fer` added to `COMPONENT_MODE`, so `OFFLINE_AI_COMPONENT_MODES` can switch each on its own. |
+| KI-060 | `7e84c02` | **Partly fixed.** Dance Coach's limb lag is converted with the resampled step instead of `1/fps`, so clips of equal duration at different fps are right. Clips of different durations are still wrong: both signals are resampled over normalized time. That needs an owner decision (see the KI-060 row). |
+| KI-031 | `f96b6b1` | KB filenames: stem and extension sanitized separately (`отчёт.pdf` → `file.pdf`), so ingest finds an ingestor. |
+| KI-020 | `80258f8` | Video upscale/face swap: GIF/WebP/APNG detected by magic bytes and probed with Pillow; the real upscale path also extracts their frames with Pillow. ffprobe 4.2 reads animated WebP (and APNG) as 1 frame, and ffmpeg can't decode animated WebP. New KI-093: the real face swap's `VHS_LoadVideo` rejects `.webp`/`.png`. |
+| KI-080 | `d6eb359` | `pydub` and `soundfile` added to `requirements.txt` and installed in `env/`; every active line pinned `~=` to the `env/` version (`~=0.Y.Z` for 0.x packages). |
+| KI-010 | `de1db6b` | Text Hub persona switch clears only the chat turns and rolling summary (`SessionStore.clear_chat()`); essay/novel jobs and their drafts survive. A `chat_epoch` guard discards a summary planned before the clear. |
+| KI-030 | `a0e9c44` | KB: an ingest whose document was deleted or the KB cleared mid-ingest is discarded. The manifest check and the index insert are atomic under the KB lock (embedding stays outside it), and no folders are recreated. |
+| KI-032 | `558ee2b` | KB grounding with a visual pack on: blended hits keep the bge-m3 `cosine` apart from the fused rank `score`, and the floor uses the cosine. Visual-pack hits pass only next to a cosine-passing hit from the same document. |
+
+- **Test suite:** 1,729 passed, 0 failed, in 45 min from a `/tmp` copy at `558ee2b` (was 1,690
+  passed, 6 failed). New warning: pydub imports the deprecated stdlib `audioop` (removed in
+  Python 3.13; the app targets 3.11/3.12).
+- **Installing into `env/`:** `python3 -m pip install --user uv` fails here: the system Python 3.8
+  has no pip, and Debian disables `ensurepip`. What worked: a throwaway venv from the uv-managed
+  Python 3.12 (`/workspace/.uv-python/cpython-3.12.16-linux-x86_64-gnu/bin/python3.12 -m venv
+  <dir>`), `pip install uv` into it, then `<dir>/bin/uv pip install --python env/bin/python pydub
+  soundfile` (pydub 0.25.1, soundfile 0.14.0). Recorded in `PROJECT_STATUS.md` §5.
+- With pydub installed and ffmpeg on PATH, Storyforge's `mp3_available()` is now true on this
+  machine, so narration also offers MP3 here.
+- **Still open from this batch:** KI-060 (owner decision), KI-093 (real-only, needs a ComfyUI run),
+  and the KI-032 follow-up (a visual-pack floor calibrated on the real models, so an image found
+  only by look can ground a chat).
+

@@ -38,8 +38,8 @@ OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real ./start_offline
 Windows (the design target; [`docs/INSTALL_OFFLINE.md`](docs/INSTALL_OFFLINE.md)):
 `scripts\install_offline.bat`, then `start_offline_ai.bat`.
 
-Tests: `python -m pytest -q`. Six tests fail, all from KI-020 (animated WebP frame count); everything
-else passes.
+Tests: `python -m pytest -q`. Everything passes (1,729 tests on 2026-12-08); the run takes about
+45 minutes.
 
 ## Documentation map
 

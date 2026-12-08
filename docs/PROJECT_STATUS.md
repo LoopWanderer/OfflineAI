@@ -67,7 +67,7 @@ Switch engines with `OFFLINE_AI_COMPONENT_MODES=name=real,...` or set everything
 | `tts`, `rvc`, `music` | XTTS-v2, RVC, ACE-Step | not installed | `docs/RVC_SETUP.md` |
 | `triposr`, `rppg` | TripoSR, MediaPipe | not installed | — |
 | `siglip`, `colqwen` | optional KB visual packs (feature-flagged off) | not installed | — |
-| `lip_sync`, `dance_pose`, `acting_ser`, `acting_fer` | MuseTalk, MediaPipe Pose, speech/face emotion classifiers (Atelier) | not installed. Not keys of `COMPONENT_MODE` yet, so only `OFFLINE_AI_EXECUTION_MODE=real` reaches them (KI-092) | — |
+| `lip_sync`, `dance_pose`, `acting_ser`, `acting_fer` | MuseTalk (Wedding), MediaPipe Pose (Dance Coach), speech/face emotion classifiers (Acting Coach) | not installed. Each can be switched on its own (KI-092, `b558e2a`). MimicMotion (Dance Coach reference generation) has no switch: it runs real only with `OFFLINE_AI_EXECUTION_MODE=real` | — |
 
 Video Studio (Wan2.2) has no component of its own: it runs through `comfy`.
 
@@ -113,6 +113,16 @@ needs the CUDA toolkit again (`docs/INSTALL_LINUX.md` §3a). For fast ComfyUI st
 `export OFFLINE_AI_COMFY_PYTHON_EXE=/tmp/oa-local/venv/bin/python` before starting the app. Without
 it, every ComfyUI start takes ~10 min here.
 
+**Adding a package to `env/`:** `env/` has no pip, and neither does the system Python 3.8 (Debian
+disables `ensurepip`, so `python3 -m pip install --user uv` fails). Get `uv` from a throwaway venv
+built on the uv-managed Python, then install with it:
+
+```bash
+/workspace/.uv-python/cpython-3.12.16-linux-x86_64-gnu/bin/python3.12 -m venv /tmp/uvtool
+/tmp/uvtool/bin/pip install uv
+/tmp/uvtool/bin/uv pip install --python env/bin/python <package>
+```
+
 **Run the tests** (copy to local disk first; on `/workspace` they're very slow):
 
 ```bash
@@ -122,8 +132,8 @@ mkdir -p /tmp/oa && cd /workspace/OfflineAI && \
 cd /tmp/oa && /workspace/OfflineAI/env/bin/python -m pytest -q
 ```
 
-Expected: everything passes except the 6 KI-020 failures (animated WebP frame count). Last run
-(2026-12-08, on `main` at `aa24fc9`): 1,690 passed, 6 failed, in 48 min. Even from `/tmp` it's slow,
+Expected: everything passes. Last run (2026-12-08, on `main` at `558ee2b`): 1,729 passed, 0 failed,
+in 45 min. Even from `/tmp` it's slow,
 because the venv itself is on `/workspace`; give it at least an hour of timeout.
 
 **Bring-up scripts** (Linux):
@@ -156,6 +166,10 @@ because the venv itself is on `/workspace`; give it at least an hour of timeout.
    especially KI-040 (video outputs never collected), KI-041 (shared WebSocket clientId) and
    KI-003 (ComfyUI input/output folders never wiped; confirmed on Linux).
 4. Stages 3–5 (audio, video, the rest): install each engine, flip it to real, run its smoke script.
+   Video face swap: animated WebP/APNG inputs can't reach ComfyUI's `VHS_LoadVideo` yet (KI-093).
+5. **Owner decision pending:** KI-060. Dance Coach's timing lag is still wrong when the attempt and
+   the reference differ in length. Measure it on a common seconds grid, or keep the current
+   tempo-normalized phase? Details in the KI-060 row.
 
 **Practical notes for the next run:** start each session with `scripts/localize_comfyui_venv.sh`
 (after a pod restart) and `export OFFLINE_AI_COMFY_PYTHON_EXE=/tmp/oa-local/venv/bin/python`. The
