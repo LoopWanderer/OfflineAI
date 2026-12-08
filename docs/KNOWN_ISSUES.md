@@ -14,8 +14,8 @@ Linux real-hardware bring-up (`docs/BRINGUP_LOG.md`).
 - **Real-only** = invisible in mock mode / the sandbox test suite; it only appears with real engines.
 
 The test suite currently has **no known failures**: 1,729 passed on 2026-12-08 at `558ee2b` (the 6
-KI-020 failures were fixed in `80258f8`). `8eb78c5` (KI-060) added 5 Dance Coach tests; the Dance
-Coach, Atelier and Acting Coach files pass with them.
+KI-020 failures were fixed in `80258f8`). `8eb78c5` (KI-060) and `2414d4a` (KI-094) added 14 Dance
+Coach tests; the Dance Coach, Atelier and Acting Coach files pass with them.
 
 ## Cross-cutting
 
@@ -112,7 +112,7 @@ Coach, Atelier and Acting Coach files pass with them.
 | KI-065 | low | no | `storyforge_studio/layout.py` | Built-in Type-1 fonts render non-Latin scripts as boxes. | open |
 | KI-066 | low | no | `wedding/service.py` keepsake | Fixed upload filenames: concurrent keepsake jobs overwrite each other's inputs. | open |
 | KI-067 | low | no | `language_teacher/speaking.py` | zh/ja scoring compares characters exactly (no simplified/traditional or kana/kanji folding). | open |
-| KI-094 | medium | no | `atelier/dance_coach/compare.py` `_estimate_lag_s` | When the attempt is shorter than the reference and starts late, the limb lag reads low. Against a 4 s reference: 0.42 s for a 3 s attempt 0.5 s late, 0.33 s for a 2 s one, 0.75 s for a 3 s attempt 1.0 s late. Attempts as long as the reference or longer, and early starts, read exactly. Cause: the score at each candidate lag is a plain sum over the overlap, and the overlap shrinks as the lag grows when the late clip is the shorter one. A per-overlap Pearson score is exact on non-periodic motion but picks a shift one period away (about ±1.2 s) on the repeating demo moves, even for good attempts. So the fix needs a design choice: for example Pearson with a minimum overlap and a preference for the smallest shift. Found while fixing KI-060. | open |
+| KI-094 | medium | no | `atelier/dance_coach/compare.py` `_estimate_lag_s` | When the attempt is shorter than the reference and starts late, the limb lag reads low. Against a 4 s reference: 0.42 s for a 3 s attempt 0.5 s late, 0.33 s for a 2 s one, 0.75 s for a 3 s attempt 1.0 s late. Attempts as long as the reference or longer, and early starts, read exactly. Cause: the score at each candidate lag is a plain sum over the overlap, and the overlap shrinks as the lag grows when the late clip is the shorter one. A per-overlap Pearson score is exact on non-periodic motion but picks a shift one period away (about ±1.2 s) on the repeating demo moves, even for good attempts. So the fix needs a design choice: for example Pearson with a minimum overlap and a preference for the smallest shift. Found while fixing KI-060. | fixed (2414d4a): owner decision. Each lag is scored by the Pearson correlation over the overlap; a lag counts only when the overlap is at least half the shorter clip (`DANCE_LAG_MIN_OVERLAP`); of the correlation peaks within 0.05 of the best (`DANCE_LAG_PEAK_MARGIN`), the smallest shift wins. Also fixes a case `8eb78c5` got wrong: a 3 s attempt of a once-a-second move, in time against a 4 s reference, read -1.0 s |
 
 ## Packaging / tooling
 

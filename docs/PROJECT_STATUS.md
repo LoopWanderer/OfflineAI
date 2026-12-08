@@ -133,8 +133,8 @@ cd /tmp/oa && /workspace/OfflineAI/env/bin/python -m pytest -q
 ```
 
 Expected: everything passes. Last run (2026-12-08, on `main` at `558ee2b`): 1,729 passed, 0 failed,
-in 45 min. `8eb78c5` (KI-060) added 5 Dance Coach tests; only the Dance Coach, Atelier and Acting
-Coach test files were rerun after it (all pass). Even from `/tmp` it's slow,
+in 45 min. `8eb78c5` (KI-060) and `2414d4a` (KI-094) added 14 Dance Coach tests; only the Dance Coach,
+Atelier and Acting Coach test files were rerun after them (all pass). Even from `/tmp` it's slow,
 because the venv itself is on `/workspace`; give it at least an hour of timeout.
 
 **Bring-up scripts** (Linux):
@@ -168,9 +168,6 @@ because the venv itself is on `/workspace`; give it at least an hour of timeout.
    KI-003 (ComfyUI input/output folders never wiped; confirmed on Linux).
 4. Stages 3–5 (audio, video, the rest): install each engine, flip it to real, run its smoke script.
    Video face swap: animated WebP/APNG inputs can't reach ComfyUI's `VHS_LoadVideo` yet (KI-093).
-5. Dance Coach timing lag (KI-094): an attempt shorter than the reference that starts late still
-   reads low (up to 25% in the cases tried). The fix needs a lag score that the shrinking overlap
-   doesn't bias, but that still picks the smallest shift on repeating moves. Details in the KI-094 row.
 
 **Practical notes for the next run:** start each session with `scripts/localize_comfyui_venv.sh`
 (after a pod restart) and `export OFFLINE_AI_COMFY_PYTHON_EXE=/tmp/oa-local/venv/bin/python`. The

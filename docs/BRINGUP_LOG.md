@@ -267,3 +267,25 @@ Owner decision: the limb lag is the absolute offset of the user's motion. Fixed 
   exact on non-periodic motion, but on the repeating demo moves it picks a shift one period away
   (about ±1.2 s), even for good attempts. It needs a design choice, so it's recorded rather than
   fixed.
+
+## 2026-12-08 — KI-094 fixed: Dance Coach lag scored by Pearson over the overlap
+
+Owner decision: Pearson with a minimum overlap and a smallest-shift preference. Fixed in `2414d4a`.
+
+- **Scoring:** each candidate lag is scored by the Pearson correlation over the stretch both clips
+  cover, so a stretch that shrinks with the lag no longer drags the estimate toward zero. Against a
+  4 s reference, a 3 s attempt 1.0 s late now reads 1.0 s (was 0.75 s), and a 2 s attempt 0.5 s
+  late reads 0.5 s (was 0.33 s).
+- **Minimum overlap** (`DANCE_LAG_MIN_OVERLAP`, 0.5 of the shorter clip): without it, short noisy
+  clips picked an edge lag where two samples correlate perfectly (1.6 s clips, true 0.3 s, read
+  -1.42 s). It only binds for clips under about 3 s, given the 1.5 s search window.
+- **Smallest shift** (`DANCE_LAG_PEAK_MARGIN`, 0.05): of the correlation peaks within 0.05 of the
+  best, the smallest shift wins. On the demo's repeating moves the copy one repeat away scores up to
+  0.016 higher (legs) and 0.039 (torso), so 0.02 would have had little slack. With the margin at 0
+  the demo tests flag phantom ±1.12 s lags.
+- **Also fixed:** a bug in `8eb78c5`. A 3 s attempt of a move repeating every second, in time
+  against a 4 s reference, read -1.0 s.
+- **Checked offline:** 55 cases (smooth and repeating motion, different lengths and fps, early and
+  late starts) at pose noise 0, 0.03 and 0.08: every lag within 0.05 s. The demo's flagged limbs are
+  unchanged. Tests: 9 new cases in `tests/test_dance_coach.py`; the Dance Coach, Atelier and Acting
+  Coach test files pass (89). The full suite wasn't rerun.
