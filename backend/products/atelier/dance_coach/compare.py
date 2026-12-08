@@ -173,9 +173,10 @@ def _on_seconds_grid(signal: np.ndarray, fps: float, dt: float) -> np.ndarray:
 def _estimate_lag_s(
     user_sig: np.ndarray, ref_sig: np.ndarray, *,
     user_fps: float, ref_fps: float, max_lag_s: float,
+    min_overlap: float, peak_margin: float,
 ) -> Tuple[float, float]:
     """Estimate how far the user's motion for one limb lags the reference, by
-    cross-correlating their (mean-removed) end-effector signals.
+    cross-correlating their end-effector signals.
     Returns `(lag_seconds, motion_strength)`: positive lag == the user is BEHIND;
     `motion_strength` is the signal's variance so a near-static limb can be
     ignored (its lag is meaningless).
@@ -183,30 +184,46 @@ def _estimate_lag_s(
     Both signals go on one grid in SECONDS from each clip's first frame (step:
     the finer clip's frame time), so the lag is the absolute offset of the
     user's motion: a 0.5 s late start reads 0.5 s whatever the clips' lengths
-    or frame rates (KI-060). Only the overlapping stretch is compared at each
-    candidate lag."""
+    or frame rates (KI-060).
+
+    Each candidate lag is scored by the Pearson correlation over the stretch
+    both clips cover, so a stretch that shrinks with the lag doesn't drag the
+    estimate toward zero (KI-094). A lag counts only when that stretch is at
+    least `min_overlap` of the shorter clip. A repeating move correlates almost
+    as well one repeat away, so of the correlation peaks within `peak_margin`
+    of the best, the smallest shift wins."""
     dt = 1.0 / max(user_fps, ref_fps)
     u = _on_seconds_grid(user_sig, user_fps, dt)
     r = _on_seconds_grid(ref_sig, ref_fps, dt)
     nu, nr = u.shape[0], r.shape[0]
-    u = u - u.mean(axis=0)
-    r = r - r.mean(axis=0)
-    strength = float(np.sqrt((u ** 2).sum(axis=1).mean()))
-    denom = float(np.sqrt((u ** 2).sum()) * np.sqrt((r ** 2).sum()))
-    if denom < 1e-9:
-        return 0.0, strength
+    centred = u - u.mean(axis=0)
+    strength = float(np.sqrt((centred ** 2).sum(axis=1).mean()))
+    min_n = max(2, int(math.ceil(min_overlap * min(nu, nr))))
     max_k = max(1, int(round(max_lag_s / dt)))
-    best_k, best_corr = 0, -np.inf
+    corr: Dict[int, float] = {}
     for k in range(-max_k, max_k + 1):
         # user[t] vs ref[t - k]: positive k => user is delayed by k. Keep the
         # t where both exist: 0 <= t < nu and 0 <= t - k < nr.
         lo, hi = max(0, k), min(nu, nr + k)
-        if hi - lo < 2:
+        if hi - lo < min_n:
             continue
-        corr = float((u[lo:hi] * r[lo - k:hi - k]).sum()) / denom
-        if corr > best_corr:
-            best_corr, best_k = corr, k
-    return best_k * dt, strength
+        a = u[lo:hi] - u[lo:hi].mean(axis=0)
+        b = r[lo - k:hi - k] - r[lo - k:hi - k].mean(axis=0)
+        denom = math.sqrt(float((a ** 2).sum()) * float((b ** 2).sum()))
+        if denom < 1e-9:
+            continue
+        corr[k] = float((a * b).sum()) / denom
+    if not corr:
+        return 0.0, strength
+    best = max(corr.values())
+    # Peaks: lags scoring at least as well as both neighbours (the best is one).
+    peaks = [
+        k for k, c in corr.items()
+        if c >= corr.get(k - 1, -np.inf) and c >= corr.get(k + 1, -np.inf)
+    ]
+    near_best = [k for k in peaks if corr[k] >= best - peak_margin]
+    k = min(near_best, key=lambda k: (abs(k), -corr[k]))
+    return k * dt, strength
 
 
 # ---------------------------------------------------------------------------
@@ -314,6 +331,7 @@ def score_match(
         ref_sig = _limb_signal(ref, end_joint)
         lag_s, user_strength = _estimate_lag_s(
             user_sig, ref_sig, user_fps=fps, ref_fps=ref_fps, max_lag_s=config.DANCE_MAX_LAG_S,
+            min_overlap=config.DANCE_LAG_MIN_OVERLAP, peak_margin=config.DANCE_LAG_PEAK_MARGIN,
         )
         # A timing lag is only meaningful when the limb genuinely MOVES in both the
         # reference (the target) and the attempt -- otherwise cross-correlating

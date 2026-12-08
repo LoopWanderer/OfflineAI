@@ -259,16 +259,28 @@ def test_overlay_is_a_valid_animated_gif(dance_env):
     assert _gif_frame_count(data) == off_seq.n_frames
 
 
-def _wrist_seq(duration_s: float, fps: float, delay_s: float = 0.0) -> "pose_mod.PoseSequence":
-    """A synthetic sequence where only the left wrist moves, along a smooth
-    non-periodic path, starting `delay_s` late."""
+def _wrist_seq(
+    duration_s: float, fps: float, delay_s: float = 0.0, *,
+    period_s: float = 0.0, noise: float = 0.0, rng=None,
+) -> "pose_mod.PoseSequence":
+    """A synthetic sequence where only the left wrist moves, starting `delay_s`
+    late (a negative delay starts mid-motion). The path is smooth and
+    non-periodic, or a move repeating every `period_s` seconds. `noise` adds
+    Gaussian pose jitter from `rng`."""
     n = int(round(duration_s * fps))
     t = np.clip(np.arange(n) / fps - delay_s, 0.0, None)
     k = len(config.DANCE_KEYPOINTS)
     norm = np.zeros((n, k, 2), dtype=np.float32)
     wrist = cmp.KP[config.DANCE_LIMB_END_EFFECTOR["left_arm"]]
-    norm[:, wrist, 0] = np.sin(2.1 * t) * np.exp(-0.15 * t) + 0.3 * np.sin(5.3 * t)
-    norm[:, wrist, 1] = 0.8 * np.cos(1.3 * t) + 0.2 * np.sin(3.7 * t)
+    if period_s:
+        w = 2 * np.pi / period_s
+        norm[:, wrist, 0] = np.sin(w * t) + 0.3 * np.sin(2 * w * t + 0.7)
+        norm[:, wrist, 1] = 0.8 * np.cos(w * t)
+    else:
+        norm[:, wrist, 0] = np.sin(2.1 * t) * np.exp(-0.15 * t) + 0.3 * np.sin(5.3 * t)
+        norm[:, wrist, 1] = 0.8 * np.cos(1.3 * t) + 0.2 * np.sin(3.7 * t)
+    if noise:
+        norm = norm + rng.normal(0.0, noise, norm.shape).astype(np.float32)
     return pose_mod.PoseSequence(
         norm=norm, vis=np.ones((n, k), dtype=np.float32),
         raw=np.clip(0.5 + 0.1 * norm, 0.0, 1.0), fps=fps, backend="mock",
@@ -302,13 +314,57 @@ def test_limb_lag_is_an_absolute_offset_when_durations_differ(user_s, user_fps, 
     reference it used to read 0.17 s for a 4.5 s attempt, 0.68 s for a 3 s
     one and -0.15 s for an early 3.5 s one, and a dancer in time with a 3 s
     clip got a phantom 0.37 s lag, because both clips were stretched to a
-    common length first. A late start in a SHORTER attempt still reads
-    about a frame low (0.42 s here); see KI-094."""
+    common length first."""
     user = _wrist_seq(user_s, user_fps, delay_s=delay_s)
     ref = _wrist_seq(ref_s, ref_fps)
     report = cmp.score_match(user, ref)
     left_arm = next(lf for lf in report.limbs if lf.limb == "left_arm")
     assert left_arm.lag_s == pytest.approx(delay_s, abs=0.1)
+
+
+def _left_arm_lag(user, ref) -> float:
+    report = cmp.score_match(user, ref)
+    return next(lf for lf in report.limbs if lf.limb == "left_arm").lag_s
+
+
+@pytest.mark.parametrize("user_s,user_fps,delay_s", [
+    (3.0, 12.0, 0.5),
+    (3.0, 12.0, 1.0),
+    (2.0, 12.0, 0.5),
+    (3.0, 30.0, 0.5),
+])
+def test_shorter_attempt_that_starts_late_reads_its_full_lag(user_s, user_fps, delay_s):
+    """KI-094: against a 4 s reference, an attempt shorter than the reference
+    that starts late reads its whole lag. Each candidate lag is scored by the
+    Pearson correlation over the stretch both clips cover; a plain sum over
+    that stretch read 0.42 s, 0.75 s, 0.33 s and 0.40 s here, because the
+    stretch shrinks as the lag grows."""
+    user = _wrist_seq(user_s, user_fps, delay_s=delay_s)
+    ref = _wrist_seq(4.0, 12.0)
+    assert _left_arm_lag(user, ref) == pytest.approx(delay_s, abs=0.05)
+
+
+@pytest.mark.parametrize("user_s,delay_s", [(3.0, 0.0), (3.0, 0.25), (4.5, 0.25), (4.0, -0.25)])
+def test_repeating_move_reads_the_smallest_matching_shift(user_s, delay_s):
+    """KI-094: a move repeating every second matches almost as well one repeat
+    away, so of the correlation peaks within `DANCE_LAG_PEAK_MARGIN` of the
+    best, the smallest shift wins. A 3 s attempt in time against a 4 s
+    reference used to read -1.0 s, and 0.25 s late read -0.75 s."""
+    user = _wrist_seq(user_s, 12.0, delay_s=delay_s, period_s=1.0)
+    ref = _wrist_seq(4.0, 12.0, period_s=1.0)
+    assert _left_arm_lag(user, ref) == pytest.approx(delay_s, abs=0.05)
+
+
+def test_short_noisy_clips_ignore_lags_with_a_tiny_overlap():
+    """KI-094: Pearson over a few samples can match perfectly by chance, so a
+    lag whose overlap is under `DANCE_LAG_MIN_OVERLAP` of the shorter clip is
+    never picked. Without that floor these 1.6 s noisy clips read -1.42 s
+    (an edge lag with two overlapping samples) instead of ~0.3 s; the old
+    plain-sum score read 0.08 s."""
+    rng = np.random.default_rng(2)
+    user = _wrist_seq(1.6, 12.0, delay_s=0.3, noise=0.1, rng=rng)
+    ref = _wrist_seq(1.6, 12.0, noise=0.1, rng=rng)
+    assert _left_arm_lag(user, ref) == pytest.approx(0.3, abs=0.1)
 
 
 def test_dtw_aligns_a_time_shifted_copy(dance_env):

@@ -5306,6 +5306,19 @@ DANCE_MAX_LAG_S: float = float(os.environ.get("OFFLINE_AI_DANCE_MAX_LAG_S", 1.5)
 DANCE_MIN_REPORT_LAG_S: float = float(
     os.environ.get("OFFLINE_AI_DANCE_MIN_REPORT_LAG_S", 0.12)
 )
+# How the per-limb lag is picked (KI-094). Each candidate lag is scored by the
+# Pearson correlation over the stretch both clips cover, and a lag counts only
+# when that stretch is at least this fraction of the shorter clip: a few
+# samples can correlate perfectly by chance.
+DANCE_LAG_MIN_OVERLAP: float = float(
+    os.environ.get("OFFLINE_AI_DANCE_LAG_MIN_OVERLAP", 0.5)
+)
+# A repeating move matches almost as well one repeat away, so of the
+# correlation peaks within this margin of the best one, the smallest shift wins.
+# The demo moves need about 0.04 (their torso tracks), hence 0.05.
+DANCE_LAG_PEAK_MARGIN: float = float(
+    os.environ.get("OFFLINE_AI_DANCE_LAG_PEAK_MARGIN", 0.05)
+)
 # The minimum end-effector motion (torso-normalized units, RMS about the mean) a
 # limb must show in BOTH the reference and the attempt for a timing lag to be
 # reported -- a near-static limb has no meaningful phase to lag.
