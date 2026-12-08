@@ -493,6 +493,62 @@ def test_novel_returns_a_job_and_completes(chat_env):
     assert final["result"]["draft_markdown"]
 
 
+def test_switching_persona_keeps_a_running_novel_job_and_its_draft(chat_env, monkeypatch):
+    """KI-010: a persona switch clears the chat turns and the rolling summary
+    only. A novel job that is mid-write keeps running, stays pollable, keeps
+    its session-local draft index, and completes."""
+    import asyncio
+    import threading
+
+    from backend import config
+    from backend.products.text_hub import longform
+
+    started, release = threading.Event(), threading.Event()
+    real_run_novel = longform.run_novel
+
+    async def gated_run_novel(spec, **kwargs):
+        started.set()
+        await asyncio.to_thread(release.wait, 20)
+        return await real_run_novel(spec, **kwargs)
+
+    monkeypatch.setattr(longform, "run_novel", gated_run_novel)
+
+    client.post("/api/text_hub/chat", json={"message": "remember: the code is 1234"})
+    response = client.post(
+        "/api/text_hub/novel",
+        json={"premise": "a robot learns to paint", "target_chapters": 1,
+              "words_per_chapter": 300},
+    )
+    assert response.status_code == 200, response.text
+    job_id = response.json()["id"]
+    try:
+        assert started.wait(10), "novel worker never started"
+        draft_dir = (
+            chat_env.store.temp_dir("text_hub") / config.NOVEL_DRAFT_INDEX_DIRNAME / job_id
+        )
+        assert draft_dir.is_dir()
+
+        switched = client.post("/api/text_hub/chat/persona", json={"persona": "history"})
+        assert switched.status_code == 200
+        assert switched.json()["turns_cleared"] == 2
+        assert chat_env.store.get_turns("text_hub") == []
+        assert chat_env.store.get_summary("text_hub") == ""
+
+        # The job survived the switch: still pollable, still running, and its
+        # draft index was not deleted mid-write.
+        polled = client.get(f"/api/text_hub/job/{job_id}")
+        assert polled.status_code == 200
+        assert polled.json()["status"] == "running"
+        assert draft_dir.is_dir()
+    finally:
+        release.set()
+    assert jobs.join(job_id, timeout=20), "novel job did not finish"
+    final = client.get(f"/api/text_hub/job/{job_id}")
+    assert final.status_code == 200
+    assert final.json()["status"] == "complete"
+    assert final.json()["result"]["chapter_count"] == 1
+
+
 def test_novel_rejects_empty_premise():
     assert client.post("/api/text_hub/novel", json={"premise": "  "}).status_code == 422
     assert client.post("/api/text_hub/novel", json={}).status_code == 422

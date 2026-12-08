@@ -209,12 +209,12 @@ def _set_active_persona(store: session.SessionStore, persona: Optional[str]) -> 
 
 
 def _clear_session(store: session.SessionStore) -> int:
-    """Clear the chat session (verbatim turns, rolling summary, transient
-    results, and any securely-deleted dropped images) and return how many
+    """Clear the chat (verbatim turns + rolling summary) and return how many
     turns were dropped. The VLM stays resident -- switching persona resets
-    the conversation, it does not leave the product."""
-    stats = store.wipe(PRODUCT_ID)
-    return int(stats.get("turns", 0))
+    the conversation, it does not leave the product. Essay/novel jobs, their
+    drafts and other session files are NOT touched (KI-010): they live until
+    the page-exit wipe, like any other Text Hub result."""
+    return store.clear_chat(PRODUCT_ID)
 
 
 def _normalize_persona_or_404(persona: Optional[str]) -> Optional[str]:
@@ -251,10 +251,10 @@ def get_personas() -> List[PersonaInfo]:
 @router.post("/chat/persona", response_model=PersonaSelectResponse)
 def select_persona(payload: PersonaSelectRequest) -> PersonaSelectResponse:
     """Select or unselect a persona. One persona at a time; null/general
-    means general mode. EITHER WAY the chat session is cleared (server side:
-    turns, summary, dropped images) so the two personas' histories never
-    mix -- the frontend clears the visible chat and shows a "session
-    cleared" affordance in step. Loads no model; the VLM (if resident from
+    means general mode. EITHER WAY the chat is cleared (server side: turns
+    and rolling summary; essay/novel jobs are kept, KI-010) so the two
+    personas' histories never mix -- the frontend clears the visible chat
+    and shows a "session cleared" affordance in step. Loads no model; the VLM (if resident from
     an earlier message) stays loaded for the next message."""
     persona_id = _normalize_persona_or_404(payload.persona)
     store = session.get_store()
@@ -359,8 +359,9 @@ async def chat(payload: ChatRequest, request: Request) -> StreamingResponse:
     policy.register_feature(PRODUCT_ID, CHAT_FEATURE, idle_policy.STYLE_CHATBOT)
     policy.touch(PRODUCT_ID, feature=CHAT_FEATURE)
 
-    # Persist dropped images into the session temp folder (wiped on exit /
-    # persona switch) -- off the event loop; the guard already validated them.
+    # Persist dropped images into the session temp folder (wiped on page
+    # exit; a persona switch leaves them, as it does jobs -- they are never
+    # re-sent to the model) -- off the event loop; the guard validated them.
     if images_in:
         await asyncio.to_thread(_save_chat_images, store, images_in)
 

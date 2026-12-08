@@ -342,6 +342,34 @@ def test_apply_summary_discarded_when_session_wiped_during_the_call(store):
     assert not store.has_session("text_hub")  # the wipe wins -- no resurrection
 
 
+def test_clear_chat_keeps_results_and_temp_files(store):
+    """KI-010: clearing a chat (e.g. a persona switch) drops the turns and the
+    rolling summary only; transient results (jobs) and temp files stay."""
+    fill_turns(store, "text_hub", 4)
+    store.get_or_create("text_hub").summary = "old summary"
+    store.record_result("text_hub", "job", {"id": "novel-1"})
+    upload = store.save_upload("text_hub", "draft.txt", b"chapter one")
+    assert store.clear_chat("text_hub") == 4
+    assert store.get_turns("text_hub") == []
+    assert store.get_summary("text_hub") == ""
+    assert store.get_result("text_hub", "job") == {"id": "novel-1"}
+    assert upload.read_bytes() == b"chapter one"
+    assert store.clear_chat("no_such_product") == 0
+
+
+def test_apply_summary_discarded_when_chat_cleared_during_the_call(store):
+    # A summary of the OLD chat must not land in the chat that replaced it,
+    # even when enough new turns arrived meanwhile to satisfy the plan.
+    fill_turns(store, "text_hub", 7)
+    plan = store.plan_summary("text_hub")
+    assert plan is not None
+    store.clear_chat("text_hub")
+    fill_turns(store, "text_hub", 7)
+    assert store.apply_summary("text_hub", plan, "summary of the old chat") is False
+    assert store.get_summary("text_hub") == ""
+    assert len(store.get_turns("text_hub")) == 7
+
+
 def test_maybe_roll_summary_discards_result_if_wiped_mid_call(store):
     fill_turns(store, "text_hub", 7)
 

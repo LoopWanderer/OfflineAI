@@ -189,6 +189,9 @@ class ProductSession:
     summary: str = ""  # rolling summary of turns already compressed out
     results: Dict[str, Any] = field(default_factory=dict)
     temp_dir: Optional[Path] = None  # created lazily on first upload
+    # Bumped by `clear_chat()`, so a summary planned before the clear is
+    # discarded instead of landing in the chat that replaced it.
+    chat_epoch: int = 0
 
     def is_empty(self) -> bool:
         return not (self.turns or self.summary or self.results or self.temp_dir)
@@ -204,6 +207,7 @@ class _SummaryPlan:
     old_turns: List[ChatTurn]
     prior_summary: str
     n_old: int
+    chat_epoch: int = 0  # the session's chat_epoch when the plan was taken
 
 
 # -----------------------------------------------------------------------------
@@ -388,6 +392,7 @@ class SessionStore:
                 old_turns=list(session.turns[:n_old]),
                 prior_summary=session.summary,
                 n_old=n_old,
+                chat_epoch=session.chat_epoch,
             )
 
     def apply_summary(
@@ -397,15 +402,20 @@ class SessionStore:
 
         Guarded against a wipe (or a new session) that happened while the
         VLM was summarizing: if the live session is no longer the one the
-        plan captured, the summary is discarded (the wipe wins -- ephemeral
-        state must not resurrect). New turns appended during the await sit
-        at the END, so removing the first `n_old` turns is always correct."""
+        plan captured, or its chat was cleared since (`clear_chat`), the
+        summary is discarded (the wipe wins -- ephemeral state must not
+        resurrect). New turns appended during the await sit at the END, so
+        removing the first `n_old` turns is always correct."""
         with self._lock:
             current = self._sessions.get(product_id)
-            if current is None or current is not plan.session:
+            if (
+                current is None
+                or current is not plan.session
+                or current.chat_epoch != plan.chat_epoch
+            ):
                 log.info(
                     "session '%s': summary discarded -- session was wiped/"
-                    "replaced during summarization", product_id
+                    "replaced/cleared during summarization", product_id
                 )
                 return False
             if plan.n_old <= 0 or len(current.turns) < plan.n_old:
@@ -445,6 +455,25 @@ class SessionStore:
         for turn in turns:
             messages.append(vlm.make_text_message(turn.role, turn.content))
         return messages
+
+    # -- clear the chat only ----------------------------------------------------
+
+    def clear_chat(self, product_id: str) -> int:
+        """Drop the verbatim turns and the rolling summary, and nothing else:
+        transient results (e.g. background jobs) and the temp folder stay,
+        until the full `wipe()` on page exit. Returns how many turns were
+        dropped. Used when a chat restarts inside a live product (Text Hub's
+        persona switch, KI-010)."""
+        with self._lock:
+            session = self._sessions.get(product_id)
+            if session is None:
+                return 0
+            dropped = len(session.turns)
+            session.turns.clear()
+            session.summary = ""
+            session.chat_epoch += 1
+        log.info("session '%s': chat cleared (dropped %d turn(s))", product_id, dropped)
+        return dropped
 
     # -- wipe -----------------------------------------------------------------
 
