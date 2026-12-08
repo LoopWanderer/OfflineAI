@@ -1033,7 +1033,11 @@ def blend_hits(
     and visual cosine live on different scales, so we fuse by RANK, not raw
     score). A hit at 0-based rank `r` in any list contributes
     ``1/(KB_BLEND_RRF_K + r + 1)``; contributions across lists add. The fused
-    `score` replaces the per-list score, and `metadata.retrieval_sources`
+    `score` replaces the per-list score (it orders hits; at most ~0.02 per
+    channel, so never compare it to a cosine floor). `cosine` keeps the text
+    channel's bge-m3 cosine -- the value relevance floors compare against --
+    and is None when only a visual pack surfaced the hit (whose own channel
+    score is in `metadata.visual_score`; KI-032). `metadata.retrieval_sources`
     records which channels surfaced the hit. Deduped by
     ``(doc_id, media_type, chunk_index)`` so a text chunk and a visual hit
     are distinct while the same item found in two channels merges.
@@ -1059,6 +1063,8 @@ def blend_hits(
                 fused[key] = entry
                 order.append(key)
             entry["rrf"] += 1.0 / (rrf_k + rank + 1)
+            if source == "text" and entry.get("cosine") is None:
+                entry["cosine"] = float(hit.get("score", 0.0))
             if source not in entry["sources"]:
                 entry["sources"].append(source)
 
@@ -1073,6 +1079,7 @@ def blend_hits(
         entry = fused[key]
         hit = entry["hit"]
         hit["score"] = round(entry["rrf"], 6)
+        hit["cosine"] = entry.get("cosine")
         hit["metadata"]["retrieval_sources"] = entry["sources"]
         out.append(hit)
     return out

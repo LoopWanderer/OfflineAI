@@ -346,6 +346,81 @@ def test_real_kb_image_grounding_resolves_the_original_pixels(temp_kb):
 
 
 # ===========================================================================
+# Visual packs ON (KI-032): blended hits carry fused RANK scores (~0.016 per
+# channel), so the floor must be checked against the bge-m3 cosine instead.
+# ===========================================================================
+
+
+def _pdf_bytes(pages) -> bytes:
+    from reportlab.pdfgen import canvas
+
+    buf = io.BytesIO()
+    pdf = canvas.Canvas(buf)
+    for text in pages:
+        pdf.drawString(72, 720, text)
+        pdf.showPage()
+    pdf.save()
+    return buf.getvalue()
+
+
+@pytest.fixture()
+def visual_kb(tmp_path):
+    """A real KB (mock embedders) with BOTH visual packs enabled."""
+    from backend.knowledge_base import colqwen_index, ingest
+
+    model_manager.get_manager().release_all()
+    ingest.reset_progress()
+    store = tmp_path / "kb"
+    siglip = retrieve.SiglipVisualStore(index_dir=store / "index", enabled=True)
+    colqwen = colqwen_index.ColqwenPageStore(
+        index_dir=store / "index", store_dir=store, enabled=True,
+    )
+    kb = kb_service.KnowledgeBase(
+        store_dir=store, retriever=retrieve.Retriever(index_dir=store / "index"),
+        siglip_store=siglip, colqwen_store=colqwen,
+    )
+    assert siglip.available and colqwen.enabled
+    yield kb
+    model_manager.get_manager().release_all()
+    ingest.reset_progress()
+
+
+def test_visual_pack_on_text_grounding_still_fires(visual_kb):
+    visual_kb.add(filename="planets.txt", content_type="text/plain",
+                  data=b"The smallest planet in our Solar System is Mercury, closest to the Sun.")
+    visual_kb.add(filename="cooking.txt", content_type="text/plain",
+                  data=b"To make a roux, melt butter and whisk in an equal weight of flour.")
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), "red").save(buf, format="PNG")
+    visual_kb.add(filename="red.png", content_type="image/png", data=buf.getvalue())
+
+    question = "What is the smallest planet in the Solar System?"
+    hits = visual_kb.query(question, config.TEXT_HUB_KB_QUERY_K)
+    assert all(h["score"] < config.TEXT_HUB_KB_MIN_SCORE for h in hits)  # fused ranks
+    result = kb_client.ground(question, 2000, kb=visual_kb)
+    assert result.grounded is True
+    assert "Mercury" in result.context_block
+    # cooking.txt is below the cosine floor; red.png was surfaced only by the
+    # SigLIP channel and its document has no hit over the floor.
+    assert result.source_names() == ["planets.txt"]
+
+
+def test_visual_only_page_hits_ground_only_alongside_their_own_doc(visual_kb):
+    charts = visual_kb.add(filename="charts.pdf", content_type="application/pdf",
+                           data=_pdf_bytes(["Revenue chart: Q3 revenue growth of 20 percent."]))
+    recipes = visual_kb.add(filename="recipes.pdf", content_type="application/pdf",
+                            data=_pdf_bytes(["Bake the bread for forty minutes."]))
+    result = kb_client.ground("revenue growth chart", 2000, kb=visual_kb)
+    assert result.grounded is True
+    pages = [s for s in result.sources if s.media_type == "pdf_page"]
+    # The ColQwen page of the relevant PDF rides along (with its image) ...
+    assert pages and all(s.doc_id == charts.doc_id for s in pages)
+    assert pages[0].has_media is True
+    # ... but the unrelated PDF's pages, which ColQwen also returns, do not.
+    assert all(s.doc_id != recipes.doc_id for s in result.sources)
+
+
+# ===========================================================================
 # Integration through the chat route -- every message is grounded (Task 1.2 path)
 # ===========================================================================
 

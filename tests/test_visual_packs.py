@@ -289,6 +289,19 @@ def test_blend_surfaces_a_visual_only_hit():
     assert v["metadata"]["retrieval_sources"] == ["siglip"]
 
 
+def test_blend_keeps_the_text_cosine_apart_from_the_fused_score():
+    """KI-032: the fused RRF score replaces `score`, so the text channel's
+    cosine is kept in `cosine` (None for a visual-only hit) for the floor."""
+    img = _hit("img", "image", 0, score=0.41)
+    text = [_hit("a", "text", 0, score=0.72), img]
+    visual = [dict(img, score=0.12), _hit("v", "image", 0, score=0.09)]
+    out = {h["doc_id"]: h for h in blend_hits(text, [("siglip", visual)], k=5)}
+    assert out["a"]["cosine"] == pytest.approx(0.72)
+    assert out["img"]["cosine"] == pytest.approx(0.41)  # merged: text cosine kept
+    assert out["v"]["cosine"] is None                   # only SigLIP found it
+    assert all(h["score"] < 0.05 for h in out.values())  # fused ranks
+
+
 # ===========================================================================
 # GROUP 6 -- ColQwen mock embedder + page rendering
 # ===========================================================================

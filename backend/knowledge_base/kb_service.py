@@ -683,7 +683,9 @@ class KnowledgeBase:
         visual-similarity hits (images found by look; PDF pages found as
         images), so a query can surface a hit the text index alone would miss.
         Each hit carries a `score`, source references, and
-        `metadata.retrieval_sources`."""
+        `metadata.retrieval_sources`. Blended hits' `score` is a fused RANK
+        score; their bge-m3 cosine is in `cosine` (None for a hit only a
+        visual pack found). Without blending, `score` is the cosine."""
         siglip_on = self.siglip_store.available
         colqwen_on = self.colqwen_store.enabled
         if not (siglip_on or colqwen_on):
@@ -818,6 +820,7 @@ class QueryRequest(BaseModel):
 
 class QueryHit(BaseModel):
     score: float
+    cosine: Optional[float] = None  # blended hits only: the bge-m3 cosine (KI-032)
     doc_id: str
     source_file: Optional[str] = None
     chunk_index: int

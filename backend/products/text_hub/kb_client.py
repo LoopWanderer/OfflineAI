@@ -14,8 +14,10 @@ The contract is a single function:
 which:
 
 1. **Queries the shared KB** -- `kb_service.get_kb().query(query, k)`.
-2. **Applies a relevance threshold** -- a hit whose retrieval score is below
-   `config.TEXT_HUB_KB_MIN_SCORE` is dropped. When the KB is EMPTY, or nothing
+2. **Applies a relevance threshold** -- a hit whose bge-m3 cosine is below
+   `config.TEXT_HUB_KB_MIN_SCORE` is dropped (with a visual pack on, a hit only
+   that pack found is kept when its document has a hit over the floor; see
+   `_over_floor`). When the KB is EMPTY, or nothing
    clears the threshold, `ground()` returns an EMPTY grounding
    (`grounded=False`, no context, no sources) so the caller proceeds
    **model-only with zero user-visible difference** -- the automatic fallback
@@ -232,7 +234,7 @@ def ground(
         return _empty()
 
     considered = len(hits)
-    kept = [hit for hit in hits if float(hit.get("score", 0.0)) >= threshold]
+    kept = _over_floor(hits, threshold)
     if not kept:
         # Empty KB, or only weak/irrelevant matches -> model-only, no visible diff.
         log.info(
@@ -270,6 +272,40 @@ def ground(
         hits=kept,
         considered=considered,
     )
+
+
+def _text_cosine(hit: dict) -> Optional[float]:
+    """The hit's bge-m3 cosine. A blended hit (visual pack on) carries it in
+    `cosine` -- its `score` is a fused rank -- and None when only a visual pack
+    found it; a plain text-search hit's `score` IS the cosine (KI-032)."""
+    if "cosine" in hit:
+        return None if hit["cosine"] is None else float(hit["cosine"])
+    return float(hit.get("score", 0.0))
+
+
+def _over_floor(hits: Sequence[dict], threshold: float) -> List[dict]:
+    """The hits that clear the relevance floor, in their retrieval order.
+
+    A hit passes on its bge-m3 cosine. A hit that a visual pack surfaced
+    (SigLIP image/keyframe, ColQwen page) passes when ANOTHER hit from the
+    SAME document passed on cosine: a PDF's page image grounds alongside its
+    relevant text, a video's keyframe alongside its relevant transcript.
+    Visual scores never meet the floor directly (a different, uncalibrated
+    scale, and the visual channels return their top-k unconditionally), so
+    an unrelated document's images never ride along (KI-032)."""
+
+    def on_cosine(hit: dict) -> bool:
+        cosine = _text_cosine(hit)
+        return cosine is not None and cosine >= threshold
+
+    passed_docs = {hit.get("doc_id") for hit in hits if on_cosine(hit)}
+    kept = []
+    for hit in hits:
+        sources = (hit.get("metadata") or {}).get("retrieval_sources") or ()
+        visual = any(source != "text" for source in sources)
+        if on_cosine(hit) or (visual and hit.get("doc_id") in passed_docs):
+            kept.append(hit)
+    return kept
 
 
 # ---------------------------------------------------------------------------
