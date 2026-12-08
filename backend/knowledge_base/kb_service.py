@@ -273,10 +273,13 @@ _UNSAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 def _safe_stored_name(original: str) -> str:
     """A filesystem-safe basename: drop any directory components (both `/`
     and `\\`, since production is Windows), collapse unsafe characters, and
-    never yield an empty or dot-only name."""
-    base = Path(original.replace("\\", "/")).name
-    base = _UNSAFE_NAME_RE.sub("_", base).strip("._")
-    return base or "file"
+    never yield an empty or dot-only name. The stem and the extension are
+    sanitized separately, so a stem with no usable characters (`отчёт.pdf`)
+    becomes `file.pdf` instead of losing its extension (KI-031)."""
+    path = Path(original.replace("\\", "/"))
+    stem = _UNSAFE_NAME_RE.sub("_", path.stem).strip("._") or "file"
+    ext = _UNSAFE_NAME_RE.sub("_", path.suffix).strip("._")
+    return f"{stem}.{ext}" if ext else stem
 
 
 class KnowledgeBase:

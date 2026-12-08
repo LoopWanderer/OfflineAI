@@ -576,6 +576,27 @@ def test_lifecycle_wipe_clears_progress(kb_store):
 # ===========================================================================
 
 
+@pytest.mark.parametrize("name,ctype,ext", [
+    ("отчёт.pdf", "application/pdf", ".pdf"),
+    ("日本語.txt", "text/plain", ".txt"),
+])
+def test_non_latin_filename_keeps_its_extension_and_ingests(tmp_path, name, ctype, ext):
+    """KI-031: a name written entirely in a non-Latin script used to lose its
+    extension when sanitized (`отчёт.pdf` -> `pdf`), so the upload was accepted
+    and then ingest always failed."""
+    kb = make_kb(tmp_path)
+    text = "Paris is the capital of France and sits on the Seine."
+    data = make_pdf([text]) if ext == ".pdf" else text.encode("utf-8")
+    rec = kb.add(filename=name, content_type=ctype, data=data)
+    assert rec.status == "complete", kb.status(rec.doc_id)
+    assert rec.num_chunks >= 1
+    assert rec.filename.endswith(ext) and len(rec.filename) > len(ext)
+    assert rec.original_filename == name
+    assert (kb.store_dir / rec.stored_path).is_file()
+    hits = kb.query("capital of France", k=1)
+    assert hits and hits[0]["doc_id"] == rec.doc_id
+
+
 def test_corrupt_pdf_marks_error(tmp_path):
     kb = make_kb(tmp_path)
     rec = kb.add(filename="broken.pdf", content_type="application/pdf",
