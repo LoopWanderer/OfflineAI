@@ -350,6 +350,92 @@ def test_kb_sanitizes_stored_filename(tmp_path):
     assert kb.originals_dir.resolve() in stored.resolve().parents
 
 
+class _BlockingIngestor:
+    """Reads the original, then blocks until released, then (like the video
+    ingestor's keyframes or ColQwen's pages) writes a sidecar folder next to
+    the original before returning its chunk."""
+
+    name = "blocking"
+    extensions = (".blk",)
+
+    def __init__(self) -> None:
+        import threading
+
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def supports(self, *, filename, content_type):
+        return Path(filename).suffix.lower() == ".blk"
+
+    def ingest(self, *, doc_id, path, filename):
+        text = path.read_text(encoding="utf-8")
+        self.started.set()
+        assert self.release.wait(10), "test never released the ingest"
+        sidecar = path.parent / "keyframes"
+        sidecar.mkdir(parents=True, exist_ok=True)
+        (sidecar / "frame_0000.jpg").write_bytes(b"jpeg")
+        return kb_service.IngestResult(chunks=[Chunk(text=text)], media_type="text")
+
+
+@pytest.mark.parametrize("action", ["delete", "clear"])
+def test_delete_or_clear_during_ingest_discards_its_results(tmp_path, action):
+    """KI-030: a document deleted (or the KB cleared) while it is ingesting
+    must not come back: the late ingest adds no chunks, recreates no folders
+    and leaves no manifest entry or progress record behind."""
+    import threading
+
+    blocking = _BlockingIngestor()
+    original = list(kb_service.INGESTORS)
+    try:
+        kb_service.register_ingestor(blocking)
+        kb = make_kb(tmp_path)
+        rec = kb.stage_upload(filename="secret.blk", content_type="text/plain",
+                              data=b"The vault code is 4711.")
+        worker = threading.Thread(target=kb.run_ingest, args=(rec.doc_id,))
+        worker.start()
+        assert blocking.started.wait(10), "ingest never started"
+        if action == "delete":
+            assert kb.delete(rec.doc_id) is True
+        else:
+            assert kb.clear() == 1
+        blocking.release.set()
+        worker.join(10)
+        assert not worker.is_alive()
+
+        assert kb.list_docs() == []
+        assert kb.retriever.chunk_count(rec.doc_id) == 0
+        assert all(h["doc_id"] != rec.doc_id for h in kb.query("vault code", k=5))
+        assert not (kb.originals_dir / rec.doc_id).exists()
+        assert kb.status(rec.doc_id) is None
+        # ... and the persisted index agrees.
+        reloaded = Retriever(index_dir=kb.index_dir, embedder=MockEmbedder())
+        assert reloaded.chunk_count(rec.doc_id) == 0
+    finally:
+        blocking.release.set()
+        kb_service.INGESTORS[:] = original
+
+
+def test_delete_while_visual_packs_index_discards_the_ingest(tmp_path, monkeypatch):
+    """KI-030: a delete that lands after the text chunks were indexed but
+    while a visual pack runs (ColQwen writes page images next to the
+    original) must not leave the pack's folder or a 'complete' doc behind."""
+    kb = make_kb(tmp_path)
+
+    def delete_then_write_pages(doc_id, record, result, progress):
+        assert kb.delete(doc_id) is True
+        pages = kb.originals_dir / doc_id / "pages"
+        pages.mkdir(parents=True, exist_ok=True)
+        (pages / "page_0001.jpg").write_bytes(b"jpeg")
+
+    monkeypatch.setattr(kb, "_index_visual_packs", delete_then_write_pages)
+    rec = kb.stage_upload(filename="fr.txt", content_type="text/plain",
+                          data=FRANCE.encode("utf-8"))
+    assert kb.run_ingest(rec.doc_id) is None
+    assert kb.list_docs() == []
+    assert kb.retriever.chunk_count(rec.doc_id) == 0
+    assert not (kb.originals_dir / rec.doc_id).exists()
+
+
 # ===========================================================================
 # Path-traversal guard + file server
 # ===========================================================================

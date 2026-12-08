@@ -872,7 +872,9 @@ class VideoIngestor:
         prog.update(doc_id, stage="extracting keyframes", progress=0.15)
         keyframes = extract_keyframes(path)
         frames_dir = path.parent / "keyframes"
-        frames_dir.mkdir(parents=True, exist_ok=True)
+        # No parents=True: if the doc was deleted (or the KB cleared) while
+        # this ran, fail here rather than recreate its folder (KI-030).
+        frames_dir.mkdir(exist_ok=True)
         originals_name = config.KB_ORIGINALS_DIR.name
         chunks: List[Chunk] = []
         n = len(keyframes) or 1

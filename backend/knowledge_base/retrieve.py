@@ -554,13 +554,38 @@ class Retriever:
         so `query()` hits point back at a servable file. Returns the list
         of assigned faiss ids (empty if there was nothing to add).
         """
+        objs, vectors = self.embed_chunks(chunks, media_type=media_type)
+        return self.add_embedded(
+            doc_id, objs, vectors, source_file=source_file, added_at=added_at,
+        )
+
+    def embed_chunks(
+        self, chunks: Sequence[ChunkInput], *, media_type: str = "text",
+    ) -> Tuple[List[Chunk], Optional["np.ndarray"]]:
+        """The slow half of `add_chunks`: normalize and embed, touching no
+        index state (so a caller can embed without holding its own lock and
+        then decide, under that lock, whether to `add_embedded`; KI-030)."""
         if not chunks:
+            return [], None
+        objs = [_as_chunk(c, media_type) for c in chunks]
+        vectors = self.embedder.embed([c.text for c in objs])
+        return objs, np.ascontiguousarray(vectors, dtype="float32")
+
+    def add_embedded(
+        self,
+        doc_id: str,
+        objs: Sequence[Chunk],
+        vectors: Optional["np.ndarray"],
+        *,
+        source_file: Optional[str] = None,
+        added_at: Optional[str] = None,
+    ) -> List[int]:
+        """The fast half of `add_chunks`: index chunks already embedded by
+        `embed_chunks`. Returns the assigned faiss ids."""
+        if not objs:
             log.info("add_chunks('%s'): no chunks to index", doc_id)
             return []
         stamped = added_at or _now_iso()
-        objs = [_as_chunk(c, media_type) for c in chunks]
-        vectors = self.embedder.embed([c.text for c in objs])
-        vectors = np.ascontiguousarray(vectors, dtype="float32")
         with self._lock:
             ids = list(range(self._next_id, self._next_id + len(objs)))
             self._next_id += len(objs)

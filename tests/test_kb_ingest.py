@@ -476,6 +476,43 @@ def test_resolve_media_passes_through_text_hits(tmp_path):
 # ===========================================================================
 
 
+@pytest.mark.parametrize("action", ["delete", "clear"])
+def test_video_deleted_mid_ingest_recreates_no_keyframe_folder(tmp_path, monkeypatch, action):
+    """KI-030: the video ingestor used mkdir(parents=True) for its keyframes,
+    so a delete/clear during keyframe extraction recreated
+    originals/<doc_id>/keyframes and the late chunks were indexed anyway."""
+    import threading
+
+    started, release = threading.Event(), threading.Event()
+    real_extract = ingest.extract_keyframes
+
+    def gated_extract(path, *args, **kwargs):
+        frames = real_extract(path, *args, **kwargs)
+        started.set()
+        assert release.wait(10), "test never released the ingest"
+        return frames
+
+    monkeypatch.setattr(ingest, "extract_keyframes", gated_extract)
+    kb = make_kb(tmp_path)
+    rec = kb.stage_upload(filename="clip.mp4", content_type="video/mp4",
+                          data=make_fake_mp4())
+    worker = threading.Thread(target=kb.run_ingest, args=(rec.doc_id,))
+    worker.start()
+    try:
+        assert started.wait(10), "keyframe extraction never started"
+        if action == "delete":
+            assert kb.delete(rec.doc_id) is True
+        else:
+            assert kb.clear() == 1
+    finally:
+        release.set()
+    worker.join(20)
+    assert not worker.is_alive()
+    assert not (kb.originals_dir / rec.doc_id).exists()
+    assert kb.retriever.chunk_count(rec.doc_id) == 0
+    assert kb.list_docs() == []
+
+
 def test_video_ingest_acquires_vlm_and_whisper_via_manager(tmp_path):
     kb = make_kb(tmp_path)
     manager = model_manager.get_manager()

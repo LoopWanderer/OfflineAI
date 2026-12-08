@@ -448,16 +448,33 @@ class KnowledgeBase:
                 doc_id=doc_id, path=path, filename=record.original_filename
             )
             progress.update(doc_id, stage="indexing", progress=0.95)
-            ids = self.retriever.add_chunks(
-                doc_id, result.chunks,
-                source_file=record.stored_path, media_type=result.media_type,
+            # Embed outside the lock (slow), then index under it only if the
+            # doc still exists: delete()/clear() hold the same lock, so a doc
+            # removed mid-ingest can never get its chunks back (KI-030).
+            objs, vectors = self.retriever.embed_chunks(
+                result.chunks, media_type=result.media_type,
             )
+            with self._lock:
+                if not self._is_current_locked(doc_id, record):
+                    return self._discard_ingest_locked(doc_id)
+                ids = self.retriever.add_embedded(
+                    doc_id, objs, vectors, source_file=record.stored_path,
+                )
             # Optional visual packs (Task 0.13): SigLIP-2 visual embeddings for
             # images/keyframes, ColQwen2.5 page-as-image indexing for PDFs.
             # Both no-op when their flag is off; a failure never fails the base
-            # ingest, which is already indexed above.
-            self._index_visual_packs(doc_id, record, result, progress)
+            # ingest, which is already indexed above. Skipped if the doc was
+            # deleted meanwhile (ColQwen would unload the VLM for nothing).
+            if self.get_doc(doc_id) is record:
+                self._index_visual_packs(doc_id, record, result, progress)
             with self._lock:
+                if not self._is_current_locked(doc_id, record):
+                    # Removed while the visual packs ran: delete()/clear() took
+                    # the text chunks; drop whatever a pack added after them.
+                    self.retriever.remove_doc(doc_id)
+                    self.siglip_store.remove_doc(doc_id)
+                    self.colqwen_store.remove_doc(doc_id)
+                    return self._discard_ingest_locked(doc_id)
                 record.num_chunks = len(ids)
                 record.media_type = result.media_type
                 record.status = "complete"
@@ -466,13 +483,37 @@ class KnowledgeBase:
             log.info("KB ingest: doc %s complete (%d chunk(s), %s)",
                      doc_id, len(ids), result.media_type)
         except Exception as exc:  # noqa: BLE001 - detached worker; never propagate
-            log.exception("KB ingest failed for doc %s", doc_id)
             with self._lock:
-                if doc_id in self._docs:
-                    self._docs[doc_id].status = "error"
+                current = self._is_current_locked(doc_id, record)
+                if current:
+                    record.status = "error"
                     self._persist_docs_locked()
+                else:
+                    # Expected: the original vanished under a running ingestor.
+                    return self._discard_ingest_locked(doc_id)
+            log.exception("KB ingest failed for doc %s", doc_id)
             progress.fail(doc_id, str(exc))
         return self.get_doc(doc_id)  # type: ignore[return-value]
+
+    def _is_current_locked(self, doc_id: str, record: DocRecord) -> bool:
+        """Is `record` still the live manifest entry for `doc_id`? False once
+        delete()/clear() removed it. Call with `self._lock` held."""
+        return self._docs.get(doc_id) is record
+
+    def _discard_ingest_locked(self, doc_id: str) -> None:
+        """The doc was deleted (or the KB cleared) while it was ingesting:
+        keep nothing. Removes any folder an ingestor wrote after the delete
+        (keyframes, ColQwen pages). Call with `self._lock` held; returns None,
+        run_ingest's result for a document that no longer exists."""
+        try:
+            doc_dir = file_server.safe_resolve(self.originals_dir, doc_id)
+            if doc_dir.is_dir():
+                shutil.rmtree(doc_dir, ignore_errors=True)
+        except file_server.PathTraversalError:  # pragma: no cover - doc_id is ours
+            pass
+        log.info("KB ingest: doc %s was deleted during ingestion -- results "
+                 "discarded", doc_id)
+        return None
 
     # -- optional visual packs (Task 0.13, §8.3) -----------------------------
 
