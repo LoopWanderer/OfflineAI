@@ -16,6 +16,9 @@
 #   NODES          space-separated subset of node folder names to install
 #                  (default: all in NODE_REPOS below)
 #   UPDATE=1       git pull existing clones
+#
+# Local fixes for upstream packs live in scripts/patches/<node>-*.patch and are
+# applied after cloning (skipped when already applied).
 
 set -euo pipefail
 
@@ -46,6 +49,8 @@ clone_or_update() {  # <dir> <url> [ref]
     if [[ ! -d "$dir/.git" ]]; then
         git clone --depth 1 "$url" "$dir"
     elif [[ "${UPDATE:-0}" == 1 ]]; then
+        # drop our local patches first so the pull can fast-forward; re-applied below
+        compgen -G "$REPO_ROOT/scripts/patches/$(basename "$dir")-*.patch" >/dev/null && git -C "$dir" checkout -- .
         git -C "$dir" pull --ff-only
     fi
     if [[ -n "$ref" ]]; then
@@ -85,6 +90,15 @@ for node in $NODES; do
     url="${NODE_REPOS[$node]:-}"
     [[ -n "$url" ]] || { echo "[setup_comfyui] unknown node '$node'" >&2; exit 1; }
     clone_or_update "$COMFY/custom_nodes/$node" "$url"
+    for patch in "$REPO_ROOT"/scripts/patches/"$node"-*.patch; do
+        [[ -f "$patch" ]] || continue
+        if git -C "$COMFY/custom_nodes/$node" apply --reverse --check "$patch" 2>/dev/null; then
+            echo "[setup_comfyui] $node: $(basename "$patch") already applied"
+        else
+            git -C "$COMFY/custom_nodes/$node" apply "$patch"
+            echo "[setup_comfyui] $node: applied $(basename "$patch")"
+        fi
+    done
     if [[ -f "$COMFY/custom_nodes/$node/requirements.txt" ]]; then
         "${PIP[@]}" -r "$COMFY/custom_nodes/$node/requirements.txt" \
             || echo "[setup_comfyui] WARNING: requirements for $node failed -- see docs/KNOWN_ISSUES.md"

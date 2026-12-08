@@ -1,0 +1,17 @@
+diff --git a/xflux/src/flux/modules/layers.py b/xflux/src/flux/modules/layers.py
+index 8aadac0..11bba53 100644
+--- a/xflux/src/flux/modules/layers.py
++++ b/xflux/src/flux/modules/layers.py
+@@ -293,7 +293,11 @@ class DoubleStreamBlock(nn.Module):
+     def get_processor(self):
+         return self.processor
+ 
+-    def forward(self, img: Tensor, txt: Tensor, vec: Tensor, pe: Tensor) -> tuple[Tensor, Tensor]:
++    def forward(self, img: Tensor, txt: Tensor, vec: Tensor, pe: Tensor, attn_mask=None, **kwargs) -> tuple[Tensor, Tensor]:
++      # Current ComfyUI (checked on 0.47) calls double blocks with attn_mask / transformer_options /
++      # modulation_dims_*. FLUX.1-dev never sets a mask; refuse one rather than drop it.
++      if attn_mask is not None:
++          raise NotImplementedError("x-flux IP-Adapter/LoRA blocks do not support attention masks")
+       return self.processor(self, img, txt, vec, pe)
+ 
+ class SingleStreamBlock(nn.Module):

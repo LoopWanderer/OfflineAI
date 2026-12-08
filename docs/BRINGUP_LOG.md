@@ -67,7 +67,7 @@ from their progress callbacks (`_touch_*_idle()`).
   | KB audio ingest (faster-whisper large-v3, GPU) | accurate timestamped transcript; 3.8 GB VRAM |
   | Ctrl+C shutdown | llama-server stopped, VRAM back to 2 MiB |
 
-- Committed and pushed as **`0fd9f01`** on branch `linux-support`.
+- Committed and pushed as **`93b3e6e`** (branch `linux-support`, since merged into `main`; IDs are after the 2026-12-08 authorship rewrite).
 
 ## 2026-12-07 — Stage 2: Image Studio on real ComfyUI (in progress)
 
@@ -132,7 +132,7 @@ from their progress callbacks (`_touch_*_idle()`).
   After the fixes, every remaining error is a missing model file except `CatVTONAutoMasker`
   (KI-049). The missing files are the gated `ae.safetensors` and Fill, Fill Q5_K_S, the Wan files,
   and the style/CatVTON LoRAs.
-- **Code fixes committed and pushed as `0bb3081`.** Tests: 1,633 passed, plus 3 new checker
+- **Code fixes committed and pushed as `9a756c1`.** Tests: 1,633 passed, plus 3 new checker
   tests. The two video test files, which hold the 6 known KI-020 failures, were deselected.
 - **Base-independent Edit tools on real models.** All ran in one process after a single ComfyUI
   start (535 s cold). Synthetic 512×512 input:
@@ -163,3 +163,40 @@ from their progress callbacks (`_touch_*_idle()`).
   GitHub token embedded in it; the new URL has none. Push with a credential helper or `gh auth login`.
 - Before the move, the full history was scanned for GitHub, Hugging Face, OpenAI and AWS token
   patterns and private keys: none found.
+
+## 2026-12-08 — Stage 2: first real FLUX runs (Generate + Edit)
+
+The owner logged in to Hugging Face (`hf_home/token`) and accepted the FLUX.1-dev, FLUX.1-Fill-dev
+and `boricuapab/flux1-fill-dev-fp8` licenses. The last one is a third-party repo with its own gate;
+the install guide now lists it. `ae.safetensors` and `flux1-fill-dev-fp8.safetensors` downloaded.
+
+All runs: `OFFLINE_AI_COMPONENT_MODES=comfy=real`, ComfyUI's venv on local disk
+(`/tmp/oa-local`, ~100 s start), input = the t2i fox render (1024²). VRAM is `nvidia-smi` sampled
+every 3 s; RAM is the cgroup's `total_rss` (all processes).
+
+| Run | Result | Real peak VRAM | Peak RAM |
+|---|---|---|---|
+| t2i, fp8 | ✅ photographic 1024² image. Job 257 s: 56 s sampling (25 steps × 2.4 s) + model load from `/workspace` + ~50 s first-step init | 12.1 GB | 5.9 GB |
+| i2i, fp8, denoise 0.6 | ✅ composition kept, visible changes | 12.2 GB | ≤ 14.0 GB |
+| reference (IP-Adapter + depth CN), 1024² | ❌ → ✅ after two fixes (below). Subject and pose carried over; washed-out, grainy look (KI-089) | 15.4 GB | 19.1 GB |
+| reference + canny | ⚠️ test harness gave up at 600 s (KI-090); `pose` not run | — | — |
+| oom-fallback (reference + depth, 1536²) | ✅ image, but fp8 did **not** OOM, so the Q5_K_S fallback never fired (KI-091) | 15.7 GB | 19.1 GB |
+| inpaint, Fill fp8 | ✅ prompted balloon inside the mask, rest unchanged | ≤ 13.2 GB | ≤ 17.3 GB |
+| outpaint right | ✅ 1024→1424 px, coherent; faint seam near the new edge | ≤ 13.2 GB | |
+| replacebg (BiRefNet + Fill) | ✅ subject kept, sunset-beach background | ≤ 13.2 GB | |
+| removebg / upscale 2×, 4× / facerestore | ✅ again, each with the Fill base unloaded first | ≤ 1 GB own model | |
+
+The edit matrix (7 jobs, one ComfyUI start) took 901 s.
+
+**Fixes found by running for real**
+- **KI-087:** `comfyui_controlnet_aux` fetches its preprocessor checkpoints from Hugging Face on
+  first use, and the app runs ComfyUI with `HF_HUB_OFFLINE=1`, so every ControlNet recipe failed.
+  `download_comfy_models.py --group preproc` now pre-fetches the eight files into
+  `custom_nodes/comfyui_controlnet_aux/ckpts/`.
+- **KI-088:** x-flux-comfyui's IP-Adapter replaces FLUX's double blocks with a class that rejects the
+  `attn_mask` argument ComfyUI 0.47 passes. Fixed with a small local patch
+  (`scripts/patches/x-flux-comfyui-attn-mask.patch`) that `setup_comfyui_linux.sh` now applies to
+  any pack with a matching patch file.
+
+**Not yet run:** canny/pose reference, the forced Q5_K_S fallback, outpaint in other directions,
+and everything after `replacebg` in the Task 8.3 order (`PROJECT_STATUS.md` §6).

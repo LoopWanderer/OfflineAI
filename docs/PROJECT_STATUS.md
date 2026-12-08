@@ -1,6 +1,6 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-08 · **Branch:** `linux-support` (based on `main` after Phase 7) ·
+**Last updated:** 2026-12-08 · **Branch:** `main` (the Linux work from `linux-support` is merged) ·
 **Repo:** <https://github.com/LoopWanderer/OfflineAI> (**public**: never commit tokens; `hf_home/`,
 where the Hugging Face login token lives, is gitignored)
 
@@ -38,8 +38,8 @@ real hardware:
 | Stage | What | Status |
 |---|---|---|
 | 0 | Whole UI in mock mode on Linux | ✅ done (2026-12-07) |
-| 1 | Text Hub + Knowledge Base real (llama.cpp VLM, bge-m3, faster-whisper) | ✅ done, commit `0fd9f01` |
-| 2 | Image Studio on real ComfyUI + FLUX | 🟡 in progress. Done: ComfyUI and nodes installed, all non-gated model files present, driver round-trip passes, all recipes statically checked and fixed (`0bb3081`), the base-independent tools (remove background, upscale 2×/4×, face restore) run for real. **Blocked:** every Flux recipe needs the gated FLUX VAE (and Fill), which needs the owner's HF login |
+| 1 | Text Hub + Knowledge Base real (llama.cpp VLM, bge-m3, faster-whisper) | ✅ done, commit `93b3e6e` |
+| 2 | Image Studio on real ComfyUI + FLUX | 🟡 in progress. **Real on FLUX** (2026-12-08): t2i, i2i, reference + depth ControlNet, inpaint, outpaint, replace background, plus remove background / upscale / face restore. Peak VRAM 12–15.7 GB, peak RAM 19 GB. Open: reference quality (KI-089), canny/pose, the forced Q5_K_S fallback (KI-091), and the rest of the Task 8.3 list (§6) |
 | 3 | Audio Studio (XTTS, RVC, ACE-Step) | not started |
 | 4 | Video Studio (Wan2.2 TI2V-5B) | not started |
 | 5 | Atelier, Image-to-3D, rPPG, remaining engines | not started |
@@ -55,9 +55,9 @@ Switch engines with `OFFLINE_AI_COMPONENT_MODES=name=real,...` or set everything
 | `vlm` | llama.cpp `llama-server` + Qwen2.5-VL-7B Q4_K_M + mmproj | ✅ verified | chat, vision, KB grounding (`BRINGUP_LOG.md` Stage 1) |
 | `embeddings` | bge-m3 (CPU) | ✅ verified | KB ingest + retrieval |
 | `whisper` | faster-whisper large-v3 (GPU) | ✅ verified | KB audio ingest |
-| `comfy` | ComfyUI 0.47.0 + 10 node packs | 🟡 engine verified (start/run/stop). Remove background / upscale / face restore verified for real. All 46 recipes statically valid against the real nodes except missing model files and KI-049. Flux recipes not yet run (need `ae.safetensors`) | `scripts/test_comfy_driver.py`, `scripts/check_workflows.py` |
+| `comfy` | ComfyUI 0.47.0 + 10 node packs (x-flux patched, KI-088) | 🟡 Generate (t2i/i2i/reference+depth) and Edit (inpaint/outpaint/replacebg/removebg/upscale/facerestore) verified for real. Sketch, style, try-on, face swap, child face, staging, multiview not yet run | `scripts/test_generate.py`, `test_edit.py`, `check_workflows.py`; results in `BRINGUP_LOG.md` |
 | `tryon_mask` | ComfyUI recipe `tryon_mask.json` | ❌ needs a CatVTON node pack (KI-049) | — |
-| `structure` | ComfyUI controlnet_aux preprocessors | not yet run | — |
+| `structure` | ComfyUI controlnet_aux preprocessors | checkpoints pre-fetched (KI-087); Depth-Anything-V2 ran inside reference mode; the staging structure job not yet run | — |
 | `fluxgym` | FluxGym LoRA trainer | not installed | `docs/FLUXGYM_SETUP.md` |
 | `tts`, `rvc`, `music` | XTTS-v2, RVC, ACE-Step | not installed | `docs/RVC_SETUP.md` |
 | `triposr`, `rppg` | TripoSR, MediaPipe | not installed | — |
@@ -126,26 +126,31 @@ Expected: everything passes except the 6 KI-020 failures (animated WebP frame co
 | `scripts/download_comfy_models.py --list` | every ComfyUI model file: status, and download by `--group` / `--only` |
 | `scripts/check_workflows.py` | validate all recipes against the running ComfyUI (no execution) |
 | `scripts/localize_comfyui_venv.sh` | copy ComfyUI's venv to local disk for fast starts |
+| `scripts/patches/` | local fixes for upstream node packs, applied by `setup_comfyui_linux.sh` |
 | `scripts/test_comfy_driver.py`, `test_generate.py`, `test_edit.py`, ... | per-feature smoke matrices (set `OFFLINE_AI_COMPONENT_MODES=comfy=real`) |
 
 ## 6. Next tasks, in order
 
-1. **Get the gated FLUX files.** The owner accepts the licenses on
-   `huggingface.co/black-forest-labs/FLUX.1-dev` and `.../FLUX.1-Fill-dev`, then runs
-   `HF_HOME=/workspace/OfflineAI/hf_home env/bin/hf auth login`. After that:
-   `env/bin/python scripts/download_comfy_models.py --only ae --group fill`.
-2. **Re-check, then run the recipes.** Start ComfyUI and run `env/bin/python scripts/check_workflows.py`.
-   Every error should now be a missing model file. Then reconcile the Flux recipes in Task 8.3 order: `generate_t2i` (fp8 and Q5_K_S) →
-   `generate_i2i` → `generate_ref` (KI-044 rewiring fixed, not yet run) → `inpaint` / `outpaint` → `replacebg` →
-   `sketch` / `style_cn` (checks KI-070) → `tryon` (KI-049) → `subject_infer` → `faceswap` /
-   `childface` (KI-071) → staging → place-furniture → multiview.
-   - Scripts: `scripts/test_generate.py`, `test_edit.py`, `test_sketch_style.py`, `test_tryon.py`,
-     `test_subject_infer.py`, `demo_*.py`.
+1. **Finish the Generate checks.** Re-run `scripts/test_generate.py reference --control canny` and
+   `--control pose` (raise the 600 s harness timeout first, KI-090). Force a real OOM to exercise the
+   fp8 → Q5_K_S fallback (KI-091, DV-079). Tune the IP-Adapter strength (KI-089).
+2. **Continue the Task 8.3 order:** `sketch` / `style_cn` (checks KI-070, MistoLine through core
+   `ControlNetLoader`) → `tryon` (KI-049, needs a CatVTON pack) → `subject_infer` → `faceswap` /
+   `childface` (KI-071, PuLID's EVA-CLIP/AntelopeV2 not fetched yet) → staging → place-furniture
+   (needs the Fill Q5_K_S GGUF) → multiview.
+   - Scripts: `scripts/test_sketch_style.py`, `test_tryon.py`, `test_subject_infer.py`, `demo_*.py`.
+   - Run `env/bin/python scripts/check_workflows.py` against a live ComfyUI first: every remaining
+     error should be a missing model file.
    - Record peak VRAM and RAM for each, and flip each ledger row (see §7).
 3. Work through the high-severity real-only issues in `docs/KNOWN_ISSUES.md` as they come up,
    especially KI-040 (video outputs never collected), KI-041 (shared WebSocket clientId) and
-   KI-003 (ComfyUI input/output folders never wiped).
+   KI-003 (ComfyUI input/output folders never wiped; confirmed on Linux).
 4. Stages 3–5 (audio, video, the rest): install each engine, flip it to real, run its smoke script.
+
+**Practical notes for the next run:** start each session with `scripts/localize_comfyui_venv.sh`
+(after a pod restart) and `export OFFLINE_AI_COMFY_PYTHON_EXE=/tmp/oa-local/venv/bin/python`. The
+first job on each new model combination still loads it from `/workspace` (~4 min for fp8 FLUX).
+Only one ComfyUI can run at a time (port 8188), so run the smoke scripts one after another.
 
 ## 7. Where everything is documented
 
@@ -167,5 +172,6 @@ Expected: everything passes except the 6 KI-020 failures (animated WebP frame co
 ## 8. Licensing reminder
 
 FLUX.1-dev and everything built on it (fp8/GGUF conversions, Fill, the ControlNets, the
-IP-Adapter) is under the **FLUX.1-dev Non-Commercial license**. InSwapper is research-only. Fine for
+IP-Adapter) is under the **FLUX.1-dev Non-Commercial license**. InSwapper/`buffalo_l` are research-only;
+Depth-Anything-V2-Large, the OpenPose weights and `parsing_parsenet.pth` are non-commercial too. Fine for
 a personal install; not for a commercial product. Details: `docs/MODEL_SOURCES.md`.

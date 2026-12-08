@@ -47,7 +47,7 @@ MODELS_DIR = Path(
 @dataclass(frozen=True)
 class ComfyModel:
     key: str
-    group: str          # core | fill | control | reference | tools | faces | tryon | video
+    group: str          # core | fill | control | reference | tools | faces | preproc | tryon | video
     folder: str         # ComfyUI models/ sub-folder
     name: str           # filename the recipes reference
     repo: str           # Hugging Face repo id
@@ -63,6 +63,9 @@ class ComfyModel:
     def dest(self) -> Path:
         return MODELS_DIR / self.folder / self.name
 
+
+# comfyui_controlnet_aux's default checkpoint folder, relative to MODELS_DIR.
+_AUX_CKPTS = "../custom_nodes/comfyui_controlnet_aux/ckpts"
 
 MANIFEST: tuple[ComfyModel, ...] = (
     # --- core: plain Flux generation (fp8) + the control-heavy base (Q5_K_S) ---
@@ -134,6 +137,26 @@ MANIFEST: tuple[ComfyModel, ...] = (
                url="https://huggingface.co/datasets/Gourieff/ReActor/resolve/main/models/buffalo_l.zip"),
     ComfyModel("pulid_flux", "faces", "pulid", "pulid_flux_v0.9.1.safetensors",
                "guozinan/PuLID", "pulid_flux_v0.9.1.safetensors", 1.1, "Apache-2.0"),
+    # --- preproc: comfyui_controlnet_aux checkpoints for the AIO_Preprocessor
+    # names the recipes use. The pack downloads them on first use into
+    # custom_nodes/comfyui_controlnet_aux/ckpts/<repo>/<file>, which fails
+    # offline (HF_HUB_OFFLINE=1; seen on the real reference-guided run).
+    # Canny and Scribble need no model.
+    *(ComfyModel(key, "preproc", _AUX_CKPTS + "/" + repo, name, repo, name, gb, lic)
+      for key, repo, name, gb, lic in (
+          ("aux_depth_v2_l", "depth-anything/Depth-Anything-V2-Large",
+           "depth_anything_v2_vitl.pth", 1.34, "CC-BY-NC-4.0"),
+          ("aux_hed", "lllyasviel/Annotators", "ControlNetHED.pth", 0.029, "Apache-2.0 (HED)"),
+          ("aux_mlsd", "lllyasviel/Annotators", "mlsd_large_512_fp32.pth", 0.0063, "Apache-2.0 (M-LSD)"),
+          ("aux_lineart", "lllyasviel/Annotators", "sk_model.pth", 0.017, "MIT (informative-drawings)"),
+          ("aux_lineart_coarse", "lllyasviel/Annotators", "sk_model2.pth", 0.017, "MIT (informative-drawings)"),
+          ("aux_openpose_body", "lllyasviel/Annotators", "body_pose_model.pth", 0.21,
+           "non-commercial (CMU OpenPose)"),
+          ("aux_openpose_hand", "lllyasviel/Annotators", "hand_pose_model.pth", 0.15,
+           "non-commercial (CMU OpenPose)"),
+          ("aux_openpose_face", "lllyasviel/Annotators", "facenet.pth", 0.15,
+           "non-commercial (CMU OpenPose)"),
+      )),
 )
 
 GROUPS = sorted({m.group for m in MANIFEST})

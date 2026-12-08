@@ -21,6 +21,11 @@ All of these folders are gitignored. `--list` / `--check-only` print on-disk sta
   `HF_HOME=$PWD/hf_home env/bin/hf auth login` (Windows: `set HF_HOME=%CD%\hf_home` then
   `env\Scripts\hf auth login`).
 - **InSwapper (`inswapper_128.onnx`)** and the InsightFace **`buffalo_l`** pack are released by InsightFace for non-commercial research only.
+- **Also non-commercial:** Depth-Anything-V2-Large (CC-BY-NC-4.0; the Small model is Apache-2.0),
+  the CMU OpenPose weights (`body_pose_model.pth`, `hand_pose_model.pth`, `facenet.pth`) and
+  CodeFormer's `parsing_parsenet.pth` (S-Lab License 1.0).
+- The fp8 Fill file comes from the third-party repo `boricuapab/flux1-fill-dev-fp8`, which has its
+  own license gate: accept it as well as the two Black Forest Labs pages.
 - Qwen2.5-VL-7B: Apache-2.0. bge-m3, faster-whisper, BiRefNet, Real-ESRGAN, GFPGAN, PuLID, T5,
   CLIP: permissive (MIT / Apache-2.0 / BSD).
 
@@ -52,10 +57,15 @@ The previously listed repo `bartowski/Qwen2.5-VL-7B-Instruct-GGUF` doesn't exist
 | tools | `facerestore_models/GFPGANv1.4.pth` | `gmk123/GFPGAN` | 0.35 GB | no |
 | tools | `RealESRGAN_x2plus.pth` → `upscale_models/` | official GitHub release `xinntao/Real-ESRGAN` v0.2.1 | 0.07 GB | no |
 | tools | `facedetection/detection_Resnet50_Final.pth` (ReActor face-restore detector) | official GitHub release `xinntao/facexlib` v0.1.0 | 0.11 GB | no |
+| tools | `facedetection/parsing_parsenet.pth` (ReActor face-restore parsing net) | official GitHub release `sczhou/CodeFormer` v0.1.0 | 0.09 GB | no |
 | tools | `BiRefNet/BiRefNet.safetensors` (capital `BiRefNet/`: the node pack's folder; case matters on Linux) | `ZhengPeng7/BiRefNet` (`model.safetensors`) | 0.44 GB | no |
 | faces | `insightface/inswapper_128.onnx` | `ezioruan/inswapper_128.onnx` | 0.55 GB | no |
 | faces | `insightface/models/buffalo_l/` (ReActor face detection; unzipped) | HF dataset `Gourieff/ReActor` (`models/buffalo_l.zip`) | 0.34 GB | no |
 | faces | `pulid/pulid_flux_v0.9.1.safetensors` | `guozinan/PuLID` | 1.14 GB | no |
+| preproc | `depth_anything_v2_vitl.pth` → `custom_nodes/comfyui_controlnet_aux/ckpts/depth-anything/Depth-Anything-V2-Large/` (Depth-Anything-V2 preprocessor) | `depth-anything/Depth-Anything-V2-Large` | 1.34 GB | no |
+| preproc | `ControlNetHED.pth`, `mlsd_large_512_fp32.pth`, `sk_model.pth`, `sk_model2.pth`, `body_pose_model.pth`, `hand_pose_model.pth`, `facenet.pth` → `custom_nodes/comfyui_controlnet_aux/ckpts/lllyasviel/Annotators/` (HED, M-LSD, LineArt, OpenPose preprocessors) | `lllyasviel/Annotators` | 0.58 GB total | no |
+
+The `preproc` files land in the controlnet_aux pack's own `ckpts/` folder, which is where it looks before trying to download (KI-087). Canny and Scribble need no model.
 
 Entries with a direct URL (GitHub releases, the ReActor zip) are fetched with `urllib` instead of the HF hub; the zip is extracted in place.
 

@@ -42,6 +42,12 @@ Differences from the blind list below:
 - **Added:** `ComfyUI-KJNodes` and `ComfyUI-VideoHelperSuite`. The recipes use their nodes, but the
   original list didn't name them.
 - **Missing:** a CatVTON pack for `CatVTONAutoMasker` (KI-049).
+- **Patched:** `x-flux-comfyui` needs `scripts/patches/x-flux-comfyui-attn-mask.patch` to run on
+  ComfyUI 0.47 (KI-088). `setup_comfyui_linux.sh` applies it. On Windows, apply it by hand from the
+  pack's folder: `git apply ..\..\..\..\..\scripts\patches\x-flux-comfyui-attn-mask.patch`.
+- **Preprocessor checkpoints:** `comfyui_controlnet_aux` would download its models on first use,
+  which fails offline. `download_comfy_models.py --group preproc` puts them in the pack's `ckpts/`
+  folder (KI-087).
 - **Model folders:** the XLabs IP-Adapter loads from `models/xlabs/ipadapters/`, not
   `models/ipadapter/`. The T5 encoder used is `t5-v1_1-xxl-encoder-Q5_K_M.gguf` in `models/clip/`.
   Every filename, source and folder is now in `scripts/download_comfy_models.py` and

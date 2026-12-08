@@ -115,7 +115,8 @@ decoding.
 ### 4a. ComfyUI and custom nodes
 
 There's no "portable" ComfyUI for Linux. The setup script clones ComfyUI, builds its own venv
-and installs the ten custom-node packs the recipes need:
+and installs the ten custom-node packs the recipes need. It also applies the local fixes in
+`scripts/patches/` (currently one, for the XLabs IP-Adapter pack, KI-088):
 
 ```bash
 scripts/setup_comfyui_linux.sh          # needs git + python3.12 or uv; re-runnable
@@ -137,16 +138,21 @@ The app starts ComfyUI itself; don't leave a manual ComfyUI running on port 8188
 env/bin/python scripts/download_comfy_models.py --list          # what's needed, what's on disk
 env/bin/python scripts/download_comfy_models.py --group core --group tools
 env/bin/python scripts/download_comfy_models.py --group control --group reference --group faces
-env/bin/python scripts/download_comfy_models.py --group fill
+env/bin/python scripts/download_comfy_models.py --group fill --group preproc
 ```
+
+`preproc` is the controlnet_aux preprocessor checkpoints (depth, HED, M-LSD, LineArt, OpenPose).
+Without them every ControlNet recipe fails offline (KI-087).
 
 The FLUX VAE (`ae.safetensors`, group `core`) and FLUX.1-Fill (group `fill`) come from gated
 repos:
 
 1. Sign in on huggingface.co.
 2. Accept the license on the `black-forest-labs/FLUX.1-dev` and `black-forest-labs/FLUX.1-Fill-dev`
-   pages.
-3. Log in once on this machine. The token is stored under `hf_home/`.
+   pages, **and** on `boricuapab/flux1-fill-dev-fp8`. That third-party repo hosts the fp8 Fill file
+   the downloader fetches, and it has its own gate.
+3. Log in once on this machine with a read token. It is stored as `hf_home/token` (gitignored;
+   `chmod 600` it).
 
 ```bash
 HF_HOME=$PWD/hf_home env/bin/hf auth login
@@ -185,7 +191,10 @@ OFFLINE_AI_COMPONENT_MODES=comfy=real env/bin/python scripts/test_generate.py t2
 - **RAM:** FLUX keeps T5 in system RAM. On a machine with less than the design's 64 GB, watch RAM
   as well as VRAM.
 
-Results so far are in `docs/BRINGUP_LOG.md` and `docs/PROJECT_STATUS.md`.
+Verified so far (2026-12-08, details in `docs/BRINGUP_LOG.md`): t2i, i2i, reference + depth,
+inpaint, outpaint, replace background, remove background, upscale and face restore all render on
+real FLUX. Real peak VRAM is 12–13 GB for plain jobs and up to 15.7 GB when IP-Adapter and ControlNet
+stack on fp8. Peak RAM reached 19 GB.
 
 ## 5. Later stages (Audio / Video / Atelier)
 
