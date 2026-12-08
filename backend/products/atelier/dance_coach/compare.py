@@ -154,13 +154,16 @@ def score_from_distance(distance: float) -> float:
     return round(max(0.0, min(100.0, score)), 1)
 
 
-def _resample_signal(signal: np.ndarray, n: int) -> np.ndarray:
-    """Linear-resample a (T, D) signal to n rows over normalized time [0, 1]."""
+def _on_seconds_grid(signal: np.ndarray, fps: float, dt: float) -> np.ndarray:
+    """Linear-resample a (T, D) signal sampled at `fps` onto a grid of `dt`
+    seconds counted from the clip's first frame. The clip keeps its own
+    duration: it is never stretched to the other clip's length (KI-060)."""
     t = signal.shape[0]
-    if t == n:
+    if abs(fps * dt - 1.0) < 1e-9:
         return signal.astype(np.float64)
-    src = np.linspace(0.0, 1.0, t)
-    dst = np.linspace(0.0, 1.0, n)
+    src = np.arange(t, dtype=np.float64) / fps
+    n = int(np.floor(src[-1] / dt + 1e-6)) + 1
+    dst = np.arange(n, dtype=np.float64) * dt
     out = np.empty((n, signal.shape[1]), dtype=np.float64)
     for d in range(signal.shape[1]):
         out[:, d] = np.interp(dst, src, signal[:, d])
@@ -168,39 +171,39 @@ def _resample_signal(signal: np.ndarray, n: int) -> np.ndarray:
 
 
 def _estimate_lag_s(
-    user_sig: np.ndarray, ref_sig: np.ndarray, *, user_fps: float, max_lag_s: float,
+    user_sig: np.ndarray, ref_sig: np.ndarray, *,
+    user_fps: float, ref_fps: float, max_lag_s: float,
 ) -> Tuple[float, float]:
     """Estimate how far the user's motion for one limb lags the reference, by
-    cross-correlating their (resampled, mean-removed) end-effector signals.
+    cross-correlating their (mean-removed) end-effector signals.
     Returns `(lag_seconds, motion_strength)`: positive lag == the user is BEHIND;
     `motion_strength` is the signal's variance so a near-static limb can be
-    ignored (its lag is meaningless)."""
-    n = max(user_sig.shape[0], ref_sig.shape[0])
-    u = _resample_signal(user_sig, n)
-    r = _resample_signal(ref_sig, n)
-    # One resampled step in seconds of the user's clip: the clip's span spread
-    # over the n resampled samples. NOT 1/user_fps -- that is only right when
-    # the user's clip is the one with more frames (KI-060).
-    span_s = (user_sig.shape[0] - 1) / user_fps
-    dt = span_s / (n - 1) if n > 1 else 0.0
+    ignored (its lag is meaningless).
+
+    Both signals go on one grid in SECONDS from each clip's first frame (step:
+    the finer clip's frame time), so the lag is the absolute offset of the
+    user's motion: a 0.5 s late start reads 0.5 s whatever the clips' lengths
+    or frame rates (KI-060). Only the overlapping stretch is compared at each
+    candidate lag."""
+    dt = 1.0 / max(user_fps, ref_fps)
+    u = _on_seconds_grid(user_sig, user_fps, dt)
+    r = _on_seconds_grid(ref_sig, ref_fps, dt)
+    nu, nr = u.shape[0], r.shape[0]
     u = u - u.mean(axis=0)
     r = r - r.mean(axis=0)
     strength = float(np.sqrt((u ** 2).sum(axis=1).mean()))
     denom = float(np.sqrt((u ** 2).sum()) * np.sqrt((r ** 2).sum()))
     if denom < 1e-9:
         return 0.0, strength
-    max_k = int(round(max_lag_s / dt)) if dt > 0 else 0
-    max_k = max(1, min(max_k, n - 1))
+    max_k = max(1, int(round(max_lag_s / dt)))
     best_k, best_corr = 0, -np.inf
     for k in range(-max_k, max_k + 1):
-        # user[t] vs ref[t - k]: positive k => user is delayed by k.
-        if k >= 0:
-            a, b = u[k:], r[: n - k]
-        else:
-            a, b = u[: n + k], r[-k:]
-        if a.shape[0] < 2:
+        # user[t] vs ref[t - k]: positive k => user is delayed by k. Keep the
+        # t where both exist: 0 <= t < nu and 0 <= t - k < nr.
+        lo, hi = max(0, k), min(nu, nr + k)
+        if hi - lo < 2:
             continue
-        corr = float((a * b).sum()) / denom
+        corr = float((u[lo:hi] * r[lo - k:hi - k]).sum()) / denom
         if corr > best_corr:
             best_corr, best_k = corr, k
     return best_k * dt, strength
@@ -291,6 +294,7 @@ def score_match(
     score = score_from_distance(overall.mean_distance)
 
     fps = user.fps if user.fps > 0 else config.DANCE_DEFAULT_FPS
+    ref_fps = ref.fps if ref.fps > 0 else config.DANCE_DEFAULT_FPS
     limbs: List[LimbFeedback] = []
 
     for limb, joint_names in config.DANCE_LIMB_GROUPS.items():
@@ -309,7 +313,7 @@ def score_match(
         user_sig = _limb_signal(user, end_joint)
         ref_sig = _limb_signal(ref, end_joint)
         lag_s, user_strength = _estimate_lag_s(
-            user_sig, ref_sig, user_fps=fps, max_lag_s=config.DANCE_MAX_LAG_S,
+            user_sig, ref_sig, user_fps=fps, ref_fps=ref_fps, max_lag_s=config.DANCE_MAX_LAG_S,
         )
         # A timing lag is only meaningful when the limb genuinely MOVES in both the
         # reference (the target) and the attempt -- otherwise cross-correlating

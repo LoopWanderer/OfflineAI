@@ -288,6 +288,29 @@ def test_limb_lag_is_in_seconds_when_frame_counts_differ(user_fps, ref_fps):
     assert left_arm.lag_s == pytest.approx(0.5, abs=0.1)
 
 
+@pytest.mark.parametrize("user_s,user_fps,ref_s,ref_fps,delay_s", [
+    (4.5, 12.0, 4.0, 12.0, 0.5),    # attempt longer, user late
+    (3.0, 12.0, 4.0, 12.0, 0.5),    # attempt shorter, user late
+    (3.5, 12.0, 4.0, 12.0, -0.5),   # attempt shorter, user early
+    (4.5, 24.0, 4.0, 12.0, 0.5),    # durations AND fps differ
+    (3.0, 12.0, 4.0, 12.0, 0.0),    # in time, attempt shorter: no phantom lag
+])
+def test_limb_lag_is_an_absolute_offset_when_durations_differ(user_s, user_fps, ref_s, ref_fps, delay_s):
+    """KI-060: the lag is measured on a common seconds grid, so it is the
+    absolute offset of the user's motion from each clip's start. A 0.5 s late
+    (or early) start reads ~0.5 s whatever the clips' lengths. Against a 4 s
+    reference it used to read 0.17 s for a 4.5 s attempt, 0.68 s for a 3 s
+    one and -0.15 s for an early 3.5 s one, and a dancer in time with a 3 s
+    clip got a phantom 0.37 s lag, because both clips were stretched to a
+    common length first. A late start in a SHORTER attempt still reads
+    about a frame low (0.42 s here); see KI-094."""
+    user = _wrist_seq(user_s, user_fps, delay_s=delay_s)
+    ref = _wrist_seq(ref_s, ref_fps)
+    report = cmp.score_match(user, ref)
+    left_arm = next(lf for lf in report.limbs if lf.limb == "left_arm")
+    assert left_arm.lag_s == pytest.approx(delay_s, abs=0.1)
+
+
 def test_dtw_aligns_a_time_shifted_copy(dance_env):
     """DTW warps timing: a sped-up copy of the reference still aligns tightly."""
     ref_seq, _, _ = _build_seqs(quality="good")
