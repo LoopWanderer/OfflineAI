@@ -2,8 +2,8 @@
 
 `01_PROJECT_DESIGN.md` §4.2 "Modes / Features" and §4.4 "UX / User Journey":
 Image Studio opens on a mode switcher (Generate / Edit / Try-On / Custom
-Subject / Face Swap, plus Virtual Staging / Image-to-3D / rPPG as "coming
-soon" placeholders) with no model loaded; **submitting a mode's form** is
+Subject / Face Swap / Virtual Staging / Image-to-3D / Enhance) with no model
+loaded; **submitting a mode's form** is
 what lazy-loads models. This module is the router behind the five active
 modes' forms, mounted in `backend/main.py`.
 

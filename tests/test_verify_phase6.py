@@ -3,11 +3,13 @@
 Like `tests/test_verify_phase5.py`, this runs `verify_phase6.py` ENTIRELY as
 a real subprocess (`python scripts/verify_phase6.py`), exactly as a human /
 CI would invoke it -- so a single boot of the in-process app drives the
-whole six-sub-module journey without any import-order interference with the
+whole sub-module journey without any import-order interference with the
 rest of this shared pytest session. A green run here IS the mock-mode demo
 `verify_phase6.py` itself is; the real-hardware run (network cable out, real
-Qwen2.5-VL/Flux/XTTS/whisper/ACE-Step/MediaPipe/wav2vec2/ViT) is Phase 8,
-rows DV-211..DV-250.
+Qwen2.5-VL/Flux/XTTS/whisper/ACE-Step) is Phase 8, rows DV-211..DV-250.
+
+The PPT Maker, Dance Coach and Acting Coach scenarios were removed with
+those sub-modules on 2026-12-08.
 """
 
 from __future__ import annotations
@@ -37,56 +39,46 @@ def test_full_verify_passes_in_mock_mode():
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    assert "PHASE 6 OFFLINE VERIFY: PASS  (11 passed, 0 failed / 11 checks)" in output, output
+    assert "PHASE 6 OFFLINE VERIFY: PASS  (8 passed, 0 failed / 8 checks)" in output, output
     fail_lines = [line for line in output.splitlines() if "[FAIL]" in line]
     assert not fail_lines, fail_lines
-    for i in range(1, 12):
+    for i in range(1, 9):
         assert f"P6-{i:02d}" in output, f"missing P6-{i:02d} in output:\n{output}"
     assert "P6-??" not in output, output
 
 
-def test_all_six_scenarios_covered():
+def test_every_scenario_covered():
     # A content-level spot check on top of the PASS count: every
-    # sub-module's own end-to-end scenario actually ran.
+    # sub-module's own end-to-end scenario actually ran, and the removed
+    # sub-modules left no trace.
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert "authored a Spanish A1 course" in output, output
-    assert "10 slides confirmed via python-pptx" in output, output
     assert "an 8-page childbook authored" in output and "fp8->Q5_K_S switch fired" in output, output
     assert "first-dance song generated" in output, output
-    assert "matching attempt scored" in output and "deliberately-off attempt" in output, output
-    assert "6-line two-hander scene generated" in output, output
+    for gone in ("PPT Maker", "Dance Coach", "Acting Coach", "keepsake"):
+        assert gone not in output, (gone, output)
 
 
-def test_honest_limit_notices_present_verbatim():
-    # Task 6.8's own "Done when": pronunciation, dance mirror, acting
-    # signals -- all three, verbatim.
+def test_honest_pronunciation_notice_present_verbatim():
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert "Offline pronunciation scoring is approximate" in output, output
     assert "word-level, not phoneme-level" in output, output
-    assert "objective practice mirror" in output, output
-    assert "does not judge artistry" in output, output
-    assert "objective signals from small models" in output, output
-    assert "not a judgment of good acting" in output, output
 
 
 def test_sub_module_switching_is_asserted_from_logs():
     # The task's own "sub-module switching unloads the predecessor (logs)"
-    # wording -- P6-04..P6-08 require the literal atelier switch log line,
-    # and P6-07 additionally requires the REAL unload_product log line
-    # (Wedding's ACE-Step music engine is genuinely resident going in).
+    # wording -- every switch check requires the literal atelier switch log
+    # line.
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    for line in (
-        "P6-04", "P6-05", "P6-06", "P6-07", "P6-08",
-    ):
+    for line in ("P6-04", "P6-05", "P6-06", "P6-07"):
         row = next((l for l in output.splitlines() if line in l and "[" in l), "")
         assert "[PASS]" in row, (row, output)
-    assert "unload_product: unloading 'atelier_wedding' (music)" in output, output
 
 
 def test_storyforge_fp8_to_q5ks_switch_asserted_from_logs():
@@ -103,8 +95,7 @@ def test_peak_vram_within_phase6_budget():
     assert result.returncode == 0, output
     assert "Peak VRAM observed: 14.50GB / 16GB budget" in output, output
     for scenario in (
-        "Language Teacher: 14.50GB", "PPT Maker: 14.50GB", "Storyforge Studio: 14.50GB",
-        "Wedding: 14.50GB", "Dance Coach: 0.00GB", "Acting Coach: 6.05GB",
+        "Language Teacher: 14.50GB", "Storyforge Studio: 14.50GB", "Wedding: 14.50GB",
     ):
         assert scenario in output, output
 

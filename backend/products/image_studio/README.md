@@ -1,12 +1,16 @@
 # Image Studio
 
 All image work: generate, edit, try-on, the Custom Subject trainer, and face
-swap -- plus Virtual Staging, Image-to-3D, and rPPG as modes.
+swap -- plus Virtual Staging and Image-to-3D as modes. (The rPPG heart-rate mode
+was removed on 2026-12-08.)
 
 - **Design spec:** `01_PROJECT_DESIGN.md §4`
 - **Built in:** `dev_phases/PHASE_2_IMAGE_STUDIO_CORE.md`
 
 ## Status
+
+"Real" means the endpoint drives the real engine path (it still runs on mocks in
+mock mode). What has been proven on real hardware is in `docs/PROJECT_STATUS.md`.
 
 | Mode | Endpoint | Status |
 |------|----------|--------|
@@ -16,9 +20,10 @@ swap -- plus Virtual Staging, Image-to-3D, and rPPG as modes.
 | **Style Transfer** | `POST /api/image_studio/style` | **Real** (Task 2.5) |
 | **Try-On** (CatVTON-Flux) | `tryon` / `tryon/mask` | **Real** (Task 2.6) |
 | **Custom Subject — train** (FluxGym + VLM captioning) | `subject/caption` / `subject/train` (+ `train/status`, `train/cancel`, `loras`, `lora/{id}/download`) | **Real** (Task 2.7) |
-| Custom Subject — infer | `subject/infer` | Stub (Task 2.8) |
-| Face Swap / child-face | `faceswap` / `childface` | Stub (Task 2.9) |
-| Virtual Staging / Image-to-3D / rPPG | — | Phases 3-4 |
+| Custom Subject — infer | `subject/infer` | **Real** (Task 2.8) |
+| Face Swap / child-face | `faceswap` / `childface` | **Real** (Task 2.9) |
+| Virtual Staging | `staging/...` (see `virtual_staging/README.md`) | **Real** (Phase 3) |
+| Image-to-3D | `image_3d/reconstruct` (see `image_3d/README.md`) | **Real** (Phase 4) |
 
 Every mode submits a background job the frontend polls at the shared
 `GET /api/image_studio/job/{id}`; results are base64 `data:` URLs embedded in

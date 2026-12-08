@@ -6,8 +6,7 @@ Run from the repo root:
 
 Reproduces the Task-6.4 manual test in the sandbox (`EXECUTION_MODE="mock"`):
 an **8-page childbook with one recurring character, rendered in TWO styles**,
-then exported as a reportlab PDF picture book and an XTTS narration, plus an
-optional short animated clip. It drives the exact `/api/atelier/
+then exported as a reportlab PDF picture book and an XTTS narration. It drives the exact `/api/atelier/
 storyforge_studio/*` calls `frontend/js/atelier_storyforge_studio.js` makes,
 against the real FastAPI app via `TestClient` (no server process, no network).
 
@@ -22,14 +21,14 @@ Logging is turned up so the two headline mechanisms are visible:
     is injected verbatim into every page's prompt (printed once), and one fixed
     per-character-family seed is used across all pages.
 
-Only the engine touchpoints (VLM / ComfyUI-Flux / XTTS / Wan) are mocked; the
+Only the engine touchpoints (VLM / ComfyUI-Flux / XTTS) are mocked; the
 story schema + validation + auto-retry, the prompt composition, the base-switch
 logic + VRAM sequencing, the reportlab PDF (a REAL openable file), the WAV
-narration, and the animated-clip capability gate are all REAL code paths.
+narration are all REAL code paths.
 Illustration/voice QUALITY, real cross-page identity, and real VRAM are Phase-8
 ledger rows (docs/DEFERRED_VERIFICATION.md, DV-223..).
 
-Writes the PDF, the narration WAV, and the clip to a temp dir and prints the
+Writes the PDF and the narration WAV to a temp dir and prints the
 paths so you can open them.
 """
 
@@ -139,21 +138,9 @@ def main() -> int:
     print(f"  picture book PDF: {pdf}  ({pdf.stat().st_size} bytes)")
     print(f"  pages illustrated in the book: {job['result']['illustrated_pages']}/{job['result']['page_count']}")
 
-    rule("6) Optional: a short animated clip from page 1 (capability-gated, mock)")
-    job = poll(client, client.post(
-        f"{BASE}/video", json={"story_id": sid, "page_index": 0}
-    ).json()["id"])
-    if job["status"] == "complete":
-        clip = job["result"]["clip"]
-        ext = Path(clip["filename"]).suffix or ".webp"
-        path = _save_data_url(clip["data_url"], out_dir / f"clip{ext}")
-        print(f"  animated clip: {path}  ({clip['mime']})")
-    else:
-        print(f"  clip unavailable: {job['error']}")
-
     rule("Done — Storyforge Studio ran end to end in mock mode")
     print(f"  Artifacts in: {out_dir}")
-    print("  Open book.pdf (picture book), book.wav (narration), clip.webp (animation).")
+    print("  Open book.pdf (picture book) and book.wav (narration).")
     print("  Deferred to Phase 8 (real GPU): illustration/voice QUALITY, real")
     print("  cross-page character identity, and VRAM measurement — see")
     print("  docs/DEFERRED_VERIFICATION.md (DV-223..).")

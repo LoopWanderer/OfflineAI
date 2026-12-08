@@ -6,9 +6,9 @@ then wired each mode to a REAL ComfyUI-driven recipe through the Model
 Manager (the last stubs -- Face Swap + child-face -- went real in Task 2.9),
 without changing the request/response shapes these tests pin.
 
-Covers: the page renders all modes -- every one now live (Virtual Staging in
-Phase 3, Image-to-3D in Task 4.1, rPPG in Task 4.2), so no "coming soon" badge
-remains -- and no CDN/external links; opening the product and listing LoRAs
+Covers: the page renders all modes -- every one live (Virtual Staging in
+Phase 3, Image-to-3D in Task 4.1), so no "coming soon" badge remains; the rPPG
+mode was removed on 2026-12-08 -- and no CDN/external links; opening the product and listing LoRAs
 loads nothing;
 every mode endpoint (generate/inpaint/removebg/upscale/facerestore/sketch/
 style/tryon/subject-train/subject-infer/faceswap/childface) round-trips
@@ -109,17 +109,19 @@ def _assert_nothing_loaded() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_image_studio_page_lists_all_eight_modes():
+def test_image_studio_page_lists_all_modes():
     response = client.get("/pages/image_studio.html")
     assert response.status_code == 200
     text = response.text
     for name in (
         "Generate", "Edit", "Try-On", "Custom Subject", "Face Swap",
-        "Virtual Staging", "Image-to-3D", "rPPG",
+        "Virtual Staging", "Image-to-3D",
     ):
         assert name in text, name
-    # Virtual Staging (Phase 3), Image-to-3D (Task 4.1), and rPPG (Task 4.2) are
-    # all live now, so no mode carries the "coming soon" badge any more.
+    # The rPPG heart-rate mode was removed on 2026-12-08.
+    assert 'data-mode="rppg"' not in text
+    assert "/api/image_studio/rppg" not in client.get("/js/image_studio.js").text
+    # Every mode is live, so no mode carries the "coming soon" badge any more.
     assert text.count("studio-mode-badge") == 0
     assert "cdn." not in text.lower()
     assert "http://" not in text and "https://" not in text
@@ -982,8 +984,8 @@ def test_tryon_pane_has_designer_category_mask_modes_and_beforeafter():
     # The category selector offers all three garment types.
     for cat in config.IMAGE_STUDIO_TRYON_CATEGORIES:
         assert f'value="{cat}"' in text, cat
-    # Try-On is ACTIVE; every mode is live now (rPPG went live in Task 4.2), so
-    # no "coming soon" badge remains.
+    # Try-On is ACTIVE; every mode is live now, so no "coming soon" badge
+    # remains.
     assert text.count("studio-mode-badge") == 0
     assert "cdn." not in text.lower()
     assert "http://" not in text and "https://" not in text
@@ -1960,8 +1962,8 @@ def test_image_studio_page_lists_the_control_modes():
         'id="style-structure"', 'data-upload-slot="style-ref"',
     ):
         assert needle in text, needle
-    # These modes are ACTIVE; every mode is live now (rPPG went live in Task
-    # 4.2), so no "coming soon" badge remains.
+    # These modes are ACTIVE; every mode is live now, so no "coming soon"
+    # badge remains.
     assert text.count("studio-mode-badge") == 0
     assert "cdn." not in text.lower()
     assert "http://" not in text and "https://" not in text

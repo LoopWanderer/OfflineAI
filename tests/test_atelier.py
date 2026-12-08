@@ -1,7 +1,7 @@
 """Tests for the Atelier picker + sub-module switch shell (Task 6.1).
 
 01_PROJECT_DESIGN.md §7.1/§7.4 + `dev_phases/PHASE_6_ATELIER.md` Task 6.1:
-Atelier is an umbrella, not one product -- each of its six sub-modules is
+Atelier is an umbrella, not one product -- each of its sub-modules is
 its OWN product-scope with the Model Manager/idle policy/session store, so
 that opening one never drags another's models along and switching away
 from one unloads + wipes exactly that one.
@@ -27,12 +27,11 @@ from backend.products.atelier import service as atelier_service
 
 client = TestClient(app)
 
+# PPT Maker, Dance Coach and Acting Coach were removed on 2026-12-08.
+REMOVED_MODULE_IDS = {"ppt_maker", "dance_coach", "acting_coach"}
 EXPECTED_MODULE_IDS = {
     "language_teacher",
     "wedding",
-    "dance_coach",
-    "acting_coach",
-    "ppt_maker",
     "storyforge_studio",
 }
 
@@ -55,15 +54,15 @@ def atelier_env(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# GET /api/atelier/modules -- the six picker cards (loads nothing)
+# GET /api/atelier/modules -- the picker cards (loads nothing)
 # ---------------------------------------------------------------------------
 
 
-def test_list_modules_returns_the_six_expected_modules(atelier_env):
+def test_list_modules_returns_the_expected_modules(atelier_env):
     response = client.get("/api/atelier/modules")
     assert response.status_code == 200
     body = response.json()
-    assert len(body) == 6
+    assert len(body) == len(EXPECTED_MODULE_IDS)
     assert {item["id"] for item in body} == EXPECTED_MODULE_IDS
     for item in body:
         assert item["name"]
@@ -75,7 +74,7 @@ def test_list_modules_returns_the_six_expected_modules(atelier_env):
 
 def test_product_id_for_scopes_each_module_distinctly():
     ids = {atelier_service.product_id_for(m) for m in EXPECTED_MODULE_IDS}
-    assert len(ids) == 6
+    assert len(ids) == len(EXPECTED_MODULE_IDS)
     for module in EXPECTED_MODULE_IDS:
         assert atelier_service.product_id_for(module) == f"atelier_{module}"
     # Distinct from the umbrella dashboard-tile id.
@@ -85,6 +84,13 @@ def test_product_id_for_scopes_each_module_distinctly():
 # ---------------------------------------------------------------------------
 # GET /api/atelier/{module}/status -- introspection only, loads nothing
 # ---------------------------------------------------------------------------
+
+
+def test_removed_modules_are_gone(atelier_env):
+    for module_id in REMOVED_MODULE_IDS:
+        assert client.get(f"/api/atelier/{module_id}/status").status_code == 404
+        resp = client.post("/api/atelier/switch", json={"to_module": module_id})
+        assert resp.status_code == 404
 
 
 def test_module_status_unknown_module_404(atelier_env):
@@ -143,11 +149,11 @@ def test_switch_rejects_unknown_from_module(atelier_env):
 
 
 def test_opening_the_first_module_from_the_picker_loads_nothing(atelier_env):
-    response = client.post("/api/atelier/switch", json={"to_module": "ppt_maker"})
+    response = client.post("/api/atelier/switch", json={"to_module": "storyforge_studio"})
     assert response.status_code == 200
     assert response.json() == {
         "status": "ok",
-        "to_module": "ppt_maker",
+        "to_module": "storyforge_studio",
         "from_module": None,
         "unloaded": False,
         "wiped_turns": 0,
@@ -234,13 +240,13 @@ def test_switch_unloads_and_wipes_the_previous_module_when_something_was_loaded(
 
 
 def test_returning_to_the_picker_also_fires_the_hooks(atelier_env):
-    prev_id = atelier_service.product_id_for("dance_coach")
+    prev_id = atelier_service.product_id_for("language_teacher")
     model_manager.get_manager().acquire(prev_id, ["vlm"])
     session.get_store().add_turn(prev_id, "user", "hi")
 
     response = client.post(
         "/api/atelier/switch",
-        json={"to_module": None, "from_module": "dance_coach"},
+        json={"to_module": None, "from_module": "language_teacher"},
     )
     assert response.status_code == 200
     body = response.json()
@@ -255,13 +261,16 @@ def test_returning_to_the_picker_also_fires_the_hooks(atelier_env):
 # ---------------------------------------------------------------------------
 
 
-def test_atelier_page_renders_the_six_cards_and_views():
+def test_atelier_page_renders_every_card_and_view():
     page = client.get("/pages/atelier.html")
     assert page.status_code == 200
     for module_id in EXPECTED_MODULE_IDS:
         assert f'data-module="{module_id}"' in page.text
         assert f'id="view-{module_id}"' in page.text
         assert f'id="atelier-status-{module_id}"' in page.text
+    for module_id in REMOVED_MODULE_IDS:
+        assert f'data-module="{module_id}"' not in page.text
+        assert f'id="view-{module_id}"' not in page.text
     assert "/js/atelier.js" in page.text
     assert "http://" not in page.text and "https://" not in page.text
 

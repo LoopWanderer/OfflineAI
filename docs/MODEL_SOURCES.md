@@ -72,7 +72,8 @@ Entries with a direct URL (GitHub releases, the ReActor zip) are fetched with `u
 **Not yet in any downloader** (see KI-085). The recipes reference some of these by name, and `scripts/check_workflows.py` reports them as "not in options": `flux_pixar_3d_lora.safetensors` (Storyforge style LoRA), `interior_style.safetensors` (multiview style LoRA), FLUX.1-Fill-dev Q5_K_S GGUF (`flux1-fill-dev-Q5_K_S.gguf`,
 used by the stacked place-furniture recipe), CatVTON-Flux LoRA, the SCHP human-parsing checkpoint,
 EVA-CLIP / AntelopeV2 for PuLID, Wan2.2 TI2V-5B GGUF + VAE + UMT5 encoder, XTTS-v2, RVC + its
-assets, ACE-Step, TripoSR, MediaPipe models, MuseTalk, the SER/FER classifiers, and FluxGym.
+assets, ACE-Step, TripoSR, and FluxGym. (MediaPipe, MuseTalk, MimicMotion and the SER/FER
+classifiers are no longer needed: their features were removed on 2026-12-08.)
 
 The fp8 and GGUF conversions come from community repos because Black Forest Labs publishes only
 the full-precision (bf16) weights. They're the standard conversions used with ComfyUI and are under

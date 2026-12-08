@@ -1,13 +1,9 @@
 <!DOCTYPE html>
 <!--
-  Video Studio -- generation + face swap + upscale (Task 7.1: Wan2.2 TI2V-5B
-  T2V / I2V / V2V; Task 7.2: per-frame ReActor video face swap; Task 7.3:
-  per-frame Real-ESRGAN upscale).
-
-  Generation: Wan2.2 TI2V-5B GGUF Q8 acquires the GPU EXCLUSIVELY (everything
-  else unloads first). Expectations are set UP FRONT -- short, lower-resolution
-  clips, several minutes to render on 16GB -- and the hard caps (duration /
-  resolution / fps) are shown and enforced server-side.
+  Video Studio -- face swap + upscale/enhance + style (Task 7.2: per-frame
+  ReActor video face swap; Task 7.3: per-frame Real-ESRGAN upscale plus the
+  optional enhance pass; Task 7.4: preset restyle over Wan2.2 V2V). The
+  Generate mode (text/image/video-to-video) was removed on 2026-12-08.
 
   Face Swap: a source face + a short target clip -> the face swapped onto the
   subject on every frame, with the original audio kept. **Base-independent** --
@@ -119,110 +115,17 @@
   <main class="product-page">
     <a class="back-link" href="/">&larr; Back to dashboard</a>
     <h1>&#x1F3AC; Video Studio</h1>
-    <p>Short text-, image-, and video-to-video on Wan2.2 TI2V-5B. Wan runs alone on
-       the GPU — opening a render unloads every other model first.</p>
+    <p>Swap a face in a clip, upscale and enhance a clip, or restyle it. Each
+       mode loads only its own models; Style runs Wan2.2 alone on the GPU.</p>
 
     <div class="vs-modes" id="vs-modes">
-      <button type="button" class="vs-mode-tab active" data-mode="t2v">Text → Video</button>
-      <button type="button" class="vs-mode-tab" data-mode="i2v">Image → Video</button>
-      <button type="button" class="vs-mode-tab" data-mode="v2v">Video → Video</button>
-      <button type="button" class="vs-mode-tab" data-mode="faceswap">Face Swap</button>
+      <button type="button" class="vs-mode-tab active" data-mode="faceswap">Face Swap</button>
       <button type="button" class="vs-mode-tab" data-mode="upscale">Upscale</button>
       <button type="button" class="vs-mode-tab" data-mode="style">Style</button>
     </div>
 
-    <!-- ============ Generation panel (T2V / I2V / V2V) ============ -->
-    <div id="vs-generate-panel">
-    <div class="vs-expectation" id="vs-expectation">Loading render-time expectations…</div>
-    <div class="vs-caps" id="vs-caps"></div>
-
-    <div class="vs-form">
-      <!-- i2v image dropzone -->
-      <div class="vs-field vs-hidden" id="vs-image-field">
-        <label>Source image</label>
-        <div class="vs-dropzone" id="vs-image-drop">
-          <span id="vs-image-hint">Drop an image here or click to choose — it will be brought to life.</span>
-          <input type="file" id="vs-image-input" accept="image/*" class="vs-hidden" />
-        </div>
-      </div>
-
-      <!-- v2v clip dropzone -->
-      <div class="vs-field vs-hidden" id="vs-clip-field">
-        <label>Source clip (short)</label>
-        <div class="vs-dropzone" id="vs-clip-drop">
-          <span id="vs-clip-hint">Drop a short clip here or click to choose — it will be restyled while keeping its motion.</span>
-          <input type="file" id="vs-clip-input" accept="video/*,image/gif,image/webp" class="vs-hidden" />
-        </div>
-      </div>
-
-      <div class="vs-field">
-        <label id="vs-prompt-label">Prompt</label>
-        <textarea class="vs-textarea" id="vs-prompt" placeholder="Describe the clip…"></textarea>
-      </div>
-
-      <div class="vs-field">
-        <label>Negative prompt (optional)</label>
-        <textarea class="vs-textarea" id="vs-negative" placeholder="What to avoid…" style="min-height:48px"></textarea>
-      </div>
-
-      <div class="vs-row">
-        <div class="vs-field">
-          <label>Duration: <span id="vs-seconds-val">4</span>s</label>
-          <input type="range" id="vs-seconds" min="1" max="5" step="0.5" value="4" />
-        </div>
-        <div class="vs-field">
-          <label>Resolution (long edge)</label>
-          <select class="vs-select" id="vs-edge">
-            <option value="512">512 px</option>
-            <option value="576">576 px</option>
-            <option value="640">640 px</option>
-            <option value="704" selected>704 px</option>
-            <option value="720">720 px</option>
-          </select>
-        </div>
-        <div class="vs-field">
-          <label>Steps</label>
-          <input type="number" class="vs-input" id="vs-steps" min="1" max="40" value="30" style="width:80px" />
-        </div>
-        <div class="vs-field">
-          <label>Seed (blank = random)</label>
-          <input type="number" class="vs-input" id="vs-seed" placeholder="random" style="width:120px" />
-        </div>
-      </div>
-
-      <!-- v2v denoise -->
-      <div class="vs-field vs-hidden" id="vs-denoise-field">
-        <label>Restyle strength: <span id="vs-denoise-val">0.50</span>
-          <span style="opacity:0.6">(subtle ↔ strong; bounded to keep the motion)</span>
-        </label>
-        <input type="range" id="vs-denoise" min="0.2" max="0.7" step="0.05" value="0.5" />
-      </div>
-
-      <button type="button" class="vs-generate" id="vs-generate">Generate clip</button>
-      <div class="vs-vram" id="vs-vram"></div>
-    </div>
-
-    <div class="vs-progress" id="vs-progress">
-      <div class="vs-bar"><div class="vs-bar-fill" id="vs-bar-fill"></div></div>
-      <div class="vs-progress-meta">
-        <span id="vs-phase">Working…</span>
-        <span id="vs-eta"></span>
-      </div>
-    </div>
-
-    <div class="vs-error vs-hidden" id="vs-error"></div>
-
-    <div class="vs-result" id="vs-result">
-      <div id="vs-player"></div>
-      <div class="vs-result-actions">
-        <a class="vs-download" id="vs-download" download>Download</a>
-        <span id="vs-result-meta" style="font-size:12.5px;opacity:0.8"></span>
-      </div>
-    </div>
-    </div><!-- /vs-generate-panel -->
-
     <!-- ================= Face Swap panel (Task 7.2) ================= -->
-    <div id="vs-faceswap-panel" class="vs-hidden">
+    <div id="vs-faceswap-panel">
       <div class="vs-expectation" id="fs-expectation">Loading face-swap expectations…
         <span class="vs-badge" id="fs-base-badge">no diffusion base</span>
       </div>

@@ -21,7 +21,7 @@ How each model is *served* (01_PROJECT_DESIGN.md "How models are served"):
   `backend/comfy_driver.py` `ComfyUIManager` (wired in via
   `_default_comfy_backend()` when `component_mode("comfy") == "real"`).
 - ``inprocess`` -- everything else (whisper, XTTS, RVC, ACE-Step,
-  TripoSR, MediaPipe, ...) loads directly in Python via a
+  TripoSR, CatVTON, ...) loads directly in Python via a
   loader/unloader callable pair that each product task registers with
   `ModelManager.register_inprocess()`.
 
@@ -67,7 +67,7 @@ SERVING_COMFYUI = "comfyui"
 SERVING_INPROCESS = "inprocess"
 
 _ENGINE_TO_SERVING: Dict[str, str] = {
-    "vlm": SERVING_LLAMA_SERVER,  # incl. "slides": authored by the VLM
+    "vlm": SERVING_LLAMA_SERVER,
     "comfy": SERVING_COMFYUI,
 }
 

@@ -271,10 +271,10 @@ def test_upscale_is_base_independent_only_realesrgan_resident(client):
 
 def test_upscale_unloads_a_warm_exclusive_wan(client):
     """Even when a Wan base is warm AND holds the GPU EXCLUSIVELY (a prior
-    generation), starting an upscale frees it so the job runs base-independent
+    Style render), starting an upscale frees it so the job runs base-independent
     and the exclusive lock is cleared."""
     mgr = model_manager.get_manager()
-    gen = client.post("/api/video_studio/generate", json={"mode": "t2v", "prompt": "x", "steps": 3})
+    gen = client.post("/api/video_studio/style", json={"clip": _clip_data_url(), "preset": "watercolor", "steps": 3})
     _wait_gen(client, gen.json()["id"])
     assert config.VIDEO_STUDIO_MODEL_KEY in mgr.status()["loaded_models"]
     assert mgr.exclusive_product() == config.VIDEO_STUDIO_PRODUCT_ID
@@ -296,7 +296,7 @@ def test_generation_after_upscale_runs_wan_alone(client):
     assert done["status"] == "complete"
     assert mgr.status()["loaded_models"] == [config.VIDEO_STUDIO_UPSCALE_KEY]
 
-    gen = client.post("/api/video_studio/generate", json={"mode": "t2v", "prompt": "x", "steps": 3})
+    gen = client.post("/api/video_studio/style", json={"clip": _clip_data_url(), "preset": "watercolor", "steps": 3})
     gdone = _wait_gen(client, gen.json()["id"])
     assert gdone["status"] == "complete", gdone
     assert config.VIDEO_STUDIO_UPSCALE_KEY in gdone["meta"]["model_swap"]["unloaded_others"]

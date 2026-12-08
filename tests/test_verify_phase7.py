@@ -3,12 +3,14 @@
 Like `tests/test_verify_phase6.py`, this runs `verify_phase7.py` ENTIRELY as a
 real subprocess (`python scripts/verify_phase7.py`), exactly as a human / CI
 would invoke it -- so a single boot of the in-process app drives the whole
-eight-job journey (T2V, I2V, V2V, Face Swap, Upscale, Style, the exclusivity
-swaps, the Phase-3 sweep, the Phase-6 Storyforge clip) without any
-import-order interference with the rest of this shared pytest session. A
-green run here IS the mock-mode demo `verify_phase7.py` itself is; the
-real-hardware run (network cable out, real Wan2.2/ReActor/Real-ESRGAN) is
-Phase 8, rows DV-154, DV-232, DV-251..DV-275.
+journey (Face Swap, Upscale, Style, the exclusivity swaps, the Phase-3 sweep)
+without any import-order interference with the rest of this shared pytest
+session. A green run here IS the mock-mode demo `verify_phase7.py` itself is;
+the real-hardware run (network cable out, real Wan2.2/ReActor/Real-ESRGAN) is
+Phase 8, rows DV-154, DV-259..DV-275.
+
+The Generate mode (T2V/I2V/V2V) and the Storyforge clip checks were removed
+with those features on 2026-12-08.
 """
 
 from __future__ import annotations
@@ -38,28 +40,29 @@ def test_full_verify_passes_in_mock_mode():
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    assert "PHASE 7 OFFLINE VERIFY: PASS  (13 passed, 0 failed / 13 checks)" in output, output
+    assert "PHASE 7 OFFLINE VERIFY: PASS  (9 passed, 0 failed / 9 checks)" in output, output
     fail_lines = [line for line in output.splitlines() if "[FAIL]" in line]
     assert not fail_lines, fail_lines
-    for i in range(1, 14):
+    for i in range(1, 10):
         assert f"P7-{i:02d}" in output, f"missing P7-{i:02d} in output:\n{output}"
     assert "P7-??" not in output, output
 
 
-def test_all_eight_jobs_covered():
+def test_all_jobs_covered():
     # A content-level spot check on top of the PASS count: every job actually
-    # rendered a clip / completed.
+    # rendered a clip / completed, and the removed modes left no trace.
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    assert "one t2v job rendered" in output, output
-    assert "one i2v job rendered" in output, output
-    assert "one v2v job restyled" in output, output
     assert "one swap job completed" in output, output
     assert "one 2x upscale job completed" in output, output
     assert "one style job restyled" in output, output
     assert "sweep_capability().available == True" in output, output
-    assert "video_capability().available == True" in output, output
+    # Only the report itself: the config banner printed at import still
+    # names Wan's internal render recipes and the Storyforge sub-module.
+    report = output[output.index("OFFLINE AI -- Phase 7"):]
+    assert "t2v" not in report.lower(), report
+    assert "Storyforge" not in report, report
 
 
 def test_expectation_copy_present_in_every_mode():
@@ -74,11 +77,11 @@ def test_expectation_copy_present_in_every_mode():
 
 def test_wan_exclusivity_unloads_vlm_and_flux_is_asserted_from_logs():
     # The task's own "Wan exclusivity verified (acquiring it unloads the
-    # VLM/Flux, logs)" wording -- P7-08 requires BOTH swaps, log-verified.
+    # VLM/Flux, logs)" wording -- P7-05 requires BOTH swaps, log-verified.
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    row = next((l for l in output.splitlines() if "P7-08" in l and "[" in l), "")
+    row = next((l for l in output.splitlines() if "P7-05" in l and "[" in l), "")
     assert "[PASS]" in row, (row, output)
     assert "unloaded a resident VLM" in output, output
     assert "unloaded_others=['vlm']" in output, output
@@ -87,17 +90,14 @@ def test_wan_exclusivity_unloads_vlm_and_flux_is_asserted_from_logs():
     assert "video_studio: acquiring Wan ... EXCLUSIVELY" in output, output
 
 
-def test_gated_features_flip_live_is_asserted_from_logs():
-    # The task's own "Phase-3 staging sweep and Phase-6 Storyforge clip
-    # buttons are now live and produce clips" wording.
+def test_staging_sweep_live_is_asserted_from_logs():
+    # The task's own "Phase-3 staging sweep is now live and produces clips".
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    for line in ("P7-09", "P7-10"):
-        row = next((l for l in output.splitlines() if line in l and "[" in l), "")
-        assert "[PASS]" in row, (row, output)
+    row = next((l for l in output.splitlines() if "P7-06" in l and "[" in l), "")
+    assert "[PASS]" in row, (row, output)
     assert "Flux<->Wan load-swap" in output, output
-    assert "Storyforge: swapping to Wan" in output, output
 
 
 def test_peak_vram_within_phase7_budget_and_worst_case_recorded():
@@ -106,9 +106,8 @@ def test_peak_vram_within_phase7_budget_and_worst_case_recorded():
     assert result.returncode == 0, output
     assert "Peak VRAM observed: 14.00GB / 16GB budget" in output, output
     for job in (
-        "T2V: 13.00GB", "I2V: 13.00GB", "V2V: 13.00GB", "Face Swap: 2.00GB",
-        "Upscale: 0.50GB", "Style: 13.00GB", "Staging sweep (Phase 3): 14.00GB",
-        "Storyforge clip (Phase 6): 13.00GB",
+        "Face Swap: 2.00GB", "Upscale: 0.50GB", "Style: 13.00GB",
+        "Staging sweep (Phase 3): 14.00GB",
     ):
         assert job in output, output
     assert "WORST CASE: Staging sweep (Phase 3) at 14.00GB" in output, output
@@ -118,7 +117,7 @@ def test_release_vram_and_wipe_clean_pass():
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    for line in ("P7-11", "P7-12"):
+    for line in ("P7-07", "P7-08"):
         row = next((l for l in output.splitlines() if line in l and "[" in l), "")
         assert "[PASS]" in row, (row, output)
 

@@ -127,11 +127,13 @@ def _active_requirements() -> dict:
 
 
 def test_requirements_list_the_lazily_imported_audio_packages():
-    # Real-mode code imports these lazily (music mix + Storyforge narration:
-    # pydub; Acting Coach SER: soundfile), so nothing fails until real mode.
+    # Real-mode code imports this lazily (music mix + Storyforge narration:
+    # pydub), so nothing fails until real mode. soundfile left with Acting
+    # Coach on 2026-12-08.
     active = _active_requirements()
     assert "pydub" in active
-    assert "soundfile" in active
+    for gone in ("soundfile", "python-pptx", "scipy", "matplotlib"):
+        assert gone not in active, gone
 
 
 def test_every_active_requirement_is_version_bounded():

@@ -1,7 +1,7 @@
 """jobs.py -- Video Studio's pollable render job with step progress + ETA (Task 7.1).
 
 A Wan2.2 render takes SEVERAL MINUTES on 16GB (`01_PROJECT_DESIGN.md` §6.4), so
-every `POST /api/video_studio/generate` returns immediately with a job id the
+every Wan render (`POST /api/video_studio/style`) returns immediately with a job id the
 frontend polls for **step progress and an ETA**. This module is the thread-safe
 job record behind that -- the same shape as `image_studio/jobs.py`'s `ImageJob`
 (a record the request handler creates and returns, a background worker that fills

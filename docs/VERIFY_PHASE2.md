@@ -108,10 +108,9 @@ you observe it. **DV-127.**
 
 - [ ] Open `http://127.0.0.1:8000/pages/image_studio.html`. The mode
   switcher renders (Generate / Edit / Try-On / Custom Subject / Face Swap /
-  Virtual Staging / Image-to-3D / rPPG). Image-to-3D and rPPG carry the
-  "coming soon" badge; Virtual Staging went live in Phase 3 (Task 3.1
-  structure extraction), so on a machine that has merged Phase 3 you will see
-  **two** "coming soon" badges, not three. The VRAM meter stays at baseline
+  Virtual Staging / Image-to-3D). Virtual Staging and Image-to-3D went live
+  in Phases 3–4, so no "coming soon" badge remains. (The rPPG mode was
+  removed on 2026-12-08.) The VRAM meter stays at baseline
   until a form is submitted.
 
 *Automated echo:* **P2-02** (`GET /api/models/status` after activating +

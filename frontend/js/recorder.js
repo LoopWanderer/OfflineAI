@@ -6,12 +6,9 @@
  * "everything travels as an in-memory data URL, no separate upload
  * endpoint" convention every Audio Studio tab's own upload dropzone uses
  * (frontend/js/audio_studio.js), just from a microphone instead of a file
- * picker. Mirrors the getUserMedia/MediaRecorder pattern
- * frontend/js/image_studio.js's rPPG mode established for the webcam
- * (Task 4.2), factored into a standalone, multi-instance component here
- * because THIS one has 3+ call sites across 2 phases: Clone Voice + Convert
- * Voice now (this task), Atelier's practice recordings from Phase 6
- * (dev_phases/PHASE_6_ATELIER.md).
+ * picker. A standalone, multi-instance getUserMedia/MediaRecorder
+ * component because it has several call sites: Audio Studio's Clone Voice +
+ * Convert Voice + Transcribe, and the Language Teacher's speaking practice.
  *
  * One instance per call site -- `OfflineAI.createAudioRecorder(options)`
  * builds its own little widget (a Record/Stop button, a running timer, an

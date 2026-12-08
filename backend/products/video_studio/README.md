@@ -1,21 +1,24 @@
 # Video Studio (Phase 7)
 
-Short text-, image-, and video-to-video on **Wan2.2 TI2V-5B GGUF Q8** through the
-shared Phase-2 ComfyUI driver — the heaviest, most VRAM-constrained product, so it
-runs **alone** on the 16GB card. **Face Swap** (Task 7.2) and **Upscale** (Task 7.3)
-are both base-independent and run with **no** diffusion base loaded. **Style** (Task
-7.4) is a thin **preset layer over the V2V recipe** — the same exclusive Wan base, no
-new model.
+Video **Face Swap**, **Upscale** and **Style** on short clips, through the shared
+Phase-2 ComfyUI driver. **Face Swap** (Task 7.2) and **Upscale** (Task 7.3) are
+base-independent and run with **no** diffusion base loaded. **Style** (Task 7.4) is a
+thin **preset layer over the Wan2.2 TI2V-5B GGUF Q8 V2V recipe** — the heaviest,
+most VRAM-constrained engine, so it runs **alone** on the 16GB card.
+
+The user-facing **Generate** mode (text/image/video-to-video, `POST /generate`) was
+removed on 2026-12-08 (owner decision). Its Wan render core (below) stays, because
+Style runs on it and the Phase-3 staging sweep uses its image-to-video recipe.
 
 Reference: `01_PROJECT_DESIGN.md` §6, `dev_phases/PHASE_7_VIDEO_STUDIO.md`.
 
-## Task 7.1 — generation (T2V / I2V / V2V)
+## Task 7.1 — the Wan render core
 
 ```
 service.py    FastAPI router + the pollable render job (exclusive Wan acquire)
 jobs.py       VideoJob — step progress + a self-correcting ETA
 render.py     the engine touchpoint: real Wan recipe vs a Pillow mock clip
-recipes.py    the three recipes + param builders, importable by the sweep/Storyforge
+recipes.py    the recipes + param builders, importable by the staging sweep
 workflows/    wan_{t2v,i2v,v2v}.json (+ README: node choices + 16GB offload)
 ```
 
@@ -24,17 +27,17 @@ workflows/    wan_{t2v,i2v,v2v}.json (+ README: node choices + 16GB offload)
 | Method | Path | Purpose |
 |--------|------|---------|
 | `GET`  | `/api/video_studio/caps` | hard caps + the honest expectation copy + capability |
-| `GET`  | `/api/video_studio/capability` | is generation offered? (button gate) |
-| `POST` | `/api/video_studio/generate` | prompt / image / clip → a pollable job |
-| `GET`  | `/api/video_studio/job/{id}` | poll step progress + ETA + the clip |
+| `GET`  | `/api/video_studio/capability` | is the Wan engine offered? (button gate) |
+| `GET`  | `/api/video_studio/job/{id}` | poll a Wan job's step progress + ETA + the clip |
 | `GET`  | `/api/video_studio/result/{id}/{name}` | download the clip (mp4 / animated webp) |
 
-### The four things Task 7.1 asks for
+### What the core provides
 
-1. **Three GGUF-Q8 recipes** — `workflows/wan_{t2v,i2v,v2v}.json`, driven via
-   `recipes.py`. `wan_i2v` is the canonical Wan image-to-video, importable by the
-   Phase-3 staging sweep + the Storyforge clip button. Node choices + the encoder/
-   VAE offload strategy: `workflows/README.md`.
+1. **GGUF-Q8 recipes** — `workflows/wan_{t2v,i2v,v2v}.json`, driven via
+   `recipes.py`. Style uses `wan_v2v`; `wan_i2v` is the canonical Wan
+   image-to-video, importable by the Phase-3 staging sweep. `wan_t2v` has no
+   caller since Generate was removed. Node choices + the encoder/VAE offload
+   strategy: `workflows/README.md`.
 2. **Hard caps from config** — max duration (~5s), max long edge (≤720p), fps (24),
    clamped on **every** request (`config.video_studio_*` helpers); the UI shows the
    caps + the line *"Short, lower-resolution clips — a render takes several minutes
@@ -53,22 +56,16 @@ Wan2.2 TI2V-5B Q8 ≈ **13GB** (the `MODEL_TABLE["video"]` row) — the est peak
 meter + job meta report. The umt5-xxl encoder is a GGUF kept in **system RAM** and
 the Wan VAE is small, so only the diffusion transformer sits in VRAM. Margin under
 16GB ≈ **3GB** (recorded per job in `meta.vram_margin_gb`). Phase 8 reconciles the
-measured peak by editing that one row; the real numbers are DV-251…258.
+measured peak by editing that one row (DV-253…DV-257 in
+`docs/DEFERRED_VERIFICATION.md`).
 
 ### Sandbox behaviour (`01_SANDBOX_WORKFLOW.md`)
 
 Everything but the Wan render runs **for real** here: the Model Manager +
 exclusivity, the caps clamping, the job/ETA pipeline, the clip player + download,
 the recipe validation. `render.py`'s mock produces a genuinely-viewable clip with
-pure Pillow (i2v = Ken-Burns of the actual image; t2v = a moving prompt-derived
-card; v2v = the uploaded clip's own frames restyled, motion preserved) so the whole
-flow is demonstrable without a GPU. `scripts/demo_video_studio.py` renders one clip
-per sub-mode at the capped settings with peak-VRAM logging.
-
-Deferred to Phase 8 (real GPU / Wan weights): DV-251…258 in
-`docs/DEFERRED_VERIFICATION.md` — real T2V/I2V/V2V clip quality, peak-VRAM ≤16GB
-per mode with the margin recorded, exclusivity verified in real logs, the
-blind-authored Wan node names, and the ffmpeg frame→mp4 assembly.
+pure Pillow (v2v = the uploaded clip's own frames restyled, motion preserved) so
+the flow is demonstrable without a GPU.
 
 ## Task 7.2 — video face swap (per-frame ReActor, base-independent)
 

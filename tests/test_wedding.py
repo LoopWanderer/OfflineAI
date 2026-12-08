@@ -13,15 +13,13 @@ the behavior mocks (`component_mode == "mock"`). It exercises for real:
     errors.
   * photo_tools.py -- the reuse of Image Studio's Edit recipes (each preset, the
     two-pass restore with a within-tab engine swap), base-independent flags.
-  * talking_photo.py -- the MuseTalk capability gate, the mock talking animation
-    (frames follow the voice line), Model-Manager registration + the exclusive
-    XTTS->MuseTalk load-swap, and the real-path weights gate.
   * service.py -- every tab end to end (plan/chat/guests, invitation, photo,
-    music, keepsake), the session-scoped library, and the clean engine hand-offs
-    (never two engines co-resident; VRAM back to baseline).
+    music), the session-scoped library, and the clean engine hand-offs (never
+    two engines co-resident; VRAM back to baseline). The Keepsakes tab (MuseTalk
+    talking photo) was removed on 2026-12-08; one test pins that it is gone.
 
-Real Flux/Qwen/XTTS/ACE-Step/MuseTalk QUALITY + the MuseTalk pack + VRAM are
-Phase-8 ledger rows (docs/DEFERRED_VERIFICATION.md, DV-233..DV-238).
+Real Flux/Qwen/ACE-Step QUALITY + VRAM are Phase-8 ledger rows
+(docs/DEFERRED_VERIFICATION.md, DV-233..DV-238).
 """
 
 from __future__ import annotations
@@ -42,10 +40,8 @@ from backend.products.atelier.wedding import (
     photo_tools as pt,
     planner,
     presets as pr,
-    talking_photo as tp,
 )
 from backend.products.audio_studio import music as music_engine
-from backend.products.audio_studio import tts as tts_engine
 
 client = TestClient(app)
 
@@ -64,15 +60,11 @@ def wed_env(monkeypatch):
     manager.release_all()
     policy.clear()
     store.wipe_all()
-    tp.reset_engine()
-    tts_engine.reset_synthesizers()
     music_engine.reset_generator()
     yield
     manager.release_all()
     policy.clear()
     store.wipe_all()
-    tp.reset_engine()
-    tts_engine.reset_synthesizers()
     music_engine.reset_generator()
 
 
@@ -331,72 +323,6 @@ def test_replacebg_requires_a_prompt(wed_env):
 
 
 # ===========================================================================
-# talking_photo.py -- MuseTalk (the one new integration)
-# ===========================================================================
-
-
-def test_musetalk_capability_gate(monkeypatch, wed_env):
-    # Enabled + mock mode -> available (demonstrable in the sandbox).
-    assert tp.musetalk_available() is True
-    cap = tp.talking_photo_capability()
-    assert cap["available"] is True and cap["mode"] == "mock"
-
-    # Disabled -> unavailable.
-    monkeypatch.setattr(config, "WEDDING_TALKING_PHOTO_ENABLED", False)
-    assert tp.musetalk_available() is False
-    assert tp.talking_photo_capability()["available"] is False
-
-
-def test_musetalk_real_mode_gates_on_weights(monkeypatch, wed_env):
-    monkeypatch.setitem(config.COMPONENT_MODE, "lip_sync", "real")
-    tp.reset_engine()
-    # No weights present in the sandbox -> unavailable in real mode.
-    assert tp.musetalk_weights_present() is False
-    assert tp.musetalk_available() is False
-
-
-def test_musetalk_registers_with_the_model_manager(wed_env):
-    manager = model_manager.get_manager()
-    tp.register_with_manager(manager)
-    tp.acquire(manager=manager)
-    assert manager.status()["loaded_models"] == [config.WEDDING_LIPSYNC_KEY]
-
-
-def test_mock_talking_photo_animation_follows_the_voice_line(wed_env, tmp_path):
-    # Build a portrait + a short WAV (via the mock TTS), then animate.
-    portrait = tmp_path / "portrait.png"
-    Image.new("RGB", (240, 320), (200, 180, 160)).save(portrait)
-    wav = tmp_path / "voice.wav"
-    tts_engine.synthesize("Hello there, we are so glad you came today.", "en",
-                          out_path=wav, product_id=WED_PRODUCT)
-    seconds = tp.probe_audio_seconds(wav)
-
-    result = tp.create_talking_photo(portrait, wav, voice_source="tts", save_dir=tmp_path)
-    assert result.backend == "mock"
-    assert result.mime in ("image/webp", "image/gif")
-    # Frames track the voice-line length at the configured fps.
-    assert result.frames == max(2, round(seconds * config.WEDDING_TALKING_PHOTO_FPS))
-    assert model_manager.get_manager().estimated_vram_gb() == 0.0  # released
-
-
-def test_talking_photo_acquire_swaps_out_xtts_exclusively(wed_env):
-    manager = model_manager.get_manager()
-    # XTTS is resident (as if it just spoke the line).
-    tts_engine.acquire_engine(manager, tts_engine.ENGINE_XTTS, product_id=WED_PRODUCT)
-    assert config.WEDDING_TTS_KEY in manager.status()["loaded_models"]
-    tp.acquire(manager=manager)
-    # MuseTalk is now the ONLY resident engine (load-swapped exclusively).
-    assert manager.status()["loaded_models"] == [config.WEDDING_LIPSYNC_KEY]
-
-
-def test_real_musetalk_render_raises_without_the_pack(wed_env):
-    engine = tp.RealMuseTalk()
-    with pytest.raises(tp.MuseTalkModelMissingError):
-        engine._render_clip(__file__, __file__, seconds=1.0, fps=12,
-                            out_path=session.get_store().temp_dir(WED_PRODUCT) / "x.mp4")
-
-
-# ===========================================================================
 # service.py -- the tabs end to end
 # ===========================================================================
 
@@ -407,7 +333,8 @@ def test_config_lists_every_tab_catalog(wed_env):
     assert {s["id"] for s in cfg["invite_styles"]} == set(config.WEDDING_INVITE_STYLES)
     assert {p["id"] for p in cfg["photo_presets"]} == set(config.WEDDING_PHOTO_PRESETS)
     assert {m["id"] for m in cfg["music_presets"]} == set(config.WEDDING_MUSIC_PRESETS)
-    assert cfg["talking_photo"]["available"] is True
+    # The Keepsakes tab (MuseTalk talking photo) was removed on 2026-12-08.
+    assert "talking_photo" not in cfg
 
 
 def test_plan_tab_authors_stores_edits_and_exports(wed_env):
@@ -507,28 +434,10 @@ def test_music_tab_composes_a_60s_song(wed_env):
     assert model_manager.get_manager().status()["loaded_models"] == [config.WEDDING_MUSIC_KEY]
 
 
-def test_keepsake_capability_endpoint(wed_env):
-    cap = client.get(f"{BASE}/keepsake/capability").json()
-    assert cap["available"] is True
-
-
-def test_keepsake_tab_animates_a_portrait_via_tts_then_musetalk(wed_env):
-    job = client.post(f"{BASE}/keepsake", json={
-        "portrait": _png_data_url(300, 400), "text": "We are so happy you are here!", "language": "en",
-    }).json()
-    done = _wait(job["id"])
-    assert done["status"] == "complete"
-    assert done["result"]["backend"] == "mock"
-    assert done["result"]["voice_source"] == "tts"
-    assert done["result"]["keepsake"]["data_url"].startswith("data:image/")
-    # The XTTS -> MuseTalk hand-off left nothing resident.
-    assert model_manager.get_manager().estimated_vram_gb() == 0.0
-
-
-def test_keepsake_gated_off_returns_409(monkeypatch, wed_env):
-    monkeypatch.setattr(config, "WEDDING_TALKING_PHOTO_ENABLED", False)
+def test_keepsake_routes_are_gone(wed_env):
+    assert client.get(f"{BASE}/keepsake/capability").status_code in (404, 405)
     resp = client.post(f"{BASE}/keepsake", json={"portrait": _png_data_url(), "text": "hi"})
-    assert resp.status_code == 409
+    assert resp.status_code in (404, 405)
 
 
 def test_full_manual_test_scenario_leaves_vram_at_baseline(wed_env):

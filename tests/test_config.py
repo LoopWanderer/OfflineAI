@@ -67,10 +67,10 @@ def test_component_mode_dict_matches_sandbox_workflow_spec():
     # two optional Knowledge-Base visual packs added in Task 0.13 (siglip,
     # colqwen), plus the Try-On mask/densepose prep added in Task 2.6
     # (tryon_mask), plus the FluxGym LoRA trainer added in Task 2.7 (fluxgym),
-    # plus the Virtual Staging structure extractor added in Task 3.1 (structure),
-    # plus the rPPG face-ROI extractor added in Task 4.2 (rppg), plus the four
-    # Atelier engines (lip_sync, dance_pose, acting_ser, acting_fer; KI-092) --
-    # each its own engine wrapper keying off component_mode().
+    # plus the Virtual Staging structure extractor added in Task 3.1 (structure)
+    # -- each its own engine wrapper keying off component_mode(). The rPPG ROI
+    # extractor and the four Atelier engines (lip_sync, dance_pose, acting_ser,
+    # acting_fer) went with their features on 2026-12-08.
     expected_keys = {
         "vlm", "comfy", "whisper", "tts",
         "rvc", "music", "triposr", "embeddings",
@@ -78,8 +78,6 @@ def test_component_mode_dict_matches_sandbox_workflow_spec():
         "tryon_mask",
         "fluxgym",
         "structure",
-        "rppg",
-        "lip_sync", "dance_pose", "acting_ser", "acting_fer",
     }
     assert set(config.COMPONENT_MODE.keys()) == expected_keys
     assert all(v == "mock" for v in config.COMPONENT_MODE.values())
@@ -133,22 +131,6 @@ def test_component_modes_env_overrides_individual_components(restore_modes):
 
 
 @pytest.mark.parametrize(
-    "name", ["lip_sync", "dance_pose", "acting_ser", "acting_fer"]
-)
-def test_component_modes_env_flips_atelier_engines_one_at_a_time(restore_modes, name):
-    # KI-092: these four are read via component_mode() by the Atelier engines,
-    # so OFFLINE_AI_COMPONENT_MODES must accept them (it used to reject them as
-    # unknown components), and flipping one must leave the others mock.
-    restore_modes.setattr(config, "EXECUTION_MODE", "mock")
-    restore_modes.setenv("OFFLINE_AI_COMPONENT_MODES", f"{name}=real")
-    config._resolve_component_modes()
-    assert config.component_mode(name) == "real"
-    others = {"lip_sync", "dance_pose", "acting_ser", "acting_fer"} - {name}
-    assert all(config.component_mode(o) == "mock" for o in others)
-    assert config.component_mode("comfy") == "mock"
-
-
-@pytest.mark.parametrize(
     "raw", ["vlm=fake", "vlm", "nonexistent_engine=real", "=real"]
 )
 def test_component_modes_env_rejects_typos_loudly(restore_modes, raw):
@@ -187,7 +169,6 @@ def test_model_table_has_one_entry_per_job_in_the_rule_table():
         "vlm", "embeddings", "image_primary", "image_control",
         "image_inpaint", "tts", "tts_emotional", "stt",
         "voice_conversion", "music", "video", "image_to_3d",
-        "dance_pose", "acting_emotion", "rppg", "lip_sync", "slides",
         # Base-independent Edit + face tools (§4.2b "Base-independent"):
         # BiRefNet / Real-ESRGAN / GFPGAN (Task 2.4) and ReActor face swap
         # (Task 2.9) each get their OWN small MODEL_TABLE row so the Model
@@ -227,7 +208,7 @@ def test_model_table_has_one_entry_per_job_in_the_rule_table():
         "voice_train",
     }
     assert set(config.MODEL_TABLE.keys()) == expected_keys
-    assert len(config.MODEL_TABLE) == 28
+    assert len(config.MODEL_TABLE) == 23
 
 
 def test_visual_pack_specs_are_optional_and_flagged_off_by_default():
@@ -277,8 +258,6 @@ def test_image_split_matches_the_fp8_vs_gguf_rule():
 def test_optional_and_cpu_only_jobs_flagged_sensibly():
     assert config.MODEL_TABLE["tts_emotional"].optional is True
     assert config.MODEL_TABLE["embeddings"].vram_gb == 0.0
-    assert config.MODEL_TABLE["dance_pose"].vram_gb == 0.0
-    assert config.MODEL_TABLE["rppg"].vram_gb == 0.0
 
 
 def test_every_model_spec_engine_has_a_component_mode_or_is_inprocess():

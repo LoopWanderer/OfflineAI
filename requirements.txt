@@ -8,8 +8,8 @@
 # This is the Task 0.1 starting set (Phase 0 foundation only). Later
 # phases append what they need (torch CUDA build, diffusers,
 # transformers, llama-cpp-python if the VLM is served in-process instead
-# of via llama-server.exe, XTTS/RVC/ACE-Step packages, python-pptx,
-# reportlab, pypdf, python-docx, opencv, mediapipe, ffmpeg-python, ...).
+# of via llama-server.exe, XTTS/RVC/ACE-Step packages, reportlab, pypdf,
+# python-docx, opencv, ffmpeg-python, ...).
 #
 # Active lines carry compatible-release pins (~=) at the versions verified in
 # the Linux bring-up venv (2026-12-08): ~=X.Y for 1.x+ packages, ~=0.Y.Z for
@@ -78,21 +78,6 @@ opencv-python-headless~=5.1 # video keyframe extraction (headless: no GUI libs o
 #   rembg / onnxruntime # (optional) TripoSR's own bg-removal; here we reuse BiRefNet
 #   torchmcubes        # marching-cubes mesh extraction used by tsr
 
-# --- rPPG heart rate: POS + waveform (Phase 4, Task 4.2) ---------------
-# CPU-ONLY -- no GPU, no model download. The clip is decoded with the
-# opencv-python-headless already listed above; POS + the bandpass/detrend run on
-# numpy/scipy and the pulse waveform is rendered server-side with matplotlib
-# (headless "Agg"), so these two run FOR REAL even in mock mode (the frontend
-# stays dependency-free). scipy is used with a numpy-FFT fallback; matplotlib is
-# required for the waveform PNG.
-scipy~=1.18             # POS bandpass (butter/filtfilt) + smoothness-priors detrend
-matplotlib~=3.11        # server-side pulse waveform -> PNG (Agg backend; no GUI)
-# The face ROI is the ONE mocked touchpoint: the REAL path uses MediaPipe
-# FaceMesh (CPU) to trace the forehead/cheek ROI per frame; the sandbox mock uses
-# a geometric box (no MediaPipe). Left COMMENTED so the base install stays lean;
-# uncomment + add to the wheelhouse when flipping COMPONENT_MODE["rppg"]="real".
-#   mediapipe          # FaceMesh landmarks for the real forehead/cheek ROI (CPU)
-
 # --- Audio Studio: TTS + voice cloning (Phase 5, Task 5.2) -------------
 # XTTS-v2 is the single voice engine (text-to-speech + ~6s voice cloning, all
 # 7 languages). Only the REAL path (COMPONENT_MODE["tts"]="real", Phase 8)
@@ -114,24 +99,11 @@ matplotlib~=3.11        # server-side pulse waveform -> PNG (Agg backend; no GUI
 # Imported lazily, only on real-mode paths, so the sandbox mock never needs
 # them (KI-080). pydub drives the system ffmpeg binary (see above).
 pydub~=0.25.1           # compressed vocal -> WAV for the music mix; Storyforge narration WAV -> MP3 (needs the stdlib audioop: Python <= 3.12)
-soundfile~=0.14.0       # Acting Coach: decode the take's audio for the real speech-emotion classifier
 
-# --- Atelier: PPT Maker + Storyforge document rendering (Phase 6) -------
-# Pure-Python document builders -- NO GPU, NO model download. python-pptx builds
-# the editable .pptx (Task 6.3, PPT Maker); reportlab builds the storybook PDF
-# (Task 6.4, Storyforge). Both run FOR REAL in the sandbox (they render real,
-# openable files there), so PPT Maker's render + theme system are fully tested
-# without hardware. PDF export from a .pptx is a SEPARATE, capability-gated step
-# that shells out to a headless LibreOffice (`soffice`/`libreoffice`) if one is
-# on PATH -- not a pip package; documented pptx-only fallback when absent.
-python-pptx~=1.0        # editable .pptx slide decks (Task 6.3)
+# --- Atelier: Storyforge document rendering (Phase 6) -----------------
+# Pure-Python document builder -- NO GPU, NO model download. reportlab builds
+# the storybook PDF (Task 6.4, Storyforge) and runs FOR REAL in the sandbox (it
+# renders a real, openable file there). The rPPG (scipy/matplotlib), PPT Maker
+# (python-pptx), Acting Coach (soundfile) and Dance Coach (mediapipe) packages
+# left with their features on 2026-12-08.
 reportlab~=5.1          # storybook / document PDFs (Task 6.4)
-# Dance Coach (Task 6.6) pose tracking is CPU-ONLY (~0 GPU). The DTW + pose
-# normalization + scoring + overlay all run FOR REAL on numpy/Pillow (already
-# listed); the ONE mocked touchpoint is per-frame landmark DETECTION -- the REAL
-# path uses MediaPipe Pose (CPU), the sandbox mock recovers the skeleton from the
-# synthetic clips' markers (no MediaPipe). Left COMMENTED so the base install stays
-# lean; uncomment + add to the wheelhouse when flipping COMPONENT_MODE["dance_pose"]
-# to "real" on the production machine. MimicMotion reference generation is a
-# separate OPTIONAL GPU pack (capability-gated), fetched with the other packs.
-#   mediapipe          # BlazePose landmarks for Dance Coach (CPU; 33->13 projection)

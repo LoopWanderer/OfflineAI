@@ -6,8 +6,8 @@ scripts/verify_phase4.py`), exactly as a human / CI would invoke it -- so a
 single boot of the in-process app drives the whole checklist without any
 import-order interference with the rest of this shared pytest session. A green
 run here IS the mock-mode demo `verify_phase4.py` itself is; the real-hardware
-run (network cable out, real TripoSR/MediaPipe) is Phase 8, rows
-DV-166..DV-178.
+run (network cable out, real TripoSR) is Phase 8, rows DV-166..DV-178.
+The rPPG heart-rate checks were removed with the mode on 2026-12-08.
 """
 
 from __future__ import annotations
@@ -37,23 +37,22 @@ def test_full_verify_passes_in_mock_mode():
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    assert "PHASE 4 OFFLINE VERIFY: PASS  (13 passed, 0 failed / 13 checks)" in output, output
+    assert "PHASE 4 OFFLINE VERIFY: PASS  (8 passed, 0 failed / 8 checks)" in output, output
     fail_lines = [line for line in output.splitlines() if "[FAIL]" in line]
     assert not fail_lines, fail_lines
-    for i in range(1, 14):
+    for i in range(1, 9):
         assert f"P4-{i:02d}" in output, f"missing P4-{i:02d} in output:\n{output}"
     assert "P4-??" not in output, output
 
 
-def test_image_to_3d_and_rppg_both_covered():
+def test_image_to_3d_covered():
     # A content-level spot check on top of the PASS count: the mesh+turntable
-    # journey and the good/bad-clip rPPG journey both actually ran.
+    # journey actually ran, and the removed rPPG mode left no trace.
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert "3/3 photos -> valid downloadable .glb/.obj" in output, output
-    assert "reliable=True, BPM=" in output, output
-    assert "reliable=False, bpm=None" in output, output
+    assert "rppg" not in output.lower(), output
 
 
 def test_peak_vram_within_phase4_budget():

@@ -3,6 +3,8 @@
 > **What this document is.** A complete, plain-language + technical description of the **OFFLINE AI** project: what it is, the hardware it runs on, how to install it on a computer with no internet, how a user moves through it, how the code is organized, and a detailed breakdown of every product. Written so **both a non-technical person and a developer can understand it**, and so the owner can locate and hand over the code for any single product easily.
 >
 > **Companion document.** `02_DEVELOPMENT_PLAN.md` describes *how and in what order to build* this project.
+>
+> **Scope change, 2026-12-08 (owner decision).** Removed: the rPPG heart-rate mode (Image Studio); Video Studio's user-facing Generate mode (text/image/video-to-video; the Wan engine stays for Style and the staging sweep); Atelier's PPT Maker, Dance Coach and Acting Coach; Wedding's talking-photo Keepsakes; Storyforge's short-clip output. The sections below describe the product as it is now. The original task plans in `dev_phases/` are kept as history.
 
 ---
 
@@ -22,10 +24,10 @@ Four rules shape every decision:
 
 ### The six dashboard tiles at a glance
 - **Text Hub** — all text work: chatbot-style features (general chat + expert personas) and service-style features (translation, novel writer, essay writer). Uses the shared Knowledge Base for grounding.
-- **Image Studio** — all image work: generation, editing (inpaint/outpaint, background, upscale, face restore, sketch), virtual try-on, the Custom Subject (person/object) LoRA trainer, face swap — **plus Virtual Staging, Image-to-3D, and rPPG** as modes.
+- **Image Studio** — all image work: generation, editing (inpaint/outpaint, background, upscale, face restore, sketch), virtual try-on, the Custom Subject (person/object) LoRA trainer, face swap — **plus Virtual Staging and Image-to-3D** as modes.
 - **Audio Studio** — TTS + voice cloning, transcription, voice/singing conversion, music.
-- **Video Studio** — short text/image-to-video, video face swap, upscale, style.
-- **Atelier** — the creative/coaching suite: **Language Teacher, Wedding, Dance Coach, Acting Coach, PPT Maker, and Storyforge Studio**, each a separate module inside Atelier that loads only its own models.
+- **Video Studio** — video face swap, upscale, style.
+- **Atelier** — the creative suite: **Language Teacher, Wedding, and Storyforge Studio**, each a separate module inside Atelier that loads only its own models.
 - **Knowledge Base** — a built-in background service (not a heavy product): the shared RAG store every text task queries. Shown as the last tile so the user can add/manage documents.
 
 ### When models load and unload
@@ -55,13 +57,8 @@ The whole suite deliberately uses **one model per job, in one fixed format.** Si
 | Transcription (speech-to-text; also used for video/audio RAG) | faster-whisper large-v3 | as published | ~2–3GB |
 | Voice / singing conversion | RVC | as published | ~4GB |
 | Music generation | ACE-Step | as published | <4GB |
-| Short video | Wan2.2 TI2V-5B | **GGUF Q8** | ~12–14GB |
+| Short video (Style, staging sweep) | Wan2.2 TI2V-5B | **GGUF Q8** | ~12–14GB |
 | Image → 3D | TripoSR | as published | ~6GB |
-| Dance pose feedback | MediaPipe | as published | ~0 GPU |
-| Acting emotion feedback | wav2vec2 (voice) + ViT (face) | as published | small |
-| Heart rate (rPPG) | rPPG-Toolbox (POS) | as published | ~0 (CPU) |
-| Lip-sync | MuseTalk | as published | ~6–8GB |
-| Slides | python-pptx (uses the VLM; no extra model) | — | — |
 
 ### Why a vision LLM (VLM) is the single text brain
 A single **vision-language model (Qwen2.5-VL-7B-Instruct in GGUF)** handles **all text tasks AND all image/video understanding** — chat, every persona, translation, writing, **captioning images for LoRA training**, and **answering questions over uploaded documents, images, and videos** (multi-modal RAG). It is a **two-file** model: a text-backbone GGUF (Q4_K_M) plus an **mmproj** vision-encoder file (kept at F16) that gives it sight; both live in the same folder. Using one multimodal brain is what makes the "everything is a RAG chatbot, over any media" design clean. (Trade-off acknowledged: a 7B brain is below a 14B at the deepest pure-text reasoning — most relevant to the 200–300 page book feature — which is the accepted cost of gaining native image/video understanding.)
@@ -243,16 +240,12 @@ offline_ai/
 │     ├─ text_hub/                 # chatbot personas + service-style: translation, novel, essay
 │     ├─ image_studio/             # generate/edit/upscale/face/try-on/custom-subject
 │     │  ├─ virtual_staging/       # staging + place-my-furniture + multi-view (a mode)
-│     │  ├─ image_3d/              # image-to-3D (a mode)
-│     │  └─ rppg/                  # heart-rate-from-camera (a mode)
+│     │  └─ image_3d/              # image-to-3D (a mode)
 │     ├─ audio_studio/             # TTS + cloning / STT / voice conversion / music
-│     ├─ video_studio/             # text/image-to-video, face swap, upscale, style
+│     ├─ video_studio/             # face swap, upscale, style
 │     └─ atelier/                  # umbrella; each sub-module loads only its own models
 │        ├─ language_teacher/      # 7-language course generator + practice
 │        ├─ wedding/               # full-lifecycle wedding helper
-│        ├─ dance_coach/           # dance generation + pose feedback
-│        ├─ acting_coach/          # scene partner + delivery feedback
-│        ├─ ppt_maker/             # presentation generator
 │        └─ storyforge_studio/     # cartoon + cinematic + childbook
 │
 ├─ frontend/                       # STATIC site (HTML/CSS/JS) — no build step
@@ -334,12 +327,6 @@ offline_ai/
 | Music | GitHub `ace-step/ACE-Step-1.5` + `ACE-Step/ACE-Step-v1-3.5B` | Apache; <4GB |
 | Video | `Wan-AI/Wan2.2-TI2V-5B` | GGUF Q8 |
 | Image-to-3D | `stabilityai/TripoSR` | ~6GB |
-| Lip-sync | `TMElyralab/MuseTalk` | |
-| Pose feedback | GitHub `google-ai-edge/mediapipe` | |
-| Acting: speech emotion | `Dpngtm/wav2vec2-emotion-recognition` | |
-| Acting: facial expression | `mo-thecreator/vit-Facial-Expression-Recognition` | |
-| Heart rate (rPPG) | GitHub `ubicomplab/rPPG-Toolbox` | MIT; CPU |
-| Slides | `python-pptx` (pip library; no model) | renders the VLM's JSON to PPTX/PDF |
 | Style LoRAs (Storyforge) | `XLabs-AI/flux-RealismLora`, `XLabs-AI/flux-lora-collection`, + Civitai (filter Flux.1 D): **realistic/photoreal, cinematic/film-look**, Pixar/Disney 3D, anime, vector | Flux LoRAs non-commercial |
 | **Knowledge-Base visual packs** | `google/siglip2-*` (co-resident visual embeddings); `vidore/colqwen2.5-v0.2` (visual-PDF, ~16GB, loaded via VLM-unload swap at ingestion) | both usable on 16GB; improve image / visual-doc retrieval |
 
@@ -361,7 +348,7 @@ offline_ai/
 
 ### Key backend endpoints
 - `GET /api/products`; `POST /api/products/{id}/activate` (opens page; load is deferred to first action).
-- `POST /api/products/{id}/...` — product actions (`/chat` [SSE stream], `/translate`, `/image/generate`, `/staging/multiview`, `/image3d`, `/rppg`, etc.).
+- `POST /api/products/{id}/...` — product actions (`/chat` [SSE stream], `/translate`, `/image/generate`, `/staging/multiview`, `/image3d`, etc.).
 - **Knowledge Base:** `POST /api/kb/add` (ingest a document), `GET /api/kb/list`, `DELETE /api/kb/{doc_id}`, `POST /api/kb/query` (used internally by text tasks).
 - `GET /api/resources`; `POST /api/vram/release`; `POST /api/session/wipe`.
 - `GET /` and static routes — serve the frontend.
@@ -434,7 +421,7 @@ frontend/pages/text_hub.html (+ js)
 ## 4. Image Studio (all image work)
 
 ### 4.1 Product Objective
-One home for every image task, all on a **single image model: Flux.1-dev (GGUF)**. It also hosts **Virtual Staging, Image-to-3D, and rPPG** as modes, since all three start from an uploaded image.
+One home for every image task, all on a **single image model: Flux.1-dev (GGUF)**. It also hosts **Virtual Staging and Image-to-3D** as modes, since both start from an uploaded image.
 
 ### 4.2 Modes / Features
 - **Generate** (Flux): text-to-image, **image-to-image**, and **reference-guided** generation — one or more reference images via **IP-Adapter** (carry content/style) and **ControlNet** (depth/canny/pose). Flux is not text-only.
@@ -444,7 +431,6 @@ One home for every image task, all on a **single image model: Flux.1-dev (GGUF)*
 - **Face swap** (ReActor); child-face "guess" (novelty).
 - **Virtual Staging** *(the #1-priority workflow)* — furnish/restyle/exterior + **Place My Furniture** (masked placement) + **multi-view**; export with the AB-723 disclosure label + retained original.
 - **Image-to-3D** (TripoSR) — single image → mesh + turntable (single objects).
-- **rPPG** (rPPG-Toolbox, POS) — estimate heart rate from a short face clip; **wellness/novelty, not medical.**
 
 ### 4.2b Per-task model map (base format + tools)
 The base is always paired with the shared T5 (offloaded to RAM) + CLIP-L + VAE (implicit below). **Rule: base + stacked ControlNet/IP-Adapter → GGUF Q5_K_S; everything else → fp8.**
@@ -467,18 +453,18 @@ The base is always paired with the shared T5 (offloaded to RAM) + CLIP-L + VAE (
 | Multi-view staging | Flux.1-dev **GGUF Q5_K_S** | depth ControlNet (seed/style locked); Wan2.2 sweep |
 | Child-face novelty (blend) | Flux.1-dev **GGUF Q5_K_S** | PuLID-Flux (+ EVA-CLIP + InsightFace AntelopeV2) |
 
-Base-independent (no Flux base loaded): **upscale** Real-ESRGAN, **face restore** GFPGAN, **face swap** ReActor (+ InsightFace), **bg removal** BiRefNet. (Image-to-3D = TripoSR, rPPG = rPPG-Toolbox+MediaPipe — not Flux tasks.)
+Base-independent (no Flux base loaded): **upscale** Real-ESRGAN, **face restore** GFPGAN, **face swap** ReActor (+ InsightFace), **bg removal** BiRefNet. (Image-to-3D = TripoSR — not a Flux task.)
 
 ### 4.3 Technical Stack
-- **Base (one model, two formats): Flux.1-dev.** **fp8 (~11GB)** is the primary base — used for training AND for every task that fits in 16GB (T2I, image-to-image, single-reference, background fill, Storyforge, custom-subject inference). **GGUF Q5_K_S (~8.3GB)** is used only for control-heavy tasks where fp8 + control models bust 16GB (Virtual Staging, sketch-to-image, style-via-ControlNet, multi-view, child-face blend). T5 always offloaded to system RAM. **Flux toolkit:** ControlNet Union Pro 2.0 (FP8) for depth/canny/pose/soft-edge; **MistoLine Flux** for lineart/straight-line (the MLSD-equivalent for architecture); **IP-Adapter** for reference; **FLUX.1-Fill-dev** for inpaint/outpaint/try-on; **CatVTON-Flux LoRA** (on FLUX.1-Fill) for try-on; **PuLID-Flux** for identity/child-face blend; base-independent **BiRefNet** (bg), **Real-ESRGAN** (upscale), **GFPGAN** (face restore), **ReActor** (face swap). **LoRA training:** FluxGym (fp8 base, low-VRAM). **Captioning for training:** the VLM auto-captions (review before train). **3D:** TripoSR. **rPPG:** rPPG-Toolbox (POS, CPU) + MediaPipe face ROI. **Staging multi-view/sweep:** depth-locked re-render + optional Wan2.2 sweep clip.
+- **Base (one model, two formats): Flux.1-dev.** **fp8 (~11GB)** is the primary base — used for training AND for every task that fits in 16GB (T2I, image-to-image, single-reference, background fill, Storyforge, custom-subject inference). **GGUF Q5_K_S (~8.3GB)** is used only for control-heavy tasks where fp8 + control models bust 16GB (Virtual Staging, sketch-to-image, style-via-ControlNet, multi-view, child-face blend). T5 always offloaded to system RAM. **Flux toolkit:** ControlNet Union Pro 2.0 (FP8) for depth/canny/pose/soft-edge; **MistoLine Flux** for lineart/straight-line (the MLSD-equivalent for architecture); **IP-Adapter** for reference; **FLUX.1-Fill-dev** for inpaint/outpaint/try-on; **CatVTON-Flux LoRA** (on FLUX.1-Fill) for try-on; **PuLID-Flux** for identity/child-face blend; base-independent **BiRefNet** (bg), **Real-ESRGAN** (upscale), **GFPGAN** (face restore), **ReActor** (face swap). **LoRA training:** FluxGym (fp8 base, low-VRAM). **Captioning for training:** the VLM auto-captions (review before train). **3D:** TripoSR. **Staging multi-view/sweep:** depth-locked re-render + optional Wan2.2 sweep clip.
 - **VRAM note (why the split):** fp8 base alone ≈13.5–15.5GB (fits); fp8 + ControlNet ≈16–18GB (busts) → so control-heavy tasks use GGUF Q5_K_S, which with ControlNet + IP-Adapter lands ~13–15GB (fits). For 1024px staging stability, run ControlNet and IP-Adapter as **sequential passes**; fallback Q4_K_M. Single-reference and Storyforge-with-IP-Adapter sit at the fp8 edge → drop to Q5_K_S if they OOM at 1024px.
 - The Model Manager loads only the models the **active mode** needs, so Image Studio never exceeds 16GB.
 
 ### 4.4 UX / User Journey
-Dashboard → **Image Studio** → pick a **mode** (Generate / Edit / Try-On / Custom Subject / Face Swap / **Virtual Staging** / **Image-to-3D** / **rPPG**). The page opens with no model loaded; **submitting the mode's input** lazy-loads that mode's models.
+Dashboard → **Image Studio** → pick a **mode** (Generate / Edit / Try-On / Custom Subject / Face Swap / **Virtual Staging** / **Image-to-3D**). The page opens with no model loaded; **submitting the mode's input** lazy-loads that mode's models.
 - **Virtual Staging:** upload a room photo → structure (MLSD+depth) extracted → choose Furnish/Restyle/Exterior, or **Place My Furniture** (brush a mask, upload a furniture image), or **Multi-view** (consistent extra angles + optional sweep) → refine → upscale → **export with the "Virtually Staged / digitally altered" disclosure + retained original** (California AB 723 §10140.8, Jan 1 2026 — **verify the citation/jurisdiction; see Appendix C**). *Honest limit:* no free-roam 3D walkthrough from one photo.
 - **Custom Subject:** Person/Object toggle → upload images → VLM auto-captions → review → train → **download the LoRA**; or **upload a LoRA** and generate.
-- **Image-to-3D / rPPG:** upload one image/clip → get mesh+turntable / an estimated BPM + waveform (with the "not medical" notice).
+- **Image-to-3D:** upload one image → get a mesh + turntable.
 Live inputs/outputs are wiped on exit.
 
 ### 4.5 Product Folder Structure
@@ -492,7 +478,6 @@ backend/products/image_studio/
 ├─ loras/                # shared LoRA store (referenced, not duplicated)
 ├─ virtual_staging/      # structure.py, place_furniture.py, multiview.py, disclosure.py, workflows/
 ├─ image_3d/             # triposr.py
-├─ rppg/                 # roi.py (MediaPipe), estimate.py (POS)
 └─ README.md
 frontend/pages/image_studio.html (+ js)  # with a mode switcher
 ```
@@ -529,19 +514,19 @@ frontend/pages/audio_studio.html (+ js)
 
 ---
 
-## 6. Video Studio (text/image-to-video, face swap, upscale, style)
+## 6. Video Studio (face swap, upscale, style)
 
 ### 6.1 Product Objective
-Short video generation and editing — heaviest workload, most constrained on 16GB.
+Short video editing — heaviest workload, most constrained on 16GB.
 
 ### 6.2 Features
-T2V / I2V / V2V (short clips); video face swap; video upscaling; video style transfer.
+Video face swap; video upscaling; video style transfer (a preset layer over Wan2.2 video-to-video). The text/image/video-to-video Generate mode was removed on 2026-12-08; its Wan recipes stay for Style and Virtual Staging's sweep clip.
 
 ### 6.3 Technical Stack
 Wan2.2 TI2V-5B GGUF Q8; ReActor video face swap; Real-ESRGAN per-frame upscale. **Cut on 16GB:** full HunyuanVideo, Wan2.2 14B, long/high-res video.
 
 ### 6.4 UX / User Journey
-Dashboard → **Video Studio** → choose mode → prompt/upload → **submit** (loads the model) → generate. Expectations set up front: short, lower-resolution clips, several minutes to render on 16GB. Wiped on exit.
+Dashboard → **Video Studio** → choose mode → upload → **submit** (loads the model) → render. Expectations set up front: short, lower-resolution clips, several minutes to render on 16GB. Wiped on exit.
 
 ### 6.5 Product Folder Structure
 ```
@@ -559,30 +544,24 @@ frontend/pages/video_studio.html (+ js)
 ## 7. Atelier (creative & coaching suite)
 
 ### 7.1 Product Objective
-Atelier is an **umbrella** grouping six distinct creative/coaching workflows. It is *not* one always-loaded product: each sub-module loads **only its own models** on submit and unloads on exit/idle, so Atelier never exceeds 16GB. All text inside Atelier uses the VLM brain and can draw on the shared **Knowledge Base**.
+Atelier is an **umbrella** grouping distinct creative workflows. It is *not* one always-loaded product: each sub-module loads **only its own models** on submit and unloads on exit/idle, so Atelier never exceeds 16GB. All text inside Atelier uses the VLM brain and can draw on the shared **Knowledge Base**.
 
 ### 7.2 Sub-modules
 1. **Language Teacher** — self-authoring courses + multi-modal lessons for **English, Spanish, French, German, Russian, Chinese, Japanese**. VLM writes a course (JSON) → lessons render with text, flashcard images (Flux), and **XTTS** audio → speaking practice via **faster-whisper** with word-level feedback. *Honest note:* offline pronunciation scoring is approximate.
-2. **Wedding** — full-lifecycle helper that **orchestrates existing engines** (no new heavy models): planning/checklists (VLM), invitations/photo retouch/restore (Image Studio + Flux toolkit), highlight reels/effects (Video Studio), custom song/background music (ACE-Step), talking-photo animations (MuseTalk).
-3. **Dance Coach** — VLM instruction + practice music (ACE-Step) + optional reference video (MimicMotion); **feedback loop:** record → **MediaPipe** pose → **DTW** comparison to a reference → match score + per-limb feedback. *Honest framing:* objective practice mirror, not expert critique.
-4. **Acting Coach** — VLM scene partner + **XTTS** voice; **feedback loop:** record → speech-emotion (`Dpngtm/wav2vec2-emotion-recognition`) + facial-expression (`mo-thecreator/vit-Facial-Expression-Recognition`) + Whisper pacing vs intended. *Honest framing:* objective signals, not a judgment of "good acting."
-5. **PPT Maker** — VLM → schema-enforced slide JSON → **python-pptx** → editable .pptx/PDF; optional local slide images via the shared image model.
-6. **Storyforge Studio** (cartoon + cinematic + childbook) — VLM story tuned to age/mood → illustrations in a chosen **style** with **consistent characters** via an **uploaded character LoRA** + IP-Adapter + fixed seed → **reportlab** PDF book → **XTTS** narration (Higgs optional) → optional short video (Wan2.2). **Style LoRAs (Civitai):** realistic/photoreal, cinematic/film-look, Pixar/Disney 3D, anime, vector.
+2. **Wedding** — full-lifecycle helper that **orchestrates existing engines** (no new heavy models): planning/checklists (VLM), invitations/photo retouch/restore (Image Studio + Flux toolkit), custom song/background music (ACE-Step).
+3. **Storyforge Studio** (cartoon + cinematic + childbook) — VLM story tuned to age/mood → illustrations in a chosen **style** with **consistent characters** via an **uploaded character LoRA** + IP-Adapter + fixed seed → **reportlab** PDF book → **XTTS** narration (Higgs optional). **Style LoRAs (Civitai):** realistic/photoreal, cinematic/film-look, Pixar/Disney 3D, anime, vector.
 
 ### 7.3 Technical Stack
-Reuses the master-table jobs: VLM (all text/authoring), Flux (all image work incl. Storyforge illustration, flashcards, wedding photo work), XTTS (all narration/voices, incl. all 7 teacher languages), faster-whisper (speaking practice, pacing), ACE-Step (music), Wan2.2 (video), MuseTalk (lip-sync), MediaPipe+DTW (dance), SER+FER (acting), python-pptx (slides), reportlab (book PDF). MimicMotion and Higgs are optional packs.
+Reuses the master-table jobs: VLM (all text/authoring), Flux (all image work incl. Storyforge illustration, flashcards, wedding photo work), XTTS (all narration/voices, incl. all 7 teacher languages), faster-whisper (speaking practice), ACE-Step (music), reportlab (book PDF). Higgs is an optional pack.
 
 ### 7.4 UX / User Journey
-Dashboard → **Atelier** → a **sub-module picker** (Language Teacher / Wedding / Dance Coach / Acting Coach / PPT Maker / Storyforge). Choosing one opens its page; **submitting its input** lazy-loads just that sub-module's models. Switching sub-modules unloads the previous one. Live work is wiped on exit; anything worth keeping goes to the Knowledge Base explicitly.
+Dashboard → **Atelier** → a **sub-module picker** (Language Teacher / Wedding / Storyforge). Choosing one opens its page; **submitting its input** lazy-loads just that sub-module's models. Switching sub-modules unloads the previous one. Live work is wiped on exit; anything worth keeping goes to the Knowledge Base explicitly.
 
 ### 7.5 Folder Structure
 ```
 backend/products/atelier/
 ├─ language_teacher/     # course_author.py, lesson_render.py, speaking.py
 ├─ wedding/              # service.py (orchestrates other products), presets.py
-├─ dance_coach/          # pose.py (MediaPipe), compare.py (DTW), reference_gen.py
-├─ acting_coach/         # scene_partner.py, delivery_feedback.py (SER+FER+pacing)
-├─ ppt_maker/            # outline.py, render_pptx.py (python-pptx), slide_images.py
 ├─ storyforge_studio/    # story.py, illustrate.py, layout.py (reportlab), narrate.py (XTTS)
 └─ README.md
 frontend/pages/atelier.html (+ per-sub-module views)

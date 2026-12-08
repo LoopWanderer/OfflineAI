@@ -1,12 +1,11 @@
 """jobs.py -- Wedding's async job (Task 6.5).
 
 Plan authoring (a VLM call), invitation rendering (Flux + Pillow), photo tools (a
-reused Image Studio recipe), song generation (ACE-Step), and the talking-photo
-keepsake (XTTS -> MuseTalk) each run in a background worker thread so the
-frontend's progress bar has something real to poll -- the same pattern as
-`ppt_maker/jobs.py` and `storyforge_studio/jobs.py`, carrying a flexible `result`
-payload (the authored plan, the invitation data URL, the retouched photo, the
-song download, the keepsake clip).
+reused Image Studio recipe), and song generation (ACE-Step) each run in a
+background worker thread so the frontend's progress bar has something real to
+poll -- the same pattern as `storyforge_studio/jobs.py`, carrying a flexible
+`result` payload (the authored plan, the invitation data URL, the retouched
+photo, the song download).
 
 The job object is the source of truth, mutated in place under its own lock; the
 service stores it in the ephemeral `SessionStore` so it is wiped when the user
@@ -34,12 +33,11 @@ TERMINAL_STATUSES = frozenset({STATUS_COMPLETE, STATUS_ERROR})
 
 @dataclass
 class WeddingJob:
-    """One submission's live state (plan / invitation / photo / music /
-    keepsake). All mutating access holds `_lock`; `to_public()` is a coherent
-    snapshot."""
+    """One submission's live state (plan / invitation / photo / music). All
+    mutating access holds `_lock`; `to_public()` is a coherent snapshot."""
 
     id: str
-    kind: str  # "plan" | "invitation" | "photo" | "music" | "keepsake"
+    kind: str  # "plan" | "invitation" | "photo" | "music"
     status: str = STATUS_PENDING
     progress: float = 0.0
     phase: str = ""

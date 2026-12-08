@@ -2,13 +2,14 @@
  * atelier_wedding.js -- the Wedding sub-module view (Task 6.5).
  *
  * Drives the #view-wedding section of frontend/pages/atelier.html against
- * backend/products/atelier/wedding/service.py. Five lifecycle tabs (§7.2):
+ * backend/products/atelier/wedding/service.py. Four lifecycle tabs (§7.2):
  *
  *   Plan       POST /plan (VLM checklist/timeline/budget) + /chat (SSE) + guests CSV
  *   Invite     POST /invitation (Flux background + Pillow overlay)
  *   Photos     POST /photo (reused Image Studio restore/retouch/bg recipes)
  *   Music      POST /music (ACE-Step wedding-tuned presets)
- *   Keepsakes  POST /keepsake (XTTS voice line -> MuseTalk lip-sync, capability-gated)
+ *
+ * (The Keepsakes talking-photo tab was removed on 2026-12-08.)
  *
  * Each Atelier sub-module is its OWN product-scope; switching away wipes this
  * one's session server-side, so this view resets on the "atelier:switch" event.
@@ -69,7 +70,6 @@
     invitation: (body) => postJSON(`${BASE}/invitation`, body),
     photo: (body) => postJSON(`${BASE}/photo`, body),
     music: (body) => postJSON(`${BASE}/music`, body),
-    keepsake: (body) => postJSON(`${BASE}/keepsake`, body),
   };
 
   // ---- state -------------------------------------------------------------
@@ -162,7 +162,6 @@
     fillSelect($("wed-invite-style"), cfg.invite_styles.map((s) => ({ value: s.id, label: s.name })), cfg.default_invite_style);
     fillSelect($("wed-photo-preset"), cfg.photo_presets.map((p) => ({ value: p.id, label: p.name })), cfg.default_photo_preset);
     fillSelect($("wed-music-preset"), cfg.music_presets.map((m) => ({ value: m.id, label: m.name })), cfg.default_music_preset);
-    fillSelect($("wed-keepsake-lang"), cfg.talking_photo_languages.map((l) => ({ value: l.code, label: l.name })), "en");
 
     const bounds = cfg.music_bounds || {};
     const dur = $("wed-music-duration");
@@ -174,7 +173,6 @@
     if ($("wed-photo-note")) $("wed-photo-note").textContent = cfg.photo_note || "";
     if ($("wed-music-mp3-note")) $("wed-music-mp3-note").textContent = cfg.mp3_note || "";
     updatePhotoFields();
-    applyKeepsakeCapability(cfg.talking_photo);
   }
 
   function fillSelect(sel, options, selected) {
@@ -186,13 +184,6 @@
       sel.appendChild(opt);
     });
     if (selected != null) sel.value = selected;
-  }
-
-  function applyKeepsakeCapability(cap) {
-    const note = $("wed-keepsake-cap");
-    const btn = $("wed-keepsake-btn");
-    if (note) note.textContent = (cap && cap.reason) || "";
-    if (btn) btn.disabled = !(cap && cap.available);
   }
 
   // =======================================================================
@@ -751,69 +742,16 @@
   }
 
   // =======================================================================
-  // KEEPSAKES tab
-  // =======================================================================
-  function wireKeepsake() {
-    $("wed-keepsake-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      showError("wed-keepsake-error", "");
-      const file = $("wed-keepsake-file").files[0];
-      if (!file) {
-        showError("wed-keepsake-error", "choose a portrait photo first");
-        return;
-      }
-      const text = $("wed-keepsake-text").value.trim();
-      if (!text) {
-        showError("wed-keepsake-error", "type a short line for the portrait to say");
-        return;
-      }
-      let dataUrl;
-      try {
-        dataUrl = await fileToDataUrl(file);
-      } catch (err) {
-        showError("wed-keepsake-error", err.message);
-        return;
-      }
-      const body = { portrait: dataUrl, text, language: $("wed-keepsake-lang").value };
-      $("wed-keepsake-btn").disabled = true;
-      $("wed-keepsake-result").hidden = true;
-      api
-        .keepsake(body)
-        .then((job) =>
-          pollJob(
-            job.id,
-            { progressId: "wed-keepsake-progress", fillId: "wed-keepsake-fill", phaseId: "wed-keepsake-phase" },
-            (done) => {
-              $("wed-keepsake-btn").disabled = false;
-              $("wed-keepsake-clip").src = done.result.keepsake.data_url;
-              triggerDownload($("wed-keepsake-download"), done.result.keepsake);
-              $("wed-keepsake-note").textContent = done.result.note || "";
-              $("wed-keepsake-result").hidden = false;
-            },
-            (err) => {
-              $("wed-keepsake-btn").disabled = false;
-              showError("wed-keepsake-error", err);
-            }
-          )
-        )
-        .catch((err) => {
-          $("wed-keepsake-btn").disabled = false;
-          showError("wed-keepsake-error", err.message);
-        });
-    });
-  }
-
-  // =======================================================================
   // Init + reset on sub-module switch
   // =======================================================================
   function resetView() {
-    ["wed-plan-view", "wed-invite-result", "wed-photo-result", "wed-music-result", "wed-keepsake-result"].forEach(
+    ["wed-plan-view", "wed-invite-result", "wed-photo-result", "wed-music-result"].forEach(
       (id) => {
         const node = $(id);
         if (node) node.hidden = true;
       }
     );
-    ["wed-plan-error", "wed-invite-error", "wed-photo-error", "wed-music-error", "wed-keepsake-error", "wed-guests-error"].forEach(
+    ["wed-plan-error", "wed-invite-error", "wed-photo-error", "wed-music-error", "wed-guests-error"].forEach(
       (id) => showError(id, "")
     );
     const log = $("wed-chat-log");
@@ -845,7 +783,6 @@
     wireInvite();
     wirePhotos();
     wireMusic();
-    wireKeepsake();
   }
 
   document.addEventListener("atelier:switch", (e) => {

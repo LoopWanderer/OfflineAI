@@ -2538,116 +2538,6 @@ a {
   gap: 8px;
 }
 
-/* ---------------------------------------------------------------------------
-   rPPG heart-rate mode (Task 4.2) -- record/upload a face clip, POS estimate,
-   BPM + waveform. Wellness/novelty, NOT medical (the two .hub-warning notices
-   above carry that framing). All CPU -- no VRAM. */
-.studio-rppg-source {
-  margin: 14px 0 10px;
-}
-
-.studio-rppg-tabs {
-  display: inline-flex;
-  gap: 6px;
-  margin-bottom: 12px;
-}
-
-.studio-rppg-panel {
-  margin-top: 4px;
-}
-
-.studio-rppg-video-wrap {
-  position: relative;
-  width: 100%;
-  max-width: 360px;
-  aspect-ratio: 4 / 3;
-  background: #000;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  overflow: hidden;
-}
-
-.studio-rppg-video {
-  width: 100%;
-  height: 100%;
-  max-width: 360px;
-  object-fit: cover;
-  display: block;
-  background: #000;
-}
-
-.studio-rppg-countdown {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  padding: 3px 9px;
-  font-size: 0.85rem;
-  font-weight: 700;
-  color: #fff;
-  background: rgba(192, 57, 43, 0.85);
-  border-radius: 999px;
-}
-
-.studio-rppg-controls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 10px;
-}
-
-.studio-rppg-controls .hub-secondary {
-  width: auto;
-  margin-top: 0;
-}
-
-.studio-rppg-preview {
-  margin: 12px 0;
-}
-
-.studio-rppg-result {
-  margin-top: 8px;
-}
-
-.studio-rppg-bpm {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.studio-rppg-bpm-value {
-  font-size: 3rem;
-  font-weight: 800;
-  line-height: 1;
-  color: var(--accent);
-}
-
-.studio-rppg-bpm.is-unreliable .studio-rppg-bpm-value {
-  color: var(--text-muted);
-  font-size: 2rem;
-}
-
-.studio-rppg-bpm-unit {
-  font-size: 1rem;
-  font-weight: 600;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-}
-
-.studio-rppg-wave {
-  margin: 8px 0;
-}
-
-.studio-rppg-wave img {
-  width: 100%;
-  max-width: 100%;
-  height: auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: #fff;
-}
-
 /* ------------------------------------------------------------------------ */
 /* Audio Studio (Task 5.1): the Record/Upload audio-source sub-tabs, the    */
 /* shared audio-player result card, the Clone Voice saved-voice list, the   */
@@ -3338,15 +3228,6 @@ a {
   border-radius: 8px;
   font: inherit;
   resize: vertical;
-}
-.sf-page-clip:not(:empty) {
-  margin-top: 6px;
-}
-.sf-page-clip img,
-.sf-page-clip video {
-  width: 100%;
-  border-radius: 8px;
-  display: block;
 }
 #sf-book-audio {
   width: 100%;
