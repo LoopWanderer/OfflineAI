@@ -259,6 +259,35 @@ def test_overlay_is_a_valid_animated_gif(dance_env):
     assert _gif_frame_count(data) == off_seq.n_frames
 
 
+def _wrist_seq(duration_s: float, fps: float, delay_s: float = 0.0) -> "pose_mod.PoseSequence":
+    """A synthetic sequence where only the left wrist moves, along a smooth
+    non-periodic path, starting `delay_s` late."""
+    n = int(round(duration_s * fps))
+    t = np.clip(np.arange(n) / fps - delay_s, 0.0, None)
+    k = len(config.DANCE_KEYPOINTS)
+    norm = np.zeros((n, k, 2), dtype=np.float32)
+    wrist = cmp.KP[config.DANCE_LIMB_END_EFFECTOR["left_arm"]]
+    norm[:, wrist, 0] = np.sin(2.1 * t) * np.exp(-0.15 * t) + 0.3 * np.sin(5.3 * t)
+    norm[:, wrist, 1] = 0.8 * np.cos(1.3 * t) + 0.2 * np.sin(3.7 * t)
+    return pose_mod.PoseSequence(
+        norm=norm, vis=np.ones((n, k), dtype=np.float32),
+        raw=np.clip(0.5 + 0.1 * norm, 0.0, 1.0), fps=fps, backend="mock",
+    )
+
+
+@pytest.mark.parametrize("user_fps,ref_fps", [(12.0, 24.0), (24.0, 12.0), (24.0, 24.0)])
+def test_limb_lag_is_in_seconds_when_frame_counts_differ(user_fps, ref_fps):
+    """KI-060: both clips are 4 s long but at different fps, so their frame
+    counts differ. The user's wrist starts 0.5 s late, and the reported lag must
+    be ~0.5 s whichever clip has more frames (it used to read ~1.0 s when the
+    reference had twice the user's frames)."""
+    user = _wrist_seq(4.0, user_fps, delay_s=0.5)
+    ref = _wrist_seq(4.0, ref_fps)
+    report = cmp.score_match(user, ref)
+    left_arm = next(lf for lf in report.limbs if lf.limb == "left_arm")
+    assert left_arm.lag_s == pytest.approx(0.5, abs=0.1)
+
+
 def test_dtw_aligns_a_time_shifted_copy(dance_env):
     """DTW warps timing: a sped-up copy of the reference still aligns tightly."""
     ref_seq, _, _ = _build_seqs(quality="good")

@@ -168,7 +168,7 @@ def _resample_signal(signal: np.ndarray, n: int) -> np.ndarray:
 
 
 def _estimate_lag_s(
-    user_sig: np.ndarray, ref_sig: np.ndarray, *, dt: float, max_lag_s: float,
+    user_sig: np.ndarray, ref_sig: np.ndarray, *, user_fps: float, max_lag_s: float,
 ) -> Tuple[float, float]:
     """Estimate how far the user's motion for one limb lags the reference, by
     cross-correlating their (resampled, mean-removed) end-effector signals.
@@ -178,6 +178,11 @@ def _estimate_lag_s(
     n = max(user_sig.shape[0], ref_sig.shape[0])
     u = _resample_signal(user_sig, n)
     r = _resample_signal(ref_sig, n)
+    # One resampled step in seconds of the user's clip: the clip's span spread
+    # over the n resampled samples. NOT 1/user_fps -- that is only right when
+    # the user's clip is the one with more frames (KI-060).
+    span_s = (user_sig.shape[0] - 1) / user_fps
+    dt = span_s / (n - 1) if n > 1 else 0.0
     u = u - u.mean(axis=0)
     r = r - r.mean(axis=0)
     strength = float(np.sqrt((u ** 2).sum(axis=1).mean()))
@@ -286,7 +291,6 @@ def score_match(
     score = score_from_distance(overall.mean_distance)
 
     fps = user.fps if user.fps > 0 else config.DANCE_DEFAULT_FPS
-    dt = 1.0 / fps
     limbs: List[LimbFeedback] = []
 
     for limb, joint_names in config.DANCE_LIMB_GROUPS.items():
@@ -305,7 +309,7 @@ def score_match(
         user_sig = _limb_signal(user, end_joint)
         ref_sig = _limb_signal(ref, end_joint)
         lag_s, user_strength = _estimate_lag_s(
-            user_sig, ref_sig, dt=dt, max_lag_s=config.DANCE_MAX_LAG_S,
+            user_sig, ref_sig, user_fps=fps, max_lag_s=config.DANCE_MAX_LAG_S,
         )
         # A timing lag is only meaningful when the limb genuinely MOVES in both the
         # reference (the target) and the attempt -- otherwise cross-correlating
