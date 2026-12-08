@@ -44,6 +44,11 @@ real hardware:
 | 4 | Video Studio (Wan2.2 TI2V-5B) | not started |
 | 5 | Atelier, Image-to-3D, rPPG, remaining engines | not started |
 
+**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-08): 275 rows, of which
+17 pass on Linux, 6 partly pass, 252 are pending. By phase (pass / partial / pending):
+0 → 8/0/31 · 1 → 0/0/31 · 2 → 9/6/43 · 3 → 0/0/37 · 4 → 0/0/13 · 5 → 0/0/32 · 6 → 0/0/40 · 7 → 0/0/25.
+No row has been run on Windows yet, so every row still owes its Windows (✅) pass.
+
 ## 3. Engine (component) status
 
 Switch engines with `OFFLINE_AI_COMPONENT_MODES=name=real,...` or set everything at once with
@@ -62,6 +67,9 @@ Switch engines with `OFFLINE_AI_COMPONENT_MODES=name=real,...` or set everything
 | `tts`, `rvc`, `music` | XTTS-v2, RVC, ACE-Step | not installed | `docs/RVC_SETUP.md` |
 | `triposr`, `rppg` | TripoSR, MediaPipe | not installed | — |
 | `siglip`, `colqwen` | optional KB visual packs (feature-flagged off) | not installed | — |
+| `lip_sync`, `dance_pose`, `acting_ser`, `acting_fer` | MuseTalk, MediaPipe Pose, speech/face emotion classifiers (Atelier) | not installed. Not keys of `COMPONENT_MODE` yet, so only `OFFLINE_AI_EXECUTION_MODE=real` reaches them (KI-092) | — |
+
+Video Studio (Wan2.2) has no component of its own: it runs through `comfy`.
 
 ## 4. The bring-up machine
 
@@ -91,7 +99,7 @@ Where things are on disk (all gitignored):
 
 ## 5. How to resume
 
-**Run the app** (Stage 1 engines real, the rest mock):
+**Run the app** (Text Hub, Knowledge Base and Image Studio engines real, the rest mock):
 
 ```bash
 cd /workspace/OfflineAI
@@ -114,7 +122,9 @@ mkdir -p /tmp/oa && cd /workspace/OfflineAI && \
 cd /tmp/oa && /workspace/OfflineAI/env/bin/python -m pytest -q
 ```
 
-Expected: everything passes except the 6 KI-020 failures (animated WebP frame count).
+Expected: everything passes except the 6 KI-020 failures (animated WebP frame count). Last run
+(2026-12-08, on `main` at `aa24fc9`): 1,690 passed, 6 failed, in 48 min. Even from `/tmp` it's slow,
+because the venv itself is on `/workspace`; give it at least an hour of timeout.
 
 **Bring-up scripts** (Linux):
 

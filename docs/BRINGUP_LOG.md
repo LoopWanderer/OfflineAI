@@ -200,3 +200,20 @@ The edit matrix (7 jobs, one ComfyUI start) took 901 s.
 
 **Not yet run:** canny/pose reference, the forced Q5_K_S fallback, outpaint in other directions,
 and everything after `replacebg` in the Task 8.3 order (`PROJECT_STATUS.md` §6).
+
+## 2026-12-08 — Docs review against the code
+
+A read-only check that the docs match the repo, the disk and git at `aa24fc9`.
+
+- **Test suite:** 1,690 passed, 6 failed (all KI-020), in 48 min from a `/tmp` copy. That matches
+  what the docs claim.
+- **Models on disk:** all 27 entries of `download_comfy_models.py --list` are present and
+  size-checked, including the gated `ae.safetensors` and Fill fp8.
+- **Stale statuses fixed:** KI-044, KI-070 and DV-095 still said a weighted run "needs
+  `ae.safetensors`"; KI-087/KI-088 now cite commit `aa24fc9`. In `PROJECT_STATUS.md`, the run
+  command's label now matches the engines it switches on.
+- **New KI-092:** `lip_sync`, `dance_pose`, `acting_ser` and `acting_fer` aren't keys of
+  `COMPONENT_MODE`, so `OFFLINE_AI_COMPONENT_MODES` rejects them. Added to the engine table.
+- `PROJECT_STATUS.md` now carries the ledger tally (17 pass / 6 partial / 252 pending of 275).
+  `scripts/README.md` gained the Phase 8 bring-up scripts.
+
