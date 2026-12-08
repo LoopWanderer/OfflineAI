@@ -14,7 +14,8 @@ Linux real-hardware bring-up (`docs/BRINGUP_LOG.md`).
 - **Real-only** = invisible in mock mode / the sandbox test suite; it only appears with real engines.
 
 The test suite currently has **no known failures**: 1,729 passed on 2026-12-08 at `558ee2b` (the 6
-KI-020 failures were fixed in `80258f8`).
+KI-020 failures were fixed in `80258f8`). `8eb78c5` (KI-060) added 5 Dance Coach tests; the Dance
+Coach, Atelier and Acting Coach files pass with them.
 
 ## Cross-cutting
 
@@ -103,7 +104,7 @@ KI-020 failures were fixed in `80258f8`).
 
 | ID | Sev | Real-only | Location | Issue | Status |
 |----|-----|-----------|----------|-------|--------|
-| KI-060 | high | no | `atelier/dance_coach/compare.py` `_estimate_lag_s` | Lag converted with `dt = 1/user.fps` after resampling to `max(Tu, Tr)` samples: wrong whenever the clips' frame counts differ (true 0.5 s reads as 1.0 s). Fix: `dt = duration / n`. Verified. | partly fixed (7e84c02): clips of the same duration at different fps (so different frame counts) now report the right lag (a true 0.5 s read as 1.0 s). **Still wrong when the durations differ** (same fps, attempt longer or shorter): both signals are resampled over normalized time, so a start offset reads as a tempo change (a true 0.5 s late start reads 0.20 s for a 4.5 s attempt vs a 4 s reference, 0.61 s for 3.5 s vs 4 s). **Owner decision needed:** measure the lag on a common seconds grid (absolute offset), or keep the tempo-normalized phase |
+| KI-060 | high | no | `atelier/dance_coach/compare.py` `_estimate_lag_s` | Lag converted with `dt = 1/user.fps` after resampling to `max(Tu, Tr)` samples: wrong whenever the clips' frame counts differ (true 0.5 s reads as 1.0 s). Fix: `dt = duration / n`. Verified. | fixed (7e84c02, 8eb78c5): `7e84c02` fixed the time step for clips of equal length at different fps (a true 0.5 s read as 1.0 s). `8eb78c5` (owner decision) measures the lag on a common seconds grid, so it is the absolute offset of the user's motion and a clip of a different length is no longer stretched (a dancer in time with a 3 s clip against a 4 s reference used to get a phantom 0.37 s lag). Residual, for attempts shorter than the reference that start late: KI-094 |
 | KI-061 | medium | yes | `dance_coach/pose.py` | Browser MediaRecorder WebM has no fps metadata; OpenCV may report ~1000 fps, so timing feedback collapses to ~0 and the GIF frame time is 1 ms. Unverified. | open |
 | KI-062 | medium | no | `dance_coach/pose.py`, `compare.py` | Pose x/y are normalised by width/height separately, so geometry is distorted when clips' aspect ratios differ (landscape reference vs portrait attempt). | open |
 | KI-063 | medium | no | `acting_coach/scene_partner.py` `_LINE_RE` | Non-ASCII character names (`JOSÉ:`, Cyrillic, CJK) aren't recognised; lines merge into the previous speaker's. Reproduced. | open |
@@ -111,6 +112,7 @@ KI-020 failures were fixed in `80258f8`).
 | KI-065 | low | no | `storyforge_studio/layout.py` | Built-in Type-1 fonts render non-Latin scripts as boxes. | open |
 | KI-066 | low | no | `wedding/service.py` keepsake | Fixed upload filenames: concurrent keepsake jobs overwrite each other's inputs. | open |
 | KI-067 | low | no | `language_teacher/speaking.py` | zh/ja scoring compares characters exactly (no simplified/traditional or kana/kanji folding). | open |
+| KI-094 | medium | no | `atelier/dance_coach/compare.py` `_estimate_lag_s` | When the attempt is shorter than the reference and starts late, the limb lag reads low. Against a 4 s reference: 0.42 s for a 3 s attempt 0.5 s late, 0.33 s for a 2 s one, 0.75 s for a 3 s attempt 1.0 s late. Attempts as long as the reference or longer, and early starts, read exactly. Cause: the score at each candidate lag is a plain sum over the overlap, and the overlap shrinks as the lag grows when the late clip is the shorter one. A per-overlap Pearson score is exact on non-periodic motion but picks a shift one period away (about ±1.2 s) on the repeating demo moves, even for good attempts. So the fix needs a design choice: for example Pearson with a minimum overlap and a preference for the smallest shift. Found while fixing KI-060. | open |
 
 ## Packaging / tooling
 

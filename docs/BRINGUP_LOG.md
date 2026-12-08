@@ -246,3 +246,24 @@ One commit per issue on `main`, each with a regression test that failed before t
   and the KI-032 follow-up (a visual-pack floor calibrated on the real models, so an image found
   only by look can ground a chat).
 
+## 2026-12-08 — KI-060 finished: Dance Coach lag on a seconds grid
+
+Owner decision: the limb lag is the absolute offset of the user's motion. Fixed in `8eb78c5`.
+
+- **Before:** both end-effector signals were stretched to a common length before the
+  cross-correlation, so when the clips differed in length a start offset read as a tempo change.
+  Against a 4 s reference, a 0.5 s late start read 0.17 s for a 4.5 s attempt and 0.68 s for a 3 s
+  one, and a dancer in time with a 3 s clip got a phantom 0.37 s lag (above the 0.12 s threshold
+  for mentioning it in feedback).
+- **Now:** each signal is resampled at its own fps onto one grid in seconds, measured from its
+  clip's first frame (step: the finer clip's frame time). Each candidate lag compares only the
+  stretch both clips cover. Clips of equal length and fps get exactly the same signals as before,
+  so the demo's planted-lag results don't change.
+- **Tests:** a new parametrized test in `tests/test_dance_coach.py` (5 cases, all fail on the old
+  code). The Dance Coach, Atelier and Acting Coach test files pass; the full suite wasn't rerun.
+- **New KI-094:** an attempt shorter than the reference that starts late still reads low (0.42 s
+  for a 3 s attempt 0.5 s late, 0.75 s for 1.0 s late). Each lag's score is a plain sum over the
+  overlap, which shrinks as the lag grows in that case. A per-overlap Pearson score was tried: it is
+  exact on non-periodic motion, but on the repeating demo moves it picks a shift one period away
+  (about ±1.2 s), even for good attempts. It needs a design choice, so it's recorded rather than
+  fixed.
