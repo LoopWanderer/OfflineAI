@@ -1163,6 +1163,34 @@ a {
   cursor: not-allowed;
 }
 
+/* The Atelier pages' primary buttons and download links used `hub-primary`,
+   which had no style, so they rendered as bare browser buttons. Same look as
+   `.hub-submit` (2026-12-08). */
+.hub-primary {
+  display: inline-block;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 9px 20px;
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.hub-primary:hover:not(:disabled) {
+  background: rgba(91, 140, 255, 0.28);
+}
+.hub-primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.hub-primary[hidden] {
+  display: none;
+}
+
 .hub-error {
   margin: 16px 0 0;
   color: #e04c4c;
@@ -3389,6 +3417,77 @@ a {
 .wed-chat-who { font-size: 0.78em; text-transform: uppercase; opacity: 0.6; letter-spacing: 0.04em; }
 .wed-chat-you .wed-chat-body { font-weight: 500; }
 .wed-chat-sources { font-size: 0.85em; opacity: 0.8; margin: 4px 0; }
+
+/* Atelier -> Brand Designer + Clothes Designer (2026-12-08) */
+.bd-inline { width: auto; margin-top: 0; }
+.bd-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.bd-chips:empty { display: none; }
+.bd-chip {
+  padding: 5px 12px;
+  background: var(--bg);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.bd-chip:hover { color: var(--text); border-color: var(--accent); }
+.bd-chip.is-active { color: var(--text); background: var(--accent-soft); border-color: var(--accent); }
+.bd-palette { display: flex; flex-wrap: wrap; gap: 12px; margin: 6px 0 10px; }
+.bd-swatch { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 0.78rem; color: var(--text-muted); }
+.bd-swatch input[type="color"] { width: 64px; height: 44px; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: none; cursor: pointer; }
+.bd-ideas { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; margin: 6px 0; }
+.bd-ideas:empty { display: none; }
+.bd-idea {
+  text-align: left;
+  padding: 8px 10px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 0.88rem;
+  cursor: pointer;
+}
+.bd-idea strong { display: block; margin-bottom: 2px; }
+.bd-idea.is-active { border-color: var(--accent); background: var(--accent-soft); }
+.bd-candidates, .cd-variants { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 10px; }
+.bd-candidates:empty { display: none; }
+.bd-candidate, .cd-variant {
+  padding: 0;
+  background: #fff;
+  border: 3px solid transparent;
+  border-radius: 10px;
+  cursor: pointer;
+  overflow: hidden;
+}
+.bd-candidate img, .cd-variant img { display: block; width: 100%; height: auto; }
+.bd-candidate.is-chosen, .cd-variant.is-chosen { border-color: var(--accent); }
+.bd-chosen-row { display: flex; align-items: center; gap: 12px; }
+.bd-chosen { width: 96px; height: 96px; object-fit: contain; background: #fff; border-radius: 8px; }
+.bd-files { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; margin-top: 10px; }
+.bd-file { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; font-size: 0.85rem; }
+.bd-file img { width: 100%; height: 140px; object-fit: contain; background: repeating-conic-gradient(#d8d8d8 0% 25%, #f4f4f4 0% 50%) 50% / 16px 16px; border-radius: 6px; }
+.bd-file a { color: var(--accent); }
+.cd-photo-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
+.cd-photo-preview { max-height: 260px; border-radius: 8px; }
+.cd-analysis { margin-top: 10px; padding: 10px 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; }
+.cd-pieces { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; margin-top: 10px; }
+.cd-piece { margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.cd-piece legend { padding: 0 4px; font-weight: 600; }
+.cd-piece label { display: block; margin: 6px 0; color: var(--text-muted); font-size: 0.85rem; }
+.cd-piece select, .cd-piece input[type="text"] {
+  display: block; width: 100%; box-sizing: border-box; margin-top: 3px; padding: 5px 8px;
+  background: var(--bg-tile); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+}
+.cd-designs { display: grid; gap: 14px; margin: 12px 0; }
+.cd-design { padding: 10px 12px; background: var(--bg-tile); border: 1px solid var(--border); border-radius: var(--radius); }
+.cd-design h4 { margin: 0 0 4px; }
+.cd-design-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.cd-steps { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; margin-top: 8px; }
+.cd-step { font-size: 0.82rem; color: var(--text-muted); }
+.cd-step img { width: 100%; border-radius: 6px; display: block; margin-bottom: 4px; }
 
 /* Virtual Staging -- Look-around tour (2026-12-08): a 360 view per room
    (lookaround_viewer.js draws the viewer itself) + the tour editor. */

@@ -4837,6 +4837,237 @@ WEDDING_MP3_UNAVAILABLE_NOTE: str = (
 
 
 # ---------------------------------------------------------------------------
+# 15n-2. Atelier -> Brand Designer (owner request, 2026-12-08)
+# ---------------------------------------------------------------------------
+# A logo and brand kit for a product. The VLM writes the concept (name ideas,
+# taglines, a palette, a font pick, logo ideas); Flux fp8 draws TEXT-FREE logo
+# marks (Flux cannot spell reliably), and Pillow sets the brand name in a real
+# font and builds the kit (lockups, transparent mark, icon, palette, business
+# card, brand sheet, optional product mockup, a zip). No new model: VLM + Flux,
+# one at a time, under the sub-module's own product scope.
+BRAND_MODULE_ID: str = "brand_designer"
+BRAND_PRODUCT_ID: str = "atelier_brand_designer"
+BRAND_VLM_KEY: str = "vlm"
+BRAND_IMAGE_KEY: str = IMAGE_STUDIO_GEN_PRIMARY_KEY   # Flux.1-dev fp8
+BRAND_ENGINE_KEYS: tuple = (BRAND_VLM_KEY, BRAND_IMAGE_KEY)
+
+# Logo styles: the Flux prompt for each. `{letter}` is the brand's initial
+# (monogram only; Flux draws a single letter far more reliably than a word).
+BRAND_LOGO_STYLES: dict = {
+    "symbol": {"name": "Abstract symbol",
+               "prompt": "a minimal abstract symbol logo mark, simple geometric shapes"},
+    "emblem": {"name": "Emblem / badge",
+               "prompt": "a simple emblem logo mark inside a badge shape"},
+    "mascot": {"name": "Mascot",
+               "prompt": "a friendly mascot character logo, simple flat illustration, bold outlines"},
+    "line": {"name": "Line art",
+             "prompt": "a single continuous line-art logo mark, elegant thin strokes"},
+    "monogram": {"name": "Monogram (one letter)",
+                 "prompt": "a monogram logo mark built from the single capital letter {letter}"},
+}
+BRAND_DEFAULT_LOGO_STYLE: str = "symbol"
+BRAND_MOODS: tuple = (
+    "modern", "playful", "premium", "natural", "bold", "friendly", "calm",
+    "technical", "handmade", "vintage",
+)
+BRAND_LOGO_PROMPT_TEMPLATE: str = (
+    "{style}, representing {subject}, {moods} feel, using {colours}, flat vector "
+    "graphic, centered, plain pure white background, high contrast, clean edges, "
+    "professional brand identity design{no_text}"
+)
+BRAND_LOGO_NO_TEXT: str = ", no text, no letters, no words"
+BRAND_LOGO_NEGATIVE_PROMPT: str = (
+    "text, words, letters, typography, watermark, signature, photo, photorealistic, "
+    "3d render, busy background, mockup, shadow, gradient background"
+)
+BRAND_LOGO_SIZE: int = int(os.environ.get("OFFLINE_AI_BRAND_LOGO_SIZE", 1024))
+BRAND_LOGO_STEPS: int = int(os.environ.get("OFFLINE_AI_BRAND_LOGO_STEPS", 24))
+BRAND_LOGO_GUIDANCE: float = float(os.environ.get("OFFLINE_AI_BRAND_LOGO_GUIDANCE", 3.5))
+BRAND_LOGO_MAX_CANDIDATES: int = 4   # the T2I recipe's batch cap
+BRAND_LOGO_DEFAULT_CANDIDATES: int = 4
+BRAND_CONCEPT_MAX_RETRIES: int = int(os.environ.get("OFFLINE_AI_BRAND_CONCEPT_MAX_RETRIES", 2))
+BRAND_PALETTE_ROLES: tuple = ("primary", "secondary", "accent", "dark", "light")
+
+# Fonts for the wordmark and kit. Each id lists candidate files, searched in
+# `brand_designer/fonts/` (drop your own .ttf/.otf there), then the system font
+# folders (Windows, Linux, macOS). The first one found wins; with none found,
+# Pillow's built-in font is used and the kit says so.
+BRAND_FONTS: dict = {
+    "clean_sans": {
+        "name": "Clean sans",
+        "title": ("Inter-Bold.ttf", "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf",
+                  "LiberationSans-Bold.ttf", "NimbusSans-Bold.otf", "Arial Bold.ttf"),
+        "body": ("Inter-Regular.ttf", "segoeui.ttf", "arial.ttf", "DejaVuSans.ttf",
+                 "LiberationSans-Regular.ttf", "NimbusSans-Regular.otf", "Arial.ttf"),
+    },
+    "classic_serif": {
+        "name": "Classic serif",
+        "title": ("PlayfairDisplay-Bold.ttf", "georgiab.ttf", "timesbd.ttf", "DejaVuSerif-Bold.ttf",
+                  "LiberationSerif-Bold.ttf", "NimbusRoman-Bold.otf", "Georgia Bold.ttf"),
+        "body": ("PlayfairDisplay-Regular.ttf", "georgia.ttf", "times.ttf", "DejaVuSerif.ttf",
+                 "LiberationSerif-Regular.ttf", "NimbusRoman-Regular.otf", "Georgia.ttf"),
+    },
+    "geometric": {
+        "name": "Geometric",
+        "title": ("Montserrat-Bold.ttf", "GOTHICB.TTF", "URWGothic-Demi.otf", "Futura.ttc",
+                  "DejaVuSans-Bold.ttf"),
+        "body": ("Montserrat-Regular.ttf", "GOTHIC.TTF", "URWGothic-Book.otf", "Futura.ttc",
+                 "DejaVuSans.ttf"),
+    },
+    "technical": {
+        "name": "Technical mono",
+        "title": ("JetBrainsMono-Bold.ttf", "consolab.ttf", "courbd.ttf", "DejaVuSansMono-Bold.ttf",
+                  "NimbusMonoPS-Bold.otf", "Menlo.ttc"),
+        "body": ("JetBrainsMono-Regular.ttf", "consola.ttf", "cour.ttf", "DejaVuSansMono.ttf",
+                 "NimbusMonoPS-Regular.otf", "Menlo.ttc"),
+    },
+}
+BRAND_DEFAULT_FONT: str = "clean_sans"
+BRAND_HONEST_NOTE: str = (
+    "Flux can't spell reliably, so the logo mark is drawn without text and your "
+    "brand name is set in a real font. This app can't search trademarks offline: "
+    "check that a mark isn't close to an existing one before using it commercially."
+)
+
+
+# ---------------------------------------------------------------------------
+# 15n-3. Atelier -> Clothes Designer (owner request, 2026-12-08)
+# ---------------------------------------------------------------------------
+# Upload a full-body photo, choose options per garment piece (neckline,
+# sleeve, ...), the app designs matching clothes, then tries them on the
+# person. The VLM reads the photo and suggests options; Flux fp8 draws each
+# garment on a plain background (Image Studio's garment convention); CatVTON
+# on FLUX.1-Fill (Image Studio's try-on recipe) puts the pieces on one after
+# another; Real-ESRGAN optionally doubles the result. One engine at a time.
+CLOTHES_MODULE_ID: str = "clothes_designer"
+CLOTHES_PRODUCT_ID: str = "atelier_clothes_designer"
+CLOTHES_VLM_KEY: str = "vlm"
+CLOTHES_DESIGN_KEY: str = IMAGE_STUDIO_GEN_PRIMARY_KEY       # Flux.1-dev fp8
+CLOTHES_TRYON_KEY: str = IMAGE_STUDIO_TRYON_KEY              # FLUX.1-Fill fp8 + CatVTON
+CLOTHES_OUTLINE_KEY: str = IMAGE_STUDIO_EDIT_REMOVEBG_KEY    # BiRefNet (body outline mask)
+CLOTHES_UPSCALE_KEY: str = IMAGE_STUDIO_EDIT_UPSCALE_KEY     # Real-ESRGAN
+CLOTHES_ENGINE_KEYS: tuple = (
+    CLOTHES_VLM_KEY, CLOTHES_DESIGN_KEY, CLOTHES_TRYON_KEY, CLOTHES_OUTLINE_KEY,
+    CLOTHES_UPSCALE_KEY,
+)
+
+_CLOTHES_NECKLINES = ("crew neck", "V-neck", "scoop neck", "boat neck", "square neck",
+                      "collared", "mandarin collar", "turtleneck", "off-shoulder", "halter")
+_CLOTHES_SLEEVES = ("sleeveless", "cap sleeves", "short sleeves", "elbow sleeves",
+                    "three-quarter sleeves", "long sleeves", "puff sleeves", "bell sleeves")
+_CLOTHES_FITS = ("fitted", "regular", "relaxed", "oversized")
+_CLOTHES_FABRICS = ("cotton", "linen", "silk", "satin", "knit", "denim", "chiffon", "wool",
+                    "leather", "jersey")
+_CLOTHES_PATTERNS = ("solid", "stripes", "floral", "check", "polka dots", "geometric",
+                     "abstract print")
+
+# The pieces and their options. `category` is the try-on body region (Image
+# Studio's IMAGE_STUDIO_TRYON_CATEGORIES); `order` is the try-on order (lower
+# body first, outerwear last). Every piece also takes a free `colour` and
+# `details`.
+CLOTHES_PIECES: dict = {
+    "top": {
+        "name": "Top", "category": "upper", "order": 2,
+        "options": {
+            "type": ("t-shirt", "blouse", "shirt", "polo", "sweater", "hoodie", "tank top",
+                     "camisole"),
+            "neckline": _CLOTHES_NECKLINES,
+            "sleeve": _CLOTHES_SLEEVES,
+            "fit": _CLOTHES_FITS,
+            "length": ("cropped", "waist length", "hip length", "tunic length"),
+            "fabric": _CLOTHES_FABRICS,
+            "pattern": _CLOTHES_PATTERNS,
+        },
+        "defaults": {"type": "blouse", "neckline": "V-neck", "sleeve": "long sleeves",
+                     "fit": "regular", "length": "hip length", "fabric": "cotton",
+                     "pattern": "solid"},
+    },
+    "bottom": {
+        "name": "Bottom", "category": "lower", "order": 1,
+        "options": {
+            "type": ("trousers", "jeans", "skirt", "shorts", "culottes"),
+            "rise": ("high-rise", "mid-rise", "low-rise"),
+            "cut": ("straight", "slim", "skinny", "wide-leg", "flared", "tapered", "A-line",
+                    "pencil", "pleated", "wrap"),
+            "length": ("mini", "above the knee", "knee length", "midi", "ankle length",
+                       "full length"),
+            "fabric": _CLOTHES_FABRICS,
+            "pattern": _CLOTHES_PATTERNS,
+        },
+        "defaults": {"type": "trousers", "rise": "high-rise", "cut": "straight",
+                     "length": "full length", "fabric": "wool", "pattern": "solid"},
+    },
+    "dress": {
+        "name": "Dress", "category": "overall", "order": 1,
+        "options": {
+            "neckline": _CLOTHES_NECKLINES,
+            "sleeve": _CLOTHES_SLEEVES,
+            "silhouette": ("A-line", "sheath", "fit-and-flare", "wrap", "shift", "slip",
+                           "empire", "bodycon", "shirt dress"),
+            "waist": ("natural waist", "empire waist", "drop waist", "belted"),
+            "length": ("mini", "knee length", "midi", "maxi"),
+            "fabric": _CLOTHES_FABRICS,
+            "pattern": _CLOTHES_PATTERNS,
+        },
+        "defaults": {"neckline": "V-neck", "sleeve": "short sleeves", "silhouette": "A-line",
+                     "waist": "natural waist", "length": "midi", "fabric": "chiffon",
+                     "pattern": "solid"},
+    },
+    "outerwear": {
+        "name": "Outerwear", "category": "upper", "order": 3,
+        "options": {
+            "type": ("blazer", "denim jacket", "leather jacket", "trench coat", "wool coat",
+                     "cardigan", "bomber jacket"),
+            "length": ("cropped", "hip length", "thigh length", "knee length"),
+            "fit": _CLOTHES_FITS,
+            "fabric": _CLOTHES_FABRICS,
+            "pattern": _CLOTHES_PATTERNS,
+        },
+        "defaults": {"type": "blazer", "length": "hip length", "fit": "regular",
+                     "fabric": "wool", "pattern": "solid"},
+    },
+}
+CLOTHES_CUTS: tuple = ("women's", "men's", "unisex")
+CLOTHES_OCCASIONS: tuple = ("everyday", "work", "evening", "wedding guest", "date night",
+                            "travel", "sport")
+CLOTHES_STYLES: tuple = ("classic", "minimal", "romantic", "streetwear", "boho", "preppy",
+                         "edgy", "sporty")
+CLOTHES_GARMENT_PROMPT_TEMPLATE: str = (
+    "a {cut} {description}, {occasion} wear, {style} style{details}"
+)
+CLOTHES_GARMENT_NEGATIVE_PROMPT: str = (
+    "person, model, mannequin, body, face, hands, text, logo, watermark, cluttered "
+    "background, multiple garments"
+)
+CLOTHES_GARMENT_WIDTH: int = 768
+CLOTHES_GARMENT_HEIGHT: int = 1024
+CLOTHES_GARMENT_STEPS: int = int(os.environ.get("OFFLINE_AI_CLOTHES_GARMENT_STEPS", 24))
+CLOTHES_GARMENT_GUIDANCE: float = float(os.environ.get("OFFLINE_AI_CLOTHES_GARMENT_GUIDANCE", 3.5))
+CLOTHES_MAX_VARIANTS: int = 3
+CLOTHES_DEFAULT_VARIANTS: int = 2
+CLOTHES_ANALYSIS_MAX_RETRIES: int = int(os.environ.get("OFFLINE_AI_CLOTHES_ANALYSIS_MAX_RETRIES", 2))
+
+# Try-on masks. "outline" (default): BiRefNet's person cut-out intersected with
+# the piece's body band (fractions of the PERSON's height, top of head = 0),
+# widened by `grow` x person height so a looser garment has room. Works today.
+# "auto": Image Studio's clothing parser (tryon_prep), which needs the CatVTON
+# mask pack (KI-049); if it fails, the outline mask is used instead.
+CLOTHES_MASK_MODES: tuple = ("outline", "auto")
+CLOTHES_DEFAULT_MASK_MODE: str = "outline"
+CLOTHES_OUTLINE_BANDS: dict = {
+    "upper": {"band": (0.15, 0.58), "grow": 0.03},
+    "lower": {"band": (0.45, 1.00), "grow": 0.04},
+    "overall": {"band": (0.15, 1.00), "grow": 0.06},
+}
+CLOTHES_UPSCALE_SCALE: int = 2
+CLOTHES_HONEST_NOTE: str = (
+    "Each piece is a separate try-on pass, so layers are approximate: outerwear is "
+    "painted over the top, and hands or hair inside the garment area may be "
+    "repainted. The photo is read only for styling (colours, proportions, the "
+    "current outfit); nothing is judged."
+)
+
+# ---------------------------------------------------------------------------
 # 17. Video Studio -- Wan2.2 TI2V-5B generation (T2V / I2V / V2V) (Task 7.1)
 # ---------------------------------------------------------------------------
 # `01_PROJECT_DESIGN.md` §6 (Video Studio -- "heaviest workload, most
@@ -5693,6 +5924,15 @@ def _print_summary() -> None:
           f"overlay; photo presets {list(WEDDING_PHOTO_PRESETS)} reuse Image Studio "
           f"recipes; music {list(WEDDING_MUSIC_PRESETS)} via ACE-Step "
           f"(default {WEDDING_MUSIC_DEFAULT_DURATION_S:.0f}s)")
+    print(f"[backend.config] Atelier Brand     = product '{BRAND_PRODUCT_ID}', engines 1 at a "
+          f"time {list(BRAND_ENGINE_KEYS)}; logo styles {list(BRAND_LOGO_STYLES)}, "
+          f"<= {BRAND_LOGO_MAX_CANDIDATES} text-free marks at {BRAND_LOGO_SIZE}px via Flux T2I; "
+          f"wordmark + kit via Pillow, fonts {list(BRAND_FONTS)}")
+    print(f"[backend.config] Atelier Clothes   = product '{CLOTHES_PRODUCT_ID}', engines 1 at a "
+          f"time {list(CLOTHES_ENGINE_KEYS)}; pieces {list(CLOTHES_PIECES)}; garments "
+          f"{CLOTHES_GARMENT_WIDTH}x{CLOTHES_GARMENT_HEIGHT} via Flux T2I (<= "
+          f"{CLOTHES_MAX_VARIANTS} variants); try-on via CatVTON, masks {list(CLOTHES_MASK_MODES)} "
+          f"(default '{CLOTHES_DEFAULT_MASK_MODE}')")
     print(f"[backend.config] Video Studio       = product '{VIDEO_STUDIO_PRODUCT_ID}', "
           f"Wan2.2 TI2V-5B '{VIDEO_STUDIO_MODEL_KEY}' "
           f"(exclusive={VIDEO_STUDIO_EXCLUSIVE}, est peak "

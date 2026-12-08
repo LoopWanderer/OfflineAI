@@ -4,7 +4,7 @@
 >
 > **Companion document.** `02_DEVELOPMENT_PLAN.md` describes *how and in what order to build* this project.
 >
-> **Scope change, 2026-12-08 (owner decision).** Removed: the rPPG heart-rate mode (Image Studio); Video Studio's user-facing Generate mode (text/image/video-to-video; the Wan engine stays for Style and the staging sweep); Atelier's PPT Maker, Dance Coach and Acting Coach; Wedding's talking-photo Keepsakes; Storyforge's short-clip output. Changed: in Text Hub only the Chatbot and the Essay Writer use the Knowledge Base, and only when the user switches it on; both take attached files; two personas (Artist, Musician) were added. Added: Image Studio's **Enhance** mode and Virtual Staging's **look-around tour** (§4.2). The sections below describe the product as it is now. The original task plans in `dev_phases/` are kept as history.
+> **Scope change, 2026-12-08 (owner decision).** Removed: the rPPG heart-rate mode (Image Studio); Video Studio's user-facing Generate mode (text/image/video-to-video; the Wan engine stays for Style and the staging sweep); Atelier's PPT Maker, Dance Coach and Acting Coach; Wedding's talking-photo Keepsakes; Storyforge's short-clip output. Changed: in Text Hub only the Chatbot and the Essay Writer use the Knowledge Base, and only when the user switches it on; both take attached files; two personas (Artist, Musician) were added. Added: Image Studio's **Enhance** mode and Virtual Staging's **look-around tour** (§4.2), Video Studio's **Enhance** option on Upscale (§6), and Atelier's **Brand Designer** and **Clothes Designer** (§7.2). The sections below describe the product as it is now. The original task plans in `dev_phases/` are kept as history.
 
 ---
 
@@ -27,7 +27,7 @@ Four rules shape every decision:
 - **Image Studio** — all image work: generation, editing (inpaint/outpaint, background, upscale, face restore, sketch), virtual try-on, the Custom Subject (person/object) LoRA trainer, face swap, one-click photo **Enhance** — **plus Virtual Staging and Image-to-3D** as modes.
 - **Audio Studio** — TTS + voice cloning, transcription, voice/singing conversion, music.
 - **Video Studio** — video face swap, upscale, style.
-- **Atelier** — the creative suite: **Language Teacher, Wedding, and Storyforge Studio**, each a separate module inside Atelier that loads only its own models.
+- **Atelier** — the creative suite: **Language Teacher, Wedding, Storyforge Studio, Brand Designer, and Clothes Designer**, each a separate module inside Atelier that loads only its own models.
 - **Knowledge Base** — a built-in background service (not a heavy product): the shared RAG store every text task queries. Shown as the last tile so the user can add/manage documents.
 
 ### When models load and unload
@@ -556,12 +556,14 @@ Atelier is an **umbrella** grouping distinct creative workflows. It is *not* one
 1. **Language Teacher** — self-authoring courses + multi-modal lessons for **English, Spanish, French, German, Russian, Chinese, Japanese**. VLM writes a course (JSON) → lessons render with text, flashcard images (Flux), and **XTTS** audio → speaking practice via **faster-whisper** with word-level feedback. *Honest note:* offline pronunciation scoring is approximate.
 2. **Wedding** — full-lifecycle helper that **orchestrates existing engines** (no new heavy models): planning/checklists (VLM), invitations/photo retouch/restore (Image Studio + Flux toolkit), custom song/background music (ACE-Step).
 3. **Storyforge Studio** (cartoon + cinematic + childbook) — VLM story tuned to age/mood → illustrations in a chosen **style** with **consistent characters** via an **uploaded character LoRA** + IP-Adapter + fixed seed → **reportlab** PDF book → **XTTS** narration (Higgs optional). **Style LoRAs (Civitai):** realistic/photoreal, cinematic/film-look, Pixar/Disney 3D, anime, vector.
+4. **Brand Designer** — a logo and brand kit for a product (no new model). VLM brand concept from a short brief (name ideas, taglines, a 5-colour palette with roles, a font pairing, a voice, logo ideas) → Flux draws **text-free** logo marks (symbol, emblem, mascot, line, or a one-letter monogram) → Pillow builds the kit: transparent mark, horizontal/stacked lockups with the name set in a **real font**, app icon, social avatar, palette sheet, business card, brand sheet, optional product mockup, `brand.json`, and a zip. *Honest notes:* Flux can't spell, so lettering is never drawn by the model; the mockup is a flat overlay; nothing checks trademarks offline.
+5. **Clothes Designer** — designs clothes for the person in an uploaded **full-body photo**, then tries them on (no new model). Optional VLM read of the photo for **neutral** styling suggestions (never comments on weight, looks, age, ethnicity or gender) → the owner picks per-piece options (top: type, neckline, sleeve, fit, length, fabric, pattern; bottom: type, rise, cut, length…; dress; outerwear) plus cut/occasion/style → Flux designs each piece (1–3 variants) → the chosen variants are tried on the photo **one piece at a time** (bottom or dress, then top, then outerwear): BiRefNet body-outline mask → CatVTON on FLUX.1-Fill → optional Real-ESRGAN 2×. *Honest note:* layering is approximate (outerwear is painted over the top).
 
 ### 7.3 Technical Stack
-Reuses the master-table jobs: VLM (all text/authoring), Flux (all image work incl. Storyforge illustration, flashcards, wedding photo work), XTTS (all narration/voices, incl. all 7 teacher languages), faster-whisper (speaking practice), ACE-Step (music), reportlab (book PDF). Higgs is an optional pack.
+Reuses the master-table jobs: VLM (all text/authoring, brand concepts, the clothes photo read), Flux (all image work incl. Storyforge illustration, flashcards, wedding photo work, logo marks, garment designs), FLUX.1-Fill + CatVTON with BiRefNet and Real-ESRGAN (the Clothes Designer try-on, Image Studio's recipes), Pillow (the brand kit), XTTS (all narration/voices, incl. all 7 teacher languages), faster-whisper (speaking practice), ACE-Step (music), reportlab (book PDF). Higgs is an optional pack.
 
 ### 7.4 UX / User Journey
-Dashboard → **Atelier** → a **sub-module picker** (Language Teacher / Wedding / Storyforge). Choosing one opens its page; **submitting its input** lazy-loads just that sub-module's models. Switching sub-modules unloads the previous one. Live work is wiped on exit; anything worth keeping goes to the Knowledge Base explicitly.
+Dashboard → **Atelier** → a **sub-module picker** (Language Teacher / Wedding / Storyforge / Brand Designer / Clothes Designer). Choosing one opens its page; **submitting its input** lazy-loads just that sub-module's models. Switching sub-modules unloads the previous one. Live work is wiped on exit; anything worth keeping goes to the Knowledge Base explicitly.
 
 ### 7.5 Folder Structure
 ```
@@ -569,6 +571,9 @@ backend/products/atelier/
 ├─ language_teacher/     # course_author.py, lesson_render.py, speaking.py
 ├─ wedding/              # service.py (orchestrates other products), presets.py
 ├─ storyforge_studio/    # story.py, illustrate.py, layout.py (reportlab), narrate.py (XTTS)
+├─ brand_designer/       # concept.py (VLM), logos.py (Flux), kit.py + fonts.py (Pillow)
+├─ clothes_designer/     # catalog.py (piece options), stylist.py (VLM), tryon.py (outline mask + CatVTON chain)
+├─ design_jobs.py        # the job / upload helpers the two designers share
 └─ README.md
 frontend/pages/atelier.html (+ per-sub-module views)
 ```

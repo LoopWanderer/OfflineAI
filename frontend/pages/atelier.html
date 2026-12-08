@@ -3,11 +3,11 @@
   Atelier -- sub-module picker + shell (Task 6.1, dev_phases/PHASE_6_ATELIER.md).
   01_PROJECT_DESIGN.md §7.1 "Product Objective" / §7.4 "UX / User Journey".
 
-  One card per sub-module -- Language Teacher, Wedding, Storyforge Studio --
-  each opening its own view WITHIN this
+  One card per sub-module -- Language Teacher, Wedding, Storyforge Studio,
+  Brand Designer, Clothes Designer -- each opening its own view WITHIN this
   page (no navigation away, no page reload), exactly like Text Hub's card
-  shell. (PPT Maker, Dance Coach and Acting Coach were removed on
-  2026-12-08.) The crucial difference: Atelier is an UMBRELLA, not one
+  shell. (PPT Maker, Dance Coach and Acting Coach were removed, and Brand
+  Designer and Clothes Designer added, on 2026-12-08.) The crucial difference: Atelier is an UMBRELLA, not one
   product (01_PROJECT_DESIGN.md §7.1) -- each sub-module is its OWN
   product-scope with the Model Manager/idle policy/session store, so
   opening a card is NOT pure client-side toggling. It calls
@@ -77,6 +77,16 @@
         <span class="hub-card-icon" aria-hidden="true">&#x1F4D6;</span>
         <span class="hub-card-name">Storyforge Studio</span>
         <span class="hub-card-description">An illustrated storybook with a consistent recurring character.</span>
+      </button>
+      <button type="button" class="hub-card" data-module="brand_designer" aria-pressed="false">
+        <span class="hub-card-icon" aria-hidden="true">&#x1F3F7;&#xFE0F;</span>
+        <span class="hub-card-name">Brand Designer</span>
+        <span class="hub-card-description">A logo and brand kit for a product.</span>
+      </button>
+      <button type="button" class="hub-card" data-module="clothes_designer" aria-pressed="false">
+        <span class="hub-card-icon" aria-hidden="true">&#x1F457;</span>
+        <span class="hub-card-name">Clothes Designer</span>
+        <span class="hub-card-description">Design clothes for your photo, then try them on.</span>
       </button>
     </div>
 
@@ -550,6 +560,234 @@
         </div>
       </div>
     </section>
+
+    <!-- ============================ BRAND DESIGNER ======================== -->
+    <section class="hub-view" id="view-brand_designer" data-module="brand_designer" hidden>
+      <a href="#" class="back-link" data-atelier-back>&larr; Back to sub-modules</a>
+      <h2>&#x1F3F7;&#xFE0F; Brand Designer</h2>
+      <p class="hub-view-intro">
+        A logo and brand kit for a product: the AI writes a concept and draws
+        logo marks; the kit sets your brand name in a real font and lays out
+        ready-to-use files.
+      </p>
+      <p class="atelier-status" id="atelier-status-brand_designer">Loaded models: --</p>
+      <p class="studio-note" id="bd-note"></p>
+
+      <form id="bd-concept-form" class="ppt-form">
+        <h3>1. Your product</h3>
+        <div class="ppt-form-row">
+          <label>Brand name <span class="ppt-hint">(leave blank for ideas)</span>
+            <input type="text" id="bd-name" maxlength="40" />
+          </label>
+          <label>Logo style
+            <select id="bd-style"></select>
+          </label>
+        </div>
+        <label class="ppt-form-notes">What is it?
+          <textarea id="bd-product" rows="2" maxlength="300" placeholder="e.g. small-batch cold brew coffee in glass bottles"></textarea>
+        </label>
+        <div class="ppt-form-row">
+          <label>Who is it for?
+            <input type="text" id="bd-audience" maxlength="200" placeholder="e.g. busy commuters" />
+          </label>
+          <label>Colours you like
+            <input type="text" id="bd-colours" maxlength="120" placeholder="e.g. deep green and cream" />
+          </label>
+          <label>Tagline idea <span class="ppt-hint">(optional)</span>
+            <input type="text" id="bd-tagline" maxlength="80" />
+          </label>
+        </div>
+        <p class="ppt-hint">Personality (up to 3)</p>
+        <div class="bd-chips" id="bd-moods" role="group" aria-label="Personality, up to three"></div>
+        <div class="ppt-form-actions">
+          <button type="submit" class="hub-primary" id="bd-concept-btn">Get ideas</button>
+          <button type="button" class="hub-secondary bd-inline" id="bd-skip-btn">Skip, I'll fill it in</button>
+        </div>
+      </form>
+      <div class="lt-progress" id="bd-concept-progress" hidden>
+        <div class="meter-bar"><div class="meter-fill" id="bd-concept-fill"></div></div>
+        <span class="lt-phase" id="bd-concept-phase">Writing…</span>
+      </div>
+      <p class="hub-error" id="bd-concept-error" hidden></p>
+
+      <div id="bd-concept" class="ppt-form" hidden>
+        <h3>2. Concept and logo</h3>
+        <div class="bd-chips" id="bd-name-ideas"></div>
+        <div class="ppt-form-row">
+          <label>Name
+            <input type="text" id="bd-final-name" maxlength="40" />
+          </label>
+          <label>Tagline
+            <input type="text" id="bd-final-tagline" maxlength="80" />
+          </label>
+          <label>Font
+            <select id="bd-font"></select>
+          </label>
+        </div>
+        <div class="bd-chips" id="bd-taglines"></div>
+        <p class="ppt-hint">Colours (click to change)</p>
+        <div class="bd-palette" id="bd-palette"></div>
+        <p class="studio-note" id="bd-voice"></p>
+        <h4>Logo idea</h4>
+        <div class="bd-ideas" id="bd-ideas"></div>
+        <label class="ppt-form-notes">What the mark should show
+          <textarea id="bd-idea" rows="2" maxlength="400" placeholder="e.g. a coffee cup with a rising sun inside"></textarea>
+        </label>
+        <div class="ppt-form-row">
+          <label>How many
+            <select id="bd-count"></select>
+          </label>
+        </div>
+        <div class="ppt-form-actions">
+          <button type="button" class="hub-primary" id="bd-logos-btn">Draw logo marks</button>
+          <label class="hub-secondary ppt-import-label bd-inline">
+            Use my own mark
+            <input type="file" id="bd-own-logo" accept="image/*" hidden />
+          </label>
+        </div>
+        <div class="lt-progress" id="bd-logos-progress" hidden>
+          <div class="meter-bar"><div class="meter-fill" id="bd-logos-fill"></div></div>
+          <span class="lt-phase" id="bd-logos-phase">Drawing…</span>
+        </div>
+        <p class="hub-error" id="bd-logos-error" hidden></p>
+        <div class="bd-candidates" id="bd-candidates"></div>
+      </div>
+
+      <div id="bd-kit" class="ppt-form" hidden>
+        <h3>3. Brand kit</h3>
+        <div class="bd-chosen-row">
+          <img id="bd-chosen" class="bd-chosen" alt="The chosen logo mark" />
+          <span class="studio-note">The chosen mark. Click another one above to change it.</span>
+        </div>
+        <div class="ppt-form-row">
+          <label>Product photo <span class="ppt-hint">(optional: puts the logo on it)</span>
+            <input type="file" id="bd-product-photo" accept="image/*" />
+          </label>
+          <label>Logo position
+            <select id="bd-placement"></select>
+          </label>
+          <label>Logo size <span id="bd-scale-value">30%</span>
+            <input type="range" id="bd-scale" min="0.1" max="0.6" step="0.05" value="0.3" />
+          </label>
+        </div>
+        <div class="ppt-form-actions">
+          <button type="button" class="hub-primary" id="bd-kit-btn">Build brand kit</button>
+        </div>
+        <p class="hub-error" id="bd-kit-error" hidden></p>
+        <div id="bd-kit-result" hidden>
+          <div class="ppt-downloads">
+            <a class="hub-primary" id="bd-zip" download>Download all (.zip)</a>
+          </div>
+          <p class="studio-note" id="bd-kit-notes"></p>
+          <div class="bd-files" id="bd-files"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================== CLOTHES DESIGNER ======================= -->
+    <section class="hub-view" id="view-clothes_designer" data-module="clothes_designer" hidden>
+      <a href="#" class="back-link" data-atelier-back>&larr; Back to sub-modules</a>
+      <h2>&#x1F457; Clothes Designer</h2>
+      <p class="hub-view-intro">
+        Upload a full-body photo, choose each piece's neckline, sleeve and
+        more, get matching designs, then see them on the photo.
+      </p>
+      <p class="atelier-status" id="atelier-status-clothes_designer">Loaded models: --</p>
+      <p class="studio-note" id="cd-note"></p>
+
+      <div class="ppt-form">
+        <h3>1. Your photo</h3>
+        <p class="studio-note">Standing, head to feet, facing the camera, plain background if you can.</p>
+        <div class="cd-photo-row">
+          <input type="file" id="cd-photo" accept="image/*" />
+          <img id="cd-photo-preview" class="cd-photo-preview" alt="Your photo" hidden />
+        </div>
+        <div class="ppt-form-actions">
+          <button type="button" class="hub-secondary bd-inline" id="cd-analyze-btn" disabled>Suggest options from my photo</button>
+        </div>
+        <div class="lt-progress" id="cd-analyze-progress" hidden>
+          <div class="meter-bar"><div class="meter-fill" id="cd-analyze-fill"></div></div>
+          <span class="lt-phase" id="cd-analyze-phase">Reading…</span>
+        </div>
+        <p class="hub-error" id="cd-analyze-error" hidden></p>
+        <div id="cd-analysis" class="cd-analysis" hidden>
+          <p id="cd-analysis-summary"></p>
+          <p class="studio-note" id="cd-analysis-colours"></p>
+          <ul id="cd-analysis-tips"></ul>
+          <button type="button" class="hub-secondary bd-inline" id="cd-apply-btn">Use these suggestions</button>
+        </div>
+      </div>
+
+      <form id="cd-design-form" class="ppt-form">
+        <h3>2. Design</h3>
+        <div class="ppt-form-row">
+          <label>Outfit
+            <select id="cd-outfit">
+              <option value="separates">Top and bottom</option>
+              <option value="dress">Dress</option>
+            </select>
+          </label>
+          <label class="ppt-toggle"><input type="checkbox" id="cd-outerwear" /> Add outerwear</label>
+          <label>Cut
+            <select id="cd-cut"></select>
+          </label>
+          <label>Occasion
+            <select id="cd-occasion"></select>
+          </label>
+          <label>Style
+            <select id="cd-style"></select>
+          </label>
+          <label>Designs per piece
+            <select id="cd-variants"></select>
+          </label>
+        </div>
+        <div class="cd-pieces" id="cd-pieces"></div>
+        <div class="ppt-form-actions">
+          <button type="submit" class="hub-primary" id="cd-design-btn">Design clothes</button>
+        </div>
+      </form>
+      <div class="lt-progress" id="cd-design-progress" hidden>
+        <div class="meter-bar"><div class="meter-fill" id="cd-design-fill"></div></div>
+        <span class="lt-phase" id="cd-design-phase">Designing…</span>
+      </div>
+      <p class="hub-error" id="cd-design-error" hidden></p>
+      <div id="cd-designs" class="cd-designs" hidden></div>
+
+      <div id="cd-tryon" class="ppt-form" hidden>
+        <h3>3. Try it on</h3>
+        <div class="ppt-form-row">
+          <label>Mask
+            <select id="cd-mask">
+              <option value="outline">Body outline (works today)</option>
+              <option value="auto">Clothing parser (needs the CatVTON mask pack)</option>
+            </select>
+          </label>
+          <label class="ppt-toggle"><input type="checkbox" id="cd-upscale" checked /> Upscale the result 2&times;</label>
+        </div>
+        <div class="ppt-form-actions">
+          <button type="button" class="hub-primary" id="cd-tryon-btn">Try it on</button>
+        </div>
+        <div class="lt-progress" id="cd-tryon-progress" hidden>
+          <div class="meter-bar"><div class="meter-fill" id="cd-tryon-fill"></div></div>
+          <span class="lt-phase" id="cd-tryon-phase">Working…</span>
+        </div>
+        <p class="hub-error" id="cd-tryon-error" hidden></p>
+        <div id="cd-tryon-result" hidden>
+          <div class="wed-photo-compare">
+            <figure><figcaption>Before</figcaption><img id="cd-before" class="wed-result-image" alt="Before" /></figure>
+            <figure><figcaption>After</figcaption><img id="cd-after" class="wed-result-image" alt="After" /></figure>
+          </div>
+          <div class="ppt-downloads">
+            <a class="hub-primary" id="cd-download" download>Download</a>
+          </div>
+          <p class="studio-note" id="cd-tryon-notes"></p>
+          <details>
+            <summary>Each pass and the area it repainted</summary>
+            <div class="cd-steps" id="cd-steps"></div>
+          </details>
+        </div>
+      </div>
+    </section>
   </main>
 
   <script src="/js/api.js"></script>
@@ -560,9 +798,11 @@
   <script src="/js/atelier_language_teacher.js"></script>
   <script src="/js/atelier_storyforge_studio.js"></script>
   <script src="/js/atelier_wedding.js"></script>
+  <script src="/js/atelier_brand_designer.js"></script>
+  <script src="/js/atelier_clothes_designer.js"></script>
   <script src="/js/session_wipe.js"></script>
   <script>
-    // Task 6.1: this page hosts SIX sub-module product-scopes, not one, so
+    // Task 6.1: this page hosts FIVE sub-module product-scopes, not one, so
     // the pagehide wipe target is whichever one is open at exit time (null
     // while the bare picker is showing -- nothing to wipe then). Switching
     // BETWEEN sub-modules while the page stays open already fires the same

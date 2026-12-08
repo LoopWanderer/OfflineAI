@@ -2,7 +2,8 @@
 
 `01_PROJECT_DESIGN.md` §7.1 "Product Objective" / §7.4 "UX / User Journey":
 Atelier is an **umbrella**, not one always-loaded product. Each of its
-sub-modules (Language Teacher, Wedding, Storyforge Studio) is its OWN
+sub-modules (Language Teacher, Wedding, Storyforge Studio, Brand Designer,
+Clothes Designer) is its OWN
 product-scope with the Model
 Manager/idle policy/session store -- distinct from the umbrella "atelier"
 id the dashboard tile itself uses (`backend/main.py::PRODUCTS`) -- so that
@@ -78,7 +79,8 @@ class SubModuleInfo(BaseModel):
 # The picker cards. Descriptions are the one-line summaries from §7.2; the
 # honest-limit notes (e.g. pronunciation scoring) belong to their own
 # sub-module views, not this picker. PPT Maker, Dance Coach and Acting Coach
-# were removed on 2026-12-08 (owner decision).
+# were removed on 2026-12-08 (owner decision); Brand Designer and Clothes
+# Designer were added the same day.
 SUB_MODULES: List[SubModuleInfo] = [
     SubModuleInfo(
         id="language_teacher",
@@ -107,6 +109,24 @@ SUB_MODULES: List[SubModuleInfo] = [
             "character across pages, exported as a narrated PDF book."
         ),
         icon="\U0001F4D6",  # open book
+    ),
+    SubModuleInfo(
+        id="brand_designer",
+        name="Brand Designer",
+        description=(
+            "A logo and brand kit for a product: concept, logo marks, your "
+            "name set in a real font, colours, and ready-to-use files."
+        ),
+        icon="\U0001F3F7️",  # label
+    ),
+    SubModuleInfo(
+        id="clothes_designer",
+        name="Clothes Designer",
+        description=(
+            "Upload a full-body photo, choose each piece's neckline, sleeve "
+            "and more, get matching designs, then try them on the photo."
+        ),
+        icon="\U0001F457",  # dress
     ),
 ]
 

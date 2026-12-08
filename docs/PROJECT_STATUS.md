@@ -14,7 +14,8 @@ update the tables below and add a dated entry to `docs/BRINGUP_LOG.md`.
 A single-user, fully offline AI suite for one PC with a 16 GB NVIDIA GPU. A FastAPI backend
 (`backend/`) serves a static web UI (`frontend/`) on `127.0.0.1:8000`. There are six products:
 Text Hub, Image Studio (with Virtual Staging and Image-to-3D modes), Audio Studio, Video Studio
-(face swap, upscale, style), Atelier (Language Teacher, Storyforge, Wedding), and the shared
+(face swap, upscale, style), Atelier (Language Teacher, Storyforge, Wedding, Brand Designer,
+Clothes Designer), and the shared
 Knowledge Base. It is the owner's personal side project, used only by them. They run on local
 engines:
 
@@ -31,7 +32,7 @@ in `02_DEVELOPMENT_PLAN.md`.
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0–7 | Foundation, Text Hub, Image Studio, Virtual Staging, Image-to-3D, Audio, Atelier, Video | **Built in mock mode** (sandbox, no GPU). Every feature runs end to end with placeholder engines; ~1,500 pytest tests. Several built features were removed on 2026-12-08 (§6a). |
+| 0–7 | Foundation, Text Hub, Image Studio, Virtual Staging, Image-to-3D, Audio, Atelier, Video | **Built in mock mode** (sandbox, no GPU). Every feature runs end to end with placeholder engines; ~1,700 pytest tests. Several built features were removed on 2026-12-08 (§6a). |
 | 8 | Hardware bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`) | **In progress**, on Linux (see §4). Windows bring-up not started. |
 | 9 | Final acceptance | Not started. |
 
@@ -47,11 +48,11 @@ real hardware:
 | 4 | Video Studio (Wan2.2 TI2V-5B) | not started |
 | 5 | Atelier, Image-to-3D, remaining engines | not started |
 
-**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-08): 283 rows, of which
-17 pass on Linux, 6 partly pass, 232 are pending and 28 are retired (their features were removed or
+**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-08): 289 rows, of which
+17 pass on Linux, 6 partly pass, 238 are pending and 28 are retired (their features were removed or
 changed, §6a). By phase (pass / partial / pending / retired):
 0 → 8/0/31/0 · 1 → 0/0/29/2 · 2 → 9/6/43/0 · 3 → 0/0/37/0 · 4 → 0/0/8/5 · 5 → 0/0/32/0 ·
-6 → 0/0/22/18 · 7 → 0/0/22/3 · scope update (DV-276…) → 0/0/8/0. No row has been run on Windows
+6 → 0/0/22/18 · 7 → 0/0/22/3 · scope update (DV-276…) → 0/0/14/0. No row has been run on Windows
 yet, so every live row still owes its Windows (✅) pass.
 
 ## 3. Engine (component) status
@@ -136,13 +137,11 @@ mkdir -p /tmp/oa && cd /workspace/OfflineAI && \
 cd /tmp/oa && /workspace/OfflineAI/env/bin/python -m pytest -q
 ```
 
-Expected: everything passes. Last run on `scope-update-2026-12` (2026-12-08, after the removals,
-before the Text Hub additions): 1,586 passed, 0 failed, in 11 min, using a copy of the venv on local
-disk (`/tmp/oa-env`), which is why it was fast. The Text Hub additions' own and affected test files
-were rerun after them (all pass); see `BRINGUP_LOG.md`. Before that, on `main` at `558ee2b`: 1,729
-passed, 0 failed, in 45 min. `8eb78c5` (KI-060) and `2414d4a` (KI-094) added 14 Dance Coach tests; only the Dance Coach,
-Atelier and Acting Coach test files were rerun after them (all pass). Even from `/tmp` it's slow,
-because the venv itself is on `/workspace`; give it at least an hour of timeout.
+Expected: everything passes. Last run on `scope-update-2026-12` (2026-12-08, with all five scope
+additions, just before the Atelier commit): 1,734 passed, 0 failed, in 12 min, using a copy of the
+venv on local disk (`/tmp/oa-env`), which is why it was fast. On `main` at `558ee2b` (before the
+scope update): 1,729 passed, 0 failed, in 45 min. With the venv on `/workspace` it is slow even
+from `/tmp`; give it at least an hour of timeout. Per-commit results are in `BRINGUP_LOG.md`.
 
 **Bring-up scripts** (Linux):
 
@@ -196,9 +195,17 @@ logical steps; each commit carries its docs. Tick each item as it lands.
   restore per frame). Done in mock mode (commit "Video Studio: Enhance option on Upscale"); the CPU
   steps run for real, face restore reuses Image Studio's GFPGAN recipe. Details in
   `backend/products/video_studio/README.md`, real check DV-283.
-- [ ] Atelier: Brand Designer (logo and brand kit for a product) and Clothes Designer (upload a
+- [x] Atelier: Brand Designer (logo and brand kit for a product) and Clothes Designer (upload a
   full-body photo, choose options per garment piece such as neckline and sleeve, the app designs
-  matching clothes, then a virtual try-on onto the uploaded person).
+  matching clothes, then a virtual try-on onto the uploaded person). Done in mock mode (commit
+  "Atelier: Brand Designer and Clothes Designer"); no new model. Brand Designer: VLM concept →
+  text-free Flux logo marks → a Pillow brand kit with the name set in a real font. Clothes Designer:
+  optional VLM read of the photo → Flux designs each piece → layered try-on (BiRefNet outline mask,
+  because the automatic masker is KI-049, then CatVTON on FLUX.1-Fill per piece, Real-ESRGAN 2×).
+  Phase 6 verify now has 10 checks (P6-09, P6-10). Details in the two sub-module READMEs under
+  `backend/products/atelier/`, real checks DV-284…DV-289.
+
+All five items are done in mock mode; the branch is not merged and not pushed.
 
 ## 6. Next tasks, in order
 

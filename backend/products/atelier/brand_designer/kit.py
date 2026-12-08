@@ -1,0 +1,531 @@
+"""kit.py -- the brand kit, built with Pillow from the chosen logo mark.
+
+No model runs here: the mark (a Flux candidate or the owner's own upload) is
+cut out from its plain background, the brand name and tagline are set in a
+real font (`fonts.py`), and the pieces are laid out:
+
+    logo_mark.png             the mark alone, transparent
+    logo_horizontal.png       mark + name side by side, transparent
+    logo_horizontal_light.png on the light brand colour
+    logo_horizontal_dark.png  on the dark brand colour (reversed text)
+    logo_stacked.png          mark above the name, transparent
+    app_icon.png              1024 px rounded square
+    social_avatar.png         800 px circle
+    palette.png               the colours with roles and hex codes
+    business_card.png         3.5 x 2 in at 300 dpi
+    product_mockup.jpg        the logo on the owner's product photo (optional;
+                              a flat overlay, no perspective)
+    brand_sheet.png           a one-page guide
+    brand.json                name, tagline, voice, palette, fonts
+    brand_kit_<name>.zip      all of the above
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import logging
+import zipfile
+from dataclasses import dataclass, field, replace
+from typing import Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+from backend import config
+from backend.products.atelier.brand_designer import fonts
+from backend.products.atelier.brand_designer.concept import _HEX, BrandError
+from backend.products.atelier.design_jobs import colour_name
+
+log = logging.getLogger("offline_ai.atelier.brand_designer.kit")
+
+PLACEMENTS = ("center", "top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right")
+RGB = Tuple[int, int, int]
+
+
+# ===========================================================================
+# The spec
+# ===========================================================================
+
+
+@dataclass
+class KitSpec:
+    name: str
+    palette: List[Dict[str, str]]
+    tagline: str = ""
+    font: str = config.BRAND_DEFAULT_FONT
+    voice: str = ""
+    style: str = ""
+    placement: str = "center"
+    logo_scale: float = 0.3
+
+    def normalized(self) -> "KitSpec":
+        name = " ".join((self.name or "").split())[:40]
+        if not name:
+            raise BrandError("the brand name is required for the kit")
+        palette: List[Dict[str, str]] = []
+        for i, colour in enumerate(self.palette or []):
+            hex_value = str((colour or {}).get("hex", "")).strip().upper()
+            if not _HEX.match(hex_value):
+                raise BrandError(f"palette colour {i + 1} is not a hex code like #1F6F5C")
+            role = config.BRAND_PALETTE_ROLES[i] if i < len(config.BRAND_PALETTE_ROLES) else f"extra {i - 4}"
+            palette.append({"role": role, "hex": hex_value,
+                            "name": " ".join(str(colour.get("name") or colour_name(hex_value)).split())[:30]})
+        if not 2 <= len(palette) <= 6:
+            raise BrandError("the palette needs 2 to 6 colours")
+        placement = (self.placement or "center").strip()
+        if placement not in PLACEMENTS:
+            raise BrandError(f"placement must be one of {list(PLACEMENTS)}")
+        return replace(
+            self, name=name, palette=palette,
+            tagline=" ".join((self.tagline or "").split())[:80],
+            font=fonts.resolve_font_id(self.font),
+            voice=" ".join((self.voice or "").split())[:600],
+            placement=placement,
+            logo_scale=max(0.08, min(0.8, float(self.logo_scale))),
+        )
+
+
+# ===========================================================================
+# Colour helpers
+# ===========================================================================
+
+
+def hex_rgb(hex_value: str) -> RGB:
+    h = hex_value.lstrip("#")
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def luminance(rgb: Sequence[float]) -> float:
+    def channel(c: float) -> float:
+        c = c / 255.0
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (channel(float(c)) for c in rgb[:3])
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast(a: Sequence[float], b: Sequence[float]) -> float:
+    la, lb = luminance(a), luminance(b)
+    hi, lo = max(la, lb), min(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def readable_on(bg: RGB, candidates: Sequence[RGB]) -> RGB:
+    return max(candidates, key=lambda c: contrast(bg, c))
+
+
+@dataclass
+class Colours:
+    primary: RGB
+    secondary: RGB
+    accent: RGB
+    dark: RGB
+    light: RGB
+
+    @classmethod
+    def from_palette(cls, palette: Sequence[Dict[str, str]]) -> "Colours":
+        rgbs = [hex_rgb(c["hex"]) for c in palette]
+        by_lum = sorted(rgbs, key=luminance)
+        dark = by_lum[0] if luminance(by_lum[0]) < 0.12 else (24, 24, 28)
+        light = by_lum[-1] if luminance(by_lum[-1]) > 0.75 else (248, 247, 244)
+        primary = rgbs[0]
+        secondary = rgbs[1] if len(rgbs) > 1 else primary
+        accent = rgbs[2] if len(rgbs) > 2 else secondary
+        if len(rgbs) >= 5:
+            dark, light = rgbs[3], rgbs[4]
+            if luminance(dark) > luminance(light):
+                dark, light = light, dark
+        return cls(primary, secondary, accent, dark, light)
+
+
+# ===========================================================================
+# The mark
+# ===========================================================================
+
+
+def extract_mark(image: Image.Image) -> Image.Image:
+    """Cut the mark out of its plain background (or keep an upload's own
+    transparency), trim it and pad it. Returns RGBA."""
+    rgba = image.convert("RGBA")
+    arr = np.asarray(rgba, dtype=np.float32)
+    alpha_in = arr[..., 3] / 255.0
+    if alpha_in.min() < 0.98:  # the upload already has transparency
+        alpha = alpha_in
+        rgb = arr[..., :3]
+    else:
+        rgb = arr[..., :3]
+        border = np.concatenate([rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]])
+        bg = np.median(border, axis=0)
+        dist = np.abs(rgb - bg).max(axis=2)
+        alpha = np.clip((dist - 10.0) / 50.0, 0.0, 1.0)
+        a3 = alpha[..., None]
+        # Remove the background colour from the soft edge (no light halo).
+        rgb = np.clip((rgb - bg * (1.0 - a3)) / np.maximum(a3, 1e-3), 0.0, 255.0)
+    ys, xs = np.where(alpha > 0.03)
+    if ys.size == 0:
+        raise BrandError("the logo looks empty (nothing stands out from its background)")
+    out = np.dstack([rgb, alpha * 255.0]).astype(np.uint8)
+    mark = Image.fromarray(out, "RGBA").crop((xs.min(), ys.min(), xs.max() + 1, ys.max() + 1))
+    pad = max(2, int(0.04 * max(mark.size)))
+    canvas = Image.new("RGBA", (mark.width + 2 * pad, mark.height + 2 * pad), (0, 0, 0, 0))
+    canvas.paste(mark, (pad, pad), mark)
+    return canvas
+
+
+def mark_colour(mark: Image.Image) -> RGB:
+    arr = np.asarray(mark, dtype=np.float32)
+    weight = arr[..., 3:4] / 255.0
+    total = float(weight.sum()) or 1.0
+    return tuple(int(v) for v in (arr[..., :3] * weight).sum(axis=(0, 1)) / total)
+
+
+def scale_to(image: Image.Image, *, width: Optional[int] = None, height: Optional[int] = None) -> Image.Image:
+    if width is not None:
+        ratio = width / image.width
+    else:
+        ratio = height / image.height
+    size = (max(1, round(image.width * ratio)), max(1, round(image.height * ratio)))
+    return image.resize(size, Image.LANCZOS)
+
+
+def fit_box(image: Image.Image, box: Tuple[int, int]) -> Image.Image:
+    ratio = min(box[0] / image.width, box[1] / image.height)
+    return image.resize((max(1, round(image.width * ratio)), max(1, round(image.height * ratio))), Image.LANCZOS)
+
+
+# ===========================================================================
+# Text
+# ===========================================================================
+
+
+@dataclass
+class FontUse:
+    font_id: str
+    used: Dict[str, str] = field(default_factory=dict)
+
+    def get(self, weight: str, size: int):
+        font, source = fonts.load(self.font_id, weight, max(6, int(size)))
+        self.used[weight] = source
+        return font
+
+
+def text_size(font, text: str) -> Tuple[int, int, int, int]:
+    """(width, height, x offset, y offset) of `text` drawn at (0, 0)."""
+    left, top, right, bottom = ImageDraw.Draw(Image.new("L", (1, 1))).textbbox((0, 0), text, font=font)
+    return right - left, bottom - top, -left, -top
+
+
+def fit_font(fu: FontUse, weight: str, text: str, max_width: int, size: int, min_size: int = 10):
+    while True:
+        font = fu.get(weight, size)
+        if text_size(font, text)[0] <= max_width or size <= min_size:
+            return font
+        size = max(min_size, int(size * 0.92))
+
+
+def draw_text(draw: ImageDraw.ImageDraw, xy: Tuple[int, int], text: str, font, fill) -> Tuple[int, int]:
+    w, h, ox, oy = text_size(font, text)
+    draw.text((xy[0] + ox, xy[1] + oy), text, font=font, fill=fill)
+    return w, h
+
+
+def wrap(font, text: str, max_width: int) -> List[str]:
+    lines: List[str] = []
+    current = ""
+    for word in text.split():
+        trial = f"{current} {word}".strip()
+        if text_size(font, trial)[0] <= max_width or not current:
+            current = trial
+        else:
+            lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
+    return lines
+
+
+def text_block(fu: FontUse, name: str, tagline: str, name_rgb: RGB, tag_rgb: RGB,
+               name_size: int, align: str = "left", max_width: int = 4000) -> Image.Image:
+    name_font = fit_font(fu, "title", name, max_width, name_size)
+    nw, nh, _, _ = text_size(name_font, name)
+    tag_font = fit_font(fu, "body", tagline, max_width, max(10, int(name_size * 0.36))) if tagline else None
+    tw, th = text_size(tag_font, tagline)[:2] if tagline else (0, 0)
+    gap = int(name_size * 0.22) if tagline else 0
+    width, height = max(nw, tw) + 4, nh + gap + th + 4
+    block = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(block)
+    x_name = 0 if align == "left" else (width - nw) // 2
+    draw_text(draw, (x_name, 0), name, name_font, name_rgb + (255,))
+    if tagline:
+        x_tag = 0 if align == "left" else (width - tw) // 2
+        draw_text(draw, (x_tag, nh + gap), tagline, tag_font, tag_rgb + (255,))
+    return block
+
+
+# ===========================================================================
+# Layouts
+# ===========================================================================
+
+
+def lockup_horizontal(mark: Image.Image, spec: KitSpec, fu: FontUse, name_rgb: RGB, tag_rgb: RGB,
+                      height: int = 360) -> Image.Image:
+    icon = scale_to(mark, height=height)
+    block = text_block(fu, spec.name, spec.tagline, name_rgb, tag_rgb, int(height * 0.5))
+    gap = int(height * 0.16)
+    width = icon.width + gap + block.width
+    out = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    out.paste(icon, (0, 0), icon)
+    out.alpha_composite(block, (icon.width + gap, max(0, (height - block.height) // 2)))
+    return out
+
+
+def lockup_stacked(mark: Image.Image, spec: KitSpec, fu: FontUse, name_rgb: RGB, tag_rgb: RGB,
+                   width: int = 900) -> Image.Image:
+    icon = fit_box(mark, (int(width * 0.6), int(width * 0.6)))
+    block = text_block(fu, spec.name, spec.tagline, name_rgb, tag_rgb, int(width * 0.13),
+                       align="center", max_width=width)
+    gap = int(width * 0.05)
+    out = Image.new("RGBA", (max(width, block.width), icon.height + gap + block.height), (0, 0, 0, 0))
+    out.paste(icon, ((out.width - icon.width) // 2, 0), icon)
+    out.alpha_composite(block, ((out.width - block.width) // 2, icon.height + gap))
+    return out
+
+
+def on_background(art: Image.Image, bg: RGB, pad_frac: float = 0.18) -> Image.Image:
+    pad = int(max(art.size) * pad_frac)
+    canvas = Image.new("RGB", (art.width + 2 * pad, art.height + 2 * pad), bg)
+    canvas.paste(art, (pad, pad), art)
+    return canvas
+
+
+def chip_if_needed(mark: Image.Image, bg: RGB, light: RGB) -> Image.Image:
+    """Put the mark on a light rounded tile when it would vanish on `bg`."""
+    if contrast(mark_colour(mark), bg) >= 2.0:
+        return mark
+    pad = int(max(mark.size) * 0.12)
+    tile = Image.new("RGBA", (mark.width + 2 * pad, mark.height + 2 * pad), (0, 0, 0, 0))
+    ImageDraw.Draw(tile).rounded_rectangle([0, 0, tile.width - 1, tile.height - 1],
+                                           radius=int(tile.width * 0.18), fill=light + (255,))
+    tile.alpha_composite(mark, (pad, pad))
+    return tile
+
+
+def app_icon(mark: Image.Image, bg: RGB, size: int = 1024) -> Image.Image:
+    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    ImageDraw.Draw(out).rounded_rectangle([0, 0, size - 1, size - 1], radius=int(size * 0.22), fill=bg + (255,))
+    icon = fit_box(mark, (int(size * 0.66), int(size * 0.66)))
+    out.alpha_composite(icon, ((size - icon.width) // 2, (size - icon.height) // 2))
+    return out
+
+
+def avatar(mark: Image.Image, bg: RGB, size: int = 800) -> Image.Image:
+    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    ImageDraw.Draw(out).ellipse([0, 0, size - 1, size - 1], fill=bg + (255,))
+    icon = fit_box(mark, (int(size * 0.6), int(size * 0.6)))
+    out.alpha_composite(icon, ((size - icon.width) // 2, (size - icon.height) // 2))
+    return out
+
+
+def palette_sheet(spec: KitSpec, fu: FontUse, width: int = 1600, height: int = 520) -> Image.Image:
+    out = Image.new("RGB", (width, height), (255, 255, 255))
+    draw = ImageDraw.Draw(out)
+    count = len(spec.palette)
+    swatch_w = width // count
+    label_font = fu.get("title", 34)
+    small_font = fu.get("body", 28)
+    for i, colour in enumerate(spec.palette):
+        rgb = hex_rgb(colour["hex"])
+        x0 = i * swatch_w
+        x1 = width if i == count - 1 else x0 + swatch_w
+        draw.rectangle([x0, 0, x1, height], fill=rgb)
+        ink = readable_on(rgb, [(255, 255, 255), (20, 20, 20)])
+        y = height - 150
+        _, h = draw_text(draw, (x0 + 24, y), colour["role"].title(), label_font, ink)
+        draw_text(draw, (x0 + 24, y + h + 14), f"{colour['hex']}  {colour['name']}", small_font, ink)
+    return out
+
+
+def business_card(mark: Image.Image, spec: KitSpec, colours: Colours, fu: FontUse) -> Image.Image:
+    w, h = 1050, 600  # 3.5 x 2 in at 300 dpi
+    out = Image.new("RGB", (w, h), colours.light)
+    draw = ImageDraw.Draw(out)
+    draw.rectangle([0, h - 36, w, h], fill=colours.primary)
+    icon = fit_box(chip_if_needed(mark, colours.light, (255, 255, 255)), (300, 300))
+    out.paste(icon, (80, (h - 36 - icon.height) // 2), icon)
+    ink = readable_on(colours.light, [colours.dark, (20, 20, 20)])
+    block = text_block(fu, spec.name, spec.tagline, ink, ink, 92, max_width=w - icon.width - 220)
+    out.paste(block, (80 + icon.width + 60, (h - 36 - block.height) // 2), block)
+    return out
+
+
+def product_mockup(photo: Image.Image, art: Image.Image, placement: str, scale: float) -> Image.Image:
+    photo = photo.convert("RGB")
+    if max(photo.size) > 2048:
+        photo = fit_box(photo, (2048, 2048))
+    art = scale_to(art, width=max(8, int(photo.width * scale)))
+    if art.height > photo.height * 0.9:
+        art = scale_to(art, height=int(photo.height * 0.9))
+    margin_x, margin_y = int(photo.width * 0.05), int(photo.height * 0.05)
+    xs = {"left": margin_x, "center": (photo.width - art.width) // 2, "right": photo.width - art.width - margin_x}
+    ys = {"top": margin_y, "center": (photo.height - art.height) // 2, "bottom": photo.height - art.height - margin_y}
+    vertical, _, horizontal = placement.partition("-")
+    if placement in ("top", "bottom"):
+        vertical, horizontal = placement, "center"
+    elif placement == "center":
+        vertical, horizontal = "center", "center"
+    out = photo.copy()
+    out.paste(art, (xs[horizontal], ys[vertical]), art)
+    return out
+
+
+def brand_sheet(spec: KitSpec, colours: Colours, fu: FontUse, light_lockup: Image.Image,
+                dark_lockup: Image.Image, icon: Image.Image) -> Image.Image:
+    w = 1600
+    margin = 90
+    inner = w - 2 * margin
+    out_h = 2400
+    out = Image.new("RGB", (w, out_h), (255, 255, 255))
+    draw = ImageDraw.Draw(out)
+    ink = (24, 24, 28)
+    muted = (110, 110, 118)
+    y = margin
+    _, h = draw_text(draw, (margin, y), spec.name, fit_font(fu, "title", spec.name, inner, 96), ink)
+    y += h + 18
+    if spec.tagline:
+        _, h = draw_text(draw, (margin, y), spec.tagline, fu.get("body", 40), muted)
+        y += h
+    y += 50
+    for lockup in (light_lockup, dark_lockup):
+        tile = fit_box(lockup, (inner, 380))
+        out.paste(tile, (margin, y))
+        y += tile.height + 30
+    # Palette row.
+    sw = inner // len(spec.palette)
+    small = fu.get("body", 26)
+    for i, colour in enumerate(spec.palette):
+        rgb = hex_rgb(colour["hex"])
+        x0 = margin + i * sw
+        draw.rectangle([x0, y, x0 + sw - 12, y + 150], fill=rgb)
+        draw_text(draw, (x0, y + 164), f"{colour['role'].title()}  {colour['hex']}", small, muted)
+    y += 230
+    # Fonts.
+    title_font = fu.get("title", 64)
+    body_font = fu.get("body", 34)
+    _, h = draw_text(draw, (margin, y), "Aa Bb Cc 123", title_font, ink)
+    y += h + 16
+    report = fonts.report(spec.font)
+    _, h = draw_text(draw, (margin, y), f"Type: {report['name']} -- titles {report['title']}, text {report['body']}",
+                     small, muted)
+    y += h + 40
+    # Icon + voice.
+    small_icon = fit_box(icon, (220, 220))
+    out.paste(small_icon, (margin, y), small_icon)
+    text_x = margin + small_icon.width + 40
+    lines = wrap(body_font, spec.voice or "Add a few words on how the brand speaks.", w - margin - text_x)
+    ty = y
+    for line in lines[:8]:
+        _, h = draw_text(draw, (text_x, ty), line, body_font, ink)
+        ty += h + 12
+    y = max(y + small_icon.height, ty) + margin
+    return out.crop((0, 0, w, min(out_h, y)))
+
+
+# ===========================================================================
+# The kit
+# ===========================================================================
+
+
+@dataclass
+class KitFile:
+    name: str
+    label: str
+    data: bytes
+    mime: str
+
+
+@dataclass
+class KitResult:
+    files: List[KitFile]
+    zip_name: str
+    zip_bytes: bytes
+    fonts_used: Dict[str, str]
+    notes: List[str]
+
+
+def _png(image: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    image.save(buf, "PNG", optimize=True)
+    return buf.getvalue()
+
+
+def _jpeg(image: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    image.convert("RGB").save(buf, "JPEG", quality=90)
+    return buf.getvalue()
+
+
+def build_kit(logo_png: bytes, spec: KitSpec, product_photo: Optional[bytes] = None) -> KitResult:
+    spec = spec.normalized()
+    with Image.open(io.BytesIO(logo_png)) as opened:
+        mark = extract_mark(opened)
+    colours = Colours.from_palette(spec.palette)
+    fu = FontUse(spec.font)
+    dark_ink = readable_on((255, 255, 255), [colours.dark, (20, 20, 20)])
+    muted_ink = readable_on((255, 255, 255), [colours.secondary, colours.dark, (90, 90, 96)])
+    if contrast(muted_ink, (255, 255, 255)) < 3.0:
+        muted_ink = (90, 90, 96)
+
+    horizontal = lockup_horizontal(mark, spec, fu, dark_ink, muted_ink)
+    stacked = lockup_stacked(mark, spec, fu, dark_ink, muted_ink)
+    light_bg = colours.light
+    light_lockup = on_background(horizontal, light_bg)
+    rev_ink = readable_on(colours.dark, [colours.light, (250, 250, 250)])
+    dark_mark = chip_if_needed(mark, colours.dark, colours.light)
+    dark_lockup = on_background(lockup_horizontal(dark_mark, spec, fu, rev_ink, rev_ink), colours.dark)
+    icon_bg = colours.primary if contrast(mark_colour(mark), colours.primary) >= 2.0 else colours.light
+    icon = app_icon(mark, icon_bg)
+
+    files = [
+        KitFile("logo_mark.png", "Logo mark (transparent)", _png(mark), "image/png"),
+        KitFile("logo_horizontal.png", "Horizontal logo (transparent)", _png(horizontal), "image/png"),
+        KitFile("logo_horizontal_light.png", "Horizontal logo on light", _png(light_lockup), "image/png"),
+        KitFile("logo_horizontal_dark.png", "Horizontal logo on dark", _png(dark_lockup), "image/png"),
+        KitFile("logo_stacked.png", "Stacked logo (transparent)", _png(stacked), "image/png"),
+        KitFile("app_icon.png", "App icon", _png(icon), "image/png"),
+        KitFile("social_avatar.png", "Social avatar", _png(avatar(mark, icon_bg)), "image/png"),
+        KitFile("palette.png", "Colour palette", _png(palette_sheet(spec, fu)), "image/png"),
+        KitFile("business_card.png", "Business card (3.5 x 2 in)", _png(business_card(mark, spec, colours, fu)),
+                "image/png"),
+    ]
+    notes: List[str] = []
+    if product_photo:
+        with Image.open(io.BytesIO(product_photo)) as photo:
+            mock = product_mockup(photo, stacked if spec.placement == "center" else horizontal,
+                                  spec.placement, spec.logo_scale)
+        files.append(KitFile("product_mockup.jpg", "On your product", _jpeg(mock), "image/jpeg"))
+        notes.append("The product mockup is a flat overlay: it does not follow curves or perspective.")
+    files.append(KitFile("brand_sheet.png", "Brand sheet",
+                         _png(brand_sheet(spec, colours, fu, light_lockup, dark_lockup, icon)), "image/png"))
+
+    report = fonts.report(spec.font)
+    brand = {
+        "name": spec.name, "tagline": spec.tagline, "voice": spec.voice, "logo_style": spec.style,
+        "palette": spec.palette,
+        "fonts": {"id": spec.font, "name": report["name"], "title_file": report["title"],
+                  "body_file": report["body"]},
+    }
+    files.append(KitFile("brand.json", "Brand data (JSON)",
+                         json.dumps(brand, indent=2, ensure_ascii=False).encode("utf-8"), "application/json"))
+    if fonts.BUILT_IN in (report["title"], report["body"]):
+        notes.append(
+            f"No font file for '{report['name']}' was found, so the built-in font was used. Add one "
+            f"to backend/products/atelier/brand_designer/fonts/ (see its README) and build again."
+        )
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for f in files:
+            zf.writestr(f.name, f.data)
+    safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in spec.name).strip("_")[:40] or "brand"
+    return KitResult(files=files, zip_name=f"brand_kit_{safe}.zip", zip_bytes=buf.getvalue(),
+                     fonts_used=dict(fu.used), notes=notes)

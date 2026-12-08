@@ -434,3 +434,51 @@ Owner request ("add video enhance option for Video upscale"). Mock mode only.
   looks for "one 2x upscale job completed" in the P7-03 report, which the new wording had dropped.
   Fixed in the next commit (the phrase is back, and the test now also checks the Enhance job);
   `test_verify_phase7.py` 9 passed.
+
+## 2026-12-08 — Scope update, part 6: Atelier Brand Designer and Clothes Designer
+
+Owner request ("add a logo/brand designer for products and clothes designer … upload the full body
+shot and give options for each piece of clothes such as neck, sleeve … then try the new clothes on
+the person"). Mock mode only. No new model: both reuse engines other products already load, one at
+a time, each under its own product scope (`atelier_brand_designer`, `atelier_clothes_designer`).
+
+- **Brand Designer** (`backend/products/atelier/brand_designer/`, `config.py` §15n-2): `POST /concept`
+  (VLM: name ideas, taglines, a 5-colour palette with roles, a font pairing, a voice, logo ideas;
+  schema-checked, retried) → `POST /logos` (Flux via the shared `generate_t2i.json`, 1–4 text-free
+  marks in five styles; monogram asks for one letter) → `POST /kit` (Pillow, no model: transparent
+  mark, horizontal/stacked lockups with the name in a real font, app icon, avatar, palette, business
+  card, brand sheet, optional product mockup, `brand.json`, a zip). Fonts are looked up in
+  `brand_designer/fonts/` then the system folders; none are committed (OFL names listed in its README).
+- **Clothes Designer** (`backend/products/atelier/clothes_designer/`, `config.py` §15n-3):
+  `POST /analyze` (VLM reads the photo for styling only; the prompt forbids comments on weight,
+  looks, age, ethnicity or gender) → `POST /design` (per-piece options for top, bottom, dress and
+  outerwear, plus cut/occasion/style; Flux draws 1–3 variants per piece) → `POST /tryon` (BiRefNet
+  body outline once, then CatVTON on FLUX.1-Fill per piece in the order bottom/dress → top →
+  outerwear, each output the next input, then Real-ESRGAN 2×). The outline mask is the default
+  because Image Studio's automatic masker can't run on real hardware (KI-049); "auto" falls back to
+  the outline with a note. Image Studio's try-on pass is now a public helper,
+  `image_studio.service.run_tryon_pass`.
+- **Shared:** `atelier/design_jobs.py` (the two designers' background jobs in the session store,
+  data-URL decoding with a 30 MB cap, "one engine at a time" within a sub-module, colour names).
+  `config.BRAND_MODULE_ID` / `CLOTHES_MODULE_ID` added. The picker lists five sub-modules.
+- **Frontend:** two cards and views in `atelier.html`, `atelier_brand_designer.js`,
+  `atelier_clothes_designer.js`. Found on the way: the `.hub-primary` button class, already used by the
+  existing Atelier views (15 places in the page, 3 in the Language Teacher and Storyforge scripts),
+  had no CSS, so those buttons rendered as plain browser buttons; it now has the same look as
+  `.hub-submit`.
+- **Tests:** new `tests/test_atelier_brand_designer.py` (30) and `tests/test_atelier_clothes_designer.py`
+  (34); `test_atelier.py` expects the five ids. `verify_phase6.py` gained
+  P6-09 (brand: concept → 4 marks with the VLM swapped for Flux → a 12-file kit with no model) and
+  P6-10 (switch from Brand Designer, log-verified unload + wipe; analysis → top + bottom → try-on in
+  order bottom, top with outline masks, engines removebg → inpaint → upscale; leaving wipes it). They
+  run after P6-07 and before the P6-08 budget check: PASS 10/10, every scenario's peak 14.50 GB.
+- **Browser check:** headless Chrome against a local server on `127.0.0.1`: brand flow concept → 4
+  candidates → kit (11 files without a product photo, zip link), clothes flow photo → suggestions →
+  apply → three pieces × 2 variants → try-on with 6 step images; no console errors before or after
+  the `.hub-primary` fix.
+- **Ledger:** DV-284…DV-286 (brand: real concepts, text-free Flux marks, the kit's fonts and print on
+  Windows), DV-287…DV-289 (clothes: real photo analysis and its neutrality, garment designs that
+  match the options, the real layered try-on with the outline mask). Tally 289 rows.
+- **Full suite before the commit** (a fresh copy on local disk): 1,734 passed, 0 failed, in 12 min.
+  Its one warning from the new code (Pillow's deprecated `getdata` in the mock stylist) was then
+  replaced with a numpy mean; `test_atelier_clothes_designer.py` reran clean (34 passed).

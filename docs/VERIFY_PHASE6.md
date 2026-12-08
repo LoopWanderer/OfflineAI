@@ -1,7 +1,9 @@
 # Verify Phase 6 — Atelier offline checklist
 
 The phase-closing acceptance test for **Phase 6 — Atelier** (Language
-Teacher / Storyforge Studio / Wedding). PPT Maker, Dance Coach and Acting
+Teacher / Storyforge Studio / Wedding / Brand Designer / Clothes Designer).
+Brand Designer and Clothes Designer were added on 2026-12-08 (checks
+P6-09/P6-10, §7a/§7b, ledger rows DV-284…DV-289). PPT Maker, Dance Coach and Acting
 Coach, Wedding's Keepsakes tab and Storyforge's short-clip output were
 removed on 2026-12-08 (owner decision), with their checks and their ledger
 rows (DV-218…DV-222, DV-232…DV-234, DV-239…DV-248, now `➖ retired`). Run it on the **production-spec machine** (Windows, 16 GB NVIDIA
@@ -27,6 +29,16 @@ is done.
 > - **Wedding** — pure **orchestration** of already-built engines (VLM
 >   planning, Flux+Pillow invitations, Image Studio photo tools, ACE-Step
 >   music) — no new heavy model of its own.
+> - **Brand Designer** — a VLM brand concept (names, palette, font pairing,
+>   logo ideas) → Flux draws **text-free** logo marks → Pillow builds the
+>   kit (lockups with the name set in a real font, app icon, palette,
+>   business card, brand sheet, optional product mockup, a zip). No new
+>   model.
+> - **Clothes Designer** — a VLM reads a full-body photo for neutral
+>   styling suggestions → the owner picks per-piece options (neckline,
+>   sleeve, cut…) → Flux designs each piece → the pieces are tried on the
+>   photo one after another (BiRefNet body outline mask → CatVTON on
+>   FLUX.1-Fill → optional Real-ESRGAN 2×). No new model.
 >
 > Every sub-module loads only its own engines, one at a time, so Atelier
 > never exceeds the 16GB budget (`01_PROJECT_DESIGN.md` §7.1).
@@ -110,10 +122,11 @@ FAIL per item**.
 python scripts\verify_phase6.py
 ```
 
-- [ ] The script finishes with **`PHASE 6 OFFLINE VERIFY: PASS (8 passed,
-  0 failed / 8 checks)`** and exit code 0. **DV-249.**
+- [ ] The script finishes with **`PHASE 6 OFFLINE VERIFY: PASS (10 passed,
+  0 failed / 10 checks)`** and exit code 0. **DV-249.**
 
-The 8 automated checks and the manual/UI item each backs:
+The 10 automated checks, in the order the script runs them (P6-08 reads
+every scenario's peak, so it runs last) and the manual/UI item each backs:
 
 | ID | Automated check | Manual/UI item | Real-HW row |
 |----|-----------------|----------------|-------------|
@@ -124,6 +137,8 @@ The 8 automated checks and the manual/UI item each backs:
 | P6-05 | Switch → Wedding: unload+wipe log-verified; invitation + ~60s song | §5 | DV-235..DV-238 |
 | P6-06 | Release VRAM → baseline from a warm state (a Wedding plan keeps the VLM resident) | §6 | DV-211..DV-238 |
 | P6-07 | Leaving Atelier wipes the whole journey clean | §7 | DV-249 |
+| P6-09 | Picker → Brand Designer: concept (VLM) → 4 logo marks (Flux, VLM swapped out) → brand kit + zip (no model) | §7a | DV-284..DV-286 |
+| P6-10 | Switch → Clothes Designer: unload+wipe log-verified; photo analysis → top + bottom designed → layered try-on (outline masks, one engine at a time); leaving wipes it | §7b | DV-287..DV-289 |
 | P6-08 | Peak VRAM stayed ≤16GB in EVERY scenario (the table in §8) | §8 | DV-250 |
 
 The remaining sections are the **human eyeball** checks the script cannot
@@ -253,6 +268,47 @@ check re-confirms the full set is still empty at the end of the journey:
 `model_manager.status().loaded_models == []` with the VRAM meter at
 `0.00GB`.
 
+## 7a. Brand Designer — concept, logo marks, brand kit
+
+- [ ] Open Atelier → **Brand Designer**. Describe a product (e.g. "small-batch
+  cold brew coffee"), pick up to three moods, and generate a concept. The
+  name ideas, taglines, palette, font pairing and logo ideas read as
+  sensible for the product. **DV-284.**
+- [ ] Pick a logo idea and draw marks. The marks contain **no lettering**
+  (Flux can't spell; the name is set in a real font in the kit). Try the
+  monogram style too: one letter only. **DV-285.**
+- [ ] Build the kit from one mark, with a product photo. The zip opens; the
+  lockups show the name in the chosen font pairing (the kit's notes say
+  if it fell back to the built-in font — drop OFL fonts into
+  `backend/products/atelier/brand_designer/fonts/` to fix that); the
+  mockup puts the logo on the photo as a flat overlay. **DV-286.**
+
+*Automated echo:* **P6-09** (`POST /concept` → only the VLM resident;
+`POST /logos {"count": 4}` → 4 PNG candidates with only Flux resident;
+`POST /kit` → logo_mark, lockups, app icon, palette, business card, brand
+sheet, product mockup, brand.json plus a zip, with no model loaded).
+
+## 7b. Clothes Designer — design, then try on
+
+- [ ] From Brand Designer, open **Clothes Designer**. The server log shows
+  the switch's unload + session-wipe hook firing for Brand Designer.
+- [ ] Upload a real full-body photo and click **Suggest options from my photo**. The
+  suggestions are neutral (no comments on weight, looks, age, ethnicity or
+  gender) and usable. **DV-287.**
+- [ ] Choose a top and a bottom (neckline, sleeve, cut…), design them. Each
+  garment is a single piece on a plain background matching the chosen
+  options. **DV-288.**
+- [ ] Try the chosen variants on. The bottom goes on first, then the top;
+  the face, hands and background are kept; the garments follow the body.
+  Layered outerwear is approximate. **DV-289.**
+
+*Automated echo:* **P6-10** (`atelier: left 'brand_designer' ->
+'clothes_designer' -- unload hook fired ...`; the Brand Designer job polls
+404; `POST /analyze` → suggestions; `POST /design` → a top and a bottom with
+2 variants each; `POST /tryon {"mask_mode": "outline"}` → steps in the order
+bottom, top, engines `image_removebg` → `image_inpaint` → `image_upscale`;
+leaving to the picker wipes the module and the meter returns to `0.00GB`).
+
 ---
 
 ## 8. Peak VRAM across the phase
@@ -269,12 +325,14 @@ matters.
 | Language Teacher (course + lesson + speaking) | Flux flashcards (`image_primary`, fp8) | 14.50 GB | ____ GB |
 | Storyforge Studio (8-page storybook + narration) | Flux page 1 (`image_primary`, fp8) | 14.50 GB | ____ GB |
 | Wedding (invitation + song) | Flux invitation background (`image_primary`, fp8) | 14.50 GB | ____ GB |
+| Brand Designer (concept + logo marks + kit) | Flux logo marks (`image_primary`, fp8) | 14.50 GB | ____ GB |
+| Clothes Designer (analysis + design + try-on) | Flux garment design (`image_primary`, fp8); try-on on FLUX.1-Fill (11 GB) | 14.50 GB | ____ GB |
 | **Overall run peak** | — | **14.50 GB** | ____ GB |
 
 - [ ] `scripts\verify_phase6.py`'s own printed table (mock: reproduced
   above, overall peak **14.50GB / 16GB budget**) is reproduced, and the
   "Real peak VRAM" column above is filled in from `nvidia-smi -l 1` while
-  running §3–§5 once each in real mode, network out. **DV-250.**
+  running §3–§5 and §7a–§7b once each in real mode, network out. **DV-250.**
 
 *Automated echo:* **P6-08** (every scenario's own peak ≤ the 16GB budget;
 the overall run's peak also ≤ 16GB; a peak recorded for every scenario).
@@ -283,10 +341,11 @@ the overall run's peak also ≤ 16GB; a peak recorded for every scenario).
 
 ## Exit criteria
 
-- [ ] `scripts\verify_phase6.py` → **PASS (8 passed, 0 failed)** in
+- [ ] `scripts\verify_phase6.py` → **PASS (10 passed, 0 failed)** in
   **real** mode with the network out (**DV-249**).
 - [ ] Every manual box above ticked (the live per-task rows they cite among
-  DV-211…DV-238, plus DV-249…DV-250 from this task).
+  DV-211…DV-238, DV-249…DV-250 from this task, and DV-284…DV-289 for
+  Brand Designer and Clothes Designer).
 - [ ] The committed peak-VRAM table (§8) has its "Real peak VRAM" column
   filled in from the production machine.
 - [ ] The pronunciation honest-limit-notice screenshot (§3) is reproduced on
@@ -297,13 +356,15 @@ the overall run's peak also ≤ 16GB; a peak recorded for every scenario).
   (`dev_phases/PHASE_6_ATELIER.md` → "Phase exit criteria").
 
 > **In the sandbox now:** `python scripts/verify_phase6.py` (mock mode)
-> prints `PHASE 6 OFFLINE VERIFY: PASS (8 passed, 0 failed / 8 checks)`
+> prints `PHASE 6 OFFLINE VERIFY: PASS (10 passed, 0 failed / 10 checks)`
 > and reports **peak VRAM 14.50GB / 16GB budget** across every scenario —
 > proving a course+lesson+speaking-practice run, an 8-page storybook (with
-> the fp8→Q5_K_S IP-Adapter switch firing and logged), and a wedding
-> invitation+song, end to end, offline — with every sub-module switch
+> the fp8→Q5_K_S IP-Adapter switch firing and logged), a wedding
+> invitation+song, a brand concept → logo marks → kit, and a clothes design
+> → layered try-on, end to end, offline — with every sub-module switch
 > unloading + wiping its predecessor (log-verified) and the pronunciation
 > honest-limit notice present verbatim (screenshotted from the real rendered
 > page). The real-engine / real-quality / real-VRAM / real-browser / cable-out
-> confirmations are the live rows among **DV-211…DV-250** in
+> confirmations are the live rows among **DV-211…DV-250** and
+> **DV-284…DV-289** in
 > `docs/DEFERRED_VERIFICATION.md`, walked in Phase 8.

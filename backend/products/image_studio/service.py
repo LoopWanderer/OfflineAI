@@ -2090,6 +2090,38 @@ def _run_tryon_job(job: jobs.ImageJob, plan: _TryOnPlan) -> None:
              manager.estimated_vram_gb())
 
 
+def run_tryon_pass(
+    person_path: Path,
+    garment_path: Path,
+    mask_path: Path,
+    *,
+    category: str,
+    prompt: str,
+    save_dir: Path,
+    on_progress: Optional[Callable[[comfy_driver.ProgressEvent], None]] = None,
+    workflow_name: str = "tryon",
+) -> List[comfy_driver.ComfyImage]:
+    """One CatVTON-Flux pass with a ready mask -- the same plan and recipe as
+    the Try-On mode's step 2. The caller has already acquired
+    `IMAGE_STUDIO_TRYON_KEY`. Used by Atelier's Clothes Designer (2026-12-08),
+    which chains one pass per garment piece."""
+    with Image.open(person_path) as img:
+        person_size = img.size
+    plan = _build_tryon_plan(person_path, garment_path, mask_path, category, prompt, person_size)
+    return comfy_driver.run_workflow(
+        WORKFLOWS_DIR / "tryon.json",
+        plan.params,
+        input_images={
+            "title:Person Image": person_path,
+            "title:Garment Image": garment_path,
+            "title:Mask Image": mask_path,
+        },
+        on_progress=on_progress,
+        save_dir=save_dir,
+        workflow_name=workflow_name,
+    )
+
+
 class TryOnRequest(BaseModel):
     """`01_PROJECT_DESIGN.md` §4.2b "Virtual try-on". `person_image` +
     `garment_image` are base64 data URLs. `category` picks which body region the

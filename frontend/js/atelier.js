@@ -1,11 +1,11 @@
 /*
- * atelier.js -- the Atelier page: six-card sub-module picker + shell (Task 6.1).
+ * atelier.js -- the Atelier page: five-card sub-module picker + shell (Task 6.1).
  *
  * Drives frontend/pages/atelier.html against
  * backend/products/atelier/service.py:
  *
  *   GET  /api/atelier/modules           -> [{id, name, description, icon}]
- *                                          (the six picker cards)
+ *                                          (the five picker cards)
  *   GET  /api/atelier/{module}/status   -> {module, product_id, active,
  *                                          loaded_models, estimated_vram_gb}
  *   POST /api/atelier/switch            -> {to_module, from_module} ->
@@ -71,7 +71,7 @@
 
   // The sub-module currently open (null == the bare picker, nothing open).
   // Read by session_wipe.js's dynamic wipeOnExit at page-leave time, since
-  // this page hosts six product-scopes, not one fixed id.
+  // this page hosts five product-scopes, not one fixed id.
   let activeModule = null;
 
   function moduleCards() {

@@ -27,12 +27,15 @@ from backend.products.atelier import service as atelier_service
 
 client = TestClient(app)
 
-# PPT Maker, Dance Coach and Acting Coach were removed on 2026-12-08.
+# PPT Maker, Dance Coach and Acting Coach were removed, and Brand Designer and
+# Clothes Designer added, on 2026-12-08.
 REMOVED_MODULE_IDS = {"ppt_maker", "dance_coach", "acting_coach"}
 EXPECTED_MODULE_IDS = {
     "language_teacher",
     "wedding",
     "storyforge_studio",
+    "brand_designer",
+    "clothes_designer",
 }
 
 
