@@ -401,6 +401,22 @@ COMPONENT_MODE: dict[str, str] = {
     # preview all run end to end in the sandbox. Flipped to 'real' with the rest
     # of the image stack in Phase 8 (docs/DEFERRED_VERIFICATION.md).
     "structure": "mock",
+    # Atelier engines (Phase 6). Each is read through component_mode() by its
+    # own wrapper, so each can be flipped on its own (KI-092).
+    # MuseTalk talking-photo lip-sync (Task 6.5, atelier/wedding/
+    # talking_photo.py). MOCK animates the portrait's mouth region with Pillow.
+    "lip_sync": "mock",
+    # MediaPipe Pose landmarks for Dance Coach (Task 6.6, atelier/dance_coach/
+    # pose.py). MOCK recovers the skeleton drawn into the synthetic clips; the
+    # pose math downstream runs real either way. CPU-only.
+    "dance_pose": "mock",
+    # Acting Coach speech-emotion classifier (atelier/acting_coach/
+    # delivery_feedback.py). MOCK returns a deterministic score distribution
+    # derived from the input bytes (biased by the demo hint, if given).
+    "acting_ser": "mock",
+    # Acting Coach facial-emotion classifier (same module as acting_ser; the two
+    # usually flip together but are separate switches).
+    "acting_fer": "mock",
 }
 
 # The literal values above document every switchable component; the
