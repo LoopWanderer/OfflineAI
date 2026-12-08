@@ -424,6 +424,31 @@ def test_probe_clip_reads_frames_and_fps(tmp_path):
     assert info.source == "pillow"
 
 
+@pytest.mark.parametrize("fmt", ["WEBP", "GIF", "PNG"])
+def test_probe_clip_never_ffprobes_animated_images(tmp_path, monkeypatch, fmt):
+    """KI-020: ffprobe reads animated WebP (and APNG) as 1 frame, so animated
+    image formats are detected by magic bytes -- here behind a misleading
+    `.mp4` name -- and probed with Pillow. The stub mimics ffprobe's misread."""
+    monkeypatch.setattr(
+        faceswap, "_ffprobe_clip",
+        lambda path: faceswap.ClipInfo(200, 100, 25.0, 1, False, 0.04, "ffprobe"),
+    )
+    p = tmp_path / "clip.mp4"
+    imgs = [Image.new("RGB", (200, 100), (i * 40, 40, 60)) for i in range(5)]
+    imgs[0].save(p, fmt, save_all=True, append_images=imgs[1:], duration=50, loop=0)
+    info = faceswap.probe_clip(p)
+    assert info.frames == 5
+    assert info.source == "pillow"
+
+
+def test_probe_clip_still_ffprobes_real_video_containers(tmp_path, monkeypatch):
+    sentinel = faceswap.ClipInfo(640, 360, 30.0, 90, True, 3.0, "ffprobe")
+    monkeypatch.setattr(faceswap, "_ffprobe_clip", lambda path: sentinel)
+    p = tmp_path / "clip.mp4"
+    p.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+    assert faceswap.probe_clip(p) is sentinel
+
+
 def test_capped_working_size(monkeypatch):
     monkeypatch.setattr(config, "VIDEO_STUDIO_FACESWAP_MAX_EDGE", 100)
     info = faceswap.ClipInfo(400, 200, 24.0, 10, False, 0.4, "test")

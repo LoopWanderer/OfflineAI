@@ -63,6 +63,25 @@ class FfmpegMissingError(RenderError):
     """ffmpeg is needed to assemble frames into an mp4 but is not on PATH."""
 
 
+_ANIMATED_IMAGE_MAGIC = (b"GIF87a", b"GIF89a", b"\x89PNG\r\n\x1a\n")
+
+
+def is_animated_image_format(path: Path) -> bool:
+    """True if `path` is in an image format that can carry an animation (GIF,
+    WebP, PNG/APNG), judged by its magic bytes, not its name. ffmpeg/ffprobe
+    can't decode animated WebP and don't count APNG frames, so these clips are
+    probed and decoded with Pillow; ffmpeg is used only for real video
+    containers (KI-020)."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(12)
+    except OSError:
+        return False
+    return head.startswith(_ANIMATED_IMAGE_MAGIC) or (
+        head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+    )
+
+
 def clip_mime(filename: str) -> str:
     """MIME for a clip by extension -- so the frontend renders a `<video>`
     (mp4/webm) or an `<img>` (animated webp/gif). Real Wan emits mp4; the mock
@@ -168,7 +187,13 @@ def extract_frames(
     downscales each frame to that exact (width, height) on extraction (so a
     source above a resolution cap is cheaper to run through a per-frame model
     afterward). Raises `FfmpegMissingError` if ffmpeg is absent. Reconciled on
-    real hardware in Phase 8."""
+    real hardware in Phase 8. Animated images (GIF/WebP/APNG) are decoded with
+    Pillow instead, since ffmpeg can't decode animated WebP (KI-020)."""
+    if is_animated_image_format(clip_path):
+        return _extract_animation_frames(
+            clip_path, frames_dir, max_frames=max_frames, out_ext=out_ext,
+            scale_to=scale_to,
+        )
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         raise FfmpegMissingError(
@@ -185,6 +210,32 @@ def extract_frames(
              f" (scaled to {scale_to[0]}x{scale_to[1]})" if scale_to else "")
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
     return sorted(frames_dir.glob(f"frame_*.{out_ext}"))
+
+
+def _extract_animation_frames(
+    clip_path: Path, frames_dir: Path, *, max_frames: int, out_ext: str,
+    scale_to: Optional[Tuple[int, int]],
+) -> List[Path]:
+    """`extract_frames` for an animated image, with Pillow: the same numbered
+    output, frame cap and optional exact resize as the ffmpeg path."""
+    from PIL import Image, ImageSequence
+
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    cap = max(1, int(max_frames))
+    out: List[Path] = []
+    with Image.open(clip_path) as opened:
+        for i, frame in enumerate(ImageSequence.Iterator(opened), start=1):
+            if i > cap:
+                break
+            rgb = frame.convert("RGB")
+            if scale_to is not None:
+                rgb = rgb.resize((int(scale_to[0]), int(scale_to[1])), Image.LANCZOS)
+            dest = frames_dir / f"frame_{i:06d}.{out_ext}"
+            rgb.save(dest)
+            out.append(dest)
+    log.info("extracted %d frame(s) from animated image %s via Pillow%s", len(out),
+             clip_path.name, f" (scaled to {scale_to[0]}x{scale_to[1]})" if scale_to else "")
+    return out
 
 
 def mux_audio(

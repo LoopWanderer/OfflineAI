@@ -401,6 +401,52 @@ def test_probe_clip_reads_frames_and_fps(tmp_path):
     assert info.source == "pillow"
 
 
+def _save_animation(path, fmt, n=5, size=(200, 100)):
+    imgs = [Image.new("RGB", size, (i * 40, 40, 200 - i * 40)) for i in range(n)]
+    imgs[0].save(path, fmt, save_all=True, append_images=imgs[1:], duration=50, loop=0)
+    return path
+
+
+@pytest.mark.parametrize("fmt", ["WEBP", "GIF", "PNG"])
+def test_probe_clip_never_ffprobes_animated_images(tmp_path, monkeypatch, fmt):
+    """KI-020: ffprobe reads animated WebP (and APNG) as 1 frame, so animated
+    image formats are detected by magic bytes -- here behind a misleading
+    `.mp4` name -- and probed with Pillow. The stub mimics ffprobe's misread."""
+    monkeypatch.setattr(
+        upscale, "_ffprobe_clip",
+        lambda path: upscale.ClipInfo(200, 100, 25.0, 1, False, 0.04, "ffprobe"),
+    )
+    p = _save_animation(tmp_path / "clip.mp4", fmt)
+    info = upscale.probe_clip(p)
+    assert info.frames == 5
+    assert info.source == "pillow"
+
+
+def test_probe_clip_still_ffprobes_real_video_containers(tmp_path, monkeypatch):
+    sentinel = upscale.ClipInfo(640, 360, 30.0, 90, True, 3.0, "ffprobe")
+    monkeypatch.setattr(upscale, "_ffprobe_clip", lambda path: sentinel)
+    p = tmp_path / "clip.mp4"
+    p.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+    assert upscale.probe_clip(p) is sentinel
+
+
+@pytest.mark.parametrize("fmt", ["WEBP", "GIF", "PNG"])
+def test_extract_frames_decodes_animated_images_without_ffmpeg(tmp_path, monkeypatch, fmt):
+    """KI-020: the real upscale path's frame extraction used ffmpeg, which
+    can't decode animated WebP. Animated images are now decoded with Pillow
+    (frame cap and scale_to applied), so ffmpeg isn't needed for them."""
+    monkeypatch.setattr(render.shutil, "which", lambda name: None)
+    p = _save_animation(tmp_path / "clip.bin", fmt)
+    frames = render.extract_frames(p, tmp_path / "frames", max_frames=3, scale_to=(40, 20))
+    assert [f.name for f in frames] == [f"frame_{i:06d}.png" for i in (1, 2, 3)]
+    firsts = []
+    for f in frames:
+        with Image.open(f) as im:
+            assert im.size == (40, 20)
+            firsts.append(im.convert("RGB").getpixel((20, 10)))
+    assert firsts[0] != firsts[2]  # genuinely different frames, not one repeated
+
+
 def test_capped_source_size(monkeypatch):
     monkeypatch.setattr(config, "VIDEO_STUDIO_UPSCALE_MAX_EDGE", 100)
     info = upscale.ClipInfo(400, 200, 24.0, 10, False, 0.4, "test")

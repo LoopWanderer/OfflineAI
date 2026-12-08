@@ -420,10 +420,13 @@ def _load_still(path: Path):
 
 def probe_clip(path: Path) -> ClipInfo:
     """The input clip's shape: ffprobe on real hardware, else Pillow (the mock
-    path). A single-image upload becomes a 1-frame clip."""
-    info = _ffprobe_clip(path)
-    if info is not None:  # pragma: no cover - real path
-        return info
+    path). A single-image upload becomes a 1-frame clip. Animated images
+    (GIF/WebP/APNG, by magic bytes) always use Pillow: ffprobe reads animated
+    WebP and APNG as 1 frame (KI-020)."""
+    if not render.is_animated_image_format(path):
+        info = _ffprobe_clip(path)
+        if info is not None:  # pragma: no cover - real path
+            return info
     frames, fps = _read_clip_frames_and_fps(path)
     if frames:
         w, h = frames[0].size
