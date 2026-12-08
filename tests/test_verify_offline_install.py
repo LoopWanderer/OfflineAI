@@ -101,3 +101,43 @@ def test_check_models_reuses_download_all_and_reports_missing(tmp_path, monkeypa
     _empty_model_caches(tmp_path, monkeypatch)
     lines = voi.check_models(1)
     assert lines and all(not c.ok for c in lines)  # nothing downloaded in sandbox
+
+
+# ---------------------------------------------------------------------------
+# requirements.txt (KI-080)
+# ---------------------------------------------------------------------------
+
+_REQUIREMENTS = Path(__file__).resolve().parent.parent / "requirements.txt"
+
+
+def _active_requirements() -> dict:
+    """{distribution name (lower-case, extras dropped): specifier text} for
+    every uncommented line of requirements.txt."""
+    import re
+
+    out = {}
+    for raw in _REQUIREMENTS.read_text(encoding="utf-8").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        m = re.match(r"^([A-Za-z0-9._-]+)(\[[^\]]*\])?\s*(.*)$", line)
+        assert m, f"unparseable requirements line: {raw!r}"
+        out[m.group(1).lower()] = m.group(3).strip()
+    return out
+
+
+def test_requirements_list_the_lazily_imported_audio_packages():
+    # Real-mode code imports these lazily (music mix + Storyforge narration:
+    # pydub; Acting Coach SER: soundfile), so nothing fails until real mode.
+    active = _active_requirements()
+    assert "pydub" in active
+    assert "soundfile" in active
+
+
+def test_every_active_requirement_is_version_bounded():
+    active = _active_requirements()
+    unpinned = sorted(name for name, spec in active.items() if not spec)
+    assert unpinned == []
+    assert active["av"] == "<19"  # KI-083's known-bad bound stays as it is
+    # Compatible-release pins everywhere else.
+    assert all(spec.startswith("~=") for name, spec in active.items() if name != "av")

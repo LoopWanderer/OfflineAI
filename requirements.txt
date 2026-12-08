@@ -10,39 +10,44 @@
 # transformers, llama-cpp-python if the VLM is served in-process instead
 # of via llama-server.exe, XTTS/RVC/ACE-Step packages, python-pptx,
 # reportlab, pypdf, python-docx, opencv, mediapipe, ffmpeg-python, ...).
+#
+# Active lines carry compatible-release pins (~=) at the versions verified in
+# the Linux bring-up venv (2026-12-08): ~=X.Y for 1.x+ packages, ~=0.Y.Z for
+# 0.x packages (where a minor release may break). av<19 is a known-bad bound
+# (KI-083). The commented-out real-mode engine packages are not pinned yet.
 
 # --- Web server -------------------------------------------------------
-fastapi
-uvicorn[standard]
-python-multipart
+fastapi~=0.165.2
+uvicorn[standard]~=0.55.0
+python-multipart~=0.0.34
 
 # --- Resource monitoring (the VRAM/RAM meters) -------------------------
-pynvml
-psutil
+pynvml~=13.0
+psutil~=7.2
 
 # --- VLM serving via llama.cpp (Task 0.6) ------------------------------
-httpx                   # async client for llama-server's OpenAI-compatible API + /health polling
-pillow                  # memory guard: image downscaling before every VLM request
+httpx~=0.29.0           # async client for llama-server's OpenAI-compatible API + /health polling
+pillow~=13.0            # memory guard: image downscaling before every VLM request
 
 # --- Image/video engine: ComfyUI in API mode (Task 2.1) ----------------
 # ComfyUI runs as its own portable subprocess; the driver talks to it over
 # HTTP (httpx, above) + a WebSocket for live execution progress. Only the
 # REAL path imports this (the sandbox mock needs neither ComfyUI nor a WS),
 # so it is import-lazy in backend/comfy_driver.py.
-websocket-client        # ComfyUI /ws progress tracking (run_workflow)
+websocket-client~=1.9   # ComfyUI /ws progress tracking (run_workflow)
 
 # --- Shared Knowledge Base (Task 0.9 / 0.10) ---------------------------
-faiss-cpu               # on-disk vector index (runs for real in the sandbox)
-numpy                   # embedding arrays for FAISS (also a faiss-cpu dep)
-sentence-transformers   # bge-m3 embeddings on CPU (FlagEmbedding is the alternative)
-faster-whisper          # video/audio transcription (Task 0.10; loaded via the Model Manager)
+faiss-cpu~=1.16         # on-disk vector index (runs for real in the sandbox)
+numpy~=2.5              # embedding arrays for FAISS (also a faiss-cpu dep)
+sentence-transformers~=6.3 # bge-m3 embeddings on CPU (FlagEmbedding is the alternative)
+faster-whisper~=1.2     # video/audio transcription (Task 0.10; loaded via the Model Manager)
 av<19                   # faster-whisper's audio decoder; PyAV 19 dropped av.open(metadata_errors=...) which faster-whisper 1.2.x passes (found in real-mode bring-up)
 
 # --- Multi-modal ingestion (Task 0.10) ---------------------------------
-pypdf                   # PDF text extraction (primary/fallback)
-pdfplumber              # PDF text extraction (better layout; falls back to pypdf)
-python-docx             # DOCX paragraph/table text extraction
-opencv-python-headless  # video keyframe extraction (headless: no GUI libs on the server)
+pypdf~=7.3              # PDF text extraction (primary/fallback)
+pdfplumber~=0.11.11     # PDF text extraction (better layout; falls back to pypdf)
+python-docx~=1.2        # DOCX paragraph/table text extraction
+opencv-python-headless~=5.1 # video keyframe extraction (headless: no GUI libs on the server)
 # ffmpeg (the system binary, not a pip package) is the fallback keyframe
 # extractor and is also what faster-whisper uses to decode audio; install it
 # on the production machine (bundled with the ComfyUI portable, or a static
@@ -80,8 +85,8 @@ opencv-python-headless  # video keyframe extraction (headless: no GUI libs on th
 # (headless "Agg"), so these two run FOR REAL even in mock mode (the frontend
 # stays dependency-free). scipy is used with a numpy-FFT fallback; matplotlib is
 # required for the waveform PNG.
-scipy                   # POS bandpass (butter/filtfilt) + smoothness-priors detrend
-matplotlib              # server-side pulse waveform -> PNG (Agg backend; no GUI)
+scipy~=1.18             # POS bandpass (butter/filtfilt) + smoothness-priors detrend
+matplotlib~=3.11        # server-side pulse waveform -> PNG (Agg backend; no GUI)
 # The face ROI is the ONE mocked touchpoint: the REAL path uses MediaPipe
 # FaceMesh (CPU) to trace the forehead/cheek ROI per frame; the sandbox mock uses
 # a geometric box (no MediaPipe). Left COMMENTED so the base install stays lean;
@@ -105,6 +110,12 @@ matplotlib              # server-side pulse waveform -> PNG (Agg backend; no GUI
 # (AUDIO_STUDIO_HIGGS_ENABLED); only needed when the pack is enabled + present.
 #   boson-multimodal   # Higgs Audio v2 serve engine (bosonai/higgs-audio-v2-*)
 
+# --- Audio file decode/encode for real-mode engines --------------------
+# Imported lazily, only on real-mode paths, so the sandbox mock never needs
+# them (KI-080). pydub drives the system ffmpeg binary (see above).
+pydub~=0.25.1           # compressed vocal -> WAV for the music mix; Storyforge narration WAV -> MP3 (needs the stdlib audioop: Python <= 3.12)
+soundfile~=0.14.0       # Acting Coach: decode the take's audio for the real speech-emotion classifier
+
 # --- Atelier: PPT Maker + Storyforge document rendering (Phase 6) -------
 # Pure-Python document builders -- NO GPU, NO model download. python-pptx builds
 # the editable .pptx (Task 6.3, PPT Maker); reportlab builds the storybook PDF
@@ -113,8 +124,8 @@ matplotlib              # server-side pulse waveform -> PNG (Agg backend; no GUI
 # without hardware. PDF export from a .pptx is a SEPARATE, capability-gated step
 # that shells out to a headless LibreOffice (`soffice`/`libreoffice`) if one is
 # on PATH -- not a pip package; documented pptx-only fallback when absent.
-python-pptx             # editable .pptx slide decks (Task 6.3)
-reportlab               # storybook / document PDFs (Task 6.4)
+python-pptx~=1.0        # editable .pptx slide decks (Task 6.3)
+reportlab~=5.1          # storybook / document PDFs (Task 6.4)
 # Dance Coach (Task 6.6) pose tracking is CPU-ONLY (~0 GPU). The DTW + pose
 # normalization + scoring + overlay all run FOR REAL on numpy/Pillow (already
 # listed); the ONE mocked touchpoint is per-frame landmark DETECTION -- the REAL
