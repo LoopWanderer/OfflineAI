@@ -10,6 +10,7 @@
  *   POST /api/image_studio/removebg               -> a JOB (removebg/replacebg)
  *   POST /api/image_studio/upscale                -> a JOB
  *   POST /api/image_studio/facerestore             -> a JOB
+ *   POST /api/image_studio/enhance                -> a JOB (CPU fix + optional detail/restore + upscale)
  *   POST /api/image_studio/sketch                 -> a JOB (Q5_K_S + ControlNet)
  *   POST /api/image_studio/style                  -> a JOB (Q5_K_S + ControlNet [+IP-Adapter, sequential])
  *   POST /api/image_studio/tryon                  -> a JOB
@@ -86,6 +87,9 @@
     },
     facerestore(payload) {
       return postJSON("/api/image_studio/facerestore", payload);
+    },
+    enhance(payload) {
+      return postJSON("/api/image_studio/enhance", payload);
     },
     sketch(payload) {
       return postJSON("/api/image_studio/sketch", payload);
@@ -2962,6 +2966,92 @@
   // Init
   // -------------------------------------------------------------------------
 
+  // -------------------------------------------------------------------------
+  // Enhance -- one-click photo enhancer: CPU exposure/colour, denoise and
+  // sharpen, then optional AI detail / face restore and an upscale (2026-12-08).
+  // -------------------------------------------------------------------------
+
+  function wireEnhance() {
+    const form = document.getElementById("enhance-form");
+    if (!form) {
+      return;
+    }
+    const submit = document.getElementById("enhance-submit");
+    const errorEl = document.getElementById("enhance-error");
+    const summary = document.getElementById("enhance-summary");
+
+    ["enhance-sharpen", "enhance-face-strength", "enhance-detail-strength"].forEach((id) => {
+      const input = document.getElementById(id);
+      const label = document.getElementById(`${id}-value`);
+      input.addEventListener("input", () => {
+        label.textContent = input.value;
+      });
+    });
+    [["enhance-face", "enhance-face-options"], ["enhance-detail", "enhance-detail-options"]].forEach(
+      ([boxId, panelId]) => {
+        const box = document.getElementById(boxId);
+        const panel = document.getElementById(panelId);
+        box.addEventListener("change", () => {
+          panel.hidden = !box.checked;
+        });
+      }
+    );
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errorEl.hidden = true;
+      summary.hidden = true;
+      const image = slotImages("enhance-image")[0];
+      if (!image) {
+        errorEl.textContent = "Upload a photo first.";
+        errorEl.hidden = false;
+        return;
+      }
+      submit.disabled = true;
+      showJobError("enhance", null);
+      try {
+        const job = await imageStudioApi.enhance({
+          image: image,
+          auto_fix: document.getElementById("enhance-autofix").checked,
+          denoise: document.getElementById("enhance-denoise").value,
+          sharpen: Number(document.getElementById("enhance-sharpen").value),
+          face_restore: document.getElementById("enhance-face").checked,
+          face_strength: Number(document.getElementById("enhance-face-strength").value),
+          ai_detail: document.getElementById("enhance-detail").checked,
+          detail_strength: Number(document.getElementById("enhance-detail-strength").value),
+          detail_prompt: document.getElementById("enhance-detail-prompt").value.trim(),
+          scale: Number(document.getElementById("enhance-scale").value),
+        });
+        pollJob(
+          "enhance",
+          job.id,
+          { progressId: "enhance-progress", phaseId: "enhance-phase", fillId: "enhance-progress-fill" },
+          (finished) => {
+            const result = (finished.images || [])[0];
+            if (result) {
+              showBeforeAfter("enhance", image, result.data_url);
+            }
+            renderResultsGrid("enhance", finished.images, { primarySlot: "enhance-image", primaryLabel: "Enhance again" });
+            const meta = finished.meta || {};
+            const steps = (meta.applied || []).join(", ") || "no change";
+            const size = (meta.output_size || []).join("\u00d7");
+            summary.textContent = `Applied: ${steps}${size ? ` \u2014 ${size} px` : ""}.`;
+            summary.hidden = false;
+            submit.disabled = false;
+          },
+          (message) => {
+            showJobError("enhance", message);
+            submit.disabled = false;
+          }
+        );
+      } catch (err) {
+        errorEl.textContent = err.message;
+        errorEl.hidden = false;
+        submit.disabled = false;
+      }
+    });
+  }
+
   function init() {
     wireNav();
     wireAllPillGroups();
@@ -2977,6 +3067,7 @@
     wireFaceSwap();
     wireStaging();
     wireImage3d();
+    wireEnhance();
   }
 
   if (document.readyState === "loading") {

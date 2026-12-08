@@ -26,6 +26,8 @@ Endpoint -> task map (so each later task's diff here stays small):
     POST /api/image_studio/removebg        Task 2.4 (BiRefNet removal/replace)  [REAL]
     POST /api/image_studio/upscale         Task 2.4 (Real-ESRGAN, base-independent)  [REAL]
     POST /api/image_studio/facerestore     Task 2.4 (GFPGAN, base-independent)  [REAL]
+    POST /api/image_studio/enhance         2026-12-08 (CPU fix/denoise/sharpen + optional
+                                           Flux detail, GFPGAN, Real-ESRGAN)  [REAL]
     POST /api/image_studio/sketch          Task 2.5 (sketch-to-image, Q5_K_S + ControlNet)  [REAL]
     POST /api/image_studio/style           Task 2.5 (style transfer, Q5_K_S + ControlNet [+IP-Adapter])  [REAL]
     POST /api/image_studio/tryon           Task 2.6 (CatVTON-Flux)  [REAL]
@@ -62,10 +64,11 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
+from PIL import Image
 from pydantic import BaseModel, Field
 
 from backend import comfy_driver, config, idle_policy, model_manager, session, vlm
-from backend.products.image_studio import caption, jobs, subject_infer, subject_train, tryon_prep
+from backend.products.image_studio import caption, enhance, jobs, subject_infer, subject_train, tryon_prep
 
 log = logging.getLogger("offline_ai.image_studio")
 
@@ -1080,6 +1083,218 @@ def facerestore(payload: FaceRestoreRequest) -> JobResponse:
     plan = _build_facerestore_plan(input_path, strength)
     meta = {"sub_mode": "facerestore", "strength": strength}
     job = _launch_edit_job("facerestore", meta, plan, "Loading GFPGAN…")
+    return _to_response(job)
+
+
+# ===========================================================================
+# Enhance -- one-click photo enhancer (owner request, 2026-12-08)
+# ===========================================================================
+# A fixed chain, each step optional (see enhance.py for the CPU steps):
+#   1-3. exposure/colour, denoise, sharpen -- CPU, no model loaded;
+#   4.   AI detail -- Generate's img2img recipe on the fp8 base at a LOW denoise;
+#   5.   face restore -- Edit's GFPGAN recipe;
+#   6.   upscale -- Edit's Real-ESRGAN recipe, to scale x the ORIGINAL size.
+# Each model step makes EXACTLY its own key resident (`_acquire_edit_models`),
+# so the chain never stacks the Flux base with the small tools. With AI detail
+# and face restore off and scale 1 the whole job is CPU-only.
+
+ENHANCE_FEATURE = EDIT_FEATURE  # same service-style idle window as Edit
+
+
+@dataclass
+class _EnhancePlan:
+    input_path: Path
+    original_size: Tuple[int, int]
+    options: enhance.EnhanceOptions
+
+
+def _enhance_step_progress(job: jobs.ImageJob, label: str, low: float, high: float):
+    """A ComfyUI progress callback that maps the step's sampler progress into
+    the [low, high] slice of the whole Enhance job's bar."""
+
+    def on_progress(event: comfy_driver.ProgressEvent) -> None:
+        if event.type == "progress" and event.max:
+            job.update(
+                progress=low + (high - low) * (event.value / event.max),
+                phase=f"{label}… step {event.value}/{event.max}",
+            )
+        elif event.type == "executed":
+            job.update(progress=high, phase=f"{label}… saving")
+        _touch_edit_idle()
+
+    return on_progress
+
+
+def _enhance_model_step(
+    job: jobs.ImageJob,
+    *,
+    label: str,
+    key: str,
+    workflow: str,
+    params: Dict[str, dict],
+    current: Path,
+    band: Tuple[float, float],
+    used: List[str],
+) -> Path:
+    """Run one ComfyUI step of the Enhance chain on `current` and return the
+    path of its output (saved to the session temp folder)."""
+    job.update(progress=band[0], phase=f"Loading for {label.lower()}…")
+    _acquire_edit_models(model_manager.get_manager(), [key])
+    used.append(key)
+    images = comfy_driver.run_workflow(
+        _edit_workflow_path(workflow),
+        params,
+        input_images={"title:Input Image": current},
+        on_progress=_enhance_step_progress(job, label, *band),
+        save_dir=_edit_results_dir(job.id),
+        workflow_name=f"enhance_{workflow}",
+    )
+    if not images:
+        raise comfy_driver.ComfyError(f"{label} produced no image")
+    return session.get_store().save_upload(PRODUCT_ID, f"enhance_{workflow}.png", images[0].data)
+
+
+def _run_enhance_job(job: jobs.ImageJob, plan: _EnhancePlan) -> None:
+    options = plan.options
+    store = session.get_store()
+    used: List[str] = []
+    target = enhance.upscale_target(plan.original_size, options.scale)
+
+    # Steps 1-3 on the CPU.
+    job.update(progress=0.02, phase="Fixing exposure, colour and noise…")
+    local = enhance.run_local_steps(enhance.load_upright(plan.input_path), options)
+    applied = list(local.applied)
+    current = store.save_upload(PRODUCT_ID, "enhance_local.png", _png_bytes(local.image))
+    current_size = local.image.size
+    _touch_edit_idle()
+
+    # Bands of the progress bar for the model steps that will run.
+    steps = [name for name, on in (
+        ("detail", options.ai_detail),
+        ("face", options.face_restore),
+        ("upscale", enhance.esrgan_factor(current_size, target) > 0 or options.ai_detail or options.face_restore),
+    ) if on]
+    edges = [0.15 + 0.85 * i / max(1, len(steps)) for i in range(len(steps) + 1)]
+    band = dict(zip(steps, zip(edges, edges[1:])))
+
+    try:
+        if options.ai_detail:
+            width, height = _edit_working_size(current_size)
+            current = _enhance_model_step(
+                job, label="AI detail", key=config.IMAGE_STUDIO_GEN_PRIMARY_KEY,
+                workflow="generate_i2i",
+                params={
+                    "title:Positive Prompt": {
+                        "text": options.detail_prompt or config.IMAGE_STUDIO_ENHANCE_DETAIL_PROMPT
+                    },
+                    "title:Flux Guidance": {"guidance": config.IMAGE_STUDIO_ENHANCE_DETAIL_GUIDANCE},
+                    "title:Sampler": {
+                        "seed": _edit_seed(),
+                        "steps": config.IMAGE_STUDIO_ENHANCE_DETAIL_STEPS,
+                        "denoise": options.detail_strength,
+                    },
+                    "title:Resize Input": {"width": width, "height": height},
+                },
+                current=current, band=band["detail"], used=used,
+            )
+            applied.append(f"AI detail ({options.detail_strength:.2f})")
+        if options.face_restore:
+            current = _enhance_model_step(
+                job, label="Face restore", key=config.IMAGE_STUDIO_EDIT_FACERESTORE_KEY,
+                workflow="facerestore",
+                params={"title:Restore Face (GFPGAN)": {"visibility": options.face_strength}},
+                current=current, band=band["face"], used=used,
+            )
+            applied.append("face restore")
+        with Image.open(current) as opened:
+            current_size = opened.size
+        factor = enhance.esrgan_factor(current_size, target)
+        if factor:
+            current = _enhance_model_step(
+                job, label="Upscale", key=config.IMAGE_STUDIO_EDIT_UPSCALE_KEY,
+                workflow="upscale",
+                params={
+                    "title:Load Upscaler": {"model_name": config.IMAGE_STUDIO_EDIT_UPSCALE_MODELS[factor]},
+                    "title:Resize To Target": {"width": target[0], "height": target[1]},
+                },
+                current=current, band=band.get("upscale", (0.15, 1.0)), used=used,
+            )
+            applied.append(f"upscale (Real-ESRGAN {factor}x)")
+    except comfy_driver.ComfyError as exc:
+        log.warning("enhance job %s failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+
+    with Image.open(current) as opened:
+        final = opened.copy()
+    if final.size != target:
+        # A small step down (or the CPU-only path at scale 1 after a shrink)
+        # needs no model: Lanczos to the exact target.
+        final = final.resize(target, Image.LANCZOS)
+    data = _png_bytes(final)
+    result = jobs.ImageResult(
+        index=0, filename=f"enhanced_{job.id}.png", mime="image/png",
+        data_url=vlm.image_bytes_to_data_url(data, "image/png"),
+    )
+    manager = model_manager.get_manager()
+    job.update_meta(
+        applied=applied, stats=local.stats, models_used=used,
+        output_size=list(final.size), base_independent=(config.IMAGE_STUDIO_GEN_PRIMARY_KEY not in used),
+        est_vram_gb=manager.estimated_vram_gb(),
+    )
+    job.complete([result], phase=f"Done — {final.width}x{final.height}")
+    log.info("enhance job %s: %s -> %dx%d (models %s)", job.id, ", ".join(applied) or "no change",
+             final.width, final.height, used or "none")
+
+
+def _png_bytes(image: Image.Image) -> bytes:
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+class EnhanceRequest(BaseModel):
+    image: str
+    auto_fix: bool = True
+    denoise: Literal["off", "light", "strong"] = "light"
+    sharpen: float = 0.35
+    face_restore: bool = False
+    face_strength: float = config.IMAGE_STUDIO_EDIT_FACERESTORE_DEFAULT_STRENGTH
+    ai_detail: bool = False
+    detail_strength: float = config.IMAGE_STUDIO_ENHANCE_DETAIL_DEFAULT
+    detail_prompt: str = ""
+    scale: Literal[1, 2, 4] = config.IMAGE_STUDIO_ENHANCE_DEFAULT_SCALE
+
+
+@router.post("/enhance", response_model=JobResponse)
+def enhance_photo(payload: EnhanceRequest) -> JobResponse:
+    """One-click enhance: exposure/colour, denoise and sharpen on the CPU, then
+    the optional model steps (AI detail on Flux fp8, GFPGAN face restore) and a
+    Real-ESRGAN upscale to 1x/2x/4x the original. Models load one step at a
+    time inside the job, never stacked."""
+    data, mime, _size = _decode_uploaded_image(payload.image)
+    size = enhance.load_upright(io.BytesIO(data)).size  # EXIF-rotated phone photos
+    options = enhance.EnhanceOptions.build(
+        auto_fix=payload.auto_fix, denoise=payload.denoise, sharpen=payload.sharpen,
+        face_restore=payload.face_restore, face_strength=payload.face_strength,
+        ai_detail=payload.ai_detail, detail_strength=payload.detail_strength,
+        detail_prompt=payload.detail_prompt, scale=int(payload.scale),
+    )
+    if not (options.auto_fix or options.denoise != "off" or options.sharpen > 0
+            or options.face_restore or options.ai_detail or options.scale > 1):
+        raise HTTPException(status_code=422, detail="every Enhance step is switched off")
+    input_path = _persist_edit_input(data, mime, "enhance_input")
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, ENHANCE_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=ENHANCE_FEATURE)
+    meta = {"sub_mode": "enhance", "input_size": list(size),
+            "target_size": list(enhance.upscale_target(size, options.scale))}
+    meta.update(options.to_meta())
+    job = jobs.new_job("enhance", product_id=PRODUCT_ID, meta=meta)
+    job.mark_running(phase="Starting…")
+    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
+    jobs.run_in_thread(job, lambda: _run_enhance_job(job, _EnhancePlan(input_path, size, options)))
+    log.info("image_studio: started 'enhance' job %s (%s)", job.id, options.to_meta())
     return _to_response(job)
 
 

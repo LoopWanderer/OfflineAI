@@ -47,12 +47,12 @@ real hardware:
 | 4 | Video Studio (Wan2.2 TI2V-5B) | not started |
 | 5 | Atelier, Image-to-3D, remaining engines | not started |
 
-**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-08): 275 rows, of which
-17 pass on Linux, 6 partly pass, 226 are pending and 26 are retired (their features were removed,
-§6a). By phase (pass / partial / pending / retired):
-0 → 8/0/31/0 · 1 → 0/0/31/0 · 2 → 9/6/43/0 · 3 → 0/0/37/0 · 4 → 0/0/8/5 · 5 → 0/0/32/0 ·
-6 → 0/0/22/18 · 7 → 0/0/22/3. No row has been run on Windows yet, so every live row still owes its
-Windows (✅) pass.
+**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-08): 279 rows, of which
+17 pass on Linux, 6 partly pass, 228 are pending and 28 are retired (their features were removed or
+changed, §6a). By phase (pass / partial / pending / retired):
+0 → 8/0/31/0 · 1 → 0/0/29/2 · 2 → 9/6/43/0 · 3 → 0/0/37/0 · 4 → 0/0/8/5 · 5 → 0/0/32/0 ·
+6 → 0/0/22/18 · 7 → 0/0/22/3 · scope update (DV-276…) → 0/0/4/0. No row has been run on Windows
+yet, so every live row still owes its Windows (✅) pass.
 
 ## 3. Engine (component) status
 
@@ -182,8 +182,10 @@ logical steps; each commit carries its docs. Tick each item as it lands.
   so pasting or uploading the lyrics is the reliable way). Done in mock mode (commit "Text Hub: KB
   switch, attached files, Artist and Musician"); details in `backend/products/text_hub/README.md`,
   real-model checks DV-276..DV-278.
-- [ ] Image Studio: an Enhance mode (one-click exposure/colour fix, denoise, sharpen, upscale,
-  optional face restore, optional Flux "AI detail" pass).
+- [x] Image Studio: an Enhance mode (one-click exposure/colour fix, denoise, sharpen, upscale,
+  optional face restore, optional Flux "AI detail" pass). Done in mock mode (commit "Image Studio:
+  Enhance mode"); the CPU steps run for real, the model steps reuse the Generate/Edit recipes.
+  Details in `backend/products/image_studio/README.md`, real-engine check DV-279.
 - [ ] Virtual Staging: a Street-View-style 360° look-around of the staged house: from a phone
   panorama or one normal photo (the AI fills the unseen walls), rooms linked by arrows into a tour.
 - [ ] Video Studio: an "enhance" option on Upscale (per-frame denoise, sharpen, colour; optional face

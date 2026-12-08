@@ -4,7 +4,7 @@
 >
 > **Companion document.** `02_DEVELOPMENT_PLAN.md` describes *how and in what order to build* this project.
 >
-> **Scope change, 2026-12-08 (owner decision).** Removed: the rPPG heart-rate mode (Image Studio); Video Studio's user-facing Generate mode (text/image/video-to-video; the Wan engine stays for Style and the staging sweep); Atelier's PPT Maker, Dance Coach and Acting Coach; Wedding's talking-photo Keepsakes; Storyforge's short-clip output. Changed: in Text Hub only the Chatbot and the Essay Writer use the Knowledge Base, and only when the user switches it on; both take attached files; two personas (Artist, Musician) were added. The sections below describe the product as it is now. The original task plans in `dev_phases/` are kept as history.
+> **Scope change, 2026-12-08 (owner decision).** Removed: the rPPG heart-rate mode (Image Studio); Video Studio's user-facing Generate mode (text/image/video-to-video; the Wan engine stays for Style and the staging sweep); Atelier's PPT Maker, Dance Coach and Acting Coach; Wedding's talking-photo Keepsakes; Storyforge's short-clip output. Changed: in Text Hub only the Chatbot and the Essay Writer use the Knowledge Base, and only when the user switches it on; both take attached files; two personas (Artist, Musician) were added. Added: Image Studio's **Enhance** mode (§4.2). The sections below describe the product as it is now. The original task plans in `dev_phases/` are kept as history.
 
 ---
 
@@ -24,7 +24,7 @@ Four rules shape every decision:
 
 ### The six dashboard tiles at a glance
 - **Text Hub** — all text work: chatbot-style features (general chat + expert personas) and service-style features (translation, novel writer, essay writer). The Chatbot and the Essay Writer can ground on the shared Knowledge Base when the user switches it on.
-- **Image Studio** — all image work: generation, editing (inpaint/outpaint, background, upscale, face restore, sketch), virtual try-on, the Custom Subject (person/object) LoRA trainer, face swap — **plus Virtual Staging and Image-to-3D** as modes.
+- **Image Studio** — all image work: generation, editing (inpaint/outpaint, background, upscale, face restore, sketch), virtual try-on, the Custom Subject (person/object) LoRA trainer, face swap, one-click photo **Enhance** — **plus Virtual Staging and Image-to-3D** as modes.
 - **Audio Studio** — TTS + voice cloning, transcription, voice/singing conversion, music.
 - **Video Studio** — video face swap, upscale, style.
 - **Atelier** — the creative suite: **Language Teacher, Wedding, and Storyforge Studio**, each a separate module inside Atelier that loads only its own models.
@@ -434,6 +434,7 @@ One home for every image task, all on a **single image model: Flux.1-dev (GGUF)*
 - **Face swap** (ReActor); child-face "guess" (novelty).
 - **Virtual Staging** *(the #1-priority workflow)* — furnish/restyle/exterior + **Place My Furniture** (masked placement) + **multi-view**; export with the AB-723 disclosure label + retained original.
 - **Image-to-3D** (TripoSR) — single image → mesh + turntable (single objects).
+- **Enhance** (added 2026-12-08) — one-click photo enhancer: exposure/colour fix, denoise and sharpen on the CPU (no model), then an upscale to 1×/2×/4× (Real-ESRGAN), with optional face restore (GFPGAN) and an optional **AI detail** pass (Flux fp8 img2img at a low denoise, 0.1–0.45). Each model step loads on its own; with the optional steps off and 1× it loads nothing.
 
 ### 4.2b Per-task model map (base format + tools)
 The base is always paired with the shared T5 (offloaded to RAM) + CLIP-L + VAE (implicit below). **Rule: base + stacked ControlNet/IP-Adapter → GGUF Q5_K_S; everything else → fp8.**
@@ -455,6 +456,7 @@ The base is always paired with the shared T5 (offloaded to RAM) + CLIP-L + VAE (
 | Place My Furniture (masked) | FLUX.1-Fill-dev **GGUF Q5_K_S** | IP-Adapter + depth ControlNet + Fill inpaint |
 | Multi-view staging | Flux.1-dev **GGUF Q5_K_S** | depth ControlNet (seed/style locked); Wan2.2 sweep |
 | Child-face novelty (blend) | Flux.1-dev **GGUF Q5_K_S** | PuLID-Flux (+ EVA-CLIP + InsightFace AntelopeV2) |
+| Enhance — AI detail (optional) | Flux.1-dev **fp8** (img2img, low denoise, ≤1024px) | then GFPGAN / Real-ESRGAN, each loaded alone |
 
 Base-independent (no Flux base loaded): **upscale** Real-ESRGAN, **face restore** GFPGAN, **face swap** ReActor (+ InsightFace), **bg removal** BiRefNet. (Image-to-3D = TripoSR — not a Flux task.)
 

@@ -352,3 +352,24 @@ Owner request. Mock mode only (no real-hardware work in this entry).
 - **Ledger:** DV-049 and DV-050 (translation glossary) retired; DV-051 keeps only its no-glossary
   half; DV-276…DV-278 added (real model reads attached files; Artist/Musician in character; lyric
   honesty).
+
+## 2026-12-08 — Scope update, part 3: Image Studio Enhance
+
+Owner request. Mock mode only.
+
+- **New mode: Enhance** (`POST /api/image_studio/enhance`, the 10th Image Studio mode button). The
+  chain: fix exposure and colour → denoise → sharpen (all CPU, `image_studio/enhance.py`), then the
+  optional AI detail pass (Generate's `generate_i2i.json` on the fp8 base at denoise 0.1–0.45,
+  ≤ 1024 px), optional face restore (Edit's GFPGAN recipe) and the upscale (Edit's Real-ESRGAN recipe)
+  to 1×/2×/4× the original. Each model step loads alone through `_acquire_edit_models`; with the
+  optional steps off at 1× nothing loads. Phone photos are turned upright from EXIF first; the final
+  size is never smaller than the input (inputs above 6000 px are the exception).
+- **Page:** a form (exposure/colour switch, noise reduction, size, sharpen, face restore, AI detail
+  with strength and an optional description), a before/after slider, a line listing what was
+  applied, and "Enhance again" on the result.
+- **Settings:** `IMAGE_STUDIO_ENHANCE_*` in `backend/config.py` §15c-2, and a banner line.
+- **Tests:** new `tests/test_image_enhance.py` (14: the CPU maths for real, option clamping, the size
+  rules, EXIF, the CPU-only job, the default 2× job, the full chain loading one model at a time, bad
+  requests, a readable failure, the page). `test_image_studio.py` lists the new mode.
+- **Ledger:** DV-279 (Enhance on real engines). Tally refreshed in `PROJECT_STATUS.md` §2 (279 rows).
+- **Full suite after part 2 (Text Hub):** 1,623 passed, 0 failed, in 11 min.

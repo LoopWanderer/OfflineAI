@@ -148,8 +148,8 @@ def main() -> int:
     session.get_store().wipe_all()
 
     rule("OFFLINE AI -- Text Hub KB grounding with automatic fallback (Task 1.3, mock)")
-    print("  every user message is grounded on the shared KB before generation;")
-    print("  empty/irrelevant KB -> model-only, zero user-visible difference; no toggle")
+    print("  with 'Use Knowledge Base' on, each message is grounded on the shared KB;")
+    print("  empty/irrelevant KB -> model-only, zero user-visible difference")
     print(f"  relevance floor = {config.TEXT_HUB_KB_MIN_SCORE}, context budget = "
           f"{config.TEXT_HUB_KB_GROUNDING_BUDGET_TOKENS} tokens")
 

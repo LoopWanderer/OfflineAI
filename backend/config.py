@@ -1783,6 +1783,43 @@ IMAGE_STUDIO_EDIT_FACERESTORE_DEFAULT_STRENGTH: float = float(
 
 
 # ---------------------------------------------------------------------------
+# 15c-2. Image Studio — Enhance (owner request, 2026-12-08)
+# ---------------------------------------------------------------------------
+# One-click photo enhancer (`backend/products/image_studio/enhance.py`). The
+# exposure/colour, denoise and sharpen steps run on the CPU (numpy, OpenCV,
+# Pillow); the optional AI-detail pass reuses Generate's img2img recipe on the
+# fp8 base, and face restore / upscale reuse the Edit recipes above unchanged.
+IMAGE_STUDIO_ENHANCE_DEFAULT_SCALE: int = 2            # 1, 2 or 4 x the original
+# Mean luminance the exposure step moves a too-dark or too-bright photo toward
+# (the gamma it uses is clamped to 0.7..1.4, so the move is always partial).
+IMAGE_STUDIO_ENHANCE_TARGET_LUMA: float = 0.46
+# OpenCV fastNlMeansDenoisingColored filter strength per denoise level.
+IMAGE_STUDIO_ENHANCE_DENOISE_H: dict[str, int] = {"light": 4, "strong": 8}
+# Inputs above this long edge are shrunk before the CPU steps (non-local means
+# is slow on very large photos); the upscale step restores the size.
+IMAGE_STUDIO_ENHANCE_MAX_INPUT_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_ENHANCE_MAX_INPUT_EDGE", 6000)
+)
+# AI detail: Flux.1-dev fp8 img2img at a LOW denoise, so it re-draws fine
+# texture without changing what is in the photo. The slider is clamped to
+# [MIN, MAX]; above ~0.45 faces and text start to change. It runs at the Edit
+# working size (<= IMAGE_STUDIO_EDIT_FILL_MAX_EDGE) and the upscale step then
+# brings the result up to the requested size.
+IMAGE_STUDIO_ENHANCE_DETAIL_DEFAULT: float = 0.25
+IMAGE_STUDIO_ENHANCE_DETAIL_MIN: float = 0.1
+IMAGE_STUDIO_ENHANCE_DETAIL_MAX: float = 0.45
+IMAGE_STUDIO_ENHANCE_DETAIL_STEPS: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_ENHANCE_DETAIL_STEPS", 20)
+)
+IMAGE_STUDIO_ENHANCE_DETAIL_GUIDANCE: float = 2.5
+# Used when the user gives no description of the photo.
+IMAGE_STUDIO_ENHANCE_DETAIL_PROMPT: str = (
+    "a sharp, detailed, high-quality photograph with natural colours and "
+    "clean, fine texture"
+)
+
+
+# ---------------------------------------------------------------------------
 # 15d. Image Studio — control-heavy tasks on GGUF Q5_K_S (Task 2.5:
 #      sketch-to-image + style transfer)
 # ---------------------------------------------------------------------------
@@ -5492,6 +5529,11 @@ def _print_summary() -> None:
           f"base-independent: upscale '{IMAGE_STUDIO_EDIT_UPSCALE_KEY}' 2x/4x, "
           f"restore '{IMAGE_STUDIO_EDIT_FACERESTORE_KEY}', removebg "
           f"'{IMAGE_STUDIO_EDIT_REMOVEBG_KEY}' (no Flux base loaded)")
+    print(f"[backend.config] Image Studio enhance= CPU exposure/colour + denoise "
+          f"{IMAGE_STUDIO_ENHANCE_DENOISE_H} + sharpen; optional AI detail on "
+          f"'{IMAGE_STUDIO_GEN_PRIMARY_KEY}' (denoise {IMAGE_STUDIO_ENHANCE_DETAIL_MIN}-"
+          f"{IMAGE_STUDIO_ENHANCE_DETAIL_MAX}), face restore, upscale 1x/2x/4x "
+          f"(default {IMAGE_STUDIO_ENHANCE_DEFAULT_SCALE}x)")
     print(f"[backend.config] Image Studio control= sketch/style on "
           f"'{IMAGE_STUDIO_CONTROL_KEY}' (Flux GGUF Q5_K_S, Q4_K_M OOM fallback); "
           f"sketch control {list(IMAGE_STUDIO_SKETCH_CONTROL)} + preprocessors "

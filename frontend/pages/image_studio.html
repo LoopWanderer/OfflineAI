@@ -53,8 +53,8 @@
     <h1>&#x1F5BC;&#xFE0F; Image Studio</h1>
     <p class="studio-intro">
       Generate, edit, turn a sketch into a render, transfer a style, try on,
-      train a custom subject, and swap faces &mdash; all on one Flux-based
-      engine. Pick a mode below &mdash; nothing loads until you press its
+      train a custom subject, swap faces, and enhance photos &mdash; all on
+      one Flux-based engine. Pick a mode below &mdash; nothing loads until you press its
       submit button.
     </p>
 
@@ -96,6 +96,10 @@
       <button type="button" class="studio-mode" data-mode="image3d" aria-pressed="false">
         <span class="studio-mode-icon" aria-hidden="true">&#x1F9CA;</span>
         <span class="studio-mode-name">Image-to-3D</span>
+      </button>
+      <button type="button" class="studio-mode" data-mode="enhance" aria-pressed="false">
+        <span class="studio-mode-icon" aria-hidden="true">&#x1F31F;</span>
+        <span class="studio-mode-name">Enhance</span>
       </button>
     </div>
 
@@ -1433,6 +1437,141 @@
           <p class="studio-empty" id="image3d-empty">
             No model yet &mdash; upload a single-object photo and reconstruct.
           </p>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ==================================================================
+         Enhance -- one-click photo enhancer (2026-12-08). Exposure/colour,
+         denoise and sharpen run on the CPU (no model); AI detail (Flux fp8
+         img2img at a low denoise), face restore (GFPGAN) and the upscale
+         (Real-ESRGAN) load one model at a time. -->
+    <section class="studio-view" id="view-enhance" data-mode="enhance" hidden>
+      <div class="studio-layout">
+
+        <div class="studio-form-pane">
+          <h2>&#x1F31F; Enhance</h2>
+          <p class="studio-view-intro">
+            Make a photo look better in one click: fix exposure and colour,
+            clean up noise, sharpen, and enlarge it. Exposure, noise and
+            sharpening run on the CPU with no model loaded. The optional steps
+            below load one model at a time.
+          </p>
+          <form class="studio-form" id="enhance-form">
+            <div class="studio-upload-field">
+              <label>Photo</label>
+              <div
+                class="studio-dropzone"
+                data-upload-slot="enhance-image"
+                data-max-images="1"
+                tabindex="0"
+                role="button"
+                aria-label="Upload the photo to enhance"
+              >
+                <span class="studio-dropzone-icon" aria-hidden="true">&#x1F31F;</span>
+                <span class="studio-dropzone-text">Drag &amp; drop a photo, or click to choose</span>
+                <input type="file" accept="image/*" hidden />
+              </div>
+              <div class="studio-thumb-row" data-preview-slot="enhance-image"></div>
+            </div>
+
+            <label class="studio-checkbox">
+              <input type="checkbox" id="enhance-autofix" checked />
+              Fix exposure and colour
+            </label>
+
+            <div class="hub-field-row">
+              <div class="hub-field">
+                <label for="enhance-denoise">Noise reduction</label>
+                <select id="enhance-denoise" class="hub-select">
+                  <option value="off">Off</option>
+                  <option value="light" selected>Light</option>
+                  <option value="strong">Strong (night / phone photos)</option>
+                </select>
+              </div>
+              <div class="hub-field">
+                <label for="enhance-scale">Size</label>
+                <select id="enhance-scale" class="hub-select">
+                  <option value="1">Keep the size (1&times;)</option>
+                  <option value="2" selected>Enlarge 2&times;</option>
+                  <option value="4">Enlarge 4&times;</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="studio-slider-field">
+              <label for="enhance-sharpen">Sharpen <span class="studio-slider-value" id="enhance-sharpen-value">0.35</span></label>
+              <input type="range" id="enhance-sharpen" min="0" max="1" step="0.05" value="0.35" />
+            </div>
+
+            <label class="studio-checkbox">
+              <input type="checkbox" id="enhance-face" />
+              Restore faces (GFPGAN)
+            </label>
+            <div class="studio-slider-field" id="enhance-face-options" hidden>
+              <label for="enhance-face-strength">Face strength <span class="studio-slider-value" id="enhance-face-strength-value">0.7</span></label>
+              <input type="range" id="enhance-face-strength" min="0" max="1" step="0.05" value="0.7" />
+            </div>
+
+            <label class="studio-checkbox">
+              <input type="checkbox" id="enhance-detail" />
+              AI detail (Flux re-draws fine texture; loads the 11&nbsp;GB base)
+            </label>
+            <div id="enhance-detail-options" hidden>
+              <div class="studio-slider-field">
+                <label for="enhance-detail-strength">Detail strength <span class="studio-slider-value" id="enhance-detail-strength-value">0.25</span></label>
+                <input type="range" id="enhance-detail-strength" min="0.1" max="0.45" step="0.05" value="0.25" />
+              </div>
+              <div class="hub-field">
+                <label for="enhance-detail-prompt">What is in the photo? (optional)</label>
+                <input type="text" id="enhance-detail-prompt" class="hub-input"
+                       placeholder="e.g. an old family portrait in a garden" />
+              </div>
+              <p class="studio-note">
+                &#9432; AI detail works at up to 1024&nbsp;px, so it suits small or
+                soft photos best. Above about 0.35 it can change faces and text.
+              </p>
+            </div>
+
+            <button type="submit" class="hub-submit" id="enhance-submit">Enhance photo</button>
+          </form>
+          <p class="hub-error" id="enhance-error" role="alert" hidden></p>
+        </div>
+
+        <div class="studio-results-pane">
+          <h3 class="studio-results-title">Result</h3>
+          <div class="studio-progress" id="enhance-progress" hidden aria-live="polite">
+            <div class="studio-progress-phase" id="enhance-phase">Starting&hellip;</div>
+            <div class="kb-progress"><div class="kb-progress-fill" id="enhance-progress-fill"></div></div>
+          </div>
+          <p class="hub-error" id="enhance-job-error" role="alert" hidden></p>
+
+          <figure class="studio-beforeafter" id="enhance-beforeafter" hidden>
+            <div class="ba-wrap">
+              <img class="ba-img ba-after" id="enhance-ba-after" alt="Enhanced photo" />
+              <div class="ba-clip" id="enhance-ba-clip">
+                <img class="ba-img ba-before" id="enhance-ba-before" alt="Original photo" />
+              </div>
+              <div class="ba-divider" id="enhance-ba-divider" aria-hidden="true"></div>
+              <input
+                type="range"
+                class="ba-slider"
+                id="enhance-ba-slider"
+                min="0"
+                max="100"
+                value="50"
+                aria-label="Before / after comparison slider"
+              />
+            </div>
+            <figcaption class="studio-note">
+              <span>Before</span> &middot; drag to compare &middot; <span>After</span>
+            </figcaption>
+          </figure>
+          <p class="studio-note" id="enhance-summary" hidden></p>
+
+          <div class="studio-grid" id="enhance-grid"></div>
+          <p class="studio-empty" id="enhance-empty">No result yet &mdash; upload a photo and press Enhance.</p>
         </div>
 
       </div>

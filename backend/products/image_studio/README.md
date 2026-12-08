@@ -1,8 +1,8 @@
 # Image Studio
 
-All image work: generate, edit, try-on, the Custom Subject trainer, and face
-swap -- plus Virtual Staging and Image-to-3D as modes. (The rPPG heart-rate mode
-was removed on 2026-12-08.)
+All image work: generate, edit, try-on, the Custom Subject trainer, face
+swap and Enhance -- plus Virtual Staging and Image-to-3D as modes. (The rPPG
+heart-rate mode was removed on 2026-12-08; Enhance was added the same day.)
 
 - **Design spec:** `01_PROJECT_DESIGN.md §4`
 - **Built in:** `dev_phases/PHASE_2_IMAGE_STUDIO_CORE.md`
@@ -24,10 +24,39 @@ mock mode). What has been proven on real hardware is in `docs/PROJECT_STATUS.md`
 | Face Swap / child-face | `faceswap` / `childface` | **Real** (Task 2.9) |
 | Virtual Staging | `staging/...` (see `virtual_staging/README.md`) | **Real** (Phase 3) |
 | Image-to-3D | `image_3d/reconstruct` (see `image_3d/README.md`) | **Real** (Phase 4) |
+| **Enhance** (exposure/colour, denoise, sharpen, upscale; optional face restore and AI detail) | `POST /api/image_studio/enhance` | **Real** (2026-12-08; CPU steps run for real, model steps are mock-verified only) |
 
 Every mode submits a background job the frontend polls at the shared
 `GET /api/image_studio/job/{id}`; results are base64 `data:` URLs embedded in
 the job (no on-disk footprint), wiped on leaving the product.
+
+## Enhance (2026-12-08)
+
+One-click photo enhancer, added at the owner's request. `enhance.py` holds the
+CPU steps; `service.py` (`POST /enhance`, `_run_enhance_job`) runs the chain:
+
+1. **Fix exposure and colour** (CPU): per-channel levels between the 0.5th and
+   99.5th percentiles (blended 70/30 with the original), grey-world white
+   balance at half strength (gains limited to 0.8–1.25), a gamma toward a mean
+   luminance of 0.46 (limited to 0.7–1.4), a gentle S-curve and +6% saturation.
+   Each part is limited, so a good photo barely changes.
+2. **Denoise** (CPU): OpenCV `fastNlMeansDenoisingColored`, light or strong.
+3. **Sharpen** (CPU): an unsharp mask, 0–1.
+4. **AI detail** (optional): `generate_i2i.json` on the fp8 base
+   (`image_primary`, ~11 GB) at a low denoise (0.1–0.45, default 0.25), at the
+   Edit working size (≤ 1024 px). Above about 0.35 it can change faces and text.
+5. **Face restore** (optional): Edit's `facerestore.json` (GFPGAN).
+6. **Upscale**: Edit's `upscale.json` (Real-ESRGAN 2x or 4x model, whichever
+   reaches the target) to 1x/2x/4x the **original** size, capped at 4096 px on
+   the long edge but never smaller than the input. A small step down after the
+   model steps is a local Lanczos resize.
+
+Each model step makes exactly its own key resident (`_acquire_edit_models`), so
+the Flux base and the small tools never stack. With AI detail and face restore
+off and scale 1 the job is CPU-only and loads nothing. Phone photos are turned
+upright from their EXIF orientation first. Inputs above 6000 px are shrunk
+before the CPU steps. The model steps drop transparency (ComfyUI works in RGB).
+Settings: `config.IMAGE_STUDIO_ENHANCE_*`. Real-hardware checks: DV-279.
 
 ## Generate (Task 2.3)
 

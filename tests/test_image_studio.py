@@ -115,7 +115,7 @@ def test_image_studio_page_lists_all_modes():
     text = response.text
     for name in (
         "Generate", "Edit", "Try-On", "Custom Subject", "Face Swap",
-        "Virtual Staging", "Image-to-3D",
+        "Virtual Staging", "Image-to-3D", "Enhance",
     ):
         assert name in text, name
     # The rPPG heart-rate mode was removed on 2026-12-08.
