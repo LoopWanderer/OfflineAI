@@ -6,10 +6,12 @@ cable physically out**, after `docs/VERIFY_PHASE0.md` is green. When every
 box below is ticked, Phase 1 is done.
 
 > **What Phase 1 delivers (the thing under test):** the Text Hub page's four
-> cards — **Chatbot** (14 personas + general, session-aware, streamed),
+> cards — **Chatbot** (16 personas + general, session-aware, streamed),
 > **Translation** (seven languages), **Essay Writer**, and **Novel Writer**
-> (long-book pipeline) — all grounded on the shared Knowledge Base with
-> automatic model-only fallback, all running **with the network unplugged**.
+> (long-book pipeline) — all running **with the network unplugged**. Since
+> 2026-12-08 only the Chatbot and the Essay Writer ground on the shared
+> Knowledge Base, and only with their "Use Knowledge Base" switch on (off by
+> default); both also take attached files.
 > Source: `02_DEVELOPMENT_PLAN.md` → "Phase 1 — Text Hub → Offline verify"
 > and "Definition of Done"; `dev_phases/PHASE_1_TEXT_HUB.md` Task 1.7.
 
@@ -79,7 +81,7 @@ The 13 automated checks and the manual/UI item each backs:
 | ID | Automated check | Manual/UI item it supports | Real-HW row |
 |----|-----------------|----------------------------|-------------|
 | P1-01 | Offline environment (no outbound network) | §0 | DV-068 |
-| P1-02 | Personas + routing (all 14 + general) | §2 | DV-040 |
+| P1-02 | Personas + routing (all 16 + general) | §2 | DV-040 |
 | P1-03 | Chatbot streams (SSE) + recalls within a session | §2 | DV-041, DV-016 |
 | P1-04 | Persona switch clears the session | §3 | — |
 | P1-05 | Translation: all seven languages (spot-check 3) | §4 | DV-048 |
@@ -109,16 +111,23 @@ expectations. Tick each after you observe it. **DV-070.**
   reply correctly **recalls** the fact — proving session-aware history
   (verbatim + the rolling summary once the session is long enough).
   **DV-041** (and **DV-016** for the rolling-summary path specifically).
-- [ ] For **each of the fourteen persona chips**, ask a matching question
+- [ ] For **each of the sixteen persona chips**, ask a matching question
   (MathGPT: "solve 2x+3=11 step by step"; Chef: "substitute for
   buttermilk"; Software Engineer: "review this Python function"; …) and
   confirm the reply is genuinely **in character** for that domain, and that
-  Finance/Health/HR include their responsible caveat. **DV-040.**
+  Finance/Health/HR include their responsible caveat. **DV-040**; the
+  Artist and Musician (added 2026-12-08) are **DV-277**.
+- [ ] Musician: ask for the lyrics of a well-known song — the answer ends
+  with the note that lyric recall is unreliable; attach the lyrics as a
+  `.txt` and ask again — the quote matches the file exactly. **DV-278.**
+- [ ] **Attach files** to the chat (a PDF and a DOCX holding a fact the
+  model can't know); ask about it — the reply uses the fact and shows a
+  "read:" chip. **DV-276.**
 - [ ] Drop an image into the chat and ask about it — the vision answer
   describes the real picture (not a placeholder), grounded on the actual
   pixels through the memory guard. **DV-042.**
 
-*Automated echo:* **P1-02** (all 14 + general list, and each persona's
+*Automated echo:* **P1-02** (all 16 + general list, and each persona's
 system prompt provably reaches the model), **P1-03** (SSE streaming + the
 turn-3-recalls-turn-1 proof).
 
@@ -144,9 +153,9 @@ to the model; a switch with nothing to clear correctly reports
   with no commentary/preamble in the output.
 - [ ] **Spot-check at least three** (e.g. one you can read, plus two
   others) for fluency and faithfulness, or via back-translation. **DV-048.**
-- [ ] Add a glossary document to the Knowledge Base naming a mandated term
-  translation; the same passage now visibly uses it (**DV-049**); submit a
-  5,000+ word document and confirm it completes via chunking.
+- [ ] Submit a 5,000+ word document and confirm it completes via chunking.
+  (Translation no longer uses the Knowledge Base, so the old glossary check,
+  DV-049, is retired.)
 
 *Automated echo:* **P1-05** (all seven languages return a well-formed
 translation; three are additionally spot-checked with a long,
@@ -174,18 +183,20 @@ token log shows **zero** context-window overflows).
 
 ## 6. A KB-grounded answer works offline
 
-- [ ] With the Knowledge Base **empty**, ask the chatbot a question it gets
-  wrong, is unsure about, or has no post-training knowledge of. Note the
-  model-only answer (no "grounded on" chip).
+- [ ] Tick **Use Knowledge Base** on the Chatbot. With the Knowledge Base
+  **empty**, ask a question the model gets wrong, is unsure about, or has
+  no post-training knowledge of. Note the model-only answer (no "grounded
+  on" chip).
 - [ ] Add the correcting document via the Knowledge Base page. Ask the
-  **same** question again — the reply is now correct, cites/uses the
+  **same** question again with the switch **off** — still model-only, no
+  chip. Then with it **on** — the reply is now correct, cites/uses the
   document's fact, and shows the **"grounded on: `<file>`"** chip.
   **DV-045.** All of this with the network still unplugged — the
   Knowledge Base is entirely local FAISS + local files.
 
 *Automated echo:* **P1-08** (empty KB → no `sources` event on the wire;
-after adding the correcting document, the same question's reply carries a
-`sources` event naming it — the grounding *mechanism*, not the model's
+after adding the correcting document, the same question with the switch off
+still has none, and with it on the reply carries a `sources` event naming it — the grounding *mechanism*, not the model's
 knowledge, which is what DV-045 needs real weights to prove).
 
 ## 7. VRAM stays under 16 GB, and idle unloads fire

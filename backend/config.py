@@ -1026,6 +1026,66 @@ TEXT_HUB_KB_GROUNDING_BUDGET_TOKENS: int = int(
 KB_GROUNDING_PROMPT_MARKER: str = "Knowledge Base context:"
 KB_GROUNDING_QUESTION_LABEL: str = "Question:"
 
+# Which Text Hub features may ground on the Knowledge Base (owner decision,
+# 2026-12-08): ONLY the Chatbot and the Essay Writer, and only when the user
+# switches the "Use Knowledge Base" toggle on (off by default). Translation and
+# the Novel Writer never touch the KB. The toggle's default for a request that
+# does not say (`use_kb` omitted) is this value.
+TEXT_HUB_KB_DEFAULT_ON: bool = os.environ.get(
+    "OFFLINE_AI_TEXT_HUB_KB_DEFAULT_ON", "0"
+).strip().lower() in ("1", "true", "yes", "on")
+
+# ---------------------------------------------------------------------------
+# 8b. Text Hub — file attachments for the Chatbot and the Essay Writer
+# ---------------------------------------------------------------------------
+# The user can attach files straight into the Chatbot or the Essay Writer
+# (`backend/products/text_hub/attachments.py`). Unlike the Knowledge Base these
+# are SESSION-ONLY: parsed once on upload, held in the ephemeral SessionStore,
+# and wiped on leaving Text Hub. Each feature (chat, essay) has its own list.
+#
+# Documents are parsed to text with the Knowledge Base's own parsers (PDF via
+# pdfplumber/pypdf, DOCX via python-docx) or decoded as UTF-8 (plain-text
+# formats). Images are kept as data URLs (Essay Writer only; the Chatbot's
+# image drop already sends images with a single message).
+TEXT_HUB_ATTACH_DOC_EXTENSIONS: tuple = (
+    ".pdf", ".docx", ".txt", ".md", ".markdown", ".csv", ".tsv", ".json",
+    ".html", ".htm", ".xml", ".rtf", ".log", ".srt", ".vtt", ".lrc",
+)
+TEXT_HUB_ATTACH_IMAGE_EXTENSIONS: tuple = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
+# Per-file upload cap (bytes), checked while reading so a huge file is refused
+# without being held in memory whole.
+TEXT_HUB_ATTACH_MAX_BYTES: int = int(
+    os.environ.get("OFFLINE_AI_TEXT_HUB_ATTACH_MAX_BYTES", 25 * 1024 * 1024)
+)
+# How many files each feature may hold at once.
+TEXT_HUB_ATTACH_MAX_FILES: int = int(os.environ.get("OFFLINE_AI_TEXT_HUB_ATTACH_MAX_FILES", 8))
+# Extracted text kept per file (characters); longer text is truncated and the
+# file is flagged `truncated` so the UI can say so.
+TEXT_HUB_ATTACH_MAX_CHARS: int = int(
+    os.environ.get("OFFLINE_AI_TEXT_HUB_ATTACH_MAX_CHARS", 400_000)
+)
+# Token budget for the attached-file excerpt added to ONE chat turn. When every
+# attached document fits, all of it is sent; otherwise the passages that best
+# match the message are picked (a lexical score, no model needed). Sits next to
+# the KB's 2000-token budget inside VLM_CTX_SIZE (16384).
+TEXT_HUB_ATTACH_CHAT_BUDGET_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_TEXT_HUB_ATTACH_CHAT_BUDGET_TOKENS", 4000)
+)
+# The same budget for each Essay Writer call (the outline, then every section).
+ESSAY_ATTACH_BUDGET_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_ESSAY_ATTACH_BUDGET_TOKENS", 2000)
+)
+# The plain-text frame the attached-file excerpt sits in, ahead of the user's
+# text. Kept here (dependency-free) so the sandbox mock VLM can recognise it
+# without importing `attachments` -- the same arrangement as the KB markers in
+# section 8. The real VLM simply reads it.
+TEXT_HUB_ATTACH_BLOCK_HEADER: str = "Files the user attached to this conversation:"
+TEXT_HUB_ATTACH_BLOCK_END: str = "(End of the attached files.)"
+# Passage size the excerpt picker works in (characters, ~400 tokens).
+TEXT_HUB_ATTACH_PASSAGE_CHARS: int = int(
+    os.environ.get("OFFLINE_AI_TEXT_HUB_ATTACH_PASSAGE_CHARS", 1600)
+)
+
 
 # ---------------------------------------------------------------------------
 # 10. Text Hub — Translation (Task 1.4)
@@ -1036,14 +1096,13 @@ KB_GROUNDING_QUESTION_LABEL: str = "Question:"
 # `backend/products/text_hub/translate.py`: chunks long input at paragraph
 # boundaries (so book-length text works), translates each chunk with the VLM
 # (service policy: load on submit, unload on leaving the product / ~5-min
-# idle — SERVICE_IDLE_UNLOAD_S above), and grounds each chunk on the shared
-# Knowledge Base via `kb_client.ground()` so a user-provided glossary
-# document steers terminology.
+# idle — SERVICE_IDLE_UNLOAD_S above). Translation does NOT use the Knowledge
+# Base (owner decision, 2026-12-08; it used to ground each chunk on a glossary).
 
 # Chunk budget in TOKENS, converted to a character budget via
 # KB_CHARS_PER_TOKEN (the same no-tokenizer trick used throughout). ~700
-# tokens (~2800 chars) keeps each chunk + its system prompt + any KB
-# terminology context + the reply comfortably inside VLM_CTX_SIZE even for
+# tokens (~2800 chars) keeps each chunk + its system prompt + the reply
+# comfortably inside VLM_CTX_SIZE even for
 # languages that expand on translation (German, Russian), while a 5,000-word
 # (~30,000 char) input still chunks into a manageable ~10-12 pieces.
 TRANSLATE_CHUNK_MAX_TOKENS: int = int(
@@ -1063,14 +1122,6 @@ TRANSLATE_MIN_OUTPUT_TOKENS: int = int(
 )
 TRANSLATE_MAX_OUTPUT_TOKENS: int = int(
     os.environ.get("OFFLINE_AI_TRANSLATE_MAX_OUTPUT_TOKENS", 2048)
-)
-
-# KB grounding budget for terminology context PER CHUNK (kb_client.ground()).
-# Smaller than the chatbot's budget (TEXT_HUB_KB_GROUNDING_BUDGET_TOKENS)
-# since a glossary excerpt is meant to be a short list of terms, not a full
-# document, and it is added once per chunk rather than once per reply.
-TRANSLATE_KB_GROUNDING_BUDGET_TOKENS: int = int(
-    os.environ.get("OFFLINE_AI_TRANSLATE_KB_GROUNDING_BUDGET_TOKENS", 500)
 )
 
 
@@ -1145,9 +1196,9 @@ ESSAY_SECTION_SUMMARY_WORDS: int = int(
 )
 
 # KB grounding budget (tokens) for the outline call and for EACH section call
-# (kb_client.ground()). Between the chatbot's 2000 and translate's 500: an
-# essay section benefits from a paragraph or two of grounding context, added
-# once per section rather than once per reply.
+# (kb_client.ground()), used only when the user switches the Knowledge Base
+# toggle on. Smaller than the chatbot's 2000: an essay section benefits from a
+# paragraph or two of grounding context, added once per section.
 ESSAY_KB_GROUNDING_BUDGET_TOKENS: int = int(
     os.environ.get("OFFLINE_AI_ESSAY_KB_GROUNDING_BUDGET_TOKENS", 800)
 )
@@ -1268,13 +1319,6 @@ NOVEL_PREV_TAIL_WORDS: int = int(os.environ.get("OFFLINE_AI_NOVEL_PREV_TAIL_WORD
 # Phase-8 check.
 NOVEL_CHAPTER_SUMMARY_WORDS: int = int(
     os.environ.get("OFFLINE_AI_NOVEL_CHAPTER_SUMMARY_WORDS", 90)
-)
-
-# KB grounding budget (tokens) for the premise/scene grounding calls
-# (kb_client.ground()). A novel grounds lightly — the shared KB steers facts
-# when present (e.g. a worldbuilding document), else pure model-only.
-NOVEL_KB_GROUNDING_BUDGET_TOKENS: int = int(
-    os.environ.get("OFFLINE_AI_NOVEL_KB_GROUNDING_BUDGET_TOKENS", 600)
 )
 
 # A small per-scene pause the async novel job takes in MOCK mode only, so a
@@ -5409,12 +5453,16 @@ def _print_summary() -> None:
           f"{SESSION_SUMMARY_MAX_TOKENS} tokens")
     print(f"[backend.config] Text Hub KB grounding= top-{TEXT_HUB_KB_QUERY_K}, "
           f"relevance floor {TEXT_HUB_KB_MIN_SCORE}, context budget "
-          f"{TEXT_HUB_KB_GROUNDING_BUDGET_TOKENS} tokens (empty KB -> "
-          f"model-only; no toggle)")
+          f"{TEXT_HUB_KB_GROUNDING_BUDGET_TOKENS} tokens (Chatbot + Essay only, "
+          f"toggle default {'on' if TEXT_HUB_KB_DEFAULT_ON else 'off'})")
+    print(f"[backend.config] Text Hub attachments = {len(TEXT_HUB_ATTACH_DOC_EXTENSIONS)} doc "
+          f"types, <= {TEXT_HUB_ATTACH_MAX_FILES} files x "
+          f"{TEXT_HUB_ATTACH_MAX_BYTES // (1024 * 1024)} MB, excerpt budget chat/essay "
+          f"{TEXT_HUB_ATTACH_CHAT_BUDGET_TOKENS}/{ESSAY_ATTACH_BUDGET_TOKENS} tok")
     print(f"[backend.config] Text Hub translate  = chunk <= "
           f"{TRANSLATE_CHUNK_MAX_TOKENS} tok, output {TRANSLATE_MIN_OUTPUT_TOKENS}-"
           f"{TRANSLATE_MAX_OUTPUT_TOKENS} tok (x{TRANSLATE_OUTPUT_TOKEN_MULTIPLIER}), "
-          f"glossary grounding budget {TRANSLATE_KB_GROUNDING_BUDGET_TOKENS} tokens")
+          f"no KB grounding")
     print(f"[backend.config] Text Hub essay      = default {ESSAY_DEFAULT_TARGET_WORDS} "
           f"words ({ESSAY_MIN_TARGET_WORDS}-{ESSAY_MAX_TARGET_WORDS}), "
           f"~{ESSAY_WORDS_PER_SECTION} words/section "

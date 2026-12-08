@@ -476,9 +476,10 @@ def test_novel_result_to_public_shape(draft_index):
     pub = run(_run(_spec(target_chapters=2), index=draft_index)).to_public()
     for key in ("title", "genre", "premise", "complete", "chapter_count",
                 "word_count", "draft_markdown", "draft_text", "chapters",
-                "story_bible", "sources", "token_log", "token_summary",
+                "story_bible", "token_log", "token_summary",
                 "consistency", "projection", "download_note"):
         assert key in pub, key
+    assert "sources" not in pub  # the Novel Writer no longer uses the KB
     assert pub["complete"] is True
     assert len(pub["chapters"]) == 2
     assert pub["consistency"]["ok"]
@@ -544,7 +545,8 @@ def test_projection_scales_with_chapter_length():
 
 
 # ===========================================================================
-# KB grounding -- a worldbuilding document steers the draft (and shows sources)
+# No Knowledge Base: the Novel Writer never consults it (owner decision
+# 2026-12-08), even when the KB holds lore that matches the premise
 # ===========================================================================
 
 KB_LORE = (
@@ -554,14 +556,30 @@ KB_LORE = (
 )
 
 
-def test_run_grounds_on_kb_worldbuilding(kb_env, draft_index):
+def test_run_ignores_matching_kb_lore(kb_env, draft_index, monkeypatch):
     # A lore document whose vocabulary overlaps the premise (the mock embedder
-    # is lexical) -> the draft grounds on it and lists it as a source.
+    # is lexical) used to ground the draft. Now the KB is never consulted.
+    from backend.products.text_hub import kb_client
+
     kb_env.add(filename="lore.txt", content_type="text/plain", data=KB_LORE)
+
+    def _boom(*_args, **_kwargs):
+        raise AssertionError("the Novel Writer must not ground on the Knowledge Base")
+
+    monkeypatch.setattr(kb_client, "ground", _boom)
+    mock = _mock_client()
     premise = "A thief hunts the Tidewrack Pearl across the flooding old city."
-    result = run(_run(_spec(premise=premise, target_chapters=2), index=draft_index))
-    names = {s.name for s in result.sources}
-    assert "lore.txt" in names
+    result = run(_run(_spec(premise=premise, target_chapters=2), index=draft_index, client=mock))
+    assert result.complete
+    sent = " ".join(
+        part.get("text", "") if isinstance(part, dict) else str(part)
+        for call in mock.calls
+        for message in call["messages"]
+        for part in (message["content"] if isinstance(message["content"], list)
+                     else [message["content"]])
+    )
+    assert "lantern guilds" not in sent  # a phrase only the lore document has
+    assert config.KB_GROUNDING_PROMPT_MARKER not in sent
 
 
 # ===========================================================================

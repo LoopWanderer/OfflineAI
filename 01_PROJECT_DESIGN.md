@@ -4,7 +4,7 @@
 >
 > **Companion document.** `02_DEVELOPMENT_PLAN.md` describes *how and in what order to build* this project.
 >
-> **Scope change, 2026-12-08 (owner decision).** Removed: the rPPG heart-rate mode (Image Studio); Video Studio's user-facing Generate mode (text/image/video-to-video; the Wan engine stays for Style and the staging sweep); Atelier's PPT Maker, Dance Coach and Acting Coach; Wedding's talking-photo Keepsakes; Storyforge's short-clip output. The sections below describe the product as it is now. The original task plans in `dev_phases/` are kept as history.
+> **Scope change, 2026-12-08 (owner decision).** Removed: the rPPG heart-rate mode (Image Studio); Video Studio's user-facing Generate mode (text/image/video-to-video; the Wan engine stays for Style and the staging sweep); Atelier's PPT Maker, Dance Coach and Acting Coach; Wedding's talking-photo Keepsakes; Storyforge's short-clip output. Changed: in Text Hub only the Chatbot and the Essay Writer use the Knowledge Base, and only when the user switches it on; both take attached files; two personas (Artist, Musician) were added. The sections below describe the product as it is now. The original task plans in `dev_phases/` are kept as history.
 
 ---
 
@@ -23,7 +23,7 @@ Four rules shape every decision:
 4. **Nothing is remembered across server restarts.** Live chat/session text and temporary uploads are wiped when the user leaves a product. The shared **Knowledge Base** lives on disk only **while the server is running** so all text tasks can ground on it during a session — but it is **wiped both when the server stops and when it starts** (start-time wipe is a safety net after a crash). Nothing survives a restart.
 
 ### The six dashboard tiles at a glance
-- **Text Hub** — all text work: chatbot-style features (general chat + expert personas) and service-style features (translation, novel writer, essay writer). Uses the shared Knowledge Base for grounding.
+- **Text Hub** — all text work: chatbot-style features (general chat + expert personas) and service-style features (translation, novel writer, essay writer). The Chatbot and the Essay Writer can ground on the shared Knowledge Base when the user switches it on.
 - **Image Studio** — all image work: generation, editing (inpaint/outpaint, background, upscale, face restore, sketch), virtual try-on, the Custom Subject (person/object) LoRA trainer, face swap — **plus Virtual Staging and Image-to-3D** as modes.
 - **Audio Studio** — TTS + voice cloning, transcription, voice/singing conversion, music.
 - **Video Studio** — video face swap, upscale, style.
@@ -375,31 +375,33 @@ The **VLM** via llama.cpp (`llama-server.exe`), using the GGUF backbone + mmproj
 ## 3. Text Hub (all text work — chatbot-style + service-style)
 
 ### 3.1 Product Objective
-All text features through the **VLM brain**, grounded in the shared **Knowledge Base**. Two interaction styles live here: **chatbot-style** (turn-by-turn conversation) and **service-style** (submit input → get a finished output). Translation and the novel/essay writers are service-style, not chat — which is why this is the "Text Hub," not a chatbot.
+All text features through the **VLM brain**. The Chatbot and the Essay Writer can ground on the shared **Knowledge Base** when the user switches it on. Two interaction styles live here: **chatbot-style** (turn-by-turn conversation) and **service-style** (submit input → get a finished output). Translation and the novel/essay writers are service-style, not chat — which is why this is the "Text Hub," not a chatbot.
 
 ### 3.2 Features
 Text Hub's page shows **four choices: Chatbot, Translation, Novel Writer, Essay Writer.**
 
 **Chatbot** (streamed; load on first message; unload after ~10 min idle):
 - Opens as a **general chatbot** with a **persona selector**. The user can select **one persona at a time**; with **none selected it stays general**; **unselecting a persona returns to general.** **Switching persona clears the session** (each persona has its own system prompt; mixing histories would confuse the model).
-- **Personas:** software engineer, architectural consultant, history, cooking, movie, politics, sports, finance, economy, health, MathGPT, virtual CEO assistant, idea-generator, HR expert.
+- **Personas:** software engineer, architectural consultant, history, cooking, movie, politics, sports, finance, economy, health, MathGPT, virtual CEO assistant, idea-generator, HR expert, **artist** (teaches drawing, painting, colour, composition, art history; critiques a dropped image of the user's work), **musician** (teaches theory, instruments, songwriting, music history; gives song lyrics). A 7B model's recall of song lyrics is unreliable, so the Musician says so every time and quotes lyrics the user pasted or attached exactly; pasting or attaching the lyrics is the reliable path.
+- **Attached files:** the user can attach documents (PDF, DOCX, TXT, Markdown, CSV, HTML, subtitles/lyrics files, ...) straight into the chat. They are read on every message (the passages that best match it when they are long), kept for the session only, and wiped on exit. Images are dropped per message as before.
 - **Session-aware answers** within a session (in-context history + rolling summary; wiped on exit or persona switch).
 
 **Service-style** (submit → result; load on submit; unload on exit/idle):
 - **Translation** across the supported languages.
 - **Novel Writer** and **Essay Writer**, incl. **200–300 page books** (outline → chapters with a story bible + rolling summaries + retrieval over the draft).
+- The **Essay Writer** also takes **attached files** (documents and images) that the outline and every section draw on.
 
-**Knowledge-Base grounding with fallback (applies to all four):** every text task runs **on top of the Knowledge Base** — it retrieves relevant material when the KB has content, and **when the KB is empty it simply answers from the model's own knowledge.** No manual toggle needed; it grounds if there's anything to ground on, otherwise it's a normal model answer.
+**Knowledge-Base grounding with fallback (Chatbot and Essay Writer only, behind a switch):** a **"Use Knowledge Base"** switch, **off by default**, on the Chatbot and the Essay Writer. With it on, the task retrieves relevant material when the KB has content, and **when the KB is empty or has nothing relevant it answers from the model's own knowledge.** **Translation and the Novel Writer never use the Knowledge Base** (owner decision, 2026-12-08). Attached files are separate from the KB and are used whether the switch is on or off.
 
 ### 3.3 Technical Stack
 - **Brain:** Qwen2.5-VL-7B-Instruct (GGUF + mmproj), served by llama.cpp; chatbot replies streamed over SSE.
-- **Grounding:** the shared **Knowledge Base** (see §8) — Text Hub keeps no index of its own; it queries the project-wide KB, which returns nothing when empty (→ model-only answer).
+- **Grounding:** the shared **Knowledge Base** (see §8), Chatbot and Essay Writer only, when switched on — Text Hub keeps no index of its own; it queries the project-wide KB, which returns nothing when empty (→ model-only answer). Attached files are parsed once with the KB's parsers and held in the session; each prompt gets an excerpt that fits a token budget.
 - **Long-book method:** premise → outline → chapter outlines → scene beats → prose, with a **story bible** injected each call, **rolling chapter summaries**, and **retrieval over the draft so far** for consistency.
 
 ### 3.4 UX / User Journey
 Dashboard → **Text Hub** → four cards: **Chatbot / Translation / Novel Writer / Essay Writer** (no model loaded yet).
-- **Chatbot:** opens in general mode with a persona selector. Selecting a persona (one at a time) re-frames the assistant and **clears the chat**; unselecting returns to general (also clearing). Typing the first message lazy-loads the VLM and the reply **streams in live**; answers are grounded in the KB when it has content, otherwise from the model alone.
-- **Translation / Novel / Essay:** fill the form and press **Submit** → loads the model, runs the job, returns the finished text (a book builds chapter by chapter with a progress view), grounded on the KB when relevant.
+- **Chatbot:** opens in general mode with a persona selector. Selecting a persona (one at a time) re-frames the assistant and **clears the chat**; unselecting returns to general (also clearing). Typing the first message lazy-loads the VLM and the reply **streams in live**; with **Use Knowledge Base** on, answers are grounded in the KB when it has something relevant, otherwise from the model alone. **Attach files** adds documents the chat reads on every message; a "read:" chip shows which files a reply used.
+- **Translation / Novel / Essay:** fill the form and press **Submit** → loads the model, runs the job, returns the finished text (a book builds chapter by chapter with a progress view). The Essay Writer can take attached files and, with its switch on, ground on the KB.
 Live text is wiped on exit; anything worth keeping for grounding is added to the Knowledge Base explicitly.
 
 ### 3.5 Product Folder Structure
@@ -410,6 +412,7 @@ backend/products/text_hub/
 ├─ translate.py          # service-style translation
 ├─ writers.py            # novel + essay (bible + rolling summary + draft retrieval)
 ├─ kb_client.py          # queries the shared Knowledge Base (backend/knowledge_base)
+├─ attachments.py        # files attached to the Chatbot / Essay Writer (session-only)
 ├─ longform.py           # bible + rolling summary + draft retrieval (200-300pp books)
 └─ README.md
 frontend/pages/text_hub.html (+ js)
@@ -572,7 +575,7 @@ frontend/pages/atelier.html (+ per-sub-module views)
 ## 8. Knowledge Base (shared RAG service, lives only while the server runs)
 
 ### 8.1 Objective
-A **built-in background service** (not a heavy product) providing **one shared RAG store** used by **every text task across the whole project** — Text Hub (chatbot/personas/writers), Atelier's Language Teacher and Wedding planning, and any other text feature that benefits from grounding. It appears as the **last dashboard tile** so the user can add and manage content. When it's empty, text tasks simply answer from the model's own knowledge (no grounding needed).
+A **built-in background service** (not a heavy product) providing **one shared RAG store** used by text tasks across the project — Text Hub's Chatbot and Essay Writer (when the user switches it on), Atelier's Language Teacher and Wedding planning, and any other text feature that benefits from grounding. It appears as the **last dashboard tile** so the user can add and manage content. When it's empty, text tasks simply answer from the model's own knowledge (no grounding needed).
 
 ### 8.2 What it does
 - **Add content:** the user adds **documents (PDF/DOC/DOCX/TXT), images, videos, and audio (mp3, wav, etc.)**. Each is ingested once:

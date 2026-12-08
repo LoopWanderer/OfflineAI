@@ -117,15 +117,15 @@ class FakeClock:
 
 
 # ---------------------------------------------------------------------------
-# GET /api/text_hub/personas -- the fourteen selector chips (loads nothing)
+# GET /api/text_hub/personas -- the sixteen selector chips (loads nothing)
 # ---------------------------------------------------------------------------
 
 
-def test_personas_endpoint_lists_the_fourteen(chat_env):
+def test_personas_endpoint_lists_the_sixteen(chat_env):
     response = client.get("/api/text_hub/personas")
     assert response.status_code == 200
     body = response.json()
-    assert len(body) == 14
+    assert len(body) == 16
     assert [p["id"] for p in body] == [p.id for p in personas.list_personas()]
     for item in body:
         assert set(item.keys()) == {"id", "label", "description"}

@@ -16,9 +16,9 @@ Linux real-hardware bring-up (`docs/BRINGUP_LOG.md`).
   Generate, PPT Maker, Dance Coach, Acting Coach, Wedding Keepsakes and the Storyforge clip). The row
   stays for history.
 
-The test suite currently has **no known failures**: 1,729 passed on 2026-12-08 at `558ee2b` (the 6
-KI-020 failures were fixed in `80258f8`). `8eb78c5` (KI-060) and `2414d4a` (KI-094) added 14 Dance
-Coach tests; the Dance Coach, Atelier and Acting Coach files pass with them.
+The test suite currently has **no known failures**: on branch `scope-update-2026-12`, 1,586 passed
+after the feature removals (2026-12-08), and the Text Hub additions' new and affected test files pass
+(see `BRINGUP_LOG.md`). On `main`, 1,729 passed at `558ee2b`. One demo script fails: KI-095.
 
 ## Cross-cutting
 
@@ -44,6 +44,7 @@ Coach tests; the Dance Coach, Atelier and Acting Coach files pass with them.
 | KI-015 | low | no | `text_hub/service.py` `record_reply` | No session-identity check: an old persona's reply can land in the new persona's fresh session if the wipe races `on_complete`. | open. Hint: `ProductSession.chat_epoch` (de1db6b, bumped by `clear_chat()`) can serve as the identity check |
 | KI-016 | low | no | `text_hub/service.py` revise | A revise failure other than IndexError/EssaySpecError leaves the job stuck `running`. Revision grounds on the model's title instead of the user's topic. | open |
 | KI-017 | low | no | `tests/test_longform.py` | The "no overflow" assertions can't fail (the accountant raises first). | open |
+| KI-095 | low | no | `scripts/demo_text_hub.py` | The Task 1.1 demo still expects the stub routes: it submits translate/novel/essay and then asserts nothing was loaded, but those routes have loaded the VLM since Tasks 1.4–1.6, so it ends with "the lazy-load rule was violated". The novel job it starts also logs `RuntimeError: cannot schedule new futures after shutdown` when the demo exits mid-job. Not a product bug; the per-feature demos (`demo_text_hub_chat.py`, `demo_translate.py`, `demo_essay.py`, `demo_novel.py`) cover the same ground. Found 2026-12-08; it failed before the scope update too. | open: retire the script or cut it down to the personas list and the no-load check before any submit |
 
 ## Knowledge Base
 

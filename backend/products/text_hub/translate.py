@@ -5,12 +5,11 @@ English, Spanish, French, German, Russian, Chinese, Japanese). This module
 is the translation ENGINE `backend/products/text_hub/service.py`'s
 `POST /api/text_hub/translate` route calls into -- it owns everything
 translation-specific (the language registry, paragraph chunking, prompt
-construction, per-chunk KB grounding for terminology, and the reassembly),
-mirroring how `personas.py` and `kb_client.py` are the logic modules the
-chat route calls into. The route itself only adds the Model-Manager
-lazy-load and idle-policy bookkeeping (service policy: load on submit,
-unload on leaving the product / ~5-min idle), exactly like every other
-feature handler in this product.
+construction, and the reassembly), mirroring how `personas.py` and
+`kb_client.py` are the logic modules the chat route calls into. The route
+itself only adds the Model-Manager lazy-load and idle-policy bookkeeping
+(service policy: load on submit, unload on leaving the product / ~5-min idle),
+exactly like every other feature handler in this product.
 
 Pipeline, per `translate()` call:
 
@@ -22,27 +21,25 @@ Pipeline, per `translate()` call:
    splitting, so the pipeline always makes progress.
 3. **Translate each chunk, IN ORDER** (never concurrently -- llama-server is
    started with `--parallel 1`, so concurrent requests would only queue
-   behind each other with no benefit): ground it on the shared Knowledge
-   Base for terminology (`kb_client.ground()`, e.g. a user-provided glossary
-   document), build a translation-only prompt (no chat-style "cite your
-   sources" instruction -- that would leak into the output), call the VLM,
-   and clean the reply.
+   behind each other with no benefit): build a translation-only prompt,
+   call the VLM, and clean the reply.
 4. **Reassemble** the translated chunks with the same blank-line paragraph
    separator they were split on.
 
+Translation does NOT use the Knowledge Base (owner decision, 2026-12-08: only
+the Chatbot and the Essay Writer may ground on it, behind a toggle). It used to
+ground each chunk on the KB for glossary terminology; that was removed.
+
 Sandbox note (`dev_phases/01_SANDBOX_WORKFLOW.md` §2): every step above is
-pure Python / calls the established `vlm.ChatClient` and `kb_client.ground()`
-interfaces, so it runs FOR REAL here against the sandbox `MockVLMClient` --
-chunking, reassembly, language/register validation, KB grounding, the
-Model-Manager lazy-load, and the idle policy are all genuinely exercised.
-Only the *quality* of the generated translation (real Qwen2.5-VL) and of
-terminology retrieval (real bge-m3 semantics) are deferred to Phase 8
-(`docs/DEFERRED_VERIFICATION.md`).
+pure Python / calls the established `vlm.ChatClient` interface, so it runs FOR
+REAL here against the sandbox `MockVLMClient` -- chunking, reassembly,
+language/register validation, the Model-Manager lazy-load, and the idle policy
+are all genuinely exercised. Only the *quality* of the generated translation
+(real Qwen2.5-VL) is deferred to Phase 8 (`docs/DEFERRED_VERIFICATION.md`).
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import math
 import re
@@ -52,7 +49,6 @@ from typing import Callable, Dict, FrozenSet, List, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend import config, vlm
-from backend.products.text_hub import kb_client
 
 log = logging.getLogger("offline_ai.text_hub.translate")
 
@@ -240,19 +236,7 @@ def _split_oversized_paragraph(paragraph: str, max_chars: int) -> List[str]:
 # ---------------------------------------------------------------------------
 # "translation only in the output -- no commentary" is a hard requirement
 # (PHASE_1_TEXT_HUB.md Task 1.4), so the system prompt is entirely about the
-# translation task, and the KB terminology context below is explicitly
-# framed as reference-only -- unlike the chatbot's grounding instruction
-# (kb_client.GROUNDING_INSTRUCTION), which tells the model to CITE its
-# sources. Reusing that instruction here would push a real model toward
-# inserting source citations into the translation, which the design doc
-# explicitly forbids.
-
-_GLOSSARY_INSTRUCTION = (
-    "Reference terminology from the user's Knowledge Base glossary below -- "
-    "use these exact terms/translations where they apply. This context is "
-    "for your reference only: never mention, cite, or quote it in your "
-    "output; output only the translation."
-)
+# translation task.
 
 
 def _register_clause(register: Optional[str]) -> str:
@@ -325,50 +309,21 @@ def _clean_output(text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Per-chunk translation (KB grounding for terminology + the VLM call)
+# Per-chunk translation (the VLM call)
 # ---------------------------------------------------------------------------
 
 
 @dataclass
 class ChunkTranslation:
     translated: str
-    grounded: bool
-    sources: List[kb_client.GroundingSource] = field(default_factory=list)
 
 
-async def _ground_chunk(chunk: str) -> kb_client.GroundingResult:
-    """Ground one chunk on the shared Knowledge Base for terminology (e.g. a
-    user-provided glossary document) -- off the event loop, same as the chat
-    handler, since it does FAISS retrieval + disk reads for resolve_media."""
-    return await asyncio.to_thread(
-        kb_client.ground, chunk, config.TRANSLATE_KB_GROUNDING_BUDGET_TOKENS,
-    )
-
-
-def _build_chunk_messages(
-    chunk: str, *, system: str, grounding: kb_client.GroundingResult
-) -> List[dict]:
-    """The messages for one chunk's translation call. When grounded, the KB
-    context block is reused verbatim EXCEPT for its leading instruction,
-    which is swapped for a translation-appropriate one (see the module
-    docstring) -- everything else (the marker, source labels, retrieved
-    text, image attachments) is exactly `kb_client`'s established shape, so
-    the sandbox mock's "visibly grounded" tag still fires."""
-    if not grounding.grounded:
-        return [
-            vlm.make_text_message("system", system),
-            vlm.make_text_message("user", chunk),
-        ]
-    terminology = grounding.context_block.replace(
-        kb_client.GROUNDING_INSTRUCTION, _GLOSSARY_INSTRUCTION, 1
-    )
-    user_text = f"{terminology}\n\n{config.KB_GROUNDING_QUESTION_LABEL}\n{chunk}"
-    content: List[dict] = [{"type": "text", "text": user_text}]
-    for url in grounding.image_data_urls:
-        content.append({"type": "image_url", "image_url": {"url": url}})
+def _build_chunk_messages(chunk: str, *, system: str) -> List[dict]:
+    """The messages for one chunk's translation call: the translation-only
+    system prompt and the chunk itself (no Knowledge Base context)."""
     return [
         vlm.make_text_message("system", system),
-        {"role": "user", "content": content},
+        vlm.make_text_message("user", chunk),
     ]
 
 
@@ -380,19 +335,14 @@ async def translate_chunk(
     register: Optional[str],
     client: vlm.ChatClient,
 ) -> ChunkTranslation:
-    """Translate ONE chunk: ground it on the KB for terminology, build the
-    prompt, call the VLM, and clean the reply."""
+    """Translate ONE chunk: build the prompt, call the VLM, and clean the
+    reply."""
     system = build_system_prompt(source, target, register)
-    grounding = await _ground_chunk(chunk)
-    messages = _build_chunk_messages(chunk, system=system, grounding=grounding)
+    messages = _build_chunk_messages(chunk, system=system)
     reply = await client.chat(
         messages, max_tokens=_max_output_tokens(chunk), temperature=0.2,
     )
-    return ChunkTranslation(
-        translated=_clean_output(reply),
-        grounded=grounding.grounded,
-        sources=list(grounding.sources),
-    )
+    return ChunkTranslation(translated=_clean_output(reply))
 
 
 # ---------------------------------------------------------------------------
@@ -406,22 +356,6 @@ class TranslationResult:
     source_lang: str  # canonical code, or "auto" if detection was requested
     target_lang: str  # canonical code
     chunk_count: int
-    sources: List[kb_client.GroundingSource] = field(default_factory=list)
-
-    @property
-    def source_payload(self) -> List[dict]:
-        """Deduped grounding sources (by retrieved passage) for the "grounded
-        on: X" chips -- the same passage can ground more than one chunk of a
-        long document, and should only show once."""
-        seen: set = set()
-        out: List[dict] = []
-        for source in self.sources:
-            key = (source.doc_id, source.chunk_index)
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append(source.to_public())
-        return out
 
 
 async def translate(
@@ -434,8 +368,7 @@ async def translate(
     on_chunk_done: Optional[Callable[[int, int], None]] = None,
 ) -> TranslationResult:
     """The Task 1.4 pipeline: validate, chunk `text` at paragraph boundaries,
-    translate each chunk in order (grounded on the KB for terminology), and
-    reassemble. Safe to call directly (tests, scripts) without the FastAPI
+    translate each chunk in order, and reassemble. Safe to call directly (tests, scripts) without the FastAPI
     route -- the route only adds the Model-Manager lazy-load + idle-policy
     bookkeeping around this call.
 
@@ -458,7 +391,6 @@ async def translate(
         )
 
     parts: List[str] = []
-    sources: List[kb_client.GroundingSource] = []
     total = len(chunks)
     # Sequential, NOT concurrent: llama-server runs with --parallel 1 (a
     # single-user app), so parallel chat() calls would only queue behind
@@ -469,11 +401,9 @@ async def translate(
             client=chat_client,
         )
         parts.append(piece.translated)
-        sources.extend(piece.sources)
         log.info(
-            "translate: chunk %d/%d done (%d chars -> %d chars%s)",
+            "translate: chunk %d/%d done (%d chars -> %d chars)",
             index, total, len(chunk), len(piece.translated),
-            ", grounded" if piece.grounded else "",
         )
         if on_chunk_done is not None:
             on_chunk_done(index, total)
@@ -483,7 +413,6 @@ async def translate(
         source_lang=source_code,
         target_lang=target.code,
         chunk_count=total,
-        sources=sources,
     )
 
 
@@ -513,8 +442,3 @@ class TranslateResponse(BaseModel):
     translated_text: str
     source_lang: str
     target_lang: str
-    # KB grounding sources (glossary/terminology documents that steered this
-    # translation), for the UI's "grounded on: X" chips -- empty when the KB
-    # had nothing relevant (or is empty), matching kb_client's automatic
-    # fallback with zero user-visible difference otherwise.
-    sources: List[dict] = Field(default_factory=list)

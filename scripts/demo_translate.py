@@ -15,12 +15,9 @@ Nothing here needs a GPU or model weights:
   2. CHUNKING -- a ~6,000-word input is split at paragraph boundaries into
      several chunks, each translated, and reassembled into one finished
      result (so book-length text works).
-  3. GLOSSARY STEERS TERMINOLOGY -- with an empty KB a passage translates
-     ungrounded; after adding a glossary document naming a mandated term
-     translation, the SAME passage is grounded on it (the mandated term
-     reaches the VLM prompt and the "grounded on: glossary.txt" chip/source
-     is returned) -- an unrelated passage against the same KB stays
-     ungrounded (the relevance floor rejects it).
+  3. NO KNOWLEDGE BASE -- translation does not use the KB (owner decision,
+     2026-12-08): after adding a glossary document naming a mandated term
+     translation, the passage's prompt still carries no KB context.
   4. ROUND TRIP EN -> DE -> EN -- a test paragraph is translated to German
      then the result translated back to English; each hop is proven to
      carry the FULL prior text through the chunk -> VLM -> reassemble
@@ -79,18 +76,6 @@ def add_doc(client: TestClient, filename: str, data: bytes, content_type: str) -
     print(f"  + added '{filename}' (still ingesting)")
 
 
-def show_sources(body: dict) -> None:
-    sources = body.get("sources") or []
-    if not sources:
-        print("  grounded-on chips:  (none -- ungrounded)")
-        return
-    chips = ", ".join(
-        f"{s['name']}" + (f" (score {s['score']})" if "score" in s else "")
-        for s in sources
-    )
-    print(f"  grounded-on chips:  {chips}")
-
-
 GLOSSARY_TEXT = (
     b"Project glossary. The proper noun Fenwick Prime is a special reserved "
     b'term used throughout this project. Always translate Fenwick Prime as '
@@ -111,9 +96,8 @@ def main() -> int:
     session.get_store().wipe_all()
 
     rule("OFFLINE AI -- Text Hub Translation (Task 1.4, mock mode)")
-    print("  chunk at paragraph boundaries -> ground each chunk on the KB for "
-          "terminology -> translate -> reassemble; service policy (load on "
-          "submit, unload on leave / idle)")
+    print("  chunk at paragraph boundaries -> translate -> reassemble (no KB); "
+          "service policy (load on submit, unload on leave / idle)")
     print(f"  service idle window = {os.environ['OFFLINE_AI_SERVICE_IDLE_UNLOAD_S']}s "
           f"(shortened), sweep every {os.environ['OFFLINE_AI_IDLE_SWEEP_INTERVAL_S']}s")
 
@@ -161,30 +145,20 @@ def main() -> int:
         print("  CHUNKING: the 5k+ word input completed via chunking, one VLM call "
               "per chunk, reassembled into one result. [OK]")
 
-        # -- 3. glossary-in-KB steers terminology ----------------------------
-        rule("3. A glossary document in the Knowledge Base steers terminology")
+        # -- 3. no Knowledge Base -------------------------------------------
+        rule("3. Translation ignores the Knowledge Base (even a matching glossary)")
         passage = (
             "The engineers at Fenwick Prime finished the reactor ahead of "
             "schedule. Fenwick Prime is a proper noun and a special reserved "
             "term throughout this document."
         )
         print(f"  text  > {passage}")
-        mock.calls.clear()
-        before = client.post(
-            "/api/text_hub/translate",
-            json={"text": passage, "source_lang": "english", "target_lang": "german"},
-        ).json()
-        show_sources(before)
-        print(f"  result> {before['translated_text'][:110]}...")
-
         add_doc(client, "glossary.txt", GLOSSARY_TEXT, "text/plain")
-
         mock.calls.clear()
         after = client.post(
             "/api/text_hub/translate",
             json={"text": passage, "source_lang": "english", "target_lang": "german"},
         ).json()
-        show_sources(after)
         print(f"  result> {after['translated_text'][:150]}...")
         prompt_seen = "\n".join(
             part["text"] if isinstance(part, dict) else part
@@ -194,24 +168,12 @@ def main() -> int:
                 else [message["content"]]
             )
         )
-        assert before["sources"] == []
-        assert after["sources"] and after["sources"][0]["name"] == "glossary.txt"
-        assert "Fenwix Primus" in prompt_seen
-        print("  GLOSSARY STEERING: before the glossary existed the passage translated "
-              "ungrounded; after adding it, the SAME passage is grounded on it -- the "
-              "mandated 'Fenwix Primus' reached the VLM prompt and the chip attributes "
-              "it. [OK]")
-
-        unrelated = "The weather today is sunny with a light breeze from the coast."
-        mock.calls.clear()
-        unrelated_body = client.post(
-            "/api/text_hub/translate",
-            json={"text": unrelated, "target_lang": "german"},
-        ).json()
-        show_sources(unrelated_body)
-        assert unrelated_body["sources"] == []
-        print("  FALLBACK: an unrelated passage against the same KB stays ungrounded "
-              "(the relevance floor rejects it -- no false steering). [OK]")
+        assert "sources" not in after
+        assert "Fenwix Primus" not in prompt_seen
+        assert "Knowledge Base context:" not in prompt_seen
+        print("  NO KB: the glossary is in the Knowledge Base, but the translation "
+              "prompt carries none of it. [OK]")
+        client.post("/api/kb/clear")
 
         # -- 4. round trip EN -> DE -> EN -------------------------------------
         rule("4. Round trip: translate EN -> DE, then the result DE -> EN")
@@ -267,7 +229,7 @@ def main() -> int:
               f"translation with no further submissions -- VRAM back to "
               f"{vram(client)}GB (the ~5-min rule, sped up). [OK]")
 
-    rule("DONE -- seven languages, chunking, glossary steering, round trip, idle unload")
+    rule("DONE -- seven languages, chunking, no KB, round trip, idle unload")
     print("  all Task-1.4 'Done when' behaviours demonstrated in mock mode.")
     return 0
 

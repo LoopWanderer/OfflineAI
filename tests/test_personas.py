@@ -1,8 +1,8 @@
 """Tests for the Text Hub chatbot personas (Task 1.2).
 
 Covers `backend/products/text_hub/personas.py`: the fourteen persona
-system prompts named in `01_PROJECT_DESIGN.md` §3.2 "Chatbot" plus the
-general default, their consistent shape, and the lookup/normalization
+system prompts named in `01_PROJECT_DESIGN.md` §3.2 "Chatbot", the Artist and
+Musician added on 2026-12-08, plus the general default, their consistent shape, and the lookup/normalization
 helpers the chat handler relies on. Pure data + pure functions -- no app,
 no model, no I/O.
 """
@@ -13,7 +13,7 @@ import pytest
 
 from backend.products.text_hub import personas
 
-# The exact fourteen personas the design doc names, in order.
+# The design doc's fourteen personas in order, then the two added 2026-12-08.
 EXPECTED_IDS = [
     "software_engineer",
     "architectural_consultant",
@@ -29,28 +29,30 @@ EXPECTED_IDS = [
     "virtual_ceo_assistant",
     "idea_generator",
     "hr_expert",
+    "artist",
+    "musician",
 ]
 
 
 # ---------------------------------------------------------------------------
-# The roster: all fourteen + general, in the right order.
+# The roster: all sixteen + general, in the right order.
 # ---------------------------------------------------------------------------
 
 
-def test_exactly_fourteen_selectable_personas_in_design_doc_order():
+def test_exactly_sixteen_selectable_personas_in_order():
     ids = [p.id for p in personas.list_personas()]
     assert ids == EXPECTED_IDS
-    assert len(ids) == 14
+    assert len(ids) == 16
 
 
 def test_general_is_the_default_and_not_a_selectable_chip():
-    # General exists and is reachable, but is NOT one of the fourteen chips
+    # General exists and is reachable, but is NOT one of the sixteen chips
     # (none selected == general).
     assert personas.GENERAL.id == personas.GENERAL_ID == "general"
     assert "general" not in {p.id for p in personas.list_personas()}
-    # ALL_PERSONAS carries general + the fourteen for lookups.
+    # ALL_PERSONAS carries general + the sixteen for lookups.
     assert set(personas.ALL_PERSONAS) == {"general", *EXPECTED_IDS}
-    assert len(personas.ALL_PERSONAS) == 15
+    assert len(personas.ALL_PERSONAS) == 17
 
 
 def test_persona_ids_are_stable_snake_case_slugs():
@@ -117,6 +119,19 @@ def test_prompts_are_domain_specific_not_boilerplate():
     assert "recipe" in personas.PERSONAS["cooking"].system_prompt.lower()
     assert "step by step" in personas.PERSONAS["mathgpt"].system_prompt.lower()
     assert "spoiler" in personas.PERSONAS["movie"].system_prompt.lower()
+    assert "critique" in personas.PERSONAS["artist"].system_prompt.lower()
+    assert "chord" in personas.PERSONAS["musician"].system_prompt.lower()
+
+
+def test_musician_is_honest_about_lyric_recall():
+    # The owner asked the Musician to give song lyrics. A 7B model's recall of
+    # lyrics is unreliable, so the prompt must make it say so and prefer the
+    # lyrics the user pasted or attached (quoted exactly, never from memory).
+    prompt = personas.PERSONAS["musician"].system_prompt.lower()
+    assert "lyrics" in prompt
+    assert "unreliable" in prompt
+    assert "pasted or attached" in prompt
+    assert "never from memory" in prompt
 
 
 # ---------------------------------------------------------------------------

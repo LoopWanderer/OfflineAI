@@ -289,3 +289,66 @@ Owner decision: Pearson with a minimum overlap and a smallest-shift preference. 
   late starts) at pose noise 0, 0.03 and 0.08: every lag within 0.05 s. The demo's flagged limbs are
   unchanged. Tests: 9 new cases in `tests/test_dance_coach.py`; the Dance Coach, Atelier and Acting
   Coach test files pass (89). The full suite wasn't rerun.
+
+## 2026-12-08 — Scope update, part 1: features removed (branch `scope-update-2026-12`)
+
+Owner decision: the project is a personal side project used only by the owner, and these features
+are no longer wanted. No real-hardware work in this entry; everything was checked in mock mode.
+
+- **Removed:** Image Studio's rPPG heart-rate mode; Video Studio's user-facing Generate mode
+  (`POST /api/video_studio/generate` now 404s); Atelier's PPT Maker, Dance Coach and Acting Coach;
+  Wedding's Keepsakes tab (XTTS + MuseTalk talking photo); Storyforge's short-clip output
+  (`POST /video`).
+- **Kept on purpose:** Video Studio's Wan render core (`service._run_generate_job`, `render.py`,
+  `recipes.py`, `workflows/wan_*.json`). Style runs on it through the V2V recipe, and the staging
+  sweep uses the I2V recipe. Tests that exercised Wan exclusivity, the ETA, caps and the download
+  route through `/generate` now go through `/style`. The `ppt-*` CSS classes stay too: Wedding's
+  forms use them.
+- **Config:** `COMPONENT_MODE` lost `rppg`, `lip_sync`, `dance_pose`, `acting_ser`, `acting_fer`
+  (so `OFFLINE_AI_COMPONENT_MODES=rppg=real` is now rejected as unknown). `MODEL_TABLE` lost
+  `rppg`, `dance_pose`, `acting_emotion`, `lip_sync` and `slides` (23 rows remain).
+- **Requirements:** dropped `python-pptx` (PPT Maker), `soundfile` (Acting Coach), `scipy` and
+  `matplotlib` (rPPG). No remaining code imports them. They are still installed in `env/`, which is
+  harmless.
+- **Verify scripts renumbered:** `verify_phase4.py` 13 → 8 checks, `verify_phase6.py` 11 → 8 (the
+  journey is now Language Teacher → Storyforge → Wedding; Release VRAM warms the GPU with a Wedding
+  plan, whose VLM stays resident), `verify_phase7.py` 13 → 9 (Face Swap → Upscale → Style →
+  exclusivity via Style → sweep). `docs/VERIFY_PHASE4/6/7.md` match.
+- **Ledger and issues:** 26 ledger rows marked `➖ retired` (DV-171…175, 218…222, 232…234,
+  239…248, 251, 252, 258); KI-060/061/062/063/066/094 retired, KI-092 noted.
+- **Tests:** all three verify scripts pass in mock mode; the affected test files pass. Full-suite
+  result: see §5 of `docs/PROJECT_STATUS.md`.
+
+## 2026-12-08 — Scope update, part 2: Text Hub (KB switch, attached files, two personas)
+
+Owner request. Mock mode only (no real-hardware work in this entry).
+
+- **Full suite after part 1 (the removals):** 1,586 passed, 0 failed, in 11 min, on a copy of the
+  venv on local disk (`/tmp/oa-env`).
+- **Knowledge Base behind a switch.** The Chatbot and the Essay Writer ground on the KB only when the
+  request's `use_kb` is on (the page's "Use Knowledge Base" checkbox, unchecked by default;
+  `config.TEXT_HUB_KB_DEFAULT_ON`). Translation and the Novel Writer no longer call `kb_client` at
+  all: translation's per-chunk glossary grounding and the novel's premise/scene grounding were
+  removed, with `TRANSLATE_/NOVEL_KB_GROUNDING_BUDGET_TOKENS` and their responses' `sources`.
+- **Attached files.** New `backend/products/text_hub/attachments.py` and
+  `GET/POST/DELETE /api/text_hub/attachments/{chat|essay}[/{id}]`. Files are parsed once on upload
+  (the KB's PDF/DOCX parsers, plain-text formats decoded), held in the session (wiped on leaving
+  Text Hub), and excerpted into every chat turn (budget 4000 tokens) and every essay call (2000):
+  whole when they fit, else the best-matching passages. The estimate counts each CJK character as a
+  token, so a Chinese or Japanese file cannot overflow the 16k context. The mock VLM recognises the
+  excerpt frame and tags its reply `[read the attached files]`; the chat sends an
+  `{"attachments": [...]}` SSE event and the page shows a "read:" chip row.
+- **Personas:** Artist and Musician (16 in all). The Musician gives song lyrics but must say its
+  recall is unreliable and quote pasted/attached lyrics exactly; the page says the same.
+- **Tests:** new `tests/test_text_hub_attachments.py` (31). Updated `test_personas`, `test_text_hub`,
+  `test_kb_client` (the no-toggle UI test became a switch test), `test_translate`, `test_writers`,
+  `test_longform`. `verify_phase1.py` 13/13 (P1-02 counts 16 personas; P1-08 now also checks that
+  the switch off keeps the answer model-only). `demo_kb_grounding.py`, `demo_translate.py`,
+  `demo_essay.py` updated and passing. `demo_text_hub.py` already failed before this work (KI-095).
+- **Browser check:** headless Chrome over the DevTools protocol against a local server on
+  `127.0.0.1`: 16 persona chips, both switches off, attach → chip → chat "read:" chip → remove, a bad
+  file shows the 422 reason, an essay with an attached file shows "read: notes.txt"; no console
+  errors.
+- **Ledger:** DV-049 and DV-050 (translation glossary) retired; DV-051 keeps only its no-glossary
+  half; DV-276…DV-278 added (real model reads attached files; Artist/Musician in character; lyric
+  honesty).
