@@ -3389,3 +3389,112 @@ a {
 .wed-chat-who { font-size: 0.78em; text-transform: uppercase; opacity: 0.6; letter-spacing: 0.04em; }
 .wed-chat-you .wed-chat-body { font-weight: 500; }
 .wed-chat-sources { font-size: 0.85em; opacity: 0.8; margin: 4px 0; }
+
+/* Virtual Staging -- Look-around tour (2026-12-08): a 360 view per room
+   (lookaround_viewer.js draws the viewer itself) + the tour editor. */
+.studio-tour {
+  margin-top: var(--gap);
+  padding: 16px 18px;
+  background: var(--bg-tile);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.studio-tour-title {
+  margin: 0 0 6px;
+  font-size: 1.05rem;
+}
+
+.studio-tour-body {
+  display: grid;
+  grid-template-columns: minmax(280px, 380px) 1fr;
+  align-items: start;
+  gap: var(--gap);
+  margin-top: 12px;
+}
+
+@media (max-width: 900px) {
+  .studio-tour-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+.studio-tour-viewer,
+.studio-tour-viewer.la-viewer {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 2px);
+  background: #0b0d12;
+}
+
+.studio-tour-tools,
+.studio-tour-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.studio-tour-tools[hidden] {
+  display: none;
+}
+
+.studio-tour-tools .hub-select {
+  width: auto;
+  min-width: 140px;
+}
+
+.studio-tour-rooms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 10px 0;
+}
+
+.studio-tour-room {
+  width: 170px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+}
+
+.studio-tour-room.is-current {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.studio-tour-room img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 1;
+  object-fit: cover;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.studio-tour-room-name {
+  width: 100%;
+  margin: 6px 0 4px;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.85rem;
+}
+
+.studio-tour-room-meta {
+  margin: 0 0 4px;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.studio-tour-room-actions {
+  display: flex;
+  gap: 6px;
+}

@@ -3318,7 +3318,8 @@ IMAGE_STUDIO_SWEEP_MOCK_PAN: float = float(
 IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT: str = os.environ.get(
     "OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT",
     "Multi-view gives you consistent stills and a short clip — not a 3D "
-    "walkthrough. There is no free-roam 3D navigation from a single photo.",
+    "walkthrough. For a view you can drag around, build a 360° view in the "
+    "Look-around tour below.",
 )
 
 
@@ -3359,6 +3360,51 @@ IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT: str = os.environ.get(
 #     no backend state to add for it either.
 IMAGE_STUDIO_TOUCHUP_KEY: str = "image_place"  # FLUX.1-Fill-dev GGUF Q5_K_S (shared w/ Place)
 IMAGE_STUDIO_TOUCHUP_WORKFLOW: str = "touch_up"
+
+
+# ---------------------------------------------------------------------------
+# 15l-2. Image Studio -> Virtual Staging -- look-around tour (2026-12-08)
+# ---------------------------------------------------------------------------
+# A Street-View-style 360 view per room (`virtual_staging/lookaround.py`), from
+# one photo or a phone panorama, linked into a tour by arrows in the browser.
+# The unseen parts are painted by FLUX.1-Fill fp8 (`image_inpaint`, the Edit
+# outpaint base, proven on real hardware at 1424x1024) on a 2:1 canvas, the
+# left/right seam gets a second Fill pass, Real-ESRGAN brings the canvas up to
+# the output width, and the real pixels are pasted back at full resolution.
+IMAGE_STUDIO_LOOKAROUND_FILL_KEY: str = IMAGE_STUDIO_EDIT_INPAINT_KEY
+IMAGE_STUDIO_LOOKAROUND_WORK_WIDTH: int = int(          # Fill canvas: 1536x768
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_LOOKAROUND_WORK_WIDTH", 1536)
+)
+IMAGE_STUDIO_LOOKAROUND_OUTPUT_WIDTH: int = int(        # final 360 image: 4096x2048
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_LOOKAROUND_OUTPUT_WIDTH", 4096)
+)
+IMAGE_STUDIO_LOOKAROUND_JPEG_QUALITY: int = 90
+IMAGE_STUDIO_LOOKAROUND_MIN_EDGE: int = 256
+# A photo's lens when neither the user nor the EXIF says (35 mm-equivalent;
+# a phone's main camera is about 26 mm, horizontal FOV ~69 degrees for 4:3).
+IMAGE_STUDIO_LOOKAROUND_DEFAULT_LENS_MM: float = 26.0
+# Auto-detect: an aspect within this of 2.0 is a full 360 (2:1) image; at or
+# above PANORAMA_MIN_ASPECT a phone panorama; anything else a normal photo.
+IMAGE_STUDIO_LOOKAROUND_EQUIRECT_ASPECT_TOLERANCE: float = 0.03
+IMAGE_STUDIO_LOOKAROUND_PANORAMA_MIN_ASPECT: float = 2.4
+# Vertical field of view of a phone panorama (phone held upright), used to
+# guess how far round a strip goes from its aspect ratio.
+IMAGE_STUDIO_LOOKAROUND_PANO_VFOV_DEG: float = 65.0
+# Skip the Fill pass when less than this fraction of the canvas is missing.
+IMAGE_STUDIO_LOOKAROUND_MIN_UNKNOWN: float = 0.002
+# Fill mask grows this fraction of the width into the known area (blending);
+# the seam pass repaints a band this fraction of the width wide.
+IMAGE_STUDIO_LOOKAROUND_MASK_GROW_FRACTION: float = 0.01
+IMAGE_STUDIO_LOOKAROUND_SEAM_BAND_FRACTION: float = 0.08
+# Paste-back of the real pixels: pulled in, then feathered, by these fractions.
+IMAGE_STUDIO_LOOKAROUND_PASTE_SHRINK_FRACTION: float = 0.004
+IMAGE_STUDIO_LOOKAROUND_PASTE_FEATHER_FRACTION: float = 0.004
+IMAGE_STUDIO_LOOKAROUND_DEFAULT_PROMPT: str = "the inside of a home, photorealistic"
+IMAGE_STUDIO_LOOKAROUND_PROMPT_SUFFIX: str = (
+    "one continuous room seen all around, consistent walls, floor and ceiling, "
+    "matching light and materials, photorealistic"
+)
+IMAGE_STUDIO_LOOKAROUND_MAX_ROOMS: int = 24   # per tour, in the page
 
 
 # ---------------------------------------------------------------------------

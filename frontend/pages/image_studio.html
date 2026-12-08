@@ -1270,8 +1270,8 @@
               <h4 class="studio-multiview-title">Multi-view</h4>
               <p class="studio-note studio-multiview-limit" id="staging-multiview-limit">
                 Multi-view gives you consistent stills and a short clip &mdash; not
-                a 3D walkthrough. There is no free-roam 3D navigation from a single
-                photo.
+                a 3D walkthrough. For a look-around you can drag, build a 360&deg;
+                view in the <strong>Look-around tour</strong> below.
               </p>
             </div>
             <div class="studio-multiview-controls">
@@ -1336,6 +1336,135 @@
           </p>
         </div>
 
+      </div>
+
+      <!-- ================================================================
+           Look-around tour (2026-12-08): a Street-View-style 360 view per
+           room (from one photo or a phone panorama), rooms linked by arrows.
+           The tour lives in this page only; "Export tour" saves it as one
+           offline HTML file. -->
+      <div class="studio-tour" id="staging-tour">
+        <h3 class="studio-tour-title">&#x1F9ED; Look-around tour</h3>
+        <p class="studio-note">
+          Turn each room into a 360&deg; view you can drag around, like Street
+          View, and link the rooms with arrows. From <strong>one photo</strong>
+          the AI invents the walls the camera did not see, in the same style;
+          a <strong>phone panorama</strong> shows more of the real room. The
+          ceiling and floor outside the photo are always invented.
+        </p>
+
+        <div class="studio-tour-body">
+          <form class="studio-form studio-tour-form" id="tour-form">
+            <div class="hub-field">
+              <label for="tour-room-name">Room name</label>
+              <input type="text" id="tour-room-name" class="hub-input" maxlength="40"
+                     placeholder="e.g. Living room" />
+            </div>
+            <div class="studio-upload-field">
+              <label>Photo or panorama</label>
+              <div
+                class="studio-dropzone"
+                data-upload-slot="tour-image"
+                data-max-images="1"
+                tabindex="0"
+                role="button"
+                aria-label="Upload a room photo or a phone panorama"
+              >
+                <span class="studio-dropzone-icon" aria-hidden="true">&#x1F9ED;</span>
+                <span class="studio-dropzone-text">Drag &amp; drop a photo or panorama, or click to choose</span>
+                <input type="file" accept="image/*" hidden />
+              </div>
+              <div class="studio-thumb-row" data-preview-slot="tour-image"></div>
+              <button type="button" class="studio-thumb-btn" id="tour-use-staged" disabled>
+                Use the current staged result
+              </button>
+            </div>
+
+            <div class="hub-field-row">
+              <div class="hub-field">
+                <label for="tour-kind">The image is</label>
+                <select id="tour-kind" class="hub-select">
+                  <option value="auto" selected>Auto-detect</option>
+                  <option value="photo">Photo</option>
+                  <option value="panorama">Panorama / 360&deg;</option>
+                </select>
+              </div>
+              <div class="hub-field">
+                <label for="tour-lens">Lens (photos)</label>
+                <select id="tour-lens" class="hub-select">
+                  <option value="" selected>Auto (from the photo)</option>
+                  <option value="26">1&times; main (26&nbsp;mm)</option>
+                  <option value="13">0.5&times; ultra-wide</option>
+                  <option value="52">2&times; zoom</option>
+                </select>
+              </div>
+              <div class="hub-field">
+                <label for="tour-coverage">Panorama goes round</label>
+                <select id="tour-coverage" class="hub-select">
+                  <option value="" selected>Auto (from its shape)</option>
+                  <option value="180">Half way (180&deg;)</option>
+                  <option value="270">Three quarters (270&deg;)</option>
+                  <option value="360">All the way (360&deg;)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="hub-field-row">
+              <div class="hub-field">
+                <label for="tour-stage">Stage it</label>
+                <select id="tour-stage" class="hub-select">
+                  <option value="none" selected>No</option>
+                  <option value="furnish">Furnish (empty)</option>
+                  <option value="restyle">Restyle (furnished)</option>
+                </select>
+              </div>
+              <div class="hub-field">
+                <label for="tour-description">Describe the room (optional)</label>
+                <input type="text" id="tour-description" class="hub-input"
+                       placeholder="e.g. a bright loft with oak floors" />
+              </div>
+            </div>
+            <p class="studio-note">
+              Staging uses the style, room type and palette chosen above.
+            </p>
+
+            <button type="submit" class="hub-submit" id="tour-submit">Build 360&deg; view</button>
+            <p class="hub-error" id="tour-error" role="alert" hidden></p>
+            <div class="studio-progress" id="tour-progress" hidden aria-live="polite">
+              <div class="studio-progress-phase" id="tour-phase">Starting&hellip;</div>
+              <div class="kb-progress"><div class="kb-progress-fill" id="tour-progress-fill"></div></div>
+            </div>
+            <p class="hub-error" id="tour-job-error" role="alert" hidden></p>
+          </form>
+
+          <div class="studio-tour-player">
+            <div class="studio-tour-viewer" id="tour-viewer" aria-label="360 degree room view"></div>
+            <p class="studio-note" id="tour-viewer-help">
+              Drag to look around &middot; scroll to zoom &middot; arrow keys work too
+              &middot; click an arrow to walk to the next room.
+            </p>
+            <p class="studio-note" id="tour-room-note" hidden></p>
+            <div class="studio-tour-tools" id="tour-tools" hidden>
+              <label class="studio-inline-label" for="tour-link-target">Arrow to</label>
+              <select id="tour-link-target" class="hub-select"></select>
+              <label class="studio-checkbox">
+                <input type="checkbox" id="tour-link-both" checked />
+                and an arrow back
+              </label>
+              <button type="button" class="studio-thumb-btn" id="tour-add-link">Add arrow where I&rsquo;m looking</button>
+              <button type="button" class="studio-thumb-btn" id="tour-clear-links">Remove this room&rsquo;s arrows</button>
+              <button type="button" class="studio-thumb-btn" id="tour-set-start">Start this room facing here</button>
+            </div>
+            <div class="studio-tour-rooms" id="tour-rooms"></div>
+            <div class="studio-tour-actions">
+              <button type="button" class="studio-thumb-btn" id="tour-download" disabled>Download this 360&deg; image</button>
+              <button type="button" class="studio-thumb-btn" id="tour-export" disabled>Export tour (one offline HTML file)</button>
+            </div>
+            <p class="studio-empty" id="tour-empty">
+              No rooms yet &mdash; build a 360&deg; view of the first room.
+            </p>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -1599,6 +1728,9 @@
   <script defer src="/js/vendor/three/GLTFLoader.js"></script>
   <script defer src="/js/vendor/three/OrbitControls.js"></script>
   <script defer src="/js/image3d_viewer.js"></script>
+  <!-- Virtual Staging look-around tour: the 360 viewer (also inlined into
+       exported tours). Uses the same bundled three.js. -->
+  <script defer src="/js/lookaround_viewer.js"></script>
   <script src="/js/image_studio.js"></script>
   <script>
     // Task 0.8: leaving this product wipes its ephemeral session (transient

@@ -14,6 +14,7 @@ Furnish/restyle/exterior staging, Place My Furniture (masked placement), and mul
 | 3.3 ⭐ | `place_furniture.py` + `service.py` (place_furniture endpoint) + `workflows/place_furniture{,_ip}.json` | **done** |
 | 3.4 | `multiview.py` + `service.py` (multiview + sweep + sweep/capability endpoints) + `workflows/multiview{,_lora}.json` + `workflows/sweep.json` | **done** |
 | 3.5–3.6 | refine/upscale, AB-723 disclosure export | to do |
+| 2026-12-08 | `lookaround.py` + `service.py` (`lookaround` endpoint) + `frontend/js/lookaround_viewer.js` — the look-around tour | **done (mock-verified)** |
 
 ### Task 3.1 — structure extraction
 
@@ -191,3 +192,62 @@ walkthrough from one photo"; the risk row "say so in UI"):
   (<16GB), the real Q4_K_M fallback, the real Wan2.2 clip quality + the measured
   Flux↔Wan swap on hardware (both bases never co-resident), and the blind-authored
   `multiview.json` / `sweep.json` (Wan node) reconciliation.
+
+### Look-around tour (2026-12-08)
+
+The owner asked for a Street-View-style look-around of the staged house: 2D
+images that feel 3D. Like Street View, each room is one **360° image**
+(equirectangular, 2:1) shown on the inside of a sphere; arrows jump between
+rooms. It is not free-roam 3D: you turn and zoom where you stand, and the
+arrows move you to the next spot.
+
+**Building a room's 360** — `POST /api/image_studio/staging/lookaround` (a job
+on the shared poll). The source is either:
+
+- **one photo** (staged or not). It is projected onto the 360 canvas using its
+  lens (35 mm-equivalent: from the request, else the EXIF, else 26 mm, a
+  phone's main camera). FLUX.1-Fill paints everything the camera did not see.
+  **Those walls are invented**: they follow the style, not the real room.
+- **a phone panorama** — a cylindrical strip. How far it goes round is given or
+  guessed from its shape (an upright phone sees ~65° vertically). Fill adds the
+  ceiling, the floor and any missing angle. A 2:1 image (a 360 camera) is used
+  as it is.
+
+The steps, each model loaded alone (`_acquire_edit_models`):
+
+1. *(photo + "Stage it")* stage the photo with the normal staging pipeline;
+2. project onto a 1536×768 canvas (CPU, `lookaround.py`);
+3. **Fill** (FLUX.1-Fill fp8, `image_inpaint`, the Edit inpaint recipe) paints
+   the unknown area; the mask reaches 1% of the width into the known area so
+   it blends;
+4. **seam pass**: the canvas is turned 180° and a band where the two ends meet
+   is repainted, so the view wraps without a line;
+5. *(panorama + "Stage it")* stage the whole 360 canvas — less reliable than
+   staging a photo, because Flux draws furniture in perspective, not in the
+   360 projection;
+6. **Real-ESRGAN** up to 4096×2048;
+7. **paste back**: the real (or staged) photo is re-projected at 4096×2048 and
+   blended in with a soft edge, so the part that was photographed stays sharp.
+
+Painted results are composited back through their mask, so unpainted pixels
+skip the VAE round trip. With a 2:1 360 image and no staging, nothing is
+painted and no model loads unless it needs enlarging.
+
+**The tour** lives in the page (`image_studio.js`, `wireTour`): rooms with
+names, a start room, and per room a start direction and arrows (`{to, yaw,
+pitch}`, yaw 0 = the photo's centre, positive = right). "Add arrow where I'm
+looking" puts an arrow to the chosen room in the current direction, and
+optionally one back, placed behind you on arrival. **Export tour** writes one
+offline HTML file with three.js (r128, MIT) and `lookaround_viewer.js` inlined,
+so the tour opens on any device with no server. Nothing is kept on the server:
+leaving Image Studio wipes the jobs, so export the tour to keep it.
+
+**Viewer** (`frontend/js/lookaround_viewer.js`): drag to look, scroll to zoom
+(30–100°), arrow keys, pitch limited to ±85°, a fade between rooms. Without
+WebGL it shows the flat 360 image with buttons for the arrows.
+
+**Limits:** the invented walls, ceiling and floor are guesses; straight up and
+straight down (the poles of the 360 image) are likely to look stretched,
+because Fill does not know about the 360 projection. Settings:
+`config.IMAGE_STUDIO_LOOKAROUND_*` (§15l-2). Real-hardware checks: DV-280…DV-282.
+

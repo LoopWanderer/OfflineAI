@@ -18,7 +18,9 @@ Task 3.1 (this file) wires the FIRST step -- **structure extraction**:
         extraction quality is inspectable in a browser tab / the manual test.
 
 Later 3.x tasks add the furnish/restyle/exterior, place-furniture, multi-view,
-refine/upscale, and disclosure-export endpoints alongside these.
+refine/upscale, and disclosure-export endpoints alongside these. On 2026-12-08
+the look-around tour added `POST /lookaround` (one room's 360 view; see the
+last section of this file and `lookaround.py`).
 
 The heavy lifting lives in `structure.py` (the mock/real preprocessing contract
 + the per-upload cache); this module is the thin HTTP layer: decode the upload,
@@ -37,6 +39,7 @@ preprocessing contract, which is mock-backed. Peak VRAM is logged as an estimate
 
 from __future__ import annotations
 
+import io
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple
@@ -46,7 +49,9 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from backend import comfy_driver, config, idle_policy, model_manager, session, vlm
-from backend.products.image_studio import jobs
+from PIL import Image, ImageFilter
+
+from backend.products.image_studio import enhance, jobs
 from backend.products.image_studio.service import (
     PRODUCT_ID,
     JobResponse,
@@ -55,6 +60,7 @@ from backend.products.image_studio.service import (
     _build_upscale_plan,
     _comfy_image_to_result,
     _decode_uploaded_image,
+    _edit_workflow_path,
     _job_key,
     _persist_edit_input,
     _run_edit_workflow,
@@ -62,6 +68,7 @@ from backend.products.image_studio.service import (
 )
 from backend.products.image_studio.virtual_staging import (
     finishing,
+    lookaround,
     multiview,
     place_furniture,
     staging,
@@ -1460,4 +1467,273 @@ def staging_upscale(payload: StagingUpscaleRequest) -> JobResponse:
     ))
     log.info("staging upscale: started job %s (%sx, base_independent=%s)",
              job.id, payload.scale, plan.base_independent)
+    return _to_response(job)
+
+
+# ===========================================================================
+# Look-around tour (2026-12-08) -- a Street-View-style 360 view per room
+# ===========================================================================
+# One job builds one room's 360 (equirectangular) image from a photo or a phone
+# panorama (`lookaround.py` holds the projection maths). The steps, each model
+# loaded alone through `_acquire_edit_models`:
+#
+#   [photo + stage]   stage the photo first (the Phase-3 staging pipeline);
+#   project           place the photo / strip on the 2:1 canvas (CPU);
+#   fill              FLUX.1-Fill fp8 paints what the camera did not see;
+#   seam              turn the canvas round 180 degrees and repaint the band
+#                     where the two ends meet, so the view wraps cleanly;
+#   [panorama + stage] stage the whole 360 canvas;
+#   upscale           Real-ESRGAN to the output width;
+#   paste back        the real pixels, re-projected at full size (CPU).
+#
+# The page keeps the tour (rooms + arrows) in memory and can export it as one
+# offline HTML file; the server keeps nothing beyond the job, wiped on exit.
+
+STAGING_LOOKAROUND_FEATURE = "staging_lookaround"
+
+
+def _touch_lookaround_idle() -> None:
+    idle_policy.get_policy().touch(PRODUCT_ID, feature=STAGING_LOOKAROUND_FEATURE)
+
+
+def _image_bytes(image: Image.Image, fmt: str = "PNG", **save: Any) -> bytes:
+    buffer = io.BytesIO()
+    image.save(buffer, format=fmt, **save)
+    return buffer.getvalue()
+
+
+class LookAroundRequest(BaseModel):
+    """One room of a look-around tour. `kind` auto-detects a phone panorama or
+    a 2:1 360 image from the aspect ratio. `lens_mm` (35 mm-equivalent) sets a
+    photo's field of view; omitted, it comes from the EXIF or defaults to a
+    phone's main camera. `coverage` is how many degrees a panorama goes round
+    (guessed from its shape when omitted). `stage` runs the staging pipeline
+    (furnish an empty room / restyle a furnished one) with `style`/`room`/
+    `palette`; `from_staged` says the image is already a staged result, so the
+    invented walls should match that style. `description` overrides the prompt
+    for the invented parts."""
+
+    image: str
+    kind: Literal["auto", "photo", "panorama"] = "auto"
+    lens_mm: Optional[float] = None
+    coverage: Optional[float] = None
+    stage: Literal["none", "furnish", "restyle"] = "none"
+    style: Optional[str] = None
+    room: Optional[str] = None
+    palette: Optional[str] = None
+    description: str = ""
+    from_staged: bool = False
+    seed: Optional[int] = None
+    line_preprocessor: Literal["mlsd", "lineart"] = config.IMAGE_STUDIO_STRUCTURE_DEFAULT_LINE
+
+
+def _band_progress(job: jobs.ImageJob, label: str, band: Tuple[float, float]):
+    low, high = band
+
+    def on_progress(event: comfy_driver.ProgressEvent) -> None:
+        if event.type == "progress" and event.max:
+            job.update(progress=low + (high - low) * event.value / event.max,
+                       phase=f"{label}… step {event.value}/{event.max}")
+        _touch_lookaround_idle()
+
+    return on_progress
+
+
+def _lookaround_fill(
+    job: jobs.ImageJob, canvas: Image.Image, mask: Image.Image, plan: lookaround.LookAroundPlan,
+    *, label: str, band: Tuple[float, float], used: List[str],
+) -> Image.Image:
+    """One FLUX.1-Fill pass over `mask` (white = paint), composited back
+    through the (softened) mask so the rest of the canvas skips the VAE round
+    trip unchanged."""
+    store = session.get_store()
+    width, height = canvas.size
+    job.update(progress=band[0], phase=f"Loading FLUX.1-Fill for {label.lower()}…")
+    _acquire_edit_models(model_manager.get_manager(), [config.IMAGE_STUDIO_LOOKAROUND_FILL_KEY])
+    used.append(config.IMAGE_STUDIO_LOOKAROUND_FILL_KEY)
+    canvas_path = store.save_upload(PRODUCT_ID, "lookaround_canvas.png", _image_bytes(canvas))
+    mask_path = store.save_upload(PRODUCT_ID, "lookaround_mask.png", _image_bytes(mask))
+    images = comfy_driver.run_workflow(
+        _edit_workflow_path("inpaint"),
+        {
+            "title:Positive Prompt": {"text": plan.prompt},
+            "title:Flux Guidance": {"guidance": config.IMAGE_STUDIO_EDIT_INPAINT_GUIDANCE},
+            "title:Sampler": {"seed": plan.seed, "steps": config.IMAGE_STUDIO_EDIT_INPAINT_STEPS,
+                              "denoise": 1.0},
+            "title:Resize Input": {"width": width, "height": height},
+            "title:Resize Mask": {"width": width, "height": height},
+        },
+        input_images={"title:Input Image": canvas_path, "title:Mask Image": mask_path},
+        on_progress=_band_progress(job, label, band),
+        save_dir=_staging_results_dir(job.id),
+        workflow_name="lookaround_fill",
+    )
+    if not images:
+        raise comfy_driver.ComfyError(f"{label} produced no image")
+    with Image.open(io.BytesIO(images[0].data)) as opened:
+        painted = opened.convert("RGB").resize(canvas.size, Image.LANCZOS)
+    soft = mask.filter(ImageFilter.GaussianBlur(2))
+    return Image.composite(painted, canvas.convert("RGB"), soft)
+
+
+def _lookaround_stage(
+    job: jobs.ImageJob, image: Image.Image, options: staging.StagingOptions, line_key: str,
+    *, band: Tuple[float, float], used: List[str],
+) -> Image.Image:
+    """Run the Phase-3 staging pipeline on `image` (a photo, or the whole 360
+    canvas) and return the staged render."""
+    manager = model_manager.get_manager()
+    store = session.get_store()
+    data = _image_bytes(image)
+    job.update(progress=band[0], phase="Staging: reading the room's structure…")
+    if structure.peek_cache(data, line_preprocessor=line_key) is None:
+        _acquire_edit_models(manager, [config.IMAGE_STUDIO_STRUCTURE_KEY])
+        used.append(config.IMAGE_STUDIO_STRUCTURE_KEY)
+    maps = structure.extract_structure(data, line_preprocessor=line_key, store=store)
+    _acquire_edit_models(manager, [config.IMAGE_STUDIO_STAGING_KEY])
+    used.append(config.IMAGE_STUDIO_STAGING_KEY)
+    result = staging.run_staging(
+        options=options, maps=maps, save_dir=_staging_results_dir(job.id),
+        on_progress=_band_progress(job, "Staging", band),
+        on_phase=lambda text: job.update(phase=text),
+    )
+    if not result.images:
+        raise comfy_driver.ComfyError("staging produced no image")
+    with Image.open(io.BytesIO(result.images[0].data)) as opened:
+        return opened.convert("RGB")
+
+
+def _lookaround_upscale(
+    job: jobs.ImageJob, canvas: Image.Image, target: Tuple[int, int],
+    *, band: Tuple[float, float], used: List[str],
+) -> Image.Image:
+    factor = enhance.esrgan_factor(canvas.size, target)
+    if factor:
+        job.update(progress=band[0], phase="Loading Real-ESRGAN…")
+        _acquire_edit_models(model_manager.get_manager(), [config.IMAGE_STUDIO_EDIT_UPSCALE_KEY])
+        used.append(config.IMAGE_STUDIO_EDIT_UPSCALE_KEY)
+        path = session.get_store().save_upload(PRODUCT_ID, "lookaround_upscale.png", _image_bytes(canvas))
+        images = comfy_driver.run_workflow(
+            _edit_workflow_path("upscale"),
+            {
+                "title:Load Upscaler": {"model_name": config.IMAGE_STUDIO_EDIT_UPSCALE_MODELS[factor]},
+                "title:Resize To Target": {"width": target[0], "height": target[1]},
+            },
+            input_images={"title:Input Image": path},
+            on_progress=_band_progress(job, "Upscaling", band),
+            save_dir=_staging_results_dir(job.id),
+            workflow_name="lookaround_upscale",
+        )
+        if not images:
+            raise comfy_driver.ComfyError("upscale produced no image")
+        with Image.open(io.BytesIO(images[0].data)) as opened:
+            canvas = opened.convert("RGB")
+    if canvas.size != target:
+        canvas = canvas.resize(target, Image.LANCZOS)
+    return canvas
+
+
+def _run_lookaround_job(
+    job: jobs.ImageJob, *, source: Image.Image, plan: lookaround.LookAroundPlan,
+    options: Optional[staging.StagingOptions], line_key: str,
+) -> None:
+    used: List[str] = []
+    stage_photo = plan.stage != "none" and plan.kind == "photo"
+    stage_canvas = plan.stage != "none" and plan.kind != "photo"
+    # Progress bands, in the order the steps run.
+    names = [n for n, on in (("stage_photo", stage_photo), ("fill", plan.kind != "equirect"),
+                             ("seam", plan.needs_seam_pass), ("stage_canvas", stage_canvas),
+                             ("upscale", True)) if on]
+    edges = [0.05 + 0.9 * i / len(names) for i in range(len(names) + 1)]
+    band = dict(zip(names, zip(edges, edges[1:])))
+    missing = 0.0
+    try:
+        real = source
+        if stage_photo:
+            real = _lookaround_stage(job, source, options, line_key, band=band["stage_photo"], used=used)
+        job.update(phase="Placing the photo on the 360° canvas…")
+        if plan.kind == "equirect" and not stage_canvas:
+            # Already a full 360 and nothing to paint: keep every pixel and go
+            # straight to the output size.
+            canvas, known = real.convert("RGB"), None
+        else:
+            canvas, known = lookaround.project(real, plan.kind, plan.work_size,
+                                               fov=plan.fov, coverage=plan.coverage)
+            missing = lookaround.unknown_fraction(known)
+        if missing > config.IMAGE_STUDIO_LOOKAROUND_MIN_UNKNOWN:
+            canvas = _lookaround_fill(job, canvas, lookaround.fill_mask(known), plan,
+                                      label="Painting the unseen walls", band=band["fill"], used=used)
+        if plan.needs_seam_pass:
+            rolled = _lookaround_fill(job, lookaround.roll_half(canvas),
+                                      lookaround.seam_mask(plan.work_size), plan,
+                                      label="Joining the seam", band=band["seam"], used=used)
+            canvas = lookaround.roll_half(rolled)
+        if stage_canvas:
+            canvas = _lookaround_stage(job, canvas, options, line_key, band=band["stage_canvas"], used=used)
+        canvas = _lookaround_upscale(job, canvas, plan.output_size, band=band["upscale"], used=used)
+        pasted = plan.kind != "equirect" and not stage_canvas
+        if pasted:
+            job.update(progress=0.97, phase="Putting the real pixels back…")
+            full, full_known = lookaround.project(real, plan.kind, plan.output_size,
+                                                  fov=plan.fov, coverage=plan.coverage)
+            canvas = lookaround.paste_back(canvas, full, full_known)
+    except (comfy_driver.ComfyError, structure.StructureError, staging.StagingError,
+            lookaround.LookAroundError) as exc:
+        log.warning("look-around job %s failed: %s", job.id, exc)
+        job.fail(str(exc))
+        return
+
+    data = _image_bytes(canvas, "JPEG", quality=config.IMAGE_STUDIO_LOOKAROUND_JPEG_QUALITY)
+    result = jobs.ImageResult(
+        index=0, filename=f"room_360_{job.id}.jpg", mime="image/jpeg",
+        data_url=vlm.image_bytes_to_data_url(data, "image/jpeg"),
+    )
+    job.update_meta(
+        invented_fraction=round(missing, 3), models_used=used, seam_pass=plan.needs_seam_pass,
+        pasted_back=pasted, output_size=list(canvas.size),
+        est_vram_gb=model_manager.get_manager().estimated_vram_gb(),
+    )
+    job.complete([result], phase=f"Done — 360° view {canvas.width}×{canvas.height}")
+    log.info("look-around job %s: %s, %.0f%% invented, models %s", job.id, plan.kind,
+             100 * missing, used or "none")
+
+
+@router.post("/lookaround", response_model=JobResponse)
+def lookaround_room(payload: LookAroundRequest) -> JobResponse:
+    """Build one room's 360 view for the look-around tour (see the section
+    comment above). Returns the shared image-job shape; the result is a 2:1
+    equirectangular JPEG the page's viewer wraps onto a sphere."""
+    data, _mime, _size = _decode_uploaded_image(payload.image)
+    with Image.open(io.BytesIO(data)) as opened:
+        exif_lens = lookaround.exif_lens_mm(opened)
+    source = enhance.load_upright(io.BytesIO(data)).convert("RGB")
+
+    options: Optional[staging.StagingOptions] = None
+    try:
+        line_key = structure.resolve_line_preprocessor(payload.line_preprocessor)
+        if payload.stage != "none" or payload.from_staged:
+            options = staging.plan(
+                mode=payload.stage if payload.stage != "none" else "restyle",
+                style=payload.style, room=payload.room, palette=payload.palette, seed=payload.seed,
+            )
+        plan = lookaround.build_plan(
+            size=source.size, kind=payload.kind, lens_mm=payload.lens_mm, exif_lens=exif_lens,
+            coverage=payload.coverage, stage=payload.stage, description=payload.description,
+            staged_prompt=options.prompt if options else None, seed=payload.seed,
+        )
+    except (lookaround.LookAroundError, staging.StagingError, structure.StructureError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    policy = idle_policy.get_policy()
+    policy.register_feature(PRODUCT_ID, STAGING_LOOKAROUND_FEATURE, idle_policy.STYLE_SERVICE)
+    policy.touch(PRODUCT_ID, feature=STAGING_LOOKAROUND_FEATURE)
+    meta: Dict[str, Any] = {"sub_mode": "lookaround", "input_size": list(source.size)}
+    meta.update(plan.to_meta())
+    job = jobs.new_job("staging_lookaround", product_id=PRODUCT_ID, meta=meta)
+    job.mark_running(phase="Preparing the 360° canvas…")
+    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
+    jobs.run_in_thread(job, lambda: _run_lookaround_job(
+        job, source=source, plan=plan, options=options, line_key=line_key,
+    ))
+    log.info("staging look-around: started job %s (%s, stage=%s)", job.id, plan.kind, plan.stage)
     return _to_response(job)

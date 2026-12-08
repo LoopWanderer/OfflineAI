@@ -47,11 +47,11 @@ real hardware:
 | 4 | Video Studio (Wan2.2 TI2V-5B) | not started |
 | 5 | Atelier, Image-to-3D, remaining engines | not started |
 
-**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-08): 279 rows, of which
-17 pass on Linux, 6 partly pass, 228 are pending and 28 are retired (their features were removed or
+**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-08): 282 rows, of which
+17 pass on Linux, 6 partly pass, 231 are pending and 28 are retired (their features were removed or
 changed, §6a). By phase (pass / partial / pending / retired):
 0 → 8/0/31/0 · 1 → 0/0/29/2 · 2 → 9/6/43/0 · 3 → 0/0/37/0 · 4 → 0/0/8/5 · 5 → 0/0/32/0 ·
-6 → 0/0/22/18 · 7 → 0/0/22/3 · scope update (DV-276…) → 0/0/4/0. No row has been run on Windows
+6 → 0/0/22/18 · 7 → 0/0/22/3 · scope update (DV-276…) → 0/0/7/0. No row has been run on Windows
 yet, so every live row still owes its Windows (✅) pass.
 
 ## 3. Engine (component) status
@@ -186,8 +186,11 @@ logical steps; each commit carries its docs. Tick each item as it lands.
   optional face restore, optional Flux "AI detail" pass). Done in mock mode (commit "Image Studio:
   Enhance mode"); the CPU steps run for real, the model steps reuse the Generate/Edit recipes.
   Details in `backend/products/image_studio/README.md`, real-engine check DV-279.
-- [ ] Virtual Staging: a Street-View-style 360° look-around of the staged house: from a phone
+- [x] Virtual Staging: a Street-View-style 360° look-around of the staged house: from a phone
   panorama or one normal photo (the AI fills the unseen walls), rooms linked by arrows into a tour.
+  Done in mock mode (commit "Virtual Staging: look-around tour"); the tour can be exported as one
+  offline HTML file. Details in `backend/products/image_studio/virtual_staging/README.md`, real
+  checks DV-280…DV-282.
 - [ ] Video Studio: an "enhance" option on Upscale (per-frame denoise, sharpen, colour; optional face
   restore).
 - [ ] Atelier: Brand Designer (logo and brand kit for a product) and Clothes Designer (upload a

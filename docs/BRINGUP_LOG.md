@@ -373,3 +373,31 @@ Owner request. Mock mode only.
   requests, a readable failure, the page). `test_image_studio.py` lists the new mode.
 - **Ledger:** DV-279 (Enhance on real engines). Tally refreshed in `PROJECT_STATUS.md` §2 (279 rows).
 - **Full suite after part 2 (Text Hub):** 1,623 passed, 0 failed, in 11 min.
+
+## 2026-12-08 — Scope update, part 4: Virtual Staging look-around tour
+
+Owner request ("like Google Maps' Street View: 2D images the user feels as 3D"; the owner chose
+"panorama or one photo" and "link rooms"). Mock mode only.
+
+- **One 360 image per room:** `POST /api/image_studio/staging/lookaround` and
+  `virtual_staging/lookaround.py`. A photo is projected at its lens (request, else EXIF, else 26 mm)
+  and FLUX.1-Fill fp8 paints the rest on a 1536×768 canvas; a phone panorama is mapped as a
+  cylinder (coverage given or guessed from the aspect) and Fill adds ceiling, floor and any missing
+  angle; a 2:1 image is used as it is. A seam pass repaints where the ends meet. Optional staging
+  (photo: before expanding; panorama: the whole 360 after). Real-ESRGAN to 4096×2048, then the real
+  pixels are re-projected and pasted back. Each model loads alone.
+- **Tour and viewer:** new `frontend/js/lookaround_viewer.js` (three.js r128 sphere, drag/zoom/keys,
+  arrows, fade, flat fallback without WebGL). The tour editor under the staging pane: rooms, names,
+  start room and direction, "Add arrow where I'm looking" (+ the way back), download a room's 360,
+  **Export tour** as one offline HTML file (three.js and the viewer inlined). The multiview note
+  now points to the tour.
+- **Tests:** new `tests/test_lookaround.py` (17: kind detection, coverage guess, lens → FOV, EXIF,
+  photo projection unmirrored and in front, panorama wrap, masks/roll/paste-back, plan validation,
+  four job chains with the model order, bad requests, a readable failure, the page).
+- **Browser checks:** headless Chrome over CDP with SwiftShader WebGL against a local server on
+  `127.0.0.1`: two rooms built, arrows placed, drag, walking through an arrow, no console errors;
+  an exported tour opened from `file://` made no network requests, showed the room menu, walked
+  between rooms, and escaped a room named `Bed </script> room`. Two layout bugs found and fixed on
+  the way (the viewer stretched by the grid row; the exported page's container collapsed).
+- **Ledger:** DV-280 (one photo → 360 quality), DV-281 (phone panorama; staging a whole 360), DV-282
+  (viewer and export on real devices). Tally 282 rows.

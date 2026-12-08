@@ -11,6 +11,7 @@
  *   POST /api/image_studio/upscale                -> a JOB
  *   POST /api/image_studio/facerestore             -> a JOB
  *   POST /api/image_studio/enhance                -> a JOB (CPU fix + optional detail/restore + upscale)
+ *   POST /api/image_studio/staging/lookaround     -> a JOB (one room's 360 view for the look-around tour)
  *   POST /api/image_studio/sketch                 -> a JOB (Q5_K_S + ControlNet)
  *   POST /api/image_studio/style                  -> a JOB (Q5_K_S + ControlNet [+IP-Adapter, sequential])
  *   POST /api/image_studio/tryon                  -> a JOB
@@ -171,6 +172,10 @@
     /** POST /api/image_studio/staging/upscale -> a JOB (Task 3.5, base-independent). */
     stagingUpscale(payload) {
       return postJSON("/api/image_studio/staging/upscale", payload);
+    },
+    /** POST /api/image_studio/staging/lookaround -> a JOB (one room's 360 view). */
+    lookaround(payload) {
+      return postJSON("/api/image_studio/staging/lookaround", payload);
     },
     /** POST /api/image_studio/image_3d/reconstruct -> a JOB carrying a mesh (Task 4.1). */
     reconstruct3d(payload) {
@@ -2967,6 +2972,312 @@
   // -------------------------------------------------------------------------
 
   // -------------------------------------------------------------------------
+  // Virtual Staging look-around tour (2026-12-08): build a 360 view per room
+  // (server job), keep the rooms + arrows in this page, view them with
+  // lookaround_viewer.js, and export the tour as one offline HTML file.
+  // -------------------------------------------------------------------------
+
+  const tour = { title: "Look-around tour", start: null, rooms: [] };
+  let tourViewer = null;
+  let tourRoomCounter = 0;
+  let tourStagedImage = null; // the staged result put in the slot by "Use the current staged result"
+
+  function tourRoom(id) {
+    return tour.rooms.find((r) => r.id === id) || null;
+  }
+
+  function ensureTourViewer() {
+    if (tourViewer) {
+      return tourViewer;
+    }
+    const lookAround = global.OfflineAI && global.OfflineAI.LookAround;
+    const host = document.getElementById("tour-viewer");
+    if (!lookAround || !host) {
+      return null;
+    }
+    tourViewer = lookAround.createViewer(host, { onRoomChange: () => renderTourRooms() });
+    return tourViewer;
+  }
+
+  function renderTourRooms() {
+    const list = document.getElementById("tour-rooms");
+    const tools = document.getElementById("tour-tools");
+    const target = document.getElementById("tour-link-target");
+    const empty = document.getElementById("tour-empty");
+    const note = document.getElementById("tour-room-note");
+    if (!list) {
+      return;
+    }
+    const currentId = tourViewer ? tourViewer.currentRoomId() : null;
+    list.innerHTML = "";
+    tour.rooms.forEach((r) => {
+      const card = document.createElement("div");
+      card.className = "studio-tour-room" + (r.id === currentId ? " is-current" : "");
+      const img = document.createElement("img");
+      img.src = r.image;
+      img.alt = r.name;
+      img.title = "Look around " + r.name;
+      img.addEventListener("click", () => ensureTourViewer() && tourViewer.showRoom(r.id));
+      const name = document.createElement("input");
+      name.className = "studio-tour-room-name";
+      name.value = r.name;
+      name.maxLength = 40;
+      name.setAttribute("aria-label", "Room name");
+      name.addEventListener("change", () => {
+        r.name = name.value.trim() || r.name;
+        name.value = r.name;
+        tourViewer && tourViewer.setTour(tour);
+        renderTourRooms();
+      });
+      const meta = document.createElement("p");
+      meta.className = "studio-tour-room-meta";
+      const arrows = (r.links || []).length;
+      meta.textContent = `${arrows} arrow${arrows === 1 ? "" : "s"}` + (tour.start === r.id ? " · tour starts here" : "");
+      const actions = document.createElement("div");
+      actions.className = "studio-tour-room-actions";
+      const first = document.createElement("button");
+      first.type = "button";
+      first.className = "studio-thumb-btn";
+      first.textContent = "Start tour here";
+      first.disabled = tour.start === r.id;
+      first.addEventListener("click", () => {
+        tour.start = r.id;
+        renderTourRooms();
+      });
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "studio-thumb-btn";
+      remove.textContent = "Remove";
+      remove.addEventListener("click", () => {
+        tour.rooms = tour.rooms.filter((x) => x.id !== r.id);
+        tour.rooms.forEach((x) => {
+          x.links = (x.links || []).filter((l) => l.to !== r.id);
+        });
+        if (tour.start === r.id) {
+          tour.start = tour.rooms.length ? tour.rooms[0].id : null;
+        }
+        if (tourViewer) {
+          tourViewer.setTour(tour);
+          if (!tourViewer.currentRoomId() && tour.rooms.length) {
+            tourViewer.showRoom(tour.rooms[0].id);
+          }
+        }
+        renderTourRooms();
+      });
+      actions.appendChild(first);
+      actions.appendChild(remove);
+      card.appendChild(img);
+      card.appendChild(name);
+      card.appendChild(meta);
+      card.appendChild(actions);
+      list.appendChild(card);
+    });
+
+    const others = tour.rooms.filter((r) => r.id !== currentId);
+    tools.hidden = !currentId || others.length === 0;
+    const keep = target.value;
+    target.innerHTML = "";
+    others.forEach((r) => {
+      const option = document.createElement("option");
+      option.value = r.id;
+      option.textContent = r.name;
+      target.appendChild(option);
+    });
+    if (others.some((r) => r.id === keep)) {
+      target.value = keep;
+    }
+    empty.hidden = tour.rooms.length > 0;
+    document.getElementById("tour-download").disabled = !currentId;
+    document.getElementById("tour-export").disabled = tour.rooms.length === 0;
+    const current = tourRoom(currentId);
+    if (note) {
+      note.hidden = !(current && current.note);
+      note.textContent = current && current.note ? current.note : "";
+    }
+  }
+
+  function wireTour() {
+    const form = document.getElementById("tour-form");
+    if (!form) {
+      return;
+    }
+    const submit = document.getElementById("tour-submit");
+    const errorEl = document.getElementById("tour-error");
+    const useStaged = document.getElementById("tour-use-staged");
+
+    // "Use the current staged result" is live whenever the staging pane has one.
+    global.setInterval(() => {
+      useStaged.disabled = !lastStagedResult;
+    }, 800);
+    useStaged.addEventListener("click", () => {
+      if (!lastStagedResult) {
+        return;
+      }
+      tourStagedImage = lastStagedResult.image;
+      useAsInput("tour-image", tourStagedImage);
+      const kind = document.getElementById("tour-kind");
+      kind.value = "photo";
+      const stage = document.getElementById("tour-stage");
+      stage.value = "none"; // already staged
+    });
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errorEl.hidden = true;
+      const image = slotImages("tour-image")[0];
+      if (!image) {
+        errorEl.textContent = "Upload a room photo or panorama first (or use the current staged result).";
+        errorEl.hidden = false;
+        return;
+      }
+      if (tour.rooms.length >= 24) {
+        errorEl.textContent = "A tour holds at most 24 rooms.";
+        errorEl.hidden = false;
+        return;
+      }
+      const lens = document.getElementById("tour-lens").value;
+      const coverage = document.getElementById("tour-coverage").value;
+      const payload = {
+        image: image,
+        kind: document.getElementById("tour-kind").value,
+        lens_mm: lens ? Number(lens) : null,
+        coverage: coverage ? Number(coverage) : null,
+        stage: document.getElementById("tour-stage").value,
+        style: (document.getElementById("staging-style") || {}).value || null,
+        room: (document.getElementById("staging-room") || {}).value || null,
+        palette: (document.getElementById("staging-palette") || {}).value || null,
+        description: document.getElementById("tour-description").value.trim(),
+        from_staged: !!tourStagedImage && image === tourStagedImage,
+      };
+      const nameInput = document.getElementById("tour-room-name");
+      const name = nameInput.value.trim() || `Room ${tourRoomCounter + 1}`;
+      submit.disabled = true;
+      showJobError("tour", null);
+      try {
+        const job = await imageStudioApi.lookaround(payload);
+        pollJob(
+          "tour",
+          job.id,
+          { progressId: "tour-progress", phaseId: "tour-phase", fillId: "tour-progress-fill" },
+          (finished) => {
+            submit.disabled = false;
+            const result = (finished.images || [])[0];
+            if (!result) {
+              showJobError("tour", "The job finished without an image.");
+              return;
+            }
+            tourRoomCounter += 1;
+            const meta = finished.meta || {};
+            const room = {
+              id: `room-${tourRoomCounter}`,
+              name: name,
+              image: result.data_url,
+              startYaw: 0,
+              links: [],
+              note: (meta.notes || []).length ? "Note: " + meta.notes.join("; ") + "." : "",
+            };
+            tour.rooms.push(room);
+            if (!tour.start) {
+              tour.start = room.id;
+            }
+            // Ready for the next room: empty the photo slot and the name.
+            nameInput.value = "";
+            uploadSlots["tour-image"] = [];
+            if (slotRenderers["tour-image"]) {
+              slotRenderers["tour-image"]();
+            }
+            tourStagedImage = null;
+            const viewer = ensureTourViewer();
+            if (viewer) {
+              viewer.setTour(tour);
+              viewer.showRoom(room.id);
+            }
+            renderTourRooms();
+          },
+          (message) => {
+            showJobError("tour", message);
+            submit.disabled = false;
+          }
+        );
+      } catch (err) {
+        errorEl.textContent = err.message;
+        errorEl.hidden = false;
+        submit.disabled = false;
+      }
+    });
+
+    document.getElementById("tour-add-link").addEventListener("click", () => {
+      const viewer = ensureTourViewer();
+      const from = viewer && tourRoom(viewer.currentRoomId());
+      const to = tourRoom(document.getElementById("tour-link-target").value);
+      if (!from || !to) {
+        return;
+      }
+      const view = viewer.getView();
+      from.links = (from.links || []).filter((l) => l.to !== to.id);
+      from.links.push({ to: to.id, yaw: view.yaw, pitch: -20 });
+      if (document.getElementById("tour-link-both").checked) {
+        // The way back goes behind you when you arrive in the other room.
+        const back = global.OfflineAI.LookAround.wrapYaw((to.startYaw || 0) + 180);
+        to.links = (to.links || []).filter((l) => l.to !== from.id);
+        to.links.push({ to: from.id, yaw: back, pitch: -20 });
+      }
+      viewer.setTour(tour);
+      renderTourRooms();
+    });
+    document.getElementById("tour-clear-links").addEventListener("click", () => {
+      const current = tourViewer && tourRoom(tourViewer.currentRoomId());
+      if (current) {
+        current.links = [];
+        tourViewer.setTour(tour);
+        renderTourRooms();
+      }
+    });
+    document.getElementById("tour-set-start").addEventListener("click", () => {
+      const current = tourViewer && tourRoom(tourViewer.currentRoomId());
+      if (current) {
+        current.startYaw = tourViewer.getView().yaw;
+        renderTourRooms();
+      }
+    });
+    document.getElementById("tour-download").addEventListener("click", () => {
+      const current = tourViewer && tourRoom(tourViewer.currentRoomId());
+      if (!current) {
+        return;
+      }
+      const link = document.createElement("a");
+      link.href = current.image;
+      link.download = `${current.name.replace(/[^\w-]+/g, "_") || "room"}_360.jpg`;
+      link.click();
+    });
+    document.getElementById("tour-export").addEventListener("click", async () => {
+      const exportBtn = document.getElementById("tour-export");
+      exportBtn.disabled = true;
+      try {
+        const [threeSource, viewerSource] = await Promise.all([
+          fetch("/js/vendor/three/three.min.js").then((r) => r.text()),
+          fetch("/js/lookaround_viewer.js").then((r) => r.text()),
+        ]);
+        const html = global.OfflineAI.LookAround.buildExportHtml(tour, threeSource, viewerSource);
+        const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "look-around-tour.html";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        global.setTimeout(() => URL.revokeObjectURL(url), 10000);
+      } catch (err) {
+        errorEl.textContent = "Export failed: " + err.message;
+        errorEl.hidden = false;
+      } finally {
+        exportBtn.disabled = tour.rooms.length === 0;
+      }
+    });
+    renderTourRooms();
+  }
+
+  // -------------------------------------------------------------------------
   // Enhance -- one-click photo enhancer: CPU exposure/colour, denoise and
   // sharpen, then optional AI detail / face restore and an upscale (2026-12-08).
   // -------------------------------------------------------------------------
@@ -3068,6 +3379,7 @@
     wireStaging();
     wireImage3d();
     wireEnhance();
+    wireTour();
   }
 
   if (document.readyState === "loading") {
