@@ -1,21 +1,24 @@
 # Video Studio (Phase 7)
 
-Short text-, image-, and video-to-video on **Wan2.2 TI2V-5B GGUF Q8** through the
-shared Phase-2 ComfyUI driver — the heaviest, most VRAM-constrained product, so it
-runs **alone** on the 16GB card. **Face Swap** (Task 7.2) and **Upscale** (Task 7.3)
-are both base-independent and run with **no** diffusion base loaded. **Style** (Task
-7.4) is a thin **preset layer over the V2V recipe** — the same exclusive Wan base, no
-new model.
+Video **Face Swap**, **Upscale** and **Style** on short clips, through the shared
+Phase-2 ComfyUI driver. **Face Swap** (Task 7.2) and **Upscale** (Task 7.3) are
+base-independent and run with **no** diffusion base loaded. **Style** (Task 7.4) is a
+thin **preset layer over the Wan2.2 TI2V-5B GGUF Q8 V2V recipe** — the heaviest,
+most VRAM-constrained engine, so it runs **alone** on the 16GB card.
+
+The user-facing **Generate** mode (text/image/video-to-video, `POST /generate`) was
+removed on 2026-12-08 (owner decision). Its Wan render core (below) stays, because
+Style runs on it and the Phase-3 staging sweep uses its image-to-video recipe.
 
 Reference: `01_PROJECT_DESIGN.md` §6, `dev_phases/PHASE_7_VIDEO_STUDIO.md`.
 
-## Task 7.1 — generation (T2V / I2V / V2V)
+## Task 7.1 — the Wan render core
 
 ```
 service.py    FastAPI router + the pollable render job (exclusive Wan acquire)
 jobs.py       VideoJob — step progress + a self-correcting ETA
 render.py     the engine touchpoint: real Wan recipe vs a Pillow mock clip
-recipes.py    the three recipes + param builders, importable by the sweep/Storyforge
+recipes.py    the recipes + param builders, importable by the staging sweep
 workflows/    wan_{t2v,i2v,v2v}.json (+ README: node choices + 16GB offload)
 ```
 
@@ -24,17 +27,17 @@ workflows/    wan_{t2v,i2v,v2v}.json (+ README: node choices + 16GB offload)
 | Method | Path | Purpose |
 |--------|------|---------|
 | `GET`  | `/api/video_studio/caps` | hard caps + the honest expectation copy + capability |
-| `GET`  | `/api/video_studio/capability` | is generation offered? (button gate) |
-| `POST` | `/api/video_studio/generate` | prompt / image / clip → a pollable job |
-| `GET`  | `/api/video_studio/job/{id}` | poll step progress + ETA + the clip |
+| `GET`  | `/api/video_studio/capability` | is the Wan engine offered? (button gate) |
+| `GET`  | `/api/video_studio/job/{id}` | poll a Wan job's step progress + ETA + the clip |
 | `GET`  | `/api/video_studio/result/{id}/{name}` | download the clip (mp4 / animated webp) |
 
-### The four things Task 7.1 asks for
+### What the core provides
 
-1. **Three GGUF-Q8 recipes** — `workflows/wan_{t2v,i2v,v2v}.json`, driven via
-   `recipes.py`. `wan_i2v` is the canonical Wan image-to-video, importable by the
-   Phase-3 staging sweep + the Storyforge clip button. Node choices + the encoder/
-   VAE offload strategy: `workflows/README.md`.
+1. **GGUF-Q8 recipes** — `workflows/wan_{t2v,i2v,v2v}.json`, driven via
+   `recipes.py`. Style uses `wan_v2v`; `wan_i2v` is the canonical Wan
+   image-to-video, importable by the Phase-3 staging sweep. `wan_t2v` has no
+   caller since Generate was removed. Node choices + the encoder/VAE offload
+   strategy: `workflows/README.md`.
 2. **Hard caps from config** — max duration (~5s), max long edge (≤720p), fps (24),
    clamped on **every** request (`config.video_studio_*` helpers); the UI shows the
    caps + the line *"Short, lower-resolution clips — a render takes several minutes
@@ -53,22 +56,16 @@ Wan2.2 TI2V-5B Q8 ≈ **13GB** (the `MODEL_TABLE["video"]` row) — the est peak
 meter + job meta report. The umt5-xxl encoder is a GGUF kept in **system RAM** and
 the Wan VAE is small, so only the diffusion transformer sits in VRAM. Margin under
 16GB ≈ **3GB** (recorded per job in `meta.vram_margin_gb`). Phase 8 reconciles the
-measured peak by editing that one row; the real numbers are DV-251…258.
+measured peak by editing that one row (DV-253…DV-257 in
+`docs/DEFERRED_VERIFICATION.md`).
 
 ### Sandbox behaviour (`01_SANDBOX_WORKFLOW.md`)
 
 Everything but the Wan render runs **for real** here: the Model Manager +
 exclusivity, the caps clamping, the job/ETA pipeline, the clip player + download,
 the recipe validation. `render.py`'s mock produces a genuinely-viewable clip with
-pure Pillow (i2v = Ken-Burns of the actual image; t2v = a moving prompt-derived
-card; v2v = the uploaded clip's own frames restyled, motion preserved) so the whole
-flow is demonstrable without a GPU. `scripts/demo_video_studio.py` renders one clip
-per sub-mode at the capped settings with peak-VRAM logging.
-
-Deferred to Phase 8 (real GPU / Wan weights): DV-251…258 in
-`docs/DEFERRED_VERIFICATION.md` — real T2V/I2V/V2V clip quality, peak-VRAM ≤16GB
-per mode with the margin recorded, exclusivity verified in real logs, the
-blind-authored Wan node names, and the ffmpeg frame→mp4 assembly.
+pure Pillow (v2v = the uploaded clip's own frames restyled, motion preserved) so
+the flow is demonstrable without a GPU.
 
 ## Task 7.2 — video face swap (per-frame ReActor, base-independent)
 
@@ -211,6 +208,29 @@ Deferred to Phase 8 (real GPU / Real-ESRGAN weights / ffmpeg): DV-264…269 in
 ffmpeg extract→upscale→reassemble round trip, audio preserved in the real mux,
 base-independence in real VRAM/logs, per-frame submission throughput/caching on
 the real ComfyUI build, and the blind-authored per-frame recipe submission.
+
+### Enhance option (added 2026-12-08)
+
+The Upscale pane has an **"Enhance too"** checkbox. When ticked, every frame is
+cleaned up before it is upscaled (`UpscaleRequest.enhance`, an
+`EnhanceSettings`):
+
+| Setting | Default | What it does |
+|---|---|---|
+| `auto_fix` | on | Exposure, white balance and contrast. **One** correction is measured over up to `VIDEO_STUDIO_ENHANCE_MEASURE_FRAMES` (12) sample frames and applied to every frame, so the brightness and colour cannot flicker. A flat or foggy frame is left mostly alone. |
+| `denoise` | `light` | `off` / `light` / `strong`. OpenCV's multi-frame non-local means: each frame is cleaned using its neighbours (`VIDEO_STUDIO_ENHANCE_TEMPORAL_WINDOW` = 3, mirrored at the clip's ends), so the noise does not crawl. Clips shorter than the window fall back to per-frame denoise. |
+| `sharpen` | 0.3 | Unsharp mask, 0–1. |
+| `face_restore` | off | GFPGAN on every frame (Image Studio's `facerestore.json`, key `image_facerestore`, loaded beside Real-ESRGAN; still no Wan or Flux base). Can flicker on small or turning faces. |
+
+The CPU steps are Image Studio's Enhance code (`image_studio/enhance.py`:
+`measure_fix`, `apply_fix`, `enhance_frames`). With every setting off the
+request is treated as a plain upscale. The job meta records `enhance` (the
+settings), `enhance_applied` (the steps in order, shown under the result) and
+`enhance_stats` (the measured correction).
+
+In the sandbox the CPU steps run for real on the mock path; the face restore is
+listed as "skipped in the sandbox preview". Tests: `tests/test_video_upscale.py`
+§8. Real-footage check: DV-283.
 
 ## Task 7.4 — style transfer (preset restyle over V2V)
 

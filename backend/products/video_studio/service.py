@@ -1,22 +1,27 @@
-"""service.py -- Video Studio generation API (Task 7.1: Wan2.2 T2V / I2V / V2V).
+"""service.py -- Video Studio's shared Wan2.2 render path + Style (Tasks 7.1/7.4).
 
 `01_PROJECT_DESIGN.md` §6 (Video Studio -- "heaviest workload, most constrained
-on 16GB"), `02_DEVELOPMENT_PLAN.md` Phase 7. The core generation product on
-Wan2.2 TI2V-5B GGUF Q8 through the shared Phase-2 ComfyUI driver:
+on 16GB"), `02_DEVELOPMENT_PLAN.md` Phase 7. Wan2.2 TI2V-5B GGUF Q8 through the
+shared Phase-2 ComfyUI driver.
 
-  POST /api/video_studio/generate          prompt/image/clip -> a pollable job
+The user-facing Generate mode (POST /generate: text/image/video-to-video) was
+removed on 2026-12-08 (owner decision). Its render path (`_run_generate_job`,
+the exclusive Wan acquire, the caps, the job/ETA pipeline, the download route)
+stays, because Style (POST /style, below) is a thin preset layer over the V2V
+recipe:
+
+  POST /api/video_studio/style             clip + preset + strength -> a job
   GET  /api/video_studio/job/{id}          poll step progress + ETA + the clip
   GET  /api/video_studio/caps              hard caps + the expectation copy
   GET  /api/video_studio/capability        is generation available? (button gate)
   GET  /api/video_studio/result/{id}/{f}   download the rendered clip (mp4/webp)
 
-Four things this task asks for, all here:
+What Task 7.1 built, still used by Style:
 
  1. **Three GGUF-Q8 recipes** -- `workflows/wan_{t2v,i2v,v2v}.json`, driven via
-    `recipes.py` (which is importable by the Phase-3 staging sweep + the
-    Storyforge clip button -- the wan_i2v recipe is the canonical Wan
-    image-to-video). Node choices + the 16GB offload strategy: `workflows/
-    README.md`.
+    `recipes.py` (Style uses wan_v2v; wan_i2v is the canonical Wan
+    image-to-video the Phase-3 staging sweep mirrors). Node choices + the 16GB
+    offload strategy: `workflows/README.md`.
  2. **HARD caps from config** -- max duration (~5s), max long edge (<=720p), fps
     (24), clamped on every request; the UI shows them plus the expectation line
     "Short, lower-resolution clips -- a render takes several minutes on this
@@ -44,14 +49,14 @@ import binascii
 import logging
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from backend import comfy_driver, config, idle_policy, model_manager, session, vlm
-from backend.products.video_studio import jobs, recipes, render
+from backend.products.video_studio import jobs, render
 
 log = logging.getLogger("offline_ai.video_studio.service")
 
@@ -82,7 +87,7 @@ _CLIP_MIME_EXT = {
 
 
 # ===========================================================================
-# Capability gate (mirrors multiview.sweep_capability / storyforge video)
+# Capability gate (mirrors multiview.sweep_capability)
 # ===========================================================================
 
 
@@ -206,24 +211,6 @@ def _decode_clip(data_url: str, *, field: str = "clip") -> Tuple[bytes, str]:
 # ===========================================================================
 # Wire shapes + the job poll
 # ===========================================================================
-
-
-class GenerateRequest(BaseModel):
-    """`mode` picks the sub-flow: `t2v` (prompt only), `i2v` (image + prompt --
-    the `image` data URL), `v2v` (short input clip + prompt -- the `clip` data
-    URL, bounded `denoise`). `seconds`/`edge`/`steps`/`seed` are clamped to the
-    hard caps server-side; a client cannot exceed them."""
-
-    mode: Literal["t2v", "i2v", "v2v"] = "t2v"
-    prompt: str = ""
-    negative_prompt: Optional[str] = None
-    image: Optional[str] = None  # i2v input (base64 data URL)
-    clip: Optional[str] = None   # v2v input (base64 data URL)
-    seconds: Optional[float] = None
-    edge: Optional[int] = None
-    steps: Optional[int] = None
-    seed: Optional[int] = None
-    denoise: Optional[float] = None  # v2v strength (bounded)
 
 
 class ClipOut(BaseModel):
@@ -504,83 +491,6 @@ def _run_generate_job(
         config.video_studio_est_peak_vram_gb(),
         16.0 - config.video_studio_est_peak_vram_gb(),
     )
-
-
-@router.post("/generate", response_model=JobResponse)
-def generate(payload: GenerateRequest) -> JobResponse:
-    """Generate a short clip on Wan2.2 TI2V-5B (T2V / I2V / V2V). Validates +
-    CLAMPS every parameter to the hard caps, gates on the capability check (409
-    if Wan isn't available), then starts a pollable job that acquires Wan
-    EXCLUSIVELY (unloading everything else first) and renders. Returns the job
-    immediately (a render takes several minutes)."""
-    mode = payload.mode
-    prompt = (payload.prompt or "").strip()
-    # T2V needs a prompt; V2V needs a prompt (the restyle direction); I2V can
-    # animate an image with the default motion prompt, so its prompt is optional.
-    if not prompt and mode != "i2v":
-        raise HTTPException(status_code=422, detail="prompt must not be empty")
-
-    cap = generation_capability()
-    if not cap.get("available"):
-        raise HTTPException(status_code=409, detail=str(cap.get("reason",
-                            "Video generation is unavailable in this environment.")))
-
-    # Decode + validate the per-mode input.
-    image_bytes = clip_bytes = None
-    clip_ext = ""
-    if mode == "i2v":
-        if not payload.image:
-            raise HTTPException(status_code=422, detail="i2v requires an input image")
-        image_bytes = _decode_image(payload.image, field="image")
-    elif mode == "v2v":
-        if not payload.clip:
-            raise HTTPException(status_code=422, detail="v2v requires an input clip")
-        clip_bytes, clip_ext = _decode_clip(payload.clip, field="clip")
-
-    # Clamp to the hard caps (server-side; a client cannot exceed them).
-    seconds = config.video_studio_seconds(payload.seconds)
-    edge = config.video_studio_working_edge(payload.edge)
-    steps = max(1, min(config.VIDEO_STUDIO_MAX_STEPS,
-                       payload.steps if payload.steps else config.VIDEO_STUDIO_STEPS))
-    seed = int(payload.seed) if payload.seed is not None else config.video_studio_default_seed()
-    denoise = config.video_studio_v2v_denoise(payload.denoise) if mode == "v2v" else 1.0
-    negative = (payload.negative_prompt or config.VIDEO_STUDIO_NEGATIVE_PROMPT).strip()
-    positive = prompt or _default_prompt(mode)
-
-    # Service policy: register + touch the idle window. The EXCLUSIVE acquire
-    # itself happens inside the worker (it can take real time on hardware).
-    policy = idle_policy.get_policy()
-    policy.register_feature(PRODUCT_ID, GENERATE_FEATURE, idle_policy.STYLE_SERVICE)
-    policy.touch(PRODUCT_ID, feature=GENERATE_FEATURE)
-
-    est = config.video_studio_est_peak_vram_gb()
-    job = jobs.new_job(mode, product_id=PRODUCT_ID, meta={
-        "mode": mode, "prompt": positive, "negative_prompt": negative,
-        "seconds": seconds, "edge": edge, "steps": steps, "seed": seed,
-        "denoise": denoise if mode == "v2v" else None, "fps": config.VIDEO_STUDIO_FPS,
-        "frames": config.video_studio_frame_count(seconds), "base": "Wan2.2 TI2V-5B (GGUF Q8)",
-        "capability": cap, "exclusive": config.VIDEO_STUDIO_EXCLUSIVE,
-        "est_peak_vram_gb": est, "vram_margin_gb": round(16.0 - est, 2),
-        "expectation": config.VIDEO_STUDIO_EXPECTATION,
-    })
-    job.mark_running(phase="Queued — a render takes several minutes on this hardware")
-    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
-    jobs.run_in_thread(job, lambda: _run_generate_job(
-        job, mode=mode, prompt=positive, negative=negative, seconds=seconds, edge=edge,
-        steps=steps, seed=seed, denoise=denoise, image_bytes=image_bytes,
-        clip_bytes=clip_bytes, clip_ext=clip_ext,
-    ))
-    log.info("video_studio: started '%s' job %s (~%.0fs @ %dfps, edge %d, steps %d)",
-             mode, job.id, seconds, config.VIDEO_STUDIO_FPS, edge, steps)
-    return _to_response(job)
-
-
-def _default_prompt(mode: str) -> str:
-    return {
-        "t2v": config.VIDEO_STUDIO_T2V_PROMPT,
-        "i2v": config.VIDEO_STUDIO_I2V_PROMPT,
-        "v2v": config.VIDEO_STUDIO_V2V_PROMPT,
-    }.get(mode, config.VIDEO_STUDIO_T2V_PROMPT)
 
 
 # ===========================================================================

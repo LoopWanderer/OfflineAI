@@ -10,6 +10,8 @@
  *   POST /api/image_studio/removebg               -> a JOB (removebg/replacebg)
  *   POST /api/image_studio/upscale                -> a JOB
  *   POST /api/image_studio/facerestore             -> a JOB
+ *   POST /api/image_studio/enhance                -> a JOB (CPU fix + optional detail/restore + upscale)
+ *   POST /api/image_studio/staging/lookaround     -> a JOB (one room's 360 view for the look-around tour)
  *   POST /api/image_studio/sketch                 -> a JOB (Q5_K_S + ControlNet)
  *   POST /api/image_studio/style                  -> a JOB (Q5_K_S + ControlNet [+IP-Adapter, sequential])
  *   POST /api/image_studio/tryon                  -> a JOB
@@ -86,6 +88,9 @@
     },
     facerestore(payload) {
       return postJSON("/api/image_studio/facerestore", payload);
+    },
+    enhance(payload) {
+      return postJSON("/api/image_studio/enhance", payload);
     },
     sketch(payload) {
       return postJSON("/api/image_studio/sketch", payload);
@@ -168,13 +173,13 @@
     stagingUpscale(payload) {
       return postJSON("/api/image_studio/staging/upscale", payload);
     },
+    /** POST /api/image_studio/staging/lookaround -> a JOB (one room's 360 view). */
+    lookaround(payload) {
+      return postJSON("/api/image_studio/staging/lookaround", payload);
+    },
     /** POST /api/image_studio/image_3d/reconstruct -> a JOB carrying a mesh (Task 4.1). */
     reconstruct3d(payload) {
       return postJSON("/api/image_studio/image_3d/reconstruct", payload);
-    },
-    /** POST /api/image_studio/rppg/estimate -> a JOB carrying BPM + waveform (Task 4.2). */
-    rppgEstimate(payload) {
-      return postJSON("/api/image_studio/rppg/estimate", payload);
     },
     getJob(jobId) {
       return requestJSON(`/api/image_studio/job/${encodeURIComponent(jobId)}`);
@@ -364,7 +369,7 @@
   function wireAllUploadSlots() {
     // Only wire dropzones that declare a `data-upload-slot` -- the generic slot
     // handler keys off `dataset.uploadSlot` and is image-only, so a mode with a
-    // bespoke dropzone (e.g. rPPG's video upload) manages its own input.
+    // bespoke dropzone manages its own input.
     document.querySelectorAll(".studio-dropzone[data-upload-slot]").forEach(wireUploadSlot);
   }
 
@@ -2963,282 +2968,234 @@
   }
 
   // -------------------------------------------------------------------------
-  // rPPG -- heart rate from a short face clip (Task 4.2). Record via the webcam
-  // (getUserMedia + MediaRecorder, dependency-free) OR upload a clip; POST it as
-  // a base64 data URL; the backend runs MediaPipe ROI + POS on the CPU and
-  // returns a BPM (or an honest "unreliable" result) + a server-rendered
-  // waveform PNG. Wellness/novelty, NOT medical -- the notices live in the HTML.
+  // Init
   // -------------------------------------------------------------------------
 
-  function wireRppg() {
-    const form = document.getElementById("view-rppg");
+  // -------------------------------------------------------------------------
+  // Virtual Staging look-around tour (2026-12-08): build a 360 view per room
+  // (server job), keep the rooms + arrows in this page, view them with
+  // lookaround_viewer.js, and export the tour as one offline HTML file.
+  // -------------------------------------------------------------------------
+
+  const tour = { title: "Look-around tour", start: null, rooms: [] };
+  let tourViewer = null;
+  let tourRoomCounter = 0;
+  let tourStagedImage = null; // the staged result put in the slot by "Use the current staged result"
+
+  function tourRoom(id) {
+    return tour.rooms.find((r) => r.id === id) || null;
+  }
+
+  function ensureTourViewer() {
+    if (tourViewer) {
+      return tourViewer;
+    }
+    const lookAround = global.OfflineAI && global.OfflineAI.LookAround;
+    const host = document.getElementById("tour-viewer");
+    if (!lookAround || !host) {
+      return null;
+    }
+    tourViewer = lookAround.createViewer(host, { onRoomChange: () => renderTourRooms() });
+    return tourViewer;
+  }
+
+  function renderTourRooms() {
+    const list = document.getElementById("tour-rooms");
+    const tools = document.getElementById("tour-tools");
+    const target = document.getElementById("tour-link-target");
+    const empty = document.getElementById("tour-empty");
+    const note = document.getElementById("tour-room-note");
+    if (!list) {
+      return;
+    }
+    const currentId = tourViewer ? tourViewer.currentRoomId() : null;
+    list.innerHTML = "";
+    tour.rooms.forEach((r) => {
+      const card = document.createElement("div");
+      card.className = "studio-tour-room" + (r.id === currentId ? " is-current" : "");
+      const img = document.createElement("img");
+      img.src = r.image;
+      img.alt = r.name;
+      img.title = "Look around " + r.name;
+      img.addEventListener("click", () => ensureTourViewer() && tourViewer.showRoom(r.id));
+      const name = document.createElement("input");
+      name.className = "studio-tour-room-name";
+      name.value = r.name;
+      name.maxLength = 40;
+      name.setAttribute("aria-label", "Room name");
+      name.addEventListener("change", () => {
+        r.name = name.value.trim() || r.name;
+        name.value = r.name;
+        tourViewer && tourViewer.setTour(tour);
+        renderTourRooms();
+      });
+      const meta = document.createElement("p");
+      meta.className = "studio-tour-room-meta";
+      const arrows = (r.links || []).length;
+      meta.textContent = `${arrows} arrow${arrows === 1 ? "" : "s"}` + (tour.start === r.id ? " · tour starts here" : "");
+      const actions = document.createElement("div");
+      actions.className = "studio-tour-room-actions";
+      const first = document.createElement("button");
+      first.type = "button";
+      first.className = "studio-thumb-btn";
+      first.textContent = "Start tour here";
+      first.disabled = tour.start === r.id;
+      first.addEventListener("click", () => {
+        tour.start = r.id;
+        renderTourRooms();
+      });
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "studio-thumb-btn";
+      remove.textContent = "Remove";
+      remove.addEventListener("click", () => {
+        tour.rooms = tour.rooms.filter((x) => x.id !== r.id);
+        tour.rooms.forEach((x) => {
+          x.links = (x.links || []).filter((l) => l.to !== r.id);
+        });
+        if (tour.start === r.id) {
+          tour.start = tour.rooms.length ? tour.rooms[0].id : null;
+        }
+        if (tourViewer) {
+          tourViewer.setTour(tour);
+          if (!tourViewer.currentRoomId() && tour.rooms.length) {
+            tourViewer.showRoom(tour.rooms[0].id);
+          }
+        }
+        renderTourRooms();
+      });
+      actions.appendChild(first);
+      actions.appendChild(remove);
+      card.appendChild(img);
+      card.appendChild(name);
+      card.appendChild(meta);
+      card.appendChild(actions);
+      list.appendChild(card);
+    });
+
+    const others = tour.rooms.filter((r) => r.id !== currentId);
+    tools.hidden = !currentId || others.length === 0;
+    const keep = target.value;
+    target.innerHTML = "";
+    others.forEach((r) => {
+      const option = document.createElement("option");
+      option.value = r.id;
+      option.textContent = r.name;
+      target.appendChild(option);
+    });
+    if (others.some((r) => r.id === keep)) {
+      target.value = keep;
+    }
+    empty.hidden = tour.rooms.length > 0;
+    document.getElementById("tour-download").disabled = !currentId;
+    document.getElementById("tour-export").disabled = tour.rooms.length === 0;
+    const current = tourRoom(currentId);
+    if (note) {
+      note.hidden = !(current && current.note);
+      note.textContent = current && current.note ? current.note : "";
+    }
+  }
+
+  function wireTour() {
+    const form = document.getElementById("tour-form");
     if (!form) {
       return;
     }
-    const tabRecord = document.getElementById("rppg-tab-record");
-    const tabUpload = document.getElementById("rppg-tab-upload");
-    const recordPanel = document.getElementById("rppg-record-panel");
-    const uploadPanel = document.getElementById("rppg-upload-panel");
-    const cameraBtn = document.getElementById("rppg-camera-btn");
-    const recordBtn = document.getElementById("rppg-record-btn");
-    const liveVideo = document.getElementById("rppg-video");
-    const countdown = document.getElementById("rppg-countdown");
-    const cameraError = document.getElementById("rppg-camera-error");
-    const dropzone = document.getElementById("rppg-dropzone");
-    const fileInput = document.getElementById("rppg-file");
-    const preview = document.getElementById("rppg-clip-preview");
-    const clipVideo = document.getElementById("rppg-clip-video");
-    const clipLabel = document.getElementById("rppg-clip-label");
-    const submit = document.getElementById("rppg-submit");
-    const errorEl = document.getElementById("rppg-error");
-    const resultBox = document.getElementById("rppg-result");
-    const bpmBox = document.getElementById("rppg-bpm-box");
-    const bpmValue = document.getElementById("rppg-bpm-value");
-    const unreliableEl = document.getElementById("rppg-unreliable");
-    const waveFig = document.getElementById("rppg-wave-fig");
-    const waveImg = document.getElementById("rppg-wave-img");
-    const qualityEl = document.getElementById("rppg-quality");
-    const resultNotice = document.getElementById("rppg-result-notice");
-    const emptyEl = document.getElementById("rppg-empty");
+    const submit = document.getElementById("tour-submit");
+    const errorEl = document.getElementById("tour-error");
+    const useStaged = document.getElementById("tour-use-staged");
 
-    // Recommended capture length (seconds) -- matches the backend's target.
-    const RECORD_SECONDS = 25;
-
-    let stream = null; // live MediaStream while the camera is on
-    let recorder = null; // active MediaRecorder
-    let pendingClip = null; // the staged clip data URL (recorded or uploaded)
-
-    function setSubmitEnabled() {
-      submit.disabled = !pendingClip;
-    }
-
-    function stopStream() {
-      if (recorder && recorder.state !== "inactive") {
-        try {
-          recorder.stop();
-        } catch (err) {
-          /* already stopped */
-        }
-      }
-      if (stream) {
-        stream.getTracks().forEach((track) => track.stop());
-        stream = null;
-      }
-      if (liveVideo) {
-        liveVideo.srcObject = null;
-      }
-    }
-
-    function showClip(dataUrl, label) {
-      pendingClip = dataUrl;
-      if (clipVideo) {
-        clipVideo.src = dataUrl;
-      }
-      if (clipLabel) {
-        clipLabel.textContent = label || "Clip ready.";
-      }
-      preview.hidden = false;
-      setSubmitEnabled();
-    }
-
-    // -- Tab switching: Record vs Upload -------------------------------------
-    function selectTab(which) {
-      const recording = which === "record";
-      tabRecord.classList.toggle("is-active", recording);
-      tabUpload.classList.toggle("is-active", !recording);
-      tabRecord.setAttribute("aria-pressed", String(recording));
-      tabUpload.setAttribute("aria-pressed", String(!recording));
-      recordPanel.hidden = !recording;
-      uploadPanel.hidden = recording;
-      if (!recording) {
-        stopStream();
-      }
-    }
-    tabRecord.addEventListener("click", () => selectTab("record"));
-    tabUpload.addEventListener("click", () => selectTab("upload"));
-
-    // -- Webcam capture (getUserMedia + MediaRecorder) -----------------------
-    cameraBtn.addEventListener("click", async () => {
-      cameraError.hidden = true;
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        cameraError.textContent = "This browser does not support webcam capture — use Upload instead.";
-        cameraError.hidden = false;
+    // "Use the current staged result" is live whenever the staging pane has one.
+    global.setInterval(() => {
+      useStaged.disabled = !lastStagedResult;
+    }, 800);
+    useStaged.addEventListener("click", () => {
+      if (!lastStagedResult) {
         return;
       }
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
-          audio: false,
-        });
-        liveVideo.srcObject = stream;
-        await liveVideo.play();
-        recordBtn.disabled = false;
-        cameraBtn.textContent = "Camera on";
-      } catch (err) {
-        cameraError.textContent = "Could not access the camera: " + (err.message || err.name);
-        cameraError.hidden = false;
-      }
+      tourStagedImage = lastStagedResult.image;
+      useAsInput("tour-image", tourStagedImage);
+      const kind = document.getElementById("tour-kind");
+      kind.value = "photo";
+      const stage = document.getElementById("tour-stage");
+      stage.value = "none"; // already staged
     });
 
-    recordBtn.addEventListener("click", () => {
-      if (!stream) {
-        return;
-      }
-      if (!window.MediaRecorder) {
-        cameraError.textContent = "This browser cannot record — use Upload instead.";
-        cameraError.hidden = false;
-        return;
-      }
-      const chunks = [];
-      // Prefer webm; fall back to the browser default if unsupported.
-      let options = {};
-      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported("video/webm")) {
-        options = { mimeType: "video/webm" };
-      }
-      try {
-        recorder = new MediaRecorder(stream, options);
-      } catch (err) {
-        recorder = new MediaRecorder(stream);
-      }
-      recorder.addEventListener("dataavailable", (event) => {
-        if (event.data && event.data.size > 0) {
-          chunks.push(event.data);
-        }
-      });
-      recorder.addEventListener("stop", () => {
-        const blob = new Blob(chunks, { type: recorder.mimeType || "video/webm" });
-        const reader = new FileReader();
-        reader.onload = () => showClip(reader.result, `Recorded ${RECORD_SECONDS}s clip ready.`);
-        reader.readAsDataURL(blob);
-        recordBtn.disabled = false;
-        recordBtn.textContent = `Record ${RECORD_SECONDS}s`;
-        countdown.hidden = true;
-      });
-
-      recorder.start();
-      recordBtn.disabled = true;
-      let remaining = RECORD_SECONDS;
-      countdown.hidden = false;
-      countdown.textContent = "● " + remaining + "s";
-      const timer = setInterval(() => {
-        remaining -= 1;
-        countdown.textContent = "● " + remaining + "s";
-        if (remaining <= 0) {
-          clearInterval(timer);
-          if (recorder && recorder.state !== "inactive") {
-            recorder.stop();
-          }
-        }
-      }, 1000);
-    });
-
-    // -- File upload path ----------------------------------------------------
-    if (dropzone && fileInput) {
-      dropzone.addEventListener("click", () => fileInput.click());
-      dropzone.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          fileInput.click();
-        }
-      });
-      fileInput.addEventListener("change", () => {
-        const file = fileInput.files && fileInput.files[0];
-        if (!file) {
-          return;
-        }
-        // Accept by MIME when the browser provides it; otherwise fall back to the
-        // file extension (some OSes report an empty type for video files).
-        const extMime = {
-          mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime",
-          avi: "video/x-msvideo", mkv: "video/x-matroska", ogv: "video/ogg",
-          m4v: "video/mp4", mpeg: "video/mpeg", mpg: "video/mpeg",
-        };
-        const ext = (file.name.split(".").pop() || "").toLowerCase();
-        const looksVideo = file.type.startsWith("video/") || extMime[ext];
-        if (!looksVideo) {
-          errorEl.textContent = "Please choose a video clip.";
-          errorEl.hidden = false;
-          return;
-        }
-        errorEl.hidden = true;
-        const reader = new FileReader();
-        reader.onload = () => {
-          let dataUrl = reader.result;
-          // Patch a missing/non-video MIME onto the data URL so the backend
-          // (which requires video/*) accepts an extension-only upload.
-          if (!/^data:video\//.test(dataUrl)) {
-            const mime = extMime[ext] || "video/mp4";
-            const comma = dataUrl.indexOf(",");
-            if (comma !== -1) {
-              dataUrl = "data:" + mime + ";base64," + dataUrl.slice(comma + 1);
-            }
-          }
-          showClip(dataUrl, `${file.name} ready.`);
-        };
-        reader.readAsDataURL(file);
-      });
-    }
-
-    // -- Submit --------------------------------------------------------------
-    function renderResult(job) {
-      const meta = job.meta || {};
-      const result = meta.result || {};
-      const reliable = !!result.reliable;
-      const poster = (job.images || [])[0] || null;
-
-      resultBox.hidden = false;
-      resultNotice.hidden = false;
-      emptyEl.hidden = true;
-
-      bpmBox.classList.toggle("is-unreliable", !reliable);
-      if (reliable && result.bpm != null) {
-        bpmValue.textContent = Math.round(result.bpm);
-        unreliableEl.hidden = true;
-      } else {
-        bpmValue.textContent = "—";
-        unreliableEl.textContent = result.reason || meta.reason ||
-          "Unreliable reading — retry with steady lighting and stillness.";
-        unreliableEl.hidden = false;
-      }
-
-      if (poster) {
-        waveImg.src = poster.data_url;
-        waveFig.hidden = false;
-      } else {
-        waveFig.hidden = true;
-      }
-
-      // A compact quality line (motion / lighting / SNR) for transparency.
-      const q = (result.quality && result.quality.summary) || {};
-      const bits = [];
-      if (q.mean_motion != null) bits.push(`motion ${q.mean_motion.toFixed(3)}`);
-      if (q.mean_brightness != null) bits.push(`brightness ${Math.round(q.mean_brightness)}`);
-      if (result.snr_db != null) bits.push(`SNR ${result.snr_db.toFixed(1)} dB`);
-      if (q.duration_s != null) bits.push(`${q.duration_s.toFixed(1)}s @ ${Math.round(q.fps || 0)}fps`);
-      qualityEl.textContent = bits.join(" · ");
-    }
-
-    submit.addEventListener("click", async () => {
-      if (!pendingClip) {
-        return;
-      }
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
       errorEl.hidden = true;
+      const image = slotImages("tour-image")[0];
+      if (!image) {
+        errorEl.textContent = "Upload a room photo or panorama first (or use the current staged result).";
+        errorEl.hidden = false;
+        return;
+      }
+      if (tour.rooms.length >= 24) {
+        errorEl.textContent = "A tour holds at most 24 rooms.";
+        errorEl.hidden = false;
+        return;
+      }
+      const lens = document.getElementById("tour-lens").value;
+      const coverage = document.getElementById("tour-coverage").value;
+      const payload = {
+        image: image,
+        kind: document.getElementById("tour-kind").value,
+        lens_mm: lens ? Number(lens) : null,
+        coverage: coverage ? Number(coverage) : null,
+        stage: document.getElementById("tour-stage").value,
+        style: (document.getElementById("staging-style") || {}).value || null,
+        room: (document.getElementById("staging-room") || {}).value || null,
+        palette: (document.getElementById("staging-palette") || {}).value || null,
+        description: document.getElementById("tour-description").value.trim(),
+        from_staged: !!tourStagedImage && image === tourStagedImage,
+      };
+      const nameInput = document.getElementById("tour-room-name");
+      const name = nameInput.value.trim() || `Room ${tourRoomCounter + 1}`;
       submit.disabled = true;
-      stopStream();
-      showJobError("rppg", null);
-      resultBox.hidden = true;
+      showJobError("tour", null);
       try {
-        const job = await imageStudioApi.rppgEstimate({ clip: pendingClip });
+        const job = await imageStudioApi.lookaround(payload);
         pollJob(
-          "rppg",
+          "tour",
           job.id,
-          { progressId: "rppg-progress", phaseId: "rppg-phase", fillId: "rppg-progress-fill" },
+          { progressId: "tour-progress", phaseId: "tour-phase", fillId: "tour-progress-fill" },
           (finished) => {
-            renderResult(finished);
             submit.disabled = false;
+            const result = (finished.images || [])[0];
+            if (!result) {
+              showJobError("tour", "The job finished without an image.");
+              return;
+            }
+            tourRoomCounter += 1;
+            const meta = finished.meta || {};
+            const room = {
+              id: `room-${tourRoomCounter}`,
+              name: name,
+              image: result.data_url,
+              startYaw: 0,
+              links: [],
+              note: (meta.notes || []).length ? "Note: " + meta.notes.join("; ") + "." : "",
+            };
+            tour.rooms.push(room);
+            if (!tour.start) {
+              tour.start = room.id;
+            }
+            // Ready for the next room: empty the photo slot and the name.
+            nameInput.value = "";
+            uploadSlots["tour-image"] = [];
+            if (slotRenderers["tour-image"]) {
+              slotRenderers["tour-image"]();
+            }
+            tourStagedImage = null;
+            const viewer = ensureTourViewer();
+            if (viewer) {
+              viewer.setTour(tour);
+              viewer.showRoom(room.id);
+            }
+            renderTourRooms();
           },
           (message) => {
-            showJobError("rppg", message);
+            showJobError("tour", message);
             submit.disabled = false;
           }
         );
@@ -3249,21 +3206,162 @@
       }
     });
 
-    // Privacy: release the camera when leaving the rPPG mode or the page (the
-    // whole product is ephemeral -- nothing should keep the webcam live).
-    document.querySelectorAll(".studio-mode").forEach((button) => {
-      if (button.dataset.mode !== "rppg") {
-        button.addEventListener("click", stopStream);
+    document.getElementById("tour-add-link").addEventListener("click", () => {
+      const viewer = ensureTourViewer();
+      const from = viewer && tourRoom(viewer.currentRoomId());
+      const to = tourRoom(document.getElementById("tour-link-target").value);
+      if (!from || !to) {
+        return;
+      }
+      const view = viewer.getView();
+      from.links = (from.links || []).filter((l) => l.to !== to.id);
+      from.links.push({ to: to.id, yaw: view.yaw, pitch: -20 });
+      if (document.getElementById("tour-link-both").checked) {
+        // The way back goes behind you when you arrive in the other room.
+        const back = global.OfflineAI.LookAround.wrapYaw((to.startYaw || 0) + 180);
+        to.links = (to.links || []).filter((l) => l.to !== from.id);
+        to.links.push({ to: from.id, yaw: back, pitch: -20 });
+      }
+      viewer.setTour(tour);
+      renderTourRooms();
+    });
+    document.getElementById("tour-clear-links").addEventListener("click", () => {
+      const current = tourViewer && tourRoom(tourViewer.currentRoomId());
+      if (current) {
+        current.links = [];
+        tourViewer.setTour(tour);
+        renderTourRooms();
       }
     });
-    window.addEventListener("pagehide", stopStream);
-
-    setSubmitEnabled();
+    document.getElementById("tour-set-start").addEventListener("click", () => {
+      const current = tourViewer && tourRoom(tourViewer.currentRoomId());
+      if (current) {
+        current.startYaw = tourViewer.getView().yaw;
+        renderTourRooms();
+      }
+    });
+    document.getElementById("tour-download").addEventListener("click", () => {
+      const current = tourViewer && tourRoom(tourViewer.currentRoomId());
+      if (!current) {
+        return;
+      }
+      const link = document.createElement("a");
+      link.href = current.image;
+      link.download = `${current.name.replace(/[^\w-]+/g, "_") || "room"}_360.jpg`;
+      link.click();
+    });
+    document.getElementById("tour-export").addEventListener("click", async () => {
+      const exportBtn = document.getElementById("tour-export");
+      exportBtn.disabled = true;
+      try {
+        const [threeSource, viewerSource] = await Promise.all([
+          fetch("/js/vendor/three/three.min.js").then((r) => r.text()),
+          fetch("/js/lookaround_viewer.js").then((r) => r.text()),
+        ]);
+        const html = global.OfflineAI.LookAround.buildExportHtml(tour, threeSource, viewerSource);
+        const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "look-around-tour.html";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        global.setTimeout(() => URL.revokeObjectURL(url), 10000);
+      } catch (err) {
+        errorEl.textContent = "Export failed: " + err.message;
+        errorEl.hidden = false;
+      } finally {
+        exportBtn.disabled = tour.rooms.length === 0;
+      }
+    });
+    renderTourRooms();
   }
 
   // -------------------------------------------------------------------------
-  // Init
+  // Enhance -- one-click photo enhancer: CPU exposure/colour, denoise and
+  // sharpen, then optional AI detail / face restore and an upscale (2026-12-08).
   // -------------------------------------------------------------------------
+
+  function wireEnhance() {
+    const form = document.getElementById("enhance-form");
+    if (!form) {
+      return;
+    }
+    const submit = document.getElementById("enhance-submit");
+    const errorEl = document.getElementById("enhance-error");
+    const summary = document.getElementById("enhance-summary");
+
+    ["enhance-sharpen", "enhance-face-strength", "enhance-detail-strength"].forEach((id) => {
+      const input = document.getElementById(id);
+      const label = document.getElementById(`${id}-value`);
+      input.addEventListener("input", () => {
+        label.textContent = input.value;
+      });
+    });
+    [["enhance-face", "enhance-face-options"], ["enhance-detail", "enhance-detail-options"]].forEach(
+      ([boxId, panelId]) => {
+        const box = document.getElementById(boxId);
+        const panel = document.getElementById(panelId);
+        box.addEventListener("change", () => {
+          panel.hidden = !box.checked;
+        });
+      }
+    );
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errorEl.hidden = true;
+      summary.hidden = true;
+      const image = slotImages("enhance-image")[0];
+      if (!image) {
+        errorEl.textContent = "Upload a photo first.";
+        errorEl.hidden = false;
+        return;
+      }
+      submit.disabled = true;
+      showJobError("enhance", null);
+      try {
+        const job = await imageStudioApi.enhance({
+          image: image,
+          auto_fix: document.getElementById("enhance-autofix").checked,
+          denoise: document.getElementById("enhance-denoise").value,
+          sharpen: Number(document.getElementById("enhance-sharpen").value),
+          face_restore: document.getElementById("enhance-face").checked,
+          face_strength: Number(document.getElementById("enhance-face-strength").value),
+          ai_detail: document.getElementById("enhance-detail").checked,
+          detail_strength: Number(document.getElementById("enhance-detail-strength").value),
+          detail_prompt: document.getElementById("enhance-detail-prompt").value.trim(),
+          scale: Number(document.getElementById("enhance-scale").value),
+        });
+        pollJob(
+          "enhance",
+          job.id,
+          { progressId: "enhance-progress", phaseId: "enhance-phase", fillId: "enhance-progress-fill" },
+          (finished) => {
+            const result = (finished.images || [])[0];
+            if (result) {
+              showBeforeAfter("enhance", image, result.data_url);
+            }
+            renderResultsGrid("enhance", finished.images, { primarySlot: "enhance-image", primaryLabel: "Enhance again" });
+            const meta = finished.meta || {};
+            const steps = (meta.applied || []).join(", ") || "no change";
+            const size = (meta.output_size || []).join("\u00d7");
+            summary.textContent = `Applied: ${steps}${size ? ` \u2014 ${size} px` : ""}.`;
+            summary.hidden = false;
+            submit.disabled = false;
+          },
+          (message) => {
+            showJobError("enhance", message);
+            submit.disabled = false;
+          }
+        );
+      } catch (err) {
+        errorEl.textContent = err.message;
+        errorEl.hidden = false;
+        submit.disabled = false;
+      }
+    });
+  }
 
   function init() {
     wireNav();
@@ -3280,7 +3378,8 @@
     wireFaceSwap();
     wireStaging();
     wireImage3d();
-    wireRppg();
+    wireEnhance();
+    wireTour();
   }
 
   if (document.readyState === "loading") {

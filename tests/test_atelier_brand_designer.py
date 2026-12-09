@@ -1,0 +1,385 @@
+"""Tests for Atelier -> Brand Designer (owner request, 2026-12-08).
+
+Runs against the sandbox mocks. Real for real: the brief and concept
+validation, the parse/validate/retry loop of the VLM author (with a stub
+client), the logo prompt (colour names, no-text rule, monogram letter), the
+whole Pillow kit (cut-out, lockups, icon, palette, card, mockup, sheet, zip,
+font lookup), and the service: one engine at a time, session-scoped jobs.
+Real VLM concept quality, real Flux marks and fonts on Windows are
+docs/DEFERRED_VERIFICATION.md rows (DV-284..DV-286).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw
+
+from backend import comfy_driver, config, idle_policy, model_manager, resource_monitor, session
+from backend.main import app
+from backend.products.atelier import design_jobs
+from backend.products.atelier.brand_designer import concept, fonts, kit, logos
+
+client = TestClient(app)
+BASE = "/api/atelier/brand_designer"
+PALETTE = ["#2C5BE8", "#7FA7FF", "#FF6B4A", "#111827", "#F5F7FB"]
+
+
+@pytest.fixture()
+def env(monkeypatch):
+    monkeypatch.setattr(resource_monitor, "_query_gpu_vram_via_pynvml", lambda: None)
+    manager = model_manager.get_manager()
+    manager.release_all()
+    idle_policy.get_policy().clear()
+    session.get_store().wipe_all()
+    yield manager
+    manager.release_all()
+    idle_policy.get_policy().clear()
+    session.get_store().wipe_all()
+
+
+def _logo_png(bg=(255, 255, 255)) -> bytes:
+    img = Image.new("RGB", (400, 400), bg)
+    draw = ImageDraw.Draw(img)
+    draw.ellipse([100, 100, 300, 300], fill=(44, 91, 232))
+    draw.polygon([(200, 60), (290, 220), (110, 220)], fill=(255, 107, 74))
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _data_url(data: bytes, mime="image/png") -> str:
+    return f"data:{mime};base64," + base64.b64encode(data).decode()
+
+
+def _wait(job_id, timeout=30):
+    assert design_jobs.join(job_id, timeout), f"job {job_id} did not finish"
+    return client.get(f"{BASE}/job/{job_id}").json()
+
+
+class StubClient:
+    def __init__(self, replies):
+        self._replies = list(replies)
+        self.calls = []
+
+    async def chat(self, messages, *, max_tokens=1024, temperature=0.7, max_images=None):
+        self.calls.append(messages)
+        return self._replies.pop(0) if self._replies else "not json"
+
+
+def _good_concept(**overrides):
+    body = {
+        "name": "Brewly", "name_ideas": ["Brewly", "Dawnbean"],
+        "taglines": ["Coffee for early birds"],
+        "palette": [{"hex": h, "name": "x"} for h in PALETTE],
+        "font": "classic_serif",
+        "logo_ideas": [{"title": "Sunrise cup", "description": "A cup with a rising sun.",
+                        "prompt": "a coffee cup with a rising sun inside"}],
+        "voice": "Warm and plain.",
+    }
+    body.update(overrides)
+    return body
+
+
+# ===========================================================================
+# Brief + concept
+# ===========================================================================
+
+
+def test_brief_requires_a_product_and_validates_style_and_moods():
+    with pytest.raises(concept.BrandError):
+        concept.BrandBrief(product="  ").normalized()
+    with pytest.raises(concept.BrandError):
+        concept.BrandBrief(product="coffee", style="hologram").normalized()
+    with pytest.raises(concept.BrandError):
+        concept.BrandBrief(product="coffee", moods=["sleepy"]).normalized()
+    brief = concept.BrandBrief(product="coffee", moods=["Bold", "bold", "calm", "modern", "natural"]).normalized()
+    assert brief.moods == ["bold", "calm", "modern"]
+
+
+def test_mock_concept_is_valid_and_keeps_the_given_name():
+    result = asyncio.run(concept.MockConceptAuthor().author(
+        concept.BrandBrief(product="small-batch cold brew coffee", name="Brewly", moods=["premium"])))
+    assert result["name"] == "Brewly"
+    assert len(result["palette"]) == 5
+    assert [c["role"] for c in result["palette"]] == list(config.BRAND_PALETTE_ROLES)
+    assert result["font"] == "classic_serif"
+    assert result["logo_ideas"] and all(i["prompt"] for i in result["logo_ideas"])
+
+
+def test_mock_concept_suggests_names_when_none_given():
+    result = asyncio.run(concept.MockConceptAuthor().author(concept.BrandBrief(product="dog shampoo")))
+    assert result["name"] and len(result["name_ideas"]) == 3
+
+
+def test_vlm_author_parses_a_fenced_reply_and_pins_the_name():
+    reply = "Here you go:\n```json\n" + json.dumps(_good_concept(name="Other")) + "\n```"
+    result = asyncio.run(concept.VLMConceptAuthor(StubClient([reply])).author(
+        concept.BrandBrief(product="coffee", name="Brewly")))
+    assert result["name"] == "Brewly"
+    assert result["palette"][0]["hex"] == "#2C5BE8"
+    assert result["font"] == "classic_serif"
+
+
+def test_vlm_author_retries_with_the_errors_then_succeeds():
+    bad = json.dumps(_good_concept(palette=[{"hex": "blue"}] + [{"hex": h} for h in PALETTE[1:]]))
+    stub = StubClient(["no json here", bad, json.dumps(_good_concept())])
+    result = asyncio.run(concept.VLMConceptAuthor(stub, max_retries=2).author(concept.BrandBrief(product="coffee")))
+    assert result["name"] == "Brewly"
+    assert len(stub.calls) == 3
+    assert "palette[0]" in stub.calls[2][-1]["content"]
+
+
+def test_vlm_author_gives_up():
+    with pytest.raises(concept.ConceptError):
+        asyncio.run(concept.VLMConceptAuthor(StubClient(["x", "y"]), max_retries=1).author(
+            concept.BrandBrief(product="coffee")))
+
+
+def test_unknown_font_falls_back_to_the_default():
+    result = concept.normalize_concept(_good_concept(font="comic"), concept.BrandBrief(product="c").normalized())
+    assert result["font"] == config.BRAND_DEFAULT_FONT
+
+
+# ===========================================================================
+# Logo prompt
+# ===========================================================================
+
+
+def test_logo_prompt_names_colours_and_forbids_text():
+    prompt = logos.build_logo_prompt("a coffee cup with a rising sun", style="symbol",
+                                     moods=["premium", "calm"], palette=PALETTE)
+    assert "#" not in prompt
+    assert "blue" in prompt and "coral" in prompt
+    assert config.BRAND_LOGO_NO_TEXT in prompt
+    assert "premium and calm" in prompt
+
+
+def test_monogram_prompt_uses_the_initial_and_allows_a_letter():
+    prompt = logos.build_logo_prompt("coffee", style="monogram", moods=[], palette=[], name="brewly")
+    assert "letter B" in prompt
+    assert config.BRAND_LOGO_NO_TEXT not in prompt
+
+
+def test_logo_prompt_rejects_an_empty_idea_and_an_unknown_style():
+    with pytest.raises(concept.BrandError):
+        logos.build_logo_prompt("  ", style="symbol", moods=[], palette=[])
+    with pytest.raises(concept.BrandError):
+        logos.build_logo_prompt("cup", style="neon", moods=[], palette=[])
+
+
+def test_logo_params_batch_and_size():
+    params = logos.logo_params("p", seed=7, count=3)
+    assert params["title:Empty Latent"] == {"width": config.BRAND_LOGO_SIZE, "height": config.BRAND_LOGO_SIZE,
+                                            "batch_size": 3}
+    assert logos.clamp_count(9) == config.BRAND_LOGO_MAX_CANDIDATES
+    assert logos.T2I_WORKFLOW.is_file()
+
+
+# ===========================================================================
+# Kit (Pillow, real)
+# ===========================================================================
+
+
+def test_extract_mark_removes_a_plain_background_and_trims():
+    with Image.open(io.BytesIO(_logo_png())) as img:
+        mark = kit.extract_mark(img)
+    alpha = np.asarray(mark)[..., 3]
+    assert mark.mode == "RGBA"
+    assert alpha[0, 0] == 0 and alpha.max() == 255
+    assert mark.width < 400 and mark.height < 400
+
+
+def test_extract_mark_on_a_coloured_background():
+    with Image.open(io.BytesIO(_logo_png(bg=(240, 230, 200)))) as img:
+        mark = kit.extract_mark(img)
+    assert np.asarray(mark)[..., 3][0, 0] == 0
+
+
+def test_extract_mark_rejects_an_empty_image():
+    with pytest.raises(concept.BrandError):
+        kit.extract_mark(Image.new("RGB", (64, 64), (255, 255, 255)))
+
+
+def test_build_kit_makes_every_file_and_a_zip():
+    photo = io.BytesIO()
+    Image.new("RGB", (800, 600), (150, 140, 120)).save(photo, "JPEG")
+    spec = kit.KitSpec(name="Brewly", tagline="Coffee for early birds",
+                       palette=[{"hex": h} for h in PALETTE], font="clean_sans", voice="Warm.",
+                       placement="bottom-right")
+    result = kit.build_kit(_logo_png(), spec, photo.getvalue())
+    names = [f.name for f in result.files]
+    for expected in ("logo_mark.png", "logo_horizontal.png", "logo_horizontal_light.png",
+                     "logo_horizontal_dark.png", "logo_stacked.png", "app_icon.png", "social_avatar.png",
+                     "palette.png", "business_card.png", "product_mockup.jpg", "brand_sheet.png", "brand.json"):
+        assert expected in names
+    with zipfile.ZipFile(io.BytesIO(result.zip_bytes)) as zf:
+        assert sorted(zf.namelist()) == sorted(names)
+        brand = json.loads(zf.read("brand.json"))
+    assert brand["name"] == "Brewly" and brand["palette"][0]["role"] == "primary"
+    card = Image.open(io.BytesIO(next(f.data for f in result.files if f.name == "business_card.png")))
+    assert card.size == (1050, 600)
+    assert result.zip_name == "brand_kit_Brewly.zip"
+
+
+def test_kit_without_a_photo_has_no_mockup():
+    spec = kit.KitSpec(name="Brewly", palette=[{"hex": h} for h in PALETTE[:3]])
+    result = kit.build_kit(_logo_png(), spec)
+    assert "product_mockup.jpg" not in [f.name for f in result.files]
+
+
+def test_kit_spec_validation():
+    with pytest.raises(concept.BrandError):
+        kit.KitSpec(name="", palette=[{"hex": "#000000"}, {"hex": "#FFFFFF"}]).normalized()
+    with pytest.raises(concept.BrandError):
+        kit.KitSpec(name="X", palette=[{"hex": "red"}, {"hex": "#FFFFFF"}]).normalized()
+    with pytest.raises(concept.BrandError):
+        kit.KitSpec(name="X", palette=[{"hex": "#000000"}]).normalized()
+    with pytest.raises(concept.BrandError):
+        kit.KitSpec(name="X", palette=[{"hex": "#000000"}, {"hex": "#FFFFFF"}], placement="sideways").normalized()
+
+
+def test_dark_mark_gets_a_light_tile_on_dark():
+    dark_mark = Image.new("RGBA", (50, 50), (20, 20, 20, 255))
+    tiled = kit.chip_if_needed(dark_mark, (17, 24, 39), (245, 245, 245))
+    assert tiled.size != dark_mark.size
+    light_mark = Image.new("RGBA", (50, 50), (250, 200, 50, 255))
+    assert kit.chip_if_needed(light_mark, (17, 24, 39), (245, 245, 245)) is light_mark
+
+
+def test_fonts_fall_back_to_the_built_in_font(monkeypatch, tmp_path):
+    monkeypatch.setattr(fonts, "search_dirs", lambda: [tmp_path])
+    fonts.clear_cache()
+    try:
+        font, source = fonts.load("clean_sans", "title", 40)
+        assert source == fonts.BUILT_IN
+        assert font.getbbox("Hello")[2] > 40  # a scalable font, not the tiny bitmap one
+        result = kit.build_kit(_logo_png(), kit.KitSpec(name="Brewly", palette=[{"hex": h} for h in PALETTE]))
+        assert any("built-in font" in n for n in result.notes)
+    finally:
+        fonts.clear_cache()
+
+
+def test_a_bundled_font_wins(monkeypatch, tmp_path):
+    system = next((p for p in fonts._index().values()), None)
+    if system is None:
+        pytest.skip("no font files on this machine")
+    bundled = tmp_path / config.BRAND_FONTS["technical"]["title"][0]
+    bundled.write_bytes(system.read_bytes())
+    monkeypatch.setattr(fonts, "search_dirs", lambda: [tmp_path])
+    fonts.clear_cache()
+    try:
+        assert fonts.report("technical")["title"] == bundled.name
+    finally:
+        fonts.clear_cache()
+
+
+# ===========================================================================
+# Service
+# ===========================================================================
+
+
+def test_config_lists_styles_moods_fonts_and_the_note(env):
+    body = client.get(f"{BASE}/config").json()
+    assert [s["id"] for s in body["logo_styles"]] == list(config.BRAND_LOGO_STYLES)
+    assert body["moods"] == list(config.BRAND_MOODS)
+    assert {f["id"] for f in body["fonts"]} == set(config.BRAND_FONTS)
+    assert "can't spell" in body["note"]
+
+
+def test_concept_job_loads_only_the_vlm(env):
+    r = client.post(f"{BASE}/concept", json={"product": "cold brew coffee", "moods": ["premium"]})
+    assert r.status_code == 200, r.text
+    done = _wait(r.json()["id"])
+    assert done["status"] == "complete", done
+    assert done["result"]["concept"]["palette"]
+    assert env.status()["loaded_models"] == [config.BRAND_VLM_KEY]
+    assert env.status()["active_product"] == config.BRAND_PRODUCT_ID
+
+
+def test_concept_rejects_a_bad_brief(env):
+    assert client.post(f"{BASE}/concept", json={"product": ""}).status_code == 422
+    assert client.post(f"{BASE}/concept", json={"product": "x", "moods": ["sleepy"]}).status_code == 422
+
+
+def test_logos_job_swaps_the_vlm_for_flux_and_returns_candidates(env, monkeypatch):
+    seen = {}
+    real = comfy_driver.run_workflow
+
+    def spy(path, params, **kwargs):
+        seen["path"], seen["params"] = Path(path), params
+        return real(path, params, **kwargs)
+
+    monkeypatch.setattr(comfy_driver, "run_workflow", spy)
+    first = _wait(client.post(f"{BASE}/concept", json={"product": "coffee"}).json()["id"])
+    assert env.status()["loaded_models"] == [config.BRAND_VLM_KEY]  # the VLM is resident
+    assert first["status"] == "complete"
+    r = client.post(f"{BASE}/logos", json={"idea": "a cup with a rising sun", "palette": PALETTE[:3],
+                                           "count": 3, "seed": 11})
+    assert r.status_code == 200, r.text
+    done = _wait(r.json()["id"])
+    assert done["status"] == "complete", done
+    assert len(done["result"]["candidates"]) == 3
+    assert done["result"]["seed"] == 11
+    assert seen["path"].name == "generate_t2i.json"
+    assert seen["params"]["title:Empty Latent"]["batch_size"] == 3
+    assert env.status()["loaded_models"] == [config.BRAND_IMAGE_KEY]
+
+
+def test_logos_rejects_bad_input(env):
+    assert client.post(f"{BASE}/logos", json={"idea": ""}).status_code == 422
+    assert client.post(f"{BASE}/logos", json={"idea": "cup", "palette": ["blue"]}).status_code == 422
+    assert client.post(f"{BASE}/logos", json={"idea": "cup", "style": "neon"}).status_code == 422
+
+
+def test_kit_endpoint_returns_files_and_zip_without_loading_a_model(env):
+    r = client.post(f"{BASE}/kit", json={
+        "logo": _data_url(_logo_png()), "name": "Brewly", "tagline": "Coffee for early birds",
+        "palette": [{"hex": h} for h in PALETTE], "font": "geometric",
+    })
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["zip"]["filename"] == "brand_kit_Brewly.zip"
+    assert body["zip"]["data_url"].startswith("data:application/zip;base64,")
+    assert {f["filename"] for f in body["files"]} >= {"logo_mark.png", "brand_sheet.png", "brand.json"}
+    assert all(f["label"] for f in body["files"])
+    assert env.status()["loaded_models"] == []
+
+
+def test_kit_endpoint_rejects_bad_input(env):
+    good = {"logo": _data_url(_logo_png()), "name": "Brewly", "palette": [{"hex": h} for h in PALETTE]}
+    assert client.post(f"{BASE}/kit", json={**good, "logo": "data:image/png;base64,AAAA"}).status_code == 422
+    assert client.post(f"{BASE}/kit", json={**good, "name": " "}).status_code == 422
+    assert client.post(f"{BASE}/kit", json={**good, "palette": [{"hex": "#12"}]}).status_code == 422
+
+
+def test_unknown_job_is_404(env):
+    assert client.get(f"{BASE}/job/brand-nope").status_code == 404
+
+
+def test_leaving_the_module_unloads_and_wipes(env):
+    done = _wait(client.post(f"{BASE}/concept", json={"product": "coffee"}).json()["id"])
+    assert done["status"] == "complete"
+    assert env.status()["loaded_models"] == [config.BRAND_VLM_KEY]
+    r = client.post("/api/atelier/switch", json={"from_module": "brand_designer", "to_module": "wedding"})
+    assert r.status_code == 200
+    assert env.status()["loaded_models"] == []  # the idle policy's product_left unloads it
+    assert client.get(f"{BASE}/job/{done['id']}").status_code == 404
+
+
+def test_page_has_the_brand_designer_view():
+    root = Path(__file__).resolve().parent.parent / "frontend"
+    page = (root / "pages" / "atelier.html").read_text(encoding="utf-8")
+    for needle in ('data-module="brand_designer"', 'id="view-brand_designer"', 'id="bd-concept-form"',
+                   'id="bd-logos-btn"', 'id="bd-kit-btn"', "/js/atelier_brand_designer.js"):
+        assert needle in page
+    js = (root / "js" / "atelier_brand_designer.js").read_text(encoding="utf-8")
+    assert "/api/atelier/brand_designer" in js

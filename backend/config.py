@@ -353,18 +353,6 @@ COMPONENT_MODE: dict[str, str] = {
     "rvc": "mock",
     "music": "mock",
     "triposr": "mock",
-    # rPPG face-ROI extraction (Task 4.2, backend/products/image_studio/rppg/
-    # roi.py). The ONE engine touchpoint in the rPPG mode: the REAL path runs
-    # MediaPipe FaceMesh landmarks to trace the forehead/cheek ROI per frame; the
-    # MOCK path uses a fixed geometric forehead/cheek box (no MediaPipe) that
-    # still reads REAL pixels from the decoded clip, so the whole pipeline --
-    # video decode -> ROI RGB trace + motion/lighting quality metrics -> the POS
-    # algorithm -> BPM + waveform + the matplotlib plot -- runs end to end in the
-    # sandbox. POS itself is deterministic signal processing (pure numpy/scipy),
-    # NOT a model, so it runs REAL in mock mode too; only the landmark ROI is
-    # mocked. CPU-only either way -- zero VRAM. Flipped to 'real' in Phase 8 once
-    # MediaPipe is installed (docs/DEFERRED_VERIFICATION.md).
-    "rppg": "mock",
     "embeddings": "mock",
     # Optional Knowledge-Base visual packs (Task 0.13, both feature-flagged
     # OFF by default -- see section 1c). SigLIP-2 gives images a visual
@@ -401,22 +389,6 @@ COMPONENT_MODE: dict[str, str] = {
     # preview all run end to end in the sandbox. Flipped to 'real' with the rest
     # of the image stack in Phase 8 (docs/DEFERRED_VERIFICATION.md).
     "structure": "mock",
-    # Atelier engines (Phase 6). Each is read through component_mode() by its
-    # own wrapper, so each can be flipped on its own (KI-092).
-    # MuseTalk talking-photo lip-sync (Task 6.5, atelier/wedding/
-    # talking_photo.py). MOCK animates the portrait's mouth region with Pillow.
-    "lip_sync": "mock",
-    # MediaPipe Pose landmarks for Dance Coach (Task 6.6, atelier/dance_coach/
-    # pose.py). MOCK recovers the skeleton drawn into the synthetic clips; the
-    # pose math downstream runs real either way. CPU-only.
-    "dance_pose": "mock",
-    # Acting Coach speech-emotion classifier (atelier/acting_coach/
-    # delivery_feedback.py). MOCK returns a deterministic score distribution
-    # derived from the input bytes (biased by the demo hint, if given).
-    "acting_ser": "mock",
-    # Acting Coach facial-emotion classifier (same module as acting_ser; the two
-    # usually flip together but are separate switches).
-    "acting_fer": "mock",
 }
 
 # The literal values above document every switchable component; the
@@ -953,54 +925,6 @@ MODEL_TABLE: dict[str, ModelSpec] = {
         vram_gb=6.0,
         vram_note="~6GB",
     ),
-    "dance_pose": ModelSpec(
-        key="dance_pose",
-        job="Dance pose feedback",
-        model_id="google-ai-edge/mediapipe",
-        format="as published",
-        engine="inprocess",
-        vram_gb=0.0,
-        vram_note="~0 GPU (CPU)",
-    ),
-    "acting_emotion": ModelSpec(
-        key="acting_emotion",
-        job="Acting emotion feedback",
-        model_id=(
-            "Dpngtm/wav2vec2-emotion-recognition + "
-            "mo-thecreator/vit-Facial-Expression-Recognition"
-        ),
-        format="as published",
-        engine="inprocess",
-        vram_gb=1.0,
-        vram_note="small",
-    ),
-    "rppg": ModelSpec(
-        key="rppg",
-        job="Heart rate (rPPG)",
-        model_id="ubicomplab/rPPG-Toolbox",
-        format="as published (POS algorithm)",
-        engine="inprocess",
-        vram_gb=0.0,
-        vram_note="~0 (CPU); wellness/novelty, not medical",
-    ),
-    "lip_sync": ModelSpec(
-        key="lip_sync",
-        job="Lip-sync",
-        model_id="TMElyralab/MuseTalk",
-        format="as published",
-        engine="inprocess",
-        vram_gb=7.0,
-        vram_note="~6-8GB",
-    ),
-    "slides": ModelSpec(
-        key="slides",
-        job="Slides",
-        model_id="python-pptx",
-        format="n/a (uses the VLM; no extra model)",
-        engine="vlm",
-        vram_gb=0.0,
-        vram_note="content authored by the VLM; python-pptx only renders the file",
-    ),
 }
 
 
@@ -1102,6 +1026,66 @@ TEXT_HUB_KB_GROUNDING_BUDGET_TOKENS: int = int(
 KB_GROUNDING_PROMPT_MARKER: str = "Knowledge Base context:"
 KB_GROUNDING_QUESTION_LABEL: str = "Question:"
 
+# Which Text Hub features may ground on the Knowledge Base (owner decision,
+# 2026-12-08): ONLY the Chatbot and the Essay Writer, and only when the user
+# switches the "Use Knowledge Base" toggle on (off by default). Translation and
+# the Novel Writer never touch the KB. The toggle's default for a request that
+# does not say (`use_kb` omitted) is this value.
+TEXT_HUB_KB_DEFAULT_ON: bool = os.environ.get(
+    "OFFLINE_AI_TEXT_HUB_KB_DEFAULT_ON", "0"
+).strip().lower() in ("1", "true", "yes", "on")
+
+# ---------------------------------------------------------------------------
+# 8b. Text Hub — file attachments for the Chatbot and the Essay Writer
+# ---------------------------------------------------------------------------
+# The user can attach files straight into the Chatbot or the Essay Writer
+# (`backend/products/text_hub/attachments.py`). Unlike the Knowledge Base these
+# are SESSION-ONLY: parsed once on upload, held in the ephemeral SessionStore,
+# and wiped on leaving Text Hub. Each feature (chat, essay) has its own list.
+#
+# Documents are parsed to text with the Knowledge Base's own parsers (PDF via
+# pdfplumber/pypdf, DOCX via python-docx) or decoded as UTF-8 (plain-text
+# formats). Images are kept as data URLs (Essay Writer only; the Chatbot's
+# image drop already sends images with a single message).
+TEXT_HUB_ATTACH_DOC_EXTENSIONS: tuple = (
+    ".pdf", ".docx", ".txt", ".md", ".markdown", ".csv", ".tsv", ".json",
+    ".html", ".htm", ".xml", ".rtf", ".log", ".srt", ".vtt", ".lrc",
+)
+TEXT_HUB_ATTACH_IMAGE_EXTENSIONS: tuple = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
+# Per-file upload cap (bytes), checked while reading so a huge file is refused
+# without being held in memory whole.
+TEXT_HUB_ATTACH_MAX_BYTES: int = int(
+    os.environ.get("OFFLINE_AI_TEXT_HUB_ATTACH_MAX_BYTES", 25 * 1024 * 1024)
+)
+# How many files each feature may hold at once.
+TEXT_HUB_ATTACH_MAX_FILES: int = int(os.environ.get("OFFLINE_AI_TEXT_HUB_ATTACH_MAX_FILES", 8))
+# Extracted text kept per file (characters); longer text is truncated and the
+# file is flagged `truncated` so the UI can say so.
+TEXT_HUB_ATTACH_MAX_CHARS: int = int(
+    os.environ.get("OFFLINE_AI_TEXT_HUB_ATTACH_MAX_CHARS", 400_000)
+)
+# Token budget for the attached-file excerpt added to ONE chat turn. When every
+# attached document fits, all of it is sent; otherwise the passages that best
+# match the message are picked (a lexical score, no model needed). Sits next to
+# the KB's 2000-token budget inside VLM_CTX_SIZE (16384).
+TEXT_HUB_ATTACH_CHAT_BUDGET_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_TEXT_HUB_ATTACH_CHAT_BUDGET_TOKENS", 4000)
+)
+# The same budget for each Essay Writer call (the outline, then every section).
+ESSAY_ATTACH_BUDGET_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_ESSAY_ATTACH_BUDGET_TOKENS", 2000)
+)
+# The plain-text frame the attached-file excerpt sits in, ahead of the user's
+# text. Kept here (dependency-free) so the sandbox mock VLM can recognise it
+# without importing `attachments` -- the same arrangement as the KB markers in
+# section 8. The real VLM simply reads it.
+TEXT_HUB_ATTACH_BLOCK_HEADER: str = "Files the user attached to this conversation:"
+TEXT_HUB_ATTACH_BLOCK_END: str = "(End of the attached files.)"
+# Passage size the excerpt picker works in (characters, ~400 tokens).
+TEXT_HUB_ATTACH_PASSAGE_CHARS: int = int(
+    os.environ.get("OFFLINE_AI_TEXT_HUB_ATTACH_PASSAGE_CHARS", 1600)
+)
+
 
 # ---------------------------------------------------------------------------
 # 10. Text Hub — Translation (Task 1.4)
@@ -1112,14 +1096,13 @@ KB_GROUNDING_QUESTION_LABEL: str = "Question:"
 # `backend/products/text_hub/translate.py`: chunks long input at paragraph
 # boundaries (so book-length text works), translates each chunk with the VLM
 # (service policy: load on submit, unload on leaving the product / ~5-min
-# idle — SERVICE_IDLE_UNLOAD_S above), and grounds each chunk on the shared
-# Knowledge Base via `kb_client.ground()` so a user-provided glossary
-# document steers terminology.
+# idle — SERVICE_IDLE_UNLOAD_S above). Translation does NOT use the Knowledge
+# Base (owner decision, 2026-12-08; it used to ground each chunk on a glossary).
 
 # Chunk budget in TOKENS, converted to a character budget via
 # KB_CHARS_PER_TOKEN (the same no-tokenizer trick used throughout). ~700
-# tokens (~2800 chars) keeps each chunk + its system prompt + any KB
-# terminology context + the reply comfortably inside VLM_CTX_SIZE even for
+# tokens (~2800 chars) keeps each chunk + its system prompt + the reply
+# comfortably inside VLM_CTX_SIZE even for
 # languages that expand on translation (German, Russian), while a 5,000-word
 # (~30,000 char) input still chunks into a manageable ~10-12 pieces.
 TRANSLATE_CHUNK_MAX_TOKENS: int = int(
@@ -1139,14 +1122,6 @@ TRANSLATE_MIN_OUTPUT_TOKENS: int = int(
 )
 TRANSLATE_MAX_OUTPUT_TOKENS: int = int(
     os.environ.get("OFFLINE_AI_TRANSLATE_MAX_OUTPUT_TOKENS", 2048)
-)
-
-# KB grounding budget for terminology context PER CHUNK (kb_client.ground()).
-# Smaller than the chatbot's budget (TEXT_HUB_KB_GROUNDING_BUDGET_TOKENS)
-# since a glossary excerpt is meant to be a short list of terms, not a full
-# document, and it is added once per chunk rather than once per reply.
-TRANSLATE_KB_GROUNDING_BUDGET_TOKENS: int = int(
-    os.environ.get("OFFLINE_AI_TRANSLATE_KB_GROUNDING_BUDGET_TOKENS", 500)
 )
 
 
@@ -1221,9 +1196,9 @@ ESSAY_SECTION_SUMMARY_WORDS: int = int(
 )
 
 # KB grounding budget (tokens) for the outline call and for EACH section call
-# (kb_client.ground()). Between the chatbot's 2000 and translate's 500: an
-# essay section benefits from a paragraph or two of grounding context, added
-# once per section rather than once per reply.
+# (kb_client.ground()), used only when the user switches the Knowledge Base
+# toggle on. Smaller than the chatbot's 2000: an essay section benefits from a
+# paragraph or two of grounding context, added once per section.
 ESSAY_KB_GROUNDING_BUDGET_TOKENS: int = int(
     os.environ.get("OFFLINE_AI_ESSAY_KB_GROUNDING_BUDGET_TOKENS", 800)
 )
@@ -1344,13 +1319,6 @@ NOVEL_PREV_TAIL_WORDS: int = int(os.environ.get("OFFLINE_AI_NOVEL_PREV_TAIL_WORD
 # Phase-8 check.
 NOVEL_CHAPTER_SUMMARY_WORDS: int = int(
     os.environ.get("OFFLINE_AI_NOVEL_CHAPTER_SUMMARY_WORDS", 90)
-)
-
-# KB grounding budget (tokens) for the premise/scene grounding calls
-# (kb_client.ground()). A novel grounds lightly — the shared KB steers facts
-# when present (e.g. a worldbuilding document), else pure model-only.
-NOVEL_KB_GROUNDING_BUDGET_TOKENS: int = int(
-    os.environ.get("OFFLINE_AI_NOVEL_KB_GROUNDING_BUDGET_TOKENS", 600)
 )
 
 # A small per-scene pause the async novel job takes in MOCK mode only, so a
@@ -1811,6 +1779,43 @@ IMAGE_STUDIO_EDIT_UPSCALE_MAX_EDGE: int = int(
 # this; the endpoint clamps to [0, 1] and injects it into the recipe.
 IMAGE_STUDIO_EDIT_FACERESTORE_DEFAULT_STRENGTH: float = float(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_EDIT_FACERESTORE_DEFAULT_STRENGTH", 0.7)
+)
+
+
+# ---------------------------------------------------------------------------
+# 15c-2. Image Studio — Enhance (owner request, 2026-12-08)
+# ---------------------------------------------------------------------------
+# One-click photo enhancer (`backend/products/image_studio/enhance.py`). The
+# exposure/colour, denoise and sharpen steps run on the CPU (numpy, OpenCV,
+# Pillow); the optional AI-detail pass reuses Generate's img2img recipe on the
+# fp8 base, and face restore / upscale reuse the Edit recipes above unchanged.
+IMAGE_STUDIO_ENHANCE_DEFAULT_SCALE: int = 2            # 1, 2 or 4 x the original
+# Mean luminance the exposure step moves a too-dark or too-bright photo toward
+# (the gamma it uses is clamped to 0.7..1.4, so the move is always partial).
+IMAGE_STUDIO_ENHANCE_TARGET_LUMA: float = 0.46
+# OpenCV fastNlMeansDenoisingColored filter strength per denoise level.
+IMAGE_STUDIO_ENHANCE_DENOISE_H: dict[str, int] = {"light": 4, "strong": 8}
+# Inputs above this long edge are shrunk before the CPU steps (non-local means
+# is slow on very large photos); the upscale step restores the size.
+IMAGE_STUDIO_ENHANCE_MAX_INPUT_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_ENHANCE_MAX_INPUT_EDGE", 6000)
+)
+# AI detail: Flux.1-dev fp8 img2img at a LOW denoise, so it re-draws fine
+# texture without changing what is in the photo. The slider is clamped to
+# [MIN, MAX]; above ~0.45 faces and text start to change. It runs at the Edit
+# working size (<= IMAGE_STUDIO_EDIT_FILL_MAX_EDGE) and the upscale step then
+# brings the result up to the requested size.
+IMAGE_STUDIO_ENHANCE_DETAIL_DEFAULT: float = 0.25
+IMAGE_STUDIO_ENHANCE_DETAIL_MIN: float = 0.1
+IMAGE_STUDIO_ENHANCE_DETAIL_MAX: float = 0.45
+IMAGE_STUDIO_ENHANCE_DETAIL_STEPS: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_ENHANCE_DETAIL_STEPS", 20)
+)
+IMAGE_STUDIO_ENHANCE_DETAIL_GUIDANCE: float = 2.5
+# Used when the user gives no description of the photo.
+IMAGE_STUDIO_ENHANCE_DETAIL_PROMPT: str = (
+    "a sharp, detailed, high-quality photograph with natural colours and "
+    "clean, fine texture"
 )
 
 
@@ -3313,7 +3318,8 @@ IMAGE_STUDIO_SWEEP_MOCK_PAN: float = float(
 IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT: str = os.environ.get(
     "OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT",
     "Multi-view gives you consistent stills and a short clip — not a 3D "
-    "walkthrough. There is no free-roam 3D navigation from a single photo.",
+    "walkthrough. For a view you can drag around, build a 360° view in the "
+    "Look-around tour below.",
 )
 
 
@@ -3354,6 +3360,51 @@ IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT: str = os.environ.get(
 #     no backend state to add for it either.
 IMAGE_STUDIO_TOUCHUP_KEY: str = "image_place"  # FLUX.1-Fill-dev GGUF Q5_K_S (shared w/ Place)
 IMAGE_STUDIO_TOUCHUP_WORKFLOW: str = "touch_up"
+
+
+# ---------------------------------------------------------------------------
+# 15l-2. Image Studio -> Virtual Staging -- look-around tour (2026-12-08)
+# ---------------------------------------------------------------------------
+# A Street-View-style 360 view per room (`virtual_staging/lookaround.py`), from
+# one photo or a phone panorama, linked into a tour by arrows in the browser.
+# The unseen parts are painted by FLUX.1-Fill fp8 (`image_inpaint`, the Edit
+# outpaint base, proven on real hardware at 1424x1024) on a 2:1 canvas, the
+# left/right seam gets a second Fill pass, Real-ESRGAN brings the canvas up to
+# the output width, and the real pixels are pasted back at full resolution.
+IMAGE_STUDIO_LOOKAROUND_FILL_KEY: str = IMAGE_STUDIO_EDIT_INPAINT_KEY
+IMAGE_STUDIO_LOOKAROUND_WORK_WIDTH: int = int(          # Fill canvas: 1536x768
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_LOOKAROUND_WORK_WIDTH", 1536)
+)
+IMAGE_STUDIO_LOOKAROUND_OUTPUT_WIDTH: int = int(        # final 360 image: 4096x2048
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_LOOKAROUND_OUTPUT_WIDTH", 4096)
+)
+IMAGE_STUDIO_LOOKAROUND_JPEG_QUALITY: int = 90
+IMAGE_STUDIO_LOOKAROUND_MIN_EDGE: int = 256
+# A photo's lens when neither the user nor the EXIF says (35 mm-equivalent;
+# a phone's main camera is about 26 mm, horizontal FOV ~69 degrees for 4:3).
+IMAGE_STUDIO_LOOKAROUND_DEFAULT_LENS_MM: float = 26.0
+# Auto-detect: an aspect within this of 2.0 is a full 360 (2:1) image; at or
+# above PANORAMA_MIN_ASPECT a phone panorama; anything else a normal photo.
+IMAGE_STUDIO_LOOKAROUND_EQUIRECT_ASPECT_TOLERANCE: float = 0.03
+IMAGE_STUDIO_LOOKAROUND_PANORAMA_MIN_ASPECT: float = 2.4
+# Vertical field of view of a phone panorama (phone held upright), used to
+# guess how far round a strip goes from its aspect ratio.
+IMAGE_STUDIO_LOOKAROUND_PANO_VFOV_DEG: float = 65.0
+# Skip the Fill pass when less than this fraction of the canvas is missing.
+IMAGE_STUDIO_LOOKAROUND_MIN_UNKNOWN: float = 0.002
+# Fill mask grows this fraction of the width into the known area (blending);
+# the seam pass repaints a band this fraction of the width wide.
+IMAGE_STUDIO_LOOKAROUND_MASK_GROW_FRACTION: float = 0.01
+IMAGE_STUDIO_LOOKAROUND_SEAM_BAND_FRACTION: float = 0.08
+# Paste-back of the real pixels: pulled in, then feathered, by these fractions.
+IMAGE_STUDIO_LOOKAROUND_PASTE_SHRINK_FRACTION: float = 0.004
+IMAGE_STUDIO_LOOKAROUND_PASTE_FEATHER_FRACTION: float = 0.004
+IMAGE_STUDIO_LOOKAROUND_DEFAULT_PROMPT: str = "the inside of a home, photorealistic"
+IMAGE_STUDIO_LOOKAROUND_PROMPT_SUFFIX: str = (
+    "one continuous room seen all around, consistent walls, floor and ceiling, "
+    "matching light and materials, photorealistic"
+)
+IMAGE_STUDIO_LOOKAROUND_MAX_ROOMS: int = 24   # per tour, in the page
 
 
 # ---------------------------------------------------------------------------
@@ -3494,160 +3545,6 @@ IMAGE_STUDIO_3D_PREVIEW_AZIM_DEG: float = float(
 # mesh makes ZERO network requests even for the asset itself.
 IMAGE_STUDIO_3D_THREEJS_REVISION: str = "r128"
 IMAGE_STUDIO_3D_THREEJS_BUNDLE_DIR: Path = FRONTEND_JS_DIR / "vendor" / "three"
-
-
-# ---------------------------------------------------------------------------
-# 15h. rPPG heart-rate mode (Task 4.2)
-# ---------------------------------------------------------------------------
-# `01_PROJECT_DESIGN.md` §4.2 "rPPG (rPPG-Toolbox, POS) -- estimate heart rate
-# from a short face clip; wellness/novelty, not medical" + the risk row "rPPG
-# accuracy -- light/motion-sensitive; not medical; wellness/novelty only; say
-# so". Consumed by backend/products/image_studio/rppg/{roi.py, estimate.py,
-# service.py}. The pipeline is: a 20-30s face clip (recorded in the browser via
-# getUserMedia / MediaRecorder and uploaded, OR a plain file upload) -> decode
-# frames (opencv) -> per-frame forehead/cheek ROI mean RGB + motion/lighting
-# quality metrics (MediaPipe FaceMesh landmarks in real mode; a fixed geometric
-# box in mock mode -- roi.py) -> the POS algorithm (Wang et al. 2017, faithful
-# vendored rPPG-Toolbox implementation, pure numpy/scipy -- estimate.py) ->
-# a bandpass-filtered pulse waveform + estimated BPM, GATED by signal-quality
-# checks so a too-dark / too-shaky clip yields an honest "unreliable" result
-# instead of a bogus number -> a matplotlib waveform PNG (server-side, so the
-# frontend stays dependency-free).
-#
-# rPPG is CPU-ONLY (MODEL_TABLE key `rppg`, engine `inprocess`, vram_gb=0.0):
-# roi.py registers a loader/unloader pair with the Model Manager exactly like
-# TripoSR, but at 0GB -- so acquiring it keeps the VRAM meter FLAT (the Task-4.2
-# "No GPU load ... zero VRAM use"). Every constant is env-overridable so Phase-8
-# tuning never edits code.
-
-# The Model-Manager MODEL_TABLE key + idle-policy feature name. Service-style
-# (like every other Image Studio mode): submitting a clip lazy-loads the ROI
-# extractor (MediaPipe in real mode; a no-op in mock) and keeps it warm for
-# repeat estimates until the user leaves Image Studio / the ~5-min idle window
-# expires. vram_gb is 0.0 in MODEL_TABLE, so this never moves the meter.
-RPPG_KEY: str = "rppg"
-RPPG_FEATURE: str = "rppg"
-
-# Max upload size for the face clip. Clips are larger than images (a 20-30s
-# webm/mp4 is a few MB, but a high-bitrate phone capture can be tens of MB), so
-# this is generous but bounded so a huge upload can't exhaust memory.
-RPPG_MAX_UPLOAD_MB: int = int(os.environ.get("OFFLINE_AI_RPPG_MAX_UPLOAD_MB", 128))
-
-# The recommended capture length surfaced in the UI (§4.2 "a short face clip",
-# the task's "20-30s clip"). Guidance only -- shorter clips still run if they
-# clear RPPG_MIN_DURATION_S.
-RPPG_TARGET_DURATION_S: float = float(
-    os.environ.get("OFFLINE_AI_RPPG_TARGET_DURATION_S", 25.0)
-)
-# Below this, a clip is too short to estimate a rate from -> unreliable.
-RPPG_MIN_DURATION_S: float = float(
-    os.environ.get("OFFLINE_AI_RPPG_MIN_DURATION_S", 6.0)
-)
-# Analyse at most this many seconds (trims a very long upload so POS stays fast
-# and bounded); the leading window of the clip is used when it is longer.
-RPPG_MAX_ANALYSIS_SECONDS: float = float(
-    os.environ.get("OFFLINE_AI_RPPG_MAX_ANALYSIS_SECONDS", 40.0)
-)
-# Below this decoded frame rate the sampling is too coarse for a plausible pulse
-# estimate -> unreliable.
-RPPG_MIN_FPS: float = float(os.environ.get("OFFLINE_AI_RPPG_MIN_FPS", 10.0))
-
-# The plausible human-pulse band the POS waveform is bandpassed to and the BPM
-# peak is searched in (45-180 BPM == 0.75-3.0 Hz -- the rPPG-Toolbox POS band).
-RPPG_MIN_BPM: float = float(os.environ.get("OFFLINE_AI_RPPG_MIN_BPM", 45.0))
-RPPG_MAX_BPM: float = float(os.environ.get("OFFLINE_AI_RPPG_MAX_BPM", 180.0))
-
-# POS temporal-normalisation window (Wang et al. 2017 use 1.6s) and the
-# smoothness-priors detrend strength (Tarvainen 2002; rPPG-Toolbox default 100).
-RPPG_POS_WINDOW_S: float = float(os.environ.get("OFFLINE_AI_RPPG_POS_WINDOW_S", 1.6))
-RPPG_DETREND_LAMBDA: float = float(os.environ.get("OFFLINE_AI_RPPG_DETREND_LAMBDA", 100.0))
-
-# --- Signal-quality gates (the "unreliable instead of a bogus number" logic) --
-# A clip must clear ALL of these to yield a BPM; otherwise the mode returns the
-# honest "unreliable -- retry with steady lighting and stillness" result. The
-# thresholds are deliberately env-overridable so Phase-8 field testing can tune
-# them against real webcam captures without editing code.
-#
-#  * face coverage: fraction of frames in which a face ROI was located. A clip
-#    where the face leaves the frame / is never found is not analysable.
-#  * motion: mean inter-frame ROI change (0..1; a genuine, engine-agnostic
-#    motion proxy -- high when the head/camera moves, low when still). This is
-#    the primary discriminator for the "deliberately moving" bad clip.
-#  * brightness: ROI mean luminance must sit inside a usable band (too dark ->
-#    no signal; too bright -> clipped) ...
-#  * clip fraction: ... and not too many ROI pixels may be blown-out / crushed.
-#  * SNR: after POS+bandpass, the pulse peak must stand far enough above the
-#    in-band noise floor (dB) to be a real periodicity rather than noise.
-RPPG_MIN_FACE_COVERAGE: float = float(
-    os.environ.get("OFFLINE_AI_RPPG_MIN_FACE_COVERAGE", 0.7)
-)
-RPPG_MAX_MOTION: float = float(os.environ.get("OFFLINE_AI_RPPG_MAX_MOTION", 0.12))
-RPPG_MIN_BRIGHTNESS: float = float(os.environ.get("OFFLINE_AI_RPPG_MIN_BRIGHTNESS", 40.0))
-RPPG_MAX_BRIGHTNESS: float = float(os.environ.get("OFFLINE_AI_RPPG_MAX_BRIGHTNESS", 245.0))
-RPPG_MAX_CLIP_FRAC: float = float(os.environ.get("OFFLINE_AI_RPPG_MAX_CLIP_FRAC", 0.35))
-RPPG_MIN_SNR_DB: float = float(os.environ.get("OFFLINE_AI_RPPG_MIN_SNR_DB", 6.0))
-
-# Frames are downscaled so the long edge is at most this before ROI averaging
-# (rPPG needs a colour trace, not detail -- this keeps a 1080p clip cheap).
-RPPG_MAX_FRAME_LONG_EDGE: int = int(
-    os.environ.get("OFFLINE_AI_RPPG_MAX_FRAME_LONG_EDGE", 320)
-)
-
-# --- Mock ROI box (sandbox / component_mode('rppg') == 'mock') ----------------
-# The geometric forehead/cheek ROI the mock extractor averages, as (x0, y0, x1,
-# y1) fractions of the frame -- an upper-central band over where a head-on face's
-# forehead/upper-cheeks sit. No MediaPipe; it still reads REAL pixels, so POS
-# runs on a real colour trace. Real landmark ROIs replace this in Phase 8.
-RPPG_MOCK_ROI_BOX: tuple = (0.30, 0.12, 0.70, 0.42)
-
-# --- Real MediaPipe FaceMesh ROI (blind-authored; Phase-8 reconciled) --------
-# FaceMesh 468-landmark indices bounding the forehead and both cheeks -- the
-# skin regions with the strongest, least-occluded pulse signal (rPPG-Toolbox and
-# the rPPG literature use forehead + cheeks). Used only by RealFaceROI; the mesh
-# runs on CPU. Reconciled against the live mesh in Phase 8.
-RPPG_FOREHEAD_LANDMARKS: tuple = (10, 67, 69, 104, 108, 151, 337, 299, 333, 297, 338)
-RPPG_LEFT_CHEEK_LANDMARKS: tuple = (50, 101, 118, 117, 123, 147, 187, 205, 36)
-RPPG_RIGHT_CHEEK_LANDMARKS: tuple = (280, 330, 347, 346, 352, 376, 411, 425, 266)
-# MediaPipe FaceMesh detection/tracking confidence for the real extractor.
-RPPG_FACE_MIN_DETECTION_CONFIDENCE: float = float(
-    os.environ.get("OFFLINE_AI_RPPG_FACE_MIN_DETECTION_CONFIDENCE", 0.5)
-)
-
-# --- Server-side waveform plot (matplotlib -> PNG; frontend stays dep-free) ---
-RPPG_PLOT_WIDTH_PX: int = int(os.environ.get("OFFLINE_AI_RPPG_PLOT_WIDTH_PX", 900))
-RPPG_PLOT_HEIGHT_PX: int = int(os.environ.get("OFFLINE_AI_RPPG_PLOT_HEIGHT_PX", 320))
-RPPG_PLOT_DPI: int = int(os.environ.get("OFFLINE_AI_RPPG_PLOT_DPI", 100))
-# Seconds of the pulse waveform to draw (a window is easier to read than 30s).
-RPPG_PLOT_WINDOW_S: float = float(os.environ.get("OFFLINE_AI_RPPG_PLOT_WINDOW_S", 8.0))
-
-# --- The mandatory notices (§4.2; the risk row "say so") ----------------------
-# Single source of truth: the pane renders these verbatim AND they ride on every
-# job's meta, so the "wellness/novelty, NOT medical" framing and the
-# lighting/motion/skin-tone sensitivity caveat are inseparable from a result.
-RPPG_NOTICE_NOT_MEDICAL: str = os.environ.get(
-    "OFFLINE_AI_RPPG_NOTICE_NOT_MEDICAL",
-    "Wellness/novelty feature -- NOT a medical device. Do not use it for any "
-    "medical purpose or decision.",
-)
-RPPG_NOTICE_SENSITIVITY: str = os.environ.get(
-    "OFFLINE_AI_RPPG_NOTICE_SENSITIVITY",
-    "Accuracy is highly sensitive to lighting and motion, and is known to vary "
-    "across skin tones. Sit still under steady, even light and treat any reading "
-    "as a rough novelty estimate only.",
-)
-# The honest "no bogus number" outcome (a specific cause is prepended per gate).
-RPPG_UNRELIABLE_MESSAGE: str = os.environ.get(
-    "OFFLINE_AI_RPPG_UNRELIABLE_MESSAGE",
-    "Unreliable reading -- retry with steady lighting and stillness.",
-)
-
-# Optional artificial per-stage pause so a MOCK sandbox estimate visibly advances
-# its progress bar (real decode+POS on a 30s clip is naturally slower). 0 = no
-# pause (the pytest default keeps runs instant); the demo dials it up. Read
-# dynamically so a caller can override it.
-RPPG_MOCK_STAGE_DELAY_S: float = float(
-    os.environ.get("OFFLINE_AI_RPPG_MOCK_STAGE_DELAY_S", 0.0)
-)
 
 
 # ---------------------------------------------------------------------------
@@ -4448,166 +4345,16 @@ LANGUAGE_TEACHER_PRONUNCIATION_NOTE: str = (
 
 
 # ===========================================================================
-# Atelier -- PPT Maker (Phase 6, Task 6.3)
-# ===========================================================================
-# 01_PROJECT_DESIGN.md §7.2 item 5 + dev_phases/PHASE_6_ATELIER.md Task 6.3:
-# VLM -> schema-enforced slide JSON -> python-pptx -> editable .pptx (+ PDF
-# export) with optional Flux slide images. Like every Atelier sub-module it is
-# its OWN product-scope, loading only its own engines (the VLM to author the
-# outline, Flux to draw optional slide images), ONE at a time, so it never
-# exceeds the 16GB budget (§7.1).
-
-# The dashboard-tile id is the umbrella "atelier"; PPT Maker is its own scope.
-# This MUST equal `atelier.service.product_id_for("ppt_maker")` == "atelier_" +
-# module.
-PPT_MAKER_MODULE_ID: str = "ppt_maker"
-PPT_MAKER_PRODUCT_ID: str = "atelier_ppt_maker"
-
-# The two master-table engine keys PPT Maker drives, in the order a deck uses
-# them: the VLM authors the outline (llama-server), then Flux draws optional
-# slide images (ComfyUI). Both share the ONE product id above so -- exactly like
-# Language Teacher's four engines -- the Model Manager's one-PRODUCT rule never
-# sees a within-PPT-Maker engine change as a swap; `slide_images.acquire_engine`
-# unloads a resident SIBLING from this set first so the two NEVER co-reside.
-PPT_MAKER_VLM_KEY: str = "vlm"
-PPT_MAKER_IMAGE_KEY: str = IMAGE_STUDIO_GEN_PRIMARY_KEY   # Flux.1-dev fp8
-PPT_MAKER_ENGINE_KEYS: tuple = (PPT_MAKER_VLM_KEY, PPT_MAKER_IMAGE_KEY)
-
-# Outline authoring: how many times to re-prompt the VLM with the validation
-# error when its slide JSON does not satisfy the schema (§7.2 "validate +
-# auto-retry on schema violations"). Same small budget as the Language Teacher.
-PPT_MAKER_OUTLINE_MAX_RETRIES: int = int(
-    os.environ.get("OFFLINE_AI_PPT_MAKER_OUTLINE_MAX_RETRIES", 2)
-)
-
-# Deck size bounds. A deck is: 1 title slide + 1 agenda + N content slides + 1
-# closing, so `slide_count` is the TOTAL and must leave room for >=1 content
-# slide between the fixed title/agenda/closing trio.
-PPT_MAKER_MIN_SLIDES: int = int(os.environ.get("OFFLINE_AI_PPT_MAKER_MIN_SLIDES", 4))
-PPT_MAKER_MAX_SLIDES: int = int(os.environ.get("OFFLINE_AI_PPT_MAKER_MAX_SLIDES", 30))
-PPT_MAKER_DEFAULT_SLIDES: int = int(
-    os.environ.get("OFFLINE_AI_PPT_MAKER_DEFAULT_SLIDES", 10)
-)
-# Per-content-slide bullet ceiling the validator enforces (a runaway generation
-# can't author a 200-bullet slide the renderer then tries to lay out).
-PPT_MAKER_MAX_BULLETS: int = int(os.environ.get("OFFLINE_AI_PPT_MAKER_MAX_BULLETS", 8))
-# Session-scoped deck library cap (wiped on leaving the sub-module anyway).
-PPT_MAKER_MAX_DECKS: int = int(os.environ.get("OFFLINE_AI_PPT_MAKER_MAX_DECKS", 12))
-
-# The presentation tones the form offers (the VLM tunes voice + register to it).
-PPT_MAKER_TONES: tuple = (
-    "professional",
-    "friendly",
-    "academic",
-    "persuasive",
-    "playful",
-    "inspirational",
-)
-PPT_MAKER_DEFAULT_TONE: str = "professional"
-
-# The 2-3 clean BUILT-IN themes (§7.2 "2-3 clean built-in themes; bundled
-# fonts/colors; no downloads"). Each is a pure-data palette + font pair the
-# python-pptx renderer reads -- NO font file is downloaded; the font NAMES are
-# ones that ship with PowerPoint/LibreOffice, and the renderer sets them by name
-# (LibreOffice/PowerPoint substitute a close match if a name is absent, so a
-# deck is never broken by a missing font). Colors are hex RGB.
-PPT_MAKER_THEMES: dict = {
-    "aurora": {
-        "name": "Aurora",
-        "description": "Cool indigo on white — a crisp, professional default.",
-        "background": "FFFFFF",
-        "title_color": "1A237E",   # deep indigo
-        "body_color": "2E3440",    # near-black slate
-        "accent_color": "3949AB",  # indigo accent (agenda numbers, rules)
-        "title_font": "Calibri Light",
-        "body_font": "Calibri",
-    },
-    "graphite": {
-        "name": "Graphite",
-        "description": "Warm charcoal with amber accents — confident and modern.",
-        "background": "1C1C21",    # charcoal
-        "title_color": "FFFFFF",
-        "body_color": "E6E6EA",
-        "accent_color": "F0A202",  # amber
-        "title_font": "Corbel",
-        "body_font": "Corbel",
-    },
-    "meadow": {
-        "name": "Meadow",
-        "description": "Fresh green on cream — friendly and approachable.",
-        "background": "FCFBF4",    # cream
-        "title_color": "1B4332",   # forest
-        "body_color": "2D3A34",
-        "accent_color": "2D6A4F",  # green accent
-        "title_font": "Calibri",
-        "body_font": "Calibri",
-    },
-}
-PPT_MAKER_DEFAULT_THEME: str = "aurora"
-
-# Optional slide-image generation (§7.2 "generate images for slides that carry
-# an image-prompt via the Flux T2I recipe (user toggle; batch then release)").
-# A slide image is a wide banner-ish illustration; 1024x576 (16:9-ish) keeps a
-# deck's batch cheap and, like Language Teacher flashcards, well under the fp8
-# budget (no Q5_K_S fallback needed at this size).
-PPT_MAKER_IMAGE_WIDTH: int = int(os.environ.get("OFFLINE_AI_PPT_MAKER_IMAGE_WIDTH", 1024))
-PPT_MAKER_IMAGE_HEIGHT: int = int(os.environ.get("OFFLINE_AI_PPT_MAKER_IMAGE_HEIGHT", 576))
-PPT_MAKER_IMAGE_STEPS: int = int(os.environ.get("OFFLINE_AI_PPT_MAKER_IMAGE_STEPS", 20))
-PPT_MAKER_IMAGE_GUIDANCE: float = float(
-    os.environ.get("OFFLINE_AI_PPT_MAKER_IMAGE_GUIDANCE", 3.5)
-)
-# Appended to every slide image_prompt so a deck's images render as a coherent,
-# text-free set (the VLM writes the subject; this fixes the look).
-PPT_MAKER_IMAGE_STYLE: str = os.environ.get(
-    "OFFLINE_AI_PPT_MAKER_IMAGE_STYLE",
-    "clean modern editorial illustration, professional presentation graphic, "
-    "cohesive palette, uncluttered, no text, no words, no letters, no charts",
-)
-
-# KB grounding of the optional source notes (§7.2 "source notes (optional,
-# grounded via the shared KB)"). Reuses Text Hub's `kb_client.ground()`; these
-# tune the retrieval depth + relevance floor + text budget for the outline
-# prompt. Independent of Text Hub's own knobs so PPT Maker can be tuned alone.
-PPT_MAKER_KB_QUERY_K: int = int(os.environ.get("OFFLINE_AI_PPT_MAKER_KB_QUERY_K", 6))
-PPT_MAKER_KB_MIN_SCORE: float = float(
-    os.environ.get("OFFLINE_AI_PPT_MAKER_KB_MIN_SCORE", 0.30)
-)
-PPT_MAKER_KB_BUDGET_TOKENS: int = int(
-    os.environ.get("OFFLINE_AI_PPT_MAKER_KB_BUDGET_TOKENS", 1200)
-)
-
-# The verbatim honest-limit note the UI shows when LibreOffice is NOT available
-# to convert the deck to PDF (§7.2 "PDF export via LibreOffice headless if
-# bundled, else a documented pptx-only fallback"). The .pptx always renders;
-# only the PDF is capability-gated on a `soffice`/`libreoffice` binary on PATH.
-PPT_MAKER_PDF_UNAVAILABLE_NOTE: str = (
-    "PDF export needs LibreOffice (a headless `soffice` on PATH). It isn't "
-    "installed here, so this deck is available as an editable .pptx only — open "
-    "it in PowerPoint or LibreOffice Impress and use “Export as PDF” there."
-)
-# Explicit names/binaries the PDF exporter probes for, in order. Windows Office
-# bundles LibreOffice under this name; a system LibreOffice is `libreoffice`.
-PPT_MAKER_LIBREOFFICE_BINARIES: tuple = (
-    os.environ.get("OFFLINE_AI_PPT_MAKER_SOFFICE", "").strip() or "soffice",
-    "libreoffice",
-)
-# How long (seconds) a single LibreOffice PDF conversion may run before it is
-# killed (a hung headless soffice must not wedge the render job forever).
-PPT_MAKER_PDF_TIMEOUT_S: float = float(
-    os.environ.get("OFFLINE_AI_PPT_MAKER_PDF_TIMEOUT_S", 120)
-)
-
-
-# ===========================================================================
 # Atelier sub-module -- Storyforge Studio (Task 6.4, PHASE_6_ATELIER.md)
 # ===========================================================================
 # `01_PROJECT_DESIGN.md` §7.2 item 6: cartoon / cinematic / childbook illustrated
 # stories. VLM writes the story tuned to age/mood -> per-page Flux illustrations
 # in a chosen STYLE with CONSISTENT recurring characters (the named risk) ->
-# reportlab PDF book -> XTTS narration (Higgs optional) -> optional short Wan2.2
-# clip. Like every Atelier sub-module it is its OWN product-scope, loading only
-# its own engines (VLM to author, Flux to illustrate, XTTS to narrate, Wan to
-# clip), ONE at a time, so it never exceeds the 16GB budget (§7.1).
+# reportlab PDF book -> XTTS narration (Higgs optional). (The optional short
+# Wan2.2 clip was removed on 2026-12-08.) Like every Atelier sub-module it is its
+# OWN product-scope, loading only its own engines (VLM to author, Flux to
+# illustrate, XTTS to narrate), ONE at a time, so it never exceeds the 16GB
+# budget (§7.1).
 
 # The dashboard-tile id is the umbrella "atelier"; Storyforge is its own scope.
 # This MUST equal `atelier.service.product_id_for("storyforge_studio")`.
@@ -4616,9 +4363,9 @@ STORYFORGE_PRODUCT_ID: str = "atelier_storyforge_studio"
 
 # The master-table engine keys Storyforge drives, in the order a book uses them:
 # the VLM authors the story (llama-server), Flux illustrates the pages (ComfyUI,
-# fp8 primary or -- when the IP-Adapter is stacked -- GGUF Q5_K_S), XTTS narrates
-# (Higgs optional), and Wan2.2 renders the optional clip. All share the ONE
-# product id above so -- exactly like PPT Maker / Language Teacher -- the Model
+# fp8 primary or -- when the IP-Adapter is stacked -- GGUF Q5_K_S), and XTTS
+# narrates (Higgs optional). All share the ONE
+# product id above so -- exactly like Language Teacher -- the Model
 # Manager's one-PRODUCT rule never sees a within-Storyforge engine change as a
 # swap; `illustrate.acquire_base` / `narrate` unload a resident SIBLING first so
 # no two ever co-reside beyond budget.
@@ -4627,17 +4374,15 @@ STORYFORGE_IMAGE_PRIMARY_KEY: str = IMAGE_STUDIO_GEN_PRIMARY_KEY   # Flux.1-dev 
 STORYFORGE_IMAGE_CONTROL_KEY: str = IMAGE_STUDIO_GEN_FALLBACK_KEY  # Flux.1-dev GGUF Q5_K_S (~8.3GB)
 STORYFORGE_TTS_KEY: str = AUDIO_STUDIO_TTS_KEY                     # XTTS-v2
 STORYFORGE_TTS_EMOTIONAL_KEY: str = AUDIO_STUDIO_TTS_EMOTIONAL_KEY  # Higgs (optional pack)
-STORYFORGE_VIDEO_KEY: str = "video"                               # Wan2.2 TI2V-5B GGUF Q8
 # Every base/engine key Storyforge may hold resident (used by the within-product
 # swap helper so a page's base change -- fp8 <-> Q5_K_S -- and a phase change --
-# Flux -> XTTS -> Wan -- never leave two engines co-resident).
+# Flux -> XTTS -- never leave two engines co-resident).
 STORYFORGE_ENGINE_KEYS: tuple = (
     STORYFORGE_VLM_KEY,
     STORYFORGE_IMAGE_PRIMARY_KEY,
     STORYFORGE_IMAGE_CONTROL_KEY,
     STORYFORGE_TTS_KEY,
     STORYFORGE_TTS_EMOTIONAL_KEY,
-    STORYFORGE_VIDEO_KEY,
 )
 
 # Story authoring: how many times to re-prompt the VLM with the validation error
@@ -4838,28 +4583,6 @@ STORYFORGE_HIGGS_NOTE: str = (
     "more expressive read. XTTS-v2 remains the default when the pack is off."
 )
 
-# The optional short Wan2.2 clip (§7.2 item 5 "a short Wan2.2 clip from a chosen
-# illustration (capability-gated like Phase 3's sweep)"). Mirrors the Virtual
-# Staging sweep's capability gate + Flux<->Wan load-swap. Reuses the shared
-# `video` MODEL_TABLE row + the sweep's WAN presence check.
-STORYFORGE_VIDEO_ENABLED: bool = _env_flag("OFFLINE_AI_STORYFORGE_VIDEO_ENABLED", True)
-STORYFORGE_VIDEO_SECONDS: float = float(
-    os.environ.get("OFFLINE_AI_STORYFORGE_VIDEO_SECONDS", 4.0)
-)
-STORYFORGE_VIDEO_FPS: int = int(os.environ.get("OFFLINE_AI_STORYFORGE_VIDEO_FPS", 24))
-STORYFORGE_VIDEO_EDGE: int = int(os.environ.get("OFFLINE_AI_STORYFORGE_VIDEO_EDGE", 704))
-STORYFORGE_VIDEO_STEPS: int = int(os.environ.get("OFFLINE_AI_STORYFORGE_VIDEO_STEPS", 30))
-STORYFORGE_VIDEO_PROMPT: str = os.environ.get(
-    "OFFLINE_AI_STORYFORGE_VIDEO_PROMPT",
-    "a gentle animated storybook scene coming to life, soft parallax motion, "
-    "the character and setting holding steady, smooth cinematic movement",
-)
-STORYFORGE_VIDEO_NEGATIVE_PROMPT: str = os.environ.get(
-    "OFFLINE_AI_STORYFORGE_VIDEO_NEGATIVE_PROMPT",
-    "fast motion, shaky camera, morphing, warping, flicker, distortion, blurry, "
-    "low quality, watermark, text",
-)
-
 
 # ---------------------------------------------------------------------------
 # 15n. Atelier -> Wedding (Task 6.5)
@@ -4869,14 +4592,12 @@ STORYFORGE_VIDEO_NEGATIVE_PROMPT: str = os.environ.get(
 # through an ALREADY-BUILT product service / shared engine API -- the VLM
 # (planning), the shared Flux T2I recipe (invitations), Image Studio's
 # restore/retouch/background recipes (photo tools), ACE-Step `music.generate()`
-# (songs) -- so Wedding adds NO new MODEL_TABLE row of its own. The ONE permitted
-# new integration is MuseTalk lip-sync (the optional talking-photo keepsake),
-# which reuses the existing `lip_sync` MODEL_TABLE row (§7.3) and is
-# capability-gated + load-swapped exactly like the optional Higgs/Wan packs.
+# (songs) -- so Wedding adds NO new MODEL_TABLE row of its own. (The optional
+# MuseTalk talking-photo "Keepsakes" tab was removed on 2026-12-08.)
 WEDDING_MODULE_ID: str = "wedding"
 WEDDING_PRODUCT_ID: str = "atelier_wedding"
 
-# The master-table engine keys Wedding drives, across its five lifecycle tabs.
+# The master-table engine keys Wedding drives, across its four lifecycle tabs.
 # All share the ONE product id above so -- exactly like the other Atelier
 # sub-modules -- the Model Manager's one-PRODUCT rule never sees a within-Wedding
 # engine change as a swap; every feature module unloads a resident SIBLING first
@@ -4888,12 +4609,9 @@ WEDDING_PHOTO_UPSCALE_KEY: str = IMAGE_STUDIO_EDIT_UPSCALE_KEY      # Real-ESRGA
 WEDDING_PHOTO_FACERESTORE_KEY: str = IMAGE_STUDIO_EDIT_FACERESTORE_KEY  # GFPGAN (base-independent)
 WEDDING_PHOTO_REMOVEBG_KEY: str = IMAGE_STUDIO_EDIT_REMOVEBG_KEY    # BiRefNet (base-independent)
 WEDDING_MUSIC_KEY: str = AUDIO_STUDIO_MUSIC_KEY              # ACE-Step (songs)
-WEDDING_TTS_KEY: str = AUDIO_STUDIO_TTS_KEY                  # XTTS-v2 (talking-photo voice line)
-WEDDING_LIPSYNC_KEY: str = "lip_sync"                        # MuseTalk (talking-photo; MODEL_TABLE row)
 # Every base/engine key Wedding may hold resident -- used by the within-product
 # swap helpers so a tab change (Planner VLM -> Invitations Flux -> Photos edit
-# tool -> Music ACE-Step -> Keepsakes MuseTalk) never leaves two engines
-# co-resident.
+# tool -> Music ACE-Step) never leaves two engines co-resident.
 WEDDING_ENGINE_KEYS: tuple = (
     WEDDING_VLM_KEY,
     WEDDING_IMAGE_KEY,
@@ -4902,8 +4620,6 @@ WEDDING_ENGINE_KEYS: tuple = (
     WEDDING_PHOTO_FACERESTORE_KEY,
     WEDDING_PHOTO_REMOVEBG_KEY,
     WEDDING_MUSIC_KEY,
-    WEDDING_TTS_KEY,
-    WEDDING_LIPSYNC_KEY,
 )
 
 # ---- Planner (VLM chat + generated checklists/timelines/budget tables) -------
@@ -5109,43 +4825,7 @@ WEDDING_MUSIC_DEFAULT_DURATION_S: float = float(
     os.environ.get("OFFLINE_AI_WEDDING_MUSIC_DEFAULT_DURATION_S", 60.0)
 )
 
-# ---- Talking photo (OPTIONAL pack: MuseTalk lip-sync) -----------------------
-# §7.2 item 2 (5): "Talking photo -- OPTIONAL pack: MuseTalk lip-sync (~6-8GB)
-# animating a portrait to a TTS/recorded voice line, capability-gated on weights
-# presence and load-swapped exclusively". This is the ONE permitted new
-# integration (the only new engine wrapper Wedding adds); it reuses the existing
-# `lip_sync` MODEL_TABLE row and is gated + swapped exactly like Higgs/Wan.
-WEDDING_TALKING_PHOTO_ENABLED: bool = _env_flag(
-    "OFFLINE_AI_WEDDING_TALKING_PHOTO_ENABLED", True
-)
-WEDDING_MUSETALK_MODEL_ID: str = MODEL_TABLE["lip_sync"].model_id  # TMElyralab/MuseTalk
-# Weights-present probe (the real-mode half of the capability gate; mirrors
-# `tts._higgs_weights_present`). The pack lands under the HF hub cache.
-WEDDING_MUSETALK_WEIGHTS_DIR: Path = HF_HOME_DIR / "hub"
-# Talking-photo clip shape. The voice line's LENGTH sets the real duration; this
-# caps how long a clip the sandbox mock synthesizes so the in-memory placeholder
-# stays manageable.
-WEDDING_TALKING_PHOTO_MAX_SECONDS: float = float(
-    os.environ.get("OFFLINE_AI_WEDDING_TALKING_PHOTO_MAX_SECONDS", 20.0)
-)
-WEDDING_TALKING_PHOTO_FPS: int = int(
-    os.environ.get("OFFLINE_AI_WEDDING_TALKING_PHOTO_FPS", 12)
-)
-# The talking-photo voice line is spoken by XTTS (shared 7 languages) unless the
-# couple records their own clip.
-WEDDING_TALKING_PHOTO_LANGUAGES: dict = dict(AUDIO_STUDIO_LANGUAGES)
-WEDDING_TALKING_PHOTO_DEFAULT_LANGUAGE: str = AUDIO_STUDIO_DEFAULT_LANGUAGE
-
 # ---- Honest-limit / capability notes ----------------------------------------
-WEDDING_TALKING_PHOTO_NOTE: str = (
-    "Talking-photo keepsakes need the optional MuseTalk lip-sync pack (~6-8GB). "
-    "When it isn't installed this keepsake is unavailable; the rest of the "
-    "Wedding tools work without it."
-)
-WEDDING_TALKING_PHOTO_MOCK_NOTE: str = (
-    "Sandbox preview -- a representative animation of the portrait plays here to "
-    "prove the pipeline; the real MuseTalk lip-sync render needs the pack + a GPU."
-)
 WEDDING_PHOTO_NOTE: str = (
     "Wedding photo tools reuse Image Studio's restore/retouch/background engines "
     "-- the same models, surfaced with wedding-friendly presets."
@@ -5157,484 +4837,235 @@ WEDDING_MP3_UNAVAILABLE_NOTE: str = (
 
 
 # ---------------------------------------------------------------------------
-# 15o. Atelier -> Dance Coach (Task 6.6)
+# 15n-2. Atelier -> Brand Designer (owner request, 2026-12-08)
 # ---------------------------------------------------------------------------
-# `01_PROJECT_DESIGN.md` §7.2 item 3 + the risk row "Dance/acting expert critique
-# -- not achievable; objective mirror + score only; say so". Dance Coach is a
-# feedback LOOP built on CPU pose tracking (MediaPipe, ~0 GPU) + DTW, NOT a heavy
-# generative product: record -> MediaPipe pose -> DTW comparison to a reference ->
-# match score + per-limb feedback. The only heavy touchpoints it orchestrates are
-# the SHARED VLM (text instruction chat), ACE-Step `music.generate()` (practice
-# music), and the OPTIONAL MimicMotion pack (reference-clip generation), each
-# through an already-built engine API. Pose extraction reuses the existing
-# `dance_pose` MODEL_TABLE row (engine `inprocess`, ~0 GPU CPU, §7.3).
-DANCE_MODULE_ID: str = "dance_coach"
-DANCE_PRODUCT_ID: str = "atelier_dance_coach"
+# A logo and brand kit for a product. The VLM writes the concept (name ideas,
+# taglines, a palette, a font pick, logo ideas); Flux fp8 draws TEXT-FREE logo
+# marks (Flux cannot spell reliably), and Pillow sets the brand name in a real
+# font and builds the kit (lockups, transparent mark, icon, palette, business
+# card, brand sheet, optional product mockup, a zip). No new model: VLM + Flux,
+# one at a time, under the sub-module's own product scope.
+BRAND_MODULE_ID: str = "brand_designer"
+BRAND_PRODUCT_ID: str = "atelier_brand_designer"
+BRAND_VLM_KEY: str = "vlm"
+BRAND_IMAGE_KEY: str = IMAGE_STUDIO_GEN_PRIMARY_KEY   # Flux.1-dev fp8
+BRAND_ENGINE_KEYS: tuple = (BRAND_VLM_KEY, BRAND_IMAGE_KEY)
 
-# The master-table engine keys Dance Coach may drive. Pose runs on CPU (~0 GPU)
-# but still registers with the Model Manager so the meter + lazy-load are
-# observable; VLM (instruction) + ACE-Step (practice music) share the ONE
-# product id so a within-module engine change never leaves two co-resident.
-DANCE_POSE_KEY: str = "dance_pose"                 # MediaPipe pose (CPU; MODEL_TABLE row)
-DANCE_VLM_KEY: str = "vlm"                         # instruction chat (llama-server)
-DANCE_MUSIC_KEY: str = AUDIO_STUDIO_MUSIC_KEY      # ACE-Step practice music
-DANCE_ENGINE_KEYS: tuple = (DANCE_POSE_KEY, DANCE_VLM_KEY, DANCE_MUSIC_KEY)
-
-# ---- Skeleton definition -----------------------------------------------------
-# The reduced, named keypoint set the whole module works in -- the joints that
-# matter for per-limb dance feedback. MediaPipe BlazePose emits 33 landmarks; the
-# real extractor maps its indices (right column) down to these 13, so the mock
-# and the real path share one skeleton shape. Order is fixed (it indexes every
-# skeleton array).
-DANCE_KEYPOINTS: tuple = (
-    "nose",            # BlazePose 0
-    "left_shoulder",   # 11
-    "right_shoulder",  # 12
-    "left_elbow",      # 13
-    "right_elbow",     # 14
-    "left_wrist",      # 15
-    "right_wrist",     # 16
-    "left_hip",        # 23
-    "right_hip",       # 24
-    "left_knee",       # 25
-    "right_knee",      # 26
-    "left_ankle",      # 27
-    "right_ankle",     # 28
-)
-# The MediaPipe BlazePose landmark index for each DANCE_KEYPOINTS entry, in the
-# same order (the real extractor's 33 -> 13 projection; DV row covers fidelity).
-DANCE_MEDIAPIPE_INDICES: tuple = (0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28)
-
-# Limb groups for the per-limb breakdown ("arms/legs/torso timing + position
-# deltas", §7.2 item 3). Each maps a human label -> the keypoint names it spans.
-# Arms = shoulder->elbow->wrist; legs = hip->knee->ankle; torso = the shoulder/hip
-# quad. Feedback is reported per group so a lagging left arm is nameable.
-DANCE_LIMB_GROUPS: dict = {
-    "left_arm": ("left_shoulder", "left_elbow", "left_wrist"),
-    "right_arm": ("right_shoulder", "right_elbow", "right_wrist"),
-    "left_leg": ("left_hip", "left_knee", "left_ankle"),
-    "right_leg": ("right_hip", "right_knee", "right_ankle"),
-    "torso": ("left_shoulder", "right_shoulder", "left_hip", "right_hip"),
+# Logo styles: the Flux prompt for each. `{letter}` is the brand's initial
+# (monogram only; Flux draws a single letter far more reliably than a word).
+BRAND_LOGO_STYLES: dict = {
+    "symbol": {"name": "Abstract symbol",
+               "prompt": "a minimal abstract symbol logo mark, simple geometric shapes"},
+    "emblem": {"name": "Emblem / badge",
+               "prompt": "a simple emblem logo mark inside a badge shape"},
+    "mascot": {"name": "Mascot",
+               "prompt": "a friendly mascot character logo, simple flat illustration, bold outlines"},
+    "line": {"name": "Line art",
+             "prompt": "a single continuous line-art logo mark, elegant thin strokes"},
+    "monogram": {"name": "Monogram (one letter)",
+                 "prompt": "a monogram logo mark built from the single capital letter {letter}"},
 }
-# The "end effector" of each limb -- the joint whose motion signal drives the
-# timing-lag (cross-correlation) estimate ("left arm lags ~0.3s").
-DANCE_LIMB_END_EFFECTOR: dict = {
-    "left_arm": "left_wrist",
-    "right_arm": "right_wrist",
-    "left_leg": "left_ankle",
-    "right_leg": "right_ankle",
-    "torso": "left_shoulder",
-}
-DANCE_LIMB_LABELS: dict = {
-    "left_arm": "Left arm",
-    "right_arm": "Right arm",
-    "left_leg": "Left leg",
-    "right_leg": "Right leg",
-    "torso": "Torso",
-}
+BRAND_DEFAULT_LOGO_STYLE: str = "symbol"
+BRAND_MOODS: tuple = (
+    "modern", "playful", "premium", "natural", "bold", "friendly", "calm",
+    "technical", "handmade", "vintage",
+)
+BRAND_LOGO_PROMPT_TEMPLATE: str = (
+    "{style}, representing {subject}, {moods} feel, using {colours}, flat vector "
+    "graphic, centered, plain pure white background, high contrast, clean edges, "
+    "professional brand identity design{no_text}"
+)
+BRAND_LOGO_NO_TEXT: str = ", no text, no letters, no words"
+BRAND_LOGO_NEGATIVE_PROMPT: str = (
+    "text, words, letters, typography, watermark, signature, photo, photorealistic, "
+    "3d render, busy background, mockup, shadow, gradient background"
+)
+BRAND_LOGO_SIZE: int = int(os.environ.get("OFFLINE_AI_BRAND_LOGO_SIZE", 1024))
+BRAND_LOGO_STEPS: int = int(os.environ.get("OFFLINE_AI_BRAND_LOGO_STEPS", 24))
+BRAND_LOGO_GUIDANCE: float = float(os.environ.get("OFFLINE_AI_BRAND_LOGO_GUIDANCE", 3.5))
+BRAND_LOGO_MAX_CANDIDATES: int = 4   # the T2I recipe's batch cap
+BRAND_LOGO_DEFAULT_CANDIDATES: int = 4
+BRAND_CONCEPT_MAX_RETRIES: int = int(os.environ.get("OFFLINE_AI_BRAND_CONCEPT_MAX_RETRIES", 2))
+BRAND_PALETTE_ROLES: tuple = ("primary", "secondary", "accent", "dark", "light")
 
-# ---- Mock pose markers (sandbox pixel-recovery, no MediaPipe) -----------------
-# The sandbox mock cannot run MediaPipe on a real person, so the synthetic
-# demo/reference clips draw each keypoint as a saturated colored disc on black and
-# the MOCK extractor RECOVERS the skeleton by finding those colors per frame (real
-# pixel reading -- the same "mock reads real pixels" stance as the rPPG geometric
-# ROI). Colours are spaced far apart so nearest-colour assignment is unambiguous
-# even after GIF palette quantization. One RGB per DANCE_KEYPOINTS entry, in order.
-DANCE_MARKER_COLORS: tuple = (
-    (255, 0, 0),      # nose            -- red
-    (0, 200, 0),      # left_shoulder   -- green
-    (0, 90, 255),     # right_shoulder  -- blue
-    (255, 220, 0),    # left_elbow      -- yellow
-    (255, 0, 220),    # right_elbow     -- magenta
-    (0, 230, 230),    # left_wrist      -- cyan
-    (255, 130, 0),    # right_wrist     -- orange
-    (150, 90, 40),    # left_hip        -- brown
-    (150, 0, 255),    # right_hip       -- violet
-    (120, 255, 120),  # left_knee       -- mint
-    (255, 150, 190),  # right_knee      -- pink
-    (90, 90, 90),     # left_ankle      -- grey
-    (255, 255, 255),  # right_ankle     -- white
-)
-# Colour-match tolerance (sum of per-channel abs difference) for marker recovery,
-# and the marker disc radius (px) the synthesizer draws.
-DANCE_MARKER_COLOR_TOLERANCE: int = int(
-    os.environ.get("OFFLINE_AI_DANCE_MARKER_COLOR_TOLERANCE", 90)
-)
-DANCE_MARKER_RADIUS: int = int(os.environ.get("OFFLINE_AI_DANCE_MARKER_RADIUS", 5))
-# Pillow's animated encoders (GIF/WebP) drop consecutive BYTE-IDENTICAL frames,
-# which would silently collapse a held pose and corrupt timing. The synthesizer
-# stamps a unique per-frame "timecode" into the top few rows so every frame
-# differs; the MOCK extractor ignores that reserved band when recovering markers
-# (a matched sandbox-only pair -- real MediaPipe frames need no such trick). The
-# synthesizer keeps all skeleton joints below this band.
-DANCE_TIMECODE_ROWS: int = int(os.environ.get("OFFLINE_AI_DANCE_TIMECODE_ROWS", 3))
-
-# ---- Clip / extraction bounds ------------------------------------------------
-# Frames longer/bigger than these are decimated/downscaled so a long upload stays
-# a manageable CPU + in-memory job (pose math is O(T*K), overlay holds frames).
-DANCE_MAX_FRAMES: int = int(os.environ.get("OFFLINE_AI_DANCE_MAX_FRAMES", 300))
-DANCE_FRAME_MAX_EDGE: int = int(os.environ.get("OFFLINE_AI_DANCE_FRAME_MAX_EDGE", 320))
-DANCE_MIN_TRACKED_FRAMES: int = int(
-    os.environ.get("OFFLINE_AI_DANCE_MIN_TRACKED_FRAMES", 4)
-)
-# The minimum fraction of frames that must yield a trackable skeleton for an
-# extraction to be usable (guards against a clip the extractor can't read -- e.g.
-# a real webcam clip in mock mode, which carries no markers).
-DANCE_MIN_TRACKED_FRACTION: float = float(
-    os.environ.get("OFFLINE_AI_DANCE_MIN_TRACKED_FRACTION", 0.5)
-)
-DANCE_DEFAULT_FPS: float = float(os.environ.get("OFFLINE_AI_DANCE_DEFAULT_FPS", 12.0))
-# Overlay/synthesized clip playback frame rate + output canvas edge.
-DANCE_OVERLAY_MAX_EDGE: int = int(os.environ.get("OFFLINE_AI_DANCE_OVERLAY_MAX_EDGE", 320))
-
-# ---- DTW + scoring -----------------------------------------------------------
-# The Sakoe-Chiba band (as a fraction of the longer sequence) constrains the DTW
-# warp so timing can flex without the alignment collapsing; 0 disables the band.
-DANCE_DTW_BAND_FRACTION: float = float(
-    os.environ.get("OFFLINE_AI_DANCE_DTW_BAND_FRACTION", 0.25)
-)
-# The overall match score maps mean aligned skeleton distance (in torso-normalized
-# units) through score = 100 * exp(-dist / SCALE): SCALE sets how forgiving the
-# mapping is. Tuned so a faithful attempt scores high (>80) and an off attempt
-# with a planted limb error lands clearly lower.
-DANCE_SCORE_DISTANCE_SCALE: float = float(
-    os.environ.get("OFFLINE_AI_DANCE_SCORE_DISTANCE_SCALE", 0.28)
-)
-# The maximum timing lag (seconds) the per-limb cross-correlation searches over,
-# and the smallest lag worth mentioning in guidance.
-DANCE_MAX_LAG_S: float = float(os.environ.get("OFFLINE_AI_DANCE_MAX_LAG_S", 1.5))
-DANCE_MIN_REPORT_LAG_S: float = float(
-    os.environ.get("OFFLINE_AI_DANCE_MIN_REPORT_LAG_S", 0.12)
-)
-# How the per-limb lag is picked (KI-094). Each candidate lag is scored by the
-# Pearson correlation over the stretch both clips cover, and a lag counts only
-# when that stretch is at least this fraction of the shorter clip: a few
-# samples can correlate perfectly by chance.
-DANCE_LAG_MIN_OVERLAP: float = float(
-    os.environ.get("OFFLINE_AI_DANCE_LAG_MIN_OVERLAP", 0.5)
-)
-# A repeating move matches almost as well one repeat away, so of the
-# correlation peaks within this margin of the best one, the smallest shift wins.
-# The demo moves need about 0.04 (their torso tracks), hence 0.05.
-DANCE_LAG_PEAK_MARGIN: float = float(
-    os.environ.get("OFFLINE_AI_DANCE_LAG_PEAK_MARGIN", 0.05)
-)
-# The minimum end-effector motion (torso-normalized units, RMS about the mean) a
-# limb must show in BOTH the reference and the attempt for a timing lag to be
-# reported -- a near-static limb has no meaningful phase to lag.
-DANCE_LIMB_MOTION_MIN: float = float(
-    os.environ.get("OFFLINE_AI_DANCE_LIMB_MOTION_MIN", 0.06)
-)
-# The per-limb position delta (torso-normalized units) above which a limb is
-# flagged as noticeably off in the guidance text.
-DANCE_LIMB_DELTA_FLAG: float = float(
-    os.environ.get("OFFLINE_AI_DANCE_LIMB_DELTA_FLAG", 0.16)
-)
-
-# ---- Practice music presets (ACE-Step via music.generate()) ------------------
-# `01_PROJECT_DESIGN.md` §7.2 item 3 "practice music (ACE-Step)". Instrumental
-# beats to rehearse to; each is a tuned prompt handed to the shared
-# `music.generate()` (Task 5.5), exactly like Wedding's song presets.
-DANCE_MUSIC_PRESETS: dict = {
-    "practice_120": {
-        "name": "Steady practice beat (120 BPM)",
-        "prompt": (
-            "a steady 120 BPM instrumental practice beat, clear four-on-the-floor "
-            "kick, crisp hi-hats, simple bassline, even tempo, easy to count"
-        ),
-        "instrumental": True,
-        "duration_s": 30.0,
+# Fonts for the wordmark and kit. Each id lists candidate files, searched in
+# `brand_designer/fonts/` (drop your own .ttf/.otf there), then the system font
+# folders (Windows, Linux, macOS). The first one found wins; with none found,
+# Pillow's built-in font is used and the kit says so.
+BRAND_FONTS: dict = {
+    "clean_sans": {
+        "name": "Clean sans",
+        "title": ("Inter-Bold.ttf", "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf",
+                  "LiberationSans-Bold.ttf", "NimbusSans-Bold.otf", "Arial Bold.ttf"),
+        "body": ("Inter-Regular.ttf", "segoeui.ttf", "arial.ttf", "DejaVuSans.ttf",
+                 "LiberationSans-Regular.ttf", "NimbusSans-Regular.otf", "Arial.ttf"),
     },
-    "warmup_100": {
-        "name": "Warm-up groove (100 BPM)",
-        "prompt": (
-            "a relaxed 100 BPM warm-up groove, light percussion, mellow synth pads, "
-            "gentle and steady for stretching and slow drills"
-        ),
-        "instrumental": True,
-        "duration_s": 30.0,
+    "classic_serif": {
+        "name": "Classic serif",
+        "title": ("PlayfairDisplay-Bold.ttf", "georgiab.ttf", "timesbd.ttf", "DejaVuSerif-Bold.ttf",
+                  "LiberationSerif-Bold.ttf", "NimbusRoman-Bold.otf", "Georgia Bold.ttf"),
+        "body": ("PlayfairDisplay-Regular.ttf", "georgia.ttf", "times.ttf", "DejaVuSerif.ttf",
+                 "LiberationSerif-Regular.ttf", "NimbusRoman-Regular.otf", "Georgia.ttf"),
     },
-    "uptempo_128": {
-        "name": "Up-tempo routine (128 BPM)",
-        "prompt": (
-            "an energetic 128 BPM dance-pop instrumental, driving beat, bright synths, "
-            "punchy claps, motivating for full-speed routine practice"
-        ),
-        "instrumental": True,
-        "duration_s": 30.0,
+    "geometric": {
+        "name": "Geometric",
+        "title": ("Montserrat-Bold.ttf", "GOTHICB.TTF", "URWGothic-Demi.otf", "Futura.ttc",
+                  "DejaVuSans-Bold.ttf"),
+        "body": ("Montserrat-Regular.ttf", "GOTHIC.TTF", "URWGothic-Book.otf", "Futura.ttc",
+                 "DejaVuSans.ttf"),
     },
-    "hiphop_90": {
-        "name": "Hip-hop drill (90 BPM)",
-        "prompt": (
-            "a laid-back 90 BPM hip-hop instrumental, boom-bap drums, deep bass, "
-            "head-nod groove, good for isolations and slow choreography"
-        ),
-        "instrumental": True,
-        "duration_s": 30.0,
+    "technical": {
+        "name": "Technical mono",
+        "title": ("JetBrainsMono-Bold.ttf", "consolab.ttf", "courbd.ttf", "DejaVuSansMono-Bold.ttf",
+                  "NimbusMonoPS-Bold.otf", "Menlo.ttc"),
+        "body": ("JetBrainsMono-Regular.ttf", "consola.ttf", "cour.ttf", "DejaVuSansMono.ttf",
+                 "NimbusMonoPS-Regular.otf", "Menlo.ttc"),
     },
 }
-DANCE_DEFAULT_MUSIC_PRESET: str = "practice_120"
-DANCE_MUSIC_MIN_DURATION_S: float = AUDIO_STUDIO_MUSIC_MIN_DURATION_S
-DANCE_MUSIC_MAX_DURATION_S: float = AUDIO_STUDIO_MUSIC_MAX_DURATION_S
-DANCE_MUSIC_DEFAULT_DURATION_S: float = float(
-    os.environ.get("OFFLINE_AI_DANCE_MUSIC_DEFAULT_DURATION_S", 30.0)
+BRAND_DEFAULT_FONT: str = "clean_sans"
+BRAND_HONEST_NOTE: str = (
+    "Flux can't spell reliably, so the logo mark is drawn without text and your "
+    "brand name is set in a real font. This app can't search trademarks offline: "
+    "check that a mark isn't close to an existing one before using it commercially."
 )
-
-# ---- VLM instruction chat ("teach me the basic step of X") -------------------
-DANCE_KB_QUERY_K: int = int(os.environ.get("OFFLINE_AI_DANCE_KB_QUERY_K", 5))
-DANCE_KB_MIN_SCORE: float = float(os.environ.get("OFFLINE_AI_DANCE_KB_MIN_SCORE", 0.30))
-DANCE_KB_BUDGET_TOKENS: int = int(
-    os.environ.get("OFFLINE_AI_DANCE_KB_BUDGET_TOKENS", 1000)
-)
-DANCE_INSTRUCTION_SYSTEM_PROMPT: str = os.environ.get(
-    "OFFLINE_AI_DANCE_INSTRUCTION_SYSTEM_PROMPT",
-    (
-        "You are a friendly, practical dance instructor. When asked to teach a step "
-        "or a routine (for example \"teach me the basic step of salsa\"), give clear, "
-        "numbered, count-by-count text instructions a beginner can follow at home: "
-        "the starting stance, each weight change and foot placement on each beat, the "
-        "arm positions, common mistakes to avoid, and a simple way to practice slowly "
-        "and speed up. Keep it encouraging and concrete. You give TEXT guidance only -- "
-        "you cannot see the user; the app's practice mirror scores their movement "
-        "against a reference separately."
-    ),
-)
-
-# ---- Reference-clip generation (OPTIONAL MimicMotion pack) --------------------
-# `01_PROJECT_DESIGN.md` §7.2 item 3 "optional reference video (MimicMotion)".
-# Primary reference source is a user-uploaded dance video; MimicMotion generation
-# of a reference clip from a pose sequence is an OPTIONAL, capability-gated pack
-# (like MuseTalk/Higgs): mock mode renders a representative marker clip so the flow
-# is demoable in the sandbox; real mode requires the weights. No MODEL_TABLE row is
-# added -- the real MimicMotion Model-Manager integration is a Phase-8 ledger item.
-DANCE_MIMICMOTION_ENABLED: bool = _env_flag("OFFLINE_AI_DANCE_MIMICMOTION_ENABLED", True)
-DANCE_MIMICMOTION_MODEL_ID: str = os.environ.get(
-    "OFFLINE_AI_DANCE_MIMICMOTION_MODEL_ID", "tencent/MimicMotion"
-)
-DANCE_MIMICMOTION_WEIGHTS_DIR: Path = HF_HOME_DIR / "hub"
-DANCE_MIMICMOTION_VRAM_GB: float = float(
-    os.environ.get("OFFLINE_AI_DANCE_MIMICMOTION_VRAM_GB", 8.0)
-)
-DANCE_MIMICMOTION_NOTE: str = (
-    "Generating a reference clip needs the optional MimicMotion pack. When it "
-    "isn't installed, upload your own reference dance video instead -- that is the "
-    "primary reference source and needs no extra download."
-)
-DANCE_MIMICMOTION_MOCK_NOTE: str = (
-    "Sandbox preview -- a representative reference clip is synthesized here to prove "
-    "the pipeline; the real MimicMotion render needs the pack + a GPU."
-)
-
-# ---- Demo movement library (sandbox demoability + tests) ---------------------
-# Parametric simple movements the module can synthesize as marker clips so the
-# whole pick-reference -> attempt -> score loop is demoable in the sandbox WITHOUT
-# a camera or MediaPipe (the "record"/upload path is wired but real-video tracking
-# is a Phase-8 MediaPipe row). Each id names a simple, countable movement.
-DANCE_DEMO_MOVEMENTS: dict = {
-    "arm_raise": {
-        "name": "Both arms raise",
-        "description": "Raise both arms overhead and lower them, twice.",
-        "off_limb": "left_arm",   # the limb the "deliberately off" attempt plants an error on
-    },
-    "side_step": {
-        "name": "Side step touch",
-        "description": "Step side to side, touching feet together, with arm swings.",
-        "off_limb": "right_leg",
-    },
-    "squat": {
-        "name": "Squat and reach",
-        "description": "Bend the knees into a squat and reach the arms forward.",
-        "off_limb": "left_arm",
-    },
-}
-DANCE_DEMO_FRAMES: int = int(os.environ.get("OFFLINE_AI_DANCE_DEMO_FRAMES", 28))
-DANCE_DEMO_CYCLES: float = float(os.environ.get("OFFLINE_AI_DANCE_DEMO_CYCLES", 2.0))
-DANCE_CLIP_SIZE: int = int(os.environ.get("OFFLINE_AI_DANCE_CLIP_SIZE", 288))
-DANCE_DEFAULT_DEMO_MOVEMENT: str = "arm_raise"
-
-# ---- Honest-limit note (verbatim-close to the design doc) --------------------
-# `01_PROJECT_DESIGN.md` §7.2 item 3 "objective practice mirror, not expert
-# critique" + the risk row. Shown in the module view and stamped on every result.
-DANCE_HONEST_NOTE: str = (
-    "An objective practice mirror -- it measures match to the reference, it does "
-    "not judge artistry."
-)
-DANCE_MOCK_POSE_NOTE: str = (
-    "Sandbox pose tracking recovers the skeleton from the synthetic demo clips' "
-    "markers; real MediaPipe tracking of a recorded/uploaded video runs on the "
-    "production machine (docs/DEFERRED_VERIFICATION.md)."
-)
-DANCE_MAX_REFERENCES: int = int(os.environ.get("OFFLINE_AI_DANCE_MAX_REFERENCES", 12))
 
 
 # ---------------------------------------------------------------------------
-# 15p. Atelier -> Acting Coach (Task 6.7)
+# 15n-3. Atelier -> Clothes Designer (owner request, 2026-12-08)
 # ---------------------------------------------------------------------------
-# `01_PROJECT_DESIGN.md` §7.2 item 4 + the risk row "Dance/acting expert critique
-# -- not achievable; objective mirror + score only; say so". Acting Coach pairs a
-# VLM SCENE PARTNER (authors/voices the other characters' cue lines) with a
-# DELIVERY-FEEDBACK loop of small, in-process classifiers: speech-emotion
-# (`Dpngtm/wav2vec2-emotion-recognition`) + facial-expression
-# (`mo-thecreator/vit-Facial-Expression-Recognition`) + whisper-timestamp pacing,
-# each objective signal compared to the "intended delivery" the user selects per
-# line. Every heavy touchpoint is an ALREADY-BUILT engine API: the shared VLM
-# (scene authoring, llama-server), XTTS `tts.synthesize()` (voiced cues, per
-# character), faster-whisper `stt.transcribe()` (advance the script + pacing
-# timestamps). The two classifiers share ONE small MODEL_TABLE row
-# (`acting_emotion`, engine `inprocess`, ~1GB) so they load together and swap
-# cleanly with XTTS/whisper -- one engine at a time under Acting Coach's OWN
-# product-scope.
-ACTING_MODULE_ID: str = "acting_coach"
-ACTING_PRODUCT_ID: str = "atelier_acting_coach"
-
-# The master-table engine keys Acting Coach may drive. VLM (scene authoring +
-# partner), XTTS (voiced cues), whisper (transcribe-to-advance + pacing), and the
-# two small classifiers (one shared row). All share the ONE product id so a
-# within-module engine change never leaves two co-resident beyond budget.
-ACTING_VLM_KEY: str = "vlm"                          # scene authoring / partner (llama-server)
-ACTING_TTS_KEY: str = AUDIO_STUDIO_TTS_KEY           # XTTS voiced cue lines
-ACTING_STT_KEY: str = KB_STT_KEY                     # faster-whisper (advance + pacing)
-ACTING_CLASSIFIER_KEY: str = "acting_emotion"        # SER + FER (both small, in-process)
-ACTING_ENGINE_KEYS: tuple = (
-    ACTING_VLM_KEY,
-    ACTING_TTS_KEY,
-    ACTING_STT_KEY,
-    ACTING_CLASSIFIER_KEY,
+# Upload a full-body photo, choose options per garment piece (neckline,
+# sleeve, ...), the app designs matching clothes, then tries them on the
+# person. The VLM reads the photo and suggests options; Flux fp8 draws each
+# garment on a plain background (Image Studio's garment convention); CatVTON
+# on FLUX.1-Fill (Image Studio's try-on recipe) puts the pieces on one after
+# another; Real-ESRGAN optionally doubles the result. One engine at a time.
+CLOTHES_MODULE_ID: str = "clothes_designer"
+CLOTHES_PRODUCT_ID: str = "atelier_clothes_designer"
+CLOTHES_VLM_KEY: str = "vlm"
+CLOTHES_DESIGN_KEY: str = IMAGE_STUDIO_GEN_PRIMARY_KEY       # Flux.1-dev fp8
+CLOTHES_TRYON_KEY: str = IMAGE_STUDIO_TRYON_KEY              # FLUX.1-Fill fp8 + CatVTON
+CLOTHES_OUTLINE_KEY: str = IMAGE_STUDIO_EDIT_REMOVEBG_KEY    # BiRefNet (body outline mask)
+CLOTHES_UPSCALE_KEY: str = IMAGE_STUDIO_EDIT_UPSCALE_KEY     # Real-ESRGAN
+CLOTHES_ENGINE_KEYS: tuple = (
+    CLOTHES_VLM_KEY, CLOTHES_DESIGN_KEY, CLOTHES_TRYON_KEY, CLOTHES_OUTLINE_KEY,
+    CLOTHES_UPSCALE_KEY,
 )
 
-# Cue voicing covers XTTS's 7 languages (the shared set); a scene is voiced in
-# one language chosen at setup.
-ACTING_LANGUAGES: dict = dict(AUDIO_STUDIO_LANGUAGES)
-ACTING_DEFAULT_LANGUAGE: str = "en"
+_CLOTHES_NECKLINES = ("crew neck", "V-neck", "scoop neck", "boat neck", "square neck",
+                      "collared", "mandarin collar", "turtleneck", "off-shoulder", "halter")
+_CLOTHES_SLEEVES = ("sleeveless", "cap sleeves", "short sleeves", "elbow sleeves",
+                    "three-quarter sleeves", "long sleeves", "puff sleeves", "bell sleeves")
+_CLOTHES_FITS = ("fitted", "regular", "relaxed", "oversized")
+_CLOTHES_FABRICS = ("cotton", "linen", "silk", "satin", "knit", "denim", "chiffon", "wool",
+                    "leather", "jersey")
+_CLOTHES_PATTERNS = ("solid", "stripes", "floral", "check", "polka dots", "geometric",
+                     "abstract print")
 
-# ---- The session voice library (a voice per character) -----------------------
-# `01_PROJECT_DESIGN.md` §7.2 item 4 "voice per character from the session voice
-# library". A small roster of XTTS-v2 built-in studio speakers so each non-user
-# character sounds distinct; the user assigns one per character at scene setup.
-# Each maps to a real XTTS-v2 studio-speaker name (`builtin_speaker` handed to
-# `tts.synthesize()`); in mock mode the placeholder-tone PITCH is keyed on that
-# name, so different characters are audibly different even in the sandbox. A
-# cloned voice from Audio Studio can also be assigned by passing its reference
-# clip -- but the built-in roster keeps Acting Coach self-contained (its own
-# product-scope, wiped on switch).
-ACTING_VOICE_LIBRARY: dict = {
-    "narrator": {"name": "Narrator (neutral)", "speaker": AUDIO_STUDIO_XTTS_DEFAULT_SPEAKER},
-    "warm_female": {"name": "Warm female", "speaker": "Daisy Studious"},
-    "bright_female": {"name": "Bright female", "speaker": "Sofia Hellen"},
-    "calm_male": {"name": "Calm male", "speaker": "Damien Black"},
-    "deep_male": {"name": "Deep male", "speaker": "Viktor Menelaos"},
-    "young_male": {"name": "Young male", "speaker": "Andrew Chipper"},
+# The pieces and their options. `category` is the try-on body region (Image
+# Studio's IMAGE_STUDIO_TRYON_CATEGORIES); `order` is the try-on order (lower
+# body first, outerwear last). Every piece also takes a free `colour` and
+# `details`.
+CLOTHES_PIECES: dict = {
+    "top": {
+        "name": "Top", "category": "upper", "order": 2,
+        "options": {
+            "type": ("t-shirt", "blouse", "shirt", "polo", "sweater", "hoodie", "tank top",
+                     "camisole"),
+            "neckline": _CLOTHES_NECKLINES,
+            "sleeve": _CLOTHES_SLEEVES,
+            "fit": _CLOTHES_FITS,
+            "length": ("cropped", "waist length", "hip length", "tunic length"),
+            "fabric": _CLOTHES_FABRICS,
+            "pattern": _CLOTHES_PATTERNS,
+        },
+        "defaults": {"type": "blouse", "neckline": "V-neck", "sleeve": "long sleeves",
+                     "fit": "regular", "length": "hip length", "fabric": "cotton",
+                     "pattern": "solid"},
+    },
+    "bottom": {
+        "name": "Bottom", "category": "lower", "order": 1,
+        "options": {
+            "type": ("trousers", "jeans", "skirt", "shorts", "culottes"),
+            "rise": ("high-rise", "mid-rise", "low-rise"),
+            "cut": ("straight", "slim", "skinny", "wide-leg", "flared", "tapered", "A-line",
+                    "pencil", "pleated", "wrap"),
+            "length": ("mini", "above the knee", "knee length", "midi", "ankle length",
+                       "full length"),
+            "fabric": _CLOTHES_FABRICS,
+            "pattern": _CLOTHES_PATTERNS,
+        },
+        "defaults": {"type": "trousers", "rise": "high-rise", "cut": "straight",
+                     "length": "full length", "fabric": "wool", "pattern": "solid"},
+    },
+    "dress": {
+        "name": "Dress", "category": "overall", "order": 1,
+        "options": {
+            "neckline": _CLOTHES_NECKLINES,
+            "sleeve": _CLOTHES_SLEEVES,
+            "silhouette": ("A-line", "sheath", "fit-and-flare", "wrap", "shift", "slip",
+                           "empire", "bodycon", "shirt dress"),
+            "waist": ("natural waist", "empire waist", "drop waist", "belted"),
+            "length": ("mini", "knee length", "midi", "maxi"),
+            "fabric": _CLOTHES_FABRICS,
+            "pattern": _CLOTHES_PATTERNS,
+        },
+        "defaults": {"neckline": "V-neck", "sleeve": "short sleeves", "silhouette": "A-line",
+                     "waist": "natural waist", "length": "midi", "fabric": "chiffon",
+                     "pattern": "solid"},
+    },
+    "outerwear": {
+        "name": "Outerwear", "category": "upper", "order": 3,
+        "options": {
+            "type": ("blazer", "denim jacket", "leather jacket", "trench coat", "wool coat",
+                     "cardigan", "bomber jacket"),
+            "length": ("cropped", "hip length", "thigh length", "knee length"),
+            "fit": _CLOTHES_FITS,
+            "fabric": _CLOTHES_FABRICS,
+            "pattern": _CLOTHES_PATTERNS,
+        },
+        "defaults": {"type": "blazer", "length": "hip length", "fit": "regular",
+                     "fabric": "wool", "pattern": "solid"},
+    },
 }
-ACTING_DEFAULT_VOICE: str = "narrator"
-
-# ---- Speech-emotion recognition (SER) labels ---------------------------------
-# The 8 classes `Dpngtm/wav2vec2-emotion-recognition` emits (RAVDESS-style).
-# Order is fixed (indexes the mock distribution). The real model's `id2label`
-# is reconciled against this in Phase 8 (docs/DEFERRED_VERIFICATION.md).
-ACTING_SER_LABELS: tuple = (
-    "angry", "calm", "disgust", "fearful", "happy", "neutral", "sad", "surprised",
+CLOTHES_CUTS: tuple = ("women's", "men's", "unisex")
+CLOTHES_OCCASIONS: tuple = ("everyday", "work", "evening", "wedding guest", "date night",
+                            "travel", "sport")
+CLOTHES_STYLES: tuple = ("classic", "minimal", "romantic", "streetwear", "boho", "preppy",
+                         "edgy", "sporty")
+CLOTHES_GARMENT_PROMPT_TEMPLATE: str = (
+    "a {cut} {description}, {occasion} wear, {style} style{details}"
 )
-# ---- Facial-expression recognition (FER) labels ------------------------------
-# The 7 classes `mo-thecreator/vit-Facial-Expression-Recognition` emits (FER2013).
-ACTING_FER_LABELS: tuple = (
-    "angry", "disgust", "fear", "happy", "neutral", "sad", "surprise",
+CLOTHES_GARMENT_NEGATIVE_PROMPT: str = (
+    "person, model, mannequin, body, face, hands, text, logo, watermark, cluttered "
+    "background, multiple garments"
 )
+CLOTHES_GARMENT_WIDTH: int = 768
+CLOTHES_GARMENT_HEIGHT: int = 1024
+CLOTHES_GARMENT_STEPS: int = int(os.environ.get("OFFLINE_AI_CLOTHES_GARMENT_STEPS", 24))
+CLOTHES_GARMENT_GUIDANCE: float = float(os.environ.get("OFFLINE_AI_CLOTHES_GARMENT_GUIDANCE", 3.5))
+CLOTHES_MAX_VARIANTS: int = 3
+CLOTHES_DEFAULT_VARIANTS: int = 2
+CLOTHES_ANALYSIS_MAX_RETRIES: int = int(os.environ.get("OFFLINE_AI_CLOTHES_ANALYSIS_MAX_RETRIES", 2))
 
-# ---- Intended-delivery vocabulary (what the user selects per line) -----------
-# `01_PROJECT_DESIGN.md` §7.2 item 4 "compared against an 'intended delivery' the
-# user selects per line (e.g. angry/sad/calm, fast/slow)". Each intended emotion
-# maps to its canonical SER class AND its canonical FER class (FER has no
-# 'calm'/'surprised' -> mapped to the nearest FER label) so the detected-vs-
-# intended comparison is well-defined for both signals.
-ACTING_INTENT_EMOTIONS: dict = {
-    "angry":     {"label": "Angry",     "ser": "angry",     "fer": "angry"},
-    "sad":       {"label": "Sad",       "ser": "sad",       "fer": "sad"},
-    "happy":     {"label": "Happy",     "ser": "happy",     "fer": "happy"},
-    "calm":      {"label": "Calm",      "ser": "calm",      "fer": "neutral"},
-    "fearful":   {"label": "Fearful",   "ser": "fearful",   "fer": "fear"},
-    "surprised": {"label": "Surprised", "ser": "surprised", "fer": "surprise"},
-    "neutral":   {"label": "Neutral",   "ser": "neutral",   "fer": "neutral"},
+# Try-on masks. "outline" (default): BiRefNet's person cut-out intersected with
+# the piece's body band (fractions of the PERSON's height, top of head = 0),
+# widened by `grow` x person height so a looser garment has room. Works today.
+# "auto": Image Studio's clothing parser (tryon_prep), which needs the CatVTON
+# mask pack (KI-049); if it fails, the outline mask is used instead.
+CLOTHES_MASK_MODES: tuple = ("outline", "auto")
+CLOTHES_DEFAULT_MASK_MODE: str = "outline"
+CLOTHES_OUTLINE_BANDS: dict = {
+    "upper": {"band": (0.15, 0.58), "grow": 0.03},
+    "lower": {"band": (0.45, 1.00), "grow": 0.04},
+    "overall": {"band": (0.15, 1.00), "grow": 0.06},
 }
-ACTING_DEFAULT_INTENT_EMOTION: str = "neutral"
-
-# Intended pace buckets, keyed to a words-per-minute band (below).
-ACTING_INTENT_PACES: dict = {
-    "slow":   {"label": "Slow"},
-    "medium": {"label": "Medium"},
-    "fast":   {"label": "Fast"},
-}
-ACTING_DEFAULT_INTENT_PACE: str = "medium"
-
-# ---- Pacing thresholds (words/min + pauses, from whisper timestamps) ---------
-# The words-per-minute band a delivery is bucketed into (slow < SLOW <= medium <=
-# FAST < fast) and the smallest inter-segment gap (seconds) that counts as a
-# deliberate pause. Tuned to typical conversational speech (~130-160 wpm).
-ACTING_PACE_SLOW_WPM: float = float(os.environ.get("OFFLINE_AI_ACTING_PACE_SLOW_WPM", 110.0))
-ACTING_PACE_FAST_WPM: float = float(os.environ.get("OFFLINE_AI_ACTING_PACE_FAST_WPM", 170.0))
-ACTING_PAUSE_MIN_S: float = float(os.environ.get("OFFLINE_AI_ACTING_PAUSE_MIN_S", 0.35))
-
-# ---- Fuzzy line-match (advance the script, tolerate paraphrase) --------------
-# `01_PROJECT_DESIGN.md` §7.2 item 4 "whisper transcribes to advance the script
-# (fuzzy-match the expected line, tolerate paraphrase)". The advance uses a
-# normalized-token similarity (difflib ratio blended with token-overlap); a match
-# at/above this threshold advances the run-through. Deliberately forgiving so a
-# close paraphrase still advances (the honest note frames it as approximate).
-ACTING_ADVANCE_MIN_RATIO: float = float(
-    os.environ.get("OFFLINE_AI_ACTING_ADVANCE_MIN_RATIO", 0.6)
+CLOTHES_UPSCALE_SCALE: int = 2
+CLOTHES_HONEST_NOTE: str = (
+    "Each piece is a separate try-on pass, so layers are approximate: outerwear is "
+    "painted over the top, and hands or hair inside the garment area may be "
+    "repainted. The photo is read only for styling (colours, proportions, the "
+    "current outfit); nothing is judged."
 )
-
-# ---- Scene / script bounds ---------------------------------------------------
-ACTING_MAX_SCENES: int = int(os.environ.get("OFFLINE_AI_ACTING_MAX_SCENES", 12))
-ACTING_SCRIPT_MAX_CHARS: int = int(os.environ.get("OFFLINE_AI_ACTING_SCRIPT_MAX_CHARS", 20000))
-ACTING_SCRIPT_MAX_LINES: int = int(os.environ.get("OFFLINE_AI_ACTING_SCRIPT_MAX_LINES", 120))
-ACTING_SCRIPT_MAX_CHARACTERS: int = int(
-    os.environ.get("OFFLINE_AI_ACTING_SCRIPT_MAX_CHARACTERS", 8)
-)
-ACTING_MAX_UPLOAD_MB: int = int(os.environ.get("OFFLINE_AI_ACTING_MAX_UPLOAD_MB", 64))
-ACTING_GEN_DEFAULT_LINES: int = int(os.environ.get("OFFLINE_AI_ACTING_GEN_DEFAULT_LINES", 6))
-ACTING_GEN_MIN_LINES: int = int(os.environ.get("OFFLINE_AI_ACTING_GEN_MIN_LINES", 4))
-ACTING_GEN_MAX_LINES: int = int(os.environ.get("OFFLINE_AI_ACTING_GEN_MAX_LINES", 20))
-ACTING_AUTHOR_MAX_RETRIES: int = int(os.environ.get("OFFLINE_AI_ACTING_AUTHOR_MAX_RETRIES", 2))
-
-# ---- VLM scene-authoring system prompt ---------------------------------------
-ACTING_SCENE_SYSTEM_PROMPT: str = os.environ.get(
-    "OFFLINE_AI_ACTING_SCENE_SYSTEM_PROMPT",
-    (
-        "You are a playwright writing a short two-hander scene for an actor to "
-        "rehearse. Return STRICT JSON only (no prose, no markdown fences): an "
-        "object with \"title\" (string), \"characters\" (array of 2-4 short "
-        "UPPERCASE character names), and \"lines\" (array of objects, each "
-        "{\"character\": <one of characters>, \"text\": <the spoken line>}). "
-        "Write natural, performable dialogue that alternates between the "
-        "characters, with clear emotional beats. No stage directions inside "
-        "\"text\" -- only spoken words."
-    ),
-)
-
-# ---- Honest-limit note (verbatim from the design doc / Task-6.7 prompt) -------
-# `01_PROJECT_DESIGN.md` §7.2 item 4 "objective signals, not a judgment of 'good
-# acting'". Shown in the module view and stamped on every delivery report.
-ACTING_HONEST_NOTE: str = (
-    "These are objective signals from small models -- not a judgment of good "
-    "acting."
-)
-ACTING_MOCK_CLASSIFIER_NOTE: str = (
-    "Sandbox emotion/expression signals are deterministic placeholders (the "
-    "wav2vec2 speech-emotion + ViT facial-expression models run on the "
-    "production machine, docs/DEFERRED_VERIFICATION.md)."
-)
-ACTING_MOCK_TRANSCRIBE_NOTE: str = (
-    "Sandbox whisper cannot really hear the recording; the demo supplies the "
-    "spoken text so the fuzzy-match advance is observable. Real faster-whisper "
-    "transcribes on the production machine."
-)
-
-# ---- Instruction / setup copy ------------------------------------------------
-ACTING_CAMERA_OFF_NOTE: str = (
-    "Camera off -- facial-expression signal skipped for this line. Enable the "
-    "camera to include it."
-)
-
 
 # ---------------------------------------------------------------------------
 # 17. Video Studio -- Wan2.2 TI2V-5B generation (T2V / I2V / V2V) (Task 7.1)
@@ -6234,6 +5665,20 @@ VIDEO_STUDIO_UPSCALE_MOCK_STEP_DELAY_S: float = float(
     os.environ.get("OFFLINE_AI_VIDEO_STUDIO_UPSCALE_MOCK_STEP_DELAY_S", 0.0)
 )
 
+# --- The Upscale pane's "Enhance" option (owner request, 2026-12-08) ---------
+# Before the per-frame Real-ESRGAN pass: Image Studio Enhance's CPU steps on
+# every frame (`image_studio/enhance.py` enhance_frames). Exposure/colour is
+# measured ONCE over this many evenly spaced frames and applied to all, so it
+# cannot flicker; denoise uses OpenCV's multi-frame non-local means over a
+# window of this many frames (odd; 1 = per frame only). Optional face restore
+# runs Image Studio's GFPGAN recipe on each frame, with Real-ESRGAN (both
+# small, loaded together, still no diffusion base).
+VIDEO_STUDIO_ENHANCE_MEASURE_FRAMES: int = 12
+VIDEO_STUDIO_ENHANCE_TEMPORAL_WINDOW: int = int(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_ENHANCE_TEMPORAL_WINDOW", 3)
+)
+VIDEO_STUDIO_ENHANCE_FACERESTORE_KEY: str = IMAGE_STUDIO_EDIT_FACERESTORE_KEY
+
 
 def video_studio_upscale_frame_cap(fps: float) -> int:
     """The max frames to process for a clip at `fps`: min(MAX_SECONDS*fps,
@@ -6336,12 +5781,16 @@ def _print_summary() -> None:
           f"{SESSION_SUMMARY_MAX_TOKENS} tokens")
     print(f"[backend.config] Text Hub KB grounding= top-{TEXT_HUB_KB_QUERY_K}, "
           f"relevance floor {TEXT_HUB_KB_MIN_SCORE}, context budget "
-          f"{TEXT_HUB_KB_GROUNDING_BUDGET_TOKENS} tokens (empty KB -> "
-          f"model-only; no toggle)")
+          f"{TEXT_HUB_KB_GROUNDING_BUDGET_TOKENS} tokens (Chatbot + Essay only, "
+          f"toggle default {'on' if TEXT_HUB_KB_DEFAULT_ON else 'off'})")
+    print(f"[backend.config] Text Hub attachments = {len(TEXT_HUB_ATTACH_DOC_EXTENSIONS)} doc "
+          f"types, <= {TEXT_HUB_ATTACH_MAX_FILES} files x "
+          f"{TEXT_HUB_ATTACH_MAX_BYTES // (1024 * 1024)} MB, excerpt budget chat/essay "
+          f"{TEXT_HUB_ATTACH_CHAT_BUDGET_TOKENS}/{ESSAY_ATTACH_BUDGET_TOKENS} tok")
     print(f"[backend.config] Text Hub translate  = chunk <= "
           f"{TRANSLATE_CHUNK_MAX_TOKENS} tok, output {TRANSLATE_MIN_OUTPUT_TOKENS}-"
           f"{TRANSLATE_MAX_OUTPUT_TOKENS} tok (x{TRANSLATE_OUTPUT_TOKEN_MULTIPLIER}), "
-          f"glossary grounding budget {TRANSLATE_KB_GROUNDING_BUDGET_TOKENS} tokens")
+          f"no KB grounding")
     print(f"[backend.config] Text Hub essay      = default {ESSAY_DEFAULT_TARGET_WORDS} "
           f"words ({ESSAY_MIN_TARGET_WORDS}-{ESSAY_MAX_TARGET_WORDS}), "
           f"~{ESSAY_WORDS_PER_SECTION} words/section "
@@ -6371,6 +5820,11 @@ def _print_summary() -> None:
           f"base-independent: upscale '{IMAGE_STUDIO_EDIT_UPSCALE_KEY}' 2x/4x, "
           f"restore '{IMAGE_STUDIO_EDIT_FACERESTORE_KEY}', removebg "
           f"'{IMAGE_STUDIO_EDIT_REMOVEBG_KEY}' (no Flux base loaded)")
+    print(f"[backend.config] Image Studio enhance= CPU exposure/colour + denoise "
+          f"{IMAGE_STUDIO_ENHANCE_DENOISE_H} + sharpen; optional AI detail on "
+          f"'{IMAGE_STUDIO_GEN_PRIMARY_KEY}' (denoise {IMAGE_STUDIO_ENHANCE_DETAIL_MIN}-"
+          f"{IMAGE_STUDIO_ENHANCE_DETAIL_MAX}), face restore, upscale 1x/2x/4x "
+          f"(default {IMAGE_STUDIO_ENHANCE_DEFAULT_SCALE}x)")
     print(f"[backend.config] Image Studio control= sketch/style on "
           f"'{IMAGE_STUDIO_CONTROL_KEY}' (Flux GGUF Q5_K_S, Q4_K_M OOM fallback); "
           f"sketch control {list(IMAGE_STUDIO_SKETCH_CONTROL)} + preprocessors "
@@ -6432,11 +5886,6 @@ def _print_summary() -> None:
           f"policy) via BiRefNet removal ('{IMAGE_STUDIO_3D_REMOVEBG_KEY}') -> mesh "
           f".glb/.obj -> local three.js {IMAGE_STUDIO_3D_THREEJS_REVISION} turntable "
           f"(no CDN, offline)")
-    print(f"[backend.config] rPPG heart-rate    = '{RPPG_KEY}' (POS on CPU, "
-          f"~{MODEL_TABLE['rppg'].vram_gb:.0f}GB -- zero VRAM; ROI mode: "
-          f"{component_mode('rppg')}); band {RPPG_MIN_BPM:.0f}-{RPPG_MAX_BPM:.0f} BPM, "
-          f"gates coverage>={RPPG_MIN_FACE_COVERAGE:.0%}/motion<={RPPG_MAX_MOTION}/"
-          f"SNR>={RPPG_MIN_SNR_DB}dB -> else \"unreliable\"; wellness/novelty, NOT medical")
     print(f"[backend.config] Audio Studio shell  = 5 tabs (tts/transcribe/clone/"
           f"convert/music), languages={list(AUDIO_STUDIO_LANGUAGES)}, max upload "
           f"{AUDIO_STUDIO_MAX_UPLOAD_MB}MB, clone ~{AUDIO_STUDIO_CLONE_RECOMMENDED_SECONDS:.0f}s "
@@ -6456,13 +5905,6 @@ def _print_summary() -> None:
           f"engines (1 at a time) {list(LANGUAGE_TEACHER_ENGINE_KEYS)}; flashcards "
           f"{LANGUAGE_TEACHER_FLASHCARD_EDGE}px via Flux T2I; author retries "
           f"{LANGUAGE_TEACHER_AUTHOR_MAX_RETRIES}")
-    print(f"[backend.config] Atelier PPT Maker = product '{PPT_MAKER_PRODUCT_ID}', "
-          f"themes={list(PPT_MAKER_THEMES)}, tones={list(PPT_MAKER_TONES)}; "
-          f"engines (1 at a time) {list(PPT_MAKER_ENGINE_KEYS)}; slides "
-          f"{PPT_MAKER_MIN_SLIDES}-{PPT_MAKER_MAX_SLIDES} (default "
-          f"{PPT_MAKER_DEFAULT_SLIDES}); images {PPT_MAKER_IMAGE_WIDTH}x"
-          f"{PPT_MAKER_IMAGE_HEIGHT} via Flux T2I; outline retries "
-          f"{PPT_MAKER_OUTLINE_MAX_RETRIES}")
     print(f"[backend.config] Atelier Storyforge = product '{STORYFORGE_PRODUCT_ID}', "
           f"formats={list(STORYFORGE_FORMATS)}, styles={list(STORYFORGE_STYLES)}; "
           f"engines (1 at a time) {list(STORYFORGE_ENGINE_KEYS)}; pages "
@@ -6473,8 +5915,7 @@ def _print_summary() -> None:
           f"'{STORYFORGE_IMAGE_CONTROL_KEY}' when IP-Adapter stacks "
           f"(={STORYFORGE_IP_STACK_DROPS_TO_Q5KS}); IP weight "
           f"{STORYFORGE_IP_ADAPTER_WEIGHT}, char-LoRA {STORYFORGE_CHARACTER_LORA_STRENGTH}; "
-          f"narrate via XTTS (Higgs auto if enabled), optional Wan2.2 clip "
-          f"(enabled={STORYFORGE_VIDEO_ENABLED})")
+          f"narrate via XTTS (Higgs auto if enabled)")
     print(f"[backend.config] Atelier Wedding   = product '{WEDDING_PRODUCT_ID}', "
           f"orchestration-only (engines 1 at a time {list(WEDDING_ENGINE_KEYS)}); "
           f"plans {list(WEDDING_PLAN_KINDS)} (VLM, KB-grounded, retries "
@@ -6482,31 +5923,22 @@ def _print_summary() -> None:
           f"{WEDDING_INVITE_WIDTH}x{WEDDING_INVITE_HEIGHT} via Flux T2I + Pillow "
           f"overlay; photo presets {list(WEDDING_PHOTO_PRESETS)} reuse Image Studio "
           f"recipes; music {list(WEDDING_MUSIC_PRESETS)} via ACE-Step "
-          f"(default {WEDDING_MUSIC_DEFAULT_DURATION_S:.0f}s); talking-photo "
-          f"MuseTalk '{WEDDING_LIPSYNC_KEY}' (enabled={WEDDING_TALKING_PHOTO_ENABLED}, "
-          f"capability-gated, load-swapped)")
-    print(f"[backend.config] Atelier Dance Coach = product '{DANCE_PRODUCT_ID}', "
-          f"objective mirror (engines 1 at a time {list(DANCE_ENGINE_KEYS)}); "
-          f"pose '{DANCE_POSE_KEY}' (MediaPipe CPU ~0 GPU) -> {len(DANCE_KEYPOINTS)}-joint "
-          f"skeleton, torso-normalized; DTW band {DANCE_DTW_BAND_FRACTION:.0%}, score "
-          f"scale {DANCE_SCORE_DISTANCE_SCALE}; limbs {list(DANCE_LIMB_GROUPS)}; "
-          f"practice music {list(DANCE_MUSIC_PRESETS)} via ACE-Step "
-          f"(default {DANCE_MUSIC_DEFAULT_DURATION_S:.0f}s); MimicMotion reference "
-          f"(enabled={DANCE_MIMICMOTION_ENABLED}, capability-gated, Phase-8 real); "
-          f"mirror-not-artistry note")
-    print(f"[backend.config] Atelier Acting Coach= product '{ACTING_PRODUCT_ID}', "
-          f"objective signals (engines 1 at a time {list(ACTING_ENGINE_KEYS)}); "
-          f"scene partner (VLM author + XTTS cues, voices {list(ACTING_VOICE_LIBRARY)}); "
-          f"delivery feedback SER({len(ACTING_SER_LABELS)}) + FER({len(ACTING_FER_LABELS)}) "
-          f"'{ACTING_CLASSIFIER_KEY}' + whisper pacing (slow<{ACTING_PACE_SLOW_WPM:.0f}"
-          f"<=med<={ACTING_PACE_FAST_WPM:.0f}<fast wpm); advance ratio "
-          f"{ACTING_ADVANCE_MIN_RATIO}; signals-not-judgment note")
+          f"(default {WEDDING_MUSIC_DEFAULT_DURATION_S:.0f}s)")
+    print(f"[backend.config] Atelier Brand     = product '{BRAND_PRODUCT_ID}', engines 1 at a "
+          f"time {list(BRAND_ENGINE_KEYS)}; logo styles {list(BRAND_LOGO_STYLES)}, "
+          f"<= {BRAND_LOGO_MAX_CANDIDATES} text-free marks at {BRAND_LOGO_SIZE}px via Flux T2I; "
+          f"wordmark + kit via Pillow, fonts {list(BRAND_FONTS)}")
+    print(f"[backend.config] Atelier Clothes   = product '{CLOTHES_PRODUCT_ID}', engines 1 at a "
+          f"time {list(CLOTHES_ENGINE_KEYS)}; pieces {list(CLOTHES_PIECES)}; garments "
+          f"{CLOTHES_GARMENT_WIDTH}x{CLOTHES_GARMENT_HEIGHT} via Flux T2I (<= "
+          f"{CLOTHES_MAX_VARIANTS} variants); try-on via CatVTON, masks {list(CLOTHES_MASK_MODES)} "
+          f"(default '{CLOTHES_DEFAULT_MASK_MODE}')")
     print(f"[backend.config] Video Studio       = product '{VIDEO_STUDIO_PRODUCT_ID}', "
           f"Wan2.2 TI2V-5B '{VIDEO_STUDIO_MODEL_KEY}' "
           f"(exclusive={VIDEO_STUDIO_EXCLUSIVE}, est peak "
           f"{video_studio_est_peak_vram_gb():.0f}GB); caps: <={VIDEO_STUDIO_MAX_SECONDS:.0f}s @ "
           f"{VIDEO_STUDIO_FPS}fps, long edge <={VIDEO_STUDIO_MAX_EDGE}px; "
-          f"modes {list(VIDEO_STUDIO_WORKFLOWS)}")
+          f"Wan recipes {list(VIDEO_STUDIO_WORKFLOWS)} (Style + the staging sweep)")
     print(f"[backend.config] Video face swap    = per-frame ReActor '{VIDEO_STUDIO_FACESWAP_KEY}' "
           f"(base-independent, est peak {video_studio_faceswap_est_peak_vram_gb():.0f}GB, "
           f"GFPGAN restore {'on' if VIDEO_STUDIO_FACESWAP_RESTORE_DEFAULT else 'off'}); "

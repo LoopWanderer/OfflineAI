@@ -61,7 +61,7 @@ def acquire_vlm(*, manager=None, product_id: Optional[str] = None) -> dict:
     """Make the VLM the ONLY Wedding engine resident under `product_id`,
     unloading any resident SIBLING from `WEDDING_ENGINE_KEYS` first (the
     within-product swap the Model Manager's one-PRODUCT rule does not cover --
-    a Flux/edit/music/TTS/MuseTalk engine left by another Wedding tab). Returns
+    a Flux/edit/music engine left by another Wedding tab). Returns
     the post-acquire status. The single choke point that keeps the Planner's VLM
     from ever co-residing with another Wedding engine beyond budget."""
     manager = manager or model_manager.get_manager()

@@ -47,7 +47,6 @@ from backend.products import atelier
 from backend.products.audio_studio import service as audio_studio_service
 from backend.products.image_studio import service as image_studio_service
 from backend.products.image_studio.image_3d import service as image_3d_service
-from backend.products.image_studio.rppg import service as rppg_service
 from backend.products.image_studio.virtual_staging import service as virtual_staging_service
 from backend.products.text_hub import service as text_hub_service
 from backend.products.video_studio import faceswap as video_studio_faceswap_service
@@ -125,8 +124,9 @@ PRODUCTS: list[Product] = [
         id="image_studio",
         name="Image Studio",
         description=(
-            "Generate, edit, upscale, and restore images -- plus Virtual "
-            "Staging, Image-to-3D, and rPPG."
+            "Generate, edit, enhance, upscale, and restore images -- plus "
+            "Virtual Staging (with a 360-degree look-around tour) and "
+            "Image-to-3D."
         ),
     ),
     Product(
@@ -141,7 +141,7 @@ PRODUCTS: list[Product] = [
         id="video_studio",
         name="Video Studio",
         description=(
-            "Text/image-to-video, video face swap, upscale, and style "
+            "Video face swap, upscale with enhancement, and style "
             "transfer."
         ),
     ),
@@ -149,8 +149,8 @@ PRODUCTS: list[Product] = [
         id="atelier",
         name="Atelier",
         description=(
-            "The creative & coaching suite: Language Teacher, Wedding, "
-            "Dance Coach, Acting Coach, PPT Maker, and Storyforge Studio."
+            "The creative suite: Language Teacher, Wedding, Storyforge "
+            "Studio, Brand Designer, and Clothes Designer."
         ),
     ),
     Product(
@@ -478,21 +478,6 @@ app.include_router(image_3d_service.router)
 
 
 # ---------------------------------------------------------------------------
-# rPPG heart-rate mode (Phase 4 -- Task 4.2)
-# ---------------------------------------------------------------------------
-# The rPPG sub-router under /api/image_studio/rppg/* -- a short face clip
-# (recorded via getUserMedia / MediaRecorder and uploaded, or a plain file
-# upload) -> MediaPipe forehead/cheek ROI (a geometric box in mock mode) -> the
-# POS algorithm (rPPG-Toolbox, CPU) -> estimated BPM + a matplotlib waveform
-# PNG, with signal-quality gates that yield an honest "unreliable" result and
-# the mandatory "wellness/novelty, NOT medical" + sensitivity notices. CPU-only
-# (MODEL_TABLE `rppg`, 0GB) so the VRAM meter stays flat. Its jobs share Image
-# Studio's session + the GET /api/image_studio/job/{id} poll.
-
-app.include_router(rppg_service.router)
-
-
-# ---------------------------------------------------------------------------
 # Audio Studio (Phase 5 -- Task 5.1 tab shell)
 # ---------------------------------------------------------------------------
 # One stub endpoint per tab under /api/audio_studio/* -- tts / transcribe /
@@ -512,9 +497,9 @@ app.include_router(audio_studio_service.router)
 # ---------------------------------------------------------------------------
 # GET /api/atelier/modules + GET /api/atelier/{module}/status + POST
 # /api/atelier/switch (backend/products/atelier/service.py), aggregated via
-# backend/products/atelier/__init__.py. Each of the six sub-modules
-# (Language Teacher, Wedding, Dance Coach, Acting Coach, PPT Maker,
-# Storyforge Studio) is its OWN product-scope with the Model Manager/idle
+# backend/products/atelier/__init__.py. Each of the five sub-modules
+# (Language Teacher, Wedding, Storyforge Studio, Brand Designer, Clothes
+# Designer) is its OWN product-scope with the Model Manager/idle
 # policy/session store; switching sub-modules unloads + wipes the previous
 # one. Tasks 6.2-6.7 add each sub-module's real feature router under
 # /api/atelier/<module>/... alongside this shell without moving this mount
@@ -524,15 +509,15 @@ app.include_router(atelier.router)
 
 
 # ---------------------------------------------------------------------------
-# Video Studio (Task 7.1 -- Wan2.2 TI2V-5B generation: T2V / I2V / V2V)
+# Video Studio -- the shared Wan2.2 render path + Style (Tasks 7.1 / 7.4)
 # ---------------------------------------------------------------------------
-# POST /api/video_studio/generate (a pollable job) + /job/{id} + /caps +
+# POST /api/video_studio/style (a pollable job) + /job/{id} + /caps +
 # /capability + /result/{id}/{name} download
-# (backend/products/video_studio/service.py). The heaviest product: Wan2.2
-# TI2V-5B GGUF Q8 acquires the GPU EXCLUSIVELY (unloads everything else first,
-# blocks other products while resident), with HARD caps on duration/resolution
-# and the honest render-time expectation copy. Tasks 7.2-7.4 (face swap /
-# upscale / style) add their routers alongside this mount without moving it.
+# (backend/products/video_studio/service.py). Wan2.2 TI2V-5B GGUF Q8 acquires
+# the GPU EXCLUSIVELY (unloads everything else first, blocks other products
+# while resident), with HARD caps on duration/resolution. The user-facing
+# Generate mode (T2V / I2V / V2V) was removed on 2026-12-08; Style still runs
+# through its V2V render path. Face swap and upscale add their routers below.
 
 app.include_router(video_studio_service.router)
 

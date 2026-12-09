@@ -1,9 +1,10 @@
 """service.py -- Atelier picker + sub-module switch (Task 6.1).
 
 `01_PROJECT_DESIGN.md` §7.1 "Product Objective" / §7.4 "UX / User Journey":
-Atelier is an **umbrella**, not one always-loaded product. Each of its six
-sub-modules (Language Teacher, Wedding, Dance Coach, Acting Coach, PPT
-Maker, Storyforge Studio) is its OWN product-scope with the Model
+Atelier is an **umbrella**, not one always-loaded product. Each of its
+sub-modules (Language Teacher, Wedding, Storyforge Studio, Brand Designer,
+Clothes Designer) is its OWN
+product-scope with the Model
 Manager/idle policy/session store -- distinct from the umbrella "atelier"
 id the dashboard tile itself uses (`backend/main.py::PRODUCTS`) -- so that
 loading one sub-module's models never drags another's along, and leaving
@@ -13,7 +14,7 @@ This module is the router BEHIND the picker (mounted in `backend/main.py`
 via `backend/products/atelier/__init__.py`'s aggregation). It owns three
 routes:
 
-    GET  /api/atelier/modules            -- the six picker cards (pure data).
+    GET  /api/atelier/modules            -- the picker cards (pure data).
     GET  /api/atelier/{module}/status    -- introspection: is this
                                             sub-module's product-scope
                                             currently active, and what (if
@@ -25,8 +26,8 @@ routes:
                                             first unloads + wipes the
                                             PREVIOUS sub-module.
 
-Every actual feature (course authoring, invitations, pose scoring, ...)
-lands in Tasks 6.2-6.7 as its own router, `include_router()`-ed alongside
+Every actual feature (course authoring, invitations, logo design, ...)
+lives in its sub-module's own router, `include_router()`-ed alongside
 this one in `__init__.py` under `/api/atelier/<its module id>/...` --
 this task only builds the shell they attach to. Opening any view loads no
 model (the lazy-load rule): nothing here ever calls
@@ -75,10 +76,11 @@ class SubModuleInfo(BaseModel):
     icon: str
 
 
-# The six cards, in the order named throughout 01_PROJECT_DESIGN.md §7.2 /
-# PHASE_6_ATELIER.md's Task 6.1 prompt. Descriptions are the one-line
-# summaries from §7.2; the honest-limit notes for dance/acting/pronunciation
-# belong to their own sub-module views (Tasks 6.2/6.6/6.7), not this picker.
+# The picker cards. Descriptions are the one-line summaries from §7.2; the
+# honest-limit notes (e.g. pronunciation scoring) belong to their own
+# sub-module views, not this picker. PPT Maker, Dance Coach and Acting Coach
+# were removed on 2026-12-08 (owner decision); Brand Designer and Clothes
+# Designer were added the same day.
 SUB_MODULES: List[SubModuleInfo] = [
     SubModuleInfo(
         id="language_teacher",
@@ -95,39 +97,9 @@ SUB_MODULES: List[SubModuleInfo] = [
         name="Wedding",
         description=(
             "Full-lifecycle wedding helper: planning, invitations, photo "
-            "retouch, highlight reels, custom songs, and talking-photo "
-            "keepsakes."
+            "retouch, and custom songs."
         ),
         icon="\U0001F492",  # wedding
-    ),
-    SubModuleInfo(
-        id="dance_coach",
-        name="Dance Coach",
-        description=(
-            "Record a practice attempt against a reference clip for a "
-            "match score and per-limb feedback -- an objective mirror, not "
-            "expert critique."
-        ),
-        icon="\U0001F483",  # dancer
-    ),
-    SubModuleInfo(
-        id="acting_coach",
-        name="Acting Coach",
-        description=(
-            "A voiced scene partner plus objective delivery signals "
-            "(emotion, expression, pacing) -- not a judgment of \"good "
-            "acting.\""
-        ),
-        icon="\U0001F3AD",  # theater masks
-    ),
-    SubModuleInfo(
-        id="ppt_maker",
-        name="PPT Maker",
-        description=(
-            "An outline turns into an editable slide deck (.pptx/PDF), "
-            "with optional generated slide images."
-        ),
-        icon="\U0001F4CA",  # bar chart
     ),
     SubModuleInfo(
         id="storyforge_studio",
@@ -137,6 +109,24 @@ SUB_MODULES: List[SubModuleInfo] = [
             "character across pages, exported as a narrated PDF book."
         ),
         icon="\U0001F4D6",  # open book
+    ),
+    SubModuleInfo(
+        id="brand_designer",
+        name="Brand Designer",
+        description=(
+            "A logo and brand kit for a product: concept, logo marks, your "
+            "name set in a real font, colours, and ready-to-use files."
+        ),
+        icon="\U0001F3F7️",  # label
+    ),
+    SubModuleInfo(
+        id="clothes_designer",
+        name="Clothes Designer",
+        description=(
+            "Upload a full-body photo, choose each piece's neckline, sleeve "
+            "and more, get matching designs, then try them on the photo."
+        ),
+        icon="\U0001F457",  # dress
     ),
 ]
 
@@ -167,7 +157,7 @@ def _module_or_404(module_id: str) -> SubModuleInfo:
 
 @router.get("/modules", response_model=List[SubModuleInfo])
 def list_modules() -> List[SubModuleInfo]:
-    """The six picker cards. Loads no model (the lazy-load rule)."""
+    """The picker cards. Loads no model (the lazy-load rule)."""
     return SUB_MODULES
 
 

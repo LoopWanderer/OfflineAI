@@ -6,13 +6,14 @@ Mounted under `/api/atelier/storyforge_studio/...` by
 the Language Teacher (6.2), and PPT Maker (6.3). Every model-heavy call runs
 through the Model Manager under Storyforge's OWN product-scope
 (`config.STORYFORGE_PRODUCT_ID`), ONE engine at a time (the VLM to author, Flux
-fp8/Q5_K_S to illustrate, XTTS/Higgs to narrate, Wan2.2 to animate).
+fp8/Q5_K_S to illustrate, XTTS/Higgs to narrate). The optional Wan2.2 short
+clip was removed on 2026-12-08 (owner decision).
 
 The module-view flow (§7.2 "story form -> page-by-page review (text edit + image
 regenerate) -> export PDF + narration"):
 
     GET    /config                     styles, formats, moods, bounds, narration
-                                       languages, Higgs/MP3/video capability
+                                       languages, Higgs/MP3 capability
     GET    /stories                    session story list (summaries)
     POST   /story                      VLM authors a story -> job (poll)
     GET    /story/{id}                 the full story + cached illustrations + narration
@@ -26,7 +27,6 @@ regenerate) -> export PDF + narration"):
     POST   /story/{id}/reference       accept a page's image as the character reference
     POST   /narrate                    XTTS narration (full book + per page) -> job
     POST   /pdf                        reportlab picture-book PDF -> download -> job
-    POST   /video                      optional Wan2.2 clip from a chosen page -> job (gated)
     GET    /job/{id}                   shared poll for every job kind
 
 All stories + jobs + illustrations + narration live in the ephemeral
@@ -53,7 +53,6 @@ from backend.products.atelier.storyforge_studio import (
     layout as lo,
     narrate as nr,
     story as st,
-    video as vid,
 )
 
 log = logging.getLogger("offline_ai.atelier.storyforge")
@@ -251,7 +250,6 @@ def get_config() -> Dict[str, Any]:
         "higgs_note": config.STORYFORGE_HIGGS_NOTE if higgs_on else "",
         "mp3_available": nr.mp3_available(),
         "mp3_unavailable_note": "" if nr.mp3_available() else config.STORYFORGE_MP3_UNAVAILABLE_NOTE,
-        "video": vid.video_capability(),
     }
 
 
@@ -788,94 +786,6 @@ def pdf(payload: PdfRequest) -> JobResponse:
     _register_idle()
     job = _start_job(
         "pdf", {"story_id": payload.story_id}, lambda j: _run_pdf_job(j, story)
-    )
-    return _to_response(job)
-
-
-# ---------------------------------------------------------------------------
-# POST /video -- the OPTIONAL short Wan2.2 clip (capability-gated)
-# ---------------------------------------------------------------------------
-
-
-class VideoRequest(BaseModel):
-    story_id: str
-    page_index: int
-
-
-def _run_video_job(job: jobs.StoryforgeJob, story: Dict[str, Any], image_path: Path) -> None:
-    manager = model_manager.get_manager()
-    job.mark_running(phase="Preparing the animated clip…")
-
-    def on_progress(event) -> None:  # comfy_driver.ProgressEvent
-        if getattr(event, "max", 0):
-            job.update(progress=event.value / event.max, phase="Animating…")
-        _touch_idle()
-
-    # Flux <-> Wan load-swap: unload whatever Storyforge had resident, load Wan.
-    vid.acquire_wan(manager=manager)
-    _touch_idle()
-    try:
-        clip = vid.run_clip(
-            image_path=image_path,
-            save_dir=_results_dir(f"video/{job.id}"),
-            on_progress=on_progress,
-            on_phase=lambda p: job.update(phase=p),
-        )
-    except vid.VideoUnavailableError as exc:
-        job.fail(str(exc))
-        return
-    except vid.VideoError as exc:
-        log.warning("storyforge video job %s failed: %s", job.id, exc)
-        job.fail(str(exc))
-        return
-
-    data_url = _bytes_data_url(clip.clip.data, clip.mime)
-    ext = Path(clip.clip.filename).suffix or ".webp"
-    job.update_meta(
-        mode=clip.mode, mime=clip.mime, frames=clip.frames,
-        est_peak_vram_gb=clip.est_peak_vram_gb,
-    )
-    job.complete(
-        {
-            "clip": {
-                "filename": clip.clip.filename,
-                "mime": clip.mime,
-                "data_url": data_url,
-                "seconds": clip.seconds,
-                "fps": clip.fps,
-            },
-            "download": {"filename": f"storyforge_clip{ext}", "data_url": data_url,
-                         "bytes": len(clip.clip.data)},
-        },
-        phase=f"Clip ready — ~{clip.seconds:.0f}s ({clip.mode})",
-    )
-    log.info("storyforge video job %s: complete (%s, %s)", job.id, clip.mode, clip.mime)
-
-
-@router.post("/video", response_model=JobResponse)
-def video(payload: VideoRequest) -> JobResponse:
-    store = session.get_store()
-    story = _get_story_or_404(store, payload.story_id)
-    cap = vid.video_capability()
-    if not cap.get("available"):
-        raise HTTPException(status_code=409, detail=str(cap.get("reason")))
-    entry = _cached_images(store, story["id"]).get(int(payload.page_index))
-    if not isinstance(entry, dict) or not entry.get("_image_path"):
-        raise HTTPException(
-            status_code=404,
-            detail=f"page {payload.page_index} has no illustration to animate yet",
-        )
-    image_path = Path(entry["_image_path"])
-    if not image_path.is_file():
-        raise HTTPException(
-            status_code=409,
-            detail="that illustration is no longer available (re-illustrate the page)",
-        )
-    _register_idle()
-    job = _start_job(
-        "video",
-        {"story_id": payload.story_id, "page_index": payload.page_index},
-        lambda j: _run_video_job(j, story, image_path),
     )
     return _to_response(job)
 

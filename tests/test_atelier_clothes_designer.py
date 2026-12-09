@@ -1,0 +1,379 @@
+"""Tests for Atelier -> Clothes Designer (owner request, 2026-12-08).
+
+Runs against the sandbox mocks. Real for real: the piece/option catalog and
+its validation, the garment and try-on prompts, the stylist's
+parse/validate/retry loop (stub client) and its filtering of unknown choices,
+the outline mask geometry, and the service end to end: design per piece,
+the try-on chain order (lower body first, outerwear last), the mask modes
+with the outline fallback, and one engine at a time. Real VLM analysis,
+real garment designs and real try-on quality are
+docs/DEFERRED_VERIFICATION.md rows (DV-287..DV-289).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from backend import comfy_driver, config, idle_policy, model_manager, resource_monitor, session
+from backend.main import app
+from backend.products.atelier import design_jobs
+from backend.products.atelier.clothes_designer import catalog, stylist, tryon
+from backend.products.image_studio import service as image_service
+from backend.products.image_studio import tryon_prep
+
+client = TestClient(app)
+BASE = "/api/atelier/clothes_designer"
+
+
+@pytest.fixture()
+def env(monkeypatch):
+    monkeypatch.setattr(resource_monitor, "_query_gpu_vram_via_pynvml", lambda: None)
+    manager = model_manager.get_manager()
+    manager.release_all()
+    idle_policy.get_policy().clear()
+    session.get_store().wipe_all()
+    yield manager
+    manager.release_all()
+    idle_policy.get_policy().clear()
+    session.get_store().wipe_all()
+
+
+def _photo(w=240, h=480, colour=(150, 110, 90)) -> str:
+    buf = io.BytesIO()
+    Image.new("RGB", (w, h), colour).save(buf, "PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def _garment() -> str:
+    return _photo(192, 256, (40, 60, 160))
+
+
+def _wait(job_id, timeout=30):
+    assert design_jobs.join(job_id, timeout), f"job {job_id} did not finish"
+    return client.get(f"{BASE}/job/{job_id}").json()
+
+
+class StubClient:
+    def __init__(self, replies):
+        self._replies = list(replies)
+        self.calls = []
+
+    async def chat(self, messages, *, max_tokens=1024, temperature=0.7, max_images=None):
+        self.calls.append(messages)
+        return self._replies.pop(0) if self._replies else "not json"
+
+
+# ===========================================================================
+# Catalog
+# ===========================================================================
+
+
+def test_every_piece_has_defaults_from_its_own_choices():
+    for piece_id, spec in config.CLOTHES_PIECES.items():
+        assert spec["category"] in config.IMAGE_STUDIO_TRYON_CATEGORIES
+        assert set(spec["defaults"]) == set(spec["options"]), piece_id
+        for key, value in spec["defaults"].items():
+            assert value in spec["options"][key], (piece_id, key)
+
+
+def test_piece_options_match_case_insensitively_and_fill_defaults():
+    piece = catalog.PieceSpec("top", {"neckline": "v-NECK", "sleeve": ""}, "#2C5BE8").normalized()
+    assert piece.options["neckline"] == "V-neck"
+    assert piece.options["sleeve"] == config.CLOTHES_PIECES["top"]["defaults"]["sleeve"]
+    assert piece.colour == "blue"
+
+
+@pytest.mark.parametrize("bad", [
+    dict(pieces=[catalog.PieceSpec("cape")]),
+    dict(pieces=[catalog.PieceSpec("top", {"sleeve": "tentacles"})]),
+    dict(pieces=[catalog.PieceSpec("top", {"pocket": "yes"})]),
+    dict(pieces=[catalog.PieceSpec("dress"), catalog.PieceSpec("bottom")]),
+    dict(pieces=[catalog.PieceSpec("top"), catalog.PieceSpec("top")]),
+    dict(pieces=[]),
+    dict(pieces=[catalog.PieceSpec("top")], cut="alien"),
+])
+def test_outfit_validation(bad):
+    with pytest.raises(catalog.ClothesError):
+        catalog.OutfitSpec(**bad).normalized()
+
+
+def test_garment_prompt_carries_every_choice_and_the_isolation_suffix():
+    outfit = catalog.OutfitSpec(
+        pieces=[catalog.PieceSpec("dress", {"neckline": "off-shoulder", "silhouette": "wrap", "length": "maxi"},
+                                  "emerald", "tiny pleats")],
+        cut="women's", occasion="wedding guest", style="romantic",
+    ).normalized()
+    prompt = catalog.garment_prompt(outfit.pieces[0], outfit)
+    for needle in ("women's", "emerald", "wrap dress", "an off-shoulder neckline", "maxi", "wedding guest",
+                   "romantic", "tiny pleats"):
+        assert needle in prompt
+    assert prompt.endswith(config.IMAGE_STUDIO_TRYON_GARMENT_PROMPT_SUFFIX)
+
+
+def test_tryon_order_puts_outerwear_last():
+    assert catalog.tryon_order(["outerwear", "top", "bottom"]) == ["bottom", "top", "outerwear"]
+    assert catalog.tryon_order(["outerwear", "dress"]) == ["dress", "outerwear"]
+
+
+# ===========================================================================
+# Stylist
+# ===========================================================================
+
+
+def test_mock_stylist_suggests_known_choices():
+    analysis = asyncio.run(stylist.MockStylist().analyze(_photo()))
+    assert analysis["full_body"] is True
+    for piece, options in analysis["suggestions"].items():
+        for key, value in options.items():
+            assert value in config.CLOTHES_PIECES[piece]["options"][key]
+    assert analysis["summary"] and analysis["colours"]
+
+
+def test_mock_stylist_flags_a_head_and_shoulders_photo():
+    assert asyncio.run(stylist.MockStylist().analyze(_photo(400, 300)))["full_body"] is False
+
+
+def test_vlm_stylist_drops_unknown_choices_and_sends_the_photo():
+    reply = json.dumps({
+        "full_body": True, "summary": "Long legs; cool undertone.", "colours": ["navy", "silver"],
+        "outfit": "separates", "occasion": "Work", "style": "minimal",
+        "suggestions": {"top": {"neckline": "boat neck", "sleeve": "laser sleeves"},
+                        "cape": {"length": "long"}, "bottom": {"cut": "WIDE-LEG"}},
+        "tips": ["Try a boat neck."],
+    })
+    stub = StubClient([reply])
+    analysis = asyncio.run(stylist.VLMStylist(stub).analyze(_photo()))
+    assert analysis["suggestions"] == {"top": {"neckline": "boat neck"}, "bottom": {"cut": "wide-leg"}}
+    assert analysis["occasion"] == "work"
+    user = stub.calls[0][-1]["content"]
+    assert any(part.get("type") == "image_url" for part in user)
+    assert "Never comment on weight" in user[0]["text"]
+
+
+def test_vlm_stylist_retries_then_gives_up():
+    stub = StubClient(["nope", json.dumps({"summary": ""}), "still nope"])
+    with pytest.raises(stylist.StylistError):
+        asyncio.run(stylist.VLMStylist(stub, max_retries=2).analyze(_photo()))
+    assert len(stub.calls) == 3
+
+
+# ===========================================================================
+# Outline mask
+# ===========================================================================
+
+
+def _person_silhouette(h=400, w=200):
+    """A standing figure: head rows 20-70, body 70-399, centred."""
+    person = np.zeros((h, w), dtype=bool)
+    person[20:70, 80:120] = True     # head
+    person[70:399, 50:150] = True    # body and legs
+    return person
+
+
+def test_outline_mask_keeps_the_face_clear_and_covers_the_band():
+    person = _person_silhouette()
+    height = 399 - 20 + 1
+    upper = np.asarray(tryon.outline_mask(person, "upper")) > 0
+    y0 = 20 + round(config.CLOTHES_OUTLINE_BANDS["upper"]["band"][0] * height)
+    assert not upper[:y0].any()                 # never into the face
+    assert upper[y0 + 5, 100] and upper[150, 60]
+    assert upper[150, 45]                       # widened beyond the body edge
+    assert not upper[150, 5]                    # but not across the whole frame
+    lower = np.asarray(tryon.outline_mask(person, "lower")) > 0
+    assert lower[395, 100] and not lower[100, 100]
+    overall = np.asarray(tryon.outline_mask(person, "overall")) > 0
+    assert overall[100, 100] and overall[395, 100] and not overall[30, 100]
+
+
+def test_silhouette_without_transparency_is_the_whole_frame():
+    assert tryon.silhouette_from_cutout(Image.new("RGB", (10, 10))).all()
+    rgba = Image.new("RGBA", (10, 10), (0, 0, 0, 0))
+    rgba.putpixel((5, 5), (1, 1, 1, 255))
+    assert tryon.silhouette_from_cutout(rgba).sum() == 1
+
+
+def test_outline_mask_errors_on_an_empty_cutout():
+    with pytest.raises(tryon.TryOnError):
+        tryon.outline_mask(np.zeros((10, 10), dtype=bool), "upper")
+
+
+# ===========================================================================
+# Service
+# ===========================================================================
+
+
+def test_config_lists_pieces_options_and_mask_modes(env):
+    body = client.get(f"{BASE}/config").json()
+    assert [p["id"] for p in body["pieces"]] == list(config.CLOTHES_PIECES)
+    top = next(p for p in body["pieces"] if p["id"] == "top")
+    assert "neckline" in top["options"] and "sleeve" in top["options"]
+    assert body["mask_modes"] == list(config.CLOTHES_MASK_MODES)
+    assert body["default_mask_mode"] == "outline"
+    assert "approximate" in body["note"]
+
+
+def test_analyze_job_loads_the_vlm(env):
+    r = client.post(f"{BASE}/analyze", json={"photo": _photo()})
+    assert r.status_code == 200, r.text
+    done = _wait(r.json()["id"])
+    assert done["status"] == "complete", done
+    assert done["result"]["analysis"]["suggestions"]
+    assert env.status()["loaded_models"] == [config.CLOTHES_VLM_KEY]
+
+
+def test_analyze_rejects_a_broken_photo(env):
+    assert client.post(f"{BASE}/analyze", json={"photo": "data:image/png;base64,AAAA"}).status_code == 422
+
+
+def test_design_job_draws_each_piece_with_variants(env, monkeypatch):
+    calls = []
+    real = comfy_driver.run_workflow
+
+    def spy(path, params, **kwargs):
+        calls.append(params)
+        return real(path, params, **kwargs)
+
+    monkeypatch.setattr(comfy_driver, "run_workflow", spy)
+    r = client.post(f"{BASE}/design", json={
+        "pieces": [{"piece": "top", "options": {"neckline": "square neck"}, "colour": "sage green"},
+                   {"piece": "bottom", "options": {"type": "skirt", "cut": "pleated"}}],
+        "cut": "women's", "occasion": "date night", "style": "romantic", "variants": 2, "seed": 5,
+    })
+    assert r.status_code == 200, r.text
+    done = _wait(r.json()["id"])
+    assert done["status"] == "complete", done
+    pieces = done["result"]["pieces"]
+    assert [p["piece"] for p in pieces] == ["top", "bottom"]
+    assert all(len(p["variants"]) == 2 for p in pieces)
+    assert "square neck" in pieces[0]["prompt"] and "pleated skirt" in pieces[1]["prompt"]
+    assert [c["title:Sampler"]["seed"] for c in calls] == [5, 6]
+    assert calls[0]["title:Empty Latent"]["height"] == config.CLOTHES_GARMENT_HEIGHT
+    assert env.status()["loaded_models"] == [config.CLOTHES_DESIGN_KEY]
+
+
+def test_design_rejects_bad_outfits(env):
+    assert client.post(f"{BASE}/design", json={"pieces": []}).status_code == 422
+    assert client.post(f"{BASE}/design", json={"pieces": [{"piece": "dress"}, {"piece": "top"}]}).status_code == 422
+    r = client.post(f"{BASE}/design", json={"pieces": [{"piece": "top", "options": {"sleeve": "wings"}}]})
+    assert r.status_code == 422 and "sleeve" in r.json()["detail"]
+
+
+def _spy_tryon(monkeypatch):
+    passes = []
+    real = image_service.run_tryon_pass
+
+    def spy(person, garment, mask, **kwargs):
+        passes.append({"category": kwargs["category"], "prompt": kwargs["prompt"],
+                       "mask": np.asarray(Image.open(mask).convert("L")) > 0})
+        return real(person, garment, mask, **kwargs)
+
+    monkeypatch.setattr(image_service, "run_tryon_pass", spy)
+    return passes
+
+
+def test_tryon_chain_order_masks_and_models(env, monkeypatch):
+    passes = _spy_tryon(monkeypatch)
+    loaded = []
+    real_acquire = design_jobs.acquire_only
+
+    def spy_acquire(manager, product_id, keys, engine_keys):
+        loaded.append(list(keys))
+        status = real_acquire(manager, product_id, keys, engine_keys)
+        assert manager.status()["loaded_models"] == list(keys)  # one engine at a time
+        return status
+
+    monkeypatch.setattr(design_jobs, "acquire_only", spy_acquire)
+    r = client.post(f"{BASE}/tryon", json={
+        "photo": _photo(),
+        "garments": [{"piece": "outerwear", "image": _garment(), "description": "camel wool trench coat"},
+                     {"piece": "top", "image": _garment()},
+                     {"piece": "bottom", "image": _garment(), "description": "navy wide-leg trousers"}],
+        "mask_mode": "outline", "upscale": True,
+    })
+    assert r.status_code == 200, r.text
+    done = _wait(r.json()["id"])
+    assert done["status"] == "complete", done
+    assert [p["category"] for p in passes] == ["lower", "upper", "upper"]
+    assert "navy wide-leg trousers" in passes[0]["prompt"]
+    assert "camel wool trench coat" in passes[2]["prompt"]
+    assert loaded == [[config.CLOTHES_OUTLINE_KEY], [config.CLOTHES_TRYON_KEY], [config.CLOTHES_UPSCALE_KEY]]
+    assert done["meta"]["model_order"] == [config.CLOTHES_OUTLINE_KEY, config.CLOTHES_TRYON_KEY,
+                                           config.CLOTHES_UPSCALE_KEY]
+    steps = done["result"]["steps"]
+    assert [s["piece"] for s in steps] == ["bottom", "top", "outerwear"]
+    assert all(s["mask_source"] == "outline" for s in steps)
+    # The sandbox cut-out has no transparency, so the outline is a full-width band;
+    # the upper band starts below the head.
+    assert not passes[1]["mask"][:5].any() and passes[1]["mask"].any()
+    last = Image.open(io.BytesIO(base64.b64decode(steps[-1]["image"]["data_url"].split(",", 1)[1])))
+    assert (done["result"]["width"], done["result"]["height"]) == (last.width * 2, last.height * 2)
+
+
+def test_tryon_auto_mask_falls_back_to_the_outline(env, monkeypatch):
+    def broken(*args, **kwargs):
+        raise comfy_driver.ComfyExecutionError("node type CatVTONAutoMasker not found")
+
+    monkeypatch.setattr(tryon_prep, "build_agnostic_mask", broken)
+    done = _wait(client.post(f"{BASE}/tryon", json={
+        "photo": _photo(), "garments": [{"piece": "dress", "image": _garment()}],
+        "mask_mode": "auto", "upscale": False,
+    }).json()["id"])
+    assert done["status"] == "complete", done
+    assert done["result"]["steps"][0]["mask_source"] == "outline"
+    assert any("automatic mask failed" in n for n in done["result"]["notes"])
+    assert done["meta"]["model_order"] == [config.CLOTHES_OUTLINE_KEY, config.CLOTHES_TRYON_KEY]
+
+
+def test_tryon_auto_mask_when_it_works_skips_the_cutout(env):
+    done = _wait(client.post(f"{BASE}/tryon", json={
+        "photo": _photo(), "garments": [{"piece": "top", "image": _garment()}],
+        "mask_mode": "auto", "upscale": False,
+    }).json()["id"])
+    assert done["status"] == "complete", done
+    assert done["result"]["steps"][0]["mask_source"] == "auto"
+    assert done["meta"]["model_order"] == [config.CLOTHES_TRYON_KEY]
+
+
+@pytest.mark.parametrize("body", [
+    {"garments": []},
+    {"garments": [{"piece": "cape", "image": "x"}]},
+    {"garments": [{"piece": "dress", "image": "x"}, {"piece": "top", "image": "x"}]},
+    {"garments": [{"piece": "top", "image": "x"}, {"piece": "top", "image": "x"}]},
+    {"garments": [{"piece": "top", "image": "data:image/png;base64,AAAA"}]},
+    {"garments": [{"piece": "top", "image": "x"}], "mask_mode": "lasso"},
+])
+def test_tryon_rejects_bad_requests(env, body):
+    payload = {"photo": _photo(), **body}
+    assert client.post(f"{BASE}/tryon", json=payload).status_code == 422
+
+
+def test_tryon_failure_is_readable(env, monkeypatch):
+    def boom(*args, **kwargs):
+        raise comfy_driver.ComfyExecutionError("out of memory")
+
+    monkeypatch.setattr(image_service, "run_tryon_pass", boom)
+    done = _wait(client.post(f"{BASE}/tryon", json={
+        "photo": _photo(), "garments": [{"piece": "top", "image": _garment()}], "upscale": False,
+    }).json()["id"])
+    assert done["status"] == "error"
+    assert "out of memory" in done["error"]
+
+
+def test_page_has_the_clothes_designer_view():
+    root = Path(__file__).resolve().parent.parent / "frontend"
+    page = (root / "pages" / "atelier.html").read_text(encoding="utf-8")
+    for needle in ('data-module="clothes_designer"', 'id="view-clothes_designer"', 'id="cd-photo"',
+                   'id="cd-analyze-btn"', 'id="cd-design-btn"', 'id="cd-tryon-btn"',
+                   "/js/atelier_clothes_designer.js"):
+        assert needle in page
+    js = (root / "js" / "atelier_clothes_designer.js").read_text(encoding="utf-8")
+    assert "/api/atelier/clothes_designer" in js

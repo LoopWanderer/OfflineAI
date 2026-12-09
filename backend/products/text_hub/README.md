@@ -1,6 +1,6 @@
 # Text Hub
 
-All text work: chatbot personas (general + expert) plus service-style translation, novel writer, and essay writer, grounded in the shared Knowledge Base.
+All text work: chatbot personas (general + expert) plus service-style translation, novel writer, and essay writer. The Chatbot and the Essay Writer can ground on the shared Knowledge Base when the user switches it on, and read files attached straight to them.
 
 - **Design spec:** `01_PROJECT_DESIGN.md §3`
 - **Built in:** `dev_phases/PHASE_1_TEXT_HUB.md`
@@ -9,16 +9,22 @@ All text work: chatbot personas (general + expert) plus service-style translatio
 
 **Tasks 1.1 (page + routing shell), 1.2 (Chatbot), 1.3 (KB grounding),
 1.4 (Translation), 1.5 (Essay Writer), and 1.6 (Novel Writer + long-book
-pipeline) are built.** `service.py` is an `APIRouter` (mounted in
+pipeline) are built.** The 2026-12-08 scope update (owner request) added the
+"Use Knowledge Base" switch (Chatbot + Essay Writer only, off by default),
+took the KB out of Translation and the Novel Writer, added file attachments
+to the Chatbot and the Essay Writer, and added the Artist and Musician
+personas (see "2026-12-08 additions" below). `service.py` is an `APIRouter` (mounted in
 `backend/main.py`) behind the four cards on `frontend/pages/text_hub.html`
 (+ `frontend/js/text_hub.js`):
 
 | Route | Card | Status |
 |---|---|---|
-| `GET  /api/text_hub/personas` | Chatbot | **Task 1.2** — the fourteen selector personas |
+| `GET  /api/text_hub/personas` | Chatbot | **Task 1.2** — the sixteen selector personas (14 + Artist, Musician) |
 | `POST /api/text_hub/chat/persona` | Chatbot | **Task 1.2** — select/unselect (clears the session) |
-| `POST /api/text_hub/chat` | Chatbot | **Task 1.2** streaming + **Task 1.3** KB grounding |
-| `POST /api/text_hub/translate` | Translation | **Task 1.4** — chunk → ground → translate → reassemble |
+| `POST /api/text_hub/chat` | Chatbot | **Task 1.2** streaming + **Task 1.3** KB grounding (`use_kb`) + attached files |
+| `GET/POST /api/text_hub/attachments/{chat\|essay}` | Chatbot + Essay | **2026-12-08** — list / attach files (session-only) |
+| `DELETE /api/text_hub/attachments/{chat\|essay}[/{id}]` | Chatbot + Essay | **2026-12-08** — remove one / all attached files |
+| `POST /api/text_hub/translate` | Translation | **Task 1.4** — chunk → translate → reassemble (no KB) |
 | `POST /api/text_hub/essay` | Essay Writer | **Task 1.5** — start an async essay job |
 | `GET  /api/text_hub/job/{id}` | Essay + Novel | **Task 1.5/1.6** — poll live progress + result (shared) |
 | `POST /api/text_hub/essay/{id}/revise` | Essay Writer | **Task 1.5** — regenerate a single section |
@@ -26,11 +32,11 @@ pipeline) are built.** `service.py` is an `APIRouter` (mounted in
 
 ### Chatbot (Task 1.2)
 
-- **`personas.py`** — the single source of truth for the fourteen persona
+- **`personas.py`** — the single source of truth for the sixteen persona
   system prompts (software engineer, architectural consultant, history,
   cooking, movie, politics, sports, finance, economy, health, MathGPT,
-  virtual CEO assistant, idea-generator, HR expert) plus the general
-  default. Each is a 5–10-line prompt in one consistent shape; sensitive
+  virtual CEO assistant, idea-generator, HR expert, and since 2026-12-08
+  artist and musician) plus the general default. Each is a 5–10-line prompt in one consistent shape; sensitive
   domains (finance/health/HR) carry a responsible caveat. KB grounding is
   NOT baked into the prompts — Task 1.3 layers `kb_client.ground()` on top
   of whichever persona is active.
@@ -69,10 +75,15 @@ Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows DV-040…DV-043.
   VLM answers grounded on the real pixels. It returns **source metadata**
   for the UI's "grounded on: X" chips. When the KB is empty, or nothing
   clears the threshold, it returns an **empty grounding** and the caller
-  answers **model-only with zero user-visible difference** — the automatic
-  fallback. There is **no toggle**: grounding is always attempted.
-- **Wired into `/api/text_hub/chat`**: every user message is grounded before
-  generation. `GroundingResult.apply_to_messages()` folds the context block
+  answers **model-only** — the automatic fallback.
+- **The switch (2026-12-08):** grounding happens ONLY in the Chatbot and the
+  Essay Writer, and only when the request's `use_kb` is on (the page's
+  **Use Knowledge Base** checkbox, unchecked by default;
+  `config.TEXT_HUB_KB_DEFAULT_ON`). Translation and the Novel Writer never
+  call `kb_client`. (Before 2026-12-08 grounding was always attempted, with
+  no toggle, in all four features.)
+- **Wired into `/api/text_hub/chat`**: with the switch on, the user message is
+  grounded before generation. `GroundingResult.apply_to_messages()` folds the context block
   into the current user turn (the model reads the retrieved context right
   before the question) and appends the KB image parts (capped to the memory
   guard budget REMAINING after any user-dropped images). The source
@@ -84,8 +95,10 @@ Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows DV-040…DV-043.
 Verified by `pytest tests/test_kb_client.py` (the three named cases — empty
 KB → model-only, relevant hits → context included, image hit → media
 attached — against both a hermetic `FakeKB` and a real temp KB, plus the
-chat-route integration and the no-toggle UI contract) and the runnable demo
-`scripts/demo_kb_grounding.py` (both paths on the same question). Real-weight
+chat-route integration, the switch-off case, and the UI contract: the switch
+exists only on Chat + Essay and starts off) and the runnable demo
+`scripts/demo_kb_grounding.py` (both paths on the same question, then the
+switch off). Real-weight
 checks (semantic retrieval, the wrong→right grounded answer, the real
 grounded image answer, threshold tuning) are deferred to Phase 8 — see
 `docs/DEFERRED_VERIFICATION.md` rows DV-044…DV-047.
@@ -97,7 +110,8 @@ grounded image answer, threshold tuning) are deferred to Phase 8 — see
   `longform.py`). The pipeline, per `01_PROJECT_DESIGN.md` §3.2/§3.3:
   1. **Outline** — the VLM drafts a title + one-sentence thesis + ordered
      section plan (Introduction first, Conclusion last) as a compact JSON
-     object, **grounded** on the KB via `kb_client.ground()`. The JSON is
+     object, **grounded** on the KB via `kb_client.ground()` when the switch
+     is on, and on the attached files. The JSON is
      parsed; when it can't be (a chatty model, or the sandbox mock which emits
      no JSON) a **deterministic structural outline** is built from the essay
      type's heading pool, sized to the target length — so the pipeline always
@@ -105,7 +119,8 @@ grounded image answer, threshold tuning) are deferred to Phase 8 — see
      mechanism runs for real here.)
   2. **Sections** — each section is written in order with the full outline, the
      thesis, and short **rolling summaries** of the previously written sections
-     in context, grounded on that section's own subtopic.
+     in context, grounded (switch on) on that section's own subtopic; the
+     attached files are excerpted for each section by that subtopic.
   3. **Assemble** — joined under the title with `##` headings, rendered as both
      Markdown (`.md`) and plain text (`.txt`) for the download button.
   A finished essay supports a **"revise section N: `<instruction>`"** follow-up
@@ -130,7 +145,8 @@ generation with rolling summaries, assembly, revision, the `jobs.py`
 lifecycle, and the routes — including a gated-mock test that deterministically
 catches a section mid-write to prove **live** per-section progress) and the
 runnable demo `scripts/demo_essay.py` (a ~1500-word essay grounded on **two**
-KB documents with live progress, a single-section revision, and idle unload).
+KB documents — submitted with the switch on — with live progress, a
+single-section revision, and idle unload).
 The frontend was drive-tested in a real browser (progress → result → grounded
 chips → `.md`/`.txt` download → revise, no console errors). Real-weight checks
 (real essay quality + length, the model's JSON outline, cross-section
@@ -229,8 +245,8 @@ outline fallback and JSON-parse with off-canon dropping, the token-budget guard
 + a full-run "no overflows" assertion, rolling summaries, the **session-local
 draft index isolated from the shared KB**, the end-to-end pipeline, the
 **5-chapter validation-run consistency gate**, checkpointing, cancellation,
-rendering/download, negative consistency cases, the full-length projection, KB
-worldbuilding grounding, and the routes) and the runnable demo
+rendering/download, negative consistency cases, the full-length projection, the
+check that it never consults the KB, and the routes) and the runnable demo
 `scripts/demo_novel.py` (the 5-chapter validation run with live chapter/scene
 progress, the consistency report, the token-budget log, the evolving story
 bible, draft-index isolation, the full-length projection, a `.md`/`.txt`
@@ -239,3 +255,41 @@ reading-level consistency, the model's JSON bible/outline path, real semantic
 draft retrieval, real per-chapter wall-clock + the full 200–300 pp run, real
 VRAM) are deferred to Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows
 DV-060…DV-066.
+
+### 2026-12-08 additions (owner request)
+
+- **Knowledge Base only behind a switch, only in Chat + Essay.** See the KB
+  grounding section above. Translation's per-chunk glossary grounding and the
+  Novel Writer's premise/scene worldbuilding grounding were removed; their
+  responses no longer carry `sources`.
+- **Attached files** (`attachments.py`). The Chatbot and the Essay Writer each
+  keep a session-only list of files the user attached straight to them (up to
+  `TEXT_HUB_ATTACH_MAX_FILES`=8 files of up to 25 MB). Documents (PDF, DOCX,
+  TXT/MD, CSV/TSV, JSON, HTML/XML, RTF, LOG, SRT/VTT/LRC) are parsed once on
+  upload with the KB's own parsers; images are accepted by the Essay Writer
+  (the chat's per-message image drop already covers images). The files are
+  wiped with the session on leaving Text Hub, and are independent of the KB
+  switch. Each chat turn / essay call gets an excerpt that fits a token budget
+  (`TEXT_HUB_ATTACH_CHAT_BUDGET_TOKENS`=4000 / `ESSAY_ATTACH_BUDGET_TOKENS`=2000):
+  every file whole when they fit, else the passages that best match the
+  message (a small lexical score; CJK text is counted one token per character
+  and matched by character bigrams). The excerpt sits in a plain-text frame
+  ahead of the user's text; the chat announces the files it read with an
+  `{"attachments": [...]}` SSE event (a "read:" chip row), and the essay result
+  lists them in `attachments_used`. The file text is not stored in the chat
+  history. A persona switch keeps the attached files. The essay job uses the
+  files attached when it started; a revision uses the files attached now.
+- **Artist and Musician personas.** The Artist teaches drawing, painting,
+  colour, composition and art history, and critiques a dropped image of the
+  user's work. The Musician teaches theory, instruments, songwriting and music
+  history, and gives the lyrics of existing songs. **A 7B model's lyric recall
+  is unreliable** (wrong or missing lines), so the Musician's prompt makes it
+  say so after every recalled lyric, and to quote pasted or attached lyrics
+  exactly instead. The page carries the same note.
+
+Verified by `pytest tests/test_text_hub_attachments.py` (31 tests), the updated
+`tests/test_personas.py`, `test_kb_client.py`, `test_translate.py`,
+`test_writers.py`, `test_longform.py`, `scripts/verify_phase1.py` (13/13), and a
+headless-Chrome drive of the page (attach → chip → chat "read:" chip → remove;
+essay with an attached file; no console errors). Real-model checks are
+DV-276…DV-278 in `docs/DEFERRED_VERIFICATION.md`.

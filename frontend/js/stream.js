@@ -12,6 +12,7 @@
  * 01_PROJECT_DESIGN.md "Streams chatbot replies (Server-Sent Events)"):
  *
  *     data: {"sources": [...]}\n\n              -> onSources(sources)   (optional prelude)
+ *     data: {"attachments": [...]}\n\n          -> onAttachments(names) (optional prelude)
  *     data: {"token": "<one token>"}\n\n     -> onToken(token, fullSoFar)
  *     data: {"error": "<message>"}\n\n         -> onError(message)
  *     data: [DONE]\n\n                          -> stream complete
@@ -68,6 +69,8 @@
    * @param {function(string):void} [options.onError]  called on an in-band error event.
    * @param {function(Array):void} [options.onSources]  called with the KB grounding
    *                                      sources (the "grounded on: X" chips), if any.
+   * @param {function(Array):void} [options.onAttachments] called with the names of
+   *                                      the attached files this reply drew on, if any.
    * @returns {Promise<string>} the full concatenated reply once [DONE] arrives.
    */
   async function streamChat(options) {
@@ -81,6 +84,7 @@
       onToken,
       onError,
       onSources,
+      onAttachments,
     } = opts;
 
     // An explicit `body` wins verbatim; otherwise build the legacy
@@ -152,6 +156,14 @@
         // grounded on, for the "grounded on: X" chips. Arrives before tokens.
         if (onSources) {
           onSources(parsed.sources);
+        }
+        return false;
+      }
+      if (Array.isArray(parsed.attachments)) {
+        // Text Hub's attached-files prelude: which attached files were read
+        // for this reply. Arrives before tokens.
+        if (onAttachments) {
+          onAttachments(parsed.attachments);
         }
         return false;
       }

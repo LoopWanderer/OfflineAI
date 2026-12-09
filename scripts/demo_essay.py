@@ -16,8 +16,9 @@ Nothing here needs a GPU or model weights:
      one at a time, then the finished essay. (Submitting lazy-loads the VLM --
      the estimated-VRAM meter goes 0 -> 6.05GB.)
   2. GROUNDED ON TWO KB DOCUMENTS -- two documents are added to the shared
-     Knowledge Base; the essay grounds on BOTH and lists them as sources (the
-     "grounded on: X" chips), deduped.
+     Knowledge Base and the essay is submitted with "Use Knowledge Base" on
+     (off by default since 2026-12-08); it grounds on BOTH and lists them as
+     sources (the "grounded on: X" chips), deduped.
   3. ASSEMBLY + DOWNLOAD -- the assembled essay has a title and one heading
      per section; the job result carries both a Markdown (.md) and a plain-
      text (.txt) rendering for the download button.
@@ -173,6 +174,7 @@ def main() -> int:
                 "essay_type": "argumentative",
                 "target_words": 1500,
                 "tone": "formal",
+                "use_kb": True,
             },
         )
         submit.raise_for_status()

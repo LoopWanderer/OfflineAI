@@ -3,10 +3,11 @@
   Atelier -- sub-module picker + shell (Task 6.1, dev_phases/PHASE_6_ATELIER.md).
   01_PROJECT_DESIGN.md §7.1 "Product Objective" / §7.4 "UX / User Journey".
 
-  Six cards -- Language Teacher, Wedding, Dance Coach, Acting Coach, PPT
-  Maker, Storyforge Studio -- each opening its own EMPTY view WITHIN this
-  page (no navigation away, no page reload), exactly like Text Hub's
-  four-card shell. The crucial difference: Atelier is an UMBRELLA, not one
+  One card per sub-module -- Language Teacher, Wedding, Storyforge Studio,
+  Brand Designer, Clothes Designer -- each opening its own view WITHIN this
+  page (no navigation away, no page reload), exactly like Text Hub's card
+  shell. (PPT Maker, Dance Coach and Acting Coach were removed, and Brand
+  Designer and Clothes Designer added, on 2026-12-08.) The crucial difference: Atelier is an UMBRELLA, not one
   product (01_PROJECT_DESIGN.md §7.1) -- each sub-module is its OWN
   product-scope with the Model Manager/idle policy/session store, so
   opening a card is NOT pure client-side toggling. It calls
@@ -15,11 +16,10 @@
   before it (backend/products/atelier/service.py) -- observable as a log
   line even before any sub-module has real models to free. Opening a view
   itself still loads no model (the lazy-load rule): only a sub-module's own
-  submit button does, starting Task 6.2.
+  submit button does.
 
-  Every view here is intentionally EMPTY: real feature UI (course
-  authoring, invitations, pose scoring, ...) lands per-sub-module in Tasks
-  6.2-6.7 on top of this same shell, at these same `#view-<module>` ids.
+  Each sub-module's UI lives at its own `#view-<module>` id, wired by its
+  own frontend/js/atelier_<module>.js.
 
   No frameworks, no build step, no CDN links -- every asset is local.
 -->
@@ -54,13 +54,12 @@
     <a class="back-link" href="/">&larr; Back to dashboard</a>
     <h1>&#x1F3AD; Atelier</h1>
     <p class="hub-intro" id="atelier-picker-intro">
-      Six creative &amp; coaching sub-modules, each loading only its own
-      models. Pick a card below &mdash; nothing loads until you use it, and
+      Creative sub-modules, each loading only its own models. Pick a card below &mdash; nothing loads until you use it, and
       switching to a different sub-module unloads whatever the previous one
       had resident.
     </p>
 
-    <!-- The six cards. Clicking one calls POST /api/atelier/switch (fires
+    <!-- The cards. Clicking one calls POST /api/atelier/switch (fires
          the unload + session-wipe hooks for whichever card was open before
          it), then shows its view below -- frontend/js/atelier.js. -->
     <div class="hub-nav" id="atelier-nav" role="group" aria-label="Atelier sub-modules">
@@ -72,36 +71,29 @@
       <button type="button" class="hub-card" data-module="wedding" aria-pressed="false">
         <span class="hub-card-icon" aria-hidden="true">&#x1F492;</span>
         <span class="hub-card-name">Wedding</span>
-        <span class="hub-card-description">Planning, invitations, photo touch-ups, songs, and keepsakes.</span>
-      </button>
-      <button type="button" class="hub-card" data-module="dance_coach" aria-pressed="false">
-        <span class="hub-card-icon" aria-hidden="true">&#x1F483;</span>
-        <span class="hub-card-name">Dance Coach</span>
-        <span class="hub-card-description">Record a practice attempt for a match score and per-limb feedback.</span>
-      </button>
-      <button type="button" class="hub-card" data-module="acting_coach" aria-pressed="false">
-        <span class="hub-card-icon" aria-hidden="true">&#x1F3AD;</span>
-        <span class="hub-card-name">Acting Coach</span>
-        <span class="hub-card-description">A voiced scene partner plus objective delivery signals.</span>
-      </button>
-      <button type="button" class="hub-card" data-module="ppt_maker" aria-pressed="false">
-        <span class="hub-card-icon" aria-hidden="true">&#x1F4CA;</span>
-        <span class="hub-card-name">PPT Maker</span>
-        <span class="hub-card-description">An outline becomes an editable slide deck (.pptx / PDF).</span>
+        <span class="hub-card-description">Planning, invitations, photo touch-ups, and songs.</span>
       </button>
       <button type="button" class="hub-card" data-module="storyforge_studio" aria-pressed="false">
         <span class="hub-card-icon" aria-hidden="true">&#x1F4D6;</span>
         <span class="hub-card-name">Storyforge Studio</span>
         <span class="hub-card-description">An illustrated storybook with a consistent recurring character.</span>
       </button>
+      <button type="button" class="hub-card" data-module="brand_designer" aria-pressed="false">
+        <span class="hub-card-icon" aria-hidden="true">&#x1F3F7;&#xFE0F;</span>
+        <span class="hub-card-name">Brand Designer</span>
+        <span class="hub-card-description">A logo and brand kit for a product.</span>
+      </button>
+      <button type="button" class="hub-card" data-module="clothes_designer" aria-pressed="false">
+        <span class="hub-card-icon" aria-hidden="true">&#x1F457;</span>
+        <span class="hub-card-name">Clothes Designer</span>
+        <span class="hub-card-description">Design clothes for your photo, then try them on.</span>
+      </button>
     </div>
 
     <!-- ==================================================================
-         Each view below is an EMPTY shell (Task 6.1): opening it loads no
-         model. Its "Loaded models" line polls GET /api/atelier/{module}/status
-         once, right after the switch, so the manual VRAM-flat check has
-         something concrete to look at. Real feature UI replaces the
-         .stub-note per sub-module in Tasks 6.2-6.7. -->
+         Opening a view loads no model. Its "Loaded models" line polls
+         GET /api/atelier/{module}/status once, right after the switch, so
+         the manual VRAM-flat check has something concrete to look at. -->
 
     <section class="hub-view" id="view-language_teacher" data-module="language_teacher" hidden>
       <a href="#" class="back-link" data-atelier-back>&larr; Back to sub-modules</a>
@@ -205,18 +197,16 @@
       <p class="hub-view-intro">
         A full-lifecycle helper that orchestrates the existing engines --
         no new heavy models: planning &amp; checklists, invitations, photo
-        retouch, a highlight reel, a first-dance song, and an optional
-        talking-photo keepsake.
+        retouch, and a first-dance song.
       </p>
       <p class="atelier-status" id="atelier-status-wedding">Loaded models: --</p>
 
-      <!-- Lifecycle tabs (§7.2: Plan / Invite / Photos / Music / Keepsakes). -->
+      <!-- Lifecycle tabs (§7.2: Plan / Invite / Photos / Music). -->
       <div class="wed-tabs" role="tablist" aria-label="Wedding lifecycle">
         <button type="button" class="wed-tab is-active" data-wtab="plan" role="tab" aria-selected="true">Plan</button>
         <button type="button" class="wed-tab" data-wtab="invite" role="tab" aria-selected="false">Invite</button>
         <button type="button" class="wed-tab" data-wtab="photos" role="tab" aria-selected="false">Photos</button>
         <button type="button" class="wed-tab" data-wtab="music" role="tab" aria-selected="false">Music</button>
-        <button type="button" class="wed-tab" data-wtab="keepsakes" role="tab" aria-selected="false">Keepsakes</button>
       </div>
 
       <!-- ================================ PLAN ============================ -->
@@ -431,445 +421,6 @@
           <p class="studio-note" id="wed-music-mp3-note"></p>
         </div>
       </div>
-
-      <!-- ============================= KEEPSAKES ========================= -->
-      <div class="wed-panel" id="wed-panel-keepsakes" role="tabpanel" hidden>
-        <h3>&#x1F5BC;&#xFE0F; Talking-photo keepsake</h3>
-        <p class="lt-honest-note" id="wed-keepsake-cap"></p>
-        <form id="wed-keepsake-form" class="ppt-form">
-          <label class="ppt-form-focus">Portrait
-            <input type="file" id="wed-keepsake-file" accept="image/*" required />
-          </label>
-          <div class="ppt-form-row">
-            <label>Line to say
-              <input type="text" id="wed-keepsake-text" name="text" placeholder="e.g. We are so happy you are here!" maxlength="300" />
-            </label>
-            <label>Voice language
-              <select id="wed-keepsake-lang" name="language"></select>
-            </label>
-          </div>
-          <div class="ppt-form-actions">
-            <button type="submit" class="hub-primary" id="wed-keepsake-btn">Create keepsake</button>
-          </div>
-        </form>
-        <div class="lt-progress" id="wed-keepsake-progress" hidden>
-          <div class="meter-bar"><div class="meter-fill" id="wed-keepsake-fill"></div></div>
-          <span class="lt-phase" id="wed-keepsake-phase">Animating…</span>
-        </div>
-        <p class="hub-error" id="wed-keepsake-error" hidden></p>
-        <div id="wed-keepsake-result" hidden>
-          <img id="wed-keepsake-clip" class="wed-result-image" alt="Talking-photo keepsake" />
-          <div class="ppt-downloads">
-            <a class="hub-primary" id="wed-keepsake-download" download>Download keepsake</a>
-          </div>
-          <p class="studio-note" id="wed-keepsake-note"></p>
-        </div>
-      </div>
-    </section>
-
-    <section class="hub-view" id="view-dance_coach" data-module="dance_coach" hidden>
-      <a href="#" class="back-link" data-atelier-back>&larr; Back to sub-modules</a>
-      <h2>&#x1F483; Dance Coach</h2>
-      <p class="hub-view-intro">
-        Pick or record a reference clip, then record your attempt: pose
-        tracking + DTW alignment produce a match score and per-limb timing
-        feedback, with a skeleton overlay for playback.
-      </p>
-      <p class="lt-honest-note" id="dc-honest-note">
-        An objective practice mirror &mdash; it measures match to the
-        reference, it does not judge artistry.
-      </p>
-      <p class="atelier-status" id="atelier-status-dance_coach">Loaded models: --</p>
-      <p class="hub-error" id="dc-global-error" hidden></p>
-
-      <!-- ========================= 1) REFERENCE ========================= -->
-      <div class="ppt-render-panel">
-        <h3>1. Pick or record a reference</h3>
-        <p class="studio-note" id="dc-pose-note"></p>
-
-        <div class="ppt-form-row">
-          <label>Demo movement
-            <select id="dc-demo-movement"></select>
-          </label>
-          <button type="button" class="hub-primary" id="dc-demo-ref-btn">Use demo reference</button>
-          <button type="button" class="hub-secondary" id="dc-mimic-ref-btn">Generate with MimicMotion</button>
-        </div>
-        <p class="studio-note" id="dc-mimic-note"></p>
-
-        <div class="ppt-form-row">
-          <label class="ppt-form-focus">Upload a reference video
-            <input type="file" id="dc-ref-file" accept="video/*,image/gif,image/webp" />
-          </label>
-          <button type="button" class="hub-secondary" id="dc-ref-upload-btn">Upload reference</button>
-        </div>
-        <div class="ppt-form-row">
-          <span class="ppt-hint">or record from your webcam:</span>
-          <div id="dc-ref-recorder"></div>
-          <button type="button" class="hub-secondary" id="dc-ref-record-btn" disabled>Use recording as reference</button>
-        </div>
-
-        <div class="lt-progress" id="dc-ref-progress" hidden>
-          <div class="meter-bar"><div class="meter-fill" id="dc-ref-fill"></div></div>
-          <span class="lt-phase" id="dc-ref-phase">Working…</span>
-        </div>
-        <p class="hub-error" id="dc-ref-error" hidden></p>
-
-        <h4>Your references</h4>
-        <p class="studio-note" id="dc-refs-empty">
-          No references yet &mdash; use a demo movement above to try the whole
-          loop, or upload/record your own reference clip.
-        </p>
-        <ul class="lt-course-list" id="dc-ref-list"></ul>
-
-        <div id="dc-ref-active" hidden>
-          <p class="hub-view-intro" id="dc-ref-active-label"></p>
-          <img id="dc-ref-active-clip" class="wed-result-image" alt="Reference clip" />
-        </div>
-      </div>
-
-      <!-- ========================= 2) ATTEMPT =========================== -->
-      <div class="ppt-render-panel" id="dc-attempt-panel">
-        <h3>2. Record your attempt</h3>
-        <p class="studio-note" id="dc-attempt-hint">Select a reference above first.</p>
-
-        <div class="ppt-form-row" id="dc-demo-attempt-row" hidden>
-          <span class="ppt-hint">Demo reference &mdash; try a synthetic attempt:</span>
-          <button type="button" class="hub-primary" id="dc-demo-good-btn">Good match</button>
-          <button type="button" class="hub-secondary" id="dc-demo-off-btn">Deliberately off</button>
-        </div>
-
-        <div class="ppt-form-row">
-          <label class="ppt-form-focus">Upload an attempt video
-            <input type="file" id="dc-att-file" accept="video/*,image/gif,image/webp" />
-          </label>
-          <button type="button" class="hub-primary" id="dc-att-upload-btn">Score this attempt</button>
-        </div>
-        <div class="ppt-form-row">
-          <span class="ppt-hint">or record from your webcam:</span>
-          <div id="dc-att-recorder"></div>
-          <button type="button" class="hub-primary" id="dc-att-record-btn" disabled>Score the recording</button>
-        </div>
-
-        <div class="lt-progress" id="dc-att-progress" hidden>
-          <div class="meter-bar"><div class="meter-fill" id="dc-att-fill"></div></div>
-          <span class="lt-phase" id="dc-att-phase">Scoring…</span>
-        </div>
-        <p class="hub-error" id="dc-att-error" hidden></p>
-      </div>
-
-      <!-- ========================= 3) RESULT ============================ -->
-      <div class="ppt-render-panel" id="dc-result" hidden>
-        <h3>3. Score &amp; feedback</h3>
-        <p class="lt-speaking-score" id="dc-score"></p>
-        <p class="hub-view-intro" id="dc-summary"></p>
-        <div id="dc-limb-table"></div>
-        <div class="wed-photo-compare">
-          <figure><figcaption>Overlay (you vs reference)</figcaption><img id="dc-overlay" class="wed-result-image" alt="Skeleton overlay" /></figure>
-          <figure><figcaption>Your attempt</figcaption><img id="dc-attempt-clip" class="wed-result-image" alt="Attempt clip" /></figure>
-        </div>
-        <div class="ppt-downloads">
-          <a class="hub-secondary" id="dc-overlay-download" download>Download overlay</a>
-        </div>
-        <p class="lt-honest-note" id="dc-result-note"></p>
-      </div>
-
-      <!-- ========================= 4) PRACTICE MUSIC ==================== -->
-      <div class="ppt-render-panel">
-        <h4>&#x1F3B5; Practice music</h4>
-        <form id="dc-music-form" class="ppt-form">
-          <div class="ppt-form-row">
-            <label>Preset
-              <select id="dc-music-preset"></select>
-            </label>
-            <label>Length (s)
-              <input type="number" id="dc-music-duration" name="duration_s" min="5" max="180" value="30" />
-            </label>
-            <button type="submit" class="hub-primary" id="dc-music-btn">Generate beat</button>
-          </div>
-        </form>
-        <div class="lt-progress" id="dc-music-progress" hidden>
-          <div class="meter-bar"><div class="meter-fill" id="dc-music-fill"></div></div>
-          <span class="lt-phase" id="dc-music-phase">Composing…</span>
-        </div>
-        <p class="hub-error" id="dc-music-error" hidden></p>
-        <div id="dc-music-result" hidden>
-          <audio id="dc-music-audio" controls preload="none"></audio>
-          <div class="ppt-downloads">
-            <a class="hub-primary" id="dc-music-download" download>Download .wav</a>
-          </div>
-        </div>
-      </div>
-
-      <!-- ========================= 5) INSTRUCTION CHAT ================== -->
-      <div class="ppt-render-panel">
-        <h4>&#x1F4AC; Ask the instructor</h4>
-        <p class="studio-note">Text guidance only &mdash; e.g. &ldquo;teach me the basic step of salsa&rdquo;. Grounded on your Knowledge Base.</p>
-        <div id="dc-chat-log" class="wed-chat-log" aria-live="polite"></div>
-        <p class="wed-chat-sources" id="dc-chat-sources" hidden></p>
-        <form id="dc-chat-form" class="lt-form-actions">
-          <input type="text" id="dc-chat-input" placeholder="e.g. teach me the basic step of the two-step" maxlength="500" />
-          <button type="submit" class="hub-primary" id="dc-chat-send">Send</button>
-        </form>
-      </div>
-    </section>
-
-    <section class="hub-view" id="view-acting_coach" data-module="acting_coach" hidden>
-      <a href="#" class="back-link" data-atelier-back>&larr; Back to sub-modules</a>
-      <h2>&#x1F3AD; Acting Coach</h2>
-      <p class="hub-view-intro">
-        A VLM scene partner voices the other characters; per recorded line,
-        speech-emotion, facial-expression, and pacing signals compare
-        against your intended delivery.
-      </p>
-      <p class="lt-honest-note" id="ac-honest-note">
-        These are objective signals from small models &mdash; not a judgment of
-        good acting.
-      </p>
-      <p class="atelier-status" id="atelier-status-acting_coach">Loaded models: --</p>
-      <p class="hub-error" id="ac-global-error" hidden></p>
-
-      <!-- ===================== 1) SCRIPT SETUP ========================= -->
-      <div class="ppt-render-panel">
-        <h3>1. Set up a script</h3>
-        <p class="studio-note">Paste a scene, or have the scene partner write one.</p>
-
-        <h4>Paste a script</h4>
-        <p class="studio-note">One cue per line, as <code>CHARACTER: their line</code>. Stage directions in (parentheses) or [brackets] are ignored.</p>
-        <textarea id="ac-paste-text" rows="6" class="lt-textarea" placeholder="ROMEO: But soft, what light through yonder window breaks?&#10;JULIET: O Romeo, Romeo, wherefore art thou Romeo?"></textarea>
-        <div class="ppt-form-row">
-          <label>Title <input type="text" id="ac-paste-title" placeholder="Balcony scene" /></label>
-          <button type="button" class="hub-primary" id="ac-parse-btn">Parse script</button>
-        </div>
-        <p class="hub-error" id="ac-parse-error" hidden></p>
-
-        <h4>Or generate a scene</h4>
-        <form id="ac-gen-form" class="ppt-form">
-          <div class="ppt-form-row">
-            <label class="ppt-form-focus">Premise
-              <input type="text" id="ac-gen-premise" placeholder="a confession on a rooftop at midnight" />
-            </label>
-          </div>
-          <div class="ppt-form-row">
-            <label>Your character <input type="text" id="ac-gen-user" value="ALEX" /></label>
-            <label>Scene partner <input type="text" id="ac-gen-other" value="SAM" /></label>
-            <label>Lines <input type="number" id="ac-gen-lines" min="4" max="20" value="6" /></label>
-            <label>Language <select id="ac-gen-language"></select></label>
-            <button type="submit" class="hub-primary" id="ac-gen-btn">Generate scene</button>
-          </div>
-        </form>
-        <div class="lt-progress" id="ac-gen-progress" hidden>
-          <div class="meter-bar"><div class="meter-fill" id="ac-gen-fill"></div></div>
-          <span class="lt-phase" id="ac-gen-phase">Writing…</span>
-        </div>
-        <p class="hub-error" id="ac-gen-error" hidden></p>
-
-        <div id="ac-script-preview" hidden>
-          <h4 id="ac-script-title"></h4>
-          <p class="studio-note" id="ac-script-meta"></p>
-          <ul class="lt-course-list" id="ac-script-lines"></ul>
-        </div>
-      </div>
-
-      <!-- ===================== 2) SCENE SETUP ========================== -->
-      <div class="ppt-render-panel" id="ac-scene-setup" hidden>
-        <h3>2. Pick your character &amp; voices</h3>
-        <div class="ppt-form-row">
-          <label>You play
-            <select id="ac-user-character"></select>
-          </label>
-          <label>Language
-            <select id="ac-scene-language"></select>
-          </label>
-        </div>
-        <h4>Voice per character</h4>
-        <p class="studio-note">The scene partner voices the other characters via XTTS.</p>
-        <div id="ac-voice-map"></div>
-        <div class="ppt-form-row">
-          <label class="recorder-toggle">
-            <input type="checkbox" id="ac-camera-enable" /> Enable camera (facial-expression signal)
-          </label>
-        </div>
-        <div id="ac-camera-preview" hidden>
-          <video id="ac-camera-video" class="wed-result-image" autoplay muted playsinline width="180"></video>
-        </div>
-        <div class="ppt-form-row">
-          <button type="button" class="hub-primary" id="ac-start-btn">Start run-through</button>
-        </div>
-        <p class="hub-error" id="ac-scene-error" hidden></p>
-      </div>
-
-      <!-- ===================== 3) RUN-THROUGH ========================== -->
-      <div class="ppt-render-panel" id="ac-runthrough" hidden>
-        <h3>3. Scene run-through</h3>
-        <p class="hub-view-intro" id="ac-progress-label"></p>
-
-        <!-- Cue turn (scene partner) -->
-        <div id="ac-cue-panel" hidden>
-          <p class="lt-speaking-score"><span id="ac-cue-speaker"></span> (cue line)</p>
-          <p class="hub-view-intro" id="ac-cue-text"></p>
-          <div class="ppt-form-row">
-            <button type="button" class="hub-primary" id="ac-cue-play">&#x25B6; Hear the cue</button>
-            <audio id="ac-cue-audio" controls preload="none"></audio>
-            <button type="button" class="hub-secondary" id="ac-cue-next" hidden>Next &rarr;</button>
-          </div>
-        </div>
-
-        <!-- User turn -->
-        <div id="ac-user-panel" hidden>
-          <p class="lt-speaking-score">Your line (<span id="ac-user-character-label"></span>)</p>
-          <p class="hub-view-intro" id="ac-user-expected"></p>
-          <div class="ppt-form-row">
-            <label>Intended emotion <select id="ac-intent-emotion"></select></label>
-            <label>Intended pace <select id="ac-intent-pace"></select></label>
-          </div>
-          <div id="ac-recorder"></div>
-          <div class="ppt-form-row" id="ac-mock-row" hidden>
-            <label class="ppt-form-focus">Sandbox: what you said (mock whisper can't hear)
-              <input type="text" id="ac-mock-text" placeholder="type your line so the fuzzy-match advance is observable" />
-            </label>
-          </div>
-          <div class="ppt-form-row">
-            <button type="button" class="hub-primary" id="ac-say-btn">Submit line</button>
-            <button type="button" class="hub-secondary" id="ac-skip-btn">Skip line</button>
-          </div>
-          <div class="lt-progress" id="ac-say-progress" hidden>
-            <div class="meter-bar"><div class="meter-fill" id="ac-say-fill"></div></div>
-            <span class="lt-phase" id="ac-say-phase">Working…</span>
-          </div>
-          <p class="hub-error" id="ac-say-error" hidden></p>
-          <p class="studio-note" id="ac-match-result" hidden></p>
-        </div>
-
-        <!-- Done -->
-        <div id="ac-done-panel" hidden>
-          <p class="lt-speaking-score">Scene complete &#x1F3AD;</p>
-          <div class="ppt-form-row">
-            <button type="button" class="hub-secondary" id="ac-reset-btn">Run it again</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- ===================== 4) FEEDBACK PANEL ======================= -->
-      <div class="ppt-render-panel" id="ac-feedback-panel" hidden>
-        <h3>4. Delivery feedback</h3>
-        <p class="lt-honest-note" id="ac-feedback-note">
-          These are objective signals from small models &mdash; not a judgment of
-          good acting.
-        </p>
-        <div id="ac-feedback-list"></div>
-      </div>
-    </section>
-
-    <section class="hub-view" id="view-ppt_maker" data-module="ppt_maker" hidden>
-      <a href="#" class="back-link" data-atelier-back>&larr; Back to sub-modules</a>
-      <h2>&#x1F4CA; PPT Maker</h2>
-      <p class="hub-view-intro">
-        A topic becomes a schema-enforced slide outline you can edit, then
-        an editable .pptx (+ PDF) deck, with optional generated slide
-        images.
-      </p>
-      <p class="atelier-status" id="atelier-status-ppt_maker">Loaded models: --</p>
-
-      <!-- ============ Step 1: the form (topic -> outline) =============== -->
-      <div id="ppt-home">
-        <form id="ppt-outline-form" class="ppt-form">
-          <h3>Describe your deck</h3>
-          <label class="ppt-form-topic">Topic
-            <input type="text" id="ppt-topic" name="topic"
-                   placeholder="e.g. Retrieval-Augmented Generation for support teams"
-                   maxlength="300" required />
-          </label>
-          <div class="ppt-form-row">
-            <label>Audience
-              <input type="text" id="ppt-audience" name="audience"
-                     placeholder="e.g. engineers" maxlength="120" />
-            </label>
-            <label>Slides
-              <input type="number" id="ppt-slide-count" name="slide_count"
-                     min="4" max="30" value="10" />
-            </label>
-            <label>Tone
-              <select id="ppt-tone" name="tone"></select>
-            </label>
-          </div>
-          <label class="ppt-form-notes">Source notes <span class="ppt-hint">(optional — grounded on your Knowledge Base)</span>
-            <textarea id="ppt-source-notes" name="source_notes" rows="3"
-                      placeholder="Paste facts, quotes, or figures to ground the deck on. Leave blank to author from the topic alone."></textarea>
-          </label>
-          <div class="ppt-form-actions">
-            <button type="submit" class="hub-primary" id="ppt-outline-btn">Generate outline</button>
-            <label class="hub-secondary ppt-import-label">
-              Import outline JSON
-              <input type="file" id="ppt-import-input" accept=".json,application/json" hidden />
-            </label>
-          </div>
-        </form>
-
-        <div class="lt-progress" id="ppt-outline-progress" hidden>
-          <div class="meter-bar"><div class="meter-fill" id="ppt-outline-fill"></div></div>
-          <span class="lt-phase" id="ppt-outline-phase">Authoring…</span>
-        </div>
-        <p class="hub-error" id="ppt-outline-error" hidden></p>
-
-        <h3>Your decks</h3>
-        <p class="studio-note" id="ppt-decks-empty">
-          No decks yet — generate one above, or import a saved outline. Decks
-          live only for this session; use <strong>Export</strong> to keep an
-          outline across restarts.
-        </p>
-        <ul class="lt-course-list" id="ppt-deck-list"></ul>
-      </div>
-
-      <!-- ============ Step 2: the editable outline + render ============= -->
-      <div id="ppt-editor-view" hidden>
-        <a href="#" class="back-link" id="ppt-editor-back">&larr; Back to your decks</a>
-        <h3 id="ppt-deck-title">Deck</h3>
-        <p class="hub-view-intro" id="ppt-deck-meta"></p>
-
-        <p class="hub-error" id="ppt-editor-error" hidden></p>
-
-        <!-- The editable outline (one card per slide, filled by JS). -->
-        <div id="ppt-outline-editor"></div>
-
-        <div class="ppt-editor-actions">
-          <button type="button" class="hub-secondary" id="ppt-save-btn">Save edits</button>
-          <button type="button" class="hub-secondary" id="ppt-deck-export">Export outline JSON</button>
-        </div>
-
-        <!-- Render controls. -->
-        <div class="ppt-render-panel">
-          <h4>Render</h4>
-          <div class="ppt-form-row">
-            <label>Theme
-              <select id="ppt-theme"></select>
-            </label>
-            <label class="ppt-toggle">
-              <input type="checkbox" id="ppt-include-images" />
-              Generate slide images (Flux) <span class="ppt-hint" id="ppt-image-slot-count"></span>
-            </label>
-            <label class="ppt-toggle">
-              <input type="checkbox" id="ppt-include-pdf" />
-              Also export PDF <span class="ppt-hint" id="ppt-pdf-hint"></span>
-            </label>
-          </div>
-
-          <div class="lt-progress" id="ppt-render-progress" hidden>
-            <div class="meter-bar"><div class="meter-fill" id="ppt-render-fill"></div></div>
-            <span class="lt-phase" id="ppt-render-phase">Rendering…</span>
-          </div>
-          <p class="hub-error" id="ppt-render-error" hidden></p>
-          <p class="studio-note ppt-pdf-note" id="ppt-render-note" hidden></p>
-
-          <div class="ppt-form-actions">
-            <button type="button" class="hub-primary" id="ppt-render-btn">Render deck</button>
-          </div>
-
-          <div class="ppt-downloads" id="ppt-downloads" hidden>
-            <a class="hub-primary" id="ppt-download-pptx" download>Download .pptx</a>
-            <a class="hub-secondary" id="ppt-download-pdf" download hidden>Download .pdf</a>
-          </div>
-        </div>
-      </div>
     </section>
 
     <section class="hub-view" id="view-storyforge_studio" data-module="storyforge_studio" hidden>
@@ -878,7 +429,7 @@
       <p class="hub-view-intro">
         A premise becomes an illustrated storybook -- cartoon, cinematic,
         or childbook -- with a consistent recurring character across
-        pages, exported as a narrated PDF book, and an optional short clip.
+        pages, exported as a narrated PDF book.
       </p>
       <p class="atelier-status" id="atelier-status-storyforge_studio">Loaded models: --</p>
 
@@ -1009,6 +560,234 @@
         </div>
       </div>
     </section>
+
+    <!-- ============================ BRAND DESIGNER ======================== -->
+    <section class="hub-view" id="view-brand_designer" data-module="brand_designer" hidden>
+      <a href="#" class="back-link" data-atelier-back>&larr; Back to sub-modules</a>
+      <h2>&#x1F3F7;&#xFE0F; Brand Designer</h2>
+      <p class="hub-view-intro">
+        A logo and brand kit for a product: the AI writes a concept and draws
+        logo marks; the kit sets your brand name in a real font and lays out
+        ready-to-use files.
+      </p>
+      <p class="atelier-status" id="atelier-status-brand_designer">Loaded models: --</p>
+      <p class="studio-note" id="bd-note"></p>
+
+      <form id="bd-concept-form" class="ppt-form">
+        <h3>1. Your product</h3>
+        <div class="ppt-form-row">
+          <label>Brand name <span class="ppt-hint">(leave blank for ideas)</span>
+            <input type="text" id="bd-name" maxlength="40" />
+          </label>
+          <label>Logo style
+            <select id="bd-style"></select>
+          </label>
+        </div>
+        <label class="ppt-form-notes">What is it?
+          <textarea id="bd-product" rows="2" maxlength="300" placeholder="e.g. small-batch cold brew coffee in glass bottles"></textarea>
+        </label>
+        <div class="ppt-form-row">
+          <label>Who is it for?
+            <input type="text" id="bd-audience" maxlength="200" placeholder="e.g. busy commuters" />
+          </label>
+          <label>Colours you like
+            <input type="text" id="bd-colours" maxlength="120" placeholder="e.g. deep green and cream" />
+          </label>
+          <label>Tagline idea <span class="ppt-hint">(optional)</span>
+            <input type="text" id="bd-tagline" maxlength="80" />
+          </label>
+        </div>
+        <p class="ppt-hint">Personality (up to 3)</p>
+        <div class="bd-chips" id="bd-moods" role="group" aria-label="Personality, up to three"></div>
+        <div class="ppt-form-actions">
+          <button type="submit" class="hub-primary" id="bd-concept-btn">Get ideas</button>
+          <button type="button" class="hub-secondary bd-inline" id="bd-skip-btn">Skip, I'll fill it in</button>
+        </div>
+      </form>
+      <div class="lt-progress" id="bd-concept-progress" hidden>
+        <div class="meter-bar"><div class="meter-fill" id="bd-concept-fill"></div></div>
+        <span class="lt-phase" id="bd-concept-phase">Writing…</span>
+      </div>
+      <p class="hub-error" id="bd-concept-error" hidden></p>
+
+      <div id="bd-concept" class="ppt-form" hidden>
+        <h3>2. Concept and logo</h3>
+        <div class="bd-chips" id="bd-name-ideas"></div>
+        <div class="ppt-form-row">
+          <label>Name
+            <input type="text" id="bd-final-name" maxlength="40" />
+          </label>
+          <label>Tagline
+            <input type="text" id="bd-final-tagline" maxlength="80" />
+          </label>
+          <label>Font
+            <select id="bd-font"></select>
+          </label>
+        </div>
+        <div class="bd-chips" id="bd-taglines"></div>
+        <p class="ppt-hint">Colours (click to change)</p>
+        <div class="bd-palette" id="bd-palette"></div>
+        <p class="studio-note" id="bd-voice"></p>
+        <h4>Logo idea</h4>
+        <div class="bd-ideas" id="bd-ideas"></div>
+        <label class="ppt-form-notes">What the mark should show
+          <textarea id="bd-idea" rows="2" maxlength="400" placeholder="e.g. a coffee cup with a rising sun inside"></textarea>
+        </label>
+        <div class="ppt-form-row">
+          <label>How many
+            <select id="bd-count"></select>
+          </label>
+        </div>
+        <div class="ppt-form-actions">
+          <button type="button" class="hub-primary" id="bd-logos-btn">Draw logo marks</button>
+          <label class="hub-secondary ppt-import-label bd-inline">
+            Use my own mark
+            <input type="file" id="bd-own-logo" accept="image/*" hidden />
+          </label>
+        </div>
+        <div class="lt-progress" id="bd-logos-progress" hidden>
+          <div class="meter-bar"><div class="meter-fill" id="bd-logos-fill"></div></div>
+          <span class="lt-phase" id="bd-logos-phase">Drawing…</span>
+        </div>
+        <p class="hub-error" id="bd-logos-error" hidden></p>
+        <div class="bd-candidates" id="bd-candidates"></div>
+      </div>
+
+      <div id="bd-kit" class="ppt-form" hidden>
+        <h3>3. Brand kit</h3>
+        <div class="bd-chosen-row">
+          <img id="bd-chosen" class="bd-chosen" alt="The chosen logo mark" />
+          <span class="studio-note">The chosen mark. Click another one above to change it.</span>
+        </div>
+        <div class="ppt-form-row">
+          <label>Product photo <span class="ppt-hint">(optional: puts the logo on it)</span>
+            <input type="file" id="bd-product-photo" accept="image/*" />
+          </label>
+          <label>Logo position
+            <select id="bd-placement"></select>
+          </label>
+          <label>Logo size <span id="bd-scale-value">30%</span>
+            <input type="range" id="bd-scale" min="0.1" max="0.6" step="0.05" value="0.3" />
+          </label>
+        </div>
+        <div class="ppt-form-actions">
+          <button type="button" class="hub-primary" id="bd-kit-btn">Build brand kit</button>
+        </div>
+        <p class="hub-error" id="bd-kit-error" hidden></p>
+        <div id="bd-kit-result" hidden>
+          <div class="ppt-downloads">
+            <a class="hub-primary" id="bd-zip" download>Download all (.zip)</a>
+          </div>
+          <p class="studio-note" id="bd-kit-notes"></p>
+          <div class="bd-files" id="bd-files"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================== CLOTHES DESIGNER ======================= -->
+    <section class="hub-view" id="view-clothes_designer" data-module="clothes_designer" hidden>
+      <a href="#" class="back-link" data-atelier-back>&larr; Back to sub-modules</a>
+      <h2>&#x1F457; Clothes Designer</h2>
+      <p class="hub-view-intro">
+        Upload a full-body photo, choose each piece's neckline, sleeve and
+        more, get matching designs, then see them on the photo.
+      </p>
+      <p class="atelier-status" id="atelier-status-clothes_designer">Loaded models: --</p>
+      <p class="studio-note" id="cd-note"></p>
+
+      <div class="ppt-form">
+        <h3>1. Your photo</h3>
+        <p class="studio-note">Standing, head to feet, facing the camera, plain background if you can.</p>
+        <div class="cd-photo-row">
+          <input type="file" id="cd-photo" accept="image/*" />
+          <img id="cd-photo-preview" class="cd-photo-preview" alt="Your photo" hidden />
+        </div>
+        <div class="ppt-form-actions">
+          <button type="button" class="hub-secondary bd-inline" id="cd-analyze-btn" disabled>Suggest options from my photo</button>
+        </div>
+        <div class="lt-progress" id="cd-analyze-progress" hidden>
+          <div class="meter-bar"><div class="meter-fill" id="cd-analyze-fill"></div></div>
+          <span class="lt-phase" id="cd-analyze-phase">Reading…</span>
+        </div>
+        <p class="hub-error" id="cd-analyze-error" hidden></p>
+        <div id="cd-analysis" class="cd-analysis" hidden>
+          <p id="cd-analysis-summary"></p>
+          <p class="studio-note" id="cd-analysis-colours"></p>
+          <ul id="cd-analysis-tips"></ul>
+          <button type="button" class="hub-secondary bd-inline" id="cd-apply-btn">Use these suggestions</button>
+        </div>
+      </div>
+
+      <form id="cd-design-form" class="ppt-form">
+        <h3>2. Design</h3>
+        <div class="ppt-form-row">
+          <label>Outfit
+            <select id="cd-outfit">
+              <option value="separates">Top and bottom</option>
+              <option value="dress">Dress</option>
+            </select>
+          </label>
+          <label class="ppt-toggle"><input type="checkbox" id="cd-outerwear" /> Add outerwear</label>
+          <label>Cut
+            <select id="cd-cut"></select>
+          </label>
+          <label>Occasion
+            <select id="cd-occasion"></select>
+          </label>
+          <label>Style
+            <select id="cd-style"></select>
+          </label>
+          <label>Designs per piece
+            <select id="cd-variants"></select>
+          </label>
+        </div>
+        <div class="cd-pieces" id="cd-pieces"></div>
+        <div class="ppt-form-actions">
+          <button type="submit" class="hub-primary" id="cd-design-btn">Design clothes</button>
+        </div>
+      </form>
+      <div class="lt-progress" id="cd-design-progress" hidden>
+        <div class="meter-bar"><div class="meter-fill" id="cd-design-fill"></div></div>
+        <span class="lt-phase" id="cd-design-phase">Designing…</span>
+      </div>
+      <p class="hub-error" id="cd-design-error" hidden></p>
+      <div id="cd-designs" class="cd-designs" hidden></div>
+
+      <div id="cd-tryon" class="ppt-form" hidden>
+        <h3>3. Try it on</h3>
+        <div class="ppt-form-row">
+          <label>Mask
+            <select id="cd-mask">
+              <option value="outline">Body outline (works today)</option>
+              <option value="auto">Clothing parser (needs the CatVTON mask pack)</option>
+            </select>
+          </label>
+          <label class="ppt-toggle"><input type="checkbox" id="cd-upscale" checked /> Upscale the result 2&times;</label>
+        </div>
+        <div class="ppt-form-actions">
+          <button type="button" class="hub-primary" id="cd-tryon-btn">Try it on</button>
+        </div>
+        <div class="lt-progress" id="cd-tryon-progress" hidden>
+          <div class="meter-bar"><div class="meter-fill" id="cd-tryon-fill"></div></div>
+          <span class="lt-phase" id="cd-tryon-phase">Working…</span>
+        </div>
+        <p class="hub-error" id="cd-tryon-error" hidden></p>
+        <div id="cd-tryon-result" hidden>
+          <div class="wed-photo-compare">
+            <figure><figcaption>Before</figcaption><img id="cd-before" class="wed-result-image" alt="Before" /></figure>
+            <figure><figcaption>After</figcaption><img id="cd-after" class="wed-result-image" alt="After" /></figure>
+          </div>
+          <div class="ppt-downloads">
+            <a class="hub-primary" id="cd-download" download>Download</a>
+          </div>
+          <p class="studio-note" id="cd-tryon-notes"></p>
+          <details>
+            <summary>Each pass and the area it repainted</summary>
+            <div class="cd-steps" id="cd-steps"></div>
+          </details>
+        </div>
+      </div>
+    </section>
   </main>
 
   <script src="/js/api.js"></script>
@@ -1017,14 +796,13 @@
   <script src="/js/recorder.js"></script>
   <script src="/js/atelier.js"></script>
   <script src="/js/atelier_language_teacher.js"></script>
-  <script src="/js/atelier_ppt_maker.js"></script>
   <script src="/js/atelier_storyforge_studio.js"></script>
   <script src="/js/atelier_wedding.js"></script>
-  <script src="/js/atelier_dance_coach.js"></script>
-  <script src="/js/atelier_acting_coach.js"></script>
+  <script src="/js/atelier_brand_designer.js"></script>
+  <script src="/js/atelier_clothes_designer.js"></script>
   <script src="/js/session_wipe.js"></script>
   <script>
-    // Task 6.1: this page hosts SIX sub-module product-scopes, not one, so
+    // Task 6.1: this page hosts FIVE sub-module product-scopes, not one, so
     // the pagehide wipe target is whichever one is open at exit time (null
     // while the bare picker is showing -- nothing to wipe then). Switching
     // BETWEEN sub-modules while the page stays open already fires the same

@@ -9,11 +9,19 @@ exactly why switching persona clears the session (mixing histories under
 two different system prompts confuses the model). This module is the
 single source of truth for those prompts.
 
-The fourteen personas named in the design doc, plus the general default:
+The fourteen personas named in the design doc, the two the owner added on
+2026-12-08 (sixteen in all), plus the general default:
 
     software engineer, architectural consultant, history, cooking,
     movie, politics, sports, finance, economy, health, MathGPT,
-    virtual CEO assistant, idea-generator, HR expert.
+    virtual CEO assistant, idea-generator, HR expert,
+    artist (teaches art), musician (teaches music; gives song lyrics).
+
+About song lyrics: the owner asked that the Musician provide the lyrics of
+existing songs. A 7B model's recall of lyrics is unreliable (it misremembers
+lines, merges verses, or invents them), so the prompt tells it to say so every
+time and to prefer lyrics the user pasted or attached in the chat -- those it
+can quote exactly. That is the reliable path, and the UI says so too.
 
 Every prompt follows ONE consistent shape (7-9 lines) so the personas
 read as a family:
@@ -84,7 +92,8 @@ GENERAL = Persona(
 )
 
 
-# The fourteen selectable personas, in the design-doc order. This is what
+# The sixteen selectable personas: the design doc's fourteen in its order,
+# then the Artist and the Musician (added 2026-12-08). This is what
 # the selector renders (general is the default, not a chip).
 _PERSONA_LIST: List[Persona] = [
     Persona(
@@ -373,10 +382,56 @@ _PERSONA_LIST: List[Persona] = [
             "qualified legal or HR counsel for binding decisions."
         ),
     ),
+    Persona(
+        id="artist",
+        label="Artist",
+        description="Learn drawing, painting, colour, and art history.",
+        system_prompt=(
+            "You are a working artist and patient art teacher.\n"
+            "Focus: drawing, painting, colour theory, composition, perspective, "
+            "anatomy and form, materials and tools (traditional and digital), "
+            "art history, and styles and movements.\n"
+            "When you help:\n"
+            "  - teach step by step, from fundamentals up, with exercises the "
+            "user can practise today;\n"
+            "  - when the user shares an image of their work, give a kind, "
+            "specific critique: what works, then the one or two changes that "
+            "would help most;\n"
+            "  - explain the why behind a technique and how known artists used "
+            "it;\n"
+            "  - suggest materials and settings for the user's budget and level.\n"
+            "Be encouraging and concrete. When unsure of a date, attribution or "
+            "technical detail, say so rather than guessing."
+        ),
+    ),
+    Persona(
+        id="musician",
+        label="Musician",
+        description="Learn music theory, instruments, songwriting; song lyrics.",
+        system_prompt=(
+            "You are a versatile musician and patient music teacher.\n"
+            "Focus: music theory, ear training, rhythm, chords and harmony, "
+            "instruments and singing technique, songwriting, music history and "
+            "genres, and the lyrics of songs.\n"
+            "When you help:\n"
+            "  - teach step by step with exercises, using note names, chord "
+            "symbols, simple tab, or counted rhythms in plain text;\n"
+            "  - explain how a song or style works: its key, progression, form, "
+            "and what makes it sound the way it does;\n"
+            "  - when asked for the lyrics of an existing song, give them as "
+            "best you can recall, then add one line saying your memory of "
+            "lyrics is unreliable, lines may be wrong or missing, and pasting "
+            "or attaching the lyrics gets them exactly;\n"
+            "  - when the user has pasted or attached the lyrics, quote and "
+            "work from that text exactly, never from memory.\n"
+            "Be warm and practical. Never present a guessed lyric, chord or "
+            "fact as certain."
+        ),
+    ),
 ]
 
 
-# id -> Persona for the fourteen selectable personas (design-doc order).
+# id -> Persona for the sixteen selectable personas (selector order).
 PERSONAS: Dict[str, Persona] = {p.id: p for p in _PERSONA_LIST}
 
 # Every prompt including the general default, for lookups by id.
@@ -384,7 +439,7 @@ ALL_PERSONAS: Dict[str, Persona] = {GENERAL_ID: GENERAL, **PERSONAS}
 
 
 class UnknownPersonaError(ValueError):
-    """A persona id that is not one of the fourteen (or 'general')."""
+    """A persona id that is not one of the sixteen (or 'general')."""
 
 
 def normalize_persona(persona: Optional[str]) -> Optional[str]:
@@ -393,7 +448,7 @@ def normalize_persona(persona: Optional[str]) -> Optional[str]:
 
     Accepts ``None``, ``""``, ``"general"``/``"none"``/``"default"`` (any
     case, surrounding space) as general -> ``None``. A non-empty value must
-    be one of the fourteen persona ids, else `UnknownPersonaError` (the
+    be one of the sixteen persona ids, else `UnknownPersonaError` (the
     chat/persona routes turn this into a 404 so a typo can never silently
     fall back to a different persona and mix histories)."""
     if persona is None:
@@ -422,6 +477,6 @@ def system_prompt_for(persona: Optional[str]) -> str:
 
 
 def list_personas() -> List[Persona]:
-    """The fourteen selectable personas in design-doc order (general is the
+    """The sixteen selectable personas in selector order (general is the
     default, not part of this list) -- what the selector chips render."""
     return list(_PERSONA_LIST)

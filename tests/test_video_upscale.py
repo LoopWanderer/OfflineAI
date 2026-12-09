@@ -271,10 +271,10 @@ def test_upscale_is_base_independent_only_realesrgan_resident(client):
 
 def test_upscale_unloads_a_warm_exclusive_wan(client):
     """Even when a Wan base is warm AND holds the GPU EXCLUSIVELY (a prior
-    generation), starting an upscale frees it so the job runs base-independent
+    Style render), starting an upscale frees it so the job runs base-independent
     and the exclusive lock is cleared."""
     mgr = model_manager.get_manager()
-    gen = client.post("/api/video_studio/generate", json={"mode": "t2v", "prompt": "x", "steps": 3})
+    gen = client.post("/api/video_studio/style", json={"clip": _clip_data_url(), "preset": "watercolor", "steps": 3})
     _wait_gen(client, gen.json()["id"])
     assert config.VIDEO_STUDIO_MODEL_KEY in mgr.status()["loaded_models"]
     assert mgr.exclusive_product() == config.VIDEO_STUDIO_PRODUCT_ID
@@ -296,7 +296,7 @@ def test_generation_after_upscale_runs_wan_alone(client):
     assert done["status"] == "complete"
     assert mgr.status()["loaded_models"] == [config.VIDEO_STUDIO_UPSCALE_KEY]
 
-    gen = client.post("/api/video_studio/generate", json={"mode": "t2v", "prompt": "x", "steps": 3})
+    gen = client.post("/api/video_studio/style", json={"clip": _clip_data_url(), "preset": "watercolor", "steps": 3})
     gdone = _wait_gen(client, gen.json()["id"])
     assert gdone["status"] == "complete", gdone
     assert config.VIDEO_STUDIO_UPSCALE_KEY in gdone["meta"]["model_swap"]["unloaded_others"]
@@ -476,3 +476,176 @@ def test_realesrgan_present_checks_the_upscale_models_dir(tmp_path, monkeypatch)
     assert upscale.realesrgan_present() is False
     (tmp_path / "RealESRGAN_x2plus.pth").write_bytes(b"x")
     assert upscale.realesrgan_present() is True
+
+
+# ---------------------------------------------------------------------------
+# 8. The "Enhance" option (2026-12-08): clean each frame up before the upscale
+# ---------------------------------------------------------------------------
+
+from pathlib import Path  # noqa: E402
+
+import numpy as np  # noqa: E402
+
+from backend.products.image_studio import enhance as image_enhance  # noqa: E402
+
+
+def _dark_noisy_frames(count: int = 6, w: int = 64, h: int = 48, seed: int = 3):
+    """A dim, blue-tinted, noisy clip: one scene with a small per-frame drift,
+    the kind of phone clip the Enhance option is for."""
+    rng = np.random.default_rng(seed)
+    base = np.zeros((h, w, 3), dtype=np.float32)
+    base[..., 0] = np.linspace(20, 70, w)[None, :]
+    base[..., 1] = np.linspace(25, 80, h)[:, None]
+    base[..., 2] = 90.0
+    frames = []
+    for i in range(count):
+        noisy = base + i * 1.5 + rng.normal(0, 12, base.shape)
+        frames.append(Image.fromarray(np.clip(noisy, 0, 255).astype(np.uint8), "RGB"))
+    return frames
+
+
+def _clip_from(frames, duration: int = 100) -> str:
+    buf = io.BytesIO()
+    frames[0].save(buf, "WEBP", save_all=True, append_images=frames[1:], duration=duration,
+                   loop=0, lossless=True)
+    return "data:image/webp;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def test_enhance_frames_uses_one_correction_for_the_whole_clip():
+    """Two identical frames come out identical (the correction is measured
+    once, not per frame), and the dim clip gets brighter."""
+    frames = _dark_noisy_frames(4)
+    frames = [frames[0], frames[0].copy(), frames[2], frames[3]]
+    opts = image_enhance.FrameOptions.build(auto_fix=True, denoise="off", sharpen=0)
+    out, applied, stats = image_enhance.enhance_frames(frames, opts)
+    assert len(out) == 4 and all(f.size == frames[0].size for f in out)
+    assert np.array_equal(np.asarray(out[0]), np.asarray(out[1]))
+    assert applied == ["exposure and colour (one correction for the whole clip)"]
+    assert {"wb_gains", "gamma", "mean_luma_before"} <= set(stats)
+    assert np.asarray(out[2]).mean() > np.asarray(frames[2]).mean() + 5
+
+
+def test_per_frame_fixes_would_differ_but_the_clip_fix_does_not():
+    """The reason for one correction: frames that differ slightly get slightly
+    different per-frame fixes (flicker), while the clip correction applies the
+    same curve to every frame."""
+    frames = _dark_noisy_frames(6)
+    one = image_enhance.measure_fix(frames)
+    per = [image_enhance.measure_fix([f]) for f in frames]
+    assert len({round(p.gamma, 4) for p in per}) > 1
+    a = np.asarray(image_enhance.apply_fix(frames[0], one), dtype=np.int16)
+    b = np.asarray(image_enhance.apply_fix(frames[0].copy(), one), dtype=np.int16)
+    assert np.array_equal(a, b)
+
+
+def test_temporal_denoise_reduces_noise_and_keeps_frame_count(monkeypatch):
+    frames = _dark_noisy_frames(5)
+    seen = []
+    opts = image_enhance.FrameOptions.build(auto_fix=False, denoise="strong", sharpen=0)
+    out, applied, _ = image_enhance.enhance_frames(frames, opts, on_frame=lambda i, n: seen.append((i, n)))
+    assert len(out) == 5
+    assert seen[-1] == (5, 5)
+    assert applied == ["denoise (strong, using neighbouring frames)"]
+
+    def roughness(img):
+        a = np.asarray(img, dtype=np.float32)
+        return float(np.abs(np.diff(a, axis=1)).mean())
+
+    assert roughness(out[2]) < roughness(frames[2]) * 0.7
+
+
+def test_temporal_denoise_falls_back_per_frame_for_very_short_clips():
+    frames = _dark_noisy_frames(2)
+    opts = image_enhance.FrameOptions.build(auto_fix=False, denoise="light", sharpen=0)
+    out, applied, _ = image_enhance.enhance_frames(frames, opts)
+    assert len(out) == 2 and applied
+
+
+def test_frame_options_validate_and_clamp():
+    assert image_enhance.FrameOptions.build(sharpen=5).sharpen == 1.0
+    assert image_enhance.FrameOptions.build(auto_fix=False, denoise="off", sharpen=0).active is False
+    with pytest.raises(ValueError):
+        image_enhance.FrameOptions.build(denoise="max")
+
+
+def test_enhance_settings_with_everything_off_is_no_enhance():
+    settings = upscale.EnhanceSettings(auto_fix=False, denoise="off", sharpen=0, face_restore=False)
+    assert upscale.VideoEnhance.from_settings(settings) is None
+    assert upscale.VideoEnhance.from_settings(None) is None
+    face_only = upscale.EnhanceSettings(auto_fix=False, denoise="off", sharpen=0, face_restore=True)
+    assert upscale.VideoEnhance.from_settings(face_only).face_restore is True
+
+
+def test_upscale_with_enhance_records_the_steps_and_brightens(client):
+    frames = _dark_noisy_frames(6)
+    plain = _wait(client, _start(client, clip=_clip_from(frames)).json()["id"])
+    enhanced = _wait(client, _start(
+        client, clip=_clip_from(frames),
+        enhance={"auto_fix": True, "denoise": "light", "sharpen": 0.3},
+    ).json()["id"])
+    assert enhanced["status"] == "complete", enhanced
+    meta = enhanced["meta"]
+    assert meta["enhance"]["denoise"] == "light"
+    assert meta["enhance_applied"] == [
+        "exposure and colour (one correction for the whole clip)",
+        "denoise (light, using neighbouring frames)",
+        "sharpen",
+    ]
+    assert meta["enhance_stats"]["gamma"] > 0
+    assert enhanced["phase"].startswith("Enhanced and upscaled")
+    # Same output geometry as a plain upscale.
+    assert _decode_size(enhanced["clips"][1]["data_url"]) == _decode_size(plain["clips"][1]["data_url"])
+
+    def mean_of(clip):
+        raw = base64.b64decode(clip["data_url"].split(",", 1)[1])
+        with Image.open(io.BytesIO(raw)) as im:
+            return float(np.asarray(im.convert("RGB")).mean())
+
+    assert mean_of(enhanced["clips"][1]) > mean_of(plain["clips"][1]) + 5
+    # The before clip is the untouched original.
+    assert mean_of(enhanced["clips"][0]) == pytest.approx(mean_of(plain["clips"][0]), abs=1)
+
+
+def test_upscale_without_enhance_is_unchanged(client):
+    done = _wait(client, _start(client).json()["id"])
+    assert done["status"] == "complete"
+    assert done["meta"]["enhance"] is None
+    assert done["meta"]["enhance_applied"] == []
+    assert done["meta"]["model_keys"] == [config.VIDEO_STUDIO_UPSCALE_KEY]
+    assert done["phase"].startswith("Upscaled")
+
+
+def test_face_restore_loads_gfpgan_beside_realesrgan_and_still_no_base(client):
+    mgr = model_manager.get_manager()
+    mgr.acquire("image_studio", ["image_primary"])
+    done = _wait(client, _start(
+        client, enhance={"auto_fix": False, "denoise": "off", "sharpen": 0, "face_restore": True},
+    ).json()["id"])
+    assert done["status"] == "complete", done
+    keys = [config.VIDEO_STUDIO_UPSCALE_KEY, config.VIDEO_STUDIO_ENHANCE_FACERESTORE_KEY]
+    assert done["meta"]["model_keys"] == keys
+    assert sorted(mgr.status()["loaded_models"]) == sorted(keys)
+    assert "image_primary" in done["meta"]["model_swap"]["unloaded_others"]
+    assert "GFPGAN" in done["meta"]["base"]
+    # The sandbox says honestly that the per-frame GFPGAN pass needs the engine.
+    assert any("skipped in the sandbox" in s for s in done["meta"]["enhance_applied"])
+
+
+def test_enhance_rejects_an_unknown_denoise_level(client):
+    r = _start(client, enhance={"denoise": "ultra"})
+    assert r.status_code == 422
+
+
+def test_facerestore_recipe_is_image_studios():
+    assert upscale.FACERESTORE_WORKFLOW.is_file()
+    assert upscale.FACERESTORE_WORKFLOW.parent == upscale.UPSCALE_WORKFLOW.parent
+    assert config.VIDEO_STUDIO_ENHANCE_FACERESTORE_KEY == config.IMAGE_STUDIO_EDIT_FACERESTORE_KEY
+
+
+def test_page_has_the_enhance_controls():
+    page = (Path(__file__).resolve().parent.parent / "frontend" / "pages" / "video_studio.html").read_text()
+    for el in ('id="up-enhance"', 'id="up-enhance-options"', 'id="up-enhance-autofix"',
+               'id="up-enhance-denoise"', 'id="up-enhance-sharpen"', 'id="up-enhance-face"'):
+        assert el in page
+    js = (Path(__file__).resolve().parent.parent / "frontend" / "js" / "video_upscale.js").read_text()
+    assert "payload.enhance" in js and "enhance_applied" in js

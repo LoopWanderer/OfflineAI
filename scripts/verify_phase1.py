@@ -31,7 +31,7 @@ production machine; only what happens *inside* differs by `EXECUTION_MODE`.
 What it checks (each prints PASS/FAIL), mapping to Task 1.7's checklist:
 
     P1-01  offline environment switches (no outbound network access)
-    P1-02  the fourteen personas + general list, and each ROUTES to its own
+    P1-02  the sixteen personas + general list, and each ROUTES to its own
            system prompt (persona quality/"in character" is DV-040)
     P1-03  the chatbot streams token-by-token (SSE) and RECALLS a fact
            stated in an earlier turn, within one session
@@ -246,11 +246,13 @@ class Api:
 
     def chat(
         self, message: str, *, persona: Optional[str] = None,
-        images: Optional[List[str]] = None,
+        images: Optional[List[str]] = None, use_kb: Optional[bool] = None,
     ) -> ChatReply:
         payload: dict = {"message": message, "persona": persona}
         if images:
             payload["images"] = images
+        if use_kb is not None:
+            payload["use_kb"] = use_kb
         response = self.client.post("/api/text_hub/chat", json=payload)
         response.raise_for_status()
         return ChatReply.parse(response.text)
@@ -404,7 +406,7 @@ def check_offline_environment(api: Api, ctx: Context) -> CheckResult:
 
 
 def check_personas_and_routing(api: Api, ctx: Context) -> CheckResult:
-    """P1-02 -- the fourteen personas (+ general) are listed, and selecting
+    """P1-02 -- the sixteen personas (+ general) are listed, and selecting
     each one routes a DISTINCT system prompt to the model. In mock mode this
     is proven by inspecting the mock's recorded call; in real mode it falls
     back to confirming every persona still answers. The IN-CHARACTER quality
@@ -412,10 +414,10 @@ def check_personas_and_routing(api: Api, ctx: Context) -> CheckResult:
     chips = api.personas()
     ids = {c["id"] for c in chips}
     expected_ids = set(personas.PERSONAS)
-    if ids != expected_ids or len(expected_ids) != 14:
+    if ids != expected_ids or len(expected_ids) != 16:
         return CheckResult(
-            "P1-02", "Personas + routing (all 14 + general)", False,
-            f"persona ids mismatch or count != 14: {sorted(ids)}",
+            "P1-02", "Personas + routing (all 16 + general)", False,
+            f"persona ids mismatch or count != 16: {sorted(ids)}",
         )
 
     mock = _mock_client()
@@ -445,13 +447,13 @@ def check_personas_and_routing(api: Api, ctx: Context) -> CheckResult:
     passed = not mismatches
     n = len(expected_ids) + 1
     detail = (
-        f"{n} personas (14 + general) each routed to their OWN system prompt"
+        f"{n} personas (16 + general) each routed to their OWN system prompt"
         if passed and mock is not None else
         f"{n} personas each answered" if passed else
         "; ".join(mismatches)
     )
     return CheckResult(
-        "P1-02", "Personas + routing (all 14 + general)", passed, detail,
+        "P1-02", "Personas + routing (all 16 + general)", passed, detail,
         hardware_note="each persona visibly steering the REAL VLM IN "
         "CHARACTER (MathGPT shows working, the Chef substitutes, etc.) is "
         "DV-040.",
@@ -668,14 +670,16 @@ def check_kb_grounded_answer(api: Api, ctx: Context) -> CheckResult:
     """P1-08 -- a KB-grounded answer works with the network down: model-only
     with an empty KB, then grounded + attributed once the correcting
     document is added -- with zero network access either way (the KB is
-    entirely local FAISS + local files). Real ANSWER QUALITY changing wrong
-    -> right is DV-045."""
+    entirely local FAISS + local files). Since 2026-12-08 grounding needs the
+    chat's "Use Knowledge Base" switch: with it off (the default) the same
+    question stays model-only even though the document is there. Real ANSWER
+    QUALITY changing wrong -> right is DV-045."""
     api.kb_clear()
     api.wipe("text_hub")
     api.select_persona(None)
     question = "What is the smallest planet in the Solar System?"
 
-    before = api.chat(question)
+    before = api.chat(question, use_kb=True)
     before_grounded = before.sources is not None
 
     doc_id = api.kb_add(
@@ -687,19 +691,24 @@ def check_kb_grounded_answer(api: Api, ctx: Context) -> CheckResult:
     ctx.note(api.vram_used_gb())
 
     api.select_persona(None)  # a fresh turn, not a follow-up
-    after = api.chat(question)
+    switch_off = api.chat(question)  # the switch defaults to off
+    off_grounded = switch_off.sources is not None
+
+    api.select_persona(None)
+    after = api.chat(question, use_kb=True)
     after_sources = after.sources or []
     after_grounded = bool(after_sources) and any(
         "planet_facts" in s["name"] for s in after_sources
     )
 
-    passed = (not before_grounded) and after_grounded
+    passed = (not before_grounded) and (not off_grounded) and after_grounded
     detail = (
         "empty KB -> model-only (no 'grounded on' chip); after adding the "
-        "correcting document the SAME question grounds + attributes to "
-        "planet_facts.txt"
+        "correcting document the SAME question stays model-only with the "
+        "switch off, and grounds + attributes to planet_facts.txt with it on"
         if passed else
-        f"before_grounded={before_grounded} after_sources={after_sources}"
+        f"before_grounded={before_grounded} off_grounded={off_grounded} "
+        f"after_sources={after_sources}"
     )
     api.kb_clear()
     return CheckResult(

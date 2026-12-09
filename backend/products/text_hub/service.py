@@ -9,7 +9,7 @@ input submission.
 
 Task 1.2 -- the streamed **Chatbot** -- is now real:
 
-    GET  /api/text_hub/personas       -- the fourteen selector personas
+    GET  /api/text_hub/personas       -- the sixteen selector personas
                                          (backend/products/text_hub/personas.py).
     POST /api/text_hub/chat/persona   -- select / unselect a persona. One
                                          persona at a time; none == general;
@@ -37,8 +37,8 @@ Task 1.4 -- service-style **Translation** -- is now real too:
                                       (service policy: unload on leaving the
                                       product / ~5-min idle --
                                       backend/idle_policy.py). The actual
-                                      chunking / prompting / KB-grounded
-                                      terminology / reassembly logic lives in
+                                      chunking / prompting / reassembly
+                                      logic (no Knowledge Base) lives in
                                       `backend/products/text_hub/translate.py`
                                       -- this route only adds the lazy-load +
                                       idle-policy bookkeeping around it.
@@ -48,12 +48,14 @@ first ASYNC-JOB feature (an essay is drafted section by section, too slow for
 one HTTP round-trip):
 
     POST /api/text_hub/essay             -- {topic, essay_type, target_words,
-                                            tone, extra_instructions}. Loads the
-                                            VLM on submit (service policy),
-                                            creates a background job (outline ->
-                                            per-section generation -> assembly,
-                                            grounded via kb_client) and returns
-                                            the job immediately.
+                                            tone, extra_instructions, use_kb}.
+                                            Loads the VLM on submit (service
+                                            policy), creates a background job
+                                            (outline -> per-section generation
+                                            -> assembly; KB-grounded only when
+                                            use_kb is on; the essay's attached
+                                            files always used) and returns the
+                                            job immediately.
     GET  /api/text_hub/job/{id}          -- poll a job's live progress (which
                                             section is being written) and, when
                                             complete, its assembled essay +
@@ -94,16 +96,24 @@ assemble the persona system prompt + rolling summary + verbatim history,
 lazy-load the VLM off the event loop, then stream the reply token-by-token
 and record the assistant turn (rolling the summary) on completion.
 
-Task 1.3 -- **Knowledge-Base grounding with automatic fallback** -- now
-layers on top: EVERY user message is grounded before generation via
-`kb_client.ground()` (01_PROJECT_DESIGN.md §3.2 "Knowledge-Base grounding
-with fallback"). When the shared KB has relevant content the retrieved
-chunks (and the actual image/keyframe originals) are folded into the prompt
-and the source attributions ride out ahead of the reply as an SSE
-`{"sources": [...]}` prelude event (the UI's "grounded on: X" chips); when
-the KB is empty or nothing clears the relevance threshold the grounding is
-an empty no-op and the answer is model-only, with ZERO user-visible
-difference. There is no toggle anywhere -- grounding is always attempted.
+Task 1.3 -- **Knowledge-Base grounding with automatic fallback** -- layers on
+top, BEHIND A TOGGLE (owner decision, 2026-12-08). Only the Chatbot and the
+Essay Writer may ground on the shared KB, and only when the request's `use_kb`
+is on (the UI's "Use Knowledge Base" switch; off by default,
+`config.TEXT_HUB_KB_DEFAULT_ON`). Translation and the Novel Writer never touch
+the KB. With the toggle on, the user message is grounded via
+`kb_client.ground()`: when the KB has relevant content the retrieved chunks
+(and the actual image/keyframe originals) are folded into the prompt and the
+source attributions ride out ahead of the reply as an SSE `{"sources": [...]}`
+prelude event (the "grounded on: X" chips); an empty KB, or nothing above the
+relevance floor, falls back to a model-only answer.
+
+**Attached files** (2026-12-08): the Chatbot and the Essay Writer each hold a
+session-only list of files the user attached straight into them
+(`attachments.py`; `POST/GET /api/text_hub/attachments/{chat|essay}`,
+`DELETE .../{id}`). Every chat turn / essay call gets an excerpt of them that
+fits its token budget, independent of the KB toggle; the chat announces which
+files it read with an `{"attachments": [...]}` prelude event.
 """
 
 from __future__ import annotations
@@ -112,12 +122,12 @@ import asyncio
 import logging
 from typing import List, Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from backend import config, idle_policy, model_manager, session, vlm
-from backend.products.text_hub import jobs, kb_client, longform, personas
+from backend.products.text_hub import attachments, jobs, kb_client, longform, personas
 from backend.products.text_hub import translate as translate_engine
 from backend.products.text_hub import writers
 
@@ -163,7 +173,7 @@ _MIME_EXT = {
 
 class PersonaInfo(BaseModel):
     """One selector chip: the wire `id`, a short `label`, and a one-line
-    `description`. `GET /api/text_hub/personas` returns the fourteen."""
+    `description`. `GET /api/text_hub/personas` returns the sixteen."""
 
     id: str
     label: str
@@ -193,11 +203,19 @@ class ChatRequest(BaseModel):
     active persona the session is cleared FIRST, so histories never mix.
     `images` are base64 `data:` image URLs the user dropped into the chat
     (the browser's FileReader.readAsDataURL output) -- passed through the
-    VLM memory guard before the vision model sees them."""
+    VLM memory guard before the vision model sees them. `use_kb` is the
+    "Use Knowledge Base" switch (null -> `config.TEXT_HUB_KB_DEFAULT_ON`, off).
+    Files attached to the chat (`/attachments/chat`) are always read."""
 
     message: str = ""
     persona: Optional[str] = None
     images: Optional[List[str]] = None
+    use_kb: Optional[bool] = None
+
+
+def _kb_switch(use_kb: Optional[bool]) -> bool:
+    """The effective "Use Knowledge Base" switch for a request."""
+    return config.TEXT_HUB_KB_DEFAULT_ON if use_kb is None else bool(use_kb)
 
 
 def _get_active_persona(store: session.SessionStore) -> Optional[str]:
@@ -240,7 +258,7 @@ def _save_chat_images(store: session.SessionStore, image_urls: List[str]) -> Non
 
 @router.get("/personas", response_model=List[PersonaInfo])
 def get_personas() -> List[PersonaInfo]:
-    """The fourteen selector personas (general is the default, not a chip).
+    """The sixteen selector personas (general is the default, not a chip).
     Pure data -- loads no model (the lazy-load rule)."""
     return [
         PersonaInfo(id=p.id, label=p.label, description=p.description)
@@ -292,7 +310,9 @@ async def chat(payload: ChatRequest, request: Request) -> StreamingResponse:
         via /chat/persona, but the invariant holds regardless of the client);
       - the first message lazy-loads the VLM (chatbot policy, ~10-min idle
         unload); the reply is grounded on the verbatim history + rolling
-        summary; dropped images pass through the VLM memory guard.
+        summary; dropped images pass through the VLM memory guard;
+      - the Knowledge Base is consulted ONLY when `use_kb` is on;
+      - files attached to the chat are excerpted into this turn.
     """
     persona_id = _normalize_persona_or_404(payload.persona)
     user_message = payload.message.strip()
@@ -374,27 +394,46 @@ async def chat(payload: ChatRequest, request: Request) -> StreamingResponse:
     if current_message is not None:
         messages[-1] = current_message
 
-    # KB grounding with automatic fallback (Task 1.3): ground THIS message on
-    # the shared Knowledge Base before generating. Runs off the event loop
-    # (bge-m3 retrieval + reading original media off disk). Any KB images are
-    # capped to the guard budget REMAINING after the user's dropped images so
-    # a grounded prompt never busts the 16GB per-prompt image cap. An empty /
-    # irrelevant KB yields an empty grounding -> the prompt is unchanged and
-    # the answer is model-only (zero user-visible difference). Grounding never
-    # breaks the chat: kb_client.ground() swallows its own errors into the
-    # model-only fallback.
-    grounding = await asyncio.to_thread(
-        kb_client.ground,
-        user_message,
-        config.TEXT_HUB_KB_GROUNDING_BUDGET_TOKENS,
-        max_images=config.VLM_MAX_IMAGES_PER_PROMPT - len(images_in),
-    )
-    messages = grounding.apply_to_messages(messages)
-    prelude = [{"sources": grounding.source_payload}] if grounding.grounded else None
-    if grounding.grounded:
-        log.info(
-            "text_hub: grounded this message on %s", ", ".join(grounding.source_names())
+    # KB grounding with automatic fallback (Task 1.3), ONLY when the user
+    # switched "Use Knowledge Base" on: ground THIS message on the shared KB
+    # before generating. Runs off the event loop (bge-m3 retrieval + reading
+    # original media off disk). Any KB images are capped to the guard budget
+    # REMAINING after the user's dropped images so a grounded prompt never
+    # busts the 16GB per-prompt image cap. An empty / irrelevant KB yields an
+    # empty grounding -> the answer is model-only. Grounding never breaks the
+    # chat: kb_client.ground() swallows its own errors into that fallback.
+    prelude: List[dict] = []
+    if _kb_switch(payload.use_kb) and user_message:
+        grounding = await asyncio.to_thread(
+            kb_client.ground,
+            user_message,
+            config.TEXT_HUB_KB_GROUNDING_BUDGET_TOKENS,
+            max_images=config.VLM_MAX_IMAGES_PER_PROMPT - len(images_in),
         )
+        messages = grounding.apply_to_messages(messages)
+        if grounding.grounded:
+            prelude.append({"sources": grounding.source_payload})
+            log.info(
+                "text_hub: grounded this message on %s",
+                ", ".join(grounding.source_names()),
+            )
+
+    # Files attached to the chat: an excerpt that fits the budget (all of it
+    # when it fits, else the passages that best match this message), placed
+    # ahead of everything else in this turn. Not stored in the history -- each
+    # turn re-excerpts, so the history stays small.
+    attached = attachments.list_attachments(attachments.SCOPE_CHAT, store)
+    if attached:
+        excerpt = attachments.excerpt_block(
+            attached, user_message or effective_text, config.TEXT_HUB_ATTACH_CHAT_BUDGET_TOKENS
+        )
+        if excerpt.has_content:
+            messages = attachments.apply_to_messages(messages, excerpt)
+            prelude.append({"attachments": excerpt.used})
+            log.info(
+                "text_hub: chat turn read %d attached file(s)%s",
+                len(excerpt.used), "" if excerpt.whole else " (excerpts)",
+            )
 
     # Lazy-load the VLM through the Model Manager off the event loop (a real
     # llama-server spawn blocks for tens of seconds). A load failure surfaces
@@ -416,7 +455,7 @@ async def chat(payload: ChatRequest, request: Request) -> StreamingResponse:
         messages,
         is_disconnected=request.is_disconnected,
         on_complete=record_reply,
-        prelude=prelude,
+        prelude=prelude or None,
         label=PRODUCT_ID,
     )
     return StreamingResponse(
@@ -425,11 +464,118 @@ async def chat(payload: ChatRequest, request: Request) -> StreamingResponse:
 
 
 # ===========================================================================
-# Translation (Task 1.4): chunk -> ground -> translate -> reassemble
+# Attached files (Chatbot + Essay Writer), 2026-12-08
+# ===========================================================================
+
+
+class AttachmentList(BaseModel):
+    scope: str
+    attachments: List[dict]
+    max_files: int
+    max_bytes: int
+    accepts: List[str]
+
+
+def _attachment_list(scope: str, store: session.SessionStore) -> AttachmentList:
+    accepts = list(config.TEXT_HUB_ATTACH_DOC_EXTENSIONS)
+    if scope in attachments.IMAGE_SCOPES:
+        accepts += list(config.TEXT_HUB_ATTACH_IMAGE_EXTENSIONS)
+    return AttachmentList(
+        scope=scope,
+        attachments=[a.to_public() for a in attachments.list_attachments(scope, store)],
+        max_files=config.TEXT_HUB_ATTACH_MAX_FILES,
+        max_bytes=config.TEXT_HUB_ATTACH_MAX_BYTES,
+        accepts=accepts,
+    )
+
+
+def _scope_or_404(scope: str) -> str:
+    key = (scope or "").strip().lower()
+    if key not in attachments.SCOPES:
+        raise HTTPException(
+            status_code=404,
+            detail=f"no attachment list '{scope}' (use one of {list(attachments.SCOPES)})",
+        )
+    return key
+
+
+async def _read_capped(upload: UploadFile) -> bytes:
+    """Read an upload, refusing it once it passes the per-file cap (so a huge
+    file is never held whole in memory)."""
+    limit = config.TEXT_HUB_ATTACH_MAX_BYTES
+    chunks: List[bytes] = []
+    total = 0
+    while True:
+        piece = await upload.read(1024 * 1024)
+        if not piece:
+            break
+        total += len(piece)
+        if total > limit:
+            raise HTTPException(
+                status_code=413,
+                detail=f"'{upload.filename}' is over the {limit // (1024 * 1024)} MB per-file limit",
+            )
+        chunks.append(piece)
+    return b"".join(chunks)
+
+
+@router.get("/attachments/{scope}", response_model=AttachmentList)
+def get_attachments(scope: str) -> AttachmentList:
+    """The files attached to the Chatbot (`chat`) or the Essay Writer
+    (`essay`). Loads no model."""
+    scope = _scope_or_404(scope)
+    return _attachment_list(scope, session.get_store())
+
+
+@router.post("/attachments/{scope}", response_model=AttachmentList)
+async def add_attachments(scope: str, files: List[UploadFile] = File(...)) -> AttachmentList:
+    """Attach one or more files. Each is parsed once (documents -> text,
+    images -> kept as an image, Essay Writer only) and held in the session
+    until removed or until the user leaves Text Hub. A file that cannot be
+    attached fails the whole request with a 422 naming it; files before it in
+    the same request stay attached."""
+    scope = _scope_or_404(scope)
+    store = session.get_store()
+    if not files:
+        raise HTTPException(status_code=422, detail="no file uploaded")
+    for upload in files:
+        data = await _read_capped(upload)
+        try:
+            parsed = await asyncio.to_thread(
+                attachments.parse_upload, upload.filename or "file", data,
+                scope=scope, store=store,
+            )
+            attachments.add_attachment(scope, parsed, store)
+        except attachments.AttachmentError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _attachment_list(scope, store)
+
+
+@router.delete("/attachments/{scope}/{attachment_id}", response_model=AttachmentList)
+def delete_attachment(scope: str, attachment_id: str) -> AttachmentList:
+    """Remove one attached file."""
+    scope = _scope_or_404(scope)
+    store = session.get_store()
+    if not attachments.remove_attachment(scope, attachment_id, store):
+        raise HTTPException(status_code=404, detail=f"no attached file '{attachment_id}'")
+    return _attachment_list(scope, store)
+
+
+@router.delete("/attachments/{scope}", response_model=AttachmentList)
+def clear_attachment_list(scope: str) -> AttachmentList:
+    """Remove every file attached to one feature."""
+    scope = _scope_or_404(scope)
+    store = session.get_store()
+    attachments.clear_attachments(scope, store)
+    return _attachment_list(scope, store)
+
+
+# ===========================================================================
+# Translation (Task 1.4): chunk -> translate -> reassemble
 # ===========================================================================
 # The request/response models and all translation logic (language
-# normalization, paragraph chunking, prompting, per-chunk KB grounding for
-# terminology, reassembly) live in `translate.py` -- this route only adds
+# normalization, paragraph chunking, prompting, reassembly) live in
+# `translate.py` -- this route only adds
 # the service-style Model-Manager lazy-load + idle-policy bookkeeping every
 # other feature handler in this product follows.
 
@@ -486,7 +632,6 @@ async def translate(
         translated_text=result.translated_text,
         source_lang=result.source_lang,
         target_lang=result.target_lang,
-        sources=result.source_payload,
     )
 
 
@@ -627,6 +772,10 @@ async def essay(payload: writers.EssayRequest) -> JobResponse:
             target_words=payload.target_words,
             tone=payload.tone,
             extra_instructions=payload.extra_instructions,
+            use_kb=payload.use_kb,
+            attachments=attachments.list_attachments(
+                attachments.SCOPE_ESSAY, session.get_store()
+            ),
         )
     except writers.EssaySpecError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -649,6 +798,8 @@ async def essay(payload: writers.EssayRequest) -> JobResponse:
             "essay_type": spec.essay_type.code,
             "target_words": spec.target_words,
             "tone": spec.tone,
+            "use_kb": spec.use_kb,
+            "attachments": [a.name for a in spec.attachments],
         },
     )
     job.mark_running(stage="outline", phase="Planning the outline")
@@ -737,6 +888,8 @@ async def revise_essay(job_id: str, payload: writers.ReviseRequest) -> JobRespon
         revised = await writers.revise_section(
             result, section_number, instruction,
             on_event=_make_essay_reporter(job),
+            use_kb=payload.use_kb,
+            attachments=attachments.list_attachments(attachments.SCOPE_ESSAY, store),
         )
     except IndexError as exc:
         job.complete(result.to_public(), phase="Revision skipped")

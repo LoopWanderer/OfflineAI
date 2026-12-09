@@ -1,6 +1,7 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-08 · **Branch:** `main` (the Linux work from `linux-support` is merged) ·
+**Last updated:** 2026-12-09 · **Branch:** `main` (the Linux bring-up work, plus the owner's scope update,
+§6a, merged from `scope-update-2026-12` on 2026-12-09 via PR #1; that branch is deleted) ·
 **Repo:** <https://github.com/LoopWanderer/OfflineAI> (**public**: never commit tokens; `hf_home/`,
 where the Hugging Face login token lives, is gitignored)
 
@@ -12,8 +13,11 @@ update the tables below and add a dated entry to `docs/BRINGUP_LOG.md`.
 
 A single-user, fully offline AI suite for one PC with a 16 GB NVIDIA GPU. A FastAPI backend
 (`backend/`) serves a static web UI (`frontend/`) on `127.0.0.1:8000`. There are six products:
-Text Hub, Image Studio (with Virtual Staging, Image-to-3D and rPPG modes), Audio Studio, Video
-Studio, Atelier, and the shared Knowledge Base. They run on local engines:
+Text Hub, Image Studio (with Virtual Staging and Image-to-3D modes), Audio Studio, Video Studio
+(face swap, upscale, style), Atelier (Language Teacher, Storyforge, Wedding, Brand Designer,
+Clothes Designer), and the shared
+Knowledge Base. It is the owner's personal side project, used only by them. They run on local
+engines:
 
 - **llama.cpp** serves Qwen2.5-VL-7B (chat and vision);
 - **ComfyUI** runs FLUX.1-dev and the Wan2.2 video workflows;
@@ -28,7 +32,7 @@ in `02_DEVELOPMENT_PLAN.md`.
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0–7 | Foundation, Text Hub, Image Studio, Virtual Staging, Image-to-3D + rPPG, Audio, Atelier, Video | **Built in mock mode** (sandbox, no GPU). Every feature runs end to end with placeholder engines; ~1,700 pytest tests. |
+| 0–7 | Foundation, Text Hub, Image Studio, Virtual Staging, Image-to-3D, Audio, Atelier, Video | **Built in mock mode** (sandbox, no GPU). Every feature runs end to end with placeholder engines; ~1,700 pytest tests. Several built features were removed on 2026-12-08 (§6a). |
 | 8 | Hardware bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`) | **In progress**, on Linux (see §4). Windows bring-up not started. |
 | 9 | Final acceptance | Not started. |
 
@@ -42,12 +46,14 @@ real hardware:
 | 2 | Image Studio on real ComfyUI + FLUX | 🟡 in progress. **Real on FLUX** (2026-12-08): t2i, i2i, reference + depth ControlNet, inpaint, outpaint, replace background, plus remove background / upscale / face restore. Peak VRAM 12–15.7 GB, peak RAM 19 GB. Open: reference quality (KI-089), canny/pose, the forced Q5_K_S fallback (KI-091), and the rest of the Task 8.3 list (§6) |
 | 3 | Audio Studio (XTTS, RVC, ACE-Step) | not started |
 | 4 | Video Studio (Wan2.2 TI2V-5B) | not started |
-| 5 | Atelier, Image-to-3D, rPPG, remaining engines | not started |
+| 5 | Atelier, Image-to-3D, remaining engines | not started |
 
-**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-08): 275 rows, of which
-17 pass on Linux, 6 partly pass, 252 are pending. By phase (pass / partial / pending):
-0 → 8/0/31 · 1 → 0/0/31 · 2 → 9/6/43 · 3 → 0/0/37 · 4 → 0/0/13 · 5 → 0/0/32 · 6 → 0/0/40 · 7 → 0/0/25.
-No row has been run on Windows yet, so every row still owes its Windows (✅) pass.
+**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-08): 289 rows, of which
+17 pass on Linux, 6 partly pass, 238 are pending and 28 are retired (their features were removed or
+changed, §6a). By phase (pass / partial / pending / retired):
+0 → 8/0/31/0 · 1 → 0/0/29/2 · 2 → 9/6/43/0 · 3 → 0/0/37/0 · 4 → 0/0/8/5 · 5 → 0/0/32/0 ·
+6 → 0/0/22/18 · 7 → 0/0/22/3 · scope update (DV-276…) → 0/0/14/0. No row has been run on Windows
+yet, so every live row still owes its Windows (✅) pass.
 
 ## 3. Engine (component) status
 
@@ -65,9 +71,8 @@ Switch engines with `OFFLINE_AI_COMPONENT_MODES=name=real,...` or set everything
 | `structure` | ComfyUI controlnet_aux preprocessors | checkpoints pre-fetched (KI-087); Depth-Anything-V2 ran inside reference mode; the staging structure job not yet run | — |
 | `fluxgym` | FluxGym LoRA trainer | not installed | `docs/FLUXGYM_SETUP.md` |
 | `tts`, `rvc`, `music` | XTTS-v2, RVC, ACE-Step | not installed | `docs/RVC_SETUP.md` |
-| `triposr`, `rppg` | TripoSR, MediaPipe | not installed | — |
+| `triposr` | TripoSR | not installed | — |
 | `siglip`, `colqwen` | optional KB visual packs (feature-flagged off) | not installed | — |
-| `lip_sync`, `dance_pose`, `acting_ser`, `acting_fer` | MuseTalk (Wedding), MediaPipe Pose (Dance Coach), speech/face emotion classifiers (Acting Coach) | not installed. Each can be switched on its own (KI-092, `b558e2a`). MimicMotion (Dance Coach reference generation) has no switch: it runs real only with `OFFLINE_AI_EXECUTION_MODE=real` | — |
 
 Video Studio (Wan2.2) has no component of its own: it runs through `comfy`.
 
@@ -132,10 +137,11 @@ mkdir -p /tmp/oa && cd /workspace/OfflineAI && \
 cd /tmp/oa && /workspace/OfflineAI/env/bin/python -m pytest -q
 ```
 
-Expected: everything passes. Last run (2026-12-08, on `main` at `558ee2b`): 1,729 passed, 0 failed,
-in 45 min. `8eb78c5` (KI-060) and `2414d4a` (KI-094) added 14 Dance Coach tests; only the Dance Coach,
-Atelier and Acting Coach test files were rerun after them (all pass). Even from `/tmp` it's slow,
-because the venv itself is on `/workspace`; give it at least an hour of timeout.
+Expected: everything passes. Last run on `scope-update-2026-12` (2026-12-08, with all five scope
+additions, just before the Atelier commit): 1,734 passed, 0 failed, in 12 min, using a copy of the
+venv on local disk (`/tmp/oa-env`), which is why it was fast. On `main` at `558ee2b` (before the
+scope update): 1,729 passed, 0 failed, in 45 min. With the venv on `/workspace` it is slow even
+from `/tmp`; give it at least an hour of timeout. Per-commit results are in `BRINGUP_LOG.md`.
 
 **Bring-up scripts** (Linux):
 
@@ -149,6 +155,59 @@ because the venv itself is on `/workspace`; give it at least an hour of timeout.
 | `scripts/localize_comfyui_venv.sh` | copy ComfyUI's venv to local disk for fast starts |
 | `scripts/patches/` | local fixes for upstream node packs, applied by `setup_comfyui_linux.sh` |
 | `scripts/test_comfy_driver.py`, `test_generate.py`, `test_edit.py`, ... | per-feature smoke matrices (set `OFFLINE_AI_COMPONENT_MODES=comfy=real`) |
+
+## 6a. Done: the owner's scope update (merged into `main`, PR #1)
+
+The owner asked for these changes on 2026-12-08. The work was committed on `scope-update-2026-12` in
+logical steps, each commit carrying its docs, and merged into `main` on 2026-12-09
+(<https://github.com/LoopWanderer/OfflineAI/pull/1>, a merge commit, so each step's commit is kept).
+
+**Removed** (done, commit "remove features dropped from scope"):
+
+- Image Studio: rPPG heart rate. Video Studio: the Generate mode (text/image/video-to-video; the Wan
+  render core stays because Style runs on it, and the staging sweep uses its I2V recipe).
+- Atelier: PPT Maker, Dance Coach, Acting Coach; Wedding's Keepsakes tab (MuseTalk talking photo);
+  Storyforge's short-clip output.
+- With them: their tests, demos, verify checks (Phase 4 now 8 checks, Phase 6 8, Phase 7 9), the
+  `COMPONENT_MODE` keys `rppg`/`lip_sync`/`dance_pose`/`acting_ser`/`acting_fer`, five `MODEL_TABLE`
+  rows (now 23), and the requirements `python-pptx`, `soundfile`, `scipy`, `matplotlib`. Their
+  ledger rows are marked `➖ retired`, their KI rows `retired`.
+
+**To add** (not started unless ticked):
+
+- [x] Text Hub: Chatbot and Essay Writer ground on the Knowledge Base only when a toggle is on
+  (default off); Translation and Novel Writer never use it. Upload files straight into Chatbot and
+  Essay Writer (session-only). New Artist and Musician personas (art and music teachers; can give
+  lyrics of existing songs, with an honest note that a 7B model's recall of lyrics is unreliable,
+  so pasting or uploading the lyrics is the reliable way). Done in mock mode (commit "Text Hub: KB
+  switch, attached files, Artist and Musician"); details in `backend/products/text_hub/README.md`,
+  real-model checks DV-276..DV-278.
+- [x] Image Studio: an Enhance mode (one-click exposure/colour fix, denoise, sharpen, upscale,
+  optional face restore, optional Flux "AI detail" pass). Done in mock mode (commit "Image Studio:
+  Enhance mode"); the CPU steps run for real, the model steps reuse the Generate/Edit recipes.
+  Details in `backend/products/image_studio/README.md`, real-engine check DV-279.
+- [x] Virtual Staging: a Street-View-style 360° look-around of the staged house: from a phone
+  panorama or one normal photo (the AI fills the unseen walls), rooms linked by arrows into a tour.
+  Done in mock mode (commit "Virtual Staging: look-around tour"); the tour can be exported as one
+  offline HTML file. Details in `backend/products/image_studio/virtual_staging/README.md`, real
+  checks DV-280…DV-282.
+- [x] Video Studio: an "Enhance too" option on Upscale (one exposure/colour correction for the whole
+  clip so it cannot flicker, denoise that uses neighbouring frames, sharpen; optional GFPGAN face
+  restore per frame). Done in mock mode (commit "Video Studio: Enhance option on Upscale"); the CPU
+  steps run for real, face restore reuses Image Studio's GFPGAN recipe. Details in
+  `backend/products/video_studio/README.md`, real check DV-283.
+- [x] Atelier: Brand Designer (logo and brand kit for a product) and Clothes Designer (upload a
+  full-body photo, choose options per garment piece such as neckline and sleeve, the app designs
+  matching clothes, then a virtual try-on onto the uploaded person). Done in mock mode (commit
+  "Atelier: Brand Designer and Clothes Designer"); no new model. Brand Designer: VLM concept →
+  text-free Flux logo marks → a Pillow brand kit with the name set in a real font. Clothes Designer:
+  optional VLM read of the photo → Flux designs each piece → layered try-on (BiRefNet outline mask,
+  because the automatic masker is KI-049, then CatVTON on FLUX.1-Fill per piece, Real-ESRGAN 2×).
+  Phase 6 verify now has 10 checks (P6-09, P6-10). Details in the two sub-module READMEs under
+  `backend/products/atelier/`, real checks DV-284…DV-289.
+
+All five items are done in mock mode and merged into `main`. Their real-engine checks
+(DV-276…DV-289) are still pending, like the rest of the ledger.
 
 ## 6. Next tasks, in order
 

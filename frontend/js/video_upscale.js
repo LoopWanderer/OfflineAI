@@ -1,5 +1,6 @@
 /*
- * video_upscale.js -- Video Studio Upscale pane (Task 7.3: per-frame Real-ESRGAN).
+ * video_upscale.js -- Video Studio Upscale pane (Task 7.3: per-frame Real-ESRGAN;
+ * 2026-12-08: an optional "Enhance" pass before the upscale).
  *
  * Plain JS, no framework/build (same convention as every other page). Drives the
  * Upscale panel (#vs-upscale-panel), which video_studio.js shows when the
@@ -115,6 +116,14 @@
       clip: clipDataUrl,
       scale: parseInt($("up-scale").value, 10),
     };
+    if ($("up-enhance").checked) {
+      payload.enhance = {
+        auto_fix: $("up-enhance-autofix").checked,
+        denoise: $("up-enhance-denoise").value,
+        sharpen: parseFloat($("up-enhance-sharpen").value),
+        face_restore: $("up-enhance-face").checked,
+      };
+    }
 
     $("up-upscale").disabled = true;
     showProgress(true);
@@ -196,6 +205,9 @@
     var notes = [];
     if (meta.audio_note) { notes.push(meta.audio_note.charAt(0).toUpperCase() + meta.audio_note.slice(1) + "."); }
     if (meta.truncate_note) { notes.push(meta.truncate_note); }
+    if (meta.enhance_applied && meta.enhance_applied.length) {
+      notes.push("Enhanced: " + meta.enhance_applied.join(", ") + ".");
+    }
     $("up-notes").textContent = notes.join(" ");
     showResult(true);
   }
@@ -206,5 +218,11 @@
     loadCaps();
     wireDropzone("up-clip-drop", "up-clip-input", "up-clip-hint", function (url) { clipDataUrl = url; });
     $("up-upscale").addEventListener("click", upscale);
+    $("up-enhance").addEventListener("change", function () {
+      $("up-enhance-options").classList.toggle("vs-hidden", !$("up-enhance").checked);
+    });
+    $("up-enhance-sharpen").addEventListener("input", function () {
+      $("up-enhance-sharpen-value").textContent = $("up-enhance-sharpen").value;
+    });
   });
 })();

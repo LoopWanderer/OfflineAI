@@ -9,7 +9,7 @@ Walks every "Done when" item for Task 1.2 against the real FastAPI app
 -- run for real), with the VLM as the sandbox behavior mock
 (`vlm.MockVLMClient`). Nothing here needs a GPU or model weights:
 
-  1. PERSONAS -- the fourteen selector personas load with no model.
+  1. PERSONAS -- the sixteen selector personas load with no model.
   2. STREAMING + SESSION RECALL -- a multi-turn conversation where turn 3
      references a fact from turn 1 (the messages the VLM is sent provably
      carry the earlier turn); the first message lazy-loads the VLM.
@@ -117,7 +117,7 @@ def main() -> int:
 
     with TestClient(app) as client:
         # -- 1. personas ----------------------------------------------------
-        rule("1. GET /api/text_hub/personas -- the fourteen chips (loads nothing)")
+        rule("1. GET /api/text_hub/personas -- the sixteen chips (loads nothing)")
         chips = client.get("/api/text_hub/personas").json()
         print(f"  {len(chips)} personas: " + ", ".join(c["label"] for c in chips))
         print(f"  VRAM after listing personas: {vram(client)}GB (flat -- lazy-load rule)")

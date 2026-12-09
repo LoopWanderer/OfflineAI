@@ -6,15 +6,17 @@
  *
  *   GET  /api/text_hub/personas    -> [{id, label, description}] (the chips)
  *   POST /api/text_hub/chat/persona {persona} -> {persona, label, ..., message}
- *   POST /api/text_hub/chat        {message, persona, images} -> SSE token
- *                                   stream (see wireChat / stream.js) --
- *                                   session-aware, persona-framed, KB-grounded
- *                                   (Tasks 1.2/1.3).
+ *   POST /api/text_hub/chat        {message, persona, images, use_kb} -> SSE
+ *                                   token stream (see wireChat / stream.js) --
+ *                                   session-aware, persona-framed; grounded on
+ *                                   the KB only with "Use Knowledge Base" on
+ *                                   (Tasks 1.2/1.3; toggle added 2026-12-08).
+ *   GET/POST /api/text_hub/attachments/{chat|essay}, DELETE .../{id}
+ *                                   -- files attached straight to the Chatbot
+ *                                   or the Essay Writer (session-only).
  *   POST /api/text_hub/translate   {text, source_lang, target_lang, register}
  *                                   -> {translated_text, source_lang,
- *                                       target_lang, sources} -- KB-grounded
- *                                   on any glossary/terminology documents
- *                                   (Task 1.4).
+ *                                       target_lang} (no Knowledge Base).
  *   POST /api/text_hub/novel       {premise, genre, target_chapters,
  *                                    words_per_chapter, style_notes} -> a JOB.
  *                                   A novel is drafted chapter by chapter with
@@ -25,7 +27,7 @@
  *                                   assembled draft (checkpointed: a poll
  *                                   mid-run can read/download the draft-so-far).
  *   POST /api/text_hub/essay       {topic, essay_type, target_words, tone,
- *                                    extra_instructions} -> a JOB (outline ->
+ *                                    extra_instructions, use_kb} -> a JOB (outline ->
  *                                   per-section generation -> assembly, Task
  *                                   1.5); polled via getJob().
  *
@@ -87,10 +89,7 @@
     // (streamed via OfflineAI.streamChat against "/api/text_hub/chat")
     /**
      * POST /api/text_hub/translate -> {translated_text, source_lang,
-     * target_lang, sources}. `sources` (Task 1.4) lists any Knowledge-Base
-     * glossary/terminology documents that steered this translation --
-     * empty when the KB had nothing relevant, same automatic-fallback
-     * contract as the chatbot's grounding.
+     * target_lang}. Translation does not use the Knowledge Base.
      */
     translate(payload) {
       return postJSON("/api/text_hub/translate", payload);
@@ -125,7 +124,144 @@
     reviseEssay(jobId, payload) {
       return postJSON(`/api/text_hub/essay/${encodeURIComponent(jobId)}/revise`, payload);
     },
+    /**
+     * Files attached straight to the Chatbot ("chat") or the Essay Writer
+     * ("essay"). Each call returns {scope, attachments: [{id, name, kind,
+     * size_bytes, chars, approx_tokens, truncated, pages, preview}], ...}.
+     */
+    listAttachments(scope) {
+      return requestJSON(`/api/text_hub/attachments/${encodeURIComponent(scope)}`);
+    },
+    addAttachments(scope, files) {
+      const form = new FormData();
+      Array.from(files).forEach((file) => form.append("files", file, file.name));
+      return requestJSON(`/api/text_hub/attachments/${encodeURIComponent(scope)}`, {
+        method: "POST",
+        body: form,
+      });
+    },
+    removeAttachment(scope, attachmentId) {
+      return requestJSON(
+        `/api/text_hub/attachments/${encodeURIComponent(scope)}/${encodeURIComponent(attachmentId)}`,
+        { method: "DELETE" }
+      );
+    },
   };
+
+  // -------------------------------------------------------------------------
+  // Attached files (Chatbot + Essay Writer, 2026-12-08). One small widget per
+  // feature: an "Attach files" picker and a chip per attached file with a
+  // remove button. The server parses each file once and keeps it for the
+  // session; listing loads no model.
+  // -------------------------------------------------------------------------
+
+  function formatBytes(bytes) {
+    if (bytes >= 1024 * 1024) {
+      return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+    }
+    if (bytes >= 1024) {
+      return Math.round(bytes / 1024) + " KB";
+    }
+    return bytes + " B";
+  }
+
+  function wireAttachments(scope, ids) {
+    const input = document.getElementById(ids.input);
+    const list = document.getElementById(ids.list);
+    const error = document.getElementById(ids.error);
+    if (!input || !list) {
+      return null;
+    }
+    const button = input.closest("label");
+    let current = [];
+
+    function showError(message) {
+      if (!error) {
+        return;
+      }
+      error.textContent = message || "";
+      error.hidden = !message;
+    }
+
+    function render(attachments) {
+      current = attachments || [];
+      list.innerHTML = "";
+      current.forEach((item) => {
+        const chip = document.createElement("span");
+        chip.className = "attached-file";
+        chip.title = item.preview || item.name;
+        const name = document.createElement("span");
+        name.className = "attached-file-name";
+        name.textContent = (item.kind === "image" ? "🖼 " : "") + item.name;
+        const meta = document.createElement("span");
+        meta.className = "attached-file-meta";
+        let metaText = formatBytes(item.size_bytes || 0);
+        if (item.kind === "document") {
+          metaText = "~" + (item.approx_tokens || 0).toLocaleString() + " tokens";
+          if (item.pages) {
+            metaText += ", " + item.pages + " pp";
+          }
+          if (item.truncated) {
+            metaText += ", cut";
+          }
+        }
+        meta.textContent = metaText;
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "attached-file-remove";
+        remove.textContent = "×";
+        remove.title = "Remove " + item.name;
+        remove.setAttribute("aria-label", "Remove " + item.name);
+        remove.addEventListener("click", async () => {
+          remove.disabled = true;
+          try {
+            const body = await textHubApi.removeAttachment(scope, item.id);
+            showError("");
+            render(body.attachments);
+          } catch (err) {
+            remove.disabled = false;
+            showError(err.message);
+          }
+        });
+        chip.append(name, meta, remove);
+        list.appendChild(chip);
+      });
+    }
+
+    input.addEventListener("change", async () => {
+      const files = Array.from(input.files || []);
+      input.value = "";
+      if (!files.length) {
+        return;
+      }
+      if (button) {
+        button.classList.add("is-busy");
+      }
+      showError("");
+      try {
+        const body = await textHubApi.addAttachments(scope, files);
+        render(body.attachments);
+      } catch (err) {
+        showError(err.message);
+        // Some files of the batch may have been attached before the failure.
+        textHubApi.listAttachments(scope).then((body) => render(body.attachments)).catch(() => {});
+      } finally {
+        if (button) {
+          button.classList.remove("is-busy");
+        }
+      }
+    });
+
+    // Pure data (no model loads): reflect what the session already holds.
+    textHubApi
+      .listAttachments(scope)
+      .then((body) => render(body.attachments))
+      .catch((err) => console.error(`text_hub: could not list ${scope} attachments`, err));
+
+    return {
+      count: () => current.length,
+    };
+  }
 
   // -------------------------------------------------------------------------
   // Card / view switching -- pure client-side, no fetch.
@@ -182,14 +318,13 @@
     return line;
   }
 
-  // "grounded on: X" chips (Task 1.3 chat / Task 1.4 translate): the
-  // Knowledge-Base sources an answer/translation was grounded on. Purely
-  // informational (there is NO grounding toggle anywhere -- grounding is
-  // automatic); an empty/absent sources list renders nothing (the
-  // model-only path is visually identical to before grounding existed).
-  // Deduped by source name so one document that contributed several chunks
-  // shows once. Returns the built row, or null when there is nothing to show.
-  function buildGroundingChipsRow(sources) {
+  // "grounded on: X" chips (Task 1.3): the Knowledge-Base sources an answer
+  // was grounded on (only with "Use Knowledge Base" on), and -- with the
+  // label "read:" -- the attached files it drew on. An empty/absent list
+  // renders nothing. Deduped by name so one document that contributed several
+  // chunks shows once. Returns the built row, or null when there is nothing
+  // to show.
+  function buildGroundingChipsRow(sources, labelText) {
     if (!sources || !sources.length) {
       return null;
     }
@@ -197,7 +332,7 @@
     wrap.className = "grounded-chips";
     const label = document.createElement("span");
     label.className = "grounded-chips-label";
-    label.textContent = "grounded on:";
+    label.textContent = labelText || "grounded on:";
     wrap.appendChild(label);
     const seen = new Set();
     let any = false;
@@ -227,8 +362,8 @@
 
   // Chat: insert a NEW chip row just above `beforeEl` -- the chat log only
   // grows, so each streamed reply gets its own row inserted in place.
-  function renderGroundingChips(beforeEl, sources) {
-    const row = buildGroundingChipsRow(sources);
+  function renderGroundingChips(beforeEl, sources, labelText) {
+    const row = buildGroundingChipsRow(sources, labelText);
     if (!beforeEl || !row) {
       return;
     }
@@ -236,21 +371,21 @@
     beforeEl.parentNode.scrollTop = beforeEl.parentNode.scrollHeight;
   }
 
-  // Service views (Translation): `container` is a single REUSED slot in the
-  // result panel -- clear and repopulate it on every submission instead of
-  // accumulating a new row per request.
-  function renderGroundingChipsInto(container, sources) {
+  // Service views (Essay): `container` is a single REUSED slot in the result
+  // panel -- clear and repopulate it on every submission instead of
+  // accumulating a new row per request. `fileNames` are the attached files
+  // the result drew on (a second "read:" row).
+  function renderGroundingChipsInto(container, sources, fileNames) {
     if (!container) {
       return;
     }
     container.innerHTML = "";
-    const row = buildGroundingChipsRow(sources);
-    if (row) {
-      container.appendChild(row);
-      container.hidden = false;
-    } else {
-      container.hidden = true;
-    }
+    const rows = [
+      buildGroundingChipsRow(sources),
+      buildGroundingChipsRow((fileNames || []).map((name) => ({ name: name })), "read:"),
+    ].filter(Boolean);
+    rows.forEach((row) => container.appendChild(row));
+    container.hidden = rows.length === 0;
   }
 
   function wireChat() {
@@ -261,9 +396,15 @@
     const chips = document.getElementById("persona-chips");
     const attachStrip = document.getElementById("chat-attachments");
     const fileInput = document.getElementById("chat-image-input");
+    const useKb = document.getElementById("chat-use-kb");
     if (!log || !form || !input || !send) {
       return;
     }
+    wireAttachments("chat", {
+      input: "chat-file-input",
+      list: "chat-files",
+      error: "chat-files-error",
+    });
 
     // The one selected persona id (null == general) and the images queued
     // for the NEXT message (base64 data: URLs from FileReader).
@@ -474,12 +615,17 @@
             message: message,
             persona: selectedPersona,
             images: images.length ? images : undefined,
+            use_kb: Boolean(useKb && useKb.checked),
           },
           signal: controller.signal,
           onSources: (sources) => {
             // KB grounding sources arrive before the first token -> render the
             // "grounded on: X" chips just above this reply bubble.
             renderGroundingChips(reply, sources);
+          },
+          onAttachments: (names) => {
+            // The attached files this reply read -> a "read:" chip row.
+            renderGroundingChips(reply, names.map((name) => ({ name: name })), "read:");
           },
           onToken: (token, full) => {
             reply.textContent = full;
@@ -555,7 +701,6 @@
       return;
     }
     const submit = document.getElementById("translate-submit");
-    const chipsSlot = document.getElementById("translate-grounded-chips");
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const text = document.getElementById("translate-text").value.trim();
@@ -571,14 +716,9 @@
           register: textOrNull(document.getElementById("translate-register").value),
         });
         showResult("translate", result.translated_text);
-        // "grounded on: X" chips -- a glossary/terminology document in the
-        // Knowledge Base steered this translation (Task 1.4); absent/empty
-        // when nothing was relevant (automatic fallback, no toggle).
-        renderGroundingChipsInto(chipsSlot, result.sources);
       } catch (err) {
         console.error("text_hub: translate failed", err);
         showError("translate", err.message);
-        renderGroundingChipsInto(chipsSlot, null);
       } finally {
         submit.disabled = false;
       }
@@ -609,7 +749,6 @@
     const titleEl = document.getElementById("novel-title");
     const bodyEl = document.getElementById("novel-output");
     const wordcountEl = document.getElementById("novel-wordcount");
-    const chipsSlot = document.getElementById("novel-grounded-chips");
     const bibleEl = document.getElementById("novel-bible");
     const bibleSummaryEl = document.getElementById("novel-bible-summary");
     const bibleBodyEl = document.getElementById("novel-bible-body");
@@ -733,7 +872,6 @@
       const words = result.word_count != null ? `${result.word_count} words` : "";
       const chapters = result.chapter_count != null ? `${result.chapter_count} ch.` : "";
       wordcountEl.textContent = [chapters, words].filter(Boolean).join(" · ");
-      renderGroundingChipsInto(chipsSlot, result.sources);
       renderBible(result.story_bible);
       renderChapters(result);
       resultBox.hidden = false;
@@ -910,6 +1048,12 @@
     const bodyEl = document.getElementById("essay-output");
     const wordcountEl = document.getElementById("essay-wordcount");
     const chipsSlot = document.getElementById("essay-grounded-chips");
+    const useKb = document.getElementById("essay-use-kb");
+    wireAttachments("essay", {
+      input: "essay-file-input",
+      list: "essay-files",
+      error: "essay-files-error",
+    });
     const reviseSelect = document.getElementById("essay-revise-section");
     const reviseInstruction = document.getElementById("essay-revise-instruction");
     const reviseBtn = document.getElementById("essay-revise-btn");
@@ -997,7 +1141,7 @@
       titleEl.textContent = result.title || "Essay";
       const words = result.word_count != null ? `${result.word_count} words` : "";
       wordcountEl.textContent = words;
-      renderGroundingChipsInto(chipsSlot, result.sources);
+      renderGroundingChipsInto(chipsSlot, result.sources, result.attachments_used);
       renderEssayBody(result);
       populateReviseSections(result);
       progress.hidden = true;
@@ -1066,6 +1210,7 @@
           target_words: numberOrNull(document.getElementById("essay-words").value),
           tone: textOrNull(document.getElementById("essay-tone").value),
           extra_instructions: textOrNull(document.getElementById("essay-instructions").value),
+          use_kb: Boolean(useKb && useKb.checked),
         });
         currentJobId = job.id;
         if (job.status === "running" || job.status === "pending") {
@@ -1144,6 +1289,7 @@
         const job = await textHubApi.reviseEssay(currentJobId, {
           section_index: sectionIndex,
           instruction: instruction,
+          use_kb: Boolean(useKb && useKb.checked),
         });
         if (job.result) {
           renderResult(job.result);

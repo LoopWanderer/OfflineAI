@@ -1,11 +1,11 @@
 """jobs.py -- Storyforge Studio's async job (Task 6.4).
 
 Story authoring (a VLM call), illustration (a per-page Flux batch with base
-swaps), narration (an XTTS batch), PDF layout (reportlab), and the optional
-Wan2.2 clip each run in a background worker thread so the frontend's progress bar
-has something real to poll -- the same pattern as `ppt_maker/jobs.py`, carrying a
-flexible `result` payload (the authored story, the page illustrations, the
-narration clips, the PDF/clip download URLs).
+swaps), narration (an XTTS batch), and PDF layout (reportlab) each run in a
+background worker thread so the frontend's progress bar has something real to
+poll, carrying a flexible `result` payload (the authored story, the page
+illustrations, the narration clips, the PDF download URL). The short-clip
+output was removed on 2026-12-08.
 
 The job object is the source of truth, mutated in place under its own lock; the
 service stores it in the ephemeral `SessionStore` so it is wiped when the user
@@ -33,12 +33,11 @@ TERMINAL_STATUSES = frozenset({STATUS_COMPLETE, STATUS_ERROR})
 
 @dataclass
 class StoryforgeJob:
-    """One submission's live state (author / illustrate / narrate / pdf /
-    video). All mutating access holds `_lock`; `to_public()` is a coherent
-    snapshot."""
+    """One submission's live state (author / illustrate / narrate / pdf). All
+    mutating access holds `_lock`; `to_public()` is a coherent snapshot."""
 
     id: str
-    kind: str  # "author" | "illustrate" | "narrate" | "pdf" | "video"
+    kind: str  # "author" | "illustrate" | "narrate" | "pdf"
     status: str = STATUS_PENDING
     progress: float = 0.0
     phase: str = ""

@@ -26,8 +26,10 @@ The headline is the two paths, on the SAME question:
      (the relevance threshold rejects weak matches -- no false grounding).
   5. IMAGE      -- an image in the KB is attached to the prompt as the ACTUAL
      pixels (via resolve_media), and its chip is flagged with an image marker.
-  6. NO TOGGLE  -- grounding happened with zero user action; there is no
-     grounding switch anywhere in the UI.
+  6. SWITCH     -- grounding needs the "Use Knowledge Base" switch (Chatbot
+     and Essay Writer only; off by default since 2026-12-08): the same
+     question with the switch off stays model-only. Steps 1-5 send
+     use_kb=true.
 
 Everything runs FOR REAL in the sandbox (FAISS retrieval, resolve_media, the
 SSE plumbing); only the retrieval *quality* (real bge-m3) and the grounded
@@ -146,8 +148,8 @@ def main() -> int:
     session.get_store().wipe_all()
 
     rule("OFFLINE AI -- Text Hub KB grounding with automatic fallback (Task 1.3, mock)")
-    print("  every user message is grounded on the shared KB before generation;")
-    print("  empty/irrelevant KB -> model-only, zero user-visible difference; no toggle")
+    print("  with 'Use Knowledge Base' on, each message is grounded on the shared KB;")
+    print("  empty/irrelevant KB -> model-only, zero user-visible difference")
     print(f"  relevance floor = {config.TEXT_HUB_KB_MIN_SCORE}, context budget = "
           f"{config.TEXT_HUB_KB_GROUNDING_BUDGET_TOKENS} tokens")
 
@@ -160,7 +162,7 @@ def main() -> int:
         rule("1. Empty KB  ->  the answer is MODEL-ONLY (automatic fallback)")
         print(f"  user  > {question}")
         mock.calls.clear()
-        body = client.post("/api/text_hub/chat", json={"message": question}).text
+        body = client.post("/api/text_hub/chat", json={"use_kb": True, "message": question}).text
         print(f"  bot   > {sse_reply(body)[:110]}...")
         show_chips(body)
         grounded_in_prompt = config.KB_GROUNDING_PROMPT_MARKER in context_text(
@@ -184,7 +186,7 @@ def main() -> int:
         new_chat(client)
         print(f"  user  > {question}")
         mock.calls.clear()
-        body = client.post("/api/text_hub/chat", json={"message": question}).text
+        body = client.post("/api/text_hub/chat", json={"use_kb": True, "message": question}).text
         print(f"  bot   > {sse_reply(body)[:130]}...")
         show_chips(body)
         prompt = context_text(mock.calls[-1]["messages"])
@@ -203,7 +205,7 @@ def main() -> int:
         unrelated = "Give me a recipe for a chocolate cake."
         print(f"  user  > {unrelated}")
         mock.calls.clear()
-        body = client.post("/api/text_hub/chat", json={"message": unrelated}).text
+        body = client.post("/api/text_hub/chat", json={"use_kb": True, "message": unrelated}).text
         print(f"  bot   > {sse_reply(body)[:110]}...")
         show_chips(body)
         assert sources_of(body) is None
@@ -220,7 +222,7 @@ def main() -> int:
                    "notable objects colours text and setting")
         print(f"  user  > {image_q}")
         mock.calls.clear()
-        body = client.post("/api/text_hub/chat", json={"message": image_q}).text
+        body = client.post("/api/text_hub/chat", json={"use_kb": True, "message": image_q}).text
         print(f"  bot   > {sse_reply(body)[:130]}...")
         show_chips(body)
         n_images = image_parts(mock.calls[-1]["messages"])
@@ -230,16 +232,20 @@ def main() -> int:
         print("  IMAGE GROUNDING: the original picture -- not just its caption -- "
               "was handed to the vision model. [OK]")
 
-        # -- 6. no toggle anywhere -----------------------------------------
-        rule("6. No grounding toggle anywhere -- grounding is automatic")
+        # -- 6. the switch: off by default, Chat + Essay only -----------------
+        rule("6. 'Use Knowledge Base' switch -- off by default (since 2026-12-08)")
+        off_body = client.post(
+            "/api/text_hub/chat", json={"message": image_q}
+        ).text
+        print(f"  same question with the switch OFF -> sources: {sources_of(off_body)}")
+        assert sources_of(off_body) is None
         html = client.get("/pages/text_hub.html").text
-        has_toggle = 'type="checkbox"' in html or 'type="radio"' in html
         js = client.get("/js/text_hub.js").text
-        print(f"  grounding toggle/checkbox on the Text Hub page?  {has_toggle}")
+        has_switches = 'id="chat-use-kb"' in html and 'id="essay-use-kb"' in html
+        print(f"  switch on the Chatbot and the Essay Writer?  {has_switches}")
         print(f"  chip renderer wired in text_hub.js?  {'renderGroundingChips' in js}")
-        assert not has_toggle and "renderGroundingChips" in js
-        print("  NO TOGGLE: every answer above grounded (or fell back) with ZERO "
-              "user action. [OK]")
+        assert has_switches and "renderGroundingChips" in js and "use_kb" in js
+        print("  SWITCH: grounding happens only when the user turns it on. [OK]")
 
         client.post("/api/kb/clear")
 

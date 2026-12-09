@@ -7,8 +7,9 @@ the other Atelier sub-modules. Wedding is thin ORCHESTRATION: every model-heavy
 call runs through an ALREADY-BUILT product service / shared engine API, under
 Wedding's OWN product-scope (`config.WEDDING_PRODUCT_ID`), one engine at a time.
 
-The module-view flow is five lifecycle tabs (§7.2 "Plan / Invite / Photos /
-Music / Keepsakes"):
+The module-view flow is four lifecycle tabs (Plan / Invite / Photos / Music).
+The fifth, Keepsakes (an XTTS + MuseTalk talking photo), was removed on
+2026-12-08 (owner decision):
 
     GET    /config                 catalogs + capability + honest notes (form data)
     GET    /job/{id}               shared poll for every background job
@@ -34,10 +35,6 @@ Music / Keepsakes"):
     -- Music --
     POST   /music                  ACE-Step song from a preset/prompt -> job
 
-    -- Keepsakes --
-    GET    /keepsake/capability    MuseTalk capability gate
-    POST   /keepsake               XTTS voice line -> MuseTalk lip-sync -> job
-
 All plans / guests / jobs live in the ephemeral `SessionStore` under the Wedding
 product-scope and are wiped on leaving the sub-module (the picker's switch hook,
 Task 6.1). Every download travels as an in-memory base64 `data:` URL -- no
@@ -59,11 +56,9 @@ from pydantic import BaseModel
 from backend import config, idle_policy, model_manager, session, vlm
 from backend.products.atelier.wedding import invitations as inv
 from backend.products.atelier.wedding import jobs
-from backend.products.atelier.wedding import photo_tools, planner, talking_photo
+from backend.products.atelier.wedding import photo_tools, planner
 from backend.products.atelier.wedding import presets as pr
-from backend.products.audio_studio import audio_io
 from backend.products.audio_studio import music as music_engine
-from backend.products.audio_studio import tts as tts_engine
 
 log = logging.getLogger("offline_ai.atelier.wedding")
 
@@ -180,12 +175,6 @@ def get_config() -> Dict[str, Any]:
             "max_s": config.WEDDING_MUSIC_MAX_DURATION_S,
             "default_s": config.WEDDING_MUSIC_DEFAULT_DURATION_S,
         },
-        "talking_photo": talking_photo.talking_photo_capability(),
-        "talking_photo_languages": [
-            {"code": code, "name": name}
-            for code, name in config.WEDDING_TALKING_PHOTO_LANGUAGES.items()
-        ],
-        "talking_photo_note": config.WEDDING_TALKING_PHOTO_NOTE,
         "photo_note": config.WEDDING_PHOTO_NOTE,
         "mp3_note": config.WEDDING_MP3_UNAVAILABLE_NOTE,
     }
@@ -704,132 +693,5 @@ def make_music(payload: MusicRequest) -> JobResponse:
         "music",
         {"preset": spec["preset_id"], "duration_s": spec["duration_s"]},
         lambda j: _run_music_job(j, spec, payload.seed),
-    )
-    return _to_response(job)
-
-
-# ===========================================================================
-# Keepsakes -- MuseTalk talking photo (capability-gated, XTTS -> MuseTalk)
-# ===========================================================================
-
-
-@router.get("/keepsake/capability")
-def keepsake_capability() -> Dict[str, Any]:
-    return talking_photo.talking_photo_capability()
-
-
-class KeepsakeRequest(BaseModel):
-    portrait: str                      # base64 data URL of the portrait photo
-    text: str = ""                     # a line for XTTS to speak (if no recording)
-    language: str = config.WEDDING_TALKING_PHOTO_DEFAULT_LANGUAGE
-    voice_audio: Optional[str] = None  # base64 data URL of a recorded voice line
-
-
-def _prepare_voice(req: KeepsakeRequest, job: jobs.WeddingJob, save_dir: Path, manager) -> tuple:
-    """Return `(audio_path, voice_source)`: the couple's recording if supplied,
-    else an XTTS-spoken line. XTTS is released before MuseTalk loads (the caller
-    acquires MuseTalk next), so the two never co-reside."""
-    store = session.get_store()
-    if req.voice_audio:
-        try:
-            data, mime = audio_io.data_url_to_media_bytes(req.voice_audio)
-        except audio_io.AudioDataError as exc:
-            raise talking_photo.TalkingPhotoError(f"voice recording: {exc}") from exc
-        ext = "wav" if "wav" in mime else ("webm" if "webm" in mime else "bin")
-        path = store.save_upload(PRODUCT_ID, f"keepsake_voice.{ext}", data)
-        return path, "recording"
-    # TTS path: synthesize the line under Wedding's scope (acquires XTTS, swapping
-    # out any sibling), then release it so MuseTalk can load exclusively.
-    text = (req.text or "").strip()
-    if not text:
-        raise talking_photo.TalkingPhotoError(
-            "provide a short line for the portrait to say, or record your own voice"
-        )
-    job.update(phase="Speaking the line (XTTS)…")
-    out_path = save_dir / "keepsake_voice.wav"
-    try:
-        wav_path = tts_engine.synthesize(
-            text, req.language, None, out_path=out_path,
-            product_id=PRODUCT_ID, manager=manager,
-        )
-    except tts_engine.TTSError as exc:
-        raise talking_photo.TalkingPhotoError(f"voice synthesis failed: {exc}") from exc
-    # Release XTTS so MuseTalk loads exclusively (talking_photo.acquire also
-    # swaps, but releasing here keeps the meter honest between the two phases).
-    manager.unload_product(PRODUCT_ID)
-    return Path(wav_path), "tts"
-
-
-def _run_keepsake_job(job: jobs.WeddingJob, req: KeepsakeRequest) -> None:
-    manager = model_manager.get_manager()
-    job.mark_running(phase="Preparing the keepsake…")
-    save_dir = _results_dir(f"keepsake/{job.id}")
-
-    # Save the portrait to a file MuseTalk can read.
-    try:
-        data, mime, _size = photo_tools.decode_image(req.portrait)
-    except photo_tools.PhotoToolError as exc:
-        job.fail(f"portrait: {exc}")
-        return
-    ext = "png" if "png" in mime else ("jpg" if "jpeg" in mime else "png")
-    portrait_path = session.get_store().save_upload(PRODUCT_ID, f"keepsake_portrait.{ext}", data)
-
-    try:
-        audio_path, voice_source = _prepare_voice(req, job, save_dir, manager)
-        _touch_idle()
-        job.update(phase="Animating the portrait (MuseTalk)…")
-        result = talking_photo.create_talking_photo(
-            portrait_path, audio_path, voice_source=voice_source,
-            save_dir=save_dir, manager=manager,
-            on_progress=lambda f, p: (job.update(progress=f, phase=p), _touch_idle()),
-        )
-    except talking_photo.TalkingPhotoUnavailableError as exc:
-        job.fail(str(exc))
-        return
-    except talking_photo.TalkingPhotoError as exc:
-        log.warning("wedding keepsake job %s failed: %s", job.id, exc)
-        job.fail(str(exc))
-        return
-
-    job.update_meta(
-        backend=result.backend, voice_source=result.voice_source,
-        seconds=round(result.seconds, 2), est_vram_gb=manager.estimated_vram_gb(),
-    )
-    job.complete(
-        {
-            "keepsake": _download_payload(result.clip_bytes, result.filename, result.mime),
-            "mime": result.mime, "seconds": round(result.seconds, 2), "fps": result.fps,
-            "frames": result.frames, "backend": result.backend,
-            "voice_source": result.voice_source,
-            "note": config.WEDDING_TALKING_PHOTO_MOCK_NOTE if result.backend == "mock" else "",
-        },
-        phase=f"Keepsake ready (~{result.seconds:.0f}s)",
-    )
-    log.info(
-        "wedding keepsake job %s: complete (%s, voice=%s, %.1fs, est VRAM %.2fGB)",
-        job.id, result.backend, result.voice_source, result.seconds, manager.estimated_vram_gb(),
-    )
-
-
-@router.post("/keepsake", response_model=JobResponse)
-def make_keepsake(payload: KeepsakeRequest) -> JobResponse:
-    cap = talking_photo.talking_photo_capability()
-    if not cap.get("available"):
-        raise HTTPException(status_code=409, detail=str(cap.get("reason", config.WEDDING_TALKING_PHOTO_NOTE)))
-    if not (payload.portrait or "").strip():
-        raise HTTPException(status_code=422, detail="a portrait photo is required")
-    language = (payload.language or "").strip().lower() or config.WEDDING_TALKING_PHOTO_DEFAULT_LANGUAGE
-    if not payload.voice_audio and language not in config.WEDDING_TALKING_PHOTO_LANGUAGES:
-        raise HTTPException(
-            status_code=422,
-            detail=f"unsupported language '{payload.language}' -- must be one of "
-            f"{sorted(config.WEDDING_TALKING_PHOTO_LANGUAGES)}",
-        )
-    payload.language = language
-    _register_idle()
-    job = _start_job(
-        "keepsake",
-        {"voice": "recording" if payload.voice_audio else "tts", "language": language},
-        lambda j: _run_keepsake_job(j, payload),
     )
     return _to_response(job)

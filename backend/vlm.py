@@ -826,6 +826,17 @@ class MockVLMClient:
 
         persona = f" (persona: {system_text[:48]})" if system_text else ""
 
+        # Text Hub attachments: files the user attached are folded in AHEAD of
+        # everything else, framed by config's header/end lines. The mock tags
+        # the reply and reads past the frame, so an attachment-aware reply is
+        # assertable in the sandbox. Without the frame nothing changes.
+        attached_tag = ""
+        if user_text.startswith(config.TEXT_HUB_ATTACH_BLOCK_HEADER):
+            end = user_text.find(config.TEXT_HUB_ATTACH_BLOCK_END)
+            if end != -1:
+                user_text = user_text[end + len(config.TEXT_HUB_ATTACH_BLOCK_END):].strip()
+            attached_tag = " [read the attached files]"
+
         # KB grounding awareness (Task 1.3): when the prompt carries the
         # grounding marker kb_client.py injects, the mock ECHOES THE QUESTION
         # (which sits after the question label, past the retrieved context) and
@@ -854,13 +865,13 @@ class MockVLMClient:
                 for i, (w, h, d) in enumerate(images)
             )
             return (
-                f"[mock vlm]{persona}{grounded_tag} I received {len(images)} "
+                f"[mock vlm]{persona}{grounded_tag}{attached_tag} I received {len(images)} "
                 f"image(s) -- {described} -- in reply to: '{echo[:80]}'. "
                 f"{grounded_note}This is a deterministic sandbox caption; run "
                 f"with EXECUTION_MODE='real' on the GPU machine for real vision."
             )
         return (
-            f"[mock vlm]{persona}{grounded_tag} You asked about: '{echo[:80]}'. "
+            f"[mock vlm]{persona}{grounded_tag}{attached_tag} You asked about: '{echo[:80]}'. "
             f"{grounded_note}This is a canned sandbox answer; run with "
             f"EXECUTION_MODE='real' on the GPU machine for a real completion."
         )

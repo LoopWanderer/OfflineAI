@@ -289,3 +289,205 @@ Owner decision: Pearson with a minimum overlap and a smallest-shift preference. 
   late starts) at pose noise 0, 0.03 and 0.08: every lag within 0.05 s. The demo's flagged limbs are
   unchanged. Tests: 9 new cases in `tests/test_dance_coach.py`; the Dance Coach, Atelier and Acting
   Coach test files pass (89). The full suite wasn't rerun.
+
+## 2026-12-08 — Scope update, part 1: features removed (branch `scope-update-2026-12`)
+
+Owner decision: the project is a personal side project used only by the owner, and these features
+are no longer wanted. No real-hardware work in this entry; everything was checked in mock mode.
+
+- **Removed:** Image Studio's rPPG heart-rate mode; Video Studio's user-facing Generate mode
+  (`POST /api/video_studio/generate` now 404s); Atelier's PPT Maker, Dance Coach and Acting Coach;
+  Wedding's Keepsakes tab (XTTS + MuseTalk talking photo); Storyforge's short-clip output
+  (`POST /video`).
+- **Kept on purpose:** Video Studio's Wan render core (`service._run_generate_job`, `render.py`,
+  `recipes.py`, `workflows/wan_*.json`). Style runs on it through the V2V recipe, and the staging
+  sweep uses the I2V recipe. Tests that exercised Wan exclusivity, the ETA, caps and the download
+  route through `/generate` now go through `/style`. The `ppt-*` CSS classes stay too: Wedding's
+  forms use them.
+- **Config:** `COMPONENT_MODE` lost `rppg`, `lip_sync`, `dance_pose`, `acting_ser`, `acting_fer`
+  (so `OFFLINE_AI_COMPONENT_MODES=rppg=real` is now rejected as unknown). `MODEL_TABLE` lost
+  `rppg`, `dance_pose`, `acting_emotion`, `lip_sync` and `slides` (23 rows remain).
+- **Requirements:** dropped `python-pptx` (PPT Maker), `soundfile` (Acting Coach), `scipy` and
+  `matplotlib` (rPPG). No remaining code imports them. They are still installed in `env/`, which is
+  harmless.
+- **Verify scripts renumbered:** `verify_phase4.py` 13 → 8 checks, `verify_phase6.py` 11 → 8 (the
+  journey is now Language Teacher → Storyforge → Wedding; Release VRAM warms the GPU with a Wedding
+  plan, whose VLM stays resident), `verify_phase7.py` 13 → 9 (Face Swap → Upscale → Style →
+  exclusivity via Style → sweep). `docs/VERIFY_PHASE4/6/7.md` match.
+- **Ledger and issues:** 26 ledger rows marked `➖ retired` (DV-171…175, 218…222, 232…234,
+  239…248, 251, 252, 258); KI-060/061/062/063/066/094 retired, KI-092 noted.
+- **Tests:** all three verify scripts pass in mock mode; the affected test files pass. Full-suite
+  result: see §5 of `docs/PROJECT_STATUS.md`.
+
+## 2026-12-08 — Scope update, part 2: Text Hub (KB switch, attached files, two personas)
+
+Owner request. Mock mode only (no real-hardware work in this entry).
+
+- **Full suite after part 1 (the removals):** 1,586 passed, 0 failed, in 11 min, on a copy of the
+  venv on local disk (`/tmp/oa-env`).
+- **Knowledge Base behind a switch.** The Chatbot and the Essay Writer ground on the KB only when the
+  request's `use_kb` is on (the page's "Use Knowledge Base" checkbox, unchecked by default;
+  `config.TEXT_HUB_KB_DEFAULT_ON`). Translation and the Novel Writer no longer call `kb_client` at
+  all: translation's per-chunk glossary grounding and the novel's premise/scene grounding were
+  removed, with `TRANSLATE_/NOVEL_KB_GROUNDING_BUDGET_TOKENS` and their responses' `sources`.
+- **Attached files.** New `backend/products/text_hub/attachments.py` and
+  `GET/POST/DELETE /api/text_hub/attachments/{chat|essay}[/{id}]`. Files are parsed once on upload
+  (the KB's PDF/DOCX parsers, plain-text formats decoded), held in the session (wiped on leaving
+  Text Hub), and excerpted into every chat turn (budget 4000 tokens) and every essay call (2000):
+  whole when they fit, else the best-matching passages. The estimate counts each CJK character as a
+  token, so a Chinese or Japanese file cannot overflow the 16k context. The mock VLM recognises the
+  excerpt frame and tags its reply `[read the attached files]`; the chat sends an
+  `{"attachments": [...]}` SSE event and the page shows a "read:" chip row.
+- **Personas:** Artist and Musician (16 in all). The Musician gives song lyrics but must say its
+  recall is unreliable and quote pasted/attached lyrics exactly; the page says the same.
+- **Tests:** new `tests/test_text_hub_attachments.py` (31). Updated `test_personas`, `test_text_hub`,
+  `test_kb_client` (the no-toggle UI test became a switch test), `test_translate`, `test_writers`,
+  `test_longform`. `verify_phase1.py` 13/13 (P1-02 counts 16 personas; P1-08 now also checks that
+  the switch off keeps the answer model-only). `demo_kb_grounding.py`, `demo_translate.py`,
+  `demo_essay.py` updated and passing. `demo_text_hub.py` already failed before this work (KI-095).
+- **Browser check:** headless Chrome over the DevTools protocol against a local server on
+  `127.0.0.1`: 16 persona chips, both switches off, attach → chip → chat "read:" chip → remove, a bad
+  file shows the 422 reason, an essay with an attached file shows "read: notes.txt"; no console
+  errors.
+- **Ledger:** DV-049 and DV-050 (translation glossary) retired; DV-051 keeps only its no-glossary
+  half; DV-276…DV-278 added (real model reads attached files; Artist/Musician in character; lyric
+  honesty).
+
+## 2026-12-08 — Scope update, part 3: Image Studio Enhance
+
+Owner request. Mock mode only.
+
+- **New mode: Enhance** (`POST /api/image_studio/enhance`, the 10th Image Studio mode button). The
+  chain: fix exposure and colour → denoise → sharpen (all CPU, `image_studio/enhance.py`), then the
+  optional AI detail pass (Generate's `generate_i2i.json` on the fp8 base at denoise 0.1–0.45,
+  ≤ 1024 px), optional face restore (Edit's GFPGAN recipe) and the upscale (Edit's Real-ESRGAN recipe)
+  to 1×/2×/4× the original. Each model step loads alone through `_acquire_edit_models`; with the
+  optional steps off at 1× nothing loads. Phone photos are turned upright from EXIF first; the final
+  size is never smaller than the input (inputs above 6000 px are the exception).
+- **Page:** a form (exposure/colour switch, noise reduction, size, sharpen, face restore, AI detail
+  with strength and an optional description), a before/after slider, a line listing what was
+  applied, and "Enhance again" on the result.
+- **Settings:** `IMAGE_STUDIO_ENHANCE_*` in `backend/config.py` §15c-2, and a banner line.
+- **Tests:** new `tests/test_image_enhance.py` (14: the CPU maths for real, option clamping, the size
+  rules, EXIF, the CPU-only job, the default 2× job, the full chain loading one model at a time, bad
+  requests, a readable failure, the page). `test_image_studio.py` lists the new mode.
+- **Ledger:** DV-279 (Enhance on real engines). Tally refreshed in `PROJECT_STATUS.md` §2 (279 rows).
+- **Full suite after part 2 (Text Hub):** 1,623 passed, 0 failed, in 11 min.
+
+## 2026-12-08 — Scope update, part 4: Virtual Staging look-around tour
+
+Owner request ("like Google Maps' Street View: 2D images the user feels as 3D"; the owner chose
+"panorama or one photo" and "link rooms"). Mock mode only.
+
+- **One 360 image per room:** `POST /api/image_studio/staging/lookaround` and
+  `virtual_staging/lookaround.py`. A photo is projected at its lens (request, else EXIF, else 26 mm)
+  and FLUX.1-Fill fp8 paints the rest on a 1536×768 canvas; a phone panorama is mapped as a
+  cylinder (coverage given or guessed from the aspect) and Fill adds ceiling, floor and any missing
+  angle; a 2:1 image is used as it is. A seam pass repaints where the ends meet. Optional staging
+  (photo: before expanding; panorama: the whole 360 after). Real-ESRGAN to 4096×2048, then the real
+  pixels are re-projected and pasted back. Each model loads alone.
+- **Tour and viewer:** new `frontend/js/lookaround_viewer.js` (three.js r128 sphere, drag/zoom/keys,
+  arrows, fade, flat fallback without WebGL). The tour editor under the staging pane: rooms, names,
+  start room and direction, "Add arrow where I'm looking" (+ the way back), download a room's 360,
+  **Export tour** as one offline HTML file (three.js and the viewer inlined). The multiview note
+  now points to the tour.
+- **Tests:** new `tests/test_lookaround.py` (17: kind detection, coverage guess, lens → FOV, EXIF,
+  photo projection unmirrored and in front, panorama wrap, masks/roll/paste-back, plan validation,
+  four job chains with the model order, bad requests, a readable failure, the page).
+- **Browser checks:** headless Chrome over CDP with SwiftShader WebGL against a local server on
+  `127.0.0.1`: two rooms built, arrows placed, drag, walking through an arrow, no console errors;
+  an exported tour opened from `file://` made no network requests, showed the room menu, walked
+  between rooms, and escaped a room named `Bed </script> room`. Two layout bugs found and fixed on
+  the way (the viewer stretched by the grid row; the exported page's container collapsed).
+- **Ledger:** DV-280 (one photo → 360 quality), DV-281 (phone panorama; staging a whole 360), DV-282
+  (viewer and export on real devices). Tally 282 rows.
+- **Full suite on this commit (9f47c60):** 1,654 passed, 0 failed, in 10 min.
+
+## 2026-12-08 — Scope update, part 5: Video Upscale "Enhance too" option
+
+Owner request ("add video enhance option for Video upscale"). Mock mode only.
+
+- **Option:** `POST /api/video_studio/upscale` takes an optional `enhance` (`auto_fix`, `denoise`
+  off/light/strong, `sharpen`, `face_restore`). The pane has an "Enhance too" checkbox that opens
+  the settings. Before each frame is upscaled: one exposure/colour correction measured over up to 12
+  sample frames and applied to all (no flicker), OpenCV multi-frame denoise (3-frame window,
+  mirrored at the ends), sharpen, and optionally GFPGAN per frame (Image Studio's recipe; the key
+  loads beside Real-ESRGAN, still no base model). Everything off = a plain upscale.
+- **Shared code:** Image Studio's `enhance.py` gained `measure_fix` / `apply_fix` (its `auto_fix`
+  now uses them) and `enhance_frames`.
+- **Bug found and fixed (also in Image Studio's Enhance, commit 487d4cd):** the levels step
+  collapsed a channel with a very narrow histogram toward black (a fixed 0.05 floor on the span),
+  so a flat or foggy frame came out darker and greyer, with amplified noise specks. Found by
+  driving the pane in headless Chrome with a solid-colour clip. The stretch now fades out for
+  spans under 0.15. Regression test in `test_image_enhance.py`.
+- **Tests:** `tests/test_video_upscale.py` §8 (12: one correction for the clip, why per-frame
+  fixes would flicker, temporal denoise and its short-clip fallback, option clamping, an enhanced
+  job's steps and brightness, no-enhance unchanged, GFPGAN beside Real-ESRGAN with no base, a bad
+  denoise level, the reused recipe, the page). `verify_phase7.py` P7-03 now also runs an Enhance
+  job: PASS 9/9.
+- **Browser check:** headless Chrome against a local server on `127.0.0.1`: the checkbox opens the
+  settings, the slider label updates, the job completes and the notes list the steps (face restore
+  marked as skipped in the sandbox), no console errors.
+- **Ledger:** DV-283 (real footage: flicker, denoise speed at 1280 px, GFPGAN per frame). Tally
+  283 rows.
+- **Full suite on 74deab6:** 1,666 passed, 1 failed: `test_verify_phase7.py::test_all_jobs_covered`
+  looks for "one 2x upscale job completed" in the P7-03 report, which the new wording had dropped.
+  Fixed in the next commit (the phrase is back, and the test now also checks the Enhance job);
+  `test_verify_phase7.py` 9 passed.
+
+## 2026-12-08 — Scope update, part 6: Atelier Brand Designer and Clothes Designer
+
+Owner request ("add a logo/brand designer for products and clothes designer … upload the full body
+shot and give options for each piece of clothes such as neck, sleeve … then try the new clothes on
+the person"). Mock mode only. No new model: both reuse engines other products already load, one at
+a time, each under its own product scope (`atelier_brand_designer`, `atelier_clothes_designer`).
+
+- **Brand Designer** (`backend/products/atelier/brand_designer/`, `config.py` §15n-2): `POST /concept`
+  (VLM: name ideas, taglines, a 5-colour palette with roles, a font pairing, a voice, logo ideas;
+  schema-checked, retried) → `POST /logos` (Flux via the shared `generate_t2i.json`, 1–4 text-free
+  marks in five styles; monogram asks for one letter) → `POST /kit` (Pillow, no model: transparent
+  mark, horizontal/stacked lockups with the name in a real font, app icon, avatar, palette, business
+  card, brand sheet, optional product mockup, `brand.json`, a zip). Fonts are looked up in
+  `brand_designer/fonts/` then the system folders; none are committed (OFL names listed in its README).
+- **Clothes Designer** (`backend/products/atelier/clothes_designer/`, `config.py` §15n-3):
+  `POST /analyze` (VLM reads the photo for styling only; the prompt forbids comments on weight,
+  looks, age, ethnicity or gender) → `POST /design` (per-piece options for top, bottom, dress and
+  outerwear, plus cut/occasion/style; Flux draws 1–3 variants per piece) → `POST /tryon` (BiRefNet
+  body outline once, then CatVTON on FLUX.1-Fill per piece in the order bottom/dress → top →
+  outerwear, each output the next input, then Real-ESRGAN 2×). The outline mask is the default
+  because Image Studio's automatic masker can't run on real hardware (KI-049); "auto" falls back to
+  the outline with a note. Image Studio's try-on pass is now a public helper,
+  `image_studio.service.run_tryon_pass`.
+- **Shared:** `atelier/design_jobs.py` (the two designers' background jobs in the session store,
+  data-URL decoding with a 30 MB cap, "one engine at a time" within a sub-module, colour names).
+  `config.BRAND_MODULE_ID` / `CLOTHES_MODULE_ID` added. The picker lists five sub-modules.
+- **Frontend:** two cards and views in `atelier.html`, `atelier_brand_designer.js`,
+  `atelier_clothes_designer.js`. Found on the way: the `.hub-primary` button class, already used by the
+  existing Atelier views (15 places in the page, 3 in the Language Teacher and Storyforge scripts),
+  had no CSS, so those buttons rendered as plain browser buttons; it now has the same look as
+  `.hub-submit`.
+- **Tests:** new `tests/test_atelier_brand_designer.py` (30) and `tests/test_atelier_clothes_designer.py`
+  (34); `test_atelier.py` expects the five ids. `verify_phase6.py` gained
+  P6-09 (brand: concept → 4 marks with the VLM swapped for Flux → a 12-file kit with no model) and
+  P6-10 (switch from Brand Designer, log-verified unload + wipe; analysis → top + bottom → try-on in
+  order bottom, top with outline masks, engines removebg → inpaint → upscale; leaving wipes it). They
+  run after P6-07 and before the P6-08 budget check: PASS 10/10, every scenario's peak 14.50 GB.
+- **Browser check:** headless Chrome against a local server on `127.0.0.1`: brand flow concept → 4
+  candidates → kit (11 files without a product photo, zip link), clothes flow photo → suggestions →
+  apply → three pieces × 2 variants → try-on with 6 step images; no console errors before or after
+  the `.hub-primary` fix.
+- **Ledger:** DV-284…DV-286 (brand: real concepts, text-free Flux marks, the kit's fonts and print on
+  Windows), DV-287…DV-289 (clothes: real photo analysis and its neutrality, garment designs that
+  match the options, the real layered try-on with the outline mask). Tally 289 rows.
+- **Full suite before the commit** (a fresh copy on local disk): 1,734 passed, 0 failed, in 12 min.
+  Its one warning from the new code (Pillow's deprecated `getdata` in the mock stylist) was then
+  replaced with a numpy mean; `test_atelier_clothes_designer.py` reran clean (34 passed).
+
+## 2026-12-09 — Scope update merged into `main`
+
+The owner asked to push, open a PR, merge it and remove the branch. `scope-update-2026-12` (7 commits,
+`e367cec`…`69d65a6`, plus this docs commit) was pushed, opened as
+<https://github.com/LoopWanderer/OfflineAI/pull/1>, merged with a merge commit (no squash, so each
+step's commit stays) and the branch deleted on GitHub and locally. `main` had no commits of its own
+since the branch started, so the merge had no conflicts. The full suite (1,734 passed) ran on the
+same tree before the merge. No real-engine check was run; DV-276…DV-289 stay pending.

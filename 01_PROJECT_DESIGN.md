@@ -3,6 +3,8 @@
 > **What this document is.** A complete, plain-language + technical description of the **OFFLINE AI** project: what it is, the hardware it runs on, how to install it on a computer with no internet, how a user moves through it, how the code is organized, and a detailed breakdown of every product. Written so **both a non-technical person and a developer can understand it**, and so the owner can locate and hand over the code for any single product easily.
 >
 > **Companion document.** `02_DEVELOPMENT_PLAN.md` describes *how and in what order to build* this project.
+>
+> **Scope change, 2026-12-08 (owner decision).** Removed: the rPPG heart-rate mode (Image Studio); Video Studio's user-facing Generate mode (text/image/video-to-video; the Wan engine stays for Style and the staging sweep); Atelier's PPT Maker, Dance Coach and Acting Coach; Wedding's talking-photo Keepsakes; Storyforge's short-clip output. Changed: in Text Hub only the Chatbot and the Essay Writer use the Knowledge Base, and only when the user switches it on; both take attached files; two personas (Artist, Musician) were added. Added: Image Studio's **Enhance** mode and Virtual Staging's **look-around tour** (§4.2), Video Studio's **Enhance** option on Upscale (§6), and Atelier's **Brand Designer** and **Clothes Designer** (§7.2). The sections below describe the product as it is now. The original task plans in `dev_phases/` are kept as history.
 
 ---
 
@@ -21,11 +23,11 @@ Four rules shape every decision:
 4. **Nothing is remembered across server restarts.** Live chat/session text and temporary uploads are wiped when the user leaves a product. The shared **Knowledge Base** lives on disk only **while the server is running** so all text tasks can ground on it during a session — but it is **wiped both when the server stops and when it starts** (start-time wipe is a safety net after a crash). Nothing survives a restart.
 
 ### The six dashboard tiles at a glance
-- **Text Hub** — all text work: chatbot-style features (general chat + expert personas) and service-style features (translation, novel writer, essay writer). Uses the shared Knowledge Base for grounding.
-- **Image Studio** — all image work: generation, editing (inpaint/outpaint, background, upscale, face restore, sketch), virtual try-on, the Custom Subject (person/object) LoRA trainer, face swap — **plus Virtual Staging, Image-to-3D, and rPPG** as modes.
+- **Text Hub** — all text work: chatbot-style features (general chat + expert personas) and service-style features (translation, novel writer, essay writer). The Chatbot and the Essay Writer can ground on the shared Knowledge Base when the user switches it on.
+- **Image Studio** — all image work: generation, editing (inpaint/outpaint, background, upscale, face restore, sketch), virtual try-on, the Custom Subject (person/object) LoRA trainer, face swap, one-click photo **Enhance** — **plus Virtual Staging and Image-to-3D** as modes.
 - **Audio Studio** — TTS + voice cloning, transcription, voice/singing conversion, music.
-- **Video Studio** — short text/image-to-video, video face swap, upscale, style.
-- **Atelier** — the creative/coaching suite: **Language Teacher, Wedding, Dance Coach, Acting Coach, PPT Maker, and Storyforge Studio**, each a separate module inside Atelier that loads only its own models.
+- **Video Studio** — video face swap, upscale, style.
+- **Atelier** — the creative suite: **Language Teacher, Wedding, Storyforge Studio, Brand Designer, and Clothes Designer**, each a separate module inside Atelier that loads only its own models.
 - **Knowledge Base** — a built-in background service (not a heavy product): the shared RAG store every text task queries. Shown as the last tile so the user can add/manage documents.
 
 ### When models load and unload
@@ -55,13 +57,8 @@ The whole suite deliberately uses **one model per job, in one fixed format.** Si
 | Transcription (speech-to-text; also used for video/audio RAG) | faster-whisper large-v3 | as published | ~2–3GB |
 | Voice / singing conversion | RVC | as published | ~4GB |
 | Music generation | ACE-Step | as published | <4GB |
-| Short video | Wan2.2 TI2V-5B | **GGUF Q8** | ~12–14GB |
+| Short video (Style, staging sweep) | Wan2.2 TI2V-5B | **GGUF Q8** | ~12–14GB |
 | Image → 3D | TripoSR | as published | ~6GB |
-| Dance pose feedback | MediaPipe | as published | ~0 GPU |
-| Acting emotion feedback | wav2vec2 (voice) + ViT (face) | as published | small |
-| Heart rate (rPPG) | rPPG-Toolbox (POS) | as published | ~0 (CPU) |
-| Lip-sync | MuseTalk | as published | ~6–8GB |
-| Slides | python-pptx (uses the VLM; no extra model) | — | — |
 
 ### Why a vision LLM (VLM) is the single text brain
 A single **vision-language model (Qwen2.5-VL-7B-Instruct in GGUF)** handles **all text tasks AND all image/video understanding** — chat, every persona, translation, writing, **captioning images for LoRA training**, and **answering questions over uploaded documents, images, and videos** (multi-modal RAG). It is a **two-file** model: a text-backbone GGUF (Q4_K_M) plus an **mmproj** vision-encoder file (kept at F16) that gives it sight; both live in the same folder. Using one multimodal brain is what makes the "everything is a RAG chatbot, over any media" design clean. (Trade-off acknowledged: a 7B brain is below a 14B at the deepest pure-text reasoning — most relevant to the 200–300 page book feature — which is the accepted cost of gaining native image/video understanding.)
@@ -243,16 +240,12 @@ offline_ai/
 │     ├─ text_hub/                 # chatbot personas + service-style: translation, novel, essay
 │     ├─ image_studio/             # generate/edit/upscale/face/try-on/custom-subject
 │     │  ├─ virtual_staging/       # staging + place-my-furniture + multi-view (a mode)
-│     │  ├─ image_3d/              # image-to-3D (a mode)
-│     │  └─ rppg/                  # heart-rate-from-camera (a mode)
+│     │  └─ image_3d/              # image-to-3D (a mode)
 │     ├─ audio_studio/             # TTS + cloning / STT / voice conversion / music
-│     ├─ video_studio/             # text/image-to-video, face swap, upscale, style
+│     ├─ video_studio/             # face swap, upscale, style
 │     └─ atelier/                  # umbrella; each sub-module loads only its own models
 │        ├─ language_teacher/      # 7-language course generator + practice
 │        ├─ wedding/               # full-lifecycle wedding helper
-│        ├─ dance_coach/           # dance generation + pose feedback
-│        ├─ acting_coach/          # scene partner + delivery feedback
-│        ├─ ppt_maker/             # presentation generator
 │        └─ storyforge_studio/     # cartoon + cinematic + childbook
 │
 ├─ frontend/                       # STATIC site (HTML/CSS/JS) — no build step
@@ -334,12 +327,6 @@ offline_ai/
 | Music | GitHub `ace-step/ACE-Step-1.5` + `ACE-Step/ACE-Step-v1-3.5B` | Apache; <4GB |
 | Video | `Wan-AI/Wan2.2-TI2V-5B` | GGUF Q8 |
 | Image-to-3D | `stabilityai/TripoSR` | ~6GB |
-| Lip-sync | `TMElyralab/MuseTalk` | |
-| Pose feedback | GitHub `google-ai-edge/mediapipe` | |
-| Acting: speech emotion | `Dpngtm/wav2vec2-emotion-recognition` | |
-| Acting: facial expression | `mo-thecreator/vit-Facial-Expression-Recognition` | |
-| Heart rate (rPPG) | GitHub `ubicomplab/rPPG-Toolbox` | MIT; CPU |
-| Slides | `python-pptx` (pip library; no model) | renders the VLM's JSON to PPTX/PDF |
 | Style LoRAs (Storyforge) | `XLabs-AI/flux-RealismLora`, `XLabs-AI/flux-lora-collection`, + Civitai (filter Flux.1 D): **realistic/photoreal, cinematic/film-look**, Pixar/Disney 3D, anime, vector | Flux LoRAs non-commercial |
 | **Knowledge-Base visual packs** | `google/siglip2-*` (co-resident visual embeddings); `vidore/colqwen2.5-v0.2` (visual-PDF, ~16GB, loaded via VLM-unload swap at ingestion) | both usable on 16GB; improve image / visual-doc retrieval |
 
@@ -361,7 +348,7 @@ offline_ai/
 
 ### Key backend endpoints
 - `GET /api/products`; `POST /api/products/{id}/activate` (opens page; load is deferred to first action).
-- `POST /api/products/{id}/...` — product actions (`/chat` [SSE stream], `/translate`, `/image/generate`, `/staging/multiview`, `/image3d`, `/rppg`, etc.).
+- `POST /api/products/{id}/...` — product actions (`/chat` [SSE stream], `/translate`, `/image/generate`, `/staging/multiview`, `/image3d`, etc.).
 - **Knowledge Base:** `POST /api/kb/add` (ingest a document), `GET /api/kb/list`, `DELETE /api/kb/{doc_id}`, `POST /api/kb/query` (used internally by text tasks).
 - `GET /api/resources`; `POST /api/vram/release`; `POST /api/session/wipe`.
 - `GET /` and static routes — serve the frontend.
@@ -388,31 +375,33 @@ The **VLM** via llama.cpp (`llama-server.exe`), using the GGUF backbone + mmproj
 ## 3. Text Hub (all text work — chatbot-style + service-style)
 
 ### 3.1 Product Objective
-All text features through the **VLM brain**, grounded in the shared **Knowledge Base**. Two interaction styles live here: **chatbot-style** (turn-by-turn conversation) and **service-style** (submit input → get a finished output). Translation and the novel/essay writers are service-style, not chat — which is why this is the "Text Hub," not a chatbot.
+All text features through the **VLM brain**. The Chatbot and the Essay Writer can ground on the shared **Knowledge Base** when the user switches it on. Two interaction styles live here: **chatbot-style** (turn-by-turn conversation) and **service-style** (submit input → get a finished output). Translation and the novel/essay writers are service-style, not chat — which is why this is the "Text Hub," not a chatbot.
 
 ### 3.2 Features
 Text Hub's page shows **four choices: Chatbot, Translation, Novel Writer, Essay Writer.**
 
 **Chatbot** (streamed; load on first message; unload after ~10 min idle):
 - Opens as a **general chatbot** with a **persona selector**. The user can select **one persona at a time**; with **none selected it stays general**; **unselecting a persona returns to general.** **Switching persona clears the session** (each persona has its own system prompt; mixing histories would confuse the model).
-- **Personas:** software engineer, architectural consultant, history, cooking, movie, politics, sports, finance, economy, health, MathGPT, virtual CEO assistant, idea-generator, HR expert.
+- **Personas:** software engineer, architectural consultant, history, cooking, movie, politics, sports, finance, economy, health, MathGPT, virtual CEO assistant, idea-generator, HR expert, **artist** (teaches drawing, painting, colour, composition, art history; critiques a dropped image of the user's work), **musician** (teaches theory, instruments, songwriting, music history; gives song lyrics). A 7B model's recall of song lyrics is unreliable, so the Musician says so every time and quotes lyrics the user pasted or attached exactly; pasting or attaching the lyrics is the reliable path.
+- **Attached files:** the user can attach documents (PDF, DOCX, TXT, Markdown, CSV, HTML, subtitles/lyrics files, ...) straight into the chat. They are read on every message (the passages that best match it when they are long), kept for the session only, and wiped on exit. Images are dropped per message as before.
 - **Session-aware answers** within a session (in-context history + rolling summary; wiped on exit or persona switch).
 
 **Service-style** (submit → result; load on submit; unload on exit/idle):
 - **Translation** across the supported languages.
 - **Novel Writer** and **Essay Writer**, incl. **200–300 page books** (outline → chapters with a story bible + rolling summaries + retrieval over the draft).
+- The **Essay Writer** also takes **attached files** (documents and images) that the outline and every section draw on.
 
-**Knowledge-Base grounding with fallback (applies to all four):** every text task runs **on top of the Knowledge Base** — it retrieves relevant material when the KB has content, and **when the KB is empty it simply answers from the model's own knowledge.** No manual toggle needed; it grounds if there's anything to ground on, otherwise it's a normal model answer.
+**Knowledge-Base grounding with fallback (Chatbot and Essay Writer only, behind a switch):** a **"Use Knowledge Base"** switch, **off by default**, on the Chatbot and the Essay Writer. With it on, the task retrieves relevant material when the KB has content, and **when the KB is empty or has nothing relevant it answers from the model's own knowledge.** **Translation and the Novel Writer never use the Knowledge Base** (owner decision, 2026-12-08). Attached files are separate from the KB and are used whether the switch is on or off.
 
 ### 3.3 Technical Stack
 - **Brain:** Qwen2.5-VL-7B-Instruct (GGUF + mmproj), served by llama.cpp; chatbot replies streamed over SSE.
-- **Grounding:** the shared **Knowledge Base** (see §8) — Text Hub keeps no index of its own; it queries the project-wide KB, which returns nothing when empty (→ model-only answer).
+- **Grounding:** the shared **Knowledge Base** (see §8), Chatbot and Essay Writer only, when switched on — Text Hub keeps no index of its own; it queries the project-wide KB, which returns nothing when empty (→ model-only answer). Attached files are parsed once with the KB's parsers and held in the session; each prompt gets an excerpt that fits a token budget.
 - **Long-book method:** premise → outline → chapter outlines → scene beats → prose, with a **story bible** injected each call, **rolling chapter summaries**, and **retrieval over the draft so far** for consistency.
 
 ### 3.4 UX / User Journey
 Dashboard → **Text Hub** → four cards: **Chatbot / Translation / Novel Writer / Essay Writer** (no model loaded yet).
-- **Chatbot:** opens in general mode with a persona selector. Selecting a persona (one at a time) re-frames the assistant and **clears the chat**; unselecting returns to general (also clearing). Typing the first message lazy-loads the VLM and the reply **streams in live**; answers are grounded in the KB when it has content, otherwise from the model alone.
-- **Translation / Novel / Essay:** fill the form and press **Submit** → loads the model, runs the job, returns the finished text (a book builds chapter by chapter with a progress view), grounded on the KB when relevant.
+- **Chatbot:** opens in general mode with a persona selector. Selecting a persona (one at a time) re-frames the assistant and **clears the chat**; unselecting returns to general (also clearing). Typing the first message lazy-loads the VLM and the reply **streams in live**; with **Use Knowledge Base** on, answers are grounded in the KB when it has something relevant, otherwise from the model alone. **Attach files** adds documents the chat reads on every message; a "read:" chip shows which files a reply used.
+- **Translation / Novel / Essay:** fill the form and press **Submit** → loads the model, runs the job, returns the finished text (a book builds chapter by chapter with a progress view). The Essay Writer can take attached files and, with its switch on, ground on the KB.
 Live text is wiped on exit; anything worth keeping for grounding is added to the Knowledge Base explicitly.
 
 ### 3.5 Product Folder Structure
@@ -423,6 +412,7 @@ backend/products/text_hub/
 ├─ translate.py          # service-style translation
 ├─ writers.py            # novel + essay (bible + rolling summary + draft retrieval)
 ├─ kb_client.py          # queries the shared Knowledge Base (backend/knowledge_base)
+├─ attachments.py        # files attached to the Chatbot / Essay Writer (session-only)
 ├─ longform.py           # bible + rolling summary + draft retrieval (200-300pp books)
 └─ README.md
 frontend/pages/text_hub.html (+ js)
@@ -434,7 +424,7 @@ frontend/pages/text_hub.html (+ js)
 ## 4. Image Studio (all image work)
 
 ### 4.1 Product Objective
-One home for every image task, all on a **single image model: Flux.1-dev (GGUF)**. It also hosts **Virtual Staging, Image-to-3D, and rPPG** as modes, since all three start from an uploaded image.
+One home for every image task, all on a **single image model: Flux.1-dev (GGUF)**. It also hosts **Virtual Staging and Image-to-3D** as modes, since both start from an uploaded image.
 
 ### 4.2 Modes / Features
 - **Generate** (Flux): text-to-image, **image-to-image**, and **reference-guided** generation — one or more reference images via **IP-Adapter** (carry content/style) and **ControlNet** (depth/canny/pose). Flux is not text-only.
@@ -442,9 +432,9 @@ One home for every image task, all on a **single image model: Flux.1-dev (GGUF)*
 - **Try-On** (FLUX.1-Fill + CatVTON-Flux LoRA): clothes designer + virtual try-on.
 - **Custom Subject (Person or Object) trainer** (FluxGym): split train/infer.
 - **Face swap** (ReActor); child-face "guess" (novelty).
-- **Virtual Staging** *(the #1-priority workflow)* — furnish/restyle/exterior + **Place My Furniture** (masked placement) + **multi-view**; export with the AB-723 disclosure label + retained original.
+- **Virtual Staging** *(the #1-priority workflow)* — furnish/restyle/exterior + **Place My Furniture** (masked placement) + **multi-view** + a **look-around tour** (added 2026-12-08: a Street-View-style 360° view per room, from one photo — the AI invents the walls it cannot see — or a phone panorama, with rooms linked by arrows and the tour exportable as one offline HTML file); export with the AB-723 disclosure label + retained original.
 - **Image-to-3D** (TripoSR) — single image → mesh + turntable (single objects).
-- **rPPG** (rPPG-Toolbox, POS) — estimate heart rate from a short face clip; **wellness/novelty, not medical.**
+- **Enhance** (added 2026-12-08) — one-click photo enhancer: exposure/colour fix, denoise and sharpen on the CPU (no model), then an upscale to 1×/2×/4× (Real-ESRGAN), with optional face restore (GFPGAN) and an optional **AI detail** pass (Flux fp8 img2img at a low denoise, 0.1–0.45). Each model step loads on its own; with the optional steps off and 1× it loads nothing.
 
 ### 4.2b Per-task model map (base format + tools)
 The base is always paired with the shared T5 (offloaded to RAM) + CLIP-L + VAE (implicit below). **Rule: base + stacked ControlNet/IP-Adapter → GGUF Q5_K_S; everything else → fp8.**
@@ -465,20 +455,22 @@ The base is always paired with the shared T5 (offloaded to RAM) + CLIP-L + VAE (
 | **Virtual Staging** | Flux.1-dev **GGUF Q5_K_S** | MistoLine (lineart/MLSD) + Union depth + IP-Adapter (sequential) |
 | Place My Furniture (masked) | FLUX.1-Fill-dev **GGUF Q5_K_S** | IP-Adapter + depth ControlNet + Fill inpaint |
 | Multi-view staging | Flux.1-dev **GGUF Q5_K_S** | depth ControlNet (seed/style locked); Wan2.2 sweep |
+| Look-around 360 (per room) | FLUX.1-Fill-dev **fp8** (paint the unseen parts, 1536×768) | optional staging pass (Q5_K_S stack above); Real-ESRGAN to 4096×2048 |
 | Child-face novelty (blend) | Flux.1-dev **GGUF Q5_K_S** | PuLID-Flux (+ EVA-CLIP + InsightFace AntelopeV2) |
+| Enhance — AI detail (optional) | Flux.1-dev **fp8** (img2img, low denoise, ≤1024px) | then GFPGAN / Real-ESRGAN, each loaded alone |
 
-Base-independent (no Flux base loaded): **upscale** Real-ESRGAN, **face restore** GFPGAN, **face swap** ReActor (+ InsightFace), **bg removal** BiRefNet. (Image-to-3D = TripoSR, rPPG = rPPG-Toolbox+MediaPipe — not Flux tasks.)
+Base-independent (no Flux base loaded): **upscale** Real-ESRGAN, **face restore** GFPGAN, **face swap** ReActor (+ InsightFace), **bg removal** BiRefNet. (Image-to-3D = TripoSR — not a Flux task.)
 
 ### 4.3 Technical Stack
-- **Base (one model, two formats): Flux.1-dev.** **fp8 (~11GB)** is the primary base — used for training AND for every task that fits in 16GB (T2I, image-to-image, single-reference, background fill, Storyforge, custom-subject inference). **GGUF Q5_K_S (~8.3GB)** is used only for control-heavy tasks where fp8 + control models bust 16GB (Virtual Staging, sketch-to-image, style-via-ControlNet, multi-view, child-face blend). T5 always offloaded to system RAM. **Flux toolkit:** ControlNet Union Pro 2.0 (FP8) for depth/canny/pose/soft-edge; **MistoLine Flux** for lineart/straight-line (the MLSD-equivalent for architecture); **IP-Adapter** for reference; **FLUX.1-Fill-dev** for inpaint/outpaint/try-on; **CatVTON-Flux LoRA** (on FLUX.1-Fill) for try-on; **PuLID-Flux** for identity/child-face blend; base-independent **BiRefNet** (bg), **Real-ESRGAN** (upscale), **GFPGAN** (face restore), **ReActor** (face swap). **LoRA training:** FluxGym (fp8 base, low-VRAM). **Captioning for training:** the VLM auto-captions (review before train). **3D:** TripoSR. **rPPG:** rPPG-Toolbox (POS, CPU) + MediaPipe face ROI. **Staging multi-view/sweep:** depth-locked re-render + optional Wan2.2 sweep clip.
+- **Base (one model, two formats): Flux.1-dev.** **fp8 (~11GB)** is the primary base — used for training AND for every task that fits in 16GB (T2I, image-to-image, single-reference, background fill, Storyforge, custom-subject inference). **GGUF Q5_K_S (~8.3GB)** is used only for control-heavy tasks where fp8 + control models bust 16GB (Virtual Staging, sketch-to-image, style-via-ControlNet, multi-view, child-face blend). T5 always offloaded to system RAM. **Flux toolkit:** ControlNet Union Pro 2.0 (FP8) for depth/canny/pose/soft-edge; **MistoLine Flux** for lineart/straight-line (the MLSD-equivalent for architecture); **IP-Adapter** for reference; **FLUX.1-Fill-dev** for inpaint/outpaint/try-on; **CatVTON-Flux LoRA** (on FLUX.1-Fill) for try-on; **PuLID-Flux** for identity/child-face blend; base-independent **BiRefNet** (bg), **Real-ESRGAN** (upscale), **GFPGAN** (face restore), **ReActor** (face swap). **LoRA training:** FluxGym (fp8 base, low-VRAM). **Captioning for training:** the VLM auto-captions (review before train). **3D:** TripoSR. **Staging multi-view/sweep:** depth-locked re-render + optional Wan2.2 sweep clip.
 - **VRAM note (why the split):** fp8 base alone ≈13.5–15.5GB (fits); fp8 + ControlNet ≈16–18GB (busts) → so control-heavy tasks use GGUF Q5_K_S, which with ControlNet + IP-Adapter lands ~13–15GB (fits). For 1024px staging stability, run ControlNet and IP-Adapter as **sequential passes**; fallback Q4_K_M. Single-reference and Storyforge-with-IP-Adapter sit at the fp8 edge → drop to Q5_K_S if they OOM at 1024px.
 - The Model Manager loads only the models the **active mode** needs, so Image Studio never exceeds 16GB.
 
 ### 4.4 UX / User Journey
-Dashboard → **Image Studio** → pick a **mode** (Generate / Edit / Try-On / Custom Subject / Face Swap / **Virtual Staging** / **Image-to-3D** / **rPPG**). The page opens with no model loaded; **submitting the mode's input** lazy-loads that mode's models.
-- **Virtual Staging:** upload a room photo → structure (MLSD+depth) extracted → choose Furnish/Restyle/Exterior, or **Place My Furniture** (brush a mask, upload a furniture image), or **Multi-view** (consistent extra angles + optional sweep) → refine → upscale → **export with the "Virtually Staged / digitally altered" disclosure + retained original** (California AB 723 §10140.8, Jan 1 2026 — **verify the citation/jurisdiction; see Appendix C**). *Honest limit:* no free-roam 3D walkthrough from one photo.
+Dashboard → **Image Studio** → pick a **mode** (Generate / Edit / Try-On / Custom Subject / Face Swap / **Virtual Staging** / **Image-to-3D**). The page opens with no model loaded; **submitting the mode's input** lazy-loads that mode's models.
+- **Virtual Staging:** upload a room photo → structure (MLSD+depth) extracted → choose Furnish/Restyle/Exterior, or **Place My Furniture** (brush a mask, upload a furniture image), or **Multi-view** (consistent extra angles + optional sweep) → refine → upscale → **export with the "Virtually Staged / digitally altered" disclosure + retained original** (California AB 723 §10140.8, Jan 1 2026 — **verify the citation/jurisdiction; see Appendix C**). *Honest limit:* no free-roam 3D walkthrough from one photo. The **look-around tour** gives a Street-View-style 360° view per room (turn and zoom in place, arrows to the next room); built from one photo, everything outside the photo is invented.
 - **Custom Subject:** Person/Object toggle → upload images → VLM auto-captions → review → train → **download the LoRA**; or **upload a LoRA** and generate.
-- **Image-to-3D / rPPG:** upload one image/clip → get mesh+turntable / an estimated BPM + waveform (with the "not medical" notice).
+- **Image-to-3D:** upload one image → get a mesh + turntable.
 Live inputs/outputs are wiped on exit.
 
 ### 4.5 Product Folder Structure
@@ -492,7 +484,6 @@ backend/products/image_studio/
 ├─ loras/                # shared LoRA store (referenced, not duplicated)
 ├─ virtual_staging/      # structure.py, place_furniture.py, multiview.py, disclosure.py, workflows/
 ├─ image_3d/             # triposr.py
-├─ rppg/                 # roi.py (MediaPipe), estimate.py (POS)
 └─ README.md
 frontend/pages/image_studio.html (+ js)  # with a mode switcher
 ```
@@ -529,19 +520,19 @@ frontend/pages/audio_studio.html (+ js)
 
 ---
 
-## 6. Video Studio (text/image-to-video, face swap, upscale, style)
+## 6. Video Studio (face swap, upscale, style)
 
 ### 6.1 Product Objective
-Short video generation and editing — heaviest workload, most constrained on 16GB.
+Short video editing — heaviest workload, most constrained on 16GB.
 
 ### 6.2 Features
-T2V / I2V / V2V (short clips); video face swap; video upscaling; video style transfer.
+Video face swap; video upscaling, with an optional **Enhance** pass before it (added 2026-12-08: one exposure/colour correction for the whole clip so it cannot flicker, denoise using neighbouring frames, sharpen, optional GFPGAN face restore per frame); video style transfer (a preset layer over Wan2.2 video-to-video). The text/image/video-to-video Generate mode was removed on 2026-12-08; its Wan recipes stay for Style and Virtual Staging's sweep clip.
 
 ### 6.3 Technical Stack
-Wan2.2 TI2V-5B GGUF Q8; ReActor video face swap; Real-ESRGAN per-frame upscale. **Cut on 16GB:** full HunyuanVideo, Wan2.2 14B, long/high-res video.
+Wan2.2 TI2V-5B GGUF Q8; ReActor video face swap; Real-ESRGAN per-frame upscale (+ OpenCV and GFPGAN for Enhance). **Cut on 16GB:** full HunyuanVideo, Wan2.2 14B, long/high-res video.
 
 ### 6.4 UX / User Journey
-Dashboard → **Video Studio** → choose mode → prompt/upload → **submit** (loads the model) → generate. Expectations set up front: short, lower-resolution clips, several minutes to render on 16GB. Wiped on exit.
+Dashboard → **Video Studio** → choose mode → upload → **submit** (loads the model) → render. Expectations set up front: short, lower-resolution clips, several minutes to render on 16GB. Wiped on exit.
 
 ### 6.5 Product Folder Structure
 ```
@@ -559,31 +550,30 @@ frontend/pages/video_studio.html (+ js)
 ## 7. Atelier (creative & coaching suite)
 
 ### 7.1 Product Objective
-Atelier is an **umbrella** grouping six distinct creative/coaching workflows. It is *not* one always-loaded product: each sub-module loads **only its own models** on submit and unloads on exit/idle, so Atelier never exceeds 16GB. All text inside Atelier uses the VLM brain and can draw on the shared **Knowledge Base**.
+Atelier is an **umbrella** grouping distinct creative workflows. It is *not* one always-loaded product: each sub-module loads **only its own models** on submit and unloads on exit/idle, so Atelier never exceeds 16GB. All text inside Atelier uses the VLM brain and can draw on the shared **Knowledge Base**.
 
 ### 7.2 Sub-modules
 1. **Language Teacher** — self-authoring courses + multi-modal lessons for **English, Spanish, French, German, Russian, Chinese, Japanese**. VLM writes a course (JSON) → lessons render with text, flashcard images (Flux), and **XTTS** audio → speaking practice via **faster-whisper** with word-level feedback. *Honest note:* offline pronunciation scoring is approximate.
-2. **Wedding** — full-lifecycle helper that **orchestrates existing engines** (no new heavy models): planning/checklists (VLM), invitations/photo retouch/restore (Image Studio + Flux toolkit), highlight reels/effects (Video Studio), custom song/background music (ACE-Step), talking-photo animations (MuseTalk).
-3. **Dance Coach** — VLM instruction + practice music (ACE-Step) + optional reference video (MimicMotion); **feedback loop:** record → **MediaPipe** pose → **DTW** comparison to a reference → match score + per-limb feedback. *Honest framing:* objective practice mirror, not expert critique.
-4. **Acting Coach** — VLM scene partner + **XTTS** voice; **feedback loop:** record → speech-emotion (`Dpngtm/wav2vec2-emotion-recognition`) + facial-expression (`mo-thecreator/vit-Facial-Expression-Recognition`) + Whisper pacing vs intended. *Honest framing:* objective signals, not a judgment of "good acting."
-5. **PPT Maker** — VLM → schema-enforced slide JSON → **python-pptx** → editable .pptx/PDF; optional local slide images via the shared image model.
-6. **Storyforge Studio** (cartoon + cinematic + childbook) — VLM story tuned to age/mood → illustrations in a chosen **style** with **consistent characters** via an **uploaded character LoRA** + IP-Adapter + fixed seed → **reportlab** PDF book → **XTTS** narration (Higgs optional) → optional short video (Wan2.2). **Style LoRAs (Civitai):** realistic/photoreal, cinematic/film-look, Pixar/Disney 3D, anime, vector.
+2. **Wedding** — full-lifecycle helper that **orchestrates existing engines** (no new heavy models): planning/checklists (VLM), invitations/photo retouch/restore (Image Studio + Flux toolkit), custom song/background music (ACE-Step).
+3. **Storyforge Studio** (cartoon + cinematic + childbook) — VLM story tuned to age/mood → illustrations in a chosen **style** with **consistent characters** via an **uploaded character LoRA** + IP-Adapter + fixed seed → **reportlab** PDF book → **XTTS** narration (Higgs optional). **Style LoRAs (Civitai):** realistic/photoreal, cinematic/film-look, Pixar/Disney 3D, anime, vector.
+4. **Brand Designer** — a logo and brand kit for a product (no new model). VLM brand concept from a short brief (name ideas, taglines, a 5-colour palette with roles, a font pairing, a voice, logo ideas) → Flux draws **text-free** logo marks (symbol, emblem, mascot, line, or a one-letter monogram) → Pillow builds the kit: transparent mark, horizontal/stacked lockups with the name set in a **real font**, app icon, social avatar, palette sheet, business card, brand sheet, optional product mockup, `brand.json`, and a zip. *Honest notes:* Flux can't spell, so lettering is never drawn by the model; the mockup is a flat overlay; nothing checks trademarks offline.
+5. **Clothes Designer** — designs clothes for the person in an uploaded **full-body photo**, then tries them on (no new model). Optional VLM read of the photo for **neutral** styling suggestions (never comments on weight, looks, age, ethnicity or gender) → the owner picks per-piece options (top: type, neckline, sleeve, fit, length, fabric, pattern; bottom: type, rise, cut, length…; dress; outerwear) plus cut/occasion/style → Flux designs each piece (1–3 variants) → the chosen variants are tried on the photo **one piece at a time** (bottom or dress, then top, then outerwear): BiRefNet body-outline mask → CatVTON on FLUX.1-Fill → optional Real-ESRGAN 2×. *Honest note:* layering is approximate (outerwear is painted over the top).
 
 ### 7.3 Technical Stack
-Reuses the master-table jobs: VLM (all text/authoring), Flux (all image work incl. Storyforge illustration, flashcards, wedding photo work), XTTS (all narration/voices, incl. all 7 teacher languages), faster-whisper (speaking practice, pacing), ACE-Step (music), Wan2.2 (video), MuseTalk (lip-sync), MediaPipe+DTW (dance), SER+FER (acting), python-pptx (slides), reportlab (book PDF). MimicMotion and Higgs are optional packs.
+Reuses the master-table jobs: VLM (all text/authoring, brand concepts, the clothes photo read), Flux (all image work incl. Storyforge illustration, flashcards, wedding photo work, logo marks, garment designs), FLUX.1-Fill + CatVTON with BiRefNet and Real-ESRGAN (the Clothes Designer try-on, Image Studio's recipes), Pillow (the brand kit), XTTS (all narration/voices, incl. all 7 teacher languages), faster-whisper (speaking practice), ACE-Step (music), reportlab (book PDF). Higgs is an optional pack.
 
 ### 7.4 UX / User Journey
-Dashboard → **Atelier** → a **sub-module picker** (Language Teacher / Wedding / Dance Coach / Acting Coach / PPT Maker / Storyforge). Choosing one opens its page; **submitting its input** lazy-loads just that sub-module's models. Switching sub-modules unloads the previous one. Live work is wiped on exit; anything worth keeping goes to the Knowledge Base explicitly.
+Dashboard → **Atelier** → a **sub-module picker** (Language Teacher / Wedding / Storyforge / Brand Designer / Clothes Designer). Choosing one opens its page; **submitting its input** lazy-loads just that sub-module's models. Switching sub-modules unloads the previous one. Live work is wiped on exit; anything worth keeping goes to the Knowledge Base explicitly.
 
 ### 7.5 Folder Structure
 ```
 backend/products/atelier/
 ├─ language_teacher/     # course_author.py, lesson_render.py, speaking.py
 ├─ wedding/              # service.py (orchestrates other products), presets.py
-├─ dance_coach/          # pose.py (MediaPipe), compare.py (DTW), reference_gen.py
-├─ acting_coach/         # scene_partner.py, delivery_feedback.py (SER+FER+pacing)
-├─ ppt_maker/            # outline.py, render_pptx.py (python-pptx), slide_images.py
 ├─ storyforge_studio/    # story.py, illustrate.py, layout.py (reportlab), narrate.py (XTTS)
+├─ brand_designer/       # concept.py (VLM), logos.py (Flux), kit.py + fonts.py (Pillow)
+├─ clothes_designer/     # catalog.py (piece options), stylist.py (VLM), tryon.py (outline mask + CatVTON chain)
+├─ design_jobs.py        # the job / upload helpers the two designers share
 └─ README.md
 frontend/pages/atelier.html (+ per-sub-module views)
 ```
@@ -593,7 +583,7 @@ frontend/pages/atelier.html (+ per-sub-module views)
 ## 8. Knowledge Base (shared RAG service, lives only while the server runs)
 
 ### 8.1 Objective
-A **built-in background service** (not a heavy product) providing **one shared RAG store** used by **every text task across the whole project** — Text Hub (chatbot/personas/writers), Atelier's Language Teacher and Wedding planning, and any other text feature that benefits from grounding. It appears as the **last dashboard tile** so the user can add and manage content. When it's empty, text tasks simply answer from the model's own knowledge (no grounding needed).
+A **built-in background service** (not a heavy product) providing **one shared RAG store** used by text tasks across the project — Text Hub's Chatbot and Essay Writer (when the user switches it on), Atelier's Language Teacher and Wedding planning, and any other text feature that benefits from grounding. It appears as the **last dashboard tile** so the user can add and manage content. When it's empty, text tasks simply answer from the model's own knowledge (no grounding needed).
 
 ### 8.2 What it does
 - **Add content:** the user adds **documents (PDF/DOC/DOCX/TXT), images, videos, and audio (mp3, wav, etc.)**. Each is ingested once:

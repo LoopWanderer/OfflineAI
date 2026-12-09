@@ -11,7 +11,7 @@ visible in the console exactly as an operator watching the real server
 would see it (mirroring `scripts/demo_model_manager.py`'s
 `logging.basicConfig` convention).
 
-1. lists the six picker cards (`GET /api/atelier/modules`);
+1. lists the picker cards (`GET /api/atelier/modules`);
 2. opens Language Teacher from the bare picker -- confirms its status
    shows nothing loaded, and the VRAM meter (Model Manager estimate)
    stays at 0;
@@ -84,8 +84,7 @@ def main() -> int:
         for m in modules:
             print(f"  {m['icon']}  {m['name']:<20} ({m['id']})")
         assert {m["id"] for m in modules} == {
-            "language_teacher", "wedding", "dance_coach",
-            "acting_coach", "ppt_maker", "storyforge_studio",
+            "language_teacher", "wedding", "storyforge_studio",
         }
 
         rule("2. Open Language Teacher from the picker -> POST /api/atelier/switch")
@@ -139,14 +138,14 @@ def main() -> int:
         )
         switch = client.post(
             "/api/atelier/switch",
-            json={"to_module": "dance_coach", "from_module": "wedding"},
+            json={"to_module": "storyforge_studio", "from_module": "wedding"},
         ).json()
         show("response", switch)
         assert switch["unloaded"] is False
 
         rule("6. Back to the bare picker -> POST /api/atelier/switch {to_module: null}")
         switch = client.post(
-            "/api/atelier/switch", json={"from_module": "dance_coach"}
+            "/api/atelier/switch", json={"from_module": "storyforge_studio"}
         ).json()
         show("response", switch)
 
@@ -163,7 +162,7 @@ def main() -> int:
         }
 
     rule(
-        "DONE -- picker + six sub-modules render nothing, switching fires the "
+        "DONE -- picker + sub-modules render nothing, switching fires the "
         "unload + session-wipe hooks (log lines above), VRAM back to baseline"
     )
     return 0

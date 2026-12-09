@@ -6,15 +6,13 @@ and knows how to inject their parameters, so the recipes are **importable by
 other products** without reaching into `service.py`:
 
   * The Phase-3 Virtual-Staging camera sweep (`image_studio/virtual_staging/
-    multiview.py`) and the Phase-6 Storyforge clip button
-    (`atelier/storyforge_studio/video.py`) are both Wan **image-to-video** at
-    heart -- a still + a prompt -> a short clip. They can import `WAN_I2V_WORKFLOW`
-    (+ `i2v_params`) here instead of carrying their own copy, so the canonical
-    Wan I2V recipe has a single home (`01_PROJECT_DESIGN.md` §6.2; the Task-7.1
-    prompt: "this also serves Phase 3's staging sweep and Storyforge's clip
-    button -- keep the recipe importable by those modules"). Those modules keep
-    their own thin wrappers (their prompts + working sizes differ), but the
-    RECIPE + its injection points now belong here.
+    multiview.py`) is Wan **image-to-video** at heart -- a still + a prompt ->
+    a short clip. It can import `WAN_I2V_WORKFLOW` (+ `i2v_params`) here
+    instead of carrying its own copy, so the canonical Wan I2V recipe has a
+    single home (`01_PROJECT_DESIGN.md` §6.2). The sweep keeps its own thin
+    wrapper (its prompt + working size differ), but the RECIPE + its injection
+    points belong here. (The Storyforge clip button that also used it was
+    removed on 2026-12-08.)
 
 The recipes share the same node **titles** across all three sub-modes so a
 caller injects by a stable `title:` selector, never a brittle node id:

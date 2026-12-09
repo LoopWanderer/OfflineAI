@@ -50,9 +50,10 @@
     <a class="back-link" href="/">&larr; Back to dashboard</a>
     <h1>&#x1F4AC; Text Hub</h1>
     <p class="hub-intro">
-      All text work through the shared VLM brain, grounded on the shared
-      Knowledge Base when it has content. Pick a card below -- nothing
-      loads until you submit its form.
+      All text work through the shared VLM brain. The Chatbot and the Essay
+      Writer can use the shared Knowledge Base when you switch it on, and take
+      files you attach straight to them. Pick a card below -- nothing loads
+      until you submit its form.
     </p>
 
     <!-- The four cards. Clicking one shows its view below and hides the
@@ -94,7 +95,16 @@
         (each persona has its own system prompt, so mixing histories would
         confuse the model); none selected stays general. Type a message to
         start &mdash; the first one loads the model and the reply streams in
-        live. You can also drop an image into the chat.
+        live. You can also drop an image into the chat, attach documents the
+        chat should read (they stay until you remove them or leave Text Hub),
+        and switch on <strong>Use Knowledge Base</strong> to ground answers on
+        your Knowledge Base.
+      </p>
+      <p class="hub-note" id="chat-lyrics-note">
+        The <strong>Musician</strong> can give the lyrics of existing songs, but
+        a 7B model often misremembers lyrics (wrong or missing lines). For the
+        exact words, paste the lyrics or attach a lyrics file and ask about
+        them.
       </p>
 
       <!-- Persona selector chips (populated from GET /api/text_hub/personas
@@ -111,6 +121,27 @@
       </div>
 
       <div class="chat-log hub-chat-log" id="chat-log" aria-live="polite"></div>
+
+      <!-- The Knowledge Base switch (off by default) and the documents
+           attached to this chat (session-only; read on every message). -->
+      <div class="hub-tools" id="chat-tools">
+        <label class="studio-checkbox" for="chat-use-kb">
+          <input type="checkbox" id="chat-use-kb" />
+          Use Knowledge Base
+        </label>
+        <label class="hub-attach-files-btn" title="Attach documents the chat should read">
+          &#x1F4C4; Attach files
+          <input
+            type="file"
+            id="chat-file-input"
+            accept=".pdf,.docx,.txt,.md,.markdown,.csv,.tsv,.json,.html,.htm,.xml,.rtf,.log,.srt,.vtt,.lrc"
+            multiple
+            hidden
+          />
+        </label>
+        <div class="attached-files" id="chat-files" aria-live="polite"></div>
+      </div>
+      <p class="hub-error" id="chat-files-error" role="alert" hidden></p>
 
       <!-- Queued image attachments for the next message (thumbnails with a
            remove button); hidden until an image is dropped/attached. -->
@@ -141,8 +172,7 @@
         seven languages (English, Spanish, French, German, Russian, Chinese,
         Japanese). Submitting loads the model; long text is chunked at
         paragraph boundaries and reassembled automatically, so book-length
-        input works. Add a glossary document to the Knowledge Base to steer
-        terminology.
+        input works. Translation does not use the Knowledge Base.
       </p>
       <form class="hub-form" id="translate-form">
         <div class="hub-field">
@@ -197,10 +227,6 @@
           <h3>Translation</h3>
           <button type="button" class="hub-copy-btn" data-copy-target="translate-output">Copy</button>
         </div>
-        <!-- "grounded on: X" chips (Task 1.4) -- shown when a Knowledge-Base
-             glossary/terminology document steered this translation; empty
-             and hidden otherwise (no toggle -- grounding is automatic). -->
-        <div class="grounded-chips" id="translate-grounded-chips" hidden></div>
         <p class="hub-result-text" id="translate-output"></p>
       </div>
     </section>
@@ -224,7 +250,8 @@
         being written &mdash; keeping a rolling summary and retrieving earlier
         passages so names, timeline, and threads stay consistent. The story
         bible is updated after every chapter. Start with a short book (a few
-        chapters) to check consistency before a full-length run.
+        chapters) to check consistency before a full-length run. The Novel
+        Writer does not use the Knowledge Base.
       </p>
       <form class="hub-form" id="novel-form">
         <div class="hub-field">
@@ -282,9 +309,6 @@
             <button type="button" class="hub-copy-btn" id="novel-copy-btn">Copy</button>
           </div>
         </div>
-        <!-- "grounded on: X" chips -- any Knowledge-Base worldbuilding this
-             draft drew on; empty and hidden when nothing was relevant. -->
-        <div class="grounded-chips" id="novel-grounded-chips" hidden></div>
         <!-- The story bible (collapsible): the canon the draft was kept
              consistent with, updated after every chapter. -->
         <details class="novel-bible" id="novel-bible" hidden>
@@ -298,7 +322,8 @@
     <!-- ==================================================================
          Essay Writer -- form + async-job progress + result layout (Task 1.5).
          Submitting starts a background job (outline -> per-section generation
-         -> assembly, grounded on the Knowledge Base); the page polls
+         -> assembly; grounded on the Knowledge Base only when its switch is
+         on, and on any files attached here); the page polls
          GET /api/text_hub/job/{id} and shows WHICH SECTION is being written,
          then renders the finished essay with a download-as-.txt/.md button and
          a "revise one section" control. -->
@@ -308,10 +333,11 @@
         Describe a topic and press <strong>Write essay</strong>. The model
         first drafts an outline (thesis + section plan), then writes each
         section in turn &mdash; you'll see which section is being written &mdash;
-        and the pieces are assembled with a title and headings. Add relevant
-        documents to the Knowledge Base and the essay grounds on them (the
-        sources are listed under the title). When it's done you can download it
-        or revise a single section.
+        and the pieces are assembled with a title and headings. Attach source
+        files below (documents or images) and the essay draws on them; switch
+        on <strong>Use Knowledge Base</strong> to ground it on your Knowledge
+        Base too (the sources are listed under the title). When it's done you
+        can download it or revise a single section.
       </p>
       <form class="hub-form" id="essay-form">
         <div class="hub-field">
@@ -351,6 +377,27 @@
           <label for="essay-instructions">Extra instructions (optional)</label>
           <textarea id="essay-instructions" class="hub-textarea" placeholder="Anything else the essay should cover&hellip;"></textarea>
         </div>
+        <div class="hub-field">
+          <span class="hub-field-label">Source files (optional)</span>
+          <div class="hub-tools">
+            <label class="hub-attach-files-btn" title="Attach documents or images the essay should draw on">
+              &#x1F4C4; Attach files
+              <input
+                type="file"
+                id="essay-file-input"
+                accept=".pdf,.docx,.txt,.md,.markdown,.csv,.tsv,.json,.html,.htm,.xml,.rtf,.log,.srt,.vtt,.lrc,image/*"
+                multiple
+                hidden
+              />
+            </label>
+            <div class="attached-files" id="essay-files" aria-live="polite"></div>
+          </div>
+          <p class="hub-error" id="essay-files-error" role="alert" hidden></p>
+        </div>
+        <label class="studio-checkbox" for="essay-use-kb">
+          <input type="checkbox" id="essay-use-kb" />
+          Use Knowledge Base
+        </label>
         <button type="submit" class="hub-submit" id="essay-submit">Write essay</button>
       </form>
       <p class="hub-error" id="essay-error" role="alert" hidden></p>
@@ -374,8 +421,8 @@
           </div>
         </div>
         <!-- "grounded on: X" chips -- the Knowledge-Base documents this essay
-             drew on; empty and hidden when nothing was relevant (automatic
-             fallback, no toggle). -->
+             drew on (only with "Use Knowledge Base" on) and the attached files
+             it read; empty and hidden when there were none. -->
         <div class="grounded-chips" id="essay-grounded-chips" hidden></div>
         <div class="hub-result-text essay-body" id="essay-output"></div>
 

@@ -1,0 +1,57 @@
+# Brand Designer
+
+A logo and brand kit for a product, from a short brief. Added on 2026-12-08
+(owner request). **No new model**: the VLM and Flux that other products
+already use, one at a time, plus Pillow.
+
+- **Design spec:** `01_PROJECT_DESIGN.md §7.2` (item 4)
+- **Settings:** `backend/config.py` §15n-2 (`BRAND_*`)
+
+Mounted under `/api/atelier/brand_designer/...` (via
+`backend/products/atelier/__init__.py`), under its own Model-Manager /
+idle-policy / session product scope (`config.BRAND_PRODUCT_ID`).
+
+## The flow (frontend: `frontend/js/atelier_brand_designer.js`)
+
+| Step | Endpoint | Engine | What comes back |
+|------|----------|--------|-----------------|
+| 1. Concept | `POST /concept` (job) | VLM | name ideas, taglines, a 5-colour palette with roles, a font pairing, a brand voice and logo ideas |
+| 2. Logo marks | `POST /logos` (job) | Flux (shared `generate_t2i.json`) | 1–4 **text-free** marks in the chosen style (symbol, emblem, mascot, line, monogram) |
+| 3. Brand kit | `POST /kit` (sync) | none (Pillow) | the files below plus `brand_kit_<name>.zip` |
+
+The owner can skip step 1 and type their own name, palette and idea, and can
+upload their own mark instead of drawing one in step 2.
+
+Kit files: `logo_mark.png` (transparent, background keyed out),
+`logo_horizontal.png` (+ `_light`/`_dark`), `logo_stacked.png`, `app_icon.png`,
+`social_avatar.png`, `palette.png`, `business_card.png`, `brand_sheet.png`,
+`product_mockup.jpg` (only with a product photo) and `brand.json`.
+
+## Honest limits
+
+- **Flux can't spell.** Marks are drawn without lettering; the name and
+  tagline are set in a real font by Pillow. The monogram style asks for one
+  letter only.
+- **Fonts.** `fonts.py` looks for the files listed in `config.BRAND_FONTS` in
+  `fonts/` first, then the system font folders. With none found it uses
+  Pillow's built-in font and the kit's notes say so. See `fonts/README.md`.
+- **Mockup.** The product mockup is a flat overlay, not a 3D wrap.
+- **No trademark check.** Nothing here can check names or marks against
+  registered trademarks offline.
+
+## Files
+
+- `concept.py` — the brief, the VLM concept author (schema-checked, retried)
+  and the sandbox mock.
+- `logos.py` — the logo prompt (style + moods + named colours) and the Flux call.
+- `kit.py` — mark extraction, colour contrast helpers, every kit layout, the zip.
+- `fonts.py` — font lookup across the bundled folder and system folders.
+- `service.py` — the API router.
+
+## Sandbox
+
+Runs end to end in mock mode: the VLM returns a deterministic concept per
+mood, ComfyUI returns labelled placeholder PNGs, and the kit is built for
+real. Tests: `tests/test_atelier_brand_designer.py`; offline check P6-09 in
+`scripts/verify_phase6.py`. Real quality is in the Phase-8 ledger
+(`docs/DEFERRED_VERIFICATION.md`, DV-284..DV-286).

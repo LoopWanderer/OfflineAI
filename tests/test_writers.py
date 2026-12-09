@@ -292,7 +292,7 @@ def test_parse_outline_rejects_missing_or_thin_sections():
 
 def test_generate_outline_falls_back_on_mock_and_carries_grounding(kb_env):
     kb_env.add(filename="prod.txt", content_type="text/plain", data=KB_DOC_PRODUCTIVITY)
-    spec = _spec(essay_type="argumentative", target_words=1500)
+    spec = _spec(essay_type="argumentative", target_words=1500, use_kb=True)
     outline = run(writers.generate_outline(spec, client=_mock_client()))
     # The mock emits no JSON -> the deterministic fallback is used...
     assert outline.model_authored is False
@@ -303,9 +303,35 @@ def test_generate_outline_falls_back_on_mock_and_carries_grounding(kb_env):
 
 
 def test_generate_outline_ungrounded_on_empty_kb(kb_env):
-    outline = run(writers.generate_outline(_spec(), client=_mock_client()))
+    outline = run(writers.generate_outline(_spec(use_kb=True), client=_mock_client()))
     assert outline.grounded is False
     assert outline.sources == []
+
+
+def test_kb_switch_is_off_by_default_and_then_the_kb_is_not_consulted(kb_env, monkeypatch):
+    # Owner decision 2026-12-08: the Essay Writer grounds on the KB ONLY when
+    # the user switches it on; a matching document is ignored otherwise.
+    kb_env.add(filename="prod.txt", content_type="text/plain", data=KB_DOC_PRODUCTIVITY)
+    spec = _spec(target_words=1200)
+    assert spec.use_kb is False
+
+    def _boom(*_args, **_kwargs):
+        raise AssertionError("the KB must not be consulted with the switch off")
+
+    monkeypatch.setattr(kb_client, "ground", _boom)
+    mock = _mock_client()
+    result = run(writers.run_essay(spec, client=mock))
+    assert result.source_payload == []
+    assert result.use_kb is False
+    assert result.to_public()["use_kb"] is False
+    for call in mock.calls:
+        assert config.KB_GROUNDING_PROMPT_MARKER not in _flatten_text(call["messages"])
+
+
+def test_kb_switch_default_follows_config(monkeypatch):
+    monkeypatch.setattr(config, "TEXT_HUB_KB_DEFAULT_ON", True)
+    assert _spec().use_kb is True
+    assert _spec(use_kb=False).use_kb is False
 
 
 # ===========================================================================
@@ -387,7 +413,7 @@ def test_run_essay_grounds_on_two_kb_documents_and_lists_sources(kb_env):
     # listed.
     kb_env.add(filename="productivity.txt", content_type="text/plain", data=KB_DOC_PRODUCTIVITY)
     kb_env.add(filename="office_costs.txt", content_type="text/plain", data=KB_DOC_COSTS)
-    spec = _spec(topic="remote work productivity and office cost", target_words=1500)
+    spec = _spec(topic="remote work productivity and office cost", target_words=1500, use_kb=True)
     result = run(writers.run_essay(spec, client=_mock_client()))
     names = {s["name"] for s in result.source_payload}
     assert {"productivity.txt", "office_costs.txt"} <= names
@@ -396,7 +422,7 @@ def test_run_essay_grounds_on_two_kb_documents_and_lists_sources(kb_env):
 
 def test_run_essay_source_payload_dedupes_repeated_passages(kb_env):
     kb_env.add(filename="productivity.txt", content_type="text/plain", data=KB_DOC_PRODUCTIVITY)
-    spec = _spec(topic="remote work productivity", target_words=1500)
+    spec = _spec(topic="remote work productivity", target_words=1500, use_kb=True)
     result = run(writers.run_essay(spec, client=_mock_client()))
     # The same KB passage grounds the outline and several sections; the chip
     # list shows each source once.
@@ -479,7 +505,7 @@ def test_revise_section_out_of_range_and_empty_instruction(kb_env):
 def test_revise_section_merges_new_grounding_sources(kb_env):
     # A section revised toward a KB topic picks up that source into the list.
     kb_env.add(filename="costs.txt", content_type="text/plain", data=KB_DOC_COSTS)
-    spec = _spec(topic="the future of teams", target_words=1200)  # unrelated to the doc
+    spec = _spec(topic="the future of teams", target_words=1200, use_kb=True)  # unrelated to the doc
     result = run(writers.run_essay(spec, client=_mock_client()))
     assert not any(s["name"] == "costs.txt" for s in result.source_payload)
     revised = run(writers.revise_section(
@@ -679,17 +705,28 @@ def test_essay_route_grounds_on_two_kb_documents(essay_env):
     essay_env.kb.add(filename="productivity.txt", content_type="text/plain", data=KB_DOC_PRODUCTIVITY)
     essay_env.kb.add(filename="office_costs.txt", content_type="text/plain", data=KB_DOC_COSTS)
     job = _submit_and_finish(
-        {"topic": "remote work productivity and office cost", "target_words": 1500}
+        {"topic": "remote work productivity and office cost", "target_words": 1500,
+         "use_kb": True}
     )
     assert job["status"] == "complete"
+    assert job["result"]["use_kb"] is True
     names = {s["name"] for s in job["result"]["sources"]}
     assert {"productivity.txt", "office_costs.txt"} <= names
     assert job["result"]["outline_grounded"] is True
 
 
 def test_essay_route_without_kb_lists_no_sources(essay_env):
-    job = _submit_and_finish({"topic": "a topic nothing in the kb matches"})
+    job = _submit_and_finish({"topic": "a topic nothing in the kb matches", "use_kb": True})
     assert job["result"]["sources"] == []
+
+
+def test_essay_route_ignores_the_kb_unless_switched_on(essay_env):
+    essay_env.kb.add(filename="productivity.txt", content_type="text/plain", data=KB_DOC_PRODUCTIVITY)
+    job = _submit_and_finish({"topic": "remote work productivity", "target_words": 1000})
+    assert job["status"] == "complete"
+    assert job["result"]["use_kb"] is False
+    assert job["result"]["sources"] == []
+    assert job["meta"]["use_kb"] is False
 
 
 def test_get_job_unknown_id_is_404(essay_env):

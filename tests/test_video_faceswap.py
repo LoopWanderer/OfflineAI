@@ -226,10 +226,10 @@ def test_faceswap_is_base_independent_only_reactor_resident(client):
 
 def test_faceswap_unloads_a_warm_exclusive_wan(client):
     """Even when a Wan base is warm AND holds the GPU EXCLUSIVELY (a prior
-    generation), starting a face swap frees it so the swap runs base-independent
+    Style render), starting a face swap frees it so the swap runs base-independent
     (no diffusion base resident) and the exclusive lock is cleared."""
     mgr = model_manager.get_manager()
-    gen = client.post("/api/video_studio/generate", json={"mode": "t2v", "prompt": "x", "steps": 3})
+    gen = client.post("/api/video_studio/style", json={"clip": _clip_data_url(), "preset": "watercolor", "steps": 3})
     _wait_gen(client, gen.json()["id"])
     assert config.VIDEO_STUDIO_MODEL_KEY in mgr.status()["loaded_models"]
     assert mgr.exclusive_product() == config.VIDEO_STUDIO_PRODUCT_ID
@@ -242,7 +242,7 @@ def test_faceswap_unloads_a_warm_exclusive_wan(client):
     assert mgr.exclusive_product() is None  # exclusive lock cleared
 
 
-def test_generation_after_faceswap_runs_wan_alone(client):
+def test_wan_render_after_faceswap_runs_wan_alone(client):
     """The reverse guarantee: a Wan render started AFTER a face swap (which leaves
     its base-independent tool warm) frees that sibling first, so Wan runs ALONE
     (never co-resident with the ReActor tool)."""
@@ -251,7 +251,7 @@ def test_generation_after_faceswap_runs_wan_alone(client):
     assert done["status"] == "complete"
     assert mgr.status()["loaded_models"] == [config.VIDEO_STUDIO_FACESWAP_KEY]
 
-    gen = client.post("/api/video_studio/generate", json={"mode": "t2v", "prompt": "x", "steps": 3})
+    gen = client.post("/api/video_studio/style", json={"clip": _clip_data_url(), "preset": "watercolor", "steps": 3})
     gdone = _wait_gen(client, gen.json()["id"])
     assert gdone["status"] == "complete", gdone
     assert config.VIDEO_STUDIO_FACESWAP_KEY in gdone["meta"]["model_swap"]["unloaded_others"]

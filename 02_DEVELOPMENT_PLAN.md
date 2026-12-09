@@ -4,6 +4,8 @@
 >
 > **How this plan is executed (read `dev_phases/` next).** The task-level breakdown of every phase lives in `dev_phases/`: start with `00_CLAUDE_MODEL_GUIDE.md`, then the mandatory `01_SANDBOX_WORKFLOW.md`, then `PHASE_0_*` → `PHASE_9_*`. Phases 0–7 are built **GPU-free in Claude Code on web** against a mock engine layer; all real-hardware verification is **authored in-phase but executed in Phase 8** (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`), with **Phase 9** (`PHASE_9_FINAL_ACCEPTANCE.md`) the final offline sign-off. Phases 8–9 are the consolidated hardware/acceptance stage this document originally called "Final"; the product build order (Phases 0–7) below is unchanged.
 >
+> **Scope change, 2026-12-08 (owner decision).** rPPG, Video Studio's user-facing Generate mode, PPT Maker, Dance Coach, Acting Coach, Wedding's Keepsakes and Storyforge's short clip were removed after they were built. The phase plans below are kept as the record of what was built and in what order; `01_PROJECT_DESIGN.md` and `docs/PROJECT_STATUS.md` describe the product as it is now.
+>
 > **The non-negotiable rule:** the **final production mode runs completely offline.** Every phase defines an **offline verification** — disconnect the network and confirm the product still works. Under the sandbox workflow that verification is *written* in its phase and *run for real* in Phase 8.
 
 ---

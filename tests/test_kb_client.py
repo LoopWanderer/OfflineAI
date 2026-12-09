@@ -494,7 +494,7 @@ def _data_url(width, height, colour="red"):
 
 def test_chat_is_model_only_with_no_sources_event_when_kb_empty(grounded_chat_env):
     response = client.post(
-        "/api/text_hub/chat", json={"message": "tell me about the Roman Empire"}
+        "/api/text_hub/chat", json={"use_kb": True, "message": "tell me about the Roman Empire"}
     )
     assert response.status_code == 200
     body = response.text
@@ -513,7 +513,7 @@ def test_chat_grounds_and_streams_sources_when_kb_has_relevant_content(grounded_
     )
     body = client.post(
         "/api/text_hub/chat",
-        json={"message": "What is the smallest planet in the Solar System?"},
+        json={"use_kb": True, "message": "What is the smallest planet in the Solar System?"},
     ).text
     # The sources prelude drives the "grounded on: X" chips.
     sources = _sources_of(body)
@@ -535,7 +535,7 @@ def test_chat_grounding_attaches_a_kb_image_to_the_vlm_within_the_guard(grounded
     )
     body = client.post(
         "/api/text_hub/chat",
-        json={"message": "describe this image in detail mention main subjects "
+        json={"use_kb": True, "message": "describe this image in detail mention main subjects "
                          "notable objects colours text setting"},
     ).text
     # An image_url part (the resolved original) reached the VLM.
@@ -563,6 +563,7 @@ def test_chat_grounding_and_a_dropped_image_stay_within_the_guard(grounded_chat_
     response = client.post(
         "/api/text_hub/chat",
         json={
+            "use_kb": True,
             "message": "describe this image in detail mention main subjects "
                        "notable objects colours text setting",
             "images": [_data_url(50, 50)],
@@ -586,7 +587,7 @@ def test_chat_below_threshold_content_is_model_only(grounded_chat_env):
         data=b"To make a roux, melt butter and whisk in an equal weight of flour.",
     )
     body = client.post(
-        "/api/text_hub/chat", json={"message": "tell me a joke about penguins"}
+        "/api/text_hub/chat", json={"use_kb": True, "message": "tell me a joke about penguins"}
     ).text
     assert _sources_of(body) is None  # nothing relevant -> model-only, no chips
     assert config.KB_GROUNDING_PROMPT_MARKER not in _text_of(
@@ -599,7 +600,7 @@ def test_chat_still_answers_when_grounding_errors(grounded_chat_env, monkeypatch
         raise RuntimeError("kaboom")
 
     monkeypatch.setattr(grounded_chat_env.kb, "query", boom)
-    response = client.post("/api/text_hub/chat", json={"message": "anything at all"})
+    response = client.post("/api/text_hub/chat", json={"use_kb": True, "message": "anything at all"})
     assert response.status_code == 200
     body = response.text
     assert _sources_of(body) is None
@@ -613,7 +614,7 @@ def test_grounding_applies_under_a_persona_too(grounded_chat_env):
     )
     body = client.post(
         "/api/text_hub/chat",
-        json={"message": "what is the smallest planet in the Solar System?",
+        json={"use_kb": True, "message": "what is the smallest planet in the Solar System?",
               "persona": "history"},
     ).text
     assert _sources_of(body)  # grounding is persona-independent
@@ -626,8 +627,28 @@ def test_grounding_applies_under_a_persona_too(grounded_chat_env):
     assert "Mercury" in _text_of(sent)
 
 
+def test_chat_ignores_the_kb_when_the_switch_is_off(grounded_chat_env):
+    # Owner decision 2026-12-08: the Chatbot grounds on the KB ONLY when the
+    # user switches "Use Knowledge Base" on; it is off by default.
+    grounded_chat_env.kb.add(
+        filename="planet_facts.txt", content_type="text/plain",
+        data=b"The smallest planet in our Solar System is Mercury. It is the "
+             b"closest planet to the Sun.",
+    )
+    for payload in (
+        {"message": "What is the smallest planet in the Solar System?"},
+        {"message": "What is the smallest planet in the Solar System?", "use_kb": False},
+    ):
+        body = client.post("/api/text_hub/chat", json=payload).text
+        assert _sources_of(body) is None
+        sent = _text_of(grounded_chat_env.mock.calls[-1]["messages"])
+        assert config.KB_GROUNDING_PROMPT_MARKER not in sent
+        assert "Mercury" not in sent
+        assert "grounded on the Knowledge Base" not in _sse_reply(body)
+
+
 # ===========================================================================
-# The UI contract: chips are wired, and there is NO grounding toggle anywhere
+# The UI contract: chips are wired, and the KB switch is on Chat + Essay only
 # ===========================================================================
 
 
@@ -650,14 +671,22 @@ def test_grounding_chips_are_styled():
     assert ".grounded-chips" in css
 
 
-def test_no_grounding_toggle_exists_anywhere_in_the_ui():
+def test_kb_switch_exists_only_for_chat_and_essay_and_starts_off():
+    # Owner decision 2026-12-08: a "Use Knowledge Base" switch on the Chatbot
+    # and the Essay Writer, unchecked by default; Translation and the Novel
+    # Writer have none (they never use the KB).
+    import re
+
     html = client.get("/pages/text_hub.html").text
-    # Grounding is fully automatic -- there is no checkbox/radio toggle on the
-    # page controlling it (the ONLY inputs are the chat box, the file picker,
-    # and the service-form selects/inputs). Zero checkboxes/radios proves no
-    # grounding (or any) toggle was added.
-    assert 'type="checkbox"' not in html
-    assert 'type="radio"' not in html
-    lowered = html.lower()
-    for banned in ("grounding-toggle", "use-kb", "enable-grounding", "disable-grounding"):
-        assert banned not in lowered
+    checkboxes = re.findall(r'<input[^>]*type="checkbox"[^>]*>', html)
+    ids = sorted(re.search(r'id="([^"]+)"', box).group(1) for box in checkboxes)
+    assert ids == ["chat-use-kb", "essay-use-kb"]
+    for box in checkboxes:
+        assert "checked" not in box  # off by default
+    translate = html[html.index('id="view-translate"'):html.index('id="view-novel"')]
+    novel = html[html.index('id="view-novel"'):html.index('id="view-essay"')]
+    for section in (translate, novel):
+        assert 'type="checkbox"' not in section
+        assert "grounded-chips" not in section
+    js = client.get("/js/text_hub.js").text
+    assert "use_kb" in js

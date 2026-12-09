@@ -10,13 +10,14 @@ the behavior mocks (`component_mode == "mock"`). It exercises for real:
   * illustrate.py -- the fp8 -> Q5_K_S switch when the IP-Adapter stacks (the
     task headline), the fixed per-character-family seed, the recipe-variant
     selection, the batch's reference auto-capture, and the base swaps (logs).
-  * layout.py / narrate.py / video.py -- a real openable PDF, a real narration
-    WAV (+ per-page clips), and a representative animated clip.
+  * layout.py / narrate.py -- a real openable PDF and a real narration WAV
+    (+ per-page clips).
   * service.py -- the module-view flow end to end (author -> illustrate ->
-    accept reference -> narrate -> PDF -> optional clip), with the session-scoped
-    story library, edit/revalidate, export/import, and the character-LoRA upload.
+    accept reference -> narrate -> PDF), with the session-scoped story library,
+    edit/revalidate, export/import, and the character-LoRA upload. The optional
+    Wan2.2 short clip was removed on 2026-12-08; one test pins that it is gone.
 
-Real Flux/Qwen/XTTS/Wan QUALITY + cross-page identity + VRAM are Phase-8 ledger
+Real Flux/Qwen/XTTS QUALITY + cross-page identity + VRAM are Phase-8 ledger
 rows (docs/DEFERRED_VERIFICATION.md, DV-223..).
 """
 
@@ -34,11 +35,9 @@ from backend import config, idle_policy, model_manager, resource_monitor, sessio
 from backend.main import app
 from backend.products.atelier.storyforge_studio import (
     illustrate as il,
-    jobs,
     layout as lo,
     narrate as nr,
     story as st,
-    video as vid,
 )
 
 client = TestClient(app)
@@ -421,34 +420,6 @@ def test_mp3_unavailable_in_sandbox_has_no_ffmpeg():
 
 
 # ===========================================================================
-# video.py -- optional Wan clip (capability-gated)
-# ===========================================================================
-
-
-def test_video_capability_available_in_mock():
-    cap = vid.video_capability()
-    assert cap["available"] is True and cap["mode"] == "mock"
-
-
-def test_run_clip_produces_a_representative_animation(sf_env, tmp_path):
-    from PIL import Image
-
-    src = tmp_path / "ill.png"
-    Image.new("RGB", (256, 256), (120, 80, 200)).save(src)
-    result = vid.run_clip(image_path=src, save_dir=tmp_path)
-    assert result.clip.data
-    assert result.mime in ("image/webp", "image/gif")
-    assert result.frames >= 2
-
-
-def test_animate_workflow_validates():
-    from backend import comfy_driver as cd
-
-    report = cd.validate_workflow(cd.load_workflow(vid.ANIMATE_WORKFLOW))
-    assert not report.unknown_models
-
-
-# ===========================================================================
 # service.py -- the module-view flow (TestClient)
 # ===========================================================================
 
@@ -478,7 +449,7 @@ def test_config_endpoint_exposes_form_data(sf_env):
     body = client.get(f"{BASE}/config").json()
     assert [s["id"] for s in body["styles"]] == list(config.STORYFORGE_STYLES)
     assert [f["id"] for f in body["formats"]] == list(config.STORYFORGE_FORMATS)
-    assert body["video"]["available"] is True
+    assert "video" not in body  # the short-clip option was removed
     assert "mp3_available" in body
 
 
@@ -583,18 +554,10 @@ def test_pdf_endpoint_returns_downloadable_pdf(sf_env):
     assert job["result"]["illustrated_pages"] == 6
 
 
-def test_video_endpoint_animates_a_page(sf_env):
-    story = _author(n=4)
-    _poll(client.post(f"{BASE}/illustrate", json={"story_id": story["id"], "style": "pixar_3d"}).json()["id"])
-    job = _poll(client.post(f"{BASE}/video", json={"story_id": story["id"], "page_index": 0}).json()["id"])
-    assert job["status"] == "complete", job
-    assert job["result"]["clip"]["mime"].startswith(("image/", "video/"))
-
-
-def test_video_404_when_page_not_illustrated(sf_env):
+def test_video_endpoint_is_gone(sf_env):
     story = _author(n=4)
     resp = client.post(f"{BASE}/video", json={"story_id": story["id"], "page_index": 0})
-    assert resp.status_code == 404
+    assert resp.status_code in (404, 405)
 
 
 def test_character_lora_upload_and_list(sf_env):

@@ -108,6 +108,20 @@ def _run_upscale(client: TestClient, out_dir: Path, tag: str, *, scale: int) -> 
     return meta
 
 
+
+def _wan_warmup_clip() -> str:
+    """A tiny animated-WebP clip for the Style render that warms Wan (the
+    user-facing Generate mode was removed on 2026-12-08)."""
+    import base64 as _b64
+    import io as _io
+
+    from PIL import Image as _Image
+
+    frames = [_Image.new("RGB", (160, 120), (i * 40 % 255, 80, 160)) for i in range(4)]
+    buf = _io.BytesIO()
+    frames[0].save(buf, "WEBP", save_all=True, append_images=frames[1:], duration=100, loop=0)
+    return "data:image/webp;base64," + _b64.b64encode(buf.getvalue()).decode()
+
 def main() -> int:
     config.VIDEO_STUDIO_UPSCALE_MOCK_STEP_DELAY_S = 0.05  # visible per-frame ETA
 
@@ -154,8 +168,8 @@ def main() -> int:
 
         # -- also prove it frees a warm EXCLUSIVE Wan base -----------------------
         print("--- also frees a warm EXCLUSIVE Wan base (from a prior render) ---")
-        gen = client.post("/api/video_studio/generate",
-                          json={"mode": "t2v", "prompt": "x", "steps": 3})
+        gen = client.post("/api/video_studio/style",
+                          json={"clip": _wan_warmup_clip(), "preset": "watercolor", "steps": 3})
         gjid = gen.json()["id"]
         gb = client.get(f"/api/video_studio/job/{gjid}").json()
         while gb["status"] not in ("complete", "error", "cancelled"):

@@ -22,7 +22,7 @@ model-level half -- character LoRA + IP-Adapter + fixed seed). The mechanism:
      model) on author, on edit, and on a character-description change, so the
      canonical block can never drift page to page.
 
-Everything else mirrors `ppt_maker/outline.py` (so the two read alike):
+Everything else follows the shape the (since removed) PPT Maker outline used:
 
   * **The schema + validation** -- `validate_story()` returns path-qualified
     error strings (empty == valid); the same list is both the test oracle and

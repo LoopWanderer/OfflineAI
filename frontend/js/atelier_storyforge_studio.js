@@ -15,11 +15,11 @@
  *   GET  .../character_loras   POST .../character_lora      list / upload character LoRAs
  *   POST .../illustrate                                    per-page Flux batch / regenerate -> job
  *   POST .../story/{id}/reference                          accept a page as the character reference
- *   POST .../narrate   POST .../pdf   POST .../video        narration / PDF / clip -> job
+ *   POST .../narrate   POST .../pdf                       narration / PDF -> job
  *   GET  .../job/{id}                                      poll every job kind
  *
  * The flow (§7.2): story form -> page-by-page review (text edit + image
- * regenerate) -> export PDF + narration (+ optional clip). Each Atelier
+ * regenerate) -> export PDF + narration. Each Atelier
  * sub-module is its OWN product-scope; switching away wipes this one's session
  * server-side, so this view reloads on the "atelier:switch" event. Plain JS, no
  * framework, no build step, no CDN.
@@ -78,7 +78,6 @@
       postJSON(`${BASE}/story/${encodeURIComponent(id)}/reference`, { page_index: pageIndex }),
     narrate: (body) => postJSON(`${BASE}/narrate`, body),
     pdf: (body) => postJSON(`${BASE}/pdf`, body),
-    video: (body) => postJSON(`${BASE}/video`, body),
     job: (id) => requestJSON(`${BASE}/job/${encodeURIComponent(id)}`),
   };
 
@@ -393,18 +392,8 @@
       accept.disabled = refIdx === page.index;
       accept.addEventListener("click", () => acceptReference(page.index));
       actions.appendChild(accept);
-
-      if (cfg && cfg.video && cfg.video.available) {
-        const animate = el("button", "hub-secondary", "Animate");
-        animate.type = "button";
-        animate.addEventListener("click", () => animatePage(page.index, animate));
-        actions.appendChild(animate);
-      }
     }
     card.appendChild(actions);
-
-    // A slot for a per-page animated clip.
-    card.appendChild(el("div", "sf-page-clip"));
     return card;
   }
 
@@ -514,52 +503,6 @@
         renderPages();
       })
       .catch((err) => showError("sf-book-error", "Could not accept reference: " + err.message));
-  }
-
-  function animatePage(pageIndex, btn) {
-    showError("sf-book-error", "");
-    btn.disabled = true;
-    const prevLabel = btn.textContent;
-    btn.textContent = "Animating…";
-    api
-      .video({ story_id: openStory.story.id, page_index: pageIndex })
-      .then((job) =>
-        pollJob(
-          job.id,
-          {},
-          (done) => {
-            btn.disabled = false;
-            btn.textContent = prevLabel;
-            const clip = done.result.clip;
-            const card = btn.closest(".sf-page-card");
-            const slot = card && card.querySelector(".sf-page-clip");
-            if (slot) {
-              slot.innerHTML = "";
-              if (clip.mime.startsWith("video/")) {
-                const v = document.createElement("video");
-                v.src = clip.data_url;
-                v.controls = true;
-                slot.appendChild(v);
-              } else {
-                const im = document.createElement("img");
-                im.src = clip.data_url;
-                im.alt = "Animated clip";
-                slot.appendChild(im);
-              }
-            }
-          },
-          (err) => {
-            btn.disabled = false;
-            btn.textContent = prevLabel;
-            showError("sf-book-error", err);
-          }
-        )
-      )
-      .catch((err) => {
-        btn.disabled = false;
-        btn.textContent = prevLabel;
-        showError("sf-book-error", err.message);
-      });
   }
 
   // ---- character LoRAs ---------------------------------------------------

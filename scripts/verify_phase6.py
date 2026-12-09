@@ -15,60 +15,61 @@ no separate server process.
 Per `02_DEVELOPMENT_PLAN.md` "Phase 6 -> VRAM: each sub-module sequential,
 <=16GB; Offline verify each" + `dev_phases/PHASE_6_ATELIER.md` Task 6.8's own
 "Done when": network disconnected -- one end-to-end scenario per sub-module
-(course lesson w/ speaking practice; 10-slide deck; 8-page storybook w/
-narration; wedding invitation + song; dance score on two clips; acting scene
-w/ feedback); per-scenario peak VRAM recorded <=16GB; sub-module switching
-unloads the predecessor (logs); all honest-limit notices present
-(pronunciation, dance mirror, acting signals); Release VRAM -> baseline;
-wipes clean.
+(course lesson w/ speaking practice; 8-page storybook w/ narration; wedding
+invitation + song; brand concept -> logo marks -> brand kit; clothes
+design -> try-on); per-scenario peak VRAM recorded <=16GB; sub-module
+switching unloads the predecessor (logs); the honest pronunciation notice
+present; Release VRAM -> baseline; wipes clean.
+
+PPT Maker, Dance Coach and Acting Coach were removed on 2026-12-08 (owner
+decision), and their scenarios with them. Brand Designer and Clothes
+Designer were added the same day (P6-09, P6-10). They run after P6-07
+(entering again from the bare picker) and before the P6-08 budget check,
+so the original journey and its ids are unchanged.
 
 The check ids (P6-xx) map 1:1 to `docs/VERIFY_PHASE6.md`:
 
     P6-01   Offline environment switches
-    P6-02   Atelier picker: all six modules listed; opening each loads no
-            model
+    P6-02   Atelier picker: every module listed; opening each loads no model
     P6-03   Language Teacher: course + lesson (flashcards + audio) +
             speaking practice, word-level feedback, honest pronunciation
             note present
-    P6-04   Switch Language Teacher -> PPT Maker (log-verified unload +
-            session wipe); PPT Maker: 10-slide deck + images + PDF
-    P6-05   Switch PPT Maker -> Storyforge Studio (log-verified unload +
-            session wipe); Storyforge: 8-page storybook, fp8->Q5_K_S switch
-            fires when the IP-Adapter stacks (log), narrated + PDF
-    P6-06   Switch Storyforge -> Wedding (log-verified unload + session
+    P6-04   Switch Language Teacher -> Storyforge Studio (log-verified
+            unload + session wipe); Storyforge: 8-page storybook,
+            fp8->Q5_K_S switch fires when the IP-Adapter stacks (log),
+            narrated + PDF
+    P6-05   Switch Storyforge -> Wedding (log-verified unload + session
             wipe); Wedding: invitation + ~60s song
-    P6-07   Switch Wedding -> Dance Coach (log-verified unload + session
-            wipe); Dance Coach: matching clip scores clearly higher than a
-            deliberately-off clip against the same reference, honest
-            "objective practice mirror" note present
-    P6-08   Switch Dance Coach -> Acting Coach (log-verified unload +
-            session wipe); Acting Coach: a 6-line two-hander scene
-            run-through with voiced cues + per-line delivery feedback,
-            honest "objective signals" note present
-    P6-09   Release VRAM -> baseline from a warm state
-    P6-10   Leaving Atelier (switch to the bare picker) wipes the last
+    P6-06   Release VRAM -> baseline from a warm state
+    P6-07   Leaving Atelier (switch to the bare picker) wipes the last
             sub-module's session clean too; every earlier sub-module's
             data and jobs are already gone (progressively wiped by each
             switch above); the whole run is clean at the end
-    P6-11   Peak VRAM stayed <=16GB in EVERY scenario (the per-scenario
-            table this doc commits)
+    P6-09   Picker -> Brand Designer: concept (VLM) -> logo marks (Flux,
+            the VLM swapped out) -> brand kit (no model) with a zip
+    P6-10   Switch Brand Designer -> Clothes Designer (log-verified unload
+            + session wipe); photo analysis -> two pieces designed ->
+            layered try-on (outline mask, one engine at a time); then
+            leaving to the picker wipes it clean too
+    P6-08   Peak VRAM stayed <=16GB in EVERY scenario (the per-scenario
+            table this doc commits) -- run LAST
 
 Sandbox vs. hardware (`dev_phases/01_SANDBOX_WORKFLOW.md`). In mock mode
 (the sandbox default) every check runs for real against the real routing /
-Model-Manager / idle-policy / session code paths for all six sub-modules --
+Model-Manager / idle-policy / session code paths for every sub-module --
 the engine ONE-AT-A-TIME swaps (within a sub-module), the sub-module SWITCH
 (unload + wipe hook), the VRAM accounting, and the honest-limit notices are
 all genuine. Only each engine's own OUTPUT is mocked: the VLM authors
 deterministic-but-schema-valid JSON, Flux/ComfyUI returns placeholder PNGs,
-XTTS writes placeholder-tone WAVs, whisper fabricates a transcript from
-`mock_spoken_text`/probed duration, MediaPipe pose recovers synthetic
-markers, and the SER/FER classifiers return a deterministic distribution.
-So a green run here proves the plumbing, the per-scenario orchestration, the
-switch-triggered unload/wipe, and the VRAM accounting -- not real course/
-deck/story/invitation/song/dance/acting QUALITY or real gigabytes.
+XTTS writes placeholder-tone WAVs, and whisper fabricates a transcript from
+`mock_spoken_text`/probed duration. So a green run here proves the plumbing,
+the per-scenario orchestration, the switch-triggered unload/wipe, and the
+VRAM accounting -- not real course/story/invitation/song QUALITY or real
+gigabytes.
 Everything that needs the real engines, real weights, real audio/image/
 video quality, or `nvidia-smi` is registered in `docs/DEFERRED_VERIFICATION.md`
-(Phase-6 rows DV-211..DV-248 from Tasks 6.1-6.7, plus this task's DV-249+)
+(Phase-6 rows DV-211..DV-248 from Tasks 6.1-6.7, this task's DV-249+, and
+DV-284..DV-289 for Brand Designer and Clothes Designer)
 and confirmed by re-running this exact script with
 `OFFLINE_AI_EXECUTION_MODE=real` on the production machine with the network
 unplugged.
@@ -93,14 +94,11 @@ sys.path.insert(0, str(_REPO_ROOT))
 from fastapi.testclient import TestClient  # noqa: E402
 
 from backend import config, model_manager, resource_monitor, session  # noqa: E402
+from backend.products.atelier import design_jobs  # noqa: E402
 from backend.products.atelier import service as atelier_service  # noqa: E402
 from backend.products.atelier.language_teacher import jobs as lt_jobs  # noqa: E402
-from backend.products.atelier.ppt_maker import jobs as ppt_jobs  # noqa: E402
 from backend.products.atelier.storyforge_studio import jobs as sf_jobs  # noqa: E402
 from backend.products.atelier.wedding import jobs as wed_jobs  # noqa: E402
-from backend.products.atelier.dance_coach import jobs as dance_jobs  # noqa: E402
-from backend.products.atelier.acting_coach import jobs as acting_jobs  # noqa: E402
-from backend.products.audio_studio import audio_io  # noqa: E402
 
 # Peak VRAM budget -- the production card, per Phase 6's own header ("VRAM:
 # each sub-module sequential, <=16GB at any moment", `02_DEVELOPMENT_PLAN.md`
@@ -109,11 +107,10 @@ VRAM_BUDGET_GB = 16.0
 JOB_TIMEOUT_S = 60.0
 
 LT_BASE = f"/api/atelier/{config.LANGUAGE_TEACHER_MODULE_ID}"
-PPT_BASE = f"/api/atelier/{config.PPT_MAKER_MODULE_ID}"
 SF_BASE = f"/api/atelier/{config.STORYFORGE_MODULE_ID}"
 WED_BASE = f"/api/atelier/{config.WEDDING_MODULE_ID}"
-DANCE_BASE = f"/api/atelier/dance_coach"
-ACTING_BASE = f"/api/atelier/acting_coach"
+BRAND_BASE = f"/api/atelier/{config.BRAND_MODULE_ID}"
+CLOTHES_BASE = f"/api/atelier/{config.CLOTHES_MODULE_ID}"
 
 
 # ---------------------------------------------------------------------------
@@ -156,16 +153,15 @@ class Context:
     # confirm every earlier sub-module's resources are really gone.
     course_id: Optional[str] = None
     lt_job_id: Optional[str] = None
-    deck_id: Optional[str] = None
-    ppt_job_id: Optional[str] = None
     story_id: Optional[str] = None
     sf_job_id: Optional[str] = None
     wed_job_id: Optional[str] = None
-    reference_id: Optional[str] = None
-    dance_job_id: Optional[str] = None
-    script_id: Optional[str] = None
-    scene_id: Optional[str] = None
-    acting_job_id: Optional[str] = None
+    plan_id: Optional[str] = None
+    brand_job_id: Optional[str] = None
+    clothes_job_id: Optional[str] = None
+    # The sub-module the journey is currently in (the Release-VRAM and
+    # leave-Atelier checks act on whichever one came last).
+    current_module: Optional[str] = None
 
     def note(self, used_gb: float) -> None:
         self.vram_samples += 1
@@ -175,8 +171,8 @@ class Context:
 
 class _LogCapture(logging.Handler):
     """Captures every `offline_ai.*` log record emitted while attached --
-    the switch-unload claims (P6-04..P6-08) and the fp8->Q5_K_S claim
-    (P6-05) are asserted straight from the log lines a real Phase-8
+    the switch-unload claims (P6-04..P6-05) and the fp8->Q5_K_S claim
+    (P6-04) are asserted straight from the log lines a real Phase-8
     operator would read in the server console."""
 
     def __init__(self) -> None:
@@ -221,8 +217,8 @@ def _log_peak_vram_gb(log: _LogCapture) -> float:
     own `_load_locked()` log line -- `"loading '%s' via %s for product '%s'
     (est %.2fGB)"` -- rather than polling `/api/resources` after a job
     completes. A burst-load engine (Flux/ComfyUI) is acquired, used, and
-    RELEASED again within a single background-thread job (e.g. "PPT Maker:
-    released Flux after slide images"), so a post-completion poll can miss
+    RELEASED again within a single background-thread job (e.g. "Wedding:
+    released Flux after the invitation background"), so a post-completion poll can miss
     its footprint entirely; the load-time log line never can, because the
     Model Manager writes it the instant it decides to load that model --
     exactly what a real Phase-8 operator would read off the server console
@@ -280,11 +276,6 @@ class Api:
         return body
 
 
-def _wav_data_url(seconds: float = 1.0, *, freq_hz: float = 220.0, silent: bool = False) -> str:
-    wav = audio_io.write_tone_wav_bytes(seconds, freq_hz=freq_hz, silent=silent)
-    return audio_io.audio_bytes_to_data_url(wav, "audio/wav")
-
-
 # ===========================================================================
 # The checks (P6-xx), in journey order
 # ===========================================================================
@@ -316,7 +307,7 @@ def check_offline_environment(api: Api, ctx: Context, log: _LogCapture) -> Check
 
 
 def check_picker_loads_nothing(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P6-02 -- the picker lists all six sub-modules and opening any of them
+    """P6-02 -- the picker lists every sub-module and opening any of them
     loads no model (Task 6.1's own headline check, re-proven here as the
     phase's own entry point)."""
     modules_resp = api.client.get("/api/atelier/modules")
@@ -333,10 +324,10 @@ def check_picker_loads_nothing(api: Api, ctx: Context, log: _LogCapture) -> Chec
         if status["active"] or status["loaded_models"] or status["estimated_vram_gb"] != 0.0 or vram != 0.0:
             problems.append(f"[{module_id}] status={status} vram={vram}")
     if problems:
-        return bad("P6-02", "Atelier picker: six modules, opening loads nothing", "; ".join(problems))
+        return bad("P6-02", "Atelier picker: every module listed, opening loads nothing", "; ".join(problems))
     return ok(
-        "P6-02", "Atelier picker: six modules, opening loads nothing",
-        f"all six sub-modules ({sorted(module_ids)}) listed; each reports inactive with nothing "
+        "P6-02", "Atelier picker: every module listed, opening loads nothing",
+        f"all {len(module_ids)} sub-modules ({sorted(module_ids)}) listed; each reports inactive with nothing "
         f"resident and the VRAM meter at 0.00GB",
     )
 
@@ -349,6 +340,7 @@ def check_language_teacher(api: Api, ctx: Context, log: _LogCapture) -> CheckRes
     module_id = config.LANGUAGE_TEACHER_MODULE_ID
     log.clear()
     api.switch(to_module=module_id, from_module=None)
+    ctx.current_module = module_id
     peak = api.vram_used_gb()
     problems: List[str] = []
 
@@ -414,17 +406,19 @@ def check_language_teacher(api: Api, ctx: Context, log: _LogCapture) -> CheckRes
     )
 
 
-def check_ppt_maker(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P6-04 -- switch Language Teacher -> PPT Maker (log-verified unload +
-    session wipe of the predecessor), then a 10-slide deck with generated
-    images, rendered to .pptx + PDF."""
+def check_storyforge_studio(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
+    """P6-04 -- switch Language Teacher -> Storyforge Studio (log-verified
+    unload + session wipe of the predecessor), then an 8-page childbook with one recurring character,
+    illustrated (proving the fp8->Q5_K_S IP-Adapter switch fires), narrated,
+    and laid out as a PDF."""
     prev_module = config.LANGUAGE_TEACHER_MODULE_ID
-    module_id = config.PPT_MAKER_MODULE_ID
+    module_id = config.STORYFORGE_MODULE_ID
     log.clear()
-    switch_resp = api.switch(to_module=module_id, from_module=prev_module)
+    api.switch(to_module=module_id, from_module=prev_module)
+    ctx.current_module = module_id
     problems: List[str] = []
     if not log.has("atelier: left", f"'{prev_module}'", f"'{module_id}'", "unload hook fired"):
-        problems.append("no atelier switch log line for Language Teacher -> PPT Maker")
+        problems.append("no atelier switch log line for Language Teacher -> Storyforge Studio")
     # The predecessor's session is wiped IMMEDIATELY on switch -- confirm its
     # course is really gone (not just deferred to a later product_left).
     lt_courses = api.client.get(f"{LT_BASE}/courses").json().get("courses", [])
@@ -435,96 +429,6 @@ def check_ppt_maker(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
             f"Language Teacher session not wiped on switch-out: courses={lt_courses} "
             f"course_get={lt_course_404} job_get={lt_job_404}"
         )
-
-    peak = api.vram_used_gb()
-    outline = api.submit(
-        ppt_jobs, PPT_BASE, "/outline",
-        {"topic": "RAG systems", "audience": "engineers", "slide_count": 10, "tone": "professional"},
-    )
-    peak = max(peak, api.vram_used_gb())
-    if outline.get("status") != "complete":
-        problems.append(f"outline status={outline.get('status')} error={outline.get('error')}")
-    deck = (outline.get("result") or {}).get("deck") or {}
-    ctx.deck_id = deck.get("id")
-    slides = deck.get("slides") or []
-    if len(slides) != 10:
-        problems.append(f"expected 10 slides, deck has {len(slides)}")
-
-    images_job = {}
-    if ctx.deck_id:
-        images_job = api.submit(ppt_jobs, PPT_BASE, "/images", {"deck_id": ctx.deck_id})
-        peak = max(peak, api.vram_used_gb())
-        if images_job.get("status") != "complete":
-            problems.append(f"images status={images_job.get('status')} error={images_job.get('error')}")
-
-    render = {}
-    if ctx.deck_id:
-        render_job = api.submit(
-            ppt_jobs, PPT_BASE, "/render",
-            {"deck_id": ctx.deck_id, "include_images": True, "include_pdf": True},
-        )
-        ctx.ppt_job_id = render_job.get("id")
-        peak = max(peak, api.vram_used_gb())
-        if render_job.get("status") != "complete":
-            problems.append(f"render status={render_job.get('status')} error={render_job.get('error')}")
-        render = render_job.get("result") or {}
-        pptx_info = render.get("pptx") or {}
-        pptx_bytes = pptx_info.get("bytes", 0)
-        if not pptx_bytes:
-            problems.append(f"render result missing non-empty pptx bytes: {pptx_info}")
-        # Decode the ACTUAL .pptx and count slides via python-pptx -- a real,
-        # openable, editable deck, not just a JSON echo of the outline.
-        data_url = pptx_info.get("data_url", "")
-        if data_url.startswith("data:"):
-            import base64
-            import io as _io
-
-            raw = base64.b64decode(data_url.split(",", 1)[1])
-            try:
-                from pptx import Presentation
-
-                prs = Presentation(_io.BytesIO(raw))
-                n_slides = len(list(prs.slides))
-                if n_slides != 10:
-                    problems.append(f"decoded .pptx has {n_slides} slide(s), expected 10")
-            except Exception as exc:  # noqa: BLE001
-                problems.append(f"could not decode the rendered .pptx: {exc}")
-        else:
-            problems.append(f"pptx data_url missing/malformed: {data_url[:40]!r}")
-
-    peak = max(peak, _log_peak_vram_gb(log))
-    ctx.note(peak)
-    ctx.scenario_peaks["PPT Maker"] = peak
-    if problems:
-        return bad("P6-04", "Switch -> PPT Maker: 10-slide deck + images + PDF", "; ".join(problems))
-    pdf_note = "" if render.get("pdf") else f" (PDF unavailable: {render.get('pdf_note', '')[:60]!r})"
-    return ok(
-        "P6-04", "Switch -> PPT Maker: 10-slide deck + images + PDF", (
-            "switch log confirms Language Teacher's unload + session wipe; a 10-slide outline "
-            f"rendered to a real, decodable .pptx (10 slides confirmed via python-pptx){pdf_note}; "
-            f"peak VRAM {peak:.2f}GB"
-        ),
-        hardware_note="REAL Flux slide images at quality + REAL LibreOffice PDF conversion are "
-        "DV-219..DV-222 (Task 6.3).",
-    )
-
-
-def check_storyforge_studio(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P6-05 -- switch PPT Maker -> Storyforge Studio (log-verified unload +
-    session wipe), then an 8-page childbook with one recurring character,
-    illustrated (proving the fp8->Q5_K_S IP-Adapter switch fires), narrated,
-    and laid out as a PDF."""
-    prev_module = config.PPT_MAKER_MODULE_ID
-    module_id = config.STORYFORGE_MODULE_ID
-    log.clear()
-    api.switch(to_module=module_id, from_module=prev_module)
-    problems: List[str] = []
-    if not log.has("atelier: left", f"'{prev_module}'", f"'{module_id}'", "unload hook fired"):
-        problems.append("no atelier switch log line for PPT Maker -> Storyforge Studio")
-    ppt_decks = api.client.get(f"{PPT_BASE}/decks").json().get("decks", [])
-    ppt_deck_404 = api.client.get(f"{PPT_BASE}/deck/{ctx.deck_id}").status_code if ctx.deck_id else None
-    if ppt_decks or ppt_deck_404 != 404:
-        problems.append(f"PPT Maker session not wiped on switch-out: decks={ppt_decks} deck_get={ppt_deck_404}")
 
     peak = api.vram_used_gb()
     story_job = api.submit(
@@ -587,10 +491,10 @@ def check_storyforge_studio(api: Api, ctx: Context, log: _LogCapture) -> CheckRe
     ctx.note(peak)
     ctx.scenario_peaks["Storyforge Studio"] = peak
     if problems:
-        return bad("P6-05", "Switch -> Storyforge Studio: 8-page storybook w/ narration", "; ".join(problems))
+        return bad("P6-04", "Switch -> Storyforge Studio: 8-page storybook w/ narration", "; ".join(problems))
     return ok(
-        "P6-05", "Switch -> Storyforge Studio: 8-page storybook w/ narration", (
-            "switch log confirms PPT Maker's unload + session wipe; an 8-page childbook authored "
+        "P6-04", "Switch -> Storyforge Studio: 8-page storybook w/ narration", (
+            "switch log confirms Language Teacher's unload + session wipe; an 8-page childbook authored "
             f"with {len(characters)} recurring character(s); all 8 pages illustrated in 'pixar_3d' "
             "(page 1 on fp8 as the captured reference, pages 2-8 on Q5_K_S with the IP-Adapter "
             "stacked -- the fp8->Q5_K_S switch fired and is logged); the book narrated to WAV and "
@@ -602,12 +506,13 @@ def check_storyforge_studio(api: Api, ctx: Context, log: _LogCapture) -> CheckRe
 
 
 def check_wedding(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P6-06 -- switch Storyforge -> Wedding (log-verified unload + session
+    """P6-05 -- switch Storyforge -> Wedding (log-verified unload + session
     wipe), then one wedding invitation and one ~60s first-dance song."""
     prev_module = config.STORYFORGE_MODULE_ID
     module_id = config.WEDDING_MODULE_ID
     log.clear()
     api.switch(to_module=module_id, from_module=prev_module)
+    ctx.current_module = module_id
     problems: List[str] = []
     if not log.has("atelier: left", f"'{prev_module}'", f"'{module_id}'", "unload hook fired"):
         problems.append("no atelier switch log line for Storyforge Studio -> Wedding")
@@ -645,237 +550,28 @@ def check_wedding(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     ctx.note(peak)
     ctx.scenario_peaks["Wedding"] = peak
     if problems:
-        return bad("P6-06", "Switch -> Wedding: invitation + song", "; ".join(problems))
+        return bad("P6-05", "Switch -> Wedding: invitation + song", "; ".join(problems))
     return ok(
-        "P6-06", "Switch -> Wedding: invitation + song", (
+        "P6-05", "Switch -> Wedding: invitation + song", (
             "switch log confirms Storyforge's unload + session wipe; one 'classic' invitation "
             "rendered (Flux background + Pillow text overlay) and one "
             f"{duration_s:.1f}s first-dance song generated; peak VRAM {peak:.2f}GB"
         ),
         hardware_note="REAL Flux invitation backgrounds, REAL bundled fonts, REAL Image Studio photo "
-        "tool reuse, REAL ACE-Step song quality, and REAL MuseTalk keepsakes (optional pack) are "
-        "DV-233..DV-238 (Task 6.5).",
-    )
-
-
-def check_dance_coach(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P6-07 -- switch Wedding -> Dance Coach (log-verified unload +
-    session wipe), then score a matching attempt and a deliberately-off
-    attempt against the same reference: the matching clip must score
-    clearly higher, and the off clip's top-flagged limb must be the
-    planted one. Confirms the honest "objective practice mirror" note."""
-    prev_module = config.WEDDING_MODULE_ID
-    prev_product_id = config.WEDDING_PRODUCT_ID
-    module_id = "dance_coach"
-    # Wedding's ACE-Step music engine stays resident/warm after use (service-
-    # style, like Audio Studio's Make Music tab) -- unlike the burst-load
-    # Flux/VLM calls the other five sub-modules release immediately after
-    # each job. That makes THIS the transition where the switch has a REAL
-    # predecessor to unload, not just the always-fires hook -- confirm it's
-    # actually resident going in, so the unload that follows is meaningful.
-    status_before = model_manager.get_manager().status()
-    problems: List[str] = []
-    if status_before.get("active_product") != prev_product_id or not status_before.get("loaded_models"):
-        problems.append(f"expected Wedding's music engine still resident before the switch, got {status_before}")
-
-    log.clear()
-    api.switch(to_module=module_id, from_module=prev_module)
-    if not log.has("atelier: left", f"'{prev_module}'", f"'{module_id}'", "unload hook fired"):
-        problems.append("no atelier switch log line for Wedding -> Dance Coach")
-    if not log.has("unload_product: unloading", f"'{prev_product_id}'"):
-        problems.append(f"no real 'unload_product: unloading {prev_product_id!r} (...)' log line -- "
-                        f"the resident music engine wasn't actually freed by the switch")
-    status_after_switch = model_manager.get_manager().status()
-    if status_after_switch.get("loaded_models"):
-        problems.append(f"expected nothing resident right after the switch, got {status_after_switch}")
-    wed_job_404 = api.client.get(f"{WED_BASE}/job/{ctx.wed_job_id}").status_code if ctx.wed_job_id else None
-    if wed_job_404 != 404:
-        problems.append(f"Wedding session not wiped on switch-out: job_get={wed_job_404}")
-
-    dance_cfg = api.client.get(f"{DANCE_BASE}/config").json()
-    if dance_cfg.get("honest_note") != config.DANCE_HONEST_NOTE:
-        problems.append(f"GET /config honest_note={dance_cfg.get('honest_note')!r}")
-
-    peak = api.vram_used_gb()
-    reference_job = api.submit(dance_jobs, DANCE_BASE, "/reference/demo", {"movement": "arm_raise"})
-    peak = max(peak, api.vram_used_gb())
-    if reference_job.get("status") != "complete":
-        problems.append(f"reference/demo status={reference_job.get('status')} error={reference_job.get('error')}")
-    reference = (reference_job.get("result") or {}).get("reference") or {}
-    ctx.reference_id = reference.get("id")
-
-    good_score = off_score = None
-    off_report: dict = {}
-    planted_limb = None
-    if ctx.reference_id:
-        good_job = api.submit(
-            dance_jobs, DANCE_BASE, "/attempt",
-            {"reference_id": ctx.reference_id, "demo": {"quality": "good"}},
-        )
-        peak = max(peak, api.vram_used_gb())
-        off_job = api.submit(
-            dance_jobs, DANCE_BASE, "/attempt",
-            {"reference_id": ctx.reference_id, "demo": {"quality": "off"}},
-        )
-        ctx.dance_job_id = off_job.get("id")
-        peak = max(peak, api.vram_used_gb())
-        if good_job.get("status") != "complete" or off_job.get("status") != "complete":
-            problems.append(f"attempt status good={good_job.get('status')} off={off_job.get('status')}")
-        good_report = (good_job.get("result") or {}).get("report") or {}
-        off_report = (off_job.get("result") or {}).get("report") or {}
-        good_score = good_report.get("score")
-        off_score = off_report.get("score")
-        planted_limb = ((off_job.get("result") or {}).get("planted") or {}).get("limb")
-        limbs = off_report.get("limbs") or []
-        top_limb = limbs[0].get("limb") if limbs else None
-        if good_score is None or off_score is None or (good_score - off_score) <= 20.0:
-            problems.append(f"expected the matching clip to score clearly higher: good={good_score} off={off_score}")
-        if planted_limb and top_limb != planted_limb:
-            problems.append(f"off attempt's top-flagged limb={top_limb!r}, expected the planted limb {planted_limb!r}")
-        if good_report.get("honest_note") != config.DANCE_HONEST_NOTE or off_report.get("honest_note") != config.DANCE_HONEST_NOTE:
-            problems.append("honest note missing/mismatched on a score report")
-
-    peak = max(peak, _log_peak_vram_gb(log))
-    ctx.note(peak)
-    ctx.scenario_peaks["Dance Coach"] = peak
-    if problems:
-        return bad("P6-07", "Switch -> Dance Coach: score two clips (match vs. off)", "; ".join(problems))
-    return ok(
-        "P6-07", "Switch -> Dance Coach: score two clips (match vs. off)", (
-            "Wedding's ACE-Step music engine was genuinely resident going into the switch "
-            "(service-style, stays warm like Audio Studio's Make Music tab -- unlike the "
-            "burst-load Flux/VLM the other five sub-modules release immediately after each job); "
-            "the switch's own log shows the REAL unload ('unload_product: unloading "
-            f"{prev_product_id!r} (music)') alongside the always-fires hook line and the session "
-            "wipe; a matching attempt scored "
-            f"{good_score:.1f} vs. a deliberately-off attempt's {off_score:.1f} "
-            f"(gap {good_score - off_score:.1f} points), with the off attempt's top-flagged limb "
-            f"correctly naming the planted '{planted_limb}'; the honest note is present verbatim on "
-            f"both reports and /config: {config.DANCE_HONEST_NOTE!r}; "
-            f"peak VRAM {peak:.2f}GB (MediaPipe pose is CPU, ~0 GPU)"
-        ),
-        hardware_note="REAL MediaPipe pose tracking of a genuine human dancer, REAL MimicMotion "
-        "reference generation (optional pack), and REAL ACE-Step practice music are DV-239..DV-243 "
-        "(Task 6.6).",
-    )
-
-
-def check_acting_coach(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P6-08 -- switch Dance Coach -> Acting Coach (log-verified unload +
-    session wipe), then a 6-line two-hander scene run-through with voiced
-    cues and per-line delivery feedback. Confirms the honest "objective
-    signals" note."""
-    prev_module = "dance_coach"
-    module_id = "acting_coach"
-    log.clear()
-    api.switch(to_module=module_id, from_module=prev_module)
-    problems: List[str] = []
-    if not log.has("atelier: left", f"'{prev_module}'", f"'{module_id}'", "unload hook fired"):
-        problems.append("no atelier switch log line for Dance Coach -> Acting Coach")
-    dance_refs = api.client.get(f"{DANCE_BASE}/references").json().get("references", [])
-    dance_job_404 = api.client.get(f"{DANCE_BASE}/job/{ctx.dance_job_id}").status_code if ctx.dance_job_id else None
-    if dance_refs or dance_job_404 != 404:
-        problems.append(f"Dance Coach session not wiped on switch-out: references={dance_refs} job_get={dance_job_404}")
-
-    acting_cfg = api.client.get(f"{ACTING_BASE}/config").json()
-    if acting_cfg.get("honest_note") != config.ACTING_HONEST_NOTE:
-        problems.append(f"GET /config honest_note={acting_cfg.get('honest_note')!r}")
-
-    peak = api.vram_used_gb()
-    script_job = api.submit(
-        acting_jobs, ACTING_BASE, "/script/generate",
-        {"premise": "a confession on a rooftop", "user_character": "ALEX", "other_character": "SAM", "n_lines": 6},
-    )
-    peak = max(peak, api.vram_used_gb())
-    if script_job.get("status") != "complete":
-        problems.append(f"script/generate status={script_job.get('status')} error={script_job.get('error')}")
-    script = (script_job.get("result") or {}).get("script") or {}
-    ctx.script_id = script.get("id")
-    lines = (script.get("lines") or [])
-    if len(lines) != 6:
-        problems.append(f"expected a 6-line scene, got {len(lines)} line(s)")
-
-    scene = {}
-    feedback_count = 0
-    honest_notes_ok = True
-    if ctx.script_id:
-        scene_resp = api.client.post(
-            f"{ACTING_BASE}/scene/start",
-            json={"script_id": ctx.script_id, "user_character": "ALEX", "voices": {"SAM": "deep_male"}},
-        )
-        scene_resp.raise_for_status()
-        scene = scene_resp.json().get("scene") or {}
-        ctx.scene_id = scene.get("id")
-        if scene.get("note") != config.ACTING_HONEST_NOTE:
-            problems.append(f"scene.note={scene.get('note')!r}")
-
-        for _ in range(len(lines) + 2):
-            state = api.client.get(f"{ACTING_BASE}/scene/{ctx.scene_id}").json().get("scene") or {}
-            if state.get("done"):
-                scene = state
-                break
-            current = state.get("current") or {}
-            if current.get("kind") == "cue":
-                cue = api.submit(acting_jobs, ACTING_BASE, f"/scene/{ctx.scene_id}/cue", {})
-                peak = max(peak, api.vram_used_gb())
-                if cue.get("status") != "complete":
-                    problems.append(f"cue status={cue.get('status')} error={cue.get('error')}")
-                audio = ((cue.get("result") or {}).get("audio") or {})
-                if not audio.get("bytes"):
-                    problems.append(f"expected a voiced cue clip, got {audio}")
-            else:
-                say_job = api.submit(
-                    acting_jobs, ACTING_BASE, f"/scene/{ctx.scene_id}/say",
-                    {"audio": _wav_data_url(2.0), "mock_spoken_text": current.get("text", ""),
-                     "intended_emotion": "calm"},
-                )
-                ctx.acting_job_id = say_job.get("id")
-                peak = max(peak, api.vram_used_gb())
-                if say_job.get("status") != "complete":
-                    problems.append(f"say status={say_job.get('status')} error={say_job.get('error')}")
-                say_result = say_job.get("result") or {}
-                if not say_result.get("advanced"):
-                    problems.append(f"say did not advance the scene: {say_result}")
-                feedback = say_result.get("feedback") or {}
-                if feedback.get("note") != config.ACTING_HONEST_NOTE:
-                    honest_notes_ok = False
-                if not feedback.get("speech_emotion"):
-                    problems.append(f"expected speech_emotion signals in feedback, got {feedback}")
-                feedback_count += 1
-                scene = say_result.get("scene") or scene
-        if not scene.get("done"):
-            problems.append(f"scene did not complete within the expected number of turns: {scene}")
-
-    if not honest_notes_ok:
-        problems.append("honest note missing/mismatched on a per-line delivery feedback report")
-
-    peak = max(peak, _log_peak_vram_gb(log))
-    ctx.note(peak)
-    ctx.scenario_peaks["Acting Coach"] = peak
-    if problems:
-        return bad("P6-08", "Switch -> Acting Coach: 6-line scene w/ feedback", "; ".join(problems))
-    return ok(
-        "P6-08", "Switch -> Acting Coach: 6-line scene w/ feedback", (
-            "switch log confirms Dance Coach's unload + session wipe; a 6-line two-hander scene "
-            "generated and run through to completion, with the partner's cue lines voiced via "
-            f"XTTS and {feedback_count} of the user's own lines scored for speech-emotion / "
-            "facial-expression / pacing vs. intent; the honest note is present verbatim on the "
-            f"scene and every delivery report and /config: {config.ACTING_HONEST_NOTE!r}; "
-            f"peak VRAM {peak:.2f}GB"
-        ),
-        hardware_note="REAL wav2vec2 speech-emotion, REAL ViT facial-expression, REAL whisper "
-        "pacing, and REAL per-character XTTS voices are DV-244..DV-248 (Task 6.7).",
+        "tool reuse, and REAL ACE-Step song quality are DV-233..DV-237 (Task 6.5).",
     )
 
 
 def check_release_vram(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P6-09 -- Release VRAM frees every Acting Coach model and returns the
-    meter to baseline, from a warm state (an engine resident)."""
+    """P6-06 -- Release VRAM frees the resident engine and returns the meter
+    to baseline, from a warm state. The Wedding Planner's VLM stays resident
+    after a plan job (it is not burst-load), so one plan warms the GPU."""
     baseline_before = api.vram_used_gb()
     warm_job = api.submit(
-        acting_jobs, ACTING_BASE, "/script/generate",
-        {"premise": "release-vram check", "user_character": "ME", "other_character": "YOU", "n_lines": 2},
+        wed_jobs, WED_BASE, "/plan",
+        {"kind": "checklist", "couple": "Alex & Sam", "date": "June 6, 2026", "notes": "release-vram check"},
     )
+    ctx.plan_id = ((warm_job.get("result") or {}).get("plan") or {}).get("id")
     loaded_before = api.models_status().get("loaded_models", [])
     warmed = warm_job.get("status") == "complete" and api.vram_used_gb() > 0.0
 
@@ -891,52 +587,48 @@ def check_release_vram(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     )
     if not ok_flags:
         return bad(
-            "P6-09", "Release VRAM returns to baseline",
+            "P6-06", "Release VRAM returns to baseline",
             f"warmed={warmed} loaded_before={loaded_before} after={status_after} "
-            f"vram={vram_after:.2f} baseline_before={baseline_before:.2f}",
+            f"vram={vram_after:.2f} baseline_before={baseline_before:.2f} job={warm_job.get('status')} "
+            f"error={warm_job.get('error')}",
         )
     return ok(
-        "P6-09", "Release VRAM returns to baseline",
-        f"authored a short scene with {loaded_before} loaded -> POST /api/vram/release -> nothing "
+        "P6-06", "Release VRAM returns to baseline",
+        f"authored a wedding checklist with {loaded_before} loaded -> POST /api/vram/release -> nothing "
         f"resident, meter back to {vram_after:.2f}GB (baseline {baseline_before:.2f}GB)",
-        hardware_note="Release VRAM dropping the REAL VLM/Flux/XTTS/whisper/classifier footprint to "
-        "baseline for each of the six sub-modules is part of DV-211..DV-248.",
+        hardware_note="Release VRAM dropping the REAL VLM/Flux/XTTS/whisper footprint to "
+        "baseline for each sub-module is part of DV-211..DV-237.",
     )
 
 
 def check_session_wipe(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P6-10 -- leaving Atelier entirely (switch to the bare picker) wipes
+    """P6-07 -- leaving Atelier entirely (switch to the bare picker) wipes
     the LAST sub-module's session too, on top of the progressive wipes
-    P6-04..P6-08 already proved for every earlier one -- so by this point
-    the whole journey's data (six sub-modules' worth) is clean."""
+    P6-04..P6-05 already proved for every earlier one -- so by this point
+    the whole journey's data is clean."""
+    last = ctx.current_module or config.WEDDING_MODULE_ID
     log.clear()
-    api.switch(to_module=None, from_module="acting_coach")
+    api.switch(to_module=None, from_module=last)
+    ctx.current_module = None
     problems: List[str] = []
-    if not log.has("atelier: left", "'acting_coach'", "unload hook fired"):
-        problems.append("no atelier switch log line for Acting Coach -> (picker)")
+    if not log.has("atelier: left", f"'{last}'", "unload hook fired"):
+        problems.append(f"no atelier switch log line for {last} -> (picker)")
 
-    acting_scripts = api.client.get(f"{ACTING_BASE}/scripts").json().get("scripts", [])
-    acting_script_404 = api.client.get(f"{ACTING_BASE}/script/{ctx.script_id}").status_code if ctx.script_id else None
-    acting_scene_404 = api.client.get(f"{ACTING_BASE}/scene/{ctx.scene_id}").status_code if ctx.scene_id else None
-    acting_job_404 = api.client.get(f"{ACTING_BASE}/job/{ctx.acting_job_id}").status_code if ctx.acting_job_id else None
-    if acting_scripts or acting_script_404 != 404 or acting_scene_404 != 404 or acting_job_404 != 404:
+    wed_plans = api.client.get(f"{WED_BASE}/plans").json().get("plans", [])
+    wed_plan_404 = api.client.get(f"{WED_BASE}/plan/{ctx.plan_id}").status_code if ctx.plan_id else None
+    wed_job_404 = api.client.get(f"{WED_BASE}/job/{ctx.wed_job_id}").status_code if ctx.wed_job_id else None
+    if wed_plans or (ctx.plan_id and wed_plan_404 != 404) or (ctx.wed_job_id and wed_job_404 != 404):
         problems.append(
-            f"Acting Coach session not wiped: scripts={acting_scripts} script_get={acting_script_404} "
-            f"scene_get={acting_scene_404} job_get={acting_job_404}"
+            f"Wedding session not wiped: plans={wed_plans} plan_get={wed_plan_404} job_get={wed_job_404}"
         )
 
     # Every earlier sub-module was already confirmed wiped at its own
-    # switch-out point (P6-04..P6-08); re-confirm the whole set here as the
+    # switch-out point (P6-04..P6-05); re-confirm the whole set here as the
     # single "wipes clean" closing statement the task's Done-when asks for.
     lt_courses = api.client.get(f"{LT_BASE}/courses").json().get("courses", [])
-    ppt_decks = api.client.get(f"{PPT_BASE}/decks").json().get("decks", [])
     sf_stories = api.client.get(f"{SF_BASE}/stories").json().get("stories", [])
-    dance_refs = api.client.get(f"{DANCE_BASE}/references").json().get("references", [])
-    if lt_courses or ppt_decks or sf_stories or dance_refs:
-        problems.append(
-            f"an earlier sub-module still has data: lt_courses={lt_courses} ppt_decks={ppt_decks} "
-            f"sf_stories={sf_stories} dance_refs={dance_refs}"
-        )
+    if lt_courses or sf_stories:
+        problems.append(f"an earlier sub-module still has data: lt_courses={lt_courses} sf_stories={sf_stories}")
 
     status = model_manager.get_manager().status()
     vram = api.vram_used_gb()
@@ -945,20 +637,220 @@ def check_session_wipe(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
         problems.append(f"expected a clean baseline after the full journey: status={status} vram={vram}")
 
     if problems:
-        return bad("P6-10", "Leaving Atelier wipes clean (every sub-module)", "; ".join(problems))
+        return bad("P6-07", "Leaving Atelier wipes clean (every sub-module)", "; ".join(problems))
     return ok(
-        "P6-10", "Leaving Atelier wipes clean (every sub-module)",
-        "the last sub-module (Acting Coach) is wiped on switch-out to the bare picker, and every "
-        "earlier sub-module's data/jobs (Language Teacher, PPT Maker, Storyforge, Wedding, Dance "
-        "Coach) remains empty from its own progressive wipe -- nothing survives across the whole "
-        f"six-sub-module journey; nothing resident, VRAM meter at {vram:.2f}GB",
+        "P6-07", "Leaving Atelier wipes clean (every sub-module)",
+        f"the last sub-module ({last}) is wiped on switch-out to the bare picker, and every "
+        "earlier sub-module's data/jobs (Language Teacher, Storyforge) remains empty from its own "
+        "progressive wipe -- nothing survives across the whole journey; nothing resident, VRAM "
+        f"meter at {vram:.2f}GB",
         hardware_note="the same wipe on the production machine (nothing survives a page exit) is "
         "DV-249 (mirrors DV-209).",
     )
 
 
+def _png_data_url(width: int, height: int, colour: Tuple[int, int, int]) -> str:
+    """A plain PNG data URL -- the sandbox stand-in for an uploaded photo."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), colour).save(buf, "PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def check_brand_designer(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
+    """P6-09 -- enter Brand Designer from the bare picker, author a brand
+    concept (VLM), draw logo marks from its first idea (Flux, with the VLM
+    swapped out first: one engine at a time), and build the brand kit from
+    the first mark (Pillow only, no model)."""
+    module_id = config.BRAND_MODULE_ID
+    log.clear()
+    api.switch(to_module=module_id, from_module=None)
+    ctx.current_module = module_id
+    peak = api.vram_used_gb()
+    problems: List[str] = []
+
+    concept_job = api.submit(
+        design_jobs, BRAND_BASE, "/concept",
+        {"product": "small-batch cold brew coffee", "name": "Brewly", "audience": "commuters",
+         "moods": ["natural", "premium"], "style": "symbol"},
+    )
+    ctx.brand_job_id = concept_job.get("id")
+    peak = max(peak, api.vram_used_gb())
+    if concept_job.get("status") != "complete":
+        problems.append(f"concept status={concept_job.get('status')} error={concept_job.get('error')}")
+    concept = (concept_job.get("result") or {}).get("concept") or {}
+    palette = concept.get("palette") or []
+    ideas = concept.get("logo_ideas") or []
+    if concept.get("name") != "Brewly":
+        problems.append(f"the concept did not keep the brief's name: {concept.get('name')!r}")
+    if len(palette) < 2 or not ideas:
+        problems.append(f"expected a palette and logo ideas, got palette={palette} ideas={ideas}")
+    loaded_after_concept = api.models_status().get("loaded_models", [])
+    if loaded_after_concept != [config.BRAND_VLM_KEY]:
+        problems.append(f"after the concept expected only the VLM resident, got {loaded_after_concept}")
+
+    candidates: List[dict] = []
+    if ideas:
+        logos_job = api.submit(
+            design_jobs, BRAND_BASE, "/logos",
+            {"idea": ideas[0].get("prompt") or ideas[0].get("description") or "a coffee bean",
+             "name": "Brewly", "style": "symbol", "moods": ["natural", "premium"],
+             "palette": [c["hex"] for c in palette[:3]], "count": 4, "seed": 7},
+        )
+        peak = max(peak, api.vram_used_gb())
+        if logos_job.get("status") != "complete":
+            problems.append(f"logos status={logos_job.get('status')} error={logos_job.get('error')}")
+        candidates = (logos_job.get("result") or {}).get("candidates") or []
+        if len(candidates) != 4 or not all(str(c.get("data_url", "")).startswith("data:image/png")
+                                           for c in candidates):
+            problems.append(f"expected 4 PNG logo candidates, got {len(candidates)}")
+        loaded_after_logos = api.models_status().get("loaded_models", [])
+        if loaded_after_logos != [config.BRAND_IMAGE_KEY]:
+            problems.append(f"after the logos expected only Flux resident (VLM swapped out), "
+                            f"got {loaded_after_logos}")
+
+    kit_files: List[str] = []
+    if candidates:
+        kit_resp = api.client.post(f"{BRAND_BASE}/kit", json={
+            "logo": candidates[0]["data_url"], "name": "Brewly",
+            "tagline": concept.get("tagline") or "", "palette": palette,
+            "font": concept.get("font") or config.BRAND_DEFAULT_FONT, "voice": concept.get("voice") or "",
+            "product_photo": _png_data_url(800, 600, (205, 190, 170)),
+        })
+        if kit_resp.status_code != 200:
+            problems.append(f"kit HTTP {kit_resp.status_code}: {kit_resp.text[:200]}")
+        else:
+            kit = kit_resp.json()
+            kit_files = [f["filename"] for f in kit.get("files") or []]
+            want = {"logo_mark.png", "logo_horizontal.png", "app_icon.png", "palette.png",
+                    "business_card.png", "brand_sheet.png", "product_mockup.jpg", "brand.json"}
+            if not want <= set(kit_files):
+                problems.append(f"kit is missing {sorted(want - set(kit_files))}")
+            if not str((kit.get("zip") or {}).get("data_url", "")).startswith("data:application/zip"):
+                problems.append("kit has no zip download")
+
+    peak = max(peak, _log_peak_vram_gb(log))
+    ctx.note(peak)
+    ctx.scenario_peaks["Brand Designer"] = peak
+    if problems:
+        return bad("P6-09", "Brand Designer: concept + logo marks + brand kit", "; ".join(problems))
+    return ok(
+        "P6-09", "Brand Designer: concept + logo marks + brand kit", (
+            f"a brand concept for 'Brewly' with {len(palette)} colour(s) and {len(ideas)} logo idea(s) "
+            "(VLM only resident); 4 logo marks drawn with the VLM swapped out for Flux; a brand kit of "
+            f"{len(kit_files)} file(s) plus a zip built with no model loaded; peak VRAM {peak:.2f}GB"
+        ),
+        hardware_note="REAL concept quality, REAL text-free Flux marks and the kit's fonts on the "
+        "production machine are DV-284..DV-286.",
+    )
+
+
+def check_clothes_designer(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
+    """P6-10 -- switch Brand Designer -> Clothes Designer (log-verified
+    unload + session wipe), read a full-body photo (VLM), design a top and
+    a bottom (Flux), try both on the photo (body outline -> CatVTON per
+    piece -> 2x upscale, one engine at a time), then leave to the picker
+    and confirm this sub-module is wiped too."""
+    prev_module = config.BRAND_MODULE_ID
+    module_id = config.CLOTHES_MODULE_ID
+    log.clear()
+    api.switch(to_module=module_id, from_module=prev_module)
+    ctx.current_module = module_id
+    problems: List[str] = []
+    if not log.has("atelier: left", f"'{prev_module}'", f"'{module_id}'", "unload hook fired"):
+        problems.append("no atelier switch log line for Brand Designer -> Clothes Designer")
+    if ctx.brand_job_id and api.client.get(f"{BRAND_BASE}/job/{ctx.brand_job_id}").status_code != 404:
+        problems.append("Brand Designer session not wiped on switch-out (its concept job is still there)")
+
+    photo = _png_data_url(240, 480, (150, 110, 90))
+    peak = api.vram_used_gb()
+    analyze_job = api.submit(design_jobs, CLOTHES_BASE, "/analyze", {"photo": photo})
+    peak = max(peak, api.vram_used_gb())
+    if analyze_job.get("status") != "complete":
+        problems.append(f"analyze status={analyze_job.get('status')} error={analyze_job.get('error')}")
+    analysis = (analyze_job.get("result") or {}).get("analysis") or {}
+    if not analysis.get("suggestions"):
+        problems.append(f"expected styling suggestions from the photo analysis, got {analysis}")
+
+    design_job = api.submit(design_jobs, CLOTHES_BASE, "/design", {
+        "pieces": [{"piece": "top", "options": {"neckline": "v-neck", "sleeve": "short sleeves"},
+                    "colour": "sage green"},
+                   {"piece": "bottom", "options": {"type": "trousers", "cut": "wide-leg"}, "colour": "navy"}],
+        "cut": "unisex", "occasion": "everyday", "style": "classic", "variants": 2, "seed": 5,
+    })
+    ctx.clothes_job_id = design_job.get("id")
+    peak = max(peak, api.vram_used_gb())
+    if design_job.get("status") != "complete":
+        problems.append(f"design status={design_job.get('status')} error={design_job.get('error')}")
+    pieces = (design_job.get("result") or {}).get("pieces") or []
+    if [p.get("piece") for p in pieces] != ["top", "bottom"] or not all(len(p.get("variants") or []) == 2
+                                                                     for p in pieces):
+        problems.append(f"expected a top and a bottom with 2 variants each, got "
+                        f"{[(p.get('piece'), len(p.get('variants') or [])) for p in pieces]}")
+
+    steps: List[dict] = []
+    tryon_meta: dict = {}
+    if len(pieces) == 2:
+        tryon_job = api.submit(design_jobs, CLOTHES_BASE, "/tryon", {
+            "photo": photo, "mask_mode": "outline", "upscale": True,
+            "garments": [{"piece": p["piece"], "image": p["variants"][0]["data_url"],
+                          "description": p.get("description", "")} for p in pieces],
+        })
+        peak = max(peak, api.vram_used_gb())
+        if tryon_job.get("status") != "complete":
+            problems.append(f"tryon status={tryon_job.get('status')} error={tryon_job.get('error')}")
+        result = tryon_job.get("result") or {}
+        tryon_meta = tryon_job.get("meta") or {}
+        steps = result.get("steps") or []
+        if [s.get("piece") for s in steps] != ["bottom", "top"]:
+            problems.append(f"expected the bottom tried on before the top, got {[s.get('piece') for s in steps]}")
+        if not all(s.get("mask_source") == "outline" for s in steps):
+            problems.append(f"expected outline masks (KI-049), got {[s.get('mask_source') for s in steps]}")
+        want_order = [config.CLOTHES_OUTLINE_KEY, config.CLOTHES_TRYON_KEY, config.CLOTHES_UPSCALE_KEY]
+        if tryon_meta.get("model_order") != want_order:
+            problems.append(f"expected model order {want_order}, got {tryon_meta.get('model_order')}")
+        if not str((result.get("image") or {}).get("data_url", "")).startswith("data:image/png"):
+            problems.append("the try-on returned no final image")
+
+    peak = max(peak, _log_peak_vram_gb(log))
+    ctx.note(peak)
+    ctx.scenario_peaks["Clothes Designer"] = peak
+
+    # Leave Atelier again: this sub-module's session goes too.
+    log.clear()
+    api.switch(to_module=None, from_module=module_id)
+    ctx.current_module = None
+    if not log.has("atelier: left", f"'{module_id}'", "unload hook fired"):
+        problems.append(f"no atelier switch log line for {module_id} -> (picker)")
+    if ctx.clothes_job_id and api.client.get(f"{CLOTHES_BASE}/job/{ctx.clothes_job_id}").status_code != 404:
+        problems.append("Clothes Designer session not wiped on leaving Atelier")
+    status = model_manager.get_manager().status()
+    vram = api.vram_used_gb()
+    ctx.note(vram)
+    if status.get("loaded_models") != [] or vram != 0.0:
+        problems.append(f"expected a clean baseline after leaving: status={status} vram={vram}")
+
+    if problems:
+        return bad("P6-10", "Switch -> Clothes Designer: design + try-on", "; ".join(problems))
+    return ok(
+        "P6-10", "Switch -> Clothes Designer: design + try-on", (
+            "switch log confirms Brand Designer's unload + session wipe; the photo read by the VLM "
+            f"({len(analysis.get('suggestions') or [])} suggestion(s)); a top and a bottom designed with "
+            f"2 variants each; both tried on in order {[s.get('piece') for s in steps]} with outline masks, "
+            f"engines {tryon_meta.get('model_order')} one at a time; leaving to the picker wipes it, "
+            f"VRAM back to {vram:.2f}GB; peak VRAM {peak:.2f}GB"
+        ),
+        hardware_note="REAL photo-analysis quality and neutrality, REAL garment designs and the REAL "
+        "layered CatVTON try-on with the outline mask are DV-287..DV-289.",
+    )
+
+
 def check_peak_budget(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P6-11 -- EVERY scenario's own peak VRAM stayed within the 16GB
+    """P6-08 -- EVERY scenario's own peak VRAM stayed within the 16GB
     budget, and the run's overall peak did too (Task 6.8's "per-scenario
     peak VRAM recorded <=16GB")."""
     problems: List[str] = []
@@ -969,12 +861,14 @@ def check_peak_budget(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
             problems.append(f"{name} peaked at {peak:.2f}GB > {VRAM_BUDGET_GB:.0f}GB budget")
     if ctx.peak_vram_gb > VRAM_BUDGET_GB:
         problems.append(f"overall run peaked at {ctx.peak_vram_gb:.2f}GB > {VRAM_BUDGET_GB:.0f}GB budget")
-    if len(ctx.scenario_peaks) != 6:
-        problems.append(f"expected 6 recorded scenario peaks, got {len(ctx.scenario_peaks)}: {ctx.scenario_peaks}")
+    expected = {"Language Teacher", "Storyforge Studio", "Wedding", "Brand Designer", "Clothes Designer"}
+    missing = expected - set(ctx.scenario_peaks)
+    if missing:
+        problems.append(f"missing recorded scenario peak(s) for: {sorted(missing)}")
     if problems:
-        return bad("P6-11", "Peak VRAM stayed <=16GB in EVERY scenario", "; ".join(problems))
+        return bad("P6-08", "Peak VRAM stayed <=16GB in EVERY scenario", "; ".join(problems))
     return ok(
-        "P6-11", "Peak VRAM stayed <=16GB in EVERY scenario",
+        "P6-08", "Peak VRAM stayed <=16GB in EVERY scenario",
         "per-scenario peak VRAM: " + "; ".join(lines) + f"; overall run peak {ctx.peak_vram_gb:.2f}GB "
         f"over {ctx.vram_samples} sample(s) (budget {VRAM_BUDGET_GB:.0f}GB) -- no two sub-modules' "
         "engines ever co-resident",
@@ -993,14 +887,13 @@ def _build_checks() -> List[Callable]:
         check_offline_environment,      # P6-01
         check_picker_loads_nothing,     # P6-02
         check_language_teacher,         # P6-03
-        check_ppt_maker,                # P6-04
-        check_storyforge_studio,        # P6-05
-        check_wedding,                  # P6-06
-        check_dance_coach,              # P6-07
-        check_acting_coach,             # P6-08
-        check_release_vram,             # P6-09
-        check_session_wipe,             # P6-10
-        check_peak_budget,              # P6-11
+        check_storyforge_studio,        # P6-04
+        check_wedding,                  # P6-05
+        check_release_vram,             # P6-06
+        check_session_wipe,             # P6-07
+        check_brand_designer,           # P6-09
+        check_clothes_designer,         # P6-10
+        check_peak_budget,              # P6-08 (last: it reads every scenario's peak)
     ]
 
 
@@ -1052,10 +945,10 @@ def print_report(results: List[CheckResult], ctx: Context) -> bool:
             print(f"    - {name}: {peak:.2f}GB")
     print()
     if config.EXECUTION_MODE != "real":
-        print("  NOTE: mock mode -- plumbing + the six per-sub-module scenarios + the")
+        print("  NOTE: mock mode -- plumbing + the per-sub-module scenarios + the")
         print("        switch-triggered unload/wipe MECHANISM + VRAM ACCOUNTING verified.")
         print("        Re-run with OFFLINE_AI_EXECUTION_MODE=real on the machine (network")
-        print("        cable OUT) to confirm DV-211..DV-249.")
+        print("        cable OUT) to confirm DV-211..DV-250 and DV-284..DV-289.")
     if not all_ok:
         print("  See the FAIL line(s) above.")
     print("=" * 78)

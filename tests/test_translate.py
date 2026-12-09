@@ -5,13 +5,13 @@
 translate.py` is the translation engine `POST /api/text_hub/translate`
 calls into: language/register validation, paragraph-boundary chunking (so
 book-length text works), a translation-only prompt (no chat-style "cite
-your sources" instruction), per-chunk KB grounding for terminology via
-`kb_client.ground()` (e.g. a user-provided glossary document), and
-reassembly.
+your sources" instruction), and reassembly. Translation does NOT use the
+Knowledge Base (owner decision, 2026-12-08); the tests below prove a matching
+glossary in the KB never reaches the prompt.
 
 Everything here runs FOR REAL in the sandbox (dev_phases/01_SANDBOX_
 WORKFLOW.md §2): chunking, language/register validation, prompt
-construction, the real FAISS-backed KB grounding, the Model-Manager
+construction, the Model-Manager
 lazy-load, and the idle policy are all genuine code paths under test; only
 the VLM is the sandbox behavior mock (`vlm.MockVLMClient`), so only the
 generated *translation quality* is a deterministic placeholder (deferred to
@@ -295,11 +295,8 @@ def test_clean_output_strips_one_layer_of_wrapping_quotes():
     assert translate._clean_output('Say "hello" to them') == 'Say "hello" to them'
 
 
-def test_build_chunk_messages_ungrounded_is_a_plain_two_message_prompt():
-    grounding = kb_client.GroundingResult(grounded=False)
-    messages = translate._build_chunk_messages(
-        "Bonjour.", system="SYSTEM", grounding=grounding
-    )
+def test_build_chunk_messages_is_a_plain_two_message_prompt():
+    messages = translate._build_chunk_messages("Bonjour.", system="SYSTEM")
     assert messages == [
         {"role": "system", "content": "SYSTEM"},
         {"role": "user", "content": "Bonjour."},
@@ -321,8 +318,6 @@ def test_translate_single_short_chunk_calls_the_vlm_once(kb_env):
     assert result.source_lang == "english"
     assert result.target_lang == "german"
     assert result.translated_text
-    assert result.sources == []
-    assert result.source_payload == []
 
 
 def test_translate_auto_source_is_reported_back_as_auto(kb_env):
@@ -395,11 +390,11 @@ def test_translate_5000_word_input_completes_via_chunking(kb_env):
 
 
 # ===========================================================================
-# KB grounding for terminology (glossary-in-KB steers translation)
+# No Knowledge Base: translation never consults it (owner decision 2026-12-08)
 # ===========================================================================
 
 
-def test_glossary_document_in_kb_steers_translation_terminology(kb_env):
+def test_a_glossary_in_the_kb_does_not_reach_the_translation_prompt(kb_env):
     kb_env.add(filename="glossary.txt", content_type="text/plain", data=GLOSSARY_TEXT)
     mock = _mock_client()
     paragraph = (
@@ -410,80 +405,28 @@ def test_glossary_document_in_kb_steers_translation_terminology(kb_env):
     result = run(translate.translate(
         paragraph, source_lang="english", target_lang="german", client=mock,
     ))
-    assert result.source_payload
-    assert result.source_payload[0]["name"] == "glossary.txt"
     sent = _flatten_text(mock.calls[-1]["messages"])
-    assert "Fenwix Primus" in sent  # the mandated translation reached the prompt
-    assert config.KB_GROUNDING_PROMPT_MARKER in sent
-    # The reply is visibly grounded (the shared MockVLMClient tag) -- proves
-    # the SAME wire convention as chat grounding is in force here too.
-    assert "grounded on the Knowledge Base" in result.translated_text
+    assert "Fenwix Primus" not in sent  # the glossary's mandated term
+    assert config.KB_GROUNDING_PROMPT_MARKER not in sent
+    assert "grounded on the Knowledge Base" not in result.translated_text
+    assert not hasattr(result, "sources")
 
 
-def test_grounded_prompt_uses_translation_wording_not_the_chat_cite_sources_instruction(kb_env):
-    kb_env.add(filename="glossary.txt", content_type="text/plain", data=GLOSSARY_TEXT)
-    mock = _mock_client()
-    run(translate.translate(
-        "Fenwick Prime is a proper noun and a special reserved term.",
-        target_lang="german", client=mock,
-    ))
-    sent = _flatten_text(mock.calls[-1]["messages"])
-    assert translate._GLOSSARY_INSTRUCTION in sent
-    assert kb_client.GROUNDING_INSTRUCTION not in sent
-    assert "cite the source" not in sent.lower()
+def test_translation_never_calls_kb_ground(kb_env, monkeypatch):
+    def _boom(*_args, **_kwargs):
+        raise AssertionError("translation must not ground on the Knowledge Base")
 
-
-def test_unrelated_text_is_not_steered_by_the_glossary(kb_env):
-    kb_env.add(filename="glossary.txt", content_type="text/plain", data=GLOSSARY_TEXT)
-    mock = _mock_client()
-    result = run(translate.translate(
-        "The weather today is sunny with a light breeze from the coast.",
-        target_lang="german", client=mock,
-    ))
-    assert result.source_payload == []
-    assert "Fenwix Primus" not in _flatten_text(mock.calls[-1]["messages"])
-
-
-def test_translate_without_any_kb_content_is_ungrounded(kb_env):
-    result = run(translate.translate("Hello there.", target_lang="german", client=_mock_client()))
-    assert result.sources == []
-    assert result.source_payload == []
-
-
-def test_translate_grounds_only_the_chunks_that_match_the_glossary(kb_env, monkeypatch):
-    kb_env.add(filename="glossary.txt", content_type="text/plain", data=GLOSSARY_TEXT)
-    monkeypatch.setattr(config, "TRANSLATE_CHUNK_MAX_TOKENS", 40)  # force 2 separate chunks
+    monkeypatch.setattr(kb_client, "ground", _boom)
+    monkeypatch.setattr(config, "TRANSLATE_CHUNK_MAX_TOKENS", 40)  # several chunks
     text = (
         "Fenwick Prime is a proper noun and a special reserved term, always "
         "translate Fenwick Prime with care and precision throughout."
         "\n\n"
         "The weather today is sunny with a light breeze from the coast."
     )
-    mock = _mock_client()
-    result = run(translate.translate(text, target_lang="german", client=mock))
-    assert result.chunk_count == 2
-    assert len(mock.calls) == 2
-    assert result.source_payload  # at least the Fenwick chunk grounded
-    first_call = _flatten_text(mock.calls[0]["messages"])
-    second_call = _flatten_text(mock.calls[1]["messages"])
-    assert "Fenwix Primus" in first_call
-    assert "Fenwix Primus" not in second_call
-
-
-def test_source_payload_dedupes_the_same_passage_across_chunks(kb_env, monkeypatch):
-    kb_env.add(filename="glossary.txt", content_type="text/plain", data=GLOSSARY_TEXT)
-    monkeypatch.setattr(config, "TRANSLATE_CHUNK_MAX_TOKENS", 30)
-    # Two SEPARATE chunks that both mention the glossary term -- the same
-    # glossary chunk should ground both, but the UI chip list is deduped.
-    text = (
-        "Fenwick Prime finished its reactor ahead of schedule this quarter."
-        "\n\n"
-        "Fenwick Prime is a proper noun and a special reserved term overall."
-    )
     result = run(translate.translate(text, target_lang="german", client=_mock_client()))
     assert result.chunk_count == 2
-    names = [s["name"] for s in result.source_payload]
-    assert names.count("glossary.txt") <= 1
+    assert result.translated_text
 
 
 # ===========================================================================
@@ -535,7 +478,7 @@ def test_translate_route_lazy_loads_the_vlm_and_registers_service_style(translat
     )
     assert response.status_code == 200
     body = response.json()
-    assert set(body.keys()) == {"translated_text", "source_lang", "target_lang", "sources"}
+    assert set(body.keys()) == {"translated_text", "source_lang", "target_lang"}
     assert translate_env.manager.status()["loaded_models"] == ["vlm"]
     assert client.get("/api/resources").json()["vram"]["used_gb"] == 6.05
     assert translate_env.policy.snapshot()["text_hub"]["styles"] == ["service"]
@@ -622,8 +565,9 @@ def test_translate_route_round_trip_en_de_en(translate_env):
     assert _flatten_text(sent_2).rstrip().endswith(de_text)
 
 
-def test_translate_route_glossary_in_kb_steers_terminology(translate_env):
-    # Done-when: "glossary-in-KB visibly steers terminology" -- at the route.
+def test_translate_route_ignores_a_glossary_in_the_kb(translate_env):
+    # Translation does not use the Knowledge Base, even when it holds a
+    # glossary that matches the text.
     translate_env.kb.add(
         filename="glossary.txt", content_type="text/plain", data=GLOSSARY_TEXT
     )
@@ -641,15 +585,7 @@ def test_translate_route_glossary_in_kb_steers_terminology(translate_env):
     )
     assert response.status_code == 200
     body = response.json()
-    assert body["sources"] and body["sources"][0]["name"] == "glossary.txt"
+    assert "sources" not in body
     sent = _flatten_text(translate_env.mock.calls[-1]["messages"])
-    assert "Fenwix Primus" in sent
-
-
-def test_translate_route_without_glossary_stays_unsteered(translate_env):
-    response = client.post(
-        "/api/text_hub/translate",
-        json={"text": "Fenwick Prime finished the reactor.", "target_lang": "german"},
-    )
-    assert response.status_code == 200
-    assert response.json()["sources"] == []
+    assert "Fenwix Primus" not in sent
+    assert config.KB_GROUNDING_PROMPT_MARKER not in sent

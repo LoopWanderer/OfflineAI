@@ -6,12 +6,12 @@ machine, and nothing is remembered across restarts.
 
 | Product | What it does | Main engines |
 |---|---|---|
-| Text Hub | chat, essays, novels, translation, image questions | Qwen2.5-VL-7B on llama.cpp |
+| Text Hub | chat (16 personas, attached files), essays, novels, translation, image questions | Qwen2.5-VL-7B on llama.cpp |
 | Knowledge Base | upload documents, images, audio and video; answers cite them | bge-m3, FAISS, faster-whisper |
-| Image Studio | generate, edit, try-on, face tools, Virtual Staging, Image-to-3D, rPPG | FLUX.1-dev on ComfyUI, TripoSR, MediaPipe |
+| Image Studio | generate, edit, enhance, try-on, face tools, Virtual Staging (with a 360° look-around tour), Image-to-3D | FLUX.1-dev on ComfyUI, TripoSR |
 | Audio Studio | text-to-speech, transcription, voice cloning and conversion, music | XTTS-v2, faster-whisper, RVC, ACE-Step |
-| Video Studio | text/image/video-to-video, face swap, upscale, style transfer | Wan2.2 TI2V-5B on ComfyUI |
-| Atelier | Language Teacher, PPT Maker, Storyforge, Wedding, Dance Coach, Acting Coach | the engines above |
+| Video Studio | face swap, upscale (with an optional enhance pass), style transfer | Wan2.2 TI2V-5B, ReActor, Real-ESRGAN on ComfyUI |
+| Atelier | Language Teacher, Storyforge, Wedding, Brand Designer (logo + brand kit), Clothes Designer (design + try-on) | the engines above |
 
 A FastAPI backend (`backend/`) serves a static web UI (`frontend/`) at `http://127.0.0.1:8000`.
 A Model Manager loads one product's models at a time so the 16 GB VRAM budget holds.

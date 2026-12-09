@@ -50,12 +50,16 @@ novel ENGINE the `POST /api/text_hub/novel` route (in
 Sandbox note (`dev_phases/01_SANDBOX_WORKFLOW.md` §2): the hierarchical
 planning, the StoryBible generate/update/merge, the rolling summaries, the
 session-local FAISS retrieval (real faiss-cpu + the mock/real embedder), the
-assembly, the token budgeting, and the KB grounding are ALL pure Python over
-the established `vlm.ChatClient` + `retrieve.Retriever` + `kb_client.ground()`
-interfaces, so they run FOR REAL here against `vlm.MockVLMClient` and the mock
+assembly, and the token budgeting are ALL pure Python over the established
+`vlm.ChatClient` + `retrieve.Retriever` interfaces, so they run FOR REAL here against `vlm.MockVLMClient` and the mock
 embedder. Only the generated *prose quality*, real semantic retrieval, real
 tokenizer counts, and real per-chapter wall-clock need the GPU and are deferred
 to Phase 8 (`docs/DEFERRED_VERIFICATION.md`).
+
+The Novel Writer does NOT ground on the shared Knowledge Base (owner decision,
+2026-12-08: only the Chatbot and the Essay Writer may, behind a toggle). The
+premise and every scene used to be grounded on it for worldbuilding facts; that
+was removed. The session-local DRAFT index above is unrelated and stays.
 """
 
 from __future__ import annotations
@@ -74,7 +78,6 @@ from pydantic import BaseModel
 from backend import config, vlm
 from backend.knowledge_base import kb_service
 from backend.knowledge_base.retrieve import Chunk, Retriever, build_embedder
-from backend.products.text_hub import kb_client
 
 log = logging.getLogger("offline_ai.text_hub.longform")
 
@@ -828,11 +831,10 @@ def _schedule_threads(threads: List[PlotThread], n_chapters: int) -> None:
 
 async def generate_story_bible(
     spec: NovelSpec, *, client: vlm.ChatClient, accountant: TokenAccountant,
-    grounding: Optional[kb_client.GroundingResult] = None,
 ) -> StoryBible:
     """Draft the StoryBible from the premise: ask the VLM for a compact JSON
-    bible (grounded on the shared KB when it has relevant worldbuilding), parse
-    it, and fall back to the deterministic structural bible on any failure."""
+    bible, parse it, and fall back to the deterministic structural bible on any
+    failure."""
     system = (
         "You are a meticulous story architect. From the premise, build a STORY "
         "BIBLE: the cast, the settings, the style rules, and the open plot "
@@ -852,7 +854,7 @@ async def generate_story_bible(
         '"style_rules": ["<rule>"], "threads": [{"description": "<open '
         'question/conflict>", "resolve_by_chapter": <int>}]}'
     )
-    messages = _grounded_messages(system, directive, grounding)
+    messages = _messages(system, directive)
     accountant.account("bible:generate", messages, config.NOVEL_BIBLE_MAX_TOKENS)
     reply = await client.chat(
         messages, max_tokens=config.NOVEL_BIBLE_MAX_TOKENS, temperature=0.5
@@ -1164,36 +1166,11 @@ async def generate_chapter_outline(
 # Prompt-block helpers (all token-budgeted)
 # ===========================================================================
 
-_NOVEL_GROUNDING_INSTRUCTION = (
-    "Draw on the reference material from the user's Knowledge Base below where "
-    "it is relevant, in your own words. This context is for your reference "
-    "only: do not print citation markers or mention the Knowledge Base -- just "
-    "write the story."
-)
-
-
-def _grounded_messages(
-    system: str, directive: str, grounding: Optional[kb_client.GroundingResult]
-) -> List[dict]:
-    """Assemble [system, user] messages, folding in KB grounding (if any) the
-    same way writers.py / translate.py do: reuse the assembled context block but
-    swap its chat-style instruction for the prose-appropriate one, and attach
-    any KB image parts. Ungrounded -> a plain two-message prompt."""
-    if grounding is None or not grounding.grounded:
-        return [
-            vlm.make_text_message("system", system),
-            vlm.make_text_message("user", directive),
-        ]
-    context = grounding.context_block.replace(
-        kb_client.GROUNDING_INSTRUCTION, _NOVEL_GROUNDING_INSTRUCTION, 1
-    )
-    user_text = f"{context}\n\n{config.KB_GROUNDING_QUESTION_LABEL}\n{directive}"
-    content: List[dict] = [{"type": "text", "text": user_text}]
-    for url in grounding.image_data_urls:
-        content.append({"type": "image_url", "image_url": {"url": url}})
+def _messages(system: str, directive: str) -> List[dict]:
+    """A plain [system, user] prompt."""
     return [
         vlm.make_text_message("system", system),
-        {"role": "user", "content": content},
+        vlm.make_text_message("user", directive),
     ]
 
 
@@ -1342,8 +1319,6 @@ class GeneratedScene:
     characters: List[str]
     text: str
     retrieved: int = 0      # how many earlier passages were retrieved for continuity
-    grounded: bool = False
-    sources: List[kb_client.GroundingSource] = field(default_factory=list)
 
 
 async def generate_scene(
@@ -1361,7 +1336,7 @@ async def generate_scene(
     accountant: TokenAccountant,
 ) -> GeneratedScene:
     """Write one scene: retrieve relevant earlier passages from the draft index,
-    ground on the shared KB for facts, assemble the budgeted prompt, account for
+    assemble the budgeted prompt, account for
     its tokens, call the VLM, and clean the reply. The scene is NOT indexed here
     -- the caller indexes it after (so retrieval for THIS scene never returns
     itself)."""
@@ -1370,19 +1345,13 @@ async def generate_scene(
         f"{scene.beat} {' '.join(scene.characters)} {scene.setting}",
         k=config.NOVEL_RETRIEVAL_K,
     )
-    # 2. Ground on the shared KB (worldbuilding facts, if the user added any).
-    grounding = await asyncio.to_thread(
-        kb_client.ground,
-        f"{spec.premise} {scene.beat}",
-        config.NOVEL_KB_GROUNDING_BUDGET_TOKENS,
-    )
     system = build_scene_system_prompt(spec, bible)
     directive = build_scene_directive(
         bible=bible, plan=plan, scene=scene, n_scenes=len(outline.scenes),
         prior_summaries=prior_summaries, prev_chapter_tail=prev_chapter_tail,
         retrieved=retrieved, per_scene_words=per_scene_words,
     )
-    messages = _grounded_messages(system, directive, grounding)
+    messages = _messages(system, directive)
     max_out = scene_max_output_tokens(per_scene_words)
     accountant.account(f"ch{plan.number}/sc{scene.number}:prose", messages, max_out)
     reply = await client.chat(messages, max_tokens=max_out, temperature=0.8)
@@ -1390,8 +1359,7 @@ async def generate_scene(
     return GeneratedScene(
         chapter=plan.number, scene=scene.number, beat=scene.beat,
         setting=scene.setting, characters=list(scene.characters), text=text,
-        retrieved=len(retrieved), grounded=grounding.grounded,
-        sources=list(grounding.sources),
+        retrieved=len(retrieved),
     )
 
 
@@ -1522,7 +1490,6 @@ class NovelResult:
     bible: StoryBible
     chapters: List[NovelChapter]
     accountant: TokenAccountant
-    sources: List[kb_client.GroundingSource] = field(default_factory=list)
     complete: bool = False
 
     # -- rendering -----------------------------------------------------------
@@ -1561,18 +1528,6 @@ class NovelResult:
     def word_count(self) -> int:
         return sum(ch.word_count for ch in self.chapters)
 
-    @property
-    def source_payload(self) -> List[dict]:
-        seen: set = set()
-        out: List[dict] = []
-        for source in self.sources:
-            key = (source.doc_id, source.chunk_index)
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append(source.to_public())
-        return out
-
     def to_public(self) -> dict:
         return {
             "title": self.title,
@@ -1592,7 +1547,6 @@ class NovelResult:
                 for ch in self.chapters
             ],
             "story_bible": self.bible.to_public(),
-            "sources": self.source_payload,
             "token_log": [c.to_public() for c in self.accountant.calls],
             "token_summary": self.accountant.summary(),
             "consistency": check_consistency(self).to_public(),
@@ -1845,16 +1799,9 @@ async def run_novel(
     if cancelled():
         raise NovelCancelled()
 
-    # -- Premise grounding (shared KB) for the bible, if the user added lore ---
-    premise_grounding = await asyncio.to_thread(
-        kb_client.ground, spec.premise, config.NOVEL_KB_GROUNDING_BUDGET_TOKENS
-    )
-
     # -- Level 0: the StoryBible from the premise ------------------------------
     emit(NovelEvent(stage="bible", total_chapters=spec.target_chapters))
-    bible = await generate_story_bible(
-        spec, client=chat_client, accountant=acct, grounding=premise_grounding
-    )
+    bible = await generate_story_bible(spec, client=chat_client, accountant=acct)
 
     # -- Level 1: the book outline (per-chapter arcs) --------------------------
     if cancelled():
@@ -1862,13 +1809,12 @@ async def run_novel(
     outline = await generate_book_outline(spec, bible, client=chat_client, accountant=acct)
     emit(NovelEvent(stage="outline", total_chapters=len(outline.chapters), outline=outline))
 
-    sources: List[kb_client.GroundingSource] = list(premise_grounding.sources)
     chapters: List[NovelChapter] = []
     prior_summaries: List[str] = []
     prev_chapter_tail = ""
 
     result = NovelResult(spec=spec, bible=bible, chapters=chapters, accountant=acct,
-                         sources=sources, complete=False)
+                         complete=False)
 
     total = len(outline.chapters)
     for plan in outline.chapters:
@@ -1898,7 +1844,6 @@ async def run_novel(
                 client=chat_client, accountant=acct,
             )
             scene_texts.append(generated.text)
-            sources.extend(generated.sources)
             # Index the finished scene so LATER scenes can retrieve it.
             await asyncio.to_thread(
                 draft_index.add_scene, plan.number, scene.number, generated.text

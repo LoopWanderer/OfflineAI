@@ -14,7 +14,8 @@ The pipeline, per the task:
 1. **Outline.** The VLM drafts an outline -- a title, a one-sentence thesis,
    and an ordered section plan (Introduction first, Conclusion last) -- as a
    compact JSON object, grounded on the shared Knowledge Base via
-   `kb_client.ground()`. The JSON is parsed; when it cannot be parsed (a
+   `kb_client.ground()` when the user switched "Use Knowledge Base" on (off by
+   default; owner decision 2026-12-08). The JSON is parsed; when it cannot be parsed (a
    chatty model, or the sandbox mock which does not emit JSON), a
    deterministic structural outline is built instead so the pipeline always
    makes progress. **This is not a fake pass** -- the fallback is a real
@@ -35,6 +36,11 @@ A finished essay also supports a **"revise section N: <instruction>"**
 follow-up (`revise_section`) that regenerates a SINGLE section against the
 same outline and the other sections' summaries plus the user's instruction,
 reusing the resident VLM (service-style: "stay resident for refinement").
+
+**Attached files** (2026-12-08): files the user attached to the Essay Writer
+(`attachments.py`) are excerpted into the outline call and every section call,
+whether or not the KB switch is on; attached images ride along too (capped with
+any KB images at the VLM memory guard's per-prompt limit).
 
 Sandbox note (`dev_phases/01_SANDBOX_WORKFLOW.md` §2): outline planning,
 section ordering, the rolling summaries, assembly, word/section budgeting,
@@ -58,6 +64,7 @@ from typing import Callable, Dict, List, Optional, Sequence
 from pydantic import BaseModel, Field
 
 from backend import config, vlm
+from backend.products.text_hub import attachments as attach
 from backend.products.text_hub import kb_client
 
 log = logging.getLogger("offline_ai.text_hub.writers")
@@ -250,6 +257,11 @@ class EssaySpec:
     target_words: int
     tone: Optional[str] = None
     extra_instructions: Optional[str] = None
+    # The "Use Knowledge Base" switch (off by default).
+    use_kb: bool = False
+    # The files attached to the Essay Writer when the job started (a snapshot,
+    # so removing a file mid-run does not change a half-written essay).
+    attachments: List[attach.Attachment] = field(default_factory=list)
 
     @classmethod
     def build(
@@ -260,6 +272,8 @@ class EssaySpec:
         target_words: Optional[int] = None,
         tone: Optional[str] = None,
         extra_instructions: Optional[str] = None,
+        use_kb: Optional[bool] = None,
+        attachments: Optional[Sequence[attach.Attachment]] = None,
     ) -> "EssaySpec":
         clean_topic = (topic or "").strip()
         if not clean_topic:
@@ -270,6 +284,8 @@ class EssaySpec:
             target_words=clamp_target_words(target_words),
             tone=(tone or "").strip() or None,
             extra_instructions=(extra_instructions or "").strip() or None,
+            use_kb=config.TEXT_HUB_KB_DEFAULT_ON if use_kb is None else bool(use_kb),
+            attachments=list(attachments or []),
         )
 
 
@@ -312,6 +328,7 @@ class EssayOutline:
     grounded: bool = False
     sources: List[kb_client.GroundingSource] = field(default_factory=list)
     model_authored: bool = False  # True when parsed from the VLM, False for the fallback
+    attachments_used: List[str] = field(default_factory=list)
 
 
 # ===========================================================================
@@ -445,29 +462,72 @@ def build_section_directive(
     return "\n\n".join(parts)
 
 
-def _grounded_messages(system: str, directive: str, grounding: kb_client.GroundingResult) -> List[dict]:
-    """Assemble the [system, user] messages for one VLM call, folding in the
-    KB grounding (if any) exactly the way translate.py does: reuse
+_ATTACHMENT_DIRECTIVE = (
+    "Use the files the user attached (above) as source material where they are "
+    "relevant, in your own words."
+)
+
+
+def _grounded_messages(
+    system: str,
+    directive: str,
+    grounding: kb_client.GroundingResult,
+    excerpt: Optional[attach.Excerpt] = None,
+    attached_images: Sequence[str] = (),
+) -> List[dict]:
+    """Assemble the [system, user] messages for one VLM call.
+
+    KB grounding (when the switch is on and the KB had something): reuse
     kb_client's assembled context block but swap its leading chat-style
-    instruction for the essay-appropriate one, keep the marker + source
-    labels + retrieved text (so the sandbox mock's grounded tag still fires),
-    and attach any KB image parts. Ungrounded -> a plain two-message prompt."""
-    if not grounding.grounded:
+    instruction for the essay-appropriate one, keep the marker + source labels
+    + retrieved text (so the sandbox mock's grounded tag still fires), and
+    attach any KB image parts. Attached files: their excerpt goes first in the
+    user turn and their images are attached ahead of any KB images. Neither ->
+    a plain two-message prompt."""
+    has_excerpt = excerpt is not None and excerpt.has_content
+    if has_excerpt:
+        directive = f"{directive}\n\n{_ATTACHMENT_DIRECTIVE}"
+    if grounding.grounded:
+        context = grounding.context_block.replace(
+            kb_client.GROUNDING_INSTRUCTION, _ESSAY_GROUNDING_INSTRUCTION, 1
+        )
+        user_text = f"{context}\n\n{config.KB_GROUNDING_QUESTION_LABEL}\n{directive}"
+    else:
+        user_text = directive
+    if has_excerpt:
+        user_text = f"{excerpt.block}\n\n{user_text}"
+    image_urls = list(attached_images) + list(grounding.image_data_urls)
+    if not image_urls:
         return [
             vlm.make_text_message("system", system),
-            vlm.make_text_message("user", directive),
+            vlm.make_text_message("user", user_text),
         ]
-    context = grounding.context_block.replace(
-        kb_client.GROUNDING_INSTRUCTION, _ESSAY_GROUNDING_INSTRUCTION, 1
-    )
-    user_text = f"{context}\n\n{config.KB_GROUNDING_QUESTION_LABEL}\n{directive}"
     content: List[dict] = [{"type": "text", "text": user_text}]
-    for url in grounding.image_data_urls:
+    for url in image_urls:
         content.append({"type": "image_url", "image_url": {"url": url}})
     return [
         vlm.make_text_message("system", system),
         {"role": "user", "content": content},
     ]
+
+
+def _attached_images(spec: EssaySpec) -> List[str]:
+    return attach.image_data_urls(spec.attachments, config.VLM_MAX_IMAGES_PER_PROMPT)
+
+
+async def _ground_if_on(spec: EssaySpec, query: str) -> kb_client.GroundingResult:
+    """KB grounding only when the essay's "Use Knowledge Base" switch is on;
+    KB images get whatever image room the attached images leave."""
+    if not spec.use_kb:
+        return kb_client.GroundingResult(grounded=False)
+    room = max(0, config.VLM_MAX_IMAGES_PER_PROMPT - len(_attached_images(spec)))
+    return await asyncio.to_thread(
+        kb_client.ground, query, config.ESSAY_KB_GROUNDING_BUDGET_TOKENS, max_images=room,
+    )
+
+
+def _excerpt_for(spec: EssaySpec, query: str) -> attach.Excerpt:
+    return attach.excerpt_block(spec.attachments, query, config.ESSAY_ATTACH_BUDGET_TOKENS)
 
 
 # ===========================================================================
@@ -633,25 +693,28 @@ def build_fallback_outline(spec: EssaySpec) -> EssayOutline:
 async def generate_outline(
     spec: EssaySpec, *, client: vlm.ChatClient
 ) -> EssayOutline:
-    """Draft the outline: ground the topic on the KB, ask the VLM for a JSON
-    plan, parse it (deterministic fallback on failure), and carry the
-    grounding sources through onto the outline."""
+    """Draft the outline: ground the topic on the KB (when the switch is on)
+    and on the attached files, ask the VLM for a JSON plan, parse it
+    (deterministic fallback on failure), and carry the grounding sources
+    through onto the outline."""
     n_sections = plan_section_count(spec.target_words)
     ground_query = spec.topic
     if spec.extra_instructions:
         ground_query = f"{spec.topic}. {spec.extra_instructions}"
-    grounding = await asyncio.to_thread(
-        kb_client.ground, ground_query, config.ESSAY_KB_GROUNDING_BUDGET_TOKENS
-    )
+    grounding = await _ground_if_on(spec, ground_query)
+    excerpt = _excerpt_for(spec, ground_query)
     system = build_outline_system_prompt(spec)
     directive = build_outline_directive(spec, n_sections)
-    messages = _grounded_messages(system, directive, grounding)
+    messages = _grounded_messages(
+        system, directive, grounding, excerpt, _attached_images(spec)
+    )
     reply = await client.chat(
         messages, max_tokens=config.ESSAY_OUTLINE_MAX_TOKENS, temperature=0.4
     )
     outline = parse_outline(reply, spec) or build_fallback_outline(spec)
     outline.grounded = grounding.grounded
     outline.sources = list(grounding.sources)
+    outline.attachments_used = list(excerpt.used)
     log.info(
         "essay outline: %d section(s), %s, %s",
         len(outline.sections),
@@ -674,6 +737,7 @@ class GeneratedSection:
     summary: str
     grounded: bool = False
     sources: List[kb_client.GroundingSource] = field(default_factory=list)
+    attachments_used: List[str] = field(default_factory=list)
 
 
 async def generate_section(
@@ -687,17 +751,16 @@ async def generate_section(
     revise_instruction: Optional[str] = None,
     current_text: Optional[str] = None,
 ) -> GeneratedSection:
-    """Write (or revise) one section: ground on the section's own subtopic,
-    build the prompt with the outline + thesis + prior-section summaries, call
+    """Write (or revise) one section: ground on the section's own subtopic
+    (the KB when the switch is on, and the attached files), build the prompt with the outline + thesis + prior-section summaries, call
     the VLM, and clean the reply."""
     section = outline.sections[index]
     headings = [s.heading for s in outline.sections]
     ground_query = f"{spec.topic}. {section.heading}. {section.focus}".strip()
     if revise_instruction:
         ground_query = f"{ground_query} {revise_instruction}"
-    grounding = await asyncio.to_thread(
-        kb_client.ground, ground_query, config.ESSAY_KB_GROUNDING_BUDGET_TOKENS
-    )
+    grounding = await _ground_if_on(spec, ground_query)
+    excerpt = _excerpt_for(spec, ground_query)
     system = build_section_system_prompt(spec, outline.title)
     directive = build_section_directive(
         thesis=outline.thesis,
@@ -708,7 +771,9 @@ async def generate_section(
         revise_instruction=revise_instruction,
         current_text=current_text,
     )
-    messages = _grounded_messages(system, directive, grounding)
+    messages = _grounded_messages(
+        system, directive, grounding, excerpt, _attached_images(spec)
+    )
     reply = await client.chat(
         messages,
         max_tokens=section_max_output_tokens(per_section_words),
@@ -722,6 +787,7 @@ async def generate_section(
         summary=summarize_section(text),
         grounded=grounding.grounded,
         sources=list(grounding.sources),
+        attachments_used=list(excerpt.used),
     )
 
 
@@ -754,6 +820,8 @@ class EssayResult:
     sources: List[kb_client.GroundingSource] = field(default_factory=list)
     outline_grounded: bool = False
     outline_model_authored: bool = False
+    use_kb: bool = False
+    attachments_used: List[str] = field(default_factory=list)
 
     # -- rendering ------------------------------------------------------------
 
@@ -814,6 +882,8 @@ class EssayResult:
             ],
             "sources": self.source_payload,
             "outline_grounded": self.outline_grounded,
+            "use_kb": self.use_kb,
+            "attachments_used": list(self.attachments_used),
         }
 
 
@@ -889,6 +959,7 @@ async def run_essay(
 
     per_section = words_per_section(spec.target_words, len(outline.sections))
     sources: List[kb_client.GroundingSource] = list(outline.sources)
+    used_files: List[str] = list(outline.attachments_used)
     written: List[EssaySection] = []
     prior_summaries: List[str] = []
 
@@ -913,6 +984,7 @@ async def run_essay(
         ))
         prior_summaries.append(f"{generated.heading}: {generated.summary}")
         sources.extend(generated.sources)
+        used_files.extend(n for n in generated.attachments_used if n not in used_files)
         log.info(
             "essay section %d/%d '%s' done (%d words%s)",
             human_index, total, generated.heading, count_words(generated.text),
@@ -937,6 +1009,8 @@ async def run_essay(
         sources=sources,
         outline_grounded=outline.grounded,
         outline_model_authored=outline.model_authored,
+        use_kb=spec.use_kb,
+        attachments_used=used_files,
     )
     log.info(
         "essay assembled: '%s', %d section(s), %d words, %d grounding source(s)",
@@ -966,15 +1040,24 @@ def parse_revise_command(text: str) -> Optional[tuple]:
     return int(match.group(1)), match.group(2).strip()
 
 
-def _result_to_spec(result: EssayResult) -> EssaySpec:
+def _result_to_spec(
+    result: EssayResult,
+    *,
+    use_kb: Optional[bool] = None,
+    attachments: Optional[Sequence[attach.Attachment]] = None,
+) -> EssaySpec:
     """Reconstruct the `EssaySpec` from a finished result so revision builds
-    the same prompts the original generation did."""
+    the same prompts the original generation did. The KB switch carries over
+    from the essay unless the revision sets it; the attached files are the
+    ones attached NOW (so a file added for the revision is used)."""
     return EssaySpec(
         topic=result.title,  # the title stands in as the topic for grounding/prompts
         essay_type=ESSAY_TYPES.get(result.essay_type, ESSAY_TYPES[DEFAULT_ESSAY_TYPE]),
         target_words=result.target_words,
         tone=result.tone,
         extra_instructions=result.extra_instructions,
+        use_kb=result.use_kb if use_kb is None else bool(use_kb),
+        attachments=list(attachments or []),
     )
 
 
@@ -995,6 +1078,8 @@ async def revise_section(
     *,
     client: Optional[vlm.ChatClient] = None,
     on_event: Optional[Callable[[EssayEvent], None]] = None,
+    use_kb: Optional[bool] = None,
+    attachments: Optional[Sequence[attach.Attachment]] = None,
 ) -> EssayResult:
     """Regenerate a SINGLE section (1-based `section_number`) of a finished
     essay against `instruction`, reusing the outline and the OTHER sections'
@@ -1012,7 +1097,7 @@ async def revise_section(
     chat_client = client if client is not None else vlm.get_client()
     emit = on_event or _noop_event
     index = section_number - 1
-    spec = _result_to_spec(result)
+    spec = _result_to_spec(result, use_kb=use_kb, attachments=attachments)
     outline = _result_to_outline(result)
     per_section = words_per_section(result.target_words, len(result.sections))
 
@@ -1066,6 +1151,9 @@ async def revise_section(
         sources=merged_sources,
         outline_grounded=result.outline_grounded,
         outline_model_authored=result.outline_model_authored,
+        use_kb=spec.use_kb,
+        attachments_used=list(result.attachments_used)
+        + [n for n in generated.attachments_used if n not in result.attachments_used],
     )
 
 
@@ -1076,13 +1164,16 @@ async def revise_section(
 
 class EssayRequest(BaseModel):
     """`{topic, essay_type, target_words, tone, extra_instructions}` -- the
-    exact shape `PHASE_1_TEXT_HUB.md` Task 1.5 specifies."""
+    shape `PHASE_1_TEXT_HUB.md` Task 1.5 specifies -- plus `use_kb`, the
+    "Use Knowledge Base" switch (null -> `config.TEXT_HUB_KB_DEFAULT_ON`, off).
+    Files attached to the Essay Writer are always used."""
 
     topic: str
     essay_type: Optional[str] = None
     target_words: Optional[int] = None
     tone: Optional[str] = None
     extra_instructions: Optional[str] = None
+    use_kb: Optional[bool] = None
 
 
 class ReviseRequest(BaseModel):
@@ -1093,3 +1184,5 @@ class ReviseRequest(BaseModel):
     command: Optional[str] = None
     section_index: Optional[int] = Field(default=None, ge=1)
     instruction: Optional[str] = None
+    # null -> keep the essay's own "Use Knowledge Base" setting.
+    use_kb: Optional[bool] = None
