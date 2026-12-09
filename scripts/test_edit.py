@@ -11,6 +11,11 @@ matrix to run on the GPU machine in Phase 8):
     python scripts/test_edit.py facerestore             # GFPGAN (base-independent)
     python scripts/test_edit.py all                     # the whole matrix
 
+`--timeout S` sets how long to wait for each job (default 1800 s: loading a new
+model combination from slow storage takes 5-7 min, KI-090). It also raises the
+driver's per-prompt limit (`COMFY_EXECUTION_TIMEOUT_S`, 600 s) to match, for
+this process only (KI-103).
+
 Each sub-mode drives the real `POST /api/image_studio/*` Edit endpoint (so the
 Model Manager service policy + `backend/comfy_driver.py` run for real), polls
 the job to completion, and prints the result size, the base used, the RESIDENT
@@ -45,6 +50,9 @@ from backend.products.image_studio import jobs  # noqa: E402
 
 PRODUCT_ID = "image_studio"
 VRAM_LIMIT_GB = 16.0
+# Long enough for a cold load of a new model combination from the RunPod
+# network volume (5-7 min) plus the job itself (KI-090).
+DEFAULT_TIMEOUT_S = 1800.0
 
 # Which sub-modes are base-independent (must run with NO Flux/Fill base loaded).
 _BASE_INDEPENDENT = {"removebg", "upscale", "facerestore"}
@@ -101,7 +109,8 @@ def peak_vram(client) -> "tuple[float, list]":
     return float(status["estimated_vram_gb"]), list(status["loaded_models"])
 
 
-def run_submode(client, label: str, path: str, payload: dict, expect_base_independent: bool) -> dict:
+def run_submode(client, label: str, path: str, payload: dict, expect_base_independent: bool,
+                 *, timeout: float = DEFAULT_TIMEOUT_S) -> dict:
     rule(f"EDIT :: {label}")
     print(f"  POST {path}")
     response = client.post(path, json=payload)
@@ -111,8 +120,9 @@ def run_submode(client, label: str, path: str, payload: dict, expect_base_indepe
     print(f"  job {job_id} started; VRAM after acquire:")
     peak, loaded = peak_vram(client)
 
-    if not jobs.join(job_id, timeout=600.0):
-        raise SystemExit(f"FAIL {label}: job did not finish in time")
+    if not jobs.join(job_id, timeout=timeout):
+        raise SystemExit(f"FAIL {label}: job did not finish within {timeout:.0f}s "
+                         f"(raise --timeout)")
     final = client.get(f"/api/image_studio/job/{job_id}").json()
     if final["status"] != "complete":
         raise SystemExit(f"FAIL {label}: status={final['status']} error={final.get('error')}")
@@ -171,7 +181,21 @@ _ALIASES = {
 }
 
 
-def main() -> int:
+def raise_comfy_execution_timeout(config_module, timeout: float) -> float:
+    """Let one ComfyUI prompt run as long as ``--timeout`` allows (KI-090, KI-103).
+
+    Besides the job wait, the driver stops any single ComfyUI prompt after
+    ``config.COMFY_EXECUTION_TIMEOUT_S`` (600 s by default), read when the
+    ComfyUI client is first built. A cold 2048x2048 reference job was cut off
+    there at step 21/25 although ``--timeout`` was 1800. Raise it for this
+    process only (never lower it) and return the value in force.
+    """
+    if timeout > config_module.COMFY_EXECUTION_TIMEOUT_S:
+        config_module.COMFY_EXECUTION_TIMEOUT_S = timeout
+    return config_module.COMFY_EXECUTION_TIMEOUT_S
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "submode",
@@ -180,9 +204,15 @@ def main() -> int:
     )
     parser.add_argument("--image", type=Path, default=None,
                         help="use a real input image instead of the synthetic sample")
+    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, metavar="S",
+                        help=f"seconds to wait for each job (default {DEFAULT_TIMEOUT_S:.0f})")
     parser.add_argument("--slow", action="store_true",
                         help="mock mode: pause between simulated steps so progress is visible")
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv: "list[str] | None" = None) -> int:
+    args = build_parser().parse_args(argv)
 
     from backend import config
     if args.slow:
@@ -196,8 +226,11 @@ def main() -> int:
     manager = model_manager.get_manager()
     manager.release_all()
 
+    default_exec_timeout = config.COMFY_EXECUTION_TIMEOUT_S
+    exec_timeout = raise_comfy_execution_timeout(config, args.timeout)
     print(f"EXECUTION_MODE={config.EXECUTION_MODE}, "
-          f"component_mode('comfy')={config.component_mode('comfy')}")
+          f"component_mode('comfy')={config.component_mode('comfy')}, "
+          f"timeout={args.timeout:.0f}s (per ComfyUI prompt {exec_timeout:.0f}s)")
 
     img = sample_image_data_url(args.image)
     mask = mask_data_url()
@@ -209,13 +242,16 @@ def main() -> int:
         labels = set(_ALIASES[args.submode])
         wanted = [row for row in matrix if row[0] in labels]
 
-    with TestClient(app) as client:
-        client.post("/api/products/image_studio/activate")
-        for label, path, payload, base_indep in wanted:
-            run_submode(client, label, path, payload, base_indep)
-            # Leaving the product between runs frees VRAM (service policy) so
-            # each sub-mode's peak is measured from a clean baseline.
-            client.post("/api/session/wipe", json={"product_id": PRODUCT_ID})
+    try:
+        with TestClient(app) as client:
+            client.post("/api/products/image_studio/activate")
+            for label, path, payload, base_indep in wanted:
+                run_submode(client, label, path, payload, base_indep, timeout=args.timeout)
+                # Leaving the product between runs frees VRAM (service policy) so
+                # each sub-mode's peak is measured from a clean baseline.
+                client.post("/api/session/wipe", json={"product_id": PRODUCT_ID})
+    finally:
+        config.COMFY_EXECUTION_TIMEOUT_S = default_exec_timeout
 
     manager.release_all()
     print("\nOK: Edit matrix complete. In mock mode the images are Pillow "

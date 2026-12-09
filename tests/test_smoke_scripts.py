@@ -1,0 +1,219 @@
+"""scripts/test_generate.py and scripts/test_edit.py -- the Image Studio smoke
+scripts' options (the KI-090 job timeout, which also raises the driver's
+per-prompt limit, KI-103; and the --seed / --size / --ip-weight / --image /
+--out options added for the real-hardware Generate checks), plus end-to-end
+mock runs of an IP-Adapter strength sweep and the OOM fallback."""
+
+import base64
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from backend import comfy_driver, config, idle_policy, model_manager, resource_monitor, session
+
+_SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+
+
+def _load(name: str, filename: str):
+    # scripts/ is not a package -- load by path, under a name pytest won't collect.
+    spec = importlib.util.spec_from_file_location(name, _SCRIPTS / filename)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # dataclasses look their module up here
+    spec.loader.exec_module(module)
+    return module
+
+
+gen = _load("smoke_test_generate", "test_generate.py")
+edit = _load("smoke_test_edit", "test_edit.py")
+
+IMAGES = [("puck", "data:image/png;base64,AAA"), ("bridge", "data:image/png;base64,BBB")]
+
+
+# --- KI-090: the job timeout is an option with a cold-load default -----------
+
+def test_both_scripts_default_to_a_timeout_long_enough_for_a_cold_load():
+    assert gen.build_parser().parse_args(["t2i"]).timeout == 1800
+    assert edit.build_parser().parse_args(["inpaint"]).timeout == 1800
+
+
+def test_timeout_is_overridable():
+    assert gen.build_parser().parse_args(["t2i", "--timeout", "2400"]).timeout == 2400
+    assert edit.build_parser().parse_args(["upscale", "--timeout", "90"]).timeout == 90
+
+
+@pytest.mark.parametrize("script", [gen, edit], ids=["test_generate", "test_edit"])
+def test_timeout_raises_the_drivers_per_prompt_limit_but_never_lowers_it(script):
+    # KI-103: the driver stops one ComfyUI prompt at COMFY_EXECUTION_TIMEOUT_S
+    # (600 s), so a longer --timeout alone could not outlast it.
+    from types import SimpleNamespace
+    cfg = SimpleNamespace(COMFY_EXECUTION_TIMEOUT_S=600.0)
+    assert script.raise_comfy_execution_timeout(cfg, 1800) == 1800
+    assert cfg.COMFY_EXECUTION_TIMEOUT_S == 1800
+    cfg = SimpleNamespace(COMFY_EXECUTION_TIMEOUT_S=600.0)
+    assert script.raise_comfy_execution_timeout(cfg, 90) == 600
+    assert cfg.COMFY_EXECUTION_TIMEOUT_S == 600
+
+
+# --- --size --------------------------------------------------------------------
+
+@pytest.mark.parametrize("text, expected", [("2048x2048", (2048, 2048)), ("1216X832", (1216, 832)),
+                                            (" 768 x 1344 ", (768, 1344))])
+def test_parse_size_accepts_w_x_h(text, expected):
+    assert gen.parse_size(text) == expected
+
+
+@pytest.mark.parametrize("text", ["2048", "0x1024", "axb", "1024x", "-5x10"])
+def test_parse_size_rejects_anything_else(text):
+    with pytest.raises(Exception):
+        gen.parse_size(text)
+
+
+def test_size_overrides_the_oom_fallback_default_of_1536():
+    (default,), = gen.build_plan("oom-fallback", IMAGES[:1])
+    assert (default.payload["width"], default.payload["height"]) == (1536, 1536)
+    (bigger,), = gen.build_plan("oom-fallback", IMAGES[:1], size=(2048, 2048))
+    assert (bigger.payload["width"], bigger.payload["height"]) == (2048, 2048)
+    assert bigger.payload["control"] == "depth"
+
+
+# --- the run plan ----------------------------------------------------------------
+
+def test_strength_sweep_is_one_group_of_photo_x_weight_runs_with_one_seed():
+    plan = gen.build_plan("reference", IMAGES, seed=42, ip_weights=[0.85, 0.55, 0.4])
+    assert len(plan) == 1, "a sweep must not unload between its runs"
+    runs = plan[0]
+    assert [(r.image_name, r.ip_weight) for r in runs] == [
+        ("puck", 0.85), ("puck", 0.55), ("puck", 0.4),
+        ("bridge", 0.85), ("bridge", 0.55), ("bridge", 0.4),
+    ]
+    assert {r.payload["seed"] for r in runs} == {42}
+    assert [r.payload["images"] for r in runs[:3]] == [["data:image/png;base64,AAA"]] * 3
+    assert runs[3].payload["images"] == ["data:image/png;base64,BBB"]
+    assert runs[0].label == "reference image=puck ip=0.85"
+
+
+def test_without_options_the_plan_is_the_old_single_run():
+    (run,), = gen.build_plan("reference", IMAGES[:1], control="canny")
+    assert run.ip_weight is None
+    assert "seed" not in run.payload  # random per job, as before
+    assert run.payload["control"] == "canny"
+    assert run.payload["prompt"] == "the same subject on a beach"
+
+
+def test_reference_all_is_three_groups_depth_canny_pose():
+    plan = gen.build_plan("reference-all", IMAGES[:1])
+    assert [g[0].control for g in plan] == ["depth", "canny", "pose"]
+
+
+def test_all_applies_ip_weights_only_to_the_ip_adapter_submodes():
+    plan = gen.build_plan("all", IMAGES[:1], ip_weights=[0.5, 0.7])
+    by_submode = {g[0].submode: [r.ip_weight for r in g] for g in plan}
+    assert by_submode == {"t2i": [None], "i2i": [None],
+                          "reference": [0.5, 0.7], "oom-fallback": [0.5, 0.7]}
+
+
+def test_t2i_runs_once_and_ip_weight_is_rejected_there():
+    (run,), = gen.build_plan("t2i", IMAGES, prompt="a person standing, arms raised")
+    assert run.payload["prompt"] == "a person standing, arms raised"
+    assert "images" not in run.payload
+    with pytest.raises(ValueError, match="ip-weight"):
+        gen.build_plan("t2i", IMAGES, ip_weights=[0.5])
+    with pytest.raises(SystemExit):
+        gen.main(["i2i", "--ip-weight", "0.5"])  # argparse error, before the app starts
+
+
+def test_result_filename_describes_the_run():
+    run = gen.Run("reference", {"images": ["x"], "control": "pose"}, "my photo", 0.55)
+    assert gen.result_filename(3, run, 42) == "03_reference_pose_my-photo_ip0.55_s42.png"
+    t2i = gen.Run("t2i", {}, "sample", None)
+    assert gen.result_filename(1, t2i, None) == "01_t2i.png"
+
+
+def test_fallback_verdict_needs_both_variant_and_base():
+    assert gen.fallback_verdict({"variant": "fallback", "base": "Q5_K_S"}).startswith("FALLBACK FIRED")
+    assert gen.fallback_verdict({"variant": "primary", "base": "fp8"}).startswith("FALLBACK DID NOT")
+    assert gen.fallback_verdict({"variant": "fallback", "base": "fp8"}).startswith("FALLBACK DID NOT")
+
+
+# --- end to end, mock mode ----------------------------------------------------------
+
+@pytest.fixture()
+def mock_app_env(monkeypatch, tmp_path):
+    """The app in mock mode with every on-disk side effect in tmp."""
+    monkeypatch.setattr(config, "COMPONENT_MODE", {**config.COMPONENT_MODE, "comfy": "mock"})
+    monkeypatch.setattr(resource_monitor, "_query_gpu_vram_via_pynvml", lambda: None)
+    store_dir = tmp_path / "kb_store"
+    store_dir.mkdir()
+    (store_dir / "README.md").write_text("test store\n", encoding="utf-8")
+    monkeypatch.setattr(config, "KB_STORE_DIR", store_dir)
+    monkeypatch.setattr(config, "KB_INDEX_DIR", store_dir / "index")
+    monkeypatch.setattr(config, "KB_ORIGINALS_DIR", store_dir / "originals")
+    store = session.get_store()
+    monkeypatch.setattr(store, "tmp_root", tmp_path / "session_tmp")
+    manager = model_manager.get_manager()
+    manager.release_all()
+    idle_policy.get_policy().clear()
+    yield tmp_path
+    manager.release_all()
+    idle_policy.get_policy().clear()
+    store.wipe_all()
+
+
+def test_ip_sweep_end_to_end_sends_each_strength_with_the_same_seed(mock_app_env, monkeypatch, capsys):
+    sent = []
+    real_run = comfy_driver.run_workflow_with_fallback
+
+    def spy(primary, fallback, params=None, **kwargs):
+        sent.append((params["title:IP-Adapter Apply"]["ip_scale"], params["title:Sampler"]["seed"]))
+        return real_run(primary, fallback, params, **kwargs)
+
+    monkeypatch.setattr(comfy_driver, "run_workflow_with_fallback", spy)
+    photo = mock_app_env / "photo.png"
+    Image.new("RGB", (64, 48), "gold").save(photo)
+    out = mock_app_env / "out"
+    default = config.IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT
+
+    assert gen.main(["reference", "--image", str(photo), "--seed", "7",
+                     "--ip-weight", "0.7", "0.4", "--out", str(out), "--timeout", "60"]) == 0
+
+    assert sent == [(0.7, 7), (0.4, 7)]
+    assert config.IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT == default, "the default is restored"
+    saved = sorted(p.name for p in out.iterdir())
+    assert saved == ["01_reference_photo_ip0.7_s7.png", "02_reference_photo_ip0.4_s7.png"]
+    with Image.open(out / saved[0]) as img:
+        assert img.format == "PNG"
+    assert "IP-Adapter strength 0.4" in capsys.readouterr().out
+
+
+def test_oom_fallback_end_to_end_reports_that_the_fallback_fired(mock_app_env, capsys):
+    # Mock mode forces the OOM at >= IMAGE_STUDIO_GEN_FP8_OOM_EDGE_PX (1536).
+    assert gen.main(["oom-fallback", "--size", "1536x1536", "--timeout", "60"]) == 0
+    printed = capsys.readouterr().out
+    assert "FALLBACK FIRED" in printed
+    assert "base=Q5_K_S variant=fallback" in printed
+
+
+@pytest.mark.parametrize("script, argv", [(gen, ["t2i"]), (edit, ["upscale"])],
+                         ids=["test_generate", "test_edit"])
+def test_main_runs_jobs_under_the_raised_per_prompt_limit_and_restores_it(
+        mock_app_env, monkeypatch, script, argv):
+    seen = []
+    monkeypatch.setattr(script, "run_submode",
+                        lambda *a, **k: seen.append(config.COMFY_EXECUTION_TIMEOUT_S) or {})
+    before = config.COMFY_EXECUTION_TIMEOUT_S
+    assert script.main([*argv, "--timeout", str(before + 1200)]) == 0
+    assert seen and set(seen) == {before + 1200}  # upscale runs 2x and 4x
+    assert config.COMFY_EXECUTION_TIMEOUT_S == before, "restored after the run"
+
+
+def test_saved_result_is_the_job_image(tmp_path):
+    png = tmp_path / "src.png"
+    Image.new("RGB", (8, 8), "red").save(png)
+    data_url = "data:image/png;base64," + base64.b64encode(png.read_bytes()).decode()
+    final = {"images": [{"data_url": data_url}], "meta": {"seed": 5}}
+    path = gen.save_result(tmp_path, 2, gen.Run("t2i", {}, "sample", None), final)
+    assert path.name == "02_t2i_s5.png"
+    assert path.read_bytes() == png.read_bytes()

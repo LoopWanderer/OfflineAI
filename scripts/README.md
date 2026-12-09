@@ -41,8 +41,8 @@ How to use these, stage by stage: `docs/INSTALL_LINUX.md`. Results: `docs/BRINGU
 | `check_workflows.py` | validate every recipe against a running ComfyUI's `/object_info` without executing (node types, inputs, links, model filenames) |
 | `localize_comfyui_venv.sh` | copy ComfyUI's venv to local disk for fast starts on network storage (RunPod) |
 | `test_comfy_driver.py` | driver round-trip: start ComfyUI headless, run `trivial.json`, fetch the image, stop |
-| `test_generate.py` | Generate matrix on real FLUX: `t2i`, `i2i`, `reference --control depth|canny|pose`, `oom-fallback`, `all` |
-| `test_edit.py` | Edit matrix: inpaint, outpaint, replacebg, removebg, upscale, facerestore |
+| `test_generate.py` | Generate matrix on real FLUX: `t2i`, `i2i`, `reference --control depth|canny|pose`, `reference-all`, `oom-fallback`, `all`. Options: `--timeout S` (default 1800; also raises the driver's 600 s per-prompt limit for the run), `--seed N`, `--size WxH`, `--prompt TEXT`, `--image P [P ...]` (one run per photo), `--ip-weight W [W ...]` (one run per IP-Adapter strength, models kept loaded), `--out DIR` (save the results), `--verbose` (backend log lines with timestamps) |
+| `test_edit.py` | Edit matrix: inpaint, outpaint, replacebg, removebg, upscale, facerestore. `--timeout S` (default 1800; also raises the driver's 600 s per-prompt limit for the run) |
 | `test_sketch_style.py`, `test_tryon.py`, `test_subject_infer.py` | the next Image Studio matrices (not yet run for real) |
 
 Run the `test_*.py` matrices with `OFFLINE_AI_COMPONENT_MODES=comfy=real`; only one ComfyUI can

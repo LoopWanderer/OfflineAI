@@ -1894,6 +1894,22 @@ def test_generate_params_reference_none_control_disables_controlnet():
     assert "title:Union Type" not in params
 
 
+def test_generate_ip_weight_default_is_the_tuned_value_and_read_per_request(monkeypatch):
+    # KI-089: 0.85 smeared and desaturated real reference output; 0.65 was the
+    # highest strength that stayed clean (real-hardware sweep, 2026-12-09).
+    import os
+
+    if "OFFLINE_AI_IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT" not in os.environ:
+        assert config.IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT == 0.65
+    # Read at request time, not import time (scripts/test_generate.py
+    # --ip-weight relies on this).
+    monkeypatch.setattr(config, "IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT", 0.42)
+    payload = service.GenerateRequest(mode="reference", prompt="x")
+    spec = service._build_generate_spec(payload, [])
+    assert spec.ip_weight == 0.42
+    assert service._generate_params(spec)["title:IP-Adapter Apply"]["ip_scale"] == 0.42
+
+
 def test_load_generate_workflow_injects_oom_sentinel_only_above_the_fp8_edge():
     # Below the edge: plain fp8 recipe. At/above the edge (mock mode): the OOM
     # sentinel is appended so the fallback path is exercised. The Q5_K_S variant

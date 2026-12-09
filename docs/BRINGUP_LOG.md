@@ -620,3 +620,104 @@ The owner asked for code and config edits to show up in the app as soon as they 
   alone leaves it holding VRAM and port 8080.
 - **Tests:** new `tests/test_dev_mode.py` (17) and two cases in `test_model_manager.py`. Full suite
   (local-disk copy): **1,772 passed, 0 failed** in 12 min.
+
+## 2026-12-09 — Stage 2: the Generate checks finished (canny, pose, OOM fallback, IP strength)
+
+The owner's app was stopped first (with their OK) so the smoke scripts had the GPU and port 8188 to
+themselves. All runs: `OFFLINE_AI_COMPONENT_MODES=comfy=real`, ComfyUI's venv on local disk
+(`/tmp/oa-local`), one process at a time, seed 20261209. VRAM is `nvidia-smi` memory.used sampled
+every 2 s; RAM is the cgroup's `total_rss` (all processes). GB = MiB ÷ 1000, as in the 2026-12-08
+table. Photos: three real Ubuntu wallpapers from `/usr/share/backgrounds` (a yellow shuffleboard
+puck, a suspension bridge, a forest), plus a t2i render of a person for the pose check.
+
+**Script changes (KI-090 fixed).** `scripts/test_generate.py` and `scripts/test_edit.py` take
+`--timeout S` (default 1800 s). `test_generate.py` also gained `--seed`, `--size WxH`, `--prompt`,
+`--image P [P ...]` (one run per photo), `--ip-weight W [W ...]` (one run per IP-Adapter strength,
+back to back with the models kept loaded; the strength is set on
+`config.IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT` before each request, which the service reads per request),
+`--out DIR` (save the results), `--verbose` (backend log lines with timestamps), a `reference-all`
+plan, and a line saying whether the oom-fallback run's fallback fired. After the 2048² run (below),
+`--timeout` in both scripts also raises the driver's 600 s per-prompt limit
+(`config.COMFY_EXECUTION_TIMEOUT_S`) for the script's own run. New `tests/test_smoke_scripts.py`.
+
+| Run | Result | Job time | Real peak VRAM | Peak RAM |
+|---|---|---|---|---|
+| t2i, man in a red t-shirt, "white photo studio" | ⚠️ right pose, but the whole frame is soft (FLUX.1-dev on a plain white background, KI-102) | 291 s (cold) | 12.13 GB | 13.8 GB |
+| t2i, same prompt and seed in a city park | ✅ sharp; the pose input below | 316 s (cold) | 12.13 GB | 13.7 GB |
+| reference + **canny**, bridge photo, IP 0.85 | ✅ follows the edges: planks, rails, posts, cables and vanishing point sit on the computed canny map. Sky/hillside grainy and washed out (KI-089) | 430 s (cold) | 15.45 GB | 10.5 GB |
+| reference + **pose**, park photo, IP 0.85 | ✅ OpenPose finds the same skeleton in the result: 18/18 joints within 1–22 px, mean 10 px at 1024². Background smeared, red shirt turned yellow (KI-089) | 467 s (cold) | 15.77 GB | 10.4 GB |
+| reference, IP strength sweep: 3 photos × 0.85 / 0.7 / 0.55 / 0.4, control none | see the KI-089 finding below | 381 s first, then 221–251 s each | 15.25 GB | 11.3 GB |
+| reference, fine sweep: 3 photos × 0.65 / 0.6 | ✅ 0.65 clean on all three photos and still carries the forest's backlight and framing; at 0.6 the reference fades further. Compared side by side with the first sweep on one contact sheet (6 strengths × 3 photos; not kept in the repo) | 442 s first (fresh ComfyUI), then 81–86 s each | 15.25 GB | 12.0 GB |
+| oom-fallback (reference + depth, 1536²) with `--highvram` | ✅ **fallback fired**: genuine `torch.OutOfMemoryError` in KSampler on fp8 → `generate_ref_q5ks.json`; `variant=fallback`, `base=Q5_K_S`. Image follows the depth structure, KI-089 grain | 918 s (fp8 load + OOM 328 s, Q5_K_S 539 s at 8.5 s/step) | fp8 15.74 GB at the OOM; Q5_K_S 15.93 GB | 9.8 GB |
+| oom-fallback (reference + depth) at 2048², default flags | ⚠️ **no OOM**: dynamic VRAM staged fp8 (11,350 MB) and the ControlNet and sampled at 14.5 s/step. The driver's 600 s per-prompt limit cut the job off at step 21/25 (new KI-103), so there is no image | cut off 600 s after the prompt was sent | 14.70 GB | 17.4 GB |
+
+Findings:
+
+- **IP-Adapter strength (KI-089).** Same seed and prompt, control none, three photos × six strengths
+  (0.85, 0.7, 0.65, 0.6, 0.55, 0.4). Every image was looked at, side by side. 0.85 smears and
+  desaturates all three. 0.7 is clean on the bridge and the forest but still smears the puck photo.
+  **0.65 is the highest strength that is clean on all three.** What it carries over is loose: the
+  forest photo's backlight and a canopy framing the top of the frame; rounded pale objects in the
+  foreground of the puck photo's result; for the bridge photo almost nothing (0.7 down to 0.4 look
+  alike). At 0.6 and below the reference fades until the result is close to plain text-to-image.
+  No strength brings back a specific object: the yellow puck never appears.
+  With the owner's OK, `IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT` is now **0.65** (was 0.85; regression
+  test in `tests/test_image_studio.py`). `IMAGE_STUDIO_STYLE_IP_WEIGHT` (0.85),
+  `IMAGE_STUDIO_PLACE_IP_WEIGHT` (0.9) and Storyforge's `illustrate_*ip_q5ks.json` (0.75) probably
+  have the same problem; they are noted in KI-089 and not changed.
+- **Why the IP-Adapter output degrades (KI-089), checked before blaming the strength:** the
+  checkpoint is XLabs `flux-ip-adapter` **v1** (4 image tokens; projection 768 → 16384), and both its
+  state dicts load strictly. `clip_vision_l.safetensors` is `openai/clip-vit-large-patch14`, as XLabs
+  specifies; the vision tower and projection load with no missing keys, and the node uses x-flux's
+  `FluxClipViT` path (no "old vit clip" fallback in any run). Its embeddings match a standard PIL
+  preprocessing of the same photos (cosine 0.999). The patched double block and the IP term follow
+  XLabs' reference implementation, and at ≤ 0.55 the same patched model renders clean images. So
+  nothing in our install is broken: the v1 adapter itself is weak when sampled by ComfyUI's KSampler
+  at cfg 1.0. The pack ships its own `XlabsSampler` with true CFG (`true_gs`,
+  `timestep_to_start_cfg`), and XLabs published a v2 adapter (`XLabs-AI/flux-ip-adapter-v2`);
+  neither is tried yet.
+- **The fp8 → Q5_K_S fallback fired for real (DV-079).** Under ComfyUI 0.47's default *dynamic
+  VRAM* (on by default on NVIDIA), weights that don't fit are streamed instead of raising an OOM:
+  1536² peaked at 15.7 GB with no OOM on 2026-12-08, and today 2048² sampled at 14.5 s/step with a
+  peak of only 14.70 GB, no OOM through 21 of 25 steps. So size alone does not provoke the
+  fallback. `OFFLINE_AI_COMFY_EXTRA_ARGS=--highvram` turns dynamic VRAM off and makes ComfyUI load
+  every model fully ("Set vram state to: HIGH_VRAM"). With it, the oom-fallback run
+  (reference + depth, 1536², bridge photo) went:
+  - fp8 FLUX (12,262 MB) and the depth ControlNet (2,042 MB) loaded fully; the VAE encode already
+    needed ComfyUI's tiled retry.
+  - 15:57:42.067: `torch.OutOfMemoryError` in KSampler ("Allocation on device 0 would exceed allowed
+    memory"; cudaMallocAsync, no per-process cap set), real peak 15.74 GB. ComfyUI: "Got an OOM,
+    unloading all loaded models."
+  - The driver classified it as `ComfyOutOfMemoryError` and logged the downgrade to
+    `generate_ref_q5ks.json`; the service unloaded the product (POST `/free` at .222) and acquired
+    `image_control` before submitting the Q5_K_S workflow at .849.
+  - **fp8 was freed before Q5_K_S loaded:** nvidia-smi 13,466 MiB at 15:57:43 → 154 MiB at
+    15:57:45 → 2,298 MiB at 15:57:57 (Q5_K_S loading through `UnetLoaderGGUF`, T5 on the CPU).
+  - Q5_K_S sampled at 8.5 s/step and peaked at 15.93 GB at the final VAE decode, where
+    cudaMallocAsync "recovered from an allocation failure by trimming the pool".
+  - Result: 1536², `meta.variant = "fallback"`, `meta.base = "Q5_K_S"`, `downgraded = True`; the
+    image follows the depth structure (with the KI-089 grain, still at 0.85 then).
+  `--highvram` is a test lever, not a recommended setting: in normal use the fallback is unlikely to
+  fire at all (KI-091).
+- **FLUX.1-dev blurs plain white backgrounds (new KI-102).** The first person render ("white photo
+  studio") was soft all over. The pipeline was not at fault: same recipe, load path and code as the
+  sharp 12-08 fox, and the same prompt and seed in a park came out sharp (Laplacian variance 427 vs
+  1.8). The Brand Designer logos rendered on 2026-12-09 score 1.5–1.6 on the same measure, so plain
+  white backgrounds in any FLUX product are affected.
+- **Sweep timing.** In the first sweep every run after the first took 221–251 s: ~62 s of sampling,
+  the rest re-staging the fp8 weights from `/workspace` for the newly patched model. In the fine
+  sweep, which also changed the strength on every run, the later runs took 81–86 s each. Why the
+  re-staging cost dropped was not investigated.
+- **The driver's 600 s per-prompt limit is too short for the largest jobs (new KI-103).** The 2048²
+  run was cut off at step 21/25 although the script waited up to 1800 s: the driver stops any single
+  ComfyUI prompt 600 s after sending it, model load included. The UI accepts up to 2048² and 60
+  steps (~870 s of sampling alone at 2048²), and the 1536² Q5_K_S retry above used 539 s of its 600.
+  The default is left at 600 s (it applies to every ComfyUI product) and is the owner's call; the
+  smoke scripts now raise it to their `--timeout`.
+- **The owner's app was stopped** (SIGINT, with their OK) before the runs and has been left stopped;
+  restart it with the usual command. The ComfyUIs started since then list the app's LoRA store
+  (KI-099's stale ComfyUI is gone).
+- **Tests:** new `tests/test_smoke_scripts.py` (25: the options, the sweep plan, the per-prompt limit,
+  mock end-to-end runs of a strength sweep and of the OOM fallback) and one case in
+  `test_image_studio.py` (the 0.65 default, read per request). Full suite (local-disk copy):
+  **1,798 passed, 0 failed** in 12 min.

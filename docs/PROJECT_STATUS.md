@@ -1,7 +1,7 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-09 (dev mode, `./start_offline_ai.sh --dev`; before that, all Stage 3–5
-models + Stage 2 add-ons downloaded to the container disk) · **Branch:** `main` (the Linux bring-up work, plus the owner's scope update,
+**Last updated:** 2026-12-09 (the Stage 2 Generate checks finished: canny, pose, the forced
+Q5_K_S fallback, IP-Adapter strength 0.65; before that, dev mode, `./start_offline_ai.sh --dev`) · **Branch:** `main` (the Linux bring-up work, plus the owner's scope update,
 §6a, merged from `scope-update-2026-12` on 2026-12-09 via PR #1; that branch is deleted) ·
 **Repo:** <https://github.com/LoopWanderer/OfflineAI> (**public**: never commit tokens; `hf_home/`,
 where the Hugging Face login token lives, is gitignored)
@@ -44,15 +44,15 @@ real hardware:
 |---|---|---|
 | 0 | Whole UI in mock mode on Linux | ✅ done (2026-12-07) |
 | 1 | Text Hub + Knowledge Base real (llama.cpp VLM, bge-m3, faster-whisper) | ✅ done, commit `93b3e6e` |
-| 2 | Image Studio on real ComfyUI + FLUX | 🟡 in progress. **Real on FLUX** (2026-12-08): t2i, i2i, reference + depth ControlNet, inpaint, outpaint, replace background, plus remove background / upscale / face restore. Peak VRAM 12–15.7 GB, peak RAM 19 GB. Open: reference quality (KI-089), canny/pose, the forced Q5_K_S fallback (KI-091), and the rest of the Task 8.3 list (§6) |
+| 2 | Image Studio on real ComfyUI + FLUX | 🟡 in progress. **Real on FLUX** (2026-12-08/09): t2i, i2i, reference + depth / canny / pose ControlNet, the fp8 → Q5_K_S OOM fallback (forced with `--highvram`), inpaint, outpaint, replace background, plus remove background / upscale / face restore. Generate's IP-Adapter strength tuned to 0.65. Peak VRAM 12–15.9 GB, peak RAM 19 GB. Open: the reference result can't carry a specific object (KI-089), FLUX blurs plain white backgrounds (KI-102), the 600 s per-prompt limit is too short for 2048² jobs (KI-103), and the rest of the Task 8.3 list (§6) |
 | 3 | Audio Studio (XTTS, RVC, ACE-Step) | not started; all models downloaded (2026-12-09), engines not installed |
 | 4 | Video Studio (Wan2.2 TI2V-5B) | not started; models downloaded (2026-12-09) |
 | 5 | Atelier, Image-to-3D, remaining engines | not started; models downloaded (2026-12-09: TripoSR, FluxGym T5, Storyforge style LoRAs, optional packs) |
 
-**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-09): 289 rows, of which
-17 pass on Linux, 8 partly pass, 236 are pending and 28 are retired (their features were removed or
+**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-09, after the Generate
+checks): 289 rows, of which 20 pass on Linux, 6 partly pass, 235 are pending and 28 are retired (their features were removed or
 changed, §6a). By phase (pass / partial / pending / retired):
-0 → 8/0/31/0 · 1 → 0/0/29/2 · 2 → 9/6/43/0 · 3 → 0/0/37/0 · 4 → 0/0/8/5 · 5 → 0/0/32/0 ·
+0 → 8/0/31/0 · 1 → 0/0/29/2 · 2 → 12/4/42/0 · 3 → 0/0/37/0 · 4 → 0/0/8/5 · 5 → 0/0/32/0 ·
 6 → 0/0/22/18 · 7 → 0/0/22/3 · scope update (DV-276…) → 0/2/12/0. No row has been run on Windows
 yet, so every live row still owes its Windows (✅) pass.
 
@@ -67,9 +67,9 @@ Switch engines with `OFFLINE_AI_COMPONENT_MODES=name=real,...` or set everything
 | `vlm` | llama.cpp `llama-server` + Qwen2.5-VL-7B Q4_K_M + mmproj | ✅ verified | chat, vision, KB grounding (`BRINGUP_LOG.md` Stage 1) |
 | `embeddings` | bge-m3 (CPU) | ✅ verified | KB ingest + retrieval |
 | `whisper` | faster-whisper large-v3 (GPU) | ✅ verified | KB audio ingest |
-| `comfy` | ComfyUI 0.47.0 + 10 node packs (x-flux patched, KI-088) | 🟡 Generate (t2i/i2i/reference+depth) and Edit (inpaint/outpaint/replacebg/removebg/upscale/facerestore) verified for real. Sketch, style, try-on, face swap, child face, staging, multiview not yet run | `scripts/test_generate.py`, `test_edit.py`, `check_workflows.py`; results in `BRINGUP_LOG.md` |
+| `comfy` | ComfyUI 0.47.0 + 10 node packs (x-flux patched, KI-088) | 🟡 Generate (t2i/i2i/reference + depth/canny/pose, and the fp8 → Q5_K_S OOM fallback) and Edit (inpaint/outpaint/replacebg/removebg/upscale/facerestore) verified for real. Sketch, style, try-on, face swap, child face, staging, multiview not yet run | `scripts/test_generate.py`, `test_edit.py`, `check_workflows.py`; results in `BRINGUP_LOG.md` |
 | `tryon_mask` | ComfyUI recipe `tryon_mask.json` | ❌ the CatVTON node pack and its DensePose/SCHP models are downloaded (2026-12-09), but the pack is parked as `Comfyui-CatVTON.disabled`: it needs detectron2, a patch, and a rebuilt recipe (KI-049) | — |
-| `structure` | ComfyUI controlnet_aux preprocessors | checkpoints pre-fetched (KI-087); Depth-Anything-V2 ran inside reference mode; the staging structure job not yet run | — |
+| `structure` | ComfyUI controlnet_aux preprocessors | checkpoints pre-fetched (KI-087); Depth-Anything-V2, Canny and OpenPose (body/hand/face) ran inside reference mode; the staging structure job not yet run | — |
 | `fluxgym` | FluxGym LoRA trainer | engine not installed; its T5-XXL fp16 is downloaded (2026-12-09) | `docs/FLUXGYM_SETUP.md` |
 | `tts`, `rvc`, `music` | XTTS-v2 (+ optional Higgs Audio v2), RVC, ACE-Step | engines not installed; all weights downloaded (2026-12-09). XTTS will ask to accept its licence on first load (KI-098) | `docs/RVC_SETUP.md` |
 | `triposr` | TripoSR | engine not installed; weights + DINO config downloaded (2026-12-09) | — |
@@ -231,10 +231,14 @@ All five items are done in mock mode and merged into `main`. Their real-engine c
 
 ## 6. Next tasks, in order
 
-1. **Finish the Generate checks.** Re-run `scripts/test_generate.py reference --control canny` and
-   `--control pose` (raise the 600 s harness timeout first, KI-090). Force a real OOM to exercise the
-   fp8 → Q5_K_S fallback (KI-091, DV-079). Tune the IP-Adapter strength (KI-089).
-2. **Continue the Task 8.3 order:** `sketch` / `style_cn` (checks KI-070, MistoLine through core
+Done on 2026-12-09: the Generate checks (canny, pose, the forced fp8 → Q5_K_S fallback, the
+IP-Adapter strength; `BRINGUP_LOG.md`). Their follow-ups are in `KNOWN_ISSUES.md`: KI-089 (the
+reference result still can't carry a specific object; try `XLabs-AI/flux-ip-adapter-v2` or the
+pack's `XlabsSampler`), KI-091 (the fallback rarely fires in normal use), KI-102 (FLUX blurs plain
+white backgrounds) and KI-103 (the driver's 600 s per-prompt limit cuts off 2048² jobs; the owner's
+call whether to raise the default).
+
+1. **Continue the Task 8.3 order:** `sketch` / `style_cn` (checks KI-070, MistoLine through core
    `ControlNetLoader`) → `tryon` (the CatVTON-Flux LoRA is downloaded since 2026-12-09; the
    automatic mask, `tryon_mask.json`, waits on enabling the downloaded CatVTON pack, KI-049) →
    `subject_infer` → `faceswap` / `childface` (KI-071; PuLID's EVA-CLIP and AntelopeV2 downloaded
@@ -242,17 +246,21 @@ All five items are done in mock mode and merged into `main`. Their real-engine c
    (`interior_style.safetensors` is in the app's LoRA store since 2026-12-09) → Storyforge
    illustrations in each of the five styles (style LoRAs downloaded 2026-12-09, triggers set from
    their model cards; how they look is unchecked).
-   - **Restart ComfyUI first** (stop the app, start it again): the running ComfyUI started before
-     `extra_model_paths.yaml` existed (KI-099), so it doesn't list the app's LoRA store yet, and
-     `check_workflows.py` still fails `multiview_lora.json` (43/45 pass; the other is `tryon_mask.json`).
+   - The ComfyUI that predated `extra_model_paths.yaml` (KI-099) is gone: the app was stopped on
+     2026-12-09, and the ComfyUIs started since list the app's LoRA store (`interior_style.safetensors`
+     included). Re-run `check_workflows.py` to confirm `multiview_lora.json` now passes (it was 43/45;
+     the other failure is `tryon_mask.json`).
    - Scripts: `scripts/test_sketch_style.py`, `test_tryon.py`, `test_subject_infer.py`, `demo_*.py`.
+     Those three still hard-code a 900 s job timeout (KI-090) and leave the driver's 600 s
+     per-prompt limit (KI-103) as it is, which a cold first load can exceed: give them `--timeout`
+     the way `test_generate.py` has it, or expect to re-run the first job.
    - Run `env/bin/python scripts/check_workflows.py` against a live ComfyUI first: every remaining
      error should be a missing model file.
    - Record peak VRAM and RAM for each, and flip each ledger row (see §7).
-3. Work through the high-severity real-only issues in `docs/KNOWN_ISSUES.md` as they come up,
+2. Work through the high-severity real-only issues in `docs/KNOWN_ISSUES.md` as they come up,
    especially KI-040 (video outputs never collected), KI-041 (shared WebSocket clientId) and
    KI-003 (ComfyUI input/output folders never wiped; confirmed on Linux).
-4. Stages 3–5 (audio, video, the rest): every model is downloaded (2026-12-09); install each
+3. Stages 3–5 (audio, video, the rest): every model is downloaded (2026-12-09); install each
    engine (coqui-tts, RVC + its venv, ACE-Step, TripoSR, FluxGym), flip it to real, run its smoke
    script. Before the first real XTTS load the owner must accept the CPML (KI-098). RVC and FluxGym
    check out into folders that already hold their files (`docs/RVC_SETUP.md` §2.1).
@@ -262,6 +270,11 @@ All five items are done in mock mode and merged into `main`. Their real-engine c
 (after a pod restart) and `export OFFLINE_AI_COMFY_PYTHON_EXE=/tmp/oa-local/venv/bin/python`. The
 first job on each new model combination still loads it from `/workspace` (~4 min for fp8 FLUX).
 Only one ComfyUI can run at a time (port 8188), so run the smoke scripts one after another.
+`test_generate.py` and `test_edit.py` take `--timeout S` (default 1800 s); `test_generate.py` also
+takes `--seed`, `--size`, `--image P [P ...]`, `--ip-weight W [W ...]` (a strength sweep with the
+models kept loaded), `--out DIR` and `--verbose` (see `scripts/README.md`). To force a genuine CUDA
+OOM, start ComfyUI with `OFFLINE_AI_COMFY_EXTRA_ARGS=--highvram`: with the default flags ComfyUI
+0.47's dynamic VRAM streams weights instead of running out of memory.
 
 ## 7. Where everything is documented
 

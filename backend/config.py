@@ -1655,8 +1655,15 @@ IMAGE_STUDIO_GEN_DEFAULT_I2I_DENOISE: float = float(
 # Reference-guided defaults: IP-Adapter content/style weight + ControlNet
 # structure strength (the design doc's reference row: IP-Adapter + optional
 # ControlNet Union Pro 2.0 in depth/canny/pose mode).
+# IP weight tuned on real hardware (KI-089, 2026-12-09; 3 real photos x 6
+# strengths, same seed): with the XLabs v1 adapter, 0.7 and above smear and
+# desaturate the image (0.85 on every photo, 0.7 on an object photo); 0.65 is
+# the highest strength that stays clean while still carrying some of the
+# reference's lighting/framing; at 0.6 and below the reference fades out. No
+# strength carries a specific object (try the v2 adapter). The service reads
+# this per request, so changing it at runtime takes effect on the next job.
 IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT: float = float(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT", 0.85)
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT", 0.65)
 )
 IMAGE_STUDIO_GEN_DEFAULT_CONTROL_STRENGTH: float = float(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_GEN_DEFAULT_CONTROL_STRENGTH", 0.55)
