@@ -482,3 +482,12 @@ a time, each under its own product scope (`atelier_brand_designer`, `atelier_clo
 - **Full suite before the commit** (a fresh copy on local disk): 1,734 passed, 0 failed, in 12 min.
   Its one warning from the new code (Pillow's deprecated `getdata` in the mock stylist) was then
   replaced with a numpy mean; `test_atelier_clothes_designer.py` reran clean (34 passed).
+
+## 2026-12-09 — Scope update merged into `main`
+
+The owner asked to push, open a PR, merge it and remove the branch. `scope-update-2026-12` (7 commits,
+`e367cec`…`69d65a6`, plus this docs commit) was pushed, opened as
+<https://github.com/LoopWanderer/OfflineAI/pull/1>, merged with a merge commit (no squash, so each
+step's commit stays) and the branch deleted on GitHub and locally. `main` had no commits of its own
+since the branch started, so the merge had no conflicts. The full suite (1,734 passed) ran on the
+same tree before the merge. No real-engine check was run; DV-276…DV-289 stay pending.

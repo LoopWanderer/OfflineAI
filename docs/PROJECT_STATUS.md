@@ -1,7 +1,7 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-08 · **Branch:** `scope-update-2026-12` (the owner's feature changes, §6a; not
-merged yet). `main` holds the Linux bring-up work ·
+**Last updated:** 2026-12-09 · **Branch:** `main` (the Linux bring-up work, plus the owner's scope update,
+§6a, merged from `scope-update-2026-12` on 2026-12-09 via PR #1; that branch is deleted) ·
 **Repo:** <https://github.com/LoopWanderer/OfflineAI> (**public**: never commit tokens; `hf_home/`,
 where the Hugging Face login token lives, is gitignored)
 
@@ -156,10 +156,11 @@ from `/tmp`; give it at least an hour of timeout. Per-commit results are in `BRI
 | `scripts/patches/` | local fixes for upstream node packs, applied by `setup_comfyui_linux.sh` |
 | `scripts/test_comfy_driver.py`, `test_generate.py`, `test_edit.py`, ... | per-feature smoke matrices (set `OFFLINE_AI_COMPONENT_MODES=comfy=real`) |
 
-## 6a. In progress: the owner's scope update (branch `scope-update-2026-12`)
+## 6a. Done: the owner's scope update (merged into `main`, PR #1)
 
-The owner asked for these changes on 2026-12-08. Work is committed on `scope-update-2026-12` in
-logical steps; each commit carries its docs. Tick each item as it lands.
+The owner asked for these changes on 2026-12-08. The work was committed on `scope-update-2026-12` in
+logical steps, each commit carrying its docs, and merged into `main` on 2026-12-09
+(<https://github.com/LoopWanderer/OfflineAI/pull/1>, a merge commit, so each step's commit is kept).
 
 **Removed** (done, commit "remove features dropped from scope"):
 
@@ -205,7 +206,8 @@ logical steps; each commit carries its docs. Tick each item as it lands.
   Phase 6 verify now has 10 checks (P6-09, P6-10). Details in the two sub-module READMEs under
   `backend/products/atelier/`, real checks DV-284…DV-289.
 
-All five items are done in mock mode; the branch is not merged and not pushed.
+All five items are done in mock mode and merged into `main`. Their real-engine checks
+(DV-276…DV-289) are still pending, like the rest of the ledger.
 
 ## 6. Next tasks, in order
 
