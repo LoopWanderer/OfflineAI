@@ -78,6 +78,14 @@ compatible. The full toolkit isn't needed.
 
 ### 3b. Models (~10.6 GB, needs the network once)
 
+**Short of disk on the project volume?** Put the path of a folder on another disk in
+`model_store.local` at the repo root (one line; the file is gitignored), or export
+`OFFLINE_AI_MODEL_STORE`. Both downloaders then write new model files there and leave a symlink at
+the usual path, so nothing else changes (`scripts/model_store.py`). Files already in place stay put.
+Leave it unset on the production PC and on machines with room. The RunPod bring-up machine uses it
+because `/workspace` (128 GB) is nearly full: `/home/kasm-user/oa-models` on the container disk, which
+a pod restart wipes. After a restart, re-run the download commands; they fetch only what is missing.
+
 ```bash
 python scripts/download_all.py --phase 1      # Qwen2.5-VL GGUF + mmproj, bge-m3, faster-whisper
 python scripts/download_all.py --phase 1 --check-only
@@ -142,7 +150,9 @@ env/bin/python scripts/download_comfy_models.py --group fill --group preproc
 ```
 
 `preproc` is the controlnet_aux preprocessor checkpoints (depth, HED, M-LSD, LineArt, OpenPose).
-Without them every ControlNet recipe fails offline (KI-087).
+Without them every ControlNet recipe fails offline (KI-087). Also: `--group video` (Wan2.2),
+`--group tryon` (CatVTON LoRA + the auto-mask's DensePose/SCHP files), `--group styles` (Storyforge
+style LoRAs + the interior style LoRA).
 
 The FLUX VAE (`ae.safetensors`, group `core`) and FLUX.1-Fill (group `fill`) come from gated
 repos:
@@ -205,9 +215,19 @@ The rest is the Phase 8 bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`). Lin
 - **Subprocesses**: on Windows, engines start without a console window. On Linux they are ordinary
   child processes. Stop the app with Ctrl+C: the shutdown path then stops llama-server and ComfyUI
   and wipes the Knowledge Base.
+- **Models** for every later stage (on the bring-up machine since 2026-12-09):
+
+  ```bash
+  env/bin/python scripts/download_all.py --phase 7 --dry-run   # plan + on-disk status
+  env/bin/python scripts/download_all.py --phase 7             # FluxGym T5, TripoSR, XTTS-v2, RVC assets, ACE-Step
+  env/bin/python scripts/download_all.py --phase 7 --packs     # + SigLIP-2, ColQwen2.5, Higgs Audio v2 (optional)
+  ```
+
+  The engines themselves (coqui-tts, RVC, ACE-Step, TripoSR, FluxGym, Higgs) are not installed yet;
+  RVC's and FluxGym's checkouts go into folders that already hold their downloaded files
+  (`docs/RVC_SETUP.md` §2.1, `docs/FLUXGYM_SETUP.md` §2.1).
 - **Video Studio**: the Wan2.2 recipes need the VideoHelperSuite pack, which
-  `setup_comfyui_linux.sh` already installs, plus the Wan models, which no downloader fetches yet
-  (KI-085).
+  `setup_comfyui_linux.sh` already installs, plus the Wan models (`download_comfy_models.py --group video`).
 
 ## Security
 

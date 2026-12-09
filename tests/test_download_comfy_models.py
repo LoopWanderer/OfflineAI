@@ -1,0 +1,107 @@
+"""scripts/download_comfy_models.py -- the ComfyUI model manifest.
+
+Checks the entries added for the Storyforge style LoRAs, the interior style
+LoRA and the CatVTON masker files, and that a download goes through the
+optional model store (scripts/model_store.py). No network: the Hugging Face
+download is faked.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+from backend import config
+from scripts import download_comfy_models as dcm
+from scripts import model_store
+
+REPO = Path(__file__).resolve().parent.parent
+BY_KEY = {m.key: m for m in dcm.MANIFEST}
+
+
+def test_keys_are_unique():
+    assert len(BY_KEY) == len(dcm.MANIFEST)
+
+
+def test_every_storyforge_style_lora_has_an_entry_in_models_loras():
+    by_name = {m.name: m for m in dcm.MANIFEST if m.group == "styles" and not m.app_loras}
+    for style in config.STORYFORGE_STYLES.values():
+        entry = by_name[style["lora_file"]]
+        assert entry.folder == "loras"
+
+
+def test_interior_style_lands_in_the_app_lora_store():
+    entry = BY_KEY["interior_style"]
+    recipe = json.loads((REPO / "backend/products/image_studio/virtual_staging/workflows"
+                         / "multiview_lora.json").read_text(encoding="utf-8"))
+    assert entry.name == recipe["70"]["inputs"]["lora_name"]
+    assert entry.app_loras and dcm.APP_LORAS_DIR == Path(config.IMAGE_STUDIO_LORAS_DIR)
+    assert entry.dest == Path(config.IMAGE_STUDIO_LORAS_DIR) / "interior_style.safetensors"
+    assert json.loads(entry.sidecar)["trigger_word"] == "interior"
+
+
+def test_catvton_masker_files_go_to_the_hf_cache():
+    keys = [k for k in BY_KEY if k.startswith("catvton_") and k != "catvton_lora"]
+    assert len(keys) == 5
+    assert all(BY_KEY[k].hf_cache and BY_KEY[k].repo == "zhengchong/CatVTON" for k in keys)
+
+
+@pytest.fixture()
+def fake_hub(monkeypatch):
+    """A huggingface_hub stand-in whose hf_hub_download writes a small file."""
+    calls = []
+
+    def hf_hub_download(repo, filename, local_dir=None):
+        calls.append((repo, filename, local_dir))
+        out = Path(local_dir) / filename
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"w" * 64)
+        return str(out)
+
+    hub = types.ModuleType("huggingface_hub")
+    hub.hf_hub_download = hf_hub_download
+    errors = types.ModuleType("huggingface_hub.errors")
+    errors.GatedRepoError = type("GatedRepoError", (Exception,), {})
+    errors.RepositoryNotFoundError = type("RepositoryNotFoundError", (Exception,), {})
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    monkeypatch.setitem(sys.modules, "huggingface_hub.errors", errors)
+    return calls
+
+
+def _sandbox(tmp_path, monkeypatch, store: bool):
+    repo = tmp_path / "repo"
+    monkeypatch.setattr(model_store, "REPO_ROOT", repo)
+    monkeypatch.setattr(model_store, "LOCAL_FILE", repo / "model_store.local")
+    monkeypatch.delenv(model_store.ENV_VAR, raising=False)
+    if store:
+        monkeypatch.setenv(model_store.ENV_VAR, str(tmp_path / "store"))
+    monkeypatch.setattr(dcm, "MODELS_DIR", repo / "engines/comfyui/ComfyUI/models")
+    monkeypatch.setattr(dcm, "APP_LORAS_DIR", repo / "backend/products/image_studio/loras")
+    return repo
+
+
+def test_download_without_a_store_writes_in_place(tmp_path, monkeypatch, fake_hub):
+    repo = _sandbox(tmp_path, monkeypatch, store=False)
+    entry = BY_KEY["style_anime"]
+    dcm.download(entry)
+    dest = repo / "engines/comfyui/ComfyUI/models/loras/flux_anime_lora.safetensors"
+    assert dest.is_file() and not dest.is_symlink()
+
+
+def test_download_with_a_store_links_the_file_and_writes_the_sidecar(tmp_path, monkeypatch, fake_hub):
+    repo = _sandbox(tmp_path, monkeypatch, store=True)
+    entry = BY_KEY["interior_style"]
+    dcm.download(entry)
+    dest = repo / "backend/products/image_studio/loras/interior_style.safetensors"
+    assert dest.is_symlink() and dest.is_file()
+    assert Path(dest.resolve()) == (tmp_path / "store/backend/products/image_studio/loras"
+                                    / "interior_style.safetensors")
+    # the download was staged on the store's disk, not the project's
+    assert str(tmp_path / "store" / ".download") in str(fake_hub[0][2])
+    sidecar = dest.with_suffix(".json")
+    assert not sidecar.is_symlink() and json.loads(sidecar.read_text())["id"] == "interior_style"
+    assert dcm.status(entry).startswith("TOO SMALL")  # the fake file is 64 bytes

@@ -312,7 +312,7 @@ offline_ai/
 | Flux lineart / straight-line (MLSD-equivalent, staging) | `TheMistoAI/MistoLine_Flux.dev` + node suite GitHub `TheMistoAI/MistoControlNet-Flux-dev` | architecture/interiors |
 | MLSD + other preprocessors (node) | GitHub `Fannovel16/comfyui_controlnet_aux` | feeds line-maps to the ControlNet |
 | Flux IP-Adapter (reference/style) | `XLabs-AI/flux-ip-adapter` + node GitHub `XLabs-AI/x-flux-comfyui` | furniture placement, style ref |
-| Inpaint/outpaint + try-on base | `black-forest-labs/FLUX.1-Fill-dev` (GGUF: `QuantStack/FLUX.1-Fill-dev-GGUF`) | GATED |
+| Inpaint/outpaint + try-on base | `black-forest-labs/FLUX.1-Fill-dev` (GGUF: `YarvixPA/FLUX.1-Fill-dev-GGUF`) | GATED |
 | Virtual try-on | GitHub `nftblackmagic/catvton-flux` → **LoRA weights** on FLUX.1-Fill-dev → `models/loras/` | 16GB-viable via LoRA (full weights need 40GB) |
 | Identity / child-face blend | GitHub `balazik/ComfyUI-PuLID-Flux` (+ InsightFace AntelopeV2) | use 8/16-bit Flux for best results |
 | Background removal | `ZhengPeng7/BiRefNet` | MIT; base-independent |

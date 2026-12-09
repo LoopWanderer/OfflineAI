@@ -67,6 +67,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 # the pytest suite) leaves the process's offline state exactly as the app set
 # it and never enables the network as a side effect.
 from backend import config  # noqa: E402
+from scripts import model_store  # noqa: E402
 
 # Hugging Face repo id shape: "owner/name" with the usual id characters. Used
 # by --dry-run to validate every entry syntactically without a network call.
@@ -74,12 +75,17 @@ _REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]
 
 # Highest phase the manifest currently scaffolds. Phases beyond this simply
 # resolve to "everything known" (monotonic), so `--phase 9` never under-fetches.
-MAX_KNOWN_PHASE = 2
+MAX_KNOWN_PHASE = 7
 
 PHASE_TITLES: dict[int, str] = {
     0: "Foundation",
     1: "Text Hub",
-    2: "Image Studio core (scaffold — refined when Phase 2 is built)",
+    2: "Image Studio core (ComfyUI files: scripts/download_comfy_models.py)",
+    3: "Virtual Staging",
+    4: "Image-to-3D",
+    5: "Audio Studio",
+    6: "Atelier",
+    7: "Video Studio",
 }
 
 
@@ -120,13 +126,25 @@ class SnapshotSentinel:
 
 
 @dataclass(frozen=True)
+class RepoFile:
+    """One file fetched from a repo to an exact path (kind ``repo_files``), for
+    engines that read a fixed file path rather than the HF cache (RVC's
+    assets/, FluxGym's models/)."""
+
+    repo_path: str
+    dest: Path
+    approx_bytes: int
+    min_bytes: int
+
+
+@dataclass(frozen=True)
 class ModelDownload:
     """One row of the download plan."""
 
     key: str
     title: str
     repo_id: str
-    kind: str  # "gguf_files" | "hf_snapshot"
+    kind: str  # "gguf_files" | "hf_snapshot" | "repo_files"
     phase_introduced: int
     license: str
     gated: bool = False
@@ -139,7 +157,10 @@ class ModelDownload:
     # kind == "hf_snapshot"
     hf_home: Path | None = None
     allow_patterns: tuple[str, ...] | None = None
+    ignore_patterns: tuple[str, ...] | None = None
     sentinels: tuple[SnapshotSentinel, ...] = field(default_factory=tuple)
+    # kind == "repo_files"
+    files: tuple[RepoFile, ...] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True)
@@ -325,6 +346,117 @@ def build_manifest(
         )
     )
 
+    # --- Phase 2: FluxGym's T5-XXL (Custom-Subject training, Task 2.7) -------
+    # kohya trains with the fp16 T5 safetensors; the ComfyUI inference bundle
+    # only has the Q5_K_M GGUF. The fp8 base, CLIP-L and VAE are the ComfyUI
+    # files (link or point at them, docs/FLUXGYM_SETUP.md).
+    manifest.append(
+        ModelDownload(
+            key="fluxgym_t5",
+            title="LoRA training — T5-XXL fp16 text encoder for FluxGym/kohya",
+            repo_id="comfyanonymous/flux_text_encoders",
+            kind="repo_files",
+            phase_introduced=2,
+            license="Apache-2.0 (T5)",
+            files=(RepoFile("t5xxl_fp16.safetensors", config.FLUXGYM_T5XXL,
+                            approx_bytes=9_790_000_000, min_bytes=9_000_000_000),),
+            notes="Read only while caching text embeddings at the start of a run (RAM, not VRAM).",
+        )
+    )
+
+    # --- Phase 4: TripoSR (Image -> 3D) -------------------------------------
+    # TSR.from_pretrained() hf_hub_downloads config.yaml + model.ckpt, and its
+    # image tokenizer builds a ViT from facebook/dino-vitb16's config.json (the
+    # weights come from TripoSR's checkpoint), all from the shared HF cache.
+    manifest.append(
+        ModelDownload(
+            key="triposr",
+            title="Image -> 3D — stabilityai/TripoSR",
+            repo_id=config.IMAGE_STUDIO_3D_MODEL_ID,
+            kind="hf_snapshot",
+            phase_introduced=4,
+            license="MIT",
+            hf_home=hf_home_dir,
+            allow_patterns=("config.yaml", "model.ckpt"),
+            sentinels=(SnapshotSentinel(names=("model.ckpt",), approx_bytes=1_680_000_000,
+                                        min_bytes=1_500_000_000),),
+        )
+    )
+    manifest.append(
+        ModelDownload(
+            key="triposr_dino",
+            title="Image -> 3D — facebook/dino-vitb16 config (TripoSR's image tokenizer)",
+            repo_id="facebook/dino-vitb16",
+            kind="hf_snapshot",
+            phase_introduced=4,
+            license="Apache-2.0",
+            hf_home=hf_home_dir,
+            allow_patterns=("config.json",),
+            sentinels=(SnapshotSentinel(names=("config.json",), approx_bytes=500, min_bytes=100),),
+            notes="Only the config: TripoSR's checkpoint holds the ViT weights.",
+        )
+    )
+
+    # --- Phase 5: Audio Studio ----------------------------------------------
+    # XTTS-v2: coqui-tts (0.28) resolves "tts_models/.../xtts_v2" to the HF repo
+    # tts-hub/XTTS-v2 with snapshot_download (same ignore list), so it reads the
+    # shared HF cache. It still asks once to accept the CPML (KI-098).
+    manifest.append(
+        ModelDownload(
+            key="xtts",
+            title="Text -> speech / voice cloning — XTTS-v2 (tts-hub/XTTS-v2)",
+            repo_id="tts-hub/XTTS-v2",
+            kind="hf_snapshot",
+            phase_introduced=5,
+            license="Coqui Public Model License (non-commercial)",
+            hf_home=hf_home_dir,
+            ignore_patterns=("samples/*", "dvae.pth"),
+            sentinels=(SnapshotSentinel(names=("model.pth",), approx_bytes=1_870_000_000,
+                                        min_bytes=1_700_000_000),),
+        )
+    )
+    tag = config.AUDIO_STUDIO_RVC_SAMPLE_RATE_TAG
+    manifest.append(
+        ModelDownload(
+            key="rvc_assets",
+            title=f"Voice conversion / training — RVC assets (HuBERT, RMVPE, v2 {tag} base)",
+            repo_id="lj1995/VoiceConversionWebUI",
+            kind="repo_files",
+            phase_introduced=5,
+            license="MIT",
+            files=(
+                RepoFile("hubert_base.pt", config.AUDIO_STUDIO_RVC_HUBERT_PATH,
+                         approx_bytes=189_500_000, min_bytes=180_000_000),
+                RepoFile("rmvpe.pt", config.AUDIO_STUDIO_RVC_RMVPE_PATH,
+                         approx_bytes=181_200_000, min_bytes=170_000_000),
+                RepoFile(f"pretrained_v2/f0G{tag}.pth",
+                         config.AUDIO_STUDIO_RVC_PRETRAINED_DIR / f"f0G{tag}.pth",
+                         approx_bytes=73_100_000, min_bytes=60_000_000),
+                RepoFile(f"pretrained_v2/f0D{tag}.pth",
+                         config.AUDIO_STUDIO_RVC_PRETRAINED_DIR / f"f0D{tag}.pth",
+                         approx_bytes=142_900_000, min_bytes=130_000_000),
+            ),
+            notes="Land in the RVC checkout's assets/ (engines/rvc/, docs/RVC_SETUP.md).",
+        )
+    )
+    # ACE-Step: ACEStepPipeline(checkpoint_dir=<HF hub cache>) snapshot_downloads
+    # this id into that cache dir, and offline reads it back from there. The repo
+    # now redirects to ACE-Music/ACE-Step-v1-3.5B; the cache keeps the id asked for.
+    manifest.append(
+        ModelDownload(
+            key="music",
+            title="Music — ACE-Step v1 3.5B",
+            repo_id=config.AUDIO_STUDIO_ACE_MODEL_ID,
+            kind="hf_snapshot",
+            phase_introduced=5,
+            license="Apache-2.0",
+            # config.AUDIO_STUDIO_ACE_CHECKPOINT_DIR defaults to <HF_HOME>/hub.
+            hf_home=hf_home_dir,
+            sentinels=(SnapshotSentinel(names=("ace_step_transformer/diffusion_pytorch_model.safetensors",),
+                                        approx_bytes=6_610_000_000, min_bytes=6_000_000_000),),
+        )
+    )
+
     return manifest
 
 
@@ -339,15 +471,18 @@ def models_for_phase(
 
 
 def build_packs_manifest(hf_home_dir: Path | None = None) -> list[ModelDownload]:
-    """The OPTIONAL Knowledge-Base visual packs (Task 0.13, 01_PROJECT_DESIGN
-    §8.3), fetched ONLY with ``--packs``. Both are feature-flagged OFF in the
-    app by default -- the KB works fully without them -- and both snapshot into
-    the shared ``HF_HOME`` cache. Kept OUT of the phase manifest so the normal
+    """The OPTIONAL packs, fetched ONLY with ``--packs``. All are feature-flagged
+    OFF in the app, which works fully without them, and all snapshot into the
+    shared ``HF_HOME`` cache. Kept OUT of the phase manifest so the normal
     per-phase download set is unchanged; ``--packs`` adds them on top.
 
-    Repo ids track ``backend.config`` so a fetch lands where the app loads it:
-    ``KB_SIGLIP_MODEL`` (google/siglip2-*) and ``KB_COLQWEN_MODEL``
-    (vidore/colqwen2.5-v0.2).
+    - The Knowledge-Base visual packs (Task 0.13, 01_PROJECT_DESIGN §8.3):
+      SigLIP-2 (``KB_SIGLIP_MODEL``) and ColQwen2.5 (``KB_COLQWEN_MODEL``, a
+      PEFT adapter, plus the base model its adapter_config names).
+    - Higgs Audio v2 emotional narration (``AUDIO_STUDIO_HIGGS_MODEL_ID`` +
+      ``AUDIO_STUDIO_HIGGS_TOKENIZER_ID``, 01_PROJECT_DESIGN §5.3).
+
+    Repo ids track ``backend.config`` so a fetch lands where the app loads it.
     """
     hf_home_dir = hf_home_dir or config.HF_HOME_DIR
     return [
@@ -364,7 +499,7 @@ def build_packs_manifest(hf_home_dir: Path | None = None) -> list[ModelDownload]
             sentinels=(
                 SnapshotSentinel(
                     names=("model.safetensors", "pytorch_model.bin"),
-                    approx_bytes=810_000_000,   # ~0.8GB (base checkpoint)
+                    approx_bytes=1_500_000_000,  # ~1.5GB (base checkpoint, fp32)
                     min_bytes=200_000_000,
                 ),
             ),
@@ -376,22 +511,81 @@ def build_packs_manifest(hf_home_dir: Path | None = None) -> list[ModelDownload]
         ),
         ModelDownload(
             key="colqwen",
-            title="KB visual pack — ColQwen2.5 page-as-image visual-PDF indexing",
+            title="KB visual pack — ColQwen2.5 page-as-image visual-PDF indexing (adapter)",
             repo_id=config.KB_COLQWEN_MODEL,
             kind="hf_snapshot",
             phase_introduced=0,
-            license="Apache-2.0 (ColQwen2.5 adapter; Qwen2.5-VL base terms apply)",
+            license="MIT (ColQwen2.5 adapter; Qwen2.5-VL base terms apply)",
             gated=False,
             pack=True,
-            scaffold=True,  # adapter + base file resolution refined in Phase 8
             hf_home=hf_home_dir,
-            sentinels=(),   # presence check; exact files pinned in Phase 8 (DV-033)
+            sentinels=(
+                SnapshotSentinel(
+                    names=("adapter_model.safetensors",),
+                    approx_bytes=240_000_000,
+                    min_bytes=200_000_000,
+                ),
+            ),
             notes=(
                 "OPTIONAL (feature-flagged OFF: OFFLINE_AI_KB_COLQWEN_ENABLED). "
-                "~16GB; loaded ONLY via the ingestion-time VLM-unload swap. "
-                "v0.2 is a PEFT adapter over Qwen2.5-VL — the base may resolve "
-                "separately; verify the exact files in Phase 8."
+                "~16GB VRAM; loaded ONLY via the ingestion-time VLM-unload swap. "
+                "A PEFT adapter: colpali_engine also loads colqwen_base."
             ),
+        ),
+        ModelDownload(
+            key="colqwen_base",
+            title="KB visual pack — ColQwen2.5 base model (vidore/colqwen2.5-base)",
+            repo_id="vidore/colqwen2.5-base",
+            kind="hf_snapshot",
+            phase_introduced=0,
+            license="Apache-2.0 (Qwen2.5-VL-3B based)",
+            gated=False,
+            pack=True,
+            hf_home=hf_home_dir,
+            sentinels=(
+                SnapshotSentinel(names=("model-00001-of-00002.safetensors",),
+                                 approx_bytes=5_000_000_000, min_bytes=4_500_000_000),
+                SnapshotSentinel(names=("model-00002-of-00002.safetensors",),
+                                 approx_bytes=2_510_000_000, min_bytes=2_200_000_000),
+            ),
+            notes="The base_model_name_or_path in the colqwen adapter's adapter_config.json.",
+        ),
+        ModelDownload(
+            key="higgs",
+            title="Audio pack — Higgs Audio v2 emotional narration (3B)",
+            repo_id=config.AUDIO_STUDIO_HIGGS_MODEL_ID,
+            kind="hf_snapshot",
+            phase_introduced=5,
+            license="Boson Higgs Audio 2 Community License",
+            gated=False,
+            pack=True,
+            hf_home=hf_home_dir,
+            # The whole repo (incl. its demo media): huggingface_hub >= 1.x refuses
+            # an offline snapshot_download() of a snapshot that is missing files,
+            # and boson_multimodal loads with snapshot_download.
+            sentinels=(SnapshotSentinel(names=("model.safetensors",), approx_bytes=11_540_000_000,
+                                        min_bytes=11_000_000_000),),
+            notes=(
+                "OPTIONAL (OFFLINE_AI_AUDIO_STUDIO_HIGGS_ENABLED). ~14GB VRAM, swapped "
+                "with XTTS. The repo now redirects to bosonai/higgs-tts-2-3b-base; "
+                "the cache keeps the id the app asks for."
+            ),
+        ),
+        ModelDownload(
+            key="higgs_tokenizer",
+            title="Audio pack — Higgs Audio v2 audio tokenizer",
+            repo_id=config.AUDIO_STUDIO_HIGGS_TOKENIZER_ID,
+            kind="hf_snapshot",
+            phase_introduced=5,
+            license="Boson Higgs Audio 2 Community License",
+            gated=False,
+            pack=True,
+            hf_home=hf_home_dir,
+            # The whole repo (incl. its demo media): huggingface_hub >= 1.x refuses
+            # an offline snapshot_download() of a snapshot that is missing files,
+            # and boson_multimodal loads with snapshot_download.
+            sentinels=(SnapshotSentinel(names=("model.safetensors",), approx_bytes=806_000_000,
+                                        min_bytes=700_000_000),),
         ),
     ]
 
@@ -452,6 +646,16 @@ def expectations_for(model: ModelDownload) -> list[FileExpectation]:
                     glob_patterns=("snapshots/*",),
                 )
             )
+    elif model.kind == "repo_files":
+        for rf in model.files:
+            exps.append(
+                FileExpectation(
+                    label=f"{model.key}: {rf.dest.name}",
+                    approx_bytes=rf.approx_bytes,
+                    min_bytes=rf.min_bytes,
+                    path=rf.dest,
+                )
+            )
     else:  # pragma: no cover - guarded by the manifest builder
         raise ValueError(f"unknown model kind: {model.kind}")
     return exps
@@ -479,6 +683,13 @@ def check_expectations(exps: list[FileExpectation]) -> list[CheckResult]:
                 CheckResult(exp.label, True, size, exp.approx_bytes, exp.min_bytes, "ok")
             )
     return results
+
+
+def checked_models(models: list[ModelDownload]) -> list[ModelDownload]:
+    """The entries an integrity check covers: all but the Phase-2 scaffold
+    placeholders, whose real ComfyUI files (fp8 / GGUF) are fetched and checked
+    by scripts/download_comfy_models.py instead."""
+    return [m for m in models if not m.scaffold]
 
 
 def run_integrity_check(models: list[ModelDownload]) -> tuple[bool, list[CheckResult]]:
@@ -514,12 +725,13 @@ def format_plan(phase: int, models: list[ModelDownload]) -> str:
                  f"{len(models)} model(s):")
     lines.append(f"  models_gguf/  -> {config.MODELS_GGUF_DIR}")
     lines.append(f"  HF_HOME cache -> {config.HF_HOME_DIR}")
+    lines.append(f"  {model_store.describe()}")
     lines.append("")
     gated_any = False
     for model in models:
         flags = []
         if model.pack:
-            flags.append("visual pack (optional)")
+            flags.append("optional pack")
         if model.gated:
             flags.append("GATED")
             gated_any = True
@@ -539,6 +751,10 @@ def format_plan(phase: int, models: list[ModelDownload]) -> str:
                     f"  <- {cand}"
                 )
                 lines.append(f"          -> {model.dest_dir / gf.local_name}")
+        elif model.kind == "repo_files":
+            for rf in model.files:
+                lines.append(f"    file: {rf.repo_path}  (~{human(rf.approx_bytes)})")
+                lines.append(f"          -> {rf.dest}")
         else:
             assert model.hf_home is not None
             dest = hf_cache_repo_dir(model.hf_home, model.repo_id)
@@ -559,6 +775,10 @@ def format_plan(phase: int, models: list[ModelDownload]) -> str:
         s.approx_bytes
         for m in models
         for s in m.sentinels
+    ) + sum(
+        rf.approx_bytes
+        for m in models
+        for rf in m.files
     )
     lines.append(f"Approx total (known sizes only): ~{human(total_known)} "
                  f"(sizes are approximate — verified for real in Phase 8, DV-025).")
@@ -595,6 +815,10 @@ def format_check(models: list[ModelDownload], results: list[CheckResult]) -> str
         actual = human(r.actual_bytes) if r.actual_bytes is not None else "MISSING"
         lines.append(f"  [{mark}] {r.label}: {actual} (expect ~{human(r.approx_bytes)}, "
                      f"min {human(r.min_bytes)}) — {r.detail}")
+    for m in models:
+        if m.scaffold:
+            lines.append(f"  [SKIP] {m.key}: {m.repo_id} — placeholder, not checked; its "
+                         "ComfyUI files are checked by scripts/download_comfy_models.py --check")
     ok = all(r.ok for r in results)
     lines.append("")
     lines.append("RESULT: " + ("all expected files present [OK]"
@@ -647,6 +871,8 @@ def download_model(model: ModelDownload) -> None:
     elif model.kind == "hf_snapshot":
         assert model.hf_home is not None
         _download_snapshot(hub, model)
+    elif model.kind == "repo_files":
+        _download_repo_files(hub, model)
     else:  # pragma: no cover
         raise ValueError(f"unknown model kind: {model.kind}")
 
@@ -658,6 +884,9 @@ def _download_gguf_file(hub, repo_id: str, gf: GgufFile, dest_dir: Path, gated: 
     if target.is_file() and target.stat().st_size >= gf.min_bytes:
         print(f"  [skip] {gf.local_name} already present ({human(target.stat().st_size)})")
         return
+    # With a model store configured the bytes go there and `target` becomes a
+    # symlink to them (scripts/model_store.py); otherwise this is `target`.
+    target = model_store.place(target)
     last_err: Exception | None = None
     for candidate in gf.repo_candidates:
         try:
@@ -665,7 +894,7 @@ def _download_gguf_file(hub, repo_id: str, gf: GgufFile, dest_dir: Path, gated: 
             fetched = hub.hf_hub_download(
                 repo_id=repo_id,
                 filename=candidate,
-                local_dir=str(dest_dir),
+                local_dir=str(target.parent),
             )
             fetched_path = Path(fetched)
             if fetched_path.name != gf.local_name:
@@ -689,16 +918,42 @@ def _download_gguf_file(hub, repo_id: str, gf: GgufFile, dest_dir: Path, gated: 
 
 def _download_snapshot(hub, model: ModelDownload) -> None:
     assert model.hf_home is not None
+    # The repo's whole models--org--name folder is the unit a model store
+    # moves, so the cache's relative snapshot -> blob links keep working.
+    model_store.place(hf_cache_repo_dir(model.hf_home, model.repo_id), is_dir=True)
     try:
         print(f"  snapshot_download({model.repo_id}) -> {model.hf_home}/hub ...")
         path = hub.snapshot_download(
             repo_id=model.repo_id,
+            cache_dir=str(model.hf_home / "hub"),
             allow_patterns=list(model.allow_patterns) if model.allow_patterns else None,
+            ignore_patterns=list(model.ignore_patterns) if model.ignore_patterns else None,
         )
         print(f"  [ok] {model.repo_id} -> {path}")
     except Exception as exc:
         _maybe_explain_gated(exc, model.repo_id, model.gated)
         raise
+
+
+def _download_repo_files(hub, model: ModelDownload) -> None:
+    import shutil
+
+    for rf in model.files:
+        if rf.dest.is_file() and rf.dest.stat().st_size >= rf.min_bytes:
+            print(f"  [skip] {rf.dest.name} already present ({human(rf.dest.stat().st_size)})")
+            continue
+        target = model_store.place(rf.dest)
+        staging = model_store.staging_dir(target.parent / f".download-{model.key}")
+        try:
+            print(f"  fetching {model.repo_id}::{rf.repo_path} -> {rf.dest}")
+            fetched = hub.hf_hub_download(repo_id=model.repo_id, filename=rf.repo_path,
+                                          local_dir=str(staging))
+        except Exception as exc:
+            _maybe_explain_gated(exc, model.repo_id, model.gated)
+            raise
+        shutil.move(fetched, target)
+        shutil.rmtree(staging, ignore_errors=True)
+        print(f"  [ok] {rf.dest.name} ({human(target.stat().st_size)})")
 
 
 def _maybe_explain_gated(exc: Exception, repo_id: str, gated: bool) -> None:
@@ -727,9 +982,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--packs", action="store_true",
-        help="also fetch the OPTIONAL Knowledge-Base visual packs "
-             "(SigLIP-2 + ColQwen2.5, Task 0.13); both are feature-flagged OFF "
-             "in the app -- the KB works without them",
+        help="also fetch the OPTIONAL packs: the Knowledge-Base visual packs "
+             "(SigLIP-2, ColQwen2.5 + its base, Task 0.13) and Higgs Audio v2 "
+             "emotional narration (+ its tokenizer); all are feature-flagged OFF "
+             "in the app, which works without them",
     )
     parser.add_argument(
         "--dry-run", "--list", dest="dry_run", action="store_true",
@@ -789,14 +1045,14 @@ def main(argv: list[str] | None = None) -> int:
         print(format_plan(args.phase, models))
         # Also surface the current on-disk status so a dry-run doubles as a
         # "what's left to fetch" report.
-        ok, results = run_integrity_check(models)
+        ok, results = run_integrity_check(checked_models(models))
         print()
         print(format_check(models, results))
         return 0
 
     # Check-only: integrity check against the filesystem, no network.
     if args.check_only:
-        ok, results = run_integrity_check(models)
+        ok, results = run_integrity_check(checked_models(models))
         print(format_check(models, results))
         return 0 if ok else 1
 
@@ -807,11 +1063,19 @@ def main(argv: list[str] | None = None) -> int:
         print()
         print_gated_help()
     enable_network()
+    print(model_store.describe())
     for model in models:
+        if model.scaffold:
+            # The Phase-2 Flux placeholders: the real ComfyUI files (fp8 / GGUF
+            # conversions) come from scripts/download_comfy_models.py; fetching
+            # these whole bf16 repos would only waste ~50GB.
+            print(f"\n=== skipping ({model.key}) {model.title}: scaffold entry -- "
+                  "use scripts/download_comfy_models.py ===")
+            continue
         download_model(model)
 
     print("\nAll fetches attempted — verifying on-disk integrity ...\n")
-    ok, results = run_integrity_check(models)
+    ok, results = run_integrity_check(checked_models(models))
     print(format_check(models, results))
     if not ok:
         print("\nSome files are missing or incomplete. Re-run to resume "

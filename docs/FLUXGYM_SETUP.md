@@ -44,6 +44,10 @@ cd fluxgym
 git clone -b sd3 https://github.com/kohya-ss/sd-scripts
 ```
 
+If `scripts/download_all.py` already put `t5xxl_fp16.safetensors` in `engines/fluxgym/models/clip/`
+(§2.3), `git clone` refuses the non-empty folder: clone into it in place with `git init`,
+`git remote add origin <url>`, `git fetch --depth 1 origin <commit>`, `git checkout FETCH_HEAD`.
+
 Pin both (record the exact commits in the bundle manifest) — FluxGym's
 README pairs its requirements with the sd-scripts `sd3` branch.
 
@@ -88,15 +92,17 @@ kohya needs four files. FluxGym's stock layout:
 | T5-XXL fp16 text encoder (~9.8GB, loads to RAM for the one-off caching pass) | `engines/fluxgym/models/clip/t5xxl_fp16.safetensors` | `OFFLINE_AI_FLUXGYM_T5XXL` |
 | Flux VAE | `engines/fluxgym/models/vae/ae.safetensors` | `OFFLINE_AI_FLUXGYM_VAE` |
 
-The ComfyUI bundle already ships `flux1-dev-fp8.safetensors`, `clip_l`,
-`t5xxl_fp16`, and `ae` (see `config.COMFY_AUX_MODEL_FILES`). **Don't copy
-them** — either set the four env vars to the ComfyUI paths, or NTFS-hardlink:
+The ComfyUI bundle already ships `flux1-dev-fp8.safetensors`, `clip_l` and `ae`.
+It does **not** ship `t5xxl_fp16` (ComfyUI runs the Q5_K_M GGUF of T5): fetch it with
+`python scripts/download_all.py --phase 2 --only fluxgym_t5`, which puts it at the default path
+above (done on the Linux bring-up machine 2026-12-09). **Don't copy the other three** — either set
+the env vars to the ComfyUI paths, or link them (`ln -s` on Linux; NTFS hardlink on Windows):
 
 ```bat
 mklink /H engines\fluxgym\models\unet\flux1-dev-fp8.safetensors engines\comfyui\ComfyUI\models\unet\flux1-dev-fp8.safetensors
 ```
 
-(Repeat for clip_l / t5xxl_fp16 / ae. Hardlinks need same-volume; otherwise
+(Repeat for clip_l / ae. Hardlinks need same-volume; otherwise
 use the env vars.)
 
 ### 2.4 Smoke test (Phase 8)

@@ -72,3 +72,9 @@ scratch_image3d/
 
 # Task 4.2 rPPG demo output (scripts/demo_rppg.py)
 scratch_rppg/
+
+# --- Machine-local model store (scripts/model_store.py) -------------------
+# Names another disk to hold downloaded models on THIS machine only; symlinks
+# at the usual paths point into it. Never shared: other machines keep models
+# in place.
+model_store.local

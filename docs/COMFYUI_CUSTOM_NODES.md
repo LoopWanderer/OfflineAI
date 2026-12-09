@@ -33,7 +33,7 @@ ComfyUI **0.47.0** (commit `237920d`), torch 2.15.0+cu132, Python 3.12. Run
 | `x-flux-comfyui` | XLabs-AI/x-flux-comfyui | `0032855` | `ApplyFluxIPAdapter` (+ `LoadFluxIPAdapter`, see KI-044) |
 | `ComfyUI_IPAdapter_plus` | cubiq/ComfyUI_IPAdapter_plus | `a0f451a` | `IPAdapterModelLoader`: the recipes mix this with XLabs' apply node, which can't work (KI-044) |
 | `ComfyUI-ReActor` | Gourieff/ComfyUI-ReActor | `a321171` | `ReActorFaceSwap`, `ReActorRestoreFace` |
-| `ComfyUI-PuLID-Flux` | balazik/ComfyUI-PuLID-Flux | `a80912f` | `PulidFluxModelLoader`, `PulidFluxInsightFaceLoader`, `PulidFluxEvaClipLoader`, `ApplyPulidFlux` (EVA-CLIP + AntelopeV2 still to fetch, KI-071) |
+| `ComfyUI-PuLID-Flux` | balazik/ComfyUI-PuLID-Flux | `a80912f` | `PulidFluxModelLoader`, `PulidFluxInsightFaceLoader`, `PulidFluxEvaClipLoader`, `ApplyPulidFlux` (EVA-CLIP and AntelopeV2 pre-fetched by `download_comfy_models.py --only eva02_clip_l --only antelopev2`, KI-071) |
 
 Differences from the blind list below:
 
@@ -41,7 +41,26 @@ Differences from the blind list below:
   `ControlNetLoader`; whether that works is unverified (KI-070).
 - **Added:** `ComfyUI-KJNodes` and `ComfyUI-VideoHelperSuite`. The recipes use their nodes, but the
   original list didn't name them.
-- **Missing:** a CatVTON pack for `CatVTONAutoMasker` (KI-049).
+- **Downloaded but disabled (2026-12-09):** `Comfyui-CatVTON.disabled`, from
+  `pzc163/Comfyui-CatVTON` at `6ffd4a4`, for the automatic try-on mask (KI-049). It is the modified
+  official CatVTON node; the official `Zheng-Chong/CatVTON` GitHub repo now returns 404. ComfyUI skips
+  folders ending in `.disabled`. Clone it with
+  `git clone https://github.com/pzc163/Comfyui-CatVTON custom_nodes/Comfyui-CatVTON.disabled && git -C custom_nodes/Comfyui-CatVTON.disabled checkout 6ffd4a4`.
+  Do **not** `pip install -r` its requirements: they pull `xformers` (which replaces torch) and build
+  detectron2 v0.6 from git. Its nodes are `LoadCatVTONPipeline`, `LoadAutoMasker`, `CatVTON` and
+  `AutoMasker`, not the recipe's `CatVTONAutoMasker`. Its masker models are downloaded
+  (`download_comfy_models.py --group tryon`). What enabling it takes is in KI-049: detectron2 +
+  DensePose, a patch for SCHP's import-time CUDA build, and a rebuilt `tryon_mask.json`.
+- **App LoRA store (KI-099):** `ComfyUI/extra_model_paths.yaml` maps
+  `backend/products/image_studio/loras/` as an extra `loras` folder, so the LoRAs the app keeps there
+  (trained or uploaded subjects, `interior_style.safetensors`) resolve by filename.
+  `setup_comfyui_linux.sh` writes it; on Windows create the same file (its path is relative to
+  `ComfyUI/`, so it works on both):
+
+  ```yaml
+  offline_ai:
+    loras: ../../../backend/products/image_studio/loras
+  ```
 - **Patched:** `x-flux-comfyui` needs `scripts/patches/x-flux-comfyui-attn-mask.patch` to run on
   ComfyUI 0.47 (KI-088). `setup_comfyui_linux.sh` applies it. On Windows, apply it by hand from the
   pack's folder: `git apply ..\..\..\..\..\scripts\patches\x-flux-comfyui-attn-mask.patch`.
@@ -167,7 +186,9 @@ for %%N in (comfyui_controlnet_aux ComfyUI-ReActor ComfyUI-PuLID-Flux ComfyUI-GG
 
 `ReActor` and `PuLID-Flux` need **InsightFace**; install the matching
 `insightface` wheel into `python_embeded` and drop the **AntelopeV2** model
-into `ComfyUI/models/insightface/models/antelopev2/`. ReActor's swap model
+into `ComfyUI/models/insightface/models/antelopev2/` (`download_comfy_models.py --only antelopev2`).
+PuLID's EVA02-CLIP-L-336 is read from the Hugging Face cache (`HF_HOME`, which ComfyUI runs with
+offline), so `--only eva02_clip_l` downloads it into `hf_home/` rather than `models/`. ReActor's swap model
 (`inswapper_128.onnx`) goes in `ComfyUI/models/insightface/`.
 
 ### Transfer to the offline production machine
@@ -202,7 +223,10 @@ the dev machine:
 | `FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors` | `models/controlnet/` |
 | `mistoline_flux.dev_v1.safetensors` | `models/controlnet/` |
 | `flux-ip-adapter.safetensors` (+ `clip_vision_l.safetensors`) | `models/xlabs/ipadapters/` (XLabs loader; verified), `models/clip_vision/` |
-| `catvton-flux-lora.safetensors` | `models/loras/` (not in any downloader yet) |
+| `catvton-flux-lora.safetensors` | `models/loras/` (`download_comfy_models.py --only catvton_lora`, from `xiaozaa/catvton-flux-lora-alpha`, renamed) |
+| `flux_realism_lora`, `flux_cinematic_lora`, `flux_pixar_3d_lora`, `flux_anime_lora`, `flux_vector_lora` (`.safetensors`, Storyforge styles) | `models/loras/` (`download_comfy_models.py --group styles`; sources in `docs/MODEL_SOURCES.md`) |
+| `interior_style.safetensors` | the app's LoRA store `backend/products/image_studio/loras/` (`--only interior_style`), read through `extra_model_paths.yaml` |
+| CatVTON masker: `DensePose/model_final_162be9.pkl` (+ 2 yaml), `SCHP/exp-schp-*-{atr,lip}.pth` | the HF cache, `hf_home/hub/models--zhengchong--CatVTON/` (`--group tryon`) |
 | `RealESRGAN_x4plus.pth`, `GFPGANv1.4.pth`, `BiRefNet.safetensors` | `models/upscale_models/`, `models/facerestore_models/`, `models/BiRefNet/` (capital; case matters on Linux) |
 | `inswapper_128.onnx`, `pulid_flux_v0.9.1.safetensors` | `models/insightface/`, `models/pulid/` |
 

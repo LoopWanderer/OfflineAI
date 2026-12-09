@@ -192,7 +192,7 @@ so only the brushed region regenerates.
 
 > **Blind-authored, reconciled in Phase 8** (§5). The Fill-GGUF loader
 > (`UnetLoaderGGUF` on `flux1-fill-dev-Q5_K_S.gguf` / `flux1-fill-dev-Q4_K_M.gguf`,
-> repo `QuantStack/FLUX.1-Fill-dev-GGUF`), the core `InpaintModelConditioning`
+> repo `YarvixPA/FLUX.1-Fill-dev-GGUF`; the first-named QuantStack repo does not exist), the core `InpaintModelConditioning`
 > +`noise_mask` inpaint graph, the Union depth `SetUnionControlNetType`, and the
 > XLabs `ApplyFluxIPAdapter` conditioned on a BiRefNet cutout are the expected
 > values to confirm on real hardware — see `docs/DEFERRED_VERIFICATION.md`

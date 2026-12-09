@@ -112,4 +112,17 @@ for d in unet diffusion_models clip text_encoders vae controlnet loras clip_visi
     mkdir -p "$COMFY/models/$d"
 done
 
+# --- the app's shared LoRA store, as an extra ComfyUI loras folder (KI-099) ----
+# Trained/uploaded subject LoRAs and the staging style LoRAs are picked from
+# backend/products/image_studio/loras by filename; ComfyUI only sees them through
+# this file (docs/FLUXGYM_SETUP.md section 5). The path is relative to ComfyUI/.
+if [[ ! -f "$COMFY/extra_model_paths.yaml" ]]; then
+    cat > "$COMFY/extra_model_paths.yaml" <<'YAML'
+# Written by scripts/setup_comfyui_linux.sh: the app's shared LoRA store.
+offline_ai:
+  loras: ../../../backend/products/image_studio/loras
+YAML
+    echo "[setup_comfyui] wrote extra_model_paths.yaml (app LoRA store)"
+fi
+
 echo "[setup_comfyui] done. Models: python scripts/download_comfy_models.py --list"

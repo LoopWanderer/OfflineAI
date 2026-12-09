@@ -526,7 +526,8 @@ def test_packs_manifest_has_both_packs_with_valid_repo_ids():
     from scripts import download_all
 
     packs = {m.key: m for m in download_all.build_packs_manifest()}
-    assert set(packs) == {"siglip", "colqwen"}
+    # the KB visual packs (+ ColQwen's base model) and the Higgs audio pack
+    assert set(packs) == {"siglip", "colqwen", "colqwen_base", "higgs", "higgs_tokenizer"}
     assert all(m.pack for m in packs.values())
     assert download_all.validate_repo_id(packs["siglip"].repo_id)
     assert download_all.validate_repo_id(packs["colqwen"].repo_id)
@@ -549,7 +550,7 @@ def test_select_models_includes_packs_only_with_flag():
     with_packs = download_all.build_arg_parser().parse_args(["--phase", "1", "--packs"])
     assert {m.key for m in download_all.select_models(base)} == {"vlm", "embeddings", "stt"}
     assert {m.key for m in download_all.select_models(with_packs)} == {
-        "vlm", "embeddings", "stt", "siglip", "colqwen"}
+        "vlm", "embeddings", "stt", "siglip", "colqwen", "colqwen_base", "higgs", "higgs_tokenizer"}
 
 
 def test_packs_integrity_expectations_report_missing_in_sandbox():

@@ -491,3 +491,96 @@ The owner asked to push, open a PR, merge it and remove the branch. `scope-updat
 step's commit stays) and the branch deleted on GitHub and locally. `main` had no commits of its own
 since the branch started, so the merge had no conflicts. The full suite (1,734 passed) ran on the
 same tree before the merge. No real-engine check was run; DV-276…DV-289 stay pending.
+
+## 2026-12-09 — Real check of the merged code; CatVTON LoRA downloaded
+
+The owner restarted the server on the merged `main` with
+`OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real,comfy=real` (and the localized
+ComfyUI venv). The API showed the new routes and none of the removed ones; the Atelier picker lists
+five sub-modules.
+
+- **CatVTON LoRA (KI-096):** `tryon.json` loads `catvton-flux-lora.safetensors`, but `models/loras/`
+  was empty and no downloader fetched it, so every real try-on would have been refused. New
+  `download_comfy_models.py` entry `catvton_lora` (group `tryon`): `xiaozaa/catvton-flux-lora-alpha`
+  `pytorch_lora_weights.safetensors` (717 MB, CC BY-NC-SA 2.0, not gated), renamed. Checked: 684
+  tensors, `transformer.` diffusers keys over 19 double and 38 single blocks, width 3072, rank 128;
+  the running ComfyUI lists it under `LoraLoaderModelOnly`. No real try-on has been run yet.
+- **Brand Designer on real engines** (through the app's API): concept on Qwen2.5-VL in 42 s (one
+  brief, no retry, sensible output); 2 logo marks on FLUX fp8 in 406 s, of which ~290 s was
+  ComfyUI's first start plus the fp8 load and ~105 s sampling (~4.4 s/step at 1024², batch 2); polled
+  peak VRAM 15.79 GB; kit in 3.4 s with DejaVu fonts. Both marks are text-free. DV-284 and DV-285 are
+  now partial.
+- **Bug found (KI-097):** the kit's transparent cut-out of the mark eats pale fills inside the mark
+  (it keys by colour across the whole image), so the dark lockup and app icon show the background
+  through them. Not fixed yet.
+- **Missing ComfyUI files downloaded** (same day, ~22 GB, all through new `download_comfy_models.py`
+  entries): `fill_q5ks` (`flux1-fill-dev-Q5_K_S.gguf` from `YarvixPA/FLUX.1-Fill-dev-GGUF`; the repo
+  first named in `config.MODEL_TABLE`, `QuantStack/FLUX.1-Fill-dev-GGUF`, does not exist and is
+  corrected), the Wan2.2 TI2V-5B trio (`wan_ti2v_q8` renamed to the recipes' lowercase name,
+  `umt5_q8`, `wan_vae`), and PuLID's two models for KI-071: `antelopev2` (the zip the PuLID README
+  names; it has its own `antelopev2/` folder, so a new `unzip_root` option extracts it into
+  `models/insightface/models/`) and `eva02_clip_l` (a new `hf_cache` option puts it in the HF cache
+  that ComfyUI runs with offline; checked that `hf_hub_download` resolves it with
+  `HF_HUB_OFFLINE=1`). `scripts/check_workflows.py` against the running ComfyUI: **39/45** recipes
+  pass (was 32/45). Still failing: the four Storyforge illustration recipes (style LoRAs, none chosen
+  yet), `multiview_lora.json` (`interior_style.safetensors`, none chosen) and `tryon_mask.json`
+  (KI-049, node pack). None of the newly downloaded models has run a real job yet.
+
+## 2026-12-09 — Every remaining model downloaded, to the container disk
+
+The owner asked for all Stage 3–5 models, the five Storyforge style LoRAs, the interior style LoRA
+and the CatVTON node pack with its human-parsing models. They also set a rule for this machine: the
+`/workspace` network volume (128 GB) is at ~112 GB, so new models go to the container disk (100 GB,
+~35 GB used), while every other machine keeps the current folder layout.
+
+- **Model store** (`scripts/model_store.py`, new): with a store configured (`model_store.local` at
+  the repo root, gitignored, or `OFFLINE_AI_MODEL_STORE`), both downloaders write a new file, or a
+  whole HF cache repo folder, under the store at the same relative path, and put a symlink at the
+  usual path. Downloads are staged on the store's disk too. Existing files stay where they are. Off
+  by default. Here it is `/home/kasm-user/oa-models`. A pod restart wipes it; the dangling links read
+  as missing and a re-run fetches them again (`PROJECT_STATUS.md` §5).
+- **`download_all.py`** (KI-085 fixed): a new `repo_files` kind (exact files to exact paths) and
+  `ignore_patterns`. New entries: `fluxgym_t5` (phase 2), `triposr` + `triposr_dino` (4), `xtts`,
+  `rvc_assets`, `music` (5); the packs gained `colqwen_base`, `higgs`, `higgs_tokenizer`.
+  `MAX_KNOWN_PHASE` is 7. Real runs now skip the two Flux scaffold entries, which would have pulled
+  whole bf16 repos (~50 GB) on any `--phase ≥ 2` run.
+- **`download_comfy_models.py`**: group `styles` (five Storyforge LoRAs into `models/loras/`, and
+  `interior_style` into the app's LoRA store with a sidecar), and five `tryon` entries for CatVTON's
+  DensePose (+2 configs) and SCHP ATR/LIP in the HF cache. Choices: XLabs realism and anime (comfy
+  converted), alvdansen `flux_film_foto` (cinematic), Canopus Pixar 3D, Shakker-Labs Vector Journey,
+  `SedatAl/Interior-Flux-Lora` (no license on its card). Triggers went into `config.STORYFORGE_STYLES`.
+- **Downloaded:** all 22 entries (11 per downloader), 46.4 GB, in about 10 minutes. Every integrity check passes. Two repos
+  had been renamed on the Hub (ACE-Step → `ACE-Music/…`, Higgs → `bosonai/higgs-tts-2-3b-base`); they
+  were fetched under the ids the code uses, which the Hub redirects. XTTS-v2 comes from
+  `tts-hub/XTTS-v2`, the repo coqui-tts 0.28 resolves `xtts_v2` to.
+- **Offline check:** every new HF repo resolves with `HF_HUB_OFFLINE=1` through the symlinks
+  (ACE-Step's four sub-folders, XTTS files, TripoSR, the DINO config, CatVTON's partial snapshot,
+  Higgs, SigLIP, ColQwen + base). Found on the way: huggingface_hub 1.x refuses an offline
+  `snapshot_download()` of a snapshot missing any file. Higgs had been fetched without its demo
+  media, and its tokenizer loader uses `snapshot_download`, so both Higgs repos are now fetched whole.
+- **CatVTON pack (KI-049):** the official `Zheng-Chong/CatVTON` GitHub repo is gone (404).
+  `pzc163/Comfyui-CatVTON` (its modified official node) is cloned at `6ffd4a4` as
+  `custom_nodes/Comfyui-CatVTON.disabled`. It is not enabled because SCHP's InPlaceABN JIT-compiles a
+  CUDA extension on import, DensePose needs detectron2, and its nodes (`LoadAutoMasker` →
+  `AutoMasker`, 768×1024 crop) don't match `tryon_mask.json`. KI-049 lists the steps.
+- **Bug found (KI-099, fixed):** ComfyUI never saw the app's LoRA store. No `extra_model_paths.yaml`
+  had been written, so every store LoRA (trained/uploaded subjects, staging style LoRAs) would have
+  been refused. `setup_comfyui_linux.sh` writes it now, and it is written here. ComfyUI's own
+  `folder_paths` lists all seven LoRAs with it, but the running ComfyUI needs a restart to read it.
+  `subject_train.lora_path` / `list_loras` now accept symlinked LoRAs and skip dangling ones.
+- **Found (KI-098, open):** coqui-tts asks on stdin to accept the CPML on every `xtts_v2` load unless
+  told it was accepted; in the server that would fail the first real XTTS load.
+- **`check_workflows.py`** against the running ComfyUI: **43/45** (was 39/45). The four Storyforge
+  illustration recipes pass. Still failing: `multiview_lora.json` (until ComfyUI restarts) and
+  `tryon_mask.json` (KI-049).
+- **Tests:** full suite on `main` plus these changes: **1,752 passed, 0 failed** in 12 min (venv copy on
+  local disk). New: `tests/test_model_store.py`, `tests/test_download_comfy_models.py`, and new cases in
+  `test_download_all.py` / `test_subject_train.py`.
+- No real job was run with any of the new models.
+- **Follow-up, same day:** `download_all.py --check-only` and `--dry-run` still counted the two Flux
+  scaffold entries and reported them MISSING, while a real run skips them, and so did
+  `verify_offline_install.py --require-models` at phase ≥ 2. All integrity checks now go through
+  `download_all.checked_models()` and list the placeholders as `[SKIP]`. With that, `download_all.py
+  --phase 7 --packs --check-only` and `download_comfy_models.py --check` both pass (exit 0): nothing is
+  left to download. New test `test_check_only_does_not_fail_on_scaffold_entries`; the affected test
+  files pass (93).

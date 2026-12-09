@@ -780,7 +780,7 @@ MODEL_TABLE: dict[str, ModelSpec] = {
             "also the Task-3.5 finishing-loop 'touch up' (a plain single-pass Fill "
             "inpaint, no ControlNet/IP-Adapter, staying in this control-heavy format)"
         ),
-        model_id="QuantStack/FLUX.1-Fill-dev-GGUF",
+        model_id="YarvixPA/FLUX.1-Fill-dev-GGUF",
         format="GGUF Q5_K_S -- the stacked place-furniture case (fp8 Fill + control busts 16GB)",
         engine="comfy",
         vram_gb=13.5,
@@ -1522,12 +1522,11 @@ COMFY_AUX_MODEL_FILES: tuple[str, ...] = tuple(
                 "pulid_flux_v0.9.1.safetensors",
                 # Storyforge Studio illustration STYLE LoRAs (Task 6.4, §7.2
                 # item 6): realistic/photoreal, cinematic/film-look, Pixar/
-                # Disney 3D, anime, vector. Shipped bundle files (XLabs-AI/
-                # flux-RealismLora + Civitai Flux.1 D) applied inside the
-                # illustrate recipes' LoraLoaderModelOnly nodes -- must be in the
-                # manifest so those loaders validate. Blind-authored filenames
-                # (mirrors STORYFORGE_STYLES[*].lora_file) -- reconciled in
-                # Phase 8 (docs/DEFERRED_VERIFICATION.md). The optional UPLOADED
+                # Disney 3D, anime, vector. Shipped bundle files (sources in
+                # STORYFORGE_STYLES' comment and docs/MODEL_SOURCES.md) applied
+                # inside the illustrate recipes' LoraLoaderModelOnly nodes --
+                # must be in the manifest so those loaders validate. Mirrors
+                # STORYFORGE_STYLES[*].lora_file. The optional UPLOADED
                 # character LoRA is runtime state, not a bundle file, so it is
                 # passed per-call via run_workflow(extra_known_models=...).
                 "flux_realism_lora.safetensors",
@@ -4423,9 +4422,17 @@ STORYFORGE_DEFAULT_FORMAT: str = "childbook"
 # `LoraLoaderModelOnly` node, like the Custom-Subject LoRA, so it never adds a
 # MODEL_TABLE row). `lora_file` is the shipped bundle filename the loader node
 # references (added to COMFY_AUX_MODEL_FILES below); `prompt_suffix` fixes the
-# LOOK the way PPT Maker's IMAGE_STYLE does; `strength` is the LoRA weight.
-# Blind-authored filenames (XLabs-AI/flux-RealismLora + Civitai Flux.1 D) --
-# reconciled in Phase 8 (docs/DEFERRED_VERIFICATION.md).
+# LOOK the way PPT Maker's IMAGE_STYLE does; `strength` is the LoRA weight;
+# `trigger` is the LoRA's trigger phrase, added to every page prompt.
+# The files come from scripts/download_comfy_models.py --group styles (sources in
+# docs/MODEL_SOURCES.md); trigger and strength follow each model card:
+#   photoreal  XLabs-AI/flux-lora-collection realism  (no trigger)
+#   cinematic  alvdansen/flux_film_foto               ("flmft photo style")
+#   pixar_3d   prithivMLmods/Canopus-Pixar-3D-Flux-LoRA ("Pixar 3D")
+#   anime      XLabs-AI/flux-lora-collection anime    (no trigger)
+#   vector     Shakker-Labs/FLUX.1-dev-LoRA-Vector-Journey (its full trigger
+#              sentence; card: scale 0.8-1.0)
+# How each looks on real pages is still to be checked (docs/DEFERRED_VERIFICATION.md).
 STORYFORGE_STYLES: dict = {
     "photoreal": {
         "name": "Realistic / Photoreal",
@@ -4441,7 +4448,7 @@ STORYFORGE_STYLES: dict = {
         "name": "Cinematic / Film look",
         "lora_file": "flux_cinematic_lora.safetensors",
         "strength": 0.9,
-        "trigger": "",
+        "trigger": "flmft photo style",
         "prompt_suffix": (
             "cinematic film still, dramatic lighting, shallow depth of field, "
             "movie color grading, atmospheric"
@@ -4451,7 +4458,7 @@ STORYFORGE_STYLES: dict = {
         "name": "Pixar / Disney 3D",
         "lora_file": "flux_pixar_3d_lora.safetensors",
         "strength": 0.95,
-        "trigger": "",
+        "trigger": "Pixar 3D",
         "prompt_suffix": (
             "Pixar Disney style 3D render, soft global illumination, expressive "
             "friendly character, rounded shapes, vibrant, wholesome"
@@ -4471,7 +4478,7 @@ STORYFORGE_STYLES: dict = {
         "name": "Vector",
         "lora_file": "flux_vector_lora.safetensors",
         "strength": 0.9,
-        "trigger": "",
+        "trigger": "artistic style blends reality and illustration elements.",
         "prompt_suffix": (
             "flat vector illustration, bold clean shapes, minimal, solid colors, "
             "storybook vector art"

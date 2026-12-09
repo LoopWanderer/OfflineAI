@@ -287,6 +287,24 @@ def test_lora_path_guards_against_traversal_and_unknown_ids(train_env):
         subject_train.lora_path("missing")
 
 
+def test_store_accepts_symlinked_loras_and_skips_dangling_ones(train_env, tmp_path):
+    # scripts/model_store.py can keep a downloaded LoRA on another disk with a
+    # symlink in the store: it must resolve, list, and -- once its disk is wiped
+    # -- drop out of the list instead of breaking it.
+    store = subject_train.loras_dir()
+    store.mkdir(parents=True)
+    elsewhere = tmp_path / "other-disk" / "linked.safetensors"
+    elsewhere.parent.mkdir()
+    elsewhere.write_bytes(b"x" * 10)
+    (store / "linked.safetensors").symlink_to(elsewhere)
+    (store / "gone.safetensors").symlink_to(tmp_path / "other-disk" / "missing.safetensors")
+    assert subject_train.lora_path("linked").is_file()
+    with pytest.raises(subject_train.UnknownLoraError):
+        subject_train.lora_path("gone")
+    listed = {e["id"]: e for e in subject_train.list_loras()}
+    assert set(listed) == {"linked"} and listed["linked"]["size_bytes"] == 10
+
+
 def test_list_loras_reads_sidecars_and_tolerates_manual_imports(train_env):
     store = subject_train.loras_dir()
     store.mkdir(parents=True)

@@ -271,6 +271,68 @@ def test_run_integrity_check_passes_with_fabricated_files(tmp_path, monkeypatch)
 
 
 # ---------------------------------------------------------------------------
+# Stage 3-5 engines (KI-085): repo_files entries + their app paths
+# ---------------------------------------------------------------------------
+
+
+def test_repo_files_expectations_check_each_exact_path(tmp_path):
+    a, b = tmp_path / "x" / "a.pt", tmp_path / "y" / "b.pt"
+    model = download_all.ModelDownload(
+        key="k", title="t", repo_id="org/repo", kind="repo_files", phase_introduced=5,
+        license="x", files=(download_all.RepoFile("a.pt", a, 10, 10),
+                            download_all.RepoFile("sub/b.pt", b, 4, 4)),
+    )
+    _write(a, 10)
+    ok, results = download_all.run_integrity_check([model])
+    assert ok is False and [r.ok for r in results] == [True, False]
+    _write(b, 4)
+    assert download_all.run_integrity_check([model])[0] is True
+    plan = download_all.format_plan(5, [model])
+    assert "sub/b.pt" in plan and str(b) in plan
+
+
+def test_engine_models_land_where_the_app_loads_them():
+    by_key = {m.key: m for m in download_all.build_manifest()}
+    rvc = {rf.dest for rf in by_key["rvc_assets"].files}
+    assert config.AUDIO_STUDIO_RVC_HUBERT_PATH in rvc and config.AUDIO_STUDIO_RVC_RMVPE_PATH in rvc
+    tag = config.AUDIO_STUDIO_RVC_SAMPLE_RATE_TAG
+    assert config.AUDIO_STUDIO_RVC_PRETRAINED_DIR / f"f0G{tag}.pth" in rvc
+    assert by_key["fluxgym_t5"].files[0].dest == config.FLUXGYM_T5XXL
+    assert by_key["music"].repo_id == config.AUDIO_STUDIO_ACE_MODEL_ID
+    assert by_key["triposr"].repo_id == config.IMAGE_STUDIO_3D_MODEL_ID
+    assert by_key["xtts"].ignore_patterns == ("samples/*", "dvae.pth")  # coqui-tts' own list
+    # ACE-Step reads <checkpoint dir>/models--org--name; the default dir is HF_HOME/hub
+    assert Path(config.AUDIO_STUDIO_ACE_CHECKPOINT_DIR) == by_key["music"].hf_home / "hub"
+    assert {by_key[k].phase_introduced for k in ("xtts", "rvc_assets", "music")} == {5}
+    assert {by_key[k].phase_introduced for k in ("triposr", "triposr_dino")} == {4}
+
+
+def test_real_run_skips_scaffold_entries(monkeypatch, capsys):
+    # The Phase-2 Flux placeholders would fetch whole bf16 repos; the real
+    # ComfyUI files come from download_comfy_models.py.
+    fetched = []
+    monkeypatch.setattr(download_all, "enable_network", lambda: None)
+    monkeypatch.setattr(download_all, "download_model", lambda m: fetched.append(m.key))
+    monkeypatch.setattr(download_all, "run_integrity_check", lambda models: (True, []))
+    rc = download_all.main(["--phase", "2", "--only", "image_primary", "--only", "fluxgym_t5"])
+    assert rc == 0 and fetched == ["fluxgym_t5"]
+    assert "skipping (image_primary)" in capsys.readouterr().out
+
+
+def test_check_only_does_not_fail_on_scaffold_entries(capsys):
+    # Nothing would ever fetch the placeholders, so --check-only must not
+    # report them as missing (it did, while the real run skipped them).
+    rc = download_all.main(["--phase", "2", "--check-only", "--only", "image_primary",
+                            "--only", "image_inpaint"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "[SKIP] image_primary" in out and "[SKIP] image_inpaint" in out
+    assert "[FAIL]" not in out
+    assert [m.key for m in download_all.checked_models(download_all.models_for_phase(2))] \
+        == [m.key for m in download_all.models_for_phase(2) if not m.scaffold]
+
+
+# ---------------------------------------------------------------------------
 # CLI behavior
 # ---------------------------------------------------------------------------
 

@@ -339,9 +339,12 @@ def lora_path(lora_id: str) -> Path:
     under the store). Raises `UnknownLoraError` otherwise."""
     if not lora_id or not _LORA_ID_SAFE.match(lora_id) or ".." in lora_id:
         raise UnknownLoraError(f"invalid LoRA id {lora_id!r}")
+    # The id pattern allows no separators, so the path is always a direct child
+    # of the store. The file itself may be a symlink (scripts/model_store.py
+    # keeps big downloads on another disk), so the check does not resolve it.
     store = loras_dir().resolve()
-    path = (store / f"{lora_id}.safetensors").resolve()
-    if path.parent != store or not path.is_file():
+    path = store / f"{lora_id}.safetensors"
+    if not path.is_file():
         raise UnknownLoraError(f"no LoRA named {lora_id!r} in the store")
     return path
 
@@ -367,8 +370,15 @@ def list_loras() -> List[Dict[str, Any]]:
     store = loras_dir()
     if not store.is_dir():
         return []
+    stats = []
+    for path in store.glob("*.safetensors"):
+        try:
+            stats.append((path, path.stat()))
+        except OSError:
+            # A symlink whose target is gone (a model store on a wiped disk).
+            log.warning("LoRA store: %s points to a missing file (skipped)", path.name)
     entries: List[Dict[str, Any]] = []
-    for path in sorted(store.glob("*.safetensors"), key=lambda p: p.stat().st_mtime, reverse=True):
+    for path, st in sorted(stats, key=lambda item: item[1].st_mtime, reverse=True):
         lora_id = path.stem
         if not _LORA_ID_SAFE.match(lora_id):
             continue
@@ -380,7 +390,7 @@ def list_loras() -> List[Dict[str, Any]]:
                 "trigger_word": meta.get("trigger_word"),
                 "kind": meta.get("kind"),
                 "filename": path.name,
-                "size_bytes": path.stat().st_size,
+                "size_bytes": st.st_size,
             }
         )
     return entries

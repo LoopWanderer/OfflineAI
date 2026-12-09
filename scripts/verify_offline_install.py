@@ -135,7 +135,7 @@ def check_models(phase: int) -> list[CheckLine]:
     import download_all  # local import so a broken import here isn't fatal to tier 1/2
 
     models = download_all.models_for_phase(phase)
-    _, results = download_all.run_integrity_check(models)
+    _, results = download_all.run_integrity_check(download_all.checked_models(models))
     lines: list[CheckLine] = []
     for r in results:
         actual = download_all.human(r.actual_bytes) if r.actual_bytes is not None else "MISSING"

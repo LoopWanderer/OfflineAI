@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import struct
 import time
 import uuid
@@ -160,7 +161,7 @@ def _unique_lora_id(base: str) -> str:
     upload never collides with an existing trained-or-uploaded LoRA."""
     store = subject_train.loras_dir()
     candidate = base
-    while (store / f"{candidate}.safetensors").exists():
+    while os.path.lexists(store / f"{candidate}.safetensors"):  # a dangling symlink counts
         candidate = f"{base}-{uuid.uuid4().hex[:6]}"
     return candidate
 

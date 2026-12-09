@@ -49,6 +49,15 @@ cd engines
 git clone https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI rvc
 ```
 
+If `scripts/download_all.py` already put the assets in `engines/rvc/assets/` (§2.3), the folder is
+not empty and `git clone` refuses it. Clone into it in place instead (no tracked file collides with
+the assets):
+
+```bash
+cd engines/rvc && git init && git remote add origin https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI \
+  && git fetch --depth 1 origin <commit> && git checkout FETCH_HEAD
+```
+
 Pin the commit (record it in the bundle manifest) — RVC's pipeline script
 arguments have shifted across versions, so the exact checkout is what the
 blind-authored command shapes in §5 are reconciled against in Phase 8.
@@ -91,9 +100,10 @@ layout:
 | RMVPE pitch model | `engines/rvc/assets/rmvpe/rmvpe.pt` | `OFFLINE_AI_AUDIO_STUDIO_RVC_RMVPE_PATH` |
 | Pretrained base (training) | `engines/rvc/assets/pretrained_v2/f0G40k.pth` + `f0D40k.pth` | `OFFLINE_AI_AUDIO_STUDIO_RVC_PRETRAINED_DIR` |
 
-Fetch these on the dev machine with RVC's own downloader
-(`python tools/download_models.py`) or from the RVC HuggingFace mirror
-(`lj1995/VoiceConversionWebUI`), and ship them in the bundle. `hubert_base.pt`
+Fetch these on the dev machine with
+`python scripts/download_all.py --phase 5 --only rvc_assets` (from the RVC HuggingFace mirror
+`lj1995/VoiceConversionWebUI`, to the paths above; done on the Linux bring-up machine 2026-12-09),
+or with RVC's own downloader (`python tools/download_models.py`), and ship them in the bundle. `hubert_base.pt`
 + `rmvpe.pt` are needed for **both** conversion and training; the pretrained
 `f0G/f0D` pair is needed only for **training**.
 

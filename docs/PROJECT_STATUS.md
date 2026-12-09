@@ -1,6 +1,7 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-09 · **Branch:** `main` (the Linux bring-up work, plus the owner's scope update,
+**Last updated:** 2026-12-09 (all Stage 3–5 models + Stage 2 add-ons downloaded to the container
+disk) · **Branch:** `main` (the Linux bring-up work, plus the owner's scope update,
 §6a, merged from `scope-update-2026-12` on 2026-12-09 via PR #1; that branch is deleted) ·
 **Repo:** <https://github.com/LoopWanderer/OfflineAI> (**public**: never commit tokens; `hf_home/`,
 where the Hugging Face login token lives, is gitignored)
@@ -44,15 +45,15 @@ real hardware:
 | 0 | Whole UI in mock mode on Linux | ✅ done (2026-12-07) |
 | 1 | Text Hub + Knowledge Base real (llama.cpp VLM, bge-m3, faster-whisper) | ✅ done, commit `93b3e6e` |
 | 2 | Image Studio on real ComfyUI + FLUX | 🟡 in progress. **Real on FLUX** (2026-12-08): t2i, i2i, reference + depth ControlNet, inpaint, outpaint, replace background, plus remove background / upscale / face restore. Peak VRAM 12–15.7 GB, peak RAM 19 GB. Open: reference quality (KI-089), canny/pose, the forced Q5_K_S fallback (KI-091), and the rest of the Task 8.3 list (§6) |
-| 3 | Audio Studio (XTTS, RVC, ACE-Step) | not started |
-| 4 | Video Studio (Wan2.2 TI2V-5B) | not started |
-| 5 | Atelier, Image-to-3D, remaining engines | not started |
+| 3 | Audio Studio (XTTS, RVC, ACE-Step) | not started; all models downloaded (2026-12-09), engines not installed |
+| 4 | Video Studio (Wan2.2 TI2V-5B) | not started; models downloaded (2026-12-09) |
+| 5 | Atelier, Image-to-3D, remaining engines | not started; models downloaded (2026-12-09: TripoSR, FluxGym T5, Storyforge style LoRAs, optional packs) |
 
-**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-08): 289 rows, of which
-17 pass on Linux, 6 partly pass, 238 are pending and 28 are retired (their features were removed or
+**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-09): 289 rows, of which
+17 pass on Linux, 8 partly pass, 236 are pending and 28 are retired (their features were removed or
 changed, §6a). By phase (pass / partial / pending / retired):
 0 → 8/0/31/0 · 1 → 0/0/29/2 · 2 → 9/6/43/0 · 3 → 0/0/37/0 · 4 → 0/0/8/5 · 5 → 0/0/32/0 ·
-6 → 0/0/22/18 · 7 → 0/0/22/3 · scope update (DV-276…) → 0/0/14/0. No row has been run on Windows
+6 → 0/0/22/18 · 7 → 0/0/22/3 · scope update (DV-276…) → 0/2/12/0. No row has been run on Windows
 yet, so every live row still owes its Windows (✅) pass.
 
 ## 3. Engine (component) status
@@ -67,12 +68,12 @@ Switch engines with `OFFLINE_AI_COMPONENT_MODES=name=real,...` or set everything
 | `embeddings` | bge-m3 (CPU) | ✅ verified | KB ingest + retrieval |
 | `whisper` | faster-whisper large-v3 (GPU) | ✅ verified | KB audio ingest |
 | `comfy` | ComfyUI 0.47.0 + 10 node packs (x-flux patched, KI-088) | 🟡 Generate (t2i/i2i/reference+depth) and Edit (inpaint/outpaint/replacebg/removebg/upscale/facerestore) verified for real. Sketch, style, try-on, face swap, child face, staging, multiview not yet run | `scripts/test_generate.py`, `test_edit.py`, `check_workflows.py`; results in `BRINGUP_LOG.md` |
-| `tryon_mask` | ComfyUI recipe `tryon_mask.json` | ❌ needs a CatVTON node pack (KI-049) | — |
+| `tryon_mask` | ComfyUI recipe `tryon_mask.json` | ❌ the CatVTON node pack and its DensePose/SCHP models are downloaded (2026-12-09), but the pack is parked as `Comfyui-CatVTON.disabled`: it needs detectron2, a patch, and a rebuilt recipe (KI-049) | — |
 | `structure` | ComfyUI controlnet_aux preprocessors | checkpoints pre-fetched (KI-087); Depth-Anything-V2 ran inside reference mode; the staging structure job not yet run | — |
-| `fluxgym` | FluxGym LoRA trainer | not installed | `docs/FLUXGYM_SETUP.md` |
-| `tts`, `rvc`, `music` | XTTS-v2, RVC, ACE-Step | not installed | `docs/RVC_SETUP.md` |
-| `triposr` | TripoSR | not installed | — |
-| `siglip`, `colqwen` | optional KB visual packs (feature-flagged off) | not installed | — |
+| `fluxgym` | FluxGym LoRA trainer | engine not installed; its T5-XXL fp16 is downloaded (2026-12-09) | `docs/FLUXGYM_SETUP.md` |
+| `tts`, `rvc`, `music` | XTTS-v2 (+ optional Higgs Audio v2), RVC, ACE-Step | engines not installed; all weights downloaded (2026-12-09). XTTS will ask to accept its licence on first load (KI-098) | `docs/RVC_SETUP.md` |
+| `triposr` | TripoSR | engine not installed; weights + DINO config downloaded (2026-12-09) | — |
+| `siglip`, `colqwen` | optional KB visual packs (feature-flagged off) | not installed; weights downloaded (2026-12-09), ColQwen with its base | — |
 
 Video Studio (Wan2.2) has no component of its own: it runs through `comfy`.
 
@@ -90,6 +91,12 @@ surprise you:
 - **System Python is 3.8.** `env/` (app) and `engines/comfyui/venv/` (ComfyUI) use a uv-managed
   Python 3.12 in `/workspace/.uv-python`.
 - **Never expose port 8000.** There is no login. Use an SSH tunnel, not the RunPod HTTP proxy.
+- **New model downloads go to the container disk, not `/workspace`** (the owner's rule, 2026-12-09:
+  the 128 GB network volume is at ~112 GB). `model_store.local` (gitignored, this machine only) names
+  `/home/kasm-user/oa-models`; both downloaders write there and put a symlink at the usual path
+  (`scripts/model_store.py`). Other machines keep everything in place. The container disk is wiped
+  on pod restart, so the links then dangle and the files must be downloaded again (§5). About 46 GB
+  lives there now; ~25 GB of the 100 GB container disk is free.
 
 Where things are on disk (all gitignored):
 
@@ -100,7 +107,8 @@ Where things are on disk (all gitignored):
 | `engines/comfyui/ComfyUI/`, `engines/comfyui/venv/` | ComfyUI checkout + its venv (torch 2.15.0+cu132) |
 | `engines/comfyui/ComfyUI/models/` | ComfyUI model files (`scripts/download_comfy_models.py --list`) |
 | `models_gguf/` | Qwen2.5-VL GGUF + mmproj |
-| `hf_home/` | Hugging Face cache (bge-m3, faster-whisper); HF login token goes here |
+| `hf_home/` | Hugging Face cache (bge-m3, faster-whisper, PuLID's EVA-CLIP); HF login token goes here. The repos added 2026-12-09 (XTTS, ACE-Step, TripoSR, Higgs, SigLIP, ColQwen, CatVTON) are symlinks into the model store |
+| `/home/kasm-user/oa-models/` | the model store on the container disk (**wiped on pod restart**): same relative paths as the repo |
 
 ## 5. How to resume
 
@@ -112,8 +120,15 @@ OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real,comfy=real ./st
 # then from your PC: ssh -L 8000:127.0.0.1:8000 <pod>   and open http://127.0.0.1:8000
 ```
 
-**After a pod restart:** nothing needs reinstalling to run the app. Only rebuilding llama.cpp
-needs the CUDA toolkit again (`docs/INSTALL_LINUX.md` §3a). For fast ComfyUI starts, run
+**After a pod restart:** the app itself needs nothing reinstalled (only rebuilding llama.cpp needs
+the CUDA toolkit again, `docs/INSTALL_LINUX.md` §3a). The models in the container-disk store
+(everything downloaded on or after 2026-12-09) are gone, though; their symlinks read as missing.
+Fetch them again (~46 GB, about 10 minutes here):
+
+```bash
+env/bin/python scripts/download_comfy_models.py --group styles --group tryon
+env/bin/python scripts/download_all.py --phase 7 --packs
+``` For fast ComfyUI starts, run
 `scripts/localize_comfyui_venv.sh` once (~15 min), then
 `export OFFLINE_AI_COMFY_PYTHON_EXE=/tmp/oa-local/venv/bin/python` before starting the app. Without
 it, every ComfyUI start takes ~10 min here.
@@ -137,7 +152,7 @@ mkdir -p /tmp/oa && cd /workspace/OfflineAI && \
 cd /tmp/oa && /workspace/OfflineAI/env/bin/python -m pytest -q
 ```
 
-Expected: everything passes. Last run on `scope-update-2026-12` (2026-12-08, with all five scope
+Expected: everything passes (`pytest-timeout` is not installed: don't pass `--timeout`). Last run on `scope-update-2026-12` (2026-12-08, with all five scope
 additions, just before the Atelier commit): 1,734 passed, 0 failed, in 12 min, using a copy of the
 venv on local disk (`/tmp/oa-env`), which is why it was fast. On `main` at `558ee2b` (before the
 scope update): 1,729 passed, 0 failed, in 45 min. With the venv on `/workspace` it is slow even
@@ -215,9 +230,16 @@ All five items are done in mock mode and merged into `main`. Their real-engine c
    `--control pose` (raise the 600 s harness timeout first, KI-090). Force a real OOM to exercise the
    fp8 → Q5_K_S fallback (KI-091, DV-079). Tune the IP-Adapter strength (KI-089).
 2. **Continue the Task 8.3 order:** `sketch` / `style_cn` (checks KI-070, MistoLine through core
-   `ControlNetLoader`) → `tryon` (KI-049, needs a CatVTON pack) → `subject_infer` → `faceswap` /
-   `childface` (KI-071, PuLID's EVA-CLIP/AntelopeV2 not fetched yet) → staging → place-furniture
-   (needs the Fill Q5_K_S GGUF) → multiview.
+   `ControlNetLoader`) → `tryon` (the CatVTON-Flux LoRA is downloaded since 2026-12-09; the
+   automatic mask, `tryon_mask.json`, waits on enabling the downloaded CatVTON pack, KI-049) →
+   `subject_infer` → `faceswap` / `childface` (KI-071; PuLID's EVA-CLIP and AntelopeV2 downloaded
+   2026-12-09) → staging → place-furniture (Fill Q5_K_S GGUF downloaded 2026-12-09) → multiview
+   (`interior_style.safetensors` is in the app's LoRA store since 2026-12-09) → Storyforge
+   illustrations in each of the five styles (style LoRAs downloaded 2026-12-09, triggers set from
+   their model cards; how they look is unchecked).
+   - **Restart ComfyUI first** (stop the app, start it again): the running ComfyUI started before
+     `extra_model_paths.yaml` existed (KI-099), so it doesn't list the app's LoRA store yet, and
+     `check_workflows.py` still fails `multiview_lora.json` (43/45 pass; the other is `tryon_mask.json`).
    - Scripts: `scripts/test_sketch_style.py`, `test_tryon.py`, `test_subject_infer.py`, `demo_*.py`.
    - Run `env/bin/python scripts/check_workflows.py` against a live ComfyUI first: every remaining
      error should be a missing model file.
@@ -225,7 +247,10 @@ All five items are done in mock mode and merged into `main`. Their real-engine c
 3. Work through the high-severity real-only issues in `docs/KNOWN_ISSUES.md` as they come up,
    especially KI-040 (video outputs never collected), KI-041 (shared WebSocket clientId) and
    KI-003 (ComfyUI input/output folders never wiped; confirmed on Linux).
-4. Stages 3–5 (audio, video, the rest): install each engine, flip it to real, run its smoke script.
+4. Stages 3–5 (audio, video, the rest): every model is downloaded (2026-12-09); install each
+   engine (coqui-tts, RVC + its venv, ACE-Step, TripoSR, FluxGym), flip it to real, run its smoke
+   script. Before the first real XTTS load the owner must accept the CPML (KI-098). RVC and FluxGym
+   check out into folders that already hold their files (`docs/RVC_SETUP.md` §2.1).
    Video face swap: animated WebP/APNG inputs can't reach ComfyUI's `VHS_LoadVideo` yet (KI-093).
 
 **Practical notes for the next run:** start each session with `scripts/localize_comfyui_venv.sh`
@@ -254,5 +279,7 @@ Only one ComfyUI can run at a time (port 8188), so run the smoke scripts one aft
 
 FLUX.1-dev and everything built on it (fp8/GGUF conversions, Fill, the ControlNets, the
 IP-Adapter) is under the **FLUX.1-dev Non-Commercial license**. InSwapper/`buffalo_l` are research-only;
-Depth-Anything-V2-Large, the OpenPose weights and `parsing_parsenet.pth` are non-commercial too. Fine for
-a personal install; not for a commercial product. Details: `docs/MODEL_SOURCES.md`.
+Depth-Anything-V2-Large, the OpenPose weights, `parsing_parsenet.pth` and the CatVTON-Flux LoRA are non-commercial too,
+and so are XTTS-v2 (CPML), CatVTON's DensePose/SCHP files and several Storyforge style LoRAs; the
+interior style LoRA states no license at all. Fine for a personal install; not for a commercial
+product. Details: `docs/MODEL_SOURCES.md`.
