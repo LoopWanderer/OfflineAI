@@ -721,3 +721,51 @@ Findings:
   mock end-to-end runs of a strength sweep and of the OOM fallback) and one case in
   `test_image_studio.py` (the 0.65 default, read per request). Full suite (local-disk copy):
   **1,798 passed, 0 failed** in 12 min.
+
+## 2026-12-09 — IP-Adapter v2 for Generate; ComfyUI per-prompt limit 1800 s
+
+Two follow-ups to the Generate checks, at the owner's request. The owner's app stayed stopped; same
+setup as the entry above (`comfy=real`, local-disk ComfyUI venv, seed 20261209, `nvidia-smi` and the
+cgroup's `total_rss` sampled every 2 s, GB = MiB ÷ 1000).
+
+**Per-prompt limit (KI-103 fixed).** `config.COMFY_EXECUTION_TIMEOUT_S` defaults to **1800 s** (was
+600 s, which cut off the cold 2048² job above). It applies to every ComfyUI product, so a hung
+prompt now takes up to 30 min to be reported. Regression test in `tests/test_comfy_driver.py`. The
+2048² job was not re-run.
+
+**IP-Adapter v2 (KI-089).** `XLabs-AI/flux-ip-adapter-v2` (`ip_adapter.safetensors`, 1.06 GB,
+FLUX.1-dev non-commercial weights) is a drop-in: the same `LoadFluxIPAdapter` / `ApplyFluxIPAdapter`
+nodes and CLIP-L vision model; its projection is 768 → 65536 (16 image tokens, v1 has 4), which our
+x-flux pack already detects when loading. XLabs' example workflow uses strength 1.0. Downloaded to
+the container-disk store with `download_comfy_models.py --only flux_ip_adapter_v2` (new manifest
+entry, group `reference`). New `config.IMAGE_STUDIO_GEN_IP_ADAPTER` names the checkpoint the
+Generate reference recipes load; the service injects it into the `Load IP-Adapter` node per request,
+and `test_generate.py --ip-adapter FILE` sets it for a run.
+
+| Run | Result | Job time | Real peak VRAM | Peak RAM |
+|---|---|---|---|---|
+| reference, **v2** sweep: the same 3 photos × 1.0 / 0.85 / 0.7 / 0.55, control none, the same prompt and seed as the v1 sweeps | ✅ clean at every strength; carries the reference's actual scene (below) | 377 s first (cold), then ~84 s each | 15.27 GB | 18.0 GB |
+| reference + depth, **new defaults** (v2 at 0.7, no overrides), bridge photo | ✅ the header confirms `IP-Adapter=flux-ip-adapter-v2.safetensors`, strength 0.7. Clean, sharp, natural colour: a suspension bridge with cables, railings, conifers and a mountain on the photo's depth structure (railings and vanishing point in place); the deck became a railway track. The prompt ("the same subject on a beach") loses to the reference plus depth here. On 2026-12-08, v1 at 0.85 + depth was grainy and washed out | 421 s (cold) | 15.43 GB | 16.8 GB |
+
+Findings, every image looked at, side by side with the v1 sweeps:
+
+- **v2 carries what is in the reference; v1 did not.** The bridge photo gives a walkway with railings,
+  the vanishing point and conifers (v1: a generic beach at every strength). The forest photo gives the
+  backlit trees and the path. The puck photo gives a wooden table with pucks and bright windows (v1:
+  grey smears at ≥ 0.7, boats at 0.65). Native-resolution crops show clean detail, no grain.
+- **Strength on v2**, with the built-in prompt (a beach, which conflicts with all three photos): at
+  1.0 and 0.85 the reference's scene overrides the prompt; at 0.7 the two blend on two photos (the
+  bridge walkway leads to the sea, the puck table runs to a beach horizon) while the forest stays a
+  forest; at 0.55 the prompt leads and keeps the reference's layout (a boardwalk under cliffs, a beach
+  framed by trees, one round object in the foreground).
+- **Still true on v2:** colour does not carry (the yellow puck comes out black), and objects come back
+  as generic versions, not the exact one.
+- **Decision (owner):** Generate's reference mode now uses **v2 at 0.7**
+  (`IMAGE_STUDIO_GEN_IP_ADAPTER = flux-ip-adapter-v2.safetensors`, `IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT
+  = 0.7`; both recipes name v2). The UI has no strength control, so the default is what users get.
+  Style, Place, Staging and Storyforge still load v1 at their old strengths (KI-089 open for them).
+- **Cost:** VRAM the same as v1 (15.27 vs 15.25 GB), warm jobs ~84 s as in the v1 fine sweep, +1.06 GB
+  on disk. Peak RAM 18.0 GB (v1 sweeps 11–12 GB), within the 29.5 GB cgroup; not investigated.
+- **Tests:** the 1800 s default (`test_comfy_driver.py`), the adapter setting injected per request and
+  both recipes naming v2 (`test_image_studio.py`), `--ip-adapter` (`test_smoke_scripts.py`). Full
+  suite (local-disk copy): **1,802 passed, 0 failed** in 14 min.

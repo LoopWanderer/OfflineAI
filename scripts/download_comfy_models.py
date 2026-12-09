@@ -207,6 +207,11 @@ MANIFEST: tuple[ComfyModel, ...] = (
     ComfyModel("flux_ip_adapter", "reference", "xlabs/ipadapters", "flux-ip-adapter.safetensors",
                "XLabs-AI/flux-ip-adapter", "ip_adapter.safetensors", 1.0,
                "FLUX.1-dev Non-Commercial"),
+    ComfyModel("flux_ip_adapter_v2", "reference", "xlabs/ipadapters", "flux-ip-adapter-v2.safetensors",
+               "XLabs-AI/flux-ip-adapter-v2", "ip_adapter.safetensors", 1.1,
+               "FLUX.1-dev Non-Commercial",
+               note="16 image tokens, same nodes as v1; Generate's reference mode "
+                    "(config.IMAGE_STUDIO_GEN_IP_ADAPTER, KI-089)"),
     ComfyModel("clip_vision_l", "reference", "clip_vision", "clip_vision_l.safetensors",
                "openai/clip-vit-large-patch14", "model.safetensors", 1.7, "MIT"),
     # --- tools: base-independent Edit tools ---

@@ -18,8 +18,8 @@ Options for real-hardware runs:
     --timeout S          seconds to wait for each job (default 1800: loading a new
                          model combination from slow storage takes 5-7 min); also
                          raises the driver's per-prompt limit
-                         (COMFY_EXECUTION_TIMEOUT_S, 600 s) to match, in this
-                         process only
+                         (COMFY_EXECUTION_TIMEOUT_S, default 1800 s) to match
+                         when it is longer, in this process only
     --seed N             the same sampler seed for every job (default: random)
     --size WxH           output size, e.g. 2048x2048 (default: 1024x1024, and
                          1536x1536 for oom-fallback); the service clamps each
@@ -29,6 +29,9 @@ Options for real-hardware runs:
                          runs once per photo
     --ip-weight W [W ...]  reference / oom-fallback: IP-Adapter strength(s); with
                          several, the sub-mode runs once per value
+    --ip-adapter FILE    reference / oom-fallback: the IP-Adapter checkpoint to
+                         load, e.g. flux-ip-adapter-v2.safetensors (default:
+                         config.IMAGE_STUDIO_GEN_IP_ADAPTER)
     --out DIR            save every result image there
     --verbose            print the backend's INFO log lines with timestamps
                          (model loads, /free calls, the downgrade)
@@ -240,10 +243,10 @@ def raise_comfy_execution_timeout(config_module, timeout: float) -> float:
     """Let one ComfyUI prompt run as long as ``--timeout`` allows (KI-090, KI-103).
 
     Besides the job wait, the driver stops any single ComfyUI prompt after
-    ``config.COMFY_EXECUTION_TIMEOUT_S`` (600 s by default), read when the
-    ComfyUI client is first built. A cold 2048x2048 reference job was cut off
-    there at step 21/25 although ``--timeout`` was 1800. Raise it for this
-    process only (never lower it) and return the value in force.
+    ``config.COMFY_EXECUTION_TIMEOUT_S`` (1800 s by default; it was 600 s when a
+    cold 2048x2048 reference job was cut off at step 21/25), read when the
+    ComfyUI client is first built. Raise it to ``--timeout`` for this process
+    only (never lower it) and return the value in force.
     """
     if timeout > config_module.COMFY_EXECUTION_TIMEOUT_S:
         config_module.COMFY_EXECUTION_TIMEOUT_S = timeout
@@ -322,6 +325,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--prompt", default=None, help="replace the sub-mode's prompt")
     parser.add_argument("--ip-weight", type=float, nargs="+", default=None, metavar="W",
                         help="reference/oom-fallback: IP-Adapter strength(s), one run per value")
+    parser.add_argument("--ip-adapter", default=None, metavar="FILE",
+                        help="reference/oom-fallback: IP-Adapter checkpoint to load "
+                             "(default: config.IMAGE_STUDIO_GEN_IP_ADAPTER)")
     parser.add_argument("--out", type=Path, default=None, metavar="DIR",
                         help="save every result image in this folder")
     parser.add_argument("--verbose", action="store_true",
@@ -344,6 +350,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                           size=args.size, prompt=args.prompt, ip_weights=args.ip_weight)
     except ValueError as exc:
         parser.error(str(exc))
+    if args.ip_adapter is not None and not any(
+            run.submode in _REFERENCE_SUBMODES for group in plan for run in group):
+        parser.error("--ip-adapter applies only to reference and oom-fallback")
     if args.out is not None:
         args.out.mkdir(parents=True, exist_ok=True)
     if args.verbose:
@@ -363,12 +372,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     manager.release_all()
 
     default_ip_weight = config.IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT
+    default_ip_adapter = config.IMAGE_STUDIO_GEN_IP_ADAPTER
+    if args.ip_adapter is not None:
+        config.IMAGE_STUDIO_GEN_IP_ADAPTER = args.ip_adapter
     default_exec_timeout = config.COMFY_EXECUTION_TIMEOUT_S
     exec_timeout = raise_comfy_execution_timeout(config, args.timeout)
     print(f"EXECUTION_MODE={config.EXECUTION_MODE}, "
           f"component_mode('comfy')={config.component_mode('comfy')}, "
           f"fp8 OOM edge={config.IMAGE_STUDIO_GEN_FP8_OOM_EDGE_PX}px (mock only), "
-          f"default IP weight={default_ip_weight:g}, timeout={args.timeout:.0f}s "
+          f"default IP weight={default_ip_weight:g}, "
+          f"IP-Adapter={config.IMAGE_STUDIO_GEN_IP_ADAPTER}, timeout={args.timeout:.0f}s "
           f"(per ComfyUI prompt {exec_timeout:.0f}s)")
 
     seq = 0
@@ -392,6 +405,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 client.post("/api/session/wipe", json={"product_id": PRODUCT_ID})
     finally:
         config.IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT = default_ip_weight
+        config.IMAGE_STUDIO_GEN_IP_ADAPTER = default_ip_adapter
         config.COMFY_EXECUTION_TIMEOUT_S = default_exec_timeout
 
     manager.release_all()

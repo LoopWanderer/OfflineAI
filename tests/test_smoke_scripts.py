@@ -47,7 +47,7 @@ def test_timeout_is_overridable():
 @pytest.mark.parametrize("script", [gen, edit], ids=["test_generate", "test_edit"])
 def test_timeout_raises_the_drivers_per_prompt_limit_but_never_lowers_it(script):
     # KI-103: the driver stops one ComfyUI prompt at COMFY_EXECUTION_TIMEOUT_S
-    # (600 s), so a longer --timeout alone could not outlast it.
+    # (600 s then, 1800 s now), so a longer --timeout alone could not outlast it.
     from types import SimpleNamespace
     cfg = SimpleNamespace(COMFY_EXECUTION_TIMEOUT_S=600.0)
     assert script.raise_comfy_execution_timeout(cfg, 1800) == 1800
@@ -186,6 +186,27 @@ def test_ip_sweep_end_to_end_sends_each_strength_with_the_same_seed(mock_app_env
     with Image.open(out / saved[0]) as img:
         assert img.format == "PNG"
     assert "IP-Adapter strength 0.4" in capsys.readouterr().out
+
+
+def test_ip_adapter_option_selects_the_checkpoint_for_the_run(mock_app_env, monkeypatch):
+    sent = []
+    real_run = comfy_driver.run_workflow_with_fallback
+
+    def spy(primary, fallback, params=None, **kwargs):
+        sent.append(params["title:Load IP-Adapter"]["ipadatper"])
+        return real_run(primary, fallback, params, **kwargs)
+
+    monkeypatch.setattr(comfy_driver, "run_workflow_with_fallback", spy)
+    default = config.IMAGE_STUDIO_GEN_IP_ADAPTER
+    assert gen.main(["reference", "--ip-adapter", "flux-ip-adapter.safetensors",
+                     "--timeout", "60"]) == 0
+    assert sent == ["flux-ip-adapter.safetensors"]
+    assert config.IMAGE_STUDIO_GEN_IP_ADAPTER == default, "restored after the run"
+
+
+def test_ip_adapter_option_is_rejected_without_a_reference_run():
+    with pytest.raises(SystemExit):
+        gen.main(["t2i", "--ip-adapter", "flux-ip-adapter-v2.safetensors"])
 
 
 def test_oom_fallback_end_to_end_reports_that_the_fallback_fired(mock_app_env, capsys):

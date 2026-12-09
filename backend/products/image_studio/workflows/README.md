@@ -131,6 +131,7 @@ typed exception.
 | `Input Image` | `LoadImage` | `image` (uploaded) | i2i |
 | `Reference Image` | `LoadImage` | `image` (uploaded) | reference |
 | `Control Image` | `LoadImage` | `image` (uploaded) | reference |
+| `Load IP-Adapter` | `LoadFluxIPAdapter` | `ipadatper` (sic; `config.IMAGE_STUDIO_GEN_IP_ADAPTER`) | reference |
 | `IP-Adapter Apply` | `ApplyFluxIPAdapter` | `ip_scale` | reference |
 | `Union Type` | `SetUnionControlNetType` | `type` (depth/canny/openpose) | reference |
 | `Structure Preprocessor` | `AIO_Preprocessor` | `preprocessor` | reference |

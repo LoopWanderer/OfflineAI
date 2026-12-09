@@ -773,6 +773,19 @@ def test_track_timeout():
         client._track(RaisingWS([]), "abc", None, timeout=10)
 
 
+def test_execution_timeout_default_covers_a_cold_2048_job(monkeypatch):
+    # KI-103: at 600 s a cold 2048x2048 reference job was cut off at step 21/25
+    # on the 16 GB card; the default is 1800 s, and a client built without an
+    # explicit timeout uses the config value in force when it is built.
+    import os
+
+    if "OFFLINE_AI_COMFY_EXECUTION_TIMEOUT_S" not in os.environ:
+        assert config.COMFY_EXECUTION_TIMEOUT_S == 1800
+    monkeypatch.setattr(config, "COMFY_EXECUTION_TIMEOUT_S", 2400.0)
+    assert cd.ComfyClient("http://comfy.test:8188")._exec_timeout == 2400.0
+    assert cd.ComfyClient("http://comfy.test:8188", execution_timeout_s=5)._exec_timeout == 5
+
+
 def test_execute_workflow_end_to_end(tmp_path):
     data = png_bytes(4, 4)
     frames = [

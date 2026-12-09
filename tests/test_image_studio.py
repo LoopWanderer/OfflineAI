@@ -1865,7 +1865,7 @@ def test_reference_recipe_carries_ip_adapter_and_controlnet_models():
     files = {r.filename for r in cd.collect_model_references(
         service._load_generate_workflow(_make_spec("reference"), "fp8")
     )}
-    assert "flux-ip-adapter.safetensors" in files
+    assert "flux-ip-adapter-v2.safetensors" in files  # KI-089: v2 since 2026-12-09
     assert "clip_vision_l.safetensors" in files
     assert "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors" in files
 
@@ -1895,12 +1895,12 @@ def test_generate_params_reference_none_control_disables_controlnet():
 
 
 def test_generate_ip_weight_default_is_the_tuned_value_and_read_per_request(monkeypatch):
-    # KI-089: 0.85 smeared and desaturated real reference output; 0.65 was the
-    # highest strength that stayed clean (real-hardware sweep, 2026-12-09).
+    # KI-089: with the XLabs v2 adapter, 0.7 balances the reference against the
+    # prompt (real-hardware sweeps, 2026-12-09; v1's tuned value was 0.65).
     import os
 
     if "OFFLINE_AI_IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT" not in os.environ:
-        assert config.IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT == 0.65
+        assert config.IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT == 0.7
     # Read at request time, not import time (scripts/test_generate.py
     # --ip-weight relies on this).
     monkeypatch.setattr(config, "IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT", 0.42)
@@ -1908,6 +1908,33 @@ def test_generate_ip_weight_default_is_the_tuned_value_and_read_per_request(monk
     spec = service._build_generate_spec(payload, [])
     assert spec.ip_weight == 0.42
     assert service._generate_params(spec)["title:IP-Adapter Apply"]["ip_scale"] == 0.42
+
+
+def test_generate_ip_adapter_file_is_injected_per_request(monkeypatch):
+    # KI-089: the Generate reference recipes load the adapter named by
+    # config.IMAGE_STUDIO_GEN_IP_ADAPTER (v2 by default; v1 is the same nodes).
+    import json
+    import os
+    from pathlib import Path
+
+    if "OFFLINE_AI_IMAGE_STUDIO_GEN_IP_ADAPTER" not in os.environ:
+        assert config.IMAGE_STUDIO_GEN_IP_ADAPTER == "flux-ip-adapter-v2.safetensors"
+    assert {"flux-ip-adapter.safetensors", "flux-ip-adapter-v2.safetensors"} <= set(
+        config.COMFY_AUX_MODEL_FILES)
+    monkeypatch.setattr(config, "IMAGE_STUDIO_GEN_IP_ADAPTER", "flux-ip-adapter.safetensors")
+    ref = service._build_generate_spec(service.GenerateRequest(mode="reference", prompt="x"), [])
+    params = service._generate_params(ref)
+    assert params["title:Load IP-Adapter"] == {"ipadatper": "flux-ip-adapter.safetensors"}
+    t2i = service._build_generate_spec(service.GenerateRequest(mode="t2i", prompt="x"), [])
+    assert "title:Load IP-Adapter" not in service._generate_params(t2i)
+    # Both variants carry the injection target with that input.
+    wf_dir = Path(service.__file__).parent / "workflows"
+    for name in ("generate_ref.json", "generate_ref_q5ks.json"):
+        nodes = json.loads((wf_dir / name).read_text(encoding="utf-8")).values()
+        loaders = [n for n in nodes if isinstance(n, dict)
+                   and n.get("_meta", {}).get("title") == "Load IP-Adapter"]
+        assert len(loaders) == 1, name
+        assert loaders[0]["inputs"]["ipadatper"] == "flux-ip-adapter-v2.safetensors", name
 
 
 def test_load_generate_workflow_injects_oom_sentinel_only_above_the_fp8_edge():

@@ -1430,9 +1430,13 @@ COMFY_STARTUP_TIMEOUT_S: float = float(
     os.environ.get("OFFLINE_AI_COMFY_STARTUP_TIMEOUT_S", 180)
 )
 # Per-workflow execution ceiling (a full Flux sampling pass on a 16GB card is
-# slow; progress events keep the UI alive well before this trips).
+# slow; progress events keep the UI alive well before this trips). The clock
+# starts when the prompt is sent, so it includes loading the models. 1800 s
+# (KI-103): at 600 s a cold 2048x2048 reference job (25 steps, 14.5 s/step on
+# the 16 GB bring-up card) was cut off at step 21, and the UI allows up to
+# 2048px and 60 steps (~870 s of sampling alone).
 COMFY_EXECUTION_TIMEOUT_S: float = float(
-    os.environ.get("OFFLINE_AI_COMFY_EXECUTION_TIMEOUT_S", 600)
+    os.environ.get("OFFLINE_AI_COMFY_EXECUTION_TIMEOUT_S", 1800)
 )
 # Short ceiling for individual HTTP calls (/prompt, /view, /free, /upload).
 COMFY_HTTP_TIMEOUT_S: float = float(
@@ -1514,8 +1518,10 @@ COMFY_AUX_MODEL_FILES: tuple[str, ...] = tuple(
                 # ControlNet toolkit (Union Pro 2.0 FP8 + MistoLine).
                 "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors",
                 "mistoline_flux.dev_v1.safetensors",
-                # IP-Adapter + its CLIP-vision.
+                # IP-Adapter (XLabs v1, and v2 for IMAGE_STUDIO_GEN_IP_ADAPTER)
+                # + its CLIP-vision.
                 "flux-ip-adapter.safetensors",
+                "flux-ip-adapter-v2.safetensors",
                 "clip_vision_l.safetensors",
                 # Try-on / inpaint LoRA + fill base.
                 "catvton-flux-lora.safetensors",
@@ -1655,15 +1661,25 @@ IMAGE_STUDIO_GEN_DEFAULT_I2I_DENOISE: float = float(
 # Reference-guided defaults: IP-Adapter content/style weight + ControlNet
 # structure strength (the design doc's reference row: IP-Adapter + optional
 # ControlNet Union Pro 2.0 in depth/canny/pose mode).
-# IP weight tuned on real hardware (KI-089, 2026-12-09; 3 real photos x 6
-# strengths, same seed): with the XLabs v1 adapter, 0.7 and above smear and
-# desaturate the image (0.85 on every photo, 0.7 on an object photo); 0.65 is
-# the highest strength that stays clean while still carrying some of the
-# reference's lighting/framing; at 0.6 and below the reference fades out. No
-# strength carries a specific object (try the v2 adapter). The service reads
-# this per request, so changing it at runtime takes effect on the next job.
+# IP weight tuned on real hardware for the XLabs v2 adapter (KI-089,
+# 2026-12-09; 3 real photos x 1.0/0.85/0.7/0.55, same seed, a prompt that
+# conflicts with each photo): every strength renders clean; at 0.85 and above
+# the reference's scene overrides the prompt, at 0.55 the prompt leads with the
+# reference's layout, and 0.7 blends the two. (v1 smeared at 0.7 and above and
+# carried little at 0.65.) The UI has no strength control, so this is the
+# strength users get. Read per request, so a runtime change applies next job.
 IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT: float = float(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT", 0.65)
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT", 0.7)
+)
+# The XLabs IP-Adapter checkpoint the Generate reference recipes load (both
+# variants; injected into the `Load IP-Adapter` node per request, so changing it
+# at runtime takes effect on the next job). v2 = flux-ip-adapter-v2.safetensors
+# (16 image tokens), the default since 2026-12-09: unlike v1 it carries the
+# reference's actual scene and stays clean (KI-089). v1 =
+# flux-ip-adapter.safetensors (4 tokens), the same nodes; Style, Place, Staging
+# and Storyforge still use v1. Must be in COMFY_AUX_MODEL_FILES.
+IMAGE_STUDIO_GEN_IP_ADAPTER: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_GEN_IP_ADAPTER", "flux-ip-adapter-v2.safetensors"
 )
 IMAGE_STUDIO_GEN_DEFAULT_CONTROL_STRENGTH: float = float(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_GEN_DEFAULT_CONTROL_STRENGTH", 0.55)

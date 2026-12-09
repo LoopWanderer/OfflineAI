@@ -13,8 +13,8 @@ matrix to run on the GPU machine in Phase 8):
 
 `--timeout S` sets how long to wait for each job (default 1800 s: loading a new
 model combination from slow storage takes 5-7 min, KI-090). It also raises the
-driver's per-prompt limit (`COMFY_EXECUTION_TIMEOUT_S`, 600 s) to match, for
-this process only (KI-103).
+driver's per-prompt limit (`COMFY_EXECUTION_TIMEOUT_S`, default 1800 s) to
+match when it is longer, for this process only (KI-103).
 
 Each sub-mode drives the real `POST /api/image_studio/*` Edit endpoint (so the
 Model Manager service policy + `backend/comfy_driver.py` run for real), polls
@@ -185,10 +185,10 @@ def raise_comfy_execution_timeout(config_module, timeout: float) -> float:
     """Let one ComfyUI prompt run as long as ``--timeout`` allows (KI-090, KI-103).
 
     Besides the job wait, the driver stops any single ComfyUI prompt after
-    ``config.COMFY_EXECUTION_TIMEOUT_S`` (600 s by default), read when the
-    ComfyUI client is first built. A cold 2048x2048 reference job was cut off
-    there at step 21/25 although ``--timeout`` was 1800. Raise it for this
-    process only (never lower it) and return the value in force.
+    ``config.COMFY_EXECUTION_TIMEOUT_S`` (1800 s by default; it was 600 s when a
+    cold 2048x2048 reference job was cut off at step 21/25), read when the
+    ComfyUI client is first built. Raise it to ``--timeout`` for this process
+    only (never lower it) and return the value in force.
     """
     if timeout > config_module.COMFY_EXECUTION_TIMEOUT_S:
         config_module.COMFY_EXECUTION_TIMEOUT_S = timeout

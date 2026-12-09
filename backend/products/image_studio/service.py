@@ -381,6 +381,7 @@ def _generate_params(spec: _GenerateSpec) -> Dict[str, dict]:
     if spec.sub_mode == "i2i":
         params["title:Resize Input"] = {"width": spec.width, "height": spec.height}
     if spec.sub_mode == "reference":
+        params["title:Load IP-Adapter"] = {"ipadatper": config.IMAGE_STUDIO_GEN_IP_ADAPTER}
         params["title:IP-Adapter Apply"] = {"ip_scale": spec.ip_weight}
         modes = config.IMAGE_STUDIO_GEN_CONTROL_MODES
         if spec.control in modes:
