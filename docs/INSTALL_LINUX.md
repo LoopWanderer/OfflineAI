@@ -10,7 +10,7 @@ Python 3.12.
 
 | Windows | Linux |
 |---|---|
-| `start_offline_ai.bat` | `./start_offline_ai.sh [--open]` |
+| `start_offline_ai.bat` | `./start_offline_ai.sh [--open] [--dev]` (`--dev` is Linux only, §6) |
 | `scripts\install_offline.bat` | `scripts/install_offline.sh` |
 | `scripts\build_wheelhouse.bat` | `scripts/build_wheelhouse.sh` |
 | prebuilt `engines\llama_cpp\llama-server.exe` | `scripts/build_llama_cpp_linux.sh` → `engines/llama_cpp/llama-server` |
@@ -228,6 +228,36 @@ The rest is the Phase 8 bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`). Lin
   (`docs/RVC_SETUP.md` §2.1, `docs/FLUXGYM_SETUP.md` §2.1).
 - **Video Studio**: the Wan2.2 recipes need the VideoHelperSuite pack, which
   `setup_comfyui_linux.sh` already installs, plus the Wan models (`download_comfy_models.py --group video`).
+
+## 6. Dev mode: edits show up in the running app
+
+```bash
+./start_offline_ai.sh --dev      # with the same OFFLINE_AI_* variables as a normal start
+```
+
+| You edit | What happens |
+|---|---|
+| a `.py` file under `backend/` (`config.py` included) | the backend restarts by itself; open pages reload once it answers |
+| a page, script or image under `frontend/` | open pages reload within a second (no restart) |
+| a stylesheet under `frontend/` | open pages swap it in place, keeping what is on screen |
+| a workflow JSON | nothing to do: it is read again for every job |
+| an `OFFLINE_AI_*` variable, ComfyUI's custom nodes or `extra_model_paths.yaml` | stop with Ctrl+C and start again |
+
+- **ComfyUI stays running across restarts.** A cold start takes minutes, so on each restart the old
+  backend has ComfyUI free its models and the new one adopts the process (`engines/comfyui/comfyui.pid`).
+  It only adopts a process running exactly the command line it would start now, so a changed ComfyUI
+  setting in `config.py` restarts ComfyUI. llama-server and any training run are stopped on each
+  restart; models load again on next use.
+- **Like any restart**, each one drops running jobs, chat sessions and the Knowledge Base (which is
+  wiped by design).
+- **Stop with Ctrl+C.** It reaches the whole process group, ComfyUI included. If the server is killed
+  any other way, ComfyUI keeps running; the next `--dev` start adopts it.
+- A restart takes ~13 s on the bring-up pod, ~10 s of it importing the app from `env/` on the network
+  volume (KI-100). Frontend changes don't wait for that.
+- With an editor that saves as you type (VS Code's auto save), each save restarts the backend.
+  Saving by hand avoids restarts in the middle of an edit.
+- Without `--dev` nothing changes: no file watching, no extra script in the pages, ComfyUI stopped on
+  exit. `start_offline_ai.bat` has no `--dev`.
 
 ## Security
 

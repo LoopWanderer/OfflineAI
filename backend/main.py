@@ -35,6 +35,7 @@ from pydantic import BaseModel
 from backend import (
     comfy_driver,
     config,
+    dev_mode,
     idle_policy,
     model_manager,
     resource_monitor,
@@ -75,10 +76,16 @@ async def lifespan(app: FastAPI):
         app.state.idle_sweeper.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await app.state.idle_sweeper
-        # Task 2.1: full-stop the ComfyUI portable subprocess on shutdown
-        # (release_all only frees its VRAM and keeps it warm; a clean exit
-        # must kill the process). A no-op in mock mode / when never started.
-        comfy_driver.shutdown()
+        if config.DEV_RELOAD:
+            # Dev mode: this shutdown is usually a code reload. Free the GPU
+            # but keep ComfyUI's process for the next worker to adopt (a cold
+            # start takes minutes). Ctrl+C still stops it with the server.
+            dev_mode.on_reload_shutdown()
+        else:
+            # Task 2.1: full-stop the ComfyUI portable subprocess on shutdown
+            # (release_all only frees its VRAM and keeps it warm; a clean exit
+            # must kill the process). A no-op in mock mode / when never started.
+            comfy_driver.shutdown()
         kb_lifecycle.on_shutdown()
 
 
@@ -558,4 +565,11 @@ app.include_router(video_studio_upscale_service.router)
 # priority; everything else -- "/" for index.html, "/css/...", "/js/...",
 # "/pages/..." -- is served straight out of frontend/ with no build step.
 
-app.mount("/", StaticFiles(directory=config.FRONTEND_DIR, html=True), name="frontend")
+# Dev mode (`./start_offline_ai.sh --dev`, backend/dev_mode.py): the state
+# route open pages poll, and a StaticFiles that adds their refresh script and
+# turns off browser caching. A normal launch serves the plain StaticFiles.
+if config.DEV_RELOAD:
+    app.include_router(dev_mode.router)
+    dev_mode.install_log_filter()
+_static_files = dev_mode.DevStaticFiles if config.DEV_RELOAD else StaticFiles
+app.mount("/", _static_files(directory=config.FRONTEND_DIR, html=True), name="frontend")

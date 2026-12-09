@@ -429,6 +429,25 @@ class ModelManager:
             self._unload_everything_locked(force=True)
             log.info("release_all: done -- estimated VRAM now 0.00GB")
 
+    def release_engine_processes(self) -> None:
+        """Before a dev-mode reload ends this worker (backend/dev_mode.py):
+        give back the VRAM held by the engine processes that outlive it.
+        ComfyUI frees its models but keeps running (the next worker adopts
+        it); llama-server stops. In-process models need nothing, since the
+        worker's exit frees them, and skipping their unloaders and the CUDA
+        cache clear avoids importing torch, which is slow on a network disk."""
+        with self._lock:
+            if self._comfy.is_running():
+                try:
+                    self._comfy.free_memory()
+                    log.info("told ComfyUI to free memory (process kept)")
+                except Exception:
+                    log.exception("ComfyUI free-memory failed (continuing)")
+            self._stop_llama_server_locked()
+            self._loaded.clear()
+            self._active_product = None
+            self._exclusive_product = None
+
     def status(self) -> dict:
         """Introspection for the UI:
         `{active_product, loaded_models, estimated_vram_gb}`."""

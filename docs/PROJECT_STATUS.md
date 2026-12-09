@@ -1,7 +1,7 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-09 (all Stage 3–5 models + Stage 2 add-ons downloaded to the container
-disk) · **Branch:** `main` (the Linux bring-up work, plus the owner's scope update,
+**Last updated:** 2026-12-09 (dev mode, `./start_offline_ai.sh --dev`; before that, all Stage 3–5
+models + Stage 2 add-ons downloaded to the container disk) · **Branch:** `main` (the Linux bring-up work, plus the owner's scope update,
 §6a, merged from `scope-update-2026-12` on 2026-12-09 via PR #1; that branch is deleted) ·
 **Repo:** <https://github.com/LoopWanderer/OfflineAI> (**public**: never commit tokens; `hf_home/`,
 where the Hugging Face login token lives, is gitignored)
@@ -119,6 +119,11 @@ cd /workspace/OfflineAI
 OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real,comfy=real ./start_offline_ai.sh
 # then from your PC: ssh -L 8000:127.0.0.1:8000 <pod>   and open http://127.0.0.1:8000
 ```
+
+**While changing code or config**, add `--dev` to that command: saving a `.py` file under `backend/`
+(`config.py` included) restarts the backend by itself (~13 s here, KI-100), and open pages reload
+when the frontend changes or the backend restarts (CSS is swapped in place). ComfyUI keeps running
+across those restarts. Stop with Ctrl+C. Details and limits: `docs/INSTALL_LINUX.md` §6.
 
 **After a pod restart:** the app itself needs nothing reinstalled (only rebuilding llama.cpp needs
 the CUDA toolkit again, `docs/INSTALL_LINUX.md` §3a). The models in the container-disk store

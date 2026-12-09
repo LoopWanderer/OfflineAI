@@ -292,6 +292,16 @@ FRONTEND_PAGES_DIR: Path = FRONTEND_DIR / "pages"
 FRONTEND_CSS_DIR: Path = FRONTEND_DIR / "css"
 FRONTEND_JS_DIR: Path = FRONTEND_DIR / "js"
 
+# Dev mode (`./start_offline_ai.sh --dev`): uvicorn restarts the backend when a
+# file under backend/ changes, open pages reload themselves when the frontend
+# changes or the backend restarts (CSS is swapped in place), and ComfyUI is
+# kept running across those restarts (its VRAM is freed on each one; the next
+# backend adopts the process through COMFY_PID_FILE). Off by default: a normal
+# launch behaves exactly as before. See backend/dev_mode.py.
+DEV_RELOAD: bool = _env_flag("OFFLINE_AI_DEV_RELOAD", False)
+# How often an open page asks whether something changed (milliseconds).
+DEV_RELOAD_POLL_MS: int = int(os.environ.get("OFFLINE_AI_DEV_RELOAD_POLL_MS", 1000))
+
 # Packaging / verification scripts and generated docs.
 SCRIPTS_DIR: Path = BASE_DIR / "scripts"
 DOCS_DIR: Path = BASE_DIR / "docs"
@@ -1432,6 +1442,11 @@ COMFY_HTTP_TIMEOUT_S: float = float(
 # ComfyUI stdout/stderr land here (gitignored with engines/) so a Phase 8
 # bring-up failure has a log to paste back.
 COMFY_LOG: Path = COMFYUI_DIR / "comfyui.log"
+# Dev mode only (DEV_RELOAD): the spawned ComfyUI's pid + command line, so the
+# next backend after a reload adopts the running process instead of a cold start.
+COMFY_PID_FILE: Path = Path(
+    os.environ.get("OFFLINE_AI_COMFY_PID_FILE", str(COMFYUI_DIR / "comfyui.pid"))
+)
 
 # Where the driver writes fetched result images by default (gitignored temp
 # root, wiped with the session). A caller may override per run.

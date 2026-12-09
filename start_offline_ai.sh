@@ -11,6 +11,12 @@
 # Usage:
 #   ./start_offline_ai.sh            # start on http://127.0.0.1:8000
 #   ./start_offline_ai.sh --open     # ...and open the browser
+#   ./start_offline_ai.sh --dev      # dev mode: edits show up in the running app
+#
+# Dev mode restarts the backend whenever a .py file under backend/ is saved
+# (config.py included), refreshes open pages when the frontend changes or the
+# backend restarts (CSS is swapped in place), and keeps ComfyUI running across
+# those restarts. Stop it with Ctrl+C. See backend/dev_mode.py.
 #
 # Engine modes (default: everything mock) -- see docs/INSTALL_LINUX.md:
 #   OFFLINE_AI_EXECUTION_MODE=real ./start_offline_ai.sh
@@ -25,10 +31,12 @@ set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
 OPEN_BROWSER=0
+DEV=0
 for arg in "$@"; do
     case "$arg" in
         --open) OPEN_BROWSER=1 ;;
-        -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+        --dev) DEV=1 ;;
+        -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
         *) echo "[start_offline_ai] unknown argument: $arg" >&2; exit 2 ;;
     esac
 done
@@ -82,4 +90,16 @@ if [[ "$OPEN_BROWSER" == 1 ]]; then
     ( sleep 3; xdg-open "$URL" >/dev/null 2>&1 || true ) &
 fi
 
-exec uvicorn backend.main:app --host "$OFFLINE_AI_HOST" --port "$OFFLINE_AI_PORT"
+UVICORN_ARGS=(backend.main:app --host "$OFFLINE_AI_HOST" --port "$OFFLINE_AI_PORT")
+if [[ "$DEV" == 1 ]]; then
+    export OFFLINE_AI_DEV_RELOAD=1
+    # Watch only backend/ (*.py, uvicorn's default pattern): the frontend and
+    # the workflow JSON are read per request, and the engines/ and model
+    # folders must never trigger a restart. The short graceful-shutdown limit
+    # keeps an open progress stream from holding up a reload.
+    UVICORN_ARGS+=(--reload --reload-dir backend --timeout-graceful-shutdown 5)
+    echo "[start_offline_ai] Dev mode: saving a file under backend/ restarts the backend;"
+    echo "[start_offline_ai] open pages refresh themselves. Stop with Ctrl+C."
+fi
+
+exec uvicorn "${UVICORN_ARGS[@]}"

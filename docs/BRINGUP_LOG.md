@@ -584,3 +584,39 @@ and the CatVTON node pack with its human-parsing models. They also set a rule fo
   --phase 7 --packs --check-only` and `download_comfy_models.py --check` both pass (exit 0): nothing is
   left to download. New test `test_check_only_does_not_fail_on_scaffold_entries`; the affected test
   files pass (93).
+
+## 2026-12-09 — Dev mode: edits show up in the running app
+
+The owner asked for code and config edits to show up in the app as soon as they are made.
+`./start_offline_ai.sh --dev` now does that; a normal start is unchanged.
+
+- **Backend:** `--dev` sets `OFFLINE_AI_DEV_RELOAD=1` and runs uvicorn with `--reload --reload-dir
+  backend` (only `*.py`, so the app's own writes under `backend/`, such as LoRA sidecars, never trigger a
+  restart) and `--timeout-graceful-shutdown 5`. Checked first: inotify events do fire on the MooseFS
+  mount for local writes, and workflow JSON is read per job, so it needs no restart.
+- **Pages** (`backend/dev_mode.py`, `backend/dev_mode_client.js`): in dev mode the frontend is served
+  by `DevStaticFiles`, which inlines a small poller into every HTML page and sends
+  `Cache-Control: no-cache`. The poller reads `GET /api/dev/state` (boot id + fingerprints of the
+  frontend files; kept out of the access log) every second: a new boot id or a changed HTML/JS file
+  reloads the page, a CSS-only change swaps the stylesheets.
+- **Engines across a restart:** before, a reload would have killed ComfyUI (a cold start takes minutes)
+  and orphaned llama-server on port 8080. Now the dev-mode shutdown
+  (`dev_mode.on_reload_shutdown`) cancels any training run and calls the new
+  `ModelManager.release_engine_processes()`: ComfyUI frees its models but keeps running, llama-server
+  stops. `ComfyUIManager` records the spawned process in `config.COMFY_PID_FILE`; the next worker
+  adopts it only if that pid runs exactly the command line it would spawn now (psutil), and otherwise
+  stops it and starts a fresh one. First version called `release_all()`; its CUDA cache clear imports
+  torch, which from `env/` on the network volume made every reload wait ~27 s for the old worker to
+  exit. Process exit frees the worker's own VRAM anyway, so the reload path no longer does that.
+- **Checked live** (scratch copy on port 8010, mock engines, the network-volume venv): the old worker
+  exits 0.3 s after a save and the new one answers at 13–15 s (importing the app from `env/` takes
+  ~10 s here vs 3 s from a local copy, KI-100). In headless Chrome on Image Studio: a CSS edit was
+  swapped in after 1.0 s without a reload, a JS edit reloaded the page after 0.5 s, a backend edit
+  reloaded it after 13.4 s. ComfyUI adoption across two separate worker processes with a stand-in
+  ComfyUI server: the second adopted the same pid without spawning, and stopping it removed the pid
+  file. SIGINT to the process group (Ctrl+C) stopped everything. The owner's running app was not
+  touched.
+- **Found (KI-101, open):** a normal shutdown never stops llama-server, so stopping uvicorn by SIGTERM
+  alone leaves it holding VRAM and port 8080.
+- **Tests:** new `tests/test_dev_mode.py` (17) and two cases in `test_model_manager.py`. Full suite
+  (local-disk copy): **1,772 passed, 0 failed** in 12 min.

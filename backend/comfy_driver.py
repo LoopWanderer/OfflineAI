@@ -1633,8 +1633,15 @@ class ComfyUIManager:
         ws_factory: Optional[Callable[[str], Any]] = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        pid_file: Optional[Path] = None,
     ) -> None:
         self.python_exe = Path(python_exe) if python_exe is not None else config.COMFY_PYTHON_EXE
+        # Dev mode only: where the spawned process is recorded so the backend
+        # worker after a reload adopts it (backend/dev_mode.py). None = off.
+        if pid_file is not None:
+            self.pid_file: Optional[Path] = Path(pid_file)
+        else:
+            self.pid_file = config.COMFY_PID_FILE if config.DEV_RELOAD else None
         self.main_script = Path(main_script) if main_script is not None else config.COMFY_MAIN_SCRIPT
         self.host = host if host is not None else config.COMFY_HOST
         self.port = port if port is not None else config.COMFY_PORT
@@ -1740,6 +1747,8 @@ class ComfyUIManager:
                 return
             self.ensure_files()
             command = self.build_command(spec)
+            if self.pid_file is not None and self._adopt(command):
+                return
             log.info("starting ComfyUI: %s", " ".join(command))
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
             self._log_file = open(self.log_path, "ab")
@@ -1758,12 +1767,46 @@ class ComfyUIManager:
                 raise ComfyServerStartupError(
                     f"failed to spawn ComfyUI ({self.python_exe} {self.main_script}): {exc}"
                 ) from exc
+            if self.pid_file is not None:
+                from backend import dev_mode
+
+                dev_mode.write_pid_file(self.pid_file, self._process.pid, command)
             try:
                 self._wait_ready()
             except ComfyServerStartupError:
                 self.kill()
                 raise
             log.info("ComfyUI ready on %s", self.base_url)
+
+    def _adopt(self, command: List[str]) -> bool:
+        """Dev mode: reuse the ComfyUI an earlier backend worker started, if its
+        pid file names a live process running exactly `command`. One running
+        an older command line (a ComfyUI setting changed) is stopped instead,
+        and the caller spawns a fresh one. True iff adopted and ready."""
+        from backend import dev_mode
+
+        proc, recorded = dev_mode.find_recorded_process(self.pid_file)
+        if proc is None:
+            return False
+        self._process = proc
+        if recorded != command:
+            log.info("ComfyUI pid %s runs an older command line -- restarting it", proc.pid)
+            self.kill()
+            return False
+        log.info("adopting ComfyUI pid %s, started before the last reload", proc.pid)
+        try:
+            self._wait_ready()  # it may still be starting up
+        except ComfyServerStartupError:
+            self.kill()
+            raise
+        log.info("ComfyUI ready on %s (adopted)", self.base_url)
+        return True
+
+    def _forget_pid_file(self, pid: Optional[int]) -> None:
+        if self.pid_file is not None:
+            from backend import dev_mode
+
+            dev_mode.remove_pid_file(self.pid_file, pid)
 
     def _wait_ready(self) -> None:
         deadline = self._clock() + self.startup_timeout_s
@@ -1799,6 +1842,7 @@ class ComfyUIManager:
                 raise BackendStopTimeout(
                     f"ComfyUI still alive {timeout_s:.0f}s after terminate()"
                 ) from exc
+            self._forget_pid_file(getattr(self._process, "pid", None))
             self._process = None
             self._close_log()
             log.info("ComfyUI stopped")
@@ -1815,6 +1859,7 @@ class ComfyUIManager:
                 self._process.wait(timeout=5)
             except Exception:  # noqa: BLE001
                 log.exception("ComfyUI hard kill failed")
+            self._forget_pid_file(getattr(self._process, "pid", None))
             self._process = None
             self._close_log()
 

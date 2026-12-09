@@ -517,3 +517,24 @@ def test_resource_monitor_meter_reflects_the_model_manager_estimate(monkeypatch)
     finally:
         manager.release_all()
     assert resource_monitor.get_vram()["used_gb"] == 0.0
+
+
+def test_release_engine_processes_frees_comfy_stops_llama_and_skips_inprocess(harness):
+    # A dev-mode reload: the engine processes give their VRAM back, but no
+    # in-process unloader or CUDA cache clear runs (the worker's exit frees
+    # those, and the clear would import torch).
+    manager, events, llama, comfy = harness
+    manager.acquire("product_a", ["brain", "voice"])
+    comfy.resident = True
+    events.clear()
+    manager.release_engine_processes()
+    assert ("comfy.free_memory",) in events
+    assert ("llama.stop_attempt", GRACEFUL_STOP_TIMEOUT_S) in events
+    assert ("unload", "voice") not in events and ("cuda.empty_cache",) not in events
+    assert manager.status()["loaded_models"] == [] and not llama.running
+
+
+def test_release_engine_processes_leaves_a_stopped_comfyui_alone(harness):
+    manager, events, llama, comfy = harness
+    manager.release_engine_processes()
+    assert events == []
