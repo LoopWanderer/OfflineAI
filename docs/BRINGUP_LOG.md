@@ -1095,3 +1095,68 @@ the local venv copy; run with `OFFLINE_AI_COMFY_PORT=18188` and `CUDA_VISIBLE_DE
 ComfyUI a real job was using).
 
 DV-145 (place furniture) and DV-151 (multiview) follow in the next entries.
+
+## 2026-12-10 — Stage 2: the place-furniture OOM fallback for real (DV-145)
+
+The second staging real-OOM check. Same setup as DV-137: `scripts/test_staging.py place` through the
+real `POST /api/image_studio/staging/place_furniture`, `OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real`,
+ComfyUI with `--highvram`, seed 20261210, the made empty room (1024×768) with the made mustard armchair
+photo, object "armchair", placement "on the floor, against the wall", the script's default box mask
+(x 0.30–0.62, y 0.55–0.95 of the photo: 328 × 308 px, 12.8 % of the room).
+
+| Run | Hold (with its CUDA context) | Result | Time | Real peak VRAM | Peak RAM |
+|---|---|---|---|---|---|
+| A | none | ✅ Q5_K_S both passes. BiRefNet cutout 11.5 s; placement pass Fill Q5_K_S 8,031 MB + Union 2,042 MB loaded completely, 3.5 s/step, 287 s; `/free` (VRAM → 0.16 GB within 2 s); identity pass reloads everything (Fill + IP-Adapter 8,943 MB), 395 s, ~97 s of it sampling (KI-104) | 774 s cold | cutout 2.38 GB; placement **11.20 GB** while sampling, **12.35 GB** in the VAE decode; identity **10.27 GB** | 11.4 GB |
+| B | 5.5 GiB (5,718 MiB) | ❌ not an OOM to the service. At step 0 the Union ControlNet VAE-encodes its hint: that ran out of memory, ComfyUI partly unloaded the Fill model (8,031 → 1,849 MB on the GPU) and retried the encode tiled, and the retry failed with `RuntimeError: Input type (CUDABFloat16Type) and weight type (CPUBFloat16Type) should be the same`. The driver doesn't classify that as an OOM, so no fallback; the job failed (**KI-112**) | 261 s | 15.86 GB card | 7.6 GB |
+| **C** | **5.0 GiB (5,206 MiB)** | ✅ **DV-145 passes**, below | 749 s | 15.93 GB card; ComfyUI ~10.7 GB placement, ~10.0 GB identity | 10.4 GB |
+
+**DV-145, run C.** At step 0 the hint's regular VAE encode ran out of memory again, but ComfyUI's tiled
+retry worked this time; the Fill model reloaded completely and the FLUX forward pass ran out of memory
+(`torch.OutOfMemoryError`: 10.12 GiB allocated, 108 MiB requested) after 176 s. The service logged
+
+    place furniture place_furniture_placement: Q5_K_S OOM (Allocation on device 0 would exceed allowed memory. (out of memory) ...)
+      -- freeing ComfyUI VRAM and retrying on Q4_K_M (flux1-fill-dev-Q4_K_M.gguf)
+
+called `/free` 33 ms later and resubmitted with only `unet_name` swapped. Fill Q4_K_M (6,749 MB) and
+Union loaded completely; ComfyUI shuffled partial unloads around the hint encode and the decode without
+an error; 3.05 s/step, 188 s. `/free` between the passes; the identity pass loaded Q4_K_M straight away
+(7,661 MB with the IP-Adapter; the log has one `Q5_K_S OOM` line in all) and took 290 s. The job
+completed with `meta.base == "Q4_K_M"`, `downgraded == true`, both passes on Q4_K_M and the phase
+"Furniture placed — armchair (Q4_K_M fallback)"; `--expect-q4km` printed `Q4_K_M FALLBACK OK` and the
+outside-mask check **0 of 685,736 pixels changed**. The Q4_K_M image matches run A's Q5_K_S one (2.9/255
+inside the mask).
+
+How the hold was sized: run A's placement sampled flat at 11.20 GB; Q4_K_M is ~1.4 GB lighter, ~9.8 GB.
+The DV-137 runs put ComfyUI's room at roughly 16.38 GB minus the hold minus ~0.2 GB, so 5.5 GiB left
+~10.45 GB (between the two) and 5.0 GiB ~10.96 GB (just under Q5_K_S). 5.5 GiB tripped KI-112 first;
+5.0 GiB produced the clean OOM in sampling.
+
+**Estimates against measured** (`--highvram`):
+
+| Pass | Estimate | Measured |
+|---|---|---|
+| Placement, Fill Q5_K_S + Union depth | 13.5 GB | 12.35 GB (11.20 while sampling) |
+| Identity, Fill Q5_K_S + IP-Adapter | 12.6 GB | 10.27 GB |
+| Placement, Fill Q4_K_M | 9.9 GB | ~10.7 GB (ComfyUI's share) |
+| Identity, Fill Q4_K_M | 9.0 GB | ~10.0 GB (ComfyUI's share) |
+
+**What the renders look like** (DV-141/142/146/147 stay pending; one piece, one room, one seed):
+
+- **The placed piece isn't the uploaded one (KI-113).** Pass 1 drew a slim light-wood dining chair
+  against the wall; pass 2 (IP-Adapter v1 at 0.9, denoise 0.85) darkened it to walnut and lightened the
+  seat. No mustard, no upholstery, no armchair shape, and it fills only about a third of the mask. The
+  prompt also reads "a armchair" (the template's article).
+- **Perspective and shadows are right (DV-142).** The chair stands on the floor plane in perspective,
+  with a contact shadow and a shadow on the wall that match the window light.
+- **The room is untouched outside the mask**, and the box edge is faint: 3.4/255 on average along the
+  inside of the edge, 1.1 % of edge pixels above 8/255. Fill regenerates the whole box, so the floor
+  planks inside it are redrawn.
+- **The BiRefNet cutout is clean (DV-146):** a crisp matte with no white halo, the floor shadow removed.
+
+**Ledger.** DV-145 pass; DV-143 pass (run A, by its procedure: 12.35 → 0.16 → 10.27 GB); DV-144 pass
+(`place_furniture.json`, `place_furniture_ip.json` and `removebg.json` on real ComfyUI with both Fill
+quants, no unknown node and no download attempt; the network was not physically out). DV-141, DV-142,
+DV-146 and DV-147 pending with the notes above. Tally: 33 pass, 8 partial, 220 pending, 28 retired.
+**Known issues:** KI-112 new (an OOM ComfyUI swallows comes back as a device-mismatch error, so the
+fallback can't see it), KI-113 new (the placed piece isn't the uploaded one), KI-104 measured for place.
+No code changed for this check, so the suite was not re-run (1,830 at `fcc1f9f`).
