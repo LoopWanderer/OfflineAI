@@ -1160,3 +1160,59 @@ DV-146 and DV-147 pending with the notes above. Tally: 33 pass, 8 partial, 220 p
 **Known issues:** KI-112 new (an OOM ComfyUI swallows comes back as a device-mismatch error, so the
 fallback can't see it), KI-113 new (the placed piece isn't the uploaded one), KI-104 measured for place.
 No code changed for this check, so the suite was not re-run (1,830 at `fcc1f9f`).
+
+## 2026-12-10 — Stage 2: the multi-view OOM fallback for real (DV-151)
+
+The third staging real-OOM check. `scripts/test_staging.py multiview` through the real
+`POST /api/image_studio/staging/multiview`, same setup (`comfy=real,structure=real`, `--highvram`, seed
+20261210, style modern, 3 angles: pan_left, pan_right, step_back). The input is the room staged first
+with nothing held: DV-137 run D's real furnish result.
+
+| Run | Hold (with its CUDA context) | Result | Time | Real peak VRAM | Peak RAM |
+|---|---|---|---|---|---|
+| A | none | ✅ Q5_K_S. Structure of the staged still; angle 1 loads Q5_K_S 8,027 MB + Union 2,042 MB completely, 26 img2img steps at 3.5 s, 283 s; angles 2 and 3 have **no load lines** in `comfyui.log` and take 94 s each | 547 s cold | structure 2.09 GB; each angle **11.16 GB** while sampling, **12.31–12.35 GB** in the decode | 7.3 GB |
+| **B** | **5.0 GiB (5,206 MiB)** | ✅ **DV-151 passes**, below | 651 s | 15.89 GB card; ComfyUI ~9.6 / 10.7 / 9.7 GB per angle | 8.5 GB |
+| C: 1 angle with `--lora interior_style.safetensors` | none | ✅ `multiview_lora.json`: `LoraLoaderModelOnly` applied the LoRA's 912 FLUX keys and skipped its 216 CLIP keys ("lora key not loaded: lora_te1_...", expected for a model-only loader); at denoise 0.45 the angle changed by only 0.4/255 | 384 s cold | 11.96 GB | 7.7 GB |
+
+The hold came straight from DV-145: angle 1 samples at 11.16 GB, as the placement pass did (11.20 GB).
+
+**DV-151, run B.** Angle 1 loaded Q5_K_S and Union completely. At step 0 ComfyUI's VAE encode of the
+ControlNet hint ran out of memory and its tiled retry worked (the KI-112 path, this time without the
+error); then the FLUX forward pass ran out of memory (`torch.OutOfMemoryError`: 10.10 GiB allocated, 108
+MiB requested) after 193 s. The service logged
+
+    multiview multiview_angle_00: Q5_K_S OOM (Allocation on device 0 would exceed allowed memory. (out of memory) ...)
+      -- freeing ComfyUI VRAM and retrying on Q4_K_M (flux1-dev-Q4_K_M.gguf)
+
+called `/free` 33 ms later and resubmitted; Q4_K_M (6,647 MB) loaded and angle 1 finished in 219 s.
+Angles 2 and 3 went **straight to Q4_K_M**: no GGUF read and no Q5_K_S attempt (one `Q5_K_S OOM` line in
+the whole log), 82 s each. Under the hold ComfyUI moved the resident Q4_K_M weights between GPU and CPU
+around each VAE encode and decode ("Unloaded partially" / "loaded completely"), without an error; with
+nothing held (run A) it didn't. The job completed with `meta.base == "Q4_K_M"`, `downgraded == true`, all
+three passes on Q4_K_M and the phase "3 consistent angle(s) — same room, seed locked (Q4_K_M fallback)";
+`--expect-q4km` printed `Q4_K_M FALLBACK OK`. The Q4_K_M angles match run A's Q5_K_S ones (0.8/255:
+img2img at denoise 0.45 keeps most of the still).
+
+**What the angles look like** (DV-148/149 stay pending): each reads as the same room from a modestly
+shifted viewpoint (window, panelled door, switch, downlight, parquet, the beige walls and dim light all
+kept), with a soft light spot added on the back wall. The staged room has no furniture (KI-109), so
+furniture consistency can't be judged yet, and the beyond-range sweep (DV-149) wasn't run.
+
+**Ledger.** DV-151 pass. DV-150 pass (run A: the base loaded once for three angles, 12.31–12.35 GB per
+angle against the 13.0 GB estimate). DV-152 pass (`multiview.json` on both quants and `multiview_lora.json`, no unknown node, no download attempt; the network was not physically out). DV-148 and DV-149 pending with the notes above.
+Tally: 36 pass, 8 partial, 217 pending, 28 retired. **Known issues:** KI-112 now notes that the multi-view and staging recipes share the
+hint-encode path. No code changed for this check, so the suite was not re-run (1,830 at `fcc1f9f`).
+
+**All three checks, summed up.** The Q5_K_S → Q4_K_M fallback works on a real CUDA OOM in all three
+Virtual Staging features. Each frees ComfyUI's VRAM, retries the same recipe with only `unet_name`
+swapped, and keeps every later pass or angle of the job on Q4_K_M. The hold that forced it: 2.0 GiB for
+staging (furnish with a reference), 5.0 GiB for place and multi-view, at 1024×768. What needs the
+owner next is quality, not memory: KI-109 (furnish and restyle barely change the room), KI-111 (the
+staging reference barely shows), KI-113 (the placed piece isn't the uploaded one), KI-112 (an OOM that
+ComfyUI swallows can bypass the fallback), KI-110 (raw OOM text), and the Q4_K_M VRAM estimates
+(DV-137).
+
+**Machine afterwards:** the VRAM-holding process, the `nvidia-smi` sampler, ComfyUI and the app all stopped;
+ports 8000 and 8188 free; VRAM back to 2 MiB. Session peaks: 15.93 GB VRAM (on the card, with a hold),
+18.3 GB RAM (making the inputs with fp8 Generate; the staging jobs stayed at or under 11.4 GB, and the ~21 GB
+spike during ComfyUI's `/free` didn't show at 2 s sampling).

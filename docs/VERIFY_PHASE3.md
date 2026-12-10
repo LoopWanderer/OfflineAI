@@ -297,18 +297,19 @@ verbatim by `python scripts/verify_phase3.py`'s own printed table.**
 | Any staging — **Q4_K_M OOM fallback** | Flux GGUF **Q4_K_M** + ControlNets | `image_control` | no | 14.0 GB | 11.9 GB | — | ~13.0 GB (IP pass ~11.65) ² |
 | Place My Furniture (placement pass) | FLUX.1-Fill **Q5_K_S** + depth ControlNet | `image_place` | no | 13.5 GB | **13.5 GB** | 15.1 GB · →seq | 12.35 GB (11.20 sampling) ¹ |
 | Place My Furniture (identity pass) | FLUX.1-Fill **Q5_K_S** + IP-Adapter | `image_place` | no | 13.5 GB | 12.6 GB | *(2nd half of the split)* | 10.27 GB ¹ |
-| Multi-view (per angle) | Flux GGUF **Q5_K_S** + depth ControlNet | `image_control` | no | 14.0 GB | 13.0 GB | — | ____ GB |
+| Multi-view (per angle) | Flux GGUF **Q5_K_S** + depth ControlNet | `image_control` | no | 14.0 GB | 13.0 GB | — | 12.31–12.35 GB (11.16 sampling) ¹ |
 | Camera sweep (Flux↔Wan swap) | Wan2.2 TI2V-5B GGUF Q8 | `video` | no (swap) | 13.0 GB | 13.0 GB | *(Flux unloaded first)* | ____ GB |
 | Touch-up | FLUX.1-Fill **Q5_K_S** (plain inpaint) | `image_place` | no | 13.5 GB | 11.0 GB | — | ____ GB |
 | Upscale | Real-ESRGAN | `image_upscale` | **yes** | 0.5 GB | 0.5 GB | — | ____ GB |
 
 ¹ Measured on the Linux bring-up pod (RTX 2000 Ada 16 GB, 2026-12-10): `nvidia-smi` every 2 s, the
 whole card, a 1024×768 room photo (the 1024 working long edge), ComfyUI started with `--highvram`
-(models kept resident; the default dynamic VRAM would likely read lower). `BRINGUP_LOG.md`, DV-136/137, DV-143.
+(models kept resident; the default dynamic VRAM would likely read lower). `BRINGUP_LOG.md`, DV-136/137, DV-143, DV-150.
 ² ComfyUI's share while a second process held 2.0 GiB to force the Q5_K_S OOM (DV-137): the card read
 15.15 GB (geometry pass) and 13.78 GB (IP-Adapter pass). Q4_K_M is only ~1.4 GB lighter than Q5_K_S on
 the card, so the 11.9 GB estimate is low. Place My Furniture on Fill Q4_K_M (5.0 GiB held, DV-145): ComfyUI's share was
-~10.7 GB (placement) and ~10.0 GB (identity), against the 9.9 / 9.0 GB estimates.
+~10.7 GB (placement) and ~10.0 GB (identity), against the 9.9 / 9.0 GB estimates. Multi-view on Q4_K_M (5.0 GiB
+held, DV-151): ~9.6–10.7 GB per angle, against 9.4 GB.
 
 Every row's **Pass peak** sits under the 16GB budget in the sandbox estimate;
 the **peak of the whole journey is the furnish/restyle/exterior geometry pass at

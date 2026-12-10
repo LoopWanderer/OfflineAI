@@ -1,7 +1,8 @@
 # Project Status — read this first
 
 **Last updated:** 2026-12-10 (Virtual Staging's first real runs: the Q5_K_S → Q4_K_M fallback on a real OOM in a
-two-pass staging job (DV-137) and in Place My Furniture (DV-145), the sequential-pass VRAM of both (DV-136, DV-143),
+two-pass staging job (DV-137), in Place My Furniture (DV-145) and in a 3-angle multi-view (DV-151), the VRAM of
+each (DV-136, DV-143, DV-150),
 with `scripts/test_staging.py`; an OOM ComfyUI swallows can slip past the fallback (KI-112), and the placed piece
 isn't the uploaded one (KI-113); staging needs
 `structure=real` (KI-108), and furnish/restyle barely follow the prompt or the reference (KI-109, KI-111); before
@@ -52,15 +53,15 @@ real hardware:
 |---|---|---|
 | 0 | Whole UI in mock mode on Linux | ✅ done (2026-12-07) |
 | 1 | Text Hub + Knowledge Base real (llama.cpp VLM, bge-m3, faster-whisper) | ✅ done, commit `93b3e6e` |
-| 2 | Image Studio on real ComfyUI + FLUX | 🟡 in progress. **Real on FLUX** (2026-12-08/09): t2i, i2i, reference + depth / canny / pose ControlNet, the fp8 → Q5_K_S OOM fallback (forced with `--highvram`), inpaint, outpaint, replace background, plus remove background / upscale / face restore. Sketch and style (2026-12-10, DV-090…DV-096): MistoLine and Union sketch (Union now at 0.5 / 0.6, KI-107; MistoLine renders still read as illustrations, DV-090 partial), style without a reference, Style with a reference as **one stacked ControlNet + IP-Adapter pass** (KI-105; 12.3–13.8 GB), the Q5_K_S → Q4_K_M fallback on a real OOM (KI-106's files downloaded), and the switch to another product unloading the control base. Generate's reference mode uses the XLabs v2 IP-Adapter at 0.7, Style transfer v2 at 0.85 (KI-089). **Virtual Staging** (2026-12-10, DV-135…DV-137): real structure maps (M-LSD + Depth-Anything-V2, 2.1–2.3 GB), furnish and restyle with a reference as two sequential passes (14.52 GB, then 10.1–12.8 GB), and the Q5_K_S → Q4_K_M fallback on a real OOM with pass 2 staying on Q4_K_M. **Place My Furniture** (DV-143…DV-145): Fill + depth then Fill + IP-Adapter (12.35 then 10.27 GB), the same fallback on the Fill models, 0 pixels changed outside the mask, but the placed piece isn't the uploaded one (KI-113), and a swallowed OOM can bypass the fallback (KI-112). In staging, furnish adds no furniture and restyle barely changes the room at the default fidelity (KI-109), and the reference doesn't show (KI-111). Peak VRAM 12–15.9 GB, peak RAM 19 GB (21 GB for a few seconds during ComfyUI's `/free`). Open: Place/Staging still on IP-Adapter v1 (KI-089), and the rest of the Task 8.3 list (§6). The driver's per-prompt limit is now 1800 s (KI-103) |
+| 2 | Image Studio on real ComfyUI + FLUX | 🟡 in progress. **Real on FLUX** (2026-12-08/09): t2i, i2i, reference + depth / canny / pose ControlNet, the fp8 → Q5_K_S OOM fallback (forced with `--highvram`), inpaint, outpaint, replace background, plus remove background / upscale / face restore. Sketch and style (2026-12-10, DV-090…DV-096): MistoLine and Union sketch (Union now at 0.5 / 0.6, KI-107; MistoLine renders still read as illustrations, DV-090 partial), style without a reference, Style with a reference as **one stacked ControlNet + IP-Adapter pass** (KI-105; 12.3–13.8 GB), the Q5_K_S → Q4_K_M fallback on a real OOM (KI-106's files downloaded), and the switch to another product unloading the control base. Generate's reference mode uses the XLabs v2 IP-Adapter at 0.7, Style transfer v2 at 0.85 (KI-089). **Virtual Staging** (2026-12-10, DV-135…DV-137): real structure maps (M-LSD + Depth-Anything-V2, 2.1–2.3 GB), furnish and restyle with a reference as two sequential passes (14.52 GB, then 10.1–12.8 GB), and the Q5_K_S → Q4_K_M fallback on a real OOM with pass 2 staying on Q4_K_M. **Place My Furniture** (DV-143…DV-145): Fill + depth then Fill + IP-Adapter (12.35 then 10.27 GB), the same fallback on the Fill models, 0 pixels changed outside the mask, but the placed piece isn't the uploaded one (KI-113), and a swallowed OOM can bypass the fallback (KI-112). **Multi-view** (DV-150…DV-152): the base loaded once for three angles (12.31–12.35 GB each), the same fallback with angles 2–3 straight on Q4_K_M, and the room LoRA applied. In staging, furnish adds no furniture and restyle barely changes the room at the default fidelity (KI-109), and the reference doesn't show (KI-111). Peak VRAM 12–15.9 GB, peak RAM 19 GB (21 GB for a few seconds during ComfyUI's `/free`). Open: Place/Staging still on IP-Adapter v1 (KI-089), and the rest of the Task 8.3 list (§6). The driver's per-prompt limit is now 1800 s (KI-103) |
 | 3 | Audio Studio (XTTS, RVC, ACE-Step) | not started; all models downloaded (2026-12-09), engines not installed |
 | 4 | Video Studio (Wan2.2 TI2V-5B) | not started; models downloaded (2026-12-09) |
 | 5 | Atelier, Image-to-3D, remaining engines | not started; models downloaded (2026-12-09: TripoSR, FluxGym T5, Storyforge style LoRAs, optional packs). Early run: Storyforge illustrations in pixar_3d on FLUX (2026-12-09, page 1 on fp8 then IP-Adapter pages on Q5_K_S, peak 12.35 GB; DV-226 pass, DV-225/DV-228 partial), now with the v2 IP-Adapter at 0.75 (KI-089) |
 
 **Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-10, after the staging
-OOM checks, DV-137 and DV-145): 289 rows, of which 33 pass on Linux, 8 partly pass, 220 are pending and 28 are retired (their features were removed or
+OOM checks, DV-137, DV-145 and DV-151): 289 rows, of which 36 pass on Linux, 8 partly pass, 217 are pending and 28 are retired (their features were removed or
 changed, §6a). By phase (pass / partial / pending / retired):
-0 → 8/0/31/0 · 1 → 0/0/29/2 · 2 → 19/3/36/0 · 3 → 5/1/31/0 · 4 → 0/0/8/5 · 5 → 0/0/32/0 ·
+0 → 8/0/31/0 · 1 → 0/0/29/2 · 2 → 19/3/36/0 · 3 → 8/1/28/0 · 4 → 0/0/8/5 · 5 → 0/0/32/0 ·
 6 → 1/2/19/18 · 7 → 0/0/22/3 · scope update (DV-276…) → 0/2/12/0. No row has been run on Windows
 yet, so every live row still owes its Windows (✅) pass.
 
@@ -75,7 +76,7 @@ Switch engines with `OFFLINE_AI_COMPONENT_MODES=name=real,...` or set everything
 | `vlm` | llama.cpp `llama-server` + Qwen2.5-VL-7B Q4_K_M + mmproj | ✅ verified | chat, vision, KB grounding (`BRINGUP_LOG.md` Stage 1) |
 | `embeddings` | bge-m3 (CPU) | ✅ verified | KB ingest + retrieval |
 | `whisper` | faster-whisper large-v3 (GPU) | ✅ verified | KB audio ingest |
-| `comfy` | ComfyUI 0.47.0 + 10 node packs (x-flux patched, KI-088) | 🟡 Generate (t2i/i2i/reference + depth/canny/pose, and the fp8 → Q5_K_S OOM fallback), Edit (inpaint/outpaint/replacebg/removebg/upscale/facerestore), sketch (MistoLine, Union) and style (with and without a reference, the Q5_K_S → Q4_K_M OOM fallback) verified for real; Virtual Staging furnish and restyle with a reference, including the Q4_K_M fallback in a two-pass job (2026-12-10, DV-137), and Place My Furniture with the BiRefNet cutout and the Fill Q4_K_M fallback (DV-143…DV-145). Try-on, face swap, child face, multiview not yet run | `scripts/test_generate.py`, `test_edit.py`, `test_sketch_style.py`, `check_workflows.py`; results in `BRINGUP_LOG.md` |
+| `comfy` | ComfyUI 0.47.0 + 10 node packs (x-flux patched, KI-088) | 🟡 Generate (t2i/i2i/reference + depth/canny/pose, and the fp8 → Q5_K_S OOM fallback), Edit (inpaint/outpaint/replacebg/removebg/upscale/facerestore), sketch (MistoLine, Union) and style (with and without a reference, the Q5_K_S → Q4_K_M OOM fallback) verified for real; Virtual Staging furnish and restyle with a reference, including the Q4_K_M fallback in a two-pass job (2026-12-10, DV-137), Place My Furniture with the BiRefNet cutout and the Fill Q4_K_M fallback (DV-143…DV-145), and multi-view with the Q4_K_M fallback and a room LoRA (DV-150…DV-152). Try-on, face swap, child face not yet run | `scripts/test_generate.py`, `test_edit.py`, `test_sketch_style.py`, `check_workflows.py`; results in `BRINGUP_LOG.md` |
 | `tryon_mask` | ComfyUI recipe `tryon_mask.json` | ❌ the CatVTON node pack and its DensePose/SCHP models are downloaded (2026-12-09), but the pack is parked as `Comfyui-CatVTON.disabled`: it needs detectron2, a patch, and a rebuilt recipe (KI-049) | — |
 | `structure` | ComfyUI controlnet_aux preprocessors | ✅ the staging structure job ran for real (2026-12-10): M-LSD + Depth-Anything-V2 at 1024×768 in ~15 s, 2.29 GB peak, clean maps. Defaults to mock even with `comfy=real`: add `structure=real` (KI-108) | `scripts/test_staging.py`, `BRINGUP_LOG.md` |
 | `fluxgym` | FluxGym LoRA trainer | engine not installed; its T5-XXL fp16 is downloaded (2026-12-09) | `docs/FLUXGYM_SETUP.md` |
@@ -273,7 +274,11 @@ ends with ComfyUI's raw torch text (KI-110). Then Place My Furniture: DV-145 pas
 Fill Q5_K_S placement pass, both passes then on Fill Q4_K_M, 0 pixels changed outside the mask), DV-143
 and DV-144 pass; but the placed piece is a generic chair, not the uploaded armchair (KI-113), and with a
 larger hold an OOM inside ComfyUI's own VAE-encode retry came back as a device-mismatch error the
-fallback doesn't catch (KI-112). KI-109, KI-111, KI-112 and KI-113 wait for the owner's decision; so do the
+fallback doesn't catch (KI-112). Then multi-view: DV-151 passes (a real OOM in angle 1 on Q5_K_S, retried
+and finished on Q4_K_M, angles 2 and 3 straight on Q4_K_M), DV-150 passes (the base loaded once, 12.31–12.35
+GB per angle) and DV-152 passes (the room LoRA applied); the angles read as the same room from a shifted
+viewpoint, but the staged room has no furniture to compare (KI-109). All three fallback checks are done.
+KI-109, KI-111, KI-112 and KI-113 wait for the owner's decision; so do the
 Q4_K_M VRAM estimates, which are 1–3 GB low (DV-137). Pass 2 of a staging job spends ~5 of its ~6.7 min
 reloading models (KI-104).
 
@@ -285,9 +290,10 @@ reloading models (KI-104).
    illustrations in the four other styles (style LoRAs downloaded 2026-12-09, triggers set from
    their model cards; pixar_3d checked 2026-12-09, DV-228) and an 8-page book through the app
    (DV-225).
-   - The real-OOM fallback checks: DV-137 (staging) and DV-145 (place furniture) passed on
-     2026-12-10; DV-151 (multiview) is next, with `scripts/test_staging.py multiview --expect-q4km`
-     (below).
+   - The real-OOM fallback checks: DV-137 (staging), DV-145 (place furniture) and DV-151
+     (multiview) all passed on 2026-12-10 with `scripts/test_staging.py ... --expect-q4km` (holds
+     below). What is left in staging is quality: KI-109, KI-111, KI-113 (owner's decision), then the
+     pending quality rows DV-133, DV-134, DV-141, DV-142, DV-148 and DV-149.
    - Scripts: `scripts/test_sketch_style.py`, `test_tryon.py`, `test_subject_infer.py`,
      `test_storyforge_ip.py`, `demo_*.py`. `test_tryon.py` and `test_subject_infer.py` still
      hard-code a 900 s job timeout (KI-090), which a cold first load can exceed: give them
@@ -318,7 +324,8 @@ enough on its own (a sketch at 1536² needs only ~13.2 GB): also hold VRAM in a 
 (`torch.empty` on cuda, e.g. 3.5 GiB for that sketch) so that Q5_K_S no longer fits but Q4_K_M, 1.35
 GB lighter, does (DV-094). For a staging furnish with a reference at 1024×768 the hold was **2.0 GiB**;
 3.0 GiB made the Q4_K_M retry run out of memory too (DV-137). For a placement at 1024×768 it was **5.0 GiB**;
-5.5 GiB hit KI-112 instead of a clean OOM (DV-145). Size it from a run with nothing held: the
+5.5 GiB hit KI-112 instead of a clean OOM (DV-145). For a 3-angle multi-view at 1024×768, also **5.0 GiB**
+(DV-151). Size it from a run with nothing held: the
 flat part of the sampling peak is the working set. Run `scripts/test_staging.py` with
 `OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real` (KI-108).
 
