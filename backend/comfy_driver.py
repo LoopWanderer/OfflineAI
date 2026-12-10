@@ -17,6 +17,8 @@ Five pieces the task asks for:
    so the Model Manager's lazy-load, idle-unload, and Release VRAM drive it:
    "release" = POST ComfyUI's `/free` API (unload models + soft cache clear);
    a **full stop** kills the process (app shutdown, `comfy_driver.shutdown()`).
+   A ComfyUI the app did not start that already answers on the port is used
+   as is and left running at shutdown (KI-114).
 
 2. **run_workflow(workflow, params) -> images** -- load an API-format
    workflow JSON from a product's `workflows/` folder, inject parameters
@@ -1609,6 +1611,13 @@ class ComfyUIManager:
     FULL stop (`stop()`/`kill()`) kills the process and happens on app
     shutdown (`comfy_driver.shutdown()`).
 
+    If a ComfyUI that this manager neither spawned nor adopted already
+    answers on the port (started by hand, or left over from an app run that
+    crashed), `start()` uses it instead of spawning a second copy that would
+    only die on the port clash (KI-114). Such an OUTSIDE ComfyUI is never
+    stopped or killed here, and `is_running()` re-checks that it still
+    answers, so if it goes away the next `load()` starts the app's own.
+
     `popen_factory`, `health_check`, `sleep`, and `clock` are injectable so the
     pytest suite drives startup/readiness/stop without a real binary
     (mirrors `vlm.LlamaServerManager`).
@@ -1663,6 +1672,10 @@ class ComfyUIManager:
         self._clock = clock
         self._lock = threading.RLock()
         self._process: Optional[Any] = None
+        # True while using a ComfyUI that answers on the port but that this
+        # manager did not spawn or adopt (KI-114): no process handle, never
+        # stopped here.
+        self._outside = False
         self._log_file: Optional[Any] = None
 
     @property
@@ -1734,13 +1747,24 @@ class ComfyUIManager:
 
     def is_running(self) -> bool:
         with self._lock:
-            return self._process is not None and self._process.poll() is None
+            if self._process is not None:
+                return self._process.poll() is None
+            if self._outside:
+                if self._health_check(self.base_url):
+                    return True
+                log.warning("the ComfyUI on %s that this app did not start no longer "
+                            "answers -- the next load starts the app's own", self.base_url)
+                self._outside = False
+            return False
 
     # -- lifecycle -------------------------------------------------------------
 
     def start(self, spec: Optional[ModelSpec] = None) -> None:
         """Spawn ComfyUI headless and block until `/system_stats` is ready (or
-        raise `ComfyServerStartupError`). Idempotent while running."""
+        raise `ComfyServerStartupError`). Idempotent while running. Before
+        spawning, a ComfyUI recorded in the dev-mode pid file is adopted, and
+        failing that one that already answers on the port is used as is
+        (KI-114)."""
         with self._lock:
             if self.is_running():
                 log.info("ComfyUI already running on %s -- reusing", self.base_url)
@@ -1748,6 +1772,15 @@ class ComfyUIManager:
             self.ensure_files()
             command = self.build_command(spec)
             if self.pid_file is not None and self._adopt(command):
+                return
+            if self._health_check(self.base_url):
+                # Something already serves ComfyUI here. A copy spawned now
+                # would load every node pack and open a CUDA context only to
+                # exit on "port already in use" (KI-114): use this one instead.
+                self._outside = True
+                log.warning("ComfyUI already answers on %s but this app did not start it -- "
+                            "using it as is (its command line and log are not the app's, "
+                            "and it is left running at shutdown)", self.base_url)
                 return
             log.info("starting ComfyUI: %s", " ".join(command))
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1833,6 +1866,10 @@ class ComfyUIManager:
         if the process outlives `timeout_s` (the caller then `kill()`s)."""
         with self._lock:
             if self._process is None:
+                if self._outside:
+                    log.info("leaving the ComfyUI on %s running: this app did not start it",
+                             self.base_url)
+                    self._outside = False
                 return
             log.info("stopping ComfyUI (pid %s)", getattr(self._process, "pid", "?"))
             self._process.terminate()
@@ -1848,9 +1885,11 @@ class ComfyUIManager:
             log.info("ComfyUI stopped")
 
     def kill(self) -> None:
-        """Hard-kill. Safe at any time, even with nothing running."""
+        """Hard-kill. Safe at any time, even with nothing running. An outside
+        ComfyUI (KI-114) is only forgotten, never killed."""
         with self._lock:
             if self._process is None:
+                self._outside = False
                 self._close_log()
                 return
             log.warning("hard-killing ComfyUI (pid %s)", getattr(self._process, "pid", "?"))
@@ -2117,8 +2156,7 @@ def shutdown() -> None:
         manager = _manager
     if manager is None or not manager.is_running():
         return
-    log.info("comfy_driver.shutdown(): stopping the ComfyUI process")
-    try:
+    try:  # stop() logs whether it stops ComfyUI or leaves an outside one running (KI-114)
         manager.stop(timeout_s=GRACEFUL_STOP_TIMEOUT_S)
     except Exception:  # noqa: BLE001 -- shutdown must always finish
         log.warning("graceful ComfyUI stop failed -- hard-killing")

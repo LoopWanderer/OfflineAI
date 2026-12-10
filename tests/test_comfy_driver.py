@@ -874,18 +874,28 @@ def test_submit_prompt_400_dict_error_is_readable():
 
 
 def make_manager(portable_files, **kwargs):
+    """A manager on fakes. By default the port answers only while the
+    manager's own process runs (nothing else is serving ComfyUI): a health
+    check that is true before any spawn means an outside ComfyUI (KI-114)."""
     py, main = portable_files
+    holder = {}
+
+    def answers_while_our_process_runs(url):
+        proc = holder["mgr"]._process
+        return proc is not None and proc.poll() is None
+
     defaults = dict(
         python_exe=py,
         main_script=main,
         host="127.0.0.1",
         port=8188,
         popen_factory=lambda *a, **k: FakeProc(),
-        health_check=lambda url: True,
+        health_check=answers_while_our_process_runs,
         sleep=lambda s: None,
     )
     defaults.update(kwargs)
-    return cd.ComfyUIManager(**defaults)
+    holder["mgr"] = cd.ComfyUIManager(**defaults)
+    return holder["mgr"]
 
 
 def test_build_command_has_listen_and_flags(portable_files):
@@ -904,7 +914,7 @@ def test_ensure_files_missing_raises(tmp_path):
 
 def test_start_waits_for_ready_then_running(portable_files):
     proc = FakeProc()
-    mgr = make_manager(portable_files, popen_factory=lambda *a, **k: proc, health_check=lambda u: True)
+    mgr = make_manager(portable_files, popen_factory=lambda *a, **k: proc)
     mgr.start()
     assert mgr.is_running()
 
@@ -914,7 +924,6 @@ def test_start_is_idempotent(portable_files):
     mgr = make_manager(
         portable_files,
         popen_factory=lambda *a, **k: calls.append(1) or FakeProc(),
-        health_check=lambda u: True,
     )
     mgr.start()
     mgr.start()
@@ -980,6 +989,64 @@ def test_load_starts_when_not_running(portable_files):
     assert mgr.is_running() and len(calls) == 1
     mgr.load()  # already running -> no second spawn
     assert len(calls) == 1
+
+
+def test_start_uses_a_comfyui_that_already_answers_instead_of_spawning(portable_files):
+    # KI-114: ComfyUI was started outside the app (by hand, or left over from a
+    # crashed run). Spawning a copy would only die on "port already in use".
+    calls = []
+    mgr = make_manager(
+        portable_files,
+        popen_factory=lambda *a, **k: calls.append(1) or FakeProc(),
+        health_check=lambda url: True,
+    )
+    mgr.load()
+    assert calls == [] and mgr.is_running() and mgr._process is None
+    mgr.load()  # later loads reuse it too
+    mgr.start()
+    assert calls == []
+
+
+def test_stop_kill_and_shutdown_leave_an_outside_comfyui_running(portable_files, monkeypatch):
+    mgr = make_manager(
+        portable_files,
+        popen_factory=lambda *a, **k: pytest.fail("must not spawn"),
+        health_check=lambda url: True,
+    )
+    mgr.start()
+    mgr.stop(timeout_s=5)  # nothing to terminate: the app did not start it
+    assert not mgr.is_running()
+    mgr.start()
+    mgr.kill()
+    assert not mgr.is_running()
+    mgr.start()
+    monkeypatch.setattr(cd, "_manager", mgr)
+    cd.shutdown()
+    assert not mgr.is_running()
+
+
+def test_outside_comfyui_gone_then_load_starts_our_own(portable_files):
+    outside_up = [True]
+    spawned = []
+    holder = {}
+
+    def health(url):
+        proc = holder["mgr"]._process
+        return outside_up[0] or (proc is not None and proc.poll() is None)
+
+    def popen(*a, **k):
+        spawned.append(FakeProc())
+        return spawned[-1]
+
+    holder["mgr"] = mgr = make_manager(portable_files, popen_factory=popen, health_check=health)
+    mgr.load()
+    assert spawned == [] and mgr.is_running()
+    outside_up[0] = False  # the outside ComfyUI was closed
+    assert not mgr.is_running()
+    mgr.load()
+    assert len(spawned) == 1 and mgr._process is spawned[0] and mgr.is_running()
+    mgr.stop(timeout_s=5)  # the app's own copy IS stopped
+    assert spawned[0].terminated
 
 
 class _FreeRecordingClient:

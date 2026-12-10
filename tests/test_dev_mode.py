@@ -59,11 +59,20 @@ def make_manager(comfy_files, pid_file, spawned):
         spawned.append((cmd, proc))
         return proc
 
-    return cd.ComfyUIManager(
+    holder = {}
+
+    def answers_while_our_process_runs(url):
+        # Nothing else serves ComfyUI on the port (KI-114): it answers only
+        # while the manager's own process (spawned or adopted) runs.
+        proc = holder["mgr"]._process
+        return proc is not None and proc.poll() is None
+
+    holder["mgr"] = cd.ComfyUIManager(
         python_exe=py, main_script=main, host="127.0.0.1", port=8188,
-        popen_factory=popen, health_check=lambda url: True, sleep=lambda s: None,
+        popen_factory=popen, health_check=answers_while_our_process_runs, sleep=lambda s: None,
         pid_file=pid_file, log_path=pid_file.parent / "comfy.log",
     )
+    return holder["mgr"]
 
 
 # ---------------------------------------------------------------------------
@@ -127,6 +136,21 @@ def test_next_worker_adopts_the_running_comfyui(comfy_files, tmp_path, monkeypat
     mgr.load()
     assert spawned == []  # no cold start
     assert mgr.is_running() and mgr._process is survivor
+
+
+def test_adoption_wins_over_using_the_comfyui_as_an_outside_one(comfy_files, tmp_path, monkeypatch):
+    # The adopted survivor is what answers on the port; it must be adopted (so
+    # it is stopped at shutdown), not used as an outside ComfyUI (KI-114).
+    spawned = []
+    mgr = make_manager(comfy_files, tmp_path / "comfy.pid", spawned)
+    mgr._health_check = lambda url: True
+    survivor = FakeProc(pid=7777)
+    monkeypatch.setattr(dev_mode, "find_recorded_process",
+                        lambda path: (survivor, mgr.build_command()))
+    mgr.load()
+    assert spawned == [] and mgr._process is survivor and not mgr._outside
+    mgr.stop(timeout_s=1)
+    assert survivor.terminated
 
 
 def test_comfyui_with_an_old_command_line_is_restarted(comfy_files, tmp_path, monkeypatch):

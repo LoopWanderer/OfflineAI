@@ -1,8 +1,9 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-10 (DV-135 finished: exterior and the three `_lora` staging recipes ran for real, the LoRA
-applies but barely shows and exterior doesn't green the lawn (KI-109); the driver starts a doomed second ComfyUI when one was
-started by hand (KI-114); before that, Virtual Staging's first real runs: the Q5_K_S → Q4_K_M fallback on a real OOM in a
+**Last updated:** 2026-12-10 (KI-114 fixed: the driver now uses a ComfyUI that already answers on the port, instead of
+starting a second copy that dies on the port clash, and leaves it running at shutdown; before that, DV-135 finished: exterior
+and the three `_lora` staging recipes ran for real, the LoRA applies but barely shows and exterior doesn't green the lawn
+(KI-109); before that, Virtual Staging's first real runs: the Q5_K_S → Q4_K_M fallback on a real OOM in a
 two-pass staging job (DV-137), in Place My Furniture (DV-145) and in a 3-angle multi-view (DV-151), the VRAM of
 each (DV-136, DV-143, DV-150),
 with `scripts/test_staging.py`; an OOM ComfyUI swallows can slip past the fallback (KI-112), and the placed piece
@@ -284,7 +285,9 @@ Then DV-135 was finished: `exterior.json` and the `_lora` recipes for furnish, r
 once (338–371 s, 14.49–15.04 GB, no unknown node, no download attempt). Exterior keeps the house on its
 lines and cleans the facade, but the lawn stays brown and the sky grey (KI-109, DV-140); the interior LoRA
 applies but moves the result by only 1–7/255 and slows sampling by 35% (DV-139). Found KI-114: with
-ComfyUI started by hand, the driver starts a second copy at its first load, which exits on the port clash.
+ComfyUI started by hand, the driver started a second copy at its first load, which exited on the port clash.
+Fixed the same day: the driver now asks the port first and uses a ComfyUI that answers, leaving it running
+when the app exits (checked on the pod both ways with a real `removebg` job).
 KI-109, KI-111, KI-112 and KI-113 wait for the owner's decision; so do the
 Q4_K_M VRAM estimates, which are 1–3 GB low (DV-137). Pass 2 of a staging job spends ~5 of its ~6.7 min
 reloading models (KI-104).
@@ -335,8 +338,9 @@ GB lighter, does (DV-094). For a staging furnish with a reference at 1024×768 t
 5.5 GiB hit KI-112 instead of a clean OOM (DV-145). For a 3-angle multi-view at 1024×768, also **5.0 GiB**
 (DV-151). Size it from a run with nothing held: the
 flat part of the sampling peak is the working set. Run `scripts/test_staging.py` with
-`OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real` (KI-108). With ComfyUI started by hand, expect one
-"Port 8188 is already in use" error in `comfyui.log` per run: the app starts a second copy that exits (KI-114).
+`OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real` (KI-108). With ComfyUI started by hand, the app uses it
+(the log says "ComfyUI already answers on ... but this app did not start it") and leaves it running when the
+app exits, so stop it yourself afterwards (KI-114, fixed 2026-12-10).
 
 ## 7. Where everything is documented
 

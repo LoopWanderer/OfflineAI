@@ -1270,3 +1270,48 @@ Tally: 37 pass, 7 partial, 217 pending, 28 retired. No code changed, so the suit
 
 **Machine afterwards:** ComfyUI and the sampler stopped, no app process, ports 8000 and 8188 free, VRAM back
 to 2 MiB. Peaks for this check: 15.04 GB VRAM (run D), 9.2 GB RAM (run B).
+
+## 2026-12-10 — KI-114 fixed: the driver uses a ComfyUI it didn't start
+
+**The bug.** `ComfyUIManager.is_running()` only knew the process the driver had spawned (or, in dev mode,
+adopted from its pid file), and `start()` never asked the port first. So when ComfyUI had been started
+outside the app, as in every bring-up run, the first ComfyUI load of each app process started a second
+copy. That copy loaded every node pack, opened a CUDA context (~0.1 GB) and exited with "Port 8188 is already
+in use", while the driver's readiness check was answered by the running ComfyUI and the job ran there.
+
+**The fix** (`backend/comfy_driver.py`):
+- `start()`, after dev-mode adoption and before spawning, asks `/system_stats` with the same health check the
+  readiness wait uses. If a ComfyUI answers, the manager uses it as an *outside* ComfyUI and logs a warning
+  ("ComfyUI already answers on ... but this app did not start it -- using it as is ...").
+- The manager never stops or kills an outside ComfyUI: `stop()` logs "leaving the ComfyUI on ... running"
+  and forgets it, and `kill()` only forgets it.
+- `is_running()` re-checks that an outside ComfyUI still answers. If it is gone, the next `load()` starts
+  the app's own.
+- `comfy_driver.shutdown()` no longer logs "stopping the ComfyUI process" before `stop()`, which now says
+  what it actually does.
+
+One behaviour to know: a ComfyUI left over from an app run that crashed is now used and left running when
+the app exits. Before the fix the app didn't stop it either; it only tracked its own doomed copy.
+
+**Tests.** Four new tests: `test_start_uses_a_comfyui_that_already_answers_instead_of_spawning`,
+`test_stop_kill_and_shutdown_leave_an_outside_comfyui_running` and
+`test_outside_comfyui_gone_then_load_starts_our_own` in `tests/test_comfy_driver.py`, and
+`test_adoption_wins_over_using_the_comfyui_as_an_outside_one` in `tests/test_dev_mode.py`. The fake health
+check in both files' `make_manager` helpers used to answer `True` before anything was spawned, which now
+means "an outside ComfyUI is there"; it now answers only while the manager's own process runs. Three of the
+new tests fail on the old driver (the fourth reads the new `_outside` flag). Full suite from a local-disk copy (`/tmp/oa`, venv `/tmp/oa-env`, ComfyUI port 18188, GPU hidden): **1,834 passed**, 0 failed, in 13 min.
+
+**Checked on the pod** (`scripts/test_edit.py removebg` on the house photo through the real endpoints,
+`comfy=real`):
+
+| Run | Setup | Result | Time | Peak VRAM | Peak RAM |
+|---|---|---|---|---|---|
+| A | ComfyUI started by hand | ✅ the warning above, no `starting ComfyUI`, no port error in `comfyui.log`; the job ran on the hand-started ComfyUI, which still answered after the app exited | 80 s | 1.09 GB | 6.8 GB |
+| B | nothing on port 8188 | ✅ the app started its own ComfyUI (one startup in `comfyui.log`, no warning), ran the job and stopped ComfyUI on exit; port 8188 free afterwards | 137 s | 1.00 GB | 5.3 GB |
+
+Both runs cut the house out identically (0.0/255 apart; BiRefNet also cut out the two front shrubs). A
+direct check against the hand-started ComfyUI with INFO logging showed `load()` twice (the warning, then
+"already running ... reuses it") and `shutdown()` logging "leaving the ComfyUI on http://127.0.0.1:8188
+running: this app did not start it", after which ComfyUI still answered.
+
+**Machine afterwards:** no ComfyUI, app or sampler running, ports 8000 and 8188 free, VRAM 2 MiB.
