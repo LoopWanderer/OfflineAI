@@ -74,6 +74,7 @@ _STYLE_LORA_TITLE = "title:Load Style LoRA"
 _CHAR_LORA_TITLE = "title:Load Character LoRA"
 _REFERENCE_IMAGE_TITLE = "title:Reference Image"
 _IP_APPLY_TITLE = "title:IP-Adapter Apply"
+_IP_LOAD_TITLE = "title:Load IP-Adapter"
 
 ProgressCb = Callable[[float, str], None]
 
@@ -307,6 +308,7 @@ def build_page_plan(
         }
         extra_known.append(character_lora.filename)
     if use_ip and reference_image_path is not None:
+        params[_IP_LOAD_TITLE] = {"ipadatper": config.STORYFORGE_IP_ADAPTER}
         params[_IP_APPLY_TITLE] = {"ip_scale": float(config.STORYFORGE_IP_ADAPTER_WEIGHT)}
         input_images[_REFERENCE_IMAGE_TITLE] = Path(reference_image_path)
 

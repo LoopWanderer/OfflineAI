@@ -1676,8 +1676,8 @@ IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT: float = float(
 # at runtime takes effect on the next job). v2 = flux-ip-adapter-v2.safetensors
 # (16 image tokens), the default since 2026-12-09: unlike v1 it carries the
 # reference's actual scene and stays clean (KI-089). v1 =
-# flux-ip-adapter.safetensors (4 tokens), the same nodes; Style, Place, Staging
-# and Storyforge still use v1. Must be in COMFY_AUX_MODEL_FILES.
+# flux-ip-adapter.safetensors (4 tokens), the same nodes; Style and Storyforge
+# use v2 too, Place and Staging still use v1. Must be in COMFY_AUX_MODEL_FILES.
 IMAGE_STUDIO_GEN_IP_ADAPTER: str = os.environ.get(
     "OFFLINE_AI_IMAGE_STUDIO_GEN_IP_ADAPTER", "flux-ip-adapter-v2.safetensors"
 )
@@ -1991,6 +1991,21 @@ IMAGE_STUDIO_STYLE_CONTROL_STRENGTH: float = float(
 IMAGE_STUDIO_STYLE_IP_WEIGHT: float = float(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STYLE_IP_WEIGHT", 0.85)
 )
+# The XLabs IP-Adapter checkpoint the style-reference pass (style_cn_ip.json)
+# loads, injected into its `Load IP-Adapter` node per job (KI-089). v2 =
+# flux-ip-adapter-v2.safetensors, the default since 2026-12-10: on the same photo,
+# style reference and seed it gave cleaner output than v1 at every strength
+# (1.0-0.55), and with either adapter the strength barely changes the result at
+# the 0.65 denoise below (KI-105). v1 = flux-ip-adapter.safetensors (the same
+# nodes). Must be in COMFY_AUX_MODEL_FILES.
+IMAGE_STUDIO_STYLE_IP_ADAPTER: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_STYLE_IP_ADAPTER", "flux-ip-adapter-v2.safetensors"
+)
+# The style pass's img2img denoise. It trades the photo's structure against the
+# style reference (real runs 2026-12-09, v2 at 0.85): 0.65 keeps the structure
+# and shows little of the reference, 0.8 brings in the reference's palette and
+# motifs but breaks the structure up, 0.9 repaints the reference and drops the
+# photo. Pass 2 has no ControlNet to hold the structure (KI-105).
 IMAGE_STUDIO_STYLE_IP_DENOISE: float = float(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STYLE_IP_DENOISE", 0.65)
 )
@@ -4579,6 +4594,17 @@ STORYFORGE_CHARACTER_LORA_STRENGTH: float = float(
 )
 STORYFORGE_IP_ADAPTER_WEIGHT: float = float(
     os.environ.get("OFFLINE_AI_STORYFORGE_IP_ADAPTER_WEIGHT", 0.75)
+)
+# The XLabs IP-Adapter checkpoint the character-locked pages load
+# (illustrate_*ip_q5ks.json), injected into their `Load IP-Adapter` node per page
+# (KI-089). v2 = flux-ip-adapter-v2.safetensors, the default since 2026-12-10: in
+# a real pixar_3d sweep (1.0/0.85/0.75/0.6) it kept the character from page 1 and
+# drew each page's own scene at every strength, while v1 pulled page 1's setting
+# into every page until 0.6 and turned the scarf into a hood. On v2, 0.6-0.85
+# looked almost the same; the 0.75 weight above is kept. v1 =
+# flux-ip-adapter.safetensors (the same nodes). Must be in COMFY_AUX_MODEL_FILES.
+STORYFORGE_IP_ADAPTER: str = os.environ.get(
+    "OFFLINE_AI_STORYFORGE_IP_ADAPTER", "flux-ip-adapter-v2.safetensors"
 )
 
 # §4.2b: "Storyforge illustration | Flux.1-dev fp8 (-> Q5_K_S if IP-Adapter

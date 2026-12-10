@@ -283,6 +283,44 @@ def test_build_page_plan_selects_recipe_variant_by_stack(tmp_path):
     assert "my-char.safetensors" in plan3.extra_known_models
 
 
+def test_ip_pages_load_the_configured_adapter(tmp_path, monkeypatch):
+    # KI-089: character-locked pages load config.STORYFORGE_IP_ADAPTER (v2 by
+    # default since 2026-12-10, read per page) at
+    # config.STORYFORGE_IP_ADAPTER_WEIGHT; pages without the IP-Adapter inject
+    # neither.
+    import json
+    import os
+
+    if "OFFLINE_AI_STORYFORGE_IP_ADAPTER" not in os.environ:
+        assert config.STORYFORGE_IP_ADAPTER == "flux-ip-adapter-v2.safetensors"
+    assert config.STORYFORGE_IP_ADAPTER in config.COMFY_AUX_MODEL_FILES
+
+    story = st.normalize_story(
+        st.build_mock_story(st.StorySpec(premise="x", page_count=4).normalized())
+    )
+    page = story["pages"][0]
+    style = il.resolve_style("pixar_3d")
+    ref = tmp_path / "ref.png"
+    ref.write_bytes(b"\x89PNG\r\n")
+    # A non-default value reaches the node too (the env var / the sweep script).
+    monkeypatch.setattr(config, "STORYFORGE_IP_ADAPTER", "flux-ip-adapter.safetensors")
+    monkeypatch.setattr(config, "STORYFORGE_IP_ADAPTER_WEIGHT", 0.6)
+    plan = il.build_page_plan(page, story_id=story["id"], style=style,
+                              character_lora=None, reference_image_path=ref)
+    assert plan.params["title:Load IP-Adapter"] == {"ipadatper": "flux-ip-adapter.safetensors"}
+    assert plan.params["title:IP-Adapter Apply"] == {"ip_scale": 0.6}
+    no_ip = il.build_page_plan(page, story_id=story["id"], style=style,
+                               character_lora=None, reference_image_path=None)
+    assert "title:Load IP-Adapter" not in no_ip.params
+    for name in ("illustrate_ip_q5ks.json", "illustrate_char_ip_q5ks.json"):
+        nodes = json.loads((il.WORKFLOWS_DIR / name).read_text(encoding="utf-8")).values()
+        titles = [n.get("_meta", {}).get("title") for n in nodes if isinstance(n, dict)]
+        assert titles.count("Load IP-Adapter") == 1, name
+        loaders = [n for n in nodes if isinstance(n, dict) and n.get("class_type") == "LoadFluxIPAdapter"]
+        assert [n["inputs"]["ipadatper"] for n in loaders] == ["flux-ip-adapter-v2.safetensors"], name
+    assert config.STORYFORGE_IP_ADAPTER in config.COMFY_AUX_MODEL_FILES
+
+
 def test_all_illustration_workflows_validate():
     from backend import comfy_driver as cd
 

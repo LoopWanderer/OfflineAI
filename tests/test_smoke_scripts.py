@@ -1,5 +1,5 @@
-"""scripts/test_generate.py and scripts/test_edit.py -- the Image Studio smoke
-scripts' options (the KI-090 job timeout, which also raises the driver's
+"""scripts/test_generate.py, test_edit.py, test_sketch_style.py and
+test_storyforge_ip.py -- the smoke scripts' options (the KI-090 job timeout, which also raises the driver's
 per-prompt limit, KI-103; and the --seed / --size / --ip-weight / --image /
 --out options added for the real-hardware Generate checks), plus end-to-end
 mock runs of an IP-Adapter strength sweep and the OOM fallback."""
@@ -28,6 +28,8 @@ def _load(name: str, filename: str):
 
 gen = _load("smoke_test_generate", "test_generate.py")
 edit = _load("smoke_test_edit", "test_edit.py")
+sketch = _load("smoke_test_sketch_style", "test_sketch_style.py")
+storyforge = _load("smoke_test_storyforge_ip", "test_storyforge_ip.py")
 
 IMAGES = [("puck", "data:image/png;base64,AAA"), ("bridge", "data:image/png;base64,BBB")]
 
@@ -238,3 +240,81 @@ def test_saved_result_is_the_job_image(tmp_path):
     path = gen.save_result(tmp_path, 2, gen.Run("t2i", {}, "sample", None), final)
     assert path.name == "02_t2i_s5.png"
     assert path.read_bytes() == png.read_bytes()
+
+
+# --- test_sketch_style.py: style-reference sweeps (KI-089) ---------------------
+
+def test_sketch_style_timeout_defaults_to_a_cold_load():
+    assert sketch.build_parser().parse_args(["style-cn"]).timeout == 1800
+
+
+def test_sketch_style_ip_options_need_a_style_reference_case():
+    with pytest.raises(SystemExit):
+        sketch.main(["style-cn", "--ip-weight", "0.5"])
+    with pytest.raises(SystemExit):
+        sketch.main(["sketch-union", "--ip-adapter", "flux-ip-adapter-v2.safetensors"])
+
+
+def test_sketch_style_sweep_end_to_end(mock_app_env, monkeypatch):
+    sent = []
+    real_run = comfy_driver.run_workflow
+
+    def spy(workflow, params=None, *args, **kwargs):
+        if params and "title:IP-Adapter Apply" in params:
+            sent.append((params["title:Load IP-Adapter"]["ipadatper"],
+                         params["title:IP-Adapter Apply"]["ip_scale"],
+                         params["title:Sampler"]["seed"]))
+        return real_run(workflow, params, *args, **kwargs)
+
+    monkeypatch.setattr(comfy_driver, "run_workflow", spy)
+    out = mock_app_env / "out"
+    defaults = (config.IMAGE_STUDIO_STYLE_IP_ADAPTER, config.IMAGE_STUDIO_STYLE_IP_WEIGHT)
+    v1, v2 = "flux-ip-adapter.safetensors", "flux-ip-adapter-v2.safetensors"
+    assert sketch.main(["style-stacked", "--ip-adapter", v1, v2,
+                        "--ip-weight", "0.7", "0.4", "--seed", "9", "--prompt", "a painting",
+                        "--out", str(out), "--timeout", "60"]) == 0
+    assert sent == [(v1, 0.7, 9), (v1, 0.4, 9), (v2, 0.7, 9), (v2, 0.4, 9)]
+    assert (config.IMAGE_STUDIO_STYLE_IP_ADAPTER, config.IMAGE_STUDIO_STYLE_IP_WEIGHT) == defaults
+    assert sorted(p.name for p in out.iterdir()) == [
+        "01_style-stacked_flux-ip-adapter_ip0.7_s9.png",
+        "02_style-stacked_flux-ip-adapter_ip0.4_s9.png",
+        "03_style-stacked_flux-ip-adapter-v2_ip0.7_s9.png",
+        "04_style-stacked_flux-ip-adapter-v2_ip0.4_s9.png"]
+
+
+# --- test_storyforge_ip.py: character pages through the IP-Adapter (KI-089) -----
+
+def test_storyforge_story_puts_the_character_on_every_page():
+    story = storyforge.build_story("Pip the fox", ["at sea", "at night"])
+    assert [p["index"] for p in story["pages"]] == [0, 1, 2]
+    assert all(p["illustration_prompt"].startswith("Pip the fox, ") for p in story["pages"])
+    assert all(p["character_ids"] == [storyforge.CHARACTER_ID] for p in story["pages"])
+
+
+def test_storyforge_sweep_end_to_end(mock_app_env, monkeypatch):
+    sent = []
+    real_run = comfy_driver.run_workflow
+
+    def spy(workflow, params=None, *args, **kwargs):
+        ip = (params or {}).get("title:IP-Adapter Apply")
+        sent.append((Path(workflow).name, ip and params["title:Load IP-Adapter"]["ipadatper"],
+                     ip and ip["ip_scale"], params["title:Sampler"]["seed"]))
+        return real_run(workflow, params, *args, **kwargs)
+
+    monkeypatch.setattr(comfy_driver, "run_workflow", spy)
+    out = mock_app_env / "out"
+    defaults = (config.STORYFORGE_IP_ADAPTER, config.STORYFORGE_IP_ADAPTER_WEIGHT)
+    v1, v2 = "flux-ip-adapter.safetensors", "flux-ip-adapter-v2.safetensors"
+    assert storyforge.main(["--ip-adapter", v1, v2, "--ip-weight", "0.9", "0.5",
+                            "--out", str(out)]) == 0
+    first, *later = sent
+    assert first[:3] == ("illustrate.json", None, None)  # page 1: fp8, no IP-Adapter
+    ip = "illustrate_ip_q5ks.json"
+    assert [s[:3] for s in later] == (  # adapters x strengths, two later pages each
+        [(ip, v1, 0.9)] * 2 + [(ip, v1, 0.5)] * 2 + [(ip, v2, 0.9)] * 2 + [(ip, v2, 0.5)] * 2)
+    assert len({s[3] for s in sent}) == 1, "one fixed seed for the character's pages"
+    assert (config.STORYFORGE_IP_ADAPTER, config.STORYFORGE_IP_ADAPTER_WEIGHT) == defaults
+    names = sorted(p.name for p in out.iterdir())
+    assert len(names) == 9 and names[0] == "page1_pixar_3d.png"
+    assert "page3_pixar_3d_flux-ip-adapter_ip0.9.png" in names
+    assert "page2_pixar_3d_flux-ip-adapter-v2_ip0.5.png" in names

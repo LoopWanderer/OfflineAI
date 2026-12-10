@@ -1601,6 +1601,7 @@ def _build_style_plan(
     structure: str,
     style_ref_path: Optional[Path],
     size: Tuple[int, int],
+    seed: Optional[int] = None,
 ) -> _StylePlan:
     """Style transfer on Flux GGUF Q5_K_S: Union ControlNet extracts the CONTENT
     image's structure (soft-edge/depth) so the render preserves layout while the
@@ -1609,7 +1610,7 @@ def _build_style_plan(
     stack; at/above the stack edge (1024px) they run as SEQUENTIAL passes."""
     width, height = _cn_working_size(*size)
     union_type, preprocessor_node = config.IMAGE_STUDIO_STYLE_STRUCTURE[structure]
-    seed = _edit_seed()
+    seed = _edit_seed() if seed is None else int(seed)
     cn_params: Dict[str, dict] = {
         "title:Positive Prompt": {"text": style_prompt},
         "title:Flux Guidance": {"guidance": config.IMAGE_STUDIO_STYLE_GUIDANCE},
@@ -1630,6 +1631,7 @@ def _build_style_plan(
             "denoise": config.IMAGE_STUDIO_STYLE_IP_DENOISE,
         },
         "title:Resize Input": {"width": width, "height": height},
+        "title:Load IP-Adapter": {"ipadatper": config.IMAGE_STUDIO_STYLE_IP_ADAPTER},
         "title:IP-Adapter Apply": {"ip_scale": config.IMAGE_STUDIO_STYLE_IP_WEIGHT},
     }
     return _StylePlan(
@@ -1862,6 +1864,9 @@ class StyleRequest(BaseModel):
     style_reference: Optional[str] = None
     width: int = config.IMAGE_STUDIO_CN_DEFAULT_EDGE
     height: int = config.IMAGE_STUDIO_CN_DEFAULT_EDGE
+    # Sampler seed for both passes; None = random per job (as before). Lets a
+    # strength/adapter comparison hold everything else fixed.
+    seed: Optional[int] = Field(default=None, ge=0, le=2**32 - 1)
 
 
 @router.post("/style", response_model=JobResponse)
@@ -1889,11 +1894,12 @@ def style(payload: StyleRequest) -> JobResponse:
     # 1024px decision keys off (mirrors Generate honoring payload.width/height).
     plan = _build_style_plan(
         content_path, prompt, payload.structure, style_ref_path,
-        (payload.width, payload.height),
+        (payload.width, payload.height), seed=payload.seed,
     )
     meta = {
         "sub_mode": "style", "prompt": prompt, "structure": plan.structure,
         "has_style_ref": plan.has_style_ref, "width": plan.width, "height": plan.height,
+        "seed": plan.cn_params["title:Sampler"]["seed"],
     }
     job = _launch_control_job(
         "style", meta, lambda j: _run_style_job(j, plan), "Loading Flux (GGUF Q5_K_S)…"

@@ -769,3 +769,64 @@ Findings, every image looked at, side by side with the v1 sweeps:
 - **Tests:** the 1800 s default (`test_comfy_driver.py`), the adapter setting injected per request and
   both recipes naming v2 (`test_image_studio.py`), `--ip-adapter` (`test_smoke_scripts.py`). Full
   suite (local-disk copy): **1,802 passed, 0 failed** in 14 min.
+
+## 2026-12-09/10 — IP-Adapter v2 for Style transfer and Storyforge
+
+The same v1-vs-v2 comparison as Generate's (above), for the two other features that stack the XLabs
+IP-Adapter on a reference image. Both now load **v2** (KI-089), with the owner's OK.
+
+**Code.** New `config.IMAGE_STUDIO_STYLE_IP_ADAPTER` and `config.STORYFORGE_IP_ADAPTER` name the
+checkpoint; the style pass (`style_cn_ip.json`) and Storyforge's character pages
+(`illustrate_ip_q5ks.json`, `illustrate_char_ip_q5ks.json`) get it injected into their
+`Load IP-Adapter` node per job / page, and the three recipes now name v2. `POST
+/api/image_studio/style` takes an optional `seed` (both passes use it; meta echoes it).
+`scripts/test_sketch_style.py` gained `--seed`, `--prompt`, `--ip-adapter`, `--ip-weight` (one job
+per file × strength), `--out` and `--timeout` (default 1800 s, KI-090). New
+`scripts/test_storyforge_ip.py` renders page 1 of a small one-character story and then the later
+pages once per adapter × strength, through `illustrate.illustrate_story` as the Storyforge job runs it.
+
+**Style transfer** (`test_sketch_style.py style-stacked`, 1024², depth structure, prompt "a painting",
+seed 20261209; content: the Skykomish River bridge photo; style reference: an impasto night-village
+painting rendered with Generate t2i for the test):
+
+| Run | Result | Job time | Real peak VRAM | Peak RAM |
+|---|---|---|---|---|
+| v1 × 1.0 / 0.85 / 0.7 / 0.55, then v2 × the same, style denoise 0.65 (8 jobs) | ✅ every job ran two ComfyUI prompts with the free between them (DV-093). v1: a painted bridge at sunset with palms, muddled cloud textures, faint ghosts of the bridge cables at 0.55; v2: the same scene, clean and crisp. Strength barely changes either. Neither shows the reference's look (blue swirled impasto, stars) | ~13 min first (cold start), then 8.7 min each: pass 1 ~130 s, pass 2 ~380 s (KI-104) | 12.99 GB | 17.0 GB |
+| v2 at 0.85, style denoise **0.8** | the reference comes in (stars in the sky, a starry blue river, a glowing sun) but the bridge becomes floating plank segments and the railings go | ~13 min (fresh process, cold) | 11.48 GB (both runs) | 15.6 GB |
+| v2 at 0.85, style denoise **0.9** | the reference's swirled impasto night sky over a sea; the bridge is gone | ~13 min | | |
+
+- **Why the reference doesn't carry (KI-105):** pass 2 is IP-Adapter img2img with no ControlNet, so
+  the denoise is the only thing between "keep pass 1" and "repaint the reference". At 0.65 it keeps
+  pass 1, whose look comes from the prompt; higher values lose the photo. Holding the structure in pass
+  2 (the ControlNet there too) is the likely fix; not attempted. Denoise stays 0.65.
+- **Decision (owner):** Style uses **v2 at 0.85** (`IMAGE_STUDIO_STYLE_IP_ADAPTER =
+  flux-ip-adapter-v2.safetensors`; weight and denoise unchanged).
+- **Speed (KI-104):** the free between the passes drops every model, so each pass 2 reloads the text
+  encoders and the 8.9 GB Q5_K_S model from the network volume (~4 of the 8.7 min).
+
+**Storyforge** (`test_storyforge_ip.py --style pixar_3d`, 1024²; Pip, a small red fox with a
+white-tipped tail, amber eyes and a blue knitted scarf; page 1 waving in a meadow, page 2 reading a
+picture book under an oak at night with a lantern, page 3 sailing a boat on a lake at sunrise; one
+fixed per-character seed):
+
+| Run | Result | Time | Real peak VRAM | Peak RAM |
+|---|---|---|---|---|
+| page 1 on fp8, no IP-Adapter | ✅ the fox as described, in a clear Pixar-3D look (the pixar_3d LoRA resolves, DV-228) | 5.0 min (cold start) | 12.35 GB | 11.4 GB |
+| pages 2–3 × v1 / v2 × 1.0 / 0.85 / 0.75 / 0.6 on Q5_K_S + IP-Adapter (16 pages, one ComfyUI session) | ✅ the switch logs "IP-Adapter stacked -> dropping fp8 -> Q5_K_S", unloads fp8 and frees ComfyUI first (DV-226 pass); character results below | 439 s for the first (model switch), then 200–210 s per page | 10.42 GB | 8.0 GB |
+
+- **v1** keeps the fox but pulls page 1's setting into both pages: at 1.0–0.75 they are a stone village
+  with autumn leaves, the boat sits on cobblestones, and on page 2 the scarf becomes a hood or headband.
+  Only at 0.6 does page 3 become a lake. Nothing smears (unlike v1 in Generate).
+- **v2** keeps the fox (face, eyes, scarf, white-tipped tail) and draws each page's own scene at every
+  strength: the oak at night with a lantern; a boat on a calm lake. 0.6–0.85 are almost identical
+  (0.85 and 0.75 get the sunrise; 1.0 reads as daytime). On page 2 it reuses page 1's standing pose.
+- **Neither** drew page 2's picture book: the prompt-following limit, not the adapter.
+- **Decision (owner):** Storyforge uses **v2 at 0.75** (`STORYFORGE_IP_ADAPTER =
+  flux-ip-adapter-v2.safetensors`; the 0.75 weight kept). DV-225 stays partial until an 8-page,
+  VLM-authored book runs through the app in pixar_3d and anime.
+
+**Ledger:** DV-093 partial (no stacked style recipe exists for the single-pass comparison), DV-095
+(style recipes resolve and run), DV-225 partial, DV-226 pass, DV-228 partial (pixar_3d only).
+**Tests:** the v2 defaults and per-job injection for Style and Storyforge (`test_image_studio.py`,
+`test_storyforge_studio.py`), the `seed` field, both scripts' sweeps end to end in mock mode
+(`test_smoke_scripts.py`). Full suite (local-disk copy): **1,810 passed, 0 failed** in 12 min.

@@ -1,6 +1,6 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-09 (Generate's reference mode switched to the XLabs v2 IP-Adapter at 0.7;
+**Last updated:** 2026-12-10 (Style transfer and Storyforge switched to the XLabs v2 IP-Adapter; before that, Generate's reference mode switched to v2 at 0.7;
 ComfyUI's per-prompt limit raised to 1800 s; before that, the rest of the Stage 2 Generate checks) · **Branch:** `main` (the Linux bring-up work, plus the owner's scope update,
 §6a, merged from `scope-update-2026-12` on 2026-12-09 via PR #1; that branch is deleted) ·
 **Repo:** <https://github.com/LoopWanderer/OfflineAI> (**public**: never commit tokens; `hf_home/`,
@@ -44,16 +44,16 @@ real hardware:
 |---|---|---|
 | 0 | Whole UI in mock mode on Linux | ✅ done (2026-12-07) |
 | 1 | Text Hub + Knowledge Base real (llama.cpp VLM, bge-m3, faster-whisper) | ✅ done, commit `93b3e6e` |
-| 2 | Image Studio on real ComfyUI + FLUX | 🟡 in progress. **Real on FLUX** (2026-12-08/09): t2i, i2i, reference + depth / canny / pose ControlNet, the fp8 → Q5_K_S OOM fallback (forced with `--highvram`), inpaint, outpaint, replace background, plus remove background / upscale / face restore. Generate's reference mode uses the XLabs v2 IP-Adapter at 0.7 (KI-089). Peak VRAM 12–15.9 GB, peak RAM 19 GB. Open: Style/Place/Staging/Storyforge still on IP-Adapter v1 (KI-089), FLUX blurs plain white backgrounds (KI-102), and the rest of the Task 8.3 list (§6). The driver's per-prompt limit is now 1800 s (KI-103) |
+| 2 | Image Studio on real ComfyUI + FLUX | 🟡 in progress. **Real on FLUX** (2026-12-08/09): t2i, i2i, reference + depth / canny / pose ControlNet, the fp8 → Q5_K_S OOM fallback (forced with `--highvram`), inpaint, outpaint, replace background, plus remove background / upscale / face restore. Style transfer with a style reference (2026-12-09: sequential ControlNet then IP-Adapter passes, measured peak 12.99 GB, DV-093 partial). Generate's reference mode uses the XLabs v2 IP-Adapter at 0.7, Style transfer v2 at 0.85 (KI-089). Peak VRAM 12–15.9 GB, peak RAM 19 GB. Open: Place/Staging still on IP-Adapter v1 (KI-089), Style barely carries its style reference (KI-105) and its pass 2 reloads every model (KI-104), FLUX blurs plain white backgrounds (KI-102), and the rest of the Task 8.3 list (§6). The driver's per-prompt limit is now 1800 s (KI-103) |
 | 3 | Audio Studio (XTTS, RVC, ACE-Step) | not started; all models downloaded (2026-12-09), engines not installed |
 | 4 | Video Studio (Wan2.2 TI2V-5B) | not started; models downloaded (2026-12-09) |
-| 5 | Atelier, Image-to-3D, remaining engines | not started; models downloaded (2026-12-09: TripoSR, FluxGym T5, Storyforge style LoRAs, optional packs) |
+| 5 | Atelier, Image-to-3D, remaining engines | not started; models downloaded (2026-12-09: TripoSR, FluxGym T5, Storyforge style LoRAs, optional packs). Early run: Storyforge illustrations in pixar_3d on FLUX (2026-12-09, page 1 on fp8 then IP-Adapter pages on Q5_K_S, peak 12.35 GB; DV-226 pass, DV-225/DV-228 partial), now with the v2 IP-Adapter at 0.75 (KI-089) |
 
-**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-09, after the Generate
-checks): 289 rows, of which 21 pass on Linux, 5 partly pass, 235 are pending and 28 are retired (their features were removed or
+**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-10, after the Style and
+Storyforge IP-Adapter runs): 289 rows, of which 22 pass on Linux, 8 partly pass, 231 are pending and 28 are retired (their features were removed or
 changed, §6a). By phase (pass / partial / pending / retired):
-0 → 8/0/31/0 · 1 → 0/0/29/2 · 2 → 13/3/42/0 · 3 → 0/0/37/0 · 4 → 0/0/8/5 · 5 → 0/0/32/0 ·
-6 → 0/0/22/18 · 7 → 0/0/22/3 · scope update (DV-276…) → 0/2/12/0. No row has been run on Windows
+0 → 8/0/31/0 · 1 → 0/0/29/2 · 2 → 13/4/41/0 · 3 → 0/0/37/0 · 4 → 0/0/8/5 · 5 → 0/0/32/0 ·
+6 → 1/2/19/18 · 7 → 0/0/22/3 · scope update (DV-276…) → 0/2/12/0. No row has been run on Windows
 yet, so every live row still owes its Windows (✅) pass.
 
 ## 3. Engine (component) status
@@ -233,26 +233,33 @@ All five items are done in mock mode and merged into `main`. Their real-engine c
 
 Done on 2026-12-09: the Generate checks (canny, pose, the forced fp8 → Q5_K_S fallback, the
 IP-Adapter strength, then the switch to XLabs' v2 adapter at 0.7; `BRINGUP_LOG.md`), and ComfyUI's
-per-prompt limit raised from 600 s to 1800 s (KI-103, fixed). Follow-ups in `KNOWN_ISSUES.md`:
-KI-089 (Style, Place, Staging and Storyforge still load v1 at their old strengths: try v2 and retune
-each when those features get their real runs), KI-091 (the fallback rarely fires in normal use) and
-KI-102 (FLUX blurs plain white backgrounds).
+per-prompt limit raised from 600 s to 1800 s (KI-103, fixed). Then the same v1-vs-v2 comparison for
+Style transfer and Storyforge (2026-12-09/10): both now load v2, Style at 0.85 and Storyforge at 0.75
+(KI-089), and the Style sequential path and the Storyforge fp8 → Q5_K_S switch were measured
+(DV-093, DV-226). Follow-ups in `KNOWN_ISSUES.md`: KI-089 (Place and Staging still load v1 at 0.9:
+try v2 when those features get their real runs), KI-105 (Style barely carries its style reference;
+pass 2 needs the ControlNet too), KI-104 (Style's pass 2 reloads every model, ~4 min on this pod),
+KI-091 (the fallback rarely fires in normal use) and KI-102 (FLUX blurs plain white backgrounds).
 
-1. **Continue the Task 8.3 order:** `sketch` / `style_cn` (checks KI-070, MistoLine through core
-   `ControlNetLoader`) → `tryon` (the CatVTON-Flux LoRA is downloaded since 2026-12-09; the
+1. **Continue the Task 8.3 order:** `sketch` (checks KI-070, MistoLine through core
+   `ControlNetLoader`) / `style_cn` without a style reference (DV-092; the style-reference case ran
+   2026-12-09) → `tryon` (the CatVTON-Flux LoRA is downloaded since 2026-12-09; the
    automatic mask, `tryon_mask.json`, waits on enabling the downloaded CatVTON pack, KI-049) →
    `subject_infer` → `faceswap` / `childface` (KI-071; PuLID's EVA-CLIP and AntelopeV2 downloaded
    2026-12-09) → staging → place-furniture (Fill Q5_K_S GGUF downloaded 2026-12-09) → multiview
    (`interior_style.safetensors` is in the app's LoRA store since 2026-12-09) → Storyforge
-   illustrations in each of the five styles (style LoRAs downloaded 2026-12-09, triggers set from
-   their model cards; how they look is unchecked).
+   illustrations in the four other styles (style LoRAs downloaded 2026-12-09, triggers set from
+   their model cards; pixar_3d checked 2026-12-09, DV-228) and an 8-page book through the app
+   (DV-225).
    - The ComfyUI that predated `extra_model_paths.yaml` (KI-099) is gone: the app was stopped on
      2026-12-09, and the ComfyUIs started since list the app's LoRA store (`interior_style.safetensors`
      included). Re-run `check_workflows.py` to confirm `multiview_lora.json` now passes (it was 43/45;
      the other failure is `tryon_mask.json`).
-   - Scripts: `scripts/test_sketch_style.py`, `test_tryon.py`, `test_subject_infer.py`, `demo_*.py`.
-     Those three still hard-code a 900 s job timeout (KI-090), which a cold first load can exceed:
-     give them `--timeout` the way `test_generate.py` has it, or expect to re-run the first job.
+   - Scripts: `scripts/test_sketch_style.py`, `test_tryon.py`, `test_subject_infer.py`,
+     `test_storyforge_ip.py`, `demo_*.py`. `test_tryon.py` and `test_subject_infer.py` still
+     hard-code a 900 s job timeout (KI-090), which a cold first load can exceed: give them
+     `--timeout` the way `test_generate.py` and `test_sketch_style.py` have it, or expect to re-run
+     the first job.
    - Run `env/bin/python scripts/check_workflows.py` against a live ComfyUI first: every remaining
      error should be a missing model file.
    - Record peak VRAM and RAM for each, and flip each ledger row (see §7).

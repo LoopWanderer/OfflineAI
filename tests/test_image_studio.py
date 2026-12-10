@@ -2139,6 +2139,41 @@ def test_style_with_reference_uses_sequential_passes_at_1024(studio_env):
     assert _loaded_models() == ["image_control"]
 
 
+def test_style_ip_pass_loads_the_configured_adapter_and_a_given_seed(monkeypatch):
+    # KI-089: the style-reference pass loads config.IMAGE_STUDIO_STYLE_IP_ADAPTER
+    # (v2 by default since 2026-12-10, read per job); an explicit seed drives
+    # both passes.
+    import os
+    from pathlib import Path
+
+    if "OFFLINE_AI_IMAGE_STUDIO_STYLE_IP_ADAPTER" not in os.environ:
+        assert config.IMAGE_STUDIO_STYLE_IP_ADAPTER == "flux-ip-adapter-v2.safetensors"
+    assert config.IMAGE_STUDIO_STYLE_IP_ADAPTER in config.COMFY_AUX_MODEL_FILES
+    # A non-default value reaches the node too (the env var / a sweep script).
+    monkeypatch.setattr(config, "IMAGE_STUDIO_STYLE_IP_ADAPTER", "flux-ip-adapter.safetensors")
+    monkeypatch.setattr(config, "IMAGE_STUDIO_STYLE_IP_WEIGHT", 0.42)
+    fake = Path("x.png")
+    plan = service._build_style_plan(fake, "oil", "softedge", fake, (1024, 1024), seed=1234)
+    assert plan.ip_params["title:Load IP-Adapter"] == {"ipadatper": "flux-ip-adapter.safetensors"}
+    assert plan.ip_params["title:IP-Adapter Apply"] == {"ip_scale": 0.42}
+    assert plan.cn_params["title:Sampler"]["seed"] == plan.ip_params["title:Sampler"]["seed"] == 1234
+    random_plan = service._build_style_plan(fake, "oil", "softedge", fake, (1024, 1024))
+    assert random_plan.cn_params["title:Sampler"]["seed"] == random_plan.ip_params["title:Sampler"]["seed"]
+
+
+def test_style_request_seed_is_echoed_in_meta(studio_env):
+    response = client.post(
+        "/api/image_studio/style",
+        json={"image": _png_data_url(128, 128), "prompt": "watercolour", "seed": 77},
+    )
+    job = _poll_to_terminal(response.json()["id"])
+    assert job["status"] == "complete"
+    assert job["meta"]["seed"] == 77
+    bad = client.post("/api/image_studio/style",
+                      json={"image": _png_data_url(128, 128), "prompt": "x", "seed": -1})
+    assert bad.status_code == 422
+
+
 def test_style_sequential_oom_falls_back_to_q4km_on_both_passes(studio_env):
     # At/above the OOM edge the Q5_K_S structure pass OOMs and downgrades to
     # Q4_K_M; the subsequent IP-Adapter pass then stays on Q4_K_M too (a single
@@ -2258,7 +2293,7 @@ def test_sketch_recipes_carry_the_expected_controlnet_and_no_ip_adapter():
     assert "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors" in union
     # Sketch is ControlNet-only: no IP-Adapter in either.
     for files in (misto, union):
-        assert "flux-ip-adapter.safetensors" not in files
+        assert not {"flux-ip-adapter.safetensors", "flux-ip-adapter-v2.safetensors"} & files
 
 
 def test_sketch_mistoline_recipe_has_no_union_type_node():
@@ -2285,8 +2320,8 @@ def test_style_cn_pass_has_controlnet_and_the_ip_pass_has_ip_adapter_but_no_cont
     ip = {r.filename for r in cd.collect_model_references(
         cd.load_workflow(service.WORKFLOWS_DIR / "style_cn_ip.json"))}
     assert "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors" in cn
-    assert "flux-ip-adapter.safetensors" not in cn
-    assert "flux-ip-adapter.safetensors" in ip
+    assert not {"flux-ip-adapter.safetensors", "flux-ip-adapter-v2.safetensors"} & cn
+    assert "flux-ip-adapter-v2.safetensors" in ip  # the default since 2026-12-10 (KI-089)
     assert "clip_vision_l.safetensors" in ip
     assert "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors" not in ip
 

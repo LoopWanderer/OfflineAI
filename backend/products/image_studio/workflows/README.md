@@ -250,7 +250,7 @@ fits**. All four recipes load the Flux GGUF via `UnetLoaderGGUF` + the shared T5
 | `sketch.json` | sketch-to-image (default) | Q5_K_S | **MistoLine** ControlNet (`mistoline_flux.dev_v1.safetensors`) + an `AIO_Preprocessor` line map. No union-type node (MistoLine is a dedicated lineart CN). |
 | `sketch_union.json` | sketch-to-image (alt) | Q5_K_S | **Union Pro 2.0** ControlNet + `SetUnionControlNetType` + `AIO_Preprocessor`. |
 | `style_cn.json` | style transfer — structure pass | Q5_K_S | Union ControlNet (soft-edge/depth from the **content** image) + the style prompt, from an empty latent. |
-| `style_cn_ip.json` | style transfer — style pass | Q5_K_S | **IP-Adapter** (`flux-ip-adapter.safetensors` + CLIP-vision) img2img-restyling pass-1's output toward the style **reference**. **No ControlNet.** |
+| `style_cn_ip.json` | style transfer — style pass | Q5_K_S | **IP-Adapter** (`flux-ip-adapter-v2.safetensors` since 2026-12-10, `config.IMAGE_STUDIO_STYLE_IP_ADAPTER` injected into `Load IP-Adapter` per job; + CLIP-vision) img2img-restyling pass-1's output toward the style **reference**. **No ControlNet.** |
 
 ### Sketch-to-image (single ControlNet pass)
 
@@ -328,7 +328,7 @@ Image`; the style reference → `Style Reference`.
 > node, and the filenames (`flux1-dev-Q5_K_S.gguf`, `flux1-dev-Q4_K_M.gguf`,
 > `mistoline_flux.dev_v1.safetensors`,
 > `FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors`,
-> `flux-ip-adapter.safetensors`, `clip_vision_l.safetensors`) are the expected
+> `flux-ip-adapter-v2.safetensors`, `clip_vision_l.safetensors`) are the expected
 > values to confirm on real hardware — see `docs/DEFERRED_VERIFICATION.md`
 > (DV-090…DV-096) and `docs/COMFYUI_CUSTOM_NODES.md`.
 

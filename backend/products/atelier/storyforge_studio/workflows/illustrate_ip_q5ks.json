@@ -31,7 +31,7 @@
   "41": {
     "class_type": "LoadFluxIPAdapter",
     "inputs": {
-      "ipadatper": "flux-ip-adapter.safetensors",
+      "ipadatper": "flux-ip-adapter-v2.safetensors",
       "clip_vision": "clip_vision_l.safetensors",
       "provider": "CPU"
     },
