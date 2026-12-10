@@ -830,3 +830,21 @@ fixed per-character seed):
 **Tests:** the v2 defaults and per-job injection for Style and Storyforge (`test_image_studio.py`,
 `test_storyforge_studio.py`), the `seed` field, both scripts' sweeps end to end in mock mode
 (`test_smoke_scripts.py`). Full suite (local-disk copy): **1,810 passed, 0 failed** in 12 min.
+
+## 2026-12-10 — Review of the Generate-checks work; KI-106 recorded
+
+A read-only check of the three commits from 2026-12-09/10 (`6c45ac2`, `766e643`, `3a993eb`), then one
+new issue recorded. No code changed.
+
+- **Tests:** full suite at `3a993eb` from a local-disk copy: **1,810 passed, 0 failed** in 12 min, as
+  that work reported.
+- **Ledger:** a recount of `DEFERRED_VERIFICATION.md` matches the tally in `PROJECT_STATUS.md` §2 (22
+  pass, 8 partial, 231 pending, 28 retired).
+- **Model store:** `flux-ip-adapter-v2.safetensors` is a symlink into the container-disk store, and the
+  §5 recovery command re-fetches it (`--group` and `--only` select the union).
+- **Machine:** no ComfyUI, app or VRAM-holding process left running; the owner's app is stopped.
+- **Found (KI-106, open):** the Q5_K_S → Q4_K_M out-of-memory fallback swaps to `flux1-dev-Q4_K_M.gguf`
+  (sketch, style, child face, staging, multiview) or `flux1-fill-dev-Q4_K_M.gguf` (place furniture,
+  staging touch-up). Neither is on disk or in any downloader, and neither source repo
+  (`city96/FLUX.1-dev-gguf`, `YarvixPA/FLUX.1-Fill-dev-GGUF`) publishes a Q4_K_M; both have Q4_K_S.
+  DV-094, DV-137, DV-145 and DV-151 are marked blocked on it. The fix needs the owner's OK (KI-106).

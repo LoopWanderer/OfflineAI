@@ -1,6 +1,7 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-10 (Style transfer and Storyforge switched to the XLabs v2 IP-Adapter; before that, Generate's reference mode switched to v2 at 0.7;
+**Last updated:** 2026-12-10 (review of the 2026-12-09 Generate-checks work, which found KI-106:
+the Q4_K_M fallback files are missing; before that, Style transfer and Storyforge switched to the XLabs v2 IP-Adapter; before that, Generate's reference mode switched to v2 at 0.7;
 ComfyUI's per-prompt limit raised to 1800 s; before that, the rest of the Stage 2 Generate checks) · **Branch:** `main` (the Linux bring-up work, plus the owner's scope update,
 §6a, merged from `scope-update-2026-12` on 2026-12-09 via PR #1; that branch is deleted) ·
 **Repo:** <https://github.com/LoopWanderer/OfflineAI> (**public**: never commit tokens; `hf_home/`,
@@ -239,7 +240,10 @@ Style transfer and Storyforge (2026-12-09/10): both now load v2, Style at 0.85 a
 (DV-093, DV-226). Follow-ups in `KNOWN_ISSUES.md`: KI-089 (Place and Staging still load v1 at 0.9:
 try v2 when those features get their real runs), KI-105 (Style barely carries its style reference;
 pass 2 needs the ControlNet too), KI-104 (Style's pass 2 reloads every model, ~4 min on this pod),
-KI-091 (the fallback rarely fires in normal use) and KI-102 (FLUX blurs plain white backgrounds).
+KI-091 (the fallback rarely fires in normal use), KI-102 (FLUX blurs plain white backgrounds) and
+KI-106 (found 2026-12-10: the Q5_K_S → Q4_K_M fallback of sketch, style, child face, staging,
+place-furniture and multiview swaps to two `Q4_K_M` files that nothing downloads and their sources
+don't publish; Q4_K_S is the nearest; the fix needs the owner's OK).
 
 1. **Continue the Task 8.3 order:** `sketch` (checks KI-070, MistoLine through core
    `ControlNetLoader`) / `style_cn` without a style reference (DV-092; the style-reference case ran
