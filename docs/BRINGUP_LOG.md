@@ -981,3 +981,117 @@ mitigated for Brand Designer, KI-104 fixed for Style, KI-105 fixed, KI-106 fixed
 sketch), KI-097 eased.
 
 **Machine afterwards:** no ComfyUI, app, VRAM hog or sampler left running; VRAM back to 2 MiB.
+
+## 2026-12-10 — Stage 2: the staging OOM fallback for real (DV-137)
+
+The first of the three Virtual Staging real-OOM checks (DV-137, then DV-145 place furniture and
+DV-151 multiview). None of the staging features had run on real ComfyUI before. Measured as before:
+`nvidia-smi` every 2 s for VRAM, the cgroup's `total_rss` for RAM, GB = MiB ÷ 1000, one job at a
+time, a fixed seed (20261210), ComfyUI started by the app with `OFFLINE_AI_COMFY_EXTRA_ARGS=--highvram`
+(dynamic VRAM off, so an OOM is a real `torch.OutOfMemoryError`).
+
+**New smoke script: `scripts/test_staging.py`.** The staging demos are mock-only, so this drives the
+real endpoints (`/staging/furnish`, `/restyle`, `/exterior`, `/place_furniture`, `/multiview`, then
+`GET /api/image_studio/job/{id}`) through `TestClient(backend.main.app)`, one job per command. It
+takes `--timeout` (also raises `config.COMFY_EXECUTION_TIMEOUT_S` for the run), `--seed`, `--size`
+(the structure working edge), `--out`, and `--expect-q4km`, which fails unless `meta.base == "Q4_K_M"`
+and every `meta.passes` entry is on Q4_K_M. For place it counts the pixels outside the brushed mask
+that changed (must be 0). It stubs the pynvml VRAM read so a block held by a second process doesn't
+make the app refuse the job.
+
+**Recipe check.** `check_workflows.py` against the live ComfyUI: **44/45**, only `tryon_mask.json`
+(KI-049).
+
+**Inputs** (no real room or furniture photos on the pod, so made with the app's real fp8 Generate,
+seed 20261210; 120–290 s each, peak 13.42 GB): an empty living room, 1024×768 (a window on the
+left, a panelled door on the right, a light oak floor, a sun streak on the back wall); a mustard
+velvet armchair on white, 1024²; an art-deco style reference (emerald walls, a blush-pink curved
+sofa, brass, a marble table), 1024×768.
+
+**KI-108: the structure maps were mock.** `OFFLINE_AI_COMPONENT_MODES=comfy=real` doesn't flip the
+`structure` component (it defaults to mock), so runs A–C rendered on real FLUX steered by mock maps (a
+Pillow edge proxy and a blurred greyscale "depth"). The fallback evidence doesn't depend on the maps;
+the quality notes do, so runs D and E use `comfy=real,structure=real`. Real extraction at 1024×768:
+~15 s, M-LSD 2.5 s + Depth-Anything-V2 11 s in ComfyUI, **2.29 GB** peak. The maps are clean: the
+room box, window and door panels and the sun-streak edges; a proper room-box depth.
+
+| Run | Hold (with its CUDA context) | Result | Time | Real peak VRAM | Peak RAM |
+|---|---|---|---|---|---|
+| A: furnish + reference (mock maps) | none | ✅ Q5_K_S both passes. Pass 1: Union 2,042 MB + MistoLine 2,661 MB + Q5_K_S 8,027 MB all loaded completely, 3.8 s/step, 326 s; `/free`; pass 2 reloads CLIP (3,717 MB) and Q5_K_S + IP-Adapter (8,940 MB), 390 s | 767 s cold | pass 1 **14.52 GB** (flat 14.46–14.49 while sampling), pass 2 **12.76 GB** | 8.7 GB |
+| B: same | 3.0 GiB (3,168 MiB) | ❌ as expected for too big a hold: Q5_K_S OOM at step 0 after 212 s (12.32 GiB allocated) → the fallback fired (`/free` 49 ms later) → the Q4_K_M retry OOMed at step 0 too (12.03 GiB allocated, 90 MiB requested) → job `error`, no third try (KI-110: the error is ComfyUI's raw torch text) | 502 s | 15.93 GB card; ComfyUI could reach ~12.8 GB | 6.1 GB |
+| **C: same** | **2.0 GiB (2,134 MiB)** | ✅ **DV-137 passes**, below | 856 s | 15.89 GB card; ComfyUI ~13.0 GB pass 1, ~11.65 GB pass 2 | 9.5 GB |
+| D: furnish + reference, **real maps** | none | ✅ Q5_K_S both passes; pass 1 296 s, pass 2 402 s | 765 s cold | structure 2.29 GB, pass 1 **14.52 GB**, pass 2 **11.23 GB** | 9.7 GB |
+| E: **restyle** + reference, real maps | none | ✅ Q5_K_S both passes; pass 1 (img2img, denoise 0.70) 301 s, `/free` (VRAM 14.52 → 0.16 GB within 2 s), pass 2 384 s (8,940 MB reloaded) | 818 s cold | structure 2.09 GB, pass 1 **14.52 GB**, pass 2 **10.11 GB** | 9.4 GB |
+
+**DV-137, run C.** The geometry pass loaded Q5_K_S and both ControlNets completely, then ran out of
+memory at the first KSampler step (`Allocation on device 0 would exceed allowed memory`: 13.21 GiB
+allocated, 54 MiB requested, device limit 15.58 GiB) after 215 s. The service logged
+
+    staging staging_furnish: Q5_K_S OOM (Allocation on device 0 would exceed allowed memory. (out of memory) ...)
+      -- freeing ComfyUI VRAM and retrying on Q4_K_M (flux1-dev-Q4_K_M.gguf)
+
+called ComfyUI `/free` 35 ms later and resubmitted the recipe with only `unet_name` swapped. ComfyUI
+re-encoded the prompt (the `/free` drops its cache), loaded Q4_K_M (6,647 MB) and both ControlNets
+completely, and sampled at 3.2 s/step (253 s). `/free` between the passes; pass 2 (`staging_ref`)
+loaded Q4_K_M with the IP-Adapter (7,559 MB) straight away, with **no Q5_K_S attempt** in either log,
+and finished in 324 s. Three ComfyUI prompts in all. The job completed in 856 s with
+`meta.base == "Q4_K_M"`, `downgraded == true`, both passes on Q4_K_M and the phase "Staged — furnish
+(Q4_K_M fallback) · sequential ControlNet+IP-Adapter"; `test_staging.py --expect-q4km` printed
+`Q4_K_M FALLBACK OK`. The Q4_K_M image differs from run A's Q5_K_S one by a mean 4.4/255 (the same
+picture).
+
+How the hold was sized: run A's sampling plateau (14.46–14.49 GB, flat, so the working set rather
+than cache) put Q5_K_S at ~14.5 GB and Q4_K_M ~1.4 GB lower; 3.0 GiB left ComfyUI ~12.8 GB, too little
+for either; 2.0 GiB left ~13.8 GB, between the two. For the sketch at 1536² it was 3.5 GiB (DV-094).
+
+**Estimates against measured** (all with `--highvram`, which keeps models resident; with the default
+dynamic VRAM the card figures would likely be lower):
+
+| Pass | Estimate (`IMAGE_STUDIO_CN_*`) | Measured |
+|---|---|---|
+| Geometry, Q5_K_S + MistoLine + Union | 15.5 GB | 14.52 GB (runs A and D) |
+| Reference pass, Q5_K_S + IP-Adapter | 12.1 GB | 11.23–12.76 GB |
+| Geometry, Q4_K_M | 11.9 GB | ~13.0 GB (ComfyUI's share) |
+| Reference pass, Q4_K_M | 8.5 GB | ~11.65 GB (ComfyUI's share) |
+
+The Q5_K_S estimates bracket the measurements, but the Q4_K_M ones are 1–3 GB low: Q4_K_M saves only
+~1.4 GB on the card, not the 3.6 GB the two base figures (10.5 vs 6.9 GB) imply. Not changed; the
+estimates are defaults (owner's call). They only matter for the Model Manager's meter and pre-check.
+
+**What the renders look like** (DV-133/134 stay pending; one photo, one seed):
+
+- **Geometry holds (DV-133).** Overlaying run D's real line map on its result: the walls, the window
+  frame and sill, the door frame and panels, the light switch and the skirting sit on the M-LSD lines.
+  The sun-streak lines left no artefact.
+- **Furnish doesn't furnish (KI-109).** The prompt asks for "a sofa, armchairs, a coffee table, a rug",
+  but the geometry pass redrew the empty room (beige walls, dark wood, dim light) and pass 2 only
+  changed the floor to parquet and added a ceiling downlight. None of the reference's emerald, pink or
+  brass came through (v1 at 0.7, denoise 0.55; KI-089). With the mock maps (A, C) the room also stayed
+  empty, apart from a floor lamp and a sconce.
+- **Restyle doesn't restyle (KI-109).** On the same empty room, pass 1 returned the photo almost
+  unchanged (mean difference 9.8/255: white walls, oak floor, the sun streak), and pass 2 changed the
+  floor to two-tone planks and added a downlight, a floor vent and a curtain rod (13.6/255 from the
+  photo). An empty room is a poor restyle input; a furnished one is still needed.
+- **The style reference doesn't show (KI-111)** in either mode: the same cause as KI-105 for Style
+  (pass 2 is img2img at 0.55 without the ControlNets, v1 adapter at 0.7).
+
+**Ledger.** DV-137 pass. DV-136 pass (run E, by its own procedure: `/restyle` with a reference; 14.52 → 0.16 → 10.11 GB). DV-135 partial: `furnish.json`, `restyle.json` and
+`staging_ref.json` ran on the real ComfyUI with MistoLine (core `ControlNetLoader`), Union
+`SetUnionControlNetType type="depth"` and the XLabs `ApplyFluxIPAdapter` (`flux-ip-adapter.safetensors`
++ `clip_vision_l.safetensors`), no unknown-node error and no download attempt in the ComfyUI log
+(`HF_HUB_OFFLINE=1`); `exterior.json` and the `_lora` variants only passed `check_workflows.py`, and the
+network was not physically out. DV-138 (refine again) not covered: every run was its own session.
+DV-133/134 pending with the notes above. Tally: 30 pass, 8 partial, 223 pending, 28 retired.
+
+**Known issues:** KI-108 new (fixed for bring-up: the §5 command adds `structure=real`, the script
+warns), KI-109 new (furnish adds no furniture), KI-110 new (raw OOM text), KI-111 new (the staging reference barely shows), KI-104 measured for staging
+(pass 2 spends ~5 of its ~6.7 min reloading).
+
+**Tests:** `test_smoke_scripts.py` covers `test_staging.py`: the parser, the mask box, the fallback and
+outside-mask checks, the structure-mode warning, and furnish (forced mock OOM at 1536, both passes on
+Q4_K_M, the service's retry log line), place (0 pixels changed outside the mask) and multiview (three
+angle files) end to end in mock mode. Full suite from a local-disk copy: **1,830 passed, 0 failed** (15 min with
+the local venv copy; run with `OFFLINE_AI_COMFY_PORT=18188` and `CUDA_VISIBLE_DEVICES=` so it couldn't reach the
+ComfyUI a real job was using).
+
+DV-145 (place furniture) and DV-151 (multiview) follow in the next entries.

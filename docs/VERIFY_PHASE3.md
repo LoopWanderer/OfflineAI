@@ -289,18 +289,25 @@ verbatim by `python scripts/verify_phase3.py`'s own printed table.**
 
 | Journey step | §4.2b format | MM key(s) | Base-indep | Resident | **Pass peak** | Would-be stacked | Real peak (Phase 8) |
 |---|---|---|:--:|--:|--:|--:|--:|
-| Structure extraction | controlnet_aux MLSD + Depth-Anything-V2 | `image_structure` | **yes** | 1.5 GB | 1.5 GB | — | ____ GB |
-| Furnish (geometry pass) | Flux GGUF **Q5_K_S** + MistoLine + Union depth | `image_control` | no | 14.0 GB | **15.5 GB** | 17.1 GB · busts→seq | ____ GB |
-| Restyle (geometry pass) | Flux GGUF **Q5_K_S** + MistoLine + Union depth | `image_control` | no | 14.0 GB | **15.5 GB** | 17.1 GB · busts→seq | ____ GB |
-| Restyle/furnish +reference (IP-Adapter pass) | Q5_K_S + IP-Adapter (no ControlNet) | `image_control` | no | 14.0 GB | 12.1 GB | *(2nd half of the split)* | ____ GB |
+| Structure extraction | controlnet_aux MLSD + Depth-Anything-V2 | `image_structure` | **yes** | 1.5 GB | 1.5 GB | — | 2.09–2.29 GB ¹ |
+| Furnish (geometry pass) | Flux GGUF **Q5_K_S** + MistoLine + Union depth | `image_control` | no | 14.0 GB | **15.5 GB** | 17.1 GB · busts→seq | 14.52 GB ¹ |
+| Restyle (geometry pass) | Flux GGUF **Q5_K_S** + MistoLine + Union depth | `image_control` | no | 14.0 GB | **15.5 GB** | 17.1 GB · busts→seq | 14.52 GB ¹ |
+| Restyle/furnish +reference (IP-Adapter pass) | Q5_K_S + IP-Adapter (no ControlNet) | `image_control` | no | 14.0 GB | 12.1 GB | *(2nd half of the split)* | 10.11–12.76 GB ¹ |
 | Exterior (geometry pass) | Flux GGUF **Q5_K_S** + MistoLine + Union depth | `image_control` | no | 14.0 GB | **15.5 GB** | 17.1 GB · busts→seq | ____ GB |
-| Any staging — **Q4_K_M OOM fallback** | Flux GGUF **Q4_K_M** + ControlNets | `image_control` | no | 14.0 GB | 11.9 GB | — | ____ GB |
+| Any staging — **Q4_K_M OOM fallback** | Flux GGUF **Q4_K_M** + ControlNets | `image_control` | no | 14.0 GB | 11.9 GB | — | ~13.0 GB (IP pass ~11.65) ² |
 | Place My Furniture (placement pass) | FLUX.1-Fill **Q5_K_S** + depth ControlNet | `image_place` | no | 13.5 GB | **13.5 GB** | 15.1 GB · →seq | ____ GB |
 | Place My Furniture (identity pass) | FLUX.1-Fill **Q5_K_S** + IP-Adapter | `image_place` | no | 13.5 GB | 12.6 GB | *(2nd half of the split)* | ____ GB |
 | Multi-view (per angle) | Flux GGUF **Q5_K_S** + depth ControlNet | `image_control` | no | 14.0 GB | 13.0 GB | — | ____ GB |
 | Camera sweep (Flux↔Wan swap) | Wan2.2 TI2V-5B GGUF Q8 | `video` | no (swap) | 13.0 GB | 13.0 GB | *(Flux unloaded first)* | ____ GB |
 | Touch-up | FLUX.1-Fill **Q5_K_S** (plain inpaint) | `image_place` | no | 13.5 GB | 11.0 GB | — | ____ GB |
 | Upscale | Real-ESRGAN | `image_upscale` | **yes** | 0.5 GB | 0.5 GB | — | ____ GB |
+
+¹ Measured on the Linux bring-up pod (RTX 2000 Ada 16 GB, 2026-12-10): `nvidia-smi` every 2 s, the
+whole card, a 1024×768 room photo (the 1024 working long edge), ComfyUI started with `--highvram`
+(models kept resident; the default dynamic VRAM would likely read lower). `BRINGUP_LOG.md`, DV-136/137.
+² ComfyUI's share while a second process held 2.0 GiB to force the Q5_K_S OOM (DV-137): the card read
+15.15 GB (geometry pass) and 13.78 GB (IP-Adapter pass). Q4_K_M is only ~1.4 GB lighter than Q5_K_S on
+the card, so the 11.9 GB estimate is low.
 
 Every row's **Pass peak** sits under the 16GB budget in the sandbox estimate;
 the **peak of the whole journey is the furnish/restyle/exterior geometry pass at

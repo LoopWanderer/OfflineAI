@@ -1,5 +1,5 @@
-"""scripts/test_generate.py, test_edit.py, test_sketch_style.py and
-test_storyforge_ip.py -- the smoke scripts' options (the KI-090 job timeout, which also raises the driver's
+"""scripts/test_generate.py, test_edit.py, test_sketch_style.py,
+test_storyforge_ip.py and test_staging.py -- the smoke scripts' options (the KI-090 job timeout, which also raises the driver's
 per-prompt limit, KI-103; and the --seed / --size / --ip-weight / --image /
 --out options added for the real-hardware Generate checks), plus end-to-end
 mock runs of an IP-Adapter strength sweep and the OOM fallback."""
@@ -318,3 +318,127 @@ def test_storyforge_sweep_end_to_end(mock_app_env, monkeypatch):
     assert len(names) == 9 and names[0] == "page1_pixar_3d.png"
     assert "page3_pixar_3d_flux-ip-adapter_ip0.9.png" in names
     assert "page2_pixar_3d_flux-ip-adapter-v2_ip0.5.png" in names
+
+
+# --- test_staging.py: real-mode Virtual Staging smoke (DV-137 / DV-145 / DV-151) --
+
+staging = _load("smoke_test_staging", "test_staging.py")
+
+
+def test_staging_parser_defaults_and_options():
+    args = staging.build_parser().parse_args(["furnish", "--image", "room.png"])
+    assert (args.timeout, args.seed, args.size, args.out, args.expect_q4km) == (
+        1800, None, None, None, False)
+    assert args.mask_box == staging.DEFAULT_MASK_BOX
+    args = staging.build_parser().parse_args(
+        ["place", "--image", "r.png", "--furniture", "f.png", "--mask-box", "0.1,0.2,0.5,0.9",
+         "--seed", "5", "--size", "768", "--timeout", "3600", "--expect-q4km"])
+    assert (args.mask_box, args.seed, args.size, args.timeout, args.expect_q4km) == (
+        (0.1, 0.2, 0.5, 0.9), 5, 768, 3600, True)
+
+
+@pytest.mark.parametrize("text", ["0.1,0.2,0.5", "0.5,0.2,0.1,0.9", "0,0,1.2,1", "a,b,c,d"])
+def test_staging_mask_box_rejects_bad_boxes(text):
+    with pytest.raises(Exception):
+        staging.parse_box(text)
+
+
+def test_staging_rejects_options_that_do_not_apply(tmp_path):
+    with pytest.raises(SystemExit):
+        staging.main(["place", "--image", str(tmp_path / "room.png")])  # no --furniture
+    with pytest.raises(SystemExit):
+        staging.main(["multiview", "--image", "s.png", "--reference", "r.png"])
+
+
+def test_staging_fallback_check_needs_every_pass_on_q4km():
+    ok = {"base": "Q4_K_M", "downgraded": True,
+          "passes": [{"name": "geometry_controlnet", "base": "Q4_K_M"},
+                     {"name": "ipadapter_reference", "base": "Q4_K_M"}]}
+    assert staging.check_fallback(ok) == []
+    mixed = {**ok, "passes": [ok["passes"][0], {"name": "ipadapter_reference", "base": "Q5_K_S"}]}
+    assert any("not on Q4_K_M" in p for p in staging.check_fallback(mixed))
+    assert len(staging.check_fallback({"base": "Q5_K_S", "downgraded": False, "passes": []})) == 3
+
+
+def test_staging_warns_when_comfy_is_real_but_the_structure_maps_are_mock():
+    # `structure` defaults to mock and comfy=real does not flip it: a real render
+    # steered by the mock maps must be flagged, never silently passed off.
+    assert "structure=real" in staging.structure_mode_warning("real", "mock")
+    assert staging.structure_mode_warning("real", "real") is None
+    assert staging.structure_mode_warning("mock", "mock") is None
+
+
+def _png(image) -> bytes:
+    import io
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def test_staging_outside_mask_check_counts_only_pixels_outside_the_mask():
+    source = Image.new("RGB", (40, 30), (200, 180, 160))
+    mask = staging.box_mask((40, 30), (0.25, 0.25, 0.75, 0.75))
+    inside_only = source.copy()
+    inside_only.paste((10, 20, 30), (15, 12, 25, 18))  # well inside the box
+    changed, total = staging.changed_outside_mask(_png(inside_only), _png(source), _png(mask))
+    assert changed == 0 and 0 < total < 40 * 30
+    leaked = inside_only.copy()
+    leaked.putpixel((1, 1), (0, 0, 0))
+    leaked.putpixel((38, 28), (0, 0, 0))
+    assert staging.changed_outside_mask(_png(leaked), _png(source), _png(mask))[0] == 2
+
+
+def test_staging_furnish_fallback_end_to_end(mock_app_env, capsys, caplog):
+    # Mock ComfyUI forces the Q5_K_S OOM at a working edge >= 1536: both passes
+    # must end on Q4_K_M, and --size / --timeout apply only during the run.
+    room = mock_app_env / "room.png"
+    Image.new("RGB", (1600, 1200), (210, 205, 195)).save(room)
+    ref = mock_app_env / "ref.png"
+    Image.new("RGB", (64, 64), "teal").save(ref)
+    out = mock_app_env / "out"
+    before = (config.COMFY_EXECUTION_TIMEOUT_S, config.IMAGE_STUDIO_STRUCTURE_WORKING_EDGE)
+    assert staging.main(["furnish", "--image", str(room), "--reference", str(ref),
+                         "--seed", "11", "--size", "1536", "--timeout", str(before[0] + 600),
+                         "--out", str(out), "--expect-q4km"]) == 0
+    printed = capsys.readouterr().out
+    assert "Q4_K_M FALLBACK OK" in printed
+    assert "retrying on Q4_K_M" in caplog.text  # the service's own fallback log line
+    assert (config.COMFY_EXECUTION_TIMEOUT_S, config.IMAGE_STUDIO_STRUCTURE_WORKING_EDGE) == before
+    names = {p.name for p in out.iterdir()}
+    assert {"furnish_after.png", "furnish_line.png", "furnish_meta.json"} <= names
+    assert (out / "furnish_job" / "staging_pass1.png").is_file()
+    with Image.open(out / "furnish_after.png") as img:
+        assert max(img.size) == 1536
+
+
+def test_staging_expect_q4km_fails_a_run_that_stayed_on_q5ks(mock_app_env, capsys):
+    room = mock_app_env / "room.png"
+    Image.new("RGB", (640, 480), (210, 205, 195)).save(room)
+    assert staging.main(["furnish", "--image", str(room), "--seed", "3",
+                         "--timeout", "60", "--expect-q4km"]) == 1
+    assert "Q4_K_M FALLBACK FAIL" in capsys.readouterr().out
+
+
+def test_staging_place_end_to_end_leaves_the_room_untouched_outside_the_mask(mock_app_env, capsys):
+    room = mock_app_env / "room.png"
+    Image.new("RGB", (640, 480), (190, 200, 210)).save(room)
+    piece = mock_app_env / "chair.png"
+    Image.new("RGB", (256, 256), "white").save(piece)
+    out = mock_app_env / "out"
+    assert staging.main(["place", "--image", str(room), "--furniture", str(piece),
+                         "--object", "armchair", "--seed", "4", "--timeout", "60",
+                         "--out", str(out)]) == 0
+    printed = capsys.readouterr().out
+    assert "outside-mask pixels changed: 0 of" in printed
+    assert (out / "place_after.png").is_file()
+    assert (out / "place_job" / "furniture_cutout.png").is_file()
+
+
+def test_staging_multiview_end_to_end_saves_every_angle(mock_app_env):
+    staged = mock_app_env / "staged.png"
+    Image.new("RGB", (640, 480), (150, 120, 100)).save(staged)
+    out = mock_app_env / "out"
+    assert staging.main(["multiview", "--image", str(staged), "--angles", "3", "--seed", "8",
+                         "--timeout", "60", "--out", str(out)]) == 0
+    assert sorted(p.name for p in out.glob("multiview_angle_*.png")) == [
+        "multiview_angle_00.png", "multiview_angle_01.png", "multiview_angle_02.png"]

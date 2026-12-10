@@ -177,13 +177,18 @@ Every FLUX file is **non-commercial** (`docs/MODEL_SOURCES.md`).
 OFFLINE_AI_COMPONENT_MODES=comfy=real OFFLINE_AI_COMFY_STARTUP_TIMEOUT_S=900 \
     env/bin/python scripts/test_comfy_driver.py
 
-# the app with real Text Hub + Image Studio
-OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real,comfy=real ./start_offline_ai.sh
+# the app with real Text Hub + Image Studio (structure = Virtual Staging's line/depth maps)
+OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real,comfy=real,structure=real ./start_offline_ai.sh
 
 # per-feature matrices (each starts ComfyUI itself)
 OFFLINE_AI_COMPONENT_MODES=comfy=real env/bin/python scripts/test_edit.py upscale
 OFFLINE_AI_COMPONENT_MODES=comfy=real env/bin/python scripts/test_generate.py t2i
+OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real env/bin/python scripts/test_staging.py furnish --image ROOM
 ```
+
+- **Virtual Staging needs `structure=real` too.** The structure maps are their own component and
+  default to mock; with `comfy=real` alone staging, place and multiview render on real FLUX but are
+  steered by mock maps (KI-108). `OFFLINE_AI_EXECUTION_MODE=real` flips both.
 
 - **Cold start:** the first image job after the app starts waits for ComfyUI to boot. On slow
   disks that takes minutes, mostly importing torch, ReActor and PuLID (KI-086).
