@@ -1193,10 +1193,13 @@ three passes on Q4_K_M and the phase "3 consistent angle(s) — same room, seed 
 `--expect-q4km` printed `Q4_K_M FALLBACK OK`. The Q4_K_M angles match run A's Q5_K_S ones (0.8/255:
 img2img at denoise 0.45 keeps most of the still).
 
-**What the angles look like** (DV-148/149 stay pending): each reads as the same room from a modestly
-shifted viewpoint (window, panelled door, switch, downlight, parquet, the beige walls and dim light all
-kept), with a soft light spot added on the back wall. The staged room has no furniture (KI-109), so
-furniture consistency can't be judged yet, and the beyond-range sweep (DV-149) wasn't run.
+**What the angles look like** (DV-148/149 stay pending): each reads as the same room (window, panelled
+door, switch, downlight, parquet, the beige walls and dim light all kept), with a soft light spot added on
+the back wall. *Corrected on review, the same day:* this paragraph first said each angle showed the room
+"from a modestly shifted viewpoint". It doesn't: every angle lines up with the staged still at a (0, 0)
+shift, so the camera never moves (**KI-115**; see the review entry below). The staged room has no
+furniture (KI-109), so furniture consistency can't be judged yet, and the beyond-range sweep (DV-149)
+wasn't run.
 
 **Ledger.** DV-151 pass. DV-150 pass (run A: the base loaded once for three angles, 12.31–12.35 GB per
 angle against the 13.0 GB estimate). DV-152 pass (`multiview.json` on both quants and `multiview_lora.json`, no unknown node, no download attempt; the network was not physically out). DV-148 and DV-149 pending with the notes above.
@@ -1315,3 +1318,37 @@ direct check against the hand-started ComfyUI with INFO logging showed `load()` 
 running: this app did not start it", after which ComfyUI still answered.
 
 **Machine afterwards:** no ComfyUI, app or sampler running, ports 8000 and 8188 free, VRAM 2 MiB.
+
+## 2026-12-10 — Review of the staging checks; KI-115: the multi-view angles don't move
+
+A separate session checked the five commits from DV-137 to the KI-114 fix (`fcc1f9f`…`eccf9ff`) against the
+raw evidence: each run's app output, `engines/comfyui/comfyui.log`, the `nvidia-smi` samples and the images.
+
+- **The three fallbacks hold up.** In each forced run, ComfyUI's log has one Q5_K_S UNet load, one OOM, and
+  after that only Q4_K_M: staging run C, 3 prompts, 1 Q5_K_S and 2 Q4_K_M loads; place run C, 6 prompts
+  (lines, depth, cutout, then the three FLUX prompts), 1 Fill Q5_K_S and 2 Fill Q4_K_M loads; multi-view run
+  B, 6 prompts, 1 Q5_K_S and 1 Q4_K_M load, kept resident for angles 2 and 3. The hold was in place from
+  before each job started to its end (2,144 MiB for staging, 5,216 MiB for place and multi-view, including
+  the hold's CUDA context).
+- **The images match their descriptions** (furnish leaves the room empty, KI-109; place draws a slim
+  wooden chair, KI-113; Q4_K_M and Q5_K_S near-identical), apart from multi-view, below. The mock-map
+  staging runs (A, C) also turned the doorway into a shelf niche and laid a patterned rug over the floor.
+- **The ledger tally recounts** to 37 pass, 7 partial, 217 pending, 28 retired (289 rows).
+- **The KI-114 fix reads correctly.** `is_running()` now makes a 2 s HTTP check while an outside ComfyUI is
+  in use, but it is called only on load, start, shutdown and the dev-mode release.
+- **Suite** from a local-disk copy: **1,834 passed**, 0 failed (12 min 40 s). No secrets, `hf_home/` or
+  `model_store.local` in the commits.
+
+**KI-115 (new, high): the multi-view angles don't move.** The DV-151 entry said each angle showed the room
+"from a modestly shifted viewpoint". Measured, it doesn't. In both 3-angle runs (A on Q5_K_S, B on Q4_K_M) and
+the 1-angle LoRA run, every angle lines up with the staged still at a (0, 0) shift: phase correlation on the
+edge maps, which finds a test 40 px shift exactly. Each angle is about 5/255 from the still on average, and
+the window, door and switch sit on the same pixels. The cause is in `_real_render_angle`: only the depth map
+is warped, and the img2img starts from the unwarped still at denoise 0.45, which holds the composition. The
+mock path warps the still itself, which is why the suite and `multiview_demo.py` never showed it.
+
+DV-151 and DV-150 still pass: they test memory, not the camera move. DV-148 and DV-149 stay pending, with
+their notes corrected; DV-149 is blocked on KI-115. The fix is the owner's call (options in KI-115).
+
+**Docs corrected:** this log's DV-151 entry, DV-148, DV-149 and `PROJECT_STATUS.md`. No code changed, so the
+suite count stays 1,834.
