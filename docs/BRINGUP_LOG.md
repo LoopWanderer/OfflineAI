@@ -1352,3 +1352,65 @@ their notes corrected; DV-149 is blocked on KI-115. The fix is the owner's call 
 
 **Docs corrected:** this log's DV-151 entry, DV-148, DV-149 and `PROJECT_STATUS.md`. No code changed, so the
 suite count stays 1,834.
+
+## 2026-12-10 — KI-112 and KI-110 fixed; the Q4_K_M VRAM estimates raised
+
+The owner chose these the same day, after a review of the options for each staging issue. That review also
+settled which fixes to try for KI-109, KI-111, KI-113 and KI-115; a separate session is working on those
+(`PROJECT_STATUS.md` §6). This entry covers code and tests only: that session had ComfyUI and the GPU, so
+nothing here ran on the card. The work was done in a separate git worktree
+(`/home/kasm-user/wt/OfflineAI-oom`, branch `oom-fallback-fixes`) so the two sessions' edits couldn't mix.
+
+**KI-112: an OOM that ComfyUI swallowed now reaches the fallback.** In DV-145 run B, ComfyUI's own VAE encode
+of the Union hint ran out of memory and its tiled retry ran with the VAE weights still on the CPU. The job
+failed with `RuntimeError: Input type (CUDABFloat16Type) and weight type (CPUBFloat16Type) should be the
+same`, which the driver didn't count as an OOM. `comfy_driver._classify_execution_error` now counts that
+message (a CUDA input meeting CPU weights, in the current and the older torch wording) as a
+`ComfyOutOfMemoryError`, with a note naming KI-112 in its text. So the service frees VRAM and retries on
+Q4_K_M, as for any other OOM. The match is narrow: the reverse direction (CPU input, CUDA weights) and
+GPU-only mismatches stay plain errors, and a false match costs one pointless retry that fails with the same
+text. The other option, patching ComfyUI so its tiled retry moves the VAE back to the GPU, was not taken: it
+would be one more patch to carry across ComfyUI upgrades.
+
+**KI-110: a plain message when Q4_K_M runs out too.** The staging, place-furniture, multi-view and touch-up
+jobs now end with "Not enough GPU memory to finish this job, even on the smaller model. Close other programs
+that use the GPU and try again." instead of torch's multi-line text (`OOM_AFTER_FALLBACK_MESSAGE` in
+`virtual_staging/service.py`). Every Flux pass in those four jobs runs the Q5_K_S → Q4_K_M fallback, so an
+OOM that reaches the service has already been retried on Q4_K_M (or was running on it). The log keeps
+ComfyUI's full text, and other errors keep their own. Touch-up wasn't named in the KI-110 row, but it has the
+same fallback, so it gets the same message.
+
+**The Q4_K_M VRAM estimates.** `IMAGE_STUDIO_CN_Q4KM_BASE_VRAM_GB` 6.9 → 9.1 GB and
+`IMAGE_STUDIO_PLACE_Q4KM_BASE_VRAM_GB` 7.4 → 9.6 GB: each is now its Q5_K_S figure minus 1.4 GB. The old
+figures implied a 3.6 GB saving where the card shows ~1.4 GB (the GGUF files differ by 1.35 GB). They feed
+only the VRAM meter, the jobs' `est_*` meta and the Model Manager's pre-check. Against what was measured
+(all with `--highvram`; the Q4_K_M runs had a second process holding VRAM, so the figures are ComfyUI's share):
+
+| Pass | Old estimate | New estimate | Measured |
+|---|---|---|---|
+| Staging geometry, Q4_K_M | 11.9 GB | 14.1 GB | ~13.0 GB (DV-137) |
+| Staging reference, Q4_K_M | 8.5 GB | 10.7 GB | ~11.65 GB (DV-137) |
+| Placement, Fill Q4_K_M | 9.9 GB | 12.1 GB | ~10.7 GB (DV-145) |
+| Identity, Fill Q4_K_M | 9.0 GB | 11.2 GB | ~10.0 GB (DV-145) |
+| Multi-view angle, Q4_K_M | 9.4 GB | 11.6 GB | ~9.6–10.7 GB (DV-151) |
+| Sketch at 1536², Q4_K_M | 9.4 GB | 11.6 GB | ~12.2 GB (DV-094) |
+
+Most are now a little high, like the Q5_K_S estimates; the staging reference pass and the 1536² sketch stay
+~0.6–1 GB low, as their Q5_K_S counterparts can be. Touch-up's Q4_K_M estimate is the Fill base alone, 9.6 GB.
+
+**Tests.** In `tests/test_comfy_driver.py`: `test_classify_execution_error_counts_the_ki112_device_mismatch_as_oom`
+(the DV-145 run B text, verbatim) and `test_classify_execution_error_keeps_other_device_mismatches_generic`. A
+new `tests/test_virtual_staging_oom.py` (six tests): staging, place, multi-view and touch-up each run out on
+Q5_K_S, then on Q4_K_M, and end with the plain message (and the log keeps the torch text); a failure that
+isn't an OOM keeps ComfyUI's text; and the DV-145 run B payload on the placement pass now retries on Fill
+Q4_K_M and completes with both passes on it. The new staging tests have their own file so they can't collide
+with the staging session's changes to `test_virtual_staging.py`. Full suite from the worktree on the container disk (the app's venv, `OFFLINE_AI_COMFY_PORT=18188` so no test
+could reach the staging session's ComfyUI on 8188): **1,841 passed, 1 failed** of 1,842, in 44 min. The
+failure was `test_full_verify_all_checks_pass_in_mock_mode`, at P0-13 ("Release VRAM returns the meter to
+baseline"): it reads the real card through NVML, and the staging session's job moved the card from 11.81 to
+12.34 GB during the check. Re-run alone (with `CUDA_VISIBLE_DEVICES=` too, which NVML ignores) it passed. It
+touches nothing changed here; run it while the GPU is idle.
+
+**Still to do on the card**, once the GPU is free: DV-145 run B again (`--highvram`, 5.5 GiB held), to see
+the KI-112 case retry on Fill Q4_K_M; and a double OOM (DV-137 run B's 3.0 GiB hold), to see the KI-110
+message in the UI.

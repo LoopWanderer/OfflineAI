@@ -717,6 +717,43 @@ def test_classify_execution_error_oom_vs_generic():
     assert not isinstance(generic, cd.ComfyOutOfMemoryError)
 
 
+def _runtime_error(message: str) -> cd.ComfyExecutionError:
+    return cd.ComfyClient._classify_execution_error(
+        {"exception_type": "RuntimeError", "exception_message": message,
+         "node_id": "3", "node_type": "KSampler"}
+    )
+
+
+def test_classify_execution_error_counts_the_ki112_device_mismatch_as_oom():
+    # KI-112: ComfyUI's tiled VAE-encode retry after its own OOM can run with the
+    # VAE weights left on the CPU. The DV-145 run B text, verbatim:
+    err = _runtime_error(
+        "Input type (CUDABFloat16Type) and weight type (CPUBFloat16Type) should be the same"
+    )
+    assert isinstance(err, cd.ComfyOutOfMemoryError)
+    assert "KI-112" in str(err)
+    assert err.exception_type == "RuntimeError" and err.node_type == "KSampler"
+    # The older torch wording of the same condition (a CUDA input, CPU weights).
+    assert isinstance(
+        _runtime_error("Input type (torch.cuda.HalfTensor) and weight type "
+                       "(torch.HalfTensor) should be the same"),
+        cd.ComfyOutOfMemoryError,
+    )
+
+
+def test_classify_execution_error_keeps_other_device_mismatches_generic():
+    # Kept narrow: the reverse direction and GPU-only mismatches are other bugs.
+    for message in (
+        "Input type (CPUBFloat16Type) and weight type (CUDABFloat16Type) should be the same",
+        "Input type (torch.FloatTensor) and weight type (torch.cuda.FloatTensor) "
+        "should be the same",
+        "Input type (CUDABFloat16Type) and weight type (CUDAFloatType) should be the same",
+    ):
+        err = _runtime_error(message)
+        assert isinstance(err, cd.ComfyExecutionError)
+        assert not isinstance(err, cd.ComfyOutOfMemoryError), message
+
+
 def test_track_collects_outputs_and_progress():
     frames = [
         frame("execution_start", prompt_id="abc"),

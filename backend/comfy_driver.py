@@ -73,6 +73,7 @@ import io
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -196,6 +197,21 @@ class ComfyOutOfMemoryError(ComfyExecutionError):
     """A CUDA/HIP out-of-memory during execution. The typed signal the caller
     catches to retry with a lighter workflow variant (see
     `run_workflow_with_fallback` and design doc §4.3 fp8 edge -> Q5_K_S)."""
+
+
+# KI-112: an out-of-memory that ComfyUI catches itself can reach us as a device
+# mismatch instead. ComfyUI 0.47's `VAE.encode` (reached through a ControlNet's
+# hint encode) catches its own OOM, partly unloads the models and retries tiled;
+# that retry can run with the VAE weights still on the CPU and fail with
+# "Input type (CUDABFloat16Type) and weight type (CPUBFloat16Type) should be the
+# same" (seen in the DV-145 run B, 2026-12-10). Counting that one message as an
+# OOM lets the caller free VRAM and retry on the lighter model. Kept narrow: only
+# a CUDA input meeting CPU weights, in the current and the older torch wording.
+# A genuine device bug then costs one pointless retry and fails with the same text.
+_OOM_DEVICE_MISMATCH_RE = re.compile(
+    r"input type \((?:cuda\w*|torch\.cuda\.\w+)\) and "
+    r"weight type \((?:cpu\w*|torch\.\w+)\) should be the same"
+)
 
 
 class ComfyTimeoutError(ComfyError):
@@ -1100,7 +1116,16 @@ class ComfyClient:
             f"ComfyUI node '{node_type or '?'}' (id {node_id}) failed: "
             f"{exc_type}: {exc_msg}"
         )
-        if any(marker in blob for marker in oom_markers):
+        oom = any(marker in blob for marker in oom_markers)
+        # KI-112: an OOM that ComfyUI caught itself can come back as a device
+        # mismatch, so it is counted as one too (see _OOM_DEVICE_MISMATCH_RE).
+        mismatch = not oom and _OOM_DEVICE_MISMATCH_RE.search(blob) is not None
+        if oom or mismatch:
+            if mismatch:
+                readable += (
+                    " -- a GPU input meeting CPU weights: ComfyUI ran out of memory, "
+                    "retried tiled, and left the weights on the CPU (KI-112)"
+                )
             return ComfyOutOfMemoryError(
                 readable
                 + " -- OUT OF MEMORY. Retry with the lighter workflow variant "

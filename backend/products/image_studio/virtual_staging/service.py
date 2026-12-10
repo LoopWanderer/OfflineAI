@@ -98,6 +98,25 @@ def _touch_staging_idle() -> None:
     idle_policy.get_policy().touch(PRODUCT_ID, feature=STAGING_STRUCTURE_FEATURE)
 
 
+# KI-110: what the user reads when a staging, place-furniture, multi-view or
+# touch-up job runs out of GPU memory even on the lighter Q4_K_M model. Every Flux
+# pass in those four jobs already runs the Q5_K_S -> Q4_K_M fallback, so an OOM
+# that escapes one of them has been retried on (or was already on) the smaller model.
+# The full torch text still goes to the log.
+OOM_AFTER_FALLBACK_MESSAGE = (
+    "Not enough GPU memory to finish this job, even on the smaller model. "
+    "Close other programs that use the GPU and try again."
+)
+
+
+def _fallback_job_error(exc: comfy_driver.ComfyError) -> str:
+    """The job error for a ComfyUI failure in a job that has the Q4_K_M fallback:
+    the plain message for an out-of-memory error (KI-110), else ComfyUI's text."""
+    if isinstance(exc, comfy_driver.ComfyOutOfMemoryError):
+        return OOM_AFTER_FALLBACK_MESSAGE
+    return str(exc)
+
+
 # ===========================================================================
 # Result shaping -- the two maps as the shared image-job's images
 # ===========================================================================
@@ -446,7 +465,7 @@ def _run_staging_job(
         )
     except comfy_driver.ComfyError as exc:
         log.warning("staging %s job %s failed: %s", mode, job.id, exc)
-        job.fail(str(exc))
+        job.fail(_fallback_job_error(exc))
         return
 
     results = [_comfy_image_to_result(img, i) for i, img in enumerate(result.images)]
@@ -763,7 +782,7 @@ def _run_place_furniture_job(
         )
     except comfy_driver.ComfyError as exc:
         log.warning("place furniture job %s failed: %s", job.id, exc)
-        job.fail(str(exc))
+        job.fail(_fallback_job_error(exc))
         return
 
     results = [_comfy_image_to_result(img, i) for i, img in enumerate(result.images)]
@@ -971,7 +990,7 @@ def _run_multiview_job(
         )
     except comfy_driver.ComfyError as exc:
         log.warning("multiview job %s failed: %s", job.id, exc)
-        job.fail(str(exc))
+        job.fail(_fallback_job_error(exc))
         return
 
     results = [_comfy_image_to_result(img, i) for i, img in enumerate(result.images)]
@@ -1352,7 +1371,7 @@ def _run_touch_up_job(
         )
     except comfy_driver.ComfyError as exc:
         log.warning("staging touch-up job %s failed: %s", job.id, exc)
-        job.fail(str(exc))
+        job.fail(_fallback_job_error(exc))
         return
 
     results = [_comfy_image_to_result(img, i) for i, img in enumerate(result.images)]

@@ -1899,15 +1899,19 @@ IMAGE_STUDIO_CN_Q4KM_UNET: str = os.environ.get(
 #   * sequential peak = base + max(CN, IP) -> ~13.0GB: the ControlNet pass and
 #     the IP-Adapter pass never co-reside, so peak stays comfortably <16GB.
 #   * sketch (base + one ControlNet, no IP-Adapter) -> ~13.0GB.
-#   * Q4_K_M fallback base + CN -> ~9.4GB (the deep OOM recovery).
+#   * Q4_K_M fallback base + CN -> ~11.6GB (the deep OOM recovery).
 # These are ESTIMATES for the sandbox meter + the verification log; the REAL peak
 # is measured on the GPU in Phase 8 (docs/DEFERRED_VERIFICATION.md). All
 # env-overridable so Phase 8 can reconcile against nvidia-smi without a code edit.
 IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB: float = float(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB", 10.5)
 )
+# The Q4_K_M base is the Q5_K_S figure minus 1.4GB: on the card Q4_K_M saves only
+# ~1.4GB, not the 3.6GB that 10.5 vs 6.9 implied (BRINGUP_LOG 2026-12-10, DV-137),
+# and the two GGUF files differ by 1.35GB. With 6.9GB (the Q4_K_M file size) the
+# staging Q4_K_M passes measured 1-3GB above their estimates.
 IMAGE_STUDIO_CN_Q4KM_BASE_VRAM_GB: float = float(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CN_Q4KM_BASE_VRAM_GB", 6.9)
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CN_Q4KM_BASE_VRAM_GB", 9.1)
 )
 IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB: float = float(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB", 2.5)
@@ -3043,8 +3047,11 @@ IMAGE_STUDIO_PLACE_Q4KM_UNET: str = os.environ.get(
 IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB: float = float(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB", 11.0)
 )
+# Q5_K_S minus 1.4GB, as for the dev base (IMAGE_STUDIO_CN_Q4KM_BASE_VRAM_GB); the
+# Fill GGUFs also differ by 1.35GB. With the old 7.4GB the Fill Q4_K_M passes
+# measured ~0.8-1.0GB above their estimates (BRINGUP_LOG 2026-12-10, DV-145).
 IMAGE_STUDIO_PLACE_Q4KM_BASE_VRAM_GB: float = float(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_Q4KM_BASE_VRAM_GB", 7.4)
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_Q4KM_BASE_VRAM_GB", 9.6)
 )
 
 # Sampler step count (Fill inpainting norms).
