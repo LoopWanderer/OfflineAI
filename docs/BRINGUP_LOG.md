@@ -1216,3 +1216,57 @@ ComfyUI swallows can bypass the fallback), KI-110 (raw OOM text), and the Q4_K_M
 ports 8000 and 8188 free; VRAM back to 2 MiB. Session peaks: 15.93 GB VRAM (on the card, with a hold),
 18.3 GB RAM (making the inputs with fp8 Generate; the staging jobs stayed at or under 11.4 GB, and the ~21 GB
 spike during ComfyUI's `/free` didn't show at 2 s sampling).
+
+## 2026-12-10 — Stage 2: the exterior and LoRA staging recipes for real (DV-135)
+
+DV-135 was partial: `exterior.json` and the three `_lora` recipes had passed `check_workflows.py` but never
+run. Same setup as DV-137/145/151: `scripts/test_staging.py` through the real endpoints,
+`OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real`, ComfyUI 0.47 started by hand from the `/tmp/oa-local`
+venv with `--highvram` (so the peaks compare with the earlier staging runs), nothing held, seed 20261210,
+1024 working edge, `--timeout 2400`, `HF_HUB_OFFLINE=1`. `check_workflows.py`: 44/45, all 15 staging recipes ok
+(the one failure is `tryon_mask.json`, KI-049). The LoRA is the only one in the store,
+`interior_style.safetensors` (SedatAl/Interior-Flux-Lora), passed with `--lora` at the default strength 0.8.
+For an exterior photo I made `house_exterior.png` with the app's real fp8 Generate (1024×768: a two-storey
+house with a patchy brown lawn, peeling paint and a flat grey sky; 264 s, 13.71 GB, 5.9 GB RAM).
+
+| Run | Recipe (nodes submitted) | Result | Time | Real peak VRAM | Peak RAM |
+|---|---|---|---|---|---|
+| A: exterior, house photo | `exterior.json` (19) | ✅ Q5_K_S; Q5_K_S 8,027 + Union 2,042 + MistoLine 2,661 MB loaded completely, 28 steps at 3.72 s, 319 s in ComfyUI | 338 s | 14.49 GB (structure 1.81 GB) | 8.9 GB |
+| B: A with the LoRA | `exterior_lora.json` (20) | ✅ the LoRA applied (only its 216 CLIP keys skipped), 5.03 s/step, 355 s in ComfyUI | 371 s | 14.81 GB | 9.2 GB |
+| C: furnish with the LoRA, empty room, no reference | `furnish_lora.json` (18) | ✅ the same, 352 s in ComfyUI | 368 s | 14.81 GB | 9.0 GB |
+| D: restyle with the LoRA, empty room, no reference | `restyle_lora.json` (20) | ✅ the same, 354 s in ComfyUI | 371 s | 15.04 GB | 9.0 GB |
+
+**DV-135 passes.** The extra node in each `_lora` recipe is `LoraLoaderModelOnly`; ComfyUI found the file
+through its extra `loras` search path (the shared store) and logged `lora key not loaded` only for the
+LoRA's 216 `lora_te1_*` keys, which a model-only loader skips by design. No unknown-node or unknown-widget
+error, no download attempt and no traceback in `comfyui.log`. The network was not physically out: this pod
+refuses `unshare -n` (`Operation not permitted`), so as for DV-152 the offline proof is `HF_HUB_OFFLINE=1`
+and the log. No recipe or config string needed reconciling.
+
+**What the images look like.**
+- Exterior (DV-140 stays pending): the house is locked; overlaying the M-LSD lines, the roofline, chimney,
+  windows, shutters, door and garage sit on them (noted on DV-133). The peeling paint is cleaned off the
+  facade, but the lawn stays brown (mean colour (191, 141, 82) → (191, 145, 81), now with a rippled texture),
+  the sky stays grey and the front shrub turns into a brown lump: the prompt's "lush green lawn" and "bright
+  clear blue sky" barely act at denoise 0.555 with both ControlNets at full strength. KI-109 now covers
+  exterior too.
+- The LoRA (DV-139 stays pending): it loads and applies but barely shows. Against the same job without it
+  (seed 20261210), exterior moved by 1.2/255, furnish by 6.9/255 (against DV-137 run D's pass 1: a shade
+  darker, still no furniture) and restyle by 1.0/255 (against the restyle run's pass 1). An interior LoRA on
+  an exterior was only a plumbing check. The service doesn't add the LoRA's trigger word (`interior`); the
+  interior templates contain it anyway.
+- The LoRA costs time and a little VRAM: sampling ran at 5.03 s/step against 3.72 (+35%), the whole prompt
+  ~11% longer, and the peak rose by 0.3–0.5 GB.
+
+**Found: KI-114.** In every smoke run today the app's driver started a second ComfyUI at its first model
+load (`starting ComfyUI` in the app log) because ComfyUI had been started outside the app: the driver only
+tracks a process it spawned or adopted. The copy loaded the node packs, opened a CUDA context (~0.1 GB, so
+the structure-step peaks are slightly high) and exited with "Port 8188 is already in use"; the jobs ran on the
+existing ComfyUI. Not fixed (owner's call); it doesn't happen when the app starts ComfyUI itself.
+
+**Ledger.** DV-135 pass. DV-139 and DV-140 pending with the notes above; DV-133 gets the exterior overlay.
+Tally: 37 pass, 7 partial, 217 pending, 28 retired. No code changed, so the suite was not re-run (1,830 at
+`fcc1f9f`).
+
+**Machine afterwards:** ComfyUI and the sampler stopped, no app process, ports 8000 and 8188 free, VRAM back
+to 2 MiB. Peaks for this check: 15.04 GB VRAM (run D), 9.2 GB RAM (run B).
