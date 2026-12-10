@@ -43,26 +43,29 @@
     },
     "_meta": { "title": "IP-Adapter Apply" }
   },
-  "60": {
+  "50": {
+    "class_type": "ControlNetLoader",
+    "inputs": { "control_net_name": "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors" },
+    "_meta": { "title": "Load ControlNet" }
+  },
+  "51": {
+    "class_type": "SetUnionControlNetType",
+    "inputs": { "control_net": ["50", 0], "type": "hed/pidi/scribble/ted" },
+    "_meta": { "title": "Union Type" }
+  },
+  "52": {
     "class_type": "LoadImage",
-    "inputs": { "image": "structure_pass.png" },
-    "_meta": { "title": "Base Image" }
+    "inputs": { "image": "content.png" },
+    "_meta": { "title": "Content Image" }
   },
-  "61": {
-    "class_type": "ImageScale",
+  "53": {
+    "class_type": "AIO_Preprocessor",
     "inputs": {
-      "image": ["60", 0],
-      "upscale_method": "lanczos",
-      "width": 1024,
-      "height": 1024,
-      "crop": "disabled"
+      "image": ["52", 0],
+      "preprocessor": "HEDPreprocessor",
+      "resolution": 1024
     },
-    "_meta": { "title": "Resize Input" }
-  },
-  "62": {
-    "class_type": "VAEEncode",
-    "inputs": { "pixels": ["61", 0], "vae": ["12", 0] },
-    "_meta": { "title": "Encode Input" }
+    "_meta": { "title": "Structure Preprocessor" }
   },
   "6": {
     "class_type": "CLIPTextEncode",
@@ -79,6 +82,25 @@
     "inputs": { "conditioning": ["6", 0], "guidance": 3.5 },
     "_meta": { "title": "Flux Guidance" }
   },
+  "54": {
+    "class_type": "ControlNetApplyAdvanced",
+    "inputs": {
+      "positive": ["26", 0],
+      "negative": ["33", 0],
+      "control_net": ["51", 0],
+      "image": ["53", 0],
+      "vae": ["12", 0],
+      "strength": 0.6,
+      "start_percent": 0.0,
+      "end_percent": 1.0
+    },
+    "_meta": { "title": "Apply ControlNet" }
+  },
+  "5": {
+    "class_type": "EmptySD3LatentImage",
+    "inputs": { "width": 1024, "height": 1024, "batch_size": 1 },
+    "_meta": { "title": "Empty Latent" }
+  },
   "3": {
     "class_type": "KSampler",
     "inputs": {
@@ -87,11 +109,11 @@
       "cfg": 1.0,
       "sampler_name": "euler",
       "scheduler": "simple",
-      "denoise": 0.65,
+      "denoise": 1.0,
       "model": ["43", 0],
-      "positive": ["26", 0],
-      "negative": ["33", 0],
-      "latent_image": ["62", 0]
+      "positive": ["54", 0],
+      "negative": ["54", 1],
+      "latent_image": ["5", 0]
     },
     "_meta": { "title": "Sampler" }
   },
@@ -102,7 +124,7 @@
   },
   "9": {
     "class_type": "SaveImage",
-    "inputs": { "filename_prefix": "offline_ai_style_cn_ip", "images": ["8", 0] },
+    "inputs": { "filename_prefix": "offline_ai_style_stacked", "images": ["8", 0] },
     "_meta": { "title": "Save" }
   }
 }

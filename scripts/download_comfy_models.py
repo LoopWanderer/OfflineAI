@@ -125,6 +125,12 @@ MANIFEST: tuple[ComfyModel, ...] = (
     ComfyModel("flux_q5ks", "core", "unet", "flux1-dev-Q5_K_S.gguf",
                "city96/FLUX.1-dev-gguf", "flux1-dev-Q5_K_S.gguf", 8.3,
                "FLUX.1-dev Non-Commercial"),
+    # The Q5_K_S -> Q4_K_M out-of-memory fallback of the control recipes (sketch,
+    # style, child face, staging, multiview: config.IMAGE_STUDIO_CN_Q4KM_UNET).
+    # city96 publishes no Q4_K_M (KI-106); unsloth's has the same GGUF layout.
+    ComfyModel("flux_q4km", "core", "unet", "flux1-dev-Q4_K_M.gguf",
+               "unsloth/FLUX.1-dev-GGUF", "flux1-dev-Q4_K_M.gguf", 6.93,
+               "FLUX.1-dev Non-Commercial", note="OOM fallback for the Q5_K_S control recipes"),
     ComfyModel("t5_q5km", "core", "clip", "t5-v1_1-xxl-encoder-Q5_K_M.gguf",
                "city96/t5-v1_1-xxl-encoder-gguf", "t5-v1_1-xxl-encoder-Q5_K_M.gguf", 3.4,
                "Apache-2.0"),
@@ -143,6 +149,14 @@ MANIFEST: tuple[ComfyModel, ...] = (
     ComfyModel("fill_q5ks", "fill", "unet", "flux1-fill-dev-Q5_K_S.gguf",
                "YarvixPA/FLUX.1-Fill-dev-GGUF", "flux1-fill-dev-Q5_K_S.gguf", 8.29,
                "FLUX.1-dev Non-Commercial"),
+    # Its Q5_K_S -> Q4_K_M out-of-memory fallback (place furniture, the staging
+    # touch-up: config.IMAGE_STUDIO_PLACE_Q4KM_UNET). YarvixPA publishes no Q4_K_M
+    # (KI-106); this one, by the ComfyUI workflow author T8star-Aix, is a real Fill
+    # model (384 input channels) in the same GGUF layout. Its card states no
+    # licence; the FLUX.1-dev Non-Commercial licence covers the weights.
+    ComfyModel("fill_q4km", "fill", "unet", "flux1-fill-dev-Q4_K_M.gguf",
+               "t8star/FLUX.1-Fill-dev-GGUF-Aix", "ggml-model-Q4_K_M.gguf", 6.94,
+               "FLUX.1-dev Non-Commercial", note="OOM fallback for the Fill Q5_K_S recipes"),
     # --- tryon: the CatVTON-Flux LoRA that tryon.json's `Apply CatVTON LoRA`
     # (LoraLoaderModelOnly) puts on the Fill base: Image Studio's Try-on and
     # Atelier's Clothes Designer. Published by the CatVTON-Flux authors

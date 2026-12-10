@@ -848,3 +848,136 @@ new issue recorded. No code changed.
   staging touch-up). Neither is on disk or in any downloader, and neither source repo
   (`city96/FLUX.1-dev-gguf`, `YarvixPA/FLUX.1-Fill-dev-GGUF`) publishes a Q4_K_M; both have Q4_K_S.
   DV-094, DV-137, DV-145 and DV-151 are marked blocked on it. The fix needs the owner's OK (KI-106).
+
+## 2026-12-10 — Stage 2: sketch and style checks, the Q4_K_M fallback, one-pass Style
+
+Task 2.5's hardware checks (DV-090…DV-096), plus KI-106 (the missing Q4_K_M files), KI-105 (Style
+barely showed its reference) and KI-102 (soft logo marks). Measured as before: `nvidia-smi` every
+2 s for VRAM, the cgroup's `total_rss` for RAM, GB = MiB ÷ 1000; one smoke script at a time.
+
+**Recipe check.** `scripts/check_workflows.py` against the running ComfyUI: **44/45**; only
+`tryon_mask.json` fails (KI-049), and `multiview_lora` now passes (KI-099's store mapping).
+
+**KI-106: the Q4_K_M fallback files.** With the owner's OK, Q4_K_M is kept and fetched from repos
+that publish it: `unsloth/FLUX.1-dev-GGUF` (`flux1-dev-Q4_K_M.gguf`, 6.93 GB) and
+`t8star/FLUX.1-Fill-dev-GGUF-Aix` (`ggml-model-Q4_K_M.gguf`, saved as `flux1-fill-dev-Q4_K_M.gguf`,
+6.94 GB). Both are in `download_comfy_models.py` (`flux_q4km`, `fill_q4km`), downloaded to the
+container-disk store (~2 min) and checked: sha256 recorded in `MODEL_SOURCES.md`; the GGUF headers
+read as FLUX with 780 tensors at Q4_K_M, and the Fill file's input layer has Fill's 384 channels.
+New tests check that every GGUF base a control job can load is in the manifest. The §5 restart
+command fetches them. About 61 GB now lives on the container disk; ~10 GB of it is free.
+
+**Sketch → Image** (`test_sketch_style.py`, 1024², a made rough room sketch: wobbly doubled pencil
+lines for a window with curtains, a picture, a door, a sofa, a floor lamp, a plant, a coffee table on a
+rug):
+
+| Run | Result | Time | Real peak VRAM | Peak RAM |
+|---|---|---|---|---|
+| `sketch-mistoline` (M-LSD, "a warm, sunlit modern living room, photorealistic") | 🟡 follows the floor perspective, the floor/back-wall line and the sofa; a sepia illustration, not photoreal, with stippled edges; the upper back wall is off, the window became a glow, the lamp a fireplace, the coffee table dropped (rug kept). MistoLine loads through core `ControlNetLoader` (KI-070) | 438 s cold (333 s in ComfyUI, 4.0 s/step) | 11.80 GB (est 13.0) | 8.1 GB |
+| `sketch-union` (lineart, "a bright modern kitchen, photorealistic") at 0.85 / end 1.0 | ❌ every pencil line redrawn as thin wires on grey; no kitchen | 423 s cold | 11.39 GB | 7.5 GB |
+| Union at 0.7 / end 0.8 (the model card's canny figures) | ❌ still a line drawing, tinted walls | 318 s | 12.99 GB (both retries) | 13.7 GB |
+| Union at **0.5 / end 0.6** | ✅ a photographic kitchen inside the room box and perspective; furniture outlines ignored | 118 s warm | | |
+| Union at 0.5 / 0.6 through the app after the change (ComfyUI received 0.5 / 0.6) | ✅ the same: a coherent photographic modern kitchen in the sketch's room, an island where the sofa was | 422 s cold (320 s in ComfyUI) | 11.39 GB | 7.6 GB |
+
+- **Decision (owner):** Union sketch jobs run at strength 0.5 and end_percent 0.6, injected per job
+  (new `IMAGE_STUDIO_SKETCH_UNION_STRENGTH` / `_END_PERCENT`; `sketch_union.json`'s literals match).
+  MistoLine keeps 0.85 / 1.0. Recorded as **KI-107** for a later sweep.
+
+**Style, no reference** (`style-cn`, the Skykomish River bridge photo, soft-edge/HED, "an impressionist
+oil painting, thick brush strokes", seed 20261209): ✅ the vanishing point, deck lines, railings and
+cables hold; the mountain and trees dissolve into a painted sky. 344 s (288 s in ComfyUI, 4.15
+s/step), **11.39 GB** VRAM, 8.3 GB RAM (DV-092).
+
+**KI-105: Style with a reference.** Same photo, the impasto night reference, prompt "a painting",
+depth, seed 20261209, v2 at 0.85. The old pass 2 (IP-Adapter img2img, no ControlNet) against a test
+variant that keeps the depth ControlNet in pass 2, models kept loaded between passes:
+
+| Pass-2 denoise | Old (2026-12-09) | ControlNet kept in pass 2 |
+|---|---|---|
+| 0.65 | no reference look | layout holds; reference barely visible |
+| 0.8 | stars come in; the deck breaks into planks | layout holds; reference barely visible |
+| 0.9 | the bridge is gone | layout holds; stars and blue come in; a fake signature in a corner |
+| 1.0 | — | ✅ layout holds and the reference shows fully: navy starry sky, a glowing orb, a blue deck; clean at 1:1, smooth paint rather than impasto |
+
+The kept-ControlNet variant took ~257 s warm (pass 1 122 s, pass 2 135 s) against ~8.7 min for the old
+split, whose `/free` reloads every model (KI-104). Peaks: pass 1 11.42–11.49 GB, pass 2 12.32–13.82 GB
+(estimate 14.6); RAM ≤ 13.8 GB during the jobs, and the end-of-run ComfyUI `/free` spiked RAM to 21.1
+GB for ~10 s (it moves weights to CPU before dropping them).
+
+- **Decision (owner):** one stacked pass. With a reference, Style now runs `style_stacked.json`: the
+  ControlNet and the IP-Adapter together from an empty latent at denoise 1.0, which is the 1.0 column.
+  `style_cn_ip.json` and `IMAGE_STUDIO_STYLE_IP_DENOISE` are removed; meta has `stacked` and
+  `sequential_passes` is always false. KI-104 no longer applies to Style.
+- **Confirmed through the app** (`style-stacked`, same inputs): one ComfyUI prompt, no `/free`, 446 s
+  cold, **12.30 GB** VRAM, 13.1 GB RAM, and the image is pixel-identical to the approved 1.0 result
+  (DV-093).
+
+**DV-094: the Q5_K_S → Q4_K_M fallback on a real OOM** (MistoLine sketch at 1536², ComfyUI with
+`--highvram`, which turns off dynamic VRAM):
+
+| Extra VRAM held by a second process | Result | Real peak (whole card) | ComfyUI's share |
+|---|---|---|---|
+| none | Q5_K_S fits: loaded completely (8,027 MB + the 2,661 MB ControlNet), 7.9 s/step, 437 s | 15.89 GB | 15.89 GB |
+| 1.0 GiB | Q5_K_S fits, same speed | 15.92 GB | ~14.8 GB |
+| 2.5 GiB | Q5_K_S fits; the VAE decode ran short and ComfyUI retried it tiled on its own | 15.92 GB | ~13.3 GB |
+| **3.5 GiB** | ✅ **KSampler OOM on Q5_K_S** after 262 s → the service logs "retrying on Q4_K_M (flux1-dev-Q4_K_M.gguf)", ComfyUI `/free` 42 ms later, the same recipe with `unet_name` swapped → Q4_K_M loads completely (6,647 MB), 7.56 s/step, done in 673 s total; meta `base=Q4_K_M`, `downgraded=true` | 15.92 GB | ~12.2 GB |
+
+So `--highvram` alone doesn't force an OOM for a sketch at 1536²: most of the 15.9 GB is PyTorch's
+cache, and the real working set is ~13.2 GB on Q5_K_S. RAM stayed at 5.9–6.5 GB. At 1536² MistoLine, on either quant, kept the sketch's
+pencil lines as glowing outlines on brown; only one of the four (random seeds) also shaded the room
+and furniture under them (DV-090).
+
+**DV-096: switching products unloads the control base.** A MistoLine sketch (Q5_K_S, `image_control`),
+then Atelier opened and Brand Designer drew 2 marks on fp8 (`image_primary`) without Image Studio's
+page-leave wipe, then Release VRAM. The Model Manager logged "one-product-at-a-time:
+'atelier_brand_designer' is switching in -- unloading 'image_studio' (image_control) first" and ComfyUI
+`/free` 23 ms later. VRAM: 11.80 GB during the sketch (13.18 GB at its VAE decode) → **0.15 GB**
+(ComfyUI's own context) within ~9 s of the switch → the fp8 load only after that (12.49 GB, 13.96 GB
+peak) → 0.15 GB within 4 s of Release VRAM. The two bases never shared VRAM. RAM peaked at 18.3 GB
+for a few seconds during the switch's `/free`, then 5.5 GB.
+
+**KI-102: soft logo marks** (Brand Designer's real `/logos` API, fp8, 1024², 24 steps, symbol style;
+sharpness as the equivalent edge width, step ÷ steepest slope: ~1–2 px is crisp):
+
+| Brief, seed | Background wording | Edge width per mark | Kit cut-out (`/kit`, `logo_mark.png` on dark and light) |
+|---|---|---|---|
+| Sunleaf (a leaf and a sun; olive, gold, cream), 20261210 | today's "plain pure white" | 2.0 / 5.1 px | cream petal eaten on mark 1; mark 2 has a ring of tiny made-up lettering |
+| same | white + "crisp sharp vector edges, 8k" | 2.1 / 3.2 px | cream petal eaten on mark 1 |
+| same | "solid flat light grey" | 1.8 / 1.8 px | clean |
+| same | "solid flat warm beige" | 1.6 / 2.1 px | the cream flame eaten on mark 2 |
+| same | "solid flat dark navy" | 1.8 / 1.8 px | dark greens partly eaten; a drop shadow |
+| Sunleaf, seed 7, 4 marks | white / grey | 1.8–2.6 / 1.8–2.0 px | white clean (one pale accent eaten); grey clean, but one mark's faint background gradient stretched the trim box to the whole frame |
+| **the 12-09 brief** ("A circular leaf loop…", sage green, yellow, orange), seed 7 | white | **8.2 / 13.1 px** (pixel-identical to the 12-09 pair) | 95 % kept, mottled pale fills, a light halo |
+| same | grey | **2.4 / 2.3 px**, crisp at 1:1 | 99–100 % kept, clean |
+
+- The blur follows the brief: a pastel brief on white comes out soft; on light grey the same brief
+  and seed are crisp. Sharpening afterwards is weaker: Real-ESRGAN ×2 through `/upscale` and back to
+  1024 gave 4.1 / 5.7 px on the soft pair with no artefacts (~4 s per mark, 4.55 GB VRAM), an unsharp
+  mask added halos, and flattening the colours added rings and merged fills. No anti-blur LoRA was tried.
+- **Decision (owner):** marks are drawn on a "solid flat light grey background"
+  (`BRAND_LOGO_PROMPT_TEMPLATE`), and the kit trims at alpha > 0.25 plus 2 px
+  (`BRAND_MARK_TRIM_ALPHA`, `_MARGIN_PX`); with that, the stretched mark's cut-out went from 782 × 1104
+  to 402 × 366 px and the other boxes moved by the margin only. KI-097 (pale fills) stays open.
+- Timing for DV-285: 4 marks in 442 s from a cold start, 287 s warm; peak 14.98 GB VRAM (15.75 GB in
+  the 2-mark runs); RAM up to 18.1 GB.
+
+**Code** (with the owner's OK on each change): `style_stacked.json` replaces `style_cn_ip.json`;
+`service._run_style_job` runs one pass (with or without the IP-Adapter); `IMAGE_STUDIO_STYLE_IP_DENOISE`
+is gone. Union sketch strength and end_percent are injected per job. Brand Designer's prompt and kit
+trim as above. `test_sketch_style.py`, `demo_sketch_style.py`, `verify_phase2.py`, the Image Studio
+page text and both Image Studio READMEs follow the one-pass Style.
+
+**Tests:** the one-pass style job and its recipe (only `style_stacked` runs; the stacked graph equals
+`style_cn` plus the IP-Adapter, from an empty latent), the Q4_K_M fallback on the stacked pass, the
+Union sketch settings, the manifest covering every GGUF base the control jobs load, the grey logo
+prompt, and the kit trim against a faint background gradient and a soft edge (both new kit tests fail
+on the old trim). Full suite from a local-disk copy: **1,817 passed, 0 failed**.
+
+**Ledger:** DV-091, DV-092, DV-093 (re-run on the one-pass path), DV-094, DV-095 and DV-096 pass;
+DV-090 partial (MistoLine renders read as illustrations; Union ignores the furniture, KI-107); DV-285
+gains the timing for 4 marks and the background finding. DV-137, DV-145 and DV-151 are unblocked, not
+run. Tally: 28 pass, 7 partial, 226 pending, 28 retired. **Known issues:** KI-070 resolved, KI-102
+mitigated for Brand Designer, KI-104 fixed for Style, KI-105 fixed, KI-106 fixed, KI-107 new (Union
+sketch), KI-097 eased.
+
+**Machine afterwards:** no ComfyUI, app, VRAM hog or sampler left running; VRAM back to 2 MiB.

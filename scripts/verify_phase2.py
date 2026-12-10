@@ -455,7 +455,7 @@ def _mode_specs() -> List[ModeSpec]:
             log_substring="Q5_K_S +",
         ),
         ModeSpec(
-            id="style", label="Style transfer (Q5_K_S + ControlNet, sequential IP-Adapter pass)",
+            id="style", label="Style transfer (Q5_K_S + ControlNet + IP-Adapter in one pass)",
             design_ref="§4.2b Style transfer (ControlNet)",
             endpoint="/api/image_studio/style",
             payload=lambda: {

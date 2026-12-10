@@ -13,7 +13,7 @@
  *   POST /api/image_studio/enhance                -> a JOB (CPU fix + optional detail/restore + upscale)
  *   POST /api/image_studio/staging/lookaround     -> a JOB (one room's 360 view for the look-around tour)
  *   POST /api/image_studio/sketch                 -> a JOB (Q5_K_S + ControlNet)
- *   POST /api/image_studio/style                  -> a JOB (Q5_K_S + ControlNet [+IP-Adapter, sequential])
+ *   POST /api/image_studio/style                  -> a JOB (Q5_K_S + ControlNet [+IP-Adapter, same pass])
  *   POST /api/image_studio/tryon                  -> a JOB
  *   POST /api/image_studio/subject/train          -> a JOB (no images; epoch/loss meta)
  *   POST /api/image_studio/subject/lora/upload    -> {id, label, trigger_word, ...} (multipart, synchronous)
@@ -905,7 +905,7 @@
   // -------------------------------------------------------------------------
   // Style Transfer -- Flux GGUF Q5_K_S + Union ControlNet (soft-edge/depth from
   // the content image) + a style prompt; an optional style-reference image adds
-  // IP-Adapter, run as sequential passes at 1024px (Task 2.5, §4.3).
+  // IP-Adapter in the same pass (style_stacked.json, KI-105; Task 2.5).
   // -------------------------------------------------------------------------
 
   function wireStyle() {

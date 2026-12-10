@@ -163,6 +163,15 @@ def test_logo_prompt_names_colours_and_forbids_text():
     assert "premium and calm" in prompt
 
 
+def test_logo_prompt_asks_for_a_light_grey_background_not_white():
+    # KI-102 (2026-12-10): on a plain white background FLUX softens some marks
+    # (8-13 px edges on a pastel brief); the same brief and seed on light grey
+    # came out crisp (~2.4 px) with a clean kit cut-out.
+    prompt = logos.build_logo_prompt("a leaf and a sun", style="symbol", moods=["calm"], palette=PALETTE)
+    assert "solid flat light grey background" in prompt
+    assert "white background" not in prompt
+
+
 def test_monogram_prompt_uses_the_initial_and_allows_a_letter():
     prompt = logos.build_logo_prompt("coffee", style="monogram", moods=[], palette=[], name="brewly")
     assert "letter B" in prompt
@@ -202,6 +211,42 @@ def test_extract_mark_on_a_coloured_background():
     with Image.open(io.BytesIO(_logo_png(bg=(240, 230, 200)))) as img:
         mark = kit.extract_mark(img)
     assert np.asarray(mark)[..., 3][0, 0] == 0
+
+
+def test_extract_mark_ignores_a_faint_background_gradient():
+    # KI-102: FLUX sometimes paints a tinted background with a faint gradient
+    # (~20 levels at one edge on a real grey mark). Trimming at any visible alpha
+    # stretched the box to the whole frame and left the mark tiny in the kit;
+    # the trim now keeps only clearly opaque pixels (+ a small margin).
+    size, bg = 512, np.array([235, 231, 216], dtype=np.float32)
+    arr = np.tile(bg, (size, size, 1))
+    ramp = np.clip(1.0 - np.arange(size) / 60.0, 0.0, 1.0) * 21.0   # left edge, fading over 60 px
+    arr -= ramp[None, :, None]
+    img = Image.fromarray(arr.clip(0, 255).astype(np.uint8), "RGB")
+    ImageDraw.Draw(img).ellipse((206, 206, 306, 306), fill=(90, 120, 70))   # a 100 px disc
+    mark = kit.extract_mark(img)
+    pad = max(2, int(0.04 * 105))
+    assert mark.width <= 100 + 2 * config.BRAND_MARK_TRIM_MARGIN_PX + 2 * pad + 2
+    assert mark.height <= 100 + 2 * config.BRAND_MARK_TRIM_MARGIN_PX + 2 * pad + 2
+    alpha = np.asarray(mark)[..., 3]
+    assert alpha.max() == 255 and alpha[0, 0] == 0
+
+
+def test_extract_mark_keeps_a_soft_edge_inside_the_trim_margin():
+    # The trim threshold is above the faintest edge pixels, so the margin must
+    # keep an anti-aliased edge whole: nothing at the trimmed edge is cut off.
+    img = Image.new("RGB", (256, 256), (255, 255, 255))
+    ImageDraw.Draw(img).ellipse((78, 78, 178, 178), fill=(40, 60, 120))
+    from PIL import ImageFilter
+    img = img.filter(ImageFilter.GaussianBlur(1.5))
+    mark = kit.extract_mark(img)
+    alpha = np.asarray(mark)[..., 3]
+    pad = max(2, int(0.04 * max(mark.size)))
+    # the padding ring and the margin's outer pixel are fully transparent...
+    assert alpha[:pad + 1].max() <= 8 and alpha[-pad - 1:].max() <= 8
+    assert alpha[:, :pad + 1].max() <= 8 and alpha[:, -pad - 1:].max() <= 8
+    # ...and the soft edge itself (partly transparent pixels) survived the trim
+    assert ((alpha > 8) & (alpha < 247)).sum() > 100
 
 
 def test_extract_mark_rejects_an_empty_image():

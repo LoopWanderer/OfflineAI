@@ -22,6 +22,13 @@ idle-policy / session product scope (`config.BRAND_PRODUCT_ID`).
 The owner can skip step 1 and type their own name, palette and idea, and can
 upload their own mark instead of drawing one in step 2.
 
+Marks are drawn on a plain **light grey** background, not white: on white,
+FLUX softens some marks (8–13 px edges on a pastel brief) and their pale fills
+melt into the background, so the cut-out turns blotchy (KI-102, KI-097). The kit
+keys out whatever plain colour the border has, and trims to the clearly opaque
+pixels (`BRAND_MARK_TRIM_ALPHA`, plus a 2 px margin) so a faint gradient in the
+background can't shrink the mark.
+
 Kit files: `logo_mark.png` (transparent, background keyed out),
 `logo_horizontal.png` (+ `_light`/`_dark`), `logo_stacked.png`, `app_icon.png`,
 `social_avatar.png`, `palette.png`, `business_card.png`, `brand_sheet.png`,

@@ -1500,7 +1500,8 @@ COMFY_AUX_MODEL_FILES: tuple[str, ...] = tuple(
                 # still occurs"). The primary control base flux1-dev-Q5_K_S.gguf
                 # is already in MODEL_TABLE["image_control"]; the fallback swaps
                 # ONLY the UnetLoaderGGUF `unet_name` to this lighter quant, so it
-                # must be in the manifest too (sketch/style, Task 2.5).
+                # must be in the manifest too (sketch/style, Task 2.5). From
+                # unsloth/FLUX.1-dev-GGUF: city96 publishes no Q4_K_M (KI-106).
                 "flux1-dev-Q4_K_M.gguf",
                 # FLUX.1-Fill-dev fp8 base -- inpaint/outpaint/background-replace
                 # (Task 2.4) and try-on (Task 2.6).
@@ -1508,11 +1509,13 @@ COMFY_AUX_MODEL_FILES: tuple[str, ...] = tuple(
                 # FLUX.1-Fill-dev GGUF Q5_K_S + Q4_K_M fallback -- the stacked
                 # Place-My-Furniture case (Task 3.3, §4.2b): Fill inpaint + depth
                 # ControlNet + IP-Adapter busts 16GB in fp8, so the design's format
-                # rule drops the Fill base to GGUF Q5_K_S (repo QuantStack/
-                # FLUX.1-Fill-dev-GGUF, §4.3). The Q4_K_M is the OOM fallback (a
+                # rule drops the Fill base to GGUF Q5_K_S (§4.3; the repo the design
+                # named, QuantStack/FLUX.1-Fill-dev-GGUF, does not exist). The
+                # Q4_K_M is the OOM fallback (a
                 # `unet_name` swap on the same recipe, mirroring the dev-base
-                # sketch/style/staging fallback). Blind-authored filenames --
-                # reconciled in Phase 8 (docs/DEFERRED_VERIFICATION.md).
+                # sketch/style/staging fallback). Q5_K_S from YarvixPA/FLUX.1-Fill-
+                # dev-GGUF; it has no Q4_K_M, so that one comes from t8star/FLUX.1-
+                # Fill-dev-GGUF-Aix, renamed (KI-106, scripts/download_comfy_models.py).
                 "flux1-fill-dev-Q5_K_S.gguf",
                 "flux1-fill-dev-Q4_K_M.gguf",
                 # ControlNet toolkit (Union Pro 2.0 FP8 + MistoLine).
@@ -1960,10 +1963,24 @@ IMAGE_STUDIO_SKETCH_GUIDANCE: float = float(
 IMAGE_STUDIO_SKETCH_CONTROL_STRENGTH: float = float(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SKETCH_CONTROL_STRENGTH", 0.85)
 )
+# MistoLine uses the strength above for the whole schedule. Union Pro 2.0 copies a
+# line sketch too literally at that strength: on a real room sketch (2026-12-10)
+# 0.85 to the end of sampling, and its model card's 0.7 to 80 %, both redrew the
+# sketch's lines as thin wires on a blank wall instead of rendering a room; 0.5
+# released at 60 % of the steps gave a real room in the sketch's perspective (the
+# furniture outlines held loosely). Owner's decision 2026-12-10; KI-107. The
+# service injects both into the Union recipe's `Apply ControlNet` per job.
+IMAGE_STUDIO_SKETCH_UNION_STRENGTH: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SKETCH_UNION_STRENGTH", 0.5)
+)
+IMAGE_STUDIO_SKETCH_UNION_END_PERCENT: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SKETCH_UNION_END_PERCENT", 0.6)
+)
 
 # --- Style transfer via ControlNet (§4.2b "Style transfer (ControlNet)":
 # Union ControlNet, soft-edge/depth from the content image + the style prompt;
-# optional style-reference image via IP-Adapter, run as SEQUENTIAL passes) ----
+# an optional style-reference image adds IP-Adapter in the SAME pass,
+# style_stacked.json; until 2026-12-10 that ran as two sequential passes, KI-105) --
 # The structure control extracted from the CONTENT image, as (Union `type`,
 # `AIO_Preprocessor` preprocessor). Soft-edge preserves soft structure (best for
 # a free restyle); depth preserves 3D layout. Union Pro 2.0 has no 'soft_edge'
@@ -1991,24 +2008,20 @@ IMAGE_STUDIO_STYLE_CONTROL_STRENGTH: float = float(
 IMAGE_STUDIO_STYLE_IP_WEIGHT: float = float(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STYLE_IP_WEIGHT", 0.85)
 )
-# The XLabs IP-Adapter checkpoint the style-reference pass (style_cn_ip.json)
+# The XLabs IP-Adapter checkpoint the style-reference job (style_stacked.json)
 # loads, injected into its `Load IP-Adapter` node per job (KI-089). v2 =
 # flux-ip-adapter-v2.safetensors, the default since 2026-12-10: on the same photo,
 # style reference and seed it gave cleaner output than v1 at every strength
-# (1.0-0.55), and with either adapter the strength barely changes the result at
-# the 0.65 denoise below (KI-105). v1 = flux-ip-adapter.safetensors (the same
-# nodes). Must be in COMFY_AUX_MODEL_FILES.
+# (1.0-0.55). v1 = flux-ip-adapter.safetensors (the same nodes). Must be in
+# COMFY_AUX_MODEL_FILES.
 IMAGE_STUDIO_STYLE_IP_ADAPTER: str = os.environ.get(
     "OFFLINE_AI_IMAGE_STUDIO_STYLE_IP_ADAPTER", "flux-ip-adapter-v2.safetensors"
 )
-# The style pass's img2img denoise. It trades the photo's structure against the
-# style reference (real runs 2026-12-09, v2 at 0.85): 0.65 keeps the structure
-# and shows little of the reference, 0.8 brings in the reference's palette and
-# motifs but breaks the structure up, 0.9 repaints the reference and drops the
-# photo. Pass 2 has no ControlNet to hold the structure (KI-105).
-IMAGE_STUDIO_STYLE_IP_DENOISE: float = float(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STYLE_IP_DENOISE", 0.65)
-)
+# (IMAGE_STUDIO_STYLE_IP_DENOISE, the old second pass's img2img denoise, is gone:
+# with the ControlNet and IP-Adapter in one pass from an empty latent there is no
+# img2img step. Real runs 2026-12-10: the two-pass job showed the reference only
+# when the denoise was high enough to lose the photo; one stacked pass holds the
+# photo's structure and carries the reference's look, peak 13.8 GB. KI-105.)
 
 # --- Resolution + the stacked-vs-sequential decision -----------------------
 # Control tasks are heavier than plain generate, so the edge clamp caps lower
@@ -2026,10 +2039,9 @@ IMAGE_STUDIO_CN_MAX_EDGE: int = int(
 )
 # The resolution at/above which a ControlNet + IP-Adapter STACK is split into
 # sequential passes (§4.3, "For 1024px staging stability, run ControlNet and
-# IP-Adapter as sequential passes"). Style transfer only stacks the two when a
-# style-reference image is supplied; at/above this edge that stack runs as two
-# passes so peak VRAM never co-resides both control models. Default 1024 = the
-# default working resolution, so the default stacked path IS sequential.
+# IP-Adapter as sequential passes"); the staging notes below refer to it. Style
+# transfer no longer uses it: since 2026-12-10 Style runs ControlNet + IP-Adapter
+# as ONE pass at every size (measured 13.8 GB at 1024², KI-105).
 IMAGE_STUDIO_CN_STACK_EDGE_PX: int = int(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_CN_STACK_EDGE_PX", 1024)
 )
@@ -4941,9 +4953,15 @@ BRAND_MOODS: tuple = (
     "modern", "playful", "premium", "natural", "bold", "friendly", "calm",
     "technical", "handmade", "vintage",
 )
+# The mark is drawn on a light grey ground, not white (KI-102, the owner's choice
+# 2026-12-10): on a plain white background some briefs come out soft, as if
+# upscaled (a pastel "circular leaf loop" scored 8-13 px edges), and their pale
+# fills melt into the white so the kit's cut-out turns blotchy (KI-097). The same
+# brief and seed on light grey gave ~2.4 px edges and a clean cut-out. The kit
+# keys out whatever plain colour the border has, so grey costs nothing there.
 BRAND_LOGO_PROMPT_TEMPLATE: str = (
     "{style}, representing {subject}, {moods} feel, using {colours}, flat vector "
-    "graphic, centered, plain pure white background, high contrast, clean edges, "
+    "graphic, centered, solid flat light grey background, high contrast, clean edges, "
     "professional brand identity design{no_text}"
 )
 BRAND_LOGO_NO_TEXT: str = ", no text, no letters, no words"
@@ -4955,6 +4973,12 @@ BRAND_LOGO_SIZE: int = int(os.environ.get("OFFLINE_AI_BRAND_LOGO_SIZE", 1024))
 BRAND_LOGO_STEPS: int = int(os.environ.get("OFFLINE_AI_BRAND_LOGO_STEPS", 24))
 BRAND_LOGO_GUIDANCE: float = float(os.environ.get("OFFLINE_AI_BRAND_LOGO_GUIDANCE", 3.5))
 BRAND_LOGO_MAX_CANDIDATES: int = 4   # the T2I recipe's batch cap
+# The kit's cut-out trims to pixels at least this opaque (+ a small margin), so a
+# faint gradient FLUX sometimes paints into a tinted background (up to ~20 levels
+# at one edge, 2026-12-10) can't stretch the trim box to the whole frame and
+# leave the mark tiny in the kit. The alpha itself is unchanged.
+BRAND_MARK_TRIM_ALPHA: float = 0.25
+BRAND_MARK_TRIM_MARGIN_PX: int = 2
 BRAND_LOGO_DEFAULT_CANDIDATES: int = 4
 BRAND_CONCEPT_MAX_RETRIES: int = int(os.environ.get("OFFLINE_AI_BRAND_CONCEPT_MAX_RETRIES", 2))
 BRAND_PALETTE_ROLES: tuple = ("primary", "secondary", "accent", "dark", "light")
@@ -5900,12 +5924,13 @@ def _print_summary() -> None:
           f"'{IMAGE_STUDIO_CONTROL_KEY}' (Flux GGUF Q5_K_S, Q4_K_M OOM fallback); "
           f"sketch control {list(IMAGE_STUDIO_SKETCH_CONTROL)} + preprocessors "
           f"{list(IMAGE_STUDIO_SKETCH_PREPROCESSORS)}; style structure "
-          f"{list(IMAGE_STUDIO_STYLE_STRUCTURE)} + IP-Adapter; sequential passes "
-          f">= {IMAGE_STUDIO_CN_STACK_EDGE_PX}px; VRAM est stacked ~"
-          f"{IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB + IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB + IMAGE_STUDIO_CN_IPADAPTER_VRAM_GB:.1f}GB "
-          f"vs sequential peak ~"
+          f"{list(IMAGE_STUDIO_STYLE_STRUCTURE)} + IP-Adapter in the same pass; VRAM est "
+          f"ControlNet + IP-Adapter ~"
+          f"{IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB + IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB + IMAGE_STUDIO_CN_IPADAPTER_VRAM_GB:.1f}GB, "
+          f"ControlNet only ~"
           f"{IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB + IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB:.1f}GB "
-          f"(< {IMAGE_STUDIO_CN_VRAM_LIMIT_GB:.0f}GB)")
+          f"(< {IMAGE_STUDIO_CN_VRAM_LIMIT_GB:.0f}GB); Union sketch strength "
+          f"{IMAGE_STUDIO_SKETCH_UNION_STRENGTH:g} to {IMAGE_STUDIO_SKETCH_UNION_END_PERCENT:.0%}")
     print(f"[backend.config] Image Studio trainer= FluxGym '{FLUXGYM_DIR.name}' "
           f"(mode: {component_mode('fluxgym')}), key '{IMAGE_STUDIO_TRAIN_KEY}' "
           f"(exclusive, product '{IMAGE_STUDIO_TRAIN_PRODUCT_ID}'); presets "

@@ -1,7 +1,8 @@
 """logos.py -- text-free logo marks from Flux (the shared T2I recipe).
 
 Flux cannot spell reliably, so the mark is drawn WITHOUT text (a monogram
-may carry one letter) on a plain white background, and the brand name is set
+may carry one letter) on a plain light grey background (not white: KI-102,
+FLUX softens some marks on white), and the brand name is set
 later in a real font by `kit.py`. Up to four candidates come from one batched
 run of Image Studio's `generate_t2i.json` recipe, on the fp8 Flux base
 (`BRAND_IMAGE_KEY`), loaded alone under the Brand Designer's product scope.

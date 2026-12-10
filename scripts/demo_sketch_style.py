@@ -15,12 +15,12 @@ the "One Model & Format Rule" prescribes (`01_PROJECT_DESIGN.md` §4.2b / §4.3)
    this task is on GGUF).
 2. **style transfer, single pass** -- a content image + a style prompt on Q5_K_S
    + Union ControlNet (soft-edge structure), no reference image.
-3. **style transfer, SEQUENTIAL passes** -- add a style-reference image and the
-   ControlNet + IP-Adapter would stack; at 1024px they instead run as two passes
-   (structure, then style, with ComfyUI's VRAM freed between them) so peak VRAM =
-   base + max(one control model) instead of base + both. The demo prints the
-   would-be stacked estimate (~13-15GB, the design's prediction) next to the
-   actual sequential peak (~13GB) -- both < 16GB.
+3. **style transfer with a reference** -- add a style-reference image and the
+   ControlNet + IP-Adapter run stacked in ONE pass at 1024px: the ControlNet
+   holds the content's structure while the IP-Adapter carries the reference's
+   look. Peak VRAM = base + both control models (~14.6GB estimated, 13.8GB
+   measured, 2026-12-10), under 16GB. This replaced the design's sequential
+   passes, which could not show the reference without losing the photo (KI-105).
 4. **Q4_K_M OOM fallback** -- raising the resolution past the Q5_K_S OOM edge
    forces the mock to OOM on Q5_K_S; the SAME recipe recovers on the lighter
    Q4_K_M quant (a `unet_name` swap, not a second recipe).
@@ -28,7 +28,7 @@ the "One Model & Format Rule" prescribes (`01_PROJECT_DESIGN.md` §4.2b / §4.3)
 Everything runs against the real FastAPI app via `TestClient`. In mock mode the
 images are Pillow placeholders and the VRAM figures are ESTIMATES from config
 component footprints; the routing, Model-Manager lazy-load + service-policy
-unload, the sequential-pass orchestration, and the OOM->Q4_K_M fallback are all
+unload, the stacked-pass routing, and the OOM->Q4_K_M fallback are all
 REAL code paths. The real renders + measured VRAM land on the GPU box (Phase 8;
 `docs/DEFERRED_VERIFICATION.md` DV-090..DV-096).
 """
@@ -105,15 +105,8 @@ def run(client, label: str, path: str, payload: dict) -> dict:
         size = decoded.size
     print(f"   -> complete: {len(final['images'])} image {decoded.format} {size}; "
           f"base={meta.get('base')}")
-    if meta.get("sequential_passes"):
-        print(f"      SEQUENTIAL passes (stacked_at_1024={meta.get('stacked_at_1024')}, "
-              f"freed_between_passes={meta.get('freed_between_passes')}):")
-        for p in meta.get("passes", []):
-            print(f"        - {p['name']:10s} on {p['base']}: est {p['est_vram_gb']:.2f}GB")
-        print(f"      would-be STACKED (one pass): {meta.get('est_stacked_vram_gb')}GB  "
-              f"->  SEQUENTIAL peak: {meta.get('est_peak_vram_gb')}GB")
-    else:
-        print(f"      single pass; est peak VRAM {meta.get('est_peak_vram_gb')}GB")
+    what = "ControlNet + IP-Adapter in one pass" if meta.get("stacked") else "single pass"
+    print(f"      {what}; est peak VRAM {meta.get('est_peak_vram_gb')}GB")
     print(f"      {vram_line(client)}")
     return final
 
@@ -129,14 +122,14 @@ def main() -> int:
     print(f"EXECUTION_MODE={config.EXECUTION_MODE}, "
           f"component_mode('comfy')={config.component_mode('comfy')}")
     print("The format rule (§4.3): fp8 + a ControlNet busts 16GB, so sketch/style")
-    print("run on GGUF Q5_K_S; a ControlNet + IP-Adapter stack at 1024px runs as")
-    print("SEQUENTIAL passes; Q4_K_M is the OOM fallback.")
+    print("run on GGUF Q5_K_S; a ControlNet + IP-Adapter stack at 1024px runs in")
+    print("ONE pass (KI-105); Q4_K_M is the OOM fallback.")
     b = config.IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB
     cn = config.IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB
     ip = config.IMAGE_STUDIO_CN_IPADAPTER_VRAM_GB
     print(f"VRAM estimate model: Q5_K_S base {b}GB + ControlNet {cn}GB + IP-Adapter "
-          f"{ip}GB\n  stacked-in-one-pass = {b + cn + ip:.1f}GB (design ~13-15GB); "
-          f"sequential peak = {b + max(cn, ip):.1f}GB; both < 16GB.")
+          f"{ip}GB\n  stacked in one pass = {b + cn + ip:.1f}GB (design ~13-15GB; "
+          f"measured 13.8GB at 1024²) < 16GB.")
 
     sketch = room_sketch()
 
@@ -154,8 +147,8 @@ def main() -> int:
             {"image": sketch, "prompt": "an impressionist oil painting, thick brush strokes",
              "structure": "softedge"})
 
-        rule("3) Style transfer, SEQUENTIAL passes  (+ style reference -> IP-Adapter @1024)")
-        run(client, "ControlNet pass, then IP-Adapter pass (never co-resident)",
+        rule("3) Style transfer with a reference  (ControlNet + IP-Adapter in one pass @1024)")
+        run(client, "the ControlNet holds the structure, the IP-Adapter carries the look",
             "/api/image_studio/style",
             {"image": sketch, "prompt": "a watercolour painting", "structure": "depth",
              "style_reference": swatch(), "width": 1024, "height": 1024})
@@ -174,7 +167,7 @@ def main() -> int:
     manager.release_all()
     rule("Demo complete")
     print("Every image above is a Pillow placeholder (mock mode); the routing,")
-    print("Model-Manager lazy-load/unload, the sequential-pass orchestration, and")
+    print("Model-Manager lazy-load/unload, the stacked-pass routing, and")
     print("the Q5_K_S->Q4_K_M OOM fallback are REAL. Real renders + measured VRAM")
     print("are Phase-8 work on the GPU box (docs/DEFERRED_VERIFICATION.md).")
     return 0

@@ -50,6 +50,37 @@ def test_catvton_masker_files_go_to_the_hf_cache():
     assert all(BY_KEY[k].hf_cache and BY_KEY[k].repo == "zhengchong/CatVTON" for k in keys)
 
 
+def test_every_gguf_base_the_control_jobs_load_is_downloadable():
+    """KI-106: the Q4_K_M out-of-memory fallback named files no downloader fetched,
+    so the retry would fail on a missing model. Every GGUF the control jobs and
+    their fallbacks swap into `unet_name` must have a manifest entry."""
+    names = {m.name: m for m in dcm.MANIFEST if m.folder == "unet"}
+    for setting in ("IMAGE_STUDIO_CN_Q5KS_UNET", "IMAGE_STUDIO_CN_Q4KM_UNET",
+                    "IMAGE_STUDIO_PLACE_Q5KS_UNET", "IMAGE_STUDIO_PLACE_Q4KM_UNET"):
+        assert getattr(config, setting) in names, setting
+
+
+def test_the_q4km_fallbacks_come_from_repos_that_publish_them():
+    dev, fill = BY_KEY["flux_q4km"], BY_KEY["fill_q4km"]
+    assert (dev.repo, dev.filename, dev.group) == (
+        "unsloth/FLUX.1-dev-GGUF", "flux1-dev-Q4_K_M.gguf", "core")
+    # saved under the name the recipes swap in, not the repo's ggml-model-... name
+    assert (fill.repo, fill.filename, fill.name, fill.group) == (
+        "t8star/FLUX.1-Fill-dev-GGUF-Aix", "ggml-model-Q4_K_M.gguf",
+        "flux1-fill-dev-Q4_K_M.gguf", "fill")
+    assert fill.dest.name == config.IMAGE_STUDIO_PLACE_Q4KM_UNET
+
+
+def test_a_renamed_download_lands_under_the_manifest_name(tmp_path, monkeypatch, fake_hub):
+    repo = _sandbox(tmp_path, monkeypatch, store=True)
+    dcm.download(BY_KEY["fill_q4km"])
+    dest = repo / "engines/comfyui/ComfyUI/models/unet/flux1-fill-dev-Q4_K_M.gguf"
+    assert dest.is_symlink() and dest.is_file()
+    assert Path(dest.resolve()) == (tmp_path / "store/engines/comfyui/ComfyUI/models/unet"
+                                    / "flux1-fill-dev-Q4_K_M.gguf")
+    assert fake_hub[0][:2] == ("t8star/FLUX.1-Fill-dev-GGUF-Aix", "ggml-model-Q4_K_M.gguf")
+
+
 @pytest.fixture()
 def fake_hub(monkeypatch):
     """A huggingface_hub stand-in whose hf_hub_download writes a small file."""

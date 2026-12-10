@@ -2094,9 +2094,23 @@ def test_sketch_oom_falls_back_to_q4km(studio_env):
 # -- style transfer ----------------------------------------------------------
 
 
-def test_style_single_pass_without_a_reference(studio_env):
+def _record_control_workflows(monkeypatch) -> list:
+    """Wrap service._run_control_workflow so a test can see which recipes ran."""
+    ran = []
+    real = service._run_control_workflow
+
+    def spy(job, *, workflow_name, **kwargs):
+        ran.append(workflow_name)
+        return real(job, workflow_name=workflow_name, **kwargs)
+
+    monkeypatch.setattr(service, "_run_control_workflow", spy)
+    return ran
+
+
+def test_style_single_pass_without_a_reference(studio_env, monkeypatch):
     # No style reference => a single Union-ControlNet pass (structure from the
-    # content image + the style prompt); no IP-Adapter, so no sequential passes.
+    # content image + the style prompt); no IP-Adapter in the recipe.
+    ran = _record_control_workflows(monkeypatch)
     response = client.post(
         "/api/image_studio/style",
         json={"image": _png_data_url(128, 128), "prompt": "impressionist oil painting",
@@ -2107,17 +2121,21 @@ def test_style_single_pass_without_a_reference(studio_env):
     assert job["mode"] == "style"
     assert job["meta"]["base"] == "Q5_K_S"
     assert job["meta"]["sequential_passes"] is False
+    assert job["meta"]["stacked"] is False
     assert job["meta"]["structure"] == "softedge"
     assert len(job["images"]) == 1
     assert _loaded_models() == ["image_control"]
     assert 0 < job["meta"]["est_peak_vram_gb"] < 16
+    assert ran == ["style_cn"]
 
 
-def test_style_with_reference_uses_sequential_passes_at_1024(studio_env):
-    # The headline Task-2.5 behaviour: ControlNet AND IP-Adapter at 1024px run as
-    # SEQUENTIAL passes (§4.3) so the two control models never co-reside. The
-    # sequential peak must be strictly lighter than the would-be stacked peak, and
-    # both must stay <16GB -- verifying the design's "~13-15GB stacked" prediction.
+def test_style_with_reference_stacks_controlnet_and_ip_adapter_in_one_pass(studio_env, monkeypatch):
+    # KI-105 (2026-12-10): a style reference runs ONE pass with the ControlNet
+    # and the IP-Adapter together (style_stacked), not the old sequential split
+    # whose ControlNet-free second pass lost the photo. No /free between passes,
+    # one recipe, and the stacked estimate (base + both control models) stays
+    # under 16GB -- measured 13.8GB at 1024² against the 14.6GB estimate.
+    ran = _record_control_workflows(monkeypatch)
     response = client.post(
         "/api/image_studio/style",
         json={"image": _png_data_url(128, 128), "prompt": "watercolour",
@@ -2127,22 +2145,24 @@ def test_style_with_reference_uses_sequential_passes_at_1024(studio_env):
     job = _poll_to_terminal(response.json()["id"])
     assert job["status"] == "complete"
     meta = job["meta"]
-    assert meta["sequential_passes"] is True
-    assert meta["stacked_at_1024"] is True
-    assert meta["freed_between_passes"] is True
-    # The two passes ran: ControlNet (structure) then IP-Adapter (style).
-    pass_names = [p["name"] for p in meta["passes"]]
-    assert pass_names == ["controlnet", "ipadapter"]
-    # Sequential peak < stacked-in-one-pass, and both < 16GB (design ~13-15GB).
-    assert meta["est_peak_vram_gb"] < meta["est_stacked_vram_gb"] < 16
-    assert 13 <= meta["est_stacked_vram_gb"] <= 15  # the design's stated range
+    assert ran == ["style_stacked"]
+    assert meta["sequential_passes"] is False
+    assert meta["stacked"] is True
+    assert meta["structure"] == "depth"
+    for gone in ("passes", "stacked_at_1024", "freed_between_passes", "est_stacked_vram_gb"):
+        assert gone not in meta, gone
+    stacked = service._cn_vram_estimate("Q5_K_S", controlnet=True, ipadapter=True)
+    assert meta["est_peak_vram_gb"] == stacked
+    assert 13 <= stacked <= 15 < 16
+    assert "ControlNet + IP-Adapter" in job["phase"]
+    assert len(job["images"]) == 1
     assert _loaded_models() == ["image_control"]
 
 
-def test_style_ip_pass_loads_the_configured_adapter_and_a_given_seed(monkeypatch):
-    # KI-089: the style-reference pass loads config.IMAGE_STUDIO_STYLE_IP_ADAPTER
+def test_style_stacked_pass_loads_the_configured_adapter_and_a_given_seed(monkeypatch):
+    # KI-089: the style-reference recipe loads config.IMAGE_STUDIO_STYLE_IP_ADAPTER
     # (v2 by default since 2026-12-10, read per job); an explicit seed drives
-    # both passes.
+    # the one stacked pass, and its ControlNet settings match the plain one.
     import os
     from pathlib import Path
 
@@ -2154,11 +2174,16 @@ def test_style_ip_pass_loads_the_configured_adapter_and_a_given_seed(monkeypatch
     monkeypatch.setattr(config, "IMAGE_STUDIO_STYLE_IP_WEIGHT", 0.42)
     fake = Path("x.png")
     plan = service._build_style_plan(fake, "oil", "softedge", fake, (1024, 1024), seed=1234)
-    assert plan.ip_params["title:Load IP-Adapter"] == {"ipadatper": "flux-ip-adapter.safetensors"}
-    assert plan.ip_params["title:IP-Adapter Apply"] == {"ip_scale": 0.42}
-    assert plan.cn_params["title:Sampler"]["seed"] == plan.ip_params["title:Sampler"]["seed"] == 1234
+    assert plan.stacked_params["title:Load IP-Adapter"] == {"ipadatper": "flux-ip-adapter.safetensors"}
+    assert plan.stacked_params["title:IP-Adapter Apply"] == {"ip_scale": 0.42}
+    assert plan.cn_params["title:Sampler"]["seed"] == plan.stacked_params["title:Sampler"]["seed"] == 1234
+    # The stacked pass is the ControlNet pass plus the IP-Adapter: every
+    # ControlNet-side setting is shared, so the two paths cannot drift apart.
+    for key, value in plan.cn_params.items():
+        assert plan.stacked_params[key] == value, key
+    assert not any("IP-Adapter" in key for key in plan.cn_params)
     random_plan = service._build_style_plan(fake, "oil", "softedge", fake, (1024, 1024))
-    assert random_plan.cn_params["title:Sampler"]["seed"] == random_plan.ip_params["title:Sampler"]["seed"]
+    assert random_plan.cn_params["title:Sampler"]["seed"] == random_plan.stacked_params["title:Sampler"]["seed"]
 
 
 def test_style_request_seed_is_echoed_in_meta(studio_env):
@@ -2174,10 +2199,10 @@ def test_style_request_seed_is_echoed_in_meta(studio_env):
     assert bad.status_code == 422
 
 
-def test_style_sequential_oom_falls_back_to_q4km_on_both_passes(studio_env):
-    # At/above the OOM edge the Q5_K_S structure pass OOMs and downgrades to
-    # Q4_K_M; the subsequent IP-Adapter pass then stays on Q4_K_M too (a single
-    # coherent base for the whole sequential run).
+def test_style_stacked_oom_falls_back_to_q4km(studio_env, monkeypatch):
+    # At/above the OOM edge the Q5_K_S stacked pass OOMs and retries the same
+    # recipe on Q4_K_M (DV-094); the estimate drops with the lighter base.
+    ran = _record_control_workflows(monkeypatch)
     response = client.post(
         "/api/image_studio/style",
         json={"image": _png_data_url(), "prompt": "watercolour",
@@ -2187,11 +2212,13 @@ def test_style_sequential_oom_falls_back_to_q4km_on_both_passes(studio_env):
     job = _poll_to_terminal(response.json()["id"])
     assert job["status"] == "complete"
     meta = job["meta"]
-    assert meta["sequential_passes"] is True
+    assert ran == ["style_stacked"]
+    assert meta["stacked"] is True
     assert meta["base"] == "Q4_K_M"
     assert meta["downgraded"] is True
-    assert all(p["base"] == "Q4_K_M" for p in meta["passes"])
-    assert meta["est_peak_vram_gb"] < 16
+    assert meta["est_peak_vram_gb"] == service._cn_vram_estimate("Q4_K_M", controlnet=True, ipadapter=True)
+    assert meta["est_peak_vram_gb"] < service._cn_vram_estimate("Q5_K_S", controlnet=True, ipadapter=True)
+    assert "Q4_K_M fallback" in job["phase"]
 
 
 def test_style_rejects_empty_prompt(studio_env):
@@ -2270,7 +2297,7 @@ def test_control_returns_503_when_the_base_fails_to_load(studio_env, monkeypatch
 def test_every_control_recipe_parses_validates_and_uses_q5ks_not_fp8():
     from backend import comfy_driver as cd
 
-    for name in ("sketch", "sketch_union", "style_cn", "style_cn_ip"):
+    for name in ("sketch", "sketch_union", "style_cn", "style_stacked"):
         workflow = cd.load_workflow(service.WORKFLOWS_DIR / f"{name}.json")
         cd.validate_workflow(workflow, strict_models=True)
         files = {r.filename for r in cd.collect_model_references(workflow)}
@@ -2309,21 +2336,63 @@ def test_sketch_mistoline_recipe_has_no_union_type_node():
     assert "SetUnionControlNetType" in union_types
 
 
-def test_style_cn_pass_has_controlnet_and_the_ip_pass_has_ip_adapter_but_no_controlnet():
-    # The sequential split: pass 1 (style_cn) is ControlNet-only; pass 2
-    # (style_cn_ip) is IP-Adapter-only -- so the two control models never
-    # co-reside, which is the whole point of the sequential-pass pattern.
+def test_style_cn_is_controlnet_only_and_style_stacked_adds_the_ip_adapter():
+    # KI-105: style_cn (no reference) is ControlNet-only; style_stacked (with a
+    # reference) carries the SAME ControlNet plus the IP-Adapter in one graph.
     from backend import comfy_driver as cd
 
-    cn = {r.filename for r in cd.collect_model_references(
-        cd.load_workflow(service.WORKFLOWS_DIR / "style_cn.json"))}
-    ip = {r.filename for r in cd.collect_model_references(
-        cd.load_workflow(service.WORKFLOWS_DIR / "style_cn_ip.json"))}
+    cn_wf = cd.load_workflow(service.WORKFLOWS_DIR / "style_cn.json")
+    st_wf = cd.load_workflow(service.WORKFLOWS_DIR / "style_stacked.json")
+    cn = {r.filename for r in cd.collect_model_references(cn_wf)}
+    st = {r.filename for r in cd.collect_model_references(st_wf)}
     assert "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors" in cn
     assert not {"flux-ip-adapter.safetensors", "flux-ip-adapter-v2.safetensors"} & cn
-    assert "flux-ip-adapter-v2.safetensors" in ip  # the default since 2026-12-10 (KI-089)
-    assert "clip_vision_l.safetensors" in ip
-    assert "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors" not in ip
+    assert "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors" in st
+    assert "flux-ip-adapter-v2.safetensors" in st  # the default since 2026-12-10 (KI-089)
+    assert "clip_vision_l.safetensors" in st
+    # Every style_cn node is in style_stacked unchanged, except the sampler,
+    # which takes its model from the IP-Adapter, and the output prefix.
+    for node_id, node in cn_wf.items():
+        if node.get("class_type") in ("KSampler", "SaveImage"):
+            continue
+        assert st_wf[node_id] == node, node_id
+    sampler = cd.resolve_node(st_wf, "title:Sampler")
+    ip_apply = cd.resolve_node(st_wf, "title:IP-Adapter Apply")
+    assert st_wf[sampler]["inputs"]["model"] == [ip_apply, 0]
+    assert st_wf[sampler]["inputs"]["denoise"] == 1.0
+    # The sampler starts from the empty latent, not an encoded photo: the
+    # ControlNet alone carries the content image's structure.
+    latent = st_wf[sampler]["inputs"]["latent_image"][0]
+    assert st_wf[latent]["class_type"].startswith("Empty")
+    assert not any(n.get("class_type") == "VAEEncode" for n in st_wf.values())
+    assert (service.WORKFLOWS_DIR / "style_cn_ip.json").exists() is False
+
+
+def test_sketch_union_recipe_and_plan_use_the_tuned_strength():
+    # KI-107 (2026-12-10): at MistoLine's 0.85 / end 1.0 the Union ControlNet
+    # redraws the sketch's lines as wires; the Union sketch job runs at the
+    # configured (lower) strength and end_percent, injected per job, and the
+    # recipe's own literals agree. MistoLine keeps 0.85 / 1.0.
+    import os
+    from pathlib import Path
+
+    from backend import comfy_driver as cd
+
+    if "OFFLINE_AI_IMAGE_STUDIO_SKETCH_UNION_STRENGTH" not in os.environ:
+        assert config.IMAGE_STUDIO_SKETCH_UNION_STRENGTH == 0.5
+        assert config.IMAGE_STUDIO_SKETCH_UNION_END_PERCENT == 0.6
+    fake = Path("x.png")
+    union = service._build_sketch_plan(fake, "a room", "union", "lineart", (1024, 1024))
+    misto = service._build_sketch_plan(fake, "a room", "mistoline", "mlsd", (1024, 1024))
+    assert union.params["title:Apply ControlNet"] == {
+        "strength": config.IMAGE_STUDIO_SKETCH_UNION_STRENGTH,
+        "end_percent": config.IMAGE_STUDIO_SKETCH_UNION_END_PERCENT}
+    assert misto.params["title:Apply ControlNet"] == {
+        "strength": config.IMAGE_STUDIO_SKETCH_CONTROL_STRENGTH, "end_percent": 1.0}
+    union_wf = cd.load_workflow(service.WORKFLOWS_DIR / "sketch_union.json")
+    apply_id = cd.resolve_node(union_wf, "title:Apply ControlNet")
+    assert union_wf[apply_id]["inputs"]["strength"] == 0.5
+    assert union_wf[apply_id]["inputs"]["end_percent"] == 0.6
 
 
 def test_q4km_variant_swaps_only_the_diffusion_loader_unet():
@@ -2363,15 +2432,17 @@ def test_every_control_plan_injects_into_real_nodes():
     cn = cd.inject_params(cd.load_workflow(service._control_workflow_path("style_cn")), style_plan.cn_params)
     cd.resolve_node(cn, "title:Content Image")
     cd.validate_workflow(cn, strict_models=True)
-    ip = cd.inject_params(cd.load_workflow(service._control_workflow_path("style_cn_ip")), style_plan.ip_params)
-    for selector in ("title:Base Image", "title:Style Reference"):
-        cd.resolve_node(ip, selector)
-    cd.validate_workflow(ip, strict_models=True)
+    stacked = cd.inject_params(cd.load_workflow(service._control_workflow_path("style_stacked")),
+                               style_plan.stacked_params)
+    for selector in ("title:Content Image", "title:Style Reference"):
+        cd.resolve_node(stacked, selector)
+    cd.validate_workflow(stacked, strict_models=True)
 
 
 def test_cn_vram_estimate_matches_the_design_split():
-    # base + one control model (sequential / sketch) < base + both (stacked), and
-    # the stacked estimate lands in the design's stated ~13-15GB band.
+    # base + one control model (sketch / style without a reference) < base + both
+    # (style with a reference), and the stacked estimate lands in the design's
+    # stated ~13-15GB band (measured 13.8GB at 1024², 2026-12-10).
     seq_cn = service._cn_vram_estimate("Q5_K_S", controlnet=True, ipadapter=False)
     seq_ip = service._cn_vram_estimate("Q5_K_S", controlnet=False, ipadapter=True)
     stacked = service._cn_vram_estimate("Q5_K_S", controlnet=True, ipadapter=True)

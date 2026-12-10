@@ -83,11 +83,13 @@ Real runs skip the two Flux scaffold entries of phase 2, and the integrity check
 |---|---|---|---|---|
 | core | `unet/flux1-dev-fp8.safetensors` | `Kijai/flux-fp8` | 11.9 GB | no |
 | core | `unet/flux1-dev-Q5_K_S.gguf` | `city96/FLUX.1-dev-gguf` | 8.3 GB | no |
+| core | `unet/flux1-dev-Q4_K_M.gguf` (the Q5_K_S control recipes' out-of-memory fallback, `config.IMAGE_STUDIO_CN_Q4KM_UNET`; city96 publishes no Q4_K_M, KI-106; sha256 `88b506c0…`) | `unsloth/FLUX.1-dev-GGUF` | 6.93 GB | no |
 | core | `clip/t5-v1_1-xxl-encoder-Q5_K_M.gguf` | `city96/t5-v1_1-xxl-encoder-gguf` | 3.4 GB | no |
 | core | `clip/clip_l.safetensors` | `comfyanonymous/flux_text_encoders` | 0.25 GB | no |
 | core | `vae/ae.safetensors` | `black-forest-labs/FLUX.1-dev` | 0.34 GB | **yes** |
 | fill | `unet/flux1-fill-dev-fp8.safetensors` | `boricuapab/flux1-fill-dev-fp8` | 11.9 GB | **yes** |
 | fill | `unet/flux1-fill-dev-Q5_K_S.gguf` (stacked place-furniture / touch-up) | `YarvixPA/FLUX.1-Fill-dev-GGUF` | 8.3 GB | no |
+| fill | `ggml-model-Q4_K_M.gguf` → `unet/flux1-fill-dev-Q4_K_M.gguf` (its out-of-memory fallback, `config.IMAGE_STUDIO_PLACE_Q4KM_UNET`; YarvixPA publishes no Q4_K_M, KI-106; by the ComfyUI workflow author T8star-Aix, a real Fill model, 384 input channels; the card states no licence, the FLUX.1-dev Non-Commercial licence covers the weights; sha256 `24f456bc…`) | `t8star/FLUX.1-Fill-dev-GGUF-Aix` | 6.94 GB | no |
 | tryon | `pytorch_lora_weights.safetensors` → `loras/catvton-flux-lora.safetensors` (CatVTON-Flux LoRA for the Fill base; Image Studio Try-on and Atelier's Clothes Designer) | `xiaozaa/catvton-flux-lora-alpha` | 0.72 GB | no |
 | control | `controlnet/FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors` | `ABDALLALSWAITI/FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8` (`diffusion_pytorch_model.safetensors`) | 2.14 GB | no |
 | control | `controlnet/mistoline_flux.dev_v1.safetensors` | `TheMistoAI/MistoLine_Flux.dev` | 2.79 GB | no |

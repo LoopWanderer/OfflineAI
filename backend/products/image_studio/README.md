@@ -96,18 +96,22 @@ busts 16GB, but Q5_K_S + ControlNet (+ IP-Adapter) ≈13–15GB fits (§4.3).
   `scribble`). Single ControlNet pass; peak ≈ base + one ControlNet (~13GB).
 - **Style Transfer** (`POST /style`) — restyle while preserving structure.
   `style_cn.json` = Union ControlNet (soft-edge/depth from the **content** image)
-  + a style prompt. An **optional** style-reference image adds IP-Adapter; at
-  1024px the ControlNet + IP-Adapter would stack, so they run as **sequential
-  passes** (`style_cn.json` structure pass → ComfyUI `/free` → `style_cn_ip.json`
-  IP-Adapter img2img pass) — the two control models never co-reside, so peak ≈
-  base + max(ControlNet, IP-Adapter) (~13GB) instead of stacked (~14.6GB). Both
-  the stacked estimate and the sequential peak are logged per run.
+  + a style prompt. An **optional** style-reference image adds the XLabs
+  IP-Adapter v2 **in the same pass** (`style_stacked.json`: the same ControlNet
+  graph, the sampler's model routed through `ApplyFluxIPAdapter`, sampling from
+  an empty latent at denoise 1.0). Peak ≈ base + ControlNet + IP-Adapter
+  (~14.6GB estimated; 13.8GB measured at 1024², 2026-12-10). Until 2026-12-10
+  this ran as sequential passes (ControlNet pass → `/free` → an IP-Adapter
+  img2img pass without the ControlNet); that second pass could not show the
+  reference without losing the photo's layout (KI-105) and reloaded every model
+  (KI-104), and the stack turned out to fit.
+  Union sketch jobs run at strength 0.5 / end 0.6 (KI-107): at MistoLine's
+  0.85 / 1.0 the Union ControlNet redraws the sketch's lines as wires.
 
 **Q5_K_S → Q4_K_M OOM fallback (§4.3).** On a CUDA OOM the SAME recipe is retried
 with the `UnetLoaderGGUF` `unet_name` swapped Q5_K_S → **Q4_K_M** (~6.9GB) — a
 param injection, not a second recipe file (`service._q4km_variant`); ComfyUI's
-VRAM is freed before the retry. In a sequential run, once pass 1 downgrades, pass
-2 stays on Q4_K_M. In the sandbox the OOM is forced by raising the resolution
+VRAM is freed before the retry. In the sandbox the OOM is forced by raising the resolution
 past `config.IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX`.
 
 See `workflows/README.md` for the recipe/injection tables and

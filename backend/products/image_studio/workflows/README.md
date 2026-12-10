@@ -249,8 +249,8 @@ fits**. All four recipes load the Flux GGUF via `UnetLoaderGGUF` + the shared T5
 |--------|------|------|------|
 | `sketch.json` | sketch-to-image (default) | Q5_K_S | **MistoLine** ControlNet (`mistoline_flux.dev_v1.safetensors`) + an `AIO_Preprocessor` line map. No union-type node (MistoLine is a dedicated lineart CN). |
 | `sketch_union.json` | sketch-to-image (alt) | Q5_K_S | **Union Pro 2.0** ControlNet + `SetUnionControlNetType` + `AIO_Preprocessor`. |
-| `style_cn.json` | style transfer — structure pass | Q5_K_S | Union ControlNet (soft-edge/depth from the **content** image) + the style prompt, from an empty latent. |
-| `style_cn_ip.json` | style transfer — style pass | Q5_K_S | **IP-Adapter** (`flux-ip-adapter-v2.safetensors` since 2026-12-10, `config.IMAGE_STUDIO_STYLE_IP_ADAPTER` injected into `Load IP-Adapter` per job; + CLIP-vision) img2img-restyling pass-1's output toward the style **reference**. **No ControlNet.** |
+| `style_cn.json` | style transfer — no reference | Q5_K_S | Union ControlNet (soft-edge/depth from the **content** image) + the style prompt, from an empty latent. |
+| `style_stacked.json` | style transfer — with a reference | Q5_K_S | `style_cn.json` **plus** the **IP-Adapter** (`flux-ip-adapter-v2.safetensors` since 2026-12-10, `config.IMAGE_STUDIO_STYLE_IP_ADAPTER` injected into `Load IP-Adapter` per job; + CLIP-vision) in the same graph: the sampler's model goes through `IP-Adapter Apply`, from an empty latent at denoise 1.0. Replaced `style_cn_ip.json` (2026-12-10, KI-105). |
 
 ### Sketch-to-image (single ControlNet pass)
 
@@ -261,26 +261,25 @@ SDXL's MLSD") or Union Pro 2.0 conditions Flux on it. Generated from an empty
 latent guided by the lines + prompt (ControlNet-only, no IP-Adapter). Peak VRAM
 ≈ base + one ControlNet.
 
-### Style transfer + the sequential-pass pattern (§4.3)
+### Style transfer: one stacked pass (KI-105, 2026-12-10)
 
 Style transfer preserves the **content** image's structure (Union ControlNet in
 soft-edge/depth mode) while the style prompt sets the look. An **optional** style
-reference image adds IP-Adapter. When both a ControlNet and IP-Adapter are wanted
-at 1024px they would **stack** (base + both ≈14.6GB, near the 16GB ceiling), so
-the service runs them as **two sequential passes** exactly as the design
-prescribes — `_run_style_job` in `service.py`:
+reference image adds IP-Adapter, and `_run_style_job` in `service.py` then runs
+`style_stacked.json`: the ControlNet and the IP-Adapter together in **one pass**,
+from an empty latent at denoise 1.0. The ControlNet holds the layout; the
+IP-Adapter carries the reference's colours and brushwork. Peak VRAM = base +
+ControlNet + IP-Adapter ≈14.6GB estimated, **13.8GB measured** at 1024² on the
+RTX 2000 Ada (2026-12-10). `job.meta` carries `stacked`, `est_peak_vram_gb`,
+`base` and `downgraded`; `sequential_passes` is always false now.
 
-1. **Pass 1 — structure** (`style_cn.json`): Union ControlNet from the content
-   image → a structure-preserving styled image.
-2. ComfyUI's VRAM is **freed** (`POST /free`) so the ControlNet unloads.
-3. **Pass 2 — style** (`style_cn_ip.json`): IP-Adapter img2img-restyles pass 1's
-   output toward the reference, **with no ControlNet loaded**.
-
-The two control models never co-reside, so peak VRAM = base + **max**(ControlNet,
-IP-Adapter) ≈13GB instead of the stacked ≈14.6GB. The service logs both the
-would-be stacked estimate and the actual sequential peak per run (`job.meta`
-`est_stacked_vram_gb` / `est_peak_vram_gb` / `passes` / `freed_between_passes`),
-so the design's "~13–15GB stacked, <16GB" prediction is verifiable.
+The design (§4.3) split the two into sequential passes (ControlNet pass →
+`/free` → an IP-Adapter img2img pass with no ControlNet) so they would never
+co-reside. On hardware that second pass could not show the reference without
+losing the photo: at denoise 0.65–0.8 the reference barely showed, and at 0.9
+the layout broke (KI-105). The split also reloaded every model after the
+`/free` (KI-104). Holding the ControlNet through the IP-Adapter showed the
+reference fully at denoise 1.0 with the layout intact, and it fits.
 
 ### The Q5_K_S → Q4_K_M OOM fallback (§4.3)
 
@@ -289,8 +288,9 @@ it needs a second recipe file), the control fallback swaps only the
 `UnetLoaderGGUF` **`unet_name`** widget `flux1-dev-Q5_K_S.gguf` →
 `flux1-dev-Q4_K_M.gguf` (~6.9GB) — a param injection on the SAME recipe
 (`service._q4km_variant`). On a `ComfyOutOfMemoryError` the service frees
-ComfyUI's VRAM and retries the pass once on Q4_K_M; in a sequential run, once
-pass 1 downgrades, pass 2 stays on Q4_K_M for a single coherent base. In the
+ComfyUI's VRAM and retries the pass once on Q4_K_M. The Q4_K_M files
+(`flux1-dev-Q4_K_M.gguf`, `flux1-fill-dev-Q4_K_M.gguf`) are in
+`scripts/download_comfy_models.py` since 2026-12-10 (KI-106). In the
 sandbox the OOM is forced by **raising the resolution** to/above
 `config.IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX` (default 1536), which appends an OOM
 sentinel to the Q5_K_S primary so the mock raises the typed exception.
@@ -303,18 +303,18 @@ sentinel to the Q5_K_S primary so the mock raises the typed exception.
 | `Positive Prompt` | `CLIPTextEncode` | `text` (sketch prompt / style prompt) | all four |
 | `Flux Guidance` | `FluxGuidance` | `guidance` | all four |
 | `Sampler` | `KSampler` | `seed`, `steps`, `denoise` | all four |
-| `Empty Latent` | `EmptySD3LatentImage` | `width`, `height`, `batch_size` | sketch, sketch_union, style_cn |
+| `Empty Latent` | `EmptySD3LatentImage` | `width`, `height`, `batch_size` | all four |
 | `Line Preprocessor` | `AIO_Preprocessor` | `preprocessor` (MLSD/lineart/scribble) | sketch, sketch_union |
-| `Structure Preprocessor` | `AIO_Preprocessor` | `preprocessor` (HED/depth) | style_cn |
-| `Union Type` | `SetUnionControlNetType` | `type` | sketch_union, style_cn |
-| `Apply ControlNet` | `ControlNetApplyAdvanced` | `strength` | sketch, sketch_union, style_cn |
-| `Resize Input` | `ImageScale` | `width`, `height` | style_cn_ip |
-| `IP-Adapter Apply` | `ApplyFluxIPAdapter` | `ip_scale` | style_cn_ip |
+| `Structure Preprocessor` | `AIO_Preprocessor` | `preprocessor` (HED/depth) | style_cn, style_stacked |
+| `Union Type` | `SetUnionControlNetType` | `type` | sketch_union, style_cn, style_stacked |
+| `Apply ControlNet` | `ControlNetApplyAdvanced` | `strength`, `end_percent` (sketch: MistoLine 0.85 / 1.0, Union 0.5 / 0.6, KI-107) | all four |
+| `Load IP-Adapter` | `LoadFluxIPAdapter` | `ipadatper` (sic) | style_stacked |
+| `IP-Adapter Apply` | `ApplyFluxIPAdapter` | `ip_scale` | style_stacked |
 | `Save` | `SaveImage` | `filename_prefix` | all four |
 
 Input **images** via `run_workflow(input_images={selector: path})`: the sketch →
-`Sketch Image`; the style content → `Content Image`; pass-1's output → `Base
-Image`; the style reference → `Style Reference`.
+`Sketch Image`; the style content → `Content Image`; the style reference →
+`Style Reference`.
 
 > **Checked against a real ComfyUI 0.47.0 on 2026-12-07** (`scripts/check_workflows.py`):
 > the node, input and type names below now match the installed packs. The IP-Adapter graphs

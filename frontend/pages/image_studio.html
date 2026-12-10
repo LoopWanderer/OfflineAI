@@ -470,9 +470,10 @@
     <!-- ==================================================================
          Style Transfer -- Flux GGUF Q5_K_S + Union ControlNet (soft-edge /
          depth from the CONTENT image) + a style prompt; an OPTIONAL style
-         reference adds IP-Adapter, run as SEQUENTIAL passes at 1024px so the
-         ControlNet and IP-Adapter never co-reside (Task 2.5, §4.3). Q4_K_M is
-         the OOM fallback. -->
+         reference adds IP-Adapter IN THE SAME PASS (style_stacked.json; the
+         ControlNet holds the layout while the IP-Adapter carries the look,
+         ~14.6GB est / 13.8GB measured at 1024px; KI-105). Q4_K_M is the OOM
+         fallback. -->
     <section class="studio-view" id="view-style" data-mode="style" hidden>
       <div class="studio-layout">
 
@@ -483,8 +484,8 @@
             holds the <strong>content</strong>'s soft-edge/depth layout; the
             style prompt (and an optional style-reference image via IP-Adapter)
             set the look. When a style reference is added, the ControlNet and
-            IP-Adapter run as <strong>sequential passes</strong> at 1024px so
-            VRAM stays under 16GB.
+            IP-Adapter work <strong>together in one pass</strong>, so the
+            layout holds while the reference sets the colours and brushwork.
           </p>
           <form class="studio-form" id="style-form">
             <div class="studio-upload-field">
@@ -515,7 +516,7 @@
             </div>
 
             <div class="studio-upload-field">
-              <label>Style reference &mdash; optional (adds IP-Adapter, sequential passes)</label>
+              <label>Style reference &mdash; optional (adds IP-Adapter in the same pass)</label>
               <div
                 class="studio-dropzone"
                 data-upload-slot="style-ref"

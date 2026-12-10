@@ -87,7 +87,7 @@ The 21 automated checks and the manual/UI item each backs:
 | P2-10 | Edit: upscale 4× (Real-ESRGAN, base-independent) | §4, §6 | DV-086 |
 | P2-11 | Edit: face restore (GFPGAN, base-independent) | §4, §6 | DV-087 |
 | P2-12 | Sketch-to-image (Q5_K_S + MistoLine/MLSD) | §5 | DV-090…DV-091 |
-| P2-13 | Style transfer (Q5_K_S + ControlNet, sequential IP-Adapter pass) | §5 | DV-092…DV-093 |
+| P2-13 | Style transfer (Q5_K_S + ControlNet + IP-Adapter in one pass) | §5 | DV-092…DV-093 |
 | P2-14 | Try-On (CatVTON-Flux on FLUX.1-Fill) | §5 | DV-097…DV-100 |
 | P2-15 | Face swap (ReActor, base-independent) | §6 | DV-117…DV-119 |
 | P2-16 | Child-face novelty (Q5_K_S + PuLID-Flux) | §5 | DV-120…DV-122 |
@@ -161,9 +161,9 @@ FLUX.1-Fill-dev fp8"`), **P2-10** (`image_upscale` alone), **P2-11**
   (MistoLine/MLSD default).
 - [ ] **Style transfer** — the content image's structure (soft-edge/depth)
   is preserved while the prompt restyles it; with a style-reference image
-  added at ≥1024px, confirm the **sequential-pass** log/meta
-  (`meta.sequential_passes == true`) — the design's "~13–15GB stacked,
-  <16GB sequential" prediction.
+  added, confirm the **one stacked pass** (`meta.stacked == true`; the
+  ControlNet and IP-Adapter together, KI-105) carries the reference's look
+  while the layout holds, under 16GB (measured 12.3–13.8GB at 1024²).
 - [ ] **Try-On** — person + garment photos produce the garment plausibly
   worn; try both the automatic mask and the manual mask-brush fallback.
 - [ ] **Child-face novelty** — two parent photos + an age slider produce a
@@ -172,7 +172,7 @@ FLUX.1-Fill-dev fp8"`), **P2-10** (`image_upscale` alone), **P2-11**
 
 *Automated echo:* **P2-12** (`image_control`, `meta.base == "Q5_K_S"`, log
 line `"Q5_K_S + mistoline ControlNet"`), **P2-13** (`image_control`,
-sequential IP-Adapter pass forced by a 1024px style-reference request),
+ControlNet + IP-Adapter in one pass for a 1024px style-reference request),
 **P2-14** (`image_inpaint`, `meta.base == "FLUX.1-Fill-dev fp8 + CatVTON
 LoRA"`), **P2-16** (`image_control`, `meta.novelty == true`, log line
 `"Q5_K_S + PuLID-Flux"`).

@@ -37,8 +37,10 @@ ComfyUI **0.47.0** (commit `237920d`), torch 2.15.0+cu132, Python 3.12. Run
 
 Differences from the blind list below:
 
-- **Not installed:** `MistoControlNet-Flux-dev`. The recipes load MistoLine with core
-  `ControlNetLoader`; whether that works is unverified (KI-070).
+- **Not installed, and not needed:** `MistoControlNet-Flux-dev`. The recipes load MistoLine with core
+  `ControlNetLoader`, which supports it natively (`comfy/controlnet.py` detects MistoLine Flux and
+  builds `ControlNetFlux(mistoline=True)`); verified on the first real sketch run, 2026-12-10 (KI-070).
+  Row 4 and its `git clone` line below are the original blind list; skip them.
 - **Added:** `ComfyUI-KJNodes` and `ComfyUI-VideoHelperSuite`. The recipes use their nodes, but the
   original list didn't name them.
 - **Downloaded but disabled (2026-12-09):** `Comfyui-CatVTON.disabled`, from

@@ -7,24 +7,25 @@ matrix to run on the GPU machine in Phase 8):
     python scripts/test_sketch_style.py sketch-mistoline   # Q5_K_S + MistoLine + MLSD
     python scripts/test_sketch_style.py sketch-union       # Q5_K_S + Union Pro 2.0 + lineart
     python scripts/test_sketch_style.py style-cn           # Q5_K_S + Union ControlNet (no ref)
-    python scripts/test_sketch_style.py style-stacked      # + IP-Adapter -> SEQUENTIAL passes @1024
+    python scripts/test_sketch_style.py style-stacked      # + IP-Adapter in the same pass @1024
     python scripts/test_sketch_style.py style-oom          # force Q5_K_S OOM -> Q4_K_M fallback
     python scripts/test_sketch_style.py all                # the whole matrix
 
 Each case drives the real `POST /api/image_studio/{sketch,style}` endpoint (so
 the Model Manager service policy + `backend/comfy_driver.py` run for real),
 polls the job to completion, and prints the result size, the base quant used
-(Q5_K_S / Q4_K_M), whether the SEQUENTIAL-pass path ran, and the **peak VRAM**
-estimate (base + the control model(s) resident during the heaviest pass). Every
-run asserts peak < 16GB; `style-stacked` additionally asserts the sequential
-peak is strictly lighter than the would-be stacked peak AND that the design's
-"~13-15GB stacked" prediction holds; `style-oom` asserts the Q4_K_M fallback
-fired.
+(Q5_K_S / Q4_K_M), whether the ControlNet + IP-Adapter ran stacked in one pass,
+and the **peak VRAM** estimate (base + the control model(s) resident). Every run
+asserts peak < 16GB; `style-stacked` additionally asserts the one-pass stack ran
+and that its estimate sits in the design's "~13-15GB stacked" band (measured
+13.8GB at 1024² on 2026-12-10); `style-oom` asserts the Q4_K_M fallback fired.
 
 The design doc (`01_PROJECT_DESIGN.md` §4.3 "Why the split exists"): fp8 + a
-ControlNet busts 16GB, so control-heavy tasks drop to **GGUF Q5_K_S**; at 1024px
-the ControlNet + IP-Adapter stack runs as **sequential passes** so peak = base +
-max(one control model), and **Q4_K_M** (~6.9GB) is the OOM fallback.
+ControlNet busts 16GB, so control-heavy tasks drop to **GGUF Q5_K_S**, and
+**Q4_K_M** (~6.9GB) is the OOM fallback. The design also split the ControlNet
+and the IP-Adapter into sequential passes at 1024px; since 2026-12-10 (KI-105)
+they run stacked in ONE pass, because the ControlNet-free second pass could not
+show the style reference without losing the photo, and the stack fits.
 
 Sandbox (`EXECUTION_MODE="mock"`): no GPU, no ComfyUI, no weights -- every image
 is a Pillow placeholder and the VRAM figures are ESTIMATES (config component
@@ -40,7 +41,7 @@ Options for real-hardware runs (the style cases):
     --seed N             the same sampler seed for every style job (default: random)
     --prompt TEXT        replace the style cases' built-in style prompt
     --ip-adapter FILE [FILE ...]  style-stacked / style-oom: the IP-Adapter
-                         checkpoint(s) the style-reference pass loads, one run per
+                         checkpoint(s) the stacked pass loads, one run per
                          file x strength (default: config.IMAGE_STUDIO_STYLE_IP_ADAPTER)
     --ip-weight W [W ...]  style-stacked / style-oom: IP-Adapter strength(s), one
                          run per value (default: config.IMAGE_STUDIO_STYLE_IP_WEIGHT)
@@ -159,15 +160,8 @@ def run_case(client, label: str, path: str, payload: dict, checks: dict,
     if meta.get("seed") is not None:
         print(f"     seed={meta['seed']}")
     print(f"     mode={final['mode']} base={meta.get('base')!r} "
-          f"sequential_passes={meta.get('sequential_passes')} "
+          f"stacked={meta.get('stacked')} "
           f"downgraded={meta.get('downgraded')}")
-    if meta.get("sequential_passes"):
-        print(f"     stacked_at_1024={meta.get('stacked_at_1024')} "
-              f"freed_between_passes={meta.get('freed_between_passes')}")
-        for p in meta.get("passes", []):
-            print(f"       pass '{p['name']}' base={p['base']} est {p['est_vram_gb']:.2f}GB")
-        print(f"     est STACKED-in-one-pass {meta.get('est_stacked_vram_gb')}GB  "
-              f"vs SEQUENTIAL peak {meta.get('est_peak_vram_gb')}GB")
 
     est_peak = float(meta.get("est_peak_vram_gb", 0.0))
     mm_peak, loaded = peak_vram(client)
@@ -181,15 +175,14 @@ def run_case(client, label: str, path: str, payload: dict, checks: dict,
     if loaded != [config.IMAGE_STUDIO_CONTROL_KEY]:
         raise SystemExit(f"FAIL {label}: expected only the Q5_K_S control base "
                          f"resident, got {loaded}")
-    if checks.get("sequential") and not meta.get("sequential_passes"):
-        raise SystemExit(f"FAIL {label}: expected the SEQUENTIAL-pass path at 1024px")
-    if checks.get("sequential"):
-        stacked = float(meta.get("est_stacked_vram_gb", 0.0))
-        if not (est_peak < stacked < VRAM_LIMIT_GB):
-            raise SystemExit(f"FAIL {label}: sequential peak {est_peak} must be < stacked "
-                             f"{stacked} < {VRAM_LIMIT_GB}")
-        print(f"  SEQUENTIAL OK: peak {est_peak:.2f}GB < stacked {stacked:.2f}GB < 16GB "
-              f"(design predicts ~13-15GB stacked)")
+    if checks.get("stacked") and not (meta.get("stacked") and not meta.get("sequential_passes")):
+        raise SystemExit(f"FAIL {label}: expected ControlNet + IP-Adapter stacked in one pass")
+    if checks.get("stacked") and not checks.get("q4km"):
+        if not 13 <= est_peak <= 15:
+            raise SystemExit(f"FAIL {label}: stacked estimate {est_peak:.2f}GB is outside "
+                             f"the design's ~13-15GB band")
+        print(f"  STACKED OK: ControlNet + IP-Adapter in one pass, est {est_peak:.2f}GB "
+              f"(design ~13-15GB; measured 13.8GB at 1024², 2026-12-10)")
     if checks.get("q4km") and meta.get("base") != "Q4_K_M":
         raise SystemExit(f"FAIL {label}: expected the Q4_K_M OOM fallback, base={meta.get('base')}")
     if checks.get("q4km"):
@@ -211,14 +204,14 @@ def build_matrix(sketch: str, content: str, style_ref: str, *,
         ("style-cn (Q5_K_S + Union ControlNet, no reference)", "/api/image_studio/style",
          {"image": content, "prompt": "an impressionist oil painting, thick brush strokes",
           "structure": "softedge"}, {}),
-        ("style-stacked (ControlNet + IP-Adapter -> SEQUENTIAL @1024)", "/api/image_studio/style",
+        ("style-stacked (ControlNet + IP-Adapter in one pass @1024)", "/api/image_studio/style",
          {"image": content, "prompt": "a watercolour painting", "structure": "depth",
-          "style_reference": style_ref, "width": 1024, "height": 1024}, {"sequential": True}),
+          "style_reference": style_ref, "width": 1024, "height": 1024}, {"stacked": True}),
         ("style-oom (force Q5_K_S OOM -> Q4_K_M fallback)", "/api/image_studio/style",
          {"image": content, "prompt": "a watercolour painting", "style_reference": style_ref,
           "width": config.IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX,
           "height": config.IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX},
-         {"sequential": True, "q4km": True}),
+         {"stacked": True, "q4km": True}),
     ]
     for _label, path, payload, _checks in rows:
         if path.endswith("/style"):
@@ -258,7 +251,7 @@ _ALIASES = {
     "sketch-mistoline": ["sketch-mistoline (Q5_K_S + MistoLine + MLSD)"],
     "sketch-union": ["sketch-union (Q5_K_S + Union Pro 2.0 + lineart)"],
     "style-cn": ["style-cn (Q5_K_S + Union ControlNet, no reference)"],
-    "style-stacked": ["style-stacked (ControlNet + IP-Adapter -> SEQUENTIAL @1024)"],
+    "style-stacked": ["style-stacked (ControlNet + IP-Adapter in one pass @1024)"],
     "style-oom": ["style-oom (force Q5_K_S OOM -> Q4_K_M fallback)"],
 }
 
@@ -314,8 +307,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print(f"EXECUTION_MODE={config.EXECUTION_MODE}, "
           f"component_mode('comfy')={config.component_mode('comfy')}, "
           f"style IP-Adapter={args.ip_adapter or config.IMAGE_STUDIO_STYLE_IP_ADAPTER}, "
-          f"default style IP weight={defaults[1]:g}, "
-          f"style IP denoise={config.IMAGE_STUDIO_STYLE_IP_DENOISE:g}, timeout={args.timeout:.0f}s")
+          f"default style IP weight={defaults[1]:g}, timeout={args.timeout:.0f}s")
 
     sketch = sketch_data_url(args.image)
     content = sketch_data_url(args.image)  # the content image can be any photo/sketch

@@ -161,11 +161,18 @@ def extract_mark(image: Image.Image) -> Image.Image:
         a3 = alpha[..., None]
         # Remove the background colour from the soft edge (no light halo).
         rgb = np.clip((rgb - bg * (1.0 - a3)) / np.maximum(a3, 1e-3), 0.0, 255.0)
-    ys, xs = np.where(alpha > 0.03)
+    # Trim to the clearly opaque pixels (+ a margin for their soft edge): a faint
+    # gradient in a tinted background stays below the threshold (KI-102).
+    ys, xs = np.where(alpha > config.BRAND_MARK_TRIM_ALPHA)
     if ys.size == 0:
         raise BrandError("the logo looks empty (nothing stands out from its background)")
     out = np.dstack([rgb, alpha * 255.0]).astype(np.uint8)
-    mark = Image.fromarray(out, "RGBA").crop((xs.min(), ys.min(), xs.max() + 1, ys.max() + 1))
+    margin = int(config.BRAND_MARK_TRIM_MARGIN_PX)
+    height, width = alpha.shape
+    mark = Image.fromarray(out, "RGBA").crop((
+        max(0, int(xs.min()) - margin), max(0, int(ys.min()) - margin),
+        min(width, int(xs.max()) + 1 + margin), min(height, int(ys.max()) + 1 + margin),
+    ))
     pad = max(2, int(0.04 * max(mark.size)))
     canvas = Image.new("RGBA", (mark.width + 2 * pad, mark.height + 2 * pad), (0, 0, 0, 0))
     canvas.paste(mark, (pad, pad), mark)
