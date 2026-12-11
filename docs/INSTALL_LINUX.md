@@ -75,7 +75,8 @@ sudo apt-get install build-essential git cmake
 UBU=ubuntu$(. /etc/os-release; echo "${VERSION_ID//./}")
 wget https://developer.download.nvidia.com/compute/cuda/repos/$UBU/x86_64/cuda-keyring_1.1-1_all.deb
 sudo dpkg -i cuda-keyring_1.1-1_all.deb && sudo apt-get update
-sudo apt-get install cuda-nvcc-12-8 cuda-cudart-dev-12-8 libcublas-dev-12-8
+sudo apt-get install cuda-nvcc-12-8 cuda-cudart-dev-12-8 libcublas-dev-12-8 cuda-nvml-dev-12-8
+# (cuda-nvml-dev: ggml-cuda.cu includes nvml.h; without it the build stops at "nvml.h: No such file")
 # Ubuntu 20.04 only: its cmake 3.16 is too old -> uv tool install cmake
 
 # the commit verified on the bring-up machine (llama.cpp build 13063)

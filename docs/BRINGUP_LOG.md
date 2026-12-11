@@ -4,11 +4,12 @@ A dated record of what was done on real hardware, what broke, and how it was fix
 last. For where things stand now, read `docs/PROJECT_STATUS.md`. For open defects, read
 `docs/KNOWN_ISSUES.md`.
 
-Machine for every entry so far: RunPod container (Ubuntu 20.04, x86_64) with an NVIDIA RTX 2000 Ada
+Machine for every entry up to the "Second machine set up" entry (2026-12-11): RunPod container (Ubuntu 20.04, x86_64) with an NVIDIA RTX 2000 Ada
 16 GB (70 W), driver 595 / CUDA 13.2. The container's RAM limit is **29.5 GB** (cgroup); `free`
 shows the host's 251 GB, which the container can't use. `/workspace` is persistent network
 storage (slow for many small files). Everything outside `/workspace` is wiped when the pod
 restarts. The design target is Windows with 64 GB RAM, so RAM-heavy steps need watching here.
+From that entry on, entries name their machine; the second one is described there.
 
 ---
 
@@ -1670,3 +1671,47 @@ fallbacks and the v2 IP-Adapter. No pod-only path is hard-coded in `backend/`, `
 `PROJECT_STATUS.md` §4 and to this log on the first session.
 
 No test reads the edited files; the suite was not re-run (docs and a shell script only).
+
+## 2026-12-11 — Second machine set up from the repo (Steps 0–2); staging reproduces the pod's result
+
+**Machine (call it "machine 2" in ledger notes):** a Kasm desktop container, Ubuntu 20.04.5 (x86_64),
+NVIDIA **RTX 2000 Ada 16 GB** (70 W), driver 595.112.07 / CUDA 13.2, 48 cores, system Python 3.8.10. The
+container's RAM limit is **31.0 GB (28.9 GiB)** by cgroup v1 (`memory.limit_in_bytes`); `free` shows the
+host's 251 GB. The repo lives on the container's own **local overlay disk** (251 GB, 137 GB free after
+Stage 2), not network storage, so the pod-only advice (`localize_comfyui_venv.sh`,
+`OFFLINE_AI_COMFY_PYTHON_EXE`, `model_store.local`, copying the tree to `/tmp` for the tests) is not used
+here. Whether this disk survives the Kasm session being torn down is not known yet: treat it like the pod's
+container disk until proven otherwise. Same GPU model, driver and OS as the pod, so its numbers compare
+directly with the pod's, apart from RAM (31.0 vs 29.5 GB) and disk speed.
+
+**Install, by `PROJECT_STATUS.md` §4a and `INSTALL_LINUX.md` §0–§4, from a fresh clone:**
+- apt `build-essential git curl ffmpeg`; uv 0.13.14 from its installer; `env/` on uv's Python 3.12.16 with
+  `requirements.txt` + `huggingface_hub` + `pytest`. The whole UI then ran in mock mode.
+- llama.cpp at `8387d233a` (build 13063) with CUDA 12.8 from NVIDIA's `ubuntu2004` repo and cmake 4.5.1
+  (`uv tool install cmake`), `CUDA_ARCHITECTURES=89`. **The first build failed:** `ggml-cuda.cu:100: fatal
+  error: nvml.h: No such file or directory`. `nvml.h` comes in `cuda-nvml-dev-12-8`, which the §3a apt line
+  didn't list (the pod must have had it from an earlier install). Added to `INSTALL_LINUX.md` §3a; with it
+  the build passed. The build's "UI: download dist.tar.gz.sha256 ... failed" line is harmless: it embeds
+  the UI assets from the source instead.
+- `download_all.py --phase 1`: all four files pass the integrity check (10.6 GB).
+- `setup_comfyui_linux.sh` at the pinned commits (ComfyUI 0.47.0 + the ten packs; the x-flux patch applied),
+  then `download_comfy_models.py` groups `core tools control reference faces fill preproc styles tryon` plus
+  `--only flux_ip_adapter_v2 flux_q4km fill_q4km`: every file OK (`engines/comfyui` 79 GB). The `video`
+  group (12.9 GB, Stage 4) was not downloaded yet.
+
+**Checks:**
+
+| Check | Result |
+|---|---|
+| `verify_offline_install.py --require-models --phase 1` | PASS |
+| `test_comfy_driver.py` | OK; the whole run, ComfyUI's cold start included, took **35 s** (pod: ~10 min from `/workspace`, ~97 s from a local venv copy) |
+| `check_workflows.py` (ComfyUI started by hand, up in 11 s) | **40/45** against 1,606 node types: `tryon_mask.json` (KI-049, as on the pod) and the four recipes that need the Wan files not yet downloaded (`wan_i2v`, `wan_t2v`, `wan_v2v`, the staging `sweep.json`). Expect 44/45 once `--group video` is fetched |
+| `test_generate.py t2i` (1024², random seed, fp8) | a correct photo-real render in **179 s** job time (cold model load included); peak VRAM **11.94 GB** by `nvidia-smi` sampled every 2 s (the Model Manager's estimate 14.5 GB); cgroup `total_rss` peak 15.6 GB |
+| `test_staging.py furnish` on the transfer bundle's `empty_room.png`, `--style modern --room living_room --seed 20261210`, comfy + structure + VLM real, the app starting ComfyUI itself with default flags | complete in **230 s** wall (pod r17: 352 s); `fill_band` on Q5_K_S, no fallback; VLM floor "light oak board" in 1.65 s, llama-server ready in ~5 s (pod ~33 s); peak VRAM **10.90 GB** (pod 11.20 GB, there with `--highvram`); cgroup `total_rss` peak 6.6 GB (pod 8.7 GB). **The picture matches the pod's** `exp/app17/sheet_furnish_room_s20261210.png` "APP r17" panel: mean absolute difference **0.5/255** against that panel (the furnished result differs from the empty source by 25.3/255), i.e. the same sofa + chaise, radiator, side table, lamp, dried-grass vase, rug and light oak floor. Output in the transfer bundle's `exp/newmachine/furnish_room_s20261210/` (outside the repo) |
+
+After each check the card was back to 2 MiB and ports 8000, 8188 and 8080 were free.
+
+The transfer bundle (`staging_inputs_2026-12-11.tar.gz`, 45 MB) is unpacked at
+`~/bringup_inputs/staging` on this machine; its scripts still name the pod's paths (`README_TRANSFER.md`).
+No ledger row changes: these checks repeat rows the pod already passed. The test suite was not run on this
+machine yet (docs-only change).
