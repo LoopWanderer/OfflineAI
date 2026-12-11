@@ -275,6 +275,14 @@ MANIFEST: tuple[ComfyModel, ...] = (
                url="https://huggingface.co/MonsterMMORPG/tools/resolve/main/antelopev2.zip"),
     ComfyModel("eva02_clip_l", "faces", "", "EVA02_CLIP_L_336_psz14_s6B.pt",
                "QuanSun/EVA-CLIP", "EVA02_CLIP_L_336_psz14_s6B.pt", 0.86, "MIT", hf_cache=True),
+    # PuLID-Flux's face helper (the pip facexlib, not ReActor's copy) also loads the
+    # BiSeNet face parser. scripts/patches/ComfyUI-PuLID-Flux-comfy047.patch points
+    # it at models/facedetection/, where the retinaface_r50 + parsenet entries
+    # above already land; without the patch facexlib fetches all three from GitHub
+    # into its own package folder on first use (KI-119).
+    ComfyModel("bisenet", "faces", "facedetection", "parsing_bisenet.pth",
+               "xinntao/facexlib (GitHub release v0.2.0)", "parsing_bisenet.pth", 0.053, "MIT",
+               url="https://github.com/xinntao/facexlib/releases/download/v0.2.0/parsing_bisenet.pth"),
     # --- video: Wan2.2 TI2V-5B (Video Studio Style, Virtual Staging's sweep clip) ---
     ComfyModel("wan_ti2v_q8", "video", "unet", "wan2.2-ti2v-5b-Q8_0.gguf",
                "QuantStack/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q8_0.gguf", 5.4, "Apache-2.0"),

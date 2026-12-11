@@ -35,7 +35,7 @@ PyPI at install time, so a later install may get a newer torch than the one test
 | `x-flux-comfyui` | XLabs-AI/x-flux-comfyui | `0032855` | `ApplyFluxIPAdapter` (+ `LoadFluxIPAdapter`, see KI-044) |
 | `ComfyUI_IPAdapter_plus` | cubiq/ComfyUI_IPAdapter_plus | `a0f451a` | `IPAdapterModelLoader`: the recipes mix this with XLabs' apply node, which can't work (KI-044) |
 | `ComfyUI-ReActor` | Gourieff/ComfyUI-ReActor | `a321171` | `ReActorFaceSwap`, `ReActorRestoreFace` |
-| `ComfyUI-PuLID-Flux` | balazik/ComfyUI-PuLID-Flux | `a80912f` | `PulidFluxModelLoader`, `PulidFluxInsightFaceLoader`, `PulidFluxEvaClipLoader`, `ApplyPulidFlux` (EVA-CLIP and AntelopeV2 pre-fetched by `download_comfy_models.py --only eva02_clip_l --only antelopev2`, KI-071) |
+| `ComfyUI-PuLID-Flux` | balazik/ComfyUI-PuLID-Flux | `a80912f` | `PulidFluxModelLoader`, `PulidFluxInsightFaceLoader`, `PulidFluxEvaClipLoader`, `ApplyPulidFlux` (EVA-CLIP and AntelopeV2 pre-fetched by `download_comfy_models.py --only eva02_clip_l --only antelopev2`, KI-071; patched, KI-118 and KI-119: facexlib reads `models/facedetection/`, so `--only retinaface_r50 --only parsenet --only bisenet` too) |
 
 Differences from the blind list below:
 
@@ -65,9 +65,14 @@ Differences from the blind list below:
   offline_ai:
     loras: ../../../backend/products/image_studio/loras
   ```
-- **Patched:** `x-flux-comfyui` needs `scripts/patches/x-flux-comfyui-attn-mask.patch` to run on
-  ComfyUI 0.47 (KI-088). `setup_comfyui_linux.sh` applies it. On Windows, apply it by hand from the
-  pack's folder: `git apply ..\..\..\..\..\scripts\patches\x-flux-comfyui-attn-mask.patch`.
+- **Patched:** two packs need a local patch to run on ComfyUI 0.47. `setup_comfyui_linux.sh` applies
+  both. On Windows, apply each by hand from its pack's folder:
+  - `x-flux-comfyui`: `scripts/patches/x-flux-comfyui-attn-mask.patch` (KI-088):
+    `git apply ..\..\..\..\..\scripts\patches\x-flux-comfyui-attn-mask.patch`.
+  - `ComfyUI-PuLID-Flux`: `scripts/patches/ComfyUI-PuLID-Flux-comfy047.patch` (KI-118, KI-119): its
+    copy of FLUX's `forward_orig` takes the arguments ComfyUI 0.47 passes, and its face helper reads
+    facexlib's detector and parsers from `models/facedetection/` instead of downloading them:
+    `git apply ..\..\..\..\..\scripts\patches\ComfyUI-PuLID-Flux-comfy047.patch`.
 - **Preprocessor checkpoints:** `comfyui_controlnet_aux` would download its models on first use,
   which fails offline. `download_comfy_models.py --group preproc` puts them in the pack's `ckpts/`
   folder (KI-087).

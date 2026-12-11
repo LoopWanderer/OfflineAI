@@ -1,0 +1,45 @@
+diff --git a/pulidflux.py b/pulidflux.py
+index 50c0818..ddba50f 100644
+--- a/pulidflux.py
++++ b/pulidflux.py
+@@ -72,7 +72,16 @@ def forward_orig(
+     y: Tensor,
+     guidance: Tensor = None,
+     control=None,
++    timestep_zero_index=None,
++    transformer_options={},
++    attn_mask=None,
++    **kwargs,
+ ) -> Tensor:
++    # ComfyUI 0.47 calls forward_orig with timestep_zero_index / transformer_options / attn_mask
++    # (KI-118). FLUX.1-dev text-to-image sets neither the index nor a mask; refuse them rather than
++    # silently drop what would change the result. transformer_options was never used by this copy.
++    if timestep_zero_index is not None or attn_mask is not None:
++        raise NotImplementedError("PuLID-Flux's forward_orig does not support timestep_zero_index or attention masks")
+     if img.ndim != 3 or txt.ndim != 3:
+         raise ValueError("Input img and txt tensors must have 3 dimensions.")
+ 
+@@ -279,6 +288,10 @@ class ApplyPulidFlux:
+ 
+         image = tensor_to_image(image)
+ 
++        # Read facexlib's detector and parsers from models/facedetection/ (where ReActor's copies and
++        # the offline downloader put them), not facexlib's package folder, which it fills from
++        # GitHub on first use (KI-119).
++        facexlib_dir = os.path.join(folder_paths.models_dir, "facedetection")
+         face_helper = FaceRestoreHelper(
+             upscale_factor=1,
+             face_size=512,
+@@ -286,10 +299,11 @@ class ApplyPulidFlux:
+             det_model='retinaface_resnet50',
+             save_ext='png',
+             device=device,
++            model_rootpath=facexlib_dir,
+         )
+ 
+         face_helper.face_parse = None
+-        face_helper.face_parse = init_parsing_model(model_name='bisenet', device=device)
++        face_helper.face_parse = init_parsing_model(model_name='bisenet', device=device, model_rootpath=facexlib_dir)
+ 
+         bg_label = [0, 16, 18, 7, 8, 9, 14, 15]
+         cond = []

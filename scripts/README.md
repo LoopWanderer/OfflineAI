@@ -36,7 +36,7 @@ How to use these, stage by stage: `docs/INSTALL_LINUX.md`. Results: `docs/BRINGU
 | `install_offline.sh`, `build_wheelhouse.sh` | Linux mirrors of the `.bat` files |
 | `build_llama_cpp_linux.sh` | build `llama-server` with CUDA from source and bundle the CUDA runtime into `engines/llama_cpp/lib/` |
 | `setup_comfyui_linux.sh` | clone ComfyUI, create its venv, install the ten custom-node packs at the tested commits (`LATEST=1`: upstream master), apply `patches/` |
-| `patches/<pack>-*.patch` | local fixes to upstream node packs (today: `x-flux-comfyui-attn-mask.patch`, KI-088) |
+| `patches/<pack>-*.patch` | local fixes to upstream node packs: `x-flux-comfyui-attn-mask.patch` (KI-088) and `ComfyUI-PuLID-Flux-comfy047.patch` (KI-118, KI-119) |
 | `download_comfy_models.py` | every ComfyUI model file the recipes use: `--list` shows status; download with `--group` / `--only` |
 | `check_workflows.py` | validate every recipe against a running ComfyUI's `/object_info` without executing (node types, inputs, links, model filenames) |
 | `localize_comfyui_venv.sh` | copy ComfyUI's venv to local disk for fast starts on network storage (RunPod) |

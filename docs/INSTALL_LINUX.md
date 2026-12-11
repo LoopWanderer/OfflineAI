@@ -139,8 +139,8 @@ decoding.
 There's no "portable" ComfyUI for Linux. The setup script clones ComfyUI, builds its own venv
 and installs the ten custom-node packs the recipes need, each **at the commit verified on the
 bring-up machine** (ComfyUI 0.47.0; the list is in the script and in `docs/COMFYUI_CUSTOM_NODES.md`).
-It also applies the local fixes in `scripts/patches/` (currently one, for the XLabs IP-Adapter pack,
-KI-088):
+It also applies the local fixes in `scripts/patches/` (two: the XLabs IP-Adapter pack, KI-088, and
+PuLID-Flux for the child face, KI-118 and KI-119):
 
 ```bash
 scripts/setup_comfyui_linux.sh          # needs git + python3.12 or uv; re-runnable

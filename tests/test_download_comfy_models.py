@@ -136,3 +136,19 @@ def test_download_with_a_store_links_the_file_and_writes_the_sidecar(tmp_path, m
     sidecar = dest.with_suffix(".json")
     assert not sidecar.is_symlink() and json.loads(sidecar.read_text())["id"] == "interior_style"
     assert dcm.status(entry).startswith("TOO SMALL")  # the fake file is 64 bytes
+
+
+def test_pulid_child_face_reads_every_facexlib_model_from_models_facedetection():
+    """KI-119: PuLID-Flux's face helper (the pip facexlib) fetched its detector and
+    two face parsers from GitHub into its own package folder on first use, which
+    fails offline. The pack's patch points facexlib at models/facedetection/; all
+    three files it loads there must come from the downloader."""
+    folder = {m.name: m for m in dcm.MANIFEST if m.folder == "facedetection"}
+    for name in ("detection_Resnet50_Final.pth", "parsing_parsenet.pth", "parsing_bisenet.pth"):
+        assert name in folder, name
+    assert BY_KEY["bisenet"].url.endswith("/v0.2.0/parsing_bisenet.pth")
+    patch = (REPO / "scripts/patches/ComfyUI-PuLID-Flux-comfy047.patch").read_text(encoding="utf-8")
+    assert 'facexlib_dir = os.path.join(folder_paths.models_dir, "facedetection")' in patch
+    assert "+            model_rootpath=facexlib_dir," in patch
+    assert "init_parsing_model(model_name='bisenet', device=device, model_rootpath=facexlib_dir)" in patch
+

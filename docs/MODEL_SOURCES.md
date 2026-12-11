@@ -107,6 +107,7 @@ Real runs skip the two Flux scaffold entries of phase 2, and the integrity check
 | faces | `pulid/pulid_flux_v0.9.1.safetensors` | `guozinan/PuLID` | 1.14 GB | no |
 | faces | `insightface/models/antelopev2/` (PuLID's face analysis; the zip's own `antelopev2/` folder is extracted into `insightface/models/`) | `MonsterMMORPG/tools` (`antelopev2.zip`, the source the PuLID-Flux README names) | 0.36 GB | no |
 | faces | `EVA02_CLIP_L_336_psz14_s6B.pt` → the **Hugging Face cache** (`hf_home/`), where PuLID's EVA-CLIP loader looks | `QuanSun/EVA-CLIP` | 0.86 GB | no |
+| faces | `facedetection/parsing_bisenet.pth` (PuLID-Flux's face parser, read from `facedetection/` with the KI-119 patch; it also uses the two `facedetection/` files above) | official GitHub release `xinntao/facexlib` v0.2.0 | 0.05 GB | no |
 | video | `unet/wan2.2-ti2v-5b-Q8_0.gguf` (renamed from `Wan2.2-TI2V-5B-Q8_0.gguf`) | `QuantStack/Wan2.2-TI2V-5B-GGUF` | 5.4 GB | no |
 | video | `clip/umt5-xxl-encoder-Q8_0.gguf` (Wan's text encoder, kept in RAM) | `city96/umt5-xxl-encoder-gguf` | 6.0 GB | no |
 | video | `vae/wan2.2_vae.safetensors` | `Comfy-Org/Wan_2.2_ComfyUI_Repackaged` (`split_files/vae/wan2.2_vae.safetensors`) | 1.4 GB | no |
