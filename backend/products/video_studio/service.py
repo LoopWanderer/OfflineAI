@@ -92,9 +92,9 @@ _CLIP_MIME_EXT = {
 
 
 def wan_model_present() -> bool:
-    """True iff the Wan2.2 diffusion GGUF is installed under the shared video
-    GGUF cache (Phase 7 setup) -- the real-mode half of the capability gate,
-    reusing the SAME file the staging sweep + Storyforge clip probe for."""
+    """True iff the Wan2.2 diffusion GGUF is installed in ComfyUI's models/unet/
+    (`config.WAN22_VIDEO_GGUF_DIR`, KI-124) -- the real-mode half of the capability
+    gate, reusing the SAME file the staging sweep probes for."""
     return (config.WAN22_VIDEO_GGUF_DIR / config.VIDEO_STUDIO_WAN_UNET).is_file()
 
 

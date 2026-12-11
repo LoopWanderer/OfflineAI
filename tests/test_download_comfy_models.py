@@ -152,3 +152,22 @@ def test_pulid_child_face_reads_every_facexlib_model_from_models_facedetection()
     assert "+            model_rootpath=facexlib_dir," in patch
     assert "init_parsing_model(model_name='bisenet', device=device, model_rootpath=facexlib_dir)" in patch
 
+
+def test_the_wan_gates_look_where_the_downloader_puts_the_wan_unet(tmp_path, monkeypatch):
+    """KI-124: the staging sweep's and Video Studio's capability gates probed
+    models_gguf/wan2.2-ti2v-5b-gguf-q8/, which nothing fills; the downloader puts the
+    Wan UNet in ComfyUI's models/unet/, where the recipes load it. So on a machine
+    with Wan installed both features said "isn't installed yet" (HTTP 409)."""
+    from backend.products.image_studio.virtual_staging import multiview
+    from backend.products.video_studio import service as video_service
+
+    wan = BY_KEY["wan_ti2v_q8"]
+    assert wan.name == config.IMAGE_STUDIO_SWEEP_WAN_UNET == config.VIDEO_STUDIO_WAN_UNET
+    assert config.WAN22_VIDEO_GGUF_DIR == config.COMFYUI_DIR / "ComfyUI" / "models" / wan.folder
+
+    folder = tmp_path / wan.folder
+    monkeypatch.setattr(config, "WAN22_VIDEO_GGUF_DIR", folder)
+    assert not multiview.wan_model_present() and not video_service.wan_model_present()
+    folder.mkdir()
+    (folder / wan.name).write_bytes(b"gguf")
+    assert multiview.wan_model_present() and video_service.wan_model_present()

@@ -54,8 +54,16 @@ LLAMA_SERVER_EXE: Path = Path(
 VLM_BACKBONE_PATH: Path = MODELS_GGUF_DIR / "Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf"
 VLM_MMPROJ_PATH: Path = MODELS_GGUF_DIR / "Qwen2.5-VL-7B-Instruct-mmproj-f16.gguf"
 
-# Wan2.2 video GGUF also lives in the shared models_gguf/ cache (Phase 7).
-WAN22_VIDEO_GGUF_DIR: Path = MODELS_GGUF_DIR / "wan2.2-ti2v-5b-gguf-q8"
+# The Wan2.2 diffusion GGUF lives where the recipes' UnetLoaderGGUF loads it from:
+# ComfyUI's models/unet/, which `scripts/download_comfy_models.py --group video`
+# fills. The staging sweep's and Video Studio's capability gates probe it here
+# (KI-124: they probed models_gguf/wan2.2-ti2v-5b-gguf-q8/, which nothing fills,
+# so both stayed "not installed" on a machine that had Wan).
+WAN22_VIDEO_GGUF_DIR: Path = Path(
+    os.environ.get(
+        "OFFLINE_AI_WAN22_VIDEO_GGUF_DIR", str(COMFYUI_DIR / "ComfyUI" / "models" / "unet")
+    )
+)
 
 # Application code.
 BACKEND_DIR: Path = BASE_DIR / "backend"

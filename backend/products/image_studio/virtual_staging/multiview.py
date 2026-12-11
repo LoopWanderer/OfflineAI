@@ -985,8 +985,8 @@ def run_multiview(
 
 
 def wan_model_present() -> bool:
-    """True iff the Wan2.2 diffusion GGUF is actually installed under the shared
-    video GGUF cache (Phase 7 setup). The real-mode half of the capability gate."""
+    """True iff the Wan2.2 diffusion GGUF is installed in ComfyUI's models/unet/
+    (`config.WAN22_VIDEO_GGUF_DIR`, KI-124). The real-mode half of the capability gate."""
     return (config.WAN22_VIDEO_GGUF_DIR / config.IMAGE_STUDIO_SWEEP_WAN_UNET).is_file()
 
 
