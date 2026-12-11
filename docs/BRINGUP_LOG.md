@@ -1697,7 +1697,8 @@ directly with the pod's, apart from RAM (31.0 vs 29.5 GB) and disk speed.
 - `setup_comfyui_linux.sh` at the pinned commits (ComfyUI 0.47.0 + the ten packs; the x-flux patch applied),
   then `download_comfy_models.py` groups `core tools control reference faces fill preproc styles tryon` plus
   `--only flux_ip_adapter_v2 flux_q4km fill_q4km`: every file OK (`engines/comfyui` 79 GB). The `video`
-  group (12.9 GB, Stage 4) was not downloaded yet.
+  group (12.9 GB, Stage 4) followed after the checks below: `wan2.2-ti2v-5b-Q8_0.gguf` 5.40 GB,
+  `umt5-xxl-encoder-Q8_0.gguf` 6.04 GB, `wan2.2_vae.safetensors` 1.41 GB, all OK (124 GB of the disk then free).
 
 **Checks:**
 
@@ -1705,7 +1706,7 @@ directly with the pod's, apart from RAM (31.0 vs 29.5 GB) and disk speed.
 |---|---|
 | `verify_offline_install.py --require-models --phase 1` | PASS |
 | `test_comfy_driver.py` | OK; the whole run, ComfyUI's cold start included, took **35 s** (pod: ~10 min from `/workspace`, ~97 s from a local venv copy) |
-| `check_workflows.py` (ComfyUI started by hand, up in 11 s) | **40/45** against 1,606 node types: `tryon_mask.json` (KI-049, as on the pod) and the four recipes that need the Wan files not yet downloaded (`wan_i2v`, `wan_t2v`, `wan_v2v`, the staging `sweep.json`). Expect 44/45 once `--group video` is fetched |
+| `check_workflows.py` (ComfyUI started by hand, up in 11 s) | **40/45** against 1,606 node types: `tryon_mask.json` (KI-049, as on the pod) and the four recipes that need the Wan files not yet downloaded (`wan_i2v`, `wan_t2v`, `wan_v2v`, the staging `sweep.json`). After `--group video` was fetched, re-run (ComfyUI up in 13 s): **44/45**, only `tryon_mask.json` fails, as on the pod |
 | `test_generate.py t2i` (1024², random seed, fp8) | a correct photo-real render in **179 s** job time (cold model load included); peak VRAM **11.94 GB** by `nvidia-smi` sampled every 2 s (the Model Manager's estimate 14.5 GB); cgroup `total_rss` peak 15.6 GB |
 | `test_staging.py furnish` on the transfer bundle's `empty_room.png`, `--style modern --room living_room --seed 20261210`, comfy + structure + VLM real, the app starting ComfyUI itself with default flags | complete in **230 s** wall (pod r17: 352 s); `fill_band` on Q5_K_S, no fallback; VLM floor "light oak board" in 1.65 s, llama-server ready in ~5 s (pod ~33 s); peak VRAM **10.90 GB** (pod 11.20 GB, there with `--highvram`); cgroup `total_rss` peak 6.6 GB (pod 8.7 GB). **The picture matches the pod's** `exp/app17/sheet_furnish_room_s20261210.png` "APP r17" panel: mean absolute difference **0.5/255** against that panel (the furnished result differs from the empty source by 25.3/255), i.e. the same sofa + chaise, radiator, side table, lamp, dried-grass vase, rug and light oak floor. Output in the transfer bundle's `exp/newmachine/furnish_room_s20261210/` (outside the repo) |
 
