@@ -79,16 +79,8 @@
     }
   },
   "22": {
-    "class_type": "WanImageToVideo",
+    "class_type": "Wan22ImageToVideoLatent",
     "inputs": {
-      "positive": [
-        "6",
-        0
-      ],
-      "negative": [
-        "7",
-        0
-      ],
       "vae": [
         "12",
         0
@@ -120,16 +112,16 @@
         0
       ],
       "positive": [
-        "22",
+        "6",
         0
       ],
       "negative": [
-        "22",
-        1
+        "7",
+        0
       ],
       "latent_image": [
         "22",
-        2
+        0
       ]
     },
     "_meta": {

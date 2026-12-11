@@ -11,7 +11,7 @@ proven without a GPU.
 | Recipe | Mode | Input | Latent source |
 |--------|------|-------|---------------|
 | `wan_t2v.json` | Text → Video | prompt only | `EmptyHunyuanLatentVideo` |
-| `wan_i2v.json` | Image → Video | image + prompt | `WanImageToVideo` (start_image) |
+| `wan_i2v.json` | Image → Video | image + prompt | `Wan22ImageToVideoLatent` (start_image) |
 | `wan_v2v.json` | Video → Video | short clip + prompt | `VAEEncode` of the input frames (bounded denoise) |
 
 ## Why these nodes (the 16GB offload strategy)
@@ -39,9 +39,12 @@ tiny, exactly the trick the Flux recipes use for T5:
   `denoise = 1.0` for T2V/I2V (a fresh clip); **bounded `denoise`** for V2V
   (default 0.5, clamped to 0.2–0.7) so the input clip's motion + composition
   survive the restyle.
-- **`WanImageToVideo`** (native) — I2V: takes the resized `start_image` +
-  positive/negative + VAE and produces the conditioned video latent (its three
-  outputs feed the sampler's model/positive/negative/latent).
+- **`Wan22ImageToVideoLatent`** (native) — I2V for TI2V-5B: encodes the resized
+  `start_image` with the Wan 2.2 VAE into the first frame of the video latent (48
+  channels, 16× spatial) and masks it from the noise; the sampler takes the text
+  encoders' positive/negative directly. Not Wan 2.1's `WanImageToVideo`: the 5B
+  model has no input for its image conditioning and its latent is sized for an
+  8× VAE, so the clip ignored the image (KI-126; the staging `sweep.json` the same).
 - **`EmptyHunyuanLatentVideo`** — T2V: the empty video latent (width, height,
   length, batch) ComfyUI uses for both Hunyuan and Wan text-to-video. **Phase-8
   reconciliation:** if the installed build names Wan's empty-video-latent node

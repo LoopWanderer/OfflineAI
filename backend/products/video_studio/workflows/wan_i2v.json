@@ -47,10 +47,8 @@
     "_meta": { "title": "Resize Input" }
   },
   "22": {
-    "class_type": "WanImageToVideo",
+    "class_type": "Wan22ImageToVideoLatent",
     "inputs": {
-      "positive": ["6", 0],
-      "negative": ["7", 0],
       "vae": ["12", 0],
       "start_image": ["21", 0],
       "width": 704,
@@ -70,9 +68,9 @@
       "scheduler": "simple",
       "denoise": 1.0,
       "model": ["10", 0],
-      "positive": ["22", 0],
-      "negative": ["22", 1],
-      "latent_image": ["22", 2]
+      "positive": ["6", 0],
+      "negative": ["7", 0],
+      "latent_image": ["22", 0]
     },
     "_meta": { "title": "Sampler" }
   },
