@@ -1,6 +1,9 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-11 (the staging quality fixes, chosen by the owner after side-by-side comparisons
+**Last updated:** 2026-12-11 (KI-112 and KI-110 seen on the card: with 5.5 GiB held, a furnish hit KI-112's
+device-mismatch error, which now counts as an OOM, and finished on the Fill Q4_K_M fallback; with 7.0 GiB held both
+models ran out and the job ended with the plain message. This also forced the new `fill_band` recipe's fallback
+(DV-137); before that, the staging quality fixes, chosen by the owner after side-by-side comparisons
 and confirmed through the app on three rooms and two seeds: furnish and restyle Fill-inpaint a band over the
 floor, with the VLM naming the floor so it is kept (KI-109; exterior still open); the VLM describes a style
 reference for the prompt (KI-111); Place pastes the uploaded piece and blends it in (KI-113); the multi-view
@@ -64,7 +67,7 @@ real hardware:
 |---|---|---|
 | 0 | Whole UI in mock mode on Linux | ✅ done (2026-12-07) |
 | 1 | Text Hub + Knowledge Base real (llama.cpp VLM, bge-m3, faster-whisper) | ✅ done, commit `93b3e6e` |
-| 2 | Image Studio on real ComfyUI + FLUX | 🟡 in progress. **Real on FLUX** (2026-12-08/09): t2i, i2i, reference + depth / canny / pose ControlNet, the fp8 → Q5_K_S OOM fallback (forced with `--highvram`), inpaint, outpaint, replace background, plus remove background / upscale / face restore. Sketch and style (2026-12-10, DV-090…DV-096): MistoLine and Union sketch (Union now at 0.5 / 0.6, KI-107; MistoLine renders still read as illustrations, DV-090 partial), style without a reference, Style with a reference as **one stacked ControlNet + IP-Adapter pass** (KI-105; 12.3–13.8 GB), the Q5_K_S → Q4_K_M fallback on a real OOM (KI-106's files downloaded), and the switch to another product unloading the control base. Generate's reference mode uses the XLabs v2 IP-Adapter at 0.7, Style transfer v2 at 0.85 (KI-089). **Virtual Staging** (2026-12-10, DV-135…DV-137): real structure maps (M-LSD + Depth-Anything-V2, 2.1–2.3 GB), furnish and restyle with a reference as two sequential passes (14.52 GB, then 10.1–12.8 GB), and the Q5_K_S → Q4_K_M fallback on a real OOM with pass 2 staying on Q4_K_M. **Place My Furniture** (DV-143…DV-145): Fill + depth then Fill + IP-Adapter (12.35 then 10.27 GB), the same fallback on the Fill models, 0 pixels changed outside the mask, but the placed piece isn't the uploaded one (KI-113), and a swallowed OOM could bypass the fallback (KI-112, fixed in code since; the real re-check is pending). **Multi-view** (DV-150…DV-152): the base loaded once for three angles (12.31–12.35 GB each), the same fallback with angles 2–3 straight on Q4_K_M, and the room LoRA applied; but the angles didn't move (KI-115). Exterior and the `_lora` recipes ran too (DV-135 pass, 14.5–15.0 GB). **Staging quality fixed on 2026-12-11** (owner's choices, `BRINGUP_LOG.md`): furnish and restyle Fill-inpaint a band over the floor with Union depth and the VLM's floor description, one pass, 11.2–11.5 GB (KI-109; exterior's lawn and sky still barely change, open); a style reference is described by the VLM, its colours and materials now show (KI-111); Place pastes the cutout and blends it with one Fill + IP-Adapter v2 pass, the uploaded piece every time, 10.2–10.9 GB (KI-113); multi-view re-renders each angle from the warped still and the angles move ±146 px / step closer 1.05×, the same furniture in each, 11.3 GB (KI-115). A style LoRA changes the layout but shows no style of its own (DV-139). Peak VRAM 12–15.9 GB, peak RAM 19 GB (21 GB for a few seconds during ComfyUI's `/free`). Place now loads IP-Adapter v2 at 1.0 and staging no adapter (KI-089). Open: the rest of the Task 8.3 list (§6). The driver's per-prompt limit is now 1800 s (KI-103) |
+| 2 | Image Studio on real ComfyUI + FLUX | 🟡 in progress. **Real on FLUX** (2026-12-08/09): t2i, i2i, reference + depth / canny / pose ControlNet, the fp8 → Q5_K_S OOM fallback (forced with `--highvram`), inpaint, outpaint, replace background, plus remove background / upscale / face restore. Sketch and style (2026-12-10, DV-090…DV-096): MistoLine and Union sketch (Union now at 0.5 / 0.6, KI-107; MistoLine renders still read as illustrations, DV-090 partial), style without a reference, Style with a reference as **one stacked ControlNet + IP-Adapter pass** (KI-105; 12.3–13.8 GB), the Q5_K_S → Q4_K_M fallback on a real OOM (KI-106's files downloaded), and the switch to another product unloading the control base. Generate's reference mode uses the XLabs v2 IP-Adapter at 0.7, Style transfer v2 at 0.85 (KI-089). **Virtual Staging** (2026-12-10, DV-135…DV-137): real structure maps (M-LSD + Depth-Anything-V2, 2.1–2.3 GB), furnish and restyle with a reference as two sequential passes (14.52 GB, then 10.1–12.8 GB), and the Q5_K_S → Q4_K_M fallback on a real OOM with pass 2 staying on Q4_K_M. **Place My Furniture** (DV-143…DV-145): Fill + depth then Fill + IP-Adapter (12.35 then 10.27 GB), the same fallback on the Fill models, 0 pixels changed outside the mask, but the placed piece isn't the uploaded one (KI-113), and a swallowed OOM could bypass the fallback (KI-112, fixed since and verified on the card on 2026-12-11). **Multi-view** (DV-150…DV-152): the base loaded once for three angles (12.31–12.35 GB each), the same fallback with angles 2–3 straight on Q4_K_M, and the room LoRA applied; but the angles didn't move (KI-115). Exterior and the `_lora` recipes ran too (DV-135 pass, 14.5–15.0 GB). **Staging quality fixed on 2026-12-11** (owner's choices, `BRINGUP_LOG.md`): furnish and restyle Fill-inpaint a band over the floor with Union depth and the VLM's floor description, one pass, 11.2–11.5 GB (KI-109; exterior's lawn and sky still barely change, open); a style reference is described by the VLM, its colours and materials now show (KI-111); Place pastes the cutout and blends it with one Fill + IP-Adapter v2 pass, the uploaded piece every time, 10.2–10.9 GB (KI-113); multi-view re-renders each angle from the warped still and the angles move ±146 px / step closer 1.05×, the same furniture in each, 11.3 GB (KI-115). A style LoRA changes the layout but shows no style of its own (DV-139). Peak VRAM 12–15.9 GB, peak RAM 19 GB (21 GB for a few seconds during ComfyUI's `/free`). Place now loads IP-Adapter v2 at 1.0 and staging no adapter (KI-089). Open: the rest of the Task 8.3 list (§6). The driver's per-prompt limit is now 1800 s (KI-103) |
 | 3 | Audio Studio (XTTS, RVC, ACE-Step) | not started; all models downloaded (2026-12-09), engines not installed |
 | 4 | Video Studio (Wan2.2 TI2V-5B) | not started; models downloaded (2026-12-09) |
 | 5 | Atelier, Image-to-3D, remaining engines | not started; models downloaded (2026-12-09: TripoSR, FluxGym T5, Storyforge style LoRAs, optional packs). Early run: Storyforge illustrations in pixar_3d on FLUX (2026-12-09, page 1 on fp8 then IP-Adapter pages on Q5_K_S, peak 12.35 GB; DV-226 pass, DV-225/DV-228 partial), now with the v2 IP-Adapter at 0.75 (KI-089) |
@@ -309,7 +312,7 @@ depth map for furnish, chosen by a sweep; furnishing by Fill-inpainting the floo
 KI-111: one stacked ControlNet + IP-Adapter pass on the v2 adapter, measured on the card (Q4_K_M if it
 doesn't fit), after KI-109. KI-113: paste the cutout into the mask and blend it with the Fill pass, v2 as an
 extra pull. Also done the same day, in code only (`BRINGUP_LOG.md`): KI-112 (the device-mismatch error
-now counts as an OOM, so the fallback runs; the real re-check of DV-145's 5.5 GiB case is pending),
+now counts as an OOM, so the fallback runs; verified on the card on 2026-12-11, below),
 KI-110 (a plain message when Q4_K_M runs out too) and the Q4_K_M estimates (base = Q5_K_S − 1.4 GB:
 9.1 GB, Fill 9.6 GB).
 
@@ -332,6 +335,13 @@ swaps only the low part of the frame; placed pieces whose details drift and whos
 that invent a doorway or a sconce in the new strip. KI-116 (ComfyUI's RAM-pressure cache re-encoding the
 prompt) is still open.
 
+Then, also on 2026-12-11 (`BRINGUP_LOG.md`): the two on-card re-checks of the 2026-12-10 code fixes. KI-112: a furnish
+(`fill_band.json`, the old placement graph, so the DV-145 run B setup: `--highvram`, 5.5 GiB held) hit the same
+device-mismatch error on Q5_K_S. The driver now counted it as an OOM, the service freed VRAM and retried on Fill
+Q4_K_M, and the job completed in 492 s (ComfyUI ~9.73 GB while sampling). That also forced the `fill_band`
+fallback for DV-137. KI-110: with 7.0 GiB held, Q5_K_S and then Q4_K_M ran out of memory, and the job's error was
+"Not enough GPU memory to finish this job, even on the smaller model. ...", with torch's text in the log only.
+
 1. **Continue the Task 8.3 order:** `tryon` (the CatVTON-Flux LoRA is downloaded since 2026-12-09; the
    automatic mask, `tryon_mask.json`, waits on enabling the downloaded CatVTON pack, KI-049) →
    `subject_infer` → `faceswap` / `childface` (KI-071; PuLID's EVA-CLIP and AntelopeV2 downloaded
@@ -345,7 +355,7 @@ prompt) is still open.
      below). DV-135 (every staging recipe on the real build) passed the same day. What is left in
      staging after the 2026-12-11 fixes: exterior quality (KI-109's open part, DV-140), the other style
      presets and a second exterior (DV-133/134), a third furniture piece and two mask sizes (DV-141/147),
-     refine-again without reloads (DV-138), a forced OOM on the new `fill_band` recipe (DV-137), KI-116, then
+     refine-again without reloads (DV-138), a forced OOM on Place's new one-pass blend (DV-145), KI-116, then
      touch-up, upscale and the sweep (DV-153…158).
    - Scripts: `scripts/test_sketch_style.py`, `test_tryon.py`, `test_subject_infer.py`,
      `test_storyforge_ip.py`, `demo_*.py`. `test_tryon.py` and `test_subject_infer.py` still
@@ -377,7 +387,8 @@ enough on its own (a sketch at 1536² needs only ~13.2 GB): also hold VRAM in a 
 (`torch.empty` on cuda, e.g. 3.5 GiB for that sketch) so that Q5_K_S no longer fits but Q4_K_M, 1.35
 GB lighter, does (DV-094). For a staging furnish with a reference at 1024×768 the hold was **2.0 GiB**;
 3.0 GiB made the Q4_K_M retry run out of memory too (DV-137). For a placement at 1024×768 it was **5.0 GiB**;
-5.5 GiB hit KI-112 instead of a clean OOM (DV-145; with KI-112 fixed it should now fall back instead). For a 3-angle multi-view at 1024×768, also **5.0 GiB**
+5.5 GiB hit KI-112 instead of a clean OOM (DV-145); with KI-112 fixed, the same 5.5 GiB on a `fill_band` furnish
+falls back and finishes on Q4_K_M, and 7.0 GiB sinks both models (KI-110's message; 2026-12-11). For a 3-angle multi-view at 1024×768, also **5.0 GiB**
 (DV-151). Size it from a run with nothing held: the
 flat part of the sampling peak is the working set. Run `scripts/test_staging.py` with
 `OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real` (KI-108; furnish and restyle call the VLM

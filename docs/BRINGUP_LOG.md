@@ -1545,3 +1545,75 @@ passed**, 0 failed. `verify_phase3.py` in mock mode: PASS (17 passed, 1 skipped)
 
 **At the end:** this session's ComfyUI (started by hand) and the sampler were stopped. The card was at 2 MiB,
 ports 8000, 8188 and 8080 were free, and no llama-server was running.
+
+## 2026-12-11 — KI-112 and KI-110 seen on the card; the `fill_band` fallback forced (DV-137, DV-145)
+
+The two on-card re-checks left open by the 2026-12-10 code fixes, run once the staging session had
+freed the GPU. Same method as DV-137 and DV-145: ComfyUI 0.47 started by hand with `--highvram` (so an
+OOM is a real `torch.OutOfMemoryError`), a second process holding VRAM (`torch.empty` on cuda), one job at
+a time, `nvidia-smi` every 2 s for VRAM, the cgroup's `total_rss` for RAM, GB = MiB ÷ 1000.
+`scripts/test_staging.py furnish` through the real `POST /api/image_studio/staging/furnish` with
+`OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real`, `--timeout 3600`, the made empty living
+room (1024×768), style modern, room living room, seed 20261210. Outputs, logs and the comparison sheet are in
+`/workspace/bringup_inputs/staging/exp/oom_recheck/` (not in the repo).
+
+Place no longer runs the Union-hint pass that hit KI-112 (it is paste + one Fill/IP-Adapter blend since
+2026-12-11). That graph lives on as `fill_band.json`, which furnish and restyle use: Fill Q5_K_S + Union
+depth at 1024×768. So the KI-112 case was re-run as a furnish with the hold from DV-145 run B.
+
+| Run | Hold (with its CUDA context) | Result | Time (job) | Real peak VRAM | Peak RAM |
+|---|---|---|---|---|---|
+| A: furnish | 5.5 GiB (5,718 MiB) | ✅ **KI-112's error, now caught**: Q5_K_S failed with the device mismatch, the service freed VRAM and retried on Fill Q4_K_M, which completed | 492 s | 15.86 GB card; Q4_K_M sampled at 15.45 GB card, ~9.73 GB of it ComfyUI's | 7.7 GB |
+| B: furnish | 7.0 GiB (7,254 MiB) | ✅ **KI-110's message**: Q5_K_S and then Q4_K_M ran out of memory loading the Fill model; the job ended with the plain message | 439 s | 15.93 GB card | 8.8 GB |
+
+**Run A (KI-112).** Structure maps 17 s (M-LSD 3.4 s, depth 13.9 s); the VLM started in 34 s with the hold in
+place, read the floor as "light oak board" in 2.0 s and stopped before FLUX loaded. The band pass loaded Union
+depth (2,042 MB) and Fill Q5_K_S (8,031 MB) completely. At step 0 the Union hint's VAE encode needed room:
+ComfyUI partly unloaded the Fill model (8,031 → 4,847 → 1,849 MB), logged "Ran out of memory when regular VAE
+encoding, retrying with tiled VAE encoding", and the tiled retry failed with `RuntimeError: Input type
+(CUDABFloat16Type) and weight type (CPUBFloat16Type) should be the same`, exactly as in DV-145 run B (200 s in
+ComfyUI). This time the driver logged it as a `ComfyOutOfMemoryError` with the KI-112 note, and the service
+logged
+
+    staging staging_furnish: Q5_K_S OOM (Input type (CUDABFloat16Type) and weight type (CPUBFloat16Type) should be the same
+    ) -- freeing ComfyUI VRAM and retrying on Q4_K_M (flux1-fill-dev-Q4_K_M.gguf)
+
+called `/free` 24 ms later and resubmitted with only the Fill loader's `unet_name` swapped. Fill Q4_K_M
+(6,749 MB) and Union loaded completely. At the hint encode ComfyUI again unloaded part of both
+(the Fill model to 3,175 MB) and reloaded them, this time without an error. It sampled 28 steps at
+3.0 s/step, partly unloaded again for the VAE decode (torch's allocator logged "recovered from an
+allocation failure by trimming the pool"), and finished in 232 s. The job completed with `meta.base == "Q4_K_M"`,
+`downgraded == true`, the one `fill_band` pass on Q4_K_M (est 12.1 GB) and the phase "Staged — furnish
+(Q4_K_M fallback)"; `--expect-q4km` printed `Q4_K_M FALLBACK OK`. Against the staging session's Q5_K_S
+furnish with nothing held (same room and seed; its floor phrase said "boards", from before the describe
+call went greedy, so the prompts differ by one word): 3.1/255 mean, 0.1/255 above the band, 5.6/255 in it.
+The same sofa and chaise, rug, lamp, tall plant and radiator on the kept oak floor; small differences only (a
+plant on the window sill, the chaise on legs).
+
+**Run B (KI-110).** The hold, 7.0 GiB, was sized from run A: Q4_K_M sampled at ~9.73 GB and a 7.25 GB hold
+leaves ComfyUI about 9.0 GB. The VLM (~7.4 GB) still fitted. Union loaded, then loading Fill Q5_K_S ran out
+of memory (`torch.OutOfMemoryError`: 8.30 GiB allocated, 4.5 MiB requested, device limit 15.58 GiB) after
+209 s; the service logged the `Q5_K_S OOM ... retrying on Q4_K_M` line, called `/free` 29 ms later, and
+the Q4_K_M retry ran out of memory at the same point (8.31 GiB allocated) after 174 s. No third try. The job
+ended `status=error` after 439 s with the error **"Not enough GPU memory to finish this job, even on the
+smaller model. Close other programs that use the GPU and try again."** and the phase "Failed". The log kept
+ComfyUI's full torch text (`staging furnish job ... failed: ComfyUI node 'KSampler' (id 3) failed:
+torch.OutOfMemoryError: ...`). The staging pane copies `job.error` as is into its error line
+(`showJobError("staging", message)` in `frontend/js/image_studio.js`), so that sentence is what the user
+sees; no browser was opened.
+
+**What this settles:**
+- **KI-112**: verified on the card. The swallowed OOM now reaches the fallback, and on the same graph and
+  hold that failed in DV-145 run B the job finished on Q4_K_M.
+- **KI-110**: verified on the card. A double OOM ends with the plain message.
+- **DV-137**: the furnish fallback on the Fill base (`fill_band`), with only the Fill loader swapped, has now
+  been forced on the card; before this it was tested in the suite only.
+
+The Fill Q4_K_M estimate for this pass (12.1 GB) is ~2.4 GB above what ComfyUI used while sampling (~9.73 GB)
+and ~2.0 GB above its peak (~10.1 GB: 15.83 GB on the card minus the hold), so it errs high, like the
+Q5_K_S estimate (13.5 GB against 11.2 GB measured).
+
+No code changed; the suite was not re-run (docs only).
+
+**At the end:** this session's ComfyUI (started by hand), the hold and the sampler were stopped. The card
+was at 2 MiB, ports 8000, 8188 and 8080 were free, and no llama-server was running.
