@@ -81,15 +81,20 @@ def _assert_retried_then_plain_message(job: dict, calls: list, q5ks: str, q4km: 
 
 
 def test_staging_out_of_memory_on_both_models_reads_plainly(staging_env, monkeypatch, caplog):
-    calls: list = []
-    monkeypatch.setattr(comfy_driver, "run_workflow", _always_oom(calls))
-    with caplog.at_level(logging.WARNING, logger="offline_ai.image_studio.virtual_staging"):
-        job = _stage("furnish", style="modern")
-    _assert_retried_then_plain_message(
-        job, calls, config.IMAGE_STUDIO_CN_Q5KS_UNET, config.IMAGE_STUDIO_CN_Q4KM_UNET
-    )
-    # The full torch text still goes to the log for whoever debugs it.
-    assert any("Currently allocated: 12.03 GiB" in r.getMessage() for r in caplog.records)
+    # furnish renders on the Fill base (fill_band), exterior on the dev control
+    # base: each falls back to its own Q4_K_M file.
+    for mode, q5ks, q4km in (
+        ("furnish", config.IMAGE_STUDIO_PLACE_Q5KS_UNET, config.IMAGE_STUDIO_PLACE_Q4KM_UNET),
+        ("exterior", config.IMAGE_STUDIO_CN_Q5KS_UNET, config.IMAGE_STUDIO_CN_Q4KM_UNET),
+    ):
+        calls: list = []
+        monkeypatch.setattr(comfy_driver, "run_workflow", _always_oom(calls))
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="offline_ai.image_studio.virtual_staging"):
+            job = _stage(mode, style="modern")
+        _assert_retried_then_plain_message(job, calls, q5ks, q4km)
+        # The full torch text still goes to the log for whoever debugs it.
+        assert any("Currently allocated: 12.03 GiB" in r.getMessage() for r in caplog.records)
 
 
 def test_place_furniture_out_of_memory_on_both_models_reads_plainly(staging_env, monkeypatch):

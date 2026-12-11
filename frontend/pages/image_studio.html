@@ -1074,7 +1074,7 @@
                 <span class="studio-slider-value" id="staging-fidelity-value">0.85</span>
               </label>
               <input type="range" id="staging-fidelity" min="0" max="1" step="0.05" value="0.85" />
-              <p class="studio-hint">Higher keeps walls, windows and doors locked (recommended).</p>
+              <p class="studio-hint">Higher holds the room's shape (floor line, doors, windows) more firmly. The default is the tested setting.</p>
             </div>
             <div class="studio-slider-field" data-show-for="furnish,restyle,exterior">
               <label for="staging-creativity">
@@ -1082,23 +1082,24 @@
                 <span class="studio-slider-value" id="staging-creativity-value">0.35</span>
               </label>
               <input type="range" id="staging-creativity" min="0" max="1" step="0.05" value="0.35" />
-              <p class="studio-hint">Higher lets the restyle diverge further from the source.</p>
+              <p class="studio-hint">Furnish and restyle: higher re-draws more of the room, from further up the walls. Exterior: higher lets the picture move further from the photo. The default is the tested setting.</p>
             </div>
 
             <!-- ============================================================
                  Place My Furniture (Task 3.3): brush a mask on the room
                  image, upload a specific furniture piece, and composite it
-                 into the masked region -- FLUX.1-Fill-dev GGUF Q5_K_S +
-                 IP-Adapter (the piece's identity) + depth ControlNet
-                 (perspective/floor), sequential passes. The MASK SIZE is the
-                 size cue: a bigger brushed region places a bigger object. -->
+                 into the masked region -- the cutout is pasted into the mask,
+                 then one FLUX.1-Fill-dev GGUF Q5_K_S + IP-Adapter pass blends
+                 it in (KI-113). The MASK SIZE is the size cue: a bigger
+                 brushed region places a bigger object. -->
             <div data-show-for="place">
               <p class="studio-hint">
                 Brush where the piece should go on the room photo below, then
                 upload the furniture. <strong>The size of the region you brush is
-                the size cue</strong> &mdash; a bigger mask places a bigger
-                object; a tall or wide mask nudges a tall or wide piece. Only the
-                masked region changes; the rest of the room stays untouched.
+                the size cue</strong> &mdash; the piece keeps its own proportions,
+                is scaled to fit the region and stands on its bottom edge, so
+                brush down to the floor where it should stand. Only the masked
+                region changes; the rest of the room stays untouched.
               </p>
 
               <div class="studio-upload-field">
@@ -1144,12 +1145,13 @@
               <p class="studio-note" id="place-mask-hint">Upload a room photo above to brush the placement mask.</p>
             </div>
 
-            <!-- Optional IP-Adapter style reference (furnish/restyle/exterior
-                 only -- a sequential 2nd pass). -->
+            <!-- Optional style reference (furnish/restyle/exterior): the VLM
+                 describes its look and the description goes into the prompt
+                 in place of the palette (KI-111). -->
             <details class="studio-advanced" data-show-for="furnish,restyle,exterior">
               <summary>Style reference &amp; structure options</summary>
               <div class="studio-upload-field">
-                <label>Style reference (optional &mdash; IP-Adapter)</label>
+                <label>Style reference (optional &mdash; its style, colours and materials are read and used in place of the palette)</label>
                 <div
                   class="studio-dropzone studio-dropzone-small"
                   data-upload-slot="staging-reference"

@@ -19,7 +19,7 @@ wiping between steps (so the per-upload structure cache is reused and the contro
 base stays resident for "refine again", exactly as an operator would experience
 it):
 
-    upload -> structure -> furnish -> restyle(+reference, sequential) ->
+    upload -> structure -> furnish -> restyle(+reference) ->
     exterior -> [Q4_K_M fallback] -> place furniture -> multi-view ->
     camera sweep (the Flux<->Wan load-swap) -> touch-up -> upscale ->
     geometry-fidelity spot check (lineart overlay) -> export -> Release VRAM
@@ -31,11 +31,11 @@ The check ids (P3-xx) map 1:1 to `docs/VERIFY_PHASE3.md`:
     P3-02   opening the staging pane loads no model
     P3-03   structure extraction (base-independent preprocessors, no Flux base)
     P3-04   structure cache reuse (a second op skips preprocessing)
-    P3-05   furnish (empty room -> furnished)         Q5_K_S geometry pass
-    P3-06   restyle WITH a reference image            <- sequential-pass path
-    P3-07   exterior staging
+    P3-05   furnish (empty room -> furnished)         Fill band, VLM floor phrase
+    P3-06   restyle WITH a reference image            <- the VLM reads the reference
+    P3-07   exterior staging                          the control recipe
     P3-08   Q4_K_M OOM fallback path                  <- forced-OOM downgrade
-    P3-09   Place My Furniture (masked placement)     the ~13-15GB stacked case
+    P3-09   Place My Furniture (masked placement)     paste + one blend pass
     P3-10   multi-view (3 consistent angles, seed locked)
     P3-11   the Flux<->Wan swap ordering (camera sweep)   <- verified from logs
     P3-12   touch-up (Fill Q5_K_S finishing inpaint)
@@ -58,13 +58,13 @@ Two things this script asserts throughout, per the task's own wording:
 
   * **The stacked-control VRAM envelope.** Every staging step records its
     Model-Manager VRAM estimate + the module's finer per-pass estimate
-    (`est_peak_vram_gb`) and, where the stack is sequential, the would-be
-    STACKED figure (`est_stacked_vram_gb`) that busts 16GB and is exactly why
-    the passes are split. The per-step VRAM table is printed (and committed into
-    `docs/VERIFY_PHASE3.md`), with the ~13-15GB cases -- the furnish/restyle
-    geometry pass (~15.5GB, two co-resident ControlNets) and Place My Furniture
-    (~13.5GB peak / ~15.1GB would-be stacked) -- flagged.
-  * **Swap ordering from logs.** The sequential-pass split, the Q5_K_S->Q4_K_M
+    (`est_peak_vram_gb`; `est_stacked_vram_gb` equals it now that every staging
+    job is one pass). The per-step VRAM table is printed (and committed into
+    `docs/VERIFY_PHASE3.md`), with the ~13-15GB cases -- the exterior geometry
+    pass (~15.5GB, two co-resident ControlNets) and the furnish/restyle Fill
+    band (~13.5GB, Fill + one ControlNet) -- flagged. (Since 2026-12-11 Place
+    My Furniture is one Fill + IP-Adapter pass, ~12.6GB, KI-113.)
+  * **Swap ordering from logs.** The VLM -> Fill base swap, the Q5_K_S->Q4_K_M
     OOM fallback, and the Flux<->Wan load-swap are each asserted from the literal
     `offline_ai.*` log line a Phase-8 operator would read in the server console
     (a `logging.Handler` attached for the run and grepped) -- the task's
@@ -189,11 +189,11 @@ class VramRow:
     @property
     def is_stacked_case(self) -> bool:
         """A ~13-15GB stacked-CONTROL case (the design doc's "Stacked ControlNet
-        + IP-Adapter ~13-15GB at Q5_K_S"): the step ran a sequential control split
-        (so it computed a would-be-stacked figure) AND its actual sequential peak
-        lands in the band. This flags furnish/restyle/exterior (geometry pass
-        ~15.5GB) and Place My Furniture (~13.5GB) -- and excludes the downgraded
-        Q4_K_M fallback (~11.9GB) and the single-model multi-view/sweep steps."""
+        + IP-Adapter ~13-15GB at Q5_K_S"): the step recorded a stacked figure AND
+        its peak lands in the band. This flags the exterior geometry pass (~15.5GB)
+        and the furnish/restyle Fill band (~13.5GB) -- and excludes the downgraded
+        Q4_K_M fallback, Place My Furniture's blend pass (~12.6GB) and the steps
+        that record no stacked figure (multi-view, sweep)."""
         lo, hi = STACKED_BAND_GB
         return self.est_stacked_vram_gb > 0 and lo <= self.est_peak_vram_gb <= hi
 
@@ -569,81 +569,80 @@ def check_structure_cache_reuse(api: Api, ctx: Context, log: _LogCapture) -> Che
 
 
 def check_furnish(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P3-05 -- furnish an empty room: the Q5_K_S control base + the two-ControlNet
-    geometry pass (MistoLine + Union depth). The geometry pass peaks ~15.5GB (two
-    co-resident ControlNets) -- the tightest ~13-15GB case -- while the would-be
-    fully-stacked alternative (~17.1GB) busts 16GB, which is why staging is
-    sequential. Reuses the cached structure maps from P3-03."""
+    """P3-05 -- furnish an empty room: the VLM names the photo's floor (KI-109),
+    then FLUX.1 Fill re-draws the floor band with the Union depth ControlNet on
+    the Fill base (`image_place`, ~13.5GB). Reuses the cached structure maps
+    from P3-03; the VLM is swapped out before the Fill base loads."""
     log.clear()
     job = api.run_staging("furnish", {"image": ctx.room_photo, "style": "modern",
                                       "room": "living_room", "palette": "neutral", "seed": 12321})
     meta, est, keys, problems = _assess_job(
         ctx, api, job, step="furnish (empty room -> furnished)",
-        expect_keys=(config.IMAGE_STUDIO_STAGING_KEY,), expect_base_independent=False,
+        expect_keys=(config.IMAGE_STUDIO_PLACE_KEY,), expect_base_independent=False,
     )
+    staged = meta.get("staging") or {}
     if meta.get("base") != "Q5_K_S":
         problems.append(f"meta.base={meta.get('base')!r} expected 'Q5_K_S'")
     if meta.get("downgraded") is not False:
         problems.append(f"a normal furnish should NOT downgrade, meta.downgraded={meta.get('downgraded')}")
     if meta.get("from_cache") is not True:
         problems.append(f"furnish should reuse the P3-03 structure cache, from_cache={meta.get('from_cache')}")
+    if [p.get("name") for p in meta.get("passes") or []] != ["fill_band"]:
+        problems.append(f"expected one fill_band pass, got {meta.get('passes')}")
+    if not (staged.get("floor") and staged["floor"] in staged.get("prompt", "")):
+        problems.append(f"expected the VLM's floor phrase in the prompt, floor={staged.get('floor')!r}")
+    if not log.has("staging describe furnish", "floor="):
+        problems.append("assert-from-logs: the 'staging describe furnish: floor=...' line was not emitted")
     ctx.furnished = _first_image(job)
     ctx.staged = ctx.furnished
     if problems:
         return bad("P3-05", "Furnish (empty room -> furnished)", "; ".join(problems))
     return ok(
         "P3-05", "Furnish (empty room -> furnished)",
-        f"Q5_K_S geometry pass via {list(keys)}; est peak {meta.get('est_peak_vram_gb')}GB "
-        f"(would-be stacked {meta.get('est_stacked_vram_gb')}GB busts 16 -> sequential), "
+        f"Q5_K_S Fill band from {staged.get('band_top')} down at depth "
+        f"{staged.get('depth_strength')} via {list(keys)}; floor phrase "
+        f"{staged.get('floor')!r}; est peak {meta.get('est_peak_vram_gb')}GB, "
         f"est resident {est:.2f}GB",
-        hardware_note="the #1 quality bar -- geometry does NOT drift (overlay the line map) "
-        "-- and real peak VRAM are DV-133/DV-136; style faithfulness is DV-134.",
+        hardware_note="walls/windows/doors and the floor kept (the real VLM's floor phrase) "
+        "are DV-133; furniture actually drawn in the style is DV-134.",
     )
 
 
-def check_restyle_reference_sequential(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P3-06 -- restyle the furnished room WITH a style reference: this exercises
-    the SEQUENTIAL-PASS path -- pass 1 is the geometry ControlNet render, then
-    ComfyUI's VRAM is freed and pass 2 img2img-restyles toward the reference via
-    IP-Adapter with NO ControlNet loaded, so MistoLine + Union + IP-Adapter never
-    co-reside (which would bust 16GB)."""
+def check_restyle_reference(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
+    """P3-06 -- restyle the furnished room WITH a style reference: the VLM
+    describes the reference's style, colours, materials and light, the
+    description takes the palette's place in the prompt, and ONE Fill band pass
+    renders it (KI-111: the old IP-Adapter pass never carried the reference)."""
     if not ctx.furnished:
-        return bad("P3-06", "Restyle (sequential pass)", "no furnished image carried from P3-05")
+        return bad("P3-06", "Restyle WITH reference", "no furnished image carried from P3-05")
     log.clear()
     job = api.run_staging("restyle", {"image": ctx.furnished, "style": "scandinavian",
                                       "room": "living_room", "reference": _reference_png(),
                                       "seed": 4242})
     meta, est, keys, problems = _assess_job(
-        ctx, api, job, step="restyle (+reference, sequential)",
-        expect_keys=(config.IMAGE_STUDIO_STAGING_KEY,), expect_base_independent=False,
+        ctx, api, job, step="restyle (+reference)",
+        expect_keys=(config.IMAGE_STUDIO_PLACE_KEY,), expect_base_independent=False,
     )
+    staged = meta.get("staging") or {}
     passes = meta.get("passes") or []
-    if meta.get("sequential_passes") is not True:
-        problems.append(f"expected sequential_passes=True, got {meta.get('sequential_passes')}")
-    if len(passes) != 2:
-        problems.append(f"expected 2 passes (geometry + IP-Adapter), got {len(passes)}: "
-                        f"{[p.get('name') for p in passes]}")
-    if meta.get("freed_between_passes") is not True:
-        problems.append(f"expected freed_between_passes=True (ComfyUI VRAM freed between "
-                        f"the passes), got {meta.get('freed_between_passes')}")
-    est_stacked = float(meta.get("est_stacked_vram_gb", 0.0) or 0.0)
-    if not est_stacked > VRAM_BUDGET_GB:
-        problems.append(f"the would-be stacked estimate ({est_stacked}GB) should exceed "
-                        f"{VRAM_BUDGET_GB}GB -- that is why the passes are split")
-    # Assert-from-logs: the done line names how many passes actually ran (the
-    # phase-string "Pass 2/2" the worker sets is a job field, not a log record).
-    if not log.has("staging restyle", "2 pass(es)"):
-        problems.append("assert-from-logs: the 'staging restyle: done ... 2 pass(es)' line was not emitted")
+    if [p.get("name") for p in passes] != ["fill_band"]:
+        problems.append(f"expected one fill_band pass, got {[p.get('name') for p in passes]}")
+    reference = staged.get("reference") or ""
+    if not reference.startswith("in the style of the reference:"):
+        problems.append(f"expected the reference's description, got {reference!r}")
+    elif reference not in staged.get("prompt", ""):
+        problems.append("the reference description is not in the prompt")
+    if not log.has("staging restyle", "1 pass (fill_band)"):
+        problems.append("assert-from-logs: the 'staging restyle: done ... 1 pass (fill_band)' "
+                        "line was not emitted")
     ctx.staged = _first_image(job) or ctx.staged
     if problems:
-        return bad("P3-06", "Restyle WITH reference (sequential-pass path)", "; ".join(problems))
+        return bad("P3-06", "Restyle WITH reference", "; ".join(problems))
     return ok(
-        "P3-06", "Restyle WITH reference (sequential-pass path)",
-        f"2 sequential passes ({[p.get('name') for p in passes]}), VRAM freed between them; "
-        f"sequential peak {meta.get('est_peak_vram_gb')}GB vs would-be stacked "
-        f"{est_stacked}GB (>16 -> split); base={meta.get('base')}",
-        hardware_note="the sequential-pass split holding under 16GB with real gigabytes at "
-        "1024px is DV-136 (watch the free_memory drop between passes on nvidia-smi).",
+        "P3-06", "Restyle WITH reference",
+        f"one Fill band pass with the reference read as {reference!r}; "
+        f"est peak {meta.get('est_peak_vram_gb')}GB; base={meta.get('base')}",
+        hardware_note="the reference's look showing in a real render is DV-134 (KI-111).",
     )
 
 
@@ -685,7 +684,7 @@ def check_q4km_fallback(api: Api, ctx: Context, log: _LogCapture) -> CheckResult
         config.IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX = saved_edge
     meta, est, keys, problems = _assess_job(
         ctx, api, job, step="furnish [Q4_K_M OOM fallback]",
-        expect_keys=(config.IMAGE_STUDIO_STAGING_KEY,), expect_base_independent=False,
+        expect_keys=(config.IMAGE_STUDIO_PLACE_KEY,), expect_base_independent=False,
     )
     if meta.get("base") != "Q4_K_M":
         problems.append(f"expected the fallback base 'Q4_K_M', got meta.base={meta.get('base')!r}")
@@ -708,10 +707,9 @@ def check_q4km_fallback(api: Api, ctx: Context, log: _LogCapture) -> CheckResult
 
 
 def check_place_furniture(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P3-09 -- Place My Furniture (masked placement): the design doc's ~13-15GB
-    stacked case. Fill Q5_K_S + BiRefNet cutout + depth ControlNet + IP-Adapter as
-    SEQUENTIAL passes (placement pass ~13.5GB, identity pass ~12.6GB; the would-be
-    stacked ~15.1GB), then composited back through the mask onto the room."""
+    """P3-09 -- Place My Furniture (masked placement): the BiRefNet cutout is
+    pasted into the mask, then ONE Fill Q5_K_S + IP-Adapter pass blends it in
+    (~12.6GB; KI-113), and the result is composited back through the mask."""
     if not ctx.staged:
         return bad("P3-09", "Place My Furniture", "no staged image carried from P3-05/06")
     log.clear()
@@ -720,33 +718,29 @@ def check_place_furniture(api: Api, ctx: Context, log: _LogCapture) -> CheckResu
         "object": "sofa", "placement": "floor_wall", "seed": 55,
     })
     meta, est, keys, problems = _assess_job(
-        ctx, api, job, step="place furniture (masked, stacked)",
+        ctx, api, job, step="place furniture (paste + blend)",
         expect_keys=(config.IMAGE_STUDIO_PLACE_KEY,), expect_base_independent=False,
     )
     if meta.get("base") != "Q5_K_S":
         problems.append(f"meta.base={meta.get('base')!r} expected 'Q5_K_S'")
     passes = meta.get("passes") or []
-    if len(passes) != 2:
-        problems.append(f"expected 2 sequential passes (placement + identity), got {len(passes)}")
-    if meta.get("sequential_passes") is not True:
-        problems.append(f"expected sequential_passes=True, got {meta.get('sequential_passes')}")
+    if [p.get("name") for p in passes] != ["paste_blend"]:
+        problems.append(f"expected one paste_blend pass, got {[p.get('name') for p in passes]}")
     if meta.get("composited") is not True:
         problems.append(f"expected the result composited back through the mask, "
                         f"composited={meta.get('composited')}")
     est_peak = float(meta.get("est_peak_vram_gb", 0.0) or 0.0)
-    est_stacked = float(meta.get("est_stacked_vram_gb", 0.0) or 0.0)
-    lo, hi = STACKED_BAND_GB
-    if not (lo <= est_peak <= hi or lo <= est_stacked <= hi):
-        problems.append(f"expected the ~13-15GB stacked case, got peak={est_peak} stacked={est_stacked}")
+    if not 0 < est_peak < VRAM_BUDGET_GB:
+        problems.append(f"expected a peak under {VRAM_BUDGET_GB}GB, got {est_peak}")
     ctx.staged = _first_image(job) or ctx.staged
     if problems:
-        return bad("P3-09", "Place My Furniture (masked placement, ~13-15GB stacked)", "; ".join(problems))
+        return bad("P3-09", "Place My Furniture (masked placement, paste + blend)", "; ".join(problems))
     return ok(
-        "P3-09", "Place My Furniture (masked placement, ~13-15GB stacked)",
-        f"Fill Q5_K_S via {list(keys)}, {len(passes)} sequential passes, composited=True; "
-        f"peak {est_peak}GB / would-be stacked {est_stacked}GB (< 16GB)",
+        "P3-09", "Place My Furniture (masked placement, paste + blend)",
+        f"Fill Q5_K_S via {list(keys)}, one paste + blend pass, composited=True; "
+        f"peak {est_peak}GB (< 16GB)",
         hardware_note="the placed item reading as THE uploaded piece + plausible perspective/"
-        "shadow are DV-141/DV-142; real peak VRAM for this stack is DV-143.",
+        "shadow are DV-141/DV-142; real peak VRAM for this pass is DV-143.",
     )
 
 
@@ -1075,7 +1069,7 @@ def check_peak_budget(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     """P3-18 -- across every step above, the peak VRAM observed never exceeded the
     16GB production budget, and the ~13-15GB stacked cases are identified. The peak
     folds in the finer per-PASS estimates (`est_peak_vram_gb`) the modules compute
-    -- e.g. the furnish geometry pass's ~15.5GB (base + two co-resident ControlNets)
+    -- e.g. the exterior geometry pass's ~15.5GB (base + two co-resident ControlNets)
     -- not just the Model Manager's rolled-up resident meter, so the reported peak
     is the conservative (higher) per-step figure the task asks to record."""
     pass_peaks = [r.est_peak_vram_gb for r in ctx.vram_table if r.est_peak_vram_gb]
@@ -1109,7 +1103,7 @@ def _build_checks() -> List[Callable[[Api, Context, _LogCapture], CheckResult]]:
         check_structure_extraction,       # P3-03
         check_structure_cache_reuse,      # P3-04
         check_furnish,                    # P3-05
-        check_restyle_reference_sequential,  # P3-06
+        check_restyle_reference,  # P3-06
         check_exterior,                   # P3-07
         check_q4km_fallback,              # P3-08
         check_place_furniture,            # P3-09

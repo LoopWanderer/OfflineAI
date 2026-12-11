@@ -22,7 +22,7 @@
   "41": {
     "class_type": "LoadFluxIPAdapter",
     "inputs": {
-      "ipadatper": "flux-ip-adapter.safetensors",
+      "ipadatper": "flux-ip-adapter-v2.safetensors",
       "clip_vision": "clip_vision_l.safetensors",
       "provider": "CPU"
     },
@@ -39,7 +39,7 @@
       "model": ["10", 0],
       "ip_adapter_flux": ["41", 0],
       "image": ["42", 0],
-      "ip_scale": 0.9
+      "ip_scale": 1.0
     },
     "_meta": { "title": "IP-Adapter Apply" }
   },
@@ -118,7 +118,7 @@
       "cfg": 1.0,
       "sampler_name": "euler",
       "scheduler": "normal",
-      "denoise": 0.85,
+      "denoise": 0.65,
       "model": ["43", 0],
       "positive": ["30", 0],
       "negative": ["30", 1],

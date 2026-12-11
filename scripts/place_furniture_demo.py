@@ -13,17 +13,14 @@ manual test matrix:
 
 For each furniture/room pair it:
   1. brushes a placement MASK on the room photo (the mask SIZE is the size cue --
-     a bigger brushed region places a bigger object; a tall/wide mask nudges a
-     tall/wide piece);
+     a bigger brushed region places a bigger object; the piece keeps its own
+     proportions);
   2. background-removes the furniture image (BiRefNet, base-independent) so ONLY
-     the object conditions the IP-Adapter -- saves the RGBA cutout so you can see
-     the transparent background;
-  3. runs the placement pass (Fill Q5_K_S + depth ControlNet -- perspective/floor
-     honest) then, after FREEING ComfyUI's VRAM, the identity pass (IP-Adapter on
-     the furniture cutout -- carries the piece's appearance), SEQUENTIALLY at
-     1024px so the stacked Fill + depth CN + IP-Adapter (~13-15GB) never
-     co-resides -- logs the per-pass VRAM ESTIMATE (< 16GB) and the would-be
-     stacked figure;
+     the object is pasted -- saves the RGBA cutout so you can see the
+     transparent background;
+  3. pastes the cutout into the mask (scaled to fit, standing on the mask's
+     bottom edge) and blends it with ONE Fill Q5_K_S + IP-Adapter pass at
+     denoise 0.65 (KI-113) -- logs the VRAM ESTIMATE (< 16GB);
   4. composites the render back onto the ORIGINAL room THROUGH the mask, so the
      rest of the image is UNTOUCHED outside the mask -- and PROVES it: every pixel
      outside the brushed region is byte-identical to the room;
@@ -37,8 +34,8 @@ mask" without reloads) and the Q5_K_S -> Q4_K_M OOM fallback.
 Everything runs against the real FastAPI app via `TestClient`. In mock mode the
 placed images are labelled Pillow placeholders composited onto the real room (the
 ComfyUI mock), but the routing, the mask stats + size cue, the BiRefNet-cutout
-contract, the Model-Manager base-independent -> Fill-base swap, the sequential-
-pass orchestration, the Q4_K_M fallback, and the untouched-outside-mask composite
+contract, the Model-Manager base-independent -> Fill-base swap, the paste, the
+Q4_K_M fallback, and the untouched-outside-mask composite
 are ALL real code paths. Real render quality (recognisably THE piece, plausible
 shadowing) + measured VRAM land on the GPU box (Phase 8; `docs/DEFERRED_
 VERIFICATION.md` DV-141..DV-147).
@@ -178,8 +175,8 @@ def main() -> int:
           f"({config.IMAGE_STUDIO_PLACE_Q5KS_UNET}, Q4_K_M fallback "
           f"{config.IMAGE_STUDIO_PLACE_Q4KM_UNET})")
     print(f"cutout         = BiRefNet ({config.IMAGE_STUDIO_PLACE_REMOVEBG_KEY}, base-independent)")
-    print(f"stacked est    = ~{config.IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB + config.IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB + config.IMAGE_STUDIO_CN_IPADAPTER_VRAM_GB:.1f}GB "
-          f"(the design's ~13-15GB place-furniture case) -> split into sequential passes")
+    print(f"blend pass est = ~{config.IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB + config.IMAGE_STUDIO_CN_IPADAPTER_VRAM_GB:.1f}GB "
+          f"(Fill + IP-Adapter {config.IMAGE_STUDIO_PLACE_IP_ADAPTER}, one pass)")
     print(f"output dir     = {out_dir}")
 
     total = 0
@@ -209,10 +206,7 @@ def main() -> int:
             print(f"\n  [{fname}] object={obj!r} placement={placement}")
             print(f"    status      : {job['status']} — {job['phase']}")
             print(f"    passes      : {passes}")
-            print(f"    VRAM        : est peak {meta.get('est_peak_vram_gb')}GB "
-                  f"(< 16GB) vs would-be stacked {meta.get('est_stacked_vram_gb')}GB")
-            print(f"    freed VRAM between passes: {meta.get('freed_between_passes')} "
-                  f"(depth CN unloads before IP-Adapter)")
+            print(f"    VRAM        : est peak {meta.get('est_peak_vram_gb')}GB (< 16GB)")
             print(f"    prompt      : {meta.get('place', {}).get('prompt')}")
             mstat = meta.get("mask", {})
             print(f"    size cue    : mask coverage {mstat.get('coverage')} "
@@ -220,7 +214,7 @@ def main() -> int:
                   f"aspect {mstat.get('aspect')}, hint "
                   f"{meta.get('place', {}).get('orientation_hint')!r})")
             print(f"    structure   : maps from_cache={meta.get('from_cache')} "
-                  f"(depth from the Task-3.1 cache)")
+                  f"(the working-size room from the Task-3.1 cache)")
             print(f"    composited  : {meta.get('composited')} (rest of the room untouched)")
             print(f"    loaded now  : {loaded(client)}")
 
@@ -280,9 +274,9 @@ def main() -> int:
     print(f"  untouched-outside-mask   : {untouched_ok}/{total} proven byte-identical")
     print(f"  saved PNGs (before/mask/cutout/after) in: {out_dir}")
     print("\n  Done-when (sandbox tier): the flow runs end to end in mock mode; the")
-    print("  cutout is a real RGBA (transparent background); each placement is two")
-    print("  SEQUENTIAL passes with VRAM freed between (< 16GB, stacked ~13-15GB");
-    print("  avoided); the rest of the room is provably untouched outside the mask;")
+    print("  cutout is a real RGBA (transparent background); each placement is the")
+    print("  cutout pasted into the mask and ONE Fill + IP-Adapter blend pass (< 16GB);")
+    print("  the rest of the room is provably untouched outside the mask;")
     print("  the Q4_K_M fallback recovers. Real render quality (recognisably THE")
     print("  piece, plausible shadowing) + measured VRAM are Phase-8 ledger rows.")
     if not args.keep and not args.out:

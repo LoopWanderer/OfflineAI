@@ -1,45 +1,31 @@
 """place_furniture.py -- Virtual Staging "Place My Furniture" (Task 3.3 ⭐).
 
-`01_PROJECT_DESIGN.md` §4.2b row "Place My Furniture (masked)" -- FLUX.1-Fill-dev
-**GGUF Q5_K_S** + IP-Adapter + depth ControlNet + Fill inpaint -- the stacked
-case the format rule (§4.3 "base + stacked ControlNet/IP-Adapter -> GGUF Q5_K_S")
-exists for; and the Phase 3 risk "furniture placement realism". This is the
-differentiator: the user brushes a placement MASK on the (staged or original)
-room image and uploads a SPECIFIC furniture product image, and the piece is
-composited into the masked region realistically -- recognisably THE uploaded
-piece (IP-Adapter carries its identity), with plausible perspective/shadowing
-(depth ControlNet from the Task-3.1 cache keeps the floor plane honest), and the
-rest of the image untouched outside the mask.
+`01_PROJECT_DESIGN.md` §4.2b row "Place My Furniture (masked)" and the Phase 3
+risk "furniture placement realism". This is the differentiator: the user brushes
+a placement MASK on the (staged or original) room image and uploads a SPECIFIC
+furniture product image, and the piece is put into the masked region -- THE
+uploaded piece, not a lookalike -- with the rest of the image untouched outside
+the mask.
 
 **Preprocessing (BiRefNet).** The furniture image is background-removed to an
-RGBA cutout FIRST, so ONLY the object conditions the IP-Adapter (a plain product
-photo's white backdrop would otherwise leak into the generation). This runs on
-the base-independent `image_removebg` tool (shared with Edit's remove-background)
-BEFORE the Fill base loads -- the service acquires it, calls `cutout_furniture`,
-then swaps to the Fill control base.
+RGBA cutout FIRST (a plain product photo's white backdrop would otherwise be
+pasted too). This runs on the base-independent `image_removebg` tool (shared with
+Edit's remove-background) BEFORE the Fill base loads -- the service acquires it,
+calls `cutout_furniture`, then swaps to the Fill base.
 
-**Sequential passes at 1024px (§4.3).** The full stack -- Fill base + depth
-ControlNet + IP-Adapter -- lands at the design's ~13-15GB and busts stability at
-1024px co-resident, so it is split into two SEQUENTIAL passes (mirrors staging):
+**Paste and blend (KI-113, since 2026-12-11).** The cutout itself is pasted into
+the mask (`paste_cutout`: scaled to fit the mask's box, aspect kept, centred,
+standing on the box's bottom edge), then ONE pass of FLUX.1 Fill + the IP-Adapter
+on the cutout (`place_furniture_ip.json`, base + IP-Adapter) re-draws the masked
+region at a partial denoise (0.65): the piece keeps its own shape and colours,
+its light and edges blend into the room. The old two passes (Fill + depth
+ControlNet from scratch, then Fill + IP-Adapter at 0.85) drew a generic dining
+chair whatever was uploaded: the first pass decided the object and the second
+did not replace it. Contact shadows stay weak (KI-113 residual). The pass carries
+the **Q5_K_S -> Q4_K_M OOM fallback** (a `unet_name` swap on the same recipe).
 
-  * **Pass 1 -- placement:** Fill inpaint of the masked region + depth ControlNet
-    (base + 1 CN). The prompt describes the placement ("a <object> standing on
-    the floor against the wall, matching the room's lighting"); the depth map
-    keeps perspective/floor plane honest. Establishes WHERE + at what scale the
-    object sits (the mask size is the size cue) with honest perspective.
-  * **Pass 2 -- identity:** ComfyUI's VRAM is freed (the depth CN unloads), then
-    the SAME mask is re-inpainted conditioned on the furniture cutout via
-    IP-Adapter (base + IP-Adapter), img2img-seeded from pass 1 so the placement/
-    perspective carry while the object's TRUE appearance is pushed on. This is
-    what makes the placed item recognisably the uploaded piece.
-
-Both passes carry the **Q5_K_S -> Q4_K_M OOM fallback** (a `unet_name` swap on
-the same recipe); once pass 1 downgrades, pass 2 stays on Q4_K_M. The stacked
-would-be peak (base + depth CN + IP-Adapter) is computed + returned as the
-design's ~13-15GB evidence the sequential split avoids co-residing.
-
-**Untouched outside the mask.** After the passes, the final render is composited
-back onto the ORIGINAL room image THROUGH the mask (pure Pillow, a slight edge
+**Untouched outside the mask.** After the pass, the render is composited back
+onto the ORIGINAL room image THROUGH the mask (pure Pillow, a slight edge
 feather), so every pixel outside the (feathered) mask is byte-identical to the
 original -- the Task-3.3 "Done when" guarantee, enforced in Python rather than
 trusted to the model's latent bleed. Works identically in mock and real mode.
@@ -52,14 +38,13 @@ mask's shape genuinely steers the object.
 
 Sandbox seam (`dev_phases/01_SANDBOX_WORKFLOW.md` §1-2): the ONLY engine
 touchpoints are `cutout_furniture` (BiRefNet -- real via `removebg.json`, mock a
-representative pure-Pillow RGBA cutout) and `comfy_driver.run_workflow` (the two
-Fill passes -- Task 2.1's mock validates the recipes + returns labelled
-placeholders). Everything else -- prompt building, mask stats + validation, the
-size/orientation cue, the sequential-pass orchestration, the Q4_K_M fallback,
-and the mask composite (the untouched-outside-mask guarantee) -- runs FOR REAL in
-the sandbox. Real render quality + measured VRAM are Phase-8 ledger rows
-(`docs/DEFERRED_VERIFICATION.md` DV-141..). OS-agnostic (`pathlib`); no model
-file is ever downloaded here.
+representative pure-Pillow RGBA cutout) and `comfy_driver.run_workflow` (the
+blend pass -- Task 2.1's mock validates the recipe + returns a labelled
+placeholder). Everything else -- prompt building, mask stats + validation, the
+size/orientation cue, the paste, the Q4_K_M fallback, and the mask composite (the
+untouched-outside-mask guarantee) -- runs FOR REAL in the sandbox. Real render
+quality + measured VRAM are ledger rows (`docs/DEFERRED_VERIFICATION.md`
+DV-141..). OS-agnostic (`pathlib`); no model file is ever downloaded here.
 """
 
 from __future__ import annotations
@@ -68,6 +53,7 @@ import io
 import logging
 import os
 import random
+import re
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -81,7 +67,7 @@ if TYPE_CHECKING:  # PIL imported lazily inside functions (structure.py preceden
 
 log = logging.getLogger("offline_ai.image_studio.virtual_staging.place_furniture")
 
-# The two sequential-pass recipes live alongside this module.
+# The blend recipe lives alongside this module.
 WORKFLOWS_DIR = Path(__file__).resolve().parent / "workflows"
 # The shared Image Studio recipes (one level up) -- the BiRefNet cutout reuses
 # Edit's removebg.json rather than duplicating it.
@@ -160,9 +146,32 @@ def build_prompt(object_label: str, placement: str, *, orientation_hint: str = "
     placement_fragment = config.IMAGE_STUDIO_PLACE_PLACEMENTS.get(
         resolve_placement(placement), {}
     ).get("prompt", "standing on the floor")
-    return config.IMAGE_STUDIO_PLACE_PROMPT_TEMPLATE.format(
-        object=obj, placement=placement_fragment
+    template = config.IMAGE_STUDIO_PLACE_PROMPT_TEMPLATE
+    # An older override that still writes the article itself ("a {object}")
+    # gets the bare noun, so it never reads "a an armchair".
+    already = re.search(r"(?i)\ban?\s+\{object\}", template) is not None
+    return template.format(
+        object=obj if already else with_article(obj), placement=placement_fragment
     )
+
+
+# Words that already open a noun phrase, so no article is added before them.
+_DETERMINERS = frozenset({"a", "an", "the", "my", "our", "your", "his", "her", "their",
+                          "this", "that", "these", "those", "some", "two", "three", "four"})
+
+
+def with_article(phrase: str) -> str:
+    """`phrase` with "a" or "an" in front ("an armchair", "a sofa", "an old
+    trunk"), unless it already starts with a determiner ("the blue sofa",
+    "my desk"). KI-113: the prompt read "a armchair". Spelling-based: a noun
+    that starts with a vowel letter gets "an" (no furniture noun starts with a
+    silent "h" or a "you"-sounding "u" often enough to need a word list)."""
+    text = phrase.strip()
+    if not text:
+        return text
+    if text.split()[0].lower() in _DETERMINERS:
+        return text
+    return f"{'an' if text[0].lower() in 'aeiou' else 'a'} {text}"
 
 
 # ===========================================================================
@@ -326,7 +335,7 @@ def cutout_furniture(
     on_progress: Optional[ProgressFn] = None,
 ) -> Path:
     """Background-remove the furniture image to an RGBA cutout (transparent
-    background) so ONLY the object conditions the IP-Adapter. Dispatches real
+    background) so ONLY the object is pasted and conditions the IP-Adapter. Dispatches real
     (BiRefNet via `removebg.json`) vs mock (a representative pure-Pillow cutout)
     on `config.component_mode("comfy")`. Returns the cutout PNG path.
 
@@ -452,26 +461,9 @@ def base_vram_gb(base: str) -> float:
     return config.IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB
 
 
-def placement_pass_vram_gb(base: str) -> float:
-    """Pass 1 peak = Fill base + the single depth ControlNet."""
-    return round(base_vram_gb(base) + config.IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB, 2)
-
-
-def identity_pass_vram_gb(base: str) -> float:
-    """Pass 2 peak = Fill base + the IP-Adapter (NO ControlNet loaded)."""
+def blend_pass_vram_gb(base: str) -> float:
+    """The blend pass peak = Fill base + the IP-Adapter (no ControlNet)."""
     return round(base_vram_gb(base) + config.IMAGE_STUDIO_CN_IPADAPTER_VRAM_GB, 2)
-
-
-def stacked_vram_gb(base: str) -> float:
-    """The would-be STACKED peak had the passes NOT been split: Fill base + depth
-    ControlNet + IP-Adapter -- the design doc's ~13-15GB place-furniture case that
-    the sequential split keeps from co-residing (§4.2b / §4.3)."""
-    total = (
-        base_vram_gb(base)
-        + config.IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB
-        + config.IMAGE_STUDIO_CN_IPADAPTER_VRAM_GB
-    )
-    return round(total, 2)
 
 
 # ===========================================================================
@@ -489,10 +481,9 @@ class PlaceOptions:
     prompt: str
     negative_prompt: str
     orientation_hint: str
-    depth_strength: float
-    placement_denoise: float
-    identity_denoise: float
+    blend_denoise: float
     ip_weight: float
+    ip_adapter: str
     seed: int
 
     def to_public(self) -> Dict[str, object]:
@@ -501,10 +492,9 @@ class PlaceOptions:
             "placement": self.placement,
             "prompt": self.prompt,
             "orientation_hint": self.orientation_hint or None,
-            "depth_strength": self.depth_strength,
-            "placement_denoise": self.placement_denoise,
-            "identity_denoise": self.identity_denoise,
+            "blend_denoise": self.blend_denoise,
             "ip_weight": self.ip_weight,
+            "ip_adapter": self.ip_adapter,
             "seed": self.seed,
         }
 
@@ -530,10 +520,9 @@ def plan(
         prompt=build_prompt(object_norm, placement_key, orientation_hint=orientation),
         negative_prompt=config.IMAGE_STUDIO_PLACE_NEGATIVE_PROMPT,
         orientation_hint=orientation,
-        depth_strength=round(config.IMAGE_STUDIO_PLACE_DEPTH_STRENGTH, 4),
-        placement_denoise=round(config.IMAGE_STUDIO_PLACE_PLACEMENT_DENOISE, 4),
-        identity_denoise=round(config.IMAGE_STUDIO_PLACE_IDENTITY_DENOISE, 4),
+        blend_denoise=round(config.IMAGE_STUDIO_PLACE_IDENTITY_DENOISE, 4),
         ip_weight=round(config.IMAGE_STUDIO_PLACE_IP_WEIGHT, 4),
+        ip_adapter=config.IMAGE_STUDIO_PLACE_IP_ADAPTER,
         seed=int(seed) if seed is not None else random.randint(0, 2**32 - 1),
     )
 
@@ -548,8 +537,6 @@ class PlaceResult:
     base_used: str
     passes: List[dict]
     est_peak_vram_gb: float
-    est_stacked_vram_gb: float
-    freed_between_passes: bool
     composited: bool
 
 
@@ -592,8 +579,8 @@ def _run_pass(
 ) -> Tuple[List[comfy_driver.ComfyImage], str]:
     """Run ONE place-furniture recipe with the Q5_K_S -> Q4_K_M OOM fallback.
 
-    Returns `(images, base_used)`. `force_base="q4km"` skips straight to Q4_K_M
-    (used for pass 2 once pass 1 already downgraded). On a Q5_K_S OOM ComfyUI's
+    Returns `(images, base_used)`. `force_base="q4km"` skips straight to Q4_K_M.
+    On a Q5_K_S OOM ComfyUI's
     VRAM is freed BEFORE the Q4_K_M reload so the OOM'd weights never stack with
     the retry. Non-OOM errors propagate. Mirrors `staging._run_pass`."""
     if force_base == "q4km":
@@ -632,36 +619,60 @@ def _run_pass(
 
 
 # ===========================================================================
-# Pass param builders
+# The paste + the blend pass's params
 # ===========================================================================
 
 
-def _placement_params(options: PlaceOptions, working: Tuple[int, int]) -> Dict[str, dict]:
+def paste_cutout(
+    *,
+    room_path: Path,
+    cutout_path: Path,
+    mask_stats: MaskStats,
+    out_path: Path,
+    working: Tuple[int, int],
+) -> Path:
+    """The room at the working size with the cutout pasted into the mask's box:
+    cropped to its opaque pixels (alpha above IMAGE_STUDIO_PLACE_PASTE_ALPHA_
+    THRESHOLD), scaled to IMAGE_STUDIO_PLACE_PASTE_FILL of the box at most with
+    its aspect kept, centred horizontally, and standing IMAGE_STUDIO_PLACE_PASTE_
+    LIFT of the box height above the box's bottom edge. Returns `out_path`."""
+    from PIL import Image
+
+    width, height = working
+    with Image.open(room_path) as opened:
+        room = opened.convert("RGB")
+    if room.size != (width, height):
+        room = room.resize((width, height), Image.LANCZOS)
+    with Image.open(cutout_path) as opened:
+        piece = opened.convert("RGBA")
+    threshold = config.IMAGE_STUDIO_PLACE_PASTE_ALPHA_THRESHOLD
+    box = piece.getchannel("A").point(lambda a: 255 if a > threshold else 0).getbbox()
+    if box is not None:
+        piece = piece.crop(box)
+    left, top, right, bottom = mask_stats.bbox
+    fill = config.IMAGE_STUDIO_PLACE_PASTE_FILL
+    scale = min((right - left) * fill / piece.width, (bottom - top) * fill / piece.height)
+    piece = piece.resize((max(1, round(piece.width * scale)), max(1, round(piece.height * scale))),
+                         Image.LANCZOS)
+    x = round((left + right) / 2 - piece.width / 2)
+    y = round(bottom - (bottom - top) * config.IMAGE_STUDIO_PLACE_PASTE_LIFT - piece.height)
+    room.paste(piece, (x, y), piece)
+    _save_png_atomic(room, out_path)
+    return out_path
+
+
+def _blend_params(options: PlaceOptions, working: Tuple[int, int]) -> Dict[str, dict]:
     width, height = working
     return {
         "title:Positive Prompt": {"text": options.prompt},
         "title:Negative Prompt": {"text": options.negative_prompt},
         "title:Flux Guidance": {"guidance": config.IMAGE_STUDIO_PLACE_GUIDANCE},
-        "title:Union Type": {"type": config.IMAGE_STUDIO_PLACE_UNION_DEPTH_TYPE},
-        "title:Apply Union Depth": {"strength": options.depth_strength},
-        "title:Resize Input": {"width": width, "height": height},
-        "title:Resize Mask": {"width": width, "height": height},
-        "title:Sampler": {"seed": options.seed, "steps": config.IMAGE_STUDIO_PLACE_STEPS,
-                          "denoise": options.placement_denoise},
-    }
-
-
-def _identity_params(options: PlaceOptions, working: Tuple[int, int]) -> Dict[str, dict]:
-    width, height = working
-    return {
-        "title:Positive Prompt": {"text": options.prompt},
-        "title:Negative Prompt": {"text": options.negative_prompt},
-        "title:Flux Guidance": {"guidance": config.IMAGE_STUDIO_PLACE_GUIDANCE},
+        "title:Load IP-Adapter": {"ipadatper": options.ip_adapter},
         "title:IP-Adapter Apply": {"ip_scale": options.ip_weight},
         "title:Resize Input": {"width": width, "height": height},
         "title:Resize Mask": {"width": width, "height": height},
         "title:Sampler": {"seed": options.seed, "steps": config.IMAGE_STUDIO_PLACE_STEPS,
-                          "denoise": options.identity_denoise},
+                          "denoise": options.blend_denoise},
     }
 
 
@@ -720,7 +731,7 @@ def composite_over_original(
 
 
 # ===========================================================================
-# The orchestrator -- sequential passes (placement depth-CN -> identity IP-Adapter)
+# The orchestrator -- paste, one blend pass, composite
 # ===========================================================================
 
 
@@ -735,99 +746,54 @@ def run_place_furniture(
     on_progress: Optional[ProgressFn] = None,
     on_phase: Optional[Callable[[str], None]] = None,
 ) -> PlaceResult:
-    """Place the furniture as two SEQUENTIAL passes (§4.3), then composite the
-    result back onto the original room through the mask.
+    """Paste the cutout into the mask, blend it with ONE Fill + IP-Adapter pass,
+    then composite the result back onto the original room through the mask.
 
-    Pass 1 places the object with the depth ControlNet (base + 1 CN), conditioned
-    on the Task-3.1 depth map so perspective/floor plane stay honest. ComfyUI's
-    VRAM is then freed and pass 2 re-inpaints the SAME mask conditioned on the
-    furniture cutout via IP-Adapter (base + IP-Adapter), img2img-seeded from pass
-    1 so the placement carries while the object's identity is pushed on -- so the
-    stacked Fill + depth CN + IP-Adapter never co-resides (that busts 16GB at
-    1024px). Both passes carry the Q5_K_S -> Q4_K_M OOM fallback; once pass 1
-    downgrades, pass 2 stays on Q4_K_M. Finally the render is composited onto the
-    original through the mask (untouched outside the mask).
+    The pasted room (`place_pasted.png` in `save_dir`) is the pass's base image;
+    Fill re-draws the masked region at `options.blend_denoise` with the
+    IP-Adapter on the cutout, so the piece keeps its shape and colours while its
+    light and edges blend in. The pass carries the Q5_K_S -> Q4_K_M OOM fallback.
 
-    Raises `comfy_driver.ComfyError` on an engine failure. Peak-VRAM ESTIMATES are
-    returned for the "<16GB" evidence; the REAL peak is a Phase-8 measurement."""
+    Raises `comfy_driver.ComfyError` on an engine failure. The peak-VRAM ESTIMATE
+    is returned; the REAL peak is a measurement."""
     working = (maps.working_width, maps.working_height)
     width, height = working
     force_oom = _should_force_mock_oom(width, height)
-    est_stacked = stacked_vram_gb("Q5_K_S")
     log.info(
         "place furniture: object=%r placement=%r at %dx%d (mask %.1f%%, aspect %.2f%s); "
-        "sequential -- placement pass est %.2fGB (base + depth CN), identity pass est "
-        "%.2fGB (base + IP-Adapter) vs would-be stacked %.2fGB (< %.0fGB)",
+        "paste + blend (Fill + IP-Adapter %s at %.2f, denoise %.2f), est %.2fGB (< %.0fGB)",
         options.object_label, options.placement, width, height, mask_stats.coverage * 100.0,
         mask_stats.aspect, f", {options.orientation_hint}" if options.orientation_hint else "",
-        placement_pass_vram_gb("Q5_K_S"), identity_pass_vram_gb("Q5_K_S"),
-        est_stacked, config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB,
+        options.ip_adapter, options.ip_weight, options.blend_denoise,
+        blend_pass_vram_gb("Q5_K_S"), config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB,
     )
 
-    # -- Pass 1: placement (Fill inpaint + depth ControlNet) --------------------
-    if on_phase:
-        on_phase("Pass 1/2 — placement (Fill + depth ControlNet)…")
-    p1_images, p1_base = _run_pass(
-        workflow_path=WORKFLOWS_DIR / f"{config.IMAGE_STUDIO_PLACE_PLACEMENT_WORKFLOW}.json",
-        params=_placement_params(options, working),
-        input_images={
-            "title:Room Image": maps.source_path,
-            "title:Mask Image": mask_path,
-            "title:Depth Map": maps.depth_path,
-        },
-        on_progress=on_progress,
-        save_dir=save_dir,
-        workflow_name="place_furniture_placement",
-        force_oom=force_oom,
+    # -- The paste: the cutout itself, standing in the mask ---------------------
+    pasted_path = paste_cutout(
+        room_path=maps.source_path, cutout_path=cutout_path, mask_stats=mask_stats,
+        out_path=save_dir / "place_pasted.png", working=working,
     )
-    if not p1_images:
-        raise comfy_driver.ComfyExecutionError(
-            "place furniture placement pass produced no image"
-        )
-    passes = [{"name": "placement_depth_controlnet", "base": p1_base,
-               "est_vram_gb": placement_pass_vram_gb(p1_base)}]
-    final_render = p1_images[0]
-    freed_between = False
 
-    # -- Pass 2: identity (Fill inpaint + IP-Adapter on the furniture cutout) ----
-    # Persist pass 1's placement so pass 2 img2img's from it, then FREE ComfyUI's
-    # VRAM so the depth ControlNet unloads BEFORE the IP-Adapter loads -- the
-    # mechanism that keeps the two control stacks from ever co-residing.
-    pass1_path = save_dir / "place_pass1.png"
-    _write_bytes_atomic(p1_images[0].data, pass1_path)
-    try:
-        comfy_driver.get_client().free_memory()
-        freed_between = True
-    except Exception:  # noqa: BLE001 -- best-effort; pass 2 proceeds regardless
-        log.debug("free_memory between place-furniture passes failed (continuing)", exc_info=True)
-
+    # -- The blend: Fill + IP-Adapter at a partial denoise ----------------------
     if on_phase:
-        on_phase("Pass 2/2 — identity (IP-Adapter on the furniture)…")
-    force_base = "q4km" if p1_base == "Q4_K_M" else None
-    p2_images, p2_base = _run_pass(
+        on_phase("Blending the piece into the room (Fill + IP-Adapter)…")
+    images, base = _run_pass(
         workflow_path=WORKFLOWS_DIR / f"{config.IMAGE_STUDIO_PLACE_IDENTITY_WORKFLOW}.json",
-        params=_identity_params(options, working),
+        params=_blend_params(options, working),
         input_images={
-            "title:Base Image": pass1_path,
+            "title:Base Image": pasted_path,
             "title:Mask Image": mask_path,
             "title:Furniture Cutout": cutout_path,
         },
         on_progress=on_progress,
         save_dir=save_dir,
-        workflow_name="place_furniture_identity",
-        force_base=force_base,
-        # Don't force a second mock OOM once pass 1 already downgraded.
-        force_oom=(force_oom and force_base is None),
+        workflow_name="place_furniture_blend",
+        force_oom=force_oom,
     )
-    if p2_images:
-        final_render = p2_images[0]
-        passes.append({"name": "ipadapter_identity", "base": p2_base,
-                       "est_vram_gb": identity_pass_vram_gb(p2_base)})
-    else:
-        # The identity pass produced nothing -- keep pass 1's placement (better than
-        # failing the whole job) but don't claim the pass ran.
-        log.warning("place furniture: IP-Adapter identity pass produced no image -- "
-                    "returning the placement render only")
+    if not images:
+        raise comfy_driver.ComfyExecutionError("place furniture blend pass produced no image")
+    passes = [{"name": "paste_blend", "base": base, "est_vram_gb": blend_pass_vram_gb(base)}]
+    final_render = images[0]
 
     # -- Composite the render back onto the original through the mask -----------
     if on_phase:
@@ -852,22 +818,19 @@ def run_place_furniture(
                     "render (outside-mask pixels not guaranteed)", exc)
         final_image = final_render
 
-    base_used = "Q4_K_M" if any(p["base"] == "Q4_K_M" for p in passes) else "Q5_K_S"
-    est_peak = max(p["est_vram_gb"] for p in passes)
+    est_peak = passes[0]["est_vram_gb"]
     log.info(
-        "place furniture: done -- %s base, %d pass(es), est peak VRAM %.2fGB vs stacked "
-        "%.2fGB (< %.0fGB: %s), composited=%s",
-        base_used, len(passes), est_peak, est_stacked, config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB,
+        "place furniture: done -- %s base, 1 pass (paste + blend), est peak VRAM %.2fGB "
+        "(< %.0fGB: %s), composited=%s",
+        base, est_peak, config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB,
         est_peak < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB, composited,
     )
     return PlaceResult(
         images=[final_image],
         options=options,
         mask_stats=mask_stats,
-        base_used=base_used,
+        base_used=base,
         passes=passes,
         est_peak_vram_gb=est_peak,
-        est_stacked_vram_gb=est_stacked,
-        freed_between_passes=freed_between,
         composited=composited,
     )

@@ -1414,3 +1414,134 @@ touches nothing changed here; run it while the GPU is idle.
 **Still to do on the card**, once the GPU is free: DV-145 run B again (`--highvram`, 5.5 GiB held), to see
 the KI-112 case retry on Fill Q4_K_M; and a double OOM (DV-137 run B's 3.0 GiB hold), to see the KI-110
 message in the UI.
+
+## 2026-12-11 — The staging quality fixes: KI-109 (furnish, restyle), KI-111, KI-113, KI-115
+
+The owner's brief: fix §6 item 1's staging quality issues in order (KI-115, KI-109, KI-111, KI-113), then
+re-run multi-view on a furnished room. Every change was compared side by side with the 2026-12-10 result
+and shown to the owner before a default changed. Each fix was confirmed on at least two more rooms and a
+second seed, and every output image was looked at. Out of scope: KI-110, KI-112, try-on and everything after
+it in §6.
+
+**Where the bring-up material is:** `/workspace/bringup_inputs/staging/` (not in the repo):
+- `inputs/`: the made test photos (three empty rooms, two furnished rooms, two houses), the armchair and
+  sofa photos and the art-deco reference;
+- `tools/`: the experiment harness (`ki109*.py`, `ki111.py`, `ki113.py`, `ki115.py`, `mvwarp.py`,
+  `measure.py`, `overlay.py`), the one-job-at-a-time queues `queue_r4.sh`…`queue_r17.sh`, `run.sh` (time
+  window + peaks), `sampler.sh` (`nvidia-smi` and the cgroup's `total_rss` every 2 s), `comfy_start.sh`,
+  `dropcache.py`, `sheet.py`;
+- `exp/NOTES.md`: every round's findings (rounds 4–17);
+- `exp/DECISION_*.png`: the comparison sheets the owner chose from;
+- `exp/ki109/`, `exp/ki111/`, `exp/ki113/`, `exp/ki115/`: the harness and app outputs;
+- `exp/app17/`: the final confirmation through the app, with a sheet per job;
+- `exp/runs/*.window`, `*.out`: each job's window, peaks and app output.
+
+**Method.** As on 2026-12-10: ComfyUI 0.47 started by hand with `--highvram` so the peaks compare, one job
+at a time, `nvidia-smi` every 2 s for VRAM (the whole card), the cgroup's `total_rss` for RAM, 1024×768
+photos at the 1024 working edge. The harness drove ComfyUI directly for the sweeps. The confirmations went
+through the app: `scripts/test_staging.py` with `OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real`,
+`--timeout 3600`.
+
+**What the sweeps showed (rounds 4–16).**
+- **KI-109, furnish and restyle.** Ending the ControlNets early (`end_percent` 0.4–0.6) or dropping depth
+  did not furnish the empty room. FLUX.1-Fill inpainting a band over the floor did. Without depth the
+  wall-floor line moved; depth 0.75 inside Fill held it. Fill repainted the dining room's polished concrete
+  as wood on both seeds. A generic "keep the floor" phrase didn't help; naming the actual floor ("on the
+  existing polished grey concrete floor") did.
+- **KI-109, exterior.** Per-pixel denoise (Differential Diffusion) and a lower guidance worked on one house
+  and seed but not on all four combinations: one went illustrative, one lost its front path. The owner kept
+  the exterior recipe.
+- **KI-111.** The IP-Adapter never carried the reference's look: v1 or v2, any weight, stacked or
+  sequential, with or without Fill. A written description of the reference in the palette's place did.
+  The VLM's JSON-fields reply carries style, colours and materials without naming furniture or walls.
+- **KI-113.** Pasting the cutout into the mask, then one Fill + IP-Adapter pass, kept the piece. Of v2 at
+  1.0 with denoise 0.50, 0.65 and 0.80: 0.80 reshaped it and 0.50 kept the paste's flat light; v1 at 0.9
+  looked about the same as v2.
+- **KI-115.** Option C was approved by the owner on 2026-12-10: each angle is re-rendered from the warped
+  full frame, and the uncovered strip is filled, then re-drawn at denoise 1.0 through Differential
+  Diffusion. A flat-filled depth strip made FLUX draw a frame line, so the depth strip now continues the
+  map's slope and eases off. step_back still drew a frame on two rooms, so with the owner's OK the default
+  angles became pan left, pan right and step closer.
+
+**The six changes (owner's OK: "go ahead with all six").**
+1. **Furnish** = `fill_band.json` (the old placement graph, renamed): Fill Q5_K_S inpaints from 45 % of the
+   height down, with Union depth 0.75, guidance 30, 28 steps, one pass, est 13.5 GB.
+2. **The VLM names the floor** (Qwen2.5-VL, new `describe.py`). "on the existing <floor> floor" goes into
+   the furnish and restyle prompts. A bad reply gives no phrase and a warning; the descriptions are cached
+   per image, so refine-again doesn't reload the VLM.
+3. **Place** = paste the cutout into the mask (94 % of its box, aspect kept, standing on its bottom edge),
+   then ONE `place_furniture_ip.json` pass: IP-Adapter v2 at 1.0, denoise 0.65, est 12.6 GB.
+4. **Restyle** = the same recipe from 40 % down at depth 0.5.
+5. **A style reference** is described by the VLM as JSON fields, which replace the palette in the prompt.
+   `staging_ref.json` is removed.
+6. **Multi-view** default angles: pan left, pan right, step closer (step back moved to 4th).
+
+Also:
+- `fill_band_lora.json` for the style LoRA.
+- The sliders on the new recipe: fidelity scales the depth strength, creativity moves the band's top.
+  Only the defaults are measured.
+- The UI shows the floor that was read and "in the style of the reference".
+- `test_staging.py` prints the descriptions and the prompt.
+- `verify_phase3.py` P3-05/06/08/09 were rewritten for the new recipes.
+- The mock multi-view path runs the same warp as the real one.
+
+During the confirmation run, after job 2, two small changes. The describe call is now greedy (temperature
+0, was 0.2): the same empty room had come back "light oak boards", then "light brown wooden planks". A
+trailing plural is made singular, so the phrase reads "light oak board floor". Jobs 3–14 ran with both.
+
+**The confirmation through the app (round 17, `exp/app17/`, seed 20261210 unless named):**
+
+| Job | Time (job) | Peak VRAM | Peak RAM | Seen |
+|---|--:|--:|--:|---|
+| furnish empty living room | 352 s | 11.20 GB | 8.7 GB | sofa + chaise, rug, lamp, plant; oak kept; lines kept |
+| furnish empty living room, s4242 | 350 s | 11.23 GB | 8.8 GB | lounge chairs, sofa, TV wall; floor browner than the photo's oak |
+| furnish empty bedroom | 370 s | 11.16 GB | 8.6 GB | bed, nightstands, lamps; grey carpet kept |
+| furnish empty bedroom, s4242 | 366 s | 11.29 GB | 8.6 GB | bed, dresser; the headboard stands in front of the closet |
+| furnish empty dining room | 357 s | 11.20 GB | 8.8 GB | table + 8 chairs; **concrete kept** |
+| furnish empty dining room, s4242 | 355 s | 11.23 GB | 8.8 GB | concrete kept; chairs malformed |
+| restyle furnished living room | 341 s | 11.20 GB | 8.6 GB | rug and coffee table swapped; sofa keeps its shape (16.7/255) |
+| restyle furnished bedroom | 362 s | 11.23 GB | 8.9 GB | bedding and nightstands re-drawn (9.1/255) |
+| furnish + art-deco reference | 361 s | 11.23 GB | 8.8 GB | pink sofa, marble + brass table, green velvet chair |
+| place armchair, living room | 422 s | 10.17 GB | 11.0 GB | the mustard armchair; 0 px changed outside the mask |
+| place sofa, living room | 418 s | 10.20 GB | 11.2 GB | the teal two-seater; 0 px outside |
+| place armchair, bedroom | 435 s | 10.88 GB | 11.0 GB | the mustard armchair; 0 px outside |
+| furnish + interior LoRA 0.8 | 392 s | 11.52 GB | 8.8 GB | another arrangement, no LoRA look; 47 % slower sampling |
+| multi-view, 3 angles, on the first furnish | 499 s | 11.26 GB | 8.9 GB | pan ±146 px, step closer 1.051×, same furniture |
+
+Times are from a cold start: every job's script calls `release_all` first, so ComfyUI reloads the text
+encoders and the GGUF from `/workspace` (a place job: 391 s in ComfyUI, 92 s of it sampling). The VLM
+started in ~33 s and answered in ~1.9 s (4.7 s for floor + reference), and it stopped before FLUX loaded.
+The three placements are pixel-identical to the harness runs the owner approved. The line-map overlays put
+walls, windows, doors, closet, arch and mouldings on the photo's lines; top-60 % recall is within 0.01–0.08
+of each photo's own.
+
+**Residuals, recorded in the rows:**
+- per seed: the bedroom's headboard in front of the closet, malformed dining chairs;
+- restyle swaps only what is low in the frame;
+- a reference's wall colour doesn't carry (the band never repaints the walls);
+- placed pieces' details drift (rolled arms come out squared, walnut legs black) and their contact shadows
+  are faint;
+- the pans invent a doorway or a sconce in the uncovered strip;
+- the LoRA shows no style of its own.
+
+**Known issues:**
+- KI-109 fixed for furnish and restyle; exterior open.
+- KI-111, KI-113 and KI-115 fixed.
+- KI-089 noted: Place on v2, staging has no adapter.
+- KI-104 noted: no sequential passes left in staging or Place.
+- KI-044 noted: `staging_ref.json` removed.
+- KI-116 (ComfyUI's RAM-pressure cache) left open by the owner.
+
+**Ledger:**
+- pass: DV-148, DV-149, DV-164;
+- partial: DV-133, DV-134, DV-139, DV-141, DV-142, DV-161;
+- notes added: DV-136, DV-137, DV-140, DV-143, DV-146, DV-147, DV-150, DV-152;
+- `VERIFY_PHASE3.md` §4, §5 and §12 rewritten for the one-pass recipes, with the real peaks.
+
+Tally: 40 pass, 13 partial, 208 pending, 28 retired (289 rows).
+
+**Suite** from a local-disk copy (`CUDA_VISIBLE_DEVICES=""`, `OFFLINE_AI_COMFY_PORT=18188`): **1,858
+passed**, 0 failed. `verify_phase3.py` in mock mode: PASS (17 passed, 1 skipped), peak 15.50 GB (exterior).
+
+**At the end:** this session's ComfyUI (started by hand) and the sampler were stopped. The card was at 2 MiB,
+ports 8000, 8188 and 8080 were free, and no llama-server was running.

@@ -72,8 +72,9 @@ def test_disclosure_export_is_skipped_not_faked():
 def test_stacked_cases_flagged_and_peak_under_budget():
     # A content-level spot check on top of the PASS count: the whole journey
     # stays under the 16GB budget at its per-pass peak, and the design doc's
-    # ~13-15GB stacked cases (the furnish/restyle/exterior geometry pass + Place
-    # My Furniture) are explicitly identified.
+    # ~13-15GB stacked cases (the exterior geometry pass ~15.5GB + the furnish /
+    # restyle Fill band ~13.5GB) are explicitly identified; Place My Furniture's
+    # one blend pass (~12.6GB) is below the band since KI-113.
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
@@ -81,8 +82,9 @@ def test_stacked_cases_flagged_and_peak_under_budget():
     # The per-step VRAM table flags the stacked-control cases.
     p3_18 = next((line for line in output.splitlines()
                   if "stacked cases flagged" in line), "")
-    for needle in ("furnish", "place furniture", "15.5GB", "13.5GB"):
+    for needle in ("furnish", "restyle", "exterior", "15.5GB", "13.5GB"):
         assert needle in p3_18, (needle, p3_18)
+    assert "place furniture" not in p3_18, p3_18
 
 
 def test_swap_and_fallback_asserted_from_logs():

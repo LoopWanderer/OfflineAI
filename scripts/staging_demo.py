@@ -14,26 +14,29 @@ required 6-photo manual test matrix:
     2 EXTERIORS     x 2 styles  -> exterior
 
 For each photo/style it:
-  1. locks geometry with MistoLine (lineart) + ControlNet Union depth conditioned
-     on the Task-3.1 structure maps (walls/windows/doors stay put -- overlay the
-     saved `*_line.png` on the staged output to check);
+  1. furnish/restyle: FLUX.1 Fill re-draws a band over the floor of the photo
+     with the Union depth ControlNet on the Task-3.1 depth map (everything above
+     the band is the photo); exterior: MistoLine (lineart) + Union depth on the
+     dev control base (overlay the saved `*_line.png` on the staged output to
+     check the walls/windows/doors);
   2. builds the furnishing/restyle/exterior prompt from the style preset + room +
-     palette (+ exterior aspects), optionally with an interior style LoRA;
-  3. logs the per-run peak-VRAM ESTIMATE (< 16GB) and the would-be STACKED figure
-     that busts 16GB -- which is why the ControlNet pass and any IP-Adapter
-     reference pass run as SEQUENTIAL passes at 1024px;
+     palette (+ exterior aspects), optionally with an interior style LoRA, plus
+     the VLM's floor phrase (furnish/restyle; the mock VLM's stand-in is the
+     colour of the bottom of the photo);
+  3. logs the per-run peak-VRAM ESTIMATE (< 16GB);
   4. saves the before (source) + after (staged) PNGs so the before/after slider
      and the geometry-lock overlay are inspectable.
 
-It also demonstrates: a SEQUENTIAL 2-pass run (with an IP-Adapter reference),
-"REFINE AGAIN" reusing the cached structure maps with NO model reload (the base
-stays resident -- service policy), and the Q5_K_S -> Q4_K_M OOM fallback.
+It also demonstrates: a style reference read by the VLM into the prompt (in the
+palette's place, KI-111), "REFINE AGAIN" reusing the cached structure maps and
+floor description with NO model reload (the base stays resident -- service
+policy), and the Q5_K_S -> Q4_K_M OOM fallback.
 
 Everything runs against the real FastAPI app via `TestClient`. In mock mode the
 staged images are labelled Pillow placeholders (the ComfyUI mock), but the
 routing, the prompt build, the preset/LoRA resolution, the per-upload structure
-cache, the Model-Manager base-independent -> control-base swap, the sequential-
-pass orchestration, and the Q4_K_M fallback are ALL real code paths. Real render
+cache, the Model-Manager swaps (preprocessors -> VLM -> base), the band mask,
+and the Q4_K_M fallback are ALL real code paths. Real render
 quality + measured VRAM land on the GPU box (Phase 8; `docs/DEFERRED_
 VERIFICATION.md` DV-133..DV-140).
 """
@@ -183,17 +186,17 @@ def stage(client: TestClient, mode: str, body: dict, out_dir: Path, name: str) -
     meta = job["meta"]
     st = meta["staging"]
     limit = config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
-    seq = "sequential 2-pass" if meta.get("sequential_passes") else "single geometry pass"
     fits = "OK" if meta["est_peak_vram_gb"] < limit else "!!"
-    busts = "busts 16GB" if meta["est_stacked_vram_gb"] > limit else "fits"
+    shape = (f"band from {st['band_top']}" if st.get("recipe") == "fill_band"
+             else f"MistoLine {st['control_strength']}, denoise {st['denoise']}")
     print(
-        f"  {name}: base={meta['base']} | fidelity={st['structure_fidelity']} "
-        f"(strength {st['control_strength']}/{st['depth_strength']}) | "
-        f"creativity={st['creativity']} (denoise {st['denoise']}) | lora={st['lora']}"
+        f"  {name}: base={meta['base']} | recipe={st.get('recipe')} ({shape}, depth "
+        f"{st['depth_strength']}) | fidelity={st['structure_fidelity']} "
+        f"creativity={st['creativity']} | lora={st['lora']}"
     )
     print(
-        f"      {seq} | peak ~{meta['est_peak_vram_gb']:.1f}GB < {limit:.0f}GB [{fits}] "
-        f"| would-be stacked ~{meta['est_stacked_vram_gb']:.1f}GB ({busts}) | "
+        f"      {[p['name'] for p in meta['passes']]} | peak ~{meta['est_peak_vram_gb']:.1f}GB "
+        f"< {limit:.0f}GB [{fits}] | floor={st.get('floor')!r} | "
         f"structure from_cache={meta.get('from_cache')}"
     )
     print(f"      prompt: {st['prompt'][:96]}...")
@@ -245,15 +248,14 @@ def main() -> int:
             stage(client, mode, body, out_dir, f"{name}_{style}")
         print_resources(f"after {name}")
 
-    rule("Sequential 2-pass: furnish + an IP-Adapter style reference (§4.3)")
+    rule("A style reference: the VLM describes it, the description replaces the palette (KI-111)")
     room = _png_data_url(empty_room_a())
     ref = _png_data_url(furnished_room_a())
     job = stage(client, "furnish",
                 {"image": room, "style": "luxury", "reference": ref, "creativity": 0.5},
-                out_dir, "seq_furnish_with_reference")
-    passes = [(p["name"], p["base"], p["est_vram_gb"]) for p in job["meta"]["passes"]]
-    print(f"  passes: {passes} | freed_between_passes={job['meta'].get('freed_between_passes')}")
-    print("  -> the ControlNet stack is freed before the IP-Adapter loads, so the two never co-reside.")
+                out_dir, "furnish_with_reference")
+    print(f"  reference -> {job['meta']['staging'].get('reference')!r}")
+    print(f"  passes: {[(p['name'], p['base'], p['est_vram_gb']) for p in job['meta']['passes']]}")
 
     rule("Refine again: same photo + a new style -> cache reuse, NO reload (service policy)")
     print_resources("before refine")

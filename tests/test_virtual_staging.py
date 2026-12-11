@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import base64
 import io
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -33,12 +34,15 @@ from PIL import Image, ImageDraw
 from backend import comfy_driver, config, idle_policy, model_manager, resource_monitor, session
 from backend.main import app
 from backend.products.image_studio import jobs
-from backend.products.image_studio.virtual_staging import staging, structure
+from backend.products.image_studio.virtual_staging import describe, staging, structure
+from backend.products.image_studio.virtual_staging import service as vs_service
 
 client = TestClient(app)
 
 STRUCTURE_KEY = config.IMAGE_STUDIO_STRUCTURE_KEY
 STAGING_KEY = config.IMAGE_STUDIO_STAGING_KEY
+# furnish/restyle render on the Fill base (the fill_band recipe, KI-109).
+PLACE_KEY_FILL = config.IMAGE_STUDIO_PLACE_KEY
 
 
 # ---------------------------------------------------------------------------
@@ -86,10 +90,12 @@ def staging_env(monkeypatch, tmp_path):
     manager.release_all()
     policy.clear()
     store.wipe_all()
+    describe.clear_cache()
     yield
     manager.release_all()
     policy.clear()
     store.wipe_all()
+    describe.clear_cache()
 
 
 def _fresh_store(tmp_path) -> session.SessionStore:
@@ -543,26 +549,48 @@ def test_control_strength_is_biased_to_geometry_fidelity():
     assert staging.depth_strength(0.85) < staging.control_strength(0.85)
 
 
-def test_sampler_params_map_per_mode():
-    # furnish: denoise fixed 1.0 (empty latent), creativity loosens guidance.
+def test_sampler_params_map_per_mode(monkeypatch):
+    # furnish/restyle (fill_band): Fill re-draws the band from scratch at Fill's
+    # guidance whatever the creativity (creativity moves the band instead).
+    for mode in ("furnish", "restyle"):
+        for c in (0.0, 1.0):
+            assert staging.sampler_params(mode, c) == (1.0, config.IMAGE_STUDIO_PLACE_GUIDANCE)
+    # exterior (control, img2img): creativity IS the denoise (monotonic).
+    assert staging.sampler_params("exterior", 0.0)[0] < staging.sampler_params("exterior", 1.0)[0]
+    # The old empty-latent furnish recipe, still reachable by config: creativity
+    # loosens guidance at a fixed denoise 1.0.
+    monkeypatch.setitem(config.IMAGE_STUDIO_STAGING_MODE_SAMPLER, "furnish", {
+        "recipe": "control", "workflow": "furnish", "latent": "empty", "denoise": 1.0,
+        "guidance_min": 2.5, "guidance_max": 4.5})
     d0, g0 = staging.sampler_params("furnish", 0.0)
     d1, g1 = staging.sampler_params("furnish", 1.0)
-    assert d0 == 1.0 and d1 == 1.0
-    assert g1 < g0, "more creativity -> lower guidance for furnish"
-    # restyle/exterior: creativity IS the denoise (monotonic), guidance fixed.
-    assert staging.sampler_params("restyle", 0.0)[0] < staging.sampler_params("restyle", 1.0)[0]
-    assert staging.sampler_params("exterior", 0.0)[0] < staging.sampler_params("exterior", 1.0)[0]
+    assert d0 == d1 == 1.0 and g1 < g0
 
 
-def test_vram_estimate_sequential_fits_stacked_busts():
-    # The whole point of the sequential split: the geometry pass fits, but the
-    # would-be stacked (both CNs + IP-Adapter) busts the 16GB ceiling.
+def test_fill_band_sliders_move_the_band_and_the_depth():
+    default_c = config.IMAGE_STUDIO_STAGING_DEFAULT_CREATIVITY
+    default_f = config.IMAGE_STUDIO_STAGING_DEFAULT_STRUCTURE_FIDELITY
+    # The tested defaults: furnish from 45 % down at depth 0.75, restyle from 40 % at 0.5.
+    assert staging.band_top("furnish", default_c) == 0.45
+    assert staging.band_top("restyle", default_c) == 0.40
+    assert staging.fill_depth_strength("furnish", default_f) == 0.75
+    assert staging.fill_depth_strength("restyle", default_f) == 0.5
+    # More creativity -> a taller band (a smaller top), within the clamp.
+    assert staging.band_top("furnish", 1.0) < 0.45 < staging.band_top("furnish", 0.0)
+    cfg = config.IMAGE_STUDIO_STAGING_MODE_SAMPLER["furnish"]
+    for c in (0.0, 1.0):
+        assert cfg["band_top_min"] <= staging.band_top("furnish", c) <= cfg["band_top_max"]
+    # More fidelity -> a stronger depth ControlNet, never above 1.
+    assert staging.fill_depth_strength("furnish", 0.0) < 0.75 < staging.fill_depth_strength("furnish", 1.0) <= 1.0
+
+
+def test_vram_estimate_per_recipe_fits():
     limit = config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
-    assert staging.geometry_pass_vram_gb("Q5_K_S") < limit
-    assert staging.reference_pass_vram_gb("Q5_K_S") < limit
-    assert staging.stacked_vram_gb("Q5_K_S") > limit
-    # Q4_K_M is the deep recovery -- comfortably under.
-    assert staging.geometry_pass_vram_gb("Q4_K_M") < staging.geometry_pass_vram_gb("Q5_K_S")
+    # fill_band = the Fill base + one depth ControlNet; control = the dev base + two.
+    assert staging.pass_vram_gb("furnish", "Q5_K_S") == staging.fill_pass_vram_gb("Q5_K_S") < limit
+    assert staging.pass_vram_gb("exterior", "Q5_K_S") == staging.geometry_pass_vram_gb("Q5_K_S") < limit
+    for mode in ("furnish", "exterior"):
+        assert staging.pass_vram_gb(mode, "Q4_K_M") < staging.pass_vram_gb(mode, "Q5_K_S")
 
 
 def test_resolve_style_lora_none_by_default_and_resolves_when_present(monkeypatch, tmp_path):
@@ -581,17 +609,93 @@ def test_resolve_style_lora_none_by_default_and_resolves_when_present(monkeypatc
 
 def test_plan_defaults_and_validation():
     opt = staging.plan(mode="furnish")
-    assert opt.mode == "furnish" and opt.control_strength >= 0.85 and opt.denoise == 1.0
-    assert opt.seed is not None and opt.prompt
-    # `latent` is resolved once onto the options (empty for furnish, img2img else).
-    assert opt.latent == "empty"
-    assert staging.plan(mode="restyle").latent == "img2img"
-    assert staging.plan(mode="exterior").latent == "img2img"
+    assert opt.mode == "furnish" and opt.recipe == "fill_band" and opt.latent == "fill"
+    assert opt.control_strength is None  # no MistoLine in the Fill recipe
+    assert opt.depth_strength == 0.75 and opt.band_top == 0.45
+    assert opt.denoise == 1.0 and opt.guidance == config.IMAGE_STUDIO_PLACE_GUIDANCE
+    assert opt.seed is not None and opt.prompt and opt.floor == "" and opt.reference == ""
+    restyle = staging.plan(mode="restyle")
+    assert restyle.recipe == "fill_band" and restyle.band_top == 0.40 and restyle.depth_strength == 0.5
+    exterior = staging.plan(mode="exterior")
+    assert exterior.recipe == "control" and exterior.latent == "img2img"
+    assert exterior.control_strength >= 0.85 and exterior.band_top is None
+    # The mode's base: the Fill base for fill_band, the dev control base for control.
+    assert staging.mode_model_key("furnish") == config.IMAGE_STUDIO_PLACE_KEY
+    assert staging.mode_model_key("exterior") == STAGING_KEY
     for bad in (dict(mode="nope"), dict(mode="furnish", style="nope"),
                 dict(mode="restyle", palette="nope"),
                 dict(mode="exterior", exterior_aspects=["moon"])):
         with pytest.raises(staging.StagingError):
             staging.plan(**bad)
+
+
+def test_floor_and_reference_phrases_go_where_they_were_tested():
+    # The round-16 prompt: the floor phrase right before "professionally staged".
+    opt = staging.plan(mode="furnish", style="modern", room="dining_room", seed=1)
+    phrase = "on the existing polished grey concrete floor"
+    with_floor = staging.with_descriptions(opt, floor=phrase)
+    assert with_floor.prompt == opt.prompt.replace(
+        ", professionally staged", f", {phrase}, professionally staged", 1)
+    assert with_floor.floor == phrase and with_floor.seed == opt.seed
+    # The round-14 prompt: the reference phrase in the palette's place.
+    caption = ("in the style of the reference: art deco, a palette of pink, green, white "
+               "and gold, velvet, marble, brass, walnut finishes, warm and inviting")
+    neutral = config.IMAGE_STUDIO_STAGING_PALETTES["neutral"]["prompt"]
+    with_ref = staging.with_descriptions(opt, reference=caption)
+    assert with_ref.prompt == opt.prompt.replace(neutral, caption)
+    # Restyle: the floor phrase sits before "professionally staged" too.
+    restyle = staging.plan(mode="restyle", style="modern", room="living_room", seed=1)
+    assert staging.with_descriptions(restyle, floor=phrase).prompt == restyle.prompt.replace(
+        ", professionally staged", f", {phrase}, professionally staged", 1)
+    # No phrase -> the prompt plan() built, with no dangling comma.
+    assert staging.with_descriptions(opt).prompt == opt.prompt and ", ," not in opt.prompt
+
+
+def test_describe_builds_the_phrases_from_the_vlm_json():
+    reply = ('Sure: {"style": "Art Deco", "colours": ["pink", "green", "white", "gold"], '
+             '"materials": ["velvet", "marble", "brass", "walnut"], "light": "warm and inviting"}')
+    fields = describe.reference_fields(describe.parse_json(reply))
+    # The same phrase the round-14 harness built from the same reply.
+    assert describe.reference_phrase(fields) == (
+        "in the style of the reference: art deco, a palette of pink, green, white and gold, "
+        "velvet, marble, brass, walnut finishes, warm and inviting")
+    # A piece of furniture or a room in a field is dropped, never prompted.
+    fields = describe.reference_fields({"style": "glam", "colours": ["pink"],
+                                        "materials": ["velvet sofa", "brass"], "light": "bedroom"})
+    assert fields["materials"] == ["brass"] and fields["light"] == ""
+    # The floor: lower case, no trailing "floor", in the configured phrase.
+    assert describe.clean_floor("Polished grey concrete floor.") == "polished grey concrete"
+    assert describe.floor_phrase("Light oak flooring") == "on the existing light oak floor"
+    # A plural surface reads as a compound: the 2026-12-11 empty_room reply.
+    assert describe.floor_phrase("light oak boards") == "on the existing light oak board floor"
+    for nothing in ("", "not visible", "unknown"):
+        assert describe.floor_phrase(nothing) == ""
+    assert describe.parse_json("no json here") is None
+
+
+def test_describe_real_mode_bad_reply_gives_no_phrase_and_good_reply_is_cached(
+        monkeypatch, tmp_path):
+    real_mode = config.component_mode
+    monkeypatch.setattr(config, "component_mode",
+                        lambda name: "real" if name == "vlm" else real_mode(name))
+    photo = tmp_path / "room.png"
+    Image.new("RGB", (64, 48), (128, 128, 130)).save(photo)
+    describe.clear_cache()
+    asked = []
+    monkeypatch.setattr(describe, "_ask", lambda prompt, image: asked.append(prompt) or "sorry")
+    said = describe.describe("furnish", image_path=photo)
+    assert said.floor_phrase == "" and said.warnings  # real mode: no pixel stand-in
+    monkeypatch.setattr(describe, "_ask",
+                        lambda prompt, image: asked.append(prompt) or '{"floor": "grey concrete"}')
+    said = describe.describe("furnish", image_path=photo)
+    assert said.floor_phrase == "on the existing grey concrete floor" and said.source == "vlm"
+    assert describe.needs_vlm("furnish", image=photo.read_bytes(), reference=None) is False
+    said = describe.describe("furnish", image_path=photo)
+    assert said.source == "cache" and len(asked) == 2  # the third call never asked
+    # exterior asks no floor and its reference prompt is the exterior one.
+    assert describe.wants_floor("exterior") is False
+    assert describe.reference_prompt("exterior") == config.IMAGE_STUDIO_STAGING_REFERENCE_PROMPT_EXTERIOR
+    describe.clear_cache()
 
 
 # --- the recipes: geometry lock, manifest, LoRA variants, reference pass ----
@@ -646,14 +750,48 @@ def test_staging_lora_variants_need_extra_known_models():
         )
 
 
-def test_staging_reference_recipe_is_ipadapter_with_no_controlnet():
-    wf = _staging_wf(config.IMAGE_STUDIO_STAGING_REF_WORKFLOW)
+def test_fill_band_recipe_is_fill_with_union_depth_on_the_fill_base():
+    wf = _staging_wf("fill_band")
     comfy_driver.validate_workflow(wf, strict_models=True)
-    types = {n.get("class_type") for n in wf.values()}
-    assert "ApplyFluxIPAdapter" in types
-    assert "ControlNetApplyAdvanced" not in types  # geometry already locked in pass 1
     files = {r.filename for r in comfy_driver.collect_model_references(wf)}
-    assert "flux-ip-adapter.safetensors" in files and "clip_vision_l.safetensors" in files
+    assert config.IMAGE_STUDIO_PLACE_Q5KS_UNET in files
+    assert "FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors" in files
+    assert "mistoline_flux.dev_v1.safetensors" not in files
+    types = [n.get("class_type") for n in wf.values()]
+    assert "InpaintModelConditioning" in types and "ApplyFluxIPAdapter" not in types
+    assert types.count("ControlNetApplyAdvanced") == 1
+    for sel in ("title:Load Fill Model", "title:Room Image", "title:Mask Image",
+                "title:Depth Map", "title:Apply Union Depth", "title:Union Type",
+                "title:Resize Input", "title:Resize Mask", "title:Flux Guidance",
+                "title:Positive Prompt", "title:Negative Prompt", "title:Sampler"):
+        comfy_driver.resolve_node(wf, sel)
+    # The OOM fallback swaps the FILL loader to the Fill Q4_K_M file.
+    q4 = staging._q4km_variant(wf, staging._loader_for("fill_band"))  # noqa: SLF001
+    comfy_driver.validate_workflow(q4, strict_models=True)
+    assert q4[comfy_driver.resolve_node(q4, "title:Load Fill Model")]["inputs"]["unet_name"] \
+        == config.IMAGE_STUDIO_PLACE_Q4KM_UNET
+    # The LoRA variant: the splice sits between the Fill loader and the sampler.
+    lora = _staging_wf("fill_band_lora")
+    splice_id = comfy_driver.resolve_node(lora, "title:Style LoRA")
+    assert lora[splice_id]["inputs"]["model"][0] == comfy_driver.resolve_node(lora, "title:Load Fill Model")
+    assert lora[comfy_driver.resolve_node(lora, "title:Sampler")]["inputs"]["model"][0] == splice_id
+    with pytest.raises(comfy_driver.ComfyWorkflowError):
+        comfy_driver.validate_workflow(lora, strict_models=True)
+    injected = comfy_driver.inject_params(lora, {"title:Style LoRA": {"lora_name": "interior.safetensors"}})
+    comfy_driver.validate_workflow(injected, strict_models=True,
+                                   extra_known_models=["interior.safetensors"])
+
+
+def test_band_mask_is_white_from_the_band_top_down(tmp_path):
+    maps = structure.extract_structure(
+        base64.b64decode(_room_png(800, 600).split(",", 1)[1]), store=_fresh_store(tmp_path))
+    out = staging.write_band_mask(maps, 0.45, tmp_path / "band.png")
+    with Image.open(out) as opened:
+        assert opened.mode == "RGB" and opened.size == (maps.working_width, maps.working_height)
+        mask = opened.convert("L")
+    top = int(0.45 * maps.working_height)
+    assert mask.getpixel((5, top - 1)) == 0 and mask.getpixel((5, top)) == 255
+    assert mask.getpixel((maps.working_width - 1, maps.working_height - 1)) == 255
 
 
 # --- the HTTP surface: the three endpoints as pollable jobs -----------------
@@ -666,53 +804,76 @@ def _stage(mode, **body):
     return _poll(resp.json()["id"], timeout=10.0)
 
 
-def test_furnish_round_trips_and_loads_only_the_control_base(staging_env):
+def test_furnish_round_trips_on_the_fill_base_with_the_floor_phrase(staging_env, monkeypatch):
+    acquired = []
+    real_acquire = vs_service._acquire_edit_models
+    monkeypatch.setattr(vs_service, "_acquire_edit_models",
+                        lambda manager, keys: acquired.append(list(keys)) or real_acquire(manager, keys))
     job = _stage("furnish", style="scandinavian", room="living_room", palette="cool")
     assert job["status"] == "complete"
     assert job["mode"] == "staging_furnish"
     assert len(job["images"]) == 1
-    # Only the Q5_K_S control base is resident (never fp8 + the small preprocessors).
-    assert _loaded() == [STAGING_KEY]
+    # The preprocessors, then the VLM (the floor), then ONLY the Fill base.
+    assert acquired == [[config.IMAGE_STUDIO_STRUCTURE_KEY], [config.KB_VLM_KEY], [PLACE_KEY_FILL]]
+    assert _loaded() == [PLACE_KEY_FILL]
     meta = job["meta"]
     assert meta["base"] == "Q5_K_S"
-    assert meta["sequential_passes"] is False  # no reference -> single geometry pass
-    assert meta["passes"][0]["name"] == "geometry_controlnet"
+    assert meta["sequential_passes"] is False and meta["freed_between_passes"] is False
+    assert [p["name"] for p in meta["passes"]] == ["fill_band"]
     assert 0 < meta["est_peak_vram_gb"] < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
-    assert meta["est_stacked_vram_gb"] > config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
-    assert "scandinavian" in meta["staging"]["prompt"].lower()
-    assert meta["staging"]["control_strength"] >= 0.85  # biased to fidelity
-    # The structure maps were extracted + carried on the meta (geometry-lock check).
+    assert meta["est_stacked_vram_gb"] == meta["est_peak_vram_gb"]  # one pass, nothing stacked
+    staged = meta["staging"]
+    assert staged["recipe"] == "fill_band" and staged["band_top"] == 0.45
+    assert staged["depth_strength"] == 0.75 and staged["control_strength"] is None
+    assert "scandinavian" in staged["prompt"].lower()
+    # Mock VLM: the floor phrase is made from the photo's pixels and is in the prompt.
+    assert meta["describe"]["source"] == "pixels"
+    assert staged["floor"] and staged["floor"].startswith("on the existing ")
+    assert staged["floor"] in staged["prompt"]
+    # The structure maps were extracted + carried on the meta.
     assert meta["structure"]["line_preprocessor"] == "mlsd"
 
 
-def test_furnish_reuses_structure_cache_and_refine_keeps_base_resident(staging_env):
+def test_furnish_reuses_structure_cache_and_refine_keeps_base_resident(staging_env, monkeypatch):
     image = _room_png()
     first = _stage("furnish", image=image, style="modern")
     assert first["meta"]["from_cache"] is False
-    assert _loaded() == [STAGING_KEY]
-    # "Refine again": same photo, different style -> the structure maps are REUSED
-    # from cache (no re-preprocessing) and the control base STAYS resident (no
-    # reload) -- the "iterative refine works without reloads" acceptance item.
+    assert _loaded() == [PLACE_KEY_FILL]
+    # "Refine again": same photo, different style -> the structure maps AND the
+    # floor description come from cache, so the VLM is not loaded again and the
+    # Fill base STAYS resident (no reload).
+    acquired = []
+    real_acquire = vs_service._acquire_edit_models
+    monkeypatch.setattr(vs_service, "_acquire_edit_models",
+                        lambda manager, keys: acquired.append(list(keys)) or real_acquire(manager, keys))
     second = _stage("furnish", image=image, style="luxury")
     assert second["status"] == "complete"
     assert second["meta"]["from_cache"] is True
-    assert _loaded() == [STAGING_KEY]
+    assert second["meta"]["describe"]["source"] == "cache"
+    assert [config.KB_VLM_KEY] not in acquired
+    assert _loaded() == [PLACE_KEY_FILL]
     assert "luxury" in second["meta"]["staging"]["prompt"]
+    assert second["meta"]["staging"]["floor"] == first["meta"]["staging"]["floor"]
 
 
-def test_restyle_with_reference_runs_sequential_passes(staging_env):
+def test_restyle_with_reference_puts_its_description_in_the_prompt(staging_env):
     job = _stage(
-        "restyle", style="industrial", reference=_room_png(colour=(120, 110, 100)),
+        "restyle", style="industrial", reference=_room_png(colour=(30, 110, 80)),
         structure_fidelity=0.9, creativity=0.5,
     )
     assert job["status"] == "complete"
     meta = job["meta"]
-    assert meta["sequential_passes"] is True
-    assert [p["name"] for p in meta["passes"]] == ["geometry_controlnet", "ipadapter_reference"]
-    assert meta["freed_between_passes"] is True  # VRAM freed so the CNs unload before IP-Adapter
-    # Sequential peak stays under the ceiling; the stacked alternative would bust it.
-    assert meta["est_peak_vram_gb"] < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
-    assert meta["est_stacked_vram_gb"] > config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
+    # One Fill pass; no IP-Adapter pass any more (KI-111).
+    assert [p["name"] for p in meta["passes"]] == ["fill_band"]
+    assert meta["sequential_passes"] is False
+    staged = meta["staging"]
+    assert staged["has_reference"] is True
+    assert staged["reference"].startswith("in the style of the reference: a palette of ")
+    assert staged["reference"] in staged["prompt"]
+    # The reference replaces the palette fragment.
+    assert config.IMAGE_STUDIO_STAGING_PALETTES["neutral"]["prompt"] not in staged["prompt"]
+    # The sliders moved off the defaults: a taller band, a stronger depth.
+    assert staged["band_top"] < 0.40 and staged["depth_strength"] > 0.5
 
 
 def test_exterior_stages_with_the_aspect_toggles(staging_env):
@@ -721,6 +882,38 @@ def test_exterior_stages_with_the_aspect_toggles(staging_env):
     prompt = job["meta"]["staging"]["prompt"]
     assert "coastal home" in prompt and "lawn" in prompt and "facade" in prompt
     assert "sky" not in prompt  # only the toggled aspects
+    # exterior keeps the control recipe on the dev base; no floor, so no VLM.
+    assert job["meta"]["passes"][0]["name"] == "geometry_controlnet"
+    assert job["meta"]["staging"]["recipe"] == "control"
+    assert "describe" not in job["meta"]
+    assert _loaded() == [STAGING_KEY]
+
+
+def test_exterior_reference_uses_the_exterior_description_prompt(staging_env, monkeypatch):
+    asked = []
+    monkeypatch.setattr(describe, "_ask", lambda prompt, image: asked.append(prompt) or (
+        '{"style": "Cape Cod", "colours": ["white", "slate blue"], '
+        '"materials": ["cedar shingles"], "light": "soft morning"}'))
+    job = _stage("exterior", style="coastal", reference=_room_png(colour=(200, 210, 230)))
+    assert job["status"] == "complete"
+    assert asked == [config.IMAGE_STUDIO_STAGING_REFERENCE_PROMPT_EXTERIOR]
+    assert job["meta"]["staging"]["reference"] == (
+        "in the style of the reference: cape cod, a palette of white and slate blue, "
+        "cedar shingles finishes, soft morning")
+    assert job["meta"]["staging"]["reference"] in job["meta"]["staging"]["prompt"]
+
+
+def test_staging_renders_without_the_phrases_when_the_vlm_fails(staging_env, monkeypatch):
+    def broken(prompt, image):
+        raise RuntimeError("llama-server did not answer")
+
+    monkeypatch.setattr(describe, "_ask", broken)
+    job = _stage("furnish", style="modern")
+    assert job["status"] == "complete"
+    assert job["meta"]["staging"]["floor"] is None
+    assert "on the existing" not in job["meta"]["staging"]["prompt"]
+    assert any("VLM step failed" in w for w in job["meta"]["describe"]["warnings"])
+    assert _loaded() == [PLACE_KEY_FILL]
 
 
 def test_staging_q4km_oom_fallback_downgrades(staging_env, monkeypatch):
@@ -728,20 +921,14 @@ def test_staging_q4km_oom_fallback_downgrades(staging_env, monkeypatch):
     # below the ~1024 working size), so the documented Q5_K_S->Q4_K_M fallback
     # runs for real in the sandbox.
     monkeypatch.setattr(config, "IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX", 256)
-    job = _stage("furnish", style="modern")
-    assert job["status"] == "complete"
-    meta = job["meta"]
-    assert meta["base"] == "Q4_K_M" and meta["downgraded"] is True
-    assert meta["passes"][0]["base"] == "Q4_K_M"
-    assert meta["est_peak_vram_gb"] < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
-
-
-def test_reference_pass_stays_on_q4km_once_pass1_downgrades(staging_env, monkeypatch):
-    monkeypatch.setattr(config, "IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX", 256)
-    job = _stage("restyle", style="luxury", reference=_room_png(colour=(90, 90, 90)))
-    assert job["status"] == "complete"
-    passes = job["meta"]["passes"]
-    assert len(passes) == 2 and all(p["base"] == "Q4_K_M" for p in passes)
+    for mode in ("furnish", "exterior"):  # the Fill recipe and the control recipe
+        job = _stage(mode, style="modern")
+        assert job["status"] == "complete", mode
+        meta = job["meta"]
+        assert meta["base"] == "Q4_K_M" and meta["downgraded"] is True, mode
+        assert meta["passes"][0]["base"] == "Q4_K_M", mode
+        assert meta["est_peak_vram_gb"] == staging.pass_vram_gb(mode, "Q4_K_M"), mode
+        assert meta["est_peak_vram_gb"] < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
 
 
 def test_staging_presets_endpoint(staging_env):
@@ -794,7 +981,7 @@ def test_staging_attaches_an_interior_lora_when_present_in_the_store(staging_env
 
 def test_leaving_the_product_unloads_the_staging_base(staging_env):
     _stage("furnish", style="modern")
-    assert _loaded() == [STAGING_KEY]
+    assert _loaded() == [PLACE_KEY_FILL]
     client.post("/api/session/wipe", json={"product_id": "image_studio"})
     assert _loaded() == []
 
@@ -808,8 +995,8 @@ def test_leaving_the_product_unloads_the_staging_base(staging_env):
 # The differentiator: brush a mask, upload a specific furniture image, composite
 # it into the masked region realistically. Everything runs in mock mode; real
 # render quality (recognisably THE piece, plausible shadowing) + measured VRAM
-# are Phase-8 ledger rows (DV-141..). The sandbox proves: the cutout, the
-# sequential passes, the Q4_K_M fallback, the VRAM accounting, and -- with real
+# are Phase-8 ledger rows (DV-141..). The sandbox proves: the cutout, the paste,
+# the blend pass, the Q4_K_M fallback, the VRAM accounting, and -- with real
 # Pillow -- the "untouched outside the mask" composite guarantee + the size cue.
 
 from backend.products.image_studio.virtual_staging import place_furniture  # noqa: E402
@@ -883,6 +1070,19 @@ def test_build_prompt_matches_the_design_examples():
         .startswith("a tall floor lamp standing")
 
 
+def test_build_prompt_uses_an_before_a_vowel(monkeypatch):
+    # KI-113: the template hard-coded "a", so the prompt read "a armchair".
+    assert place_furniture.build_prompt("armchair", "floor").startswith("an armchair ")
+    assert place_furniture.build_prompt("ottoman", "floor", orientation_hint="wide") \
+        .startswith("a wide ottoman ")
+    assert place_furniture.build_prompt("the blue sofa", "floor").startswith("the blue sofa ")
+    assert place_furniture.with_article("my desk") == "my desk"
+    assert place_furniture.with_article("Eames chair") == "an Eames chair"
+    # an older override that still writes "a {object}" never doubles the article
+    monkeypatch.setattr(config, "IMAGE_STUDIO_PLACE_PROMPT_TEMPLATE", "a {object} {placement}")
+    assert not place_furniture.build_prompt("armchair", "floor").startswith("a an ")
+
+
 def test_prepare_mask_stats_and_alignment(tmp_path):
     stats = place_furniture.prepare_mask(
         _png_bytes(_mask_image(800, 600)), working=(1024, 640), out_path=tmp_path / "m.png"
@@ -951,18 +1151,40 @@ def test_plan_defaults_seed_and_orientation_from_mask(tmp_path):
         place_furniture.plan(placement="floating in the air")
 
 
-def test_place_vram_estimate_sequential_fits_stacked_is_the_13_15gb_case():
+def test_place_vram_estimate_one_blend_pass_fits():
     limit = config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
-    # Each sequential pass fits with headroom...
-    assert place_furniture.placement_pass_vram_gb("Q5_K_S") < limit
-    assert place_furniture.identity_pass_vram_gb("Q5_K_S") < limit
-    # ...and the would-be stacked peak is the design's ~13-15GB case (still < 16,
-    # but the split is what gives 1024px headroom).
-    stacked = place_furniture.stacked_vram_gb("Q5_K_S")
-    assert 13.0 <= stacked <= 15.5, stacked
-    assert place_furniture.placement_pass_vram_gb("Q5_K_S") < stacked
+    # One pass: the Fill base + the IP-Adapter, no ControlNet.
+    assert place_furniture.blend_pass_vram_gb("Q5_K_S") == round(
+        config.IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB + config.IMAGE_STUDIO_CN_IPADAPTER_VRAM_GB, 2)
+    assert place_furniture.blend_pass_vram_gb("Q5_K_S") < limit
     # Q4_K_M is the deep recovery -- comfortably lighter.
-    assert place_furniture.placement_pass_vram_gb("Q4_K_M") < place_furniture.placement_pass_vram_gb("Q5_K_S")
+    assert place_furniture.blend_pass_vram_gb("Q4_K_M") < place_furniture.blend_pass_vram_gb("Q5_K_S")
+
+
+def test_paste_puts_the_cutout_in_the_mask_box_standing_on_its_bottom(tmp_path):
+    room = tmp_path / "room.png"
+    Image.new("RGB", (400, 300), (200, 200, 200)).save(room)
+    # A tall red piece on a transparent canvas with a wide empty margin.
+    piece = Image.new("RGBA", (300, 300), (0, 0, 0, 0))
+    ImageDraw.Draw(piece).rectangle([100, 50, 199, 249], fill=(220, 20, 20, 255))
+    cut = tmp_path / "cut.png"
+    piece.save(cut)
+    stats = place_furniture.MaskStats(width=400, height=300, coverage=0.2,
+                                      bbox=(100, 100, 300, 280), aspect=200 / 180)
+    out = place_furniture.paste_cutout(room_path=room, cutout_path=cut, mask_stats=stats,
+                                       out_path=tmp_path / "pasted.png", working=(400, 300))
+    with Image.open(out) as opened:
+        img = opened.convert("RGB")
+    red = Image.eval(img.split()[0], lambda v: 255 if v > 150 else 0)
+    green = Image.eval(img.split()[1], lambda v: 255 if v < 100 else 0)
+    from PIL import ImageChops
+    l, t, r, b = ImageChops.multiply(red, green).getbbox()
+    # Cropped to the opaque piece (100 x 200), scaled to 94 % of the box height
+    # (180 * 0.94 = 169 px tall, aspect kept -> ~85 px wide), centred on the
+    # box (x 200), standing 2 % of the box height above its bottom (280 - 3.6).
+    assert abs((b - t) - 169) <= 2 and abs((r - l) - 85) <= 2
+    assert abs((l + r) / 2 - 200) <= 1.5
+    assert abs(b - (280 - 0.02 * 180)) <= 1.5
 
 
 def test_composite_leaves_everything_outside_the_mask_untouched(tmp_path):
@@ -996,46 +1218,36 @@ def _place_wf(name):
     return comfy_driver.load_workflow(place_furniture.WORKFLOWS_DIR / f"{name}.json")
 
 
-def test_place_recipes_are_the_sequential_split_on_fill_q5ks():
-    placement = _place_wf(config.IMAGE_STUDIO_PLACE_PLACEMENT_WORKFLOW)
-    identity = _place_wf(config.IMAGE_STUDIO_PLACE_IDENTITY_WORKFLOW)
-    comfy_driver.validate_workflow(placement, strict_models=True)
-    comfy_driver.validate_workflow(identity, strict_models=True)
-    # Both run on the FILL Q5_K_S base (not the dev Q5_K_S).
-    for wf in (placement, identity):
-        files = {r.filename for r in comfy_driver.collect_model_references(wf)}
-        assert config.IMAGE_STUDIO_PLACE_Q5KS_UNET in files
-    # Pass 1 = Fill inpaint + depth ControlNet (NO IP-Adapter).
-    p_types = {n.get("class_type") for n in placement.values()}
-    assert "InpaintModelConditioning" in p_types
-    assert "ControlNetApplyAdvanced" in p_types
-    assert "ApplyFluxIPAdapter" not in p_types
-    # Pass 2 = Fill inpaint + IP-Adapter (NO ControlNet) -- never co-resident.
-    i_types = {n.get("class_type") for n in identity.values()}
-    assert "InpaintModelConditioning" in i_types
-    assert "ApplyFluxIPAdapter" in i_types
-    assert "ControlNetApplyAdvanced" not in i_types
-    ifiles = {r.filename for r in comfy_driver.collect_model_references(identity)}
-    assert "flux-ip-adapter.safetensors" in ifiles and "clip_vision_l.safetensors" in ifiles
-    # The service/place_furniture.py injection targets all resolve.
+def test_place_blend_recipe_is_fill_plus_the_v2_ip_adapter():
+    blend = _place_wf(config.IMAGE_STUDIO_PLACE_IDENTITY_WORKFLOW)
+    comfy_driver.validate_workflow(blend, strict_models=True)
+    files = {r.filename for r in comfy_driver.collect_model_references(blend)}
+    # The FILL Q5_K_S base (not the dev Q5_K_S) + the v2 adapter + CLIP-vision.
+    assert config.IMAGE_STUDIO_PLACE_Q5KS_UNET in files
+    assert config.IMAGE_STUDIO_PLACE_IP_ADAPTER in files and "clip_vision_l.safetensors" in files
+    types = {n.get("class_type") for n in blend.values()}
+    assert {"InpaintModelConditioning", "ApplyFluxIPAdapter"} <= types
+    assert "ControlNetApplyAdvanced" not in types
+    # The place_furniture.py injection targets all resolve.
     for sel in ("title:Positive Prompt", "title:Negative Prompt", "title:Flux Guidance",
-                "title:Resize Input", "title:Resize Mask", "title:Sampler", "title:Load Fill Model"):
-        comfy_driver.resolve_node(placement, sel)
-        comfy_driver.resolve_node(identity, sel)
-    comfy_driver.resolve_node(placement, "title:Apply Union Depth")
-    comfy_driver.resolve_node(placement, "title:Depth Map")
-    comfy_driver.resolve_node(identity, "title:IP-Adapter Apply")
-    comfy_driver.resolve_node(identity, "title:Furniture Cutout")
+                "title:Resize Input", "title:Resize Mask", "title:Sampler", "title:Load Fill Model",
+                "title:Load IP-Adapter", "title:IP-Adapter Apply", "title:Furniture Cutout",
+                "title:Base Image", "title:Mask Image"):
+        comfy_driver.resolve_node(blend, sel)
+    # The params the job injects validate (the adapter file is a known model).
+    opts = place_furniture.plan(object_label="armchair", seed=1)
+    assert (opts.ip_adapter, opts.ip_weight, opts.blend_denoise) == (
+        "flux-ip-adapter-v2.safetensors", 1.0, 0.65)
+    injected = comfy_driver.inject_params(blend, place_furniture._blend_params(opts, (1024, 768)))  # noqa: SLF001
+    comfy_driver.validate_workflow(injected, strict_models=True)
 
 
 def test_place_recipes_q4km_unet_swap_validates():
-    for name in (config.IMAGE_STUDIO_PLACE_PLACEMENT_WORKFLOW,
-                 config.IMAGE_STUDIO_PLACE_IDENTITY_WORKFLOW):
-        wf = _place_wf(name)
-        swapped = comfy_driver.inject_params(
-            wf, {"title:Load Fill Model": {"unet_name": config.IMAGE_STUDIO_PLACE_Q4KM_UNET}}
-        )
-        comfy_driver.validate_workflow(swapped, strict_models=True)
+    wf = _place_wf(config.IMAGE_STUDIO_PLACE_IDENTITY_WORKFLOW)
+    swapped = place_furniture._q4km_variant(wf)  # noqa: SLF001
+    comfy_driver.validate_workflow(swapped, strict_models=True)
+    assert swapped[comfy_driver.resolve_node(swapped, "title:Load Fill Model")]["inputs"][
+        "unet_name"] == config.IMAGE_STUDIO_PLACE_Q4KM_UNET
 
 
 def test_place_model_table_row_is_the_fill_q5ks_stacked_case():
@@ -1052,29 +1264,28 @@ def test_place_model_table_row_is_the_fill_q5ks_stacked_case():
 # --- the HTTP surface: the endpoint as a pollable job -----------------------
 
 
-def test_place_furniture_round_trips_sequential_and_composited(staging_env):
+def test_place_furniture_round_trips_paste_blend_and_composited(staging_env):
     job = _place(object="brown armchair", placement="floor_wall")
     assert job["status"] == "complete"
     assert job["mode"] == "staging_place_furniture"
     assert len(job["images"]) == 1
-    # Only the Fill Q5_K_S control base is resident at the end (the cutout tool +
-    # the structure preprocessors were swapped out one at a time).
+    # Only the Fill Q5_K_S base is resident at the end (the cutout tool + the
+    # structure preprocessors were swapped out one at a time).
     assert _loaded() == [PLACE_KEY]
     meta = job["meta"]
     assert meta["base"] == "Q5_K_S"
-    # Sequential: placement (depth ControlNet) then identity (IP-Adapter).
-    assert meta["sequential_passes"] is True
-    assert [p["name"] for p in meta["passes"]] == \
-        ["placement_depth_controlnet", "ipadapter_identity"]
-    assert meta["freed_between_passes"] is True  # depth CN unloads before IP-Adapter
+    # ONE pass: the pasted cutout blended by Fill + IP-Adapter (KI-113).
+    assert [p["name"] for p in meta["passes"]] == ["paste_blend"]
+    assert meta["sequential_passes"] is False and meta["freed_between_passes"] is False
     assert meta["composited"] is True
-    # The sequential peak fits; the would-be stacked is the ~13-15GB case.
     assert 0 < meta["est_peak_vram_gb"] < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
-    assert 13.0 <= meta["est_stacked_vram_gb"] <= 15.5
+    assert meta["est_stacked_vram_gb"] == meta["est_peak_vram_gb"]
+    assert meta["place"]["blend_denoise"] == 0.65 and meta["place"]["ip_weight"] == 1.0
+    assert meta["place"]["ip_adapter"] == "flux-ip-adapter-v2.safetensors"
     # The placement prompt + the mask size cue are recorded.
     assert "brown armchair standing on the floor against the wall" in meta["place"]["prompt"]
     assert 0 < meta["mask"]["coverage"] < 1
-    assert meta["structure"]["line_preprocessor"] == "mlsd"  # depth from the Task-3.1 cache
+    assert meta["structure"]["line_preprocessor"] == "mlsd"
 
 
 def test_place_furniture_leaves_the_room_untouched_outside_the_mask(staging_env):
@@ -1122,7 +1333,7 @@ def test_place_furniture_uses_a_fresh_seed_each_time_unless_pinned(staging_env):
     assert c["meta"]["place"]["seed"] == 4242
 
 
-def test_place_furniture_q4km_oom_fallback_downgrades_both_passes(staging_env, monkeypatch):
+def test_place_furniture_q4km_oom_fallback_downgrades(staging_env, monkeypatch):
     # Force the mock ComfyUI to OOM on the Q5_K_S primary (lower the OOM edge below
     # the ~1024 working size) so the Q5_K_S->Q4_K_M fallback runs for real.
     monkeypatch.setattr(config, "IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX", 256)
@@ -1130,9 +1341,8 @@ def test_place_furniture_q4km_oom_fallback_downgrades_both_passes(staging_env, m
     assert job["status"] == "complete"
     meta = job["meta"]
     assert meta["base"] == "Q4_K_M" and meta["downgraded"] is True
-    # Once pass 1 downgrades, pass 2 stays on Q4_K_M.
-    assert len(meta["passes"]) == 2 and all(p["base"] == "Q4_K_M" for p in meta["passes"])
-    assert meta["est_peak_vram_gb"] < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
+    assert len(meta["passes"]) == 1 and meta["passes"][0]["base"] == "Q4_K_M"
+    assert meta["est_peak_vram_gb"] == place_furniture.blend_pass_vram_gb("Q4_K_M")
 
 
 def test_place_furniture_rejects_bad_inputs_with_422(staging_env):
@@ -1226,6 +1436,10 @@ def test_plan_angles_default_is_three_distinct_modest_moves():
     angles = multiview.plan_angles()
     assert len(angles) == config.IMAGE_STUDIO_MULTIVIEW_DEFAULT_ANGLES == 3
     assert len({a.key for a in angles}) == 3  # distinct viewpoints
+    # step_in, not step_back, is the third: stepping back uncovers all four
+    # edges and the re-render drew a frame line there (KI-115, 2026-12-11).
+    assert [a.key for a in angles] == ["pan_left", "pan_right", "step_in"]
+    assert [a.key for a in multiview.plan_angles(4)][3] == "step_back"
     # every move is a MODEST shift within the documented plausible range
     for a in angles:
         assert abs(a.pan) <= config.IMAGE_STUDIO_MULTIVIEW_MAX_PAN
@@ -1255,7 +1469,7 @@ def test_resolve_angle_count_rejects_nonsense():
         multiview.resolve_angle_count("lots")
 
 
-# -- The depth-map warp (pure Pillow, borderless, deterministic) ------------
+# -- The angle warp (KI-115 option C: the whole frame moved, the strip filled) --
 
 
 def _depth_png_2d(tmp_path, width=512, height=384):
@@ -1287,6 +1501,34 @@ def test_warp_depth_map_is_distinct_per_angle_and_borderless(tmp_path):
     assert len(set(outs)) == 3, "each angle warps the depth to a distinct viewpoint"
 
 
+def test_warped_depth_continues_the_ramp_into_the_uncovered_strip(tmp_path):
+    # A flat fill of the strip leaves a crease where the depth ramp stops, and
+    # the depth ControlNet draws it as a frame line (2026-12-10). The strip must
+    # carry the ramp on: the slope unbroken at the strip's border, still rising
+    # (eased off) to the frame's edge, never clipped -- also when a linear
+    # continuation would run past 255.
+    import numpy as np
+    from PIL import Image
+
+    width, height = 512, 384
+    for top in (180, 230):  # 230: a straight continuation would pass 255
+        img = Image.fromarray(np.tile(np.linspace(20, top, width), (height, 1)).astype(np.uint8))
+        path = tmp_path / f"ramp_{top}.png"
+        img.convert("RGB").save(path)
+        for key in ("pan_right", "step_back"):
+            angle = next(a for a in multiview.plan_angles(6) if a.key == key)
+            out = multiview.warp_depth_map(path, angle, out_path=tmp_path / f"{top}_{key}.png")
+            row = np.asarray(Image.open(out).convert("L"), dtype=np.float64)[height // 2]
+            _, valid = multiview.warp_full_frame(Image.new("L", (width, height)), angle)
+            border = int(np.flatnonzero(valid[height // 2])[-1])  # last real column
+            assert border < width - 8, (top, key, border)  # the move uncovered a strip
+            inside = (row[border] - row[border - 12]) / 12.0
+            outside = (row[border + 6] - row[border]) / 6.0
+            assert outside >= 0.5 * inside > 0, (top, key, inside, outside)  # no crease
+            assert (np.diff(row[border - 12:]) >= -1).all(), (top, key)  # still rising
+            assert row[-1] > row[border] and row.max() < 255, (top, key, row[-12:].tolist())
+
+
 def test_warp_is_deterministic_and_reuses_the_shared_transform(tmp_path):
     depth = _depth_png_2d(tmp_path)
     a = multiview.plan_angles(1)[0]
@@ -1295,19 +1537,150 @@ def test_warp_is_deterministic_and_reuses_the_shared_transform(tmp_path):
     assert one == two  # deterministic (no Date.now/random in the warp)
 
 
-def test_mock_render_angle_warps_the_actual_staged_still(tmp_path):
-    # The sandbox angle is a REPRESENTATIVE warp of the ACTUAL staged still (same
-    # room, modest shift) -- not a labelled placeholder -- so it reads as the same
-    # room. Distinct per angle, same size, borderless (a corner isn't black).
+def _bar_still(tmp_path, width=512, height=384):
+    """A grey frame with one bright vertical bar at the centre column and a dark
+    centred square -- so a horizontal move and a change of scale are measurable."""
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGB", (width, height), (120, 120, 120))
+    d = ImageDraw.Draw(img)
+    d.rectangle([width // 2 - 3, 0, width // 2 + 2, height], fill=(250, 250, 250))
+    d.rectangle([width // 2 - 60, height // 2 - 60, width // 2 + 59, height // 2 + 59],
+                fill=(20, 20, 20))
+    path = tmp_path / "bar_still.png"
+    img.save(path)
+    return path
+
+
+def _bar_column(image):
+    """The centroid column of the bright bar along the middle row band."""
+    import numpy as np
+
+    a = np.asarray(image.convert("L"), dtype=np.float32)
+    band = a[: a.shape[0] // 6].mean(axis=0)  # above the dark square
+    weights = np.clip(band - 200.0, 0.0, None)
+    return float((weights * np.arange(a.shape[1])).sum() / weights.sum())
+
+
+def test_full_view_quad_of_the_identity_angle_is_the_whole_frame():
+    still = multiview.AnglePlan("same", "Same", 0.0, 0.0, 0.0, 0.0)
+    quad = multiview._full_view_quad(512, 384, still)
+    assert quad == pytest.approx((0, 0, 0, 384, 512, 384, 512, 0))
+
+
+def test_pan_angles_move_the_view_by_the_planned_camera_move(tmp_path):
+    # KI-115: the 2026-12-10 angles measured 0 px of movement. The full-frame warp
+    # puts the frame's corners where the pan plus a real yaw turn puts them, and
+    # PIL's QUAD fills between them bilinearly -- so a vertical line lands where
+    # that interpolation of the corners says, well away from where it was.
     from PIL import Image
 
-    still = _room_image(512, 384)
+    width = 512
+    still = Image.open(_bar_still(tmp_path, width=width)).convert("RGB")
+    by_key = {a.key: a for a in multiview.plan_angles(3)}
+    for key in ("pan_left", "pan_right"):
+        a = by_key[key]
+        ulx, _, llx, _, lrx, _, urx, _ = multiview._full_view_quad(width, 384, a)
+        assert ulx == pytest.approx(llx) and urx == pytest.approx(lrx)  # verticals stay vertical
+        expected = width * (width / 2 - ulx) / (urx - ulx)
+        warped, _ = multiview.warp_full_frame(still, a)
+        assert _bar_column(warped) == pytest.approx(expected, abs=2.0), key
+        assert abs(expected - width / 2) > 0.1 * width, key
+    left = _bar_column(multiview.warp_full_frame(still, by_key["pan_left"])[0])
+    right = _bar_column(multiview.warp_full_frame(still, by_key["pan_right"])[0])
+    assert left - right > 0.2 * width  # mirror moves to either side of the centre
+
+
+def test_yaw_is_a_keystone_not_a_sideways_stretch():
+    # A real turn gives the two sides of the frame different heights (the
+    # 2026-12-10 "yaw" moved both left corners equally: a stretch, no keystone).
+    # Turning right, the output's right edge reaches over a TALLER stretch of the
+    # photo, so the room's right side comes out smaller (further away).
+    turn = multiview.AnglePlan("turn", "Turn", 0.0, 0.0, 4.0, 0.0)
+    ulx, uly, llx, lly, lrx, lry, urx, ury = multiview._full_view_quad(512, 384, turn)
+    assert (lry - ury) - (lly - uly) > 10.0
+    mirror = multiview.AnglePlan("turn", "Turn", 0.0, 0.0, -4.0, 0.0)
+    ulx, uly, llx, lly, lrx, lry, urx, ury = multiview._full_view_quad(512, 384, mirror)
+    assert (lly - uly) - (lry - ury) > 10.0
+
+
+def test_step_back_shows_more_of_the_room_not_less(tmp_path):
+    # KI-115: the old inset window magnified every angle (step back zoomed IN).
+    import numpy as np
+    from PIL import Image
+
+    still = Image.open(_bar_still(tmp_path)).convert("RGB")
+    back = next(a for a in multiview.plan_angles(6) if a.key == "step_back")
+    closer = next(a for a in multiview.plan_angles(6) if a.key == "step_in")
+
+    def square_width(image):
+        # the dark run through the centre (the uncovered strip is black too,
+        # until it is filled, so count only the run the centre sits in)
+        row = np.asarray(image.convert("L"))[image.height // 2 + 20] < 60
+        c = image.width // 2
+        left = c
+        while left > 0 and row[left - 1]:
+            left -= 1
+        right = c
+        while right < image.width - 1 and row[right + 1]:
+            right += 1
+        return right - left + 1
+
+    base = square_width(still)
+    assert square_width(multiview.warp_full_frame(still, back)[0]) < base
+    assert square_width(multiview.warp_full_frame(still, closer)[0]) > base
+    _, valid = multiview.warp_full_frame(still, back)
+    # stepping back uncovers a strip on all four edges; stepping in uncovers none
+    assert not valid[0].all() and not valid[-1].all()
+    assert not valid[:, 0].all() and not valid[:, -1].all()
+    assert multiview.warp_full_frame(still, closer)[1].all()
+
+
+def test_warp_angle_inputs_fill_the_strip_and_mask_it_for_a_full_rerender(tmp_path):
+    import numpy as np
+    from PIL import Image
+
     still_path = tmp_path / "still.png"
-    still.save(still_path)
-    angles = multiview.plan_angles(3)
+    _room_image(512, 384).save(still_path)
+    depth = _depth_png_2d(tmp_path)
+    back = next(a for a in multiview.plan_angles(6) if a.key == "step_back")
+    inputs = multiview.warp_angle_inputs(still_path, depth, back, denoise=0.45,
+                                         save_dir=tmp_path, index=2)
+    assert inputs.start_path.name == "angle_02_start.png"
+    assert inputs.mask_path.name == "angle_02_mask.png"
+    assert inputs.depth_path.name == "angle_02_depth.png"
+    assert 0.0 < inputs.uncovered < 0.2
+    start = np.asarray(Image.open(inputs.start_path).convert("RGB"))
+    # the uncovered corner is filled from the room around it, not left black
+    assert start[0, 0].min() > 40 and start[-1, -1].min() > 40
+    mask = np.asarray(Image.open(inputs.mask_path).convert("L"))
+    light = round(255 * multiview.denoise_mask_value(0.45))
+    assert mask[0, 0] == 255 and mask[-1, -1] == 255  # the strip: re-rendered fully
+    assert abs(int(mask[mask.shape[0] // 2, mask.shape[1] // 2]) - light) <= 1  # the rest: light
+
+
+def test_denoise_mask_value_matches_a_flux_img2img_denoise():
+    assert multiview.denoise_mask_value(1.0) == 1.0
+    assert multiview.denoise_mask_value(0.45) == pytest.approx(0.721, abs=0.001)
+    assert multiview.denoise_mask_value(0.30) == pytest.approx(0.575, abs=0.001)
+    values = [multiview.denoise_mask_value(d) for d in (0.2, 0.4, 0.6, 0.8)]
+    assert values == sorted(values)
+
+
+def test_mock_render_angle_is_the_start_image_the_real_render_uses(tmp_path):
+    # The mock and the real path stay in step: the sandbox angle IS the warped,
+    # filled still the real render starts from (distinct per angle, same size).
+    from PIL import Image
+
+    still_path = tmp_path / "still.png"
+    _room_image(512, 384).save(still_path)
+    depth = _depth_png_2d(tmp_path)
     outs = []
-    for i, a in enumerate(angles):
-        p = multiview._mock_render_angle(still_path, a, tmp_path / f"ang{i}.png")
+    for i, a in enumerate(multiview.plan_angles(3)):
+        inputs = multiview.warp_angle_inputs(still_path, depth, a, denoise=0.45,
+                                             save_dir=tmp_path, index=i)
+        p = multiview._mock_render_angle(inputs, a, tmp_path / f"ang{i}.png")
+        assert p.read_bytes() == inputs.start_path.read_bytes()
         outs.append(p.read_bytes())
         with Image.open(p) as im:
             assert im.size == (512, 384)
@@ -1358,10 +1731,21 @@ def test_multiview_recipes_are_depth_locked_q5ks_and_reference_manifest():
         titles = {n.get("_meta", {}).get("title") for n in wf.values()}
         # depth ControlNet locked; the img2img staged still; the seed/prompt hooks
         for needed in ("Load Diffusion Model", "Apply Union Depth", "Depth Map",
-                       "Staged Image", "Sampler", "Positive Prompt"):
+                       "Staged Image", "Sampler", "Positive Prompt", "Denoise Mask",
+                       "Set Denoise Mask", "Differential Diffusion"):
             assert needed in titles, (name, needed)
         # the Q5_K_S control base (the multi-view row's format)
         assert wf["10"]["inputs"]["unet_name"] == config.IMAGE_STUDIO_CN_Q5KS_UNET
+        # KI-115 option C: the sampler runs at denoise 1.0 from the masked latent
+        # on the DifferentialDiffusion model (the mask carries the light touch)
+        by_title = {n.get("_meta", {}).get("title"): (k, n) for k, n in wf.items()}
+        sampler = by_title["Sampler"][1]["inputs"]
+        assert sampler["denoise"] == 1.0
+        assert sampler["latent_image"] == [by_title["Set Denoise Mask"][0], 0]
+        assert sampler["model"] == [by_title["Differential Diffusion"][0], 0]
+        dd_model = by_title["Differential Diffusion"][1]["inputs"]["model"][0]
+        assert wf[dd_model]["class_type"] == ("LoraLoaderModelOnly" if name.endswith("_lora")
+                                              else "UnetLoaderGGUF")
     # the LoRA variant splices a LoraLoaderModelOnly the SAME store uses
     lora_wf = _mv_wf("multiview_lora")
     assert any(n.get("class_type") == "LoraLoaderModelOnly" for n in lora_wf.values())
@@ -1423,6 +1807,32 @@ def test_run_multiview_produces_distinct_seed_locked_angles(tmp_path):
     assert res.options.seed == 777
     # the angle stills are DISTINCT viewpoints (not the same frame N times)
     assert len({im.data for im in res.images}) == 3
+
+
+def test_run_multiview_renders_from_the_warped_still_with_the_mask(tmp_path, monkeypatch):
+    # KI-115: the real path uploaded the UNWARPED still, so every angle came back
+    # where it was. It must start from the warped, filled still with the mask, at
+    # sampler denoise 1.0 -- and the mock must return that same start image.
+    calls = []
+    real_run = comfy_driver.run_workflow
+
+    def spy(workflow, params, **kwargs):
+        calls.append((params, dict(kwargs.get("input_images") or {})))
+        return real_run(workflow, params, **kwargs)
+
+    monkeypatch.setattr(multiview.comfy_driver, "run_workflow", spy)
+    maps = _fake_maps(tmp_path)
+    opts = multiview.plan(style="modern", angle_count=3, seed=5)
+    res = multiview.run_multiview(options=opts, maps=maps, save_dir=tmp_path)
+    assert len(calls) == 3
+    for i, (params, images) in enumerate(calls):
+        assert params["title:Sampler"]["denoise"] == 1.0
+        assert Path(images["title:Staged Image"]).name == f"angle_{i:02d}_start.png"
+        assert Path(images["title:Staged Image"]) != maps.source_path
+        assert Path(images["title:Denoise Mask"]).name == f"angle_{i:02d}_mask.png"
+        assert Path(images["title:Depth Map"]).name == f"angle_{i:02d}_depth.png"
+        assert res.images[i].data == Path(images["title:Staged Image"]).read_bytes()
+    assert all("uncovered_pct" in p for p in res.passes)
 
 
 def test_run_multiview_q4km_fallback_downgrades_the_rest(tmp_path, monkeypatch):
@@ -1883,14 +2293,19 @@ def test_staging_upscale_mode_and_meta_are_staging_scoped(staging_env):
 
 
 def test_staging_upscale_unloads_a_warm_flux_control_base_first(staging_env):
-    # Prime the staging control base (as if the user had just staged a room), so
-    # the "Flux unloaded first" claim is meaningful, not just "never loaded".
-    _stage("furnish")
+    # Prime a staging base (as if the user had just staged a room), so the "Flux
+    # unloaded first" claim is meaningful, not just "never loaded". furnish
+    # leaves the Fill base resident, exterior the dev control base.
+    _stage("exterior")
     assert _loaded() == [config.IMAGE_STUDIO_STAGING_KEY]
 
     job = _staging_upscale()
     assert job["status"] == "complete"
     # Real-ESRGAN ONLY -- the control base is gone, never co-resident with it.
+    assert _loaded() == [UPSCALE_KEY]
+    _stage("furnish")
+    assert _loaded() == [config.IMAGE_STUDIO_PLACE_KEY]
+    assert _staging_upscale()["status"] == "complete"
     assert _loaded() == [UPSCALE_KEY]
 
 

@@ -11,10 +11,13 @@ cable physically out**, after `docs/VERIFY_PHASE0.md`, `VERIFY_PHASE1.md`, and
 > exterior → Place My Furniture (masked placement) → multi-view (consistent
 > angles + the optional Wan2.2 camera sweep) → touch-up → upscale** — all
 > running **with the network unplugged**, each lazy-loading exactly the models
-> `01_PROJECT_DESIGN.md` §4.2b prescribes (Flux GGUF **Q5_K_S** control base +
-> MistoLine lineart + ControlNet Union Pro depth + IP-Adapter, run as
-> **sequential passes** at 1024px with a **Q4_K_M** OOM fallback) and nothing
-> more. Source: `02_DEVELOPMENT_PLAN.md` → "Phase 3 — Image Studio → Virtual
+> `01_PROJECT_DESIGN.md` §4.2b prescribes (GGUF **Q5_K_S** bases, T5 in RAM,
+> one pass per step at 1024px with a **Q4_K_M** OOM fallback) and nothing more.
+> Since 2026-12-11 (KI-109, KI-111, KI-113, KI-115): furnish and restyle run
+> FLUX.1-**Fill** on a band over the floor + Union depth, after the VLM names the
+> floor (and describes a style reference); exterior and multi-view run the Flux
+> control base + MistoLine / Union depth; Place My Furniture pastes the cutout and
+> blends it with one Fill + IP-Adapter pass. Source: `02_DEVELOPMENT_PLAN.md` → "Phase 3 — Image Studio → Virtual
 > Staging mode" (Offline verify + VRAM budget) and "Definition of Done";
 > `dev_phases/PHASE_3_VIRTUAL_STAGING.md` Task 3.7.
 
@@ -22,12 +25,12 @@ cable physically out**, after `docs/VERIFY_PHASE0.md`, `VERIFY_PHASE1.md`, and
 > `scripts/verify_phase3.py` were authored in Claude Code on web (Linux, no GPU)
 > per `dev_phases/01_SANDBOX_WORKFLOW.md`. In the sandbox the script runs **for
 > real in mock mode** — every routing / Model-Manager / idle-policy / job /
-> session / **structure-cache** code path executes, including the **sequential-
-> pass split, the Q5_K_S→Q4_K_M OOM fallback, and the Flux↔Wan load-swap
+> session / **structure-cache** code path executes, including the **VLM
+> description step, the Q5_K_S→Q4_K_M OOM fallback, and the Flux↔Wan load-swap
 > ORDERING**; only the engine *outputs* (the rendered pixels / clip) and the
 > VRAM *numbers* (the Model Manager's `MODEL_TABLE` estimates, not a `pynvml`
 > reading) are mocked. So a green run here proves the **plumbing, the
-> sequential/fallback/swap orchestration, and the VRAM accounting** — not render
+> fallback/swap orchestration, and the VRAM accounting** — not render
 > quality or the real gigabytes. Everything that needs the real
 > Flux/ComfyUI/Wan weights, the 16 GB card, or `nvidia-smi` is registered in
 > `docs/DEFERRED_VERIFICATION.md` (Phase-3 rows **DV-129…DV-158**, plus this
@@ -90,10 +93,10 @@ The 18 automated checks and the manual/UI item each backs:
 | P3-03 | Structure extraction (base-independent, no Flux base) | §3 | DV-129…DV-132 |
 | P3-04 | Structure cache reuse (2nd op skips preprocessing) | §3 | DV-132 |
 | P3-05 | Furnish (empty room → furnished) | §4 | DV-133…DV-136 |
-| P3-06 | Restyle **with a reference** — the sequential-pass path | §4 | DV-136 |
+| P3-06 | Restyle **with a reference** — the VLM's description in the palette's place | §4 | DV-134/DV-136 |
 | P3-07 | Exterior staging | §4 | DV-140 |
 | P3-08 | **Q4_K_M OOM fallback** path (forced downgrade) | §4 | DV-137/DV-145/DV-151/DV-157 |
-| P3-09 | Place My Furniture (masked placement, ~13–15GB stacked) | §5 | DV-141…DV-147 |
+| P3-09 | Place My Furniture (masked placement, paste + blend) | §5 | DV-141…DV-147 |
 | P3-10 | Multi-view (3 consistent angles, seed locked) | §6 | DV-148…DV-152 |
 | P3-11 | **Flux↔Wan swap ordering** (camera sweep, from logs) | §6 | DV-153/DV-154 |
 | P3-12 | Touch-up (Fill Q5_K_S finishing inpaint) | §7 | DV-155…DV-157 |
@@ -138,58 +141,61 @@ activating Image Studio → `loaded_models: []`, `estimated_vram_gb: 0`).
 `from_cache == false`, the base-independent-preprocessors log line) and **P3-04**
 (re-POST → `from_cache == true`, the CACHE-HIT log line, nothing loaded).
 
-## 4. Furnish / restyle / exterior — geometry locked, sequential, Q4_K_M fallback
+## 4. Furnish / restyle / exterior — geometry locked, one pass, Q4_K_M fallback
 
 - [ ] **Furnish** an empty room in a style preset → a coherent, style-faithful
-  furnished room; **walls/windows/doors stay put** (overlay the line map, §8).
-  Runs on **Flux GGUF Q5_K_S** (`image_control`). **DV-133/DV-134.**
-- [ ] **Restyle** a furnished room → the style changes while the layout is kept.
-  Add a **style-reference image** at 1024px and confirm the **sequential-pass**
-  split in the log/meta: pass 1 is the geometry ControlNet render, then ComfyUI's
-  VRAM is **freed** (`free_memory between staging passes`) before pass 2's
-  IP-Adapter reference render — MistoLine + Union + IP-Adapter never co-reside
-  (that busts 16GB). `meta.sequential_passes == true`, `meta.freed_between_passes
-  == true`. **DV-136.**
-- [ ] **Exterior** — lawn/facade/sky dressing keeps the house structure. **DV-140.**
+  furnished room on the photo's **own floor**; **walls/windows/doors stay put**
+  (overlay the line map, §8). The VLM names the floor first ("Reading the room
+  (VLM)…"; `meta.staging.floor`), then one **FLUX.1-Fill GGUF Q5_K_S** pass
+  (`image_place`) re-draws the band from 45 % of the height down with Union
+  depth. **DV-133/DV-134.**
+- [ ] **Restyle** a furnished room → what sits low in the frame is swapped for
+  the style while the room is kept (the same recipe from 40 % down). Add a
+  **style-reference image**: the VLM's description of it replaces the palette in
+  the prompt (`meta.staging.reference`), still one pass, and the reference's
+  colours and materials show in the furniture. **DV-134/DV-136.**
+- [ ] **Exterior** — lawn/facade/sky dressing keeps the house structure (Flux
+  GGUF Q5_K_S control base, `image_control`, MistoLine + Union depth). Known
+  open: the lawn and sky barely change (KI-109). **DV-140.**
 - [ ] **Force a Q5_K_S→Q4_K_M OOM fallback** (push the resolution / VRAM
-  headroom until the geometry pass OOMs): the log shows `Q5_K_S OOM … retrying on
+  headroom until the pass OOMs): the log shows `Q5_K_S OOM … retrying on
   Q4_K_M`, the render completes on Q4_K_M (`meta.base == "Q4_K_M"`,
-  `meta.downgraded == true`), and in a 2-pass run pass 2 stays on Q4_K_M.
-  **DV-137.**
+  `meta.downgraded == true`). **DV-137.**
 - [ ] **Refine again** re-submits the same photo with NO structure
-  re-preprocessing and NO Flux reload — the control base stays resident (service
-  policy). **DV-138.**
+  re-preprocessing, NO VLM reload (the descriptions are cached) and NO Flux
+  reload — the base stays resident (service policy). **DV-138.**
 
-*Automated echo:* **P3-05** (furnish → `image_control`, `base == "Q5_K_S"`, geometry
-peak ~15.5GB / would-be stacked ~17.1GB busts → sequential), **P3-06** (restyle
-+reference → 2 sequential passes, VRAM freed between, would-be stacked >16GB),
-**P3-07** (exterior → `image_control`), **P3-08** (forced OOM → completes on
-Q4_K_M, downgraded, the `Q5_K_S OOM … retrying on Q4_K_M` log line).
+*Automated echo:* **P3-05** (furnish → one Fill band pass on `image_place`,
+`base == "Q5_K_S"`, a floor phrase in the prompt, est peak 13.5GB), **P3-06**
+(restyle + reference → one pass with the reference's description in the prompt),
+**P3-07** (exterior → `image_control`, est peak 15.5GB), **P3-08** (forced OOM →
+completes on Q4_K_M, downgraded, the `Q5_K_S OOM … retrying on Q4_K_M` log line).
 
-## 5. Place My Furniture — the ~13–15GB stacked case
+## 5. Place My Furniture — paste + blend
 
 - [ ] Brush a placement mask on the room, upload a specific furniture product
-  image. The piece is **background-removed** (BiRefNet cutout) and composited
-  into the masked region: it reads as **THE uploaded piece** (IP-Adapter carries
-  its identity), sits on the floor with **plausible perspective + shadow** (depth
-  ControlNet), and **the rest of the image is untouched** outside the mask.
-  **DV-141/DV-142/DV-146.**
-- [ ] Confirm the **sequential-pass** split (placement depth-ControlNet pass, then
-  the IP-Adapter identity pass; VRAM freed between) and that it **composites** back
-  through the mask. This is the design doc's **~13–15GB stacked case**: peak
-  ~13.5GB, would-be stacked ~15.1GB — both <16GB. **DV-143.**
+  image. The piece is **background-removed** (BiRefNet cutout), **pasted** into
+  the mask (scaled to fit its box) and **blended** in by one Fill + IP-Adapter
+  pass (v2 at 1.0, denoise 0.65): it reads as **THE uploaded piece** (colour,
+  type, pose), sits on the floor with **plausible perspective + shadow**, and
+  **the rest of the image is untouched** outside the mask. **DV-141/DV-142/DV-146.**
+- [ ] Confirm the **one pass** (`meta.passes` = `paste_blend`) and that it
+  **composites** back through the mask. Peak est ~12.6GB (Fill base +
+  IP-Adapter). **DV-143.**
 - [ ] The **mask size** is the size cue — a bigger brushed region places a bigger
   object. **DV-147.**
 
-*Automated echo:* **P3-09** (Fill Q5_K_S `image_place`, 2 sequential passes,
-`composited == true`, peak ~13.5GB / stacked ~15.1GB flagged as the ~13–15GB case).
+*Automated echo:* **P3-09** (Fill Q5_K_S `image_place`, one paste + blend pass,
+`composited == true`, peak ~12.6GB).
 
 ## 6. Multi-view — consistent angles + the Flux↔Wan camera sweep
 
 - [ ] Generate **3 extra angles** of the staged room — each reads as the **same
   room** (same furniture, palette, style) from a modest shifted viewpoint, not a
   re-imagined room. The SAME **seed / style / LoRA / ControlNet** are locked
-  across every angle. **DV-148/DV-149.**
+  across every angle. The default angles are pan left, pan right and step
+  closer; each is re-rendered from the warped still, the uncovered strip drawn
+  fresh (KI-115). **DV-148/DV-149.**
 - [ ] The **honest-limit** notice is visible (consistent stills + a short clip,
   not a 3D walkthrough). If Wan2.2 isn't installed, the **camera-sweep** button is
   cleanly gated (no error). **DV-154.**
@@ -283,21 +289,23 @@ reading. **The "Resident" column is the Model Manager's rolled-up
 `MODEL_TABLE` estimate (what the meter shows); the "Pass peak" column is the
 finer per-pass estimate the module computes (base + the co-resident control
 models) — the conservative figure the <16GB budget is judged against; the
-"Would-be stacked" column is the non-sequential alternative that busts the
-budget and is exactly why the passes are split. Sandbox columns reproduced
-verbatim by `python scripts/verify_phase3.py`'s own printed table.**
+"Would-be stacked" column is everything the step holds at once (since
+2026-12-11 every step is one pass, so it equals the pass peak). Sandbox columns
+as `python scripts/verify_phase3.py` prints them; the VLM row is the Model
+Manager's estimate and the exterior-fallback row the module's
+(`staging.pass_vram_gb` on Q4_K_M).**
 
 | Journey step | §4.2b format | MM key(s) | Base-indep | Resident | **Pass peak** | Would-be stacked | Real peak (Phase 8) |
 |---|---|---|:--:|--:|--:|--:|--:|
 | Structure extraction | controlnet_aux MLSD + Depth-Anything-V2 | `image_structure` | **yes** | 1.5 GB | 1.5 GB | — | 2.09–2.29 GB ¹ |
-| Furnish (geometry pass) | Flux GGUF **Q5_K_S** + MistoLine + Union depth | `image_control` | no | 14.0 GB | **15.5 GB** | 17.1 GB · busts→seq | 14.52 GB ¹ |
-| Restyle (geometry pass) | Flux GGUF **Q5_K_S** + MistoLine + Union depth | `image_control` | no | 14.0 GB | **15.5 GB** | 17.1 GB · busts→seq | 14.52 GB ¹ |
-| Restyle/furnish +reference (IP-Adapter pass) | Q5_K_S + IP-Adapter (no ControlNet) | `image_control` | no | 14.0 GB | 12.1 GB | *(2nd half of the split)* | 10.11–12.76 GB ¹ |
-| Exterior (geometry pass) | Flux GGUF **Q5_K_S** + MistoLine + Union depth | `image_control` | no | 14.0 GB | **15.5 GB** | 17.1 GB · busts→seq | 14.49 GB ¹ |
-| Any staging — **Q4_K_M OOM fallback** | Flux GGUF **Q4_K_M** + ControlNets | `image_control` | no | 14.0 GB | 11.9 GB | — | ~13.0 GB (IP pass ~11.65) ² |
-| Place My Furniture (placement pass) | FLUX.1-Fill **Q5_K_S** + depth ControlNet | `image_place` | no | 13.5 GB | **13.5 GB** | 15.1 GB · →seq | 12.35 GB (11.20 sampling) ¹ |
-| Place My Furniture (identity pass) | FLUX.1-Fill **Q5_K_S** + IP-Adapter | `image_place` | no | 13.5 GB | 12.6 GB | *(2nd half of the split)* | 10.27 GB ¹ |
-| Multi-view (per angle) | Flux GGUF **Q5_K_S** + depth ControlNet | `image_control` | no | 14.0 GB | 13.0 GB | — | 12.31–12.35 GB (11.16 sampling) ¹ |
+| VLM description (furnish/restyle) | Qwen2.5-VL-7B Q4_K_M (llama-server) | `vlm` | — | 6.05 GB | — | *(stopped before FLUX loads)* | 7.41 GB ³ |
+| Furnish (Fill band) | FLUX.1-Fill **Q5_K_S** + Union depth | `image_place` | no | 13.5 GB | **13.5 GB** | 13.5 GB | 11.16–11.29 GB ³ |
+| Restyle (Fill band, ± reference) | FLUX.1-Fill **Q5_K_S** + Union depth | `image_place` | no | 13.5 GB | **13.5 GB** | 13.5 GB | 11.20–11.23 GB ³ |
+| Exterior (geometry pass) | Flux GGUF **Q5_K_S** + MistoLine + Union depth | `image_control` | no | 14.0 GB | **15.5 GB** | 15.5 GB | 14.49 GB ¹ |
+| Furnish/restyle — **Q4_K_M OOM fallback** | FLUX.1-Fill **Q4_K_M** + Union depth | `image_place` | no | 13.5 GB | 12.1 GB | — | not forced yet ⁴ |
+| Exterior — **Q4_K_M OOM fallback** | Flux GGUF **Q4_K_M** + ControlNets | `image_control` | no | 14.0 GB | 14.1 GB | — | ~13.0 GB ² |
+| Place My Furniture (paste + blend) | FLUX.1-Fill **Q5_K_S** + IP-Adapter v2 | `image_place` | no | 13.5 GB | **12.6 GB** | 12.6 GB | 10.17–10.88 GB ³ |
+| Multi-view (per angle) | Flux GGUF **Q5_K_S** + depth ControlNet | `image_control` | no | 14.0 GB | 13.0 GB | — | 11.26–12.41 GB ¹ ³ |
 | Camera sweep (Flux↔Wan swap) | Wan2.2 TI2V-5B GGUF Q8 | `video` | no (swap) | 13.0 GB | 13.0 GB | *(Flux unloaded first)* | ____ GB |
 | Touch-up | FLUX.1-Fill **Q5_K_S** (plain inpaint) | `image_place` | no | 13.5 GB | 11.0 GB | — | ____ GB |
 | Upscale | Real-ESRGAN | `image_upscale` | **yes** | 0.5 GB | 0.5 GB | — | ____ GB |
@@ -305,20 +313,24 @@ verbatim by `python scripts/verify_phase3.py`'s own printed table.**
 ¹ Measured on the Linux bring-up pod (RTX 2000 Ada 16 GB, 2026-12-10): `nvidia-smi` every 2 s, the
 whole card, a 1024×768 room or house photo (the 1024 working long edge), ComfyUI started with `--highvram`
 (models kept resident; the default dynamic VRAM would likely read lower). `BRINGUP_LOG.md`, DV-135/136/137, DV-143, DV-150.
-With a style LoRA (the `_lora` recipes, `interior_style.safetensors` at 0.8, DV-135) the geometry pass read 14.81–15.04 GB,
+With a style LoRA (the `_lora` recipes, `interior_style.safetensors` at 0.8, DV-135) the exterior pass read 14.81–15.04 GB,
 and sampling was 35% slower (5.03 against 3.72 s/step). Structure steps on the house photo: 1.81 GB.
-² ComfyUI's share while a second process held 2.0 GiB to force the Q5_K_S OOM (DV-137): the card read
-15.15 GB (geometry pass) and 13.78 GB (IP-Adapter pass). Q4_K_M is only ~1.4 GB lighter than Q5_K_S on
-the card, so the 11.9 GB estimate is low. Place My Furniture on Fill Q4_K_M (5.0 GiB held, DV-145): ComfyUI's share was
-~10.7 GB (placement) and ~10.0 GB (identity), against the 9.9 / 9.0 GB estimates. Multi-view on Q4_K_M (5.0 GiB
-held, DV-151): ~9.6–10.7 GB per angle, against 9.4 GB.
+² ComfyUI's share while a second process held 2.0 GiB to force the Q5_K_S OOM (DV-137, on the old
+furnish geometry recipe, which is the exterior one): the card read 15.15 GB. Q4_K_M is only ~1.4 GB lighter
+than Q5_K_S on the card. Place My Furniture on Fill Q4_K_M (5.0 GiB held, DV-145): ComfyUI's share was
+~10.7 GB on the old placement pass. Multi-view on Q4_K_M (5.0 GiB held, DV-151): ~9.6–10.7 GB per angle.
+³ The same pod and method, 2026-12-11, the recipes as they are now (`BRINGUP_LOG.md` 2026-12-11): each figure
+is the job's peak through the app, the VLM step included. With the LoRA (`fill_band_lora.json`) furnish read
+11.52 GB and sampled 47 % slower. Place includes the BiRefNet cutout (2.38 GB). Multi-view on the new
+angle recipe: 11.26 GB (2026-12-10 runs of the same recipe: 12.31–12.41 GB).
+⁴ The Fill Q4_K_M swap is the same `Load Fill Model` / file as Place's fallback, which ran on the card (DV-145).
 
 Every row's **Pass peak** sits under the 16GB budget in the sandbox estimate;
-the **peak of the whole journey is the furnish/restyle/exterior geometry pass at
-~15.5GB** (the two co-resident ControlNets), the tightest case. The **~13–15GB
-stacked cases** the task asks to identify are flagged automatically by
-`verify_phase3.py` P3-18: **the furnish/restyle/exterior geometry pass (~15.5GB)
-and Place My Furniture (~13.5GB peak / ~15.1GB would-be stacked)**. Every row's
+the **peak of the whole journey is the exterior geometry pass at ~15.5GB** (the
+two co-resident ControlNets), the tightest case. The **~13–15GB stacked cases**
+the task asks to identify are flagged automatically by `verify_phase3.py` P3-18:
+**exterior (~15.5GB) and furnish/restyle (~13.5GB)**; Place My Furniture is one
+~12.6GB pass since 2026-12-11. Every row's
 MM key matches §4.2b's per-task model map (asserted by P3-03…P3-13, each also
 cross-checked against the literal server-log line a Phase-8 operator reads).
 
@@ -336,22 +348,24 @@ the final settings"). All are `backend/config.py` knobs / env overrides.
 
 1. **Format — Q5_K_S, never fp8, T5 in RAM.** All staging control tasks use the
    Flux GGUF **Q5_K_S** base (`image_control` / `image_place`), not fp8. fp8 +
-   ControlNet busts 16GB; Q5_K_S + ControlNet + IP-Adapter ≈ 13–15GB fits.
+   ControlNet busts 16GB; Q5_K_S + ControlNets ≈ 13–15GB fits.
 2. **Working resolution = 1024px long edge**
    (`IMAGE_STUDIO_STRUCTURE_WORKING_EDGE = 1024`). The structure maps and every
    staging render are sized to this (each edge floored to /16 for the Flux
    latents). **This is the resolution step-down lever:** if the real geometry
    pass OOMs at 1024, step this down toward 896/768 and re-measure.
-3. **Sequential passes at ≥1024px** (`IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX` /
-   the per-op orchestration). The geometry ControlNet pass and the IP-Adapter /
-   identity pass run **one at a time**, freeing ComfyUI's VRAM between them —
-   this is what holds furnish at a **15.5GB** peak instead of the **17.1GB**
-   fully-stacked alternative, and Place My Furniture at **13.5GB** instead of
-   **15.1GB**. Pass ordering: geometry/placement first, reference/identity second.
+3. **One pass per step** (since 2026-12-11). Furnish and restyle are one Fill +
+   Union depth pass (~13.5GB est, 11.2–11.5GB measured), exterior one geometry
+   pass (~15.5GB est, 14.5–15.0GB), Place one Fill + IP-Adapter pass (~12.6GB
+   est, 10.2–10.9GB). The VLM that describes the floor and the reference runs
+   before, alone, and is stopped before FLUX loads. Earlier recipes split the
+   ControlNet and IP-Adapter work into sequential passes with ComfyUI's VRAM
+   freed between them; nothing needs that split now.
 4. **Q4_K_M OOM fallback** (`IMAGE_STUDIO_CN_Q4KM_UNET` /
    `IMAGE_STUDIO_PLACE_Q4KM_UNET`). On a CUDA OOM the service frees ComfyUI's
-   VRAM and retries the same recipe on the lighter Q4_K_M quant (geometry pass
-   drops to ~11.9GB); once one pass downgrades, the rest stay on Q4_K_M.
+   VRAM and retries the same recipe on the lighter Q4_K_M quant (only ~1.4GB
+   lighter on the card); multi-view's later angles stay on Q4_K_M once one
+   downgrades.
 5. **Flux↔Wan swap ordering** (`IMAGE_STUDIO_SWEEP_RELOAD_KEY = image_control`).
    The camera sweep unloads the Flux control base **first**, loads Wan (~13GB),
    renders, and reloads the control base on return — the two bases **never
@@ -361,10 +375,11 @@ the final settings"). All are `backend/config.py` knobs / env overrides.
 
 **VRAM-estimate knobs** (tune in Phase 8 only if the measured peaks diverge from
 the estimates above): `IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB` (10.5),
-`IMAGE_STUDIO_CN_Q4KM_BASE_VRAM_GB` (6.9), `IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB`
-(11.0), `IMAGE_STUDIO_PLACE_Q4KM_BASE_VRAM_GB` (7.4),
+`IMAGE_STUDIO_CN_Q4KM_BASE_VRAM_GB` (9.1), `IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB`
+(11.0), `IMAGE_STUDIO_PLACE_Q4KM_BASE_VRAM_GB` (9.6),
 `IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB` (2.5), `IMAGE_STUDIO_CN_IPADAPTER_VRAM_GB`
-(1.6), staging ControlNet count (2 = MistoLine + Union). **DV-161/DV-164.**
+(1.6), the ControlNet count per recipe (fill_band 1 = Union; control 2 = MistoLine
++ Union). **DV-161/DV-164.**
 
 ---
 
@@ -397,9 +412,9 @@ the estimates above): `IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB` (10.5),
 
 > **In the sandbox now:** `python scripts/verify_phase3.py` (mock mode) prints
 > `PHASE 3 OFFLINE VERIFY: PASS (17 passed, 1 skipped, 0 failed / 18 checks)` and
-> reports **peak VRAM 15.50GB / 16GB budget** — the furnish/restyle/exterior
-> geometry pass, the journey's tightest step — proving every staging step's
-> plumbing, the sequential-pass / Q4_K_M-fallback / Flux↔Wan-swap orchestration,
+> reports **peak VRAM 15.50GB / 16GB budget** — the exterior geometry pass, the
+> journey's tightest step — proving every staging step's plumbing, the
+> VLM-description / Q4_K_M-fallback / Flux↔Wan-swap orchestration,
 > and the VRAM accounting. The 1 skip is the intentionally out-of-scope Task-3.6
 > export. The real-engine / real-VRAM / cable-out confirmations are
 > **DV-129…DV-165** in `docs/DEFERRED_VERIFICATION.md`, walked in Phase 8.

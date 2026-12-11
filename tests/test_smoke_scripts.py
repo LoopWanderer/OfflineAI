@@ -389,8 +389,9 @@ def test_staging_outside_mask_check_counts_only_pixels_outside_the_mask():
 
 
 def test_staging_furnish_fallback_end_to_end(mock_app_env, capsys, caplog):
-    # Mock ComfyUI forces the Q5_K_S OOM at a working edge >= 1536: both passes
-    # must end on Q4_K_M, and --size / --timeout apply only during the run.
+    # Mock ComfyUI forces the Q5_K_S OOM at a working edge >= 1536: the Fill band
+    # pass must end on Q4_K_M, and --size / --timeout apply only during the run.
+    # The reference goes through the (mock) VLM into the prompt.
     room = mock_app_env / "room.png"
     Image.new("RGB", (1600, 1200), (210, 205, 195)).save(room)
     ref = mock_app_env / "ref.png"
@@ -406,7 +407,8 @@ def test_staging_furnish_fallback_end_to_end(mock_app_env, capsys, caplog):
     assert (config.COMFY_EXECUTION_TIMEOUT_S, config.IMAGE_STUDIO_STRUCTURE_WORKING_EDGE) == before
     names = {p.name for p in out.iterdir()}
     assert {"furnish_after.png", "furnish_line.png", "furnish_meta.json"} <= names
-    assert (out / "furnish_job" / "staging_pass1.png").is_file()
+    assert (out / "furnish_job" / "staging_band_mask.png").is_file()
+    assert "in the style of the reference: a palette of" in printed  # the printed prompt
     with Image.open(out / "furnish_after.png") as img:
         assert max(img.size) == 1536
 

@@ -2,9 +2,11 @@
 furnish / restyle / exterior, Place My Furniture and multi-view -- through the
 real endpoints, one job per command.
 
-Run from the repo root with ComfyUI and the structure maps in real mode
-(`OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real`; with `comfy=real` alone
-the M-LSD line and depth maps stay mock and the script prints a warning):
+Run from the repo root with ComfyUI, the structure maps and the VLM in real mode
+(`OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real`; with `comfy=real`
+alone the M-LSD line and depth maps stay mock, and without `vlm=real` furnish /
+restyle get the mock VLM's pixel-colour floor phrase and a reference only its
+colours; the script prints a warning for each):
 
     python scripts/test_staging.py furnish   --image ROOM [--reference REF]
     python scripts/test_staging.py restyle   --image ROOM [--reference REF]
@@ -31,9 +33,8 @@ Options:
 
     --timeout S        seconds to wait for the whole job (default 1800); also
                        raises ComfyUI's per-prompt limit
-                       (config.COMFY_EXECUTION_TIMEOUT_S) to S. Staging and place
-                       reload every model between their two passes (KI-104), so a
-                       two-pass job on a cold start wants ~3600
+                       (config.COMFY_EXECUTION_TIMEOUT_S) to S. A cold start
+                       (models not yet in the page cache) wants ~3600
     --seed N           the sampler seed (default: random; the job meta records it)
     --size PX          the working long edge (config.IMAGE_STUDIO_STRUCTURE_WORKING_EDGE,
                        default 1024): the photo is fitted to it, aspect kept
@@ -42,8 +43,8 @@ Options:
     --expect-q4km      fail unless the job finished on the Q4_K_M fallback
     --style / --room / --palette / --lora      the staging selections (furnish,
                        restyle, exterior, multiview)
-    --reference PATH   furnish/restyle/exterior: a style reference (adds the
-                       IP-Adapter pass 2)
+    --reference PATH   furnish/restyle/exterior: a style reference (the VLM
+                       describes it and the description replaces the palette)
     --furniture PATH   place: the furniture product photo
     --mask PATH        place: a brushed mask (white = where the piece goes)
     --mask-box L,T,R,B place: instead of --mask, a rounded box in fractions of the
@@ -201,6 +202,16 @@ def check_fallback(meta: dict) -> List[str]:
     return problems
 
 
+def vlm_mode_warning(case: str, comfy_mode: str, vlm_mode: str) -> Optional[str]:
+    """A real staging render whose floor / reference description comes from the
+    MOCK VLM (a pixel-colour stand-in, not what Qwen2.5-VL would say)."""
+    if case in STAGING_MODES and comfy_mode == "real" and vlm_mode != "real":
+        return ("the VLM is MOCK while ComfyUI is real -- the floor phrase and any "
+                "reference description are pixel-colour stand-ins; add vlm=real to "
+                "OFFLINE_AI_COMPONENT_MODES")
+    return None
+
+
 def structure_mode_warning(comfy_mode: str, structure_mode: str) -> Optional[str]:
     """A real ComfyUI run whose structure maps are still the mock ones (the
     `structure` component defaults to mock and `comfy=real` does not flip it):
@@ -242,7 +253,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--image", type=Path, required=True,
                         help="the room photo (multiview: the staged still)")
     parser.add_argument("--reference", type=Path, default=None,
-                        help="furnish/restyle/exterior: style reference (IP-Adapter pass 2)")
+                        help="furnish/restyle/exterior: style reference (described by the VLM)")
     parser.add_argument("--furniture", type=Path, default=None, help="place: the furniture photo")
     parser.add_argument("--mask", type=Path, default=None, help="place: the brushed mask")
     parser.add_argument("--mask-box", type=parse_box, default=DEFAULT_MASK_BOX, metavar="L,T,R,B",
@@ -292,10 +303,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
           f"working_edge={config.IMAGE_STUDIO_STRUCTURE_WORKING_EDGE} "
           f"comfy_timeout={config.COMFY_EXECUTION_TIMEOUT_S:.0f}s job_timeout={args.timeout:.0f}s "
           f"seed={args.seed}", flush=True)
-    warning = structure_mode_warning(config.component_mode("comfy"),
-                                     config.component_mode("structure"))
-    if warning:
-        print(f"=== WARNING: {warning}", flush=True)
+    for warning in (structure_mode_warning(config.component_mode("comfy"),
+                                           config.component_mode("structure")),
+                    vlm_mode_warning(args.case, config.component_mode("comfy"),
+                                     config.component_mode("vlm"))):
+        if warning:
+            print(f"=== WARNING: {warning}", flush=True)
 
     # The VRAM pre-check reads the Model Manager estimate, not the card: a block
     # held by a second process (to force a real OOM) must not refuse the job.
@@ -335,6 +348,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                       f"freed_between={meta.get('freed_between_passes')}", flush=True)
                 for p in meta.get("passes") or []:
                     print(f"===   pass {p}", flush=True)
+                if meta.get("describe"):
+                    print(f"=== describe {meta['describe']}", flush=True)
+                if meta.get("staging"):
+                    print(f"=== prompt {meta['staging'].get('prompt')!r}", flush=True)
                 if args.out is not None:
                     save_outputs(client, args, job_id, final)
                 if args.case == "place":

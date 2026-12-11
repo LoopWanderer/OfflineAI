@@ -2736,11 +2736,13 @@
       if (meta.base) {
         bits.push(`base ${meta.base}`);
       }
-      if (meta.sequential_passes) {
-        // Place uses depth ControlNet + IP-Adapter; furnish/restyle/exterior use
-        // the geometry ControlNet + IP-Adapter reference. Both are sequential.
-        bits.push(meta.place ? "sequential depth ControlNet + IP-Adapter"
-                             : "sequential ControlNet + IP-Adapter");
+      // What the VLM read from the photos and went into the prompt (furnish /
+      // restyle / exterior): the floor kept, and a style reference's look.
+      if (meta.staging && meta.staging.floor) {
+        bits.push(meta.staging.floor);
+      }
+      if (meta.staging && meta.staging.reference) {
+        bits.push("in the style of the reference");
       }
       if (meta.place && meta.composited) {
         bits.push("rest of the room untouched");

@@ -10,8 +10,8 @@ Furnish/restyle/exterior staging, Place My Furniture (masked placement), and mul
 | Task | Piece | State |
 |---|---|---|
 | 3.1 ⭐ | `structure.py` + `service.py` (structure endpoint + debug map endpoint) + `workflows/structure_{lines,depth}.json` | **done** |
-| 3.2 ⭐ | `staging.py` + `service.py` (furnish/restyle/exterior + presets endpoints) + `workflows/{furnish,restyle,exterior}[.json / _lora.json]` + `workflows/staging_ref.json` | **done** |
-| 3.3 ⭐ | `place_furniture.py` + `service.py` (place_furniture endpoint) + `workflows/place_furniture{,_ip}.json` | **done** |
+| 3.2 ⭐ | `staging.py` + `describe.py` + `service.py` (furnish/restyle/exterior + presets endpoints) + `workflows/fill_band{,_lora}.json` (furnish/restyle) + `workflows/exterior{,_lora}.json` | **done** |
+| 3.3 ⭐ | `place_furniture.py` + `service.py` (place_furniture endpoint) + `workflows/place_furniture_ip.json` | **done** |
 | 3.4 | `multiview.py` + `service.py` (multiview + sweep + sweep/capability endpoints) + `workflows/multiview{,_lora}.json` + `workflows/sweep.json` | **done** |
 | 3.5–3.6 | refine/upscale, AB-723 disclosure export | to do |
 | 2026-12-08 | `lookaround.py` + `service.py` (`lookaround` endpoint) + `frontend/js/lookaround_viewer.js` — the look-around tour | **done (mock-verified)** |
@@ -48,29 +48,36 @@ reuses them without re-preprocessing. Base-independent: it loads only the small
 
 ### Task 3.2 ⭐ — furnish / restyle / exterior staging
 
-`staging.py` is the core generation: it turns the Task-3.1 structure maps into a
-staged room while keeping the geometry LOCKED. Every mode conditions Flux
-(**GGUF Q5_K_S**, T5 in RAM) on the SAME control stack — **MistoLine** (lineart)
-chained into **ControlNet Union Pro 2.0** (depth) — so walls, windows and doors
-don't drift (Phase 3's risk #1):
+`staging.py` is the core generation: it turns a room photo plus its Task-3.1
+structure maps into a staged room while keeping the geometry LOCKED. One pass per
+job, a recipe per mode (`config.IMAGE_STUDIO_STAGING_MODE_SAMPLER`):
 
-- **furnish** — an empty room + its maps → a furnished, styled room (from the
-  locked structure, empty latent);
-- **restyle** — a furnished room → a style swap that keeps the layout (img2img,
-  higher denoise);
-- **exterior** — an exterior photo → lawn / facade / sky dressing (img2img).
+- **furnish** — an empty room → a furnished, styled room. FLUX.1 **Fill**
+  (GGUF Q5_K_S) re-draws a band over the floor — from 45 % of the height down —
+  with the **Union depth** ControlNet on the room's depth map (0.75). The walls,
+  windows and ceiling above the band stay the photo's own;
+- **restyle** — a furnished room → a style swap that keeps the room: the same
+  Fill recipe from 40 % down at depth 0.5, so the old furniture is replaced;
+- **exterior** — an exterior photo → lawn / facade / sky dressing: img2img on the
+  Flux.1-dev control base with **MistoLine** (lineart) chained into **Union**
+  (depth).
+
+Before furnish/restyle, the VLM (Qwen2.5-VL, `describe.py`) names the floor —
+"polished grey concrete" — and the prompt says to keep it ("on the existing …
+floor"), so a concrete floor is not turned into wood. With a **style reference**
+the VLM also describes the reference's style, colours and materials, and that
+description replaces the palette in the prompt (there is no IP-Adapter pass: on
+the card it never carried the reference's look — KI-111). The descriptions are
+cached by image, so **refine again** does not reload the VLM.
 
 A **style preset** (modern / scandinavian / farmhouse / luxury / minimalist / …)
 adds a prompt fragment + an **optional interior style LoRA** from the shared
-`loras/` store (attached only if present — Civitai downloads are Phase-8); a room
-type + palette complete the prompt. **Control-strength sliders** (structure
-fidelity vs. creativity) map onto the ControlNet strength + the sampler
-denoise/guidance, with safe defaults **biased toward geometry fidelity**.
-
-At 1024px the ControlNet pass and any **IP-Adapter reference pass** run as
-**SEQUENTIAL passes** (§4.3) — the stacked MistoLine + Union + IP-Adapter busts
-16GB, but base + max(2 CNs, IP-Adapter) ≈15.5GB fits; ComfyUI's VRAM is freed
-between passes. Both carry the **Q5_K_S → Q4_K_M OOM fallback**.
+`loras/` store (attached only if present); a room type + palette complete the
+prompt. **Control-strength sliders**: for fill_band, structure fidelity scales
+the depth strength and creativity moves the top of the band (more creativity → a
+taller band); for exterior they map to the ControlNet strength and the denoise.
+Only the defaults are measured on the card. Every recipe carries the **Q5_K_S →
+Q4_K_M OOM fallback**. Peak estimates: furnish/restyle 13.5 GB, exterior 15.5 GB.
 
 - **Endpoints** (`service.py`, under `/api/image_studio/staging`):
   - `POST /{furnish|restyle|exterior}` — a pollable staging job (reuses the
@@ -84,48 +91,44 @@ between passes. Both carry the **Q5_K_S → Q4_K_M OOM fallback**.
   Task-3.1 maps.
 - **Manual test:** `python scripts/staging_demo.py` (the 6-photo matrix: 2 empty ×
   2 styles → furnish, 2 furnished × 2 → restyle, 2 exteriors × 2 → exterior; plus
-  a sequential 2-pass run, refine-again cache reuse, and the Q4_K_M fallback).
+  a run with a style reference, refine-again cache reuse, and the Q4_K_M
+  fallback). One real job: `scripts/test_staging.py` (see its docstring).
 - **Deferred to Phase 8** (`docs/DEFERRED_VERIFICATION.md` DV-133…DV-140): the
   geometry-lock overlay check (the #1 quality bar), furniture coherence + style
-  fidelity, the blind-authored recipe-node reconciliation, the measured
-  sequential-pass peak VRAM (<16GB at 1024px), the real OOM fallback, refine
-  without reloads, real interior-LoRA steering, and exterior realism.
+  fidelity, the recipe-node reconciliation, the measured peak VRAM (<16GB at
+  1024px), the real OOM fallback, refine without reloads, real interior-LoRA
+  steering, and exterior realism — most now measured on the card (see the
+  ledger rows).
 
 ### Task 3.3 ⭐ — Place My Furniture (masked placement)
 
 `place_furniture.py` is the differentiator: brush a mask on the (staged or
-original) room image, upload a **specific furniture piece**, and composite it into
-the masked region realistically. This is the design's stacked case
-(`01_PROJECT_DESIGN.md` §4.2b row "Place My Furniture (masked)": FLUX.1-Fill-dev
-**GGUF Q5_K_S** + IP-Adapter + depth ControlNet + Fill inpaint — the case the
-format rule exists for) and a named Phase-3 risk ("furniture placement realism").
+original) room image, upload a **specific furniture piece**, and put THAT piece
+into the masked region realistically (`01_PROJECT_DESIGN.md` §4.2b row "Place My
+Furniture (masked)"; a named Phase-3 risk, "furniture placement realism").
 
 1. **Cutout** — the furniture image is background-removed to an RGBA cutout
-   (**BiRefNet**, base-independent `image_removebg`, shared with Edit) so only the
-   object conditions the IP-Adapter. Real via `removebg.json` / mock a
-   representative corner-keyed Pillow cutout (`config.component_mode("comfy")`).
-2. **Sequential passes at 1024px** (the Fill base + depth CN + IP-Adapter ≈ the
-   design's ~13–15GB busts stability co-resident, so — like staging — it splits):
-   - **placement** (`place_furniture.json`) — Fill Q5_K_S inpaint of the mask +
-     **depth ControlNet** (the Task-3.1 depth map keeps perspective/floor honest),
-     prompt "a `<object>` standing on the floor against the wall, matching the
-     room's lighting"; then ComfyUI's VRAM is **freed**;
-   - **identity** (`place_furniture_ip.json`) — Fill inpaint of the SAME mask
-     conditioned on the furniture cutout via **IP-Adapter**, img2img-seeded from
-     pass 1 so the placement carries while the piece's appearance is pushed on.
-   Both carry the **Q5_K_S → Q4_K_M OOM fallback**; once pass 1 downgrades, pass 2
-   stays on Q4_K_M.
-3. **Untouched outside the mask** — the render is composited back onto the original
+   (**BiRefNet**, base-independent `image_removebg`, shared with Edit). Real via
+   `removebg.json` / mock a representative corner-keyed Pillow cutout
+   (`config.component_mode("comfy")`).
+2. **Paste** — the cutout is pasted into the mask (`paste_cutout`): cropped to
+   its opaque pixels, scaled to fit 94 % of the mask's box with its aspect kept,
+   centred, standing just above the box's bottom edge. The **size of the brushed
+   mask is the size cue**; a strongly portrait/landscape mask also folds a
+   "tall"/"wide" hint into the prompt.
+3. **Blend** — ONE pass of `place_furniture_ip.json`: FLUX.1-Fill (GGUF Q5_K_S)
+   re-draws the mask at denoise 0.65 with the XLabs IP-Adapter v2 at 1.0 on the
+   cutout, so the piece keeps its shape and colours while its light and edges
+   blend into the room. Peak est ≈ 12.6 GB. Carries the **Q5_K_S → Q4_K_M OOM
+   fallback**. (Until 2026-12-11 this was two passes — a Fill + depth placement
+   from scratch, then this recipe at 0.85 — which drew a generic chair: KI-113.)
+4. **Untouched outside the mask** — the render is composited back onto the original
    room **through the mask in Python** (pure Pillow, feather clipped inside the
    brush), so every pixel the user didn't brush is byte-identical to the original.
-4. **Scale/orientation cue** — the **size of the brushed mask is the size cue** (a
-   bigger region → a bigger object); a strongly portrait/landscape mask also folds
-   a "tall"/"wide" hint into the prompt. Surfaced on the job meta + documented in
-   the UI.
 
 - **Endpoint** (`service.py`, under `/api/image_studio/staging`):
   - `POST /place_furniture` — a pollable job (room + mask + furniture → placement).
-    Reuses the Task-3.1 structure cache (depth) and keeps the Fill base resident,
+    Reuses the Task-3.1 structure cache and keeps the Fill base resident,
     so **regenerate placement** / **adjust mask** re-run with no reload.
   - `GET /presets` now also returns the `placements` picker + `default_object`.
 - **UI:** Image Studio → Virtual Staging → **Place furniture** tab → brush the
@@ -133,14 +136,14 @@ format rule exists for) and a named Phase-3 risk ("furniture placement realism")
   furniture + name it + pick where it sits → **Place furniture** → the before/after
   slider + **Regenerate placement**.
 - **Manual test:** `python scripts/place_furniture_demo.py` (the 3-furniture × 2-room
-  matrix; proves the sequential passes, cache reuse, the untouched-outside-mask
+  matrix; proves the paste + blend pass, cache reuse, the untouched-outside-mask
   composite byte-for-byte, and the Q4_K_M fallback).
 - **Deferred to Phase 8** (`docs/DEFERRED_VERIFICATION.md` DV-141…DV-147): the
   placed item recognisably being THE uploaded piece (IP-Adapter identity), plausible
-  perspective/shadowing, the real BiRefNet cutout, the blind-authored Fill-GGUF +
-  IP-Adapter + inpaint recipe reconciliation, the measured sequential-pass peak
-  VRAM (the ~13–15GB stacked case, <16GB), the real OOM fallback, and the
-  identity-pass denoise tuning.
+  perspective/shadowing, the real BiRefNet cutout, the Fill-GGUF + IP-Adapter +
+  inpaint recipe reconciliation, the measured peak VRAM (<16GB), the real OOM
+  fallback, and the blend denoise tuning — most now measured on the card (see
+  the ledger rows).
 
 ### Task 3.4 — Multi-view: consistent angles + optional sweep
 

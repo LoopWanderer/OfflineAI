@@ -8,14 +8,16 @@ say so in UI". Two features under one honest promise -- consistent extra STILLS 
 a short CLIP, NOT a 3D walkthrough:
 
   1. **ANGLES.** From the staged result, generate N alternate viewpoints by
-     WARPING/perturbing the room's depth map to simulate a MODEST camera shift
+     WARPING the staged still and the room's depth map as a MODEST camera move
      (small translations/rotations only -- the plausible range is documented in
      `plan_angles` and enforced by `plan_angles`/`AnglePlan`), then RE-RENDERING
      with the **SAME seed, style prompt, LoRAs, and ControlNet stack LOCKED** so
      the furnishing stays consistent across angles (the risk-register mitigation).
      Runs on the shared Flux.1-dev GGUF Q5_K_S control base (`image_control`) +
-     Union depth ControlNet conditioned on the WARPED depth map, img2img from the
-     staged still at a modest denoise; Q4_K_M on OOM (exactly like Task-3.2
+     Union depth ControlNet conditioned on the WARPED depth map, starting from the
+     WARPED still (KI-115 option C: `warp_angle_inputs`): the strip the move
+     uncovers is filled and re-rendered fully, the rest gets a light touch (a
+     per-pixel DifferentialDiffusion mask); Q4_K_M on OOM (exactly like Task-3.2
      staging). The per-angle re-render is a full ControlNet render, so multiple
      angles run one after another on the resident base (no reload).
 
@@ -36,9 +38,9 @@ Sandbox seam (`dev_phases/01_SANDBOX_WORKFLOW.md` §1-2): the ONLY engine
 touchpoints are the re-render (`multiview.json`) and the sweep (`sweep.json`) via
 `comfy_driver.run_workflow`. Following the structure.py / place_furniture.py mock
 philosophy, both ALSO carry a genuinely-representative pure-Pillow mock derived
-from the ACTUAL staged still -- an angle is the staged room warped by the SAME
-viewpoint transform used on its depth map (so the sandbox angles read as THE SAME
-room from a modest shift, not a labelled placeholder), and the sweep is a gentle
+from the ACTUAL staged still -- an angle is the warped, filled still the real
+render starts from (`warp_angle_inputs`, the SAME transform as its depth map), so
+the sandbox angles move exactly as the real ones do, and the sweep is a gentle
 "Ken Burns" pan/zoom animated WebP (a real short clip). Everything else -- angle
 planning + range clamping, the depth-map warp, the seed/style/LoRA/ControlNet
 lock, the sequential per-angle orchestration, the Q4_K_M fallback, and the sweep
@@ -52,6 +54,7 @@ from __future__ import annotations
 
 import io
 import logging
+import math
 import os
 import random
 import threading
@@ -62,7 +65,8 @@ from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tupl
 from backend import comfy_driver, config
 from backend.products.image_studio.virtual_staging import staging, structure
 
-if TYPE_CHECKING:  # PIL imported lazily inside functions (structure.py precedent)
+if TYPE_CHECKING:  # PIL / numpy / cv2 imported lazily inside functions (structure.py precedent)
+    import numpy as np
     from PIL.Image import Image as PILImage
 
 log = logging.getLogger("offline_ai.image_studio.virtual_staging.multiview")
@@ -78,12 +82,29 @@ ProgressFn = Callable[[comfy_driver.ProgressEvent], None]
 # exercised for real in the sandbox by raising the resolution. Never in real mode.
 _MOCK_OOM_NODE_ID = "__mock_multiview_oom__"
 
-# The inset margin (fraction of each edge) the viewpoint window leaves as
-# HEADROOM so every modest pan/tilt/zoom/yaw samples from INSIDE the image -- so
-# the warp is borderless (a shifted sub-window of the room mapped to the full
-# frame, the Ken-Burns technique), never a black-edged transform. Sized above the
-# plausible range so the presets never clip; corners are clamped to bounds anyway.
+# The inset margin (fraction of each edge) the MOCK SWEEP's Ken-Burns window
+# leaves as headroom so its pan/zoom frames sample from inside the image (no
+# black edge). The ANGLES no longer use it (KI-115): an inset window magnified
+# every angle 1.15-1.45x and made "step back" zoom in; they use the full-frame
+# warp (`warp_full_frame`) and fill the strip the move uncovers instead.
 _VIEW_INSET = 0.12
+
+# FLUX's sigma shift (ComfyUI's flux1-dev model sampling, simple scheduler): it
+# converts an img2img denoise into the DifferentialDiffusion mask value with the
+# same effect (`denoise_mask_value`).
+_FLUX_SIGMA_SHIFT = 1.15
+
+# The long edge (px) the still's uncovered strip is inpainted at (`_fill_uncovered`).
+_FILL_MAX_EDGE = 512
+
+# The depth map's continuation into the uncovered strip (`_extend_slope`,
+# `warp_depth_map`), in px at a 1024 px long edge: the edge's slope is measured
+# over the last BAND px and smoothed along the edge (Gaussian SMOOTH px), capped
+# at CAP levels per px, and eased off over EASE px.
+_DEPTH_SLOPE_BAND_PX = 24
+_DEPTH_EDGE_SMOOTH_PX = 24.0
+_DEPTH_SLOPE_CAP = 1.5
+_DEPTH_EASE_PX = 64.0
 
 
 class MultiviewError(ValueError):
@@ -132,8 +153,8 @@ class AnglePlan:
     """One alternate viewpoint: a MODEST camera move within the plausible range
     (§4.4's honest limit made concrete). `pan`/`tilt` are horizontal/vertical
     camera shifts as a fraction of the frame; `yaw` is a small horizontal turn in
-    degrees (applied as a depth-map keystone); `zoom` is a gentle dolly in/out as
-    a scale factor around 1.0. All are already CLAMPED to the configured range by
+    degrees (the keystone a real camera turn makes, `_full_view_quad`); `zoom` is
+    a gentle dolly in/out as a scale factor around 1.0. All are already CLAMPED to the configured range by
     `plan_angles`, so a downstream warp can trust them."""
 
     key: str
@@ -251,19 +272,19 @@ def plan_angles(count: Optional[int] = None) -> List[AnglePlan]:
 
 
 # ===========================================================================
-# The shared viewpoint warp -- a modest sub-window of the frame -> full frame
+# The mock sweep's Ken-Burns window -- a modest sub-window -> full frame
 # ===========================================================================
 
 
 def _view_quad(width: int, height: int, angle: AnglePlan) -> Tuple[float, ...]:
     """The SOURCE quadrilateral (in input pixels) that PIL's QUAD transform maps
-    onto the full output frame, encoding `angle`'s modest camera move.
+    onto the full output frame for the MOCK SWEEP's Ken-Burns frames.
 
-    A shifted/scaled/keystoned sub-window of the image is stretched to the full
-    frame -- so the depth map (and, in the mock, the staged still) is re-projected
-    to a slightly different viewpoint WITHOUT a black border (the window stays
-    inside the image thanks to `_VIEW_INSET` headroom + a final clamp). Returned as
-    PIL's 8-tuple in QUAD order: upper-left, lower-left, lower-right, upper-right.
+    A shifted/scaled sub-window of the image is stretched to the full frame, so
+    the clip pans and dollies WITHOUT a black border (the window stays inside the
+    image thanks to `_VIEW_INSET` headroom + a final clamp). The angles do not use
+    this (KI-115): see `_full_view_quad`. Returned as PIL's 8-tuple in QUAD order:
+    upper-left, lower-left, lower-right, upper-right.
 
       * zoom > 0 (step closer) -> a SMALLER central window (magnify);
         zoom < 0 (step back)   -> a LARGER window.
@@ -311,10 +332,7 @@ def _view_quad(width: int, height: int, angle: AnglePlan) -> Tuple[float, ...]:
 
 
 def _warp_view(image: "PILImage", angle: AnglePlan) -> "PILImage":
-    """Re-project `image` to `angle`'s viewpoint via the QUAD transform (pure
-    Pillow). Borderless: the source quad stays inside the image. Bicubic
-    resample. The SAME transform is used on the depth map (real + mock) and the
-    staged still (mock render), so the two always agree on the viewpoint."""
+    """One Ken-Burns frame of the mock sweep (pure Pillow, borderless, bicubic)."""
     from PIL import Image
 
     quad = _view_quad(image.width, image.height, angle)
@@ -323,24 +341,258 @@ def _warp_view(image: "PILImage", angle: AnglePlan) -> "PILImage":
     )
 
 
-def warp_depth_map(depth_path: Path, angle: AnglePlan, *, out_path: Path) -> Path:
-    """Warp the room's depth map to `angle`'s modest viewpoint (pure Pillow) and
-    save it. This is the geometry the depth ControlNet re-renders from -- shifting
-    the depth (not inventing new depth) is exactly what keeps the multi-view
-    HONEST: a modest re-projection of the one photo's geometry, never a fabricated
-    3D scene. Runs identically in mock and real mode; real MLSD/depth-based view
-    synthesis quality is a Phase-8 concern only in that the SOURCE depth map is
-    the mock proxy there."""
+# ===========================================================================
+# The angle warp -- the whole frame moved as a camera would (KI-115 option C)
+# ===========================================================================
+
+
+def _full_view_quad(width: int, height: int, angle: AnglePlan) -> Tuple[float, ...]:
+    """The SOURCE quadrilateral (PIL QUAD order: upper-left, lower-left,
+    lower-right, upper-right) that maps the WHOLE frame to `angle`'s viewpoint.
+
+    The identity angle is the frame itself, so a move shows the room from the
+    moved camera at the photo's own scale (no magnification):
+
+      * yaw  -- a real turn about the camera's vertical axis: each output corner
+        is a ray rotated by `yaw` degrees and projected back with the focal
+        length of a `IMAGE_STUDIO_MULTIVIEW_HFOV_DEG` lens, so one side of the
+        frame grows taller than the other (a keystone), not a sideways stretch;
+      * zoom -- scales about the centre: > 0 steps in (a smaller window,
+        magnified), < 0 steps back (a larger window, so more of the room shows);
+      * pan / tilt -- slide the frame (pan > 0 = camera right, the scene moves
+        left; tilt > 0 = camera down).
+
+    Corners may land outside the image: the strip they uncover is what
+    `warp_full_frame` reports as not valid and `_fill_uncovered` fills."""
+    focal = (width / 2.0) / math.tan(math.radians(config.IMAGE_STUDIO_MULTIVIEW_HFOV_DEG / 2.0))
+    cx, cy = width / 2.0, height / 2.0
+    theta = math.radians(angle.yaw)
+    cos_t, sin_t = math.cos(theta), math.sin(theta)
+    scale = 1.0 - angle.zoom
+    dx, dy = angle.pan * width, angle.tilt * height
+
+    def _corner(x: float, y: float) -> Tuple[float, float]:
+        rx, ry = (x - cx) / focal, (y - cy) / focal
+        sx = rx * cos_t + sin_t
+        sz = -rx * sin_t + cos_t
+        px, py = cx + focal * sx / sz, cy + focal * ry / sz
+        px, py = cx + (px - cx) * scale, cy + (py - cy) * scale
+        return px + dx, py + dy
+
+    ul, ll, lr, ur = (_corner(0.0, 0.0), _corner(0.0, float(height)),
+                      _corner(float(width), float(height)), _corner(float(width), 0.0))
+    return (ul[0], ul[1], ll[0], ll[1], lr[0], lr[1], ur[0], ur[1])
+
+
+def warp_full_frame(image: "PILImage", angle: AnglePlan) -> Tuple["PILImage", "np.ndarray"]:
+    """Warp `image` to `angle`'s viewpoint over the whole frame (bicubic).
+    Returns `(warped, valid)`: `valid` is a bool HxW array, False over the strip
+    the move uncovered (black in `warped` until `_fill_uncovered` fills it)."""
+    import numpy as np
+    from PIL import Image
+
+    quad = _full_view_quad(image.width, image.height, angle)
+    warped = image.transform(image.size, Image.QUAD, quad, resample=Image.BICUBIC)
+    coverage = Image.new("L", image.size, 255).transform(
+        image.size, Image.QUAD, quad, resample=Image.BILINEAR, fillcolor=0
+    )
+    return warped, np.asarray(coverage) >= 250
+
+
+def _fill_uncovered(image: "PILImage", valid: "np.ndarray") -> "PILImage":
+    """Fill the still's uncovered strip by Telea inpainting (OpenCV): it
+    continues the nearby colours, so a wall runs on into the strip instead of
+    ending in a black edge. (The depth map is not filled this way: see
+    `warp_depth_map`.)
+
+    The inpaint runs at a long edge of at most `_FILL_MAX_EDGE` px and only the
+    hole takes the upscaled fill (the real pixels are untouched): a full-size
+    Telea took ~0.3-0.8 s per image on the pod, and the detail it adds is not
+    used -- the strip sits under mask value 1.0, where the sampler starts from
+    pure noise. A low-res pixel counts as hole
+    unless every full-res pixel under it is real, so the fill is never mixed
+    with the warp's black border."""
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    if valid.all():
+        return image
+    pixels = np.ascontiguousarray(np.asarray(image.convert("RGB")))
+    height, width = valid.shape
+    hole = cv2.dilate((~valid).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+    factor = max(1, int(math.ceil(max(width, height) / float(_FILL_MAX_EDGE))))
+    small_w, small_h = max(1, width // factor), max(1, height // factor)
+    small = cv2.resize(pixels, (small_w, small_h), interpolation=cv2.INTER_AREA)
+    small_hole = cv2.resize(hole.astype(np.uint8), (small_w, small_h),
+                            interpolation=cv2.INTER_AREA) if factor == 1 else (
+        cv2.dilate(hole.astype(np.uint8), np.ones((factor, factor), np.uint8))
+        [factor // 2::factor, factor // 2::factor][:small_h, :small_w])
+    filled_small = cv2.inpaint(small, (small_hole > 0).astype(np.uint8) * 255,
+                               config.IMAGE_STUDIO_MULTIVIEW_FILL_RADIUS_PX, cv2.INPAINT_TELEA)
+    filled = cv2.resize(filled_small, (width, height), interpolation=cv2.INTER_LINEAR)
+    out = pixels.copy()
+    out[hole] = filled[hole]
+    return Image.fromarray(out)
+
+
+def denoise_mask_value(denoise: float) -> float:
+    """The DifferentialDiffusion mask value equivalent to an img2img at `denoise`
+    on FLUX (simple scheduler, sigma shift `_FLUX_SIGMA_SHIFT`): with the sampler
+    at denoise 1.0, a pixel whose mask value is m stays pinned to the noised
+    start image until the sigma falls to m, which is where an img2img at
+    `denoise` starts. 0.45 -> 0.721; 1.0 -> 1.0."""
+    d = min(max(float(denoise), 1e-4), 1.0)
+    if d >= 1.0:
+        return 1.0
+    e = math.exp(_FLUX_SIGMA_SHIFT)
+    return e / (e + (1.0 / d - 1.0))
+
+
+def _scaled_px(px: int, image_size: Tuple[int, int]) -> int:
+    """A pixel size given for a 1024 px long edge, scaled to `image_size`."""
+    return max(0, int(round(px * max(image_size) / 1024.0)))
+
+
+def denoise_mask(valid: "np.ndarray", interior: float) -> "PILImage":
+    """The per-pixel denoise mask (RGB, white = re-render fully): `interior` (the
+    light touch, `denoise_mask_value(options.denoise)`) where the warped still
+    is real, rising to the mask value of `IMAGE_STUDIO_MULTIVIEW_EDGE_DENOISE`
+    (1.0 by default: from pure noise) over the uncovered strip grown by
+    `IMAGE_STUDIO_MULTIVIEW_EDGE_GROW_PX` and feathered by
+    `..._EDGE_FEATHER_PX` -- so the fill and the seam next to it are redrawn
+    as part of the room rather than kept as a smear."""
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    size = (valid.shape[1], valid.shape[0])
+    grow, feather = (_scaled_px(config.IMAGE_STUDIO_MULTIVIEW_EDGE_GROW_PX, size),
+                     _scaled_px(config.IMAGE_STUDIO_MULTIVIEW_EDGE_FEATHER_PX, size))
+    empty = (~valid).astype(np.uint8)
+    if grow and empty.any():
+        empty = cv2.dilate(empty, np.ones((2 * grow + 1, 2 * grow + 1), np.uint8))
+    strip = empty.astype(np.float32)
+    if feather and empty.any():
+        k = 2 * int(2 * feather) + 1
+        strip = np.clip(cv2.GaussianBlur(strip, (k, k), feather) * 2.0, 0.0, 1.0)
+    edge = denoise_mask_value(config.IMAGE_STUDIO_MULTIVIEW_EDGE_DENOISE)
+    mask = np.maximum(float(interior), strip * edge)
+    return Image.fromarray((mask * 255.0).round().astype(np.uint8)).convert("RGB")
+
+
+def _open_rgb(path: Path, what: str) -> "PILImage":
     from PIL import Image, UnidentifiedImageError
 
     try:
-        with Image.open(depth_path) as opened:
-            depth = opened.convert("RGB")
+        with Image.open(path) as opened:
+            return opened.convert("RGB")
     except (UnidentifiedImageError, OSError, ValueError) as exc:
-        raise MultiviewError(f"could not read the depth map ({exc})") from exc
-    warped = _warp_view(depth, angle)
-    _save_atomic(warped, out_path)
+        raise MultiviewError(f"could not read the {what} ({exc})") from exc
+
+
+def _extend_slope(values: "np.ndarray", pad: int, axis: int, scale: float) -> "np.ndarray":
+    """`values` (a 2-D depth map, float, 0-255) grown by `pad` px at both ends of
+    `axis`. Each new pixel carries on the edge's slope, eased off: at k px out
+    it is `edge + slope * L * (1 - exp(-k / L))`, so the slope runs on unbroken
+    at the edge (no crease) and levels off over L = `_DEPTH_EASE_PX` px. The
+    slope is capped at `_DEPTH_SLOPE_CAP` and smoothed along the edge, so a leaf
+    or a chair leg touching the frame can't throw a streak across the strip, and
+    L shrinks where the map would otherwise run past 0 or 255, so it never
+    clips. `scale` is the map's long edge / 1024 (the constants are given for
+    1024 px)."""
+    import cv2
+    import numpy as np
+
+    if pad <= 0:
+        return values
+    a = np.moveaxis(values, axis, -1)
+    n = a.shape[-1]
+    band = max(1, min(int(round(_DEPTH_SLOPE_BAND_PX * scale)), n - 5))
+    sigma = max(0.5, _DEPTH_EDGE_SMOOTH_PX * scale)
+    ease = max(1.0, _DEPTH_EASE_PX * scale)
+    cap = _DEPTH_SLOPE_CAP / max(scale, 1e-6)
+    k = np.arange(1, pad + 1, dtype=np.float32)
+
+    def _smooth(col: "np.ndarray") -> "np.ndarray":
+        return cv2.GaussianBlur(np.ascontiguousarray(col, dtype=np.float32).reshape(-1, 1),
+                                (1, 0), sigma).reshape(col.shape)
+
+    def _side(edge: "np.ndarray", inner: "np.ndarray") -> "np.ndarray":
+        # `edge` is the mean of the last 4 px, centred 1.5 px inside the last one
+        slope = np.clip(_smooth((edge - inner) / band), -cap, cap)
+        e = np.clip(_smooth(edge) + 1.5 * slope, 0.0, 255.0)
+        room = np.maximum(np.where(slope > 0, 255.0 - e, e), 0.0)
+        length = np.clip(room / np.maximum(np.abs(slope), 1e-6), 1e-3, ease)
+        return e[..., None] + (slope * length)[..., None] * (
+            1.0 - np.exp(-k / length[..., None]))
+
+    lo = _side(a[..., :4].mean(-1), a[..., band:band + 4].mean(-1))[..., ::-1]
+    hi = _side(a[..., -4:].mean(-1), a[..., n - band - 4:n - band].mean(-1))
+    return np.moveaxis(np.concatenate([lo, a, hi], axis=-1), -1, axis)
+
+
+def warp_depth_map(depth_path: Path, angle: AnglePlan, *, out_path: Path) -> Path:
+    """Warp the room's depth map to `angle`'s viewpoint (the full-frame camera
+    move), then save it. This is the geometry the depth ControlNet re-renders
+    from -- shifting the depth (not inventing new depth) is what keeps the
+    multi-view HONEST: a modest re-projection of the one photo's geometry, never
+    a fabricated 3D scene. Same in mock and real mode.
+
+    The strip the move uncovers is NOT inpainted like the still's: a flat fill
+    leaves a crease where the depth ramp stops, and the ControlNet draws that
+    crease as a frame or moulding line around the picture (the 2026-12-10 app
+    runs). Instead the map is first grown past its edges by carrying each edge's
+    slope on and easing it off (`_extend_slope`) -- a wall, floor or ceiling is
+    a plane, whose depth map is close to linear in the image -- and the grown
+    map is warped, so the strip continues the planes it borders."""
+    import numpy as np
+    from PIL import Image
+
+    depth = _open_rgb(depth_path, "depth map").convert("L")
+    width, height = depth.size
+    scale = max(width, height) / 1024.0
+    quad = _full_view_quad(width, height, angle)
+    xs, ys = quad[0::2], quad[1::2]
+    pad_x = int(math.ceil(max(0.0, -min(xs), max(xs) - width))) + 2
+    pad_y = int(math.ceil(max(0.0, -min(ys), max(ys) - height))) + 2
+    grown = _extend_slope(np.asarray(depth, dtype=np.float32), pad_x, axis=1, scale=scale)
+    grown = _extend_slope(grown, pad_y, axis=0, scale=scale)
+    shifted = tuple(v + (pad_x if i % 2 == 0 else pad_y) for i, v in enumerate(quad))
+    warped = Image.fromarray(np.ascontiguousarray(grown, dtype=np.float32), mode="F").transform(
+        (width, height), Image.QUAD, shifted, resample=Image.BILINEAR)
+    out = np.clip(np.asarray(warped, dtype=np.float32), 0.0, 255.0).round().astype(np.uint8)
+    _save_atomic(Image.fromarray(out).convert("RGB"), out_path)
     return out_path
+
+
+@dataclass(frozen=True)
+class AngleInputs:
+    """What one angle's re-render starts from (all saved under the job's dir)."""
+
+    start_path: Path      # the staged still warped to the angle, uncovered strip filled
+    depth_path: Path      # the depth map warped the same way
+    mask_path: Path       # the per-pixel denoise mask (white = re-render fully)
+    uncovered: float      # the fraction of the frame the move uncovered
+
+
+def warp_angle_inputs(
+    staged_still_path: Path, depth_path: Path, angle: AnglePlan, *,
+    denoise: float, save_dir: Path, index: int,
+) -> AngleInputs:
+    """Make one angle's inputs (KI-115 option C): the staged still and its depth
+    map warped as the camera move, the uncovered strip filled, and the denoise
+    mask that re-renders that strip fully and the rest at `denoise`. The real
+    path starts its render from `start_path`; the mock returns it as the angle."""
+    still = _open_rgb(staged_still_path, "staged still")
+    warped, valid = warp_full_frame(still, angle)
+    start_path = save_dir / f"angle_{index:02d}_start.png"
+    _save_atomic(_fill_uncovered(warped, valid), start_path)
+    mask_path = save_dir / f"angle_{index:02d}_mask.png"
+    _save_atomic(denoise_mask(valid, denoise_mask_value(denoise)), mask_path)
+    depth_out = warp_depth_map(depth_path, angle, out_path=save_dir / f"angle_{index:02d}_depth.png")
+    return AngleInputs(start_path=start_path, depth_path=depth_out, mask_path=mask_path,
+                       uncovered=float(1.0 - valid.mean()))
 
 
 # ===========================================================================
@@ -490,9 +742,12 @@ def _multiview_workflow_path(*, with_lora: bool) -> Path:
 
 
 def _render_params(options: MultiviewOptions, working: Tuple[int, int]) -> Dict[str, dict]:
-    """The per-angle injection set (title-addressed). The SAME seed/prompt/denoise/
-    depth-strength are injected for EVERY angle (locked); only the warped depth
-    map input differs, so the consistency is guaranteed by construction."""
+    """The per-angle injection set (title-addressed). The SAME seed/prompt/
+    depth-strength are injected for EVERY angle (locked); only the warped inputs
+    differ, so the consistency is guaranteed by construction. The sampler runs at
+    denoise 1.0: the light touch (`options.denoise`) is carried per pixel by the
+    "Denoise Mask" upload through DifferentialDiffusion, so the uncovered strip
+    can be re-rendered fully in the same pass."""
     width, height = working
     params: Dict[str, dict] = {
         "title:Positive Prompt": {"text": options.prompt},
@@ -502,7 +757,7 @@ def _render_params(options: MultiviewOptions, working: Tuple[int, int]) -> Dict[
         "title:Apply Union Depth": {"strength": options.depth_strength},
         "title:Resize Input": {"width": width, "height": height},
         "title:Sampler": {"seed": options.seed, "steps": config.IMAGE_STUDIO_MULTIVIEW_STEPS,
-                          "denoise": options.denoise},
+                          "denoise": 1.0},
     }
     if options.lora is not None:
         params["title:Style LoRA"] = {
@@ -514,8 +769,7 @@ def _render_params(options: MultiviewOptions, working: Tuple[int, int]) -> Dict[
 def _real_render_angle(
     *,
     options: MultiviewOptions,
-    staged_still_path: Path,
-    warped_depth_path: Path,
+    inputs: AngleInputs,
     working: Tuple[int, int],
     save_dir: Path,
     workflow_name: str,
@@ -523,14 +777,17 @@ def _real_render_angle(
     force_base: Optional[str],
     force_oom: bool,
 ) -> Tuple[List[comfy_driver.ComfyImage], str]:
-    """REAL path (Phase 8): run the depth-locked re-render recipe (`multiview.json`
-    / `_lora`) through the ComfyUI driver -- Flux Q5_K_S + Union depth ControlNet on
-    the WARPED depth map, img2img from the staged still, with the locked seed/style/
-    LoRA -- with the Q5_K_S->Q4_K_M OOM fallback. Returns `(images, base_used)`."""
+    """REAL path: run the depth-locked re-render recipe (`multiview.json` /
+    `_lora`) through the ComfyUI driver -- Flux Q5_K_S + Union depth ControlNet on
+    the WARPED depth map, starting from the WARPED still with the per-pixel denoise
+    mask (KI-115: the unwarped still kept every angle where it was), with the
+    locked seed/style/LoRA -- and the Q5_K_S->Q4_K_M OOM fallback. Returns
+    `(images, base_used)`."""
     extra_known = [options.lora.filename] if options.lora else []
     input_images = {
-        "title:Staged Image": staged_still_path,
-        "title:Depth Map": warped_depth_path,
+        "title:Staged Image": inputs.start_path,
+        "title:Depth Map": inputs.depth_path,
+        "title:Denoise Mask": inputs.mask_path,
     }
     params = _render_params(options, working)
     workflow_path = _multiview_workflow_path(with_lora=options.lora is not None)
@@ -570,24 +827,15 @@ def _real_render_angle(
         return images, "Q4_K_M"
 
 
-def _mock_render_angle(staged_still_path: Path, angle: AnglePlan, out_path: Path) -> Path:
-    """MOCK path: a genuinely-representative angle -- the ACTUAL staged still warped
-    by the SAME viewpoint transform used on its depth map (pure Pillow), so the
-    sandbox angle reads as THE SAME staged room from a modest shift (same
-    furniture / palette / style), NOT a labelled placeholder. This is the
-    structure.py / place_furniture.py mock philosophy: a real output derived from
-    the real pixels. Real Flux depth-locked re-rendering is Phase 8."""
-    from PIL import Image, UnidentifiedImageError
-
-    try:
-        with Image.open(staged_still_path) as opened:
-            still = opened.convert("RGB")
-    except (UnidentifiedImageError, OSError, ValueError) as exc:
-        raise MultiviewError(f"could not read the staged still ({exc})") from exc
-    warped = _warp_view(still, angle)
-    _save_atomic(warped, out_path)
-    log.info("[mock multiview] angle '%s' -> %s (representative warp of the staged still)",
-             angle.key, out_path.name)
+def _mock_render_angle(inputs: AngleInputs, angle: AnglePlan, out_path: Path) -> Path:
+    """MOCK path: the angle is the warped, filled still the REAL render starts
+    from (`warp_angle_inputs`) -- the ACTUAL staged room seen from the moved
+    camera, at the photo's own scale, with the uncovered strip filled -- so the
+    sandbox angles move exactly as the real ones do (KI-115 keeps the two paths
+    in step). The real path's light re-render on top is the only difference."""
+    _write_bytes_atomic(inputs.start_path.read_bytes(), out_path)
+    log.info("[mock multiview] angle '%s' -> %s (the warped start image; %.1f%% uncovered)",
+             angle.key, out_path.name, 100.0 * inputs.uncovered)
     return out_path
 
 
@@ -620,13 +868,15 @@ def run_multiview(
 ) -> MultiviewResult:
     """Generate the alternate-angle stills from the staged result.
 
-    For each planned angle: WARP the room's depth map to that modest viewpoint,
-    then RE-RENDER the staged still through the depth ControlNet with the SAME
-    seed / style prompt / LoRAs / ControlNet stack LOCKED (only the warped depth
-    differs), so every angle reads as the same staged room. Renders run one after
-    another on the resident control base (no reload); once one angle downgrades to
-    Q4_K_M on OOM, the rest stay on Q4_K_M. Real render quality is a Phase-8 ledger
-    row; the sandbox proves the plumbing + a representative warp.
+    For each planned angle: WARP the staged still and the room's depth map to
+    that modest viewpoint (`warp_angle_inputs`: the whole frame moved as a camera
+    would, the uncovered strip filled), then RE-RENDER from the warped still
+    through the depth ControlNet -- the strip fully, the rest lightly -- with the
+    SAME seed / style prompt / LoRAs / ControlNet stack LOCKED (only the warped
+    inputs differ), so every angle reads as the same staged room. Renders run one
+    after another on the resident control base (no reload); once one angle
+    downgrades to Q4_K_M on OOM, the rest stay on Q4_K_M. The mock returns the
+    warped start image itself.
 
     `maps` (from Task-3.1 structure extraction on the STAGED still) supplies the
     depth map + the working size + the staged still (its cached `source.png`)."""
@@ -637,11 +887,12 @@ def run_multiview(
     mode = config.component_mode("comfy")
     log.info(
         "multiview: %d angle(s) at %dx%d, seed LOCKED %d, style='%s', lora=%s, "
-        "denoise=%.2f, depth strength=%.2f; each re-render est %.2fGB (base + depth "
+        "light-touch denoise=%.2f (mask %.3f; the uncovered strip 1.0), depth strength=%.2f; "
+        "each re-render est %.2fGB (base + depth "
         "CN) < %.0fGB; mode=%s",
         len(plans), width, height, options.seed, options.style,
         options.lora.filename if options.lora else None, options.denoise,
-        options.depth_strength, angle_pass_vram_gb("Q5_K_S"),
+        denoise_mask_value(options.denoise), options.depth_strength, angle_pass_vram_gb("Q5_K_S"),
         config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB, mode,
     )
 
@@ -653,22 +904,23 @@ def run_multiview(
         if on_phase:
             on_phase(f"Angle {index + 1}/{len(plans)} — {angle.label} "
                      f"(depth-locked re-render)…")
-        # 1. Warp the depth map to this viewpoint (real Pillow, both modes).
-        warped_depth_path = save_dir / f"angle_{index:02d}_depth.png"
-        warp_depth_map(maps.depth_path, angle, out_path=warped_depth_path)
+        # 1. Warp the still + depth map to this viewpoint, fill the uncovered
+        #    strip and make the denoise mask (Pillow + OpenCV, both modes).
+        inputs = warp_angle_inputs(maps.source_path, maps.depth_path, angle,
+                                   denoise=options.denoise, save_dir=save_dir, index=index)
         warped_depths.append(comfy_driver.ComfyImage(
-            filename=f"angle_{index:02d}_depth.png",
-            data=warped_depth_path.read_bytes(),
+            filename=inputs.depth_path.name,
+            data=inputs.depth_path.read_bytes(),
             meta={"angle": angle.key, "kind": "warped_depth"},
         ))
 
-        # 2. Re-render with the locked seed/style/LoRA + the warped depth. Once a
-        #    prior angle downgraded, this one skips straight to Q4_K_M.
+        # 2. Re-render from the warped still with the locked seed/style/LoRA + the
+        #    warped depth. Once a prior angle downgraded, this one skips straight
+        #    to Q4_K_M.
         force_base = "q4km" if base_used == "Q4_K_M" else None
         p_images, p_base = _real_render_angle(
             options=options,
-            staged_still_path=maps.source_path,
-            warped_depth_path=warped_depth_path,
+            inputs=inputs,
             working=working,
             save_dir=save_dir,
             workflow_name=f"multiview_angle_{index:02d}",
@@ -684,13 +936,13 @@ def run_multiview(
             )
         render = p_images[0]
 
-        # 3. In MOCK mode, replace the driver placeholder with a representative
-        #    warp of the ACTUAL staged still so the sandbox angle reads as the same
-        #    room (place_furniture composite precedent). REAL mode keeps the Flux
-        #    render, which already IS the new viewpoint.
+        # 3. In MOCK mode, replace the driver placeholder with the warped start
+        #    image -- the ACTUAL staged room from the moved camera, as the real
+        #    render starts from it (place_furniture composite precedent). REAL mode
+        #    keeps the Flux render of that start.
         if mode == "mock":
             angle_path = save_dir / f"angle_{index:02d}.png"
-            _mock_render_angle(maps.source_path, angle, angle_path)
+            _mock_render_angle(inputs, angle, angle_path)
             # The representative warp IS the output (place_furniture composite
             # precedent); the driver placeholder from the validated recipe run
             # above is discarded. The bytes are what the result embeds -- no second
@@ -706,7 +958,8 @@ def run_multiview(
         render.meta = {**(render.meta or {}), "angle": angle.key, "angle_label": angle.label}
         images.append(render)
         passes.append({"angle": angle.key, "base": p_base,
-                       "est_vram_gb": angle_pass_vram_gb(p_base)})
+                       "est_vram_gb": angle_pass_vram_gb(p_base),
+                       "uncovered_pct": round(100.0 * inputs.uncovered, 1)})
 
     est_peak = max((p["est_vram_gb"] for p in passes), default=angle_pass_vram_gb("Q5_K_S"))
     log.info(

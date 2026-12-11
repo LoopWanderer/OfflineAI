@@ -64,139 +64,145 @@ pytest suite only asserts that each recipe **parses, validates, and injects**
 ## Task 3.2 — furnish / restyle / exterior staging (the core generation)
 
 The product's #1-priority workflow's core step (`01_PROJECT_DESIGN.md` §4.2b row
-"Virtual Staging": Flux GGUF Q5_K_S + MistoLine lineart + Union depth + IP-Adapter,
-**sequential**; §4.3's VRAM note). Every mode locks geometry with the SAME control
-stack conditioned on the Task-3.1 maps — **MistoLine** (lineart, `Line Map`) chained
-into **ControlNet Union Pro 2.0** in **depth** mode (`Depth Map`) — so walls,
-windows and doors don't drift (geometry drift is Phase 3's risk #1). All load the
-Flux GGUF via `UnetLoaderGGUF` + the RAM-offloaded T5 (`DualCLIPLoaderGGUFMultiGPU`
-`device=cpu`) + `clip_l` + the Flux VAE. Driven by `virtual_staging/staging.py`
+"Virtual Staging"; §4.3's VRAM note). Driven by `virtual_staging/staging.py`
 (orchestration + the Q4_K_M fallback) behind the `virtual_staging/service.py`
-`furnish` / `restyle` / `exterior` endpoints.
+`furnish` / `restyle` / `exterior` endpoints. Each mode names its recipe in
+`config.IMAGE_STUDIO_STAGING_MODE_SAMPLER` (`"recipe"`); one pass per job.
 
-| Recipe | Mode | Latent | Adds |
+**fill_band (furnish + restyle, since 2026-12-11, KI-109).** FLUX.1 **Fill**
+re-draws a band over the floor of the photo itself — the mask is white from
+`band_top` × height to the bottom (furnish 0.45, restyle 0.40), hard-edged,
+written by `staging.write_band_mask` at the working size — with the **Union
+depth** ControlNet on the room's depth map (furnish 0.75, restyle 0.5). Above the
+band the output is the photo (a VAE round trip, ~2.6/255). Runs on the Fill base
+(`image_place`, `Load Fill Model`), guidance `IMAGE_STUDIO_PLACE_GUIDANCE` (30),
+denoise 1.0, no composite. The prompt carries the VLM's floor phrase ("on the
+existing polished grey concrete floor") and, with a style reference, the VLM's
+description of it in the palette's place (`describe.py`; KI-111) — there is no
+IP-Adapter pass.
+
+**control (exterior).** **MistoLine** (lineart, `Line Map`) chained into
+**ControlNet Union Pro 2.0** in **depth** mode (`Depth Map`), img2img from the
+photo on the Flux.1-dev GGUF control base (`image_control`, `Load Diffusion
+Model`). The old empty-latent furnish and img2img restyle recipes (`furnish.json`,
+`restyle.json` and their `_lora` variants) stay reachable through
+`OFFLINE_AI_IMAGE_STUDIO_STAGING_MODE_SAMPLER` but are no longer the defaults:
+from an empty room's depth map they furnished nothing, and restyle kept the old
+furniture (KI-109).
+
+| Recipe | Mode (default) | Latent | Adds |
 |--------|------|--------|------|
-| `furnish.json` | empty room → furnished | empty (`EmptySD3LatentImage`, denoise 1.0) | MistoLine + Union depth, generated from the locked structure |
-| `restyle.json` | furnished → style swap | img2img (`Room Image` → `VAEEncode`) | same stack, higher denoise keeps the layout |
-| `exterior.json` | exterior dressing | img2img | same stack, lawn/facade/sky prompt |
+| `fill_band.json` | furnish, restyle | Fill inpaint of the band (`InpaintModelConditioning`, `noise_mask`) on the `Room Image` | Union depth on the `Depth Map`; Fill Q5_K_S base. Was `place_furniture.json` (the same graph) until 2026-12-11 |
+| `fill_band_lora.json` | + interior style LoRA | — | `fill_band.json` + a `Style LoRA` `LoraLoaderModelOnly` between `Load Fill Model` and the sampler |
+| `exterior.json` | exterior | img2img (`Room Image` → `VAEEncode`) | MistoLine + Union depth, lawn/facade/sky prompt |
+| `furnish.json` / `restyle.json` | (old recipes, by config only) | empty / img2img | MistoLine + Union depth |
 | `{furnish,restyle,exterior}_lora.json` | + interior style LoRA | — | adds a `Style LoRA` `LoraLoaderModelOnly` (the subject_infer.json precedent — a placeholder filename that fails strict validation unless a real store LoRA is injected + passed via `extra_known_models`) |
-| `staging_ref.json` | IP-Adapter reference pass 2 | img2img (`Base Image` = pass-1 output) | **IP-Adapter** restyle toward a `Reference Image`, **no ControlNet** |
 
-### The sequential-pass pattern + the Q4_K_M OOM fallback (§4.3)
+`staging_ref.json` (the IP-Adapter reference pass 2) was removed on 2026-12-11:
+on the card it never carried the reference's look (v1 or v2, any weight,
+stacked or sequential; KI-111).
 
-The stacked MistoLine + Union depth + IP-Adapter would bust 16GB, so at 1024px
-`staging.run_staging` runs them as **sequential passes**: pass 1 is the geometry
-ControlNet render (base + both ControlNets ≈15.5GB); if a reference image is
-supplied, ComfyUI's VRAM is **freed** and pass 2 (`staging_ref.json`) img2img-
-restyles pass 1's output via IP-Adapter with **no ControlNet loaded** (base +
-IP-Adapter ≈12.1GB). Peak = base + **max**(2×ControlNet, IP-Adapter) ≈15.5GB
-instead of the stacked ≈17.1GB. Both passes carry the **Q5_K_S → Q4_K_M** OOM
-fallback (a `unet_name` swap on the same recipe, `staging._q4km_variant`); once
-pass 1 downgrades, pass 2 stays on Q4_K_M. In the sandbox the OOM is forced by
+### The Q4_K_M OOM fallback (§4.3)
+
+Every recipe carries the **Q5_K_S → Q4_K_M** OOM fallback, a `unet_name` swap on
+the same recipe (`staging._q4km_variant`): on `Load Fill Model`
+(`flux1-fill-dev-Q4_K_M.gguf`) for fill_band, on `Load Diffusion Model`
+(`flux1-dev-Q4_K_M.gguf`) for control. In the sandbox the OOM is forced by
 raising the resolution to/above `config.IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX`.
+Estimates: fill_band = Fill base + 1 ControlNet ≈ 13.5 GB, control = dev base + 2
+ControlNets ≈ 15.5 GB.
 
-### Control-strength sliders → injected params (safe defaults biased to fidelity)
+### Control-strength sliders → injected params
 
-- **structure_fidelity** → `Apply MistoLine` / `Apply Union Depth` `strength`
-  (mapped onto `[MIN, MAX]` with a **high** floor, so even the most creative
-  setting keeps geometry locked). The depth CN is scaled by a factor of the lineart's.
-- **creativity** → the `Sampler` `denoise` (restyle/exterior) or `Flux Guidance`
-  `guidance` (furnish, generated from the locked structure).
+- fill_band (only the defaults are measured on the card): **structure_fidelity**
+  scales `Apply Union Depth` `strength` around the mode's default
+  (`depth × control_strength(fidelity) / control_strength(default)`);
+  **creativity** moves the band's top by `band_span` (0.2) per unit away from the
+  default creativity (more creativity → a taller band), clamped to [0.25, 0.6].
+- control: **structure_fidelity** → `Apply MistoLine` / `Apply Union Depth`
+  `strength` (a **high** floor; the depth CN is scaled by a factor of the
+  lineart's); **creativity** → the `Sampler` `denoise`.
 
 ### Injectable nodes (titles)
 
 | Title | Node type | Injectable inputs | Recipe(s) |
 |-------|-----------|-------------------|-----------|
-| `Load Diffusion Model` | `UnetLoaderGGUF` | `unet_name` (Q5_K_S ↔ Q4_K_M fallback) | all |
+| `Load Fill Model` | `UnetLoaderGGUF` | `unet_name` (Q5_K_S ↔ Q4_K_M fallback) | fill_band |
+| `Load Diffusion Model` | `UnetLoaderGGUF` | `unet_name` (Q5_K_S ↔ Q4_K_M fallback) | furnish/restyle/exterior |
 | `Positive Prompt` / `Negative Prompt` | `CLIPTextEncode` | `text` | all |
 | `Flux Guidance` | `FluxGuidance` | `guidance` | all |
 | `Apply MistoLine` | `ControlNetApplyAdvanced` | `strength` | furnish/restyle/exterior |
-| `Union Type` | `SetUnionControlNetType` | `type` (`depth`) | furnish/restyle/exterior |
-| `Apply Union Depth` | `ControlNetApplyAdvanced` | `strength` | furnish/restyle/exterior |
+| `Union Type` | `SetUnionControlNetType` | `type` (`depth`) | all |
+| `Apply Union Depth` | `ControlNetApplyAdvanced` | `strength` | all |
 | `Empty Latent` | `EmptySD3LatentImage` | `width`, `height`, `batch_size` | furnish |
-| `Resize Input` | `ImageScale` | `width`, `height` | restyle/exterior/staging_ref |
+| `Resize Input` | `ImageScale` | `width`, `height` | fill_band/restyle/exterior |
+| `Resize Mask` | `ImageScale` | `width`, `height` | fill_band |
 | `Style LoRA` | `LoraLoaderModelOnly` | `lora_name`, `strength_model` | `*_lora.json` |
-| `IP-Adapter Apply` | `ApplyFluxIPAdapter` | `ip_scale` | staging_ref |
 | `Sampler` | `KSampler` | `seed`, `steps`, `denoise` | all |
 | `Save` | `SaveImage` | `filename_prefix` | all |
 
-Input **images** via `run_workflow(input_images={selector: path})`: the structure
-maps → `Line Map` / `Depth Map` (all mode recipes); the source photo → `Room Image`
-(restyle/exterior); pass-1's output → `Base Image` and the style reference →
-`Reference Image` (staging_ref).
+Input **images** via `run_workflow(input_images={selector: path})`: fill_band —
+the working-size photo → `Room Image`, the band mask → `Mask Image`, the depth
+map → `Depth Map`; control — the structure maps → `Line Map` / `Depth Map`, and
+the photo → `Room Image` (restyle/exterior).
 
-> **Blind-authored, reconciled in Phase 8** (§5). The MistoLine apply graph
-> (dedicated `ControlNetLoader` + core `ControlNetApplyAdvanced`), the Union
-> `SetUnionControlNetType` `type` string (`depth`), the XLabs `ApplyFluxIPAdapter`
-> node, the `LoraLoaderModelOnly` LoRA splice, and the filenames
-> (`flux1-dev-Q5_K_S.gguf`, `flux1-dev-Q4_K_M.gguf`, `mistoline_flux.dev_v1.safetensors`,
-> `FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors`, `flux-ip-adapter.safetensors`,
-> `clip_vision_l.safetensors`) are the expected values to confirm on real hardware
-> — see `docs/DEFERRED_VERIFICATION.md` (DV-133…) and `docs/COMFYUI_CUSTOM_NODES.md`.
-> Render *quality*, the geometry-lock overlay check, and measured peak VRAM are
-> Phase-8 work.
+> All of these nodes and files have run on the real ComfyUI 0.47 (DV-135,
+> DV-144, BRINGUP_LOG 2026-12-10/11). Render quality and measured peak VRAM are
+> in `docs/DEFERRED_VERIFICATION.md` (DV-133…).
 
 ## Task 3.3 — Place My Furniture (masked placement of a specific piece)
 
-The differentiator (`01_PROJECT_DESIGN.md` §4.2b row "Place My Furniture (masked)":
-FLUX.1-Fill-dev **GGUF Q5_K_S** + IP-Adapter + depth ControlNet + Fill inpaint —
-**the stacked case the format rule exists for**). The user brushes a placement
-mask and uploads a specific furniture image; `virtual_staging/place_furniture.py`
-places the piece into the masked region. Because the full stack (Fill base + depth
-ControlNet + IP-Adapter ≈ the design's ~13–15GB) busts stability at 1024px
-co-resident, it is split into **two sequential passes** (mirrors staging) — a
-different split than Task 3.2's (depth CN in pass 1, IP-Adapter in pass 2):
+The differentiator (`01_PROJECT_DESIGN.md` §4.2b row "Place My Furniture
+(masked)"). The user brushes a placement mask and uploads a specific furniture
+image; `virtual_staging/place_furniture.py` puts THE piece into the masked region.
+
+**Paste and blend (since 2026-12-11, KI-113).** The furniture's BiRefNet cutout
+is pasted into the mask (`place_furniture.paste_cutout`: cropped to its opaque
+pixels, scaled to 94 % of the mask's box at most with its aspect kept, centred,
+standing 2 % of the box height above its bottom edge), then ONE pass of
+`place_furniture_ip.json` re-draws the masked region at denoise 0.65 with the
+XLabs IP-Adapter **v2** (`IMAGE_STUDIO_PLACE_IP_ADAPTER`, injected into `Load
+IP-Adapter`) at 1.0 on the cutout: the piece keeps its shape and colours, its
+light and edges blend in. Peak est = Fill base + IP-Adapter ≈ 12.6 GB. The old
+two passes (`place_furniture.json` Fill + depth ControlNet from scratch, then
+this recipe at 0.85) drew a generic dining chair whatever was uploaded; that
+graph is now staging's `fill_band.json`.
 
 | Recipe | Pass | Base | Adds | Peak est |
 |--------|------|------|------|----------|
-| `place_furniture.json` | 1 — placement | `flux1-fill-dev-Q5_K_S.gguf` (`UnetLoaderGGUF`) | **depth ControlNet** (Union Pro 2.0, `Depth Map` from the Task-3.1 cache) + **Fill inpaint** (`InpaintModelConditioning`, `noise_mask`) | base + 1 CN |
-| `place_furniture_ip.json` | 2 — identity | same Fill Q5_K_S | **IP-Adapter** (`ApplyFluxIPAdapter` on the `Furniture Cutout`) + Fill inpaint of the SAME mask, img2img-seeded from pass-1's `Base Image` | base + IP-Adapter |
+| `place_furniture_ip.json` | the blend | `flux1-fill-dev-Q5_K_S.gguf` (`UnetLoaderGGUF`) | **IP-Adapter** (`ApplyFluxIPAdapter` on the `Furniture Cutout`) + Fill inpaint of the mask on the pasted `Base Image` | base + IP-Adapter |
 
-Pass 1 places the object with honest perspective/floor (depth ControlNet), driven
-by the prompt "a `<object>` standing on the floor against the wall, matching the
-room's lighting". ComfyUI's VRAM is then **freed** (the depth CN unloads) and pass
-2 re-inpaints the mask conditioned on the **background-removed furniture cutout**
-via IP-Adapter, so the placed piece is recognisably THE uploaded item while the
-pass-1 placement carries. The stacked base + depth CN + IP-Adapter never
-co-resides. Both passes carry the **Q5_K_S → Q4_K_M** OOM fallback (`unet_name`
-swap on the `Load Fill Model` node, `place_furniture._q4km_variant`); once pass 1
-downgrades, pass 2 stays on Q4_K_M.
+The pass carries the **Q5_K_S → Q4_K_M** OOM fallback (`unet_name` swap on the
+`Load Fill Model` node, `place_furniture._q4km_variant`).
 
 The **furniture background removal** reuses the base-independent
 `../../workflows/removebg.json` (BiRefNet) — it runs BEFORE the Fill base loads
 (the service acquires `image_removebg`, then swaps to `image_place`), so only the
-object conditions the IP-Adapter. The final render is composited back onto the
-original room **through the mask in Python** (`place_furniture.composite_over_original`,
-pure Pillow), so the rest of the image is **untouched outside the mask** — the
+object is pasted. The final render is composited back onto the original room
+**through the mask in Python** (`place_furniture.composite_over_original`, pure
+Pillow), so the rest of the image is **untouched outside the mask** — the
 Task-3.3 "Done when", enforced in code rather than trusted to the model.
 
 ### Injectable nodes (titles)
 
 | Title | Node type | Injectable inputs | Recipe(s) |
 |-------|-----------|-------------------|-----------|
-| `Load Fill Model` | `UnetLoaderGGUF` | `unet_name` (Q5_K_S ↔ Q4_K_M fallback) | both |
-| `Positive Prompt` / `Negative Prompt` | `CLIPTextEncode` | `text` | both |
-| `Flux Guidance` | `FluxGuidance` | `guidance` | both |
-| `Union Type` | `SetUnionControlNetType` | `type` (`depth`) | place_furniture |
-| `Apply Union Depth` | `ControlNetApplyAdvanced` | `strength` | place_furniture |
-| `IP-Adapter Apply` | `ApplyFluxIPAdapter` | `ip_scale` | place_furniture_ip |
-| `Resize Input` / `Resize Mask` | `ImageScale` | `width`, `height` (working size) | both |
-| `Sampler` | `KSampler` | `seed`, `steps`, `denoise` (placement 1.0 / identity ~0.85) | both |
-| `Save` | `SaveImage` | `filename_prefix` | both |
+| `Load Fill Model` | `UnetLoaderGGUF` | `unet_name` (Q5_K_S ↔ Q4_K_M fallback) | place_furniture_ip |
+| `Load IP-Adapter` | `LoadFluxIPAdapter` | `ipadatper` (sic; `IMAGE_STUDIO_PLACE_IP_ADAPTER`, v2) | place_furniture_ip |
+| `Positive Prompt` / `Negative Prompt` | `CLIPTextEncode` | `text` | place_furniture_ip |
+| `Flux Guidance` | `FluxGuidance` | `guidance` | place_furniture_ip |
+| `IP-Adapter Apply` | `ApplyFluxIPAdapter` | `ip_scale` (1.0) | place_furniture_ip |
+| `Resize Input` / `Resize Mask` | `ImageScale` | `width`, `height` (working size) | place_furniture_ip |
+| `Sampler` | `KSampler` | `seed`, `steps`, `denoise` (0.65) | place_furniture_ip |
+| `Save` | `SaveImage` | `filename_prefix` | place_furniture_ip |
 
-Input **images** via `run_workflow(input_images=…)`: the room photo → `Room Image`
-+ the mask → `Mask Image` + the depth map → `Depth Map` (place_furniture); pass-1's
-output → `Base Image` + the mask → `Mask Image` + the cutout → `Furniture Cutout`
-(place_furniture_ip). Both `ImageToMask` (red channel) → `InpaintModelConditioning`
-so only the brushed region regenerates.
+Input **images** via `run_workflow(input_images=…)`: the room with the cutout
+pasted → `Base Image`, the mask → `Mask Image`, the cutout → `Furniture Cutout`.
+`ImageToMask` (red channel) → `InpaintModelConditioning` so only the brushed
+region regenerates.
 
-> **Blind-authored, reconciled in Phase 8** (§5). The Fill-GGUF loader
-> (`UnetLoaderGGUF` on `flux1-fill-dev-Q5_K_S.gguf` / `flux1-fill-dev-Q4_K_M.gguf`,
-> repo `YarvixPA/FLUX.1-Fill-dev-GGUF`; the first-named QuantStack repo does not exist), the core `InpaintModelConditioning`
-> +`noise_mask` inpaint graph, the Union depth `SetUnionControlNetType`, and the
-> XLabs `ApplyFluxIPAdapter` conditioned on a BiRefNet cutout are the expected
-> values to confirm on real hardware — see `docs/DEFERRED_VERIFICATION.md`
-> (DV-141…). The identity-pass denoise (does the IP-Adapter transfer the piece's
-> appearance while pass-1's placement carries?) is a named Phase-8 tuning knob.
-> Render *quality* (recognisably THE piece, plausible shadowing) + measured peak
-> VRAM are Phase-8 work.
+> The Fill-GGUF loader (`flux1-fill-dev-Q5_K_S.gguf` from
+> `YarvixPA/FLUX.1-Fill-dev-GGUF`, `flux1-fill-dev-Q4_K_M.gguf` from
+> `t8star/FLUX.1-Fill-dev-GGUF-Aix`), `InpaintModelConditioning` + `noise_mask`
+> and the XLabs IP-Adapter have run on the real ComfyUI 0.47 (DV-144). Render
+> quality is DV-141/DV-142; peak VRAM DV-143.

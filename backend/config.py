@@ -2683,20 +2683,21 @@ IMAGE_STUDIO_STRUCTURE_MOCK_DEPTH_GRADIENT: float = float(
 # Consumed by `backend/products/image_studio/virtual_staging/staging.py` +
 # `.../virtual_staging/service.py` (the furnish/restyle/exterior endpoints).
 #
-# The #1-priority workflow's core generation step. Every mode locks geometry
-# with the SAME control stack -- MistoLine (lineart/MLSD, straight architectural
-# lines) + ControlNet Union Pro 2.0 (depth) conditioned on the Task-3.1 structure
-# maps -- so walls/windows/doors don't drift while the contents are furnished or
-# restyled. Runs on the shared Flux.1-dev **GGUF Q5_K_S** control base
-# (`image_control`, shared with sketch/style/child-face) with T5 offloaded to
-# system RAM; Q4_K_M on OOM. At 1024px the ControlNet pass and the optional
-# IP-Adapter/reference pass run as SEQUENTIAL passes (§4.3) so the stacked
-# MistoLine + Union + IP-Adapter never co-resides (that stack busts 16GB).
+# The #1-priority workflow's core generation step. Two recipes (per mode in
+# IMAGE_STUDIO_STAGING_MODE_SAMPLER below):
+#   * furnish + restyle -- FLUX.1 Fill re-draws a band over the floor of the
+#     photo with the Union depth ControlNet (`fill_band.json`) on the Fill base
+#     `image_place` (IMAGE_STUDIO_PLACE_*_UNET, Q4_K_M on OOM). KI-109.
+#   * exterior -- MistoLine (lineart/MLSD, straight architectural lines) +
+#     ControlNet Union Pro 2.0 (depth) conditioned on the Task-3.1 structure maps
+#     on the shared Flux.1-dev **GGUF Q5_K_S** control base (`image_control`,
+#     shared with sketch/style/child-face) with T5 offloaded to system RAM;
+#     Q4_K_M on OOM.
+# Before the render the VLM (`vlm`, swapped out before FLUX loads) names the
+# photo's floor (furnish/restyle) and describes an optional style reference;
+# both go into the prompt as text (describe.py). There is no IP-Adapter pass:
+# KI-111.
 IMAGE_STUDIO_STAGING_KEY: str = "image_control"  # Flux.1-dev GGUF Q5_K_S (shared)
-
-# The three mode recipes (pass 1) + the shared optional IP-Adapter reference
-# recipe (pass 2). Blind-authored per §5; reconciled in Phase 8.
-IMAGE_STUDIO_STAGING_REF_WORKFLOW: str = "staging_ref"
 
 # --- The two geometry-locking ControlNets (conditioned on the Task-3.1 maps) --
 # The lineart CN keeps the hard architectural edges (walls/windows/door frames);
@@ -2743,28 +2744,46 @@ IMAGE_STUDIO_STAGING_DEFAULT_CREATIVITY: float = float(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_DEFAULT_CREATIVITY", 0.35)
 )
 
-# --- Per-mode sampler shape ------------------------------------------------
-# furnish  -- an EMPTY room + its structure maps -> a furnished room generated
-#             from the locked structure (empty latent, denoise fixed 1.0);
-#             creativity loosens `guidance` in [guidance_min, guidance_max].
-# restyle  -- a FURNISHED room -> a style swap that keeps the layout (img2img);
-#             "higher denoise" than a light refine, in [denoise_min, denoise_max]
-#             driven by creativity, so the style changes while ControlNet + the
-#             img2img base hold the layout.
-# exterior -- an exterior photo -> lawn / facade / sky dressing (img2img) at a
-#             MORE conservative denoise band (keep the house, dress its setting).
-# One JSON blob so Phase-8 tuning needs no code edit.
+# --- Per-mode recipe + sampler shape ---------------------------------------
+# Two recipes (`"recipe"`; a mode without one is "control"):
+#
+# "fill_band" (furnish + restyle, since 2026-12-11, KI-109) -- FLUX.1 Fill
+#   re-draws a BAND over the floor (from `band_top` x height to the bottom) of
+#   the photo itself, with the Union depth ControlNet at `depth`
+#   (workflows/fill_band.json: the Fill base `image_place`, guidance
+#   IMAGE_STUDIO_PLACE_GUIDANCE, denoise 1.0). Everything above the band is the
+#   photo (a VAE round trip, ~2.6/255). Real runs on 3 rooms x 2 seeds: furnish
+#   from 45 % down at depth 0.75 put a full set of furniture in every room and
+#   kept windows, doors and the ceiling; restyle from 40 % down at depth 0.5
+#   re-drew the furniture in the new style on the old layout. The old
+#   "control" recipe furnished from an empty latent and the depth map of an
+#   EMPTY room held the floor empty (KI-109: no furniture), and its restyle
+#   kept the old furniture. Slider mapping (not measured away from the
+#   defaults): structure fidelity scales `depth` by control_strength(fidelity)
+#   / control_strength(default); creativity moves the band top by `band_span`
+#   per unit away from the default creativity (more creativity -> a taller
+#   band), clamped to [band_top_min, band_top_max].
+# "control" (exterior) -- the Flux.1-dev control base `image_control` with
+#   MistoLine + Union depth. img2img at a conservative denoise band driven by
+#   creativity (keep the house, dress its setting). The old furnish recipe
+#   (`{"recipe": "control", "workflow": "furnish", "latent": "empty",
+#   "denoise": 1.0, "guidance_min": 2.5, "guidance_max": 4.5}`) and restyle
+#   recipe (`{"recipe": "control", "workflow": "restyle", "latent": "img2img",
+#   "denoise_min": 0.6, "denoise_max": 0.9, "guidance": 3.5}`) stay reachable
+#   through the env JSON blob below (it replaces a mode's whole entry).
 IMAGE_STUDIO_STAGING_MODE_SAMPLER: dict[str, dict] = {
     "furnish": {
-        "workflow": "furnish", "latent": "empty", "denoise": 1.0,
-        "guidance_min": 2.5, "guidance_max": 4.5,
+        "recipe": "fill_band", "workflow": "fill_band", "latent": "fill",
+        "band_top": 0.45, "band_span": 0.2, "band_top_min": 0.25, "band_top_max": 0.6,
+        "depth": 0.75,
     },
     "restyle": {
-        "workflow": "restyle", "latent": "img2img",
-        "denoise_min": 0.6, "denoise_max": 0.9, "guidance": 3.5,
+        "recipe": "fill_band", "workflow": "fill_band", "latent": "fill",
+        "band_top": 0.40, "band_span": 0.2, "band_top_min": 0.25, "band_top_max": 0.6,
+        "depth": 0.5,
     },
     "exterior": {
-        "workflow": "exterior", "latent": "img2img",
+        "recipe": "control", "workflow": "exterior", "latent": "img2img",
         "denoise_min": 0.45, "denoise_max": 0.75, "guidance": 3.5,
     },
 }
@@ -2952,17 +2971,21 @@ IMAGE_STUDIO_STAGING_DEFAULT_EXTERIOR_ASPECTS: tuple[str, ...] = tuple(
 # The furnishing/restyle/exterior prompt is assembled from the selections above
 # via these templates. Placeholders are filled from the resolved fragments;
 # empty fragments (e.g. room "auto", palette "none") are dropped cleanly.
+# {floor} is the floor phrase (IMAGE_STUDIO_STAGING_FLOOR_PHRASE, from the VLM's
+# description of the photo's floor; empty when there is none). When a style
+# reference is given, {palette} carries the VLM's description of the reference
+# instead of the palette preset (IMAGE_STUDIO_STAGING_REFERENCE_PHRASE).
 IMAGE_STUDIO_STAGING_FURNISH_TEMPLATE: str = os.environ.get(
     "OFFLINE_AI_IMAGE_STUDIO_STAGING_FURNISH_TEMPLATE",
     "a photorealistic interior real-estate photograph of {room}, {style}, "
-    "{palette}, professionally staged with tasteful furniture and decor, "
+    "{palette}, {floor}, professionally staged with tasteful furniture and decor, "
     "realistic natural lighting, magazine-quality, sharp focus, high detail",
 )
 IMAGE_STUDIO_STAGING_RESTYLE_TEMPLATE: str = os.environ.get(
     "OFFLINE_AI_IMAGE_STUDIO_STAGING_RESTYLE_TEMPLATE",
     "a photorealistic interior real-estate photograph of {room} restyled in "
     "{style}, {palette}, keeping the existing room layout and furniture "
-    "placement, professionally staged, realistic natural lighting, "
+    "placement, {floor}, professionally staged, realistic natural lighting, "
     "magazine-quality, sharp focus",
 )
 IMAGE_STUDIO_STAGING_EXTERIOR_TEMPLATE: str = os.environ.get(
@@ -2989,14 +3012,68 @@ IMAGE_STUDIO_STAGING_NEGATIVE_PROMPT: str = os.environ.get(
 # at/above which the ControlNet + IP-Adapter passes split -- so the default
 # staging path IS sequential.
 
-# The IP-Adapter reference pass (pass 2) is a light img2img restyle of pass 1's
-# output toward a supplied reference image; low denoise keeps pass 1's geometry.
-IMAGE_STUDIO_STAGING_REF_WEIGHT: float = float(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_REF_WEIGHT", 0.7)
+# --- What the VLM reads from the photos (describe.py, since 2026-12-11) -------
+# Two short Qwen2.5-VL calls before FLUX loads (~30 s to start llama-server,
+# ~4 s a call, 7.4 GB; the Model Manager swaps it out before the render):
+#
+# The FLOOR of the photo (furnish + restyle). Fill re-draws the whole band,
+# floor included, and with no floor in the prompt it changed a polished
+# concrete floor to hardwood on both seeds; a generic "keep the existing floor"
+# did nothing, the specific "on the existing polished grey concrete floor" kept
+# it on both (BRINGUP_LOG 2026-12-11, round 16). So the VLM names the floor and
+# the phrase goes into {floor}. A reply that does not parse gives no phrase.
+IMAGE_STUDIO_STAGING_FLOOR_MODES: tuple[str, ...] = tuple(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_FLOOR_MODES", "furnish restyle").split()
 )
-IMAGE_STUDIO_STAGING_REF_DENOISE: float = float(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_REF_DENOISE", 0.55)
+IMAGE_STUDIO_STAGING_FLOOR_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_STAGING_FLOOR_PROMPT",
+    "Look at the floor of this room. Reply with JSON only, no other text, in exactly "
+    'this form: {"floor": "<the floor\'s finish, colour and material, two to five '
+    'words, e.g. polished grey concrete, light oak boards, beige carpet>"}. '
+    "Describe only the floor surface itself, not any rug or furniture on it.",
 )
+IMAGE_STUDIO_STAGING_FLOOR_PHRASE: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_STAGING_FLOOR_PHRASE", "on the existing {floor} floor"
+)
+# The STYLE REFERENCE (all modes). KI-111: the IP-Adapter pass never carried the
+# reference's look (v1 or v2, any weight, stacked or sequential); a text caption
+# of it did. The VLM answers JSON fields and the code builds the phrase, so no
+# piece of furniture from the reference reaches the prompt (a free-text caption
+# named the reference's sofa and Fill drew a sofa in a bedroom). The phrase
+# replaces the palette fragment.
+IMAGE_STUDIO_STAGING_REFERENCE_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_STAGING_REFERENCE_PROMPT",
+    "Look at the interior design of this room. Reply with JSON only, no other text, "
+    'in exactly this form: {"style": "<the design style or era, two to four words>", '
+    '"colours": ["<four to six colour names>"], '
+    '"materials": ["<three to five materials or finishes, e.g. velvet, brass, walnut, '
+    'marble>"], "light": "<the mood of the light, two to four words>"}. '
+    "Use adjectives and materials only: never name a piece of furniture, a fixture "
+    "or a room.",
+)
+# The exterior variant (not yet run on a real exterior reference).
+IMAGE_STUDIO_STAGING_REFERENCE_PROMPT_EXTERIOR: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_STAGING_REFERENCE_PROMPT_EXTERIOR",
+    "Look at the exterior of this house and its garden. Reply with JSON only, no other "
+    'text, in exactly this form: {"style": "<the architectural style, two to four '
+    'words>", "colours": ["<four to six colour names>"], "materials": ["<three to five '
+    'materials or finishes, e.g. white render, red brick, cedar cladding, slate>"], '
+    '"light": "<the mood of the light, two to four words>"}. Use adjectives and '
+    "materials only: never name a building, a plant or an object.",
+)
+IMAGE_STUDIO_STAGING_REFERENCE_PHRASE: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_STAGING_REFERENCE_PHRASE", "in the style of the reference: {fields}"
+)
+IMAGE_STUDIO_STAGING_DESCRIBE_MAX_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_DESCRIBE_MAX_TOKENS", 160)
+)
+# 0 = greedy: the same photo always gets the same phrase. At 0.2 (the harness's)
+# one empty room came back "light oak boards", then "light brown wooden planks".
+IMAGE_STUDIO_STAGING_DESCRIBE_TEMPERATURE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_DESCRIBE_TEMPERATURE", 0.0)
+)
+# (IMAGE_STUDIO_STAGING_REF_WEIGHT / _REF_DENOISE, the IP-Adapter reference
+# pass's settings, are gone with that pass: KI-111.)
 
 
 # --- 15h. Virtual Staging -- Place My Furniture (Task 3.3, the differentiator) --
@@ -3009,23 +3086,30 @@ IMAGE_STUDIO_STAGING_REF_DENOISE: float = float(
 # honest (depth ControlNet from the Task-3.1 cache) and carrying the object's
 # identity (IP-Adapter conditioned on the background-removed furniture cutout).
 #
-# SEQUENTIAL passes at 1024px (mirrors staging, §4.3): the stacked base + depth
-# ControlNet + IP-Adapter (~13-15GB) never co-resides. Pass 1 places the object
-# with the depth ControlNet (base + 1 CN); ComfyUI's VRAM is freed; pass 2
-# re-inpaints the SAME mask conditioned on the furniture cutout via IP-Adapter
-# (base + IP-Adapter), img2img-seeded from pass 1 so the placement/perspective
-# carry while the object's true appearance is pushed on. Both passes carry the
-# Q5_K_S -> Q4_K_M OOM fallback (a `unet_name` swap). The result is composited
-# back onto the original room through the mask (pure Pillow) so the rest of the
-# image is UNTOUCHED outside the mask (the Task-3.3 "Done when").
+# PASTE AND BLEND (since 2026-12-11, KI-113): the cutout itself is pasted into
+# the mask (scaled to fit, standing on the mask's bottom edge), then ONE Fill +
+# IP-Adapter pass (base + IP-Adapter) re-draws the masked region at a partial
+# denoise, so the piece keeps its own shape and colours while its light and
+# edges blend into the room. The old two passes (Fill + depth ControlNet from
+# scratch, then Fill + IP-Adapter at 0.85) drew a generic dining chair: the
+# first pass decided the object and the second did not replace it. The pass
+# carries the Q5_K_S -> Q4_K_M OOM fallback (a `unet_name` swap). The result is
+# composited back onto the original room through the mask (pure Pillow) so the
+# rest of the image is UNTOUCHED outside the mask (the Task-3.3 "Done when").
 IMAGE_STUDIO_PLACE_KEY: str = "image_place"  # FLUX.1-Fill-dev GGUF Q5_K_S (stacked)
 # BiRefNet background removal of the furniture image (base-independent, shared
 # with Edit's remove-background) -- so ONLY the object conditions the IP-Adapter.
 IMAGE_STUDIO_PLACE_REMOVEBG_KEY: str = "image_removebg"
 
-# The two sequential-pass recipes (blind-authored per §5; reconciled in Phase 8).
-IMAGE_STUDIO_PLACE_PLACEMENT_WORKFLOW: str = "place_furniture"      # Fill + depth ControlNet
+# The blend recipe (Fill + IP-Adapter). The old placement pass's
+# place_furniture.json (Fill + depth ControlNet) is now staging's fill_band.json.
 IMAGE_STUDIO_PLACE_IDENTITY_WORKFLOW: str = "place_furniture_ip"    # Fill + IP-Adapter
+# The XLabs IP-Adapter the blend pass loads, injected into its `Load IP-Adapter`
+# node per job. v2 at 1.0 is what the KI-113 confirmations ran (v1 at 0.9 looked
+# about the same at denoise 0.65). Must be in COMFY_AUX_MODEL_FILES.
+IMAGE_STUDIO_PLACE_IP_ADAPTER: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_PLACE_IP_ADAPTER", "flux-ip-adapter-v2.safetensors"
+)
 # The furniture-cutout recipe reused from Edit's remove-background (BiRefNet).
 IMAGE_STUDIO_PLACE_CUTOUT_WORKFLOW: str = "removebg"
 
@@ -3062,40 +3146,40 @@ IMAGE_STUDIO_PLACE_STEPS: int = int(
 IMAGE_STUDIO_PLACE_GUIDANCE: float = float(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_GUIDANCE", 30.0)
 )
-# Pass 1 (placement) denoise -- full regen of the masked region from the prompt,
-# constrained by the depth ControlNet.
-IMAGE_STUDIO_PLACE_PLACEMENT_DENOISE: float = float(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_PLACEMENT_DENOISE", 1.0)
-)
-# Pass 2 (identity) denoise -- re-inpaint the mask seeded from pass 1 so the
-# placement/perspective carry while the IP-Adapter pushes the object's true
-# appearance on. High enough to transfer identity, low enough to keep the
-# pass-1 placement (a Phase-8 tuning knob).
+# The blend pass's denoise: high enough to re-light the pasted piece and blend
+# its edge into the room, low enough that it keeps its own shape and colours.
+# KI-113 runs: 0.65 kept the piece on 2 rooms, 2 seeds and 2 pieces (contact
+# shadows stay weak); 0.50 kept the cutout's soft blur; 0.80 reshaped it (a
+# rounder back).
 IMAGE_STUDIO_PLACE_IDENTITY_DENOISE: float = float(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_IDENTITY_DENOISE", 0.85)
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_IDENTITY_DENOISE", 0.65)
 )
-# The depth ControlNet strength for the placement pass (keep the floor plane /
-# perspective honest without over-constraining what the object looks like).
-IMAGE_STUDIO_PLACE_DEPTH_STRENGTH: float = float(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_DEPTH_STRENGTH", 0.55)
-)
-# IP-Adapter weight for the identity pass -- high, so the placed object reads as
-# THE uploaded piece (the Task-3.3 "Done when": "recognisably THE uploaded piece").
+# IP-Adapter weight for the blend pass (v2 at 1.0 in the KI-113 runs).
 IMAGE_STUDIO_PLACE_IP_WEIGHT: float = float(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_IP_WEIGHT", 0.9)
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_IP_WEIGHT", 1.0)
 )
-# The Union ControlNet type for the depth pass (mirrors staging's depth type).
-IMAGE_STUDIO_PLACE_UNION_DEPTH_TYPE: str = os.environ.get(
-    "OFFLINE_AI_IMAGE_STUDIO_PLACE_UNION_DEPTH_TYPE", "depth"
+# How the cutout is pasted before the blend: scaled to this fraction of the
+# mask's bounding box at most (aspect kept), centred horizontally, and standing
+# this fraction of the box height above its bottom edge; pixels with alpha at
+# or below the threshold count as background when the cutout is cropped.
+IMAGE_STUDIO_PLACE_PASTE_FILL: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_PASTE_FILL", 0.94)
 )
-
+IMAGE_STUDIO_PLACE_PASTE_LIFT: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_PASTE_LIFT", 0.02)
+)
+IMAGE_STUDIO_PLACE_PASTE_ALPHA_THRESHOLD: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_PASTE_ALPHA_THRESHOLD", 16)
+)
 # --- The placement prompt: "a <object> <placement>, matching the room's lighting"
 # The design doc's example prompt verbatim-close. `{object}` is the user's noun
-# (e.g. "sofa"); `{placement}` is the chosen placement phrase; the lighting/
-# realism tail keeps the composite believable.
+# WITH its article (`place_furniture.with_article`: "a sofa", "an armchair" --
+# KI-113: the template used to hard-code "a", giving "a armchair"); `{placement}`
+# is the chosen placement phrase; the lighting/realism tail keeps the composite
+# believable. An override that still writes "a {object}" gets the bare noun.
 IMAGE_STUDIO_PLACE_PROMPT_TEMPLATE: str = os.environ.get(
     "OFFLINE_AI_IMAGE_STUDIO_PLACE_PROMPT_TEMPLATE",
-    "a {object} {placement}, matching the room's lighting and perspective, "
+    "{object} {placement}, matching the room's lighting and perspective, "
     "realistic contact shadows, photorealistic, seamlessly integrated into the room",
 )
 # The default object noun when the user leaves the object field blank.
@@ -3241,12 +3325,16 @@ IMAGE_STUDIO_MULTIVIEW_MAX_ZOOM: float = float(
 # The named angle presets the "generate angles" button cycles through, in order
 # (the default 3 = the first 3). Each is a MODEST camera move within the range
 # above: (pan, tilt, yaw_deg, zoom) as fractions/degrees. A JSON blob so Phase-8
-# tuning needs no code edit. Order matters -- the first N are used.
+# tuning needs no code edit. Order matters -- the first N are used. step_in is
+# third and step_back fourth since 2026-12-11: stepping back uncovers a strip
+# on all four sides, and on both furnished test rooms the re-render drew crop
+# ticks or a thin frame line ~20 px in from the edges there (KI-115);
+# stepping closer uncovers nothing and came out clean.
 IMAGE_STUDIO_MULTIVIEW_ANGLES: tuple[dict, ...] = (
     {"key": "pan_left",  "label": "Pan left",   "pan": -0.07, "tilt": 0.0,   "yaw": -4.0, "zoom": 0.0},
     {"key": "pan_right", "label": "Pan right",  "pan": 0.07,  "tilt": 0.0,   "yaw": 4.0,  "zoom": 0.0},
-    {"key": "step_back", "label": "Step back",  "pan": 0.0,   "tilt": 0.0,   "yaw": 0.0,  "zoom": -0.05},
     {"key": "step_in",   "label": "Step closer", "pan": 0.0,  "tilt": 0.0,   "yaw": 0.0,  "zoom": 0.05},
+    {"key": "step_back", "label": "Step back",  "pan": 0.0,   "tilt": 0.0,   "yaw": 0.0,  "zoom": -0.05},
     {"key": "high",      "label": "Raise view", "pan": 0.0,   "tilt": -0.04, "yaw": 0.0,  "zoom": 0.0},
     {"key": "low",       "label": "Lower view", "pan": 0.0,   "tilt": 0.04,  "yaw": 0.0,  "zoom": 0.0},
 )
@@ -3256,11 +3344,14 @@ if _multiview_angles_override:
 
     IMAGE_STUDIO_MULTIVIEW_ANGLES = tuple(_json.loads(_multiview_angles_override))
 
-# The re-render sampler shape. Multi-view img2img's FROM the staged still (so the
-# furnishing/palette/style are anchored to the SAME staged room) at a MODEST
-# denoise -- high enough for the warped-depth ControlNet to shift the viewpoint,
-# low enough to keep the room's contents. The SAME seed is locked across every
-# angle so they read as one consistent room (Phase-3 risk mitigation).
+# The re-render sampler shape. Each angle starts FROM the staged still WARPED to
+# that viewpoint (KI-115: starting from the unwarped still kept every angle where
+# it was), so the furnishing/palette/style are the SAME staged room seen from the
+# moved camera. This is the light touch the part still in frame gets: the
+# equivalent of an img2img at this denoise, applied per pixel through
+# DifferentialDiffusion (`multiview.denoise_mask_value`); the edge the move
+# uncovers is re-rendered fully. The SAME seed is locked across every angle so
+# they read as one consistent room (Phase-3 risk mitigation).
 IMAGE_STUDIO_MULTIVIEW_DENOISE: float = float(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_DENOISE", 0.45)
 )
@@ -3297,16 +3388,33 @@ IMAGE_STUDIO_MULTIVIEW_NEGATIVE_PROMPT: str = os.environ.get(
     "text, people, cartoon",
 )
 
-# --- Mock (sandbox) representative-angle tuning ----------------------------
-# The MOCK re-render (component_mode('comfy') == 'mock') produces a genuinely-
-# representative angle by warping the ACTUAL staged still with the SAME viewpoint
-# transform used on the depth map (pure Pillow) -- so the sandbox angles read as
-# THE SAME staged room from a modest shift, not a generic labelled placeholder
-# (the structure.py / place_furniture.py mock philosophy). Real Flux depth-locked
-# re-rendering is Phase 8 (docs/DEFERRED_VERIFICATION.md). The disoccluded margin
-# the warp opens is filled by an edge-clamp so the angle has no black border.
-IMAGE_STUDIO_MULTIVIEW_MOCK_EDGE_CLAMP: bool = _env_flag(
-    "OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_MOCK_EDGE_CLAMP", True
+# --- The viewpoint warp (KI-115 option C, owner-approved 2026-12-10) ---------
+# Each angle warps the WHOLE staged still and its depth map as a camera move:
+# pan/tilt slide the frame, yaw turns the camera about its vertical axis (the
+# keystone a real turn makes, from the horizontal field of view below), zoom
+# scales about the centre (step back shows MORE of the room). The strip of the
+# frame the move uncovers is filled by Telea inpainting in the still (it
+# continues the local colours); in the depth map each edge's slope is carried on
+# and eased off instead (a flat fill left a crease the depth ControlNet drew as a
+# frame line). The denoise mask re-renders that strip -- grown and feathered by
+# the pixel sizes below, given for a 1024 px long edge and scaled with the
+# image -- at EDGE_DENOISE (img2img-equivalent; 1.0 = from pure noise). The MOCK
+# path returns the warped, filled still: exactly the image the real path starts
+# from, so the sandbox angles move the way the real ones do.
+IMAGE_STUDIO_MULTIVIEW_HFOV_DEG: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_HFOV_DEG", 75.0)
+)
+IMAGE_STUDIO_MULTIVIEW_FILL_RADIUS_PX: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_FILL_RADIUS_PX", 6)
+)
+IMAGE_STUDIO_MULTIVIEW_EDGE_GROW_PX: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_EDGE_GROW_PX", 32)
+)
+IMAGE_STUDIO_MULTIVIEW_EDGE_FEATHER_PX: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_EDGE_FEATHER_PX", 24)
+)
+IMAGE_STUDIO_MULTIVIEW_EDGE_DENOISE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_EDGE_DENOISE", 1.0)
 )
 
 # -- Sweep (optional Wan2.2 camera-sweep clip) -------------------------------
@@ -5959,13 +6067,20 @@ def _print_summary() -> None:
           f"'{IMAGE_STUDIO_STRUCTURE_DEFAULT_LINE}') + depth "
           f"'{IMAGE_STUDIO_STRUCTURE_DEPTH_PREPROCESSOR}', downscale long edge <= "
           f"{IMAGE_STUDIO_STRUCTURE_WORKING_EDGE}px, cached per upload")
+    print(f"[backend.config] Staging generate    = furnish/restyle "
+          f"{[IMAGE_STUDIO_STAGING_MODE_SAMPLER[m].get('recipe', 'control') for m in ('furnish', 'restyle')]}"
+          f" on '{IMAGE_STUDIO_PLACE_KEY}' (Fill band + depth, est ~"
+          f"{IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB + IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB:.1f}GB), exterior "
+          f"'{IMAGE_STUDIO_STAGING_MODE_SAMPLER['exterior'].get('recipe', 'control')}' on "
+          f"'{IMAGE_STUDIO_STAGING_KEY}' (MistoLine + Union depth, est ~"
+          f"{IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB + IMAGE_STUDIO_STAGING_CONTROLNET_COUNT * IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB:.1f}GB); "
+          f"VLM floor phrase for {list(IMAGE_STUDIO_STAGING_FLOOR_MODES)}, style reference as a VLM description")
     print(f"[backend.config] Place My Furniture  = '{IMAGE_STUDIO_PLACE_KEY}' "
           f"(FLUX.1-Fill-dev GGUF Q5_K_S, Q4_K_M fallback); cutout via "
-          f"'{IMAGE_STUDIO_PLACE_REMOVEBG_KEY}' (BiRefNet), depth ControlNet + "
-          f"IP-Adapter as SEQUENTIAL passes; est stacked ~"
-          f"{IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB + IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB + IMAGE_STUDIO_CN_IPADAPTER_VRAM_GB:.1f}GB "
-          f"vs sequential peak ~"
-          f"{IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB + IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB:.1f}GB "
+          f"'{IMAGE_STUDIO_PLACE_REMOVEBG_KEY}' (BiRefNet), pasted then blended by ONE "
+          f"Fill + IP-Adapter pass ({IMAGE_STUDIO_PLACE_IP_ADAPTER} at "
+          f"{IMAGE_STUDIO_PLACE_IP_WEIGHT}, denoise {IMAGE_STUDIO_PLACE_IDENTITY_DENOISE}); est peak ~"
+          f"{IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB + IMAGE_STUDIO_CN_IPADAPTER_VRAM_GB:.1f}GB "
           f"(< {IMAGE_STUDIO_CN_VRAM_LIMIT_GB:.0f}GB)")
     print(f"[backend.config] Multi-view angles  = '{IMAGE_STUDIO_MULTIVIEW_KEY}' "
           f"(Flux GGUF Q5_K_S + depth ControlNet, seed/style/LoRA locked); "

@@ -67,6 +67,7 @@ from backend.products.image_studio.service import (
     _to_response,
 )
 from backend.products.image_studio.virtual_staging import (
+    describe,
     finishing,
     lookaround,
     multiview,
@@ -331,15 +332,16 @@ def structure_map(upload_key: str, which: str) -> FileResponse:
 # ===========================================================================
 # Furnish / Restyle / Exterior staging (Task 3.2 ⭐) -- the core generation
 # ===========================================================================
-# `01_PROJECT_DESIGN.md` §4.2b row "Virtual Staging" (Flux GGUF Q5_K_S +
-# MistoLine lineart + Union depth + IP-Adapter, sequential), §4.3's VRAM note.
-# The three pollable staging endpoints share one worker: ensure the Task-3.1
-# structure maps (reuse the per-upload cache, or extract on a miss), swap the
-# Model Manager to the Q5_K_S control base (`image_control`), and run the
-# geometry ControlNet pass (+ optional IP-Adapter reference pass) SEQUENTIALLY
-# via `staging.run_staging` (the heavy lifting + the Q4_K_M OOM fallback live
-# there). The base stays RESIDENT between submissions (service policy), so
-# "refine again" re-runs with NO reload and the cached maps skip re-preprocessing.
+# `01_PROJECT_DESIGN.md` §4.2b row "Virtual Staging", §4.3's VRAM note. The
+# three pollable staging endpoints share one worker: ensure the Task-3.1
+# structure maps (reuse the per-upload cache, or extract on a miss), let the VLM
+# name the photo's floor and describe an optional style reference (`describe.py`;
+# the VLM is resident only for that), swap the Model Manager to the mode's base
+# (the Fill base `image_place` for furnish/restyle, the control base
+# `image_control` for exterior), and run ONE pass via `staging.run_staging` (the
+# heavy lifting + the Q4_K_M OOM fallback live there). The base stays RESIDENT
+# between submissions (service policy), so a re-roll runs with NO reload when
+# nothing new has to be read, and the cached maps skip re-preprocessing.
 #
 #   POST /api/image_studio/staging/furnish     empty room  -> furnished + styled
 #   POST /api/image_studio/staging/restyle     furnished   -> style swap, layout kept
@@ -347,8 +349,8 @@ def structure_map(upload_key: str, which: str) -> FileResponse:
 #   GET  /api/image_studio/staging/presets     the style/room/palette/aspect pickers
 
 # Idle-policy feature name for staging GENERATION. Service-style like sketch/
-# style/child-face: each submit lazy-loads the Q5_K_S control base
-# (`image_control`, SHARED) and keeps it warm for iterative "refine again" until
+# style/child-face: each submit lazy-loads the mode's Q5_K_S base and keeps it
+# warm for iterative "refine again" until
 # the user leaves Image Studio / the ~5-min idle window expires. Distinct from
 # STAGING_STRUCTURE_FEATURE (the base-independent preprocessors) even though both
 # live under the staging pane -- they load different models.
@@ -356,8 +358,8 @@ STAGING_GEN_FEATURE = "staging_generate"
 
 
 def _touch_staging_gen_idle() -> None:
-    """Re-touch the staging-generation idle window so a slow sequential render (or
-    the Q4_K_M fallback) can't have the ~5-min window expire mid-job."""
+    """Re-touch the staging-generation idle window so a slow render (or the
+    Q4_K_M fallback) can't have the ~5-min window expire mid-job."""
     idle_policy.get_policy().touch(PRODUCT_ID, feature=STAGING_GEN_FEATURE)
 
 
@@ -375,8 +377,9 @@ class StagingRequest(BaseModel):
     toggles the lawn/facade/sky dressing (exterior only). The control-strength
     sliders `structure_fidelity` (default high -- geometry lock) and `creativity`
     trade geometry fidelity for restyle freedom. `reference` (optional) is a style
-    reference image fed through IP-Adapter as a SEQUENTIAL pass 2. `line_preprocessor`
-    picks the structure-map line detector (reused from the Task-3.1 cache)."""
+    reference image: the VLM describes its look and the description takes the
+    palette's place in the prompt (KI-111). `line_preprocessor` picks the
+    structure-map line detector (reused from the Task-3.1 cache)."""
 
     image: str
     style: Optional[str] = None
@@ -400,9 +403,10 @@ def _run_staging_job(
     reference_bytes: Optional[bytes],
     line_preprocessor: str,
 ) -> None:
-    """Background worker: ensure the structure maps (reuse cache / extract), swap
-    to the Q5_K_S control base, and run the sequential staging passes. Peak VRAM
-    (estimate) is logged for the Task-3.2 "<16GB / sequential-pass" evidence."""
+    """Background worker: ensure the structure maps (reuse cache / extract), ask
+    the VLM for the floor / the reference's look (describe.py; the VLM is made
+    resident only for that), swap to the mode's base (the Fill base for
+    fill_band, the control base for control) and run the one staging pass."""
     manager = model_manager.get_manager()
     store = session.get_store()
 
@@ -434,34 +438,50 @@ def _run_staging_job(
         job.fail(str(exc))
         return
 
-    # Swap the Model Manager to EXACTLY the Q5_K_S control base -- on a cache miss
-    # this unloads the small `image_structure` preprocessors the extract just used;
-    # on a hit `image_control` was already made resident by the endpoint (no-op).
-    try:
-        _acquire_edit_models(manager, [config.IMAGE_STUDIO_STAGING_KEY])
-    except comfy_driver.ComfyError as exc:
-        log.warning("staging %s job %s: control base load failed: %s", mode, job.id, exc)
-        job.fail(str(exc))
-        return
-
-    # -- 2. persist the optional IP-Adapter reference image ---------------------
+    # -- 2. the VLM's floor / reference phrases (KI-109 floor, KI-111 reference) --
     reference_path = None
     if reference_bytes is not None:
         reference_path = store.save_upload(PRODUCT_ID, "staging_reference.png", reference_bytes)
+    if describe.wants_vlm(mode, has_reference=reference_path is not None):
+        source_bytes = maps.source_path.read_bytes()
+        try:
+            if describe.needs_vlm(mode, image=source_bytes if describe.wants_floor(mode) else None,
+                                  reference=reference_bytes):
+                on_phase("Reading the room (VLM)…")
+                _acquire_edit_models(manager, [config.KB_VLM_KEY])
+            said = describe.describe(mode, image_path=maps.source_path,
+                                     reference_path=reference_path)
+        except Exception as exc:  # noqa: BLE001 -- the render goes ahead on the presets alone
+            log.warning("staging %s job %s: the VLM step failed (%s) -- rendering without "
+                        "the floor / reference phrases", mode, job.id, exc)
+            said = describe.Descriptions(warnings=[f"VLM step failed: {exc}"])
+        options = staging.with_descriptions(options, floor=said.floor_phrase,
+                                            reference=said.reference_phrase)
+        job.update_meta(describe=said.to_public())
+
+    # Swap the Model Manager to EXACTLY the mode's base -- this unloads the VLM or
+    # the small `image_structure` preprocessors used above; when neither ran,
+    # the endpoint already made the base resident (no-op).
+    base_key = staging.mode_model_key(mode)
+    try:
+        _acquire_edit_models(manager, [base_key])
+    except comfy_driver.ComfyError as exc:
+        log.warning("staging %s job %s: base load failed: %s", mode, job.id, exc)
+        job.fail(str(exc))
+        return
 
     est = manager.estimated_vram_gb()
+    est_pass = staging.pass_vram_gb(mode, "Q5_K_S")
     job.update_meta(
         staging=options.to_public(), structure=maps.to_public(),
-        est_vram_gb=est, est_peak_vram_gb=staging.geometry_pass_vram_gb("Q5_K_S"),
-        est_stacked_vram_gb=staging.stacked_vram_gb("Q5_K_S"),
+        est_vram_gb=est, est_peak_vram_gb=est_pass, est_stacked_vram_gb=est_pass,
     )
-    on_phase("Staging (MistoLine + Union depth)…")
 
-    # -- 3. run the sequential staging passes (the Q4_K_M fallback lives here) ---
+    # -- 3. run the staging pass (the Q4_K_M fallback lives here) ----------------
     try:
         result = staging.run_staging(
             options=options, maps=maps, save_dir=_staging_results_dir(job.id),
-            reference_path=reference_path, on_progress=on_progress, on_phase=on_phase,
+            on_progress=on_progress, on_phase=on_phase,
         )
     except comfy_driver.ComfyError as exc:
         log.warning("staging %s job %s failed: %s", mode, job.id, exc)
@@ -479,8 +499,7 @@ def _run_staging_job(
         from_cache=maps.from_cache,
     )
     tag = " (Q4_K_M fallback)" if result.base_used == "Q4_K_M" else ""
-    passes = " · sequential ControlNet+IP-Adapter" if result.sequential_passes else ""
-    job.complete(results, phase=f"Staged — {mode}{tag}{passes}")
+    job.complete(results, phase=f"Staged — {mode}{tag}")
     log.info(
         "staging %s job %s: %d image(s) via %s, est peak VRAM %.2fGB (< %.0fGB), "
         "%d pass(es), maps from_cache=%s",
@@ -491,9 +510,10 @@ def _run_staging_job(
 
 def _launch_staging(mode: str, payload: StagingRequest) -> JobResponse:
     """Validate the request, decide the FIRST model to make resident (the base-
-    independent preprocessors on a structure-cache miss, else the control base --
-    503 on a load failure before the job starts), then start the pollable job.
-    Shared by the furnish/restyle/exterior endpoints (mode from the path)."""
+    independent preprocessors on a structure-cache miss, else the VLM when it has
+    something to read that is not cached, else the mode's base -- 503 on a load
+    failure before the job starts), then start the pollable job. Shared by the
+    furnish/restyle/exterior endpoints (mode from the path)."""
     data, _mime, _size = _decode_uploaded_image(payload.image, field="image")
 
     reference_bytes: Optional[bytes] = None
@@ -515,15 +535,23 @@ def _launch_staging(mode: str, payload: StagingRequest) -> JobResponse:
     except (structure.StructureError, staging.StagingError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    # First-load decision: reuse the Task-3.1 cache if it already holds this
-    # photo's maps (-> load the control base straight away), else load the small
-    # base-independent preprocessors first (the worker extracts, then swaps to the
-    # control base). Either way exactly ONE set is resident at a time (< 16GB).
+    # First-load decision: on a Task-3.1 cache miss load the small base-
+    # independent preprocessors first (the worker extracts, then moves on); on a
+    # hit, the VLM if it has to read the photo's floor or the reference and the
+    # answer is not cached, else the mode's base straight away. Either way
+    # exactly ONE set is resident at a time (< 16GB).
     cached = structure.peek_cache(data, line_preprocessor=line_key)
-    first_key = (
-        config.IMAGE_STUDIO_STAGING_KEY if cached is not None
-        else config.IMAGE_STUDIO_STRUCTURE_KEY
-    )
+    base_key = staging.mode_model_key(mode)
+    if cached is None:
+        first_key = config.IMAGE_STUDIO_STRUCTURE_KEY
+    elif describe.needs_vlm(
+        mode,
+        image=cached.source_path.read_bytes() if describe.wants_floor(mode) else None,
+        reference=reference_bytes,
+    ):
+        first_key = config.KB_VLM_KEY
+    else:
+        first_key = base_key
     policy = idle_policy.get_policy()
     policy.register_feature(PRODUCT_ID, STAGING_GEN_FEATURE, idle_policy.STYLE_SERVICE)
     policy.touch(PRODUCT_ID, feature=STAGING_GEN_FEATURE)
@@ -532,13 +560,20 @@ def _launch_staging(mode: str, payload: StagingRequest) -> JobResponse:
         _acquire_edit_models(manager, [first_key])
     except comfy_driver.ComfyError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 -- a VLM that won't start is not fatal
+        if first_key != config.KB_VLM_KEY:
+            raise
+        log.warning("staging %s: the VLM did not load (%s) -- the job tries again and "
+                    "renders without the floor / reference phrases if it still fails",
+                    mode, exc)
 
     job = jobs.new_job(f"staging_{mode}", product_id=PRODUCT_ID, meta={
         "sub_mode": mode, "staging": options.to_public(), "base": "Q5_K_S",
-        "model_keys": [config.IMAGE_STUDIO_STAGING_KEY], "from_cache": cached is not None,
+        "model_keys": [base_key], "from_cache": cached is not None,
     })
-    job.mark_running(phase="Loading Flux (GGUF Q5_K_S)…" if cached is not None
-                     else "Preparing structure…")
+    job.mark_running(phase={config.IMAGE_STUDIO_STRUCTURE_KEY: "Preparing structure…",
+                            config.KB_VLM_KEY: "Reading the room (VLM)…"}.get(
+                                first_key, "Loading Flux (GGUF Q5_K_S)…"))
     session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
     jobs.run_in_thread(job, lambda: _run_staging_job(
         job, mode=mode, options=options, image_bytes=data,
@@ -552,18 +587,18 @@ def _launch_staging(mode: str, payload: StagingRequest) -> JobResponse:
 
 @router.post("/furnish", response_model=JobResponse)
 def furnish(payload: StagingRequest) -> JobResponse:
-    """Furnish an EMPTY room (Task 3.2). The room's Task-3.1 structure maps lock
-    geometry (MistoLine lineart + Union depth) while Flux Q5_K_S generates a
-    furnished, styled room from the furnishing prompt (room type + style preset +
-    palette). Q4_K_M on OOM; the control base stays resident for 'refine again'."""
+    """Furnish an EMPTY room (Task 3.2): FLUX.1 Fill re-draws a band over the
+    floor of the photo with the Union depth ControlNet on the room's depth map,
+    from the furnishing prompt (room type + style preset + palette + the VLM's
+    floor phrase). Q4_K_M on OOM; the Fill base stays resident for a re-roll."""
     return _launch_staging("furnish", payload)
 
 
 @router.post("/restyle", response_model=JobResponse)
 def restyle(payload: StagingRequest) -> JobResponse:
-    """Restyle a FURNISHED room (Task 3.2): the SAME control stack at a higher
-    denoise img2img swaps the style while ControlNet + the img2img base keep the
-    existing layout. Q4_K_M on OOM."""
+    """Restyle a FURNISHED room (Task 3.2): Fill re-draws the furniture band
+    (a taller one than furnish, at a lower depth strength) in the new style
+    while the depth ControlNet keeps the layout. Q4_K_M on OOM."""
     return _launch_staging("restyle", payload)
 
 
@@ -616,19 +651,18 @@ def staging_presets() -> Dict[str, Any]:
 # Place My Furniture (Task 3.3 ⭐) -- masked placement of a specific piece
 # ===========================================================================
 # `01_PROJECT_DESIGN.md` §4.2b row "Place My Furniture (masked)": FLUX.1-Fill-dev
-# **GGUF Q5_K_S** + IP-Adapter + depth ControlNet + Fill inpaint -- the stacked
-# case the format rule exists for. The user brushes a placement mask on the
-# (staged or original) room image and uploads a specific furniture product image;
-# the piece is composited into the masked region realistically. The heavy lifting
-# lives in `place_furniture.py` (the cutout contract, the sequential passes, the
-# mask composite); this is the thin HTTP layer:
+# **GGUF Q5_K_S** + IP-Adapter + Fill inpaint. The user brushes a placement mask
+# on the (staged or original) room image and uploads a specific furniture product
+# image; the piece is put into the masked region. The heavy lifting lives in
+# `place_furniture.py` (the cutout contract, the paste, the blend pass, the mask
+# composite); this is the thin HTTP layer:
 #
-#   1. reuse the Task-3.1 structure maps (depth keeps perspective honest) -- the
+#   1. reuse the Task-3.1 structure maps (the working-size photo) -- the
 #      per-upload cache, extracted on a miss (base-independent preprocessors);
 #   2. background-remove the furniture image (BiRefNet, base-independent
-#      `image_removebg`) so ONLY the object conditions the IP-Adapter;
-#   3. swap to the Fill Q5_K_S control base (`image_place`) and run the placement
-#      (depth ControlNet) + identity (IP-Adapter) passes SEQUENTIALLY, Q4_K_M on
+#      `image_removebg`) so ONLY the object is pasted;
+#   3. swap to the Fill Q5_K_S base (`image_place`), paste the cutout into the
+#      mask and blend it with ONE Fill + IP-Adapter pass (KI-113), Q4_K_M on
 #      OOM, then composite back onto the original through the mask.
 #
 #   POST /api/image_studio/staging/place_furniture   room + mask + furniture -> a JOB
@@ -644,8 +678,8 @@ STAGING_PLACE_FEATURE = "staging_place_furniture"
 
 
 def _touch_staging_place_idle() -> None:
-    """Re-touch the place-furniture idle window so a slow sequential render (or
-    the Q4_K_M fallback / the cutout) can't have the ~5-min window expire mid-job."""
+    """Re-touch the place-furniture idle window so a slow render (or the Q4_K_M
+    fallback / the cutout) can't have the ~5-min window expire mid-job."""
     idle_policy.get_policy().touch(PRODUCT_ID, feature=STAGING_PLACE_FEATURE)
 
 
@@ -684,11 +718,10 @@ def _run_place_furniture_job(
     furniture_bytes: bytes,
     line_preprocessor: str,
 ) -> None:
-    """Background worker: ensure the structure maps (depth), background-remove the
-    furniture (BiRefNet), swap to the Fill Q5_K_S control base, run the sequential
-    placement + identity passes, and composite back onto the original through the
-    mask. Peak VRAM (estimate) is logged for the Task-3.3 "<16GB / sequential"
-    evidence."""
+    """Background worker: ensure the structure maps (the working size), background-
+    remove the furniture (BiRefNet), swap to the Fill Q5_K_S base, paste the cutout
+    into the mask and blend it with one Fill + IP-Adapter pass, and composite back
+    onto the original through the mask. Peak VRAM (estimate) is logged."""
     manager = model_manager.get_manager()
     store = session.get_store()
     save_dir = _place_results_dir(job.id)
@@ -705,7 +738,7 @@ def _run_place_furniture_job(
         job.update(phase=text)
         _touch_staging_place_idle()
 
-    # -- 1. ensure the geometry-locking structure maps (depth; Task 3.1 cache) --
+    # -- 1. ensure the structure maps (the working-size photo; Task 3.1 cache) --
     try:
         maps = structure.extract_structure(
             image_bytes, line_preprocessor=line_preprocessor, store=store,
@@ -757,7 +790,7 @@ def _run_place_furniture_job(
         job.fail(str(exc))
         return
 
-    # -- 4. swap to the Fill Q5_K_S control base + run the sequential passes ------
+    # -- 4. swap to the Fill Q5_K_S base + paste and blend ------------------------
     try:
         _acquire_edit_models(manager, [config.IMAGE_STUDIO_PLACE_KEY])
     except comfy_driver.ComfyError as exc:
@@ -769,10 +802,10 @@ def _run_place_furniture_job(
     job.update_meta(
         place=options.to_public(), mask=mask_stats.to_public(),
         structure=maps.to_public(), est_vram_gb=est,
-        est_peak_vram_gb=place_furniture.placement_pass_vram_gb("Q5_K_S"),
-        est_stacked_vram_gb=place_furniture.stacked_vram_gb("Q5_K_S"),
+        est_peak_vram_gb=place_furniture.blend_pass_vram_gb("Q5_K_S"),
+        est_stacked_vram_gb=place_furniture.blend_pass_vram_gb("Q5_K_S"),
     )
-    on_phase("Placing (Fill Q5_K_S + depth ControlNet)…")
+    on_phase("Placing (paste + Fill Q5_K_S blend)…")
 
     try:
         result = place_furniture.run_place_furniture(
@@ -789,9 +822,10 @@ def _run_place_furniture_job(
     job.update_meta(
         base=result.base_used, passes=result.passes,
         est_peak_vram_gb=result.est_peak_vram_gb,
-        est_stacked_vram_gb=result.est_stacked_vram_gb,
-        freed_between_passes=result.freed_between_passes,
-        sequential_passes=len(result.passes) > 1,
+        # One pass: nothing stacked or split (fields kept for the UI / scripts).
+        est_stacked_vram_gb=result.est_peak_vram_gb,
+        freed_between_passes=False,
+        sequential_passes=False,
         composited=result.composited,
         downgraded=(result.base_used == "Q4_K_M"),
         est_vram_gb=manager.estimated_vram_gb(),
