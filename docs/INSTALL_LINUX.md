@@ -6,7 +6,19 @@ The design rules don't change: 16 GB VRAM ceiling, one product at a time, nothin
 across restarts.
 
 Tested on Ubuntu 20.04 (x86_64) with an NVIDIA RTX 2000 Ada 16 GB, driver 595 / CUDA 13.2 and
-Python 3.12.
+Python 3.12 (the RunPod bring-up machine, `docs/PROJECT_STATUS.md` §4). Setting up a second machine:
+follow this guide top to bottom, after the checklist in `docs/PROJECT_STATUS.md` §4a.
+
+## 0. Before you start
+
+| Need | Why / how to check |
+|---|---|
+| NVIDIA driver that supports **CUDA 13.2** (the 580 series or newer) | `nvidia-smi` must show `CUDA Version: 13.2` or higher. Both venvs get torch from PyPI, whose Linux build is CUDA 13.2 (`torch 2.15.0+cu132` on the bring-up machine). On an older driver, either upgrade it or install torch into each venv from the newest PyTorch index the driver supports (e.g. `uv pip install --python env/bin/python torch --index-url https://download.pytorch.org/whl/cu128`; the same for `engines/comfyui/venv/bin/python` with `torchvision`), then check `torch.cuda.is_available()`. |
+| `git`, `curl`, `ffmpeg`, `build-essential` | `sudo apt-get install git curl ffmpeg build-essential`. ffmpeg and ffprobe must be on `PATH`: Video Studio's upscale and face swap extract and reassemble frames with them, MP3 export (music, Storyforge narration) and decoding a recorded vocal need them, and video frame reading falls back to them when OpenCV can't. |
+| [uv](https://docs.astral.sh/uv/) | `curl -LsSf https://astral.sh/uv/install.sh \| sh`. It fetches Python 3.12 if the distro's is older (Ubuntu 20.04 has 3.8), and it works where `pip install` is blocked (Ubuntu 23.04+ marks the system Python "externally managed"). |
+| ~180 GB free disk (~160 GB without the optional packs) | models ~150 GB (139 GiB on the bring-up machine: §3b 10.7, §4b 73 for Image Studio, Wan video 12.9, try-on and styles 3.2, §5 19 + optional packs 20, plus the repos' extra files), `env/` ~10 GB, ComfyUI's venv ~15 GB, the ComfyUI and llama.cpp checkouts a few GB. Short of room on the project disk: `model_store.local` (§3b). |
+| RAM | the design assumes 64 GB. The bring-up machine was capped at 29.5 GB and peaked at 19–21 GB on FLUX jobs. |
+| A Hugging Face account that accepted the FLUX licences | §4b. Log in on the new machine before the first ComfyUI download. |
 
 | Windows | Linux |
 |---|---|
@@ -19,15 +31,13 @@ Python 3.12.
 
 ## 1. Python environment (Stage 0: the whole UI in mock mode)
 
-You need Python 3.11 or 3.12. If the distro ships an older Python (Ubuntu 20.04 has 3.8), let
-[uv](https://docs.astral.sh/uv/) fetch one:
+You need Python 3.11 or 3.12. uv (§0) fetches 3.12 if the distro ships an older one:
 
 ```bash
-cd OfflineAI
-pip install uv
+git clone https://github.com/LoopWanderer/OfflineAI && cd OfflineAI
 uv venv -p 3.12 env
 source env/bin/activate
-uv pip install -r requirements.txt huggingface_hub
+uv pip install -r requirements.txt huggingface_hub pytest   # pytest: only for the test suite
 ./start_offline_ai.sh            # then open http://127.0.0.1:8000
 ```
 
@@ -59,18 +69,21 @@ startup instead of quietly staying in mock mode. These variables work the same w
 Upstream llama.cpp doesn't publish Linux CUDA binaries, so build `llama-server` from source:
 
 ```bash
-# build tools + CUDA compiler/cuBLAS (Ubuntu; NVIDIA apt repo for your release)
-sudo apt-get install build-essential git
-wget https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2004/x86_64/cuda-keyring_1.1-1_all.deb
+# build tools + CUDA compiler/cuBLAS (Ubuntu; NVIDIA's apt repo for your release:
+# ubuntu2004, ubuntu2204 or ubuntu2404)
+sudo apt-get install build-essential git cmake
+UBU=ubuntu$(. /etc/os-release; echo "${VERSION_ID//./}")
+wget https://developer.download.nvidia.com/compute/cuda/repos/$UBU/x86_64/cuda-keyring_1.1-1_all.deb
 sudo dpkg -i cuda-keyring_1.1-1_all.deb && sudo apt-get update
 sudo apt-get install cuda-nvcc-12-8 cuda-cudart-dev-12-8 libcublas-dev-12-8
-pip install cmake                      # Ubuntu 20.04's cmake 3.16 is too old
+# Ubuntu 20.04 only: its cmake 3.16 is too old -> uv tool install cmake
 
-CUDA_HOME=/usr/local/cuda-12.8 scripts/build_llama_cpp_linux.sh
+# the commit verified on the bring-up machine (llama.cpp build 13063)
+CUDA_HOME=/usr/local/cuda-12.8 scripts/build_llama_cpp_linux.sh 8387d233a5c1024f236c53ce6d9dea8087deb535
 ```
 
-This installs `engines/llama_cpp/llama-server`. Pin a release with
-`scripts/build_llama_cpp_linux.sh b6000` (any tag). A binary somewhere else can be used via
+This installs `engines/llama_cpp/llama-server`. Without the argument it builds upstream master
+(untested); any tag or commit works. A binary somewhere else can be used via
 `OFFLINE_AI_LLAMA_SERVER_EXE=/path/to/llama-server`.
 
 The CUDA toolkit version only has to be supported by the installed driver, which is backward
@@ -123,8 +136,10 @@ decoding.
 ### 4a. ComfyUI and custom nodes
 
 There's no "portable" ComfyUI for Linux. The setup script clones ComfyUI, builds its own venv
-and installs the ten custom-node packs the recipes need. It also applies the local fixes in
-`scripts/patches/` (currently one, for the XLabs IP-Adapter pack, KI-088):
+and installs the ten custom-node packs the recipes need, each **at the commit verified on the
+bring-up machine** (ComfyUI 0.47.0; the list is in the script and in `docs/COMFYUI_CUSTOM_NODES.md`).
+It also applies the local fixes in `scripts/patches/` (currently one, for the XLabs IP-Adapter pack,
+KI-088):
 
 ```bash
 scripts/setup_comfyui_linux.sh          # needs git + python3.12 or uv; re-runnable
@@ -136,23 +151,35 @@ scripts/setup_comfyui_linux.sh          # needs git + python3.12 or uv; re-runna
 | ComfyUI's venv | `engines/comfyui/venv/` (the default `COMFY_PYTHON_EXE` on Linux) |
 | Node packs | `engines/comfyui/ComfyUI/custom_nodes/` |
 
-Options: `UPDATE=1` pulls existing clones, `COMFY_REF=<tag>` pins ComfyUI, and `NODES="..."`
-installs only some packs. The packs and the commits tested are in `docs/COMFYUI_CUSTOM_NODES.md`.
-The app starts ComfyUI itself; don't leave a manual ComfyUI running on port 8188.
+Options: `LATEST=1` takes upstream master instead of the tested commits (untested: the patch or
+the recipes may break; add `UPDATE=1` to move existing clones), `COMFY_REF=<tag>` picks another
+ComfyUI, and `NODES="..."` installs only some packs. The packs and the commits tested are in
+`docs/COMFYUI_CUSTOM_NODES.md`.
 
-### 4b. Models (~45 GB)
+The app starts ComfyUI itself on port 8188. If a ComfyUI already answers there (started by hand,
+as the bring-up does for `--highvram` runs), the app uses that one, says so in its log, and leaves
+it running when the app exits (KI-114).
+
+### 4b. Models (~73 GB; ~89 GB with video, try-on and styles)
+
+Log in to Hugging Face first (below): `core` and `fill` include gated files.
 
 ```bash
 env/bin/python scripts/download_comfy_models.py --list          # what's needed, what's on disk
-env/bin/python scripts/download_comfy_models.py --group core --group tools
-env/bin/python scripts/download_comfy_models.py --group control --group reference --group faces
-env/bin/python scripts/download_comfy_models.py --group fill --group preproc
+env/bin/python scripts/download_comfy_models.py --group core --group tools        # 32.2 GB
+env/bin/python scripts/download_comfy_models.py --group control --group reference --group faces  # 11.5 GB
+env/bin/python scripts/download_comfy_models.py --group fill --group preproc      # 29.1 GB
+env/bin/python scripts/download_comfy_models.py --group styles --group tryon      # 3.2 GB
+env/bin/python scripts/download_comfy_models.py --group video                     # 12.9 GB (Stage 4)
 ```
 
-`preproc` is the controlnet_aux preprocessor checkpoints (depth, HED, M-LSD, LineArt, OpenPose).
-Without them every ControlNet recipe fails offline (KI-087). Also: `--group video` (Wan2.2),
-`--group tryon` (CatVTON LoRA + the auto-mask's DensePose/SCHP files), `--group styles` (Storyforge
-style LoRAs + the interior style LoRA).
+`core` and `fill` each hold three FLUX bases: fp8, Q5_K_S and the Q4_K_M out-of-memory fallback
+(KI-106). `reference` has both XLabs IP-Adapters (v2 is the one in use, KI-089). `preproc` is the
+controlnet_aux preprocessor checkpoints (depth, HED, M-LSD, LineArt, OpenPose). Without them every
+ControlNet recipe fails offline (KI-087). `tryon` is the CatVTON LoRA + the auto-mask's
+DensePose/SCHP files; `styles` is the Storyforge style LoRAs + the interior style LoRA, which lands in
+the app's LoRA store (`backend/products/image_studio/loras/`), where Virtual Staging's `_lora`
+recipes and multi-view look for it.
 
 The FLUX VAE (`ae.safetensors`, group `core`) and FLUX.1-Fill (group `fill`) come from gated
 repos:
@@ -206,10 +233,11 @@ OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real env/bin/python scripts/test
 - **RAM:** FLUX keeps T5 in system RAM. On a machine with less than the design's 64 GB, watch RAM
   as well as VRAM.
 
-Verified so far (2026-12-08, details in `docs/BRINGUP_LOG.md`): t2i, i2i, reference + depth,
-inpaint, outpaint, replace background, remove background, upscale and face restore all render on
-real FLUX. Real peak VRAM is 12–13 GB for plain jobs and up to 15.7 GB when IP-Adapter and ControlNet
-stack on fp8. Peak RAM reached 19 GB.
+What has run for real so far, feature by feature, is in `docs/PROJECT_STATUS.md` §2–§3 (details in
+`docs/BRINGUP_LOG.md`): Generate, Edit, sketch, style and Virtual Staging (furnish, restyle, exterior,
+place, multi-view), each with its out-of-memory fallback. Real peak VRAM is 10–13 GB for most jobs and
+up to 15.9 GB when ControlNets and the IP-Adapter stack on fp8. Peak RAM reached 19 GB (21 GB for a few
+seconds during ComfyUI's `/free`).
 
 ## 5. Later stages (Audio / Video / Atelier)
 

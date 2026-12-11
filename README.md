@@ -20,7 +20,9 @@ A Model Manager loads one product's models at a time so the 16 GB VRAM budget ho
 
 Phases 0–7 are built and tested in **mock mode**: placeholder engines and no GPU needed. Phase 8,
 bringing up the real engines, is in progress on Linux. Text Hub and the Knowledge Base run for
-real; Image Studio is being brought up.
+real; Image Studio is being brought up (Generate, Edit, sketch, style and Virtual Staging have run
+on real FLUX). Setting up another Linux machine: `docs/INSTALL_LINUX.md` §0 and
+`docs/PROJECT_STATUS.md` §4a.
 
 **For the current state and the next task, read [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md).**
 
@@ -38,8 +40,8 @@ OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real ./start_offline
 Windows (the design target; [`docs/INSTALL_OFFLINE.md`](docs/INSTALL_OFFLINE.md)):
 `scripts\install_offline.bat`, then `start_offline_ai.bat`.
 
-Tests: `python -m pytest -q`. Everything passes (1,729 tests on 2026-12-08); the run takes about
-45 minutes.
+Tests: `env/bin/python -m pytest -q` (install `pytest` into `env/` first). Everything passes (1,858
+tests on 2026-12-11); the run takes 12–45 minutes, depending on the disk.
 
 ## Documentation map
 

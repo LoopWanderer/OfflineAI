@@ -12,10 +12,16 @@
 #
 # Env:
 #   PYTHON         interpreter for the venv (default: python3.12, else uv-managed 3.12)
-#   COMFY_REF      ComfyUI git ref (default: latest master)
+#   COMFY_REF      ComfyUI git ref (default: COMFY_TESTED below, ComfyUI 0.47.0)
 #   NODES          space-separated subset of node folder names to install
 #                  (default: all in NODE_REPOS below)
-#   UPDATE=1       git pull existing clones
+#   LATEST=1       take upstream master for ComfyUI and every pack instead of the
+#                  tested commits (untested: the patches and recipes may break)
+#   UPDATE=1       git pull existing clones (with LATEST=1; otherwise the pins win)
+#
+# By default ComfyUI and every pack are checked out at the commits verified on
+# real hardware (docs/COMFYUI_CUSTOM_NODES.md), so a new machine gets the same
+# code the bring-up ran.
 #
 # Local fixes for upstream packs live in scripts/patches/<node>-*.patch and are
 # applied after cloning (skipped when already applied).
@@ -41,6 +47,26 @@ declare -A NODE_REPOS=(
     [ComfyUI-ReActor]=https://github.com/Gourieff/ComfyUI-ReActor              # ReActorFaceSwap, ReActorRestoreFace
     [ComfyUI-PuLID-Flux]=https://github.com/balazik/ComfyUI-PuLID-Flux         # PulidFlux* loaders, ApplyPulidFlux
 )
+# The commits verified on real hardware (bring-up pod, 2026-12-07 .. 2026-12-11;
+# docs/COMFYUI_CUSTOM_NODES.md). Full hashes: GitHub serves them to a shallow fetch.
+COMFY_TESTED=237920dcce5b5c100e91789f9058c486ceeb60cc                 # ComfyUI 0.47.0
+declare -A NODE_TESTED=(
+    [ComfyUI-GGUF]=6ea2651e7df66d7585f6ffee804b20e92fb38b8a
+    [ComfyUI-MultiGPU]=37a73feda5804045e4f39d8c640905d62a2169d1
+    [ComfyUI-KJNodes]=a0fc6e47bdb6dd7419fcee52f711b378f67142d4
+    [comfyui_controlnet_aux]=c2655d2970d810d8a3d71deed204cdf416b66132
+    [ComfyUI_BiRefNet_ll]=5443a2aa16cfbd98bb2f7dcc8bdcb70439e08529
+    [ComfyUI-VideoHelperSuite]=775ae691ecbab6a6d09a2c186f95d130cf8a10d3
+    [x-flux-comfyui]=00328556efc9472410d903639dc9e68a8471f7ac
+    [ComfyUI_IPAdapter_plus]=a0f451a5113cf9becb0847b92884cb10cbdec0ef
+    [ComfyUI-ReActor]=a321171082deef0d3e59666921e30220e8c09297
+    [ComfyUI-PuLID-Flux]=a80912fc3435c358607bf4b43a58dbcbebdb09ff
+)
+if [[ "${LATEST:-0}" == 1 ]]; then
+    COMFY_TESTED=""
+    NODE_TESTED=()
+    echo "[setup_comfyui] LATEST=1: upstream master, not the tested commits"
+fi
 DEFAULT_NODES="ComfyUI-GGUF ComfyUI-MultiGPU ComfyUI-KJNodes comfyui_controlnet_aux ComfyUI_BiRefNet_ll ComfyUI-VideoHelperSuite x-flux-comfyui ComfyUI_IPAdapter_plus ComfyUI-ReActor ComfyUI-PuLID-Flux"
 NODES="${NODES:-$DEFAULT_NODES}"
 
@@ -48,19 +74,24 @@ clone_or_update() {  # <dir> <url> [ref]
     local dir="$1" url="$2" ref="${3:-}"
     if [[ ! -d "$dir/.git" ]]; then
         git clone --depth 1 "$url" "$dir"
-    elif [[ "${UPDATE:-0}" == 1 ]]; then
-        # drop our local patches first so the pull can fast-forward; re-applied below
-        compgen -G "$REPO_ROOT/scripts/patches/$(basename "$dir")-*.patch" >/dev/null && git -C "$dir" checkout -- .
-        git -C "$dir" pull --ff-only
     fi
-    if [[ -n "$ref" ]]; then
-        git -C "$dir" fetch --depth 1 origin "$ref" && git -C "$dir" checkout --detach FETCH_HEAD
+    # A pin (or UPDATE=1 without one: upstream's default branch). Fetch + detached
+    # checkout rather than pull, so it works from a pinned (detached) clone too.
+    if [[ -n "$ref" || "${UPDATE:-0}" == 1 ]]; then
+        local want="${ref:-HEAD}"
+        if [[ "$(git -C "$dir" rev-parse HEAD)" != "$want" ]]; then
+            # drop our local patches first so the checkout can move; re-applied below
+            if compgen -G "$REPO_ROOT/scripts/patches/$(basename "$dir")-*.patch" >/dev/null; then
+                git -C "$dir" checkout -- .
+            fi
+            git -C "$dir" fetch --depth 1 origin "$want" && git -C "$dir" checkout --detach FETCH_HEAD
+        fi
     fi
     echo "[setup_comfyui] $(basename "$dir") @ $(git -C "$dir" rev-parse --short HEAD)"
 }
 
 mkdir -p "$BASE"
-clone_or_update "$COMFY" https://github.com/comfyanonymous/ComfyUI "${COMFY_REF:-}"
+clone_or_update "$COMFY" https://github.com/comfyanonymous/ComfyUI "${COMFY_REF:-$COMFY_TESTED}"
 
 # --- venv -------------------------------------------------------------------
 if [[ ! -x "$VENV/bin/python" ]]; then
@@ -89,7 +120,7 @@ echo "[setup_comfyui] venv: $("$VPY" --version)"
 for node in $NODES; do
     url="${NODE_REPOS[$node]:-}"
     [[ -n "$url" ]] || { echo "[setup_comfyui] unknown node '$node'" >&2; exit 1; }
-    clone_or_update "$COMFY/custom_nodes/$node" "$url"
+    clone_or_update "$COMFY/custom_nodes/$node" "$url" "${NODE_TESTED[$node]:-}"
     for patch in "$REPO_ROOT"/scripts/patches/"$node"-*.patch; do
         [[ -f "$patch" ]] || continue
         if git -C "$COMFY/custom_nodes/$node" apply --reverse --check "$patch" 2>/dev/null; then

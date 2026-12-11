@@ -1617,3 +1617,56 @@ No code changed; the suite was not re-run (docs only).
 
 **At the end:** this session's ComfyUI (started by hand), the hold and the sampler were stopped. The card
 was at 2 MiB, ports 8000, 8188 and 8080 were free, and no llama-server was running.
+
+## 2026-12-11 — Docs checked for the move to a second Ubuntu GPU machine; ComfyUI pinned
+
+The owner is continuing the real-hardware bring-up on another Ubuntu GPU machine. Every doc was checked
+against the code and the pod's install, so that the new machine can be set up from the repo alone.
+No job ran on the GPU. The only live check: ComfyUI started by hand (local venv copy, answered in ~45 s)
+for `scripts/check_workflows.py`, which gave **44/45** against 1,606 node types with the recipes as of
+2026-12-11 (`fill_band*.json` in, `staging_ref.json` out). Only `tryon_mask.json` fails (KI-049), as
+before; ComfyUI was then stopped (card 2 MiB, ports 8000, 8188 and 8080 free).
+
+**Already current:** `BRINGUP_LOG.md`, `KNOWN_ISSUES.md` and the ledger rows (every 2026-12-11 result is
+in them), `MODEL_SOURCES.md`, and the downloaders: `core`, `fill` and `reference` include the Q4_K_M
+fallbacks and the v2 IP-Adapter. No pod-only path is hard-coded in `backend/`, `scripts/` or `tests/`
+(only `localize_comfyui_venv.sh`'s default `/tmp/oa-local`, which is meant for the pod). `main` matched
+`origin/main`.
+
+**Stale or missing, now fixed:**
+- **`setup_comfyui_linux.sh` installed upstream master** of ComfyUI and every pack, so "run it to
+  reproduce" (`COMFYUI_CUSTOM_NODES.md`) wasn't true: a new machine would get untested code, and the
+  KI-088 patch might not apply. It now checks out the commits verified here (ComfyUI 0.47.0 `237920d`
+  and the ten packs, full hashes in the script). `LATEST=1` takes upstream master instead. The clone
+  helper now moves a clone by fetch + detached checkout, which also works from a pinned (detached) clone
+  where `git pull` would fail. A clone already at its pin is left alone, patch included. Tested on scratch
+  clones (fresh + pin, re-run with the patch applied, `UPDATE=1` to master, back to the pin); the pod's
+  own ComfyUI wasn't touched. GitHub serves a full commit hash to a shallow fetch, and the x-flux patch
+  applies at the pinned commit.
+- **`INSTALL_LINUX.md`:**
+  - New §0, what a new machine needs: a driver for CUDA 13.2 (both venvs get PyPI's torch 2.15.0+cu132,
+    and on an older driver it installs fine but can't use the GPU), ffmpeg/ffprobe on `PATH` (never
+    listed before), uv from its installer (`pip install uv` is blocked on Ubuntu 23.04+), ~180 GB free
+    disk (the models take 139 GiB on the pod), RAM, and the HF login.
+  - `pytest` added to the `env/` install, since nothing installed it.
+  - The CUDA apt repo now follows the Ubuntu release, and llama.cpp is pinned to the tested commit
+    `8387d233a` (build 13063).
+  - Stage 2 models: "~45 GB" → ~73 GB (~89 GB with video, try-on and styles), with sizes per group.
+  - "Don't leave a manual ComfyUI running" replaced by the KI-114 behaviour.
+  - The 2026-12-08 "verified so far" replaced by a pointer to `PROJECT_STATUS.md`.
+- **`PROJECT_STATUS.md`:**
+  - New §4a, the move checklist: clone, don't copy the venvs or `model_store.local`; install; check; copy
+    `/workspace/bringup_inputs/staging/inputs`, `tools`, `make_inputs.py` and `exp/NOTES.md` (not in the
+    repo); record the machine; which pod advice doesn't apply.
+  - The ledger tally was still the 2026-12-10 one (37/7/217/28). It is now 40 pass, 13 partial, 208
+    pending, 28 retired; phase 3 12/6/19/0.
+  - The test command made machine-neutral, and the last run updated to 1,858 (it said 1,734/1,729).
+  - The pod-only notes and the OOM holds are labelled as such.
+- **`README.md`:** the test count updated (1,729 → 1,858) and the Image Studio status widened.
+- **`KNOWN_ISSUES.md`:** KI-112's status now starts "fixed (…; verified on the card 2026-12-11)".
+
+**For the new machine:** the pod's peaks, timings and OOM holds belong to its RTX 2000 Ada 16 GB and its
+29.5 GB RAM cap. Re-measure on the new hardware before comparing, and add the machine to
+`PROJECT_STATUS.md` §4 and to this log on the first session.
+
+No test reads the edited files; the suite was not re-run (docs and a shell script only).

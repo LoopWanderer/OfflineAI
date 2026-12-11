@@ -18,7 +18,9 @@ thing runs **fully offline** on the production machine — no `git clone`, no
 
 The blind-authored list below has now been installed and loaded for real on Linux:
 ComfyUI **0.47.0** (commit `237920d`), torch 2.15.0+cu132, Python 3.12. Run
-`scripts/setup_comfyui_linux.sh` to reproduce it. All ten packs import with no errors, and the real
+`scripts/setup_comfyui_linux.sh` to reproduce it: it checks out ComfyUI and every pack at the commits
+below (full hashes in the script; `LATEST=1` takes upstream master instead, untested). torch comes from
+PyPI at install time, so a later install may get a newer torch than the one tested. All ten packs import with no errors, and the real
 `/object_info` lists 1,606 node types. Every node type the recipes use exists **except
 `CatVTONAutoMasker`** (KI-049).
 

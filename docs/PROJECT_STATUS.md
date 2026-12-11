@@ -1,6 +1,9 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-11 (KI-112 and KI-110 seen on the card: with 5.5 GiB held, a furnish hit KI-112's
+**Last updated:** 2026-12-11 (the docs checked before the bring-up moves to a second Ubuntu GPU machine:
+§4a is the move checklist; `scripts/setup_comfyui_linux.sh` now pins ComfyUI and every pack to the tested
+commits; `INSTALL_LINUX.md` §0 lists what a new machine needs (a driver for CUDA 13.2, ffmpeg, uv, ~180 GB);
+the ledger tally and test counts brought up to date; before that, KI-112 and KI-110 seen on the card: with 5.5 GiB held, a furnish hit KI-112's
 device-mismatch error, which now counts as an OOM, and finished on the Fill Q4_K_M fallback; with 7.0 GiB held both
 models ran out and the job ended with the plain message. This also forced the new `fill_band` recipe's fallback
 (DV-137); before that, the staging quality fixes, chosen by the owner after side-by-side comparisons
@@ -56,7 +59,7 @@ in `02_DEVELOPMENT_PLAN.md`.
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0–7 | Foundation, Text Hub, Image Studio, Virtual Staging, Image-to-3D, Audio, Atelier, Video | **Built in mock mode** (sandbox, no GPU). Every feature runs end to end with placeholder engines; ~1,700 pytest tests. Several built features were removed on 2026-12-08 (§6a). |
+| 0–7 | Foundation, Text Hub, Image Studio, Virtual Staging, Image-to-3D, Audio, Atelier, Video | **Built in mock mode** (sandbox, no GPU). Every feature runs end to end with placeholder engines; ~1,860 pytest tests. Several built features were removed on 2026-12-08 (§6a). |
 | 8 | Hardware bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`) | **In progress**, on Linux (see §4). Windows bring-up not started. |
 | 9 | Final acceptance | Not started. |
 
@@ -72,12 +75,12 @@ real hardware:
 | 4 | Video Studio (Wan2.2 TI2V-5B) | not started; models downloaded (2026-12-09) |
 | 5 | Atelier, Image-to-3D, remaining engines | not started; models downloaded (2026-12-09: TripoSR, FluxGym T5, Storyforge style LoRAs, optional packs). Early run: Storyforge illustrations in pixar_3d on FLUX (2026-12-09, page 1 on fp8 then IP-Adapter pages on Q5_K_S, peak 12.35 GB; DV-226 pass, DV-225/DV-228 partial), now with the v2 IP-Adapter at 0.75 (KI-089) |
 
-**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-10, after the staging
-OOM checks (DV-137, DV-145, DV-151) and DV-135): 289 rows, of which 37 pass on Linux, 7 partly pass, 217 are pending and 28 are retired (their features were removed or
+**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-11, after the staging
+quality fixes and the KI-112 / KI-110 re-checks): 289 rows, of which 40 pass on Linux, 13 partly pass, 208 are pending and 28 are retired (their features were removed or
 changed, §6a). By phase (pass / partial / pending / retired):
-0 → 8/0/31/0 · 1 → 0/0/29/2 · 2 → 19/3/36/0 · 3 → 9/0/28/0 · 4 → 0/0/8/5 · 5 → 0/0/32/0 ·
-6 → 1/2/19/18 · 7 → 0/0/22/3 · scope update (DV-276…) → 0/2/12/0. No row has been run on Windows
-yet, so every live row still owes its Windows (✅) pass.
+0 → 8/0/31/0 · 1 → 0/0/29/2 · 2 → 19/3/36/0 · 3 → 12/6/19/0 · 4 → 0/0/8/5 · 5 → 0/0/32/0 ·
+6 → 1/2/19/18 · 7 → 0/0/22/3 · scope update (DV-276…) → 0/2/12/0. Every 🐧 row so far ran on the
+RunPod machine (§4). No row has been run on Windows yet, so every live row still owes its Windows (✅) pass.
 
 ## 3. Engine (component) status
 
@@ -101,6 +104,9 @@ Switch engines with `OFFLINE_AI_COMPONENT_MODES=name=real,...` or set everything
 Video Studio (Wan2.2) has no component of its own: it runs through `comfy`.
 
 ## 4. The bring-up machine
+
+Every Linux result up to 2026-12-11 comes from this machine. The bring-up continues on a second Ubuntu
+GPU machine: set it up with §4a, then add its row here.
 
 RunPod container: Ubuntu 20.04, RTX 2000 Ada 16 GB, driver 595 / CUDA 13.2. Things that will
 surprise you:
@@ -133,14 +139,58 @@ Where things are on disk (all gitignored):
 | `hf_home/` | Hugging Face cache (bge-m3, faster-whisper, PuLID's EVA-CLIP); HF login token goes here. The repos added 2026-12-09 (XTTS, ACE-Step, TripoSR, Higgs, SigLIP, ColQwen, CatVTON) are symlinks into the model store |
 | `/home/kasm-user/oa-models/` | the model store on the container disk (**wiped on pod restart**): same relative paths as the repo |
 
+## 4a. Moving to another machine
+
+GitHub holds all the code and docs; `main` is the working branch. Everything else is per machine
+and is rebuilt, not copied.
+
+1. **Clone** the repo. Don't copy `env/`, `engines/` or `model_store.local` from the pod: the venvs
+   point at the pod's own Python (`/workspace/.uv-python`), and `model_store.local` names a folder
+   that only the pod has. Write a new `model_store.local` only if the new machine's project disk is
+   short of room (`INSTALL_LINUX.md` §3b).
+2. **Install** with `docs/INSTALL_LINUX.md` §0–§5, in order:
+   - prerequisites: a driver for CUDA 13.2, ffmpeg, uv, ~180 GB free;
+   - `env/` (with `pytest`);
+   - llama.cpp at the tested commit;
+   - `scripts/setup_comfyui_linux.sh`, which installs the tested ComfyUI and pack commits by default;
+   - the Hugging Face login (`hf_home/` is gitignored, so log in again; the account's licence
+     acceptances carry over);
+   - the downloads: `download_all.py --phase 1`, the ComfyUI groups, `download_all.py --phase 7 --packs`.
+
+   To skip ~150 GB of downloads, the model files can be copied from the pod instead. Use `rsync -L`:
+   on the pod most of them are symlinks into `/home/kasm-user/oa-models`. Then check them with
+   `download_comfy_models.py --check` and `download_all.py --check-only`.
+3. **Check** the install, in this order:
+   - `scripts/verify_offline_install.py --require-models --phase 1`;
+   - the test suite (§5; expect 1,858 passed);
+   - `scripts/check_workflows.py` against a running ComfyUI (expect 44/45 against 1,606 node types,
+     as on the pod on 2026-12-11: only `tryon_mask.json` fails, KI-049);
+   - `test_comfy_driver.py`, then one `test_generate.py t2i`.
+4. **Bring-up inputs.** The staging test photos and harness are in `/workspace/bringup_inputs/staging/`
+   on the pod, not in the repo (944 MB, mostly outputs). Copy at least these, so the next checks reuse
+   the same photos and seeds (20261210) and can be compared across machines:
+   - `inputs/` (11 MB): three empty rooms, two furnished rooms, two houses, the armchair, the sofa
+     and the art-deco reference;
+   - `tools/`, `make_inputs.py` and `exp/NOTES.md`.
+5. **Record the machine** in a dated `BRINGUP_LOG.md` entry and in §4: GPU and VRAM, driver / CUDA,
+   RAM (and any cgroup cap), Ubuntu release, disk. The pod's peaks, timings and OOM holds (§6) were
+   measured on that card and RAM limit. On different hardware, re-measure before comparing. If the
+   card has more than 16 GB, compare every peak against the design's 16 GB ceiling: the card no longer
+   enforces it. Name the machine in each new ledger note.
+6. **Pod-only advice** that doesn't apply elsewhere:
+   - the container-disk model store and re-downloading after a restart;
+   - `localize_comfyui_venv.sh` and `OFFLINE_AI_COMFY_PYTHON_EXE` (only for slow network storage);
+   - copying the tree to `/tmp` before running the tests;
+   - the `/workspace/.uv-python` route for installing into `env/`.
+
 ## 5. How to resume
 
 **Run the app** (Text Hub, Knowledge Base and Image Studio engines real, the rest mock):
 
 ```bash
-cd /workspace/OfflineAI
+cd OfflineAI          # /workspace/OfflineAI on the pod
 OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real,comfy=real,structure=real ./start_offline_ai.sh
-# then from your PC: ssh -L 8000:127.0.0.1:8000 <pod>   and open http://127.0.0.1:8000
+# then from your PC: ssh -L 8000:127.0.0.1:8000 <machine>   and open http://127.0.0.1:8000
 ```
 
 **While changing code or config**, add `--dev` to that command: saving a `.py` file under `backend/`
@@ -148,7 +198,7 @@ OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real,comfy=real,stru
 when the frontend changes or the backend restarts (CSS is swapped in place). ComfyUI keeps running
 across those restarts. Stop with Ctrl+C. Details and limits: `docs/INSTALL_LINUX.md` §6.
 
-**After a pod restart:** the app itself needs nothing reinstalled (only rebuilding llama.cpp needs
+**After a pod restart (RunPod only):** the app itself needs nothing reinstalled (only rebuilding llama.cpp needs
 the CUDA toolkit again, `docs/INSTALL_LINUX.md` §3a). The models in the container-disk store
 (everything downloaded on or after 2026-12-09) are gone, though; their symlinks read as missing.
 Fetch them again (~61 GB, about 12 minutes here; the v2 IP-Adapter Generate now uses and the two
@@ -160,14 +210,15 @@ env/bin/python scripts/download_comfy_models.py --group styles --group tryon \
 env/bin/python scripts/download_all.py --phase 7 --packs
 ```
 
-For fast ComfyUI starts, run
+For fast ComfyUI starts on the pod's network storage, run
 `scripts/localize_comfyui_venv.sh` once (~15 min), then
 `export OFFLINE_AI_COMFY_PYTHON_EXE=/tmp/oa-local/venv/bin/python` before starting the app. Without
-it, every ComfyUI start takes ~10 min here.
+it, every ComfyUI start takes ~10 min there. On a local disk, skip this.
 
-**Adding a package to `env/`:** `env/` has no pip, and neither does the system Python 3.8 (Debian
-disables `ensurepip`, so `python3 -m pip install --user uv` fails). Get `uv` from a throwaway venv
-built on the uv-managed Python, then install with it:
+**Adding a package to `env/`:** `env/` has no pip; use uv:
+`uv pip install --python env/bin/python <package>`. On the pod, uv isn't on `PATH`, and the system
+Python 3.8 has no pip (Debian disables `ensurepip`, so `python3 -m pip install --user uv` fails). Get
+`uv` there from a throwaway venv built on the uv-managed Python, then install with it:
 
 ```bash
 /workspace/.uv-python/cpython-3.12.16-linux-x86_64-gnu/bin/python3.12 -m venv /tmp/uvtool
@@ -175,7 +226,18 @@ built on the uv-managed Python, then install with it:
 /tmp/uvtool/bin/uv pip install --python env/bin/python <package>
 ```
 
-**Run the tests** (copy to local disk first; on `/workspace` they're very slow):
+**Run the tests.** On a machine with a local disk, from the repo root (`pytest` must be in `env/`,
+`INSTALL_LINUX.md` §1):
+
+```bash
+env/bin/python -m pytest -q
+```
+
+The suite runs in mock mode, but the resource meter reads the real card through NVML, and P0-13 once
+failed while another job held the GPU (`KNOWN_ISSUES.md` header). Run it with the GPU idle. The last
+runs set `CUDA_VISIBLE_DEVICES=""` and `OFFLINE_AI_COMFY_PORT=18188`, so that no test saw the card
+or a ComfyUI already answering on 8188.
+On the pod, copy the tree to local disk first; on `/workspace` the suite is very slow:
 
 ```bash
 mkdir -p /tmp/oa && cd /workspace/OfflineAI && \
@@ -184,11 +246,11 @@ mkdir -p /tmp/oa && cd /workspace/OfflineAI && \
 cd /tmp/oa && /workspace/OfflineAI/env/bin/python -m pytest -q
 ```
 
-Expected: everything passes (`pytest-timeout` is not installed: don't pass `--timeout`). Last run on `scope-update-2026-12` (2026-12-08, with all five scope
-additions, just before the Atelier commit): 1,734 passed, 0 failed, in 12 min, using a copy of the
-venv on local disk (`/tmp/oa-env`), which is why it was fast. On `main` at `558ee2b` (before the
-scope update): 1,729 passed, 0 failed, in 45 min. With the venv on `/workspace` it is slow even
-from `/tmp`; give it at least an hour of timeout. Per-commit results are in `BRINGUP_LOG.md`.
+Expected: everything passes (`pytest-timeout` is not installed: don't pass `--timeout`). Last run:
+**1,858 passed, 0 failed** on `main` (2026-12-11, with the staging quality fixes; the later commits
+changed only docs and `setup_comfyui_linux.sh`). On the pod it takes 12 min with a copy of the venv on
+local disk and up to ~45 min with the venv on `/workspace` (give it at least an hour of timeout).
+Per-commit results are in `BRINGUP_LOG.md`; the running count is in the `KNOWN_ISSUES.md` header.
 
 **Bring-up scripts** (Linux):
 
@@ -196,7 +258,7 @@ from `/tmp`; give it at least an hour of timeout. Per-commit results are in `BRI
 |---|---|
 | `scripts/build_llama_cpp_linux.sh` | build `llama-server` with CUDA |
 | `scripts/download_all.py --phase 1` | VLM, bge-m3 and whisper models |
-| `scripts/setup_comfyui_linux.sh` | ComfyUI + venv + the 10 node packs |
+| `scripts/setup_comfyui_linux.sh` | ComfyUI + venv + the 10 node packs, at the tested commits (`LATEST=1` for upstream) |
 | `scripts/download_comfy_models.py --list` | every ComfyUI model file: status, and download by `--group` / `--only` |
 | `scripts/check_workflows.py` | validate all recipes against the running ComfyUI (no execution) |
 | `scripts/localize_comfyui_venv.sh` | copy ComfyUI's venv to local disk for fast starts |
@@ -374,7 +436,8 @@ fallback for DV-137. KI-110: with 7.0 GiB held, Q5_K_S and then Q4_K_M ran out o
    check out into folders that already hold their files (`docs/RVC_SETUP.md` §2.1).
    Video face swap: animated WebP/APNG inputs can't reach ComfyUI's `VHS_LoadVideo` yet (KI-093).
 
-**Practical notes for the next run:** start each session with `scripts/localize_comfyui_venv.sh`
+**Practical notes for the next run** (measured on the pod; on another machine, re-measure, §4a step 5):
+on the pod, start each session with `scripts/localize_comfyui_venv.sh`
 (after a pod restart) and `export OFFLINE_AI_COMFY_PYTHON_EXE=/tmp/oa-local/venv/bin/python`. The
 first job on each new model combination still loads it from `/workspace` (~4 min for fp8 FLUX).
 Only one ComfyUI can run at a time (port 8188), so run the smoke scripts one after another.
@@ -389,7 +452,7 @@ GB lighter, does (DV-094). For a staging furnish with a reference at 1024×768 t
 3.0 GiB made the Q4_K_M retry run out of memory too (DV-137). For a placement at 1024×768 it was **5.0 GiB**;
 5.5 GiB hit KI-112 instead of a clean OOM (DV-145); with KI-112 fixed, the same 5.5 GiB on a `fill_band` furnish
 falls back and finishes on Q4_K_M, and 7.0 GiB sinks both models (KI-110's message; 2026-12-11). For a 3-angle multi-view at 1024×768, also **5.0 GiB**
-(DV-151). Size it from a run with nothing held: the
+(DV-151). These holds fit the pod's 16 GB card; on any other card, size them from a run with nothing held: the
 flat part of the sampling peak is the working set. Run `scripts/test_staging.py` with
 `OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real` (KI-108; furnish and restyle call the VLM
 first, ~35 s to start it, ~2 s a reply). With ComfyUI started by hand, the app uses it
@@ -405,7 +468,7 @@ app exits, so stop it yourself afterwards (KI-114, fixed 2026-12-10).
 | `docs/BRINGUP_LOG.md` | dated history of real-hardware work, findings and fixes |
 | `docs/KNOWN_ISSUES.md` | every known defect (KI-xxx), with severity and status |
 | `docs/DEFERRED_VERIFICATION.md` | the ledger of checks that need real hardware (DV-xxx); 🐧 marks Linux passes |
-| `docs/INSTALL_LINUX.md` | Linux setup, stage by stage |
+| `docs/INSTALL_LINUX.md` | Linux setup, stage by stage (a new machine: §0 first, and §4a of this page) |
 | `docs/INSTALL_OFFLINE.md` | the Windows offline-bundle install (the design's target) |
 | `docs/MODEL_SOURCES.md` | every model file: source repo, folder, size, license |
 | `docs/COMFYUI_CUSTOM_NODES.md` | ComfyUI node packs and model layout |
