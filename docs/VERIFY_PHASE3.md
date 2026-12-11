@@ -306,9 +306,9 @@ Manager's estimate and the exterior-fallback row the module's
 | Exterior — **Q4_K_M OOM fallback** | Flux GGUF **Q4_K_M** + ControlNets | `image_control` | no | 14.0 GB | 14.1 GB | — | ~13.0 GB ² |
 | Place My Furniture (paste + blend) | FLUX.1-Fill **Q5_K_S** + IP-Adapter v2 | `image_place` | no | 13.5 GB | **12.6 GB** | 12.6 GB | 10.17–10.88 GB ³ |
 | Multi-view (per angle) | Flux GGUF **Q5_K_S** + depth ControlNet | `image_control` | no | 14.0 GB | 13.0 GB | — | 11.26–12.41 GB ¹ ³ |
-| Camera sweep (Flux↔Wan swap) | Wan2.2 TI2V-5B GGUF Q8 | `video` | no (swap) | 13.0 GB | 13.0 GB | *(Flux unloaded first)* | ____ GB |
-| Touch-up | FLUX.1-Fill **Q5_K_S** (plain inpaint) | `image_place` | no | 13.5 GB | 11.0 GB | — | ____ GB |
-| Upscale | Real-ESRGAN | `image_upscale` | **yes** | 0.5 GB | 0.5 GB | — | ____ GB |
+| Camera sweep (Flux↔Wan swap) | Wan2.2 TI2V-5B GGUF Q8 | `video` | no (swap) | 13.0 GB | 13.0 GB | *(Flux unloaded first)* | 14.38 GB ⁵ |
+| Touch-up | FLUX.1-Fill **Q5_K_S** (plain inpaint) | `image_place` | no | 13.5 GB | 11.0 GB | — | 9.2–10.4 GB ⁵ |
+| Upscale | Real-ESRGAN | `image_upscale` | **yes** | 0.5 GB | 0.5 GB | — | 0.80 GB ⁵ |
 
 ¹ Measured on the Linux bring-up pod (RTX 2000 Ada 16 GB, 2026-12-10): `nvidia-smi` every 2 s, the
 whole card, a 1024×768 room or house photo (the 1024 working long edge), ComfyUI started with `--highvram`
@@ -324,6 +324,7 @@ is the job's peak through the app, the VLM step included. With the LoRA (`fill_b
 11.52 GB and sampled 47 % slower. Place includes the BiRefNet cutout (2.38 GB). Multi-view on the new
 angle recipe: 11.26 GB (2026-12-10 runs of the same recipe: 12.31–12.41 GB).
 ⁴ The Fill Q4_K_M swap is the same `Load Fill Model` / file as Place's fallback, which ran on the card (DV-145).
+⁵ Measured on machine 2 (the same card model, 2026-12-11, `BRINGUP_LOG.md`), ComfyUI on its default flags, `nvidia-smi` every 2 s. The sweep after the KI-126 fix: a 704×528 clip, 93 frames, the Fill base unloaded to 0.17 GB first. Touch-up on the Fill Q5_K_S base, two boxes; with `--highvram` 9.2 GB, and its forced Q4_K_M fallback ran (DV-157). Upscale 2× from the warm Fill base, which was unloaded first. Place's one-pass blend on Q5_K_S read 10.1–12.1 GB there, and its forced Q4_K_M fallback ran too (DV-145).
 
 Every row's **Pass peak** sits under the 16GB budget in the sandbox estimate;
 the **peak of the whole journey is the exterior geometry pass at ~15.5GB** (the

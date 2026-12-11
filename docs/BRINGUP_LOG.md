@@ -1757,3 +1757,331 @@ The machine-2 harness (copies of the transfer bundle's `sampler.sh`, `run.sh`, `
 `hog.py` + `hold.sh` and `dropcache.py` with this machine's paths; the originals untouched) and the input
 maker for these checks are in `~/bringup_inputs/stage2/` (not in the repo).
 
+## 2026-12-11 — Machine 2: try-on, Edit on a real photo, Custom Subject, a node error, face swap and child face (KI-118…KI-123)
+
+All on machine 2 (RTX 2000 Ada 16 GB, local disk), through the smoke scripts with `comfy=real`, against a
+ComfyUI started by hand with the app's flags and offline environment. One job at a time; peaks are from
+`nvidia-smi` every 2 s and the cgroup's `total_rss`. Every person in these pictures was made with the app's
+own FLUX Generate (the inputs and the harness are in `~/bringup_inputs/stage2/`, not in the repo).
+
+**Try-on (DV-097…102), `test_tryon.py`, seed 20261210, painted masks (`--masks`).** Two made people
+(768×1024) × two made garments (a navy/white striped long-sleeve top, rust-orange trousers), then the
+designer case. Each case runs from a clean baseline (the script leaves the product between cases), so each
+reloads the Fill base and the text encoders: 202–216 s a case, of which sampling is ~60 s (30 steps at
+2.0–2.1 s).
+- Tops on both people (p1g1, p2g1): the stripes come through, face, trousers, shoes and background kept.
+  The tops come out short-sleeved or sleeveless because the painted torso masks leave the forearms out (and
+  p2g1's mask takes in the sweatshirt's sleeves, so the arms come out bare). Plausible.
+- Trousers on the man (p2g2): rust-orange trousers in place of the khakis, a slightly slimmer cut. Plausible.
+- Trousers on the woman (p1g2): first came back as blue jeans, slimmer and cuffed, on seed 20261210 and
+  on 4242. The painted mask was narrower at the hips and left the jeans' edges in view, and the model
+  continued them. With a mask over the whole width of the jeans, hands included (same seed, 12.3 GB), the
+  rust-orange trousers transfer cleanly. KI-122, closed: the mask, not the model.
+- Designer (DV-102): "a forest-green quilted bomber jacket" generated on fp8 (198 s, 12.2 GB on the card),
+  then `image_primary` (14.5 GB on the meter) unloaded before `image_inpaint` (11.0 GB) loaded; never both.
+  Worn on the man: the quilting, zip, ribbed collar and hem come through; short sleeves (mask), and the
+  model invented tattoos on the bare forearms inside the mask. The generated garment itself is soft-focus.
+- Outside the mask the result matches the person photo to within the VAE round trip: mean 1.8–2.3/255,
+  0.8–1.3 % of pixels over 8/255, ≤ 0.07 % over 24/255. Not pixel-identical: the result isn't pasted back
+  onto the photo (Place My Furniture's is).
+- Peaks: 12.3–14.1 GB VRAM per case (meter 11.0 GB, only `image_inpaint`), RAM 15.8–17.1 GB.
+- `tryon.json` ran with no node error (`ImageConcanate`, the `SolidMask`/`MaskComposite`/`ImageCrop` chain,
+  `LoraLoaderModelOnly` with `catvton-flux-lora.safetensors`, `InpaintModelConditioning`). The automatic
+  mask (DV-098, `tryon_mask.json`) still waits on KI-049.
+
+**Edit on a real photo (DV-082…089), `test_edit.py all --image <a made café portrait>`.** Every recipe ran
+on the real ComfyUI with no node error (DV-088): inpaint 188 s, outpaint 206 s, replace-background 162 s
+(each cold-loads the Fill base), remove-background 3.9 s, upscale 2.4 s (2×) and 9.8 s (4×), face restore
+2.2 s. Peak 13.0 GB; each base-independent tool ran with only its own model resident.
+- Remove-background (DV-084): a clean matte on a real photo — fine hair strands kept, no halo, the cup and
+  saucer kept with the subject; alpha 0–255.
+- Outpaint right (1024→1424): the window and the street continue, no visible seam.
+- Upscale 2×: sharper than bicubic (eyelashes), slightly painterly.
+- Face restore at 0.7 on a clean FLUX face changes little (mean 0.43/255, all inside the face box).
+  On a deliberately blurred and noisy copy of a made portrait it does its job: at 0.3 a slight
+  sharpening, at 1.0 a sharp face and hairline (the hand and sweater stay blurred), partly invented: close to
+  the original, but the eyes and smile are not quite hers. 9 s a run, peak 0.4 GB.
+- Inpaint and replace-background **follow the photo more than a short prompt**. The script's built-in
+  ellipse lands on the face here; Fill redrew the face (with glasses) rather than "a colourful hot air
+  balloon". Replace-background with "a sunlit beach at golden hour" drew another café interior. The prompt
+  does reach the sampler (ComfyUI's history: `CLIPTextEncode` → `FluxGuidance` 30 →
+  `InpaintModelConditioning` → `KSampler`), so the wiring is right. On the pod (2026-12-08) both worked on
+  made images with little context. Follow-ups
+  (`test_edit.py` gained `--prompt`, `--mask` and `--seed`): with a painted mask over the cup and "a tall
+  glass of fresh orange juice", inpaint drew exactly that, in the hand, with the café light on it (163 s;
+  outside the mask mean 2.25/255, 0.02 % of pixels over 24/255). Replace-background with the short beach
+  prompt on a second seed drew a café again; with a full sentence that also describes the person ("…a woman
+  with long red hair sitting on a sunlit beach at golden hour, the sea behind her") it drew a sunset sea on
+  one side and kept the café window on the other. The table edge, the window ledge and the indoor light
+  left around the subject pull Fill back indoors (KI-121, the owner's call). Peaks 13.2–14.0 GB.
+
+**Custom Subject inference (DV-111…116, DV-073), `test_subject_infer.py`.** No subject LoRA has been
+trained yet, so (the owner's choice) Storyforge's style LoRAs stand in for one: the cinematic LoRA (344 MB,
+trigger "flmft photo style") and the anime LoRA (45 MB) went in through the upload slot (DV-115; stored as
+`cinematic-storyforge-sty` and `anime-storyforge-style-l`, the id slugged from the label), plus the
+store's `interior_style`. All resolve from the app's store through `extra_model_paths.yaml` (DV-114).
+Same prompt and seed with and without each LoRA:
+- The cinematic LoRA visibly steers the render (a lit bridge in place of a neon street, cooler, flatter,
+  film-like grading), and the strength slider tracks: 0.2 is almost the plain render, 0.8 takes the LoRA's
+  composition and grading, 1.4 is darker and more graded still (DV-112).
+- The anime LoRA with a plain prompt leaves a photoreal fox: it needs its style words, which Storyforge adds.
+  `interior_style` changes the room but has no style of its own (as DV-139 found for staging).
+- Plain fp8 1024² peaked at 14.66 GB cold, the LoRA renders at 12.55–14.31 GB, only `image_primary` loaded;
+  warm renders 69 s, cold 179–186 s (DV-113). An unknown LoRA id gets a clean 404.
+- Release (DV-073): a LoRA render, then `POST /api/vram/release`: `release_all` → ComfyUI `/free`, and the card
+  fell from 11.9 GB to 0.38 GB within 2 s; ComfyUI still answered afterwards.
+- Captioning with the real VLM: three made photos captioned in 13 s with the trigger word first, sensible
+  captions. Then an Infer render with the cinematic LoRA (DV-116): the log shows the VLM unloaded
+  and `llama-server` stopped before `image_primary` loads; the card went from 7.4 GB to 0.15 GB, then the
+  fp8 base (12.3 GB peak, 195 s cold). A woman in a red raincoat on a wet street at night, with the LoRA's
+  lit bridge.
+DV-111 stays partial: a trained subject's likeness is still owed.
+
+**A node error (DV-074).** An 8×8 `EmptyImage` into core `ImageBlur` with `blur_radius` 31 passes
+validation and fails in torch at run time. The driver raised `ComfyExecutionError` in 0.4 s with
+`node_id` 2, `node_type` ImageBlur, `exception_type` RuntimeError, ComfyUI's message ("Padding size should
+be less than the corresponding input dimension…") and an 8-line traceback.
+
+**Face swap (DV-117…119), `test_faceswap.py`, made faces.** First a Generate T2I (fp8, 165 s), then the swap:
+the log shows `image_primary` unloaded and ComfyUI `/free` before `image_faceswap` loads; on the card
+12.4 GB → 0.37 GB before the swap, which peaked at 0.7–1.3 GB (DV-118). The swapped face takes the source's
+shape (narrower jaw, her eye shape, light freckles), keeps the target's hair, smile, pose and lighting, skin
+tone matched, no seam; only the face box changed (0.9 % of pixels over 24/255). Restore on (27 s): sharp.
+Restore off (8 s): visibly softer (the 128 px swapper) — the toggle has a real effect (DV-119).
+
+**Child face: KI-118 and KI-119.** The first child-face run (age 2) failed in `KSampler`:
+`forward_orig() got an unexpected keyword argument 'timestep_zero_index'`. ComfyUI-PuLID-Flux (`a80912f`)
+replaces FLUX's `forward_orig` with its own copy, which predates the arguments ComfyUI 0.47 passes
+(`timestep_zero_index`, `transformer_options`, `attn_mask`) — the same kind of break as KI-088 in x-flux.
+Every child face fails this way. The same run showed a second problem: PuLID's face helper (the pip
+`facexlib`, not ReActor's copy) downloaded `detection_Resnet50_Final.pth`, `parsing_parsenet.pth` and
+`parsing_bisenet.pth` from GitHub into its own package folder in the venv. The HF offline flags don't cover
+GitHub, so offline the child face would fail there. EVA02-CLIP and AntelopeV2 loaded from disk (KI-071's
+part held).
+Fixed by `scripts/patches/ComfyUI-PuLID-Flux-comfy047.patch` (applied by `setup_comfyui_linux.sh`; by hand
+on Windows): `forward_orig` takes the new arguments and refuses a `timestep_zero_index` or an attention mask
+(FLUX.1-dev text-to-image sets neither) rather than dropping them, and the face helper reads facexlib's
+models from `models/facedetection/`, where ReActor's identical copies already are (same SHA-256). The one
+new file, `parsing_bisenet.pth`, has a downloader entry (`bisenet`).
+After restarting ComfyUI with the patch, the child face ran at ages 2, 8 and 15 (seed 20261210) with no
+error: 272 s for the first (cold), then 170 s each; peak 10.8 GB on the card (the app estimates 13.5),
+RAM 9.7 GB, only `image_control` loaded (DV-122). ComfyUI's log for the run has no download line. The child
+reads as a blend of both made parents: a skin tone between theirs, dark wavy hair between his curls and her
+waves, his brown eyes, her face shape (DV-120). **The age barely steers** (DV-121, KI-123): age 2 came out
+about 10–12 years old, and 8 and 15 came out as almost the same young teenager. Two PuLID passes at 0.9
+hold the adults' faces over the age words. A measurement-only sheet (both weights at 0.6 and at 0.4 through
+the environment, ages 2 and 8, same seed; 158–244 s each, peak 12.2 GB): lower weights give a rounder,
+slightly younger face (about 8–10), but at every weight ages 2 and 8 are the same child. No default changed;
+the next thing to try is a later PuLID `start_at` (owner's call).
+New tests: `tests/test_comfy_patches.py` (every patch names a pack setup installs; the PuLID patch names
+every keyword the installed ComfyUI passes; the installed packs carry their patches) and a downloader test
+for the three facexlib files. The three copies facexlib put in the venv are left there, unused.
+
+**A test wrote into the app's LoRA store.** `tests/test_storyforge_studio.py`'s character-LoRA upload test
+didn't redirect the store, so each suite run left a 74-byte "Hero" LoRA in
+`backend/products/image_studio/loras/` (`hero`, `hero-ff0f9c` here, from the two suite runs this morning),
+listed in the app's LoRA pickers. The `sf_env` fixture now points `IMAGE_STUDIO_LORAS_DIR` at `tmp_path`, and
+a new test checks the upload lands there and the app's store is unchanged.
+
+The full suite on machine 2, run with nothing on the GPU (`CUDA_VISIBLE_DEVICES=""`, ComfyUI port 18188):
+**1,886 passed** in 7.5 min, with the fixes above and those in the next entry (KI-040, KI-124).
+
+## 2026-12-11 — Machine 2: the staging leftovers (presets, refine, finishing, exteriors, placements); KI-124, KI-125
+
+Same method as the entry above: machine 2, `scripts/test_staging.py` with comfy, structure and the VLM real,
+against the ComfyUI started by hand (default flags), one job at a time, seed 20261210, 1024×768. The photos
+are the transfer bundle's made rooms and houses; the bookcase is a made product photo
+(`~/bringup_inputs/stage2/`, not in the repo).
+
+**Ten presets and refine-again (DV-134, DV-138, DV-133).** One process: furnish the empty living room in
+modern, then nine refines with the same seed (`--refine 9 --refine-same-seed --refine-styles ...`).
+- The furnish took 242 s cold (structure maps 6 s, the VLM up in 4 s and its floor description in 1.7 s,
+  then one Fill band pass of 229 s), peak
+  11.2 GB, RAM 9.7 GB. Same picture as this machine's earlier reproduction of the pod's.
+- Each refine logs `staging structure: CACHE HIT`, the floor description from its cache (0.0 s), and
+  `'image_place' already loaded ... skipping`: the app keeps everything. **ComfyUI doesn't**: at each new
+  prompt `nvidia-smi` falls from 11.2 GB to 0.38 GB, and ComfyUI's log shows the text encoders' loader run
+  again ("clip missing: ['text_projection.weight']") and the Fill UNet (8.0 GB) loaded again. The cgroup
+  then stood at 30.3 of 31.0 GB, 18.5 GB of it active file cache, so ComfyUI's RAM-pressure cache dropped
+  its cached models before each prompt: KI-116, as on the pod. Each refine took 202–220 s, of which sampling
+  was 98 s (28 steps at 3.5 s/it); the rest is the reload and the T5 encode on the CPU (each preset is a new
+  prompt, so it has to re-encode anyway). The Custom Subject runs earlier the same day, with only the fp8
+  base read, kept their cache: four renders of one prompt at 68 s each.
+- Every result is a coherent furnished room on the photo's floor; window, door, walls and ceiling line stay
+  put. Inside the band, every result turns the photo's white sill into a dark wood ledge, and most add a
+  radiator under the window that the photo doesn't have.
+- Five of the nine other presets read as their style: industrial (a brick wall, a stove, a metal table),
+  mid-century (walnut, tapered legs), coastal (a rattan chair, a pale-grey sofa), bohemian (plants, rattan,
+  a pouf), minimalist (sparse). Scandinavian, farmhouse, luxury and traditional come out as the modern room
+  with small touches and the same beige sofa. Each prompt has its style words, and also the default palette
+  ("a warm neutral palette of beige, cream, taupe and soft grey").
+
+**Touch-up, upscale (DV-155…158).** Chained on the modern result (`--then touchup upscale sweep`):
+- Touch-up (Fill Q5_K_S, `touch_up.json`, the default box over the sofa's middle, "a large leafy potted
+  plant"): 195 s, peak 9.2 GB (estimate 11.0), no node error (DV-156). The box is repainted without a seam
+  (outside it 2.1/255 mean, 0.007 % of pixels over 24/255), but as sofa: Fill followed the sofa around the
+  box, not the prompt. The same box, prompt and seed through Edit's fp8 inpaint (`touchup-fp8`, 168 s, peak
+  12.2 GB) gives the same: a seamless sofa, no plant; fp8 and Q5_K_S are alike. With the box moved to open floor
+  beside the radiator (same prompt and seed), both drew a convincing plant in a white pot, lit and in
+  perspective like the room, no seam, and nearly the same picture (outside the box 2.06 and 2.05/255; Q5_K_S
+  194 s and 10.4 GB, fp8 167 s and 13.8 GB). Staying on Q5_K_S costs no visible quality (DV-155).
+- Upscale from the warm Fill base (DV-158): `image_place` unloaded and ComfyUI `/free` before
+  `image_upscale` loaded; on the card 8.1 → 0.16 → 0.80 → 0.16 GB. 10 s for 2× (2048×1536); edges crisper
+  than bicubic, fabric texture smoothed.
+- The sweep was refused, HTTP 409 "Wan2.2 TI2V-5B isn't installed yet": **KI-124**. The gate looked for the
+  Wan UNet in `models_gguf/wan2.2-ti2v-5b-gguf-q8/`, which nothing fills; `download_comfy_models.py --group
+  video` puts it in ComfyUI's `models/unet/`, where the recipes load it. Video Studio's gate had the same
+  path. Fixed: `config.WAN22_VIDEO_GGUF_DIR` is ComfyUI's `models/unet/`, with a test that ties both gates
+  to the downloader's entry.
+- The sweep then ran (DV-153): ComfyUI `/free` before `video` loaded, 11.1 → 0.16 GB on the card 7 s after
+  the free, Wan from +38 s, back to 0.2 GB at the end; the meter never held both bases. On return the app
+  reloads `image_control`, not the `image_place` the furnish used (**KI-127**, owner's call). The mp4 was
+  collected under "gifs" (KI-040, fixed the same day). But the clip was an unrelated room with a woman
+  walking through it, at 1408×1056, in 24 min 40 s (43.6 s/it), peak 15.9 GB: **KI-126**. `sweep.json`
+  (and Video Studio's `wan_i2v.json`) used Wan 2.1's `WanImageToVideo`, which hands the start image to the
+  5B model as conditioning it can't read and sizes the latent for an 8× VAE. Fixed: node 22 is
+  `Wan22ImageToVideoLatent`, which encodes the image into the first latent frame. Re-run from a new furnish
+  (same seed): a 704×528 clip, 93 frames at 24 fps, in 291 s (30 steps at 7.06 s/it), peak 14.38 GB, RAM
+  21.1 GB. It is the staged room: a slow push-in drifting right, window, door, sofa and plant steady, no
+  flicker (frame to frame ≤ 3.5/255); a magazine appears on the rug near the end (DV-154).
+
+**Exteriors (DV-140, KI-109's open part).** Two made houses with brown winter lawns and a grey sky: the
+run-down two-storey with lawn only (farmhouse) and with facade + sky (modern); a brick bungalow with all
+three aspects (coastal) and lawn + sky (traditional). `exterior.json` (MistoLine + Union depth at
+0.93/0.74, denoise 0.56), 234–235 s each, 14.5 GB, RAM 18.5–24.3 GB.
+- The houses stay put: walls, roofline, chimneys, windows, doors and garage on the photo's lines.
+- **Curb appeal fails.** The lawns stay brown (house 1, with a rippled texture) or break up into yellow-green
+  clumps with grey gaps (house 2); the skies stay grey (slightly darker); house 1's facade is cleaned even
+  when only the lawn is toggled, and its front shrub turns into a brown lump.
+- The prompts barely reach the picture: the two jobs on each house differ by 1.4–1.5/255, against ~15/255
+  between either and the photo. As on the pod, where no denoise or strength worked.
+
+**Placements (DV-141, DV-146, DV-147).** Through `POST /api/image_studio/staging/place_furniture`, 315–324 s
+each, 10.1–12.1 GB, RAM 16.7–24.8 GB; 0 pixels changed outside the mask in all six.
+- A third piece, a made walnut bookcase photo: BiRefNet's cutout is clean (the wall and its shadow removed,
+  the back panel and the shelf contents kept). In the empty living room (default box) it reads as that
+  bookcase, but its shelf contents are redrawn as stacks of papers and it turns to face the camera; in the
+  bedroom it comes out light pine and flat, with no shadow.
+- Mask size: the armchair in a large box (26.6 % of the room) is a big, clear mustard wingback, floating a
+  little with no shadow. In a small box (3.4 %, 144 × 185 px) the pasted cutout was clean, and the blend
+  (Fill + IP-Adapter v2, denoise 0.65) turned it into a legless yellow shell floating above the floor:
+  **KI-125**. As a measurement only (no default changed), the same job with
+  `OFFLINE_AI_IMAGE_STUDIO_PLACE_IDENTITY_DENOISE` set: at 0.45 it is a mustard armchair on four wooden legs,
+  standing on the floor in the room's light, its arms slightly redrawn; at 0.30 it stays closest to the
+  cutout but looks pasted on, with soft edges. The side-by-side sheet is
+  `~/bringup_inputs/stage2/sheets/KI-125_place_small_denoise.png`; the denoise is the owner's call.
+- Mask shape: the cutout keeps its own aspect (scaled to fit 94 % of the box, since KI-113), so a tall box
+  (aspect 0.34) gives a door-high bookcase and a wide one (2.66) a small one, not a wider one. The tall one
+  floats slightly in front of the door and is softer than the room; the wide one came out nearly black.
+
+RAM between jobs: ComfyUI 6.5 GB resident, the cgroup 8.5 GB RSS; the peaks above are model loads.
+
+## 2026-12-11 — Machine 2: Storyforge's other four styles and an 8-page book through the app; KI-128
+
+Machine 2, the ComfyUI started by hand (default flags), one job at a time.
+
+**The four other style LoRAs (DV-228), `test_storyforge_ip.py --style <s>`.** Pip the fox (red, white-tipped
+tail, amber eyes, a blue knitted scarf) on three pages: page 1 on fp8 becomes the reference, pages 2–3 (an
+oak at night with a lantern; a boat at sunrise) stack the IP-Adapter v2 at the default 0.75 on Q5_K_S. Each
+style's `Load Style LoRA` found its file; no missing-file error, no download.
+- **cinematic** (`flmft photo style`): film photographs, shallow depth of field, warm grading. The same
+  fox on every page. Page 2 came out at dusk with no lantern.
+- **anime**: clean line art and cel shading; the same fox, both scenes as asked (the lantern, the sunrise);
+  page 2's scarf is teal and smaller.
+- **vector**: flat shapes and solid colours, storybook vector art; the same fox (the eyes are dots), both
+  scenes as asked.
+- **photoreal** (the XLabs realism LoRA at 0.9, no trigger): the fox is consistent, but every page is a
+  glossy 3D-CGI cartoon, close to pixar_3d, not a photo; cinematic is the photographic one.
+  **KI-129**, owner's call. Measured with no default changed, page 1 on the same seed: "photorealistic photo"
+  in place of "photorealistic illustration" changes nothing; "a wildlife photograph, shot on a DSLR, ...
+  detailed fur" gives real fur and depth of field but keeps the big cartoon eyes. Sheet:
+  `~/bringup_inputs/stage2/sheets/KI-129_storyforge_photoreal_suffix.png`.
+- Each run: page 1 on fp8 150–183 s (56 s sampling at 2.3 s/it), peak 12.3–12.9 GB; IP pages 297–349 s
+  (4.1 s/it for photoreal and anime, 5.3–5.4 s/it for cinematic and vector), peak 10.1–11.3 GB; RAM up to
+  22.0 GB. The text encoders load again for each page (KI-116).
+
+**An 8-page book through the app (DV-223, DV-225, DV-226), `test_storyforge_book.py --pages 8 --styles
+pixar_3d anime` with comfy and the VLM real.**
+- The story (DV-223): llama-server up in 5 s, an 8-page story in 15 s, valid on the first attempt:
+  "Fox's Ocean Adventure" (wakes at sunrise, follows a smell through the forest, reaches the beach, watches
+  fish, walks home at sunset with a shell), short sentences for a six-year-old. One character, with a purely
+  visual canonical description (a small fox, fluffy brown-and-white coat, a brown scarf, a tiny red collar),
+  pasted verbatim into every page's prompt. The VLM peaked at 7.4 GB and was stopped before fp8 loaded.
+- The pages (DV-225): in each style the fox is clearly the same on all 8 pages. pixar_3d keeps the face,
+  amber eyes, white chest, tail and the brown scarf with its red charm; anime keeps the orange coat, white
+  chest and tail tip and the same scarf and charm. Every page draws its scene. The fish on page 6 float in
+  the air in both styles, the pixar fox wears a sweater on page 7 only, page 8 shows no shell, and the anime
+  face varies a little.
+- The switch (DV-226): page 1 on fp8, then "IP-Adapter stacked -> dropping fp8 -> Q5_K_S" and 7 pages on
+  Q5_K_S in each style, the bases never together, no OOM. Peaks 12.3–12.4 GB on the fp8 pages, 11.8–11.9 GB
+  on the IP pages; RAM 22.4 GB. pixar_3d took 44 min, anime 23 min: see KI-128.
+
+**KI-128.** The idle sweeper unloaded Storyforge's models five minutes into a page, while ComfyUI was still
+rendering it ("idle sweep: 'atelier_storyforge_studio' expired -- models unloaded", seven times in the pixar_3d
+book). The idle window counts from the last touch, and nothing marked a job as running. ComfyUI acts on the
+`/free` after the prompt, so the page finished, but the Model Manager showed nothing resident during the
+render (another product could have loaded on top), and the next page loaded the text encoders and the 8.9 GB
+UNet again: 303–349 s a page, against 155–158 s for the anime pages, which ran under five minutes each, so
+each page's progress touch kept the window open. The same holds for any job longer than the window: the
+camera sweep, two-pass staging, Text Hub's essays and novels, LoRA and voice training. Fixed: the idle
+policy has a `busy(product_id)` hold, which every product's `run_in_thread` takes around its worker. The
+sweeper skips a held product, and the window restarts when the last job ends. Leaving the product and
+Release VRAM still unload at once. 12 new tests in `tests/test_idle_policy.py`.
+
+## 2026-12-11 — Machine 2: KI-116 measured, structure maps, Release VRAM and the session wipe, forced OOMs
+
+Machine 2, one job at a time, `test_staging.py` and small harness scripts (in `~/bringup_inputs/stage2/tools/`,
+not in the repo) with comfy, structure and the VLM real.
+
+**KI-116, measurement only.** A furnish (modern, seed 20261210) and two refines with the same prompt (seeds
++1 and +2) in one process, first on ComfyUI's default cache, then on a ComfyUI restarted with
+`--cache-classic`. Both: furnish 234–262 s, then 101 s per refine (sampling 98 s), no text-encoder or UNet
+reload, peak 11.2 GB. A 5-second log of the cgroup showed a working set (usage minus inactive file cache,
+which is what ComfyUI counts as used) of 12–19 GB. In the ten-preset run earlier the cgroup stood at 30.3 GB
+with 18.5 GB of active file cache, and every refine reloaded the encoders and the Fill UNet (202–220 s).
+So the reloads come with the page cache of model files read more than once, as the pod's row says; with
+no pressure the two caches behave the same. The pressured case wasn't repeated on `--cache-classic`. No
+default changed.
+
+**Structure maps (DV-129…DV-132).** Every staging job today extracted real maps; on top of those, a small
+harness POSTed three made photos (the empty living room, a furnished bedroom, a house) to
+`/api/image_studio/staging/structure` with `line_preprocessor=lineart`, then each one again.
+- M-LSD (the default) draws straight architectural lines only: ceiling line, corners, window and sill,
+  door and panels, skirting, the house's roofline and openings. It also draws the edges of the sunlight
+  patch on the wall. Lineart keeps every edge and adds texture (floorboards, bedspread, siding,
+  branches). Depth-Anything-V2 reads correctly on all three (near bright, far dark, flat floor and walls).
+- Only `image_structure` loaded (no Flux base), 5.3–8.0 s a photo. A 0.2 s `nvidia-smi` trace peaked at
+  2.29 GB, as on the pod; the 2 s sampler had missed that peak in the earlier runs. The repeat POST came back
+  `from_cache=True` in 0.1 s. No unknown node, no download attempt; ComfyUI runs with `HF_HUB_OFFLINE=1`, but the
+  network cable wasn't pulled (DV-131 stays partial).
+
+**Release VRAM and the session wipe (DV-163, DV-160).** A harness furnished the empty room (Fill Q5_K_S,
+10.3 GB on the card), then called `POST /api/vram/release` and read `nvidia-smi` every 0.5 s: the card held
+10.1 GB for 6.5 s and was at 0.16 GB from +7.6 s (ComfyUI frees at its next idle check), with the Model Manager
+empty. A second furnish in the same session gave the identical picture (0.0/255). Then `POST /api/session/wipe`
+for Image Studio: the temp folder (21 files) is gone, the job poll and the structure line map return 404,
+and the card was at 0.16 GB 6.6 s later.
+
+**Geometry overlay (DV-165).** The empty room's M-LSD line map, overlaid in red on the modern furnish and the
+industrial refine: ceiling line, corners, window, door and panels, switch and skirting sit on the edges, no
+drift, inside the Fill band as well as above it. Sheet: `~/bringup_inputs/stage2/sheets/DV-165_lineart_overlay.png`.
+
+**Forced OOMs (DV-075, DV-145, DV-157).** ComfyUI restarted with `--highvram` (dynamic VRAM off, so a real OOM
+can happen; KI-091), the card's 16,380 MiB, holds from `hold.sh` sized from a run with nothing held.
+- Generate (DV-075): `test_generate.py oom-fallback --control depth`, reference + depth at 1536², a made room
+  photo. fp8 (12,262 MB) and the ControlNet (2,042 MB) loaded in full and the KSampler ran out of memory at
+  15.74 GB with nothing held; the driver raised `ComfyOutOfMemoryError` and `run_workflow_with_fallback`
+  switched to `generate_ref_q5ks.json`, which finished (8.5 s/it, 315 s): `base=Q5_K_S`, `downgraded=True`.
+- Place's one-pass blend (DV-145, the first forced OOM on it since KI-113): with nothing held Fill Q5_K_S +
+  IP-Adapter v2 (8,943 MB) sampled at ~10.1 GB; with 6.4 GiB held (6,640 MiB on the card) it ran out of
+  memory, the service freed ComfyUI and retried on Fill Q4_K_M (7,661 MB, 2.9 s/it): `base=Q4_K_M`,
+  `downgraded=True`, 0 of 685,736 pixels changed outside the mask, the same armchair (1.6/255 inside the
+  mask), 510 s.
+- Touch-up (DV-157): 9.2 GB with nothing held (Fill Q5_K_S 8,031 MB, 174 s); with 7.5 GiB held (7,766 MiB)
+  "staging touch-up: Q5_K_S OOM ... retrying on Q4_K_M", Q4_K_M (6,749 MB, 2.8 s/it) finished in 295 s with
+  the same plant (3.4/255 inside the box).
+ComfyUI was restarted on its default flags afterwards, then stopped with the sampler; the card was back at
+2 MiB.
+
+The full suite after these runs, with the KI-126 and KI-128 fixes (`f6cf7a7`, `c228394`) and nothing on the
+GPU (`CUDA_VISIBLE_DEVICES=""`, ComfyUI port 18188): **1,900 passed** in 7.6 min.
