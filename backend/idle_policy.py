@@ -25,6 +25,13 @@ load and unload" as a thin policy layer over the Model Manager
   `config.IDLE_SWEEP_INTERVAL_S` (30s) and unloads expired products via
   `ModelManager.unload_product()`.
 
+A running job holds its product (`busy()`, entered by every product's
+`jobs.run_in_thread`): the sweeper never unloads a product while one of its
+jobs is still running, and the idle window restarts when the last one ends.
+The window is counted from the submission, so without the hold a job longer
+than the window -- an 8-page Storyforge book, a camera sweep, a novel --
+had its models unloaded halfway through (KI-128).
+
 Mixed-style products (Text Hub hosts chat personas -- chatbot -- next to
 translation/writers -- service): a product's models are one shared set,
 so the policy tracks the last activity *per style* and a product expires
@@ -52,10 +59,11 @@ a potentially slow real unload).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import threading
 import time
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
 from backend import config, model_manager
 
@@ -110,6 +118,8 @@ class IdlePolicy:
         # product_id -> {style -> last-activity timestamp}. A product is
         # tracked from its first feature-touch until it expires / is left.
         self._activity: Dict[str, Dict[str, float]] = {}
+        # product_id -> number of its jobs still running (busy()).
+        self._busy: Dict[str, int] = {}
 
     @property
     def _manager(self) -> model_manager.ModelManager:
@@ -166,6 +176,36 @@ class IdlePolicy:
                     return
                 for style in windows:
                     windows[style] = now
+
+    @contextlib.contextmanager
+    def busy(self, product_id: str) -> Iterator[None]:
+        """Hold `product_id` while a job of it runs: the sweeper skips a held
+        product, however old its last touch. On exit the product's idle
+        windows restart (if it is still tracked), so the window counts from
+        the end of the work, not from the submission. Nests and counts:
+        several jobs of one product hold it until the last one ends. Leaving
+        the product and Release VRAM still unload at once."""
+        with self._lock:
+            self._busy[product_id] = self._busy.get(product_id, 0) + 1
+        try:
+            yield
+        finally:
+            now = self._clock()
+            with self._lock:
+                left = self._busy.get(product_id, 0) - 1
+                if left > 0:
+                    self._busy[product_id] = left
+                else:
+                    self._busy.pop(product_id, None)
+                windows = self._activity.get(product_id)
+                if windows:
+                    for style in windows:
+                        windows[style] = now
+
+    def is_busy(self, product_id: str) -> bool:
+        """True while at least one job of `product_id` is running."""
+        with self._lock:
+            return self._busy.get(product_id, 0) > 0
 
     def product_left(self, product_id: str) -> bool:
         """The user left the product (`POST /api/session/wipe` with a
@@ -241,15 +281,17 @@ class IdlePolicy:
 
     def sweep(self) -> List[str]:
         """Unload every tracked product whose idle window has fully
-        expired. Called by the background sweeper every
-        `config.IDLE_SWEEP_INTERVAL_S`; safe to call from anywhere.
-        Returns the product ids whose models were actually unloaded."""
+        expired and that has no job running (`busy()`). Called by the
+        background sweeper every `config.IDLE_SWEEP_INTERVAL_S`; safe to
+        call from anywhere. Returns the product ids whose models were
+        actually unloaded."""
         now = self._clock()
         with self._lock:
             expired = [
                 product_id
                 for product_id, windows in self._activity.items()
                 if windows and now >= self._deadline_locked(windows)
+                and not self._busy.get(product_id)
             ]
             for product_id in expired:
                 del self._activity[product_id]

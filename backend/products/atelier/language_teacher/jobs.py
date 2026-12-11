@@ -22,6 +22,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Optional
 
+from backend import config, idle_policy
+
 log = logging.getLogger("offline_ai.atelier.language_teacher.jobs")
 
 STATUS_PENDING = "pending"
@@ -113,7 +115,8 @@ def run_in_thread(job: LTJob, worker: Callable[[], None]) -> threading.Thread:
 
     def _run() -> None:
         try:
-            worker()
+            with idle_policy.get_policy().busy(config.LANGUAGE_TEACHER_PRODUCT_ID):
+                worker()
         except Exception as exc:  # noqa: BLE001 -- never let a worker die silently
             log.exception("language_teacher job %s (%s) crashed", job.id, job.kind)
             if not job.is_terminal:

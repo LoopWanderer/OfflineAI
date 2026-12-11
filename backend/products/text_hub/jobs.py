@@ -47,6 +47,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+from backend import idle_policy
+
 log = logging.getLogger("offline_ai.text_hub.jobs")
 
 # Job lifecycle states. A job goes PENDING -> RUNNING -> (COMPLETE | ERROR |
@@ -240,7 +242,8 @@ def run_in_thread(job: Job, worker: Callable[[], None]) -> threading.Thread:
 
     def _run() -> None:
         try:
-            worker()
+            with idle_policy.get_policy().busy(job.product_id):
+                worker()
         except Exception as exc:  # noqa: BLE001 -- never let a worker thread die silently
             log.exception("job %s worker crashed", job.id)
             if not job.is_terminal:

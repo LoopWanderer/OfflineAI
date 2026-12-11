@@ -323,6 +323,127 @@ def test_unload_product_is_a_noop_for_a_non_active_product(harness):
 
 
 # ---------------------------------------------------------------------------
+# A running job holds its product (KI-128)
+# ---------------------------------------------------------------------------
+
+
+def test_a_running_job_keeps_its_models_past_the_service_window(harness):
+    # KI-128: the window counts from the submission, so a job longer than it
+    # (an 8-page book, a camera sweep) had its models unloaded mid-render.
+    policy, manager, clock = harness
+    service_submission(policy, manager)
+    with policy.busy("image_studio"):
+        assert policy.is_busy("image_studio")
+        clock.advance(SERVICE_S * 3)  # a 15-minute job
+        assert policy.sweep() == []
+        assert loaded(manager) == ["image"]
+    assert not policy.is_busy("image_studio")
+    # The window restarts when the job ends, not at the submission.
+    clock.advance(SERVICE_S - 1)
+    assert policy.sweep() == []
+    assert loaded(manager) == ["image"]
+    clock.advance(2)
+    assert policy.sweep() == ["image_studio"]
+    assert loaded(manager) == []
+
+
+def test_busy_counts_overlapping_jobs(harness):
+    policy, manager, clock = harness
+    service_submission(policy, manager)
+    first = policy.busy("image_studio")
+    second = policy.busy("image_studio")
+    first.__enter__()
+    second.__enter__()
+    first.__exit__(None, None, None)
+    clock.advance(SERVICE_S * 2)
+    assert policy.is_busy("image_studio")
+    assert policy.sweep() == []  # the second job still holds it
+    second.__exit__(None, None, None)
+    assert not policy.is_busy("image_studio")
+    clock.advance(SERVICE_S + 1)
+    assert policy.sweep() == ["image_studio"]
+
+
+def test_busy_releases_its_hold_when_the_job_raises(harness):
+    policy, manager, clock = harness
+    service_submission(policy, manager)
+    with pytest.raises(RuntimeError):
+        with policy.busy("image_studio"):
+            raise RuntimeError("worker failed")
+    assert not policy.is_busy("image_studio")
+    clock.advance(SERVICE_S + 1)
+    assert policy.sweep() == ["image_studio"]
+
+
+def test_leaving_a_busy_product_still_unloads_at_once(harness):
+    # The hold only stops the idle sweeper; leaving the product (and Release
+    # VRAM) still free everything on the spot.
+    policy, manager, _ = harness
+    service_submission(policy, manager)
+    with policy.busy("image_studio"):
+        assert policy.product_left("image_studio") is True
+        assert loaded(manager) == []
+    # Ending the job doesn't start tracking a product the user left.
+    assert policy.seconds_until_unload("image_studio") is None
+
+
+def _job_runners():
+    """(id, start) per product job runner: start(worker) runs `worker` the way
+    the product's handlers do and returns (thread, the product id held)."""
+    from backend.products.atelier import design_jobs
+    from backend.products.atelier.language_teacher import jobs as lt_jobs
+    from backend.products.atelier.storyforge_studio import jobs as sf_jobs
+    from backend.products.atelier.wedding import jobs as wed_jobs
+    from backend.products.audio_studio import jobs as audio_jobs
+    from backend.products.image_studio import jobs as image_jobs
+    from backend.products.text_hub import jobs as text_jobs
+    from backend.products.video_studio import jobs as video_jobs
+
+    return [
+        ("image_studio", lambda w: (image_jobs.run_in_thread(image_jobs.new_job("t"), w),
+                                    "image_studio")),
+        ("audio_studio", lambda w: (audio_jobs.run_in_thread(audio_jobs.new_job("t"), w),
+                                    "audio_studio")),
+        ("video_studio", lambda w: (video_jobs.run_in_thread(video_jobs.new_job("t"), w),
+                                    "video_studio")),
+        ("text_hub", lambda w: (text_jobs.run_in_thread(text_jobs.new_job("text_hub", "t"), w),
+                                "text_hub")),
+        ("storyforge", lambda w: (sf_jobs.run_in_thread(sf_jobs.new_job("t"), w),
+                                  config.STORYFORGE_PRODUCT_ID)),
+        ("wedding", lambda w: (wed_jobs.run_in_thread(wed_jobs.new_job("t"), w),
+                               config.WEDDING_PRODUCT_ID)),
+        ("language_teacher", lambda w: (lt_jobs.run_in_thread(lt_jobs.new_job("t"), w),
+                                        config.LANGUAGE_TEACHER_PRODUCT_ID)),
+        ("design", lambda w: (design_jobs.run_in_thread(design_jobs.new_job("d", "t"), w,
+                                                        product_id=config.BRAND_PRODUCT_ID),
+                              config.BRAND_PRODUCT_ID)),
+    ]
+
+
+@pytest.mark.parametrize("name", [n for n, _ in _job_runners()])
+def test_every_job_runner_holds_its_product_while_the_worker_runs(name):
+    import threading
+
+    start = dict(_job_runners())[name]
+    policy = get_policy()
+    seen = {}
+    go = threading.Event()
+
+    def worker():
+        go.wait(5)
+        seen["busy"] = {pid: policy.is_busy(pid) for pid in seen["ids"]}
+
+    seen["ids"] = []
+    thread, product_id = start(worker)
+    seen["ids"].append(product_id)
+    go.set()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert seen["busy"] == {product_id: True}
+    assert not policy.is_busy(product_id)
+
+
+# ---------------------------------------------------------------------------
 # The background sweeper (asyncio task)
 # ---------------------------------------------------------------------------
 

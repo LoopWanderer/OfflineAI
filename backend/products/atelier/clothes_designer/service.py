@@ -64,7 +64,7 @@ def _results_dir(sub: str) -> Path:
 def _start_job(kind: str, meta: Dict[str, Any], worker) -> design_jobs.DesignJob:
     job = design_jobs.new_job(JOB_PREFIX, kind, meta=meta)
     session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
-    design_jobs.run_in_thread(job, lambda: worker(job))
+    design_jobs.run_in_thread(job, lambda: worker(job), product_id=PRODUCT_ID)
     return job
 
 

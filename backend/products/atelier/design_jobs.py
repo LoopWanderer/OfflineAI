@@ -18,6 +18,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Optional, Tuple
 
+from backend import idle_policy
+
 log = logging.getLogger("offline_ai.atelier.design_jobs")
 
 STATUS_PENDING = "pending"
@@ -103,13 +105,16 @@ _threads: Dict[str, threading.Thread] = {}
 _threads_lock = threading.Lock()
 
 
-def run_in_thread(job: DesignJob, worker: Callable[[], None]) -> threading.Thread:
+def run_in_thread(job: DesignJob, worker: Callable[[], None], *, product_id: str) -> threading.Thread:
     """Run `worker()` in a daemon thread bound to `job`; an escaped exception
-    fails the job instead of dying silently."""
+    fails the job instead of dying silently. `product_id` (Brand Designer or
+    Clothes Designer) is held busy while the worker runs, so the idle sweeper
+    leaves its models alone (KI-128)."""
 
     def _run() -> None:
         try:
-            worker()
+            with idle_policy.get_policy().busy(product_id):
+                worker()
         except Exception as exc:  # noqa: BLE001 -- never let a worker die silently
             log.exception("atelier design job %s (%s) crashed", job.id, job.kind)
             if not job.is_terminal:

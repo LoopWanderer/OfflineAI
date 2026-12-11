@@ -46,6 +46,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+from backend import idle_policy
+
 log = logging.getLogger("offline_ai.audio_studio.jobs")
 
 # Job lifecycle: PENDING -> RUNNING -> (COMPLETE | ERROR | CANCELLED).
@@ -241,7 +243,8 @@ def run_in_thread(job: AudioJob, worker: Callable[[], None]) -> threading.Thread
 
     def _run() -> None:
         try:
-            worker()
+            with idle_policy.get_policy().busy(job.product_id):
+                worker()
         except Exception as exc:  # noqa: BLE001 -- never let a worker thread die silently
             log.exception("audio_studio job %s (%s) worker crashed", job.id, job.mode)
             if not job.is_terminal:
