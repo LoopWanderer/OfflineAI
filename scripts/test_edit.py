@@ -11,6 +11,13 @@ matrix to run on the GPU machine in Phase 8):
     python scripts/test_edit.py facerestore             # GFPGAN (base-independent)
     python scripts/test_edit.py all                     # the whole matrix
 
+`--out DIR` saves each sub-mode's first result image there. `--prompt TEXT`
+replaces the built-in prompt of the prompted sub-modes (inpaint, outpaint,
+replacebg), `--mask PATH` paints the inpaint region from a file (white =
+regenerate) instead of the built-in ellipse, `--strength S` sets the face-restore
+strength (default 0.7), and `--seed N` pins the edit seed in this process (the
+Edit endpoints have no seed field).
+
 `--timeout S` sets how long to wait for each job (default 1800 s: loading a new
 model combination from slow storage takes 5-7 min, KI-090). It also raises the
 driver's per-prompt limit (`COMFY_EXECUTION_TIMEOUT_S`, default 1800 s) to
@@ -109,8 +116,14 @@ def peak_vram(client) -> "tuple[float, list]":
     return float(status["estimated_vram_gb"]), list(status["loaded_models"])
 
 
+def result_filename(label: str) -> str:
+    """'upscale 2x' -> 'upscale_2x.png', 'inpaint (painted mask)' -> 'inpaint_painted_mask.png'."""
+    import re
+    return re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_") + ".png"
+
+
 def run_submode(client, label: str, path: str, payload: dict, expect_base_independent: bool,
-                 *, timeout: float = DEFAULT_TIMEOUT_S) -> dict:
+                 *, timeout: float = DEFAULT_TIMEOUT_S, out: "Path | None" = None) -> dict:
     rule(f"EDIT :: {label}")
     print(f"  POST {path}")
     response = client.post(path, json=payload)
@@ -135,6 +148,10 @@ def run_submode(client, label: str, path: str, payload: dict, expect_base_indepe
     with Image.open(io.BytesIO(data)) as decoded:
         size = decoded.size
     print(f"  -> {len(final['images'])} image(s); first {decoded.format} {size}")
+    if out is not None:
+        out.mkdir(parents=True, exist_ok=True)
+        (out / result_filename(label)).write_bytes(data)
+        print(f"     saved {result_filename(label)} to {out}")
     print(f"     mode={final['mode']} base={meta.get('base')!r} "
           f"base_independent={meta.get('base_independent')}")
     peak2, loaded = peak_vram(client)
@@ -154,20 +171,25 @@ def run_submode(client, label: str, path: str, payload: dict, expect_base_indepe
     return final
 
 
-def build_matrix(img: str, mask: str) -> "list[tuple]":
-    """(label, path, payload, expect_base_independent) per sub-mode."""
+def build_matrix(img: str, mask: str, prompt: "str | None" = None,
+                 strength: float = 0.7) -> "list[tuple]":
+    """(label, path, payload, expect_base_independent) per sub-mode; `prompt`
+    replaces the built-in prompt of inpaint, outpaint and replacebg, `strength`
+    is the face-restore blend."""
     return [
         ("inpaint (painted mask)", "/api/image_studio/inpaint",
-         {"image": img, "mask": mask, "prompt": "a colourful hot air balloon"}, False),
+         {"image": img, "mask": mask, "prompt": prompt or "a colourful hot air balloon"}, False),
         ("outpaint (extend right)", "/api/image_studio/inpaint",
          {"image": img, "outpaint": True, "direction": "right",
-          "prompt": "more of the same landscape"}, False),
+          "prompt": prompt or "more of the same landscape"}, False),
         ("removebg (BiRefNet)", "/api/image_studio/removebg", {"image": img}, True),
         ("replacebg (BiRefNet + Fill)", "/api/image_studio/removebg",
-         {"image": img, "replace": True, "prompt": "a sunlit beach at golden hour"}, False),
+         {"image": img, "replace": True, "prompt": prompt or "a sunlit beach at golden hour"},
+         False),
         ("upscale 2x", "/api/image_studio/upscale", {"image": img, "scale": 2}, True),
         ("upscale 4x", "/api/image_studio/upscale", {"image": img, "scale": 4}, True),
-        ("facerestore", "/api/image_studio/facerestore", {"image": img, "strength": 0.7}, True),
+        ("facerestore", "/api/image_studio/facerestore", {"image": img, "strength": strength},
+         True),
     ]
 
 
@@ -206,6 +228,16 @@ def build_parser() -> argparse.ArgumentParser:
                         help="use a real input image instead of the synthetic sample")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, metavar="S",
                         help=f"seconds to wait for each job (default {DEFAULT_TIMEOUT_S:.0f})")
+    parser.add_argument("--out", type=Path, default=None, metavar="DIR",
+                        help="save each sub-mode's first result image there")
+    parser.add_argument("--prompt", default=None, metavar="TEXT",
+                        help="replace the built-in prompt of inpaint, outpaint and replacebg")
+    parser.add_argument("--mask", type=Path, default=None, metavar="PATH",
+                        help="inpaint: a painted mask file (white = regenerate)")
+    parser.add_argument("--strength", type=float, default=0.7, metavar="S",
+                        help="facerestore: the restore strength (default 0.7)")
+    parser.add_argument("--seed", type=int, default=None, metavar="N",
+                        help="pin the edit seed in this process (default: random)")
     parser.add_argument("--slow", action="store_true",
                         help="mock mode: pause between simulated steps so progress is visible")
     return parser
@@ -233,9 +265,16 @@ def main(argv: "list[str] | None" = None) -> int:
           f"timeout={args.timeout:.0f}s (per ComfyUI prompt {exec_timeout:.0f}s)")
 
     img = sample_image_data_url(args.image)
-    mask = mask_data_url()
+    mask = (f"data:image/png;base64,{base64.b64encode(args.mask.read_bytes()).decode()}"
+            if args.mask is not None else mask_data_url())
 
-    matrix = build_matrix(img, mask)
+    from backend.products.image_studio import service
+    original_seed = service._edit_seed  # noqa: SLF001
+    if args.seed is not None:
+        service._edit_seed = lambda: int(args.seed)  # noqa: SLF001
+        print(f"edit seed pinned to {args.seed}")
+
+    matrix = build_matrix(img, mask, args.prompt, args.strength)
     if args.submode == "all":
         wanted = [row for row in matrix]
     else:
@@ -246,12 +285,14 @@ def main(argv: "list[str] | None" = None) -> int:
         with TestClient(app) as client:
             client.post("/api/products/image_studio/activate")
             for label, path, payload, base_indep in wanted:
-                run_submode(client, label, path, payload, base_indep, timeout=args.timeout)
+                run_submode(client, label, path, payload, base_indep, timeout=args.timeout,
+                            out=args.out)
                 # Leaving the product between runs frees VRAM (service policy) so
                 # each sub-mode's peak is measured from a clean baseline.
                 client.post("/api/session/wipe", json={"product_id": PRODUCT_ID})
     finally:
         config.COMFY_EXECUTION_TIMEOUT_S = default_exec_timeout
+        service._edit_seed = original_seed  # noqa: SLF001
 
     manager.release_all()
     print("\nOK: Edit matrix complete. In mock mode the images are Pillow "

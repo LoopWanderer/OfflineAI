@@ -14,6 +14,10 @@ colours; the script prints a warning for each):
     python scripts/test_staging.py place     --image ROOM --furniture PIECE
                                              [--mask MASK | --mask-box L,T,R,B]
     python scripts/test_staging.py multiview --image STAGED [--angles 3]
+    python scripts/test_staging.py touchup   --image STAGED [--mask MASK | --touch-box L,T,R,B] [--prompt TEXT]
+    python scripts/test_staging.py touchup-fp8 ...        # the same repaint via Task 2.4's fp8 inpaint
+    python scripts/test_staging.py upscale   --image STAGED [--scale 2]
+    python scripts/test_staging.py sweep     --image STAGED
 
 Each command POSTs to `/api/image_studio/staging/{furnish,restyle,exterior,
 place_furniture,multiview}`, polls `GET /api/image_studio/job/{id}`, and prints
@@ -51,6 +55,19 @@ Options:
                        room photo (default 0.30,0.55,0.62,0.95)
     --object TEXT / --placement KEY            place: the piece's name and where it sits
     --angles N         multiview: how many extra angles (default config, 3)
+    --aspects A [A ...]  exterior: the aspects to dress (lawn facade sky; default all)
+    --refine N         re-submit the same photo N more times in the same session
+                       ("refine again", DV-138: the structure-map cache and the
+                       resident base); --refine-styles S [S ...] cycles the style,
+                       and the seed steps by one each time when --seed is given
+                       (--refine-same-seed keeps it, to compare presets on one seed)
+    --then STEP [...]  after the job, run finishing steps on its result in the same
+                       warm session: touchup, upscale, sweep (DV-153, DV-158)
+    --mask / --touch-box L,T,R,B / --prompt TEXT   touchup: the brushed region
+                       (default box 0.40,0.62,0.60,0.88) and what it becomes
+    --scale 2|4        upscale: the factor
+    With --seed, touch-up and touchup-fp8 (which have no seed field) are pinned to
+    it in this process, so the two can be compared on the same noise.
 
 To force a genuine CUDA out-of-memory error for the fallback rows, start ComfyUI
 with `OFFLINE_AI_COMFY_EXTRA_ARGS=--highvram` and hold VRAM in a second process
@@ -85,7 +102,13 @@ STAGING_MODES = ("furnish", "restyle", "exterior")
 # Where each job keeps its intermediate files (the service's per-job dirs under
 # the session temp folder, wiped when the product is left).
 _JOB_DIRS = {"staging": "staging_results", "place": "place_furniture",
-             "multiview": "multiview"}
+             "multiview": "multiview", "sweep": "sweep", "touchup": "finishing",
+             "upscale": "finishing"}
+# The finishing steps that run on a staged still (Task 3.4/3.5): standalone cases,
+# or `--then` follow-ups on the first job's result in the same (warm) session.
+FINISHING = ("touchup", "upscale", "sweep")
+CASES = (*STAGING_MODES, "place", "multiview", *FINISHING, "touchup-fp8")
+DEFAULT_TOUCH_BOX = (0.40, 0.62, 0.60, 0.88)
 
 
 def data_url(path: Path) -> str:
@@ -162,7 +185,11 @@ def build_request(args: argparse.Namespace) -> Tuple[str, dict]:
     if args.case in STAGING_MODES:
         if args.reference is not None:
             payload["reference"] = data_url(args.reference)
+        if args.aspects is not None:
+            payload["exterior_aspects"] = list(args.aspects)
         return f"{base}/{args.case}", payload
+    if args.case in FINISHING or args.case == "touchup-fp8":
+        return finishing_request(args.case, payload["image"], args)
     if args.case == "place":
         from PIL import Image
 
@@ -180,6 +207,65 @@ def build_request(args: argparse.Namespace) -> Tuple[str, dict]:
     if args.angles is not None:
         payload["angles"] = args.angles
     return f"{base}/multiview", payload
+
+
+def touch_mask_url(image_url: str, args: argparse.Namespace) -> str:
+    """The brushed touch-up mask: `--mask`, else a box (`--touch-box`) on the image."""
+    if args.mask is not None:
+        return data_url(args.mask)
+    from PIL import Image
+
+    with Image.open(io.BytesIO(base64.b64decode(image_url.split(",", 1)[1]))) as img:
+        size = img.size
+    return png_data_url(box_mask(size, args.touch_box))
+
+
+def finishing_request(case: str, image_url: str, args: argparse.Namespace) -> Tuple[str, dict]:
+    """(path, payload) for a finishing step on a staged still (`image_url`):
+    touch-up on the Fill Q5_K_S base, the same repaint through Task 2.4's fp8
+    inpaint (`touchup-fp8`, the DV-155 comparison), upscale, or the camera sweep."""
+    base = "/api/image_studio/staging"
+    if case in ("touchup", "touchup-fp8"):
+        payload = {"image": image_url, "mask": touch_mask_url(image_url, args),
+                   "prompt": args.prompt or ""}
+        return ("/api/image_studio/inpaint" if case == "touchup-fp8" else f"{base}/touch_up"), payload
+    if case == "upscale":
+        return f"{base}/upscale", {"image": image_url, "scale": args.scale}
+    return f"{base}/sweep", {"image": image_url}
+
+
+def pin_finishing_seeds(seed: Optional[int]) -> "Tuple[object, object]":
+    """Touch-up (`finishing.random.randint`) and Edit's inpaint (`service._edit_seed`)
+    have no seed field; with `--seed` make both return it, so the touch-up and its
+    fp8 comparison (DV-155) sample the same noise. Returns the originals for
+    `unpin_finishing_seeds`; `None` leaves both random."""
+    from types import SimpleNamespace
+    from backend.products.image_studio import service as edit_service
+    from backend.products.image_studio.virtual_staging import finishing
+
+    originals = (finishing.random, edit_service._edit_seed)  # noqa: SLF001
+    if seed is not None:
+        finishing.random = SimpleNamespace(randint=lambda a, b: int(seed))
+        edit_service._edit_seed = lambda: int(seed)  # noqa: SLF001
+    return originals
+
+
+def unpin_finishing_seeds(originals: "Tuple[object, object]") -> None:
+    from backend.products.image_studio import service as edit_service
+    from backend.products.image_studio.virtual_staging import finishing
+
+    finishing.random, edit_service._edit_seed = originals  # noqa: SLF001
+
+
+def refine_payload(payload: dict, args: argparse.Namespace, i: int) -> dict:
+    """The i-th (1-based) "refine again" of the same photo: the next seed and, if
+    `--refine-styles` is given, the next style from it (DV-138)."""
+    again = dict(payload)
+    if args.seed is not None:
+        again["seed"] = args.seed if args.refine_same_seed else args.seed + i
+    if args.refine_styles:
+        again["style"] = args.refine_styles[(i - 1) % len(args.refine_styles)]
+    return again
 
 
 def job_kind(case: str) -> str:
@@ -222,59 +308,127 @@ def structure_mode_warning(comfy_mode: str, structure_mode: str) -> Optional[str
     return None
 
 
-def save_outputs(client, args: argparse.Namespace, job_id: str, final: dict) -> None:
-    out: Path = args.out
-    stem = args.case
+def _data_url_ext(url: str) -> str:
+    mime = url[5:url.index(";")] if url.startswith("data:") and ";" in url else "image/png"
+    return {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp",
+            "image/gif": ".gif", "video/mp4": ".mp4", "video/webm": ".webm"}.get(mime, ".bin")
+
+
+def save_outputs(client, out: Path, stem: str, kind: str, job_id: str, final: dict) -> None:
     images = final.get("images") or []
     for i, img in enumerate(images):
-        name = f"{stem}_after.png" if len(images) == 1 else f"{stem}_angle_{i:02d}.png"
+        ext = _data_url_ext(img["data_url"])
+        name = f"{stem}_after{ext}" if len(images) == 1 else f"{stem}_angle_{i:02d}{ext}"
         (out / name).write_bytes(base64.b64decode(img["data_url"].split(",", 1)[1]))
         print(f"=== saved {out / name}", flush=True)
     meta = final.get("meta") or {}
     (out / f"{stem}_meta.json").write_text(json.dumps(meta, indent=2, default=str))
     key = (meta.get("structure") or {}).get("upload_key")
     if key:
-        for kind in ("source", "line", "depth"):
-            resp = client.get(f"/api/image_studio/staging/structure/{key}/map/{kind}")
+        for which in ("source", "line", "depth"):
+            resp = client.get(f"/api/image_studio/staging/structure/{key}/map/{which}")
             if resp.status_code == 200:
-                (out / f"{stem}_{kind}.png").write_bytes(resp.content)
-    job_dir = session.get_store().temp_dir(PRODUCT_ID) / _JOB_DIRS[job_kind(args.case)] / job_id
-    if job_dir.is_dir():
-        dest = out / f"{stem}_job"
-        dest.mkdir(exist_ok=True)
-        for path in sorted(job_dir.glob("*.png")):
-            shutil.copy2(path, dest / path.name)
-        print(f"=== job files -> {dest}", flush=True)
+                (out / f"{stem}_{which}.png").write_bytes(resp.content)
+    if kind in _JOB_DIRS:
+        job_dir = session.get_store().temp_dir(PRODUCT_ID) / _JOB_DIRS[kind] / job_id
+        if job_dir.is_dir():
+            dest = out / f"{stem}_job"
+            dest.mkdir(exist_ok=True)
+            for path in sorted(job_dir.glob("*.png")):
+                shutil.copy2(path, dest / path.name)
+            print(f"=== job files -> {dest}", flush=True)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("case", choices=[*STAGING_MODES, "place", "multiview"])
+    parser.add_argument("case", choices=list(CASES))
     parser.add_argument("--image", type=Path, required=True,
-                        help="the room photo (multiview: the staged still)")
+                        help="the room photo (multiview / finishing: the staged still)")
     parser.add_argument("--reference", type=Path, default=None,
                         help="furnish/restyle/exterior: style reference (described by the VLM)")
     parser.add_argument("--furniture", type=Path, default=None, help="place: the furniture photo")
-    parser.add_argument("--mask", type=Path, default=None, help="place: the brushed mask")
+    parser.add_argument("--mask", type=Path, default=None,
+                        help="place / touchup: the brushed mask")
     parser.add_argument("--mask-box", type=parse_box, default=DEFAULT_MASK_BOX, metavar="L,T,R,B",
                         help="place: a box mask in fractions of the photo (when no --mask)")
+    parser.add_argument("--touch-box", type=parse_box, default=DEFAULT_TOUCH_BOX, metavar="L,T,R,B",
+                        help="touchup: a box mask in fractions of the still (when no --mask)")
+    parser.add_argument("--prompt", default=None, help="touchup: what the brushed region becomes")
+    parser.add_argument("--scale", type=int, choices=[2, 4], default=2, help="upscale: 2 or 4")
     parser.add_argument("--object", default=None, help="place: the piece's name for the prompt")
     parser.add_argument("--placement", default=None, help="place: where it sits (a preset key)")
     parser.add_argument("--style", default=None)
     parser.add_argument("--room", default=None)
     parser.add_argument("--palette", default=None)
+    parser.add_argument("--aspects", nargs="+", default=None, metavar="ASPECT",
+                        help="exterior: the aspects to dress (lawn facade sky; default all)")
     parser.add_argument("--lora", default=None, help="a style LoRA file in the app's LoRA store")
     parser.add_argument("--angles", type=int, default=None, help="multiview: extra angles")
     parser.add_argument("--seed", type=int, default=None, help="sampler seed (default: random)")
     parser.add_argument("--size", type=int, default=None, metavar="PX",
                         help="working long edge (default config.IMAGE_STUDIO_STRUCTURE_WORKING_EDGE)")
+    parser.add_argument("--refine", type=int, default=0, metavar="N",
+                        help="re-submit the same photo N more times in this session (DV-138)")
+    parser.add_argument("--refine-styles", nargs="+", default=None, metavar="STYLE",
+                        help="with --refine: the styles to cycle through")
+    parser.add_argument("--refine-same-seed", action="store_true",
+                        help="with --refine and --seed: keep the seed (compare presets on one "
+                             "seed) instead of stepping it by one")
+    parser.add_argument("--then", nargs="+", default=[], choices=list(FINISHING), metavar="STEP",
+                        help="after the job, run these finishing steps on its result in the same "
+                             "session (touchup, upscale, sweep)")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, metavar="S",
-                        help=f"seconds to wait for the job (default {DEFAULT_TIMEOUT_S:.0f})")
+                        help=f"seconds to wait for each job (default {DEFAULT_TIMEOUT_S:.0f})")
     parser.add_argument("--out", type=Path, default=None, metavar="DIR",
                         help="save the results, job files, maps and meta here")
     parser.add_argument("--expect-q4km", action="store_true",
                         help="fail unless the job finished on the Q4_K_M fallback")
     return parser
+
+
+def _loaded(client) -> str:
+    status = client.get("/api/models/status").json()
+    return f"loaded={status['loaded_models'] or []} est={status['estimated_vram_gb']:.2f}GB"
+
+
+def run_one(client, args: argparse.Namespace, label: str, kind: str, path: str,
+            payload: dict) -> "Tuple[int, Optional[dict], Optional[str]]":
+    """Submit one job, wait for it and print its summary. Returns (rc, final, job_id)."""
+    t0 = time.time()
+    print(f"=== [{label}] POST {path} start {t0:.0f} ({_loaded(client)})", flush=True)
+    response = client.post(path, json=payload)
+    if response.status_code != 200:
+        print(f"=== [{label}] FAIL HTTP {response.status_code} {response.text[:300]}", flush=True)
+        return 1, None, None
+    job_id = response.json()["id"]
+    if not jobs.join(job_id, timeout=args.timeout):
+        print(f"=== [{label}] FAIL job {job_id} not finished within {args.timeout:.0f}s", flush=True)
+        return 1, None, job_id
+    final = client.get(f"/api/image_studio/job/{job_id}").json()
+    meta = final.get("meta") or {}
+    print(f"=== [{label}] status={final['status']} error={final.get('error')!r} "
+          f"{time.time() - t0:.0f}s end {time.time():.0f} phase={final.get('phase')!r} "
+          f"({_loaded(client)})", flush=True)
+    if final["status"] != "complete":
+        return 1, final, job_id
+    print(f"=== [{label}] base={meta.get('base')!r} downgraded={meta.get('downgraded')} "
+          f"seed={meta.get('seed', (meta.get('staging') or meta.get('place') or {}).get('seed'))} "
+          f"est_peak={meta.get('est_peak_vram_gb')} "
+          f"est_stacked={meta.get('est_stacked_vram_gb')} "
+          f"freed_between={meta.get('freed_between_passes')}", flush=True)
+    for p in meta.get("passes") or []:
+        print(f"===   pass {p}", flush=True)
+    if meta.get("structure"):
+        print(f"=== [{label}] structure {meta['structure']}", flush=True)
+    if meta.get("model_swap"):
+        print(f"=== [{label}] model_swap {meta['model_swap']}", flush=True)
+    if meta.get("describe"):
+        print(f"=== describe {meta['describe']}", flush=True)
+    if meta.get("staging"):
+        print(f"=== prompt {meta['staging'].get('prompt')!r}", flush=True)
+    if args.out is not None:
+        save_outputs(client, args.out, label, kind, job_id, final)
+    return 0, final, job_id
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -284,6 +438,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error("place needs --furniture")
     if args.reference is not None and args.case not in STAGING_MODES:
         parser.error("--reference applies to furnish/restyle/exterior only")
+    if args.aspects is not None and args.case != "exterior":
+        parser.error("--aspects applies to exterior only")
+    if args.refine and args.case not in (*STAGING_MODES, "place", "multiview"):
+        parser.error("--refine applies to furnish/restyle/exterior/place/multiview")
     if args.out is not None:
         args.out.mkdir(parents=True, exist_ok=True)
 
@@ -302,7 +460,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
           f"extra_args={' '.join(config.COMFY_EXTRA_ARGS) or '-'} "
           f"working_edge={config.IMAGE_STUDIO_STRUCTURE_WORKING_EDGE} "
           f"comfy_timeout={config.COMFY_EXECUTION_TIMEOUT_S:.0f}s job_timeout={args.timeout:.0f}s "
-          f"seed={args.seed}", flush=True)
+          f"seed={args.seed} refine={args.refine} then={args.then}", flush=True)
     for warning in (structure_mode_warning(config.component_mode("comfy"),
                                            config.component_mode("structure")),
                     vlm_mode_warning(args.case, config.component_mode("comfy"),
@@ -317,43 +475,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     from backend.main import app
 
     path, payload = build_request(args)
+    kind = job_kind(args.case)
     manager = model_manager.get_manager()
     manager.release_all()
+    pinned = pin_finishing_seeds(args.seed)
     rc = 0
     try:
         with TestClient(app) as client:
             client.post(f"/api/products/{PRODUCT_ID}/activate")
-            t0 = time.time()
-            print(f"=== POST {path} start {t0:.0f}", flush=True)
-            response = client.post(path, json=payload)
-            if response.status_code != 200:
-                print(f"=== FAIL HTTP {response.status_code} {response.text}", flush=True)
-                return 1
-            job_id = response.json()["id"]
-            if not jobs.join(job_id, timeout=args.timeout):
-                print(f"=== FAIL job {job_id} not finished within {args.timeout:.0f}s", flush=True)
-                return 1
-            final = client.get(f"/api/image_studio/job/{job_id}").json()
-            meta = final.get("meta") or {}
-            print(f"=== status={final['status']} error={final.get('error')!r} "
-                  f"{time.time() - t0:.0f}s end {time.time():.0f} phase={final.get('phase')!r}",
-                  flush=True)
-            if final["status"] != "complete":
-                rc = 1
-            else:
-                print(f"=== base={meta.get('base')!r} downgraded={meta.get('downgraded')} "
-                      f"seed={meta.get('seed', (meta.get('staging') or meta.get('place') or {}).get('seed'))} "
-                      f"est_peak={meta.get('est_peak_vram_gb')} "
-                      f"est_stacked={meta.get('est_stacked_vram_gb')} "
-                      f"freed_between={meta.get('freed_between_passes')}", flush=True)
-                for p in meta.get("passes") or []:
-                    print(f"===   pass {p}", flush=True)
-                if meta.get("describe"):
-                    print(f"=== describe {meta['describe']}", flush=True)
-                if meta.get("staging"):
-                    print(f"=== prompt {meta['staging'].get('prompt')!r}", flush=True)
-                if args.out is not None:
-                    save_outputs(client, args, job_id, final)
+            rc, final, job_id = run_one(client, args, args.case, kind, path, payload)
+            if rc == 0:
+                meta = final.get("meta") or {}
                 if args.case == "place":
                     key = (meta.get("structure") or {}).get("upload_key")
                     job_dir = (session.get_store().temp_dir(PRODUCT_ID)
@@ -378,9 +510,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                           flush=True)
                     if problems:
                         rc = 1
+                # "Refine again": the same photo, re-submitted in this warm session.
+                for i in range(1, args.refine + 1):
+                    again = refine_payload(payload, args, i)
+                    label = f"refine{i}" + (f"_{again['style']}" if args.refine_styles else "")
+                    code, _, _ = run_one(client, args, label, kind, path, again)
+                    rc = rc or code
+                # Finishing steps on the first result, in the same warm session.
+                still = (final.get("images") or [{}])[0].get("data_url")
+                for step in args.then:
+                    if not still:
+                        break
+                    step_path, step_payload = finishing_request(step, still, args)
+                    code, _, _ = run_one(client, args, f"then_{step}", step, step_path, step_payload)
+                    rc = rc or code
             client.post("/api/session/wipe", json={"product_id": PRODUCT_ID})
     finally:
         config.COMFY_EXECUTION_TIMEOUT_S, config.IMAGE_STUDIO_STRUCTURE_WORKING_EDGE = saved
+        unpin_finishing_seeds(pinned)
         manager.release_all()
     return rc
 

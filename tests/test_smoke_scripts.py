@@ -6,6 +6,7 @@ mock runs of an IP-Adapter strength sweep and the OOM fallback."""
 
 import base64
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -446,6 +447,85 @@ def test_staging_multiview_end_to_end_saves_every_angle(mock_app_env):
         "multiview_angle_00.png", "multiview_angle_01.png", "multiview_angle_02.png"]
 
 
+def test_staging_refine_steps_the_seed_or_keeps_it_and_cycles_the_styles():
+    # DV-138 (refine again) and DV-134 (one room in every preset on one seed).
+    args = staging.build_parser().parse_args(
+        ["furnish", "--image", "r.png", "--seed", "100", "--refine", "3",
+         "--refine-styles", "scandinavian", "coastal"])
+    base = {"style": "modern", "seed": 100}
+    assert [staging.refine_payload(base, args, i) for i in (1, 2, 3)] == [
+        {"style": "scandinavian", "seed": 101}, {"style": "coastal", "seed": 102},
+        {"style": "scandinavian", "seed": 103}]
+    args.refine_same_seed = True
+    assert staging.refine_payload(base, args, 2) == {"style": "coastal", "seed": 100}
+    assert base == {"style": "modern", "seed": 100}  # the first job's payload is untouched
+
+
+def test_staging_furnish_then_finishing_steps_end_to_end(mock_app_env, capsys):
+    room = mock_app_env / "room.png"
+    Image.new("RGB", (640, 480), (200, 190, 170)).save(room)
+    out = mock_app_env / "out"
+    assert staging.main(["furnish", "--image", str(room), "--style", "modern", "--seed", "8",
+                         "--refine", "1", "--refine-styles", "coastal", "--refine-same-seed",
+                         "--then", "touchup", "upscale", "--timeout", "60",
+                         "--out", str(out)]) == 0
+    capsys.readouterr()
+    names = {p.name for p in out.iterdir()}
+    for name in ("furnish_after.png", "refine1_coastal_after.png", "then_touchup_after.png",
+                 "then_upscale_after.png"):
+        assert name in names, sorted(names)
+    meta = json.loads((out / "refine1_coastal_meta.json").read_text())
+    assert meta["staging"]["style"] == "coastal" and meta["staging"]["seed"] == 8
+
+
+def test_staging_seed_pins_touchup_and_the_fp8_inpaint_then_restores_them():
+    # DV-155: touch-up and its fp8 comparison have no seed field.
+    from backend.products.image_studio import service as edit_service
+    from backend.products.image_studio.virtual_staging import finishing
+    before = (finishing.random, edit_service._edit_seed)
+    pinned = staging.pin_finishing_seeds(77)
+    try:
+        assert finishing.random.randint(0, 2**32 - 1) == 77
+        assert edit_service._edit_seed() == 77
+    finally:
+        staging.unpin_finishing_seeds(pinned)
+    assert (finishing.random, edit_service._edit_seed) == before
+    staging.unpin_finishing_seeds(staging.pin_finishing_seeds(None))
+    assert (finishing.random, edit_service._edit_seed) == before
+
+
+# --- test_storyforge_book.py: a whole book through the app (DV-223 / DV-225) ----
+
+book = _load("smoke_test_storyforge_book", "test_storyforge_book.py")
+
+
+def test_book_authors_and_illustrates_every_page_per_style(mock_app_env, capsys):
+    out = mock_app_env / "book"
+    assert book.main(["--pages", "4", "--styles", "pixar_3d", "anime", "--timeout", "60",
+                      "--out", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert "validate_story -> OK" in text
+    for style in ("pixar_3d", "anime"):
+        assert sorted(p.name for p in (out / style).glob("page_*.png")) == [
+            "page_01.png", "page_02.png", "page_03.png", "page_04.png"]
+        meta = json.loads((out / style / "meta.json").read_text())
+        assert (meta["meta"]["fp8_pages"], meta["meta"]["q5ks_pages"]) == (1, 3)
+    assert json.loads((out / "story.json").read_text())["pages"]
+
+
+def test_book_imports_a_saved_story_instead_of_asking_the_vlm(mock_app_env, capsys):
+    first = mock_app_env / "first"
+    assert book.main(["--pages", "3", "--styles", "pixar_3d", "--timeout", "60",
+                      "--out", str(first)]) == 0
+    capsys.readouterr()
+    again = mock_app_env / "again"
+    assert book.main(["--story", str(first / "story.json"), "--styles", "vector",
+                      "--timeout", "60", "--out", str(again)]) == 0
+    text = capsys.readouterr().out
+    assert "author job" not in text
+    assert len(list((again / "vector").glob("page_*.png"))) == 3
+
+
 # --- test_tryon.py / test_subject_infer.py (KI-090) and test_faceswap.py ------
 
 tryon = _load("smoke_test_tryon", "test_tryon.py")
@@ -485,10 +565,8 @@ def test_tryon_painted_masks_are_used_per_person_and_category(mock_app_env, monk
     for person in (1, 2):
         for category in ("upper", "lower"):
             Image.new("L", (64, 96), 255).save(masks / f"person{person}_{category}.png")
-    sent = []
-    real_post = None
-
     from fastapi.testclient import TestClient
+    sent = []
     real_post = TestClient.post
 
     def spy(self, url, *a, **kw):
@@ -548,3 +626,42 @@ def test_faceswap_expect_q4km_fails_a_childface_that_stayed_on_q5ks(mock_app_env
     assert faceswap.main(["childface", "--ages", "6", "--timeout", "60", "--expect-q4km"]) == 1
     assert "Q4_K_M FALLBACK FAIL" in capsys.readouterr().out
     assert faceswap.check_fallback({"base": "Q4_K_M", "downgraded": True}) == []
+
+
+def test_edit_saves_each_submode_result_under_a_readable_name(mock_app_env):
+    assert edit.result_filename("inpaint (painted mask)") == "inpaint_painted_mask.png"
+    assert edit.result_filename("upscale 2x") == "upscale_2x.png"
+    out = mock_app_env / "out"
+    assert edit.main(["upscale", "--timeout", "60", "--out", str(out)]) == 0
+    assert sorted(p.name for p in out.iterdir()) == ["upscale_2x.png", "upscale_4x.png"]
+
+
+def test_edit_prompt_mask_and_seed_reach_the_inpaint_request(mock_app_env, monkeypatch):
+    # A real photo needs its own prompt and mask (the built-in ellipse lands on a
+    # face); the Edit endpoints have no seed field, so --seed pins it in-process.
+    from backend.products.image_studio import service
+    from fastapi.testclient import TestClient
+    sent = []
+    real_post = TestClient.post
+
+    def spy(self, url, *a, **kw):
+        if url.endswith(("/inpaint", "/removebg")):
+            sent.append((url, (kw.get("json") or {}).get("prompt"),
+                         (kw.get("json") or {}).get("mask", "")[:30]))
+        return real_post(self, url, *a, **kw)
+
+    monkeypatch.setattr(TestClient, "post", spy)
+    mask = mock_app_env / "mask.png"
+    Image.new("L", (512, 512), 0).save(mask)
+    before = service._edit_seed
+    assert edit.main(["inpaint", "--prompt", "a glass of orange juice", "--mask", str(mask),
+                      "--seed", "42", "--timeout", "60"]) == 0
+    assert service._edit_seed is before  # restored
+    assert sent == [("/api/image_studio/inpaint", "a glass of orange juice",
+                     "data:image/png;base64,iVBORw0K")]
+    args = edit.build_parser().parse_args(["replacebg"])
+    assert (args.prompt, args.mask, args.seed) == (None, None, None)
+    rows = {r[0]: r[2] for r in edit.build_matrix("img", "m", "a beach", 0.3)}
+    assert rows["facerestore"]["strength"] == 0.3
+    assert rows["replacebg (BiRefNet + Fill)"]["prompt"] == "a beach"
+    assert "prompt" not in rows["removebg (BiRefNet)"]
