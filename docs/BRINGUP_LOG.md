@@ -1713,5 +1713,13 @@ After each check the card was back to 2 MiB and ports 8000, 8188 and 8080 were f
 
 The transfer bundle (`staging_inputs_2026-12-11.tar.gz`, 45 MB) is unpacked at
 `~/bringup_inputs/staging` on this machine; its scripts still name the pod's paths (`README_TRANSFER.md`).
-No ledger row changes: these checks repeat rows the pod already passed. The test suite was not run on this
-machine yet (docs-only change).
+No ledger row changes: these checks repeat rows the pod already passed.
+
+**Test suite** (in place, not from a copy: `CUDA_VISIBLE_DEVICES="" OFFLINE_AI_COMFY_PORT=18188 env/bin/python
+-m pytest -q`, GPU idle): first run **1 failed, 1,857 passed** in 7 min 36 s. The failure was
+`test_download_all.py::test_check_only_reports_failure_in_sandbox`, which checked the repo's real model
+folders and expected them empty; here the Phase 1 models are downloaded, so the check passed and the test
+failed. A leftover of KI-084, which the 2026-12-07 fix missed; the pod never hit it because it ran the suite
+from a `/tmp` copy without the model folders. Recorded as **KI-117** and fixed: the test now points
+`--models-dir` / `--hf-home` at empty `tmp_path` folders (its file passes 42/42 both with and without the
+models). Re-run: **1,858 passed, 0 failed** in 7 min 30 s, on a local disk (the pod: 12–45 min).

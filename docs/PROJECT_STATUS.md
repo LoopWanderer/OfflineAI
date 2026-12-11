@@ -1,6 +1,6 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-11 (the second machine set up from the repo, §4: same RTX 2000 Ada 16 GB, local disk; Text Hub engines, ComfyUI and every Stage 2 model installed, the video group not yet; checks pass, and a staging furnish with the bundle's photo and seed 20261210 reproduces the pod's picture (0.5/255); `INSTALL_LINUX.md` §3a now also installs `cuda-nvml-dev-12-8`, which the llama.cpp build needs; before that, the docs checked before the bring-up moves to a second Ubuntu GPU machine:
+**Last updated:** 2026-12-11 (the second machine set up from the repo, §4: same RTX 2000 Ada 16 GB, local disk; Text Hub engines, ComfyUI and every Stage 2 model installed, the video group not yet; checks pass, and a staging furnish with the bundle's photo and seed 20261210 reproduces the pod's picture (0.5/255); the test suite passes there (1,858) after KI-117, a test that read the real model folders, was fixed; `INSTALL_LINUX.md` §3a now also installs `cuda-nvml-dev-12-8`, which the llama.cpp build needs; before that, the docs checked before the bring-up moves to a second Ubuntu GPU machine:
 §4a is the move checklist; `scripts/setup_comfyui_linux.sh` now pins ComfyUI and every pack to the tested
 commits; `INSTALL_LINUX.md` §0 lists what a new machine needs (a driver for CUDA 13.2, ffmpeg, uv, ~180 GB);
 the ledger tally and test counts brought up to date; before that, KI-112 and KI-110 seen on the card: with 5.5 GiB held, a furnish hit KI-112's
@@ -108,7 +108,7 @@ Video Studio (Wan2.2) has no component of its own: it runs through `comfy`.
 | Machine | GPU / driver | RAM limit | Disk | Status |
 |---|---|---|---|---|
 | **RunPod pod** (below) | RTX 2000 Ada 16 GB, 595 / CUDA 13.2 | 29.5 GB (cgroup) | 128 GB network volume `/workspace` (slow) + container disk (wiped on restart) | every Linux result up to 2026-12-11; no longer used |
-| **Machine 2** (Kasm container, `BRINGUP_LOG.md` 2026-12-11 "Second machine set up") | RTX 2000 Ada 16 GB, 595.112.07 / CUDA 13.2 | 31.0 GB / 28.9 GiB (cgroup v1) | 251 GB local overlay disk, repo at `~/Documents/OfflineAI`; persistence across Kasm sessions not yet known | **current.** Stages 0–2 installed (not the `video` group); install check, driver, 40/45 recipes, t2i and a staging furnish pass; the furnish matches the pod's (0.5/255). Test suite not yet run here |
+| **Machine 2** (Kasm container, `BRINGUP_LOG.md` 2026-12-11 "Second machine set up") | RTX 2000 Ada 16 GB, 595.112.07 / CUDA 13.2 | 31.0 GB / 28.9 GiB (cgroup v1) | 251 GB local overlay disk, repo at `~/Documents/OfflineAI`; persistence across Kasm sessions not yet known | **current.** Stages 0–2 installed (not the `video` group); install check, driver, 40/45 recipes, t2i and a staging furnish pass; the furnish matches the pod's (0.5/255). Test suite 1,858 passed in 7.5 min, run in place (after the KI-117 test fix) |
 
 Machine 2 has the same card, driver and OS as the pod, so peaks and OOM holds compare directly. Its
 disk is local: skip the pod-only advice (§4a step 6). The transfer bundle is unpacked at
@@ -253,8 +253,8 @@ cd /tmp/oa && /workspace/OfflineAI/env/bin/python -m pytest -q
 ```
 
 Expected: everything passes (`pytest-timeout` is not installed: don't pass `--timeout`). Last run:
-**1,858 passed, 0 failed** on `main` (2026-12-11, with the staging quality fixes; the later commits
-changed only docs and `setup_comfyui_linux.sh`). On the pod it takes 12 min with a copy of the venv on
+**1,858 passed, 0 failed** on `main` (2026-12-11, on machine 2 in 7.5 min, run in place with the models downloaded, after the KI-117 test fix; before that on the pod with the staging quality fixes,
+after which commits changed only docs, `setup_comfyui_linux.sh` and that test). On the pod it takes 12 min with a copy of the venv on
 local disk and up to ~45 min with the venv on `/workspace` (give it at least an hour of timeout).
 Per-commit results are in `BRINGUP_LOG.md`; the running count is in the `KNOWN_ISSUES.md` header.
 

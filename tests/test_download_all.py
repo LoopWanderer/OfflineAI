@@ -358,9 +358,15 @@ def test_dry_run_does_not_import_huggingface_hub(capsys):
     assert "huggingface_hub" not in sys.modules
 
 
-def test_check_only_reports_failure_in_sandbox(capsys):
-    rc = download_all.main(["--phase", "1", "--check-only"])
-    assert rc == 1  # nothing downloaded in the sandbox
+def test_check_only_reports_failure_in_sandbox(capsys, tmp_path):
+    # Empty folders, not the repo's own: on a machine that has downloaded the
+    # models, the real models_gguf/ and hf_home/ pass the check (KI-117).
+    rc = download_all.main([
+        "--phase", "1", "--check-only",
+        "--models-dir", str(tmp_path / "models_gguf"),
+        "--hf-home", str(tmp_path / "hf_home"),
+    ])
+    assert rc == 1  # nothing downloaded in these folders
     assert "Integrity check" in capsys.readouterr().out
 
 
