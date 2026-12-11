@@ -1,0 +1,226 @@
+# Owner decisions: approved work, not started
+
+The owner's decisions on the open quality and housekeeping calls from machine 2's Stage 2 checks
+(`BRINGUP_LOG.md` 2026-12-11, the four "Machine 2: ..." entries). The owner approved every recommendation
+on 2026-12-11 and asked that the work wait for a later session. **Nothing below has been started.** Work
+through it from here, and keep the status column current. The sheets, inputs and harness named below
+are on machine 2 only, outside the repo: sheets in `~/bringup_inputs/stage2/sheets/`, inputs in
+`~/bringup_inputs/stage2/inputs/` and `~/bringup_inputs/staging/inputs/`, the harness in
+`~/bringup_inputs/stage2/tools/`.
+
+Each item names its gate:
+
+- **Do**: approved as described. Build it with tests, record it, commit.
+- **Sheet → owner**: build the side-by-side sheet described, show it to the owner, and wait for their
+  choice before changing a default, a recipe or a strength.
+- **Ask first**: needs a separate OK that hasn't been given.
+
+| # | Issue | Decision | Gate | Status |
+|---|---|---|---|---|
+| 1 | KI-125: Place loses the piece in a small box | Denoise 0.45 for small boxes only; the size threshold comes from one more sheet | Sheet → owner (threshold) | approved, not started |
+| 2 | KI-123: child face ignores the age | Sheet of a later PuLID `start_at` plus stronger age words | Sheet → owner | approved, not started |
+| 3 | KI-129: Storyforge photoreal looks like CGI | Sheet of the cinematic film LoRA with photographic wording | Sheet → owner | approved, not started |
+| 4 | DV-134: four style presets look alike | Sheet of the weak presets with palette "No preference"; stronger preset words if still weak | Sheet → owner | approved, not started |
+| 5 | KI-121: Edit follows the photo over a short prompt | A hint in the Edit pane (**Do**); a sheet of a softer subject mask for replace-background | Do + Sheet → owner | approved, not started |
+| 6 | KI-127: the sweep reloads the wrong base | Reload whichever base was loaded before the sweep | Do | approved, not started |
+| 7 | KI-109 (exterior): curb appeal does nothing | Sheet of Fill bands for lawn and sky; a segmentation model only with a separate OK | Sheet → owner; model: Ask first | approved, not started |
+| 8 | KI-116: ComfyUI re-encodes under RAM pressure on Linux | Keep ComfyUI's default cache; check on the Windows machine | Do (record only) | approved, waits for Windows |
+| 9 | KI-120 / KI-119 leftovers | Delete the two "Hero" stub LoRAs and facexlib's three unused weight copies | Do | approved, not started |
+
+Suggested order: the items without the GPU first (9, 6, the hint in 5), then the sheets one GPU job at a
+time (1, 4, 3, 2, 5, 7), showing each sheet to the owner as it is ready.
+
+## How to work (the owner's standing rules)
+
+- One GPU job at a time; only one ComfyUI can run (port 8188). Before each job check that the card is idle
+  (`nvidia-smi` about 2 MiB) and that ports 8000, 8188 and 8080 are free. Stop only processes you started.
+- Staging needs `OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real`. Give the smoke scripts a
+  generous `--timeout`. Record wall time, peak VRAM (`nvidia-smi` every 2 s; 0.2 s for short peaks) and peak
+  RAM (the cgroup's `total_rss`) for each job. The harness in `~/bringup_inputs/stage2/tools/` does this
+  (`run.sh`, `sampler.sh`, `memlog.sh`; `comfy_start.sh` starts ComfyUI offline).
+- Look at every output image: a job that completes can still be wrong.
+- Seeds 20261210 and 4242; 1024×768 for staging.
+- Pictures of people: synthetic only, made with the app's FLUX Generate, kept in `~/bringup_inputs`, never
+  in the repo. Sheets go in `~/bringup_inputs/stage2/sheets/`.
+- A default, recipe or strength changes only after the owner has seen the sheet and chosen. Pure bug fixes
+  (crashes, wrong wiring): fix them, add a regression test, record a KI row (the next free ID is KI-130).
+- Ask the owner before installing system or Python packages, before deleting model files other than those
+  in item 9, and before a step that would take more than about 40 GB of disk.
+- Record: flip ledger rows in `DEFERRED_VERIFICATION.md` naming the machine, update the KI rows, add a dated
+  `BRINGUP_LOG.md` entry per piece of work, keep `PROJECT_STATUS.md` §2, §3, §6 and "Last updated" current,
+  and this table.
+- Before committing code, run the affected tests or the full suite
+  (`CUDA_VISIBLE_DEVICES="" OFFLINE_AI_COMFY_PORT=18188 env/bin/python -m pytest -q`, about 7.5 min, with
+  nothing on the GPU). Scan the diff for tokens, emails and hostnames: the repo is public. Commit each step
+  on `main` with its docs, then push.
+
+## 1. KI-125: Place My Furniture in a small box
+
+**Context.** Place pastes the uploaded piece into the box, then a blend pass (FLUX Fill + IP-Adapter v2)
+redraws it to match the room. At the default denoise 0.65, a small box (3.4 % of a 1024×768 room) turned
+the armchair into a legless yellow shell. The default box (12.8 %) and a large one (26.6 %) keep the chair.
+At 0.45 the small box gives a natural armchair on four legs; 0.30 looks pasted on.
+Sheet: `KI-125_place_small_denoise.png`.
+
+**Approved.** 0.45 for small boxes only; 0.65 stays for the rest.
+
+**Steps.**
+1. Sheet: the armchair on the empty living room (the inputs in `queue_staging.sh`, lines 28–29), seed
+   20261210, at `OFFLINE_AI_IMAGE_STUDIO_PLACE_IDENTITY_DENOISE` 0.65 and 0.45, in two medium boxes: about
+   6 % (`--mask-box 0.36,0.60,0.56,0.92`) and about 9 % (`--mask-box 0.33,0.58,0.59,0.93`). Add the
+   existing 3.4 % and 12.8 % results so the sheet spans every size.
+2. Propose the threshold (the box's share of the picture) and wait for the owner's OK.
+3. Build it: a small-box threshold and a small-box denoise in `config.py` (both with env overrides, next to
+   `IMAGE_STUDIO_PLACE_IDENTITY_DENOISE`); `place_furniture.py` (where it sets `blend_denoise`) picks the
+   denoise by the box's area. Tests for both sides of the threshold.
+4. Confirm through the app on the small box, then mark KI-125 fixed.
+
+## 2. KI-123: the child face ignores the age
+
+**Context.** The blend of the two made parents works, but the age barely changes anything: age 2 comes out
+about 10–12, and ages 8 and 15 look like the same teenager. The two PuLID identity passes (weight 0.9 each)
+hold the adults' faces over the age words. Lower weights (0.6, 0.4) make the face only slightly younger,
+and ages 2 and 8 still match. Sheet: `KI-123_childface_pulid_weights.png`.
+
+**Current.** Both `ApplyPulidFlux` nodes in `childface.json` run from `start_at` 0.0 to `end_at` 1.0 (not an
+app setting today). The age words come from `IMAGE_STUDIO_CHILDFACE_AGE_BANDS` and
+`IMAGE_STUDIO_CHILDFACE_PROMPT_TEMPLATE` in `config.py`.
+
+**Approved.** Build the sheet; the owner chooses.
+
+**Steps.**
+1. Sheet: the made parents `face_a.png` and `face_b.png` (in `~/bringup_inputs/stage2/inputs/`, as in
+   `queue_faceswap.sh`), seed 20261210, ages 2, 8 and 15, PuLID `start_at` 0.0, 0.2 and 0.3, each with the
+   current age words and with stronger ones for each band (for example "a toddler with a baby face, chubby
+   cheeks, a small nose" at age 2). Change `start_at` in a copy of the recipe outside the repo. About 170 s
+   an image.
+2. Show the sheet. Then build what the owner picks: a `start_at` setting with an env override, and the new
+   age words. Add tests, confirm through the app, and update DV-121 and KI-123.
+
+## 3. KI-129: Storyforge's photoreal style looks like CGI
+
+**Context.** The photoreal style draws a glossy 3D cartoon, close to pixar_3d. Cinematic, with the same
+story and seed, looks like a photograph. Wording alone helped only partly: "a wildlife photograph, shot on
+a DSLR, ..." gives real fur and depth of field but keeps the big cartoon eyes. Sheet:
+`KI-129_storyforge_photoreal_suffix.png`.
+
+**Current.** `STORYFORGE_STYLES["photoreal"]`: `flux_realism_lora.safetensors` at 0.9, suffix "realistic
+photorealistic illustration, natural lighting, detailed, lifelike, high dynamic range".
+
+**Approved.** Build the sheet: the cinematic film LoRA (`flux_cinematic_lora.safetensors`, trigger
+"flmft photo style") for photoreal, with photographic natural-light wording instead of cinematic's
+dramatic grading. The owner chooses.
+
+**Steps.**
+1. Sheet: the same story as `scripts/test_storyforge_ip.py --style photoreal`, three pages (page 1 runs on
+   fp8; pages 2 and 3 add the IP-Adapter on Q5_K_S, so they have to be on the sheet), comparing the current
+   style, the film LoRA with the new wording, and cinematic for reference. Keep the wording general (no
+   "fur"): stories have people as well as animals. `~/bringup_inputs/stage2/tools/sf_photoreal_variants.py`
+   swaps the suffix for page 1; extend it to the LoRA and to three pages.
+2. Show the sheet. Build the owner's pick in `STORYFORGE_STYLES`, add a test that pins the chosen LoRA and wording
+   (no test covers photoreal today), and update DV-228 and KI-129.
+
+## 4. DV-134: four style presets look like the modern room
+
+**Context.** All ten presets furnish the same empty room coherently. Industrial, mid-century, coastal and
+bohemian read as their style, and minimalist is sparse. Scandinavian, farmhouse, luxury and traditional
+come out as the modern room with small touches and the same beige sofa. Every prompt also carries the
+default palette, "a warm neutral palette of beige, cream, taupe and soft grey". Sheet:
+`DV-134_presets.png`.
+
+**Current.** `IMAGE_STUDIO_STAGING_DEFAULT_PALETTE` is `neutral`. The presets in
+`IMAGE_STUDIO_STAGING_STYLE_PRESETS` are prompt-only, with no LoRA.
+
+**Approved.** Build the sheet: the default palette as `none` ("No preference"). If presets are still weak,
+a second sheet with stronger words for them. The owner chooses.
+
+**Steps.**
+1. Sheet: the empty living room, seed 20261210, scandinavian, farmhouse, luxury and traditional with
+   `--palette none` (`test_staging.py furnish --style scandinavian --palette none --refine 3
+   --refine-same-seed --refine-styles farmhouse luxury traditional`; each refine keeps the palette), beside the same presets with `neutral` from `DV-134_presets.png`.
+2. If any is still weak, a second sheet with stronger words for it.
+3. Show the sheets. Build the owner's pick, then update the tests and DV-134.
+
+## 5. KI-121: Edit follows the photo over a short prompt
+
+**Context.** On a made café portrait, replace-background with "a sunlit beach at golden hour" drew another
+café (two seeds). A full-sentence prompt that also describes the person got half a sunset sea, with the
+café window still on the other side. Inpaint works when the mask covers the object. The prompt reaches the
+sampler, so it isn't a wiring fault: the scene around the person pulls Fill back indoors.
+
+**Approved.**
+- **Do:** a hint in the Edit pane for replace-background and inpaint, such as "Describe the whole new
+  scene, including the person". It changes no pictures.
+- **Sheet → owner:** `replacebg.json` inverts BiRefNet's subject mask with no grow or feather. Try growing
+  and feathering the background mask in towards the person, so less of the old room stays around them, on
+  `swap_target.png` with the short and the full prompts (as in `queue_edit2.sh`), seeds 20261210 and 4242.
+
+**Steps.** Add the hint (frontend Edit pane; a frontend test if the page has one), then build the sheet,
+show it and build the owner's pick. Update KI-121.
+
+## 6. KI-127: the sweep reloads the wrong base
+
+**Context.** The camera sweep unloads the image model for Wan, then reloads `IMAGE_STUDIO_SWEEP_RELOAD_KEY`
+(`image_control`). Since KI-109, furnish, restyle, touch-up and Place run on `image_place`, so the next step
+swaps bases again and the VRAM meter shows the wrong base in between. Pictures are not affected.
+
+**Approved (Do).** Reload whichever base was loaded before the sweep (the job's `model_swap.before`, the
+list of models loaded when the sweep started).
+
+**Steps.** In `virtual_staging/service.py` `_swap_back_from_sweep`, reload the Flux base(s) in `before`
+(not Wan). When none was loaded, reload nothing. An explicit `OFFLINE_AI_IMAGE_STUDIO_SWEEP_RELOAD_KEY` still
+overrides (`""` reloads nothing). Tests: after a furnish it reloads `image_place`; after an exterior,
+`image_control`; with nothing loaded, nothing; the override wins. Optionally, one real sweep after a furnish
+(about 5 min) to see `reloaded_on_return` = `image_place`. Mark KI-127 fixed.
+
+## 7. KI-109's exterior part: curb appeal does nothing
+
+**Context.** Exterior keeps the house on its lines, but the lawn stays brown or breaks into clumps and the
+sky stays grey. The facade gets cleaned even when only the lawn is ticked. The lawn and sky choices only
+add prompt words; two jobs on one house differ by about 1.5/255. On the pod the owner kept this recipe
+after per-pixel denoise and a lower guidance failed.
+
+**Approved.** A sheet of Fill bands, the approach that fixed furnish: FLUX Fill on a band at the bottom
+for the lawn and one at the top for the sky, the house left as it is. The owner chooses.
+
+**Ask first.**
+- If the bands cut through trees or roofs, the next step is a lawn/sky segmentation model for exact
+  masks. That is a new model download and needs the owner's OK.
+- Hiding or relabelling the lawn and sky choices until one of these works is not decided. Ask when
+  showing the sheet.
+
+**Steps.**
+1. Sheet: `house_exterior.png` and `house_exterior2.png` (the inputs in `queue_staging.sh`, lines 21–24),
+   seeds 20261210 and 4242, with the current `exterior.json` beside a Fill-band recipe built from
+   `fill_band.json` (a copy outside the repo).
+2. Show it. Build the owner's pick, then update DV-140 and KI-109.
+
+## 8. KI-116: ComfyUI re-encodes under RAM pressure on Linux
+
+**Context.** ComfyUI's default cache counts the page cache of model files it has read as used memory
+inside a Linux cgroup (31 GB on the pod and on machine 2). Under that pressure each refine reloaded and
+re-encoded: 202–220 s against 101 s. Pictures and VRAM are not affected. Without pressure, the default
+cache and `--cache-classic` both took 101 s per refine.
+
+**Approved.** Keep ComfyUI's default cache as the app default (`COMFY_EXTRA_ARGS` empty). On Linux test
+machines, set `OFFLINE_AI_COMFY_EXTRA_ARGS` for that machine if it gets in the way.
+
+**Steps.** Nothing to build now. On the Windows production machine, run the ten-preset staging run (as in
+DV-134) and check the refine times. Close KI-116 if it doesn't happen there; bring it back to the owner if
+it does.
+
+## 9. Leftover files to delete
+
+**Approved (Do).**
+- The two stub LoRAs a test left before the KI-120 fix: `backend/products/image_studio/loras/hero.json`,
+  `hero.safetensors`, `hero-ff0f9c.json` and `hero-ff0f9c.safetensors` (74-byte fakes, git-ignored,
+  machine 2 only). They appear in the app's LoRA pickers.
+- facexlib's own copies of its three weights, downloaded before the KI-119 patch:
+  `engines/comfyui/venv/lib/python3.12/site-packages/facexlib/weights/` `detection_Resnet50_Final.pth`,
+  `parsing_parsenet.pth` and `parsing_bisenet.pth` (about 248 MB). The patched pack reads the copies in
+  `engines/comfyui/ComfyUI/models/facedetection/`. The production machine won't have the venv copies, so
+  keeping them here could hide a missing patch.
+
+**Steps.** Check with `cmp` that each venv copy matches the one in `models/facedetection/`, then delete
+them. Confirm the stubs are gone from the LoRA list. Run one child face and check that ComfyUI's log has no
+download line. Record it in `BRINGUP_LOG.md`.

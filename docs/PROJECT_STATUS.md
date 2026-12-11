@@ -1,6 +1,6 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-11 (machine 2 finishes the Stage 2 checks, `BRINGUP_LOG.md` 2026-12-11 "Machine 2: ...": try-on, Edit on a real photo, Custom Subject, face swap and child face, the staging leftovers (presets, refine, exteriors, placements, touch-up, upscale, the camera sweep, the structure maps, Release VRAM and the session wipe, forced OOMs on Place's blend, touch-up and Generate), Storyforge in all five styles and an 8-page book through the app. Fixed on the way: KI-118 and KI-119 (PuLID-Flux on ComfyUI 0.47, facexlib offline), KI-120 (a test wrote into the LoRA store), KI-040 (video outputs), KI-124 and KI-126 (the Wan gates and the Wan 2.2 latent node) and KI-128 (the idle sweeper unloaded running jobs). Open for the owner: KI-121, KI-123, KI-125, KI-127, KI-129, KI-109's exterior part, the weak presets (DV-134) and KI-116; before that, machine 2 resumes the Stage 2 checks: `test_tryon.py` and `test_subject_infer.py` take `--timeout`, `--seed` and `--out` (KI-090 fixed for them), and a real-mode `test_faceswap.py` is added; before that, the second machine set up from the repo, §4: same RTX 2000 Ada 16 GB, local disk; Text Hub engines, ComfyUI, every Stage 2 model and the Wan video models installed; checks pass (44/45 recipes), and a staging furnish with the bundle's photo and seed 20261210 reproduces the pod's picture (0.5/255); the test suite passes there (1,858) after KI-117, a test that read the real model folders, was fixed; `INSTALL_LINUX.md` §3a now also installs `cuda-nvml-dev-12-8`, which the llama.cpp build needs; before that, the docs checked before the bring-up moves to a second Ubuntu GPU machine:
+**Last updated:** 2026-12-11 (the owner approved every recommendation on the open calls; the work is recorded, not started, in `OWNER_DECISIONS.md`, §6 item 1; before that, machine 2 finishes the Stage 2 checks, `BRINGUP_LOG.md` 2026-12-11 "Machine 2: ...": try-on, Edit on a real photo, Custom Subject, face swap and child face, the staging leftovers (presets, refine, exteriors, placements, touch-up, upscale, the camera sweep, the structure maps, Release VRAM and the session wipe, forced OOMs on Place's blend, touch-up and Generate), Storyforge in all five styles and an 8-page book through the app. Fixed on the way: KI-118 and KI-119 (PuLID-Flux on ComfyUI 0.47, facexlib offline), KI-120 (a test wrote into the LoRA store), KI-040 (video outputs), KI-124 and KI-126 (the Wan gates and the Wan 2.2 latent node) and KI-128 (the idle sweeper unloaded running jobs). Open for the owner then: KI-121, KI-123, KI-125, KI-127, KI-129, KI-109's exterior part, the weak presets (DV-134) and KI-116; before that, machine 2 resumes the Stage 2 checks: `test_tryon.py` and `test_subject_infer.py` take `--timeout`, `--seed` and `--out` (KI-090 fixed for them), and a real-mode `test_faceswap.py` is added; before that, the second machine set up from the repo, §4: same RTX 2000 Ada 16 GB, local disk; Text Hub engines, ComfyUI, every Stage 2 model and the Wan video models installed; checks pass (44/45 recipes), and a staging furnish with the bundle's photo and seed 20261210 reproduces the pod's picture (0.5/255); the test suite passes there (1,858) after KI-117, a test that read the real model folders, was fixed; `INSTALL_LINUX.md` §3a now also installs `cuda-nvml-dev-12-8`, which the llama.cpp build needs; before that, the docs checked before the bring-up moves to a second Ubuntu GPU machine:
 §4a is the move checklist; `scripts/setup_comfyui_linux.sh` now pins ComfyUI and every pack to the tested
 commits; `INSTALL_LINUX.md` §0 lists what a new machine needs (a driver for CUDA 13.2, ffmpeg, uv, ~180 GB);
 the ledger tally and test counts brought up to date; before that, KI-112 and KI-110 seen on the card: with 5.5 GiB held, a furnish hit KI-112's
@@ -426,13 +426,14 @@ four styles (DV-228 partial: photoreal looks like CGI, KI-129) and a VLM-written
 pixar_3d and anime (DV-223, DV-225, DV-226). Fixed: KI-118, KI-119, KI-120, KI-040, KI-124, KI-126, KI-128 (the
 idle sweeper unloaded the models of any job longer than five minutes).
 
-1. **The owner's calls** (each has a sheet or a measurement in `~/bringup_inputs/stage2/sheets/` on machine 2,
-   and a row in `KNOWN_ISSUES.md`): KI-125 (Place's blend denoise for small masks: 0.45 looks right, 0.65 breaks
-   the piece), KI-123 (child-face age: a later PuLID `start_at` or stronger age words), KI-121 (Edit's Fill vs a
-   short prompt), KI-127 (the sweep reloads `image_control`, staging uses `image_place`), KI-129 (Storyforge
-   photoreal), KI-109's exterior part (curb appeal: e.g. Fill bands for lawn and sky), DV-134's weak presets
-   (each prompt also carries the default beige palette), KI-116 (`--cache-classic` or a smaller headroom), and
-   whether to delete the two leftover "Hero" stub LoRAs in `backend/products/image_studio/loras/` (KI-120).
+1. **The owner's decisions: work through `docs/OWNER_DECISIONS.md`.** On 2026-12-11 the owner approved every
+   recommendation on the open calls; nothing is started. The file has each item's context, the approved
+   option, its gate (build it, or a sheet for the owner first) and the steps, plus the owner's standing rules.
+   Build directly: KI-127 (the sweep reloads the base it unloaded), the Edit pane's hint (KI-121), and deleting
+   the two "Hero" stub LoRAs and facexlib's unused weight copies. Sheets for the owner first: KI-125 (0.45 for
+   small boxes; the threshold), KI-123 (a later PuLID `start_at` and stronger age words), KI-129 (the film
+   LoRA for photoreal), DV-134 (palette "No preference"), KI-121 (a softer subject mask) and KI-109's exterior
+   (Fill bands). KI-116 keeps ComfyUI's default cache and waits for the Windows machine.
    - Still pending in Stages 2–3 and needing more than a run: the automatic try-on mask (DV-098: the parked
      CatVTON pack needs detectron2 and a rebuilt recipe, KI-049, owner's OK first), FluxGym training
      (DV-103…DV-110, engine not installed), and the cable-out rows (DV-124, DV-125, DV-127, DV-159, DV-162, and
@@ -486,6 +487,7 @@ app exits, so stop it yourself afterwards (KI-114, fixed 2026-12-10).
 | `docs/PROJECT_STATUS.md` | this page: current state and next steps |
 | `docs/BRINGUP_LOG.md` | dated history of real-hardware work, findings and fixes |
 | `docs/KNOWN_ISSUES.md` | every known defect (KI-xxx), with severity and status |
+| `docs/OWNER_DECISIONS.md` | the owner's approved decisions still to build, with their gates and steps |
 | `docs/DEFERRED_VERIFICATION.md` | the ledger of checks that need real hardware (DV-xxx); 🐧 marks Linux passes |
 | `docs/INSTALL_LINUX.md` | Linux setup, stage by stage (a new machine: §0 first, and §4a of this page) |
 | `docs/INSTALL_OFFLINE.md` | the Windows offline-bundle install (the design's target) |
