@@ -1,5 +1,5 @@
 """scripts/test_generate.py, test_edit.py, test_sketch_style.py,
-test_storyforge_ip.py and test_staging.py -- the smoke scripts' options (the KI-090 job timeout, which also raises the driver's
+test_storyforge_ip.py, test_staging.py, test_tryon.py, test_subject_infer.py and test_faceswap.py -- the smoke scripts' options (the KI-090 job timeout, which also raises the driver's
 per-prompt limit, KI-103; and the --seed / --size / --ip-weight / --image /
 --out options added for the real-hardware Generate checks), plus end-to-end
 mock runs of an IP-Adapter strength sweep and the OOM fallback."""
@@ -444,3 +444,107 @@ def test_staging_multiview_end_to_end_saves_every_angle(mock_app_env):
                          "--timeout", "60", "--out", str(out)]) == 0
     assert sorted(p.name for p in out.glob("multiview_angle_*.png")) == [
         "multiview_angle_00.png", "multiview_angle_01.png", "multiview_angle_02.png"]
+
+
+# --- test_tryon.py / test_subject_infer.py (KI-090) and test_faceswap.py ------
+
+tryon = _load("smoke_test_tryon", "test_tryon.py")
+subject = _load("smoke_test_subject_infer", "test_subject_infer.py")
+faceswap = _load("smoke_test_faceswap", "test_faceswap.py")
+
+
+@pytest.mark.parametrize("script, argv", [
+    (tryon, ["p1g1"]), (subject, ["none"]), (faceswap, ["swap"]),
+], ids=["test_tryon", "test_subject_infer", "test_faceswap"])
+def test_ki090_scripts_default_to_a_cold_load_timeout_and_raise_the_per_prompt_limit(script, argv):
+    # KI-090: test_tryon.py and test_subject_infer.py hard-coded a 900 s job wait.
+    assert script.build_parser().parse_args(argv).timeout == 1800
+    assert script.build_parser().parse_args([*argv, "--timeout", "3600"]).timeout == 3600
+    from types import SimpleNamespace
+    cfg = SimpleNamespace(COMFY_EXECUTION_TIMEOUT_S=1800.0)
+    assert script.raise_comfy_execution_timeout(cfg, 3600) == 3600
+    assert script.raise_comfy_execution_timeout(SimpleNamespace(COMFY_EXECUTION_TIMEOUT_S=1800.0), 60) == 1800
+
+
+@pytest.mark.parametrize("script", [tryon, faceswap], ids=["test_tryon", "test_faceswap"])
+def test_seed_pin_makes_the_edit_seed_fixed_and_is_undone(script):
+    from backend.products.image_studio import service
+    before = service._edit_seed
+    original = script.pin_edit_seed(4242)
+    try:
+        assert service._edit_seed() == 4242 and service._edit_seed() == 4242
+    finally:
+        service._edit_seed = original
+    assert service._edit_seed is before
+    assert script.pin_edit_seed(None) is before and service._edit_seed is before
+
+
+def test_tryon_painted_masks_are_used_per_person_and_category(mock_app_env, monkeypatch):
+    masks = mock_app_env / "masks"
+    masks.mkdir()
+    for person in (1, 2):
+        for category in ("upper", "lower"):
+            Image.new("L", (64, 96), 255).save(masks / f"person{person}_{category}.png")
+    sent = []
+    real_post = None
+
+    from fastapi.testclient import TestClient
+    real_post = TestClient.post
+
+    def spy(self, url, *a, **kw):
+        if url.endswith("/tryon"):
+            body = kw.get("json") or {}
+            sent.append((body.get("category"), bool(body.get("mask"))))
+        return real_post(self, url, *a, **kw)
+
+    monkeypatch.setattr(TestClient, "post", spy)
+    out = mock_app_env / "out"
+    assert tryon.main(["p1g1", "p2g2", "--masks", str(masks), "--garment2-category", "lower",
+                       "--seed", "9", "--timeout", "60", "--out", str(out)]) == 0
+    assert sent == [("upper", True), ("lower", True)]
+    for stem in ("p1g1", "p2g2"):
+        assert (out / f"{stem}_result.png").is_file() and (out / f"{stem}_mask.png").is_file()
+        import json
+        meta = json.loads((out / f"{stem}_meta.json").read_text())["meta"]
+        assert meta["mask_source"] == "manual"
+    with pytest.raises(SystemExit):  # a missing mask file is a clear failure, not an auto mask
+        tryon.main(["p1g2", "--masks", str(masks), "--timeout", "60"])  # no person1_overall.png
+
+
+def test_subject_upload_of_a_real_file_feeds_the_later_strength_sweep(mock_app_env, monkeypatch, capsys):
+    monkeypatch.setattr(config, "IMAGE_STUDIO_LORAS_DIR", mock_app_env / "loras")
+    from scripts.mock_fluxgym import write_minimal_safetensors
+    lora = mock_app_env / "my_style.safetensors"
+    write_minimal_safetensors(lora, "my_style", 16)
+    out = mock_app_env / "out"
+    assert subject.main(["none", "upload", "strengths", "--upload-file", str(lora),
+                         "--trigger", "mystyle", "--prompt", "mystyle, a fox", "--seed", "21",
+                         "--strengths", "0.3", "1.2", "--timeout", "60", "--out", str(out)]) == 0
+    printed = capsys.readouterr().out
+    assert "stored as 'my-style'" in printed  # the store slugs the file name
+    import json
+    metas = {p.name: json.loads(p.read_text())["meta"] for p in out.glob("*_meta.json")}
+    sweep = sorted((m["strength"], m["lora_id"], m["seed"]) for m in metas.values()
+                   if m.get("lora_id") and m["strength"] != 1.0)
+    assert sweep == [(0.3, "my-style", 21), (1.2, "my-style", 21)]
+    plain = [m for m in metas.values() if m.get("lora_id") is None]
+    assert len(plain) == 1 and plain[0]["seed"] == 21
+
+
+def test_subject_switch_captions_three_photos_then_renders_on_the_fp8_base_alone(mock_app_env):
+    assert subject.main(["switch", "--timeout", "60"]) == 0
+
+
+def test_faceswap_matrix_end_to_end_saves_every_result(mock_app_env):
+    out = mock_app_env / "out"
+    assert faceswap.main(["all", "--ages", "2", "15", "--seed", "3", "--timeout", "60",
+                          "--out", str(out)]) == 0
+    names = {p.name for p in out.glob("*.png")}
+    assert {"swap_after_generate_restore_on.png", "swap_restore_off.png",
+            "childface_age_2.png", "childface_age_15.png"} <= names
+
+
+def test_faceswap_expect_q4km_fails_a_childface_that_stayed_on_q5ks(mock_app_env, capsys):
+    assert faceswap.main(["childface", "--ages", "6", "--timeout", "60", "--expect-q4km"]) == 1
+    assert "Q4_K_M FALLBACK FAIL" in capsys.readouterr().out
+    assert faceswap.check_fallback({"base": "Q4_K_M", "downgraded": True}) == []

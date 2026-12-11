@@ -1724,3 +1724,36 @@ failed. A leftover of KI-084, which the 2026-12-07 fix missed; the pod never hit
 from a `/tmp` copy without the model folders. Recorded as **KI-117** and fixed: the test now points
 `--models-dir` / `--hf-home` at empty `tmp_path` folders (its file passes 42/42 both with and without the
 models). Re-run: **1,858 passed, 0 failed** in 7 min 30 s, on a local disk (the pod: 12–45 min).
+
+## 2026-12-11 — Machine 2: the Stage 2 smoke scripts made ready (KI-090)
+
+Before the remaining Stage 2 checks (PROJECT_STATUS §6 item 1: try-on, Custom Subject, face swap and child
+face, the staging leftovers, Storyforge), the scripts they run were read against the endpoints. Four gaps:
+
+- `test_tryon.py` and `test_subject_infer.py` waited a fixed 900 s per job (KI-090). Both now take
+  `--timeout S` (default 1800 s), which also raises the driver's per-prompt limit, as `test_generate.py` does.
+- `test_tryon.py` saved nothing, and `--person` / `--garment` replaced **both** people and garments, so a real
+  2 × 2 matrix couldn't run. It now takes `--person2`, `--garment2`, `--garment2-category`, painted masks per
+  person and category (`--masks DIR`; the automatic mask still waits on KI-049, and with `tryon_mask` mock
+  "auto" is the geometric placeholder), `--design-prompt` / `--design-category`, `--seed` and `--out`. The
+  try-on and child-face APIs have no seed field (`service._edit_seed()` is random), so `--seed` pins it in the
+  script's own process; the app is unchanged.
+- `test_subject_infer.py`'s `upload` sent a 74-byte stand-in, not a real LoRA. It now takes `--upload-file`
+  with `--trigger`, `--prompt`, `--seed`, `--strengths`, `--out`, `--verbose`, and two new cases: `switch`
+  (VLM captioning, then a render: DV-116) and `release` (a render, then Release VRAM: DV-073). Cases named
+  together share one process and the loaded base. The upload slot caps a file at 512 MB
+  (`IMAGE_STUDIO_SUBJECT_INFER_MAX_UPLOAD_MB`), so the 612 MB pixar_3d and vector Storyforge LoRAs can't be
+  uploaded; the cinematic (344 MB) and anime (44 MB) ones can. The store turns `_` into `-` in the id.
+- `demo_faceswap_childface.py` works in mock mode only (drawn portraits, 120 s waits, a mock OOM step). New
+  `scripts/test_faceswap.py` is its real-mode twin: `swap`, `swap-norestore`, `after-generate` (DV-118),
+  `childface --ages ...`, with `--seed`, `--timeout`, `--expect-q4km`, `--out`.
+
+Ten regression tests in `tests/test_smoke_scripts.py` (the 1800 s default and the per-prompt limit for all
+three, the seed pin being undone, painted masks per person and category, a real-file upload feeding the
+strength sweep, the caption-then-render switch, the face-swap matrix, `--expect-q4km`). The affected files
+pass: `test_smoke_scripts.py`, `test_subject_infer.py`, `test_image_studio.py`, 241 passed. No GPU job ran.
+
+The machine-2 harness (copies of the transfer bundle's `sampler.sh`, `run.sh`, `peak.py`, `comfy_start.sh`,
+`hog.py` + `hold.sh` and `dropcache.py` with this machine's paths; the originals untouched) and the input
+maker for these checks are in `~/bringup_inputs/stage2/` (not in the repo).
+

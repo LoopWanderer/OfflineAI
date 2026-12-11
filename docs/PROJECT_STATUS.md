@@ -1,6 +1,6 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-11 (the second machine set up from the repo, §4: same RTX 2000 Ada 16 GB, local disk; Text Hub engines, ComfyUI, every Stage 2 model and the Wan video models installed; checks pass (44/45 recipes), and a staging furnish with the bundle's photo and seed 20261210 reproduces the pod's picture (0.5/255); the test suite passes there (1,858) after KI-117, a test that read the real model folders, was fixed; `INSTALL_LINUX.md` §3a now also installs `cuda-nvml-dev-12-8`, which the llama.cpp build needs; before that, the docs checked before the bring-up moves to a second Ubuntu GPU machine:
+**Last updated:** 2026-12-11 (machine 2 resumes the Stage 2 checks: `test_tryon.py` and `test_subject_infer.py` take `--timeout`, `--seed` and `--out` (KI-090 fixed for them), and a real-mode `test_faceswap.py` is added; before that, the second machine set up from the repo, §4: same RTX 2000 Ada 16 GB, local disk; Text Hub engines, ComfyUI, every Stage 2 model and the Wan video models installed; checks pass (44/45 recipes), and a staging furnish with the bundle's photo and seed 20261210 reproduces the pod's picture (0.5/255); the test suite passes there (1,858) after KI-117, a test that read the real model folders, was fixed; `INSTALL_LINUX.md` §3a now also installs `cuda-nvml-dev-12-8`, which the llama.cpp build needs; before that, the docs checked before the bring-up moves to a second Ubuntu GPU machine:
 §4a is the move checklist; `scripts/setup_comfyui_linux.sh` now pins ComfyUI and every pack to the tested
 commits; `INSTALL_LINUX.md` §0 lists what a new machine needs (a driver for CUDA 13.2, ffmpeg, uv, ~180 GB);
 the ledger tally and test counts brought up to date; before that, KI-112 and KI-110 seen on the card: with 5.5 GiB held, a furnish hit KI-112's
@@ -269,7 +269,7 @@ Per-commit results are in `BRINGUP_LOG.md`; the running count is in the `KNOWN_I
 | `scripts/check_workflows.py` | validate all recipes against the running ComfyUI (no execution) |
 | `scripts/localize_comfyui_venv.sh` | copy ComfyUI's venv to local disk for fast starts |
 | `scripts/patches/` | local fixes for upstream node packs, applied by `setup_comfyui_linux.sh` |
-| `scripts/test_comfy_driver.py`, `test_generate.py`, `test_edit.py`, ... | per-feature smoke matrices (set `OFFLINE_AI_COMPONENT_MODES=comfy=real`) |
+| `scripts/test_comfy_driver.py`, `test_generate.py`, `test_edit.py`, `test_tryon.py`, `test_subject_infer.py`, `test_faceswap.py`, ... | per-feature smoke matrices (set `OFFLINE_AI_COMPONENT_MODES=comfy=real`; options in `scripts/README.md`) |
 | `scripts/test_staging.py` | Virtual Staging (furnish / restyle / exterior / place / multiview) through the real endpoints; needs `OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real` (KI-108; the VLM for furnish/restyle); `--expect-q4km` asserts the OOM fallback |
 
 ## 6a. Done: the owner's scope update (merged into `main`, PR #1)
@@ -426,10 +426,10 @@ fallback for DV-137. KI-110: with 7.0 GiB held, Q5_K_S and then Q4_K_M ran out o
      refine-again without reloads (DV-138), a forced OOM on Place's new one-pass blend (DV-145), KI-116, then
      touch-up, upscale and the sweep (DV-153…158).
    - Scripts: `scripts/test_sketch_style.py`, `test_tryon.py`, `test_subject_infer.py`,
-     `test_storyforge_ip.py`, `demo_*.py`. `test_tryon.py` and `test_subject_infer.py` still
-     hard-code a 900 s job timeout (KI-090), which a cold first load can exceed: give them
-     `--timeout` the way `test_generate.py` and `test_sketch_style.py` have it, or expect to re-run
-     the first job.
+     `test_faceswap.py` (the real-mode twin of `demo_faceswap_childface.py`, added 2026-12-11),
+     `test_storyforge_ip.py`. Every smoke script now takes `--timeout` (KI-090 fixed for
+     `test_tryon.py` and `test_subject_infer.py` on 2026-12-11), plus `--seed` and `--out`
+     (`scripts/README.md`).
    - Run `env/bin/python scripts/check_workflows.py` against a live ComfyUI first: every remaining
      error should be a missing model file.
    - Record peak VRAM and RAM for each, and flip each ledger row (see §7).
