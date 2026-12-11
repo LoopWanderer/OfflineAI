@@ -27,6 +27,7 @@ import asyncio
 import io
 import struct
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -46,10 +47,17 @@ BASE = "/api/atelier/storyforge_studio"
 SF_PRODUCT = config.STORYFORGE_PRODUCT_ID
 
 
+# The app's own LoRA store, as configured before any test redirects it.
+APP_LORAS_DIR = Path(config.IMAGE_STUDIO_LORAS_DIR)
+
+
 @pytest.fixture()
-def sf_env(monkeypatch):
-    """Fresh app-wide Model Manager / idle policy / session store per test."""
+def sf_env(monkeypatch, tmp_path):
+    """Fresh app-wide Model Manager / idle policy / session store per test, and a
+    scratch LoRA store: a character-LoRA upload must never land in the app's real
+    store, where the pickers would list it (it did until 2026-12-11)."""
     monkeypatch.setattr(resource_monitor, "_query_gpu_vram_via_pynvml", lambda: None)
+    monkeypatch.setattr(config, "IMAGE_STUDIO_LORAS_DIR", tmp_path / "loras")
     manager = model_manager.get_manager()
     policy = idle_policy.get_policy()
     store = session.get_store()
@@ -611,6 +619,24 @@ def test_character_lora_upload_and_list(sf_env):
     lora_id = resp.json()["lora"]["id"]
     listing = client.get(f"{BASE}/character_loras").json()["loras"]
     assert any(l["id"] == lora_id for l in listing)
+
+
+def test_character_lora_upload_lands_in_the_scratch_store_not_the_apps(sf_env, tmp_path):
+    # Every suite run used to leave a 74-byte "Hero" LoRA (hero, hero-ff0f9c, ...) in
+    # backend/products/image_studio/loras/, listed in the app's LoRA pickers.
+    before = sorted(p.name for p in APP_LORAS_DIR.glob("*")) if APP_LORAS_DIR.is_dir() else []
+    header = b'{"lora.weight":{"dtype":"F16","shape":[1],"data_offsets":[0,2]}}'
+    blob = struct.pack("<Q", len(header)) + header + b"\x00\x00"
+    resp = client.post(
+        f"{BASE}/character_lora",
+        files={"file": ("hero.safetensors", io.BytesIO(blob), "application/octet-stream")},
+        data={"label": "Hero"},
+    )
+    assert resp.status_code == 200, resp.text
+    lora_id = resp.json()["lora"]["id"]
+    assert (tmp_path / "loras" / f"{lora_id}.safetensors").is_file()
+    after = sorted(p.name for p in APP_LORAS_DIR.glob("*")) if APP_LORAS_DIR.is_dir() else []
+    assert after == before
 
 
 def test_character_lora_upload_rejects_non_safetensors(sf_env):
