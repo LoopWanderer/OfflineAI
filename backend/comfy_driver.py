@@ -1080,7 +1080,7 @@ class ComfyClient:
             _emit(on_event, ProgressEvent(type="executing", node=str(node), prompt_id=prompt_id))
         elif mtype == "executed":
             node = str(d.get("node"))
-            images = (d.get("output") or {}).get("images") or []
+            images = _output_files(d.get("output"))
             if images:
                 outputs.setdefault(node, []).extend(images)
             _emit(on_event, ProgressEvent(type="executed", node=node, prompt_id=prompt_id))
@@ -1316,13 +1316,29 @@ def _format_node_errors(node_errors: dict) -> str:
     return " | ".join(parts) or "(no detail)"
 
 
+# The keys a node's output lists its saved files under: "images" (SaveImage and
+# most nodes) and "gifs", where VideoHelperSuite's VHS_VideoCombine reports the
+# mp4 it wrote (KI-040: reading "images" alone dropped every video result).
+_OUTPUT_FILE_KEYS = ("images", "gifs")
+
+
+def _output_files(node_out: Any) -> List[dict]:
+    """Every file entry in one node's output (images first, then videos)."""
+    if not isinstance(node_out, dict):
+        return []
+    files: List[dict] = []
+    for key in _OUTPUT_FILE_KEYS:
+        files.extend(node_out.get(key) or [])
+    return files
+
+
 def _merge_history_outputs(
     outputs: Dict[str, List[dict]], history: dict, prompt_id: str
 ) -> Dict[str, List[dict]]:
     entry = (history or {}).get(prompt_id) or {}
     hist_outputs = entry.get("outputs") or {}
     for node_id, node_out in hist_outputs.items():
-        images = node_out.get("images") or []
+        images = _output_files(node_out)
         if images and node_id not in outputs:
             outputs[node_id] = images
     return outputs

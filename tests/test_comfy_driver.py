@@ -872,6 +872,51 @@ def test_execute_workflow_merges_history_when_ws_missed_output(tmp_path):
     assert len(images) == 1 and images[0].filename == "h.png"
 
 
+def test_track_collects_a_video_combine_clip_reported_under_gifs():
+    # KI-040: VHS_VideoCombine reports its mp4 under "gifs", not "images"; reading
+    # "images" alone made every Wan render fail with "recipe produced no clip".
+    clip = {"filename": "offline_ai_video_i2v_00001.mp4", "subfolder": "", "type": "output",
+            "format": "video/h264-mp4", "frame_rate": 24.0}
+    frames = [
+        frame("executed", node="30", prompt_id="abc", output={"gifs": [clip]}),
+        frame("executing", node=None, prompt_id="abc"),
+    ]
+    client = make_http_client(lambda r: httpx.Response(200))
+    outputs = client._track(FakeWS(frames), "abc", None, timeout=5)
+    assert outputs == {"30": [clip]}
+
+
+def test_execute_workflow_fetches_the_clip_from_the_history_gifs(tmp_path):
+    mp4 = b"\x00\x00\x00\x18ftypmp42fake-clip"
+    frames = [frame("executing", node=None, prompt_id="abc")]  # the WS missed 'executed'
+    fetched = []
+
+    def handler(request):
+        if request.url.path == "/prompt":
+            return httpx.Response(200, json={"prompt_id": "abc"})
+        if request.url.path == "/view":
+            fetched.append(dict(request.url.params))
+            return httpx.Response(200, content=mp4)
+        if request.url.path.startswith("/history/"):
+            return httpx.Response(200, json={"abc": {"outputs": {"30": {"gifs": [
+                {"filename": "sweep_00001.mp4", "subfolder": "", "type": "output",
+                 "format": "video/h264-mp4"}]}}}})
+        return httpx.Response(404)
+
+    client = make_http_client(handler, ws_factory=lambda url: FakeWS(frames))
+    clips = client.execute_workflow(trivial_workflow(), save_dir=tmp_path)
+    assert [c.filename for c in clips] == ["sweep_00001.mp4"]
+    assert clips[0].data == mp4 and clips[0].path.read_bytes() == mp4
+    assert fetched == [{"filename": "sweep_00001.mp4", "subfolder": "", "type": "output"}]
+
+
+def test_output_files_lists_images_before_videos_and_ignores_other_keys():
+    out = {"images": [{"filename": "a.png"}], "gifs": [{"filename": "b.mp4"}],
+           "text": ["not a file"]}
+    assert [f["filename"] for f in cd._output_files(out)] == ["a.png", "b.mp4"]
+    assert cd._output_files(None) == [] and cd._output_files({}) == []
+
+
 def test_execute_workflow_ws_connect_failure_is_not_running():
     # The WS is opened before any HTTP call; a down engine must surface as the
     # typed ComfyNotRunningError, not a bare ConnectionRefusedError (review
