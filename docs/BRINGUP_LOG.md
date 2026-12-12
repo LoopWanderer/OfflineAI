@@ -2220,3 +2220,10 @@ swap`, `face_a.png` onto `swap_target.png`, seed 20261210): 27 s, peak 0.52 GB V
 face on the café portrait. One Edit face restore (`test_edit.py facerestore` on `swap_target_degraded.png`):
 1.6 s in ComfyUI, peak 0.36 GB and 5.8 GB, the blurred face rebuilt. ComfyUI's log from this start has no
 download line and no URL, and facexlib's `weights/` is still empty.
+
+**KI-127 on the card** (item 6's optional check, with the same ComfyUI): `test_staging.py furnish` on the empty
+living room (modern, seed 20261210, comfy, structure and the VLM real) then `--then sweep`. The furnish took
+242 s and left `image_place`; the sweep took 292 s and recorded `model_swap` = `{before: [image_place],
+before_product: image_studio, unloaded_flux: [image_place], loaded_for_sweep: video, sweep_vram_gb: 13.0,
+reloaded_on_return: image_place}`; the log says "reloaded the Flux base 'image_place' on return". Peak 14.75 GB
+VRAM and 17.9 GB RAM over both jobs. The staged room and the clip's last frame (a gentle push-in) look right.
