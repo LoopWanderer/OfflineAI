@@ -2585,3 +2585,22 @@ New on disk: FluxGym's T5-XXL fp16 (9.2 GB, `engines/fluxgym/models/clip`), XTTS
 tokenizer (769 MB): about 39 GB. Free disk went from 126 GB to 87 GB. All of it is gitignored; nothing was
 installed (session 2 does the installs). `--check-only` again afterwards: 13 PASS, exit 0.
 
+
+## 2026-12-12 — Machine 2: the core fixes (Part B, mock mode)
+
+The high-severity core issues, in the owner's order, each with regression tests. Mock mode, no GPU. Where a fix
+had a real design choice, the owner's answers (relayed by the peer session) decided it; the smaller choices are
+marked *chosen by session 1, for the owner to review*.
+
+- **KI-003** (ComfyUI kept every upload and result): the owner's rule was to delete only the app's own files. Each
+  upload is now stored in ComfyUI's `input/` as `offline_ai_in_<hash><ext>` and held while a run uses it; the run
+  deletes its uploads and its results (with the `.png` and `-audio.mp4` VHS writes beside a clip) from `input/` and
+  `output/` as soon as it has the results, failed runs included. The app also sweeps files named `offline_ai_*` on
+  start, on stop and on every session wipe (deferred while a run is in flight), overwriting them before the unlink;
+  nothing else in those folders is touched. Every bundled recipe already names its output `offline_ai_*`; a test now
+  checks all 40. *Chosen by session 1, for the owner to review:* the content-hash names (the same photo keeps its
+  name, so ComfyUI's cache still hits on a re-run), the deferred sweep, and the overwrite before delete. On the card:
+  DV-293 (new). **For the owner:** the first real-mode start on machine 2 will delete the app's files already in
+  `engines/comfyui/ComfyUI/` (8 in `input/`, 295 in `output/`, 218 MB of earlier results). Copy any you want to keep
+  first. The 44 older uploads with plain names (`tryon_person.png`, `edit_input_3.png`, …) stay: the app can't tell
+  them from your own files; delete them by hand if you like.

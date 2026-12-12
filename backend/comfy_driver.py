@@ -28,7 +28,10 @@ Five pieces the task asks for:
    resulting images over `/view`.
 
 3. **upload_image(path)** -- POST an input image to ComfyUI's `/upload/image`
-   so a LoadImage node can reference it by name.
+   so a LoadImage node can reference it by name. The app deletes its own
+   files from ComfyUI's input/ and output/ folders: each run's uploads and
+   results right after the run, and any leftovers on start, stop and session
+   wipe (KI-003; see "The app's own files in ComfyUI's folders" below).
 
 4. **Robust error surfacing** -- node errors and OOM propagate as READABLE
    typed exceptions; OOM raises `ComfyOutOfMemoryError`, and
@@ -95,7 +98,7 @@ from typing import (
 
 import httpx
 
-from backend import config
+from backend import config, session
 from backend.config import ModelSpec
 from backend.model_manager import BackendStopTimeout
 
@@ -1241,12 +1244,20 @@ class ComfyClient:
     # -- uploads + memory -----------------------------------------------------
 
     def upload_image(
-        self, path: Union[str, os.PathLike], *, subfolder: str = "", overwrite: bool = True
+        self,
+        path: Union[str, os.PathLike],
+        *,
+        subfolder: str = "",
+        overwrite: bool = True,
+        name: Optional[str] = None,
     ) -> UploadedImage:
+        """POST the file to `/upload/image`, stored as `name` (default: the
+        file's own name)."""
         p = Path(path)
         if not p.is_file():
             raise ComfyFilesMissingError(f"input image not found: {p}")
-        files = {"image": (p.name, p.read_bytes(), _guess_image_mime(p))}
+        stored = name or p.name
+        files = {"image": (stored, p.read_bytes(), _guess_image_mime(p))}
         data = {"overwrite": "true" if overwrite else "false"}
         if subfolder:
             data["subfolder"] = subfolder
@@ -1258,7 +1269,7 @@ class ComfyClient:
         except httpx.ConnectError as exc:
             raise self._not_running(exc) from exc
         return UploadedImage(
-            name=body.get("name", p.name),
+            name=body.get("name", stored),
             subfolder=body.get("subfolder", subfolder),
             type=body.get("type", "input"),
         )
@@ -1409,6 +1420,18 @@ class MockComfyClient:
         return None
 
     @staticmethod
+    def _output_prefix(workflow: Dict[str, dict]) -> str:
+        """The first output node's `filename_prefix` (ComfyUI's default,
+        "ComfyUI", when there is none), made safe for a file name."""
+        for node in workflow.values():
+            if not isinstance(node, dict):
+                continue
+            prefix = (node.get("inputs") or {}).get("filename_prefix")
+            if isinstance(prefix, str) and prefix.strip():
+                return _slug(Path(prefix.strip()).name)
+        return "ComfyUI"
+
+    @staticmethod
     def _param_summary(workflow: Dict[str, dict]) -> Dict[str, Any]:
         """A compact readout of the notable injected inputs, so a test can
         assert plumbing and the placeholder image can be labelled."""
@@ -1548,10 +1571,17 @@ class MockComfyClient:
         width, height, batch = self._dimensions(workflow)
         save_path = Path(save_dir) if save_dir is not None else _default_results_dir()
         save_node = self._first_node(workflow, {"SaveImage", "PreviewImage"}) or sampler
+        # Like ComfyUI, name each result after the recipe's filename_prefix and
+        # keep a copy in the (stand-in) output/ folder, so the app's per-run
+        # delete and sweep (KI-003) run for real in mock mode.
+        prefix = self._output_prefix(workflow)
+        output_dir = _mock_output_dir()
+        output_dir.mkdir(parents=True, exist_ok=True)
         images: List[ComfyImage] = []
         for index in range(batch):
             data = self._render_placeholder(width, height, workflow_name, summary, index)
-            filename = f"{_slug(workflow_name)}_{prompt_id}_{index:02d}.png"
+            filename = f"{prefix}_{_slug(workflow_name)}_{prompt_id}_{index:02d}.png"
+            (output_dir / filename).write_bytes(data)
             result = ComfyImage(
                 filename=filename,
                 subfolder="",
@@ -1568,17 +1598,23 @@ class MockComfyClient:
         return images
 
     def upload_image(
-        self, path: Union[str, os.PathLike], *, subfolder: str = "", overwrite: bool = True
+        self,
+        path: Union[str, os.PathLike],
+        *,
+        subfolder: str = "",
+        overwrite: bool = True,
+        name: Optional[str] = None,
     ) -> UploadedImage:
         p = Path(path)
         if not p.is_file():
             raise ComfyFilesMissingError(f"input image not found: {p}")
+        stored = name or p.name
         dest_dir = _mock_input_dir() / subfolder if subfolder else _mock_input_dir()
         dest_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(p, dest_dir / p.name)
-        self.uploads.append({"name": p.name, "subfolder": subfolder})
-        log.info("[mock comfyui] uploaded input image '%s' (subfolder=%r)", p.name, subfolder)
-        return UploadedImage(name=p.name, subfolder=subfolder, type="input")
+        shutil.copyfile(p, dest_dir / stored)
+        self.uploads.append({"name": stored, "subfolder": subfolder})
+        log.info("[mock comfyui] uploaded input image '%s' (subfolder=%r)", stored, subfolder)
+        return UploadedImage(name=stored, subfolder=subfolder, type="input")
 
     def free_memory(self, *, unload_models: bool = True, free_memory: bool = True) -> None:
         self.freed += 1
@@ -1629,6 +1665,206 @@ def _default_results_dir() -> Path:
 
 def _mock_input_dir() -> Path:
     return config.SESSION_TMP_DIR / "comfy_mock_input"
+
+
+def _mock_output_dir() -> Path:
+    return config.SESSION_TMP_DIR / "comfy_mock_output"
+
+
+# =============================================================================
+# The app's own files in ComfyUI's folders (KI-003)
+# =============================================================================
+#
+# ComfyUI keeps every uploaded image in its input/ folder and every result in
+# output/ until someone deletes it, so face, room and garment photos and what
+# was made from them outlived the session (design doc Appendix A: "wiped on
+# exit"). The owner's rule (2026-12-12): delete only the files the app itself
+# put there. Each run deletes its uploads and its results as soon as it has
+# fetched the results; a sweep removes the app's leftovers (after a crash, or
+# a failed run's partial output) on start, on stop and on a session wipe. Any
+# other file in those folders is left alone.
+#
+# The app's files are known by name: every upload is stored as
+# APP_UPLOAD_PREFIX plus a hash of its bytes (the same photo gets the same
+# name, so ComfyUI's cache still hits when a job is re-run), and every bundled
+# recipe's output node writes with a filename_prefix that starts with
+# APP_FILE_PREFIX (a test checks every recipe). Mock mode uses stand-in
+# folders under the session temp root and never touches a real ComfyUI.
+
+APP_FILE_PREFIX = "offline_ai_"
+APP_UPLOAD_PREFIX = APP_FILE_PREFIX + "in_"
+_SAFE_SUFFIX_RE = re.compile(r"^\.[A-Za-z0-9]{1,8}$")
+
+
+def app_upload_name(path: Union[str, os.PathLike]) -> str:
+    """The name an upload is stored under in ComfyUI's input/ folder: the
+    app's prefix, the first 16 hex digits of the file's SHA-256 and its
+    lower-cased extension."""
+    p = Path(path)
+    digest = hashlib.sha256()
+    with open(p, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    suffix = p.suffix.lower()
+    if not _SAFE_SUFFIX_RE.match(suffix):
+        suffix = ""
+    return f"{APP_UPLOAD_PREFIX}{digest.hexdigest()[:16]}{suffix}"
+
+
+def comfy_file_dirs() -> Dict[str, Path]:
+    """ComfyUI's folder for each file type the app writes: the portable's
+    input/ and output/ when ComfyUI is real, the mock's stand-ins under the
+    session temp root otherwise."""
+    if config.component_mode("comfy") == "real":
+        return {"input": Path(config.COMFY_INPUT_DIR), "output": Path(config.COMFY_OUTPUT_DIR)}
+    return {"input": _mock_input_dir(), "output": _mock_output_dir()}
+
+
+def _app_file(folder_type: str, subfolder: str, filename: str) -> Optional[Path]:
+    """Where one of the app's own files is, or None when the name is not
+    the app's, is not a plain file name, or would leave the folder."""
+    base = comfy_file_dirs().get(folder_type or "output")
+    name = filename or ""
+    if base is None or not name.startswith(APP_FILE_PREFIX) or Path(name).name != name:
+        return None
+    try:
+        root = base.resolve()
+        target = (base / (subfolder or "") / name).resolve()
+    except (OSError, RuntimeError):
+        return None
+    if root not in target.parents:
+        return None
+    return target
+
+
+def _delete_app_file(path: Path) -> bool:
+    """Securely delete one of the app's files (a symlink or a folder is
+    never touched). True if it is gone."""
+    if path.is_symlink() or not path.is_file():
+        return False
+    session.secure_delete_file(path)
+    return not path.exists()
+
+
+class _AppFiles:
+    """Which of the app's ComfyUI files are in use. A run holds its uploads
+    until it ends (two runs of the same photo share one name, so the file
+    goes when the last one lets go). A sweep waits while any run is in
+    flight, because a running job's results land in output/ under names only
+    ComfyUI knows until the run ends; it runs when the last run ends."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._held: Dict[Tuple[str, str], int] = {}
+        self._runs = 0
+        self._sweep_pending = False
+
+    def hold(self, subfolder: str, name: str) -> None:
+        with self._lock:
+            key = (subfolder or "", name)
+            self._held[key] = self._held.get(key, 0) + 1
+
+    def release(self, subfolder: str, name: str) -> None:
+        with self._lock:
+            key = (subfolder or "", name)
+            left = self._held.get(key, 0) - 1
+            if left > 0:
+                self._held[key] = left
+                return
+            self._held.pop(key, None)
+            path = _app_file("input", subfolder, name)
+            if path is not None:
+                _delete_app_file(path)
+
+    def begin_run(self) -> None:
+        with self._lock:
+            self._runs += 1
+
+    def end_run(self) -> None:
+        with self._lock:
+            self._runs = max(0, self._runs - 1)
+            due = self._runs == 0 and self._sweep_pending
+        if due:
+            self.sweep("deferred until the last run ended")
+
+    def runs_in_flight(self) -> int:
+        with self._lock:
+            return self._runs
+
+    def sweep(self, reason: str, *, force: bool = False) -> int:
+        """Delete every app file in ComfyUI's folders that no run holds.
+        Deferred while a run is in flight, unless `force` (app stop: nothing
+        will fetch those results any more)."""
+        removed = 0
+        with self._lock:
+            if self._runs and not force:
+                self._sweep_pending = True
+                log.info("ComfyUI files: sweep (%s) deferred until %d run(s) end",
+                         reason, self._runs)
+                return 0
+            self._sweep_pending = False
+            for folder_type, base in comfy_file_dirs().items():
+                if not base.is_dir():
+                    continue
+                for dirpath, _dirnames, filenames in os.walk(base):
+                    rel = os.path.relpath(dirpath, base)
+                    subfolder = "" if rel == "." else Path(rel).as_posix()
+                    for name in filenames:
+                        if not name.startswith(APP_FILE_PREFIX):
+                            continue
+                        if (folder_type == "input" and not force
+                                and (subfolder, name) in self._held):
+                            continue
+                        path = _app_file(folder_type, subfolder, name)
+                        if path is not None and _delete_app_file(path):
+                            removed += 1
+        log.info("ComfyUI files: sweep (%s) removed %d of the app's own file(s)",
+                 reason, removed)
+        return removed
+
+
+_app_files = _AppFiles()
+
+
+def release_upload(uploaded: UploadedImage) -> None:
+    """Let go of an upload made with `upload_image`; its file leaves
+    ComfyUI's input/ folder once no run holds it (KI-003). `run_workflow`
+    releases its own uploads; a caller that uploads directly calls this in a
+    `finally`."""
+    _app_files.release(uploaded.subfolder, uploaded.name)
+
+
+def sweep_app_files(reason: str, *, force: bool = False) -> int:
+    """Delete the app's leftover files from ComfyUI's input/ and output/
+    folders (app start and stop, session wipe). Other files stay. Returns
+    how many were deleted (0 when deferred behind a running job)."""
+    try:
+        return _app_files.sweep(reason, force=force)
+    except Exception:  # noqa: BLE001 -- a sweep must never break start, stop or a wipe
+        log.exception("ComfyUI files: sweep (%s) failed", reason)
+        return 0
+
+
+def _delete_run_outputs(images: Sequence[ComfyImage]) -> int:
+    """Delete a finished run's results from ComfyUI's output/ folder, with
+    the files ComfyUI wrote beside each one under the same name (VHS writes
+    a first-frame PNG and an `-audio` copy beside its clip). The bytes are
+    already in memory and saved in the session folder."""
+    removed = 0
+    for image in images:
+        path = _app_file(image.type or "output", image.subfolder, image.filename)
+        if path is None:
+            continue
+        stem = path.stem
+        try:
+            siblings = [p for p in path.parent.iterdir()
+                        if p.name.startswith(stem) and p.name[len(stem):][:1] in (".", "-")]
+        except OSError:
+            continue
+        for sibling in siblings:
+            if _delete_app_file(sibling):
+                removed += 1
+    return removed
 
 
 # =============================================================================
@@ -2055,11 +2291,14 @@ def run_workflow(
     # would leave the job stuck at PENDING and the frontend poll would hang.
     if job is not None:
         job.mark_running()
+    uploads: List[UploadedImage] = []
+    _app_files.begin_run()
     try:
         wf, name = _load_workflow_arg(workflow, workflow_name)
         if input_images:
             for selector, local_path in input_images.items():
                 uploaded = upload_image(local_path, client=active_client)
+                uploads.append(uploaded)
                 params = _append_injection(params, selector, {"image": uploaded.name})
         wf = inject_params(wf, params)
         validate_workflow(wf, strict_models=strict_models, extra_known_models=extra_known_models)
@@ -2073,11 +2312,16 @@ def run_workflow(
             save_dir=save_target,
             timeout_s=timeout_s,
         )
+        _delete_run_outputs(images)  # KI-003: the results are in memory and saved
     except ComfyError as exc:
         if job is not None:
             job.fail(str(exc), error_type=type(exc).__name__)
         log.warning("ComfyUI workflow failed: %s: %s", type(exc).__name__, exc)
         raise
+    finally:
+        for uploaded in uploads:
+            release_upload(uploaded)
+        _app_files.end_run()
     if job is not None:
         job.complete(images)
     log.info("ComfyUI workflow '%s' produced %d image(s)", name, len(images))
@@ -2126,9 +2370,30 @@ def upload_image(
     client: Optional[Union[ComfyClient, MockComfyClient]] = None,
 ) -> UploadedImage:
     """Upload an input image to ComfyUI (`/upload/image`) so a LoadImage node
-    can reference it by the returned `name`. Task item (3)."""
+    can reference it by the returned `name`. Task item (3).
+
+    The file is stored under the app's own name (`app_upload_name`) and held
+    until `release_upload()`, which deletes it from ComfyUI's input/ folder
+    once nothing holds it (KI-003). `run_workflow` releases its own uploads;
+    a caller that uploads directly must release in a `finally`."""
     active_client = client if client is not None else get_client()
-    return active_client.upload_image(path, subfolder=subfolder, overwrite=overwrite)
+    p = Path(path)
+    if not p.is_file():
+        raise ComfyFilesMissingError(f"input image not found: {p}")
+    name = app_upload_name(p)
+    _app_files.hold(subfolder, name)
+    try:
+        uploaded = active_client.upload_image(
+            p, subfolder=subfolder, overwrite=overwrite, name=name
+        )
+    except BaseException:
+        _app_files.release(subfolder, name)
+        raise
+    if (uploaded.subfolder or "", uploaded.name) != (subfolder or "", name):
+        # ComfyUI stored it under another name: hold that one instead.
+        _app_files.hold(uploaded.subfolder, uploaded.name)
+        _app_files.release(subfolder, name)
+    return uploaded
 
 
 # -- pollable worker-thread submission (async progress interface) ------------

@@ -511,3 +511,29 @@ def test_edit_intro_no_longer_promises_a_future_task():
     page = client.get("/pages/image_studio.html").text
     assert "once Task 2.4 lands" not in page
     assert "run\n            without the Flux base loaded." in page
+
+
+def test_app_start_stop_and_a_session_wipe_sweep_the_apps_comfy_files(tmp_path, monkeypatch):
+    # KI-003: the app's own leftovers leave ComfyUI's input/ and output/ on
+    # start, on a session wipe and on stop; any other file stays.
+    from backend import comfy_driver
+
+    monkeypatch.setattr(config, "SESSION_TMP_DIR", tmp_path / "session_tmp")
+    monkeypatch.setattr(comfy_driver, "_app_files", comfy_driver._AppFiles())
+    dirs = comfy_driver.comfy_file_dirs()
+    for folder in dirs.values():
+        folder.mkdir(parents=True)
+    (dirs["input"] / "users_own.png").write_bytes(b"x")
+    (dirs["output"] / "offline_ai_generate_t2i_00007_.png").write_bytes(b"x")
+
+    def names(folder):
+        return sorted(p.name for p in folder.iterdir())
+
+    with TestClient(app) as live:
+        assert names(dirs["output"]) == []  # swept on start
+        (dirs["input"] / "offline_ai_in_0123456789abcdef.png").write_bytes(b"x")
+        live.post("/api/session/wipe", json={"product_id": "image_studio"})
+        assert names(dirs["input"]) == ["users_own.png"]  # swept on the wipe
+        (dirs["output"] / "offline_ai_upscale_00001_.png").write_bytes(b"x")
+    assert names(dirs["output"]) == []  # swept on stop
+    assert names(dirs["input"]) == ["users_own.png"]

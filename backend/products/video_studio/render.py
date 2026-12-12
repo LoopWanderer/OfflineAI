@@ -303,14 +303,17 @@ def _real_render(
             length=length, steps=steps, seed=seed, denoise=denoise, fps=fps,
         )
         uploaded = comfy_driver.upload_image(input_clip_path)  # VHS reads the input dir
-        params = dict(params)
-        params["title:Load Input Video"] = {
-            **params.get("title:Load Input Video", {}), "video": uploaded.name,
-        }
-        images = comfy_driver.run_workflow(
-            workflow, params, on_progress=on_progress, save_dir=save_dir,
-            workflow_name="wan_v2v",
-        )
+        try:
+            params = dict(params)
+            params["title:Load Input Video"] = {
+                **params.get("title:Load Input Video", {}), "video": uploaded.name,
+            }
+            images = comfy_driver.run_workflow(
+                workflow, params, on_progress=on_progress, save_dir=save_dir,
+                workflow_name="wan_v2v",
+            )
+        finally:
+            comfy_driver.release_upload(uploaded)  # KI-003: leaves ComfyUI's input/
     if not images:
         raise RenderError(f"the Wan2.2 {mode} recipe produced no clip")
     clip = images[0]

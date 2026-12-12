@@ -153,11 +153,12 @@ def estimate_tokens(text: str) -> int:
 # -----------------------------------------------------------------------------
 
 
-def _secure_delete_file(path: Path) -> None:
+def secure_delete_file(path: Path) -> None:
     """Overwrite a file's bytes with random data (best effort), then unlink
     it. Errors are swallowed -- teardown must not raise; the wipe's real
     guarantee is that the file is gone, not that the blocks are unrecoverable
-    on every storage medium (see the module docstring's honest limit)."""
+    on every storage medium (see the module docstring's honest limit). Also
+    used for the app's files in ComfyUI's folders (KI-003)."""
     try:
         size = path.stat().st_size
     except OSError:
@@ -185,12 +186,12 @@ def secure_delete_tree(root: Path) -> None:
     if not root.exists() and not root.is_symlink():
         return
     if root.is_symlink() or root.is_file():
-        _secure_delete_file(root)
+        secure_delete_file(root)
         return
     for dirpath, dirnames, filenames in os.walk(root, topdown=False):
         base = Path(dirpath)
         for name in filenames:
-            _secure_delete_file(base / name)
+            secure_delete_file(base / name)
         for name in dirnames:
             child = base / name
             try:

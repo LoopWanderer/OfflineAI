@@ -58,6 +58,15 @@ Input **images** are uploaded first (`comfy_driver.upload_image` → ComfyUI
 `input_images={selector: local_path}` argument to `run_workflow` does both in
 one step.
 
+**The app deletes its own files from ComfyUI's folders** (KI-003). An upload is
+stored as `offline_ai_in_<hash><ext>` and deleted when the run ends; the run's
+results are deleted from `output/` once fetched; files named `offline_ai_*` are
+swept on start, stop and session wipe, and nothing else is touched. So every
+recipe's `SaveImage` / `VHS_VideoCombine` `filename_prefix` must start with
+`offline_ai_` (`tests/test_comfy_driver.py` checks every bundled recipe), and
+code that uploads with `upload_image` directly must call
+`comfy_driver.release_upload()` in a `finally`.
+
 ## Model files must be in the offline-bundle manifest
 
 Loader nodes (`UNETLoader`, `CheckpointLoaderSimple`, `VAELoader`,

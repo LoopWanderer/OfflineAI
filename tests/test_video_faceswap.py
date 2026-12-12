@@ -463,3 +463,25 @@ def test_mux_audio_requires_ffmpeg_when_absent(tmp_path, monkeypatch):
     v.write_bytes(b"x")
     with pytest.raises(faceswap.render.FfmpegMissingError):
         faceswap.mux_audio(v, v, out_path=tmp_path / "out.mp4")
+
+def test_the_video_swap_lets_go_of_its_clip_upload_even_when_the_run_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SESSION_TMP_DIR", tmp_path / "session_tmp")
+    monkeypatch.setattr(comfy_driver, "_app_files", comfy_driver._AppFiles())
+    clip = tmp_path / "target.mp4"
+    clip.write_bytes(b"\x00\x00\x00\x18ftypmp42not-a-real-clip")
+    face = tmp_path / "face.png"
+    Image.new("RGB", (32, 32), "red").save(face)
+
+    def failing_run(*args, **kwargs):
+        raise comfy_driver.ComfyExecutionError("simulated failure")
+
+    monkeypatch.setattr(comfy_driver, "run_workflow", failing_run)
+    info = faceswap.ClipInfo(width=320, height=240, fps=24.0, frames=24, has_audio=False,
+                             seconds=1.0, source="ffprobe")
+    with pytest.raises(comfy_driver.ComfyExecutionError):
+        faceswap._real_swap(
+            source_face_path=face, target_clip_path=clip, info=info, frame_cap=24,
+            restore=True, save_dir=tmp_path / "out", on_progress=None,
+        )
+    stand_in_input = comfy_driver.comfy_file_dirs()["input"]
+    assert [p.name for p in stand_in_input.iterdir()] == []

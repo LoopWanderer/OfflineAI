@@ -533,6 +533,22 @@ def _real_swap(
     `VHS_VideoCombine` muxes the SOURCE audio back in. Node names are Phase-8
     reconciliation items (docs/DEFERRED_VERIFICATION.md)."""
     uploaded = comfy_driver.upload_image(target_clip_path)  # VHS reads the input dir
+    try:
+        return _real_swap_uploaded(
+            uploaded, source_face_path=source_face_path, target_clip_path=target_clip_path,
+            info=info, frame_cap=frame_cap, restore=restore, save_dir=save_dir,
+            on_progress=on_progress,
+        )
+    finally:
+        comfy_driver.release_upload(uploaded)  # KI-003: leaves ComfyUI's input/
+
+
+def _real_swap_uploaded(
+    uploaded: "comfy_driver.UploadedImage", *, source_face_path: Path,
+    target_clip_path: Path, info: ClipInfo, frame_cap: int, restore: bool,
+    save_dir: Path, on_progress: Optional[ProgressFn],
+) -> SwapResult:  # pragma: no cover - real path, Phase 7/8
+    """`_real_swap`'s body once the target clip is in ComfyUI's input/."""
     working = _capped_working_size(info)
     cw, ch = (working if working is not None else (0, 0))
     fps = int(round(info.fps)) if info.fps > 0 else int(round(_MOCK_DEFAULT_FPS))

@@ -2,8 +2,8 @@
 
 A single-user AI suite that runs **fully offline** on one PC with a 16 GB NVIDIA GPU. It covers
 chat and documents, images, audio, video and a set of guided "Atelier" apps. Nothing leaves the
-machine, and nothing is remembered across restarts, with two exceptions: the LoRAs you train or
-upload (kept by design) and, in real mode, ComfyUI's own input/output folders (KI-003).
+machine, and nothing is remembered across restarts, with one exception: the LoRAs you train or
+upload (kept by design). The app also deletes its own files from ComfyUI's input/output folders.
 
 | Product | What it does | Main engines |
 |---|---|---|

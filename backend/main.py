@@ -92,6 +92,9 @@ async def lifespan(app: FastAPI):
     # shutdown wipe leaves nothing behind (01_PROJECT_DESIGN.md §8.2 /
     # Appendix A). backend/knowledge_base/lifecycle.py owns the wipe.
     kb_lifecycle.on_startup()
+    # KI-003: delete the app's own leftovers in ComfyUI's input/ and output/
+    # folders (a crash or a failed run can leave some); other files stay.
+    comfy_driver.sweep_app_files("app start")
 
     # Task 0.5: the idle-unload sweeper -- a background asyncio task that
     # wakes every config.IDLE_SWEEP_INTERVAL_S (30s) and unloads products
@@ -115,10 +118,17 @@ async def lifespan(app: FastAPI):
             # (release_all only frees its VRAM and keeps it warm; a clean exit
             # must kill the process). A no-op in mock mode / when never started.
             comfy_driver.shutdown()
+        comfy_driver.sweep_app_files("app stop", force=True)  # KI-003
         kb_lifecycle.on_shutdown()
 
 
 app = FastAPI(title="OFFLINE AI", lifespan=lifespan)
+
+# KI-003: a session wipe also sweeps the app's leftover files out of ComfyUI's
+# input/ and output/ folders (deferred while a ComfyUI run is in flight).
+session.add_wipe_hook(
+    "comfy_app_files", lambda _product_id: comfy_driver.sweep_app_files("session wipe")
+)
 
 
 # Task 2.7: while a Custom-Subject LoRA training run (or Video Studio's Wan)

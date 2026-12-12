@@ -424,9 +424,11 @@ def test_mock_upload_image_copies_and_returns_name(tmp_path):
     src.write_bytes(png_bytes())
     client = cd.MockComfyClient()
     uploaded = cd.upload_image(src, client=client)
-    assert uploaded.name == "photo.png"
+    name = cd.app_upload_name(src)  # KI-003: stored under the app's own name
+    assert uploaded.name == name
     assert uploaded.type == "input"
-    assert client.uploads == [{"name": "photo.png", "subfolder": ""}]
+    assert client.uploads == [{"name": name, "subfolder": ""}]
+    cd.release_upload(uploaded)
 
 
 def test_mock_upload_missing_file_raises(tmp_path):
@@ -447,8 +449,9 @@ def test_run_workflow_uploads_and_injects_input_image(tmp_path):
     cd.run_workflow(
         wf, input_images={"title:In": src}, client=client, save_dir=tmp_path
     )
-    assert client.uploads and client.uploads[0]["name"] == "input.png"
-    assert client.calls[-1]["params"].get("In.image") == "input.png"
+    name = cd.app_upload_name(src)  # KI-003: stored under the app's own name
+    assert client.uploads and client.uploads[0]["name"] == name
+    assert client.calls[-1]["params"].get("In.image") == name
 
 
 # ---------------------------------------------------------------------------
@@ -1220,3 +1223,198 @@ def test_router_get_job_and_404(tmp_path):
         assert resp.status_code == 200 and resp.json()["status"] == "complete"
         assert client.get("/api/comfy/job/missing").status_code == 404
         assert len(client.get("/api/comfy/jobs").json()["jobs"]) >= 1
+
+
+# ---------------------------------------------------------------------------
+# KI-003: the app deletes its own files from ComfyUI's input/ and output/
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def comfy_dirs(tmp_path, monkeypatch):
+    """Mock mode's stand-in ComfyUI folders, under a throwaway temp root."""
+    monkeypatch.setattr(config, "SESSION_TMP_DIR", tmp_path / "session_tmp")
+    monkeypatch.setattr(cd, "_app_files", cd._AppFiles())
+    dirs = cd.comfy_file_dirs()
+    for folder in dirs.values():
+        folder.mkdir(parents=True, exist_ok=True)
+    return dirs
+
+
+def _files(folder):
+    return sorted(p.name for p in folder.rglob("*") if p.is_file())
+
+
+def test_uploads_are_stored_under_the_apps_name_from_their_bytes(tmp_path, comfy_dirs):
+    a = tmp_path / "Person Photo.PNG"
+    a.write_bytes(png_bytes(color="red"))
+    same = tmp_path / "copy.png"
+    same.write_bytes(a.read_bytes())
+    other = tmp_path / "other.png"
+    other.write_bytes(png_bytes(color="blue"))
+    name = cd.app_upload_name(a)
+    assert name.startswith(cd.APP_UPLOAD_PREFIX) and name.endswith(".png")
+    assert len(name) == len(cd.APP_UPLOAD_PREFIX) + 16 + len(".png")
+    assert cd.app_upload_name(same) == name  # same photo, same name: ComfyUI's cache still hits
+    assert cd.app_upload_name(other) != name
+    client = cd.MockComfyClient()
+    uploaded = cd.upload_image(a, client=client)
+    assert uploaded.name == name and client.uploads == [{"name": name, "subfolder": ""}]
+    assert _files(comfy_dirs["input"]) == [name]  # the user's file name never reaches ComfyUI
+    cd.release_upload(uploaded)
+    assert _files(comfy_dirs["input"]) == []
+
+
+def test_a_run_deletes_its_upload_and_its_results_and_leaves_other_files(tmp_path, comfy_dirs):
+    (comfy_dirs["input"] / "someone_elses.png").write_bytes(b"x")
+    (comfy_dirs["output"] / "ComfyUI_00001_.png").write_bytes(b"x")
+    wf = {
+        "1": {"class_type": "LoadImage", "inputs": {"image": ""}, "_meta": {"title": "In"}},
+        "2": {"class_type": "SaveImage",
+              "inputs": {"filename_prefix": "offline_ai_test", "images": ["1", 0]}},
+    }
+    src = tmp_path / "face.png"
+    src.write_bytes(png_bytes())
+    client = cd.MockComfyClient()
+    seen = {}
+
+    def peek(event):  # mid-run: the upload is in ComfyUI's input/
+        seen.setdefault("input", _files(comfy_dirs["input"]))
+
+    save_dir = tmp_path / "session_result"
+    images = cd.run_workflow(wf, input_images={"title:In": src}, client=client,
+                             save_dir=save_dir, on_progress=peek)
+    assert cd.app_upload_name(src) in seen["input"]
+    assert len(images) == 1 and images[0].filename.startswith("offline_ai_test_")
+    assert images[0].path.parent == save_dir and images[0].path.is_file()  # the session copy stays
+    assert _files(comfy_dirs["input"]) == ["someone_elses.png"]
+    assert _files(comfy_dirs["output"]) == ["ComfyUI_00001_.png"]
+
+
+def test_a_failed_run_still_deletes_its_upload(tmp_path, comfy_dirs):
+    wf = {
+        "1": {"class_type": "LoadImage", "inputs": {"image": ""}, "_meta": {"title": "In"}},
+        "2": {"class_type": cd.MOCK_NODE_ERROR_SENTINEL, "inputs": {}},
+        "3": {"class_type": "SaveImage",
+              "inputs": {"filename_prefix": "offline_ai_test", "images": ["1", 0]}},
+    }
+    src = tmp_path / "room.png"
+    src.write_bytes(png_bytes())
+    with pytest.raises(cd.ComfyExecutionError):
+        cd.run_workflow(wf, input_images={"title:In": src}, client=cd.MockComfyClient(),
+                        save_dir=tmp_path / "out", strict_models=False)
+    assert _files(comfy_dirs["input"]) == []
+
+
+def test_an_upload_two_runs_share_stays_until_the_last_lets_go(tmp_path, comfy_dirs):
+    src = tmp_path / "garment.png"
+    src.write_bytes(png_bytes())
+    client = cd.MockComfyClient()
+    first = cd.upload_image(src, client=client)
+    second = cd.upload_image(src, client=client)
+    assert first.name == second.name
+    cd.release_upload(first)
+    assert _files(comfy_dirs["input"]) == [first.name]  # the other run still reads it
+    cd.release_upload(second)
+    assert _files(comfy_dirs["input"]) == []
+
+
+def test_the_sweep_removes_only_the_apps_files_and_waits_for_a_running_job(tmp_path, comfy_dirs):
+    held_src = tmp_path / "held.png"
+    held_src.write_bytes(png_bytes(color="green"))
+    held = cd.upload_image(held_src, client=cd.MockComfyClient())
+    (comfy_dirs["input"] / "offline_ai_in_0123456789abcdef.png").write_bytes(b"x")
+    (comfy_dirs["input"] / "tryon_person.png").write_bytes(b"x")  # not the app's name: stays
+    (comfy_dirs["input"] / "3d").mkdir()
+    (comfy_dirs["input"] / "3d" / "offline_ai_in_fedcba9876543210.png").write_bytes(b"x")
+    (comfy_dirs["output"] / "offline_ai_staging_fill_00003_.png").write_bytes(b"x")
+    (comfy_dirs["output"] / "_output_images_will_be_put_here").write_bytes(b"")
+
+    cd._app_files.begin_run()
+    assert cd.sweep_app_files("test") == 0  # a run is in flight: deferred
+    assert "offline_ai_staging_fill_00003_.png" in _files(comfy_dirs["output"])
+    cd._app_files.end_run()  # the last run ended: the deferred sweep runs now
+
+    assert _files(comfy_dirs["input"]) == sorted([held.name, "tryon_person.png"])
+    assert _files(comfy_dirs["output"]) == ["_output_images_will_be_put_here"]
+    assert (comfy_dirs["input"] / "3d").is_dir()  # folders stay
+    cd.release_upload(held)
+    assert _files(comfy_dirs["input"]) == ["tryon_person.png"]
+
+
+def test_the_stop_sweep_does_not_wait(comfy_dirs):
+    (comfy_dirs["output"] / "offline_ai_upscale_00001_.png").write_bytes(b"x")
+    cd._app_files.begin_run()
+    try:
+        assert cd.sweep_app_files("app stop", force=True) == 1
+    finally:
+        cd._app_files.end_run()
+    assert _files(comfy_dirs["output"]) == []
+
+
+def test_a_name_or_path_that_is_not_the_apps_is_never_deleted(tmp_path, comfy_dirs):
+    outside = tmp_path / "offline_ai_in_outside.png"
+    outside.write_bytes(b"keep")
+    (comfy_dirs["input"] / "offline_ai_in_link.png").symlink_to(outside)
+    assert cd._app_file("input", "", "photo.png") is None
+    assert cd._app_file("input", "..", "offline_ai_in_outside.png") is None
+    assert cd._app_file("input", "", "../offline_ai_in_outside.png") is None
+    assert cd._app_file("input", "", "offline_ai_in_link.png") is None  # resolves outside
+    assert cd._app_file("temp", "", "offline_ai_x.png") is None
+    cd.sweep_app_files("test")
+    assert outside.read_bytes() == b"keep"
+
+
+def test_a_clip_is_deleted_with_the_files_comfyui_wrote_beside_it(comfy_dirs):
+    out = comfy_dirs["output"]
+    for name in ("offline_ai_video_i2v_00001.mp4", "offline_ai_video_i2v_00001.png",
+                 "offline_ai_video_i2v_00001-audio.mp4", "offline_ai_video_i2v_00002.mp4",
+                 "offline_ai_video_i2v_000010.mp4"):
+        (out / name).write_bytes(b"x")
+    clip = cd.ComfyImage(filename="offline_ai_video_i2v_00001.mp4", type="output")
+    assert cd._delete_run_outputs([clip]) == 3
+    assert _files(out) == ["offline_ai_video_i2v_000010.mp4", "offline_ai_video_i2v_00002.mp4"]
+
+
+def test_real_mode_cleans_comfyuis_own_folders(tmp_path, monkeypatch):
+    monkeypatch.setitem(config.COMPONENT_MODE, "comfy", "real")
+    monkeypatch.setattr(config, "COMFY_INPUT_DIR", tmp_path / "ComfyUI" / "input")
+    monkeypatch.setattr(config, "COMFY_OUTPUT_DIR", tmp_path / "ComfyUI" / "output")
+    monkeypatch.setattr(cd, "_app_files", cd._AppFiles())
+    assert cd.comfy_file_dirs() == {"input": config.COMFY_INPUT_DIR, "output": config.COMFY_OUTPUT_DIR}
+    for folder in (config.COMFY_INPUT_DIR, config.COMFY_OUTPUT_DIR):
+        folder.mkdir(parents=True)
+        (folder / "offline_ai_x.png").write_bytes(b"x")
+        (folder / "mine.png").write_bytes(b"x")
+    assert cd.sweep_app_files("test") == 2
+    assert _files(config.COMFY_INPUT_DIR) == ["mine.png"]
+    assert _files(config.COMFY_OUTPUT_DIR) == ["mine.png"]
+
+
+def test_real_upload_sends_the_apps_name(tmp_path):
+    src = tmp_path / "face.png"
+    src.write_bytes(png_bytes())
+    sent = {}
+
+    def handler(request):
+        sent["body"] = request.content
+        return httpx.Response(200, json={"name": "offline_ai_in_x.png", "subfolder": "", "type": "input"})
+
+    up = make_http_client(handler).upload_image(src, name="offline_ai_in_x.png")
+    assert up.name == "offline_ai_in_x.png"
+    assert b'filename="offline_ai_in_x.png"' in sent["body"] and b"face.png" not in sent["body"]
+
+
+def test_every_bundled_recipe_writes_under_the_apps_prefix():
+    # The per-run delete and the sweep know the app's results by this prefix;
+    # a recipe without it would leave its results in ComfyUI's output/.
+    recipes = sorted(config.PRODUCTS_DIR.rglob("workflows/*.json"))
+    assert len(recipes) >= 30
+    prefixes = []
+    for path in recipes:
+        for node in cd.load_workflow(path).values():
+            prefix = (node.get("inputs") or {}).get("filename_prefix")
+            if prefix is not None:
+                prefixes.append((path.name, prefix))
+    assert prefixes
+    assert [p for p in prefixes if not str(p[1]).startswith(cd.APP_FILE_PREFIX)] == []

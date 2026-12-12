@@ -327,3 +327,24 @@ def test_assemble_frames_requires_ffmpeg_when_absent(tmp_path, monkeypatch):
     Image.new("RGB", (16, 16)).save(f)
     with pytest.raises(render.FfmpegMissingError):
         render.assemble_frames_to_mp4([f], fps=24, out_path=tmp_path / "out.mp4")
+
+def test_the_v2v_render_lets_go_of_its_clip_upload_even_when_the_run_fails(tmp_path, monkeypatch):
+    # KI-003: the v2v path uploads the clip itself (VHS reads ComfyUI's input/),
+    # so it must release it; a failed run must not leave the clip behind.
+    monkeypatch.setattr(config, "SESSION_TMP_DIR", tmp_path / "session_tmp")
+    monkeypatch.setattr(comfy_driver, "_app_files", comfy_driver._AppFiles())
+    clip = tmp_path / "input.mp4"
+    clip.write_bytes(b"\x00\x00\x00\x18ftypmp42not-a-real-clip")
+
+    def failing_run(*args, **kwargs):
+        raise comfy_driver.ComfyExecutionError("simulated failure")
+
+    monkeypatch.setattr(comfy_driver, "run_workflow", failing_run)
+    with pytest.raises(comfy_driver.ComfyExecutionError):
+        render._real_render(
+            mode="v2v", positive="p", negative="n", width=320, height=240, length=24,
+            steps=4, seed=1, denoise=0.6, fps=24, input_image_path=None,
+            input_clip_path=clip, save_dir=tmp_path / "out", on_progress=None,
+        )
+    stand_in_input = comfy_driver.comfy_file_dirs()["input"]
+    assert [p.name for p in stand_in_input.iterdir()] == []
