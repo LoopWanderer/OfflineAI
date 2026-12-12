@@ -2625,3 +2625,7 @@ marked *chosen by session 1, for the owner to review*.
   finish first). *Chosen by session 1, for the owner to review:* Release VRAM still frees everything;
   a Knowledge Base photo, video or audio file holds its model while it processes, so a chat waits for it (a text file
   holds nothing); the wording of the job labels. On the card: DV-295 (new).
+- **KI-041** (two ComfyUI runs at once shared one WebSocket clientId, and ComfyUI keeps one socket per id, so one
+  run heard nothing and timed out): each run now opens its socket under a new clientId and submits its prompt with
+  it. A test with a fake ComfyUI that routes as the real one does fails on the old code and passes now. On the card:
+  DV-296 (new).

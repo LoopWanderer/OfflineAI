@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import io
 import json
+import queue
 import subprocess
+import threading
 
 import httpx
 import pytest
@@ -1418,3 +1420,105 @@ def test_every_bundled_recipe_writes_under_the_apps_prefix():
                 prefixes.append((path.name, prefix))
     assert prefixes
     assert [p for p in prefixes if not str(p[1]).startswith(cd.APP_FILE_PREFIX)] == []
+
+
+# ---------------------------------------------------------------------------
+# KI-041: each run has its own WebSocket clientId
+# ---------------------------------------------------------------------------
+
+
+class _QueueWS:
+    """A WebSocket fed by the fake ComfyUI below."""
+
+    class _Timeout(Exception):
+        pass
+
+    def __init__(self, inbox):
+        self.inbox = inbox
+        self.wait = 5.0
+        self.closed = False
+
+    def settimeout(self, value):
+        self.wait = value
+
+    def recv(self):
+        try:
+            return self.inbox.get(timeout=min(self.wait, 0.2))
+        except queue.Empty:
+            raise self._Timeout("recv timed out") from None
+
+    def close(self):
+        self.closed = True
+
+
+class _FakeComfyRouting:
+    """ComfyUI's routing, as KI-041 is about: one socket per clientId (a newer
+    connection under the same id replaces the older one), and a prompt's
+    events go to the socket of the client_id it was submitted with. Each
+    prompt finishes once two sockets have connected, so the runs overlap."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.sockets = {}
+        self.connections = 0
+        self.prompts = []
+        self.both_connected = threading.Event()
+
+    def ws_factory(self, url):
+        client_id = url.split("clientId=", 1)[1]
+        inbox = queue.Queue()
+        with self.lock:
+            self.sockets[client_id] = inbox
+            self.connections += 1
+            if self.connections >= 2:
+                self.both_connected.set()
+        return _QueueWS(inbox)
+
+    def handler(self, request):
+        if request.url.path == "/prompt":
+            body = json.loads(request.content)
+            with self.lock:
+                prompt_id = f"p{len(self.prompts) + 1}"
+                self.prompts.append((prompt_id, body["client_id"]))
+            threading.Thread(target=self._finish, args=(prompt_id, body["client_id"]),
+                             daemon=True).start()
+            return httpx.Response(200, json={"prompt_id": prompt_id, "node_errors": {}})
+        if request.url.path == "/view":
+            return httpx.Response(200, content=png_bytes(4, 4))
+        if request.url.path.startswith("/history/"):
+            return httpx.Response(200, json={})
+        return httpx.Response(404)
+
+    def _finish(self, prompt_id, client_id):
+        self.both_connected.wait(5)
+        with self.lock:
+            inbox = self.sockets[client_id]
+        inbox.put(frame("executed", node="9", prompt_id=prompt_id, output={
+            "images": [{"filename": f"{prompt_id}.png", "subfolder": "", "type": "output"}]}))
+        inbox.put(frame("executing", node=None, prompt_id=prompt_id))
+
+
+def test_two_runs_at_once_each_hear_their_own_progress(tmp_path):
+    comfy = _FakeComfyRouting()
+    client = cd.ComfyClient(
+        "http://comfy.test:8188", client_id="cid", http_transport=httpx.MockTransport(comfy.handler),
+        ws_factory=comfy.ws_factory, execution_timeout_s=3,
+    )
+    results, errors = {}, {}
+
+    def run(name):
+        try:
+            results[name] = client.execute_workflow(trivial_workflow(), save_dir=tmp_path / name)
+        except Exception as exc:  # noqa: BLE001 -- recorded for the assert
+            errors[name] = exc
+
+    threads = [threading.Thread(target=run, args=(name,)) for name in ("a", "b")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert errors == {}  # before KI-041 one of them timed out
+    assert sorted(len(images) for images in results.values()) == [1, 1]
+    client_ids = [client_id for _, client_id in comfy.prompts]
+    assert len(set(client_ids)) == 2 and "cid" not in client_ids
+    assert set(client_ids) == set(comfy.sockets)  # each prompt named its own socket

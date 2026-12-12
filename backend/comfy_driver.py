@@ -913,9 +913,12 @@ class ComfyClient:
 
     @property
     def ws_url(self) -> str:
+        return self._ws_url_for(self.client_id)
+
+    def _ws_url_for(self, client_id: str) -> str:
         scheme = "wss" if self.base_url.startswith("https") else "ws"
         host = self.base_url.split("://", 1)[-1]
-        return f"{scheme}://{host}/ws?clientId={self.client_id}"
+        return f"{scheme}://{host}/ws?clientId={client_id}"
 
     def _http(self) -> httpx.Client:
         return httpx.Client(
@@ -934,11 +937,12 @@ class ComfyClient:
 
     # -- prompt submission ----------------------------------------------------
 
-    def submit_prompt(self, workflow: Dict[str, dict]) -> str:
+    def submit_prompt(self, workflow: Dict[str, dict], *, client_id: Optional[str] = None) -> str:
         """POST the workflow to `/prompt`; return its `prompt_id`. A
         validation failure (unknown node, missing link) raises
-        `ComfyPromptRejectedError` with ComfyUI's `node_errors`."""
-        payload = {"prompt": workflow, "client_id": self.client_id}
+        `ComfyPromptRejectedError` with ComfyUI's `node_errors`. `client_id`
+        names the WebSocket that gets its progress (default: the client's)."""
+        payload = {"prompt": workflow, "client_id": client_id or self.client_id}
         try:
             with self._http() as client:
                 resp = client.post("/prompt", json=payload)
@@ -971,9 +975,10 @@ class ComfyClient:
 
     # -- WebSocket tracking ---------------------------------------------------
 
-    def _open_ws(self) -> Any:
+    def _open_ws(self, client_id: Optional[str] = None) -> Any:
+        url = self._ws_url_for(client_id or self.client_id)
         if self._ws_factory is not None:
-            return self._ws_factory(self.ws_url)
+            return self._ws_factory(url)
         try:
             import websocket  # websocket-client
         except ImportError as exc:  # pragma: no cover -- only the real path
@@ -983,7 +988,7 @@ class ComfyClient:
                 "into the production env / wheelhouse."
             ) from exc
         ws = websocket.WebSocket()
-        ws.connect(self.ws_url, timeout=self._http_timeout)
+        ws.connect(url, timeout=self._http_timeout)
         return ws
 
     def _track(
@@ -1220,15 +1225,21 @@ class ComfyClient:
         # run_workflow's handler marks the job failed instead of leaking a
         # bare ConnectionRefusedError. A ComfyError from _open_ws (e.g. the
         # websocket-client package missing) is re-raised unchanged.
+        # KI-041: each run opens its own WebSocket under its own clientId and
+        # submits its prompt under that id. ComfyUI keeps one socket per id
+        # and sends a prompt's progress to the id it was submitted with, so
+        # two runs at once (two products, two tabs) no longer take each
+        # other's socket -- one of them used to hear nothing and time out.
+        run_client_id = uuid.uuid4().hex
         try:
-            ws = self._open_ws()
+            ws = self._open_ws(run_client_id)
         except ComfyError:
             raise
         except Exception as exc:  # noqa: BLE001 -- connect refused / handshake failed
             raise self._not_running(exc) from exc
         stop_interrupting = lambda: None  # noqa: E731
         try:
-            prompt_id = self.submit_prompt(workflow)
+            prompt_id = self.submit_prompt(workflow, client_id=run_client_id)
             # KI-002: if a session wipe cancels this job, take its prompt off
             # ComfyUI's queue, or interrupt it if it is the one running.
             stop_interrupting = job_context.on_cancel(lambda: self.interrupt(prompt_id))
