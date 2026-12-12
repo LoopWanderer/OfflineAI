@@ -278,6 +278,35 @@ def test_atelier_page_renders_every_card_and_view():
     assert "http://" not in page.text and "https://" not in page.text
 
 
+def test_page_leave_wipes_the_open_modules_session_id(atelier_env):
+    """KI-130: the pagehide wipe sent the card's data-module ("wedding"), but
+    every sub-module's session is "atelier_<module>", so leaving the page wiped
+    nothing. The page now sends `atelierActiveProductId()`."""
+    import re
+
+    page = client.get("/pages/atelier.html").text
+    js = client.get("/js/atelier.js").text
+    assert "OfflineAI.wipeOnExit(() => OfflineAI.atelierActiveProductId())" in page
+    assert "wipeOnExit(() => OfflineAI.atelierActiveModule())" not in page
+    assert "atelierActiveProductId = () =>" in js
+    assert "activeModule ? `atelier_${activeModule}` : null" in js
+    # Every card the JS can make active maps onto the backend's session id.
+    cards = re.findall(r'class="hub-card" data-module="([a-z_]+)"', page)
+    assert sorted(cards) == sorted(m.id for m in atelier_service.SUB_MODULES)
+    for module in cards:
+        assert f"atelier_{module}" == atelier_service.product_id_for(module)
+
+    # And that id is the one that wipes: the beacon's payload with the session id
+    # drops the turns; the bare module id (the old payload) left them in place.
+    store = session.get_store()
+    session_id = atelier_service.product_id_for("wedding")
+    store.add_turn(session_id, "user", "our venue is the old mill")
+    client.post("/api/session/wipe", json={"product_id": "wedding"})
+    assert store.has_session(session_id) is True
+    client.post("/api/session/wipe", json={"product_id": session_id})
+    assert store.has_session(session_id) is False
+
+
 def test_atelier_js_is_served_locally_and_calls_the_switch_endpoint():
     js = client.get("/js/atelier.js")
     assert js.status_code == 200

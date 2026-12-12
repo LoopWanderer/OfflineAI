@@ -807,8 +807,10 @@
     // while the bare picker is showing -- nothing to wipe then). Switching
     // BETWEEN sub-modules while the page stays open already fires the same
     // unload + session-wipe hooks via POST /api/atelier/switch
-    // (frontend/js/atelier.js); this covers the final exit.
-    OfflineAI.wipeOnExit(() => OfflineAI.atelierActiveModule());
+    // (frontend/js/atelier.js); this covers the final exit. The wipe needs the
+    // backend's session id ("atelier_wedding"), not the card's module id
+    // ("wedding"), or it wipes nothing (KI-130).
+    OfflineAI.wipeOnExit(() => OfflineAI.atelierActiveProductId());
   </script>
 </body>
 </html>

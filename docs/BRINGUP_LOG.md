@@ -2117,7 +2117,7 @@ copies (`OWNER_DECISIONS.md` item 9). `OWNER_DECISIONS.md` item 2 (KI-123's shee
 The full suite: **1,847 passed, 0 failed** in 7.5 min, run in place with nothing on the GPU (1,900 before; the
 removed features' tests went with them).
 
-## 2026-12-12 — Machine 2: the owner's items without the GPU (KI-127, KI-121's hint, ...)
+## 2026-12-12 — Machine 2: the owner's items without the GPU (KI-127, KI-121's hint, KI-130, ...)
 
 The owner said to start `OWNER_DECISIONS.md` and listed the order: the work without the GPU first, then the
 deletions, then the sheets. Code and tests only in this entry; nothing ran on the GPU.
@@ -2140,3 +2140,13 @@ can bring the old background back. Its placeholder no longer suggests a short pr
 backdrop"). Both hints are linked to their fields with `aria-describedby`. Seen in headless Chrome (mock app):
 both show in the right place. New test `test_edit_pane_hints_for_inpaint_and_replace_background`;
 `test_image_studio.py` 151 passed. Pictures are unchanged; the softer subject mask is the sheet in Part 3.
+
+**KI-130 (new, high, privacy): leaving the Atelier page wiped nothing.** `atelier.html` gave `wipeOnExit` the
+open card's `data-module` ("wedding"), but the backend keeps each sub-module's session under `atelier_<module>`,
+so the beacon wiped a session that doesn't exist and the idle policy matched no product. Confirmed in the code
+(`product_id_for`, the `*_PRODUCT_ID` settings) and by a test: a wipe with "wedding" leaves the turns, one with
+"atelier_wedding" drops them. Fixed: `atelier.js` exposes `atelierActiveProductId()` and the page passes it.
+New test `test_page_leave_wipes_the_open_modules_session_id` (fails on the old page); `test_session.py`'s wiring
+check updated; `test_atelier.py` and `test_session.py` 63 passed. In headless Chrome, opening Wedding and firing
+`pagehide` sends `{"product_id": "atelier_wedding"}`. Switching between modules was never affected
+(`/api/atelier/switch` maps the ids itself).

@@ -171,7 +171,13 @@
 
   global.OfflineAI = global.OfflineAI || {};
   global.OfflineAI.atelierApi = atelierApi;
-  // Read by session_wipe.js's dynamic wipeOnExit -- the module open right
-  // up to page-leave, or null when the picker itself was showing.
+  // The module open right up to page-leave (a card's data-module, e.g.
+  // "wedding"), or null when the picker itself was showing.
   global.OfflineAI.atelierActiveModule = () => activeModule;
+  // Read by session_wipe.js's dynamic wipeOnExit: the open module's SESSION id,
+  // which the backend scopes as "atelier_<module>"
+  // (backend/products/atelier/service.py product_id_for). Wiping the bare
+  // module id wiped nothing (KI-130).
+  global.OfflineAI.atelierActiveProductId = () =>
+    activeModule ? `atelier_${activeModule}` : null;
 })(window);

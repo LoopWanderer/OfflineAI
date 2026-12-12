@@ -597,4 +597,5 @@ def test_atelier_page_wires_a_dynamic_pagehide_wipe():
     assert page.status_code == 200
     assert "/js/session_wipe.js" in page.text
     assert "/js/atelier.js" in page.text
-    assert "OfflineAI.wipeOnExit(() => OfflineAI.atelierActiveModule())" in page.text
+    # KI-130: it sends the backend session id ("atelier_<module>"), not the card id.
+    assert "OfflineAI.wipeOnExit(() => OfflineAI.atelierActiveProductId())" in page.text
