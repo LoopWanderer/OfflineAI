@@ -308,7 +308,7 @@ def acquire_wan_exclusive(
             "video_studio: freeing Video Studio's warm sibling(s) %s so Wan runs "
             "alone", others,
         )
-        manager.release_all()
+        manager.release_all(unless_busy=True)  # KI-001: refused while a job uses them
     log.info(
         "video_studio: acquiring Wan '%s' EXCLUSIVELY — unloading everything "
         "else first (%s)", VIDEO_KEY, others or "nothing resident",

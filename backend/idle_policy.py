@@ -250,7 +250,15 @@ class IdlePolicy:
                 chatbot_keeps = False
 
         if had_service and not chatbot_keeps:
-            unloaded = self._manager.unload_product(product_id)
+            try:
+                unloaded = self._manager.unload_product(product_id)
+            except model_manager.ModelBusyError as exc:
+                # KI-001: another running job uses these models: keep them,
+                # and let the sweeper unload them after another service window.
+                log.info("product_left('%s'): models kept -- %s", product_id, exc)
+                with self._lock:
+                    self._activity.setdefault(product_id, {})[STYLE_SERVICE] = self._clock()
+                return False
             log.info(
                 "product_left('%s'): service-style -- immediate unload "
                 "(%s)", product_id,
@@ -322,7 +330,16 @@ class IdlePolicy:
 
         unloaded: List[str] = []
         for product_id in expired:
-            if self._manager.unload_product(product_id):
+            try:
+                done = self._manager.unload_product(product_id)
+            except model_manager.ModelBusyError as exc:
+                # KI-001: a running job uses these models: keep them and look
+                # again after another service window.
+                log.info("idle sweep: '%s' expired but kept -- %s", product_id, exc)
+                with self._lock:
+                    self._activity.setdefault(product_id, {})[STYLE_SERVICE] = self._clock()
+                continue
+            if done:
                 log.info(
                     "idle sweep: '%s' expired -- models unloaded", product_id
                 )

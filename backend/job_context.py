@@ -26,8 +26,13 @@ How it works:
   product's temp folder if no new session of that product has started.
 
 LoRA training opts out (`cancel_on_wipe=False`): it is designed to run
-overnight after the page is closed (Task 2.7). The Knowledge Base's ingestion
-is not a session job at all.
+overnight after the page is closed (Task 2.7). So does the Knowledge Base's
+ingestion, which goes on after its page is left (KI-142); it opens a ticket
+only so the Model Manager leases its models (KI-001).
+
+The Model Manager also uses the tickets for its leases (KI-001): from a job's
+start to its end, nothing else may unload the models it uses
+(`add_job_hooks`).
 
 This module imports nothing from the app, so the session store, the Model
 Manager and the ComfyUI driver can all use it without an import cycle.
@@ -59,6 +64,9 @@ class JobTicket:
     cancel_job: Optional[Callable[[], None]] = None
     cancel_on_wipe: bool = True
     label: str = ""  # what the user would call it: "Audio Studio music job"
+    # KI-001: lease what its product has resident when the job starts (a
+    # product's request handler loads the models just before its job).
+    lease_on_start: bool = True
     number: int = 0
     cancelled: threading.Event = field(default_factory=threading.Event)
     on_cancel: List[Callable[[], None]] = field(default_factory=list)
@@ -79,6 +87,10 @@ _local = threading.local()
 # Called after a cancelled job's worker ends, with its product id (the session
 # store registers the temp-folder cleanup here).
 _after_cancelled: List[Callable[[str], None]] = []
+# Called with the ticket when a job's worker starts and when it ends (the
+# Model Manager leases the job's models here, KI-001).
+_on_start: List[Callable[[JobTicket], None]] = []
+_on_end: List[Callable[[JobTicket], None]] = []
 
 
 def open_ticket(
@@ -88,12 +100,14 @@ def open_ticket(
     cancel_job: Optional[Callable[[], None]] = None,
     cancel_on_wipe: bool = True,
     label: str = "",
+    lease_on_start: bool = True,
 ) -> JobTicket:
     """Register a job that is about to start. Call it before the worker thread
     starts, so a wipe in between still finds it."""
     ticket = JobTicket(
         product_id=product_id, job_id=job_id, cancel_job=cancel_job,
-        cancel_on_wipe=cancel_on_wipe, label=label, number=next(_counter),
+        cancel_on_wipe=cancel_on_wipe, label=label, lease_on_start=lease_on_start,
+        number=next(_counter),
     )
     with _lock:
         _open[ticket.number] = ticket
@@ -178,15 +192,33 @@ def add_after_cancelled(callback: Callable[[str], None]) -> None:
             _after_cancelled.append(callback)
 
 
+def add_job_hooks(
+    on_start: Callable[[JobTicket], None], on_end: Callable[[JobTicket], None]
+) -> None:
+    """Run `on_start(ticket)` when a job's worker starts and `on_end(ticket)`
+    when it ends."""
+    with _lock:
+        if on_start not in _on_start:
+            _on_start.append(on_start)
+        if on_end not in _on_end:
+            _on_end.append(on_end)
+
+
 @contextlib.contextmanager
 def bound(ticket: JobTicket) -> Iterator[JobTicket]:
     """Run a job's worker inside this: ties `ticket` to the thread, and on the
     way out closes it and, if the job was cancelled, cleans up after it."""
     previous = current()
     _local.ticket = ticket
+    with _lock:
+        starts, ends = list(_on_start), list(_on_end)
+    for hook in starts:
+        _call_quietly(lambda: hook(ticket))
     try:
         yield ticket
     finally:
+        for hook in ends:
+            _call_quietly(lambda: hook(ticket))
         _local.ticket = previous
         close_ticket(ticket)
         if ticket.is_cancelled:

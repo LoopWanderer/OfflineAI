@@ -359,7 +359,7 @@ def acquire_upscale_base_independent(
             "video_studio upscale: freeing Video Studio's warm sibling(s) %s "
             "(incl. any exclusive Wan) so the upscale runs base-independent", others,
         )
-        manager.release_all()
+        manager.release_all(unless_busy=True)  # KI-001: refused while a job uses them
     log.info(
         "video_studio upscale: acquiring '%s' base-independent — unloading "
         "everything else first (%s); NO Wan/Flux base loads",

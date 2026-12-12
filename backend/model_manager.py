@@ -93,6 +93,14 @@ class ExclusiveGpuLockError(RuntimeError):
     readable 503 that names what holds the lock, instead of a 500."""
 
 
+class ModelBusyError(ExclusiveGpuLockError):
+    """The request would unload a model a running job is using (KI-001).
+    The owner's rule (2026-12-12): refuse it at once with a message that names
+    what runs -- no queueing, and the running job is not cancelled. A subclass
+    of `ExclusiveGpuLockError`, so `backend/main.py` maps it to the same
+    readable 503."""
+
+
 # ---------------------------------------------------------------------------
 # Serving-backend protocols (real implementations land in later tasks)
 # ---------------------------------------------------------------------------
@@ -286,6 +294,10 @@ class ModelManager:
         self._comfy = comfyui if comfyui is not None else _default_comfy_backend()
         self._clear_cuda_cache = clear_cuda_cache or _clear_cuda_cache
         self._lock = threading.RLock()
+        # KI-001: the models each running job uses, by job ticket number
+        # (`backend/job_context.py`). Nothing may unload them until the job
+        # ends; a job a session wipe cancelled no longer counts.
+        self._leases: Dict[int, tuple] = {}
         self._active_product: Optional[str] = None
         self._loaded: Dict[str, ManagedModel] = {}  # insertion order = load order
         # The exclusive-GPU holder (Task 2.7 LoRA training). While set, only
@@ -359,6 +371,9 @@ class ModelManager:
                 )
 
             if self._active_product not in (None, product_id) and self._loaded:
+                # KI-001: the switch unloads everything resident -- refuse at
+                # once if a running job is using any of it.
+                self._refuse_if_in_use_locked(self._loaded, f"loading for '{product_id}'")
                 log.info(
                     "one-product-at-a-time: '%s' is switching in -- unloading "
                     "'%s' (%s) first",
@@ -379,6 +394,9 @@ class ModelManager:
                     "exclusive GPU lock taken by '%s' -- no other product can "
                     "load models until it releases", product_id,
                 )
+            me = job_context.current()
+            if me is not None:
+                self._lease_locked(me, keys)  # a job's own loads are its to use
             return self._status_locked()
 
     def exclusive_product(self) -> Optional[str]:
@@ -406,6 +424,7 @@ class ModelManager:
                     product_id, self._active_product, ", ".join(self._loaded),
                 )
                 return False
+            self._refuse_if_in_use_locked(self._loaded, f"unloading '{product_id}'")
             log.info(
                 "unload_product: unloading '%s' (%s)",
                 product_id, ", ".join(self._loaded),
@@ -413,7 +432,7 @@ class ModelManager:
             self._unload_everything_locked(force=False)
             return True
 
-    def release_all(self) -> None:
+    def release_all(self, *, unless_busy: bool = False) -> None:
         """Free everything -- the Release VRAM button (POST /api/vram/release).
 
         Best-effort by design: calls every in-process unloader, clears the
@@ -422,8 +441,15 @@ class ModelManager:
         times out). The ComfyUI/llama-server steps run even when the
         bookkeeping says nothing is loaded, so the button also recovers
         from stray engine processes.
+
+        The button frees even what a running job uses (it is the panic
+        button). Product code that clears the GPU before a big load passes
+        `unless_busy=True`: then a running job's models make it raise
+        `ModelBusyError` instead (KI-001).
         """
         with self._lock:
+            if unless_busy:
+                self._refuse_if_in_use_locked(self._loaded, "freeing the GPU")
             log.info(
                 "release_all: releasing everything (active_product=%s, "
                 "loaded=[%s])",
@@ -463,7 +489,51 @@ class ModelManager:
         with self._lock:
             return self._status_locked()["estimated_vram_gb"]
 
+    # -- leases (KI-001) -------------------------------------------------------
+
+    def lease_resident(self, ticket) -> None:
+        """A job starts: lease what its product has resident (the request
+        handler usually loaded it just before the job)."""
+        with self._lock:
+            if self._active_product == ticket.product_id and self._loaded:
+                self._lease_locked(ticket, list(self._loaded))
+
+    def end_lease(self, ticket) -> None:
+        """A job ended: its models may be unloaded again."""
+        with self._lock:
+            self._leases.pop(ticket.number, None)
+
+    def in_use(self) -> Dict[str, List[str]]:
+        """Introspection: each running job's description -> its leased keys."""
+        with self._lock:
+            return {
+                ticket.description: sorted(keys)
+                for ticket, keys in self._leases.values() if not ticket.is_cancelled
+            }
+
     # -- internals (call with self._lock held) --------------------------------
+
+    def _lease_locked(self, ticket, keys: Iterable[str]) -> None:
+        if ticket.is_cancelled:
+            return
+        entry = self._leases.setdefault(ticket.number, (ticket, set()))
+        entry[1].update(keys)
+
+    def _refuse_if_in_use_locked(self, keys: Iterable[str], doing: str) -> None:
+        """Raise `ModelBusyError` if a running job other than the caller's
+        own uses any of `keys`."""
+        me = job_context.current()
+        doomed = set(keys)
+        for ticket, held in self._leases.values():
+            if ticket is me or ticket.is_cancelled:
+                continue
+            busy = sorted(held & doomed)
+            if busy:
+                log.info("refused %s: the %s is using %s", doing, ticket.description, busy)
+                raise ModelBusyError(
+                    f"busy: wait for the {ticket.description} to finish (it is using "
+                    f"{', '.join(busy)}, which {doing} would unload)"
+                )
 
     def _exclusive_holder_locked(self) -> tuple[str, str]:
         """What holds the exclusive lock and what frees it, for the refusal
@@ -615,6 +685,21 @@ def get_manager() -> ModelManager:
         if _manager is None:
             _manager = ModelManager()
         return _manager
+
+
+def _lease_for_job(ticket) -> None:
+    if ticket.lease_on_start:
+        get_manager().lease_resident(ticket)
+
+
+def _end_lease_for_job(ticket) -> None:
+    manager = _manager
+    if manager is not None:
+        manager.end_lease(ticket)
+
+
+# KI-001: a job's models are leased from its start to its end.
+job_context.add_job_hooks(_lease_for_job, _end_lease_for_job)
 
 
 def estimated_vram_gb() -> float:

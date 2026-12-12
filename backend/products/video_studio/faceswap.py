@@ -313,7 +313,7 @@ def acquire_faceswap_base_independent(
             "video_studio faceswap: freeing Video Studio's warm siblings %s "
             "(incl. any exclusive Wan) so the swap runs base-independent", others,
         )
-        manager.release_all()
+        manager.release_all(unless_busy=True)  # KI-001: refused while a job uses them
     log.info(
         "video_studio faceswap: acquiring '%s' base-independent — unloading "
         "everything else first (%s); NO Wan/Flux base loads",

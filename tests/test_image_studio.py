@@ -1584,9 +1584,11 @@ def test_faceswap_restore_toggle_controls_the_gfpgan_visibility():
 def test_faceswap_runs_with_the_flux_base_unloaded(studio_env):
     # THE Task-2.9 "Done when": start on Generate (loads the ~11GB fp8 base),
     # then a face swap must UNLOAD it and leave ONLY the small ReActor tool
-    # resident -- no Flux base under a face swap.
-    client.post("/api/image_studio/generate", json={"prompt": "hello"})
+    # resident -- no Flux base under a face swap. The Generate finishes first:
+    # while it runs, its model is leased and the swap is refused (KI-001).
+    generate = client.post("/api/image_studio/generate", json={"prompt": "hello"})
     assert _loaded_models() == ["image_primary"]
+    _poll_to_terminal(generate.json()["id"])
     response = client.post(
         "/api/image_studio/faceswap",
         json={"source_image": _png_data_url(), "target_image": _png_data_url()},

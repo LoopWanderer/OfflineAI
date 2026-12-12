@@ -2614,3 +2614,14 @@ marked *chosen by session 1, for the owner to review*.
   10-minute linger after a wipe. Limit: the engines that run inside the app (ACE-Step, XTTS-v2, Higgs Audio,
   faster-whisper) and a llama-server request finish their current call first, so the GPU stays busy until then.
   On the card: DV-294 (new).
+- **KI-001** (no lease: any request could unload a running job's models): the owner's rule was to refuse such a request
+  at once, with a busy message naming what runs, no queueing, the running job untouched. The Model Manager now leases each
+  running job's models (through the KI-002 tickets): what its request loaded just before it started, plus what it loads
+  itself. A product switch, a mode's engine swap, an idle unload and Video Studio's clear-the-GPU call raise
+  `ModelBusyError` instead of unloading a leased model; the page shows the existing 503 with "busy: wait for the Audio
+  Studio music job to finish (…)".
+  So a face swap started during a Generate, or Transcribe during Make Music, now waits for the user to retry
+  instead of breaking the running job (`test_faceswap_runs_with_the_flux_base_unloaded` now lets its Generate
+  finish first). *Chosen by session 1, for the owner to review:* Release VRAM still frees everything;
+  a Knowledge Base photo, video or audio file holds its model while it processes, so a chat waits for it (a text file
+  holds nothing); the wording of the job labels. On the card: DV-295 (new).
