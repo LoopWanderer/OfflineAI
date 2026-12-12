@@ -9,8 +9,8 @@ models)**. The Keepsakes tab (an XTTS + MuseTalk talking photo) was removed on
 
 Mounted under `/api/atelier/wedding/...` (via `backend/products/atelier/__init__.py`)
 under its own Model-Manager/idle-policy/session product-scope
-(`config.WEDDING_PRODUCT_ID`), one engine at a time (with one gap: Music
-loads ACE-Step without unloading a planner VLM that is still warm, KI-135).
+(`config.WEDDING_PRODUCT_ID`), one engine at a time (Music unloads a planner
+VLM that is still warm before ACE-Step loads, KI-135, fixed 2026-12-12).
 
 ## Lifecycle tabs (frontend: `frontend/js/atelier_wedding.js`)
 

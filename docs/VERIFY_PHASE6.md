@@ -39,9 +39,9 @@ is done.
 >   FLUX.1-Fill → optional Real-ESRGAN 2×). No new model.
 >
 > Every sub-module loads only its own engines, one at a time, so Atelier
-> never exceeds the 16GB budget (`01_PROJECT_DESIGN.md` §7.1). One known
-> gap: Wedding's Music loads ACE-Step beside a still-warm planner VLM
-> (~9.6 GB together, still under budget; KI-135).
+> never exceeds the 16GB budget (`01_PROJECT_DESIGN.md` §7.1). Wedding's
+> Music unloads a still-warm planner VLM before ACE-Step loads (KI-135, fixed
+> 2026-12-12).
 >
 > Source: `02_DEVELOPMENT_PLAN.md` → "Phase 6 → VRAM: each sub-module
 > sequential, ≤16GB; Offline verify each"; `dev_phases/PHASE_6_ATELIER.md`

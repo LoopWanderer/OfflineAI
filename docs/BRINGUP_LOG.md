@@ -2533,4 +2533,6 @@ The small issues the doc audit found, fixed in code with a regression test each.
   own base, so furnish and restyle record the Fill base `image_place`, not `image_control`. The look-around tests
   had pinned the old order; they now expect structure → VLM → `image_place` → Fill → Fill → Real-ESRGAN. On the
   card: DV-290 (new).
+- **KI-135** (Wedding Music beside the VLM): the music job now unloads any other resident Wedding engine before
+  ACE-Step loads, as the planner, invitation and photo tools already do for theirs. On the card: DV-291 (new).
 

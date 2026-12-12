@@ -447,6 +447,27 @@ def test_music_tab_composes_a_60s_song(wed_env):
     assert model_manager.get_manager().status()["loaded_models"] == [config.WEDDING_MUSIC_KEY]
 
 
+def test_music_after_a_plan_unloads_the_vlm_first(wed_env, monkeypatch):
+    # KI-135: the planner's VLM stayed resident beside ACE-Step (~9.6 GB
+    # together), because music.acquire swaps only Audio Studio's engines.
+    manager = model_manager.get_manager()
+    seen = []
+    real_generate = music_engine.generate
+
+    def spy(*args, **kwargs):
+        seen.append(list(manager.status()["loaded_models"]))
+        return real_generate(*args, **kwargs)
+
+    p = _wait(client.post(f"{BASE}/plan", json={"kind": "checklist", "couple": "A & B"}).json()["id"])
+    assert p["status"] == "complete"
+    assert config.WEDDING_VLM_KEY in manager.status()["loaded_models"]
+    monkeypatch.setattr(music_engine, "generate", spy)
+    m = _wait(client.post(f"{BASE}/music", json={"preset": "first_dance", "duration_s": 30}).json()["id"])
+    assert m["status"] == "complete"
+    assert seen == [[]]  # nothing resident when ACE-Step is asked for
+    assert manager.status()["loaded_models"] == [config.WEDDING_MUSIC_KEY]
+
+
 def test_keepsake_routes_are_gone(wed_env):
     assert client.get(f"{BASE}/keepsake/capability").status_code in (404, 405)
     resp = client.post(f"{BASE}/keepsake", json={"portrait": _png_data_url(), "text": "hi"})

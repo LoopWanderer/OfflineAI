@@ -645,9 +645,28 @@ def _resolve_music(req: MusicRequest) -> Dict[str, Any]:
             "duration_s": duration, "instrumental": instrumental}
 
 
+def _swap_to_music(manager: model_manager.ModelManager) -> None:
+    """Unload whatever other Wedding engine is resident (the planner's VLM,
+    the invitation's Flux base, a photo tool) before ACE-Step loads (KI-135).
+    `music.acquire` swaps out only Audio Studio's own engines, so without this
+    the VLM stayed resident beside ACE-Step, against Wedding's one engine at a
+    time (§7.1) -- the same swap `planner.acquire_vlm` and the invitation and
+    photo tools do for their engines."""
+    status = manager.status()
+    others = set(status["loaded_models"]) - {config.WEDDING_MUSIC_KEY}
+    if status["active_product"] == PRODUCT_ID and others:
+        log.info(
+            "Wedding: swapping engine -- unloading %s before loading '%s' "
+            "(one engine at a time, §7.1)",
+            sorted(others), config.WEDDING_MUSIC_KEY,
+        )
+        manager.unload_product(PRODUCT_ID)
+
+
 def _run_music_job(job: jobs.WeddingJob, spec: Dict[str, Any], seed: Optional[int]) -> None:
     manager = model_manager.get_manager()
     job.mark_running(phase=f"Composing the {spec['preset_name']}…")
+    _swap_to_music(manager)
 
     def on_progress(fraction: float, phase: str) -> None:
         job.update(progress=fraction, phase=phase)
