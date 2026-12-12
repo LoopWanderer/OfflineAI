@@ -284,7 +284,16 @@
                   id="edit-inpaint-prompt"
                   class="hub-input"
                   placeholder="What should the painted region become? (blank = fill from surroundings)"
+                  aria-describedby="edit-inpaint-prompt-hint"
                 />
+                <!-- KI-121: on a real photo Fill follows the surrounding scene
+                     more than a short prompt (owner's decision 2026-12-11). -->
+                <p class="studio-note" id="edit-inpaint-prompt-hint">
+                  Paint over the whole object you want to change. The rest of the
+                  photo pulls harder than a few words, so describe the result in a
+                  full sentence, e.g. &ldquo;a tall glass of fresh orange juice on
+                  the wooden table&rdquo;.
+                </p>
               </div>
               <label class="studio-checkbox">
                 <input type="checkbox" id="edit-outpaint-toggle" />
@@ -335,8 +344,17 @@
                   type="text"
                   id="edit-bg-prompt"
                   class="hub-input"
-                  placeholder="e.g. a sunlit studio backdrop"
+                  placeholder="The new scene, with the person in it"
+                  aria-describedby="edit-bg-prompt-hint"
                 />
+                <!-- KI-121: a short prompt can bring the old background back
+                     (owner's decision 2026-12-11). -->
+                <p class="studio-note" id="edit-bg-prompt-hint">
+                  Describe the whole new scene, including the person, e.g.
+                  &ldquo;a woman in a grey coat standing on a sunlit beach at
+                  golden hour&rdquo;. A few words alone can bring the old
+                  background back.
+                </p>
               </div>
             </div>
 

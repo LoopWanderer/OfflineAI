@@ -2117,7 +2117,7 @@ copies (`OWNER_DECISIONS.md` item 9). `OWNER_DECISIONS.md` item 2 (KI-123's shee
 The full suite: **1,847 passed, 0 failed** in 7.5 min, run in place with nothing on the GPU (1,900 before; the
 removed features' tests went with them).
 
-## 2026-12-12 — Machine 2: the owner's items without the GPU (KI-127, ...)
+## 2026-12-12 — Machine 2: the owner's items without the GPU (KI-127, KI-121's hint, ...)
 
 The owner said to start `OWNER_DECISIONS.md` and listed the order: the work without the GPU first, then the
 deletions, then the sheets. Code and tests only in this entry; nothing ran on the GPU.
@@ -2131,3 +2131,12 @@ by default; set, it still names a fixed key, and `""` reloads nothing. Five new 
 a tool or another product's base → nothing, the override), and one old test now loads a base first;
 `verify_phase3.py` P3-11 expects the multi-view's base (`image_control`). `test_virtual_staging.py` 149 passed,
 `test_verify_phase3.py` and `test_config.py` 32 passed.
+
+**KI-121, item 5's first half: a hint in the Edit pane.** Under the inpaint/outpaint prompt: paint over the whole
+object, and describe the result in a full sentence ("a tall glass of fresh orange juice on the wooden table").
+Under the new-background prompt, shown when "Replace the background" is ticked: describe the whole new scene,
+including the person ("a woman in a grey coat standing on a sunlit beach at golden hour"); a few words alone
+can bring the old background back. Its placeholder no longer suggests a short prompt ("a sunlit studio
+backdrop"). Both hints are linked to their fields with `aria-describedby`. Seen in headless Chrome (mock app):
+both show in the right place. New test `test_edit_pane_hints_for_inpaint_and_replace_background`;
+`test_image_studio.py` 151 passed. Pictures are unchanged; the softer subject mask is the sheet in Part 3.

@@ -972,6 +972,21 @@ def test_tryon_working_size_rounds_to_16_within_the_max_edge():
 # -- pane + JS ---------------------------------------------------------------
 
 
+def test_edit_pane_hints_for_inpaint_and_replace_background():
+    """KI-121 (owner's decision 2026-12-11): Fill follows the photo over a short
+    prompt, so the Edit pane asks for a full description next to both prompts."""
+    text = client.get("/pages/image_studio.html").text
+    inpaint = text.index('id="edit-inpaint-prompt-hint"')
+    assert 'aria-describedby="edit-inpaint-prompt-hint"' in text
+    assert "full sentence" in text[inpaint:inpaint + 400]
+    bg = text.index('id="edit-bg-prompt-hint"')
+    assert 'aria-describedby="edit-bg-prompt-hint"' in text
+    assert "Describe the whole new scene, including the person" in text[bg:bg + 400]
+    # The replace-background hint sits inside the field that the toggle reveals.
+    field = text.index('id="edit-bg-prompt-field"')
+    assert field < bg < text.index('data-show-for="upscale"')
+
+
 def test_tryon_pane_has_designer_category_mask_modes_and_beforeafter():
     text = client.get("/pages/image_studio.html").text
     for needle in (
