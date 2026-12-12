@@ -351,8 +351,12 @@ def test_dry_run_returns_zero_and_lists_all_repos(capsys):
     assert "huggingface.co/settings/tokens" in out  # the gated help block
 
 
-def test_dry_run_does_not_import_huggingface_hub(capsys):
+def test_dry_run_does_not_import_huggingface_hub(capsys, monkeypatch):
     # The sandbox-safe path must never touch huggingface_hub (not installed).
+    # KI-143: start from a sys.modules without it, so the check holds whatever
+    # ran before (a test that imports transformers pulls it in).
+    for name in [m for m in sys.modules if m == "huggingface_hub" or m.startswith("huggingface_hub.")]:
+        monkeypatch.delitem(sys.modules, name)
     download_all.main(["--phase", "1", "--dry-run"])
     assert "huggingface_hub" not in sys.modules
 

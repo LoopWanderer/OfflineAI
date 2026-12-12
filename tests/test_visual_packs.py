@@ -240,16 +240,63 @@ def test_siglip_store_disabled_never_touches_disk(tmp_path):
 
 
 def test_siglip_real_mode_missing_weights_degrades_to_noop(tmp_path, monkeypatch):
-    # Flag ON, component mode 'real', but transformers/weights absent in the
-    # sandbox. The real embedder builds lazily, so the weights failure surfaces
-    # at first USE -> both ingest and query degrade to a no-op (no crash), and
-    # the store marks itself unavailable thereafter.
+    # Flag ON, component mode 'real', but the weights can't be loaded. The real
+    # embedder builds lazily, so the weights failure surfaces at first USE ->
+    # both ingest and query degrade to a no-op (no crash), and the store marks
+    # itself unavailable thereafter. KI-143: the load is made to fail here, so
+    # the test no longer depends on the machine's HF cache (with the packs
+    # downloaded it loaded the real model).
     monkeypatch.setitem(config.COMPONENT_MODE, "siglip", "real")
+    try:
+        import transformers
+    except ImportError:
+        pass  # no transformers: the embedder already degrades
+    else:
+        def _missing(*_args, **_kwargs):
+            raise OSError("no such model in the offline cache")
+
+        monkeypatch.setattr(transformers.AutoModel, "from_pretrained", _missing)
+        monkeypatch.setattr(transformers.AutoProcessor, "from_pretrained", _missing)
     store = SiglipVisualStore(index_dir=tmp_path, enabled=True)
     assert store.index_image("d", make_image("red"), source_file="x",
                              media_type="image") == 0
     assert store.query_text("red") == []
     assert store.available is False  # disabled after the failed attempt
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["transformers4", "transformers5"])
+def test_siglip_embedder_reads_features_from_either_transformers_api(wrapped):
+    # KI-144: transformers 5 returns a BaseModelOutputWithPooling from
+    # get_image_features / get_text_features (pooler_output is the embedding);
+    # the embedder called .norm() on it and crashed at the first image.
+    torch = pytest.importorskip("torch")
+    from types import SimpleNamespace
+
+    from backend.knowledge_base.retrieve import SiglipEmbedder
+
+    class _Inputs(dict):
+        def to(self, _device):
+            return self
+
+    class _Model:
+        def _out(self, vec):
+            tensor = torch.tensor([vec], dtype=torch.float32)
+            return SimpleNamespace(pooler_output=tensor, last_hidden_state=None) if wrapped else tensor
+
+        def get_image_features(self, **_inputs):
+            return self._out([3.0, 4.0])
+
+        def get_text_features(self, **_inputs):
+            return self._out([0.0, 2.0])
+
+    embedder = SiglipEmbedder(dim=2)
+    embedder._model = _Model()  # noqa: SLF001 -- skip the real load
+    embedder._processor = lambda **_kw: _Inputs()  # noqa: SLF001
+    image = embedder.embed_images([make_image("red")])
+    text = embedder.embed_texts(["red"])
+    assert image.shape == (1, 2) and text.shape == (1, 2)
+    assert image[0].tolist() == pytest.approx([0.6, 0.8])  # normalized
+    assert text[0].tolist() == pytest.approx([0.0, 1.0])
 
 
 # ===========================================================================
@@ -553,9 +600,11 @@ def test_select_models_includes_packs_only_with_flag():
         "vlm", "embeddings", "stt", "siglip", "colqwen", "colqwen_base", "higgs", "higgs_tokenizer"}
 
 
-def test_packs_integrity_expectations_report_missing_in_sandbox():
+def test_packs_integrity_expectations_report_missing_in_sandbox(tmp_path):
     from scripts import download_all
 
-    ok, results = download_all.run_integrity_check(download_all.build_packs_manifest())
-    assert ok is False  # nothing downloaded in the sandbox
+    # KI-143: an empty HF cache, not the machine's (which may hold the packs).
+    ok, results = download_all.run_integrity_check(
+        download_all.build_packs_manifest(hf_home_dir=tmp_path / "hf_home"))
+    assert ok is False  # nothing downloaded in an empty cache
     assert {"siglip", "colqwen"} <= {r.label.split(":")[0] for r in results}

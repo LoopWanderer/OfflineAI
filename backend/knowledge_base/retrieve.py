@@ -355,6 +355,17 @@ class MockSiglipEmbedder:
         )
 
 
+def _feature_tensor(output):
+    """The embedding tensor from `get_image_features` / `get_text_features`
+    (KI-144): transformers 4.x returns the tensor itself, 5.x a
+    `BaseModelOutputWithPooling` whose `pooler_output` is the same projected
+    embedding (checked equal to the full forward's `image_embeds` /
+    `text_embeds` on google/siglip2-base-patch16-224, transformers 5.27)."""
+    if hasattr(output, "pooler_output") and not hasattr(output, "norm"):
+        return output.pooler_output
+    return output
+
+
 class SiglipEmbedder:
     """REAL google/siglip2-* dual encoder on CPU (transformers). Loaded
     lazily and offline (`HF_HUB_OFFLINE=1`); a missing model surfaces as
@@ -409,7 +420,7 @@ class SiglipEmbedder:
         pil = [Image.open(io.BytesIO(d)).convert("RGB") for d in images]
         inputs = self._processor(images=pil, return_tensors="pt").to(self.device)
         with torch.no_grad():
-            feats = self._model.get_image_features(**inputs)
+            feats = _feature_tensor(self._model.get_image_features(**inputs))
         feats = torch.nn.functional.normalize(feats, dim=-1)
         return feats.cpu().numpy().astype("float32")
 
@@ -423,7 +434,7 @@ class SiglipEmbedder:
             text=list(texts), padding="max_length", return_tensors="pt"
         ).to(self.device)
         with torch.no_grad():
-            feats = self._model.get_text_features(**inputs)
+            feats = _feature_tensor(self._model.get_text_features(**inputs))
         feats = torch.nn.functional.normalize(feats, dim=-1)
         return feats.cpu().numpy().astype("float32")
 

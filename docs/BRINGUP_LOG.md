@@ -2552,4 +2552,11 @@ The small issues the doc audit found, fixed in code with a regression test each.
   models until it ends (then the 5-minute window), through a new `IdlePolicy.register_background` that only the
   KB uses, because ingestion goes on after the page closes and unloading the VLM there would fail the document.
   On the card: DV-292 (new).
+- **KI-143 and KI-144** (new, found after the download below): with the optional packs on disk, two visual-pack
+  tests that assumed no packs failed. One of them had loaded the real SigLIP-2 and showed a real bug: with
+  transformers 5.27, `get_image_features` / `get_text_features` return an output object, not a tensor, so the
+  embedder crashed at the first image (KI-144, high: the SigLIP pack could never embed anything). Fixed by taking
+  `pooler_output` (equal to the full forward's embeddings on the real model), with a test for both transformers
+  APIs; on the CPU with the real weights (the pack's device, GPU hidden), three colour images index and "a red
+  ellipse" / "a blue ellipse" rank their colour first. The two tests no longer read the machine's cache (KI-143).
 
