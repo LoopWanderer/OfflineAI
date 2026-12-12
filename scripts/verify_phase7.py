@@ -471,6 +471,10 @@ def check_staging_sweep_live(api: Api, ctx: Context, log: _LogCapture) -> CheckR
     is now live: it produces a clip via the same Flux<->Wan load-swap."""
     mgr = model_manager.get_manager()
     mgr.release_all()
+    # A sweep follows a staged room: start from the base a multi-view leaves
+    # resident (`image_control`, the taller staging base), which the sweep
+    # reloads on return (KI-127: it reloads the base loaded before it).
+    mgr.acquire("image_studio", [config.IMAGE_STUDIO_MULTIVIEW_KEY])
     problems: List[str] = []
 
     cap = api.client.get(f"{SWEEP_BASE}/sweep/capability").json()

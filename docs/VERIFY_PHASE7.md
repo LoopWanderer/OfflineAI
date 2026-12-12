@@ -239,7 +239,7 @@ post-hoc poll can understate a burst-load engine).
 | Face Swap | ReActor + InsightFace (`video_faceswap`, base-independent) | 2.00 GB | ____ GB |
 | Upscale | Real-ESRGAN (`image_upscale`, base-independent) | 0.50 GB | ____ GB |
 | Style | Wan2.2 TI2V-5B (`video`, GGUF Q8, exclusive) | 13.00 GB | ____ GB |
-| Staging sweep (Phase 3) | Wan2.2 TI2V-5B during the swap; the Flux control base (`image_control`, Q5_K_S) reload-on-return is the taller of the two loads | 14.00 GB | ____ GB |
+| Staging sweep (Phase 3) | Wan2.2 TI2V-5B during the swap; the reload on return of the Flux base loaded before the sweep (KI-127; P7-06 starts from the multi-view's `image_control`, Q5_K_S) is the taller of the two loads | 14.00 GB | ____ GB |
 | **WORST CASE** | Staging sweep's Flux control-base reload-on-return (`image_control`) | **14.00 GB** | ____ GB |
 
 - [ ] `scripts\verify_phase7.py`'s own printed table (mock: reproduced above,

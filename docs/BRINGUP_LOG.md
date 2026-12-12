@@ -2179,3 +2179,10 @@ DV-221 for the VRAM meter dipping between engine swaps and "DV-180..DV-221" as t
 Phase 6 row (PPT Maker's VLM→Flux hand-off, retired), DV-210 is P5-09's own row ("only the REAL nvidia-smi
 numbers during each transition remain"), and Phase 5's rows end at DV-210 (DV-211 starts Phase 6). Both now say
 DV-210, and so does `tests/test_verify_phase5.py`'s docstring, which also still named RVC.
+
+**The full suite after these steps:** 1,856 passed, 1 failed in 7.6 min (run in place, nothing on the GPU). The
+failure came from the KI-127 change: `verify_phase7.py` P7-06 swept with nothing loaded, so the sweep now
+reloaded nothing and the run's peak fell from 14.00 GB (the old fixed `image_control` reload) to 13.00 GB (Wan),
+against `test_verify_phase7.py`'s 14.00 GB. P7-06 now starts from the base a multi-view leaves (`image_control`),
+as a real sweep follows a staged room, so it still covers the reload on return and its worst case;
+`VERIFY_PHASE7.md`'s peak table says so. `test_verify_phase7.py`: 9 passed.
