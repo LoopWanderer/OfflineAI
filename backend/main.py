@@ -421,7 +421,7 @@ async def dev_chat(payload: DevChatRequest, request: Request) -> StreamingRespon
     # Record the user turn, then assemble the prompt from the session's
     # rolling summary + verbatim history (in memory only -- never on disk).
     store = session.get_store()
-    store.add_turn(payload.product_id, "user", payload.prompt)
+    user_turn = store.add_turn(payload.product_id, "user", payload.prompt)
     messages = store.build_chat_messages(
         payload.product_id, system=payload.system
     )
@@ -434,8 +434,11 @@ async def dev_chat(payload: DevChatRequest, request: Request) -> StreamingRespon
     manager = model_manager.get_manager()
     try:
         await asyncio.to_thread(manager.acquire, payload.product_id, ["vlm"])
-    except vlm.VLMError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        store.drop_turn(payload.product_id, user_turn)  # KI-011: it got no reply
+        if isinstance(exc, vlm.VLMError):
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise
 
     async def record_reply(reply: str) -> None:
         # Only fires on a genuinely finished reply (not a mid-stream
@@ -444,12 +447,16 @@ async def dev_chat(payload: DevChatRequest, request: Request) -> StreamingRespon
         store.add_turn(payload.product_id, "assistant", reply)
         await session.maybe_roll_summary(payload.product_id)
 
+    async def forget_message(_error: str) -> None:
+        store.drop_turn(payload.product_id, user_turn)  # KI-011: the reply failed
+
     stream = vlm.sse_token_stream(
         vlm.get_client(),
         messages,
         is_disconnected=request.is_disconnected,
         on_complete=record_reply,
         label=payload.product_id,
+        on_error=forget_message,
     )
     return StreamingResponse(
         stream, media_type="text/event-stream", headers=SSE_HEADERS

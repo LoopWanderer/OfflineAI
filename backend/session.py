@@ -348,6 +348,25 @@ class SessionStore:
         log.info("session '%s': +1 %s turn (now %d verbatim)", product_id, role, count)
         return turn
 
+    def drop_turn(self, product_id: str, turn: ChatTurn) -> bool:
+        """Remove `turn` (the object `add_turn` returned) from the verbatim
+        history if it is still there: a chat message that got no reply
+        (KI-011). Never creates a session. True iff it was removed."""
+        with self._lock:
+            session = self._sessions.get(product_id)
+            if session is None:
+                return False
+            for index in range(len(session.turns) - 1, -1, -1):
+                if session.turns[index] is turn:
+                    del session.turns[index]
+                    break
+            else:
+                return False
+            count = len(session.turns)
+        log.info("session '%s': -1 %s turn, it got no reply (now %d verbatim)",
+                 product_id, turn.role, count)
+        return True
+
     def get_turns(self, product_id: str) -> List[ChatTurn]:
         """A copy of the verbatim turns (empty if no session)."""
         with self._lock:

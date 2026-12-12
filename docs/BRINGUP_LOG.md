@@ -2635,3 +2635,9 @@ marked *chosen by session 1, for the owner to review*.
   deletes any a crash left (none on machine 2); the photos are overwritten before the delete. *Chosen by session 1,
   for the owner to review:* a dev-mode reload stops a training too. Limit: if the app is killed outright, the trainer
   runs on to its end. On the card: DV-297 (new).
+- **KI-011** (a chat reply that failed just stopped, and the failed message stayed in the history so every later one
+  failed too): every failure now reaches the bubble, with a plain message for a context overflow ("This message is
+  too long for the model … Send a shorter one."), and Text Hub, the Wedding planner and the dev chat drop the
+  unanswered message, so the next one works. **Left open for the owner:** the message size cap. It needs a new
+  default (the longest message allowed), and the rule is not to set defaults; until then llama-server's context
+  check is the cap. On the card: DV-298 (new).

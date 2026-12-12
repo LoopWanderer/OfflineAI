@@ -379,7 +379,7 @@ async def planner_chat(payload: ChatRequest, request: Request) -> StreamingRespo
     _register_idle()
 
     # Record the user turn, then assemble the persona system prompt + history.
-    store.add_turn(PRODUCT_ID, "user", user_message)
+    user_turn = store.add_turn(PRODUCT_ID, "user", user_message)
     messages = store.build_chat_messages(PRODUCT_ID, system=config.WEDDING_PLANNER_SYSTEM_PROMPT)
 
     # KB grounding with automatic fallback (reuses Text Hub's kb_client, off the
@@ -399,17 +399,24 @@ async def planner_chat(payload: ChatRequest, request: Request) -> StreamingRespo
     manager = model_manager.get_manager()
     try:
         await asyncio.to_thread(planner.acquire_vlm, manager=manager)
-    except vlm.VLMError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        store.drop_turn(PRODUCT_ID, user_turn)  # KI-011: it got no reply
+        if isinstance(exc, vlm.VLMError):
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise
 
     async def record_reply(reply: str) -> None:
         store.add_turn(PRODUCT_ID, "assistant", reply)
         await session.maybe_roll_summary(PRODUCT_ID)
 
+    async def forget_message(_error: str) -> None:
+        store.drop_turn(PRODUCT_ID, user_turn)  # KI-011: the reply failed
+
     stream = vlm.sse_token_stream(
         vlm.get_client(), messages,
         is_disconnected=request.is_disconnected,
         on_complete=record_reply, prelude=prelude, label=PRODUCT_ID,
+        on_error=forget_message,
     )
     return StreamingResponse(stream, media_type="text/event-stream", headers=_SSE_HEADERS)
 

@@ -128,6 +128,18 @@ class VLMNotRunningError(VLMError):
     the caller skipped the Model Manager lazy-load."""
 
 
+class VLMRequestError(VLMError):
+    """llama-server refused or broke off a chat request (KI-011): an HTTP
+    error, an error event inside its stream, a read timeout or a dropped
+    connection. The message is written for the chat bubble."""
+
+
+class VLMContextOverflowError(VLMRequestError):
+    """The prompt (the message with the conversation, grounding and
+    attachments) does not fit the model's context window: llama-server's
+    400 "the request exceeds the available context size"."""
+
+
 class MemoryGuardError(VLMError, ValueError):
     """A request violates the memory guard and was refused."""
 
@@ -753,7 +765,11 @@ class VLMClient:
                 async with client.stream(
                     "POST", f"{self.base_url}/v1/chat/completions", json=payload
                 ) as response:
-                    response.raise_for_status()
+                    if response.status_code >= 400:
+                        # KI-011: say why (a context overflow is a 400 whose
+                        # body names it), not a bare HTTPStatusError.
+                        body = (await response.aread()).decode("utf-8", "replace")
+                        raise _request_error(body, status=response.status_code)
                     async for line in response.aiter_lines():
                         if not line.startswith("data: "):
                             continue
@@ -761,12 +777,24 @@ class VLMClient:
                         if data == "[DONE]":
                             return
                         chunk = json.loads(data)
+                        if "error" in chunk:  # llama-server's mid-stream failure
+                            raise _request_error(chunk)
                         delta = chunk["choices"][0].get("delta", {})
                         token = delta.get("content")
                         if token:
                             yield token
         except httpx.ConnectError as exc:
             raise self._not_running(exc) from exc
+        except httpx.TimeoutException as exc:
+            raise VLMRequestError(
+                f"The model stopped answering: nothing came back within "
+                f"{self._timeout.read or 0:.0f} s ({type(exc).__name__}). Try again."
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise VLMRequestError(
+                f"The connection to the model broke off ({type(exc).__name__}: {exc}). "
+                f"Try again."
+            ) from exc
 
     def _not_running(self, exc: Exception) -> VLMNotRunningError:
         return VLMNotRunningError(
@@ -937,6 +965,36 @@ class MockVLMClient:
 SSE_DONE = "[DONE]"
 
 
+def _request_error(body: Any, *, status: Optional[int] = None) -> VLMRequestError:
+    """A readable error from llama-server's error reply: `{"error":
+    {"message", "type", "n_prompt_tokens", "n_ctx"}}` (KI-011). A context
+    overflow becomes `VLMContextOverflowError`."""
+    info: Any = body
+    if isinstance(body, (str, bytes)):
+        try:
+            info = json.loads(body)
+        except ValueError:
+            info = {"message": body if isinstance(body, str) else body.decode("utf-8", "replace")}
+    error = info.get("error", info) if isinstance(info, dict) else {}
+    if not isinstance(error, dict):
+        error = {"message": str(error)}
+    message = str(error.get("message") or "").strip()
+    kind = str(error.get("type") or "")
+    if kind == "exceed_context_size_error" or "context size" in message.lower():
+        n_prompt, n_ctx = error.get("n_prompt_tokens"), error.get("n_ctx")
+        sizes = (
+            f" (it needs about {n_prompt} tokens with the conversation so far; the "
+            f"model holds {n_ctx})" if n_prompt and n_ctx else ""
+        )
+        return VLMContextOverflowError(
+            f"This message is too long for the model{sizes}. Send a shorter one."
+        )
+    where = f"HTTP {status}: " if status else ""
+    return VLMRequestError(
+        f"The model could not answer ({where}{message[:300] or 'no details'})."
+    )
+
+
 def format_sse(data: str) -> str:
     """One SSE event: a single `data:` field terminated by a blank line."""
     return f"data: {data}\n\n"
@@ -966,15 +1024,22 @@ async def sse_token_stream(
     on_complete: Optional[Callable[[str], Awaitable[None]]] = None,
     prelude: Optional[Sequence[dict]] = None,
     label: str = "chat",
+    on_error: Optional[Callable[[str], Awaitable[None]]] = None,
 ) -> AsyncIterator[str]:
     """Relay `client.chat_stream(messages)` as SSE `data:` events, ending
     with `data: [DONE]`.
 
     Stops generation the instant `is_disconnected()` reports the browser
-    has gone away (no [DONE] then -- nobody is listening). A
-    `VLMNotRunningError` (the VLM was not lazy-loaded before chatting) is
-    surfaced in-band as a `data: {"error": ...}` event so the chat bubble
-    shows the failure instead of hanging.
+    has gone away (no [DONE] then -- nobody is listening). Any failure --
+    the VLM not running, a context overflow, a refused request, a timeout,
+    the memory guard (KI-011) -- is surfaced in-band as a
+    `data: {"error": ...}` event, then `[DONE]`, so the chat bubble shows
+    why instead of the stream just stopping.
+
+    `on_error(message)` -- when given -- is awaited once on such a failure
+    (not on a disconnect), before the error event. A chat handler uses it
+    to drop the user turn it recorded, so the next message is not sent
+    with an unanswered (maybe oversized) one again (KI-011).
 
     `prelude` -- when given -- is a list of JSON-serializable dicts emitted as
     `data:` events BEFORE the first token (still one blank-line-framed event
@@ -999,6 +1064,7 @@ async def sse_token_stream(
     tokens = 0
     reply_parts: List[str] = []
     completed = False
+    error: Optional[str] = None
     try:
         async for token in stream:
             if is_disconnected is not None and await is_disconnected():
@@ -1013,7 +1079,13 @@ async def sse_token_stream(
         completed = True  # the source stream ended normally (a full reply)
     except VLMNotRunningError as exc:
         log.warning("VLM not running while streaming (%s): %s", label, exc)
-        yield format_sse(json.dumps({"error": str(exc)}))
+        error = str(exc)
+    except VLMError as exc:  # KI-011: overflow, refused, timeout, memory guard
+        log.warning("VLM reply failed after %d token(s) (%s): %s", tokens, label, exc)
+        error = str(exc)
+    except Exception as exc:  # noqa: BLE001 -- any failure must reach the bubble
+        log.exception("VLM reply failed after %d token(s) (%s)", tokens, label)
+        error = f"The reply failed ({type(exc).__name__}: {exc})."
     except asyncio.CancelledError:
         # uvicorn cancels the response task when the connection drops; the
         # finally below still closes the source stream (stopping the VLM).
@@ -1024,7 +1096,14 @@ async def sse_token_stream(
         raise
     finally:
         await _aclose_quietly(stream)
-    if completed and on_complete is not None:
+    if error is not None:
+        if on_error is not None:
+            try:
+                await on_error(error)
+            except Exception:  # noqa: BLE001 -- the error event must still go out
+                log.exception("sse_token_stream on_error hook failed (%s)", label)
+        yield format_sse(json.dumps({"error": error}))
+    elif completed and on_complete is not None:
         try:
             await on_complete("".join(reply_parts))
         except Exception:  # noqa: BLE001 -- a recording failure must not break the reply

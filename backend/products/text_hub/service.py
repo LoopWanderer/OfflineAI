@@ -388,7 +388,7 @@ async def chat(payload: ChatRequest, request: Request) -> StreamingResponse:
     # Record the user turn, then assemble the prompt: persona system prompt
     # + rolling summary + verbatim history (all in memory). Swap the newest
     # turn for the multimodal message so this turn's images reach the VLM.
-    store.add_turn(PRODUCT_ID, "user", history_text)
+    user_turn = store.add_turn(PRODUCT_ID, "user", history_text)
     system_prompt = personas.system_prompt_for(persona_id)
     messages = store.build_chat_messages(PRODUCT_ID, system=system_prompt)
     if current_message is not None:
@@ -441,14 +441,22 @@ async def chat(payload: ChatRequest, request: Request) -> StreamingResponse:
     manager = model_manager.get_manager()
     try:
         await asyncio.to_thread(manager.acquire, PRODUCT_ID, ["vlm"])
-    except vlm.VLMError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        store.drop_turn(PRODUCT_ID, user_turn)  # KI-011: it got no reply
+        if isinstance(exc, vlm.VLMError):
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise
 
     async def record_reply(reply: str) -> None:
         # Only on a genuinely finished reply (not a mid-stream disconnect):
         # store the assistant turn, then roll the summary if over threshold.
         store.add_turn(PRODUCT_ID, "assistant", reply)
         await session.maybe_roll_summary(PRODUCT_ID)
+
+    async def forget_message(_error: str) -> None:
+        # KI-011: the reply failed (the error shows in the bubble); drop the
+        # message from the history so the next one isn't sent with it again.
+        store.drop_turn(PRODUCT_ID, user_turn)
 
     stream = vlm.sse_token_stream(
         vlm.get_client(),
@@ -457,6 +465,7 @@ async def chat(payload: ChatRequest, request: Request) -> StreamingResponse:
         on_complete=record_reply,
         prelude=prelude or None,
         label=PRODUCT_ID,
+        on_error=forget_message,
     )
     return StreamingResponse(
         stream, media_type="text/event-stream", headers=_SSE_HEADERS
