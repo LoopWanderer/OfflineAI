@@ -29,7 +29,10 @@ Four pieces:
    produces a deterministic summary, so the trigger + plumbing are fully
    testable; only summary *quality* is deferred to Phase 8.
 
-4. **Wipe** -- `wipe(product_id)` drops the in-memory session and securely
+4. **Wipe** -- `wipe(product_id)` first cancels the product's running jobs
+   (`backend/job_context.py`, KI-002: a cancelled job can no longer write to
+   the session store, and whatever it leaves in the product's temp folder is
+   deleted when it ends), then drops the in-memory session and securely
    deletes its temp folder, then runs the wipe hooks: product modules that
    keep session-derived state of their own (Virtual Staging's cache of VLM
    descriptions, KI-137) register one with `add_wipe_hook()`.
@@ -62,7 +65,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from backend import config, vlm
+from backend import config, job_context, vlm
 
 log = logging.getLogger("offline_ai.session")
 
@@ -311,7 +314,11 @@ class SessionStore:
         return name
 
     def get_or_create(self, product_id: str) -> ProductSession:
-        """The `ProductSession` for `product_id`, created empty on first use."""
+        """The `ProductSession` for `product_id`, created empty on first use.
+        Every write goes through here, so a job a wipe cancelled stops here
+        (`JobCancelledError`) instead of writing into the next session
+        (KI-002)."""
+        job_context.check_cancelled()
         with self._lock:
             session = self._sessions.get(product_id)
             if session is None:
@@ -520,9 +527,13 @@ class SessionStore:
     # -- wipe -----------------------------------------------------------------
 
     def wipe(self, product_id: str) -> Dict[str, int]:
-        """Full per-product wipe: drop the in-memory session and securely
-        delete its temp-uploads folder. Returns a small stats dict (counts
-        only -- never content) for the caller to log. Idempotent."""
+        """Full per-product wipe: cancel the product's running jobs (KI-002),
+        drop the in-memory session and securely delete its temp-uploads
+        folder. Returns a small stats dict (counts only -- never content) for
+        the caller to log. Idempotent."""
+        cancelled = job_context.cancel_product(product_id)
+        if cancelled:
+            log.info("session '%s': wipe cancelled %d running job(s)", product_id, len(cancelled))
         with self._lock:
             session = self._sessions.pop(product_id, None)
             temp_dir = session.temp_dir if session else None
@@ -554,6 +565,9 @@ class SessionStore:
         root itself. Belt-and-suspenders for a page-leave beacon that
         carried no product id, and for server shutdown. Returns the number
         of sessions wiped."""
+        cancelled = job_context.cancel_product(None)  # KI-002: every product's jobs
+        if cancelled:
+            log.info("session: full wipe cancelled %d running job(s)", len(cancelled))
         with self._lock:
             product_ids = list(self._sessions.keys())
         for product_id in product_ids:
@@ -565,6 +579,28 @@ class SessionStore:
         if product_ids:
             log.info("session: wiped ALL %d session(s)", len(product_ids))
         return len(product_ids)
+
+    def clean_after_cancelled_job(self, product_id: str) -> None:
+        """A job a wipe cancelled has ended: delete whatever it left in the
+        product's temp folder (results it wrote before it reached a
+        checkpoint), unless a new session of the product has started since
+        -- then the files stay until that session's own wipe (KI-002)."""
+        try:
+            folder = self.tmp_root / self._safe_folder_name(product_id)
+        except UnsafeProductIdError:
+            return
+        with self._lock:
+            if product_id in self._sessions or not folder.exists():
+                return
+            # Move it aside under the lock (a new session's temp_dir() can't
+            # race it), then delete it outside.
+            doomed = folder.with_name(f".{folder.name}.cancelled-{os.getpid()}-{id(folder)}")
+            try:
+                folder.rename(doomed)
+            except OSError:
+                return
+        secure_delete_tree(doomed)
+        log.info("session '%s': removed what a cancelled job left behind", product_id)
 
 
 # -----------------------------------------------------------------------------
@@ -634,6 +670,15 @@ async def maybe_roll_summary(
 
 _store: Optional[SessionStore] = None
 _store_guard = threading.Lock()
+
+
+def _clean_after_cancelled_job(product_id: str) -> None:
+    store = _store
+    if store is not None:
+        store.clean_after_cancelled_job(product_id)
+
+
+job_context.add_after_cancelled(_clean_after_cancelled_job)
 
 
 def get_store() -> SessionStore:

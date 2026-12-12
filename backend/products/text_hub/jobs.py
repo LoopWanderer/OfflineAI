@@ -47,7 +47,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-from backend import idle_policy
+from backend import idle_policy, job_context
 
 log = logging.getLogger("offline_ai.text_hub.jobs")
 
@@ -234,16 +234,26 @@ _threads: Dict[str, threading.Thread] = {}
 _threads_lock = threading.Lock()
 
 
-def run_in_thread(job: Job, worker: Callable[[], None]) -> threading.Thread:
+def run_in_thread(job: Job, worker: Callable[[], None], *,
+                  cancel_on_wipe: bool = True) -> threading.Thread:
     """Run `worker()` in a daemon thread bound to `job`. `worker` is expected
     to drive `job` to a terminal state; any exception it lets escape is caught
     and recorded on the job (defense in depth -- the worker should already do
     its own error handling). The thread deregisters itself on exit."""
 
+    # KI-002: a session wipe of the product cancels the job (`job_context`).
+    ticket = job_context.open_ticket(
+        job.product_id, job_id=job.id, cancel_job=job.cancel,
+        cancel_on_wipe=cancel_on_wipe, label=f"Text Hub {job.kind} job",
+    )
+
     def _run() -> None:
         try:
-            with idle_policy.get_policy().busy(job.product_id):
+            with job_context.bound(ticket), idle_policy.get_policy().busy(job.product_id):
                 worker()
+        except job_context.JobCancelledError:
+            log.info("job %s stopped: the session wipe cancelled it", job.id)
+            job.cancel()
         except Exception as exc:  # noqa: BLE001 -- never let a worker thread die silently
             log.exception("job %s worker crashed", job.id)
             if not job.is_terminal:

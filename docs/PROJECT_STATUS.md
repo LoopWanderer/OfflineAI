@@ -76,10 +76,10 @@ real hardware:
 | 5 | Atelier, remaining engines | not started; models downloaded (2026-12-09: TripoSR (unused since Image-to-3D's removal, 2026-12-12), FluxGym T5, Storyforge style LoRAs (deleted 2026-12-12 with Storyforge), optional packs). Early run: Storyforge illustrations in pixar_3d on FLUX (2026-12-09, page 1 on fp8 then IP-Adapter pages on Q5_K_S, peak 12.35 GB; DV-226 pass, DV-225/DV-228 partial), now with the v2 IP-Adapter at 0.75 (KI-089). On machine 2 (2026-12-11): the other four styles render with their LoRAs (photoreal looks like 3D CGI, not a photo: KI-129), and a VLM-written 8-page book through the app keeps the character the same on every page in pixar_3d and anime (DV-223, DV-225 pass). Storyforge Studio was removed on 2026-12-12 at the owner's request (DV-223…DV-231 retired; KI-129 moot) |
 
 **Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-12, after the doc audit's
-quick fixes): 293 rows, of which 68 pass on Linux, 18 partly pass, 151 are pending and 56 are retired (their features were removed or
+quick fixes): 294 rows, of which 68 pass on Linux, 18 partly pass, 152 are pending and 56 are retired (their features were removed or
 changed, §6a and §6). By phase (pass / partial / pending / retired):
 0 → 8/0/31/0 · 1 → 0/0/29/2 · 2 → 35/6/14/3 · 3 → 25/10/2/0 · 4 → 0/0/0/13 · 5 → 0/0/24/8 ·
-6 → 0/0/13/27 · 7 → 0/0/22/3 · scope update (DV-276…DV-289) → 0/2/12/0 · fixes needing the card (DV-290…) → 0/0/4/0. The 🐧 rows up to 2026-12-11's machine move ran
+6 → 0/0/13/27 · 7 → 0/0/22/3 · scope update (DV-276…DV-289) → 0/2/12/0 · fixes needing the card (DV-290…) → 0/0/5/0. The 🐧 rows up to 2026-12-11's machine move ran
 on the RunPod machine; later ones say "machine 2" (§4). No row has been run on Windows yet, so every live row still
 owes its Windows (✅) pass.
 
@@ -501,7 +501,8 @@ weights were never downloaded on machine 2, so there is nothing to delete here.
    - Record peak VRAM and RAM for each, and flip each ledger row (see §7).
 2. Work through the high-severity real-only issues in `docs/KNOWN_ISSUES.md` as they come up,
    especially KI-041 (shared WebSocket clientId). KI-040 (video outputs) was fixed on 2026-12-11; KI-003
-   (ComfyUI's input/output folders) on 2026-12-12 in mock mode, to be checked on the card (DV-293).
+   (ComfyUI's input/output folders) and KI-002 (a wipe cancels the product's running jobs) on 2026-12-12 in
+   mock mode, to be checked on the card (DV-293, DV-294).
 3. Stages 3–5 (audio, video, the rest): every model is downloaded. That was true on RunPod from 2026-12-09;
    on machine 2 the phase 7 and pack models (FluxGym's T5-XXL, XTTS-v2, ACE-Step, Higgs Audio v2 and its
    tokenizer, SigLIP-2, ColQwen2.5 with its base; ~39 GB) came down on 2026-12-12 and pass the integrity

@@ -2400,7 +2400,9 @@ def subject_train_endpoint(payload: SubjectTrainRequest) -> JobResponse:
 
     job.mark_running(phase="GPU reserved — preparing the training run…")
     session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
-    jobs.run_in_thread(job, lambda: subject_train.run_training(run))
+    # Not cancelled by a session wipe (KI-002): an overnight run goes on after
+    # the page is closed (Task 2.7); Cancel and Release VRAM still stop it.
+    jobs.run_in_thread(job, lambda: subject_train.run_training(run), cancel_on_wipe=False)
     log.info(
         "image_studio: started 'subject_train' job %s (%s '%s', trigger=%s, "
         "%d image(s), exclusive lock held by '%s')",

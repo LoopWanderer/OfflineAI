@@ -98,7 +98,7 @@ from typing import (
 
 import httpx
 
-from backend import config, session
+from backend import config, job_context, session
 from backend.config import ModelSpec
 from backend.model_manager import BackendStopTimeout
 
@@ -1000,6 +1000,7 @@ class ComfyClient:
         outputs: Dict[str, List[dict]] = {}
         set_timeout = getattr(ws, "settimeout", None)
         while True:
+            job_context.check_cancelled()  # KI-002: a wipe stops the wait here
             remaining = deadline - self._clock()
             if remaining <= 0:
                 raise ComfyTimeoutError(
@@ -1225,10 +1226,15 @@ class ComfyClient:
             raise
         except Exception as exc:  # noqa: BLE001 -- connect refused / handshake failed
             raise self._not_running(exc) from exc
+        stop_interrupting = lambda: None  # noqa: E731
         try:
             prompt_id = self.submit_prompt(workflow)
+            # KI-002: if a session wipe cancels this job, take its prompt off
+            # ComfyUI's queue, or interrupt it if it is the one running.
+            stop_interrupting = job_context.on_cancel(lambda: self.interrupt(prompt_id))
             outputs = self._track(ws, prompt_id, on_event, timeout)
         finally:
+            stop_interrupting()
             _close_ws_quietly(ws)
         # The WS can miss the final `executed` (e.g. cached outputs); the
         # history is the authoritative record, so merge it in.
@@ -1273,6 +1279,23 @@ class ComfyClient:
             subfolder=body.get("subfolder", subfolder),
             type=body.get("type", "input"),
         )
+
+    def interrupt(self, prompt_id: str) -> None:
+        """Stop one prompt (KI-002): delete it from the queue if it is still
+        waiting, or POST `/interrupt` if it is the one running (`/interrupt`
+        stops whatever runs, so it is sent only when that is this prompt).
+        Best effort: errors are logged, never raised."""
+        try:
+            with self._http() as client:
+                client.post("/queue", json={"delete": [prompt_id]})
+                queue = client.get("/queue").json()
+                running = queue.get("queue_running") or []
+                if any(isinstance(item, (list, tuple)) and len(item) > 1
+                       and item[1] == prompt_id for item in running):
+                    client.post("/interrupt")
+                    log.info("ComfyUI: interrupted prompt %s (its job was cancelled)", prompt_id)
+        except Exception as exc:  # noqa: BLE001 -- best effort; the job ends anyway
+            log.warning("ComfyUI: could not interrupt prompt %s: %s", prompt_id, exc)
 
     def free_memory(self, *, unload_models: bool = True, free_memory: bool = True) -> None:
         """POST `/free` -- unload models + soft-clear ComfyUI's cache. Safe to
@@ -1537,6 +1560,7 @@ class MockComfyClient:
         for i in range(1, steps + 1):
             if delay > 0:
                 time.sleep(delay)
+            job_context.check_cancelled()  # KI-002: a wipe stops the run here
             _emit(
                 on_event,
                 ProgressEvent(

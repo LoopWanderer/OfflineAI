@@ -60,7 +60,7 @@ from typing import List, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from backend import idle_policy, model_manager, session
+from backend import idle_policy, job_context, model_manager, session
 
 log = logging.getLogger("offline_ai.atelier")
 
@@ -222,6 +222,12 @@ def switch_module(payload: SwitchRequest) -> SwitchResponse:
 
     if from_module and from_module != to_module:
         prev_product_id = product_id_for(from_module)
+
+        # KI-002: stop the old sub-module's running jobs first, so none of
+        # them loads a model after the unload below (it would evict the new
+        # sub-module's). The wipe further down would cancel them too, but
+        # only after the unload.
+        job_context.cancel_product(prev_product_id)
 
         # Service-style models (if any of Tasks 6.2+'s feature handlers
         # registered activity for this sub-module) unload immediately --

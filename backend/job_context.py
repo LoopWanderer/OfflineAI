@@ -1,0 +1,207 @@
+"""job_context.py -- the running jobs a session wipe cancels (KI-002).
+
+Every product runs its long jobs on worker threads (`jobs.run_in_thread` in
+each product). Before this module a session wipe dropped the session's memory
+and temp folder but left those threads running: they went on using the GPU,
+wrote their results back into the wiped session (recreating its temp folder),
+and a later step could evict the models of whatever the user opened next.
+
+The owner's rule (2026-12-12): a session wipe cancels any running job of that
+product at once, frees the GPU and discards everything the job produced.
+
+How it works:
+
+- A product's runner opens a `JobTicket` for each job (`open_ticket`) and runs
+  the worker inside `bound(ticket)`, which ties the ticket to the worker
+  thread. `SessionStore.wipe(product_id)` calls `cancel_product(product_id)`
+  first, which marks every open ticket of that product cancelled and calls
+  each job's own `cancel()`, so its status reads "cancelled" at once.
+- A cancelled job stops at the next checkpoint: `check_cancelled()` raises
+  `JobCancelledError` in the worker's thread. The session store calls it
+  before any write (so a late result never lands in the next session), the
+  Model Manager before any load (so a late step never evicts the next
+  product's models), and the ComfyUI driver while it waits on a run (so the
+  GPU work stops; in real mode it also interrupts ComfyUI's running prompt).
+- When the worker ends, `bound()` deletes whatever the job left in its
+  product's temp folder if no new session of that product has started.
+
+LoRA training opts out (`cancel_on_wipe=False`): it is designed to run
+overnight after the page is closed (Task 2.7). The Knowledge Base's ingestion
+is not a session job at all.
+
+This module imports nothing from the app, so the session store, the Model
+Manager and the ComfyUI driver can all use it without an import cycle.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import itertools
+import logging
+import threading
+from dataclasses import dataclass, field
+from typing import Callable, Dict, Iterator, List, Optional
+
+log = logging.getLogger("offline_ai.job_context")
+
+
+class JobCancelledError(RuntimeError):
+    """Raised in a job's worker thread once a session wipe cancelled it."""
+
+
+@dataclass(eq=False)
+class JobTicket:
+    """One running job: its product, how to mark it cancelled, and whether a
+    wipe has cancelled it."""
+
+    product_id: str
+    job_id: str = ""
+    cancel_job: Optional[Callable[[], None]] = None
+    cancel_on_wipe: bool = True
+    label: str = ""  # what the user would call it: "Audio Studio music job"
+    number: int = 0
+    cancelled: threading.Event = field(default_factory=threading.Event)
+    on_cancel: List[Callable[[], None]] = field(default_factory=list)
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self.cancelled.is_set()
+
+    @property
+    def description(self) -> str:
+        return self.label or f"{self.product_id} job"
+
+
+_lock = threading.Lock()
+_open: Dict[int, JobTicket] = {}
+_counter = itertools.count(1)
+_local = threading.local()
+# Called after a cancelled job's worker ends, with its product id (the session
+# store registers the temp-folder cleanup here).
+_after_cancelled: List[Callable[[str], None]] = []
+
+
+def open_ticket(
+    product_id: str,
+    *,
+    job_id: str = "",
+    cancel_job: Optional[Callable[[], None]] = None,
+    cancel_on_wipe: bool = True,
+    label: str = "",
+) -> JobTicket:
+    """Register a job that is about to start. Call it before the worker thread
+    starts, so a wipe in between still finds it."""
+    ticket = JobTicket(
+        product_id=product_id, job_id=job_id, cancel_job=cancel_job,
+        cancel_on_wipe=cancel_on_wipe, label=label, number=next(_counter),
+    )
+    with _lock:
+        _open[ticket.number] = ticket
+    return ticket
+
+
+def close_ticket(ticket: JobTicket) -> None:
+    with _lock:
+        _open.pop(ticket.number, None)
+
+
+def current() -> Optional[JobTicket]:
+    """The ticket of the job this thread is running, if any."""
+    return getattr(_local, "ticket", None)
+
+
+def check_cancelled() -> None:
+    """Raise `JobCancelledError` if this thread runs a job a wipe cancelled.
+    A no-op anywhere else (request handlers, tests, scripts)."""
+    ticket = current()
+    if ticket is not None and ticket.is_cancelled:
+        raise JobCancelledError(
+            f"job {ticket.job_id or ticket.number} of '{ticket.product_id}' was "
+            f"cancelled by the session wipe"
+        )
+
+
+def on_cancel(callback: Callable[[], None]) -> Callable[[], None]:
+    """Register `callback` to run if this thread's job is cancelled (the
+    ComfyUI driver uses it to interrupt the prompt it is waiting on). Runs at
+    once if the job is already cancelled. Returns a function that removes it.
+    A no-op outside a job."""
+    ticket = current()
+    if ticket is None:
+        return lambda: None
+    with _lock:
+        ticket.on_cancel.append(callback)
+        already = ticket.is_cancelled
+    if already:
+        _call_quietly(callback)
+
+    def remove() -> None:
+        with _lock:
+            if callback in ticket.on_cancel:
+                ticket.on_cancel.remove(callback)
+
+    return remove
+
+
+def cancel_product(product_id: Optional[str]) -> List[JobTicket]:
+    """Cancel every open job of `product_id` (every product's when None) that
+    a wipe may cancel. Returns the tickets it cancelled."""
+    with _lock:
+        tickets = [
+            t for t in _open.values()
+            if t.cancel_on_wipe and not t.is_cancelled
+            and (product_id is None or t.product_id == product_id)
+        ]
+        for ticket in tickets:
+            ticket.cancelled.set()
+        callbacks = [(t, list(t.on_cancel)) for t in tickets]
+    for ticket, hooks in callbacks:
+        if ticket.cancel_job is not None:
+            _call_quietly(ticket.cancel_job)
+        for hook in hooks:
+            _call_quietly(hook)
+        log.info("session wipe: cancelled the %s (%s)",
+                 ticket.description, ticket.job_id or ticket.number)
+    return [t for t, _ in callbacks]
+
+
+def open_tickets(product_id: Optional[str] = None) -> List[JobTicket]:
+    with _lock:
+        return [t for t in _open.values()
+                if product_id is None or t.product_id == product_id]
+
+
+def add_after_cancelled(callback: Callable[[str], None]) -> None:
+    """Run `callback(product_id)` after a cancelled job's worker ends."""
+    with _lock:
+        if callback not in _after_cancelled:
+            _after_cancelled.append(callback)
+
+
+@contextlib.contextmanager
+def bound(ticket: JobTicket) -> Iterator[JobTicket]:
+    """Run a job's worker inside this: ties `ticket` to the thread, and on the
+    way out closes it and, if the job was cancelled, cleans up after it."""
+    previous = current()
+    _local.ticket = ticket
+    try:
+        yield ticket
+    finally:
+        _local.ticket = previous
+        close_ticket(ticket)
+        if ticket.is_cancelled:
+            with _lock:
+                after = list(_after_cancelled)
+            for callback in after:
+                try:
+                    callback(ticket.product_id)
+                except Exception:  # noqa: BLE001 -- cleanup must not mask the job's end
+                    log.exception("cleanup after a cancelled job of '%s' failed",
+                                  ticket.product_id)
+
+
+def _call_quietly(callback: Callable[[], None]) -> None:
+    try:
+        callback()
+    except Exception:  # noqa: BLE001 -- one failing hook must not stop the rest
+        log.exception("a job-cancel hook failed")

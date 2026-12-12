@@ -21,7 +21,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Optional
 
-from backend import config, idle_policy
+from backend import config, idle_policy, job_context
 
 log = logging.getLogger("offline_ai.atelier.wedding.jobs")
 
@@ -108,14 +108,25 @@ _threads: Dict[str, threading.Thread] = {}
 _threads_lock = threading.Lock()
 
 
-def run_in_thread(job: WeddingJob, worker: Callable[[], None]) -> threading.Thread:
+def run_in_thread(job: WeddingJob, worker: Callable[[], None], *,
+                  cancel_on_wipe: bool = True) -> threading.Thread:
     """Run `worker()` in a daemon thread bound to `job`, recording any escaped
     exception on the job (defense in depth). Deregisters on exit."""
 
+    # KI-002: a session wipe of the product cancels the job (`job_context`).
+    ticket = job_context.open_ticket(
+        config.WEDDING_PRODUCT_ID, job_id=job.id, cancel_job=None,
+        cancel_on_wipe=cancel_on_wipe, label=f"Wedding {job.kind} job",
+    )
+
     def _run() -> None:
         try:
-            with idle_policy.get_policy().busy(config.WEDDING_PRODUCT_ID):
+            with job_context.bound(ticket), idle_policy.get_policy().busy(config.WEDDING_PRODUCT_ID):
                 worker()
+        except job_context.JobCancelledError:
+            log.info("wedding job %s (%s) stopped: the session wipe cancelled it", job.id, job.kind)
+            if not job.is_terminal:
+                job.fail("cancelled: the session was wiped")
         except Exception as exc:  # noqa: BLE001 -- never let a worker die silently
             log.exception("wedding job %s (%s) crashed", job.id, job.kind)
             if not job.is_terminal:

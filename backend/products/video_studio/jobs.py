@@ -30,7 +30,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-from backend import idle_policy
+from backend import idle_policy, job_context
 
 log = logging.getLogger("offline_ai.video_studio.jobs")
 
@@ -234,14 +234,24 @@ _threads: Dict[str, threading.Thread] = {}
 _threads_lock = threading.Lock()
 
 
-def run_in_thread(job: VideoJob, worker: Callable[[], None]) -> threading.Thread:
+def run_in_thread(job: VideoJob, worker: Callable[[], None], *,
+                  cancel_on_wipe: bool = True) -> threading.Thread:
     """Run `worker()` in a daemon thread bound to `job`. Any exception it lets
     escape is caught and recorded on the job. Deregisters itself on exit."""
 
+    # KI-002: a session wipe of the product cancels the job (`job_context`).
+    ticket = job_context.open_ticket(
+        job.product_id, job_id=job.id, cancel_job=job.cancel,
+        cancel_on_wipe=cancel_on_wipe, label=f"Video Studio {job.mode} job",
+    )
+
     def _run() -> None:
         try:
-            with idle_policy.get_policy().busy(job.product_id):
+            with job_context.bound(ticket), idle_policy.get_policy().busy(job.product_id):
                 worker()
+        except job_context.JobCancelledError:
+            log.info("video_studio job %s (%s) stopped: the session wipe cancelled it", job.id, job.mode)
+            job.cancel()
         except Exception as exc:  # noqa: BLE001 -- never let a worker thread die silently
             log.exception("video_studio job %s (%s) worker crashed", job.id, job.mode)
             if not job.is_terminal:

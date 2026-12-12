@@ -96,7 +96,7 @@ What it provides:
 - **The always-visible resource meter** — on every page, two live bars (VRAM, RAM) updated by a small timer polling `/api/resources`.
 - **The "Release VRAM" button** on the landing page — one `fetch()` to `/api/vram/release` that completely frees GPU memory; the VRAM bar drops to baseline.
 - **One page per product**, each tailored to its task.
-- **Exit = wipe** — leaving a product calls `/api/session/wipe`.
+- **Exit = wipe** — leaving a product calls `/api/session/wipe`, which also cancels the product's running jobs and discards what they produced (a LoRA training goes on; KI-002).
 
 ### Why not Docker / not a JS framework
 For a single offline user, Docker and a JS framework add packaging weight with no benefit. The project ships as a **prepared Python environment + a shared model cache + a static frontend folder** — lighter and easier to install offline.
@@ -361,7 +361,7 @@ The **VLM** via llama.cpp (`llama-server.exe`), using the GGUF backbone + mmproj
 - **The always-visible resource meter** (`resource_meter.js`) — two live bars (VRAM, RAM) on every page, polling `/api/resources`.
 - **The "Release VRAM" button** (`release_vram.js`) — one `fetch()` to `/api/vram/release`.
 - **One page per product** under `pages/`.
-- **Exit = wipe** — leaving a product calls `/api/session/wipe`.
+- **Exit = wipe** — leaving a product calls `/api/session/wipe`, which also cancels the product's running jobs and discards what they produced (a LoRA training goes on; KI-002).
 - **No build:** the files in `frontend/` are the final site; FastAPI serves them directly; pages use plain `fetch()` (helpers in `api.js`).
 
 ---
@@ -629,7 +629,7 @@ frontend/pages/knowledge_base.html (+ js)   # list, open/download, per-item dele
 ---
 
 ## Appendix A — Privacy & Ephemeral Sessions (all products)
-Live session/chat state lives **only in memory / a temp folder**, never written to disk or logs; a chat **rolling summary** is kept in memory during a session and wiped with the rest. Temporary uploads used by a product (images, audio, video, documents dropped into a chat) are **securely deleted** on exit. Exit, tab close, and a timeout all trigger the wipe; the dashboard **"Release VRAM"** button frees all GPU memory on demand.
+Live session/chat state lives **only in memory / a temp folder**, never written to disk or logs; a chat **rolling summary** is kept in memory during a session and wiped with the rest. Temporary uploads used by a product (images, audio, video, documents dropped into a chat) are **securely deleted** on exit. Exit, tab close, and a timeout all trigger the wipe, which also cancels the product's running jobs (a LoRA training, designed to run on overnight, excepted); the dashboard **"Release VRAM"** button frees all GPU memory on demand.
 
 **The Knowledge Base is also ephemeral across restarts.** It holds only source files the user *explicitly adds*, exists on disk **only while the server runs**, and is **wiped both when the server stops and when it starts** (start-time wipe covers a crash that skipped clean shutdown). Conversation text is never written to it, and the user can delete individual items or clear it entirely from the frontend at any time. Nothing in the project survives a server restart.
 

@@ -2604,3 +2604,13 @@ marked *chosen by session 1, for the owner to review*.
   `engines/comfyui/ComfyUI/` (8 in `input/`, 295 in `output/`, 218 MB of earlier results). Copy any you want to keep
   first. The 44 older uploads with plain names (`tryon_person.png`, `edit_input_3.png`, …) stay: the app can't tell
   them from your own files; delete them by hand if you like.
+- **KI-002** (a wipe left running jobs going): the owner's rule was to cancel any running job of the product at once, free
+  the GPU and discard what it produced. New `backend/job_context.py`: each product's job runner opens a ticket per job; a
+  wipe (and Atelier's module switch, before its unload) cancels the product's tickets. A cancelled job stops at its next
+  checkpoint: any session-store write, any Model Manager load, every ComfyUI step or wait. In real mode the driver also
+  takes the prompt off ComfyUI's queue, or interrupts it when it is the one running. Whatever the job wrote into the
+  product's temp folder is deleted when it ends, unless the user has already come back. *Chosen by session 1, for the
+  owner to review:* LoRA training is not cancelled by a wipe (it is built to run on overnight); the VLM keeps its
+  10-minute linger after a wipe. Limit: the engines that run inside the app (ACE-Step, XTTS-v2, Higgs Audio,
+  faster-whisper) and a llama-server request finish their current call first, so the GPU stays busy until then.
+  On the card: DV-294 (new).

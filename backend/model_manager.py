@@ -49,7 +49,7 @@ import threading
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterable, List, Optional, Protocol
 
-from backend import config
+from backend import config, job_context
 from backend.config import ModelSpec
 
 log = logging.getLogger("offline_ai.model_manager")
@@ -339,6 +339,9 @@ class ModelManager:
         `release_all()` -- the panic button still works, and its unloader
         hook is what aborts the training subprocess).
         """
+        # KI-002: a job a session wipe cancelled must not load (and so evict
+        # the next product's models); it stops here.
+        job_context.check_cancelled()
         keys = list(dict.fromkeys(model_keys))  # dedupe, keep caller's order
         with self._lock:
             if self._exclusive_product is not None and product_id != self._exclusive_product:
