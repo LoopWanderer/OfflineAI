@@ -520,9 +520,9 @@ weights were never downloaded on machine 2, so there is nothing to delete here.
    only `interior_style` (`BRINGUP_LOG.md` 2026-12-12 "Machine 2: the Storyforge leftovers deleted"). DV-111's next
    run needs a subject LoRA (Task 2.7) or another upload. Outside the repo, the KI-129 sheets in
    `~/bringup_inputs/stage2/sheets/` and `~/bringup_inputs/stage2/tools/sf_photoreal_*.py` stay; they're harmless.
-6. From the 2026-12-12 doc audit (`BRINGUP_LOG.md` 2026-12-12 "Docs audit"). If the manual checklists are next, fix
-   KI-136 first: the launcher shows none of the app's INFO log lines, so the steps that read the server log need
-   the workaround in each `VERIFY_PHASE*.md` §0 until it is fixed. Then the small ones: KI-134 (the look-around
+6. From the 2026-12-12 doc audit (`BRINGUP_LOG.md` 2026-12-12 "Docs audit"). KI-136 is fixed (2026-12-12,
+   `BRINGUP_LOG.md` "Machine 2: the doc audit's quick fixes"): the launcher's console now shows the app's INFO
+   lines, which the manual checklists read. Then the small ones: KI-134 (the look-around
    tour's first step loads the wrong base), KI-135 (Wedding Music leaves the VLM loaded beside ACE-Step), KI-137
    (the staging description cache survives the session wipe), KI-139…KI-141 (UI polish), KI-142 (the KB's ingest models never idle-unload) and KI-138 (three stale
    demo scripts). None is high. The look-around tour (DV-280, DV-281) hasn't run on the card yet.

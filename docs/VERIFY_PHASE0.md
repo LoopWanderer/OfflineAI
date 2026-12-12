@@ -29,12 +29,10 @@ cable physically out**. When every box below is ticked, Phase 0 is done.
 
 ## 0. Preconditions
 
-> **Server log lines (KI-136).** The app configures no logging, so when it is started with
-> `start_offline_ai.sh` / `.bat` its own INFO lines (`offline_ai.*`: model loads and unloads,
-> session wipes, cache hits) never reach the console; only warnings (such as OOM retries) do. The
-> automated script captures them in-process, so its checks are unaffected. For the manual
-> steps below that read the server log, start the server with root logging at INFO
-> (`logging.basicConfig(level=logging.INFO)` before uvicorn starts) until KI-136 is fixed.
+> **Server log lines.** The manual steps below that read the server log mean the console the
+> launcher runs in. The app's own lines (`offline_ai.*`: model loads and unloads, session wipes,
+> cache hits, idle unloads) print there at INFO with a time stamp, beside uvicorn's own lines
+> (KI-136, fixed 2026-12-12). The automated script captures them in-process as before.
 
 - [ ] **Offline install is complete.** The bundle was unpacked and
   `scripts\install_offline.bat` ran to completion, then

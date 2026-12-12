@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Request
@@ -52,6 +53,35 @@ from backend.products.text_hub import service as text_hub_service
 from backend.products.video_studio import faceswap as video_studio_faceswap_service
 from backend.products.video_studio import service as video_studio_service
 from backend.products.video_studio import upscale as video_studio_upscale_service
+
+
+APP_LOGGER = "offline_ai"
+APP_LOG_FORMAT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
+
+
+def configure_app_logging(level: int = logging.INFO) -> bool:
+    """Give the app's ``offline_ai.*`` loggers a console handler (KI-136).
+
+    uvicorn's own logging config sets up only its ``uvicorn.*`` loggers, so
+    without this the app's INFO lines (model loads and unloads, session wipes,
+    cache hits, idle unloads) inherit the root's WARNING level and never reach
+    the launcher's console. If the root logger already has a handler (a script
+    that called ``logging.basicConfig``, or pytest's capture), the lines
+    already go somewhere and nothing is added, so nothing prints twice.
+    Returns True when the handler was added.
+    """
+    app_log = logging.getLogger(APP_LOGGER)
+    if app_log.handlers or logging.getLogger().handlers:
+        return False
+    handler = logging.StreamHandler()  # stderr, beside uvicorn's own lines
+    handler.setFormatter(logging.Formatter(APP_LOG_FORMAT, datefmt="%H:%M:%S"))
+    app_log.addHandler(handler)
+    if app_log.level == logging.NOTSET:
+        app_log.setLevel(level)
+    return True
+
+
+configure_app_logging()
 
 
 @contextlib.asynccontextmanager

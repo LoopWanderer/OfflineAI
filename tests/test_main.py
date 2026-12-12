@@ -430,3 +430,66 @@ def test_dev_chat_page_and_stream_js_are_served_locally_no_cdn():
     js = client.get("/js/stream.js")
     assert js.status_code == 200
     assert "streamChat" in js.text
+
+
+# ---------------------------------------------------------------------------
+# KI-136: the app's INFO lines reach the launcher's console
+# ---------------------------------------------------------------------------
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _run_import_probe(prelude: str) -> str:
+    """Import backend.main in a fresh interpreter after ``prelude`` set up
+    logging, log one INFO line on an app logger, and return stderr."""
+    import os
+    import subprocess
+    import sys
+    import textwrap
+
+    code = textwrap.dedent(prelude) + textwrap.dedent(
+        """
+        import logging
+        import backend.main  # noqa: F401
+        logging.getLogger("offline_ai.session").info("ki136-probe-line")
+        """
+    )
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES="")
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=_REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    return result.stderr
+
+
+def test_app_info_lines_show_under_uvicorns_own_logging_config():
+    # What the launcher does: uvicorn applies its LOGGING_CONFIG (handlers on
+    # uvicorn.* only), then imports backend.main:app.
+    stderr = _run_import_probe(
+        """
+        import logging.config
+        from uvicorn.config import LOGGING_CONFIG
+        logging.config.dictConfig(LOGGING_CONFIG)
+        """
+    )
+    lines = [line for line in stderr.splitlines() if "ki136-probe-line" in line]
+    assert len(lines) == 1, stderr[-2000:]
+    assert "INFO" in lines[0] and "offline_ai.session" in lines[0]
+
+
+def test_app_logging_adds_nothing_when_the_root_logger_is_already_set_up():
+    # A script that called logging.basicConfig first (the demos) already sees
+    # the lines; the app must not print each one twice.
+    stderr = _run_import_probe(
+        """
+        import logging
+        logging.basicConfig(level=logging.INFO, format="%(name)s: %(message)s")
+        """
+    )
+    lines = [line for line in stderr.splitlines() if "ki136-probe-line" in line]
+    assert lines == ["offline_ai.session: ki136-probe-line"], stderr[-2000:]

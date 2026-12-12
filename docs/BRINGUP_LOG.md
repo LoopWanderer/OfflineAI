@@ -2518,3 +2518,14 @@ The page in headless Chrome against a mock server: nine mode buttons, the stagin
 look-around viewer are present, switching modes works, no JavaScript errors. `demo_model_manager.py` (its
 same-product example now adds `image_upscale`) passes. **The full suite:** 1,782 passed, 0 failed in 6 min 44 s, run in place with nothing on the GPU (1,811 before;
 Image-to-3D's own tests and Phase 4's verify test went with it).
+
+## 2026-12-12 — Machine 2: the doc audit's quick fixes (mock mode)
+
+The small issues the doc audit found, fixed in code with a regression test each. Mock mode, no GPU.
+
+- **KI-136** (no logging setup): `backend/main.py` now gives the `offline_ai` logger a console handler at INFO
+  when the app is imported, unless the root logger already has one (a script's `basicConfig`, pytest). Checked
+  with uvicorn itself on a spare port: the startup KB wipe, the idle sweeper, a model load, a session wipe and
+  the unload now print with a time stamp beside uvicorn's own lines. The `VERIFY_PHASE*.md` §0 notes drop the
+  workaround.
+
