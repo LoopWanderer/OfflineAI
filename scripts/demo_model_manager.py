@@ -54,11 +54,11 @@ def main() -> None:
         manager.acquire("image_studio", ["image_primary"]),
     )
 
-    print(">>> acquire('image_studio', ['image_primary', 'image_to_3d'])"
-          "  -- same product, Image-to-3D mode: only the missing model loads\n")
+    print(">>> acquire('image_studio', ['image_primary', 'image_upscale'])"
+          "  -- same product, a second model: only the missing model loads\n")
     show(
         "after adding a model within product B",
-        manager.acquire("image_studio", ["image_primary", "image_to_3d"]),
+        manager.acquire("image_studio", ["image_primary", "image_upscale"]),
     )
 
     print(">>> release_all()  -- the dashboard Release VRAM button\n")

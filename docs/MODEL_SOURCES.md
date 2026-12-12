@@ -5,13 +5,15 @@ the source of truth; this page explains them.
 
 | Script | What it fetches | Where it goes |
 |---|---|---|
-| `scripts/download_all.py --phase N [--packs] [--only KEY]` | VLM (Qwen2.5-VL GGUF + mmproj), bge-m3, faster-whisper; FluxGym's T5; TripoSR; XTTS-v2, ACE-Step; with `--packs` the optional SigLIP-2, ColQwen2.5 and Higgs Audio v2 | `models_gguf/`, `hf_home/`, `engines/fluxgym/models/` |
+| `scripts/download_all.py --phase N [--packs] [--only KEY]` | VLM (Qwen2.5-VL GGUF + mmproj), bge-m3, faster-whisper; FluxGym's T5; XTTS-v2, ACE-Step; with `--packs` the optional SigLIP-2, ColQwen2.5 and Higgs Audio v2 | `models_gguf/`, `hf_home/`, `engines/fluxgym/models/` |
 | `scripts/download_comfy_models.py --group G` | every file the ComfyUI recipes load by name | `engines/comfyui/ComfyUI/models/<folder>/` (a few into `hf_home/` or the app's LoRA store) |
 
 All of these folders are gitignored. `download_all.py --list` / `--dry-run` / `--check-only` and `download_comfy_models.py --list` / `--check` print on-disk status at any time.
 
 Removed on 2026-12-12 with the child face and Convert Voice (owner decision): PuLID-Flux's files (PuLID,
 AntelopeV2, EVA02-CLIP, BiSeNet) and the RVC assets are no longer in either script.
+Image-to-3D's TripoSR files (`stabilityai/TripoSR`, 1.68 GB, and `facebook/dino-vitb16`'s config) left
+`download_all.py` with that mode later the same day; Phase 4 now adds no models.
 
 **Model store (one machine only).** Where the project disk is short of space, put the path of another
 disk in `model_store.local` at the repo root (gitignored) or in `OFFLINE_AI_MODEL_STORE`. Both
@@ -43,7 +45,7 @@ pod restart reads as missing, and re-running the downloader fetches it again.
   (CC BY-NC-SA 4.0), Higgs Audio v2 (Boson community license), and the interior style LoRA
   (`SedatAl/Interior-Flux-Lora`), whose model card states **no license**: personal use only.
 - Qwen2.5-VL-7B: Apache-2.0. bge-m3, faster-whisper, BiRefNet, Real-ESRGAN, GFPGAN, T5,
-  CLIP, Wan2.2 TI2V-5B (with its UMT5 encoder and VAE), TripoSR, ACE-Step, SigLIP-2,
+  CLIP, Wan2.2 TI2V-5B (with its UMT5 encoder and VAE), ACE-Step, SigLIP-2,
   ColQwen2.5: permissive (MIT / Apache-2.0 / BSD).
 
 ## Text, retrieval and speech (`download_all.py`)
@@ -61,8 +63,6 @@ The previously listed repo `bartowski/Qwen2.5-VL-7B-Instruct-GGUF` doesn't exist
 | Key (phase) | Repo | What lands where | Size |
 |---|---|---|---|
 | fluxgym_t5 (2) | `comfyanonymous/flux_text_encoders` | `t5xxl_fp16.safetensors` → `engines/fluxgym/models/clip/` (`config.FLUXGYM_T5XXL`; the ComfyUI bundle only has the Q5_K_M GGUF) | 9.8 GB |
-| triposr (4) | `stabilityai/TripoSR` | `config.yaml` + `model.ckpt` → HF cache (`TSR.from_pretrained`) | 1.68 GB |
-| triposr_dino (4) | `facebook/dino-vitb16` | `config.json` only → HF cache (TripoSR's image tokenizer builds its ViT from it) | <1 KB |
 | xtts (5) | `tts-hub/XTTS-v2` | snapshot without `samples/` and `dvae.pth` → HF cache, the repo and ignore list coqui-tts 0.28 uses for `xtts_v2` | 2.1 GB |
 | music (5) | `ACE-Step/ACE-Step-v1-3.5B` (now redirects to `ACE-Music/ACE-Step-v1-3.5B`; the cache keeps the old id the code asks for) | full snapshot → HF cache (`ACEStepPipeline(checkpoint_dir=hf_home/hub)`) | 8.3 GB |
 | siglip (pack) | `google/siglip2-base-patch16-224` | snapshot → HF cache | 1.5 GB |

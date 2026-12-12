@@ -2489,3 +2489,32 @@ high; all open.
 **Left as they are** (noted, not changed): stale comments in the code, and three user-visible strings: Image
 Studio's Edit intro ("…once Task 2.4 lands") and two dashboard tile texts in `backend/main.py` (Text Hub "all
 grounded in the shared Knowledge Base"; the KB tile's "every text task"). They need a code change and a test run.
+
+## 2026-12-12 — Image-to-3D removed (machine 2, mock mode)
+
+At the owner's request: Image Studio's Image-to-3D mode (TripoSR: one object photo → a `.glb`/`.obj` mesh and a
+three.js turntable) is removed. It never ran on real hardware; its weights were downloaded only on the RunPod
+machine, so machine 2 has nothing to delete.
+
+**Gone.**
+- Backend: `backend/products/image_studio/image_3d/` (`triposr.py`, `mesh_export.py`, `service.py`, README) and
+  its router in `main.py`; every `IMAGE_STUDIO_3D_*` setting; the `image_to_3d` `MODEL_TABLE` row (20 rows now);
+  the `triposr` engine switch (`COMPONENT_MODE` has 11 keys).
+- Frontend: the mode button and pane, `wireImage3d` and the reconstruct call in `image_studio.js`, the turntable
+  CSS, `image3d_viewer.js`, and the two three.js addons only it used (`GLTFLoader.js`, `OrbitControls.js`).
+  `three.min.js` stays: the look-around tour's viewer and its exported tours use it.
+- Downloads: TripoSR and its DINO config left `download_all.py`; Phase 4 now adds no models.
+- Scripts and tests: `demo_image_3d.py`, `verify_phase4.py`, `tests/test_image_3d.py`,
+  `tests/test_verify_phase4.py`; the commented TripoSR block in `requirements.txt`.
+
+With rPPG already gone (2026-12-08), Phase 4 has no features left: `VERIFY_PHASE4.md` is now a short retired
+note, and `verify_phase5.py` and the docs say Phase 5 follows Phase 3. Ledger rows DV-166…DV-170 and
+DV-176…DV-178 are retired (now 147 pending, 56 retired). No KI row was Image-to-3D's own.
+
+**Checked.** New test `test_image_to_3d_was_removed` (`tests/test_image_studio.py`): no endpoint (404), no mode
+button, pane or viewer, no `image_3d` package, settings, model row or engine switch, and `three.min.js` still served
+while the two addons are gone. `test_download_all.py` checks TripoSR left the manifest and Phase 4 adds nothing.
+The page in headless Chrome against a mock server: nine mode buttons, the staging presets load, `THREE` and the
+look-around viewer are present, switching modes works, no JavaScript errors. `demo_model_manager.py` (its
+same-product example now adds `image_upscale`) passes. **The full suite:** 1,782 passed, 0 failed in 6 min 44 s, run in place with nothing on the GPU (1,811 before;
+Image-to-3D's own tests and Phase 4's verify test went with it).

@@ -84,7 +84,7 @@ PHASE_TITLES: dict[int, str] = {
     1: "Text Hub",
     2: "Image Studio core (ComfyUI files: scripts/download_comfy_models.py)",
     3: "Virtual Staging",
-    4: "Image-to-3D",
+    4: "adds nothing: rPPG and Image-to-3D were removed",
     5: "Audio Studio",
     6: "Atelier",
     7: "Video Studio",
@@ -366,38 +366,7 @@ def build_manifest(
         )
     )
 
-    # --- Phase 4: TripoSR (Image -> 3D) -------------------------------------
-    # TSR.from_pretrained() hf_hub_downloads config.yaml + model.ckpt, and its
-    # image tokenizer builds a ViT from facebook/dino-vitb16's config.json (the
-    # weights come from TripoSR's checkpoint), all from the shared HF cache.
-    manifest.append(
-        ModelDownload(
-            key="triposr",
-            title="Image -> 3D — stabilityai/TripoSR",
-            repo_id=config.IMAGE_STUDIO_3D_MODEL_ID,
-            kind="hf_snapshot",
-            phase_introduced=4,
-            license="MIT",
-            hf_home=hf_home_dir,
-            allow_patterns=("config.yaml", "model.ckpt"),
-            sentinels=(SnapshotSentinel(names=("model.ckpt",), approx_bytes=1_680_000_000,
-                                        min_bytes=1_500_000_000),),
-        )
-    )
-    manifest.append(
-        ModelDownload(
-            key="triposr_dino",
-            title="Image -> 3D — facebook/dino-vitb16 config (TripoSR's image tokenizer)",
-            repo_id="facebook/dino-vitb16",
-            kind="hf_snapshot",
-            phase_introduced=4,
-            license="Apache-2.0",
-            hf_home=hf_home_dir,
-            allow_patterns=("config.json",),
-            sentinels=(SnapshotSentinel(names=("config.json",), approx_bytes=500, min_bytes=100),),
-            notes="Only the config: TripoSR's checkpoint holds the ViT weights.",
-        )
-    )
+    # (Phase 4's TripoSR files went with Image-to-3D on 2026-12-12.)
 
     # --- Phase 5: Audio Studio ----------------------------------------------
     # XTTS-v2: coqui-tts (0.28) resolves "tts_models/.../xtts_v2" to the HF repo

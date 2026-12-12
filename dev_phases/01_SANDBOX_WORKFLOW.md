@@ -30,9 +30,9 @@ COMPONENT_MODE = {                  # optional per-component override
 }
 ```
 
-> **As built (2026-12-12):** `COMPONENT_MODE` has 12 keys (`vlm`, `embeddings`, `whisper`, `comfy`,
-> `tryon_mask`, `structure`, `fluxgym`, `tts`, `music`, `triposr`, `siglip`, `colqwen`); `rvc` left with
-> Convert Voice on 2026-12-12. `config.py` rebuilds the dict from `EXECUTION_MODE` at import, so editing it
+> **As built (2026-12-12):** `COMPONENT_MODE` has 11 keys (`vlm`, `embeddings`, `whisper`, `comfy`,
+> `tryon_mask`, `structure`, `fluxgym`, `tts`, `music`, `siglip`, `colqwen`); `rvc` left with
+> Convert Voice on 2026-12-12 and `triposr` with Image-to-3D the same day. `config.py` rebuilds the dict from `EXECUTION_MODE` at import, so editing it
 > does nothing: switch with `OFFLINE_AI_EXECUTION_MODE` or `OFFLINE_AI_COMPONENT_MODES` (`docs/INSTALL_LINUX.md` §2).
 
 **Build this in Phase 0, Task 0.1** (it's one config block) and give every engine wrapper its mock in the same task that builds the wrapper. The mock layer is not throwaway — it stays useful forever for frontend work and CI.

@@ -6,7 +6,7 @@
 >
 > **Scope change, 2026-12-08 (owner decision).** rPPG, Video Studio's user-facing Generate mode, PPT Maker, Dance Coach, Acting Coach, Wedding's Keepsakes and Storyforge's short clip were removed after they were built. The phase plans below are kept as the record of what was built and in what order; `01_PROJECT_DESIGN.md` and `docs/PROJECT_STATUS.md` describe the product as it is now.
 >
-> **Scope change, 2026-12-12 (owner decision).** Image Studio's child-face novelty (PuLID-Flux, Phase 2) and Audio Studio's Convert Voice (RVC conversion and train-a-voice, Phase 5) were removed the same way, and later that day Atelier's Storyforge Studio (Phase 6).
+> **Scope change, 2026-12-12 (owner decision).** Image Studio's child-face novelty (PuLID-Flux, Phase 2) and Audio Studio's Convert Voice (RVC conversion and train-a-voice, Phase 5) were removed the same way, and later that day Atelier's Storyforge Studio (Phase 6) and Image Studio's Image-to-3D (TripoSR, Phase 4). With rPPG already gone, Phase 4 has no features left.
 >
 > **The non-negotiable rule:** the **final production mode runs completely offline.** Every phase defines an **offline verification** — disconnect the network and confirm the product still works. Under the sandbox workflow that verification is *written* in its phase and *run for real* in Phase 8.
 
@@ -82,6 +82,7 @@ Owner's priority: **Virtual Staging is #1.**
 - **VRAM:** ~8–12GB. **Offline verify.**
 
 ### Phase 4 — Image Studio → Image-to-3D + rPPG modes
+*(Both modes were removed after they were built: rPPG on 2026-12-08, Image-to-3D on 2026-12-12.)*
 - **Image-to-3D:** TripoSR (~6GB) turntable; single-object limit. **rPPG:** rPPG-Toolbox (POS on CPU) + MediaPipe ROI, framed as wellness/novelty, not medical.
 - **Risks:** 3D quality on scenes (single objects only); rPPG light/motion sensitivity + skin-tone bias (state in UI).
 - **VRAM:** ~0–6GB. **Offline verify.**

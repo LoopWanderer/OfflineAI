@@ -13,7 +13,7 @@ an ``inprocess`` model (MODEL_TABLE key ``tts``, engine ``tts``, ~4-6GB): it
 loads directly in Python, NOT through llama-server or ComfyUI. So the
 loader/unloader pair below is registered with the Model Manager via
 `register_inprocess()` (`register_with_manager`), exactly like whisper (Task
-0.10) and TripoSR (Task 4.1). Acquiring ``tts`` runs the synthesizer's
+0.10). Acquiring ``tts`` runs the synthesizer's
 `load()`; the service policy + one-product-at-a-time rule guarantee nothing
 else is resident while it speaks; Release VRAM / leaving Audio Studio runs
 `unload()`.
@@ -278,8 +278,8 @@ class Synthesizer(ABC):
     `load`/`unload` are the Model-Manager loader/unloader hooks; `synthesize`
     is the one operation -- it owns the chunk -> render -> concatenate
     orchestration so both engines and both mock/real backends share it, and
-    delegates only the per-chunk render to `_render_chunk_wav`. Thread-safety
-    mirrors TripoSR: one synthesis runs at a time under the Model Manager's
+    delegates only the per-chunk render to `_render_chunk_wav`. Thread-safety:
+    one synthesis runs at a time under the Model Manager's
     product lock, but `load()`/`unload()` can be called from Release VRAM on
     another thread, so the loaded flag is guarded."""
 
@@ -785,7 +785,7 @@ def reset_synthesizers() -> None:
 
 def register_with_manager(manager) -> None:
     """Register BOTH TTS engines' in-process loader/unloader pairs so the
-    Model Manager owns their lifecycle (mirrors `triposr.register_with_manager`).
+    Model Manager owns their lifecycle (like whisper's `register_whisper_with_manager`).
     Idempotent -- `register_inprocess` just (re)sets the callable pairs, which
     drive the shared synthesizer singletons (mock or real)."""
     manager.register_inprocess(

@@ -4,7 +4,8 @@ The phase-closing acceptance test for **Phase 5 — Audio Studio** (Text→Speec
 / Transcribe / Clone Voice / Make Music). Run it on the
 **production-spec machine** (Windows, 16 GB NVIDIA card) with the **network
 cable physically out**, after `docs/VERIFY_PHASE0.md` through
-`VERIFY_PHASE4.md` are green. When every box below is ticked, Phase 5 is
+`VERIFY_PHASE3.md` are green (Phase 4's features were removed, so it has no
+checklist). When every box below is ticked, Phase 5 is
 done.
 
 > **What Phase 5 delivers (the thing under test):** all speech and music in

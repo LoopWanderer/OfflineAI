@@ -7,8 +7,8 @@ Manager (the last stub -- Face Swap -- went real in Task 2.9),
 without changing the request/response shapes these tests pin.
 
 Covers: the page renders all modes -- every one live (Virtual Staging in
-Phase 3, Image-to-3D in Task 4.1), so no "coming soon" badge remains; the rPPG
-mode was removed on 2026-12-08 and the child-face novelty on 2026-12-12 -- and
+Phase 3), so no "coming soon" badge remains; the rPPG mode was removed on
+2026-12-08, and the child-face novelty and Image-to-3D on 2026-12-12 -- and
 no CDN/external links; opening the product and listing LoRAs loads nothing;
 every mode endpoint (generate/inpaint/removebg/upscale/facerestore/sketch/
 style/tryon/subject-train/subject-infer/faceswap) round-trips
@@ -115,7 +115,7 @@ def test_image_studio_page_lists_all_modes():
     text = response.text
     for name in (
         "Generate", "Edit", "Try-On", "Custom Subject", "Face Swap",
-        "Virtual Staging", "Image-to-3D", "Enhance",
+        "Virtual Staging", "Enhance",
     ):
         assert name in text, name
     # The rPPG heart-rate mode was removed on 2026-12-08.
@@ -1679,6 +1679,33 @@ def test_child_face_was_removed(studio_env):
     assert not hasattr(service, "childface")
     assert not any(name.startswith("IMAGE_STUDIO_CHILDFACE") for name in dir(config))
     assert "pulid_flux_v0.9.1.safetensors" not in config.COMFY_AUX_MODEL_FILES
+
+
+def test_image_to_3d_was_removed(studio_env):
+    # The owner removed Image-to-3D (TripoSR) on 2026-12-12: no endpoint, no
+    # mode button or pane, no viewer, no settings, no model row, no engine switch.
+    response = client.post(
+        "/api/image_studio/image_3d/reconstruct", json={"image": _png_data_url()},
+    )
+    assert response.status_code in (404, 405)
+    html = (config.FRONTEND_PAGES_DIR / "image_studio.html").read_text(encoding="utf-8")
+    js = (config.FRONTEND_DIR / "js" / "image_studio.js").read_text(encoding="utf-8")
+    assert 'data-mode="image3d"' not in html
+    assert 'id="view-image3d"' not in html
+    assert "image3d_viewer.js" not in html
+    assert "image_3d" not in js and "image3d" not in js
+    assert not (config.FRONTEND_DIR / "js" / "image3d_viewer.js").exists()
+    assert not (config.PRODUCTS_DIR / "image_studio" / "image_3d").exists()
+    assert not any(name.startswith("IMAGE_STUDIO_3D") for name in dir(config))
+    assert "image_to_3d" not in config.MODEL_TABLE
+    assert "triposr" not in config.COMPONENT_MODE
+    # The look-around tour still needs the bundled three.js core; only the
+    # turntable's addons went.
+    three = config.FRONTEND_DIR / "js" / "vendor" / "three"
+    assert (three / "three.min.js").is_file()
+    assert "/js/vendor/three/three.min.js" in html
+    assert not (three / "GLTFLoader.js").exists()
+    assert not (three / "OrbitControls.js").exists()
 
 
 # ---------------------------------------------------------------------------

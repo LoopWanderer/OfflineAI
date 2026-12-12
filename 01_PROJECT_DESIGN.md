@@ -6,7 +6,7 @@
 >
 > **Scope change, 2026-12-08 (owner decision).** Removed: the rPPG heart-rate mode (Image Studio); Video Studio's user-facing Generate mode (text/image/video-to-video; the Wan engine stays for Style and the staging sweep); Atelier's PPT Maker, Dance Coach and Acting Coach; Wedding's talking-photo Keepsakes; Storyforge's short-clip output. Changed: in Text Hub only the Chatbot and the Essay Writer use the Knowledge Base, and only when the user switches it on; both take attached files; two personas (Artist, Musician) were added. Added: Image Studio's **Enhance** mode and Virtual Staging's **look-around tour** (§4.2), Video Studio's **Enhance** option on Upscale (§6), and Atelier's **Brand Designer** and **Clothes Designer** (§7.2). The sections below describe the product as it is now. The original task plans in `dev_phases/` are kept as history.
 >
-> **Scope change, 2026-12-12 (owner decision).** Removed: Image Studio's child-face novelty (PuLID-Flux) and Audio Studio's Convert Voice tab (RVC voice/singing conversion and train-a-voice); later the same day, Atelier's Storyforge Studio (illustrated, narrated storybooks) with its five style LoRAs.
+> **Scope change, 2026-12-12 (owner decision).** Removed: Image Studio's child-face novelty (PuLID-Flux) and Audio Studio's Convert Voice tab (RVC voice/singing conversion and train-a-voice); later the same day, Atelier's Storyforge Studio (illustrated, narrated storybooks) with its five style LoRAs, and then Image Studio's Image-to-3D mode (TripoSR) with its three.js turntable viewer.
 
 ---
 
@@ -26,7 +26,7 @@ Four rules shape every decision:
 
 ### The six dashboard tiles at a glance
 - **Text Hub** — all text work: chatbot-style features (general chat + expert personas) and service-style features (translation, novel writer, essay writer). The Chatbot and the Essay Writer can ground on the shared Knowledge Base when the user switches it on.
-- **Image Studio** — all image work: generation, editing (inpaint/outpaint, background, upscale, face restore), sketch-to-image, style transfer, virtual try-on, the Custom Subject (person/object) LoRA trainer, face swap, one-click photo **Enhance** — **plus Virtual Staging and Image-to-3D** as modes.
+- **Image Studio** — all image work: generation, editing (inpaint/outpaint, background, upscale, face restore), sketch-to-image, style transfer, virtual try-on, the Custom Subject (person/object) LoRA trainer, face swap, one-click photo **Enhance** — **plus Virtual Staging** as a mode. (Image-to-3D was removed on 2026-12-12.)
 - **Audio Studio** — TTS + voice cloning, transcription, music.
 - **Video Studio** — video face swap, upscale, style.
 - **Atelier** — the creative suite: **Language Teacher, Wedding, Brand Designer, and Clothes Designer**, each a separate module inside Atelier that loads only its own models.
@@ -59,7 +59,6 @@ The whole suite deliberately uses **one model per job, in one fixed format.** Si
 | Transcription (speech-to-text; also used for video/audio RAG) | faster-whisper large-v3 | as published | ~2–3GB |
 | Music generation | ACE-Step | as published | <4GB |
 | Short video (Style, staging sweep) | Wan2.2 TI2V-5B | **GGUF Q8** | ~12–14GB |
-| Image → 3D | TripoSR | as published | ~6GB |
 
 ### Why a vision LLM (VLM) is the single text brain
 A single **vision-language model (Qwen2.5-VL-7B-Instruct in GGUF)** handles **all text tasks AND all image/video understanding** — chat, every persona, translation, writing, **captioning images for LoRA training**, and **answering questions over uploaded documents, images, and videos** (multi-modal RAG). It is a **two-file** model: a text-backbone GGUF (Q4_K_M) plus an **mmproj** vision-encoder file (kept at F16) that gives it sight; both live in the same folder. Using one multimodal brain is what makes the "everything is a RAG chatbot, over any media" design clean. (Trade-off acknowledged: a 7B brain is below a 14B at the deepest pure-text reasoning — most relevant to the 200–300 page book feature — which is the accepted cost of gaining native image/video understanding.)
@@ -240,8 +239,7 @@ offline_ai/
 │  └─ products/                    # ONE folder per product (easy hand-off)
 │     ├─ text_hub/                 # chatbot personas + service-style: translation, novel, essay
 │     ├─ image_studio/             # generate/edit/upscale/face/try-on/custom-subject
-│     │  ├─ virtual_staging/       # staging + place-my-furniture + multi-view (a mode)
-│     │  └─ image_3d/              # image-to-3D (a mode)
+│     │  └─ virtual_staging/       # staging + place-my-furniture + multi-view (a mode)
 │     ├─ audio_studio/             # TTS + cloning / STT / music
 │     ├─ video_studio/             # face swap, upscale, style
 │     └─ atelier/                  # umbrella; each sub-module loads only its own models
@@ -326,7 +324,6 @@ offline_ai/
 | Transcription / video-audio RAG | `Systran/faster-whisper-large-v3` | MIT |
 | Music | GitHub `ace-step/ACE-Step-1.5` + `ACE-Step/ACE-Step-v1-3.5B` | Apache; <4GB |
 | Video | `Wan-AI/Wan2.2-TI2V-5B` | GGUF Q8 |
-| Image-to-3D | `stabilityai/TripoSR` | ~6GB |
 | **Knowledge-Base visual packs** | `google/siglip2-*` (co-resident visual embeddings); `vidore/colqwen2.5-v0.2` (visual-PDF, ~16GB, loaded via VLM-unload swap at ingestion) | both usable on 16GB; improve image / visual-doc retrieval |
 
 ---
@@ -347,7 +344,7 @@ offline_ai/
 
 ### Key backend endpoints
 - `GET /api/products`; `POST /api/products/{id}/activate` (opens page; load is deferred to first action).
-- Product actions live under one prefix per product: `/api/text_hub/...` (`/chat` [SSE stream], `/translate`, `/essay`, `/novel`), `/api/image_studio/...` (`/generate`, `/staging/multiview`, `/image_3d/reconstruct`, ...), `/api/audio_studio/...`, `/api/video_studio/...`, `/api/atelier/<module>/...`. Only `activate` sits under `/api/products/{id}`.
+- Product actions live under one prefix per product: `/api/text_hub/...` (`/chat` [SSE stream], `/translate`, `/essay`, `/novel`), `/api/image_studio/...` (`/generate`, `/staging/multiview`, ...), `/api/audio_studio/...`, `/api/video_studio/...`, `/api/atelier/<module>/...`. Only `activate` sits under `/api/products/{id}`.
 - **Knowledge Base:** `POST /api/kb/add` (ingest a document), `GET /api/kb/status/{doc_id}`, `GET /api/kb/list`, `GET /api/kb/file/{doc_id}`, `DELETE /api/kb/{doc_id}`, `POST /api/kb/clear`, `POST /api/kb/query` (text features query the KB in-process, not through this route).
 - `GET /api/resources`; `POST /api/vram/release`; `POST /api/session/wipe`.
 - `GET /` and static routes — serve the frontend.
@@ -435,7 +432,7 @@ One home for every image task, all on a **single image model family: Flux.1-dev*
 - **Custom Subject (Person or Object) trainer** (FluxGym): split train/infer.
 - **Face swap** (ReActor). (The child-face "guess" novelty was removed on 2026-12-12.)
 - **Virtual Staging** *(the #1-priority workflow)* — furnish/restyle/exterior + **Place My Furniture** (masked placement) + **multi-view** + a **look-around tour** (added 2026-12-08: a Street-View-style 360° view per room, from one photo — the AI invents the walls it cannot see — or a phone panorama, with rooms linked by arrows and the tour exportable as one offline HTML file). The AB-723 disclosure export was scoped out by the owner (not built; results download as `staged.png`).
-- **Image-to-3D** (TripoSR) — single image → mesh + turntable (single objects).
+- *(Image-to-3D (TripoSR: one photo → mesh + turntable) was removed on 2026-12-12.)*
 - **Enhance** (added 2026-12-08) — one-click photo enhancer: exposure/colour fix, denoise and sharpen on the CPU (no model), then an upscale to 1×/2×/4× (Real-ESRGAN), with optional face restore (GFPGAN) and an optional **AI detail** pass (Flux fp8 img2img at a low denoise, 0.1–0.45). Each model step loads on its own; with the optional steps off and 1× it loads nothing.
 
 ### 4.2b Per-task model map (base format + tools)
@@ -460,18 +457,17 @@ The base is always paired with the shared T5 (offloaded to RAM) + CLIP-L + VAE (
 | Look-around 360 (per room) | FLUX.1-Fill-dev **fp8** (paint the unseen parts, 1536×768) | optional staging pass (the furnish/restyle Fill recipe above, without the VLM step); Real-ESRGAN to 4096×2048 |
 | Enhance — AI detail (optional) | Flux.1-dev **fp8** (img2img, low denoise, ≤1024px) | then GFPGAN / Real-ESRGAN, each loaded alone |
 
-Base-independent (no Flux base loaded): **upscale** Real-ESRGAN, **face restore** GFPGAN, **face swap** ReActor (+ InsightFace), **bg removal** BiRefNet. (Image-to-3D = TripoSR — not a Flux task.)
+Base-independent (no Flux base loaded): **upscale** Real-ESRGAN, **face restore** GFPGAN, **face swap** ReActor (+ InsightFace), **bg removal** BiRefNet.
 
 ### 4.3 Technical Stack
-- **Base (one model, two formats): Flux.1-dev.** **fp8 (~11GB)** is the primary base — used for training AND for every task that fits in 16GB (T2I, image-to-image, single-reference, background fill, custom-subject inference). **GGUF Q5_K_S (~8.3GB)** is used only for control-heavy tasks where fp8 + control models bust 16GB (Virtual Staging, sketch-to-image, style-via-ControlNet, multi-view). T5 always offloaded to system RAM. **Flux toolkit:** ControlNet Union Pro 2.0 (FP8) for depth/canny/pose/soft-edge; **MistoLine Flux** for lineart/straight-line (the MLSD-equivalent for architecture); **IP-Adapter** for reference; **FLUX.1-Fill-dev** for inpaint/outpaint/try-on; **CatVTON-Flux LoRA** (on FLUX.1-Fill) for try-on; base-independent **BiRefNet** (bg), **Real-ESRGAN** (upscale), **GFPGAN** (face restore), **ReActor** (face swap). **LoRA training:** FluxGym (fp8 base, low-VRAM). **Captioning for training:** the VLM auto-captions (review before train). **3D:** TripoSR. **Staging multi-view/sweep:** depth-locked re-render + optional Wan2.2 sweep clip.
+- **Base (one model, two formats): Flux.1-dev.** **fp8 (~11GB)** is the primary base — used for training AND for every task that fits in 16GB (T2I, image-to-image, single-reference, background fill, custom-subject inference). **GGUF Q5_K_S (~8.3GB)** is used only for control-heavy tasks where fp8 + control models bust 16GB (Virtual Staging, sketch-to-image, style-via-ControlNet, multi-view). T5 always offloaded to system RAM. **Flux toolkit:** ControlNet Union Pro 2.0 (FP8) for depth/canny/pose/soft-edge; **MistoLine Flux** for lineart/straight-line (the MLSD-equivalent for architecture); **IP-Adapter** for reference; **FLUX.1-Fill-dev** for inpaint/outpaint/try-on; **CatVTON-Flux LoRA** (on FLUX.1-Fill) for try-on; base-independent **BiRefNet** (bg), **Real-ESRGAN** (upscale), **GFPGAN** (face restore), **ReActor** (face swap). **LoRA training:** FluxGym (fp8 base, low-VRAM). **Captioning for training:** the VLM auto-captions (review before train). **Staging multi-view/sweep:** depth-locked re-render + optional Wan2.2 sweep clip.
 - **VRAM note (why the split):** fp8 base alone ≈13.5–15.5GB (fits); fp8 + ControlNet ≈16–18GB (busts) → so control-heavy tasks use GGUF Q5_K_S, which with ControlNet + IP-Adapter lands ~13–15GB (fits). Every staging step is one pass (since 2026-12-11); fallback Q4_K_M. Single-reference sits at the fp8 edge → drop to Q5_K_S if it OOMs at 1024px.
 - The Model Manager loads only the models the **active mode** needs, so Image Studio never exceeds 16GB.
 
 ### 4.4 UX / User Journey
-Dashboard → **Image Studio** → pick a **mode** (Generate / Edit / Sketch → Image / Style Transfer / Try-On / Custom Subject / Face Swap / **Virtual Staging** / **Image-to-3D** / Enhance). The page opens with no model loaded; **submitting the mode's input** lazy-loads that mode's models.
+Dashboard → **Image Studio** → pick a **mode** (Generate / Edit / Sketch → Image / Style Transfer / Try-On / Custom Subject / Face Swap / **Virtual Staging** / Enhance). The page opens with no model loaded; **submitting the mode's input** lazy-loads that mode's models.
 - **Virtual Staging:** upload a room photo → structure (MLSD+depth) extracted → choose Furnish/Restyle/Exterior, or **Place My Furniture** (brush a mask, upload a furniture image), or **Multi-view** (consistent extra angles + optional sweep) → refine → touch up → upscale → download. (A disclosure export, "Virtually Staged / digitally altered" + retained original for California AB 723, was planned and scoped out by the owner; see Appendix C.) *Honest limit:* no free-roam 3D walkthrough from one photo. The **look-around tour** gives a Street-View-style 360° view per room (turn and zoom in place, arrows to the next room); built from one photo, everything outside the photo is invented.
 - **Custom Subject:** Person/Object toggle → upload images → VLM auto-captions → review → train → **download the LoRA**; or **upload a LoRA** and generate.
-- **Image-to-3D:** upload one image → get a mesh + turntable.
 Live inputs/outputs are wiped on exit.
 
 ### 4.5 Product Folder Structure
@@ -487,7 +483,6 @@ backend/products/image_studio/
 ├─ subject_infer.py      # loads uploaded LoRA, generates
 ├─ loras/                # shared LoRA store (referenced, not duplicated)
 ├─ virtual_staging/      # structure.py, staging.py, describe.py, place_furniture.py, multiview.py, finishing.py, lookaround.py, service.py, workflows/
-├─ image_3d/             # triposr.py, mesh_export.py, service.py
 └─ README.md
 frontend/pages/image_studio.html (+ js)  # with a mode switcher
 ```

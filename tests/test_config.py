@@ -71,10 +71,10 @@ def test_component_mode_dict_matches_sandbox_workflow_spec():
     # -- each its own engine wrapper keying off component_mode(). The rPPG ROI
     # extractor and the four Atelier engines (lip_sync, dance_pose, acting_ser,
     # acting_fer) went with their features on 2026-12-08; RVC (Convert Voice)
-    # on 2026-12-12.
+    # and TripoSR (Image-to-3D) on 2026-12-12.
     expected_keys = {
         "vlm", "comfy", "whisper", "tts",
-        "music", "triposr", "embeddings",
+        "music", "embeddings",
         "siglip", "colqwen",
         "tryon_mask",
         "fluxgym",
@@ -169,7 +169,7 @@ def test_model_table_has_one_entry_per_job_in_the_rule_table():
     expected_keys = {
         "vlm", "embeddings", "image_primary", "image_control",
         "image_inpaint", "tts", "tts_emotional", "stt",
-        "music", "video", "image_to_3d",
+        "music", "video",
         # Base-independent Edit + face tools (§4.2b "Base-independent"):
         # BiRefNet / Real-ESRGAN / GFPGAN (Task 2.4) and ReActor face swap
         # (Task 2.9) each get their OWN small MODEL_TABLE row so the Model
@@ -203,10 +203,11 @@ def test_model_table_has_one_entry_per_job_in_the_rule_table():
         # via its registered unloader (Release VRAM).
         "lora_train",
         # (RVC's `voice_conversion` and `voice_train` rows went with Convert
-        # Voice on 2026-12-12.)
+        # Voice on 2026-12-12, and TripoSR's `image_to_3d` with Image-to-3D the
+        # same day.)
     }
     assert set(config.MODEL_TABLE.keys()) == expected_keys
-    assert len(config.MODEL_TABLE) == 21
+    assert len(config.MODEL_TABLE) == 20
 
 
 def test_visual_pack_specs_are_optional_and_flagged_off_by_default():

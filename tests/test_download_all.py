@@ -294,14 +294,16 @@ def test_repo_files_expectations_check_each_exact_path(tmp_path):
 def test_engine_models_land_where_the_app_loads_them():
     by_key = {m.key: m for m in download_all.build_manifest()}
     assert "rvc_assets" not in by_key  # Convert Voice (RVC) was removed on 2026-12-12
+    # Image-to-3D (TripoSR) was removed on 2026-12-12: its files left the manifest,
+    # and Phase 4 adds nothing.
+    assert not set(by_key) & {"triposr", "triposr_dino"}
+    assert not any(m.phase_introduced == 4 for m in by_key.values())
     assert by_key["fluxgym_t5"].files[0].dest == config.FLUXGYM_T5XXL
     assert by_key["music"].repo_id == config.AUDIO_STUDIO_ACE_MODEL_ID
-    assert by_key["triposr"].repo_id == config.IMAGE_STUDIO_3D_MODEL_ID
     assert by_key["xtts"].ignore_patterns == ("samples/*", "dvae.pth")  # coqui-tts' own list
     # ACE-Step reads <checkpoint dir>/models--org--name; the default dir is HF_HOME/hub
     assert Path(config.AUDIO_STUDIO_ACE_CHECKPOINT_DIR) == by_key["music"].hf_home / "hub"
     assert {by_key[k].phase_introduced for k in ("xtts", "music")} == {5}
-    assert {by_key[k].phase_introduced for k in ("triposr", "triposr_dino")} == {4}
 
 
 def test_real_run_skips_scaffold_entries(monkeypatch, capsys):

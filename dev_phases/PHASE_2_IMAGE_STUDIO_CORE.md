@@ -23,7 +23,7 @@
 **Done when:** driver starts/stops ComfyUI via the Model Manager; a test workflow round-trips with progress events; free-memory drops VRAM (visible on the meter); OOM surfaces as a typed exception.
 
 ## Task 2.2 — Image Studio page + mode switcher
-**What:** `frontend/pages/image_studio.html` with the mode switcher (Generate / Edit / Try-On / Custom Subject / Face Swap / Virtual Staging / Image-to-3D / rPPG — the last three as placeholders for Phases 3–4), shared upload/preview/result components, per-mode forms.
+**What:** `frontend/pages/image_studio.html` with the mode switcher (Generate / Edit / Try-On / Custom Subject / Face Swap / Virtual Staging / Image-to-3D / rPPG — the last three as placeholders for Phases 3–4; rPPG and Image-to-3D were later removed, on 2026-12-08 and 2026-12-12), shared upload/preview/result components, per-mode forms.
 **Files:** `frontend/pages/image_studio.html`, `frontend/js/image_studio.js`.
 **Model · Effort:** Claude Sonnet 5 · `high` **[parallel-ok with 2.1]**
 **Prompt:**

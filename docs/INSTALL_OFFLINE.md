@@ -107,7 +107,7 @@ Through **Phase 1** this fetches three models (Master Download List):
 | Transcription (STT) | `Systran/faster-whisper-large-v3` | `hf_home\` |
 
 `--phase N` fetches the cumulative set through phase *N* (`--phase 7 --packs`
-is everything this script fetches: FluxGym's T5, TripoSR, XTTS-v2, ACE-Step and
+is everything this script fetches: FluxGym's T5, XTTS-v2, ACE-Step and
 the optional packs). The FLUX image stack is **not** fetched here (its
 `--phase 2` entries are placeholders the script skips): the ComfyUI model files,
 including the gated FLUX.1-dev and FLUX.1-Fill-dev, come from

@@ -14,7 +14,7 @@ Start with **`PROJECT_STATUS.md`**. It says where the project stands and what to
 | `MODEL_SOURCES.md` | every model file: source repo, destination, size, license; what no downloader fetches yet |
 | `COMFYUI_CUSTOM_NODES.md` | ComfyUI node packs (with the versions tested), model folders, offline rules |
 | `FLUXGYM_SETUP.md` | trainer install (LoRA training) |
-| `VERIFY_PHASE0.md` … `VERIFY_PHASE7.md` | per-phase offline acceptance checklists (with `scripts/verify_phaseN.py`) |
+| `VERIFY_PHASE0.md` … `VERIFY_PHASE7.md` | per-phase offline acceptance checklists (with `scripts/verify_phaseN.py`); Phase 4's is a retired note, its features were removed |
 | `verify_phase6_screenshots/` | reference screenshots for the Phase 6 checklist |
 
 Still to be written in later phases: `TROUBLESHOOTING.md`, `LICENSES.md`, `SIZE_REPORT.md`,

@@ -1,8 +1,9 @@
 # Image Studio
 
-All image work: generate, edit, try-on, the Custom Subject trainer, face
-swap and Enhance -- plus Virtual Staging and Image-to-3D as modes. (The rPPG
-heart-rate mode was removed on 2026-12-08; Enhance was added the same day.)
+All image work: generate, edit, sketch, style transfer, try-on, the Custom
+Subject trainer, face swap and Enhance -- plus Virtual Staging as a mode. (The
+rPPG heart-rate mode was removed on 2026-12-08; Enhance was added the same day.
+The child-face novelty and Image-to-3D (TripoSR) were removed on 2026-12-12.)
 
 - **Design spec:** `01_PROJECT_DESIGN.md §4`
 - **Built in:** `dev_phases/PHASE_2_IMAGE_STUDIO_CORE.md`
@@ -23,7 +24,6 @@ mock mode). What has been proven on real hardware is in `docs/PROJECT_STATUS.md`
 | Custom Subject — infer | `subject/infer` | **Real** (Task 2.8) |
 | Face Swap | `faceswap` | **Real** (Task 2.9) |
 | Virtual Staging | `staging/...` (see `virtual_staging/README.md`) | **Real** (Phase 3) |
-| Image-to-3D | `image_3d/reconstruct` (see `image_3d/README.md`) | **Real** (Phase 4) |
 | **Enhance** (exposure/colour, denoise, sharpen, upscale; optional face restore and AI detail) | `POST /api/image_studio/enhance` | **Real** (2026-12-08; CPU steps run for real, model steps are mock-verified only) |
 
 Every mode submits a background job the frontend polls at the shared

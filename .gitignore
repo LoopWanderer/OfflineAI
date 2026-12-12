@@ -64,9 +64,6 @@ Thumbs.db
 .env
 .env.local
 
-# Task 4.1 Image-to-3D demo output (scripts/demo_image_3d.py)
-scratch_image3d/
-
 # Task 4.2 rPPG demo output (scripts/demo_rppg.py)
 scratch_rppg/
 

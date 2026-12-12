@@ -1,6 +1,6 @@
 # Phase 4 — Image Studio → Image-to-3D + rPPG modes
 
-> **Scope note (2026-12-12):** the rPPG heart-rate mode (Task 4.2) was removed on 2026-12-08 (owner decision); Image-to-3D is the phase's only live mode, and Phase 4 verify has 8 checks. The tasks below are kept as the record of what was built.
+> **Scope note (2026-12-12):** both modes were removed after they were built (owner decisions): the rPPG heart-rate mode (Task 4.2) on 2026-12-08, and Image-to-3D (Task 4.1) on 2026-12-12 with its `image_3d/` module, the TripoSR downloads, the three.js turntable viewer and its two addons (the look-around tour keeps `three.min.js`). Phase 4 has no features left: `scripts/verify_phase4.py` and its test are gone, and `docs/VERIFY_PHASE4.md` is a short retired note. The tasks below are kept as the record of what was built.
 
 > Two small additions to Image Studio: single-image → 3D mesh + turntable (TripoSR), and heart-rate estimation from a short face clip (rPPG-Toolbox POS on CPU + MediaPipe ROI) — framed strictly as wellness/novelty, not medical.
 >
@@ -17,6 +17,8 @@
 ---
 
 ## Task 4.1 — Image-to-3D (TripoSR)
+> **Removed 2026-12-12 (owner decision):** the Image-to-3D mode, its `image_3d/` module, the TripoSR downloads and the turntable viewer. The task below is kept as history.
+
 **What:** `image_3d/triposr.py` — single object photo → mesh (glb/obj download) + a rendered turntable preview; in-process load/unload via the Model Manager; single-object limitation stated in the UI.
 **Files:** `backend/products/image_studio/image_3d/triposr.py`, mode pane.
 **Model · Effort:** Claude Opus 4.8 · `high`
@@ -35,6 +37,8 @@
 **Done when:** a steady clip yields a plausible BPM + waveform; the bad clip triggers the unreliable-result path; both notices visible; zero VRAM use.
 
 ## Task 4.3 — Phase 4 offline verification
+> **Retired 2026-12-12:** with both modes removed, `scripts/verify_phase4.py` and `tests/test_verify_phase4.py` were deleted. The task below is kept as history.
+
 **What:** short phase-closing checklist.
 **Model · Effort:** Claude Sonnet 5 · `low`
 **Prompt:**

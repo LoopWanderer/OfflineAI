@@ -47,7 +47,6 @@ from backend.knowledge_base import lifecycle as kb_lifecycle
 from backend.products import atelier
 from backend.products.audio_studio import service as audio_studio_service
 from backend.products.image_studio import service as image_studio_service
-from backend.products.image_studio.image_3d import service as image_3d_service
 from backend.products.image_studio.virtual_staging import service as virtual_staging_service
 from backend.products.text_hub import service as text_hub_service
 from backend.products.video_studio import faceswap as video_studio_faceswap_service
@@ -132,8 +131,7 @@ PRODUCTS: list[Product] = [
         name="Image Studio",
         description=(
             "Generate, edit, enhance, upscale, and restore images -- plus "
-            "Virtual Staging (with a 360-degree look-around tour) and "
-            "Image-to-3D."
+            "Virtual Staging (with a 360-degree look-around tour)."
         ),
     ),
     Product(
@@ -468,20 +466,6 @@ app.include_router(image_studio_service.router)
 # jobs share Image Studio's session + the GET /api/image_studio/job/{id} poll.
 
 app.include_router(virtual_staging_service.router)
-
-
-# ---------------------------------------------------------------------------
-# Image-to-3D (Phase 4 -- TripoSR)
-# ---------------------------------------------------------------------------
-# The Image-to-3D sub-router under /api/image_studio/image_3d/* -- Task 4.1:
-# a single object photo -> BiRefNet background removal (reusing the Phase-2
-# tool) -> TripoSR reconstruction (in-process, ~6GB, service policy) -> a .glb
-# mesh (+ .obj) + a still poster, all carried on the shared image job so the
-# frontend renders a locally-bundled three.js turntable and offers the mesh
-# downloads (backend/products/image_studio/image_3d/service.py). Its jobs share
-# Image Studio's session + the GET /api/image_studio/job/{id} poll.
-
-app.include_router(image_3d_service.router)
 
 
 # ---------------------------------------------------------------------------

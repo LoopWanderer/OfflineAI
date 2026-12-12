@@ -254,11 +254,11 @@ The rest is the Phase 8 bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`). Lin
 
   ```bash
   env/bin/python scripts/download_all.py --phase 7 --dry-run   # plan + on-disk status
-  env/bin/python scripts/download_all.py --phase 7             # FluxGym T5, TripoSR, XTTS-v2, ACE-Step
+  env/bin/python scripts/download_all.py --phase 7             # FluxGym T5, XTTS-v2, ACE-Step
   env/bin/python scripts/download_all.py --phase 7 --packs     # + SigLIP-2, ColQwen2.5, Higgs Audio v2 (optional)
   ```
 
-  The engines themselves (coqui-tts, ACE-Step, TripoSR, FluxGym, Higgs) are not installed yet;
+  The engines themselves (coqui-tts, ACE-Step, FluxGym, Higgs) are not installed yet;
   FluxGym's checkout goes into a folder that already holds its downloaded files
   (`docs/FLUXGYM_SETUP.md` §2.1).
 - **Video Studio**: the Wan2.2 recipes need the VideoHelperSuite pack, which

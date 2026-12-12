@@ -486,7 +486,7 @@ def list_tts_engines() -> TTSEnginesResponse:
 
 def _touch_tts_idle() -> None:
     """Re-touch the TTS service idle window so a long multi-chunk narration
-    can't have the ~5-min service window expire mid-job (mirrors image_3d)."""
+    can't have the ~5-min service window expire mid-job."""
     idle_policy.get_policy().touch(PRODUCT_ID, feature=config.AUDIO_STUDIO_TTS_FEATURE)
 
 
@@ -651,7 +651,7 @@ def tts(payload: TTSRequest) -> JobResponse:
         )
     speaker = (payload.speaker or "default").strip() or "default"
 
-    # Service policy (mirrors image_3d): register the feature, touch the idle
+    # Service policy: register the feature, touch the idle
     # window, and lazy-load the engine through the Model Manager BEFORE the
     # background job -- so a Higgs-unavailable request 422s and a real load
     # failure 503s here, before the job starts. The engine swap (XTTS<->Higgs,

@@ -9,7 +9,7 @@ item.
     python scripts/verify_phase5.py
 
 Boots the FastAPI app IN-PROCESS via `fastapi.testclient.TestClient` --
-exactly like `scripts/verify_phase1.py` .. `verify_phase4.py` -- so it needs
+exactly like `scripts/verify_phase1.py` .. `verify_phase3.py` -- so it needs
 no separate server process.
 
 Per `02_DEVELOPMENT_PLAN.md` "Phase 5 -> Offline verify" +

@@ -114,11 +114,11 @@ you observe it. **DV-127.**
 ## 2. Opening Image Studio loads no model
 
 - [ ] Open `http://127.0.0.1:8000/pages/image_studio.html`. The mode
-  switcher renders its ten modes (Generate / Edit / Sketch → Image / Style
+  switcher renders its nine modes (Generate / Edit / Sketch → Image / Style
   Transfer / Try-On / Custom Subject / Face Swap / Virtual Staging /
-  Image-to-3D / Enhance). Virtual Staging and Image-to-3D went live
-  in Phases 3–4, so no "coming soon" badge remains. (The rPPG mode was
-  removed on 2026-12-08.) The VRAM meter stays at baseline
+  Enhance). Virtual Staging went live in Phase 3, so no "coming soon" badge
+  remains. (The rPPG mode was removed on 2026-12-08, Image-to-3D on
+  2026-12-12.) The VRAM meter stays at baseline
   until a form is submitted.
 
 *Automated echo:* **P2-02** (`GET /api/models/status` after activating +

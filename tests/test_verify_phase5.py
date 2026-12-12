@@ -1,6 +1,6 @@
 """Tests for scripts/verify_phase5.py (Task 5.6 -- Phase 5 offline verify).
 
-Like `tests/test_verify_phase4.py`, this runs `verify_phase5.py` ENTIRELY as a
+Like `tests/test_verify_phase3.py`, this runs `verify_phase5.py` ENTIRELY as a
 real subprocess (`python scripts/verify_phase5.py`), exactly as a human / CI
 would invoke it -- so a single boot of the in-process app drives the whole
 checklist without any import-order interference with the rest of this shared

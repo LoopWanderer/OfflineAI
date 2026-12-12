@@ -4,7 +4,7 @@ Packaging, download, smoke-test and per-phase verification scripts: plain Python
 (Windows, the design target) and `.sh` (Linux bring-up) launchers. No Docker, no Node.
 
 The table below lists the Phase 0–1 scripts. Later phases added one `demo_<feature>.py` (mock-mode
-demo) and one `verify_phaseN.py` per phase; Virtual Staging's demos are named `<feature>_demo.py`
+demo) and one `verify_phaseN.py` per phase (none for Phase 4 since its features were removed); Virtual Staging's demos are named `<feature>_demo.py`
 (`staging_structure_demo.py`, `staging_demo.py`, `place_furniture_demo.py`, `multiview_demo.py`,
 `finishing_demo.py`). Each script's docstring says what it does. Four demos are stale and fail
 (`demo_text_hub.py`, KI-095; `demo_wedding.py`, `demo_image_studio.py`, `demo_packaging.py`, KI-138).
@@ -28,7 +28,7 @@ The Phase 8 hardware bring-up scripts are listed in the second table.
 | `demo_packaging.py` | mock-mode demo: download plan + gated notes + integrity check (fail/green) + verifier | Task 0.12 |
 | `verify_phase0.py` | Phase-0 offline verification: boots the app + prints PASS/FAIL for 14 API-level checks (dashboard, meters, VLM text+streaming, memory guard, KB ingest/query/delete/clear, session wipe, Release VRAM, restart empties KB) — pairs with `docs/VERIFY_PHASE0.md` | Task 0.14 |
 | `verify_phase1.py` | Phase-1 (Text Hub) offline verification: boots the app in-process + prints PASS/FAIL for 13 API-level checks (personas + routing, chat streaming/recall, persona-switch clear, seven-language translation, essay + 2-chapter novel, KB-grounded answer offline, chatbot/service idle unload, Release VRAM, session wipe, peak VRAM) — pairs with `docs/VERIFY_PHASE1.md` | Task 1.7 |
-| `verify_phase*.py` | later per-phase offline checks (authored in-phase, run for real in Phase 8): Phase 2 has 20 checks, 3 has 18, 4 has 8, 5 has 13, 6 has 9, 7 has 9 | Tasks 2.10, 3.7, ... |
+| `verify_phase*.py` | later per-phase offline checks (authored in-phase, run for real in Phase 8): Phase 2 has 20 checks, 3 has 18, 5 has 13, 6 has 9, 7 has 9 (Phase 4's script went with Image-to-3D on 2026-12-12) | Tasks 2.10, 3.7, ... |
 | `mock_fluxgym.py` | not run by hand: the stand-in trainer that Custom Subject's training launches as a real subprocess in mock mode (`fluxgym=mock`), printing kohya-shaped log lines | Task 2.7 |
 
 ## Hardware bring-up (Phase 8)
