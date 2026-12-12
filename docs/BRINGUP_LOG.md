@@ -2186,3 +2186,37 @@ reloaded nothing and the run's peak fell from 14.00 GB (the old fixed `image_con
 against `test_verify_phase7.py`'s 14.00 GB. P7-06 now starts from the base a multi-view leaves (`image_control`),
 as a real sweep follows a staged room, so it still covers the reload on return and its worst case;
 `VERIFY_PHASE7.md`'s peak table says so. `test_verify_phase7.py`: 9 passed.
+
+## 2026-12-12 — Machine 2: unused files deleted (item 9 and the child-face leftovers)
+
+With the owner's OK: `OWNER_DECISIONS.md` item 9 and the files the child-face and Convert Voice removal left
+(`PROJECT_STATUS.md` §6 item 4). About 2.6 GB freed.
+
+**Checked first.** Nothing reads them. `git grep` over the repo finds the names only in docs and in tests that
+check they are gone; no recipe under `backend/**/workflows/` names PuLID, AntelopeV2, BiSeNet or EVA-CLIP; and in
+the other installed packs ReActor's face helper uses its own `r_facelib` with ParseNet (not BiSeNet),
+IPAdapter_plus only offers AntelopeV2 in an InsightFace loader no recipe uses, and MultiGPU's PuLID wrappers
+register only when a PuLID pack is present. `cmp`: facexlib's three venv copies are byte-identical to
+`models/facedetection/`. ComfyUI wasn't running (ports 8000, 8188 and 8080 free, the card at 2 MiB).
+
+**Deleted.**
+- Item 9: `backend/products/image_studio/loras/hero.json`, `hero.safetensors`, `hero-ff0f9c.json`,
+  `hero-ff0f9c.safetensors`; facexlib's `detection_Resnet50_Final.pth`, `parsing_parsenet.pth` and
+  `parsing_bisenet.pth` in the ComfyUI venv (248 MB; the folder's README stays).
+- `custom_nodes/ComfyUI-PuLID-Flux/` (5 MB); `models/pulid/pulid_flux_v0.9.1.safetensors` (1.1 GB, and the
+  emptied `models/pulid/`); `models/insightface/models/antelopev2/` (408 MB); `models/facedetection/parsing_bisenet.pth`
+  (51 MB); the two mock files in `backend/products/audio_studio/voice_models/`.
+- EVA-CLIP: `hf_home/hub/models--QuanSun--EVA-CLIP/` held only links. Its 817 MB file is in the cache's shared
+  store, `hf_home/hub/blobs/47/47bbcc…`, whose `.refs` names only EVA-CLIP and to which no other link points. That
+  file, its `.lock` and `.refs`, the emptied `blobs/47/` and `.locks/models--QuanSun--EVA-CLIP/` went with the
+  folder; deleting the folder alone would have left the 817 MB behind. Nothing else in `hf_home/` was touched:
+  the token, bge-m3, faster-whisper and CatVTON are there, and no link in `hf_home/` is broken.
+
+**After.** The LoRA list (`GET /api/image_studio/subject/loras`) shows anime, cinematic and interior_style only.
+ComfyUI, started offline with the harness (`comfy_start.sh`): nine packs import with no failure and no
+traceback, MultiGPU lists `PuLID_ComfyUI` as not found, and `check_workflows.py` passes 43/44 against 1,602 node
+types (only `tryon_mask.json`, KI-049; 1,606 with PuLID-Flux). One face swap with restore on (`test_faceswap.py
+swap`, `face_a.png` onto `swap_target.png`, seed 20261210): 27 s, peak 0.52 GB VRAM and 5.7 GB RAM, the source's
+face on the café portrait. One Edit face restore (`test_edit.py facerestore` on `swap_target_degraded.png`):
+1.6 s in ComfyUI, peak 0.36 GB and 5.8 GB, the blurred face rebuilt. ComfyUI's log from this start has no
+download line and no URL, and facexlib's `weights/` is still empty.

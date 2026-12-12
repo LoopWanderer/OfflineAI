@@ -25,7 +25,7 @@ Each item names its gate:
 | 6 | KI-127: the sweep reloads the wrong base | Reload whichever base was loaded before the sweep | Do | done 2026-12-12 (code and tests; KI-127 fixed) |
 | 7 | KI-109 (exterior): curb appeal does nothing | Sheet of Fill bands for lawn and sky; a segmentation model only with a separate OK | Sheet → owner; model: Ask first | approved, not started |
 | 8 | KI-116: ComfyUI re-encodes under RAM pressure on Linux | Keep ComfyUI's default cache; check on the Windows machine | Do (record only) | approved, waits for Windows |
-| 9 | KI-120 / KI-119 leftovers | Delete the two "Hero" stub LoRAs and facexlib's three unused weight copies | Do | approved, not started |
+| 9 | KI-120 / KI-119 leftovers | Delete the two "Hero" stub LoRAs and facexlib's three unused weight copies | Do | done 2026-12-12 (deleted; face swap and face restore ran with no download line) |
 
 Suggested order: the items without the GPU first (9, 6, the hint in 5), then the sheets one GPU job at a
 time (1, 4, 3, 5, 7), showing each sheet to the owner as it is ready.

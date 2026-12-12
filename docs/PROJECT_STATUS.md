@@ -1,6 +1,6 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-12 (the owner said to start `OWNER_DECISIONS.md`: KI-127 fixed, the camera sweep reloads the base loaded before it; the Edit pane's KI-121 hint, §6 item 1; KI-130 fixed: leaving Atelier wiped nothing; KI-131: Storyforge's regenerate redrew the same picture; KI-132: Language Teacher's "Export this course" did nothing; KI-133: the exclusive-lock 503 blamed training while Wan held the card; doc fixes; before that, at the owner's request, Image Studio's child face and Audio Studio's Convert Voice (RVC) are removed, §6; before that, 2026-12-11: the owner approved every recommendation on the open calls; the work is recorded, not started, in `OWNER_DECISIONS.md`, §6 item 1; before that, machine 2 finishes the Stage 2 checks, `BRINGUP_LOG.md` 2026-12-11 "Machine 2: ...": try-on, Edit on a real photo, Custom Subject, face swap and child face, the staging leftovers (presets, refine, exteriors, placements, touch-up, upscale, the camera sweep, the structure maps, Release VRAM and the session wipe, forced OOMs on Place's blend, touch-up and Generate), Storyforge in all five styles and an 8-page book through the app. Fixed on the way: KI-118 and KI-119 (PuLID-Flux on ComfyUI 0.47, facexlib offline), KI-120 (a test wrote into the LoRA store), KI-040 (video outputs), KI-124 and KI-126 (the Wan gates and the Wan 2.2 latent node) and KI-128 (the idle sweeper unloaded running jobs). Open for the owner then: KI-121, KI-123, KI-125, KI-127, KI-129, KI-109's exterior part, the weak presets (DV-134) and KI-116; before that, machine 2 resumes the Stage 2 checks: `test_tryon.py` and `test_subject_infer.py` take `--timeout`, `--seed` and `--out` (KI-090 fixed for them), and a real-mode `test_faceswap.py` is added; before that, the second machine set up from the repo, §4: same RTX 2000 Ada 16 GB, local disk; Text Hub engines, ComfyUI, every Stage 2 model and the Wan video models installed; checks pass (44/45 recipes), and a staging furnish with the bundle's photo and seed 20261210 reproduces the pod's picture (0.5/255); the test suite passes there (1,858) after KI-117, a test that read the real model folders, was fixed; `INSTALL_LINUX.md` §3a now also installs `cuda-nvml-dev-12-8`, which the llama.cpp build needs; before that, the docs checked before the bring-up moves to a second Ubuntu GPU machine:
+**Last updated:** 2026-12-12 (the owner said to start `OWNER_DECISIONS.md`: KI-127 fixed, the camera sweep reloads the base loaded before it; the Edit pane's KI-121 hint, §6 item 1; KI-130 fixed: leaving Atelier wiped nothing; KI-131: Storyforge's regenerate redrew the same picture; KI-132: Language Teacher's "Export this course" did nothing; KI-133: the exclusive-lock 503 blamed training while Wan held the card; doc fixes; the unused child-face files, the Hero stubs and facexlib's venv copies deleted (item 9, §6 item 4); before that, at the owner's request, Image Studio's child face and Audio Studio's Convert Voice (RVC) are removed, §6; before that, 2026-12-11: the owner approved every recommendation on the open calls; the work is recorded, not started, in `OWNER_DECISIONS.md`, §6 item 1; before that, machine 2 finishes the Stage 2 checks, `BRINGUP_LOG.md` 2026-12-11 "Machine 2: ...": try-on, Edit on a real photo, Custom Subject, face swap and child face, the staging leftovers (presets, refine, exteriors, placements, touch-up, upscale, the camera sweep, the structure maps, Release VRAM and the session wipe, forced OOMs on Place's blend, touch-up and Generate), Storyforge in all five styles and an 8-page book through the app. Fixed on the way: KI-118 and KI-119 (PuLID-Flux on ComfyUI 0.47, facexlib offline), KI-120 (a test wrote into the LoRA store), KI-040 (video outputs), KI-124 and KI-126 (the Wan gates and the Wan 2.2 latent node) and KI-128 (the idle sweeper unloaded running jobs). Open for the owner then: KI-121, KI-123, KI-125, KI-127, KI-129, KI-109's exterior part, the weak presets (DV-134) and KI-116; before that, machine 2 resumes the Stage 2 checks: `test_tryon.py` and `test_subject_infer.py` take `--timeout`, `--seed` and `--out` (KI-090 fixed for them), and a real-mode `test_faceswap.py` is added; before that, the second machine set up from the repo, §4: same RTX 2000 Ada 16 GB, local disk; Text Hub engines, ComfyUI, every Stage 2 model and the Wan video models installed; checks pass (44/45 recipes), and a staging furnish with the bundle's photo and seed 20261210 reproduces the pod's picture (0.5/255); the test suite passes there (1,858) after KI-117, a test that read the real model folders, was fixed; `INSTALL_LINUX.md` §3a now also installs `cuda-nvml-dev-12-8`, which the llama.cpp build needs; before that, the docs checked before the bring-up moves to a second Ubuntu GPU machine:
 §4a is the move checklist; `scripts/setup_comfyui_linux.sh` now pins ComfyUI and every pack to the tested
 commits; `INSTALL_LINUX.md` §0 lists what a new machine needs (a driver for CUDA 13.2, ffmpeg, uv, ~180 GB);
 the ledger tally and test counts brought up to date; before that, KI-112 and KI-110 seen on the card: with 5.5 GiB held, a furnish hit KI-112's
@@ -143,7 +143,7 @@ Where things are on disk (all gitignored):
 | `engines/comfyui/ComfyUI/`, `engines/comfyui/venv/` | ComfyUI checkout + its venv (torch 2.15.0+cu132) |
 | `engines/comfyui/ComfyUI/models/` | ComfyUI model files (`scripts/download_comfy_models.py --list`) |
 | `models_gguf/` | Qwen2.5-VL GGUF + mmproj |
-| `hf_home/` | Hugging Face cache (bge-m3, faster-whisper; PuLID's EVA-CLIP is left over, §6 item 4); HF login token goes here. The repos added 2026-12-09 (XTTS, ACE-Step, TripoSR, Higgs, SigLIP, ColQwen, CatVTON) are symlinks into the model store |
+| `hf_home/` | Hugging Face cache (bge-m3, faster-whisper); HF login token goes here. The repos added 2026-12-09 (XTTS, ACE-Step, TripoSR, Higgs, SigLIP, ColQwen, CatVTON) are symlinks into the model store |
 | `/home/kasm-user/oa-models/` | the model store on the container disk (**wiped on pod restart**): same relative paths as the repo |
 
 ## 4a. Moving to another machine
@@ -170,8 +170,8 @@ and is rebuilt, not copied.
 3. **Check** the install, in this order:
    - `scripts/verify_offline_install.py --require-models --phase 1`;
    - the test suite (§5; expect 1,847 passed);
-   - `scripts/check_workflows.py` against a running ComfyUI (expect 44/45 against 1,606 node types,
-     as on the pod on 2026-12-11: only `tryon_mask.json` fails, KI-049);
+   - `scripts/check_workflows.py` against a running ComfyUI (expect 43/44 against 1,602 node types,
+     as on machine 2 on 2026-12-12 after child face went: only `tryon_mask.json` fails, KI-049);
    - `test_comfy_driver.py`, then one `test_generate.py t2i`.
 4. **Bring-up inputs.** The staging test photos and harness are in `/workspace/bringup_inputs/staging/`
    on the pod, not in the repo (944 MB, mostly outputs). Copy at least these, so the next checks reuse
@@ -440,13 +440,16 @@ regenerate never reached the seed), KI-132 (Language Teacher's "Export this cour
 "training in progress" while a Wan video job held the lock).
 Doc fixes: §6 item 2 no longer lists KI-040 as open, `VERIFY_PHASE5.md` points at §8 for the swap log, and
 `verify_phase5.py` cites DV-210 (not Phase 6's DV-221).
+Then Part 2 (`BRINGUP_LOG.md` "Machine 2: unused files deleted"): item 9 and §6 item 4's files deleted, about 2.6 GB;
+ComfyUI starts cleanly with nine packs (43/44 recipes against 1,602 node types); a face swap and an Edit face
+restore ran with no download line.
 
 1. **The owner's decisions: work through `docs/OWNER_DECISIONS.md`.** On 2026-12-11 the owner approved every
    recommendation on the open calls, and on 2026-12-12 said to start; its status column says where each item
    is. The file has each item's context, the approved
    option, its gate (build it, or a sheet for the owner first) and the steps, plus the owner's standing rules.
-   Done: KI-127 (the sweep reloads the base it unloaded) and the Edit pane's hint (KI-121). Build directly: deleting
-   the two "Hero" stub LoRAs and facexlib's unused weight copies. Sheets for the owner first: KI-125 (0.45 for
+   Done: KI-127 (the sweep reloads the base it unloaded), the Edit pane's hint (KI-121), and deleting
+   the two "Hero" stub LoRAs and facexlib's unused weight copies (item 9). Sheets for the owner first: KI-125 (0.45 for
    small boxes; the threshold), KI-129 (the film
    LoRA for photoreal), DV-134 (palette "No preference"), KI-121 (a softer subject mask) and KI-109's exterior
    (Fill bands). KI-116 keeps ComfyUI's default cache and waits for the Windows machine.
@@ -471,14 +474,11 @@ Doc fixes: §6 item 2 no longer lists KI-040 as open, `VERIFY_PHASE5.md` points 
    script. Before the first real XTTS load the owner must accept the CPML (KI-098). FluxGym
    checks out into a folder that already holds its files.
    Video face swap: animated WebP/APNG inputs can't reach ComfyUI's `VHS_LoadVideo` yet (KI-093).
-4. **Ask the owner first:** unused files the 2026-12-12 removal left on machine 2. Nothing in the app reads
-   them; delete only with the owner's OK. The PuLID-Flux node pack
-   (`engines/comfyui/ComfyUI/custom_nodes/ComfyUI-PuLID-Flux/`, still loaded by ComfyUI at start); the model
-   files `engines/comfyui/ComfyUI/models/pulid/pulid_flux_v0.9.1.safetensors` (1.1 GB),
-   `models/insightface/models/antelopev2/` (408 MB), `models/facedetection/parsing_bisenet.pth` (51 MB) and
-   EVA-CLIP in `hf_home/hub/models--QuanSun--EVA-CLIP/` (817 MB); and the two mock files a verify run left in
-   `backend/products/audio_studio/voice_models/` (`verify-phase5-voice-mode-6d36b6.json`, `.pth`).
-   facexlib's venv copies are separate: already approved, `OWNER_DECISIONS.md` item 9.
+4. Done on 2026-12-12, with the owner's OK: the unused files the child-face and Convert Voice removal left on
+   machine 2 are deleted (the PuLID-Flux node pack; `pulid_flux_v0.9.1.safetensors`, AntelopeV2, BiSeNet and
+   EVA-CLIP with its cache file; the two mock voice files), with `OWNER_DECISIONS.md` item 9 (the Hero stub
+   LoRAs, facexlib's venv copies). About 2.6 GB. ComfyUI starts cleanly without the pack; a face swap and an Edit
+   face restore ran with no download line (`BRINGUP_LOG.md` 2026-12-12 "Machine 2: unused files deleted").
 
 **Practical notes for the next run** (measured on the pod; on another machine, re-measure, §4a step 5):
 on the pod, start each session with `scripts/localize_comfyui_venv.sh`
