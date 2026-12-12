@@ -936,7 +936,9 @@ nothing loaded → submit each of the four cards (chat in general mode AND
 with a persona label, translate EN→ES with a register, a novel premise,
 an essay topic) printing each stub response → confirm all four reject
 empty required input (422) → confirm nothing loaded even after every
-card was used.
+card was used. (Cut down on 2026-12-12, KI-095: since Tasks 1.4–1.6 those
+submits load the VLM, so the demo stops at the personas list, the 422
+checks and the no-load check; the per-card demos cover the rest.)
 
 Beyond pytest, this task's "Done when" is fundamentally a UI claim (page
 renders, views switch, the meter stays flat) that a Python `TestClient`

@@ -6,25 +6,23 @@ Run from the repo root:
 
 Reproduces the Task-6.5 manual test in the sandbox (`EXECUTION_MODE="mock"`):
 one checklist, one invitation, one retouched photo, and one 60s song -- plus the
-guest-list CSV round-trip, the planner chat, and (capability permitting) the
-MuseTalk talking-photo keepsake. It drives the exact `/api/atelier/wedding/*`
+guest-list CSV round-trip and the planner chat. (The talking-photo Keepsakes were
+removed on 2026-12-08, KI-138.) It drives the exact `/api/atelier/wedding/*`
 calls `frontend/js/atelier_wedding.js` makes, against the real FastAPI app via
 `TestClient` (no server process, no network).
 
 Logging is turned up so the Model Manager's ENGINE HAND-OFFS -- the Task-6.5
 "Model Manager logs show clean engine hand-offs" evidence -- are visible: the
 VLM plans, Flux draws the invitation then RELEASES, the reused Image Studio
-recipe retouches then RELEASES, ACE-Step composes the song, and (for the
-keepsake) XTTS speaks the line then SWAPS OUT before MuseTalk loads. Never two
-engines co-resident.
+recipe retouches then RELEASES, and ACE-Step composes the song after the
+planner's VLM is unloaded (KI-135). Never two engines co-resident.
 
 Every heavy call goes through an ALREADY-BUILT product service / shared engine
-API; the only new integration is MuseTalk. Only real engine QUALITY + the
-MuseTalk pack are Phase-8 ledger rows (docs/DEFERRED_VERIFICATION.md,
-DV-233..DV-238).
+API. Only real engine QUALITY is a Phase-8 ledger row
+(docs/DEFERRED_VERIFICATION.md, DV-235..DV-238).
 
-Writes the invitation PNG, the retouched photo, the song WAV, and the keepsake
-clip to a temp dir and prints the paths so you can open them.
+Writes the guest list, the invitation PNG, the retouched photo and the song WAV
+to a temp dir and prints the paths so you can open them.
 """
 
 from __future__ import annotations
@@ -44,7 +42,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)-7s %(name)s: %(mess
 from fastapi.testclient import TestClient  # noqa: E402
 from PIL import Image  # noqa: E402
 
-from backend import model_manager, resource_monitor  # noqa: E402
+from backend import config, model_manager, resource_monitor  # noqa: E402
 from backend.products.atelier.wedding import jobs  # noqa: E402
 
 BASE = "/api/atelier/wedding"
@@ -80,7 +78,6 @@ def main() -> int:
     print("  invite     :", [s["id"] for s in cfg["invite_styles"]])
     print("  photo      :", [p["id"] for p in cfg["photo_presets"]])
     print("  music      :", [m["id"] for m in cfg["music_presets"]])
-    print("  keepsake   :", cfg["talking_photo"])
 
     print("\n=== PLAN: one checklist (VLM) ===")
     plan = wait(client.post(f"{BASE}/plan", json={
@@ -124,17 +121,11 @@ def main() -> int:
     song_path = _save(song["result"]["song"]["data_url"], out / "first_dance.wav")
     print(f"  {song['result']['preset_name']} ~{song['result']['duration_s']}s -> {song_path}")
 
-    print("\n=== KEEPSAKES: talking photo (XTTS -> MuseTalk) ===")
-    cap = client.get(f"{BASE}/keepsake/capability").json()
-    if cap.get("available"):
-        keep = wait(client.post(f"{BASE}/keepsake", json={
-            "portrait": _png_data_url(400, 520), "text": "We are so happy you are here!", "language": "en",
-        }).json())
-        r = keep["result"]
-        clip_path = _save(r["keepsake"]["data_url"], out / r["keepsake"]["filename"])
-        print(f"  {r['backend']} keepsake (voice={r['voice_source']}, {r['frames']} frames, ~{r['seconds']}s) -> {clip_path}")
-    else:
-        print("  gated off:", cap.get("reason"))
+    loaded = manager.status()["loaded_models"]
+    print(f"  resident after the song: {loaded} (ACE-Step alone)")
+    if loaded != [config.WEDDING_MUSIC_KEY]:
+        print("FAIL: another engine is resident beside ACE-Step")
+        return 1
 
     print("\n=== Leave the sub-module (unload + wipe) ===")
     client.post("/api/atelier/switch", json={"from_module": "wedding", "to_module": None})

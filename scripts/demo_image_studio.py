@@ -21,12 +21,12 @@ pane would render:
    while upscale/face-restore/background-removal are **base-independent** -- the
    meter shows only the small BiRefNet/Real-ESRGAN/GFPGAN tool (never the 11GB
    base), and switching to a base-independent tool unloads a heavier base first;
-4. submits one job per STILL-STUB mode (Try-On, both Custom-Subject actions,
-   both Face-Swap actions) -- these load nothing;
+4. runs Try-On, Custom Subject (caption, review, train, infer) and Face Swap,
+   each of which loads its own models on submit;
 5. exercises input validation (empty prompt, missing images/mask, out-of-range
    values that clamp rather than error);
 6. confirms the Model Manager / VRAM meter is back at baseline after leaving the
-   product (Generate's + Edit's models were unloaded);
+   product (every mode's models were unloaded);
 7. wipes the session (the exit-wipe hook) and confirms a job is gone.
 
 This runs against the real FastAPI app via `TestClient` (no separate server
@@ -184,7 +184,7 @@ def main() -> int:
         }, "edit -> face restore (GFPGAN, base-independent)")
         print_models_loaded(client, "  facerestore -- base-independent GFPGAN only", ["image_facerestore"])
         # Leaving the product unloads Edit's models (service policy), so the
-        # still-stub modes below start from a clean baseline.
+        # modes below start from a clean baseline.
         client.post("/api/session/wipe", json={"product_id": "image_studio"})
         print_models_status(client, "after leaving Image Studio (Edit models unloaded)")
 
@@ -193,10 +193,18 @@ def main() -> int:
             "person_image": png_data_url(), "garment_image": png_data_url(colour="green"),
         }, "tryon")
 
-        rule("6. Custom Subject -- train (no images; a loss summary) + infer")
+        rule("6. Custom Subject -- auto-caption, review, train (a loss summary) + infer")
+        # The page's flow (§4.4): the VLM captions the photos, the user reviews
+        # them, and training requires the reviewed captions back (KI-138).
+        images = [png_data_url(colour=c) for c in ("red", "green", "blue")]
+        captioned = submit_and_wait(client, "/api/image_studio/subject/caption", {
+            "kind": "person", "name": "Marco", "trigger_word": "mrc0person", "images": images,
+        }, "subject -> caption")
+        captions = captioned["meta"]["captions"]
+        print(f"  reviewed captions: {captions}")
         submit_and_wait(client, "/api/image_studio/subject/train", {
             "kind": "person", "name": "Marco", "trigger_word": "mrc0person",
-            "images": [png_data_url(colour=c) for c in ("red", "green", "blue")],
+            "images": images, "captions": captions,
         }, "subject -> train")
         submit_and_wait(client, "/api/image_studio/subject/infer", {
             "prompt": "mrc0person hiking in the mountains", "strength": 0.9,
@@ -221,8 +229,13 @@ def main() -> int:
             print(f"  POST {path}  ->  {r.status_code}")
             assert r.status_code == 422
 
-        rule("9. Still nothing loaded after every mode was used")
-        print_models_status(client, "after submitting every mode's form")
+        rule("9. Leaving the product unloads every mode's models (service policy)")
+        # Try-On, Custom Subject and Face Swap are no longer stubs: each loads
+        # its models on submit (KI-138), so check the unload on leaving.
+        status = client.get("/api/models/status").json()
+        print(f"  before leaving: loaded_models={status['loaded_models']}")
+        client.post("/api/session/wipe", json={"product_id": "image_studio"})
+        print_models_status(client, "after leaving Image Studio (VRAM back to baseline)")
 
         rule("10. Exit-wipe hook -- leaving Image Studio drops its jobs")
         last_job = client.post(
@@ -238,10 +251,10 @@ def main() -> int:
         print(f"  after wipe:  GET job -> {after.status_code}")
         assert after.status_code == 404
 
-    rule("DONE -- Generate real (fp8 + Q5_K_S fallback), stubs flat, exit-wipe OK")
+    rule("DONE -- every mode ran, VRAM back to baseline on leaving, exit-wipe OK")
     print(
         "  page-open lazy-load rule, Generate's real Model-Manager load + "
-        "OOM fallback + service-policy unload, every stub mode endpoint, input "
+        "OOM fallback + service-policy unload, every mode's endpoint, input "
         "validation, and the exit-wipe hook: OK"
     )
     return 0

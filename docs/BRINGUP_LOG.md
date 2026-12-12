@@ -2489,6 +2489,7 @@ high; all open.
 **Left as they are** (noted, not changed): stale comments in the code, and three user-visible strings: Image
 Studio's Edit intro ("…once Task 2.4 lands") and two dashboard tile texts in `backend/main.py` (Text Hub "all
 grounded in the shared Knowledge Base"; the KB tile's "every text task"). They need a code change and a test run.
+(Fixed later the same day: "Machine 2: the doc audit's quick fixes".)
 
 ## 2026-12-12 — Image-to-3D removed (machine 2, mock mode)
 
@@ -2559,4 +2560,28 @@ The small issues the doc audit found, fixed in code with a regression test each.
   `pooler_output` (equal to the full forward's embeddings on the real model), with a test for both transformers
   APIs; on the CPU with the real weights (the pack's device, GPU hidden), three colour images index and "a red
   ellipse" / "a blue ellipse" rank their colour first. The two tests no longer read the machine's cache (KI-143).
+- **KI-138 and KI-095** (stale demos): `demo_wedding.py` drops the Keepsakes and checks that only ACE-Step is
+  loaded after the song (the KI-135 fix); `demo_image_studio.py` captions the photos (`/subject/caption`) before
+  it trains, and its step 9 now leaves the product and checks the meter is back to zero (Try-On, Custom Subject
+  and Face Swap load models now, so the old "nothing loaded" check failed once the caption step passed);
+  `demo_packaging.py` runs its integrity check against an empty temp folder; `demo_text_hub.py` no longer
+  submits translate, novel and essay (each loads the VLM; their own demos cover them). All 34 demos pass in mock
+  mode, one after another. `tests/test_demo_scripts.py` runs the four fixed ones in their own processes.
+- **The three strings the audit left:** Image Studio's Edit intro no longer says "once Task 2.4 lands"; the Text
+  Hub tile says the Chatbot and Essay Writer can ground on the KB when it is switched on (Translation, Novel and
+  the personas don't use it); the KB tile names who uses it (those two and the Wedding planner), not "every text
+  task". Tests pin the new texts.
+- **KI-145** (new, low, open): in that demo run, `demo_kb_frontend.py`'s shutdown wipe logged an ERROR with a
+  traceback when `store/index` vanished under it, in the same second the last document finished indexing. The
+  demo passed. Probably the ingest's temp-file-then-rename save racing the wipe.
+
+### The phase 7 and pack downloads (owner-approved)
+
+`env/bin/python scripts/download_all.py --phase 7 --packs`, after a `--dry-run` (about 47.7 GB counting the files
+already on disk, about 38 GB new). It took 53 s (20:04–20:05 UTC) and exited 0. The integrity check passed for
+all 13 entries; the two FLUX placeholders are skipped as always (`download_comfy_models.py --check` covers them).
+New on disk: FluxGym's T5-XXL fp16 (9.2 GB, `engines/fluxgym/models/clip`), XTTS-v2 (1.8 GB), ACE-Step 3.5B
+(7.8 GB), SigLIP-2 (1.5 GB), the ColQwen2.5 adapter (245 MB) and its base (7.0 GB), Higgs Audio v2 (11 GB) and its
+tokenizer (769 MB): about 39 GB. Free disk went from 126 GB to 87 GB. All of it is gitignored; nothing was
+installed (session 2 does the installs). `--check-only` again afterwards: 13 PASS, exit 0.
 

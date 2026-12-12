@@ -493,3 +493,21 @@ def test_app_logging_adds_nothing_when_the_root_logger_is_already_set_up():
     )
     lines = [line for line in stderr.splitlines() if "ki136-probe-line" in line]
     assert lines == ["offline_ai.session: ki136-probe-line"], stderr[-2000:]
+
+
+def test_tile_texts_say_which_features_use_the_knowledge_base():
+    # The owner decision of 2026-12-08: only the Chatbot and the Essay Writer
+    # ground on the KB, behind a switch that is off by default (plus Wedding's
+    # planner). The tiles used to say "all grounded" / "every text task".
+    by_id = {p.id: p.description for p in PRODUCTS}
+    text_hub, kb = by_id["text_hub"], by_id["knowledge_base"]
+    assert "all grounded" not in text_hub
+    assert "Chatbot" in text_hub and "Essay Writer" in text_hub and "switch" in text_hub
+    assert "every text task" not in kb
+    assert "Chatbot" in kb and "Essay" in kb and "Wedding" in kb
+
+
+def test_edit_intro_no_longer_promises_a_future_task():
+    page = client.get("/pages/image_studio.html").text
+    assert "once Task 2.4 lands" not in page
+    assert "run\n            without the Flux base loaded." in page

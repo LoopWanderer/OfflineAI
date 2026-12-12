@@ -6,9 +6,8 @@ Packaging, download, smoke-test and per-phase verification scripts: plain Python
 The table below lists the Phase 0–1 scripts. Later phases added one `demo_<feature>.py` (mock-mode
 demo) and one `verify_phaseN.py` per phase (none for Phase 4 since its features were removed); Virtual Staging's demos are named `<feature>_demo.py`
 (`staging_structure_demo.py`, `staging_demo.py`, `place_furniture_demo.py`, `multiview_demo.py`,
-`finishing_demo.py`). Each script's docstring says what it does. Four demos are stale and fail
-(`demo_text_hub.py`, KI-095; `demo_wedding.py`, `demo_image_studio.py`, `demo_packaging.py`, KI-138).
-The Phase 8 hardware bring-up scripts are listed in the second table.
+`finishing_demo.py`). Each script's docstring says what it does. All 34 pass in mock mode (2026-12-12,
+after the KI-095 and KI-138 fixes). The Phase 8 hardware bring-up scripts are listed in the second table.
 
 | Script | Purpose | Built in |
 |---|---|---|

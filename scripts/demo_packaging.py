@@ -11,7 +11,7 @@ no weights, no network — dev_phases/01_SANDBOX_WORKFLOW.md §5). It shows:
    target paths);
 2. the `--phase 2` gated extension (the Flux stack) with its one-time HF
    login/license notes;
-3. the integrity check FAILing honestly with no weights on disk;
+3. the integrity check FAILing honestly against an empty temp model tree;
 4. the SAME integrity check going GREEN against a fabricated temp model tree
    (proving the check works — the sandbox can't download the real GB files);
 5. the offline-install verifier's core tier passing (`import backend.main`).
@@ -50,12 +50,19 @@ def main() -> int:
     print(download_all.format_plan(2, new_in_p2))
 
     rule("3. integrity check with NO weights on disk (honest FAIL)")
-    ok, results = download_all.run_integrity_check(download_all.models_for_phase(1))
-    print(download_all.format_check(download_all.models_for_phase(1), results))
+    import tempfile
+
+    # An empty temp tree, not this machine's model folders: on a machine that
+    # has the Phase-1 models the check would (rightly) pass (KI-138).
+    with tempfile.TemporaryDirectory() as empty:
+        empty_path = Path(empty)
+        bare = download_all.models_for_phase(1, download_all.build_manifest(
+            models_gguf_dir=empty_path / "models_gguf", hf_home_dir=empty_path / "hf_home"))
+        ok, results = download_all.run_integrity_check(bare)
+        print(download_all.format_check(bare, results))
     assert ok is False, "expected a FAIL with no weights present"
 
     rule("4. integrity check against a fabricated temp model tree (GREEN)")
-    import tempfile
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)

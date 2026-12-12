@@ -152,8 +152,9 @@ PRODUCTS: list[Product] = [
         id="text_hub",
         name="Text Hub",
         description=(
-            "Chat personas, translation, novel and essay writing -- all "
-            "grounded in the shared Knowledge Base."
+            "Chat personas, translation, novel and essay writing. The "
+            "Chatbot and the Essay Writer can ground their answers on the "
+            "shared Knowledge Base when you switch it on."
         ),
     ),
     Product(
@@ -192,8 +193,9 @@ PRODUCTS: list[Product] = [
         id="knowledge_base",
         name="Knowledge Base",
         description=(
-            "The shared document store every text task can ground its "
-            "answers on. Add, browse, and manage files here."
+            "The shared document store that Text Hub's Chatbot and Essay "
+            "Writer (when switched on) and Wedding's planner can ground "
+            "their answers on. Add, browse, and manage files here."
         ),
     ),
 ]
@@ -439,7 +441,8 @@ async def dev_chat(payload: DevChatRequest, request: Request) -> StreamingRespon
 # ---------------------------------------------------------------------------
 # Shared Knowledge Base API (Task 0.9)
 # ---------------------------------------------------------------------------
-# The RAG service every text task grounds on: add/list/query/delete/clear
+# The shared RAG service (the Chatbot and Essay Writer when switched on, and
+# Wedding's planner, ground on it): add/list/query/delete/clear
 # plus the path-traversal-safe original file server, all under /api/kb/*
 # (backend/knowledge_base/kb_service.py). Included before the static mount
 # so the API routes win.

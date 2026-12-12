@@ -5,27 +5,22 @@ Run from the repo root:
     python scripts/demo_text_hub.py
 
 It drives the live backend through the same `/api/text_hub/*` calls
-`frontend/js/text_hub.js` makes from `frontend/pages/text_hub.html`, and
-prints what each of the four cards' views would render:
+`frontend/js/text_hub.js` makes from `frontend/pages/text_hub.html`:
 
 1. confirms opening the product (`POST /api/products/text_hub/activate`)
    loads nothing -- the VRAM meter (Model Manager estimate) stays at 0;
-2. lists the Chatbot personas and submits the three service stubs
-   (translate / novel / essay) and prints the stub response each view
-   would show. The Chatbot card is now the Task 1.2 STREAMED chatbot
-   (`POST /api/text_hub/chat` lazy-loads the VLM and streams tokens), so
-   it is demonstrated separately in `scripts/demo_text_hub_chat.py` and
-   only its no-model surface (`GET /api/text_hub/personas`) is shown here;
-3. confirms that opening the page + listing personas + submitting the
-   three service stubs STILL loaded nothing -- proving the lazy-load rule
-   holds for everything except an actual chat message (translate / novel /
-   essay remain pure routing stubs; their real logic is Tasks 1.4-1.6).
+2. lists the Chatbot personas (`GET /api/text_hub/personas`, no model);
+3. points at the per-card demos: since Tasks 1.2 and 1.4-1.6 every card's
+   submit loads the VLM, so this shell demo no longer submits them (KI-095;
+   `demo_text_hub_chat.py`, `demo_translate.py`, `demo_novel.py`,
+   `demo_essay.py` walk each one);
+4. checks every endpoint rejects empty input with a 422;
+5. confirms nothing was loaded by any of it -- the lazy-load rule.
 
 This runs against the real FastAPI app via `TestClient` (no separate
 server process, no network). In the sandbox (`EXECUTION_MODE="mock"`)
-every response is a deterministic placeholder; only the routing, the
-request/response contracts, and the lazy-load guarantee are being
-demonstrated here -- real generation lands in Tasks 1.2/1.4/1.5/1.6.
+only the routing, the request contracts and the lazy-load guarantee are
+demonstrated here.
 """
 
 from __future__ import annotations
@@ -86,46 +81,12 @@ def main() -> int:
         print("  (multi-turn recall, clear-on-switch, image guard, idle unload).")
         print_models_status(client, "after listing personas (still nothing loaded)")
 
-        rule("3. Translation card -> POST /api/text_hub/translate")
-        translate = client.post(
-            "/api/text_hub/translate",
-            json={
-                "text": "The quick brown fox jumps over the lazy dog.",
-                "source_lang": "english",
-                "target_lang": "spanish",
-                "register": "formal",
-            },
-        ).json()
-        print(f"  request : english -> spanish, register=formal")
-        print(f"  response: {translate}")
+        rule("3. Translation, Novel and Essay cards")
+        print("  Each submit now loads the VLM (Tasks 1.4-1.6), so this shell demo stops")
+        print("  before them (KI-095). Their walkthroughs: scripts/demo_translate.py,")
+        print("  demo_novel.py and demo_essay.py.")
 
-        rule("4. Novel Writer card -> POST /api/text_hub/novel")
-        novel = client.post(
-            "/api/text_hub/novel",
-            json={
-                "premise": "A lighthouse keeper discovers a message in a bottle "
-                "that predicts the future.",
-                "genre": "magical realism",
-                "target_chapters": 5,
-                "words_per_chapter": 1500,
-            },
-        ).json()
-        print(f"  request : premise='A lighthouse keeper discovers...' genre='magical realism'")
-        print(f"  response: {novel}")
-
-        rule("5. Essay Writer card -> POST /api/text_hub/essay")
-        essay = client.post(
-            "/api/text_hub/essay",
-            json={
-                "topic": "The economics of remote work",
-                "essay_type": "argumentative",
-                "target_words": 1200,
-            },
-        ).json()
-        print(f"  request : topic='The economics of remote work', type=argumentative")
-        print(f"  response: {essay}")
-
-        rule("6. Validation -- every endpoint rejects empty required input")
+        rule("4. Validation -- every endpoint rejects empty required input (nothing loads)")
         for path, payload in (
             ("/api/text_hub/chat", {"message": "   "}),
             ("/api/text_hub/translate", {"text": "", "target_lang": "spanish"}),
@@ -136,14 +97,11 @@ def main() -> int:
             print(f"  POST {path}  {payload}  ->  {r.status_code}")
             assert r.status_code == 422
 
-        rule("7. Still nothing loaded after every card was used")
-        print_models_status(client, "after submitting all four forms")
+        rule("5. Still nothing loaded after the four rejected submits")
+        print_models_status(client, "after the validation checks")
 
-    rule("DONE -- four working views, VRAM flat throughout, stubs all responded")
-    print(
-        "  page-open lazy-load rule, all four stub endpoints, and input "
-        "validation: OK"
-    )
+    rule("DONE -- page open, personas and validation, VRAM flat throughout")
+    print("  page-open lazy-load rule, the personas list and input validation: OK")
     return 0
 
 
