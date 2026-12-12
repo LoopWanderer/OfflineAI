@@ -448,6 +448,7 @@ def illustrate_story(
     manager=None,
     on_progress: Optional[ProgressCb] = None,
     only_indices: Optional[List[int]] = None,
+    variation: int = 0,
     release: bool = True,
 ) -> List[Dict[str, Any]]:
     """Illustrate the book page by page, applying the full consistency stack.
@@ -458,6 +459,8 @@ def illustrate_story(
     subsequent character-bearing page then stacks the IP-Adapter on it and drops
     to Q5_K_S -- so the fp8->Q5_K_S switch fires from page 2 onward and is logged.
     `only_indices` limits the batch (a targeted re-render); None does every page.
+    `variation` > 0 perturbs every page's family seed (a regenerate for a miss,
+    KI-131); 0 keeps the fixed seeds.
     """
     manager = manager or model_manager.get_manager()
     save_dir = Path(save_dir)
@@ -494,6 +497,7 @@ def illustrate_story(
                 save_dir=save_dir,
                 character_lora=character_lora,
                 reference_image_path=reference,
+                variation=variation,
                 manager=manager,
                 acquire=True,  # each page acquires its own base (fp8/Q5_K_S swap)
             )

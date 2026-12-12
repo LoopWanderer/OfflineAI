@@ -550,6 +550,23 @@ def test_regenerate_single_page_uses_reference(sf_env):
     assert imgs[0]["base"] == "q5ks" and imgs[0]["ip_adapter"] is True
 
 
+def test_regenerate_variation_reaches_the_seed(sf_env):
+    """KI-131: POST /illustrate stored `variation` in the job params but never
+    passed it to the page plan, so "Regenerate" redrew the same picture."""
+    story = _author()
+    first = _poll(client.post(f"{BASE}/illustrate", json={
+        "story_id": story["id"], "style": "anime", "page_indices": [3]}).json()["id"])
+    again = _poll(client.post(f"{BASE}/illustrate", json={
+        "story_id": story["id"], "style": "anime", "page_indices": [3],
+        "variation": 7}).json()["id"])
+    family = list(story["pages"][3].get("character_ids") or [])
+    seed0 = first["result"]["images"][0]["seed"]
+    seed7 = again["result"]["images"][0]["seed"]
+    assert seed0 == il.page_family_seed(story["id"], family)
+    assert seed7 == il.page_family_seed(story["id"], family, variation=7)
+    assert seed7 != seed0
+
+
 def test_accept_reference_moves_the_reference(sf_env):
     story = _author()
     _poll(client.post(f"{BASE}/illustrate", json={"story_id": story["id"], "style": "pixar_3d"}).json()["id"])

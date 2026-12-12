@@ -515,6 +515,7 @@ def _run_illustrate_job(
             manager=manager,
             on_progress=on_progress,
             only_indices=req.page_indices,
+            variation=req.variation,  # regenerate: a new take (KI-131)
         )
     except il.IllustrateError as exc:
         log.warning("storyforge illustrate job %s failed: %s", job.id, exc)
