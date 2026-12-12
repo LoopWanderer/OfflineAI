@@ -517,7 +517,29 @@ def test_style_room_palette_presets_resolve_and_default():
     # The public views the presets endpoint serves (labels only).
     styles = staging.style_presets()
     assert "modern" in styles and "label" in styles["modern"] and "has_lora" in styles["modern"]
+    # Lawn and sky are hidden (KI-109, the owner's call 2026-12-12): only facade is offered.
+    assert set(staging.exterior_aspects()) == {"facade"}
+
+
+def test_lawn_and_sky_are_hidden_but_still_accepted_when_named(monkeypatch):
+    # KI-109: the lawn and sky choices barely change the picture (DV-140) and the
+    # Fill-band sheet didn't fix them, so the UI doesn't offer them and the
+    # default leaves them out; a request that names them is still accepted.
+    assert config.IMAGE_STUDIO_STAGING_HIDDEN_EXTERIOR_ASPECTS == ("lawn", "sky")
+    assert set(config.IMAGE_STUDIO_STAGING_EXTERIOR_ASPECTS) == {"lawn", "facade", "sky"}
+    assert staging.default_exterior_aspects() == ["facade"]
+    assert staging.resolve_exterior_aspects(None) == ["facade"]
+    assert staging.resolve_exterior_aspects(["sky", "lawn"]) == ["lawn", "sky"]
+    plan = staging.plan(mode="exterior", seed=1)
+    assert plan.exterior_aspects == ["facade"]
+    lawn = config.IMAGE_STUDIO_STAGING_EXTERIOR_ASPECTS["lawn"]["prompt"]
+    sky = config.IMAGE_STUDIO_STAGING_EXTERIOR_ASPECTS["sky"]["prompt"]
+    assert lawn not in plan.prompt and sky not in plan.prompt
+    assert config.IMAGE_STUDIO_STAGING_EXTERIOR_ASPECTS["facade"]["prompt"] in plan.prompt
+    # Un-hiding (the env override set to "") offers all three again.
+    monkeypatch.setattr(config, "IMAGE_STUDIO_STAGING_HIDDEN_EXTERIOR_ASPECTS", ())
     assert set(staging.exterior_aspects()) == {"lawn", "facade", "sky"}
+    assert staging.default_exterior_aspects() == ["lawn", "facade", "sky"]
 
 
 def test_build_prompt_furnish_restyle_exterior():
@@ -629,6 +651,39 @@ def test_plan_defaults_and_validation():
             staging.plan(**bad)
 
 
+def test_the_weak_presets_name_their_furniture_and_the_default_palette_is_none():
+    # DV-134, the owner's pick from the 2026-12-12 sheets: with palette "No
+    # preference" and these words each preset reads as its style on the empty
+    # living room (seed 20261210); the shorter words and the warm neutral palette
+    # came out as the modern room.
+    assert config.IMAGE_STUDIO_STAGING_DEFAULT_PALETTE == "none"
+    presets = config.IMAGE_STUDIO_STAGING_STYLE_PRESETS
+    wanted = {
+        "scandinavian": ("light grey wool sofa", "round white-oak coffee table", "sheepskin throw",
+                         "spindle-back birch lounge chair"),
+        "farmhouse": ("white slipcovered linen sofa", "reclaimed-wood coffee table",
+                      "woven seagrass baskets", "buffalo-check plaid throw"),
+        "luxury": ("deep emerald velvet sofa", "Calacatta marble coffee table on polished brass legs",
+                   "channel-tufted velvet armchairs", "sculptural brass floor lamp"),
+        "traditional": ("rolled-arm Chesterfield sofa in oxblood leather", "wingback armchairs in floral chintz",
+                        "Persian rug", "brass table lamps with pleated shades"),
+    }
+    for style, phrases in wanted.items():
+        for phrase in phrases:
+            assert phrase in presets[style]["prompt"], (style, phrase)
+        assert presets[style]["lora"] is None
+    # Farmhouse's iron floor lamp drew a twisted sculpture on the sheet: left out.
+    assert "floor lamp" not in presets["farmhouse"]["prompt"]
+    # The default furnish prompt carries the preset's words and no palette words.
+    opt = staging.plan(mode="furnish", style="traditional", room="living_room", seed=1)
+    assert opt.palette == "none"
+    assert presets["traditional"]["prompt"] in opt.prompt
+    for pal in config.IMAGE_STUDIO_STAGING_PALETTES.values():
+        if pal["prompt"]:
+            assert pal["prompt"] not in opt.prompt
+    assert ", ," not in opt.prompt
+
+
 def test_floor_and_reference_phrases_go_where_they_were_tested():
     # The round-16 prompt: the floor phrase right before "professionally staged".
     opt = staging.plan(mode="furnish", style="modern", room="dining_room", seed=1)
@@ -641,8 +696,16 @@ def test_floor_and_reference_phrases_go_where_they_were_tested():
     caption = ("in the style of the reference: art deco, a palette of pink, green, white "
                "and gold, velvet, marble, brass, walnut finishes, warm and inviting")
     neutral = config.IMAGE_STUDIO_STAGING_PALETTES["neutral"]["prompt"]
+    opt_neutral = staging.plan(mode="furnish", style="modern", room="dining_room",
+                               palette="neutral", seed=1)
+    with_ref = staging.with_descriptions(opt_neutral, reference=caption)
+    assert with_ref.prompt == opt_neutral.prompt.replace(neutral, caption)
+    # With the default palette ("No preference", empty) the reference takes the
+    # same slot: right after the style words, before "professionally staged".
+    assert opt.palette == "none" and neutral not in opt.prompt
     with_ref = staging.with_descriptions(opt, reference=caption)
-    assert with_ref.prompt == opt.prompt.replace(neutral, caption)
+    style_words = config.IMAGE_STUDIO_STAGING_STYLE_PRESETS["modern"]["prompt"]
+    assert f"{style_words}, {caption}, professionally staged" in with_ref.prompt
     # Restyle: the floor phrase sits before "professionally staged" too.
     restyle = staging.plan(mode="restyle", style="modern", room="living_room", seed=1)
     assert staging.with_descriptions(restyle, floor=phrase).prompt == restyle.prompt.replace(
@@ -935,7 +998,11 @@ def test_staging_presets_endpoint(staging_env):
     body = client.get("/api/image_studio/staging/presets").json()
     assert "modern" in body["styles"] and body["default_style"] == config.IMAGE_STUDIO_STAGING_DEFAULT_STYLE
     assert "living_room" in body["rooms"] and "neutral" in body["palettes"]
-    assert set(body["exterior_aspects"]) == {"lawn", "facade", "sky"}
+    # "No preference" is the default palette (DV-134, 2026-12-12).
+    assert body["default_palette"] == "none" and body["palettes"]["none"] == "No preference"
+    # Lawn and sky hidden (KI-109): the UI gets facade only, ticked by default.
+    assert body["exterior_aspects"] == {"facade": "Facade dressing"}
+    assert body["default_exterior_aspects"] == ["facade"]
     # The control-strength defaults are surfaced (biased toward fidelity).
     assert body["defaults"]["structure_fidelity"] >= 0.7
     assert "creativity" in body["defaults"]
@@ -1286,6 +1353,45 @@ def test_place_furniture_round_trips_paste_blend_and_composited(staging_env):
     assert "brown armchair standing on the floor against the wall" in meta["place"]["prompt"]
     assert 0 < meta["mask"]["coverage"] < 1
     assert meta["structure"]["line_preprocessor"] == "mlsd"
+
+
+def _mask_stats(coverage: float) -> place_furniture.MaskStats:
+    return place_furniture.MaskStats(width=1024, height=768, coverage=coverage,
+                                     bbox=(300, 400, 500, 700), aspect=0.67)
+
+
+def test_place_blend_denoise_drops_to_045_below_ten_percent_of_the_picture():
+    # KI-125, the owner's pick from the 2026-12-12 sheet: 0.65 broke a small piece
+    # (3.4 %), 0.45 kept it at 6.4 % and 9.2 % but blurred it at 12.8 %.
+    assert config.IMAGE_STUDIO_PLACE_SMALL_BOX_COVERAGE == 0.10
+    assert config.IMAGE_STUDIO_PLACE_SMALL_BOX_DENOISE == 0.45
+    assert config.IMAGE_STUDIO_PLACE_IDENTITY_DENOISE == 0.65
+    for coverage in (0.005, 0.034, 0.064, 0.092, 0.0999):
+        assert place_furniture.plan(object_label="armchair", mask_stats=_mask_stats(coverage),
+                                    seed=1).blend_denoise == 0.45, coverage
+    for coverage in (0.10, 0.128, 0.266, 0.9):
+        assert place_furniture.plan(object_label="armchair", mask_stats=_mask_stats(coverage),
+                                    seed=1).blend_denoise == 0.65, coverage
+    # Before the mask is aligned (the endpoint's first plan) it is the identity denoise.
+    assert place_furniture.plan(object_label="armchair", seed=1).blend_denoise == 0.65
+
+
+def test_place_blend_denoise_threshold_and_value_follow_config(monkeypatch):
+    monkeypatch.setattr(config, "IMAGE_STUDIO_PLACE_SMALL_BOX_COVERAGE", 0.05)
+    monkeypatch.setattr(config, "IMAGE_STUDIO_PLACE_SMALL_BOX_DENOISE", 0.3)
+    assert place_furniture.blend_denoise_for(_mask_stats(0.04)) == 0.3
+    assert place_furniture.blend_denoise_for(_mask_stats(0.06)) == 0.65
+
+
+def test_place_furniture_small_mask_blends_at_045_through_the_app(staging_env):
+    # A box of 15 % x 20 % of the room (3 % of the picture) -> the worker re-plans
+    # with the aligned mask's coverage and the blend runs at 0.45.
+    job = _place(mask=_mask_png(box_frac=(0.40, 0.60, 0.55, 0.80)), object="armchair")
+    assert job["status"] == "complete"
+    meta = job["meta"]
+    assert meta["mask"]["coverage"] < config.IMAGE_STUDIO_PLACE_SMALL_BOX_COVERAGE
+    assert meta["place"]["blend_denoise"] == 0.45
+    # The default mask (14 %) keeps 0.65 (test_place_furniture_round_trips_...).
 
 
 def test_place_furniture_leaves_the_room_untouched_outside_the_mask(staging_env):

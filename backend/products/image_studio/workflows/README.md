@@ -206,6 +206,7 @@ Injectable nodes:
 | `Sampler` | `KSampler` | `seed`, `steps`, `denoise` | inpaint, outpaint, replacebg |
 | `Resize Input` | `ImageScale` | `width`, `height` (working res) | inpaint, outpaint, replacebg |
 | `Resize Mask` | `ImageScale` | `width`, `height` | inpaint |
+| `Soften Background Mask` | `GrowMaskWithBlur` (KJNodes) | `expand`, `blur_radius` (working px) | replacebg |
 | `Pad For Outpaint` | `ImagePadForOutpaint` | `left`, `top`, `right`, `bottom`, `feathering` | outpaint |
 | `Resize Result` | `ImageScale` | `width`, `height` (padded canvas) | outpaint |
 | `Input Image` | `LoadImage` | `image` (uploaded) | all |
@@ -216,8 +217,10 @@ Injectable nodes:
 - **`removebg.json`** — `LoadRembgByBiRefNetModel` + `RembgByBiRefNet` → an
   RGBA (transparent-background) image. No Flux.
 - **`replacebg.json`** — the removal pass, then `InvertMask` (the background
-  region) → `InpaintModelConditioning` → FLUX.1-Fill regenerates ONLY the
-  background from the prompt, preserving the subject. Loads BiRefNet + Fill.
+  region) → `GrowMaskWithBlur` (`Soften Background Mask`: grown 32 px in towards
+  the subject and feathered 16, `IMAGE_STUDIO_EDIT_REPLACEBG_MASK_*`, KI-121) →
+  `InpaintModelConditioning` → FLUX.1-Fill regenerates ONLY the background from
+  the prompt, preserving the subject. Loads BiRefNet + Fill.
 - **`upscale.json`** — `UpscaleModelLoader` (`Load Upscaler`, `model_name`
   injected: `RealESRGAN_x2plus.pth` for 2×, `RealESRGAN_x4plus.pth` for 4×) →
   `ImageUpscaleWithModel` → `ImageScale` (`Resize To Target`, `width`/`height` =

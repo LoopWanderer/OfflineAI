@@ -2312,3 +2312,57 @@ seam (the depth map holds them). No roof is cut. The palette check ran four more
 peaks). The lawns stay brown, so the palette is not the cause: Fill follows the winter scene around the band, as
 in KI-121. No segmentation model was downloaded. An exact mask wouldn't change the lawn, which the band already
 covers whole.
+
+## 2026-12-12 — Machine 2: the owner's picks built (items 1, 4, 5 and 7) and item 3's second sheet
+
+The owner chose: "Go with your picks on all five; hide lawn and sky." Built with tests; each pick that changes a
+picture was confirmed through the app with the new defaults (no env override, no harness patch). The run used the
+same harness as the sheets: ComfyUI started offline, one GPU job at a time, the sampler every 2 s. Afterwards
+ComfyUI and the sampler were stopped, the card at 2 MiB.
+
+**Item 1, KI-125 (fixed).** `config.IMAGE_STUDIO_PLACE_SMALL_BOX_COVERAGE` (0.10) and
+`IMAGE_STUDIO_PLACE_SMALL_BOX_DENOISE` (0.45), both with env overrides, next to `IMAGE_STUDIO_PLACE_IDENTITY_DENOISE`
+(0.65). `place_furniture.blend_denoise_for` picks the denoise from the aligned mask's coverage when the worker
+re-plans. Tests: either side of 10 %, the config overrides, and a small mask through the app. Confirmed:
+`test_staging.py place` in the 3.4 % box (`--mask-box 0.40,0.68,0.54,0.92`, seed 20261210) recorded
+`blend_denoise` 0.45 and drew the whole armchair on its legs, the same picture as the 0.45 run of 2026-12-11
+(0.00/255). 329 s, peak 10.10 GB VRAM, 11.5 GB RAM.
+
+**Item 4, DV-134.** `IMAGE_STUDIO_STAGING_DEFAULT_PALETTE` is now `none` ("No preference"), and scandinavian,
+farmhouse, luxury and traditional carry the sheet's stronger words. Farmhouse leaves out "a black wrought-iron
+floor lamp", which drew a twisted sculpture. A style reference still lands where the palette words were (in the
+empty `{palette}` slot). Tests pin the words, the default palette, the prompt and the reference slot. Confirmed:
+a farmhouse furnish with the defaults (empty living room, seed 20261210) has no palette words in its prompt and
+draws the white slipcovered sofa, the reclaimed-wood table on an iron frame and the baskets, with no lamp
+sculpture. 235 s, peak 11.14 GB, 16.0 GB.
+
+**Item 5, KI-121 (fixed).** `replacebg.json` gains KJNodes' `GrowMaskWithBlur` ("Soften Background Mask") between
+"Background Region" and the Fill conditioning: 32 px of grow in towards the person and a feather of 16
+(`IMAGE_STUDIO_EDIT_REPLACEBG_MASK_GROW_PX` / `_FEATHER_PX`, injected by Edit and by Wedding's replace-background,
+which runs the same recipe). Tests: the recipe's wiring, the injection, the config override and Wedding's params.
+`check_workflows.py` passes 43/44 against the live ComfyUI (1,602 node types; only `tryon_mask.json`, KI-049).
+Confirmed: `test_edit.py replacebg` on `swap_target.png`, seed 20261210, with the short and the full prompt.
+ComfyUI's history shows the node at 32 / 16 feeding the Fill mask, and both results are the sheet's 32/16 cells
+exactly (0.00/255): a sunset sea, and a beach. 198 s and 192 s, peak 13.03 GB (single jobs, as before), 15.2 GB
+RAM.
+
+**Item 7, KI-109's exterior.** `exterior.json` is kept. `IMAGE_STUDIO_STAGING_HIDDEN_EXTERIOR_ASPECTS` (default
+"lawn sky"; "" offers them again) drops lawn and sky from the presets endpoint and from the default. The pane
+offers "Facade dressing" only, ticked. A request that names lawn or sky is still accepted (the smoke scripts,
+P3-07). Tests: the hidden list, the default, an explicit request, un-hiding, and the presets endpoint. Checked in
+headless Chrome on a mock-mode app (port 18000): the Exterior pane shows the one facade checkbox, and the palette
+reads "No preference". No segmentation model was downloaded.
+
+**Item 3, KI-129: a second sheet before building (`KI-129_photoreal_film2.png`).** The pick was the film LoRA,
+after one run without "natural-light" in the wording, which might have been what turned the story's night and
+sunrise into daylight. The same three pages with the suffix "a candid photograph, shot on a full-frame camera with
+a 50mm lens, ..." (788 s, peak 12.29 GB, 17.3 GB) come out nearly identical to the first wording. Page 2 is still
+dusk without the lantern, and page 3 daylight. Cinematic, the same LoRA, also drops the lantern. Not built: the
+trade-off goes back to the owner.
+
+On the way: the CDP helper in the session scratchpad stopped only Chrome's wrapper script, which left ten headless
+Chrome processes from today's UI checks running. They were all this session's (fresh temporary profiles, port 9333);
+all ten were stopped and their profiles removed, and the helper now stops Chrome's whole process group.
+
+**The full suite after these changes:** 1,865 passed, 0 failed in 7 min 37 s (run in place, nothing on the GPU;
+8 new tests: 3 for KI-125, 1 for DV-134, 1 for KI-109's hidden choices, 3 for KI-121).

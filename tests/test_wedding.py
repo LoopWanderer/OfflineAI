@@ -322,6 +322,19 @@ def test_replacebg_requires_a_prompt(wed_env):
     assert result.preset_id == "replacebg" and result.base_independent is False
 
 
+def test_wedding_replacebg_softens_the_mask_like_image_studio():
+    # KI-121: Wedding runs Image Studio's replacebg.json, so it passes the same
+    # grow + feather as Image Studio's replace-background.
+    from pathlib import Path
+
+    from backend.products.image_studio import service as image_studio_service
+
+    params = pt._replacebg_pass(Path("input.png"), "a sunlit garden", (800, 600)).params  # noqa: SLF001
+    assert params["title:Soften Background Mask"] == \
+        image_studio_service.replacebg_mask_params()["title:Soften Background Mask"] == \
+        {"expand": 32, "blur_radius": 16.0}
+
+
 # ===========================================================================
 # service.py -- the tabs end to end
 # ===========================================================================

@@ -17,7 +17,8 @@ calls `cutout_furniture`, then swaps to the Fill base.
 the mask (`paste_cutout`: scaled to fit the mask's box, aspect kept, centred,
 standing on the box's bottom edge), then ONE pass of FLUX.1 Fill + the IP-Adapter
 on the cutout (`place_furniture_ip.json`, base + IP-Adapter) re-draws the masked
-region at a partial denoise (0.65): the piece keeps its own shape and colours,
+region at a partial denoise (0.65; 0.45 for a mask under 10 % of the picture,
+`blend_denoise_for`, KI-125): the piece keeps its own shape and colours,
 its light and edges blend into the room. The old two passes (Fill + depth
 ControlNet from scratch, then Fill + IP-Adapter at 0.85) drew a generic dining
 chair whatever was uploaded: the first pass decided the object and the second
@@ -499,6 +500,17 @@ class PlaceOptions:
         }
 
 
+def blend_denoise_for(mask_stats: Optional[MaskStats]) -> float:
+    """The blend pass's denoise for this mask (KI-125): the small-box denoise when
+    the mask covers less than `IMAGE_STUDIO_PLACE_SMALL_BOX_COVERAGE` of the
+    picture (a high denoise loses a small piece), else the identity denoise. With
+    no mask stats yet (the endpoint plans before the mask is aligned), the
+    identity denoise; the worker re-plans with the stats."""
+    if mask_stats is not None and mask_stats.coverage < config.IMAGE_STUDIO_PLACE_SMALL_BOX_COVERAGE:
+        return config.IMAGE_STUDIO_PLACE_SMALL_BOX_DENOISE
+    return config.IMAGE_STUDIO_PLACE_IDENTITY_DENOISE
+
+
 def plan(
     *,
     object_label: Optional[str] = None,
@@ -509,7 +521,8 @@ def plan(
     """Validate + normalise a Place-My-Furniture request into `PlaceOptions`.
 
     `mask_stats` (from `prepare_mask`) supplies the size-cue shape: a strongly
-    portrait/landscape mask folds a "tall"/"wide" hint into the prompt. Raises
+    portrait/landscape mask folds a "tall"/"wide" hint into the prompt, and its
+    coverage picks the blend denoise (`blend_denoise_for`, KI-125). Raises
     `PlaceFurnitureError` on a bad placement/object."""
     placement_key = resolve_placement(placement)
     object_norm = resolve_object(object_label)
@@ -520,7 +533,7 @@ def plan(
         prompt=build_prompt(object_norm, placement_key, orientation_hint=orientation),
         negative_prompt=config.IMAGE_STUDIO_PLACE_NEGATIVE_PROMPT,
         orientation_hint=orientation,
-        blend_denoise=round(config.IMAGE_STUDIO_PLACE_IDENTITY_DENOISE, 4),
+        blend_denoise=round(blend_denoise_for(mask_stats), 4),
         ip_weight=round(config.IMAGE_STUDIO_PLACE_IP_WEIGHT, 4),
         ip_adapter=config.IMAGE_STUDIO_PLACE_IP_ADAPTER,
         seed=int(seed) if seed is not None else random.randint(0, 2**32 - 1),

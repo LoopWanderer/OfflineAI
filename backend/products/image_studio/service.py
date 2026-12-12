@@ -800,12 +800,26 @@ def _build_removebg_plan(input_path: Path) -> _EditPlan:
     )
 
 
+def replacebg_mask_params() -> Dict[str, dict]:
+    """The replace-background mask softening (KI-121): `replacebg.json`'s "Soften
+    Background Mask" grows the background mask in towards the subject by
+    `IMAGE_STUDIO_EDIT_REPLACEBG_MASK_GROW_PX` and feathers it by
+    `IMAGE_STUDIO_EDIT_REPLACEBG_MASK_FEATHER_PX` (working-size pixels). Shared by
+    Wedding's replace-background, which runs the same recipe."""
+    return {"title:Soften Background Mask": {
+        "expand": int(config.IMAGE_STUDIO_EDIT_REPLACEBG_MASK_GROW_PX),
+        "blur_radius": float(config.IMAGE_STUDIO_EDIT_REPLACEBG_MASK_FEATHER_PX),
+    }}
+
+
 def _build_replacebg_plan(input_path: Path, prompt: str, size: Tuple[int, int]) -> _EditPlan:
     """Background REPLACEMENT: chain BiRefNet removal -> FLUX.1-Fill re-composition
-    from `prompt`. The subject mask is inverted and Fill regenerates only the
+    from `prompt`. The subject mask is inverted, grown in towards the subject and
+    feathered (`replacebg_mask_params`, KI-121), and Fill regenerates only the
     background region, so the subject is preserved. Loads BiRefNet + Fill."""
     width, height = _edit_working_size(size)
     params = {
+        **replacebg_mask_params(),
         "title:Positive Prompt": {"text": prompt},
         "title:Flux Guidance": {"guidance": config.IMAGE_STUDIO_EDIT_INPAINT_GUIDANCE},
         "title:Sampler": {

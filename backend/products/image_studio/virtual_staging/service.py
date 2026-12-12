@@ -623,7 +623,7 @@ def staging_presets() -> Dict[str, Any]:
         "palettes": staging.palettes(),
         "default_palette": config.IMAGE_STUDIO_STAGING_DEFAULT_PALETTE,
         "exterior_aspects": staging.exterior_aspects(),
-        "default_exterior_aspects": list(config.IMAGE_STUDIO_STAGING_DEFAULT_EXTERIOR_ASPECTS),
+        "default_exterior_aspects": staging.default_exterior_aspects(),
         # Place My Furniture (Task 3.3): the placement pickers + defaults.
         "placements": place_furniture.placements(),
         "default_placement": config.IMAGE_STUDIO_PLACE_DEFAULT_PLACEMENT,

@@ -55,7 +55,8 @@ Options:
                        room photo (default 0.30,0.55,0.62,0.95)
     --object TEXT / --placement KEY            place: the piece's name and where it sits
     --angles N         multiview: how many extra angles (default config, 3)
-    --aspects A [A ...]  exterior: the aspects to dress (lawn facade sky; default all)
+    --aspects A [A ...]  exterior: the aspects to dress (lawn facade sky; default: facade,
+                       the one the UI offers since lawn and sky were hidden, KI-109)
     --refine N         re-submit the same photo N more times in the same session
                        ("refine again", DV-138: the structure-map cache and the
                        resident base); --refine-styles S [S ...] cycles the style,
@@ -361,7 +362,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--room", default=None)
     parser.add_argument("--palette", default=None)
     parser.add_argument("--aspects", nargs="+", default=None, metavar="ASPECT",
-                        help="exterior: the aspects to dress (lawn facade sky; default all)")
+                        help="exterior: the aspects to dress (lawn facade sky; default: facade, "
+                             "the one the UI offers since lawn and sky were hidden, KI-109)")
     parser.add_argument("--lora", default=None, help="a style LoRA file in the app's LoRA store")
     parser.add_argument("--angles", type=int, default=None, help="multiview: extra angles")
     parser.add_argument("--seed", type=int, default=None, help="sampler seed (default: random)")

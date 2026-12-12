@@ -110,7 +110,18 @@ def palettes() -> Dict[str, str]:
 
 
 def exterior_aspects() -> Dict[str, str]:
-    return {k: v.get("label", k) for k, v in config.IMAGE_STUDIO_STAGING_EXTERIOR_ASPECTS.items()}
+    """The exterior dressing toggles the UI offers: every aspect except the
+    hidden ones (`IMAGE_STUDIO_STAGING_HIDDEN_EXTERIOR_ASPECTS`, KI-109)."""
+    hidden = set(config.IMAGE_STUDIO_STAGING_HIDDEN_EXTERIOR_ASPECTS)
+    return {k: v.get("label", k) for k, v in config.IMAGE_STUDIO_STAGING_EXTERIOR_ASPECTS.items()
+            if k not in hidden}
+
+
+def default_exterior_aspects() -> List[str]:
+    """The aspects an exterior dresses when the request names none: the
+    configured defaults minus the hidden ones."""
+    hidden = set(config.IMAGE_STUDIO_STAGING_HIDDEN_EXTERIOR_ASPECTS)
+    return [a for a in config.IMAGE_STUDIO_STAGING_DEFAULT_EXTERIOR_ASPECTS if a not in hidden]
 
 
 def resolve_mode(mode: Optional[str]) -> str:
@@ -152,9 +163,11 @@ def resolve_palette(name: Optional[str]) -> str:
 
 def resolve_exterior_aspects(names: Optional[Sequence[str]]) -> List[str]:
     """Validate + de-duplicate the exterior dressing toggles (lawn/facade/sky),
-    preserving the canonical config order. `None` -> the configured defaults."""
+    preserving the canonical config order. `None` -> the defaults the UI offers
+    (`default_exterior_aspects`). A hidden aspect named explicitly is still
+    accepted (the smoke scripts and comparison sheets use them)."""
     if names is None:
-        names = config.IMAGE_STUDIO_STAGING_DEFAULT_EXTERIOR_ASPECTS
+        names = default_exterior_aspects()
     requested = {str(n).strip().lower() for n in names if str(n).strip()}
     unknown = requested - set(config.IMAGE_STUDIO_STAGING_EXTERIOR_ASPECTS)
     if unknown:

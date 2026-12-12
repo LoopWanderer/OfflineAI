@@ -1759,6 +1759,19 @@ IMAGE_STUDIO_EDIT_INPAINT_GUIDANCE: float = float(
 IMAGE_STUDIO_EDIT_INPAINT_DENOISE: float = float(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_EDIT_INPAINT_DENOISE", 1.0)
 )
+# Replace-background (KI-121, the owner's pick from the 2026-12-12 sheet): the
+# background mask (BiRefNet's subject mask, inverted) is grown in towards the
+# person by this many pixels at the working size and feathered by this radius
+# (KJNodes GrowMaskWithBlur, "Soften Background Mask" in replacebg.json), so less
+# of the old room stays around them. Unsoftened (0, 0), a short prompt like "a
+# sunlit beach at golden hour" drew another cafe; at 32 / 16 the full prompt gave
+# a beach on both seeds. Wedding's replace-background uses the same recipe.
+IMAGE_STUDIO_EDIT_REPLACEBG_MASK_GROW_PX: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_EDIT_REPLACEBG_MASK_GROW_PX", 32)
+)
+IMAGE_STUDIO_EDIT_REPLACEBG_MASK_FEATHER_PX: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_EDIT_REPLACEBG_MASK_FEATHER_PX", 16.0)
+)
 
 # Working resolution for the Fill-based sub-modes (inpaint/outpaint/replace): the
 # input image (and, for inpaint, its painted mask) is resized to fit this max
@@ -2702,22 +2715,32 @@ IMAGE_STUDIO_STAGING_STYLE_PRESETS: dict[str, dict] = {
                   "uncluttered, sleek furniture, matte finishes",
         "lora": None, "lora_strength": 0.8,
     },
+    # DV-134 (the owner's pick, 2026-12-12): scandinavian, farmhouse, luxury and
+    # traditional name their signature furniture, rugs and lamps (what Fill draws
+    # in the floor band); the shorter words came out as the modern room.
     "scandinavian": {
         "label": "Scandinavian",
-        "prompt": "Scandinavian interior design, light natural wood, white walls, "
-                  "cozy minimal hygge styling, functional furniture",
+        "prompt": "Scandinavian interior design, a light grey wool sofa on slim pale oak "
+                  "legs, a round white-oak coffee table, a cream wool rug, a sheepskin "
+                  "throw, a spindle-back birch lounge chair, white and pale grey textiles "
+                  "with a few black accents, sparse airy hygge styling",
         "lora": None, "lora_strength": 0.8,
     },
     "farmhouse": {
         "label": "Farmhouse",
-        "prompt": "modern farmhouse interior design, rustic reclaimed wood, "
-                  "shiplap accents, warm cozy country styling, wrought-iron details",
+        "prompt": "rustic farmhouse interior design, a white slipcovered linen sofa, a "
+                  "chunky reclaimed-wood coffee table with black iron hardware, a vintage "
+                  "wooden bench, woven seagrass baskets, a buffalo-check plaid throw, "
+                  "distressed painted wood side tables, country cottage styling",
         "lora": None, "lora_strength": 0.8,
     },
     "luxury": {
         "label": "Luxury",
-        "prompt": "luxury high-end interior design, elegant refined furnishings, "
-                  "marble and brass accents, plush textures, statement lighting",
+        "prompt": "luxury high-end interior design, a deep emerald velvet sofa, a white "
+                  "Calacatta marble coffee table on polished brass legs, a pair of "
+                  "channel-tufted velvet armchairs, a silk rug, gold and brass accents, "
+                  "glossy lacquered side tables, a sculptural brass floor lamp, glamorous "
+                  "five-star hotel suite",
         "lora": None, "lora_strength": 0.8,
     },
     "minimalist": {
@@ -2752,8 +2775,11 @@ IMAGE_STUDIO_STAGING_STYLE_PRESETS: dict[str, dict] = {
     },
     "traditional": {
         "label": "Traditional",
-        "prompt": "traditional interior design, classic tailored furniture, warm "
-                  "wood tones, symmetrical arrangement, tasteful timeless decor",
+        "prompt": "traditional English interior design, a rolled-arm Chesterfield sofa "
+                  "in oxblood leather, a pair of wingback armchairs in floral chintz, a dark "
+                  "mahogany coffee table with turned legs, a red and navy Persian rug, brass "
+                  "table lamps with pleated shades on mahogany side tables, symmetrical "
+                  "classic arrangement",
         "lora": None, "lora_strength": 0.8,
     },
 }
@@ -2830,8 +2856,10 @@ if _staging_palettes_override:
     import json as _json
 
     IMAGE_STUDIO_STAGING_PALETTES.update(_json.loads(_staging_palettes_override))
+# "none" (No preference) since 2026-12-12 (DV-134, the owner's pick): the warm
+# neutral palette in every prompt pulled the presets to the same beige room.
 IMAGE_STUDIO_STAGING_DEFAULT_PALETTE: str = os.environ.get(
-    "OFFLINE_AI_IMAGE_STUDIO_STAGING_DEFAULT_PALETTE", "neutral"
+    "OFFLINE_AI_IMAGE_STUDIO_STAGING_DEFAULT_PALETTE", "none"
 )
 
 # --- Exterior aspects (the exterior dressing toggles: lawn / facade / sky) ---
@@ -2850,6 +2878,16 @@ IMAGE_STUDIO_STAGING_EXTERIOR_ASPECTS: dict[str, dict] = {
 IMAGE_STUDIO_STAGING_DEFAULT_EXTERIOR_ASPECTS: tuple[str, ...] = tuple(
     os.environ.get(
         "OFFLINE_AI_IMAGE_STUDIO_STAGING_DEFAULT_EXTERIOR_ASPECTS", "lawn facade sky"
+    ).split()
+)
+# Hidden from the UI and left out of the default (KI-109, the owner's call on
+# 2026-12-12): the lawn and sky choices only add prompt words, which barely move
+# the picture (DV-140: the lawn stays brown, the sky grey), and the Fill-band
+# sheet didn't green the lawn or brighten the sky either. The API still accepts
+# them when a request names them. Set to "" to offer them again.
+IMAGE_STUDIO_STAGING_HIDDEN_EXTERIOR_ASPECTS: tuple[str, ...] = tuple(
+    os.environ.get(
+        "OFFLINE_AI_IMAGE_STUDIO_STAGING_HIDDEN_EXTERIOR_ASPECTS", "lawn sky"
     ).split()
 )
 
@@ -3039,6 +3077,18 @@ IMAGE_STUDIO_PLACE_GUIDANCE: float = float(
 # rounder back).
 IMAGE_STUDIO_PLACE_IDENTITY_DENOISE: float = float(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_IDENTITY_DENOISE", 0.65)
+)
+# KI-125: a small mask gets a lower blend denoise. Below
+# IMAGE_STUDIO_PLACE_SMALL_BOX_COVERAGE (the mask's share of the picture) the
+# blend runs at IMAGE_STUDIO_PLACE_SMALL_BOX_DENOISE. The owner's pick from the
+# 2026-12-12 sheet (armchair, empty living room): at 0.65 the chair broke into a
+# legless shell between 3.4 % and 6.4 %; 0.45 kept the upload's shape at 6.4 %
+# and 9.2 % but left it soft at 12.8 %, where 0.65 is sharp.
+IMAGE_STUDIO_PLACE_SMALL_BOX_COVERAGE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_SMALL_BOX_COVERAGE", 0.10)
+)
+IMAGE_STUDIO_PLACE_SMALL_BOX_DENOISE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PLACE_SMALL_BOX_DENOISE", 0.45)
 )
 # IP-Adapter weight for the blend pass (v2 at 1.0 in the KI-113 runs).
 IMAGE_STUDIO_PLACE_IP_WEIGHT: float = float(
@@ -5691,7 +5741,8 @@ def _print_summary() -> None:
           f"(FLUX.1-Fill-dev GGUF Q5_K_S, Q4_K_M fallback); cutout via "
           f"'{IMAGE_STUDIO_PLACE_REMOVEBG_KEY}' (BiRefNet), pasted then blended by ONE "
           f"Fill + IP-Adapter pass ({IMAGE_STUDIO_PLACE_IP_ADAPTER} at "
-          f"{IMAGE_STUDIO_PLACE_IP_WEIGHT}, denoise {IMAGE_STUDIO_PLACE_IDENTITY_DENOISE}); est peak ~"
+          f"{IMAGE_STUDIO_PLACE_IP_WEIGHT}, denoise {IMAGE_STUDIO_PLACE_IDENTITY_DENOISE}, "
+          f"{IMAGE_STUDIO_PLACE_SMALL_BOX_DENOISE} below {IMAGE_STUDIO_PLACE_SMALL_BOX_COVERAGE:.0%} of the picture); est peak ~"
           f"{IMAGE_STUDIO_PLACE_Q5KS_BASE_VRAM_GB + IMAGE_STUDIO_CN_IPADAPTER_VRAM_GB:.1f}GB "
           f"(< {IMAGE_STUDIO_CN_VRAM_LIMIT_GB:.0f}GB)")
     print(f"[backend.config] Multi-view angles  = '{IMAGE_STUDIO_MULTIVIEW_KEY}' "

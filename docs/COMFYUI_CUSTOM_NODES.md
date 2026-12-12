@@ -28,7 +28,7 @@ PyPI at install time, so a later install may get a newer torch than the one test
 |---|---|---|---|
 | `ComfyUI-GGUF` | city96/ComfyUI-GGUF | `6ea2651` | `UnetLoaderGGUF`, `CLIPLoaderGGUF` |
 | `ComfyUI-MultiGPU` | pollockjj/ComfyUI-MultiGPU | `37a73fe` | `DualCLIPLoaderGGUFMultiGPU` (T5 on `cpu` = system RAM) |
-| `ComfyUI-KJNodes` | kijai/ComfyUI-KJNodes | `a0fc6e4` | `ImageConcanate` (**not in the original list**) |
+| `ComfyUI-KJNodes` | kijai/ComfyUI-KJNodes | `a0fc6e4` | `ImageConcanate` (**not in the original list**); `GrowMaskWithBlur` in `replacebg.json` since 2026-12-12 (KI-121) |
 | `comfyui_controlnet_aux` | Fannovel16/comfyui_controlnet_aux | `c2655d2` | `AIO_Preprocessor` |
 | `ComfyUI_BiRefNet_ll` | lldacing/ComfyUI_BiRefNet_ll | `5443a2a` | `LoadRembgByBiRefNetModel`, `RembgByBiRefNet` |
 | `ComfyUI-VideoHelperSuite` | Kosinkadink/ComfyUI-VideoHelperSuite | `775ae69` | `VHS_LoadVideo`, `VHS_VideoCombine` (**not in the original list**) |

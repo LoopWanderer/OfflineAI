@@ -237,6 +237,12 @@ def _replacebg_pass(input_path: Path, prompt: str, size: Tuple[int, int]) -> _Pa
         name="replacebg",
         workflow=_IMAGE_STUDIO_WORKFLOWS / "replacebg.json",
         params={
+            # The same mask softening as Image Studio's replace-background
+            # (`image_studio.service.replacebg_mask_params`, KI-121).
+            "title:Soften Background Mask": {
+                "expand": int(config.IMAGE_STUDIO_EDIT_REPLACEBG_MASK_GROW_PX),
+                "blur_radius": float(config.IMAGE_STUDIO_EDIT_REPLACEBG_MASK_FEATHER_PX),
+            },
             "title:Positive Prompt": {"text": prompt},
             "title:Flux Guidance": {"guidance": config.IMAGE_STUDIO_EDIT_INPAINT_GUIDANCE},
             "title:Sampler": {

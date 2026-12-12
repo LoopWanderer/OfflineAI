@@ -655,6 +655,40 @@ def test_every_edit_recipe_parses_validates_and_is_injectable():
         cd.validate_workflow(injected, strict_models=True)
 
 
+def test_replacebg_grows_and_feathers_the_background_mask():
+    # KI-121, the owner's pick from the 2026-12-12 sheet: KJNodes' GrowMaskWithBlur
+    # between the inverted BiRefNet mask and the Fill conditioning, grown 32 px in
+    # towards the person and feathered 16 (working-size pixels).
+    from pathlib import Path
+
+    from backend import comfy_driver as cd
+
+    assert config.IMAGE_STUDIO_EDIT_REPLACEBG_MASK_GROW_PX == 32
+    assert config.IMAGE_STUDIO_EDIT_REPLACEBG_MASK_FEATHER_PX == 16.0
+    workflow = cd.load_workflow(service.WORKFLOWS_DIR / "replacebg.json")
+    soften = cd.resolve_node(workflow, "title:Soften Background Mask")
+    region = cd.resolve_node(workflow, "title:Background Region")
+    fill = cd.resolve_node(workflow, "title:Fill Inpaint Conditioning")
+    assert workflow[soften]["class_type"] == "GrowMaskWithBlur"
+    assert workflow[region]["class_type"] == "InvertMask"
+    assert workflow[soften]["inputs"]["mask"] == [region, 0]
+    assert workflow[fill]["inputs"]["mask"] == [soften, 0]
+    assert (workflow[soften]["inputs"]["expand"], workflow[soften]["inputs"]["blur_radius"]) == (32, 16.0)
+    # The plan injects the config values, so the env overrides reach the recipe.
+    plan = service._build_replacebg_plan(Path("input.png"), "a beach", (800, 600))
+    injected = cd.inject_params(workflow, plan.params)
+    assert (injected[soften]["inputs"]["expand"], injected[soften]["inputs"]["blur_radius"]) == (32, 16.0)
+
+
+def test_replacebg_mask_softening_follows_config(monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setattr(config, "IMAGE_STUDIO_EDIT_REPLACEBG_MASK_GROW_PX", 0)
+    monkeypatch.setattr(config, "IMAGE_STUDIO_EDIT_REPLACEBG_MASK_FEATHER_PX", 0.0)
+    plan = service._build_replacebg_plan(Path("input.png"), "a beach", (800, 600))
+    assert plan.params["title:Soften Background Mask"] == {"expand": 0, "blur_radius": 0.0}
+
+
 def test_base_independent_edit_recipes_load_no_flux_checkpoint():
     # The design's hard rule (§4.2b): BiRefNet / Real-ESRGAN / GFPGAN are
     # base-independent -- their recipes must NOT reference any Flux base file.

@@ -154,9 +154,10 @@ activating Image Studio → `loaded_models: []`, `estimated_vram_gb: 0`).
   **style-reference image**: the VLM's description of it replaces the palette in
   the prompt (`meta.staging.reference`), still one pass, and the reference's
   colours and materials show in the furniture. **DV-134/DV-136.**
-- [ ] **Exterior** — lawn/facade/sky dressing keeps the house structure (Flux
-  GGUF Q5_K_S control base, `image_control`, MistoLine + Union depth). Known
-  open: the lawn and sky barely change (KI-109). **DV-140.**
+- [ ] **Exterior** — facade dressing keeps the house structure (Flux
+  GGUF Q5_K_S control base, `image_control`, MistoLine + Union depth). The lawn
+  and sky choices are hidden in the pane since 2026-12-12 (KI-109: they barely
+  change the picture); P3-07 still names all three through the API. **DV-140.**
 - [ ] **Force a Q5_K_S→Q4_K_M OOM fallback** (push the resolution / VRAM
   headroom until the pass OOMs): the log shows `Q5_K_S OOM … retrying on
   Q4_K_M`, the render completes on Q4_K_M (`meta.base == "Q4_K_M"`,

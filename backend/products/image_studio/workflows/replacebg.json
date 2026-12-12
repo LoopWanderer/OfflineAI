@@ -53,6 +53,21 @@
     "inputs": { "mask": ["41", 1] },
     "_meta": { "title": "Background Region" }
   },
+  "50": {
+    "class_type": "GrowMaskWithBlur",
+    "inputs": {
+      "mask": ["42", 0],
+      "expand": 32,
+      "incremental_expandrate": 0.0,
+      "tapered_corners": true,
+      "flip_input": false,
+      "blur_radius": 16.0,
+      "lerp_alpha": 1.0,
+      "decay_factor": 1.0,
+      "fill_holes": false
+    },
+    "_meta": { "title": "Soften Background Mask" }
+  },
   "6": {
     "class_type": "CLIPTextEncode",
     "inputs": { "text": "a photograph", "clip": ["11", 0] },
@@ -75,7 +90,7 @@
       "negative": ["33", 0],
       "vae": ["12", 0],
       "pixels": ["16", 0],
-      "mask": ["42", 0],
+      "mask": ["50", 0],
       "noise_mask": true
     },
     "_meta": { "title": "Fill Inpaint Conditioning" }
