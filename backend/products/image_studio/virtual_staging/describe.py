@@ -134,9 +134,14 @@ def _cache_put(key: str, value) -> None:
             _cache.popitem(last=False)
 
 
-def clear_cache() -> None:
+def clear_cache() -> int:
+    """Drop every cached description; returns how many there were. Called by
+    Image Studio's session-wipe hook (KI-137): they are text about the
+    user's photos."""
     with _cache_lock:
+        dropped = len(_cache)
         _cache.clear()
+    return dropped
 
 
 def _floor_key(image: bytes) -> str:

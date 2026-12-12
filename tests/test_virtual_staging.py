@@ -897,6 +897,24 @@ def test_furnish_round_trips_on_the_fill_base_with_the_floor_phrase(staging_env,
     assert meta["structure"]["line_preprocessor"] == "mlsd"
 
 
+def test_the_session_wipe_drops_the_cached_descriptions(staging_env):
+    # KI-137: the VLM's floor phrase for the user's photo was kept in RAM
+    # until the server stopped. It now goes with the Image Studio session.
+    job = _stage("furnish", image=_room_png(), style="modern")
+    assert job["status"] == "complete" and job["meta"]["describe"]["floor"]
+    assert len(describe._cache) == 1  # noqa: SLF001 -- the floor phrase, cached
+
+    client.post("/api/session/wipe", json={"product_id": "text_hub"})
+    assert len(describe._cache) == 1  # noqa: SLF001 -- another product's wipe keeps it
+
+    client.post("/api/session/wipe", json={"product_id": "image_studio"})
+    assert len(describe._cache) == 0  # noqa: SLF001 -- gone with the session
+
+    _stage("furnish", image=_room_png(), style="modern")
+    client.post("/api/session/wipe")  # no product id: every session
+    assert len(describe._cache) == 0  # noqa: SLF001
+
+
 def test_furnish_reuses_structure_cache_and_refine_keeps_base_resident(staging_env, monkeypatch):
     image = _room_png()
     first = _stage("furnish", image=image, style="modern")

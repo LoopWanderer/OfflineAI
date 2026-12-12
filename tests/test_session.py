@@ -236,6 +236,27 @@ def test_wipe_all_removes_every_session_and_the_root(store):
     assert not store.tmp_root.exists()  # nothing session-related left on disk
 
 
+def test_wipe_hooks_run_with_the_product_id_and_with_none_for_wipe_all(store):
+    # KI-137: per-product state kept outside the store goes with the wipe.
+    calls = []
+    session.add_wipe_hook("test.recorder", calls.append)
+
+    def broken(_product_id):
+        raise RuntimeError("hook failed")
+
+    session.add_wipe_hook("test.broken", broken)
+    try:
+        store.add_turn("image_studio", "user", "hi")
+        store.wipe("image_studio")          # a failing hook doesn't stop the wipe
+        assert not store.has_session("image_studio")
+        store.wipe("never_opened")          # hooks run even with nothing in the store
+        store.wipe_all()
+    finally:
+        session.remove_wipe_hook("test.recorder")
+        session.remove_wipe_hook("test.broken")
+    assert calls == ["image_studio", "never_opened", None]
+
+
 # ---------------------------------------------------------------------------
 # Rolling summary -- trigger + application (VLM mocked)
 # ---------------------------------------------------------------------------

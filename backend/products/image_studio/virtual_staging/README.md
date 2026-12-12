@@ -72,7 +72,8 @@ floor"), so a concrete floor is not turned into wood. With a **style reference**
 the VLM also describes the reference's style, colours and materials, and that
 description replaces the palette in the prompt (there is no IP-Adapter pass: on
 the card it never carried the reference's look — KI-111). The descriptions are
-cached by image, so **refine again** does not reload the VLM.
+cached by image, so **refine again** does not reload the VLM. The cache goes with
+the Image Studio session: leaving Image Studio drops it (KI-137).
 
 A **style preset** (modern / scandinavian / farmhouse / luxury / minimalist / …)
 adds a prompt fragment + an **optional interior style LoRA** from the shared

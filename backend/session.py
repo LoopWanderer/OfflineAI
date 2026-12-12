@@ -30,7 +30,10 @@ Four pieces:
    testable; only summary *quality* is deferred to Phase 8.
 
 4. **Wipe** -- `wipe(product_id)` drops the in-memory session and securely
-   deletes its temp folder. `POST /api/session/wipe` (backend/main.py)
+   deletes its temp folder, then runs the wipe hooks: product modules that
+   keep session-derived state of their own (Virtual Staging's cache of VLM
+   descriptions, KI-137) register one with `add_wipe_hook()`.
+   `POST /api/session/wipe` (backend/main.py)
    calls this and then the idle policy's `product_left()`, which unloads
    service-style models immediately (Task 0.5). The browser triggers the
    wipe on page-leave via `navigator.sendBeacon` (frontend/js/session_wipe.js).
@@ -57,7 +60,7 @@ import re
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from backend import config, vlm
 
@@ -79,6 +82,44 @@ def _safe_upload_name(filename: str) -> str:
     name = Path(filename or "").name  # drops POSIX directory parts
     name = _SAFE_FILE_RE.sub("_", name).lstrip(".")
     return name or "upload"
+
+
+# -----------------------------------------------------------------------------
+# Wipe hooks: per-product state kept outside the store (KI-137)
+# -----------------------------------------------------------------------------
+# Some product modules keep session-derived state of their own (Virtual
+# Staging's cache of VLM descriptions of the user's photos). They register a
+# hook here; `SessionStore.wipe(product_id)` calls every hook with that id
+# after the store's own wipe, and `wipe_all()` calls them with None ("every
+# product"). A hook decides for itself whether the id concerns it. A failing
+# hook is logged and never stops the wipe or the other hooks.
+
+WipeHook = Callable[[Optional[str]], None]
+_wipe_hooks: Dict[str, WipeHook] = {}
+_wipe_hooks_lock = threading.Lock()
+
+
+def add_wipe_hook(name: str, hook: WipeHook) -> None:
+    """Register `hook` under `name` (re-registering a name replaces it, so a
+    module reloaded in dev mode doesn't add a second copy)."""
+    with _wipe_hooks_lock:
+        _wipe_hooks[name] = hook
+
+
+def remove_wipe_hook(name: str) -> None:
+    with _wipe_hooks_lock:
+        _wipe_hooks.pop(name, None)
+
+
+def run_wipe_hooks(product_id: Optional[str]) -> None:
+    """Call every registered hook with `product_id` (None = every product)."""
+    with _wipe_hooks_lock:
+        hooks = list(_wipe_hooks.items())
+    for name, hook in hooks:
+        try:
+            hook(product_id)
+        except Exception:  # noqa: BLE001 -- one hook must not stop the wipe
+            log.exception("session wipe hook '%s' failed (product %r)", name, product_id)
 
 
 class SessionError(RuntimeError):
@@ -499,6 +540,7 @@ class SessionStore:
         # products' session access.
         if temp_dir is not None:
             secure_delete_tree(temp_dir)
+        run_wipe_hooks(product_id)
         log.info(
             "session '%s': WIPED (dropped %d turn(s), %d result(s); temp "
             "folder %s)", product_id, stats["turns"], stats["results"],
@@ -518,6 +560,7 @@ class SessionStore:
         # Remove the root too, so after a full wipe NOTHING session-related
         # remains on disk (the "temp folder empty after wipe" guarantee).
         secure_delete_tree(self.tmp_root)
+        run_wipe_hooks(None)
         if product_ids:
             log.info("session: wiped ALL %d session(s)", len(product_ids))
         return len(product_ids)

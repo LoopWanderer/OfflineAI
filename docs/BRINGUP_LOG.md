@@ -2535,4 +2535,8 @@ The small issues the doc audit found, fixed in code with a regression test each.
   card: DV-290 (new).
 - **KI-135** (Wedding Music beside the VLM): the music job now unloads any other resident Wedding engine before
   ACE-Step loads, as the planner, invitation and photo tools already do for theirs. On the card: DV-291 (new).
+- **KI-137** (the description cache survived the wipe): `session.py` gains wipe hooks (`add_wipe_hook`), called
+  after each per-product wipe with its id and after `wipe_all()` with None; a failing hook is logged and the wipe
+  goes on. Virtual Staging registers one that clears its cache of VLM descriptions on an Image Studio or full
+  wipe.
 

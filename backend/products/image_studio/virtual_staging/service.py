@@ -357,6 +357,19 @@ def structure_map(upload_key: str, which: str) -> FileResponse:
 STAGING_GEN_FEATURE = "staging_generate"
 
 
+def _on_session_wipe(product_id: Optional[str]) -> None:
+    """KI-137: the VLM's descriptions of the user's photos (`describe.py`'s
+    per-process cache) go with the Image Studio session, like everything else
+    the session held. None = a wipe of every product."""
+    if product_id is None or product_id == PRODUCT_ID:
+        dropped = describe.clear_cache()
+        if dropped:
+            log.info("staging describe: %d cached description(s) dropped with the session", dropped)
+
+
+session.add_wipe_hook("image_studio.staging_describe", _on_session_wipe)
+
+
 def _touch_staging_gen_idle() -> None:
     """Re-touch the staging-generation idle window so a slow render (or the
     Q4_K_M fallback) can't have the ~5-min window expire mid-job."""
