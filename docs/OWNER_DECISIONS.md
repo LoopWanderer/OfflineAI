@@ -43,7 +43,7 @@ time (1, 4, 3, 5, 7), showing each sheet to the owner as it is ready.
 - Pictures of people: synthetic only, made with the app's FLUX Generate, kept in `~/bringup_inputs`, never
   in the repo. Sheets go in `~/bringup_inputs/stage2/sheets/`.
 - A default, recipe or strength changes only after the owner has seen the sheet and chosen. Pure bug fixes
-  (crashes, wrong wiring): fix them, add a regression test, record a KI row (the next free ID is KI-132).
+  (crashes, wrong wiring): fix them, add a regression test, record a KI row (the next free ID is KI-133).
 - Ask the owner before installing system or Python packages, before deleting model files other than those
   in item 9, and before a step that would take more than about 40 GB of disk.
 - Record: flip ledger rows in `DEFERRED_VERIFICATION.md` naming the machine, update the KI rows, add a dated

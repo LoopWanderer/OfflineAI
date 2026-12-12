@@ -477,6 +477,22 @@ def test_atelier_page_has_language_teacher_ui_and_honest_note():
     assert "word-level, not phoneme-level" in page  # the honest note, statically visible
 
 
+def test_open_course_export_button_is_wired_to_the_export_endpoint():
+    """KI-132: "Export this course" (#lt-course-export) in the open course had no
+    handler. init() now wires it to exportCourse(openCourse.id), the same
+    GET /course/{id}/export download the course list's Export uses."""
+    page = client.get("/pages/atelier.html").text
+    js = client.get("/js/atelier_language_teacher.js").text
+    assert 'id="lt-course-export"' in page
+    wired = js.index('$("lt-course-export")')
+    handler = js[wired:wired + 400]
+    assert "addEventListener(\"click\"" in handler
+    assert "exportCourse(openCourse.id" in handler
+    assert "exportCourse: (id) => requestJSON(`${BASE}/course/${encodeURIComponent(id)}/export`)" in js
+    # it sits in init(), which runs once the Atelier page has the Language Teacher form
+    assert js.index("function init()") < wired < js.index('document.addEventListener("atelier:switch"')
+
+
 def test_language_teacher_js_served_locally():
     js = client.get("/js/atelier_language_teacher.js").text
     assert f"{BASE}/author" in js

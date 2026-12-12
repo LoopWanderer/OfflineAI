@@ -2117,7 +2117,7 @@ copies (`OWNER_DECISIONS.md` item 9). `OWNER_DECISIONS.md` item 2 (KI-123's shee
 The full suite: **1,847 passed, 0 failed** in 7.5 min, run in place with nothing on the GPU (1,900 before; the
 removed features' tests went with them).
 
-## 2026-12-12 — Machine 2: the owner's items without the GPU (KI-127, KI-121's hint, KI-130, KI-131, ...)
+## 2026-12-12 — Machine 2: the owner's items without the GPU (KI-127, KI-121's hint, KI-130…KI-132, ...)
 
 The owner said to start `OWNER_DECISIONS.md` and listed the order: the work without the GPU first, then the
 deletions, then the sheets. Code and tests only in this entry; nothing ran on the GPU.
@@ -2156,3 +2156,10 @@ check updated; `test_atelier.py` and `test_session.py` 63 passed. In headless Ch
 had no such parameter, so `build_page_plan` always used the page's fixed family seed. `illustrate_story` now
 takes `variation` and passes it down; the job passes `req.variation`. New test
 `test_regenerate_variation_reaches_the_seed` (fails before the fix); `test_storyforge_studio.py` 48 passed.
+
+**KI-132 (new): "Export this course" did nothing.** The button in an open Language Teacher course
+(`#lt-course-export`) had no handler; only the course list's per-row Export was wired. `init()` now wires it to
+the same `exportCourse(id)` (`GET /course/{id}/export`, a data-URL download), with errors on the lesson's error
+line. New test `test_open_course_export_button_is_wired_to_the_export_endpoint`; `test_language_teacher.py` 36
+passed. In headless Chrome (mock app, browser cache off): author a Spanish A1 course, open it, press the button →
+one `GET .../course/<id>/export` and the download `Spanish_A1__Food.oaicourse.json`.

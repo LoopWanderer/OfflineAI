@@ -218,7 +218,7 @@
     return li;
   }
 
-  async function exportCourse(id) {
+  async function exportCourse(id, errorId = "lt-author-error") {
     try {
       const out = await api.exportCourse(id);
       const a = document.createElement("a");
@@ -228,7 +228,7 @@
       a.click();
       a.remove();
     } catch (err) {
-      showError("lt-author-error", "Export failed: " + err.message);
+      showError(errorId, "Export failed: " + err.message);
     }
   }
 
@@ -620,6 +620,14 @@
     wireSpeaking();
     const back = $("lt-course-back");
     if (back) back.addEventListener("click", (e) => (e.preventDefault(), backToCourses()));
+    // "Export this course" in the open course (KI-132: it had no handler).
+    const exportOpen = $("lt-course-export");
+    if (exportOpen) {
+      exportOpen.addEventListener("click", () => {
+        showError("lt-lesson-error", "");
+        if (openCourse) exportCourse(openCourse.id, "lt-lesson-error");
+      });
+    }
   }
 
   // React to the sub-module being opened/left (atelier.js dispatches this).
