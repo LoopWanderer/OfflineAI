@@ -17,13 +17,13 @@ Each item names its gate:
 
 | # | Issue | Decision | Gate | Status |
 |---|---|---|---|---|
-| 1 | KI-125: Place loses the piece in a small box | Denoise 0.45 for small boxes only; the size threshold comes from one more sheet | Sheet → owner (threshold) | approved, not started |
+| 1 | KI-125: Place loses the piece in a small box | Denoise 0.45 for small boxes only; the size threshold comes from one more sheet | Sheet → owner (threshold) | sheet built 2026-12-12 (`KI-125_place_threshold.png`; proposed: 0.45 below 10 %); waiting for the owner's choice |
 | 2 | KI-123: child face ignores the age | Sheet of a later PuLID `start_at` plus stronger age words | Sheet → owner | dropped: child-face removed 2026-12-12 at the owner's request |
-| 3 | KI-129: Storyforge photoreal looks like CGI | Sheet of the cinematic film LoRA with photographic wording | Sheet → owner | approved, not started |
-| 4 | DV-134: four style presets look alike | Sheet of the weak presets with palette "No preference"; stronger preset words if still weak | Sheet → owner | approved, not started |
-| 5 | KI-121: Edit follows the photo over a short prompt | A hint in the Edit pane (**Do**); a sheet of a softer subject mask for replace-background | Do + Sheet → owner | hint done 2026-12-12; sheet not started |
+| 3 | KI-129: Storyforge photoreal looks like CGI | Sheet of the cinematic film LoRA with photographic wording | Sheet → owner | sheet built 2026-12-12 (`KI-129_photoreal_film.png`); waiting for the owner's choice |
+| 4 | DV-134: four style presets look alike | Sheet of the weak presets with palette "No preference"; stronger preset words if still weak | Sheet → owner | both sheets built 2026-12-12 (`DV-134_palette_none.png`: still weak; `DV-134_strong_words.png`); waiting for the owner's choice |
+| 5 | KI-121: Edit follows the photo over a short prompt | A hint in the Edit pane (**Do**); a sheet of a softer subject mask for replace-background | Do + Sheet → owner | hint done 2026-12-12; sheet built 2026-12-12 (`KI-121_replacebg_mask.png`); waiting for the owner's choice |
 | 6 | KI-127: the sweep reloads the wrong base | Reload whichever base was loaded before the sweep | Do | done 2026-12-12 (code and tests; KI-127 fixed) |
-| 7 | KI-109 (exterior): curb appeal does nothing | Sheet of Fill bands for lawn and sky; a segmentation model only with a separate OK | Sheet → owner; model: Ask first | approved, not started |
+| 7 | KI-109 (exterior): curb appeal does nothing | Sheet of Fill bands for lawn and sky; a segmentation model only with a separate OK | Sheet → owner; model: Ask first | sheet built 2026-12-12 (`KI-109_exterior_bands.png`: the bands keep the house but the lawn stays brown and the sky grey; no model downloaded); waiting for the owner's choice |
 | 8 | KI-116: ComfyUI re-encodes under RAM pressure on Linux | Keep ComfyUI's default cache; check on the Windows machine | Do (record only) | approved, waits for Windows |
 | 9 | KI-120 / KI-119 leftovers | Delete the two "Hero" stub LoRAs and facexlib's three unused weight copies | Do | done 2026-12-12 (deleted; face swap and face restore ran with no download line) |
 

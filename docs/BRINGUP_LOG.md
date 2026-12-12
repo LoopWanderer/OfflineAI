@@ -2227,3 +2227,88 @@ living room (modern, seed 20261210, comfy, structure and the VLM real) then `--t
 before_product: image_studio, unloaded_flux: [image_place], loaded_for_sweep: video, sweep_vram_gb: 13.0,
 reloaded_on_return: image_place}`; the log says "reloaded the Flux base 'image_place' on return". Peak 14.75 GB
 VRAM and 17.9 GB RAM over both jobs. The staged room and the clip's last frame (a gentle push-in) look right.
+
+## 2026-12-12 — Machine 2: the owner's comparison sheets (`OWNER_DECISIONS.md` items 1, 4, 3, 5 and 7)
+
+Measurement only: no default, recipe or strength changed. The owner asked for all the sheets first, to choose
+together. One GPU job at a time on the ComfyUI started for Part 2 (`comfy_start.sh`, offline), with
+`OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real`, the sampler every 2 s, and the card's processes
+logged before each job (only that ComfyUI). The harness and the sheet specs are outside the repo, in
+`~/bringup_inputs/stage2/tools/` and `sheets/specs/`. The sheets are in `~/bringup_inputs/stage2/sheets/`.
+Afterwards ComfyUI and the sampler were stopped: the card at 2 MiB, ports 8000, 8188 and 8080 free.
+
+**Item 1, KI-125 (`KI-125_place_threshold.png`).** Place My Furniture, the mustard armchair in the empty living
+room, seed 20261210, Q5_K_S. New jobs (`test_staging.py place --mask-box`, the denoise through
+`OFFLINE_AI_IMAGE_STUDIO_PLACE_IDENTITY_DENOISE`): a 6.4 % box (206 × 247 px) and a 9.2 % box (268 × 270 px) at
+0.65 and 0.45, and the default 12.8 % box (328 × 308 px) at 0.45; 327–343 s each, peak 10.25–10.32 GB VRAM and
+14.9–18.4 GB RAM. The 3.4 % box at both settings and the 12.8 % box at 0.65 are the 2026-12-11 jobs (the same
+room). At 3.4 % the blend at 0.65 draws a legless yellow shell, and 0.45 a whole chair. At 6.4 % and 9.2 % both
+keep a whole chair; 0.45 stays closer to the upload (rounded arms, brown wooden legs), while 0.65 squares the
+arms and blackens the legs. At 12.8 % 0.45 leaves the chair soft and blurred: the upload itself is soft, and at
+that size 0.45 doesn't redraw enough to sharpen it. 0.65 is sharp there. So 0.65 fails somewhere between 3.4 %
+and 6.4 %, and 0.45 fails between 9.2 % and 12.8 %. The proposed threshold is 0.45 below 10 % of the picture.
+
+**Item 4, DV-134 (`DV-134_palette_none.png`, `DV-134_strong_words.png`).** The empty living room, seed 20261210,
+`furnish --style scandinavian --palette none --refine 3 --refine-same-seed --refine-styles farmhouse luxury
+traditional`: 732 s for the four, peak 12.59 GB VRAM and 15.5 GB RAM. Beside the neutral runs behind
+`DV-134_presets.png`, "No preference" changes accessories only. The same tan sofa and layout come back in all
+four. Traditional moves most (an orange tufted sofa, a wooden console), farmhouse gains a fur chair and a wicker
+pouf, and scandinavian and luxury are almost unchanged. All four are still weak, so step 2 ran: the same job with
+stronger preset words. They name furniture, rugs and lamps, since Fill redraws from 45 % of the height down.
+The words went in through the app's `OFFLINE_AI_IMAGE_STUDIO_STAGING_STYLE_PRESETS` override in that process
+(the words are on the sheet; 730 s, 12.59 GB, 17.1 GB). Each now reads as its style:
+- scandinavian: a grey wool sofa, a spindle chair with a sheepskin, a round white table;
+- farmhouse: a white slipcovered sofa, a reclaimed-wood table, seagrass baskets;
+- luxury: an emerald velvet sofa, a tufted mustard chair, a marble table on brass legs;
+- traditional: a red Chesterfield, chintz wingbacks, a Persian rug, brass lamps, mahogany side tables.
+
+One defect: farmhouse's "black wrought-iron floor lamp" came out as a twisted black metal sculpture. In
+scandinavian and luxury the sofa sits at the frame's right edge (the seed's layout; nothing melted or doubled).
+
+**Item 3, KI-129 (`KI-129_photoreal_film.png`).** `sf_photoreal_film.py` adds a style in its own process:
+`flux_cinematic_lora.safetensors` at 0.9, trigger "flmft photo style", suffix "a candid natural-light photograph,
+shot on a full-frame camera with a 50mm lens, true-to-life colours, realistic textures and proportions, sharp
+focus, shallow depth of field". It draws the story of `test_storyforge_ip.py` (family seed 2198198045, as in the
+2026-12-11 photoreal and cinematic runs): page 1 on fp8, pages 2–3 on Q5_K_S with the IP-Adapter on page 1. The
+three pages took 800 s, peak 12.55 GB VRAM and 21.9 GB RAM. Pip is a real-looking fox on all three pages, close to
+cinematic with brighter, more natural light, and the same fox and scarf throughout. But the story's lighting is
+lost. Page 2 ("at night, lantern light") is dusk with no lantern and the book on the ground, and page 3 ("at
+sunrise") is plain daylight. Cinematic also drops the lantern but keeps an evening mood. Today's photoreal keeps
+the lantern and the sunrise, as a cartoon. "Natural-light" in the wording may be what flattens the light.
+
+**Item 5, KI-121's second half (`KI-121_replacebg_mask.png`).** `replacebg_mask_variants.py` runs Edit's
+replace-background through the app on `swap_target.png`. A copy of `replacebg.json` puts KJNodes'
+`GrowMaskWithBlur` between "Background Region" (42) and the Fill conditioning (30). Variants: no grow (today),
+grow 16 / feather 8, 32 / 16 and 64 / 32 px at the 1024 px working size. Each ran with the short and the full
+prompt of `queue_edit2.sh`, on seeds 20261210 and 4242. The 16 jobs took 1,471 s, peak 15.83 GB VRAM and
+15.7 GB RAM.
+- Today's mask reproduces KI-121: a café for the short prompt, and half a sea with the café window for the full.
+- With the full prompt, every grown mask gives a real beach on both seeds.
+- With the short prompt, seed 20261210 gives a sunset sea from 16 px (cleanest at 32 and 64). Seed 4242 keeps
+  café shelves on the left at every setting, with the sea on the right.
+- Face, sweater and cup are kept throughout. At 32–64 px the hair's outline is redrawn a little softer.
+
+The peak is higher than the 13.2 GB of 2026-12-11's single cold jobs. Today's mask reached 15.46 GB in this run
+too, so the grow node doesn't cause it. Each prompt change made a slow job (~110 s, against ~50 s for its second
+seed): ComfyUI re-encodes the prompt with Fill still resident between back-to-back jobs. Nothing ran out of
+memory.
+
+**Item 7, KI-109's exterior (`KI-109_exterior_bands.png`).** `exterior_bands.py` switches exterior in its own
+process to a copy of `fill_band.json` (Fill Q5_K_S, Union depth 0.75). Its mask has two hard bands: sky 0–14 %,
+above house 1's chimney top (15.6 %), and lawn 65–100 %, from the houses' base line. The test ran on
+`house_exterior.png` and `house_exterior2.png` with `--aspects lawn sky` and the default style, beside today's
+`exterior.json`, on seeds 20261210 and 4242. Today's recipe took 235–264 s (peak 14.64–14.74 GB VRAM), the bands
+231–251 s (11.34–11.38 GB), with 16.1–21.7 GB RAM.
+- Today's recipe: the lawn stays brown, and on house 2 (seed 20261210) breaks into yellow clumps. The sky
+  stays grey. The trees are redrawn darker and house 1's damaged siding is cleaned.
+- The bands keep the house exactly (2.7/255 mean difference between the bands: the VAE round trip). They redraw
+  the lawn smooth and even, but still brown, and the sky still grey. The sky band can't turn blue while the grey
+  sky down to the roofline stays unmasked: Fill matches it.
+- On seed 4242 the lawn band also drew grass over house 2's front path and over house 1's pavement and road.
+
+The bands cross the bare trees at the top corners, but the branches carry on across the edge with no visible
+seam (the depth map holds them). No roof is cut. The palette check ran four more jobs, with `--palette none`
+(no "beige, cream, taupe" in the prompt) on both recipes, both houses and seed 20261210 (243–255 s each, the same
+peaks). The lawns stay brown, so the palette is not the cause: Fill follows the winter scene around the band, as
+in KI-121. No segmentation model was downloaded. An exact mask wouldn't change the lawn, which the band already
+covers whole.
