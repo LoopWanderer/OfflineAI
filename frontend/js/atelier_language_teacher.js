@@ -29,13 +29,37 @@
   const BASE = "/api/atelier/language_teacher";
   const POLL_INTERVAL_MS = 500;
 
+  // The most errors of a list shown in one message; the rest are counted.
+  const MAX_DETAIL_ERRORS = 5;
+
+  // A readable message from an error response's `detail` (KI-141): a string
+  // as it is; the import's {message, errors} object as the message and the
+  // first few errors; FastAPI's validation list as its first few `msg`s.
+  function describeDetail(detail, fallback) {
+    if (typeof detail === "string" && detail) return detail;
+    const listed = (items, format) => {
+      const shown = items.slice(0, MAX_DETAIL_ERRORS).map(format).join("; ");
+      const more = items.length - MAX_DETAIL_ERRORS;
+      return more > 0 ? `${shown}; and ${more} more` : shown;
+    };
+    if (Array.isArray(detail) && detail.length) {
+      return listed(detail, (e) => (e && e.msg ? e.msg : String(e)));
+    }
+    if (detail && typeof detail === "object") {
+      const message = typeof detail.message === "string" && detail.message ? detail.message : fallback;
+      const errors = Array.isArray(detail.errors) ? detail.errors : [];
+      return errors.length ? `${message}: ${listed(errors, String)}` : message;
+    }
+    return fallback;
+  }
+
   async function requestJSON(path, options) {
     const response = await fetch(path, options);
     if (!response.ok) {
       let detail = response.statusText;
       try {
         const body = await response.json();
-        detail = typeof body.detail === "string" ? body.detail : detail;
+        detail = describeDetail(body.detail, detail);
       } catch (err) {
         /* keep statusText */
       }

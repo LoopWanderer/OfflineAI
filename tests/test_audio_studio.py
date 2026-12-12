@@ -521,6 +521,18 @@ def test_music_tags_endpoint_lists_structure_tags(studio_env):
     assert "[verse]" in tags and "[chorus]" in tags
 
 
+def test_vocal_start_slider_is_capped_at_the_servers_mix_limit(studio_env, monkeypatch):
+    # KI-139: the slider went up to the track length while /music/mix clamps
+    # the offset to AUDIO_STUDIO_MUSIC_MIX_MAX_OFFSET_S, so a later start was
+    # silently mixed in at the cap. The tab now reads the cap from /music/tags.
+    monkeypatch.setattr(config, "AUDIO_STUDIO_MUSIC_MIX_MAX_OFFSET_S", 45.0)
+    data = client.get("/api/audio_studio/music/tags").json()
+    assert data["mix_max_offset_s"] == 45.0
+    js = client.get("/js/audio_studio.js").text
+    assert "Math.max(max, 60)" not in js
+    assert "data.mix_max_offset_s" in js and "offsetInput.max = String(mixMaxOffset)" in js
+
+
 # -- iterative ops on a prior result ----------------------------------------
 
 

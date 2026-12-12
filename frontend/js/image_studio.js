@@ -1845,7 +1845,11 @@
       input.value = value;
     }
     if (label) {
-      label.textContent = Number(value).toFixed(2);
+      // A whole-number slider (step 1, e.g. the extra angles) reads as its
+      // integer, the way its own input handler writes it: not "3.00" (KI-140).
+      const step = input ? Number(input.step) : NaN;
+      const whole = Number.isInteger(step) && step >= 1;
+      label.textContent = whole ? String(Math.round(Number(value))) : Number(value).toFixed(2);
     }
   }
 

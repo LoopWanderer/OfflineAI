@@ -443,6 +443,14 @@ def test_export_and_import_via_api(lt_env):
 def test_import_rejects_invalid_course(lt_env):
     resp = client.post(f"{BASE}/import", json={"course": {"language": "es"}})
     assert resp.status_code == 422
+    # KI-141: the detail is an object; the page must show its message and
+    # errors, not fall back to the status text ("Unprocessable Entity").
+    detail = resp.json()["detail"]
+    assert detail["message"] == "invalid course" and detail["errors"]
+    js = client.get("/js/atelier_language_teacher.js").text
+    assert "detail = describeDetail(body.detail, detail);" in js
+    body = js[js.index("function describeDetail("):js.index("async function requestJSON(")]
+    assert "detail.message" in body and "detail.errors" in body and "MAX_DETAIL_ERRORS" in body
 
 
 def test_delete_course(lt_env):

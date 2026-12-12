@@ -875,6 +875,9 @@ class MusicMixRequest(BaseModel):
 class MusicTagsResponse(BaseModel):
     tags: List[str]
     note: str
+    # The latest vocal start /music/mix accepts (KI-139): the tab caps its
+    # "Vocal start" slider here instead of guessing.
+    mix_max_offset_s: float
 
 
 def _music_result_key(result_id: str) -> str:
@@ -1038,10 +1041,13 @@ def _validate_lyrics(lyrics: str) -> None:
 @router.get("/music/tags", response_model=MusicTagsResponse)
 def music_tags() -> MusicTagsResponse:
     """The lyrics structure tags the editor hints at (§5.3 "lyrics tags") --
-    the tab renders these as clickable chips that insert the tag."""
+    the tab renders these as clickable chips that insert the tag -- plus the
+    vocal mix's latest start, which the "Vocal start" slider is capped at
+    (KI-139). The tab fetches this once when it loads."""
     return MusicTagsResponse(
         tags=list(config.AUDIO_STUDIO_MUSIC_LYRIC_TAGS),
         note="Add these tags in the lyrics to shape the song's sections (optional).",
+        mix_max_offset_s=float(config.AUDIO_STUDIO_MUSIC_MIX_MAX_OFFSET_S),
     )
 
 

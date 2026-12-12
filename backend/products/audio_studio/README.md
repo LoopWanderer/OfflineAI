@@ -26,7 +26,7 @@ Manager:
 | `DELETE /api/audio_studio/voices/{id}` | Clone Voice | -- |
 | `POST /api/audio_studio/tts` | Text->Speech | **Task 5.2 LIVE** (XTTS-v2, all 7 languages -- `tts.py`) |
 | `POST /api/audio_studio/transcribe` | Transcribe | **Task 5.3 LIVE** (faster-whisper large-v3, reusing the Phase-0 KB loader -- `stt.py`) |
-| `GET  /api/audio_studio/music/tags` | Make Music | **Task 5.5 LIVE** (lyrics structure-tag hints) |
+| `GET  /api/audio_studio/music/tags` | Make Music | **Task 5.5 LIVE** (lyrics structure-tag hints, and `mix_max_offset_s`: the vocal mix's latest start, where the "Vocal start" slider stops, KI-139) |
 | `POST /api/audio_studio/music` | Make Music | **Task 5.5 LIVE** (ACE-Step text->music / +lyrics / +reference -- `music.py`) |
 | `POST /api/audio_studio/music/retake` | Make Music | **Task 5.5 LIVE** (a fresh seed) |
 | `POST /api/audio_studio/music/repaint` | Make Music | **Task 5.5 LIVE** (regenerate a time range) |

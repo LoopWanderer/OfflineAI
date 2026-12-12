@@ -1012,6 +1012,24 @@ def test_staging_q4km_oom_fallback_downgrades(staging_env, monkeypatch):
         assert meta["est_peak_vram_gb"] < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
 
 
+def test_whole_number_sliders_read_as_integers_when_set_from_the_presets():
+    # KI-140: loadStagingPresets sets the extra-angles default through
+    # setSlider, which wrote toFixed(2): "3.00" until the slider was moved.
+    import re
+
+    js = (config.FRONTEND_DIR / "js" / "image_studio.js").read_text(encoding="utf-8")
+    body = js[js.index("function setSlider(id, value)"):]
+    body = body[:body.index("\n  }\n") + 4]
+    assert "Number.isInteger(step) && step >= 1" in body
+    assert "String(Math.round(Number(value)))" in body and "toFixed(2)" in body
+    html = (config.FRONTEND_DIR / "pages" / "image_studio.html").read_text(encoding="utf-8")
+    steps = {m.group(1): m.group(2) for m in re.finditer(
+        r'<input type="range" id="(staging-[a-z-]+)"[^>]*step="([0-9.]+)"', html)}
+    assert steps["staging-angle-count"] == "1"           # integer read-out
+    assert float(steps["staging-fidelity"]) < 1           # still two decimals
+    assert float(steps["staging-creativity"]) < 1
+
+
 def test_staging_presets_endpoint(staging_env):
     body = client.get("/api/image_studio/staging/presets").json()
     assert "modern" in body["styles"] and body["default_style"] == config.IMAGE_STUDIO_STAGING_DEFAULT_STYLE

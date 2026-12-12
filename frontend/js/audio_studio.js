@@ -916,11 +916,18 @@
 
     let currentResultId = null;
     let currentDuration = 0;
+    // The latest vocal start the server mixes at (KI-139); /music/tags sends
+    // the real value, the page's own max="60" is the fallback.
+    let mixMaxOffset = offsetInput ? Number(offsetInput.max) || 60 : 60;
 
     // -- structure-tag hint chips (GET /music/tags) -------------------------
     audioStudioApi
       .musicTags()
       .then((data) => {
+        if (data && Number(data.mix_max_offset_s) > 0) {
+          mixMaxOffset = Number(data.mix_max_offset_s);
+          capOffsetSlider();
+        }
         const hints = document.getElementById("music-tag-hints");
         if (!hints || !data || !Array.isArray(data.tags)) return;
         data.tags.forEach((tag) => {
@@ -958,6 +965,18 @@
       });
     }
 
+    function capOffsetSlider() {
+      // "Vocal start" never goes past the server's cap: a later start used to
+      // be mixed in at the cap without a word (KI-139).
+      if (!offsetInput) return;
+      offsetInput.max = String(mixMaxOffset);
+      if (Number(offsetInput.value) > mixMaxOffset) {
+        offsetInput.value = String(mixMaxOffset);
+      }
+      const offsetLabel = document.getElementById("music-vocal-offset-value");
+      if (offsetLabel) offsetLabel.textContent = offsetInput.value + "s";
+    }
+
     function clampRangeSliders() {
       const max = Math.max(1, Math.round(currentDuration));
       [repaintStart, repaintEnd].forEach((slider) => {
@@ -969,9 +988,7 @@
       if (repaintStart && Number(repaintStart.value) > max) {
         repaintStart.value = String(Math.max(0, max - 1));
       }
-      if (offsetInput) {
-        offsetInput.max = String(Math.max(max, 60));
-      }
+      capOffsetSlider();
       [
         ["music-repaint-start", "music-repaint-start-value", "s"],
         ["music-repaint-end", "music-repaint-end-value", "s"],

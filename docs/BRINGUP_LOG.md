@@ -2539,4 +2539,11 @@ The small issues the doc audit found, fixed in code with a regression test each.
   after each per-product wipe with its id and after `wipe_all()` with None; a failing hook is logged and the wipe
   goes on. Virtual Staging registers one that clears its cache of VLM descriptions on an Image Studio or full
   wipe.
+- **KI-139, KI-140, KI-141** (UI polish): the "Vocal start" slider stops at the server's mix cap, which
+  `GET /music/tags` now sends (`mix_max_offset_s`); `setSlider` writes whole-number sliders as integers, so the
+  extra angles read "3", not "3.00"; Language Teacher shows the import's errors ("invalid course: level: must be
+  one of …") instead of "Unprocessable Entity". Checked in headless Chrome (`--disable-gpu`) against a mock
+  server on a spare port, with the mix cap set to 45 s: the slider's max read 45, the angles "3" (the old script:
+  "3.00"), fidelity still "0.85", the import error as above, and no console errors on the Audio Studio, Image
+  Studio and Atelier pages.
 
