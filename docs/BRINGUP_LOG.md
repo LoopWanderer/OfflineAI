@@ -2416,3 +2416,25 @@ LoRA list. Outside the repo, the KI-129 sheets in `~/bringup_inputs/stage2/sheet
 GPU (1,865 before; Storyforge's own tests went with it). A first run had 1 failure,
 `test_verify_phase0.py::test_main_returns_zero_when_it_boots_its_own_server`, while a mock app on port 18000 and
 headless Chrome ran beside it for the page check; the file passed 8/8 alone, and the full rerun above was clean.
+
+## 2026-12-12 — Machine 2: the Storyforge leftovers deleted
+
+With the owner's OK: the files the Storyforge Studio removal left (`PROJECT_STATUS.md` §6 item 5). About 2.0 GB
+freed (124 GB → 126 GB available).
+
+**Checked first.** Nothing reads them: `git grep` finds the names only in docs and in the two tests that check they
+left the manifest. All nine were plain files (no links into a model store). ComfyUI wasn't running (ports 8000,
+8188 and 8080 free).
+
+**Deleted.**
+- The five style LoRAs in `engines/comfyui/ComfyUI/models/loras/`: `flux_pixar_3d_lora.safetensors` (613 MB),
+  `flux_vector_lora` (613 MB), `flux_cinematic_lora` (344 MB), `flux_anime_lora` (45 MB) and `flux_realism_lora`
+  (22 MB). `catvton-flux-lora.safetensors` stays.
+- The two copies uploaded to Image Studio's LoRA store for the DV-111 check,
+  `backend/products/image_studio/loras/cinematic-storyforge-sty.safetensors` (344 MB) and
+  `anime-storyforge-style-l.safetensors` (45 MB), with their `.json` sidecars. `interior_style` stays.
+
+**After.** `download_comfy_models.py --check --group styles` lists only `interior_style` (OK, 0.08 GB), and Image
+Studio's LoRA list (`subject_train.list_loras()`) returns only `interior_style`. DV-111's row notes that its next
+run needs a subject LoRA from Task 2.7 or another upload. Outside the repo, the KI-129 sheets and
+`~/bringup_inputs/stage2/tools/sf_photoreal_*.py` stay; they're harmless.

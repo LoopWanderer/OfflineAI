@@ -116,8 +116,8 @@ The `preproc` files land in the controlnet_aux pack's own `ckpts/` folder, which
 | styles | `interior_style.safetensors` → the **app's LoRA store** `backend/products/image_studio/loras/` (+ an `interior_style.json` sidecar, trigger `interior`): the multiview recipe's default, and selectable as a staging style LoRA; ComfyUI sees the store through `extra_model_paths.yaml` (KI-099) | `SedatAl/Interior-Flux-Lora` (`interior-lora.safetensors`) | 0.08 GB | no |
 
 Storyforge's five style LoRAs (`flux_realism`, `flux_cinematic`, `flux_pixar_3d`, `flux_anime`,
-`flux_vector`; 1.6 GB, chosen 2026-12-09) left the manifest with Storyforge Studio on 2026-12-12; files
-already downloaded stay until deleted by hand (`PROJECT_STATUS.md` §6). The staging style presets still name no LoRA (`lora: None`), so the interior LoRA is used
+`flux_vector`; 1.6 GB, chosen 2026-12-09) left the manifest with Storyforge Studio on 2026-12-12; machine 2's
+copies were deleted the same day with the owner's OK (`PROJECT_STATUS.md` §6 item 5). The staging style presets still name no LoRA (`lora: None`), so the interior LoRA is used
 only when picked or set in a preset.
 
 Entries with a direct URL (GitHub releases, the ReActor zip) are fetched with `urllib` instead of the HF hub; the zip is extracted in place.
