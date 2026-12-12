@@ -2641,3 +2641,8 @@ marked *chosen by session 1, for the owner to review*.
   unanswered message, so the next one works. **Left open for the owner:** the message size cap. It needs a new
   default (the longest message allowed), and the rule is not to set defaults; until then llama-server's context
   check is the cap. On the card: DV-298 (new).
+
+At the end of Part B the full suite passes on machine 2 (1,851 passed, 0 failed, 7 min 5 s, run in place) and all
+34 demo scripts pass in mock mode, run one after another. Each fix's new tests fail on the code before it. One older
+test changed with KI-001: `test_faceswap_runs_with_the_flux_base_unloaded` started a face swap while its Generate
+was still running, which is now refused (the Generate's model is leased); it now lets the Generate finish first.
