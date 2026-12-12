@@ -3308,12 +3308,22 @@ IMAGE_STUDIO_MULTIVIEW_EDGE_DENOISE: float = float(
 # The staged still -> a short gentle camera-sweep clip on Wan2.2 TI2V-5B (GGUF Q8).
 IMAGE_STUDIO_SWEEP_KEY: str = "video"  # Wan2.2 TI2V-5B GGUF Q8 (MODEL_TABLE["video"])
 IMAGE_STUDIO_SWEEP_WORKFLOW: str = "sweep"
-# The base the sweep swaps BACK to on return (the staging control base), so a
-# staging session stays warm for "refine again" after a sweep (design: "reload on
-# return"). Set empty ("") to skip the reload and let the next staging op
-# lazy-load instead (the ColQwen "reload nothing" variant).
-IMAGE_STUDIO_SWEEP_RELOAD_KEY: str = os.environ.get(
-    "OFFLINE_AI_IMAGE_STUDIO_SWEEP_RELOAD_KEY", "image_control"
+# The base the sweep swaps BACK to on return, so a staging session stays warm for
+# "refine again" after a sweep (design: "reload on return"). By default (the env
+# var unset, None) the sweep reloads whichever Flux base Image Studio had loaded
+# when it started (the job's `model_swap.before`; KI-127): `image_place` after a
+# furnish, restyle, touch-up or Place, `image_control` after an exterior or a
+# multi-view, and nothing when no Flux base was loaded. Set the env var to a model
+# key to always reload that key, or to "" to reload nothing and let the next
+# staging op lazy-load instead (the ColQwen "reload nothing" variant).
+IMAGE_STUDIO_SWEEP_RELOAD_KEY: str | None = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_SWEEP_RELOAD_KEY"
+)
+# The Flux bases the sweep may find resident and reload on return (never Wan, and
+# not the base-independent tools: BiRefNet, Real-ESRGAN, GFPGAN, the structure
+# preprocessors).
+IMAGE_STUDIO_SWEEP_FLUX_BASE_KEYS: tuple[str, ...] = (
+    "image_primary", "image_control", "image_inpaint", "image_place",
 )
 
 # Capability gate. The button is offered ONLY when the sweep is available:
@@ -5694,7 +5704,8 @@ def _print_summary() -> None:
           f"(Wan2.2 TI2V-5B GGUF Q8, ~{MODEL_TABLE['video'].vram_gb:.0f}GB); enabled="
           f"{IMAGE_STUDIO_SWEEP_ENABLED}, ~{IMAGE_STUDIO_SWEEP_SECONDS:.0f}s@"
           f"{IMAGE_STUDIO_SWEEP_FPS}fps; Flux<->Wan LOAD-SWAP (unload control base "
-          f"-> Wan -> reload '{IMAGE_STUDIO_SWEEP_RELOAD_KEY or 'nothing'}'); "
+          f"-> Wan -> reload "
+          f"{'the base loaded before' if IMAGE_STUDIO_SWEEP_RELOAD_KEY is None else repr(IMAGE_STUDIO_SWEEP_RELOAD_KEY or 'nothing')}); "
           f"gated behind capability until Phase 7")
     print(f"[backend.config] Staging finishing  = touch-up on "
           f"'{IMAGE_STUDIO_TOUCHUP_KEY}' (FLUX.1-Fill-dev GGUF Q5_K_S, shared "

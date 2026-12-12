@@ -202,15 +202,17 @@ completes on Q4_K_M, downgraded, the `Q5_K_S OOM … retrying on Q4_K_M` log lin
 - [ ] Trigger the **camera sweep** (Wan installed): the log shows the **Flux↔Wan
   load-swap ORDERING** — the Flux control base's ComfyUI free-memory **BEFORE**
   `loading 'video'`, then Wan renders (~13GB, `nvidia-smi` shows Flux drop → Wan
-  peak <16GB, **never both resident**), then the control base **reloads on
-  return**. `meta.model_swap` records `unloaded_flux` / `loaded_for_sweep` /
+  peak <16GB, **never both resident**), then the Flux base that was loaded before
+  the sweep **reloads on return** (`image_place` after a furnish, `image_control`
+  after an exterior or multi-view; nothing if none was, KI-127). `meta.model_swap` records `unloaded_flux` / `loaded_for_sweep` /
   `reloaded_on_return`. The clip is a short gentle pan. **DV-153/DV-154.**
 
 *Automated echo:* **P3-10** (3 angles, seed locked, `image_control`, honest-limit
 in meta), **P3-11** (sweep: `model_swap` records the unload-Flux-first →
-load-`video` → reload-`image_control` order; the sampled VRAM with Wan loaded is
+load-`video` → reload-`image_control` order (P3-10's multi-view leaves the control
+base, so that is the base it reloads); the sampled VRAM with Wan loaded is
 Wan **alone** (~13GB), proving no co-residence; the `Flux stack unloaded, Wan
-resident` + `reloaded the Flux control base … on return` log lines).
+resident` + `reloaded the Flux base … on return` log lines).
 
 ## 7. Touch-up + upscale (finishing loop)
 
@@ -367,10 +369,11 @@ the final settings"). All are `backend/config.py` knobs / env overrides.
    VRAM and retries the same recipe on the lighter Q4_K_M quant (only ~1.4GB
    lighter on the card); multi-view's later angles stay on Q4_K_M once one
    downgrades.
-5. **Flux↔Wan swap ordering** (`IMAGE_STUDIO_SWEEP_RELOAD_KEY = image_control`).
-   The camera sweep unloads the Flux control base **first**, loads Wan (~13GB),
-   renders, and reloads the control base on return — the two bases **never
-   co-reside** (which would be ~27GB).
+5. **Flux↔Wan swap ordering.** The camera sweep unloads the Flux base **first**,
+   loads Wan (~13GB), renders, and reloads the base that was loaded before it on
+   return (KI-127; `OFFLINE_AI_IMAGE_STUDIO_SWEEP_RELOAD_KEY` names a fixed key
+   instead, `""` reloads nothing) — the two bases **never co-reside** (which would
+   be ~27GB).
 6. **Base-independent finishing.** Upscale unloads the Flux/Fill base first and
    runs Real-ESRGAN alone (~0.5GB).
 

@@ -1152,24 +1152,42 @@ def _sweep_clip_result(clip: comfy_driver.ComfyImage, mime: str) -> jobs.ImageRe
     )
 
 
+def _sweep_reload_keys(swap: Dict[str, Any]) -> List[str]:
+    """What the sweep reloads on return (KI-127). An explicit
+    `OFFLINE_AI_IMAGE_STUDIO_SWEEP_RELOAD_KEY` wins ("" reloads nothing).
+    Otherwise: the Flux base(s) Image Studio had loaded when the sweep started
+    (`swap["before"]`, recorded only when Image Studio was the active product),
+    never Wan and never a base-independent tool; none -> nothing."""
+    override = config.IMAGE_STUDIO_SWEEP_RELOAD_KEY
+    if override is not None:
+        return [override] if override else []
+    if swap.get("before_product") != PRODUCT_ID:
+        return []
+    return [k for k in swap.get("before", [])
+            if k in config.IMAGE_STUDIO_SWEEP_FLUX_BASE_KEYS]
+
+
 def _swap_back_from_sweep(manager: model_manager.ModelManager, swap: Dict[str, Any]) -> None:
-    """RELOAD ON RETURN: unload Wan and reload the staging control base so the
-    staging session stays warm for "refine again" (design: "reload on return").
-    Best-effort -- a reload hiccup must never crash the worker or mask the sweep's
-    own outcome (mirrors the free_memory best-effort pattern). Records what
-    happened on `swap` for the job meta (the swap-ordering evidence)."""
-    reload_key = config.IMAGE_STUDIO_SWEEP_RELOAD_KEY
+    """RELOAD ON RETURN: unload Wan and reload the Flux base that was loaded
+    before the sweep, so the staging session stays warm for the next step
+    (design: "reload on return"; KI-127: `image_place` after a furnish,
+    `image_control` after an exterior). Best-effort -- a reload hiccup must never
+    crash the worker or mask the sweep's own outcome (mirrors the free_memory
+    best-effort pattern). Records what happened on `swap` for the job meta (the
+    swap-ordering evidence): `reloaded_on_return` is the reloaded key, or None."""
+    reload_keys = _sweep_reload_keys(swap)
     try:
-        if reload_key:
-            _acquire_edit_models(manager, [reload_key])  # unloads Wan, loads the control base
-            swap["reloaded_on_return"] = reload_key
-            log.info("staging sweep: Wan unloaded -- reloaded the Flux control base "
-                     "'%s' on return", reload_key)
+        if reload_keys:
+            _acquire_edit_models(manager, reload_keys)  # unloads Wan, loads the base
+            swap["reloaded_on_return"] = (
+                reload_keys[0] if len(reload_keys) == 1 else list(reload_keys))
+            log.info("staging sweep: Wan unloaded -- reloaded the Flux base "
+                     "'%s' on return", ", ".join(reload_keys))
         else:
             manager.unload_product(PRODUCT_ID)  # unload Wan; next staging op lazy-loads
             swap["reloaded_on_return"] = None
-            log.info("staging sweep: Wan unloaded -- the control base will lazy-reload "
-                     "on the next staging op")
+            log.info("staging sweep: Wan unloaded -- no Flux base to reload; the "
+                     "next staging op loads its own")
     except Exception as exc:  # noqa: BLE001 -- best-effort; never crash the worker on reload
         swap["reload_error"] = str(exc)
         log.warning("staging sweep: reload-on-return failed (%s) -- Release VRAM / the "
@@ -1181,7 +1199,7 @@ def _run_sweep_job(job: jobs.ImageJob, *, image_bytes: bytes) -> None:
 
     Ordering (proven in the server log by the Model Manager + recorded on the job
     meta's `model_swap`): unload the Flux stack FIRST -> load Wan (~12-14GB) ->
-    render the clip -> reload the control base ON RETURN. Wan is swapped back in a
+    render the clip -> reload the base found before ON RETURN. Wan is swapped back in a
     `finally` so a mid-sweep failure never leaves ~13GB resident. The two bases
     never co-reside (that would bust 16GB)."""
     manager = model_manager.get_manager()
@@ -1205,9 +1223,11 @@ def _run_sweep_job(job: jobs.ImageJob, *, image_bytes: bytes) -> None:
     still_path = store.save_upload(PRODUCT_ID, "sweep_staged.png", image_bytes)
 
     # -- the explicit Flux<->Wan LOAD-SWAP: unload the Flux stack FIRST ----------
-    pre = manager.status()["loaded_models"]
+    pre_status = manager.status()
+    pre = pre_status["loaded_models"]
     swap: Dict[str, Any] = {
         "before": list(pre),
+        "before_product": pre_status["active_product"],
         "unloaded_flux": [k for k in pre if k != config.IMAGE_STUDIO_SWEEP_KEY],
         "loaded_for_sweep": config.IMAGE_STUDIO_SWEEP_KEY,
     }

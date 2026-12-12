@@ -779,7 +779,7 @@ def check_flux_wan_swap(api: Api, ctx: Context, log: _LogCapture) -> CheckResult
     """P3-11 -- the Flux<->Wan LOAD-SWAP ordering (the camera sweep), verified
     from logs + the job's `model_swap` meta. The Flux control base unloads FIRST,
     Wan2.2 loads (~13GB, so the two never co-reside), the clip renders, and the
-    control base RELOADS on return. In mock mode the sweep is a representative
+    base loaded before it RELOADS on return (KI-127). In mock mode the sweep is a representative
     clip -- the ORDERING + bookkeeping are real."""
     if not ctx.staged:
         return bad("P3-11", "Flux<->Wan swap ordering", "no staged image carried from P3-10")
@@ -805,8 +805,13 @@ def check_flux_wan_swap(api: Api, ctx: Context, log: _LogCapture) -> CheckResult
     if swap.get("loaded_for_sweep") != config.IMAGE_STUDIO_SWEEP_KEY:
         problems.append(f"expected loaded_for_sweep={config.IMAGE_STUDIO_SWEEP_KEY!r}, "
                         f"got {swap.get('loaded_for_sweep')!r}")
-    if swap.get("reloaded_on_return") != config.IMAGE_STUDIO_SWEEP_RELOAD_KEY:
-        problems.append(f"expected reloaded_on_return={config.IMAGE_STUDIO_SWEEP_RELOAD_KEY!r}, "
+    # Reload on return: the Flux base loaded before the sweep (KI-127; P3-10's
+    # multi-view leaves the control base), unless the env override names one.
+    expected_reload = (config.IMAGE_STUDIO_SWEEP_RELOAD_KEY
+                       if config.IMAGE_STUDIO_SWEEP_RELOAD_KEY is not None
+                       else config.IMAGE_STUDIO_MULTIVIEW_KEY) or None
+    if swap.get("reloaded_on_return") != expected_reload:
+        problems.append(f"expected reloaded_on_return={expected_reload!r}, "
                         f"got {swap.get('reloaded_on_return')!r}")
     # No co-residence: the VRAM sampled WITH Wan loaded is Wan ALONE (~13GB), not
     # Flux (~14GB) + Wan (~13GB) ~= 27GB.
@@ -815,13 +820,14 @@ def check_flux_wan_swap(api: Api, ctx: Context, log: _LogCapture) -> CheckResult
         problems.append(f"sweep_vram_gb={sweep_vram} outside (0, {VRAM_BUDGET_GB}] -- the two "
                         f"bases must not co-reside")
     # After the swap the control base is reloaded on return (the session stays warm).
-    if keys != (config.IMAGE_STUDIO_SWEEP_RELOAD_KEY,):
-        problems.append(f"after the sweep the control base should be reloaded, loaded_models={list(keys)}")
+    if keys != ((expected_reload,) if expected_reload else ()):
+        problems.append(f"after the sweep the base loaded before it should be reloaded, "
+                        f"loaded_models={list(keys)}")
     # Assert-from-logs: the Model Manager's unload-then-load ordering + the sweep worker's line.
     if not log.has("Flux stack unloaded, Wan resident"):
         problems.append("assert-from-logs: the 'Flux stack unloaded, Wan resident' line was not emitted")
-    if not log.has("reloaded the Flux control base"):
-        problems.append("assert-from-logs: the 'reloaded the Flux control base ... on return' line was not emitted")
+    if expected_reload and not log.has("reloaded the Flux base"):
+        problems.append("assert-from-logs: the 'reloaded the Flux base ... on return' line was not emitted")
 
     ctx.vram_table.append(VramRow(
         step="camera sweep (Flux<->Wan swap)", base=str(meta.get("base", "Wan2.2-TI2V-5B")),

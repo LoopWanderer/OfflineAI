@@ -1,8 +1,8 @@
-# Owner decisions: approved work, not started
+# Owner decisions: approved work
 
 The owner's decisions on the open quality and housekeeping calls from machine 2's Stage 2 checks
 (`BRINGUP_LOG.md` 2026-12-11, the four "Machine 2: ..." entries). The owner approved every recommendation
-on 2026-12-11 and asked that the work wait for a later session. **Nothing below has been started.** Work
+on 2026-12-11 and asked that the work wait for a later session; on 2026-12-12 they said to start it. Work
 through it from here, and keep the status column current. The sheets, inputs and harness named below
 are on machine 2 only, outside the repo: sheets in `~/bringup_inputs/stage2/sheets/`, inputs in
 `~/bringup_inputs/stage2/inputs/` and `~/bringup_inputs/staging/inputs/`, the harness in
@@ -22,7 +22,7 @@ Each item names its gate:
 | 3 | KI-129: Storyforge photoreal looks like CGI | Sheet of the cinematic film LoRA with photographic wording | Sheet → owner | approved, not started |
 | 4 | DV-134: four style presets look alike | Sheet of the weak presets with palette "No preference"; stronger preset words if still weak | Sheet → owner | approved, not started |
 | 5 | KI-121: Edit follows the photo over a short prompt | A hint in the Edit pane (**Do**); a sheet of a softer subject mask for replace-background | Do + Sheet → owner | approved, not started |
-| 6 | KI-127: the sweep reloads the wrong base | Reload whichever base was loaded before the sweep | Do | approved, not started |
+| 6 | KI-127: the sweep reloads the wrong base | Reload whichever base was loaded before the sweep | Do | done 2026-12-12 (code and tests; KI-127 fixed) |
 | 7 | KI-109 (exterior): curb appeal does nothing | Sheet of Fill bands for lawn and sky; a segmentation model only with a separate OK | Sheet → owner; model: Ask first | approved, not started |
 | 8 | KI-116: ComfyUI re-encodes under RAM pressure on Linux | Keep ComfyUI's default cache; check on the Windows machine | Do (record only) | approved, waits for Windows |
 | 9 | KI-120 / KI-119 leftovers | Delete the two "Hero" stub LoRAs and facexlib's three unused weight copies | Do | approved, not started |

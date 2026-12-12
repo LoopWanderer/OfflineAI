@@ -2116,3 +2116,18 @@ copies (`OWNER_DECISIONS.md` item 9). `OWNER_DECISIONS.md` item 2 (KI-123's shee
 
 The full suite: **1,847 passed, 0 failed** in 7.5 min, run in place with nothing on the GPU (1,900 before; the
 removed features' tests went with them).
+
+## 2026-12-12 — Machine 2: the owner's items without the GPU (KI-127, ...)
+
+The owner said to start `OWNER_DECISIONS.md` and listed the order: the work without the GPU first, then the
+deletions, then the sheets. Code and tests only in this entry; nothing ran on the GPU.
+
+**KI-127, item 6: the camera sweep reloads the base it found.** `_swap_back_from_sweep` now reloads the Flux
+base(s) Image Studio had loaded when the sweep started (`model_swap.before`, with the new `before_product`),
+never Wan and never a base-independent tool (BiRefNet, Real-ESRGAN, GFPGAN, the structure maps), and nothing
+when no base was loaded or another product held the card. `OFFLINE_AI_IMAGE_STUDIO_SWEEP_RELOAD_KEY` is unset
+by default; set, it still names a fixed key, and `""` reloads nothing. Five new tests in
+`tests/test_virtual_staging.py` (furnish → `image_place`, exterior → `image_control`, nothing loaded → nothing,
+a tool or another product's base → nothing, the override), and one old test now loads a base first;
+`verify_phase3.py` P3-11 expects the multi-view's base (`image_control`). `test_virtual_staging.py` 149 passed,
+`test_verify_phase3.py` and `test_config.py` 32 passed.

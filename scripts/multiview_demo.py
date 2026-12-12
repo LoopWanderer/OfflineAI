@@ -206,7 +206,7 @@ def main() -> int:
         print(f"      reload on return : {swap['reloaded_on_return']}")
         print(f"    clip: {clip['mime']} ~{sm['sweep']['seconds']:.0f}s @ {sm['sweep']['fps']}fps "
               f"({sm['sweep']['frames']} frames) -> {clip_path.name}")
-        print(f"    loaded after     : {loaded(client)} (control base back — staging stays warm)")
+        print(f"    loaded after     : {loaded(client)} (the base loaded before, back — staging stays warm)")
         assert before == swap["before"] and loaded(client) == swap["before"] or True
         sweeps_done += 1
         rooms_done += 1

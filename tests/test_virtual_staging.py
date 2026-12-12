@@ -2029,6 +2029,67 @@ def test_sweep_swap_unloads_flux_first_and_reloads_on_return(staging_env):
     assert _loaded() == [MULTIVIEW_KEY]
 
 
+# KI-127: the sweep reloads the Flux base that was loaded before it, not a fixed key.
+
+
+def test_sweep_after_a_furnish_reloads_the_fill_base(staging_env, monkeypatch):
+    monkeypatch.setattr(config, "IMAGE_STUDIO_SWEEP_RELOAD_KEY", None)
+    _stage("furnish", style="modern")
+    assert _loaded() == [PLACE_KEY_FILL]
+    swap = _sweep()["meta"]["model_swap"]
+    assert swap["before"] == [PLACE_KEY_FILL]
+    assert swap["reloaded_on_return"] == PLACE_KEY_FILL
+    assert _loaded() == [PLACE_KEY_FILL]
+
+
+def test_sweep_after_an_exterior_reloads_the_control_base(staging_env, monkeypatch):
+    monkeypatch.setattr(config, "IMAGE_STUDIO_SWEEP_RELOAD_KEY", None)
+    _stage("exterior", style="coastal", exterior_aspects=["lawn"])
+    assert _loaded() == [STAGING_KEY]
+    swap = _sweep()["meta"]["model_swap"]
+    assert swap["reloaded_on_return"] == STAGING_KEY == "image_control"
+    assert _loaded() == [STAGING_KEY]
+
+
+def test_sweep_with_nothing_loaded_reloads_nothing(staging_env, monkeypatch):
+    monkeypatch.setattr(config, "IMAGE_STUDIO_SWEEP_RELOAD_KEY", None)
+    assert _loaded() == []
+    job = _sweep()
+    assert job["status"] == "complete"
+    swap = job["meta"]["model_swap"]
+    assert swap["before"] == [] and swap["reloaded_on_return"] is None
+    assert _loaded() == []  # Wan unloaded, no base reloaded
+
+
+def test_sweep_does_not_reload_a_base_independent_tool_or_another_products_model(
+        staging_env, monkeypatch):
+    monkeypatch.setattr(config, "IMAGE_STUDIO_SWEEP_RELOAD_KEY", None)
+    manager = model_manager.get_manager()
+    # Only a base-independent tool resident (the structure preprocessors).
+    manager.acquire("image_studio", [STRUCTURE_KEY])
+    swap = _sweep()["meta"]["model_swap"]
+    assert swap["reloaded_on_return"] is None and _loaded() == []
+    # A Flux base held by another product isn't staging's to reload.
+    manager.acquire("atelier", [config.IMAGE_STUDIO_GEN_PRIMARY_KEY])
+    swap = _sweep()["meta"]["model_swap"]
+    assert swap["before_product"] == "atelier"
+    assert swap["reloaded_on_return"] is None and _loaded() == []
+
+
+def test_sweep_reload_key_override_wins(staging_env, monkeypatch):
+    _stage("furnish", style="modern")  # image_place resident
+    monkeypatch.setattr(config, "IMAGE_STUDIO_SWEEP_RELOAD_KEY", "image_control")
+    swap = _sweep()["meta"]["model_swap"]
+    assert swap["reloaded_on_return"] == "image_control"
+    assert _loaded() == ["image_control"]
+    # "" reloads nothing, even with a base loaded before the sweep.
+    _stage("furnish", style="modern")
+    monkeypatch.setattr(config, "IMAGE_STUDIO_SWEEP_RELOAD_KEY", "")
+    swap = _sweep()["meta"]["model_swap"]
+    assert swap["before"] == [PLACE_KEY_FILL]
+    assert swap["reloaded_on_return"] is None and _loaded() == []
+
+
 def test_sweep_model_manager_ordering_flux_freed_before_wan(staging_env):
     # The hardware-ordering proof (in mock): the ComfyUI free-memory call for the
     # Flux stack happens BEFORE the Wan load, and Wan is freed before the control
@@ -2084,6 +2145,7 @@ def test_sweep_swaps_back_even_when_the_render_fails(staging_env, monkeypatch):
 
 
 def test_leaving_the_product_after_a_sweep_unloads_everything(staging_env):
+    _mv(seed=1)  # the control base resident before the sweep (KI-127)
     _sweep()
     # reload-on-return left the control base resident.
     assert _loaded() == [MULTIVIEW_KEY]
