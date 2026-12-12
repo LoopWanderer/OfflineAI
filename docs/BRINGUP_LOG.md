@@ -2117,7 +2117,7 @@ copies (`OWNER_DECISIONS.md` item 9). `OWNER_DECISIONS.md` item 2 (KI-123's shee
 The full suite: **1,847 passed, 0 failed** in 7.5 min, run in place with nothing on the GPU (1,900 before; the
 removed features' tests went with them).
 
-## 2026-12-12 — Machine 2: the owner's items without the GPU (KI-127, KI-121's hint, KI-130…KI-132, ...)
+## 2026-12-12 — Machine 2: the owner's items without the GPU (KI-127, KI-121's hint, KI-130…KI-133, ...)
 
 The owner said to start `OWNER_DECISIONS.md` and listed the order: the work without the GPU first, then the
 deletions, then the sheets. Code and tests only in this entry; nothing ran on the GPU.
@@ -2163,3 +2163,11 @@ the same `exportCourse(id)` (`GET /course/{id}/export`, a data-URL download), wi
 line. New test `test_open_course_export_button_is_wired_to_the_export_endpoint`; `test_language_teacher.py` 36
 passed. In headless Chrome (mock app, browser cache off): author a Spanish A1 course, open it, press the button →
 one `GET .../course/<id>/export` and the download `Spanish_A1__Food.oaicourse.json`.
+
+**KI-133 (new): the exclusive-lock 503 always blamed training.** Two products take the exclusive lock: LoRA
+training and Video Studio's Wan (`VIDEO_STUDIO_EXCLUSIVE`, on by default), but the refusal always read
+"training in progress ... until training finishes or is cancelled". It now names the holder from its resident
+models: LoRA training, a Wan video job ("until Video Studio releases it (leave Video Studio, or press Release
+VRAM)"), or the loaded keys. New test `test_exclusive_refusal_names_what_holds_the_lock`, and Video Studio's 503
+test now checks the Wan wording (both fail before the fix); `test_model_manager.py`, `test_video_studio.py` and
+`test_image_studio.py` 199 passed (Image Studio's training test still finds "training in progress").

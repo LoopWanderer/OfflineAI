@@ -223,6 +223,37 @@ def test_exclusive_acquire_blocks_every_other_product(harness):
     assert manager.status()["loaded_models"] == ["image"]
 
 
+def test_exclusive_refusal_names_what_holds_the_lock():
+    """KI-133: the refusal always said "training in progress", even while a Wan
+    video job held the lock. It now names the holder from its resident models."""
+    train, wan = config.IMAGE_STUDIO_TRAIN_KEY, config.VIDEO_STUDIO_MODEL_KEY
+    table = {
+        train: make_spec(train, "inprocess", 14.0),
+        wan: make_spec(wan, "comfy", 13.0),
+        "brain": make_spec("brain", "vlm", 6.0),
+    }
+
+    def refusal(holder, key):
+        events = []
+        manager = ModelManager(model_table=table, llama_server=RecordingLlama(events),
+                               comfyui=RecordingComfy(events), clear_cuda_cache=lambda: True)
+        manager.register_inprocess(train, loader=lambda spec: None, unloader=lambda spec: None)
+        manager.acquire(holder, [key], exclusive=True)
+        with pytest.raises(ExclusiveGpuLockError) as err:
+            manager.acquire("text_hub", ["brain"])
+        return str(err.value)
+
+    blocked_by_wan = refusal("video_studio", wan)
+    assert "'video_studio' holds the GPU exclusively" in blocked_by_wan
+    assert "Wan video job" in blocked_by_wan
+    assert "until Video Studio releases it" in blocked_by_wan
+    assert "training" not in blocked_by_wan
+    blocked_by_training = refusal("image_studio_training", train)
+    assert "LoRA training in progress" in blocked_by_training
+    assert "until training finishes or is cancelled" in blocked_by_training
+    assert "Wan" not in blocked_by_training
+
+
 def test_exclusive_holder_may_keep_acquiring(harness):
     manager, _events, _llama, _comfy = harness
     manager.acquire("trainer", ["image"], exclusive=True)

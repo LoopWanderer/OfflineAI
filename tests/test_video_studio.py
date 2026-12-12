@@ -261,8 +261,9 @@ def test_exclusive_lock_maps_to_503_for_other_products(client):
     # An Image Studio generate now hits the exclusive lock at acquire time.
     r2 = client.post("/api/image_studio/generate", json={"mode": "t2i", "prompt": "hello"})
     assert r2.status_code == 503
-    assert "exclusiv" in r2.json()["detail"].lower() or "training" in r2.json()["detail"].lower() \
-        or "video" in r2.json()["detail"].lower() or "gpu" in r2.json()["detail"].lower()
+    # KI-133: the 503 names the Wan video job, not a training run.
+    detail = r2.json()["detail"]
+    assert "Wan video job" in detail and "training" not in detail.lower()
 
 
 # ---------------------------------------------------------------------------

@@ -92,11 +92,11 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="OFFLINE AI", lifespan=lifespan)
 
 
-# Task 2.7: while a Custom-Subject LoRA training run holds the GPU
-# exclusively, EVERY other product's model acquire raises
+# Task 2.7: while a Custom-Subject LoRA training run (or Video Studio's Wan)
+# holds the GPU exclusively, EVERY other product's model acquire raises
 # ExclusiveGpuLockError. Map it app-wide to a readable 503 so any submit
 # (Text Hub chat, a KB ingest, another Image Studio mode, ...) tells the
-# user training is in progress instead of surfacing a 500.
+# user what holds the GPU (KI-133) instead of surfacing a 500.
 @app.exception_handler(model_manager.ExclusiveGpuLockError)
 async def _exclusive_gpu_lock_handler(request: Request, exc: model_manager.ExclusiveGpuLockError):
     from fastapi.responses import JSONResponse

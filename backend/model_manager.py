@@ -88,9 +88,9 @@ class BackendStopTimeout(RuntimeError):
 
 class ExclusiveGpuLockError(RuntimeError):
     """Another product tried to load models while an exclusive acquisition
-    (Task 2.7: LoRA training needs the whole GPU) holds them all. Raised by
-    `acquire()`; `backend/main.py` maps it to a readable 503 so every
-    product's submit surfaces "training in progress" instead of a 500."""
+    holds them all (Task 2.7's LoRA training, or Video Studio's Wan: each needs
+    the whole GPU). Raised by `acquire()`; `backend/main.py` maps it to a
+    readable 503 that names what holds the lock, instead of a 500."""
 
 
 # ---------------------------------------------------------------------------
@@ -342,11 +342,11 @@ class ModelManager:
         keys = list(dict.fromkeys(model_keys))  # dedupe, keep caller's order
         with self._lock:
             if self._exclusive_product is not None and product_id != self._exclusive_product:
+                what, until = self._exclusive_holder_locked()
                 raise ExclusiveGpuLockError(
                     f"'{self._exclusive_product}' holds the GPU exclusively "
-                    f"(training in progress -- it needs the whole 16GB "
-                    f"card). '{product_id}' cannot load models until training "
-                    f"finishes or is cancelled."
+                    f"({what} -- it needs the whole 16GB card). "
+                    f"'{product_id}' cannot load models until {until}."
                 )
             unknown = [k for k in keys if k not in self.registry]
             if unknown:
@@ -461,6 +461,21 @@ class ModelManager:
             return self._status_locked()["estimated_vram_gb"]
 
     # -- internals (call with self._lock held) --------------------------------
+
+    def _exclusive_holder_locked(self) -> tuple[str, str]:
+        """What holds the exclusive lock and what frees it, for the refusal
+        message (KI-133: it always said "training", even while a Wan video job
+        held the lock). Read from the holder's resident models."""
+        loaded = list(self._loaded)
+        if config.IMAGE_STUDIO_TRAIN_KEY in loaded:
+            return ("LoRA training in progress",
+                    "training finishes or is cancelled")
+        if config.VIDEO_STUDIO_MODEL_KEY in loaded:
+            return ("a Wan video job: the Wan2.2 video model is loaded",
+                    "Video Studio releases it (leave Video Studio, or press "
+                    "Release VRAM)")
+        return (f"{', '.join(loaded) or 'nothing'} loaded",
+                "it releases the GPU (or press Release VRAM)")
 
     def _status_locked(self) -> dict:
         return {
