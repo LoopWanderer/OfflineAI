@@ -48,7 +48,7 @@ done.
 > (`tts`, `tts_emotional`, `stt`, `music`), and each of
 > `tts.acquire_engine` / `stt.acquire` / `music.acquire` now checks that full set for a resident sibling and calls
 > `manager.unload_product(product_id)` before acquiring — generalizing the
-> XTTS↔Higgs pattern to the whole tab set. §11 below is the log excerpt
+> XTTS↔Higgs pattern to the whole tab set. §8 below is the log excerpt
 > proving the fix.
 
 > **Sandbox status (read once).** This checklist and its helper

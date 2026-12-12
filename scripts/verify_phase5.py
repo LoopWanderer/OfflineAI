@@ -556,7 +556,7 @@ def check_engine_swap_one_at_a_time(api: Api, ctx: Context, log: _LogCapture) ->
         "confirms the predecessor was unloaded before the next engine loaded; loaded_models "
         "never held more than one key at a time. Log excerpt:\n    " + "\n    ".join(excerpt),
         hardware_note="the real VRAM meter visibly dipping to baseline between each swap "
-        "(not just the bookkeeping) is DV-221.",
+        "(not just the bookkeeping) is DV-210.",
     )
 
 
@@ -768,7 +768,7 @@ def print_report(results: List[CheckResult], ctx: Context) -> bool:
         print("  NOTE: mock mode -- plumbing + the one-engine-at-a-time swap ORDER + the")
         print("        idle-unload MECHANISM + VRAM ACCOUNTING verified. Re-run with")
         print("        OFFLINE_AI_EXECUTION_MODE=real on the machine (network cable OUT) to")
-        print("        confirm DV-180..DV-221.")
+        print("        confirm DV-180..DV-210.")
     if not all_ok:
         print("  See the FAIL line(s) above.")
     print("=" * 78)

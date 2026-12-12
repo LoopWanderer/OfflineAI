@@ -8,7 +8,7 @@ pytest session (the script also shortens the service idle window via
 `os.environ.setdefault(...)` before importing `backend.config`, which must
 not leak into the shared pytest process). A green run here IS the mock-mode
 demo `verify_phase5.py` itself is; the real-hardware run (network cable out,
-real XTTS-v2/whisper/RVC/ACE-Step) is Phase 8, rows DV-180..DV-221.
+real XTTS-v2/whisper/ACE-Step) is Phase 8, rows DV-180..DV-210.
 """
 
 from __future__ import annotations
