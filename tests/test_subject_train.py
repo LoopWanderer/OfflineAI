@@ -464,3 +464,127 @@ def test_registry_survives_and_reports_status(train_env):
     _acquire_lock_and_run(run)
     assert subject_train.is_training_active() is False
     assert subject_train.current_run() is run  # the most recent terminal run
+
+
+# ---------------------------------------------------------------------------
+# KI-042: the trainer's whole process tree stops; app stop and start clean up
+# ---------------------------------------------------------------------------
+
+# `accelerate launch` starts the real trainer as a child that holds the GPU and
+# the stdout pipe. This stand-in does the same: the launcher waits on a child
+# that keeps printing (for at most ~20 s, so a failing run can't leak it).
+_LAUNCHER = (
+    "import subprocess, sys\n"
+    "child = subprocess.Popen([sys.executable, '-c', "
+    "\"import os, time\\nprint('child pid', os.getpid(), flush=True)\\n"
+    "for _ in range(200):\\n    print('working', flush=True)\\n    time.sleep(0.1)\\n\"])\n"
+    "child.wait()\n"
+)
+
+
+def _gone(pid: int) -> bool:
+    import os
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    try:  # a zombie waiting for init to reap it is gone too
+        with open(f"/proc/{pid}/stat", encoding="ascii") as handle:
+            return handle.read().rsplit(")", 1)[1].split()[0] == "Z"
+    except OSError:
+        return True
+
+
+def _start_launcher_run(monkeypatch):
+    import sys
+
+    monkeypatch.setattr(subject_train, "build_command",
+                        lambda run_dir, preset, lora_id: [sys.executable, "-c", _LAUNCHER])
+    run = _make_run(name="Tree")
+    manager = model_manager.get_manager()
+    subject_train.register_with_manager(manager)
+    manager.acquire(config.IMAGE_STUDIO_TRAIN_PRODUCT_ID, [config.IMAGE_STUDIO_TRAIN_KEY],
+                    exclusive=True)
+    jobs.run_in_thread(run.job, lambda: subject_train.run_training(run))
+    deadline = time.monotonic() + 10
+    child_pid = None
+    while child_pid is None and time.monotonic() < deadline:
+        for line in list(run.log_tail):
+            if line.startswith("child pid "):
+                child_pid = int(line.split()[-1])
+        time.sleep(0.02)
+    assert child_pid is not None, "the stand-in trainer never started its child"
+    return run, child_pid
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="POSIX process groups")
+def test_cancel_stops_the_trainer_and_the_child_it_started(train_env, monkeypatch):
+    run, child_pid = _start_launcher_run(monkeypatch)
+    assert subject_train.cancel_training(run.job.id) is True
+    assert jobs.join(run.job.id, timeout=8), "the job hung on the child's open pipe"
+    assert run.job.to_public()["status"] == "cancelled"
+    deadline = time.monotonic() + 5
+    while not _gone(child_pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert _gone(child_pid), "the trainer's child kept running (and the GPU)"
+    assert not (run.run_dir / "dataset").exists()
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="POSIX process groups")
+def test_stopping_the_app_stops_a_running_training_and_deletes_its_photos(train_env, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from backend.main import app
+
+    with TestClient(app):
+        run, child_pid = _start_launcher_run(monkeypatch)
+        assert (run.run_dir / "dataset").is_dir()
+    # The lifespan's stop ran: the run is over and its photos are gone.
+    assert run.job.to_public()["status"] == "cancelled"
+    assert not (run.run_dir / "dataset").exists()
+    deadline = time.monotonic() + 5
+    while not _gone(child_pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert _gone(child_pid)
+
+
+def test_the_trainer_starts_in_a_process_group_of_its_own(monkeypatch):
+    monkeypatch.setattr(subject_train, "_IS_WINDOWS", False)
+    assert subject_train._popen_group_kwargs() == {"start_new_session": True}
+    monkeypatch.setattr(subject_train, "_IS_WINDOWS", True)
+    assert subject_train._popen_group_kwargs() == {"creationflags": 0x00000200}
+
+
+def test_on_windows_the_whole_tree_is_killed_with_taskkill(monkeypatch):
+    calls = []
+
+    class FakeProc:
+        pid = 4321
+
+        def wait(self, timeout=None):
+            calls.append(("wait", timeout))
+            return 1
+
+        def kill(self):
+            calls.append(("kill",))
+
+    monkeypatch.setattr(subject_train, "_IS_WINDOWS", True)
+    monkeypatch.setattr(subject_train.subprocess, "run",
+                        lambda args, **kwargs: calls.append(("run", args)))
+    subject_train.stop_trainer_tree(FakeProc(), job_id="img-x", reason="test")
+    assert calls[0] == ("run", ["taskkill", "/PID", "4321", "/T", "/F"])
+    assert calls[1][0] == "wait"
+
+
+def test_app_start_deletes_photos_a_crashed_run_left_behind(train_env):
+    runs_dir = config.IMAGE_STUDIO_TRAIN_RUNS_DIR
+    crashed = runs_dir / "img-crashed"
+    (crashed / "dataset").mkdir(parents=True)
+    (crashed / "dataset" / "1.png").write_bytes(_png_bytes())
+    (crashed / "train.log").write_text("log\n", encoding="utf-8")
+    (runs_dir / "img-done").mkdir()
+    assert subject_train.sweep_leftover_datasets() == 1
+    assert not (crashed / "dataset").exists()
+    assert (crashed / "train.log").is_file()  # the config and log stay for debugging
+    assert subject_train.sweep_leftover_datasets() == 0

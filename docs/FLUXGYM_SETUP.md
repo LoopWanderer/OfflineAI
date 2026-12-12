@@ -226,12 +226,19 @@ scripting an import).
   other product's load (`ExclusiveGpuLockError` → HTTP 503 "training in
   progress"). Cancel (the pane button / `POST
   /api/image_studio/subject/train/cancel`) or the dashboard's **Release
-  VRAM** aborts the subprocess and frees the lock.
+  VRAM** stops the trainer and every process it started (it runs in a
+  process group of its own: `accelerate launch` starts the real trainer as a
+  child, which holds the GPU; KI-042) and frees the lock.
 - **Leaving the page does NOT stop training.** The run + its job live outside
   the session; reopening Image Studio re-attaches via
   `GET /api/image_studio/subject/train/status`.
+- **Stopping the app stops the run** (Ctrl+C, or closing the launcher): the
+  trainer is stopped the same way and the photos are deleted. Ctrl+C reaches
+  only the app now, not the trainer; if the app is killed outright (a crash,
+  `kill -9`), the trainer runs on until it finishes on its own.
 - **Privacy**: the run's dataset folder (the uploaded photos + captions) is
-  deleted the moment the run ends; `training_runs/<job-id>/` keeps only
+  overwritten and deleted the moment the run ends, and at the next app start
+  if the app died before that; `training_runs/<job-id>/` keeps only
   `dataset.toml`, `train_command.txt`, and `train.log` for debugging.
 - **Artifacts per run**: `training_runs/<job-id>/{dataset.toml,
   train_command.txt, train.log, outputs/}` — attach `train.log` to any

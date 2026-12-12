@@ -48,6 +48,7 @@ from backend.knowledge_base import lifecycle as kb_lifecycle
 from backend.products import atelier
 from backend.products.audio_studio import service as audio_studio_service
 from backend.products.image_studio import service as image_studio_service
+from backend.products.image_studio import subject_train
 from backend.products.image_studio.virtual_staging import service as virtual_staging_service
 from backend.products.text_hub import service as text_hub_service
 from backend.products.video_studio import faceswap as video_studio_faceswap_service
@@ -95,6 +96,9 @@ async def lifespan(app: FastAPI):
     # KI-003: delete the app's own leftovers in ComfyUI's input/ and output/
     # folders (a crash or a failed run can leave some); other files stay.
     comfy_driver.sweep_app_files("app start")
+    # KI-042: delete training photos a run left behind (a crash skipped its
+    # cleanup).
+    subject_train.sweep_leftover_datasets()
 
     # Task 0.5: the idle-unload sweeper -- a background asyncio task that
     # wakes every config.IDLE_SWEEP_INTERVAL_S (30s) and unloads products
@@ -108,6 +112,10 @@ async def lifespan(app: FastAPI):
         app.state.idle_sweeper.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await app.state.idle_sweeper
+        # KI-042: a running LoRA training would outlive the app (its trainer
+        # runs in a process group of its own) -- stop it and let it delete
+        # its photos. Off the event loop: it waits for the trainer.
+        await asyncio.to_thread(subject_train.stop_for_app_exit)
         if config.DEV_RELOAD:
             # Dev mode: this shutdown is usually a code reload. Free the GPU
             # but keep ComfyUI's process for the next worker to adopt (a cold

@@ -31,17 +31,21 @@ What this module owns:
    `lora_train` row via `ModelManager.acquire(..., exclusive=True)` under
    its own product id, so NOTHING else can load for the hours a run takes
    (`model_manager.ExclusiveGpuLockError` for everyone else, surfaced as a
-   readable 503). The registered in-process unloader aborts the subprocess,
-   which makes **Release VRAM a real abort switch**; the run is deliberately
+   readable 503). The registered in-process unloader aborts the trainer,
+   which makes **Release VRAM a real abort switch** (KI-042: the trainer
+   runs in a process group of its own and the whole group is stopped, since
+   `accelerate launch` starts the real trainer as a child that holds the GPU;
+   app stop stops a run the same way); the run is deliberately
    NOT under the idle policy, so the ~5-min service sweep can never kill an
    overnight job.
 5. **The shared LoRA store** -- on success the newest `.safetensors` moves
    into `config.IMAGE_STUDIO_LORAS_DIR` with a JSON sidecar (trigger word,
    kind, preset, final loss); `list_loras()` / `lora_path()` feed the Infer
    picker (Task 2.8) and the download endpoint. The dataset folder (the
-   user's photos) is DELETED when the run reaches a terminal state --
-   privacy -- while the generated config + full trainer log stay in the run
-   folder for Phase-8 debugging.
+   user's photos) is securely DELETED when the run reaches a terminal state
+   -- privacy -- and, at app start, any a crash left behind (KI-042); the
+   generated config + full trainer log stay in the run folder for Phase-8
+   debugging.
 
 Sandbox seam (`dev_phases/01_SANDBOX_WORKFLOW.md` §5 "Training tasks"): the
 engine touchpoint is the subprocess command. `component_mode("fluxgym")`
@@ -62,8 +66,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -73,7 +79,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
-from backend import config, model_manager
+from backend import config, model_manager, session
 from backend.products.image_studio import jobs
 
 log = logging.getLogger("offline_ai.image_studio.subject_train")
@@ -519,14 +525,116 @@ def cancel_training(job_id: Optional[str] = None, *, reason: str = "cancelled") 
     run.cancel_requested.set()
     proc = run.proc
     if proc is not None and proc.poll() is None:
-        log.info("training %s: terminating trainer subprocess (%s)", run.job.id, reason)
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            log.warning("training %s: trainer ignored terminate -- killing", run.job.id)
-            proc.kill()
+        stop_trainer_tree(proc, job_id=run.job.id, reason=reason)
     return True
+
+
+def stop_for_app_exit(*, timeout_s: float = 30.0) -> bool:
+    """App stop (KI-042): stop a running training and wait for its worker
+    to delete the dataset. Its trainer runs in a process group of its own,
+    so it would otherwise outlive the app and keep the GPU. True iff a run
+    was stopped."""
+    run = current_run()
+    if run is None or run.job.is_terminal:
+        return False
+    cancel_training(run.job.id, reason="app stop")
+    if not jobs.join(run.job.id, timeout_s):
+        log.warning("training %s: its worker did not finish within %.0f s of the app stop",
+                    run.job.id, timeout_s)
+    return True
+
+
+def sweep_leftover_datasets() -> int:
+    """App start (KI-042): securely delete the dataset folders (the user's
+    photos) of runs that ended without their cleanup -- a crash, a power
+    cut, a killed app. The config and log beside them stay. A running run's
+    dataset is left alone. Returns how many folders it deleted."""
+    root = Path(config.IMAGE_STUDIO_TRAIN_RUNS_DIR)
+    if not root.is_dir():
+        return 0
+    with _runs_lock:
+        live = {r.run_dir.resolve() for r in _runs.values() if not r.job.is_terminal}
+    removed = 0
+    for dataset in sorted(root.glob("*/dataset")):
+        if dataset.is_symlink() or not dataset.is_dir() or dataset.parent.resolve() in live:
+            continue
+        session.secure_delete_tree(dataset)
+        removed += 1
+    if removed:
+        log.info("training: deleted %d dataset folder(s) left by runs that never "
+                 "finished their cleanup", removed)
+    return removed
+
+
+# ---------------------------------------------------------------------------
+# The trainer's process tree (KI-042)
+# ---------------------------------------------------------------------------
+# `accelerate launch` starts the real trainer as a child process, and that
+# child holds the GPU and the stdout pipe. Stopping only the launcher left it
+# running: the GPU stayed busy and the job hung on the open pipe. So the
+# trainer starts in a process group of its own (a new session on POSIX, a new
+# process group on Windows), and stopping it stops the whole group.
+
+_IS_WINDOWS = os.name == "nt"
+_STOP_GRACE_S = 10.0  # as before: SIGTERM, then a kill after 10 s
+
+
+def _popen_group_kwargs() -> Dict[str, Any]:
+    if _IS_WINDOWS:
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)}
+    return {"start_new_session": True}
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _signal_group(pgid: int, sig: int) -> None:
+    try:
+        os.killpg(pgid, sig)
+    except ProcessLookupError:
+        pass
+
+
+def stop_trainer_tree(proc: subprocess.Popen, *, job_id: str, reason: str,
+                      grace_s: float = _STOP_GRACE_S) -> None:
+    """Stop the trainer and every process it started. POSIX: SIGTERM to
+    its process group, SIGKILL to whatever is left after `grace_s`.
+    Windows: `taskkill /T /F` on its process tree."""
+    log.info("training %s: stopping the trainer and its child processes (%s)", job_id, reason)
+    if _IS_WINDOWS:
+        try:
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                           capture_output=True, timeout=30, check=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            log.warning("training %s: taskkill failed (%s) -- killing the launcher only",
+                        job_id, exc)
+            proc.kill()
+        try:
+            proc.wait(timeout=grace_s)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        return
+    pgid = proc.pid  # start_new_session: the launcher leads its own group
+    _signal_group(pgid, signal.SIGTERM)
+    deadline = time.monotonic() + grace_s
+    while time.monotonic() < deadline:
+        proc.poll()  # reap the launcher, so a dead one doesn't keep the group alive
+        if not _group_alive(pgid):
+            return
+        time.sleep(0.05)
+    log.warning("training %s: the trainer ignored SIGTERM -- killing its process group", job_id)
+    _signal_group(pgid, signal.SIGKILL)
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -672,10 +780,11 @@ def run_training(run: TrainingRun) -> None:
                 errors="replace",
                 bufsize=1,
                 cwd=str(run.run_dir),
+                **_popen_group_kwargs(),  # KI-042: a group of its own
             )
             run.proc = proc
             if run.cancel_requested.is_set():  # cancelled during launch
-                proc.terminate()
+                stop_trainer_tree(proc, job_id=job.id, reason="cancelled during launch")
             _consume_output(run, proc, log_file)
             returncode = proc.wait()
 
@@ -733,9 +842,14 @@ def run_training(run: TrainingRun) -> None:
     except TrainingError as exc:
         job.fail(str(exc))
     finally:
-        # Privacy: the uploaded photos never outlive the run. The generated
-        # config + trainer log stay for Phase-8 debugging.
-        shutil.rmtree(dataset_dir, ignore_errors=True)
+        # Privacy: the uploaded photos never outlive the run -- overwritten,
+        # then deleted (KI-042). The generated config + trainer log stay for
+        # Phase-8 debugging.
+        try:
+            session.secure_delete_tree(dataset_dir)
+        except Exception:  # noqa: BLE001 -- fall back to a plain delete
+            log.exception("training %s: secure delete of the dataset failed", job.id)
+            shutil.rmtree(dataset_dir, ignore_errors=True)
         run.images = []
         # Release the exclusive GPU lock (no-op if Release VRAM already did).
         try:

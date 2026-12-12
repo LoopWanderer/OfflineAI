@@ -2629,3 +2629,9 @@ marked *chosen by session 1, for the owner to review*.
   run heard nothing and timed out): each run now opens its socket under a new clientId and submits its prompt with
   it. A test with a fake ComfyUI that routes as the real one does fails on the old code and passes now. On the card:
   DV-296 (new).
+- **KI-042** (Cancel stopped only `accelerate launch`, not the trainer it starts; trainers outlived the app; photos
+  could stay in `training_runs/`): the trainer now runs in a process group of its own and Cancel, Release VRAM and app
+  stop end the whole group (Windows: `taskkill /T /F`). App stop waits for the run to delete its photos; app start
+  deletes any a crash left (none on machine 2); the photos are overwritten before the delete. *Chosen by session 1,
+  for the owner to review:* a dev-mode reload stops a training too. Limit: if the app is killed outright, the trainer
+  runs on to its end. On the card: DV-297 (new).
