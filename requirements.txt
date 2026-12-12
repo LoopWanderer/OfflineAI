@@ -98,12 +98,13 @@ opencv-python-headless~=5.1 # video keyframe extraction (headless: no GUI libs o
 # --- Audio file decode/encode for real-mode engines --------------------
 # Imported lazily, only on real-mode paths, so the sandbox mock never needs
 # them (KI-080). pydub drives the system ffmpeg binary (see above).
-pydub~=0.25.1           # compressed vocal -> WAV for the music mix; Storyforge narration WAV -> MP3 (needs the stdlib audioop: Python <= 3.12)
+pydub~=0.25.1           # compressed vocal -> WAV for the music mix (needs the stdlib audioop: Python <= 3.12)
 
-# --- Atelier: Storyforge document rendering (Phase 6) -----------------
-# Pure-Python document builder -- NO GPU, NO model download. reportlab builds
-# the storybook PDF (Task 6.4, Storyforge) and runs FOR REAL in the sandbox (it
-# renders a real, openable file there). The rPPG (scipy/matplotlib), PPT Maker
-# (python-pptx), Acting Coach (soundfile) and Dance Coach (mediapipe) packages
-# left with their features on 2026-12-08.
-reportlab~=5.1          # storybook / document PDFs (Task 6.4)
+# --- PDF builder for the test suite ------------------------------------
+# Pure-Python, NO GPU, NO model download. It built Storyforge's storybook PDF
+# until Storyforge Studio was removed on 2026-12-12; no app code imports it
+# now, but the Text Hub attachment and Knowledge Base tests build their sample
+# PDFs with it. The rPPG (scipy/matplotlib), PPT Maker (python-pptx), Acting
+# Coach (soundfile) and Dance Coach (mediapipe) packages left with their
+# features on 2026-12-08.
+reportlab~=5.1          # sample PDFs in tests/test_text_hub_attachments.py, test_kb_client.py

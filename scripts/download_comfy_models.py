@@ -180,26 +180,9 @@ MANIFEST: tuple[ComfyModel, ...] = (
           ("catvton_schp_atr", "SCHP/exp-schp-201908301523-atr.pth", 0.267),
           ("catvton_schp_lip", "SCHP/exp-schp-201908261155-lip.pth", 0.267),
       )),
-    # --- styles: Storyforge's five illustration style LoRAs (config.STORYFORGE_STYLES,
-    # whose `trigger` and `strength` follow each model card) and the interior
-    # style LoRA Virtual Staging's style presets / multiview can attach. All are
-    # FLUX.1-dev LoRAs; ComfyUI 0.47 loads both the XLabs and kohya formats.
-    ComfyModel("style_realism", "styles", "loras", "flux_realism_lora.safetensors",
-               "XLabs-AI/flux-lora-collection", "realism_lora_comfy_converted.safetensors", 0.0224,
-               "FLUX.1-dev Non-Commercial", note="no trigger word"),
-    ComfyModel("style_cinematic", "styles", "loras", "flux_cinematic_lora.safetensors",
-               "alvdansen/flux_film_foto", "araminta_k_flux_film_foto.safetensors", 0.344,
-               "CreativeML OpenRAIL-M", note="film look; trigger 'flmft photo style'"),
-    ComfyModel("style_pixar_3d", "styles", "loras", "flux_pixar_3d_lora.safetensors",
-               "prithivMLmods/Canopus-Pixar-3D-Flux-LoRA", "Canopus-Pixar-3D-FluxDev-LoRA.safetensors",
-               0.613, "CreativeML OpenRAIL-M", note="trigger 'Pixar 3D'"),
-    ComfyModel("style_anime", "styles", "loras", "flux_anime_lora.safetensors",
-               "XLabs-AI/flux-lora-collection", "anime_lora_comfy_converted.safetensors", 0.0448,
-               "FLUX.1-dev Non-Commercial", note="no trigger word ('anime' in the prompt)"),
-    ComfyModel("style_vector", "styles", "loras", "flux_vector_lora.safetensors",
-               "Shakker-Labs/FLUX.1-dev-LoRA-Vector-Journey", "FLUX-dev-lora-Vector-Journey.safetensors",
-               0.613, "FLUX.1-dev Non-Commercial",
-               note="trigger 'artistic style blends reality and illustration elements.'"),
+    # --- styles: the interior style LoRA Virtual Staging's style presets /
+    # multiview can attach (a FLUX.1-dev LoRA). Storyforge's five illustration
+    # style LoRAs left with Storyforge Studio on 2026-12-12.
     # multiview_lora.json's default lora_name. Lives in the app's shared store,
     # because staging attaches a style LoRA only when the store has the file
     # (staging.resolve_style_lora). The model card states no license.

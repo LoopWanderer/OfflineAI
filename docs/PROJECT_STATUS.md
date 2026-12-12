@@ -1,6 +1,6 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-12 (the owner's picks built and confirmed on machine 2: Place blends a mask under 10 % of the picture at 0.45 (KI-125 fixed); the staging palette defaults to "No preference" and four presets name their furniture (DV-134); replace-background grows and feathers its mask (KI-121 fixed); the lawn and sky choices are hidden (KI-109); Storyforge's film LoRA for photoreal waits for the owner's OK after a second sheet (KI-129), §6 item 1; before that, the comparison sheets for `OWNER_DECISIONS.md` items 1, 3, 4, 5 and 7; before that, the owner said to start `OWNER_DECISIONS.md`: KI-127 fixed, the camera sweep reloads the base loaded before it; the Edit pane's KI-121 hint, §6 item 1; KI-130 fixed: leaving Atelier wiped nothing; KI-131: Storyforge's regenerate redrew the same picture; KI-132: Language Teacher's "Export this course" did nothing; KI-133: the exclusive-lock 503 blamed training while Wan held the card; doc fixes; the unused child-face files, the Hero stubs and facexlib's venv copies deleted (item 9, §6 item 4); before that, at the owner's request, Image Studio's child face and Audio Studio's Convert Voice (RVC) are removed, §6; before that, 2026-12-11: the owner approved every recommendation on the open calls; the work is recorded, not started, in `OWNER_DECISIONS.md`, §6 item 1; before that, machine 2 finishes the Stage 2 checks, `BRINGUP_LOG.md` 2026-12-11 "Machine 2: ...": try-on, Edit on a real photo, Custom Subject, face swap and child face, the staging leftovers (presets, refine, exteriors, placements, touch-up, upscale, the camera sweep, the structure maps, Release VRAM and the session wipe, forced OOMs on Place's blend, touch-up and Generate), Storyforge in all five styles and an 8-page book through the app. Fixed on the way: KI-118 and KI-119 (PuLID-Flux on ComfyUI 0.47, facexlib offline), KI-120 (a test wrote into the LoRA store), KI-040 (video outputs), KI-124 and KI-126 (the Wan gates and the Wan 2.2 latent node) and KI-128 (the idle sweeper unloaded running jobs). Open for the owner then: KI-121, KI-123, KI-125, KI-127, KI-129, KI-109's exterior part, the weak presets (DV-134) and KI-116; before that, machine 2 resumes the Stage 2 checks: `test_tryon.py` and `test_subject_infer.py` take `--timeout`, `--seed` and `--out` (KI-090 fixed for them), and a real-mode `test_faceswap.py` is added; before that, the second machine set up from the repo, §4: same RTX 2000 Ada 16 GB, local disk; Text Hub engines, ComfyUI, every Stage 2 model and the Wan video models installed; checks pass (44/45 recipes), and a staging furnish with the bundle's photo and seed 20261210 reproduces the pod's picture (0.5/255); the test suite passes there (1,858) after KI-117, a test that read the real model folders, was fixed; `INSTALL_LINUX.md` §3a now also installs `cuda-nvml-dev-12-8`, which the llama.cpp build needs; before that, the docs checked before the bring-up moves to a second Ubuntu GPU machine:
+**Last updated:** 2026-12-12 (at the owner's request, Atelier's Storyforge Studio is removed, so KI-129's photoreal choice is moot, §6; before that, the owner's picks built and confirmed on machine 2: Place blends a mask under 10 % of the picture at 0.45 (KI-125 fixed); the staging palette defaults to "No preference" and four presets name their furniture (DV-134); replace-background grows and feathers its mask (KI-121 fixed); the lawn and sky choices are hidden (KI-109); Storyforge's film LoRA for photoreal waits for the owner's OK after a second sheet (KI-129), §6 item 1; before that, the comparison sheets for `OWNER_DECISIONS.md` items 1, 3, 4, 5 and 7; before that, the owner said to start `OWNER_DECISIONS.md`: KI-127 fixed, the camera sweep reloads the base loaded before it; the Edit pane's KI-121 hint, §6 item 1; KI-130 fixed: leaving Atelier wiped nothing; KI-131: Storyforge's regenerate redrew the same picture; KI-132: Language Teacher's "Export this course" did nothing; KI-133: the exclusive-lock 503 blamed training while Wan held the card; doc fixes; the unused child-face files, the Hero stubs and facexlib's venv copies deleted (item 9, §6 item 4); before that, at the owner's request, Image Studio's child face and Audio Studio's Convert Voice (RVC) are removed, §6; before that, 2026-12-11: the owner approved every recommendation on the open calls; the work is recorded, not started, in `OWNER_DECISIONS.md`, §6 item 1; before that, machine 2 finishes the Stage 2 checks, `BRINGUP_LOG.md` 2026-12-11 "Machine 2: ...": try-on, Edit on a real photo, Custom Subject, face swap and child face, the staging leftovers (presets, refine, exteriors, placements, touch-up, upscale, the camera sweep, the structure maps, Release VRAM and the session wipe, forced OOMs on Place's blend, touch-up and Generate), Storyforge in all five styles and an 8-page book through the app. Fixed on the way: KI-118 and KI-119 (PuLID-Flux on ComfyUI 0.47, facexlib offline), KI-120 (a test wrote into the LoRA store), KI-040 (video outputs), KI-124 and KI-126 (the Wan gates and the Wan 2.2 latent node) and KI-128 (the idle sweeper unloaded running jobs). Open for the owner then: KI-121, KI-123, KI-125, KI-127, KI-129, KI-109's exterior part, the weak presets (DV-134) and KI-116; before that, machine 2 resumes the Stage 2 checks: `test_tryon.py` and `test_subject_infer.py` take `--timeout`, `--seed` and `--out` (KI-090 fixed for them), and a real-mode `test_faceswap.py` is added; before that, the second machine set up from the repo, §4: same RTX 2000 Ada 16 GB, local disk; Text Hub engines, ComfyUI, every Stage 2 model and the Wan video models installed; checks pass (44/45 recipes), and a staging furnish with the bundle's photo and seed 20261210 reproduces the pod's picture (0.5/255); the test suite passes there (1,858) after KI-117, a test that read the real model folders, was fixed; `INSTALL_LINUX.md` §3a now also installs `cuda-nvml-dev-12-8`, which the llama.cpp build needs; before that, the docs checked before the bring-up moves to a second Ubuntu GPU machine:
 §4a is the move checklist; `scripts/setup_comfyui_linux.sh` now pins ComfyUI and every pack to the tested
 commits; `INSTALL_LINUX.md` §0 lists what a new machine needs (a driver for CUDA 13.2, ffmpeg, uv, ~180 GB);
 the ledger tally and test counts brought up to date; before that, KI-112 and KI-110 seen on the card: with 5.5 GiB held, a furnish hit KI-112's
@@ -41,8 +41,8 @@ update the tables below and add a dated entry to `docs/BRINGUP_LOG.md`.
 A single-user, fully offline AI suite for one PC with a 16 GB NVIDIA GPU. A FastAPI backend
 (`backend/`) serves a static web UI (`frontend/`) on `127.0.0.1:8000`. There are six products:
 Text Hub, Image Studio (with Virtual Staging and Image-to-3D modes), Audio Studio, Video Studio
-(face swap, upscale, style), Atelier (Language Teacher, Storyforge, Wedding, Brand Designer,
-Clothes Designer), and the shared
+(face swap, upscale, style), Atelier (Language Teacher, Wedding, Brand Designer, Clothes
+Designer), and the shared
 Knowledge Base. It is the owner's personal side project, used only by them. They run on local
 engines:
 
@@ -59,7 +59,7 @@ in `02_DEVELOPMENT_PLAN.md`.
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0–7 | Foundation, Text Hub, Image Studio, Virtual Staging, Image-to-3D, Audio, Atelier, Video | **Built in mock mode** (sandbox, no GPU). Every feature runs end to end with placeholder engines; ~1,900 pytest tests. Several built features were removed on 2026-12-08 (§6a). |
+| 0–7 | Foundation, Text Hub, Image Studio, Virtual Staging, Image-to-3D, Audio, Atelier, Video | **Built in mock mode** (sandbox, no GPU). Every feature runs end to end with placeholder engines; 1,811 pytest tests. Several built features were removed on 2026-12-08 (§6a), and three more on 2026-12-12 (§6). |
 | 8 | Hardware bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`) | **In progress**, on Linux (see §4). Windows bring-up not started. |
 | 9 | Final acceptance | Not started. |
 
@@ -73,13 +73,13 @@ real hardware:
 | 2 | Image Studio on real ComfyUI + FLUX | 🟡 in progress. **Real on FLUX** (2026-12-08/09): t2i, i2i, reference + depth / canny / pose ControlNet, the fp8 → Q5_K_S OOM fallback (forced with `--highvram`), inpaint, outpaint, replace background, plus remove background / upscale / face restore. Sketch and style (2026-12-10, DV-090…DV-096): MistoLine and Union sketch (Union now at 0.5 / 0.6, KI-107; MistoLine renders still read as illustrations, DV-090 partial), style without a reference, Style with a reference as **one stacked ControlNet + IP-Adapter pass** (KI-105; 12.3–13.8 GB), the Q5_K_S → Q4_K_M fallback on a real OOM (KI-106's files downloaded), and the switch to another product unloading the control base. Generate's reference mode uses the XLabs v2 IP-Adapter at 0.7, Style transfer v2 at 0.85 (KI-089). **Virtual Staging** (2026-12-10, DV-135…DV-137): real structure maps (M-LSD + Depth-Anything-V2, 2.1–2.3 GB), furnish and restyle with a reference as two sequential passes (14.52 GB, then 10.1–12.8 GB), and the Q5_K_S → Q4_K_M fallback on a real OOM with pass 2 staying on Q4_K_M. **Place My Furniture** (DV-143…DV-145): Fill + depth then Fill + IP-Adapter (12.35 then 10.27 GB), the same fallback on the Fill models, 0 pixels changed outside the mask, but the placed piece isn't the uploaded one (KI-113), and a swallowed OOM could bypass the fallback (KI-112, fixed since and verified on the card on 2026-12-11). **Multi-view** (DV-150…DV-152): the base loaded once for three angles (12.31–12.35 GB each), the same fallback with angles 2–3 straight on Q4_K_M, and the room LoRA applied; but the angles didn't move (KI-115). Exterior and the `_lora` recipes ran too (DV-135 pass, 14.5–15.0 GB). **Staging quality fixed on 2026-12-11** (owner's choices, `BRINGUP_LOG.md`): furnish and restyle Fill-inpaint a band over the floor with Union depth and the VLM's floor description, one pass, 11.2–11.5 GB (KI-109; exterior's lawn and sky still barely change, open, and their choices are hidden since 2026-12-12); a style reference is described by the VLM, its colours and materials now show (KI-111); Place pastes the cutout and blends it with one Fill + IP-Adapter v2 pass, the uploaded piece every time, 10.2–10.9 GB (KI-113); multi-view re-renders each angle from the warped still and the angles move ±146 px / step closer 1.05×, the same furniture in each, 11.3 GB (KI-115). A style LoRA changes the layout but shows no style of its own (DV-139). Peak VRAM 12–15.9 GB, peak RAM 19 GB (21 GB for a few seconds during ComfyUI's `/free`). Place now loads IP-Adapter v2 at 1.0 and staging no adapter (KI-089). The driver's per-prompt limit is now 1800 s (KI-103). **Machine 2** (2026-12-11): try-on with painted masks (12.3–14.1 GB; the automatic mask still waits on KI-049), Custom Subject with style LoRAs standing in for a subject (DV-111 partial), face swap (0.7–1.3 GB) and child face (10.8 GB, after the PuLID patch, KI-118; the age barely steers, KI-123; child face was removed on 2026-12-12), the ten staging presets (five read as their style, DV-134; on 2026-12-12 the palette default became "No preference" and the four weak presets name their furniture, and all ten furnish in their style), touch-up, upscale and the camera sweep (Wan2.2 TI2V-5B, 14.4 GB, a 704×528 push-in, after KI-124/KI-126), exteriors (curb appeal still fails, KI-109), a third furniture piece and mask sizes (a small box breaks the blend at denoise 0.65, KI-125, fixed 2026-12-12: 0.45 below 10 % of the picture), forced Q4_K_M fallbacks on Place's one-pass blend and touch-up, the structure maps with lineart, Release VRAM and the session wipe. Open: the owner's calls and the cable-out rows (§6) |
 | 3 | Audio Studio (XTTS, ACE-Step) | not started; all models downloaded (2026-12-09), engines not installed |
 | 4 | Video Studio (Wan2.2 TI2V-5B) | not started; models downloaded (2026-12-09). The staging camera sweep runs Wan2.2 TI2V-5B for real on machine 2 (2026-12-11, after KI-124 and KI-126; Video Studio's `wan_i2v.json` got the same node fix) |
-| 5 | Atelier, Image-to-3D, remaining engines | not started; models downloaded (2026-12-09: TripoSR, FluxGym T5, Storyforge style LoRAs, optional packs). Early run: Storyforge illustrations in pixar_3d on FLUX (2026-12-09, page 1 on fp8 then IP-Adapter pages on Q5_K_S, peak 12.35 GB; DV-226 pass, DV-225/DV-228 partial), now with the v2 IP-Adapter at 0.75 (KI-089). On machine 2 (2026-12-11): the other four styles render with their LoRAs (photoreal looks like 3D CGI, not a photo: KI-129), and a VLM-written 8-page book through the app keeps the character the same on every page in pixar_3d and anime (DV-223, DV-225 pass) |
+| 5 | Atelier, Image-to-3D, remaining engines | not started; models downloaded (2026-12-09: TripoSR, FluxGym T5, Storyforge style LoRAs, optional packs). Early run: Storyforge illustrations in pixar_3d on FLUX (2026-12-09, page 1 on fp8 then IP-Adapter pages on Q5_K_S, peak 12.35 GB; DV-226 pass, DV-225/DV-228 partial), now with the v2 IP-Adapter at 0.75 (KI-089). On machine 2 (2026-12-11): the other four styles render with their LoRAs (photoreal looks like 3D CGI, not a photo: KI-129), and a VLM-written 8-page book through the app keeps the character the same on every page in pixar_3d and anime (DV-223, DV-225 pass). Storyforge Studio was removed on 2026-12-12 at the owner's request (DV-223…DV-231 retired; KI-129 moot) |
 
-**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-12, after the child-face and Convert Voice
-removal): 289 rows, of which 71 pass on Linux, 19 partly pass, 160 are pending and 39 are retired (their features were removed or
+**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, tallied 2026-12-12, after the Storyforge Studio
+removal): 289 rows, of which 68 pass on Linux, 18 partly pass, 155 are pending and 48 are retired (their features were removed or
 changed, §6a and §6). By phase (pass / partial / pending / retired):
 0 → 8/0/31/0 · 1 → 0/0/29/2 · 2 → 35/6/14/3 · 3 → 25/10/2/0 · 4 → 0/0/8/5 · 5 → 0/0/24/8 ·
-6 → 3/1/18/18 · 7 → 0/0/22/3 · scope update (DV-276…) → 0/2/12/0. The 🐧 rows up to 2026-12-11's machine move ran
+6 → 0/0/13/27 · 7 → 0/0/22/3 · scope update (DV-276…) → 0/2/12/0. The 🐧 rows up to 2026-12-11's machine move ran
 on the RunPod machine; later ones say "machine 2" (§4). No row has been run on Windows yet, so every live row still
 owes its Windows (✅) pass.
 
@@ -94,7 +94,7 @@ Switch engines with `OFFLINE_AI_COMPONENT_MODES=name=real,...` or set everything
 | `vlm` | llama.cpp `llama-server` + Qwen2.5-VL-7B Q4_K_M + mmproj | ✅ verified | chat, vision, KB grounding (`BRINGUP_LOG.md` Stage 1) |
 | `embeddings` | bge-m3 (CPU) | ✅ verified | KB ingest + retrieval |
 | `whisper` | faster-whisper large-v3 (GPU) | ✅ verified | KB audio ingest |
-| `comfy` | ComfyUI 0.47.0 + 9 node packs (x-flux patched, KI-088) | 🟡 Generate (t2i/i2i/reference + depth/canny/pose, and the fp8 → Q5_K_S OOM fallback), Edit (inpaint/outpaint/replacebg/removebg/upscale/facerestore), sketch (MistoLine, Union) and style (with and without a reference, the Q5_K_S → Q4_K_M OOM fallback) verified for real; Virtual Staging furnish and restyle with a reference, including the Q4_K_M fallback in a two-pass job (2026-12-10, DV-137), Place My Furniture with the BiRefNet cutout and the Fill Q4_K_M fallback (DV-143…DV-145), and multi-view with the Q4_K_M fallback and a room LoRA (DV-150…DV-152); every staging recipe, exterior and the `_lora` ones included, has run (DV-135). On machine 2 (2026-12-11): try-on (painted masks), face swap, child face (PuLID-Flux patched for 0.47, KI-118; removed 2026-12-12), Custom Subject with an uploaded LoRA, touch-up, upscale, the camera sweep on Wan2.2 TI2V-5B (KI-124, KI-126) and Storyforge in all five styles; forced Q4_K_M fallbacks on Place's one-pass blend and touch-up, and Generate's fp8 → Q5_K_S again | `scripts/test_generate.py`, `test_edit.py`, `test_sketch_style.py`, `check_workflows.py`; results in `BRINGUP_LOG.md` |
+| `comfy` | ComfyUI 0.47.0 + 9 node packs (x-flux patched, KI-088) | 🟡 Generate (t2i/i2i/reference + depth/canny/pose, and the fp8 → Q5_K_S OOM fallback), Edit (inpaint/outpaint/replacebg/removebg/upscale/facerestore), sketch (MistoLine, Union) and style (with and without a reference, the Q5_K_S → Q4_K_M OOM fallback) verified for real; Virtual Staging furnish and restyle with a reference, including the Q4_K_M fallback in a two-pass job (2026-12-10, DV-137), Place My Furniture with the BiRefNet cutout and the Fill Q4_K_M fallback (DV-143…DV-145), and multi-view with the Q4_K_M fallback and a room LoRA (DV-150…DV-152); every staging recipe, exterior and the `_lora` ones included, has run (DV-135). On machine 2 (2026-12-11): try-on (painted masks), face swap, child face (PuLID-Flux patched for 0.47, KI-118; removed 2026-12-12), Custom Subject with an uploaded LoRA, touch-up, upscale, the camera sweep on Wan2.2 TI2V-5B (KI-124, KI-126) and Storyforge in all five styles (removed 2026-12-12); forced Q4_K_M fallbacks on Place's one-pass blend and touch-up, and Generate's fp8 → Q5_K_S again | `scripts/test_generate.py`, `test_edit.py`, `test_sketch_style.py`, `check_workflows.py`; results in `BRINGUP_LOG.md` |
 | `tryon_mask` | ComfyUI recipe `tryon_mask.json` | ❌ the CatVTON node pack and its DensePose/SCHP models are downloaded (2026-12-09), but the pack is parked as `Comfyui-CatVTON.disabled`: it needs detectron2, a patch, and a rebuilt recipe (KI-049) | — |
 | `structure` | ComfyUI controlnet_aux preprocessors | ✅ the staging structure job ran for real (2026-12-10): M-LSD + Depth-Anything-V2 at 1024×768 in ~15 s, 2.29 GB peak, clean maps; on machine 2 (2026-12-11) also lineart, 5–8 s a photo, 2.29 GB (DV-129…DV-132). Defaults to mock even with `comfy=real`: add `structure=real` (KI-108) | `scripts/test_staging.py`, `BRINGUP_LOG.md` |
 | `fluxgym` | FluxGym LoRA trainer | engine not installed; its T5-XXL fp16 is downloaded (2026-12-09) | `docs/FLUXGYM_SETUP.md` |
@@ -169,9 +169,10 @@ and is rebuilt, not copied.
    `download_comfy_models.py --check` and `download_all.py --check-only`.
 3. **Check** the install, in this order:
    - `scripts/verify_offline_install.py --require-models --phase 1`;
-   - the test suite (§5; expect 1,865 passed);
-   - `scripts/check_workflows.py` against a running ComfyUI (expect 43/44 against 1,602 node types,
-     as on machine 2 on 2026-12-12 after child face went: only `tryon_mask.json` fails, KI-049);
+   - the test suite (§5; expect 1,811 passed);
+   - `scripts/check_workflows.py` against a running ComfyUI (expect 39/40 against 1,602 node types now that
+     Storyforge's four recipes are gone; 43/44 on machine 2 earlier on 2026-12-12, after child face went: only
+     `tryon_mask.json` fails, KI-049);
    - `test_comfy_driver.py`, then one `test_generate.py t2i`.
 4. **Bring-up inputs.** The staging test photos and harness are in `/workspace/bringup_inputs/staging/`
    on the pod, not in the repo (944 MB, mostly outputs). Copy at least these, so the next checks reuse
@@ -254,7 +255,7 @@ cd /tmp/oa && /workspace/OfflineAI/env/bin/python -m pytest -q
 ```
 
 Expected: everything passes (`pytest-timeout` is not installed: don't pass `--timeout`). Last run:
-**1,865 passed, 0 failed** on `main` (2026-12-12, on machine 2 in 7 min 37 s, run in place, with the owner's picks built; 1,857 after the KI-127 and KI-130…KI-133 fixes the same day, 1,847 after the child-face and Convert Voice removal; 1,900 on 2026-12-11 after the KI-128 fix `c228394`). On the pod it takes 12 min with a copy of the venv on
+**1,811 passed, 0 failed** on `main` (2026-12-12, on machine 2, run in place, after the Storyforge Studio removal, 7 min 12 s; 1,865 in 7 min 37 s with the owner's picks built; 1,857 after the KI-127 and KI-130…KI-133 fixes the same day, 1,847 after the child-face and Convert Voice removal; 1,900 on 2026-12-11 after the KI-128 fix `c228394`). On the pod it takes 12 min with a copy of the venv on
 local disk and up to ~45 min with the venv on `/workspace` (give it at least an hour of timeout).
 Per-commit results are in `BRINGUP_LOG.md`; the running count is in the `KNOWN_ISSUES.md` header.
 
@@ -458,6 +459,13 @@ and Wedding); `exterior.json` is kept and the lawn and sky choices are hidden (K
 the film LoRA without "natural-light" in its wording still turns the story's night and sunrise into daylight
 (`KI-129_photoreal_film2.png`), so the owner confirms before it is built.
 
+Then on 2026-12-12 (`BRINGUP_LOG.md` "Storyforge Studio removed"), at the owner's request: Atelier's Storyforge
+Studio is removed, with its backend module and four recipes, page view, settings, the five style LoRAs in the
+downloader and the model list, its smoke scripts (`test_storyforge_ip.py`, `test_storyforge_book.py`), demo and
+tests. Atelier has four sub-modules. Phase 6 verify has 9 checks: P6-04 is retired and the other ids keep their
+meaning. Ledger rows DV-223…DV-231 are retired, and KI-065, KI-120, KI-129 and KI-131; `OWNER_DECISIONS.md` item 3
+is dropped, so the owner's film-LoRA question is moot. `demo_atelier.py`, already failing, passes again.
+
 1. **The owner's decisions: work through `docs/OWNER_DECISIONS.md`.** On 2026-12-11 the owner approved every
    recommendation on the open calls, and on 2026-12-12 said to start; its status column says where each item
    is. The file has each item's context, the approved
@@ -466,9 +474,8 @@ the film LoRA without "natural-light" in its wording still turns the story's nig
    the two "Hero" stub LoRAs and facexlib's unused weight copies (item 9). Sheets built on 2026-12-12 and waiting for
    the owner's choices (in `~/bringup_inputs/stage2/sheets/` on machine 2), and the picks built the same day:
    KI-125 (0.45 below 10 %), DV-134 (palette "No preference" and stronger preset words), KI-121 (grow 32 / feather
-   16) and KI-109's exterior (recipe kept, lawn and sky hidden). Waiting for the owner: KI-129, the film LoRA for
-   photoreal, after its second sheet (`KI-129_photoreal_film2.png`) showed the wording isn't why the night and
-   sunrise turn to daylight. Still to run: DV-134's restyle across the presets. KI-116 keeps ComfyUI's default
+   16) and KI-109's exterior (recipe kept, lawn and sky hidden). Item 3 (KI-129) is dropped: Storyforge Studio
+   was removed on 2026-12-12. Still to run: DV-134's restyle across the presets. KI-116 keeps ComfyUI's default
    cache and waits for the Windows machine.
    - Still pending in Stages 2–3 and needing more than a run: the automatic try-on mask (DV-098: the parked
      CatVTON pack needs detectron2 and a rebuilt recipe, KI-049, owner's OK first), FluxGym training
@@ -476,8 +483,8 @@ the film LoRA without "natural-light" in its wording still turns the story's nig
      DV-131's other half). Two need only a short run or the notes: DV-128 (Generate, then a Text Hub chat,
      watching the swap) and DV-126 (the Phase 2 VRAM table, from the peaks measured so far).
    - Scripts: `scripts/test_sketch_style.py`, `test_tryon.py`, `test_subject_infer.py`,
-     `test_faceswap.py` (the real-mode twin of `demo_faceswap.py`, added 2026-12-11),
-     `test_storyforge_ip.py`. Every smoke script now takes `--timeout` (KI-090 fixed for
+     `test_faceswap.py` (the real-mode twin of `demo_faceswap.py`, added 2026-12-11).
+     (`test_storyforge_ip.py` left with Storyforge Studio on 2026-12-12.) Every smoke script now takes `--timeout` (KI-090 fixed for
      `test_tryon.py` and `test_subject_infer.py` on 2026-12-11), plus `--seed` and `--out`
      (`scripts/README.md`).
    - Run `env/bin/python scripts/check_workflows.py` against a live ComfyUI first: every remaining
@@ -496,6 +503,15 @@ the film LoRA without "natural-light" in its wording still turns the story's nig
    EVA-CLIP with its cache file; the two mock voice files), with `OWNER_DECISIONS.md` item 9 (the Hero stub
    LoRAs, facexlib's venv copies). About 2.6 GB. ComfyUI starts cleanly without the pack; a face swap and an Edit
    face restore ran with no download line (`BRINGUP_LOG.md` 2026-12-12 "Machine 2: unused files deleted").
+5. **Ask the owner first:** unused files the Storyforge Studio removal (2026-12-12) left on machine 2. Nothing in
+   the app's code reads them; delete only with the owner's OK. The five style LoRAs in
+   `engines/comfyui/ComfyUI/models/loras/` (`flux_pixar_3d_lora.safetensors` 613 MB, `flux_vector_lora` 613 MB,
+   `flux_cinematic_lora` 344 MB, `flux_anime_lora` 45 MB, `flux_realism_lora` 22 MB; 1.6 GB together), and two
+   copies in Image Studio's LoRA store `backend/products/image_studio/loras/` (`cinematic-storyforge-sty.safetensors`
+   344 MB and `anime-storyforge-style-l.safetensors` 45 MB, each with its `.json`; gitignored). Those two were
+   uploaded for the DV-111 Custom Subject check and still show in Image Studio's LoRA list. Outside the repo,
+   the KI-129 sheets in `~/bringup_inputs/stage2/sheets/` and `~/bringup_inputs/stage2/tools/sf_photoreal_*.py`
+   are harmless.
 
 **Practical notes for the next run** (measured on the pod; on another machine, re-measure, §4a step 5):
 on the pod, start each session with `scripts/localize_comfyui_venv.sh`
@@ -543,6 +559,6 @@ app exits, so stop it yourself afterwards (KI-114, fixed 2026-12-10).
 FLUX.1-dev and everything built on it (fp8/GGUF conversions, Fill, the ControlNets, the
 IP-Adapter) is under the **FLUX.1-dev Non-Commercial license**. InSwapper/`buffalo_l` are research-only;
 Depth-Anything-V2-Large, the OpenPose weights, `parsing_parsenet.pth` and the CatVTON-Flux LoRA are non-commercial too,
-and so are XTTS-v2 (CPML), CatVTON's DensePose/SCHP files and several Storyforge style LoRAs; the
-interior style LoRA states no license at all. Fine for a personal install; not for a commercial
+and so are XTTS-v2 (CPML) and CatVTON's DensePose/SCHP files (Storyforge's style LoRAs left with it on
+2026-12-12); the interior style LoRA states no license at all. Fine for a personal install; not for a commercial
 product. Details: `docs/MODEL_SOURCES.md`.

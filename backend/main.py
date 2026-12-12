@@ -156,8 +156,8 @@ PRODUCTS: list[Product] = [
         id="atelier",
         name="Atelier",
         description=(
-            "The creative suite: Language Teacher, Wedding, Storyforge "
-            "Studio, Brand Designer, and Clothes Designer."
+            "The creative suite: Language Teacher, Wedding, Brand "
+            "Designer, and Clothes Designer."
         ),
     ),
     Product(
@@ -503,9 +503,8 @@ app.include_router(audio_studio_service.router)
 # ---------------------------------------------------------------------------
 # GET /api/atelier/modules + GET /api/atelier/{module}/status + POST
 # /api/atelier/switch (backend/products/atelier/service.py), aggregated via
-# backend/products/atelier/__init__.py. Each of the five sub-modules
-# (Language Teacher, Wedding, Storyforge Studio, Brand Designer, Clothes
-# Designer) is its OWN product-scope with the Model Manager/idle
+# backend/products/atelier/__init__.py. Each of the four sub-modules
+# (Language Teacher, Wedding, Brand Designer, Clothes Designer) is its OWN product-scope with the Model Manager/idle
 # policy/session store; switching sub-modules unloads + wipes the previous
 # one. Tasks 6.2-6.7 add each sub-module's real feature router under
 # /api/atelier/<module>/... alongside this shell without moving this mount

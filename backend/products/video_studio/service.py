@@ -100,8 +100,8 @@ def wan_model_present() -> bool:
 
 def generation_capability() -> Dict[str, Any]:
     """Whether generation is OFFERED, and why -- so the product degrades
-    gracefully until Phase 7 installs Wan2.2 (identical shape to the sweep /
-    Storyforge gates)."""
+    gracefully until Phase 7 installs Wan2.2 (identical shape to the sweep's
+    gate)."""
     mode = config.component_mode("comfy")
     if not config.VIDEO_STUDIO_ENABLED:
         return {"available": False, "installed": wan_model_present(), "mode": mode,

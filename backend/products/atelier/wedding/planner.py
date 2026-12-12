@@ -8,7 +8,7 @@ it owns two paths, both thin orchestration over engines that already exist:
 
   1. **Generated plans** -- the VLM fills a `presets.PLAN_TEMPLATES` skeleton into
      a schema-valid checklist / timeline / budget (`presets.validate_plan`), with
-     the same parse -> validate -> auto-retry loop PPT Maker / Storyforge use, and
+     the same parse -> validate -> auto-retry loop Language Teacher uses, and
      KB grounding of the couple's notes (§7.2 "grounded on the KB"). Behind the
      mock/real split (`dev_phases/01_SANDBOX_WORKFLOW.md` §2):
 

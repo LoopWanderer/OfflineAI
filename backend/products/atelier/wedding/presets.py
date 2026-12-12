@@ -12,7 +12,7 @@ of the sub-module fills:
      produces a coherent, schema-valid plan in the sandbox with no VLM call.
      `validate_plan()` returns path-qualified error strings (empty == valid) --
      the same list is the test oracle AND the text fed back to the VLM on a
-     retry (the pattern PPT Maker / Storyforge use).
+     retry (the pattern Language Teacher's course author uses).
 
   2. **Guest-list CSV in/out** (§7.2 "guest-list CSV in/out") -- `guests_from_csv`
      / `guests_to_csv` round-trip a guest list through a plain CSV (stdlib `csv`),

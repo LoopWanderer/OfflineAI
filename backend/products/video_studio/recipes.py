@@ -102,8 +102,8 @@ def i2v_params(
     *, positive: str, negative: str, width: int, height: int, length: int,
     steps: int, seed: int, fps: Optional[int] = None,
 ) -> Dict[str, dict]:
-    """Inject an image-to-video render (the shared recipe the staging sweep +
-    Storyforge clip also drive). The caller uploads the still into
+    """Inject an image-to-video render (the shared recipe the staging sweep
+    also drives). The caller uploads the still into
     `title:Source Image` via `run_workflow(input_images=...)`."""
     fps = config.VIDEO_STUDIO_FPS if fps is None else int(fps)
     params: Dict[str, dict] = {

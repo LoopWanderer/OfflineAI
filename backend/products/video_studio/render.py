@@ -14,7 +14,7 @@ The engine touchpoint for Video Studio generation. `render()` dispatches on
     NOT a labelled placeholder, so the whole flow (caps, exclusivity, the
     job/ETA pipeline, the clip player + download) is demonstrable without a GPU:
       - **i2v** -> a gentle "Ken Burns" pan/zoom of the ACTUAL uploaded image
-        (the sweep/Storyforge mock philosophy);
+        (the sweep's mock philosophy);
       - **t2v** -> a moving prompt-derived gradient card (there is no input image
         to animate, so the clip is synthesized from the prompt);
       - **v2v** -> the uploaded clip's own frames, re-timed with a denoise-scaled

@@ -1,12 +1,15 @@
 # Verify Phase 6 — Atelier offline checklist
 
 The phase-closing acceptance test for **Phase 6 — Atelier** (Language
-Teacher / Storyforge Studio / Wedding / Brand Designer / Clothes Designer).
+Teacher / Wedding / Brand Designer / Clothes Designer).
 Brand Designer and Clothes Designer were added on 2026-12-08 (checks
 P6-09/P6-10, §7a/§7b, ledger rows DV-284…DV-289). PPT Maker, Dance Coach and Acting
 Coach, Wedding's Keepsakes tab and Storyforge's short-clip output were
 removed on 2026-12-08 (owner decision), with their checks and their ledger
-rows (DV-218…DV-222, DV-232…DV-234, DV-239…DV-248, now `➖ retired`). Run it on the **production-spec machine** (Windows, 16 GB NVIDIA
+rows (DV-218…DV-222, DV-232…DV-234, DV-239…DV-248, now `➖ retired`).
+Storyforge Studio was removed on 2026-12-12 (owner decision), with its
+check P6-04 (§4 is now a stub) and its rows DV-223…DV-231 (now
+`➖ retired`); the other check ids keep their meaning. Run it on the **production-spec machine** (Windows, 16 GB NVIDIA
 card) with the **network cable physically out**, after `docs/VERIFY_PHASE0.md`
 through `VERIFY_PHASE5.md` are green. When every box below is ticked, Phase 6
 is done.
@@ -21,11 +24,6 @@ is done.
 >   for 7 languages; lessons render with text, Flux flashcards, and XTTS
 >   audio; speaking practice runs faster-whisper for **word-level**
 >   pronunciation feedback (honest note: approximate, not phoneme-level).
-> - **Storyforge Studio** — a VLM story tuned to age/mood → per-page Flux
->   illustrations with a **consistent recurring character** (canonical
->   description + IP-Adapter + fixed seed, dropping Flux from fp8 to
->   Q5_K_S the instant the IP-Adapter stacks) → a reportlab PDF picture
->   book → XTTS narration.
 > - **Wedding** — pure **orchestration** of already-built engines (VLM
 >   planning, Flux+Pillow invitations, Image Studio photo tools, ACE-Step
 >   music) — no new heavy model of its own.
@@ -47,8 +45,8 @@ is done.
 > sequential, ≤16GB; Offline verify each"; `dev_phases/PHASE_6_ATELIER.md`
 > Task 6.8's own "Done when", minus the removed sub-modules: *network
 > disconnected — one end-to-end scenario per sub-module (course lesson w/
-> speaking practice; 8-page storybook w/ narration; wedding invitation +
-> song); per-scenario peak VRAM recorded ≤16GB; sub-module switching unloads
+> speaking practice; wedding invitation + song; brand concept → logo marks →
+> brand kit; clothes design → try-on); per-scenario peak VRAM recorded ≤16GB; sub-module switching unloads
 > the predecessor (logs); the pronunciation honest-limit notice present;
 > Release VRAM → baseline; wipes clean.*
 
@@ -65,7 +63,7 @@ is done.
 > fabricates a transcript from `mock_spoken_text`/probed duration. So a green
 > run here proves the **plumbing, the scenarios' orchestration, the
 > switch-triggered unload/wipe, and the VRAM accounting** — not real
-> course/story/invitation/song **quality** or real gigabytes. Everything that needs the real engines, real weights, real
+> course/invitation/song **quality** or real gigabytes. Everything that needs the real engines, real weights, real
 > audio/image/video quality, or `nvidia-smi` is registered in
 > `docs/DEFERRED_VERIFICATION.md` (the live Phase-6 rows among **DV-211…DV-238**
 > from Tasks 6.1–6.5, plus this task's **DV-249…DV-250**) and confirmed by re-running
@@ -87,7 +85,7 @@ is done.
 > ~6GB the naive poll had reported).
 >
 > **A second finding.** Not every switch has something real to unload:
-> Language Teacher/Storyforge Studio/Wedding's Flux calls release
+> Language Teacher/Wedding's Flux calls release
 > **immediately** after each job (burst-load), so by the time the *next*
 > switch runs there is usually nothing left for `unload_product()` to do
 > (`unload_product('atelier_X'): nothing to unload` — correct, not a bug).
@@ -122,19 +120,20 @@ FAIL per item**.
 python scripts\verify_phase6.py
 ```
 
-- [ ] The script finishes with **`PHASE 6 OFFLINE VERIFY: PASS (10 passed,
-  0 failed / 10 checks)`** and exit code 0. **DV-249.**
+- [ ] The script finishes with **`PHASE 6 OFFLINE VERIFY: PASS (9 passed,
+  0 failed / 9 checks)`** and exit code 0. **DV-249.**
 
-The 10 automated checks, in the order the script runs them (P6-08 reads
-every scenario's peak, so it runs last) and the manual/UI item each backs:
+The 9 automated checks, in the order the script runs them (P6-08 reads
+every scenario's peak, so it runs last) and the manual/UI item each backs.
+P6-04 (Storyforge Studio) was retired on 2026-12-12; the ids were not
+renumbered:
 
 | ID | Automated check | Manual/UI item | Real-HW row |
 |----|-----------------|----------------|-------------|
 | P6-01 | Offline environment | §0 | DV-249 |
 | P6-02 | Atelier picker: every module listed, opening each loads no model | §2 | — |
 | P6-03 | Language Teacher: course + lesson + speaking practice, honest pronunciation note present | §3 | DV-211..DV-217 |
-| P6-04 | Switch → Storyforge Studio: unload+wipe log-verified; 8-page storybook, fp8→Q5_K_S switch fires, narrated + PDF | §4 | DV-223..DV-231 |
-| P6-05 | Switch → Wedding: unload+wipe log-verified; invitation + ~60s song | §5 | DV-235..DV-238 |
+| P6-05 | Switch Language Teacher → Wedding: unload+wipe log-verified; invitation + ~60s song | §5 | DV-235..DV-238 |
 | P6-06 | Release VRAM → baseline from a warm state (a Wedding plan keeps the VLM resident) | §6 | DV-211..DV-238 |
 | P6-07 | Leaving Atelier wipes the whole journey clean | §7 | DV-249 |
 | P6-09 | Picker → Brand Designer: concept (VLM) → 4 logo marks (Flux, VLM swapped out) → brand kit + zip (no model) | §7a | DV-284..DV-286 |
@@ -142,7 +141,7 @@ every scenario's peak, so it runs last) and the manual/UI item each backs:
 | P6-08 | Peak VRAM stayed ≤16GB in EVERY scenario (the table in §8) | §8 | DV-250 |
 
 The remaining sections are the **human eyeball** checks the script cannot
-make (the authored course/story/invitation actually reads well, the
+make (the authored course/invitation actually reads well, the
 generated art/audio/song is actually good, a real mic round-trip) plus the
 exact per-item expectations, a screenshot of the pronunciation honest-limit
 notice, and the committed peak-VRAM table. Tick each after you observe it.
@@ -152,7 +151,7 @@ notice, and the committed peak-VRAM table. Tick each after you observe it.
 ## 2. Atelier picker: every module listed, opening loads nothing
 
 - [ ] Open `http://127.0.0.1:8000/pages/atelier.html`. Every card
-  (Language Teacher, Wedding, Storyforge Studio) renders; opening any one of
+  (Language Teacher, Wedding, Brand Designer, Clothes Designer) renders; opening any one of
   them shows only its own view with the VRAM meter at baseline until its own
   form is submitted.
 
@@ -190,55 +189,26 @@ the target → `POST /speaking` returns `score: 100.0` with every word's
 `ok: true`, and `note` equals `config.LANGUAGE_TEACHER_PRONUNCIATION_NOTE`
 verbatim, confirmed on both `/speaking`'s response AND `GET /config`).
 
-## 4. Switch → Storyforge Studio — 8-page storybook w/ narration
+## 4. (removed — Storyforge Studio)
 
-- [ ] From Language Teacher, open Storyforge Studio. The server log shows
-  the switch's unload + session-wipe hook firing for Language Teacher.
-- [ ] Author an 8-page **childbook** with one recurring character
-  (premise "a small fox who wants to see the ocean", mood "adventurous").
-  Illustrate all 8 pages in one style (e.g. `pixar_3d`). **DV-223, DV-225**
-  (⭐ the named cross-page character-consistency risk — real identity needs
-  the GPU).
-- [ ] Confirm the fp8→Q5_K_S switch: page 1 renders on `image_primary`
-  (fp8) as the captured character reference; pages 2–8 render on
-  `image_control` (Q5_K_S) once the IP-Adapter stacks. **DV-226.**
-- [ ] Export the PDF (cover, title page, one image+text page per story
-  page) and narrate the book (XTTS). **DV-229, DV-231.**
-
-*Automated echo:* **P6-04** (`atelier: left 'language_teacher' ->
-'storyforge_studio' -- unload hook fired ...`; Language Teacher's
-course/job are immediately 404/empty, proving the wipe fired on switch, not
-deferred; `POST /story {"page_count": 8, "format":
-"childbook", ...}` → 8 pages, ≥1 recurring character; `POST /illustrate
-{"style": "pixar_3d"}` → job `meta` reports `fp8_pages: 1, q5ks_pages: 7`
-and the log contains the literal switch line **quoted verbatim below**;
-`POST /narrate` → a `data:audio/…` book WAV; `POST /pdf` → a real
-`data:application/pdf;…` file). Log excerpt from an actual sandbox run
-(`python scripts/verify_phase6.py`, mock mode):
-
-```
-Storyforge: page 1 on fp8 base 'image_primary' (style=pixar_3d, char_lora=False, ip_adapter=False, seed=1843046070, est VRAM 14.50GB)
-Storyforge: captured page 1 as the character reference image -- subsequent character pages will stack the IP-Adapter (fp8 -> Q5_K_S)
-Storyforge: IP-Adapter stacked -> dropping fp8 -> Q5_K_S (base 'image_primary' -> 'image_control'); fp8+IP-Adapter busts 16GB, Q5_K_S+IP-Adapter fits (§4.2b/§4.3)
-Storyforge: 8 page(s) illustrated (1 on fp8, 7 on Q5_K_S via the IP-Adapter switch), est peak VRAM 0.00GB
-```
-
-(the "IP-Adapter stacked" line repeats once per Q5_K_S page — 7 times for
-an 8-page book; one representative occurrence shown above.)
+Storyforge Studio (an illustrated, narrated storybook with a recurring
+character) was removed on 2026-12-12 (owner decision), with its check
+(formerly P6-04) and its rows DV-223…DV-231 (now retired). The section
+number is kept so the references below stay valid.
 
 ## 5. Switch → Wedding — invitation + song
 
-- [ ] From Storyforge Studio, open Wedding. The server log shows the
-  switch's unload + session-wipe hook firing for Storyforge.
+- [ ] From Language Teacher, open Wedding. The server log shows the
+  switch's unload + session-wipe hook firing for Language Teacher.
 - [ ] Generate one invitation (couple names, date, venue, a preset style)
   — a clean Flux background with the wording composited via Pillow.
   **DV-235, DV-236.**
 - [ ] Generate one ~60s first-dance song via `music.generate()`
   (shared with the Audio Studio ACE-Step rows).
 
-*Automated echo:* **P6-05** (`atelier: left 'storyforge_studio' ->
-'wedding' -- unload hook fired ...`; Storyforge's story is immediately
-empty/404; `POST /invitation {"couple_names": "Alex & Sam", ...}` → a
+*Automated echo:* **P6-05** (`atelier: left 'language_teacher' ->
+'wedding' -- unload hook fired ...`; Language Teacher's course/job are
+immediately 404/empty, proving the wipe fired on switch, not deferred; `POST /invitation {"couple_names": "Alex & Sam", ...}` → a
 `data:image/…` invitation; `POST /music {"preset": "first_dance",
 "duration_s": 60}` → a 50–70s `data:audio/…` song).
 
@@ -256,15 +226,15 @@ stays resident, so `loaded_models` is non-empty → `POST /api/vram/release` →
 
 - [ ] After running through every sub-module, navigate back to the
   dashboard (leaving Atelier entirely). Every sub-module's data (courses,
-  stories, plans, invitations/jobs) is gone; nothing survives a page exit.
+  plans, invitations/jobs) is gone; nothing survives a page exit.
 
 *Automated echo:* **P6-07** — the LAST sub-module (Wedding) is wiped on
 its own switch-out to the bare picker (`atelier: left 'wedding' ->
 '(picker)' -- unload hook fired ...`; its plans list is empty and the plan
 and job polls 404); every EARLIER sub-module was already proven wiped at its
-own switch-out point in §4–§5 above (immediate, not deferred), and this
-check re-confirms the full set is still empty at the end of the journey:
-`GET /courses` and `/stories` return empty lists, and
+own switch-out point in §5 above (immediate, not deferred), and this
+check re-confirms it is still empty at the end of the journey:
+`GET /courses` returns an empty list, and
 `model_manager.status().loaded_models == []` with the VRAM meter at
 `0.00GB`.
 
@@ -323,7 +293,6 @@ matters.
 | Scenario | Dominant engine | Sandbox peak (log-derived estimate) | Real peak (Phase 8) |
 |---|---|--:|--:|
 | Language Teacher (course + lesson + speaking) | Flux flashcards (`image_primary`, fp8) | 14.50 GB | ____ GB |
-| Storyforge Studio (8-page storybook + narration) | Flux page 1 (`image_primary`, fp8) | 14.50 GB | ____ GB |
 | Wedding (invitation + song) | Flux invitation background (`image_primary`, fp8) | 14.50 GB | ____ GB |
 | Brand Designer (concept + logo marks + kit) | Flux logo marks (`image_primary`, fp8) | 14.50 GB | ____ GB |
 | Clothes Designer (analysis + design + try-on) | Flux garment design (`image_primary`, fp8); try-on on FLUX.1-Fill (11 GB) | 14.50 GB | ____ GB |
@@ -341,7 +310,7 @@ the overall run's peak also ≤ 16GB; a peak recorded for every scenario).
 
 ## Exit criteria
 
-- [ ] `scripts\verify_phase6.py` → **PASS (10 passed, 0 failed)** in
+- [ ] `scripts\verify_phase6.py` → **PASS (9 passed, 0 failed)** in
   **real** mode with the network out (**DV-249**).
 - [ ] Every manual box above ticked (the live per-task rows they cite among
   DV-211…DV-238, DV-249…DV-250 from this task, and DV-284…DV-289 for
@@ -350,16 +319,13 @@ the overall run's peak also ≤ 16GB; a peak recorded for every scenario).
   filled in from the production machine.
 - [ ] The pronunciation honest-limit-notice screenshot (§3) is reproduced on
   the real machine with the real engines, showing the same verbatim wording.
-- [ ] The Storyforge log excerpt (§4) is reproduced on the real machine with
-  the real engines, confirming the same ordering.
 - [ ] Committed and tagged **`phase-6-complete`**
   (`dev_phases/PHASE_6_ATELIER.md` → "Phase exit criteria").
 
 > **In the sandbox now:** `python scripts/verify_phase6.py` (mock mode)
-> prints `PHASE 6 OFFLINE VERIFY: PASS (10 passed, 0 failed / 10 checks)`
+> prints `PHASE 6 OFFLINE VERIFY: PASS (9 passed, 0 failed / 9 checks)`
 > and reports **peak VRAM 14.50GB / 16GB budget** across every scenario —
-> proving a course+lesson+speaking-practice run, an 8-page storybook (with
-> the fp8→Q5_K_S IP-Adapter switch firing and logged), a wedding
+> proving a course+lesson+speaking-practice run, a wedding
 > invitation+song, a brand concept → logo marks → kit, and a clothes design
 > → layered try-on, end to end, offline — with every sub-module switch
 > unloading + wiping its predecessor (log-verified) and the pronunciation

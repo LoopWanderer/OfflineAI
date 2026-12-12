@@ -2366,3 +2366,53 @@ all ten were stopped and their profiles removed, and the helper now stops Chrome
 
 **The full suite after these changes:** 1,865 passed, 0 failed in 7 min 37 s (run in place, nothing on the GPU;
 8 new tests: 3 for KI-125, 1 for DV-134, 1 for KI-109's hidden choices, 3 for KI-121).
+
+## 2026-12-12 — Storyforge Studio removed (owner decision)
+
+The owner asked for Atelier's Storyforge Studio (a VLM-written story, per-page FLUX illustrations with a
+recurring character, a reportlab PDF book and XTTS narration) to go. Code only; nothing ran on the GPU.
+
+**Removed.** `backend/products/atelier/storyforge_studio/` (service, story, illustrate, narrate, layout, jobs,
+its four `illustrate*.json` recipes and README), `frontend/js/atelier_storyforge_studio.js`, the Atelier card,
+view and CSS, every `STORYFORGE_*` setting, the five style LoRAs (`flux_realism`, `flux_cinematic`,
+`flux_pixar_3d`, `flux_anime`, `flux_vector`) from `COMFY_AUX_MODEL_FILES` and from `download_comfy_models.py`,
+`demo_storyforge_studio.py`, the smoke scripts `test_storyforge_book.py` and `test_storyforge_ip.py`, and
+`tests/test_storyforge_studio.py`. Atelier has four sub-modules: Language Teacher, Wedding, Brand Designer and
+Clothes Designer. `OWNER_DECISIONS.md` item 3 (KI-129, the film LoRA for photoreal) is dropped, so the owner's
+last yes or no on it is moot.
+
+**Stays.** LoRA training and the LoRA upload in Image Studio; the XLabs v2 IP-Adapter, which Generate and Style
+load; the interior style LoRA (Virtual Staging); `reportlab`, which no app code imports now but the Text Hub
+attachment and Knowledge Base tests use to build sample PDFs; `pydub` (the music mix).
+
+**Phase 6 verify.** P6-04 (Storyforge) is retired and the ids are not renumbered: Phase 6's ids were already out
+of run order and the log cites them. P6-05 now switches Language Teacher → Wedding and checks Language Teacher's
+wipe. `verify_phase6.py`: PHASE 6 OFFLINE VERIFY: PASS (9 passed, 0 failed / 9 checks), peak 14.50 GB / 16 GB
+(mock engines), checks in run order P6-01, 02, 03, 05, 06, 07, 09, 10, 08. `VERIFY_PHASE6.md` matches; its §4 is
+a stub.
+
+**Checks** (mock engines). `scripts/demo_atelier.py` was already failing at HEAD (`0f6b35e`, AssertionError: it
+expected three modules, from before Brand Designer and Clothes Designer were added on 2026-12-08; confirmed in a
+worktree); it now expects the four modules, switches to Brand Designer instead of Storyforge, and passes (rc 0).
+`test_atelier.py`, `test_idle_policy.py` and `test_download_comfy_models.py`: 63 passed, including the new
+`test_storyforge_studio_was_removed` and `test_the_storyforge_style_loras_are_no_longer_downloaded`.
+Headless Chrome on the app in mock mode (port 18000): the Atelier page shows the four cards, the console has no
+script error, and the page asks for none of Storyforge's routes or its script.
+
+**Docs.** Ledger: DV-223…DV-231 retired (DV-232, the short clip, was retired on 2026-12-08); DV-249 and DV-250
+note the removed step. Tally 68 pass, 18 partial, 155 pending, 48 retired (289 rows). Known issues retired:
+KI-065, KI-120, KI-129 and KI-131; KI-064 stays open for Wedding's invitations only.
+
+**Left on disk, pending the owner's OK** (nothing in the app's code reads them; `PROJECT_STATUS.md` §6 item 5):
+the five style LoRAs in `engines/comfyui/ComfyUI/models/loras/` (`flux_pixar_3d_lora.safetensors` 613 MB,
+`flux_vector_lora` 613 MB, `flux_cinematic_lora` 344 MB, `flux_anime_lora` 45 MB, `flux_realism_lora` 22 MB;
+1.6 GB), and two copies in Image Studio's LoRA store, `backend/products/image_studio/loras/`
+(`cinematic-storyforge-sty.safetensors` 344 MB and `anime-storyforge-style-l.safetensors` 45 MB, each with its
+`.json`; gitignored). Those two were uploaded for the DV-111 Custom Subject check and still show in Image Studio's
+LoRA list. Outside the repo, the KI-129 sheets in `~/bringup_inputs/stage2/sheets/` and
+`~/bringup_inputs/stage2/tools/sf_photoreal_*.py` are harmless.
+
+**The full suite after these changes:** 1,811 passed, 0 failed in 7 min 12 s, run in place with nothing on the
+GPU (1,865 before; Storyforge's own tests went with it). A first run had 1 failure,
+`test_verify_phase0.py::test_main_returns_zero_when_it_boots_its_own_server`, while a mock app on port 18000 and
+headless Chrome ran beside it for the page check; the file passed 8/8 alone, and the full rerun above was clean.

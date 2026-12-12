@@ -15,8 +15,7 @@ no separate server process.
 Per `02_DEVELOPMENT_PLAN.md` "Phase 6 -> VRAM: each sub-module sequential,
 <=16GB; Offline verify each" + `dev_phases/PHASE_6_ATELIER.md` Task 6.8's own
 "Done when": network disconnected -- one end-to-end scenario per sub-module
-(course lesson w/ speaking practice; 8-page storybook w/ narration; wedding
-invitation + song; brand concept -> logo marks -> brand kit; clothes
+(course lesson w/ speaking practice; wedding invitation + song; brand concept -> logo marks -> brand kit; clothes
 design -> try-on); per-scenario peak VRAM recorded <=16GB; sub-module
 switching unloads the predecessor (logs); the honest pronunciation notice
 present; Release VRAM -> baseline; wipes clean.
@@ -25,7 +24,10 @@ PPT Maker, Dance Coach and Acting Coach were removed on 2026-12-08 (owner
 decision), and their scenarios with them. Brand Designer and Clothes
 Designer were added the same day (P6-09, P6-10). They run after P6-07
 (entering again from the bare picker) and before the P6-08 budget check,
-so the original journey and its ids are unchanged.
+so the original journey and its ids are unchanged. Storyforge Studio was
+removed on 2026-12-12 (owner decision) with its scenario, P6-04; the ids
+keep their meaning, so P6-04 is retired and P6-05 now switches straight from
+Language Teacher to Wedding.
 
 The check ids (P6-xx) map 1:1 to `docs/VERIFY_PHASE6.md`:
 
@@ -34,12 +36,8 @@ The check ids (P6-xx) map 1:1 to `docs/VERIFY_PHASE6.md`:
     P6-03   Language Teacher: course + lesson (flashcards + audio) +
             speaking practice, word-level feedback, honest pronunciation
             note present
-    P6-04   Switch Language Teacher -> Storyforge Studio (log-verified
-            unload + session wipe); Storyforge: 8-page storybook,
-            fp8->Q5_K_S switch fires when the IP-Adapter stacks (log),
-            narrated + PDF
-    P6-05   Switch Storyforge -> Wedding (log-verified unload + session
-            wipe); Wedding: invitation + ~60s song
+    P6-05   Switch Language Teacher -> Wedding (log-verified unload +
+            session wipe); Wedding: invitation + ~60s song
     P6-06   Release VRAM -> baseline from a warm state
     P6-07   Leaving Atelier (switch to the bare picker) wipes the last
             sub-module's session clean too; every earlier sub-module's
@@ -97,7 +95,6 @@ from backend import config, model_manager, resource_monitor, session  # noqa: E4
 from backend.products.atelier import design_jobs  # noqa: E402
 from backend.products.atelier import service as atelier_service  # noqa: E402
 from backend.products.atelier.language_teacher import jobs as lt_jobs  # noqa: E402
-from backend.products.atelier.storyforge_studio import jobs as sf_jobs  # noqa: E402
 from backend.products.atelier.wedding import jobs as wed_jobs  # noqa: E402
 
 # Peak VRAM budget -- the production card, per Phase 6's own header ("VRAM:
@@ -107,7 +104,6 @@ VRAM_BUDGET_GB = 16.0
 JOB_TIMEOUT_S = 60.0
 
 LT_BASE = f"/api/atelier/{config.LANGUAGE_TEACHER_MODULE_ID}"
-SF_BASE = f"/api/atelier/{config.STORYFORGE_MODULE_ID}"
 WED_BASE = f"/api/atelier/{config.WEDDING_MODULE_ID}"
 BRAND_BASE = f"/api/atelier/{config.BRAND_MODULE_ID}"
 CLOTHES_BASE = f"/api/atelier/{config.CLOTHES_MODULE_ID}"
@@ -153,8 +149,6 @@ class Context:
     # confirm every earlier sub-module's resources are really gone.
     course_id: Optional[str] = None
     lt_job_id: Optional[str] = None
-    story_id: Optional[str] = None
-    sf_job_id: Optional[str] = None
     wed_job_id: Optional[str] = None
     plan_id: Optional[str] = None
     brand_job_id: Optional[str] = None
@@ -171,9 +165,9 @@ class Context:
 
 class _LogCapture(logging.Handler):
     """Captures every `offline_ai.*` log record emitted while attached --
-    the switch-unload claims (P6-04..P6-05) and the fp8->Q5_K_S claim
-    (P6-04) are asserted straight from the log lines a real Phase-8
-    operator would read in the server console."""
+    the switch-unload claims (P6-05, P6-07, P6-10) are asserted straight
+    from the log lines a real Phase-8 operator would read in the server
+    console."""
 
     def __init__(self) -> None:
         super().__init__(level=logging.INFO)
@@ -406,19 +400,18 @@ def check_language_teacher(api: Api, ctx: Context, log: _LogCapture) -> CheckRes
     )
 
 
-def check_storyforge_studio(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P6-04 -- switch Language Teacher -> Storyforge Studio (log-verified
-    unload + session wipe of the predecessor), then an 8-page childbook with one recurring character,
-    illustrated (proving the fp8->Q5_K_S IP-Adapter switch fires), narrated,
-    and laid out as a PDF."""
+def check_wedding(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
+    """P6-05 -- switch Language Teacher -> Wedding (log-verified unload +
+    session wipe of the predecessor), then one wedding invitation and one ~60s
+    first-dance song."""
     prev_module = config.LANGUAGE_TEACHER_MODULE_ID
-    module_id = config.STORYFORGE_MODULE_ID
+    module_id = config.WEDDING_MODULE_ID
     log.clear()
     api.switch(to_module=module_id, from_module=prev_module)
     ctx.current_module = module_id
     problems: List[str] = []
     if not log.has("atelier: left", f"'{prev_module}'", f"'{module_id}'", "unload hook fired"):
-        problems.append("no atelier switch log line for Language Teacher -> Storyforge Studio")
+        problems.append("no atelier switch log line for Language Teacher -> Wedding")
     # The predecessor's session is wiped IMMEDIATELY on switch -- confirm its
     # course is really gone (not just deferred to a later product_left).
     lt_courses = api.client.get(f"{LT_BASE}/courses").json().get("courses", [])
@@ -429,97 +422,6 @@ def check_storyforge_studio(api: Api, ctx: Context, log: _LogCapture) -> CheckRe
             f"Language Teacher session not wiped on switch-out: courses={lt_courses} "
             f"course_get={lt_course_404} job_get={lt_job_404}"
         )
-
-    peak = api.vram_used_gb()
-    story_job = api.submit(
-        sf_jobs, SF_BASE, "/story",
-        {"premise": "a small fox who wants to see the ocean", "page_count": 8, "format": "childbook",
-         "audience_age": 6, "mood": "adventurous"},
-    )
-    peak = max(peak, api.vram_used_gb())
-    if story_job.get("status") != "complete":
-        problems.append(f"story status={story_job.get('status')} error={story_job.get('error')}")
-    story = (story_job.get("result") or {}).get("story") or {}
-    ctx.story_id = story.get("id")
-    pages = story.get("pages") or []
-    if len(pages) != 8:
-        problems.append(f"expected 8 pages, story has {len(pages)}")
-    characters = story.get("characters") or []
-    if not characters:
-        problems.append("expected at least one recurring character on the authored story")
-
-    illustrate = {}
-    if ctx.story_id:
-        illustrate_job = api.submit(
-            sf_jobs, SF_BASE, "/illustrate", {"story_id": ctx.story_id, "style": "pixar_3d"},
-        )
-        ctx.sf_job_id = illustrate_job.get("id")
-        peak = max(peak, api.vram_used_gb())
-        if illustrate_job.get("status") != "complete":
-            problems.append(f"illustrate status={illustrate_job.get('status')} error={illustrate_job.get('error')}")
-        meta = illustrate_job.get("meta") or {}
-        illustrate = illustrate_job.get("result") or {}
-        if meta.get("fp8_pages") != 1 or meta.get("q5ks_pages") != 7:
-            problems.append(f"expected fp8_pages=1, q5ks_pages=7 (8-page book), got meta={meta}")
-        if not log.has("fp8", "Q5_K_S") and not log.has("IP-Adapter stacked"):
-            problems.append("no 'fp8 -> Q5_K_S' switch log line when the IP-Adapter stacked")
-
-    narrate = {}
-    if ctx.story_id:
-        narrate_job = api.submit(sf_jobs, SF_BASE, "/narrate", {"story_id": ctx.story_id, "language": "en"})
-        peak = max(peak, api.vram_used_gb())
-        if narrate_job.get("status") != "complete":
-            problems.append(f"narrate status={narrate_job.get('status')} error={narrate_job.get('error')}")
-        narrate = narrate_job.get("result") or {}
-        book = narrate.get("book") or {}
-        wav = (book.get("wav") or {})
-        if not str(wav.get("data_url", "")).startswith("data:audio/"):
-            problems.append(f"expected book narration WAV data_url, got {wav}")
-
-    pdf = {}
-    if ctx.story_id:
-        pdf_job = api.submit(sf_jobs, SF_BASE, "/pdf", {"story_id": ctx.story_id})
-        peak = max(peak, api.vram_used_gb())
-        if pdf_job.get("status") != "complete":
-            problems.append(f"pdf status={pdf_job.get('status')} error={pdf_job.get('error')}")
-        pdf = pdf_job.get("result") or {}
-        pdf_info = pdf.get("pdf") or {}
-        if not str(pdf_info.get("data_url", "")).startswith("data:application/pdf"):
-            problems.append(f"expected a PDF data_url, got {pdf_info}")
-
-    peak = max(peak, _log_peak_vram_gb(log))
-    ctx.note(peak)
-    ctx.scenario_peaks["Storyforge Studio"] = peak
-    if problems:
-        return bad("P6-04", "Switch -> Storyforge Studio: 8-page storybook w/ narration", "; ".join(problems))
-    return ok(
-        "P6-04", "Switch -> Storyforge Studio: 8-page storybook w/ narration", (
-            "switch log confirms Language Teacher's unload + session wipe; an 8-page childbook authored "
-            f"with {len(characters)} recurring character(s); all 8 pages illustrated in 'pixar_3d' "
-            "(page 1 on fp8 as the captured reference, pages 2-8 on Q5_K_S with the IP-Adapter "
-            "stacked -- the fp8->Q5_K_S switch fired and is logged); the book narrated to WAV and "
-            f"laid out as a real PDF; peak VRAM {peak:.2f}GB"
-        ),
-        hardware_note="⭐ REAL cross-page character consistency (the named risk) + REAL style-LoRA "
-        "looks + REAL XTTS narration quality are DV-223..DV-232 (Task 6.4).",
-    )
-
-
-def check_wedding(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P6-05 -- switch Storyforge -> Wedding (log-verified unload + session
-    wipe), then one wedding invitation and one ~60s first-dance song."""
-    prev_module = config.STORYFORGE_MODULE_ID
-    module_id = config.WEDDING_MODULE_ID
-    log.clear()
-    api.switch(to_module=module_id, from_module=prev_module)
-    ctx.current_module = module_id
-    problems: List[str] = []
-    if not log.has("atelier: left", f"'{prev_module}'", f"'{module_id}'", "unload hook fired"):
-        problems.append("no atelier switch log line for Storyforge Studio -> Wedding")
-    sf_stories = api.client.get(f"{SF_BASE}/stories").json().get("stories", [])
-    sf_story_404 = api.client.get(f"{SF_BASE}/story/{ctx.story_id}").status_code if ctx.story_id else None
-    if sf_stories or sf_story_404 != 404:
-        problems.append(f"Storyforge session not wiped on switch-out: stories={sf_stories} story_get={sf_story_404}")
 
     peak = api.vram_used_gb()
     invitation_job = api.submit(
@@ -553,7 +455,7 @@ def check_wedding(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
         return bad("P6-05", "Switch -> Wedding: invitation + song", "; ".join(problems))
     return ok(
         "P6-05", "Switch -> Wedding: invitation + song", (
-            "switch log confirms Storyforge's unload + session wipe; one 'classic' invitation "
+            "switch log confirms Language Teacher's unload + session wipe; one 'classic' invitation "
             "rendered (Flux background + Pillow text overlay) and one "
             f"{duration_s:.1f}s first-dance song generated; peak VRAM {peak:.2f}GB"
         ),
@@ -603,8 +505,8 @@ def check_release_vram(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
 
 def check_session_wipe(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     """P6-07 -- leaving Atelier entirely (switch to the bare picker) wipes
-    the LAST sub-module's session too, on top of the progressive wipes
-    P6-04..P6-05 already proved for every earlier one -- so by this point
+    the LAST sub-module's session too, on top of the progressive wipe
+    P6-05 already proved for the earlier one -- so by this point
     the whole journey's data is clean."""
     last = ctx.current_module or config.WEDDING_MODULE_ID
     log.clear()
@@ -623,12 +525,11 @@ def check_session_wipe(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
         )
 
     # Every earlier sub-module was already confirmed wiped at its own
-    # switch-out point (P6-04..P6-05); re-confirm the whole set here as the
-    # single "wipes clean" closing statement the task's Done-when asks for.
+    # switch-out point (P6-05); re-confirm it here as the single "wipes
+    # clean" closing statement the task's Done-when asks for.
     lt_courses = api.client.get(f"{LT_BASE}/courses").json().get("courses", [])
-    sf_stories = api.client.get(f"{SF_BASE}/stories").json().get("stories", [])
-    if lt_courses or sf_stories:
-        problems.append(f"an earlier sub-module still has data: lt_courses={lt_courses} sf_stories={sf_stories}")
+    if lt_courses:
+        problems.append(f"an earlier sub-module still has data: lt_courses={lt_courses}")
 
     status = model_manager.get_manager().status()
     vram = api.vram_used_gb()
@@ -641,7 +542,7 @@ def check_session_wipe(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     return ok(
         "P6-07", "Leaving Atelier wipes clean (every sub-module)",
         f"the last sub-module ({last}) is wiped on switch-out to the bare picker, and every "
-        "earlier sub-module's data/jobs (Language Teacher, Storyforge) remains empty from its own "
+        "earlier sub-module's data/jobs (Language Teacher) remains empty from its own "
         "progressive wipe -- nothing survives across the whole journey; nothing resident, VRAM "
         f"meter at {vram:.2f}GB",
         hardware_note="the same wipe on the production machine (nothing survives a page exit) is "
@@ -861,7 +762,7 @@ def check_peak_budget(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
             problems.append(f"{name} peaked at {peak:.2f}GB > {VRAM_BUDGET_GB:.0f}GB budget")
     if ctx.peak_vram_gb > VRAM_BUDGET_GB:
         problems.append(f"overall run peaked at {ctx.peak_vram_gb:.2f}GB > {VRAM_BUDGET_GB:.0f}GB budget")
-    expected = {"Language Teacher", "Storyforge Studio", "Wedding", "Brand Designer", "Clothes Designer"}
+    expected = {"Language Teacher", "Wedding", "Brand Designer", "Clothes Designer"}
     missing = expected - set(ctx.scenario_peaks)
     if missing:
         problems.append(f"missing recorded scenario peak(s) for: {sorted(missing)}")
@@ -887,7 +788,6 @@ def _build_checks() -> List[Callable]:
         check_offline_environment,      # P6-01
         check_picker_loads_nothing,     # P6-02
         check_language_teacher,         # P6-03
-        check_storyforge_studio,        # P6-04
         check_wedding,                  # P6-05
         check_release_vram,             # P6-06
         check_session_wipe,             # P6-07

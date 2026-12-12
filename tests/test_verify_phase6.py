@@ -11,6 +11,8 @@ Qwen2.5-VL/Flux/XTTS/whisper/ACE-Step) is Phase 8, rows DV-211..DV-250.
 The PPT Maker, Dance Coach and Acting Coach scenarios were removed with
 those sub-modules on 2026-12-08; the Brand Designer (P6-09) and Clothes
 Designer (P6-10) scenarios were added the same day (DV-284..DV-289).
+Storyforge Studio's scenario (P6-04) was removed with it on 2026-12-12; the
+other ids keep their meaning, so P6-04 is retired.
 """
 
 from __future__ import annotations
@@ -40,12 +42,12 @@ def test_full_verify_passes_in_mock_mode():
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    assert "PHASE 6 OFFLINE VERIFY: PASS  (10 passed, 0 failed / 10 checks)" in output, output
+    assert "PHASE 6 OFFLINE VERIFY: PASS  (9 passed, 0 failed / 9 checks)" in output, output
     fail_lines = [line for line in output.splitlines() if "[FAIL]" in line]
     assert not fail_lines, fail_lines
-    for i in range(1, 11):
+    for i in (1, 2, 3, 5, 6, 7, 8, 9, 10):
         assert f"P6-{i:02d}" in output, f"missing P6-{i:02d} in output:\n{output}"
-    assert "P6-??" not in output, output
+    assert "P6-04" not in output and "P6-??" not in output, output
 
 
 def test_every_scenario_covered():
@@ -56,12 +58,11 @@ def test_every_scenario_covered():
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert "authored a Spanish A1 course" in output, output
-    assert "an 8-page childbook authored" in output and "fp8->Q5_K_S switch fired" in output, output
     assert "first-dance song generated" in output, output
     assert "4 logo marks drawn with the VLM swapped out for Flux" in output, output
     assert "a brand kit of 12 file(s) plus a zip" in output, output
     assert "both tried on in order ['bottom', 'top'] with outline masks" in output, output
-    for gone in ("PPT Maker", "Dance Coach", "Acting Coach", "keepsake"):
+    for gone in ("PPT Maker", "Dance Coach", "Acting Coach", "keepsake", "Storyforge", "storybook"):
         assert gone not in output, (gone, output)
 
 
@@ -80,17 +81,9 @@ def test_sub_module_switching_is_asserted_from_logs():
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    for line in ("P6-04", "P6-05", "P6-06", "P6-07", "P6-10"):
+    for line in ("P6-05", "P6-06", "P6-07", "P6-10"):
         row = next((l for l in output.splitlines() if line in l and "[" in l), "")
         assert "[PASS]" in row, (row, output)
-
-
-def test_storyforge_fp8_to_q5ks_switch_asserted_from_logs():
-    result = _run_script()
-    output = result.stdout + result.stderr
-    assert result.returncode == 0, output
-    assert "page 1 on fp8 as the captured reference" in output, output
-    assert "pages 2-8 on Q5_K_S with the IP-Adapter" in output, output
 
 
 def test_peak_vram_within_phase6_budget():
@@ -99,7 +92,7 @@ def test_peak_vram_within_phase6_budget():
     assert result.returncode == 0, output
     assert "Peak VRAM observed: 14.50GB / 16GB budget" in output, output
     for scenario in (
-        "Language Teacher: 14.50GB", "Storyforge Studio: 14.50GB", "Wedding: 14.50GB",
+        "Language Teacher: 14.50GB", "Wedding: 14.50GB",
         "Brand Designer: 14.50GB", "Clothes Designer: 14.50GB",
     ):
         assert scenario in output, output

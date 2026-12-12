@@ -95,9 +95,9 @@ def test_recipe_model_files_are_wan_and_manifested():
     assert files <= known
 
 
-def test_i2v_recipe_importable_titles_match_sweep_and_storyforge():
-    """wan_i2v is the canonical Wan image-to-video the staging sweep + Storyforge
-    clip can import: the shared node titles they inject by must resolve."""
+def test_i2v_recipe_importable_titles_match_the_sweep():
+    """wan_i2v is the canonical Wan image-to-video the staging sweep can
+    import: the shared node titles it injects by must resolve."""
     wf = comfy_driver.load_workflow(recipes.WAN_I2V_WORKFLOW)
     for title in ("Positive Prompt", "Negative Prompt", "Source Image",
                   "Resize Input", "Wan Image To Video", "Sampler", "Video Combine"):

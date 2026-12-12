@@ -21,19 +21,19 @@ import logging
 import pytest
 from fastapi.testclient import TestClient
 
-from backend import idle_policy, model_manager, resource_monitor, session
+from backend import config, idle_policy, model_manager, resource_monitor, session
 from backend.main import app
 from backend.products.atelier import service as atelier_service
 
 client = TestClient(app)
 
 # PPT Maker, Dance Coach and Acting Coach were removed, and Brand Designer and
-# Clothes Designer added, on 2026-12-08.
-REMOVED_MODULE_IDS = {"ppt_maker", "dance_coach", "acting_coach"}
+# Clothes Designer added, on 2026-12-08. Storyforge Studio was removed on
+# 2026-12-12.
+REMOVED_MODULE_IDS = {"ppt_maker", "dance_coach", "acting_coach", "storyforge_studio"}
 EXPECTED_MODULE_IDS = {
     "language_teacher",
     "wedding",
-    "storyforge_studio",
     "brand_designer",
     "clothes_designer",
 }
@@ -96,6 +96,36 @@ def test_removed_modules_are_gone(atelier_env):
         assert resp.status_code == 404
 
 
+def test_storyforge_studio_was_removed(atelier_env):
+    """The owner removed Storyforge Studio on 2026-12-12: no card, no view, no
+    routes, no settings, no backend package and no style LoRAs in the manifest."""
+    import importlib
+
+    for method, path in (
+        ("get", "/api/atelier/storyforge_studio/config"),
+        ("get", "/api/atelier/storyforge_studio/stories"),
+        ("post", "/api/atelier/storyforge_studio/story"),
+        ("post", "/api/atelier/storyforge_studio/illustrate"),
+        ("post", "/api/atelier/storyforge_studio/narrate"),
+    ):
+        assert getattr(client, method)(path).status_code in (404, 405), path
+    assert "storyforge_studio" not in {m["id"] for m in client.get("/api/atelier/modules").json()}
+
+    page = client.get("/pages/atelier.html").text
+    assert "storyforge_studio" not in page and 'id="sf-' not in page
+    assert client.get("/js/atelier_storyforge_studio.js").status_code == 404
+    css = client.get("/css/style.css").text
+    assert ".sf-" not in css and "#sf-" not in css
+
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("backend.products.atelier.storyforge_studio.service")
+    assert not [name for name in dir(config) if name.startswith("STORYFORGE")]
+    for name in ("flux_realism_lora.safetensors", "flux_cinematic_lora.safetensors",
+                 "flux_pixar_3d_lora.safetensors", "flux_anime_lora.safetensors",
+                 "flux_vector_lora.safetensors"):
+        assert name not in config.COMFY_AUX_MODEL_FILES, name
+
+
 def test_module_status_unknown_module_404(atelier_env):
     response = client.get("/api/atelier/not_a_real_module/status")
     assert response.status_code == 404
@@ -152,11 +182,11 @@ def test_switch_rejects_unknown_from_module(atelier_env):
 
 
 def test_opening_the_first_module_from_the_picker_loads_nothing(atelier_env):
-    response = client.post("/api/atelier/switch", json={"to_module": "storyforge_studio"})
+    response = client.post("/api/atelier/switch", json={"to_module": "brand_designer"})
     assert response.status_code == 200
     assert response.json() == {
         "status": "ok",
-        "to_module": "storyforge_studio",
+        "to_module": "brand_designer",
         "from_module": None,
         "unloaded": False,
         "wiped_turns": 0,

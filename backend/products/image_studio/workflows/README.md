@@ -447,8 +447,9 @@ service passes `extra_known_models=[lora.filename]` to
 (`known_model_files(extra=...)` / `validate_workflow(...,
 extra_known_models=...)`) that lets one call's dynamic filename pass
 mock-mode strict validation without weakening it for every other (genuinely
-fixed) loader in the same recipe. Future dynamic-LoRA recipes (e.g.
-Storyforge's character/style LoRAs, §4.2b) reuse the same hook.
+fixed) loader in the same recipe. Future dynamic-LoRA recipes reuse the same
+hook (Storyforge's character and style LoRAs did, until Storyforge Studio was
+removed on 2026-12-12).
 
 ### Injectable nodes (titles — identical to Generate T2I, plus one)
 

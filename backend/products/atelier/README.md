@@ -12,14 +12,14 @@ loads another's models, and Atelier never exceeds the 16 GB VRAM ceiling.
 | Module | Folder | What it does |
 |--------|--------|--------------|
 | Language Teacher | `language_teacher/` | VLM-authored courses, Flux flashcards, XTTS audio, word-level speaking practice (faster-whisper) |
-| Storyforge Studio | `storyforge_studio/` | illustrated stories with a consistent recurring character, narration and a PDF picture book |
 | Wedding | `wedding/` | planning (KB-grounded), invitations, photo touch-ups and a first-dance song, all on engines built elsewhere |
 | Brand Designer | `brand_designer/` | a brand concept for a product (VLM), text-free logo marks (Flux), and a ready-to-use brand kit with the name set in a real font (Pillow) |
 | Clothes Designer | `clothes_designer/` | reads a full-body photo, designs each piece from the owner's options (Flux), then tries the pieces on the photo (CatVTON on FLUX.1-Fill) |
 
 PPT Maker, Dance Coach and Acting Coach were removed on 2026-12-08 (owner
 decision), as were Wedding's Keepsakes tab and Storyforge's short-clip output.
-Brand Designer and Clothes Designer were added the same day.
+Brand Designer and Clothes Designer were added the same day. Storyforge Studio
+itself was removed on 2026-12-12 (owner decision).
 
 ## How it fits together
 

@@ -40,9 +40,7 @@ pod restart reads as missing, and re-running the downloader fetches it again.
   own license gate: accept it as well as the two Black Forest Labs pages.
 - **Also non-commercial or restricted (added 2026-12-09):** XTTS-v2 (Coqui Public Model License,
   non-commercial; coqui-tts asks to accept it, KI-098), CatVTON's DensePose/SCHP masker files
-  (CC BY-NC-SA 4.0), Higgs Audio v2 (Boson community license), the Storyforge style LoRAs built on
-  FLUX.1-dev (XLabs realism/anime and Shakker-Labs Vector Journey: FLUX.1-dev Non-Commercial;
-  alvdansen film look and Canopus Pixar 3D: CreativeML OpenRAIL-M), and the interior style LoRA
+  (CC BY-NC-SA 4.0), Higgs Audio v2 (Boson community license), and the interior style LoRA
   (`SedatAl/Interior-Flux-Lora`), whose model card states **no license**: personal use only.
 - Qwen2.5-VL-7B: Apache-2.0. bge-m3, faster-whisper, BiRefNet, Real-ESRGAN, GFPGAN, T5,
   CLIP, Wan2.2 TI2V-5B (with its UMT5 encoder and VAE), TripoSR, ACE-Step, SigLIP-2,
@@ -96,7 +94,7 @@ Real runs skip the two Flux scaffold entries of phase 2, and the integrity check
 | control | `controlnet/FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors` | `ABDALLALSWAITI/FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8` (`diffusion_pytorch_model.safetensors`) | 2.14 GB | no |
 | control | `controlnet/mistoline_flux.dev_v1.safetensors` | `TheMistoAI/MistoLine_Flux.dev` | 2.79 GB | no |
 | reference | `xlabs/ipadapters/flux-ip-adapter.safetensors` | `XLabs-AI/flux-ip-adapter` (`ip_adapter.safetensors`) | 0.98 GB | no |
-| reference | `xlabs/ipadapters/flux-ip-adapter-v2.safetensors` (v2, 16 image tokens; Generate's reference mode since 2026-12-09, `config.IMAGE_STUDIO_GEN_IP_ADAPTER`; Style transfer and Storyforge since 2026-12-10, `config.IMAGE_STUDIO_STYLE_IP_ADAPTER` / `config.STORYFORGE_IP_ADAPTER`; KI-089. v1 above is still used by Place and Staging) | `XLabs-AI/flux-ip-adapter-v2` (`ip_adapter.safetensors`) | 1.06 GB | no |
+| reference | `xlabs/ipadapters/flux-ip-adapter-v2.safetensors` (v2, 16 image tokens; Generate's reference mode since 2026-12-09, `config.IMAGE_STUDIO_GEN_IP_ADAPTER`; Style transfer (and Storyforge, removed 2026-12-12) since 2026-12-10, `config.IMAGE_STUDIO_STYLE_IP_ADAPTER`; KI-089. v1 above is still used by Place and Staging) | `XLabs-AI/flux-ip-adapter-v2` (`ip_adapter.safetensors`) | 1.06 GB | no |
 | reference | `clip_vision/clip_vision_l.safetensors` | `openai/clip-vit-large-patch14` (`model.safetensors`) | 1.71 GB | no |
 | tools | `upscale_models/RealESRGAN_x4plus.pth` | `lllyasviel/Annotators` | 0.07 GB | no |
 | tools | `facerestore_models/GFPGANv1.4.pth` | `gmk123/GFPGAN` | 0.35 GB | no |
@@ -115,16 +113,11 @@ Real runs skip the two Flux scaffold entries of phase 2, and the integrity check
 The `preproc` files land in the controlnet_aux pack's own `ckpts/` folder, which is where it looks before trying to download (KI-087). Canny and Scribble need no model.
 
 | tryon | DensePose R50-FPN (`DensePose/model_final_162be9.pkl` + its two `.yaml` configs) and SCHP ATR + LIP (`SCHP/exp-schp-201908301523-atr.pth`, `SCHP/exp-schp-201908261155-lip.pth`) → the **HF cache**, where the CatVTON node pack's `LoadAutoMasker` reads them (`snapshot_download("zhengchong/CatVTON")`; a partial snapshot is enough offline) | `zhengchong/CatVTON` | 0.79 GB | no |
-| styles | `loras/flux_realism_lora.safetensors` (Storyforge "Realistic") | `XLabs-AI/flux-lora-collection` (`realism_lora_comfy_converted.safetensors`) | 0.02 GB | no |
-| styles | `loras/flux_cinematic_lora.safetensors` (Storyforge "Cinematic / Film look"; trigger `flmft photo style`) | `alvdansen/flux_film_foto` (`araminta_k_flux_film_foto.safetensors`) | 0.34 GB | no |
-| styles | `loras/flux_pixar_3d_lora.safetensors` (Storyforge "Pixar / Disney 3D", the default; trigger `Pixar 3D`) | `prithivMLmods/Canopus-Pixar-3D-Flux-LoRA` | 0.61 GB | no |
-| styles | `loras/flux_anime_lora.safetensors` (Storyforge "Anime") | `XLabs-AI/flux-lora-collection` (`anime_lora_comfy_converted.safetensors`) | 0.04 GB | no |
-| styles | `loras/flux_vector_lora.safetensors` (Storyforge "Vector"; trigger `artistic style blends reality and illustration elements.`) | `Shakker-Labs/FLUX.1-dev-LoRA-Vector-Journey` | 0.61 GB | no |
 | styles | `interior_style.safetensors` → the **app's LoRA store** `backend/products/image_studio/loras/` (+ an `interior_style.json` sidecar, trigger `interior`): the multiview recipe's default, and selectable as a staging style LoRA; ComfyUI sees the store through `extra_model_paths.yaml` (KI-099) | `SedatAl/Interior-Flux-Lora` (`interior-lora.safetensors`) | 0.08 GB | no |
 
-The style LoRAs were chosen on 2026-12-09 (Hugging Face, FLUX.1-dev base, not gated, the most used for
-each look); the triggers are set in `config.STORYFORGE_STYLES`. How each looks on real pages is not
-checked yet. The staging style presets still name no LoRA (`lora: None`), so the interior LoRA is used
+Storyforge's five style LoRAs (`flux_realism`, `flux_cinematic`, `flux_pixar_3d`, `flux_anime`,
+`flux_vector`; 1.6 GB, chosen 2026-12-09) left the manifest with Storyforge Studio on 2026-12-12; files
+already downloaded stay until deleted by hand (`PROJECT_STATUS.md` §6). The staging style presets still name no LoRA (`lora: None`), so the interior LoRA is used
 only when picked or set in a preset.
 
 Entries with a direct URL (GitHub releases, the ReActor zip) are fetched with `urllib` instead of the HF hub; the zip is extracted in place.

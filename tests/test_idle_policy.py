@@ -392,7 +392,6 @@ def _job_runners():
     the product's handlers do and returns (thread, the product id held)."""
     from backend.products.atelier import design_jobs
     from backend.products.atelier.language_teacher import jobs as lt_jobs
-    from backend.products.atelier.storyforge_studio import jobs as sf_jobs
     from backend.products.atelier.wedding import jobs as wed_jobs
     from backend.products.audio_studio import jobs as audio_jobs
     from backend.products.image_studio import jobs as image_jobs
@@ -408,8 +407,6 @@ def _job_runners():
                                     "video_studio")),
         ("text_hub", lambda w: (text_jobs.run_in_thread(text_jobs.new_job("text_hub", "t"), w),
                                 "text_hub")),
-        ("storyforge", lambda w: (sf_jobs.run_in_thread(sf_jobs.new_job("t"), w),
-                                  config.STORYFORGE_PRODUCT_ID)),
         ("wedding", lambda w: (wed_jobs.run_in_thread(wed_jobs.new_job("t"), w),
                                config.WEDDING_PRODUCT_ID)),
         ("language_teacher", lambda w: (lt_jobs.run_in_thread(lt_jobs.new_job("t"), w),

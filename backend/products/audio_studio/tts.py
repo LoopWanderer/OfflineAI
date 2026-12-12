@@ -4,8 +4,7 @@
 everywhere; all 7 languages") + Appendix C (XTTS-v2 non-commercial -- fine
 for the personal use assumed here). This module is THE single voice engine
 behind Audio Studio's Text->Speech and Clone Voice tabs, and it exposes the
-clean internal API Atelier's Language Teacher / Acting Coach / Storyforge
-import in Phase 6:
+clean internal API Atelier's Language Teacher imports (Phase 6):
 
     synthesize(text, lang, voice) -> Path      # a ready-to-play WAV file
 
@@ -914,8 +913,7 @@ def synthesize(
     """THE clean internal API (Task 5.2 deliverable #4). Turn `text` into a
     ready-to-play WAV file and return its path.
 
-    Atelier's Language Teacher, Acting Coach, and Storyforge import this in
-    Phase 6:
+    Atelier's Language Teacher imports this (Phase 6):
 
         from backend.products.audio_studio import tts
         wav_path = tts.synthesize("Bonjour le monde", "fr")                 # default voice

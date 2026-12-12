@@ -3,7 +3,7 @@
 Plan authoring (a VLM call), invitation rendering (Flux + Pillow), photo tools (a
 reused Image Studio recipe), and song generation (ACE-Step) each run in a
 background worker thread so the frontend's progress bar has something real to
-poll -- the same pattern as `storyforge_studio/jobs.py`, carrying a flexible
+poll -- the same pattern as `language_teacher/jobs.py`, carrying a flexible
 `result` payload (the authored plan, the invitation data URL, the retouched
 photo, the song download).
 

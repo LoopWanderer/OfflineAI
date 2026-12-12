@@ -650,8 +650,8 @@ MODEL_TABLE: dict[str, ModelSpec] = {
         key="image_primary",
         job=(
             "Most image tasks (text-to-image, image-to-image, "
-            "reference-guided, background fill, Storyforge illustration, "
-            "custom-subject inference) + LoRA training"
+            "reference-guided, background fill, custom-subject "
+            "inference) + LoRA training"
         ),
         model_id="black-forest-labs/FLUX.1-dev",
         format="fp8 safetensors (~11GB) — primary base; T5 offloaded to system RAM",
@@ -1525,20 +1525,6 @@ COMFY_AUX_MODEL_FILES: tuple[str, ...] = tuple(
                 "BiRefNet.safetensors",
                 # Face / identity.
                 "inswapper_128.onnx",
-                # Storyforge Studio illustration STYLE LoRAs (Task 6.4, §7.2
-                # item 6): realistic/photoreal, cinematic/film-look, Pixar/
-                # Disney 3D, anime, vector. Shipped bundle files (sources in
-                # STORYFORGE_STYLES' comment and docs/MODEL_SOURCES.md) applied
-                # inside the illustrate recipes' LoraLoaderModelOnly nodes --
-                # must be in the manifest so those loaders validate. Mirrors
-                # STORYFORGE_STYLES[*].lora_file. The optional UPLOADED
-                # character LoRA is runtime state, not a bundle file, so it is
-                # passed per-call via run_workflow(extra_known_models=...).
-                "flux_realism_lora.safetensors",
-                "flux_cinematic_lora.safetensors",
-                "flux_pixar_3d_lora.safetensors",
-                "flux_anime_lora.safetensors",
-                "flux_vector_lora.safetensors",
                 # Wan2.2 TI2V-5B video toolkit (Video Studio Phase 7; the optional
                 # Virtual-Staging camera sweep, Task 3.4): the umt5 text encoder
                 # (GGUF, offloaded like Flux's T5) + the Wan VAE that the sweep
@@ -1660,8 +1646,8 @@ IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT: float = float(
 # at runtime takes effect on the next job). v2 = flux-ip-adapter-v2.safetensors
 # (16 image tokens), the default since 2026-12-09: unlike v1 it carries the
 # reference's actual scene and stays clean (KI-089). v1 =
-# flux-ip-adapter.safetensors (4 tokens), the same nodes; Style and Storyforge
-# use v2 too, Place and Staging still use v1. Must be in COMFY_AUX_MODEL_FILES.
+# flux-ip-adapter.safetensors (4 tokens), the same nodes; Style uses v2 too,
+# Place and Staging still use v1. Must be in COMFY_AUX_MODEL_FILES.
 IMAGE_STUDIO_GEN_IP_ADAPTER: str = os.environ.get(
     "OFFLINE_AI_IMAGE_STUDIO_GEN_IP_ADAPTER", "flux-ip-adapter-v2.safetensors"
 )
@@ -4189,265 +4175,6 @@ LANGUAGE_TEACHER_PRONUNCIATION_NOTE: str = (
 )
 
 
-# ===========================================================================
-# Atelier sub-module -- Storyforge Studio (Task 6.4, PHASE_6_ATELIER.md)
-# ===========================================================================
-# `01_PROJECT_DESIGN.md` §7.2 item 6: cartoon / cinematic / childbook illustrated
-# stories. VLM writes the story tuned to age/mood -> per-page Flux illustrations
-# in a chosen STYLE with CONSISTENT recurring characters (the named risk) ->
-# reportlab PDF book -> XTTS narration (Higgs optional). (The optional short
-# Wan2.2 clip was removed on 2026-12-08.) Like every Atelier sub-module it is its
-# OWN product-scope, loading only its own engines (VLM to author, Flux to
-# illustrate, XTTS to narrate), ONE at a time, so it never exceeds the 16GB
-# budget (§7.1).
-
-# The dashboard-tile id is the umbrella "atelier"; Storyforge is its own scope.
-# This MUST equal `atelier.service.product_id_for("storyforge_studio")`.
-STORYFORGE_MODULE_ID: str = "storyforge_studio"
-STORYFORGE_PRODUCT_ID: str = "atelier_storyforge_studio"
-
-# The master-table engine keys Storyforge drives, in the order a book uses them:
-# the VLM authors the story (llama-server), Flux illustrates the pages (ComfyUI,
-# fp8 primary or -- when the IP-Adapter is stacked -- GGUF Q5_K_S), and XTTS
-# narrates (Higgs optional). All share the ONE
-# product id above so -- exactly like Language Teacher -- the Model
-# Manager's one-PRODUCT rule never sees a within-Storyforge engine change as a
-# swap; `illustrate.acquire_base` / `narrate` unload a resident SIBLING first so
-# no two ever co-reside beyond budget.
-STORYFORGE_VLM_KEY: str = "vlm"
-STORYFORGE_IMAGE_PRIMARY_KEY: str = IMAGE_STUDIO_GEN_PRIMARY_KEY   # Flux.1-dev fp8 (~11GB)
-STORYFORGE_IMAGE_CONTROL_KEY: str = IMAGE_STUDIO_GEN_FALLBACK_KEY  # Flux.1-dev GGUF Q5_K_S (~8.3GB)
-STORYFORGE_TTS_KEY: str = AUDIO_STUDIO_TTS_KEY                     # XTTS-v2
-STORYFORGE_TTS_EMOTIONAL_KEY: str = AUDIO_STUDIO_TTS_EMOTIONAL_KEY  # Higgs (optional pack)
-# Every base/engine key Storyforge may hold resident (used by the within-product
-# swap helper so a page's base change -- fp8 <-> Q5_K_S -- and a phase change --
-# Flux -> XTTS -- never leave two engines co-resident).
-STORYFORGE_ENGINE_KEYS: tuple = (
-    STORYFORGE_VLM_KEY,
-    STORYFORGE_IMAGE_PRIMARY_KEY,
-    STORYFORGE_IMAGE_CONTROL_KEY,
-    STORYFORGE_TTS_KEY,
-    STORYFORGE_TTS_EMOTIONAL_KEY,
-)
-
-# Story authoring: how many times to re-prompt the VLM with the validation error
-# when its story JSON does not satisfy the schema (§7.2 "validate + auto-retry").
-STORYFORGE_AUTHOR_MAX_RETRIES: int = int(
-    os.environ.get("OFFLINE_AI_STORYFORGE_AUTHOR_MAX_RETRIES", 2)
-)
-
-# The three book FORMATS (§7.2 item 6). The format tunes the STORY's voice +
-# layout + a sensible default illustration style; the illustration STYLE LoRA is
-# an independent axis (a childbook can be rendered Pixar-3D or anime), which is
-# why the manual test renders "one recurring character in two styles".
-STORYFORGE_FORMATS: dict = {
-    "childbook": {
-        "name": "Children's picture book",
-        "description": "Gentle, simple prose for young readers; big illustration, short text per page.",
-        "default_style": "pixar_3d",
-        "sentences_per_page": 2,
-    },
-    "cartoon": {
-        "name": "Cartoon",
-        "description": "Playful, lively comic-style storytelling with bold, expressive scenes.",
-        "default_style": "anime",
-        "sentences_per_page": 3,
-    },
-    "cinematic": {
-        "name": "Cinematic",
-        "description": "Dramatic, richly-described scenes with a film-look; longer prose per page.",
-        "default_style": "cinematic",
-        "sentences_per_page": 4,
-    },
-}
-STORYFORGE_DEFAULT_FORMAT: str = "childbook"
-
-# The illustration STYLE LoRAs (§7.2 "Style LoRAs (Civitai): realistic/photoreal,
-# cinematic/film-look, Pixar/Disney 3D, anime, vector"; §4.2b "character LoRA +
-# style LoRAs"). Each is a Flux LoRA applied inside the workflow graph (a
-# `LoraLoaderModelOnly` node, like the Custom-Subject LoRA, so it never adds a
-# MODEL_TABLE row). `lora_file` is the shipped bundle filename the loader node
-# references (added to COMFY_AUX_MODEL_FILES below); `prompt_suffix` fixes the
-# LOOK the way PPT Maker's IMAGE_STYLE does; `strength` is the LoRA weight;
-# `trigger` is the LoRA's trigger phrase, added to every page prompt.
-# The files come from scripts/download_comfy_models.py --group styles (sources in
-# docs/MODEL_SOURCES.md); trigger and strength follow each model card:
-#   photoreal  XLabs-AI/flux-lora-collection realism  (no trigger)
-#   cinematic  alvdansen/flux_film_foto               ("flmft photo style")
-#   pixar_3d   prithivMLmods/Canopus-Pixar-3D-Flux-LoRA ("Pixar 3D")
-#   anime      XLabs-AI/flux-lora-collection anime    (no trigger)
-#   vector     Shakker-Labs/FLUX.1-dev-LoRA-Vector-Journey (its full trigger
-#              sentence; card: scale 0.8-1.0)
-# How each looks on real pages is still to be checked (docs/DEFERRED_VERIFICATION.md).
-STORYFORGE_STYLES: dict = {
-    "photoreal": {
-        "name": "Realistic / Photoreal",
-        "lora_file": "flux_realism_lora.safetensors",
-        "strength": 0.9,
-        "trigger": "",
-        "prompt_suffix": (
-            "realistic photorealistic illustration, natural lighting, detailed, "
-            "lifelike, high dynamic range"
-        ),
-    },
-    "cinematic": {
-        "name": "Cinematic / Film look",
-        "lora_file": "flux_cinematic_lora.safetensors",
-        "strength": 0.9,
-        "trigger": "flmft photo style",
-        "prompt_suffix": (
-            "cinematic film still, dramatic lighting, shallow depth of field, "
-            "movie color grading, atmospheric"
-        ),
-    },
-    "pixar_3d": {
-        "name": "Pixar / Disney 3D",
-        "lora_file": "flux_pixar_3d_lora.safetensors",
-        "strength": 0.95,
-        "trigger": "Pixar 3D",
-        "prompt_suffix": (
-            "Pixar Disney style 3D render, soft global illumination, expressive "
-            "friendly character, rounded shapes, vibrant, wholesome"
-        ),
-    },
-    "anime": {
-        "name": "Anime",
-        "lora_file": "flux_anime_lora.safetensors",
-        "strength": 0.9,
-        "trigger": "",
-        "prompt_suffix": (
-            "anime illustration, clean line art, cel shading, expressive eyes, "
-            "vibrant colors, studio-quality"
-        ),
-    },
-    "vector": {
-        "name": "Vector",
-        "lora_file": "flux_vector_lora.safetensors",
-        "strength": 0.9,
-        "trigger": "artistic style blends reality and illustration elements.",
-        "prompt_suffix": (
-            "flat vector illustration, bold clean shapes, minimal, solid colors, "
-            "storybook vector art"
-        ),
-    },
-}
-STORYFORGE_DEFAULT_STYLE: str = "pixar_3d"
-
-# A shared negative prompt so illustrations stay clean, text-free storybook art
-# (the VLM writes the scene; this fixes what to avoid). Applied to every page.
-STORYFORGE_NEGATIVE_PROMPT: str = os.environ.get(
-    "OFFLINE_AI_STORYFORGE_NEGATIVE_PROMPT",
-    "text, words, letters, caption, watermark, signature, speech bubble, "
-    "multiple heads, extra limbs, deformed, low quality, blurry, cropped",
-)
-
-# The audience-age + mood the story is tuned to (§7.2 "audience age, mood").
-STORYFORGE_MIN_AGE: int = int(os.environ.get("OFFLINE_AI_STORYFORGE_MIN_AGE", 2))
-STORYFORGE_MAX_AGE: int = int(os.environ.get("OFFLINE_AI_STORYFORGE_MAX_AGE", 99))
-STORYFORGE_DEFAULT_AGE: int = int(os.environ.get("OFFLINE_AI_STORYFORGE_DEFAULT_AGE", 6))
-STORYFORGE_MOODS: tuple = (
-    "cheerful",
-    "adventurous",
-    "cozy",
-    "whimsical",
-    "mysterious",
-    "heartwarming",
-    "exciting",
-    "calming",
-)
-STORYFORGE_DEFAULT_MOOD: str = "cheerful"
-
-# Page-count bounds. A book is a cover + a title page + N story pages; this is
-# the STORY-page count (the manual test is an 8-page childbook).
-STORYFORGE_MIN_PAGES: int = int(os.environ.get("OFFLINE_AI_STORYFORGE_MIN_PAGES", 3))
-STORYFORGE_MAX_PAGES: int = int(os.environ.get("OFFLINE_AI_STORYFORGE_MAX_PAGES", 24))
-STORYFORGE_DEFAULT_PAGES: int = int(os.environ.get("OFFLINE_AI_STORYFORGE_DEFAULT_PAGES", 8))
-# Recurring-character bound (the consistency machinery re-describes each of these
-# in every page prompt; a large cast dilutes both the prompt and consistency).
-STORYFORGE_MAX_CHARACTERS: int = int(os.environ.get("OFFLINE_AI_STORYFORGE_MAX_CHARACTERS", 4))
-# Session-scoped story library cap (wiped on leaving the sub-module anyway).
-STORYFORGE_MAX_STORIES: int = int(os.environ.get("OFFLINE_AI_STORYFORGE_MAX_STORIES", 12))
-
-# Illustration size + sampler (a storybook illustration is a large near-square;
-# 1024x1024 is the fp8 edge -- §4.3 "Storyforge with a stacked IP-Adapter sits at
-# the fp8 edge"). Kept at/below 1024 so the fp8 no-IP page fits comfortably and
-# the IP-stacked page runs on Q5_K_S (the switch below).
-STORYFORGE_IMAGE_WIDTH: int = int(os.environ.get("OFFLINE_AI_STORYFORGE_IMAGE_WIDTH", 1024))
-STORYFORGE_IMAGE_HEIGHT: int = int(os.environ.get("OFFLINE_AI_STORYFORGE_IMAGE_HEIGHT", 1024))
-STORYFORGE_IMAGE_STEPS: int = int(os.environ.get("OFFLINE_AI_STORYFORGE_IMAGE_STEPS", 25))
-STORYFORGE_IMAGE_GUIDANCE: float = float(
-    os.environ.get("OFFLINE_AI_STORYFORGE_IMAGE_GUIDANCE", 3.5)
-)
-
-# The consistency stack (§4.2b "character LoRA + style LoRAs" + IP-Adapter +
-# fixed seed). Weights for the optional uploaded character LoRA and the
-# IP-Adapter conditioned on the first accepted character image.
-STORYFORGE_CHARACTER_LORA_STRENGTH: float = float(
-    os.environ.get("OFFLINE_AI_STORYFORGE_CHARACTER_LORA_STRENGTH", 0.85)
-)
-STORYFORGE_IP_ADAPTER_WEIGHT: float = float(
-    os.environ.get("OFFLINE_AI_STORYFORGE_IP_ADAPTER_WEIGHT", 0.75)
-)
-# The XLabs IP-Adapter checkpoint the character-locked pages load
-# (illustrate_*ip_q5ks.json), injected into their `Load IP-Adapter` node per page
-# (KI-089). v2 = flux-ip-adapter-v2.safetensors, the default since 2026-12-10: in
-# a real pixar_3d sweep (1.0/0.85/0.75/0.6) it kept the character from page 1 and
-# drew each page's own scene at every strength, while v1 pulled page 1's setting
-# into every page until 0.6 and turned the scarf into a hood. On v2, 0.6-0.85
-# looked almost the same; the 0.75 weight above is kept. v1 =
-# flux-ip-adapter.safetensors (the same nodes). Must be in COMFY_AUX_MODEL_FILES.
-STORYFORGE_IP_ADAPTER: str = os.environ.get(
-    "OFFLINE_AI_STORYFORGE_IP_ADAPTER", "flux-ip-adapter-v2.safetensors"
-)
-
-# §4.2b: "Storyforge illustration | Flux.1-dev fp8 (-> Q5_K_S if IP-Adapter
-# stacked)". This is a DETERMINISTIC base switch, not an OOM fallback: a page
-# with NO IP-Adapter (the first character-bearing page, or a character-free page)
-# renders on fp8 (`image_primary`); once the IP-Adapter is stacked to lock the
-# character to the first accepted image, that page drops to GGUF Q5_K_S
-# (`image_control`) -- fp8 + IP-Adapter busts 16GB, Q5_K_S + IP-Adapter fits
-# (§4.3 "the VRAM math"). `illustrate.select_base()` logs the switch.
-STORYFORGE_IP_STACK_DROPS_TO_Q5KS: bool = _env_flag(
-    "OFFLINE_AI_STORYFORGE_IP_STACK_DROPS_TO_Q5KS", True
-)
-
-# Fixed seed per character-bearing "page family" (§7.2 "a FIXED seed per
-# character-bearing page family"). All pages sharing the same set of recurring
-# characters use ONE deterministic seed derived from the story id + that set, so
-# composition stays consistent across pages. A per-page "regenerate" for a miss
-# perturbs this base seed by a variation counter (see illustrate.py).
-STORYFORGE_SEED_SALT: int = int(os.environ.get("OFFLINE_AI_STORYFORGE_SEED_SALT", 0))
-
-# Uploaded character-LoRA cap (a trained Flux LoRA from the Phase-2 trainer,
-# §4.2b "optional uploaded character LoRA (from the Phase-2 trainer)"). Reuses
-# Image Studio's subject_infer publish/validate path (same shared store).
-STORYFORGE_CHARACTER_LORA_MAX_UPLOAD_MB: int = int(
-    os.environ.get("OFFLINE_AI_STORYFORGE_CHARACTER_LORA_MAX_UPLOAD_MB", 512)
-)
-
-# Narration (§7.2 "XTTS narration of the full book (or per page)"). The book is
-# narrated in this language; XTTS covers all 7 (shared AUDIO_STUDIO_LANGUAGES).
-STORYFORGE_NARRATION_LANGUAGES: dict = dict(AUDIO_STUDIO_LANGUAGES)
-STORYFORGE_DEFAULT_NARRATION_LANGUAGE: str = AUDIO_STUDIO_DEFAULT_LANGUAGE
-# Silence inserted between consecutive pages when the per-page clips are
-# concatenated into the single full-book narration (a natural page-turn beat).
-STORYFORGE_NARRATION_PAGE_GAP_S: float = float(
-    os.environ.get("OFFLINE_AI_STORYFORGE_NARRATION_PAGE_GAP_S", 0.6)
-)
-# WAV is always produced (stdlib `wave`, no ffmpeg -- audio_io). MP3 is a
-# best-effort convenience that needs ffmpeg+pydub; when absent the download is
-# WAV-only with this honest note (the same ffmpeg touchpoint as the music mix,
-# DV-208). Real MP3 encoding is a Phase-8 ledger row.
-STORYFORGE_MP3_UNAVAILABLE_NOTE: str = (
-    "MP3 export needs ffmpeg. It isn't available here, so the narration "
-    "downloads as WAV only — a full-quality, universally-playable file."
-)
-STORYFORGE_HIGGS_NOTE: str = (
-    "The optional Higgs Audio v2 pack is enabled — narration uses Higgs for a "
-    "more expressive read. XTTS-v2 remains the default when the pack is off."
-)
-
-
 # ---------------------------------------------------------------------------
 # 15n. Atelier -> Wedding (Task 6.5)
 # ---------------------------------------------------------------------------
@@ -4489,7 +4216,7 @@ WEDDING_ENGINE_KEYS: tuple = (
 # ---- Planner (VLM chat + generated checklists/timelines/budget tables) -------
 # The three plan kinds the VLM authors from `presets.py` templates (§7.2 item 2
 # "generated checklists/timelines/budget tables"). Each is schema-validated with
-# the same parse -> validate -> auto-retry loop PPT Maker / Storyforge use.
+# the same parse -> validate -> auto-retry loop the other VLM authors use.
 WEDDING_PLAN_KINDS: tuple = ("checklist", "timeline", "budget")
 WEDDING_DEFAULT_PLAN_KIND: str = "checklist"
 # How many times to re-prompt the VLM with the validation error when its plan
@@ -4963,8 +4690,8 @@ CLOTHES_HONEST_NOTE: str = (
 # Wan VAE is small -- so only the ~13GB diffusion transformer sits in VRAM.
 VIDEO_STUDIO_PRODUCT_ID: str = "video_studio"
 # The MODEL_TABLE row Wan2.2 TI2V-5B is served under (shared with the Phase-3
-# staging sweep + the Storyforge clip button -- all three animate through the
-# SAME `video` row / weights file, one Wan at a time).
+# staging sweep -- both animate through the SAME `video` row / weights file, one
+# Wan at a time).
 VIDEO_STUDIO_MODEL_KEY: str = "video"
 VIDEO_STUDIO_ENABLED: bool = _env_flag("OFFLINE_AI_VIDEO_STUDIO_ENABLED", True)
 
@@ -4975,8 +4702,8 @@ VIDEO_STUDIO_ENABLED: bool = _env_flag("OFFLINE_AI_VIDEO_STUDIO_ENABLED", True)
 VIDEO_STUDIO_EXCLUSIVE: bool = _env_flag("OFFLINE_AI_VIDEO_STUDIO_EXCLUSIVE", True)
 
 # The Wan diffusion GGUF filename the real-mode capability check probes for under
-# WAN22_VIDEO_GGUF_DIR (shared with the staging sweep + Storyforge clip so all
-# three gate on the same installed file). Matches MODEL_TABLE["video"].files[0].
+# WAN22_VIDEO_GGUF_DIR (shared with the staging sweep so both gate on the same
+# installed file). Matches MODEL_TABLE["video"].files[0].
 VIDEO_STUDIO_WAN_UNET: str = os.environ.get(
     "OFFLINE_AI_VIDEO_STUDIO_WAN_UNET", "wan2.2-ti2v-5b-Q8_0.gguf"
 )
@@ -5064,7 +4791,7 @@ VIDEO_STUDIO_NEGATIVE_PROMPT: str = os.environ.get(
 
 # sub_mode -> recipe basename (the API-format ComfyUI workflow JSON in
 # backend/products/video_studio/workflows/). wan_i2v is also imported by the
-# Phase-3 staging sweep + the Storyforge clip button (see workflows/README.md).
+# Phase-3 staging sweep (see workflows/README.md).
 VIDEO_STUDIO_WORKFLOWS: dict = {
     "t2v": "wan_t2v",
     "i2v": "wan_i2v",
@@ -5782,17 +5509,6 @@ def _print_summary() -> None:
           f"engines (1 at a time) {list(LANGUAGE_TEACHER_ENGINE_KEYS)}; flashcards "
           f"{LANGUAGE_TEACHER_FLASHCARD_EDGE}px via Flux T2I; author retries "
           f"{LANGUAGE_TEACHER_AUTHOR_MAX_RETRIES}")
-    print(f"[backend.config] Atelier Storyforge = product '{STORYFORGE_PRODUCT_ID}', "
-          f"formats={list(STORYFORGE_FORMATS)}, styles={list(STORYFORGE_STYLES)}; "
-          f"engines (1 at a time) {list(STORYFORGE_ENGINE_KEYS)}; pages "
-          f"{STORYFORGE_MIN_PAGES}-{STORYFORGE_MAX_PAGES} (default "
-          f"{STORYFORGE_DEFAULT_PAGES}, <= {STORYFORGE_MAX_CHARACTERS} recurring "
-          f"characters); illustration {STORYFORGE_IMAGE_WIDTH}x{STORYFORGE_IMAGE_HEIGHT} "
-          f"on fp8 '{STORYFORGE_IMAGE_PRIMARY_KEY}' -> Q5_K_S "
-          f"'{STORYFORGE_IMAGE_CONTROL_KEY}' when IP-Adapter stacks "
-          f"(={STORYFORGE_IP_STACK_DROPS_TO_Q5KS}); IP weight "
-          f"{STORYFORGE_IP_ADAPTER_WEIGHT}, char-LoRA {STORYFORGE_CHARACTER_LORA_STRENGTH}; "
-          f"narrate via XTTS (Higgs auto if enabled)")
     print(f"[backend.config] Atelier Wedding   = product '{WEDDING_PRODUCT_ID}', "
           f"orchestration-only (engines 1 at a time {list(WEDDING_ENGINE_KEYS)}); "
           f"plans {list(WEDDING_PLAN_KINDS)} (VLM, KB-grounded, retries "

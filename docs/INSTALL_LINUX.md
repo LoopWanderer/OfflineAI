@@ -14,9 +14,9 @@ follow this guide top to bottom, after the checklist in `docs/PROJECT_STATUS.md`
 | Need | Why / how to check |
 |---|---|
 | NVIDIA driver that supports **CUDA 13.2** (the 580 series or newer) | `nvidia-smi` must show `CUDA Version: 13.2` or higher. Both venvs get torch from PyPI, whose Linux build is CUDA 13.2 (`torch 2.15.0+cu132` on the bring-up machine). On an older driver, either upgrade it or install torch into each venv from the newest PyTorch index the driver supports (e.g. `uv pip install --python env/bin/python torch --index-url https://download.pytorch.org/whl/cu128`; the same for `engines/comfyui/venv/bin/python` with `torchvision`), then check `torch.cuda.is_available()`. |
-| `git`, `curl`, `ffmpeg`, `build-essential` | `sudo apt-get install git curl ffmpeg build-essential`. ffmpeg and ffprobe must be on `PATH`: Video Studio's upscale and face swap extract and reassemble frames with them, MP3 export (music, Storyforge narration) and decoding a recorded vocal need them, and video frame reading falls back to them when OpenCV can't. |
+| `git`, `curl`, `ffmpeg`, `build-essential` | `sudo apt-get install git curl ffmpeg build-essential`. ffmpeg and ffprobe must be on `PATH`: Video Studio's upscale and face swap extract and reassemble frames with them, MP3 export (music) and decoding a recorded vocal need them, and video frame reading falls back to them when OpenCV can't. |
 | [uv](https://docs.astral.sh/uv/) | `curl -LsSf https://astral.sh/uv/install.sh \| sh`. It fetches Python 3.12 if the distro's is older (Ubuntu 20.04 has 3.8), and it works where `pip install` is blocked (Ubuntu 23.04+ marks the system Python "externally managed"). |
-| ~180 GB free disk (~160 GB without the optional packs) | models ~150 GB (139 GiB on the bring-up machine: §3b 10.7, §4b 73 for Image Studio, Wan video 12.9, try-on and styles 3.2, §5 19 + optional packs 20, plus the repos' extra files), `env/` ~10 GB, ComfyUI's venv ~15 GB, the ComfyUI and llama.cpp checkouts a few GB. Short of room on the project disk: `model_store.local` (§3b). |
+| ~180 GB free disk (~160 GB without the optional packs) | models ~150 GB (139 GiB on the bring-up machine: §3b 10.7, §4b 73 for Image Studio, Wan video 12.9, try-on and styles 3.2, §5 19 + optional packs 20, plus the repos' extra files; 1.6 GB less since Storyforge's style LoRAs left on 2026-12-12), `env/` ~10 GB, ComfyUI's venv ~15 GB, the ComfyUI and llama.cpp checkouts a few GB. Short of room on the project disk: `model_store.local` (§3b). |
 | RAM | the design assumes 64 GB. The bring-up machine was capped at 29.5 GB and peaked at 19–21 GB on FLUX jobs. |
 | A Hugging Face account that accepted the FLUX licences | §4b. Log in on the new machine before the first ComfyUI download. |
 
@@ -161,7 +161,7 @@ The app starts ComfyUI itself on port 8188. If a ComfyUI already answers there (
 as the bring-up does for `--highvram` runs), the app uses that one, says so in its log, and leaves
 it running when the app exits (KI-114).
 
-### 4b. Models (~73 GB; ~89 GB with video, try-on and styles)
+### 4b. Models (~73 GB; ~87 GB with video, try-on and styles)
 
 Log in to Hugging Face first (below): `core` and `fill` include gated files.
 
@@ -170,7 +170,7 @@ env/bin/python scripts/download_comfy_models.py --list          # what's needed,
 env/bin/python scripts/download_comfy_models.py --group core --group tools        # 32.2 GB
 env/bin/python scripts/download_comfy_models.py --group control --group reference --group faces  # 9.6 GB
 env/bin/python scripts/download_comfy_models.py --group fill --group preproc      # 29.1 GB
-env/bin/python scripts/download_comfy_models.py --group styles --group tryon      # 3.2 GB
+env/bin/python scripts/download_comfy_models.py --group styles --group tryon      # 1.6 GB
 env/bin/python scripts/download_comfy_models.py --group video                     # 12.9 GB (Stage 4)
 ```
 
@@ -178,8 +178,8 @@ env/bin/python scripts/download_comfy_models.py --group video                   
 (KI-106). `reference` has both XLabs IP-Adapters (v2 is the one in use, KI-089). `preproc` is the
 controlnet_aux preprocessor checkpoints (depth, HED, M-LSD, LineArt, OpenPose). Without them every
 ControlNet recipe fails offline (KI-087). `tryon` is the CatVTON LoRA + the auto-mask's
-DensePose/SCHP files; `styles` is the Storyforge style LoRAs + the interior style LoRA, which lands in
-the app's LoRA store (`backend/products/image_studio/loras/`), where Virtual Staging's `_lora`
+DensePose/SCHP files; `styles` is the interior style LoRA (Storyforge's five style LoRAs left with it on
+2026-12-12), which lands in the app's LoRA store (`backend/products/image_studio/loras/`), where Virtual Staging's `_lora`
 recipes and multi-view look for it.
 
 The FLUX VAE (`ae.safetensors`, group `core`) and FLUX.1-Fill (group `fill`) come from gated

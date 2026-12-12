@@ -6,7 +6,7 @@
 >
 > **Scope change, 2026-12-08 (owner decision).** Removed: the rPPG heart-rate mode (Image Studio); Video Studio's user-facing Generate mode (text/image/video-to-video; the Wan engine stays for Style and the staging sweep); Atelier's PPT Maker, Dance Coach and Acting Coach; Wedding's talking-photo Keepsakes; Storyforge's short-clip output. Changed: in Text Hub only the Chatbot and the Essay Writer use the Knowledge Base, and only when the user switches it on; both take attached files; two personas (Artist, Musician) were added. Added: Image Studio's **Enhance** mode and Virtual Staging's **look-around tour** (§4.2), Video Studio's **Enhance** option on Upscale (§6), and Atelier's **Brand Designer** and **Clothes Designer** (§7.2). The sections below describe the product as it is now. The original task plans in `dev_phases/` are kept as history.
 >
-> **Scope change, 2026-12-12 (owner decision).** Removed: Image Studio's child-face novelty (PuLID-Flux) and Audio Studio's Convert Voice tab (RVC voice/singing conversion and train-a-voice).
+> **Scope change, 2026-12-12 (owner decision).** Removed: Image Studio's child-face novelty (PuLID-Flux) and Audio Studio's Convert Voice tab (RVC voice/singing conversion and train-a-voice); later the same day, Atelier's Storyforge Studio (illustrated, narrated storybooks) with its five style LoRAs.
 
 ---
 
@@ -29,7 +29,7 @@ Four rules shape every decision:
 - **Image Studio** — all image work: generation, editing (inpaint/outpaint, background, upscale, face restore, sketch), virtual try-on, the Custom Subject (person/object) LoRA trainer, face swap, one-click photo **Enhance** — **plus Virtual Staging and Image-to-3D** as modes.
 - **Audio Studio** — TTS + voice cloning, transcription, music.
 - **Video Studio** — video face swap, upscale, style.
-- **Atelier** — the creative suite: **Language Teacher, Wedding, Storyforge Studio, Brand Designer, and Clothes Designer**, each a separate module inside Atelier that loads only its own models.
+- **Atelier** — the creative suite: **Language Teacher, Wedding, Brand Designer, and Clothes Designer**, each a separate module inside Atelier that loads only its own models.
 - **Knowledge Base** — a built-in background service (not a heavy product): the shared RAG store every text task queries. Shown as the last tile so the user can add/manage documents.
 
 ### When models load and unload
@@ -51,7 +51,7 @@ The whole suite deliberately uses **one model per job, in one fixed format.** Si
 |---|---|---|---|
 | **All text AND all image/video understanding** (every chatbot persona, translation, writers, RAG answering, image/video captioning, document/image/video Q&A) | **Qwen2.5-VL-7B-Instruct** | **GGUF Q4_K_M + mmproj-f16** (two files) | ~4.7GB model + ~1.35GB mmproj (more with images/video) |
 | RAG text retrieval (embeddings) | bge-m3 | as published (runs on CPU) | ~0 |
-| **Most image tasks** (text-to-image, image-to-image, reference-guided, background fill, Storyforge illustration, custom-subject inference) + **LoRA training** | **Flux.1-dev** | **fp8 safetensors (~11GB)** — primary base (also the file training requires); T5 offloaded to system RAM | ~13.5–15.5GB base-only; fits |
+| **Most image tasks** (text-to-image, image-to-image, reference-guided, background fill, custom-subject inference) + **LoRA training** | **Flux.1-dev** | **fp8 safetensors (~11GB)** — primary base (also the file training requires); T5 offloaded to system RAM | ~13.5–15.5GB base-only; fits |
 | **Control-heavy image tasks** (Virtual Staging, sketch-to-image, style-via-ControlNet, multi-view) | **Flux.1-dev** | **GGUF Q5_K_S (~8.3GB)** — used only where fp8 + control models bust 16GB | ~13–15GB with ControlNet+IP-Adapter |
 | **Inpaint / outpaint / try-on / masked placement** | **FLUX.1-Fill-dev** | **fp8** (or GGUF Q5_K_S for the stacked place-furniture case) | fits |
 | **All speech: text-to-speech + voice cloning**, all 7 languages | XTTS-v2 | as published | ~4–6GB |
@@ -66,8 +66,8 @@ A single **vision-language model (Qwen2.5-VL-7B-Instruct in GGUF)** handles **al
 
 ### One image model: Flux.1-dev (GGUF) for everything
 The project uses **Flux.1-dev as the single image model for all image tasks** — SDXL is no longer used. Flux is higher quality than SDXL (prompt adherence, coherence, in-image text) even when quantized, and the GGUF format + CPU/RAM offloading make even the hard cases fit 16GB. Two important, precise points:
-- **fp8 is the primary base; GGUF is the specialist.** LoRA **training cannot use GGUF** (it's inference-only), so the **fp8 safetensors (~11GB)** must be on the machine anyway — so fp8 is also used as the inference base for every task where it fits in 16GB (plain generation, image-to-image, single-reference, background fill, Storyforge, custom-subject inference). The **GGUF Q5_K_S (~8.3GB)** is used **only** for the control-heavy tasks where fp8 + a ControlNet (+ IP-Adapter) would bust 16GB — Virtual Staging, sketch-to-image, style-via-ControlNet, and multi-view. The rule: **base + stacked ControlNet/IP-Adapter → GGUF; everything else → fp8.**
-- **Why the split exists (the VRAM math, T5 always in system RAM).** fp8 base alone ≈13.5–15.5GB → fits. fp8 + one ControlNet ≈16–18GB → busts 16GB. fp8 + ControlNet + IP-Adapter ≈18–20GB → far over. But **Q5_K_S + ControlNet + IP-Adapter ≈13–15GB → fits.** That's exactly why control-heavy tasks drop to GGUF while everything else stays on fp8. For 1024px stability on the staging stack, run the **ControlNet pass and the IP-Adapter/reference pass sequentially** rather than stacked; Q4_K_M (~6.9GB) is the fallback if OOM still occurs. Two tasks sit right at the fp8 edge — single-reference generation and Storyforge with a stacked IP-Adapter — and should fall back to Q5_K_S if they OOM at 1024px.
+- **fp8 is the primary base; GGUF is the specialist.** LoRA **training cannot use GGUF** (it's inference-only), so the **fp8 safetensors (~11GB)** must be on the machine anyway — so fp8 is also used as the inference base for every task where it fits in 16GB (plain generation, image-to-image, single-reference, background fill, custom-subject inference). The **GGUF Q5_K_S (~8.3GB)** is used **only** for the control-heavy tasks where fp8 + a ControlNet (+ IP-Adapter) would bust 16GB — Virtual Staging, sketch-to-image, style-via-ControlNet, and multi-view. The rule: **base + stacked ControlNet/IP-Adapter → GGUF; everything else → fp8.**
+- **Why the split exists (the VRAM math, T5 always in system RAM).** fp8 base alone ≈13.5–15.5GB → fits. fp8 + one ControlNet ≈16–18GB → busts 16GB. fp8 + ControlNet + IP-Adapter ≈18–20GB → far over. But **Q5_K_S + ControlNet + IP-Adapter ≈13–15GB → fits.** That's exactly why control-heavy tasks drop to GGUF while everything else stays on fp8. For 1024px stability on the staging stack, run the **ControlNet pass and the IP-Adapter/reference pass sequentially** rather than stacked; Q4_K_M (~6.9GB) is the fallback if OOM still occurs. Single-reference generation sits right at the fp8 edge and should fall back to Q5_K_S if it OOMs at 1024px.
 
 ### The format rule in one breath
 VLM brain → **GGUF Q4_K_M + mmproj-f16** (two files); image (Flux.1-dev) → **fp8 safetensors** as the primary base for most tasks **+ GGUF Q5_K_S** for control-heavy tasks; Wan2.2 video → **GGUF Q8**; **everything else used exactly as published.** Fallback lever if image OOM: Q5_K_S → Q4_K_M.
@@ -246,8 +246,7 @@ offline_ai/
 │     ├─ video_studio/             # face swap, upscale, style
 │     └─ atelier/                  # umbrella; each sub-module loads only its own models
 │        ├─ language_teacher/      # 7-language course generator + practice
-│        ├─ wedding/               # full-lifecycle wedding helper
-│        └─ storyforge_studio/     # cartoon + cinematic + childbook
+│        └─ wedding/               # full-lifecycle wedding helper
 │
 ├─ frontend/                       # STATIC site (HTML/CSS/JS) — no build step
 │  ├─ index.html                   # dashboard: 6 tiles
@@ -326,7 +325,6 @@ offline_ai/
 | Music | GitHub `ace-step/ACE-Step-1.5` + `ACE-Step/ACE-Step-v1-3.5B` | Apache; <4GB |
 | Video | `Wan-AI/Wan2.2-TI2V-5B` | GGUF Q8 |
 | Image-to-3D | `stabilityai/TripoSR` | ~6GB |
-| Style LoRAs (Storyforge) | `XLabs-AI/flux-RealismLora`, `XLabs-AI/flux-lora-collection`, + Civitai (filter Flux.1 D): **realistic/photoreal, cinematic/film-look**, Pixar/Disney 3D, anime, vector | Flux LoRAs non-commercial |
 | **Knowledge-Base visual packs** | `google/siglip2-*` (co-resident visual embeddings); `vidore/colqwen2.5-v0.2` (visual-PDF, ~16GB, loaded via VLM-unload swap at ingestion) | both usable on 16GB; improve image / visual-doc retrieval |
 
 ---
@@ -448,7 +446,6 @@ The base is always paired with the shared T5 (offloaded to RAM) + CLIP-L + VAE (
 | Virtual try-on | FLUX.1-Fill-dev **fp8** | CatVTON-Flux LoRA; mask/densepose prep |
 | Custom Subject — **training** | Flux.1-dev **fp8** (required) | FluxGym; VLM captioning |
 | Custom Subject — inference | Flux.1-dev **fp8** | trained `.safetensors` LoRA |
-| Storyforge illustration | Flux.1-dev **fp8** *(→ Q5_K_S if IP-Adapter stacked)* | character LoRA + style LoRAs |
 | Sketch-to-image | Flux.1-dev **GGUF Q5_K_S** | ControlNet Union Pro 2.0 / MistoLine + MLSD prep |
 | Style transfer (ControlNet) | Flux.1-dev **GGUF Q5_K_S** | ControlNet Union Pro 2.0 |
 | **Virtual Staging** | Flux.1-dev **GGUF Q5_K_S** | MistoLine (lineart/MLSD) + Union depth + IP-Adapter (sequential) |
@@ -460,8 +457,8 @@ The base is always paired with the shared T5 (offloaded to RAM) + CLIP-L + VAE (
 Base-independent (no Flux base loaded): **upscale** Real-ESRGAN, **face restore** GFPGAN, **face swap** ReActor (+ InsightFace), **bg removal** BiRefNet. (Image-to-3D = TripoSR — not a Flux task.)
 
 ### 4.3 Technical Stack
-- **Base (one model, two formats): Flux.1-dev.** **fp8 (~11GB)** is the primary base — used for training AND for every task that fits in 16GB (T2I, image-to-image, single-reference, background fill, Storyforge, custom-subject inference). **GGUF Q5_K_S (~8.3GB)** is used only for control-heavy tasks where fp8 + control models bust 16GB (Virtual Staging, sketch-to-image, style-via-ControlNet, multi-view). T5 always offloaded to system RAM. **Flux toolkit:** ControlNet Union Pro 2.0 (FP8) for depth/canny/pose/soft-edge; **MistoLine Flux** for lineart/straight-line (the MLSD-equivalent for architecture); **IP-Adapter** for reference; **FLUX.1-Fill-dev** for inpaint/outpaint/try-on; **CatVTON-Flux LoRA** (on FLUX.1-Fill) for try-on; base-independent **BiRefNet** (bg), **Real-ESRGAN** (upscale), **GFPGAN** (face restore), **ReActor** (face swap). **LoRA training:** FluxGym (fp8 base, low-VRAM). **Captioning for training:** the VLM auto-captions (review before train). **3D:** TripoSR. **Staging multi-view/sweep:** depth-locked re-render + optional Wan2.2 sweep clip.
-- **VRAM note (why the split):** fp8 base alone ≈13.5–15.5GB (fits); fp8 + ControlNet ≈16–18GB (busts) → so control-heavy tasks use GGUF Q5_K_S, which with ControlNet + IP-Adapter lands ~13–15GB (fits). For 1024px staging stability, run ControlNet and IP-Adapter as **sequential passes**; fallback Q4_K_M. Single-reference and Storyforge-with-IP-Adapter sit at the fp8 edge → drop to Q5_K_S if they OOM at 1024px.
+- **Base (one model, two formats): Flux.1-dev.** **fp8 (~11GB)** is the primary base — used for training AND for every task that fits in 16GB (T2I, image-to-image, single-reference, background fill, custom-subject inference). **GGUF Q5_K_S (~8.3GB)** is used only for control-heavy tasks where fp8 + control models bust 16GB (Virtual Staging, sketch-to-image, style-via-ControlNet, multi-view). T5 always offloaded to system RAM. **Flux toolkit:** ControlNet Union Pro 2.0 (FP8) for depth/canny/pose/soft-edge; **MistoLine Flux** for lineart/straight-line (the MLSD-equivalent for architecture); **IP-Adapter** for reference; **FLUX.1-Fill-dev** for inpaint/outpaint/try-on; **CatVTON-Flux LoRA** (on FLUX.1-Fill) for try-on; base-independent **BiRefNet** (bg), **Real-ESRGAN** (upscale), **GFPGAN** (face restore), **ReActor** (face swap). **LoRA training:** FluxGym (fp8 base, low-VRAM). **Captioning for training:** the VLM auto-captions (review before train). **3D:** TripoSR. **Staging multi-view/sweep:** depth-locked re-render + optional Wan2.2 sweep clip.
+- **VRAM note (why the split):** fp8 base alone ≈13.5–15.5GB (fits); fp8 + ControlNet ≈16–18GB (busts) → so control-heavy tasks use GGUF Q5_K_S, which with ControlNet + IP-Adapter lands ~13–15GB (fits). For 1024px staging stability, run ControlNet and IP-Adapter as **sequential passes**; fallback Q4_K_M. Single-reference sits at the fp8 edge → drop to Q5_K_S if it OOMs at 1024px.
 - The Model Manager loads only the models the **active mode** needs, so Image Studio never exceeds 16GB.
 
 ### 4.4 UX / User Journey
@@ -552,22 +549,21 @@ Atelier is an **umbrella** grouping distinct creative workflows. It is *not* one
 ### 7.2 Sub-modules
 1. **Language Teacher** — self-authoring courses + multi-modal lessons for **English, Spanish, French, German, Russian, Chinese, Japanese**. VLM writes a course (JSON) → lessons render with text, flashcard images (Flux), and **XTTS** audio → speaking practice via **faster-whisper** with word-level feedback. *Honest note:* offline pronunciation scoring is approximate.
 2. **Wedding** — full-lifecycle helper that **orchestrates existing engines** (no new heavy models): planning/checklists (VLM), invitations/photo retouch/restore (Image Studio + Flux toolkit), custom song/background music (ACE-Step).
-3. **Storyforge Studio** (cartoon + cinematic + childbook) — VLM story tuned to age/mood → illustrations in a chosen **style** with **consistent characters** via an **uploaded character LoRA** + IP-Adapter + fixed seed → **reportlab** PDF book → **XTTS** narration (Higgs optional). **Style LoRAs (Civitai):** realistic/photoreal, cinematic/film-look, Pixar/Disney 3D, anime, vector.
+3. *(Storyforge Studio — illustrated, narrated storybooks with a recurring character — was removed on 2026-12-12.)*
 4. **Brand Designer** — a logo and brand kit for a product (no new model). VLM brand concept from a short brief (name ideas, taglines, a 5-colour palette with roles, a font pairing, a voice, logo ideas) → Flux draws **text-free** logo marks (symbol, emblem, mascot, line, or a one-letter monogram) → Pillow builds the kit: transparent mark, horizontal/stacked lockups with the name set in a **real font**, app icon, social avatar, palette sheet, business card, brand sheet, optional product mockup, `brand.json`, and a zip. *Honest notes:* Flux can't spell, so lettering is never drawn by the model; the mockup is a flat overlay; nothing checks trademarks offline.
 5. **Clothes Designer** — designs clothes for the person in an uploaded **full-body photo**, then tries them on (no new model). Optional VLM read of the photo for **neutral** styling suggestions (never comments on weight, looks, age, ethnicity or gender) → the owner picks per-piece options (top: type, neckline, sleeve, fit, length, fabric, pattern; bottom: type, rise, cut, length…; dress; outerwear) plus cut/occasion/style → Flux designs each piece (1–3 variants) → the chosen variants are tried on the photo **one piece at a time** (bottom or dress, then top, then outerwear): BiRefNet body-outline mask → CatVTON on FLUX.1-Fill → optional Real-ESRGAN 2×. *Honest note:* layering is approximate (outerwear is painted over the top).
 
 ### 7.3 Technical Stack
-Reuses the master-table jobs: VLM (all text/authoring, brand concepts, the clothes photo read), Flux (all image work incl. Storyforge illustration, flashcards, wedding photo work, logo marks, garment designs), FLUX.1-Fill + CatVTON with BiRefNet and Real-ESRGAN (the Clothes Designer try-on, Image Studio's recipes), Pillow (the brand kit), XTTS (all narration/voices, incl. all 7 teacher languages), faster-whisper (speaking practice), ACE-Step (music), reportlab (book PDF). Higgs is an optional pack.
+Reuses the master-table jobs: VLM (all text/authoring, brand concepts, the clothes photo read), Flux (all image work incl. flashcards, wedding photo work, logo marks, garment designs), FLUX.1-Fill + CatVTON with BiRefNet and Real-ESRGAN (the Clothes Designer try-on, Image Studio's recipes), Pillow (the brand kit), XTTS (all narration/voices, incl. all 7 teacher languages), faster-whisper (speaking practice), ACE-Step (music). Higgs is an optional pack.
 
 ### 7.4 UX / User Journey
-Dashboard → **Atelier** → a **sub-module picker** (Language Teacher / Wedding / Storyforge / Brand Designer / Clothes Designer). Choosing one opens its page; **submitting its input** lazy-loads just that sub-module's models. Switching sub-modules unloads the previous one. Live work is wiped on exit; anything worth keeping goes to the Knowledge Base explicitly.
+Dashboard → **Atelier** → a **sub-module picker** (Language Teacher / Wedding / Brand Designer / Clothes Designer). Choosing one opens its page; **submitting its input** lazy-loads just that sub-module's models. Switching sub-modules unloads the previous one. Live work is wiped on exit; anything worth keeping goes to the Knowledge Base explicitly.
 
 ### 7.5 Folder Structure
 ```
 backend/products/atelier/
 ├─ language_teacher/     # course_author.py, lesson_render.py, speaking.py
 ├─ wedding/              # service.py (orchestrates other products), presets.py
-├─ storyforge_studio/    # story.py, illustrate.py, layout.py (reportlab), narrate.py (XTTS)
 ├─ brand_designer/       # concept.py (VLM), logos.py (Flux), kit.py + fonts.py (Pillow)
 ├─ clothes_designer/     # catalog.py (piece options), stylist.py (VLM), tryon.py (outline mask + CatVTON chain)
 ├─ design_jobs.py        # the job / upload helpers the two designers share

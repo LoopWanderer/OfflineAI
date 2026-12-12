@@ -39,6 +39,8 @@
 **Done when:** the deck opens correctly in PowerPoint/LibreOffice with editable text, notes, and images; schema retry path exercised; KB-grounded content works.
 
 ## Task 6.4 — Storyforge Studio ⭐
+> **Removed 2026-12-12 (owner decision):** Storyforge Studio, its `storyforge_studio/` module, its four `illustrate*.json` recipes and its five style LoRAs. Atelier now has four sub-modules (Language Teacher, Wedding, Brand Designer, Clothes Designer). The task below is kept as history.
+
 **What:** cartoon + cinematic + childbook: VLM story tuned to age/mood → illustrations in a chosen style with **consistent characters** (uploaded character LoRA + IP-Adapter + fixed seed) → reportlab PDF book → XTTS narration → optional short Wan2.2 video. Cross-page character consistency is the named risk.
 **Files:** `backend/products/atelier/storyforge_studio/{story.py, illustrate.py, layout.py, narrate.py}`, module view.
 **Model · Effort:** Claude Opus 4.8 · `xhigh` — **escalation candidate: Fable 5** for the character-consistency pipeline if drift persists.

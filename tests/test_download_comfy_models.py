@@ -1,7 +1,6 @@
 """scripts/download_comfy_models.py -- the ComfyUI model manifest.
 
-Checks the entries added for the Storyforge style LoRAs, the interior style
-LoRA and the CatVTON masker files, and that a download goes through the
+Checks the entries for the interior style LoRA and the CatVTON masker files, and that a download goes through the
 optional model store (scripts/model_store.py). No network: the Hugging Face
 download is faked.
 """
@@ -25,13 +24,6 @@ BY_KEY = {m.key: m for m in dcm.MANIFEST}
 
 def test_keys_are_unique():
     assert len(BY_KEY) == len(dcm.MANIFEST)
-
-
-def test_every_storyforge_style_lora_has_an_entry_in_models_loras():
-    by_name = {m.name: m for m in dcm.MANIFEST if m.group == "styles" and not m.app_loras}
-    for style in config.STORYFORGE_STYLES.values():
-        entry = by_name[style["lora_file"]]
-        assert entry.folder == "loras"
 
 
 def test_interior_style_lands_in_the_app_lora_store():
@@ -117,9 +109,9 @@ def _sandbox(tmp_path, monkeypatch, store: bool):
 
 def test_download_without_a_store_writes_in_place(tmp_path, monkeypatch, fake_hub):
     repo = _sandbox(tmp_path, monkeypatch, store=False)
-    entry = BY_KEY["style_anime"]
+    entry = BY_KEY["catvton_lora"]
     dcm.download(entry)
-    dest = repo / "engines/comfyui/ComfyUI/models/loras/flux_anime_lora.safetensors"
+    dest = repo / "engines/comfyui/ComfyUI/models/loras/catvton-flux-lora.safetensors"
     assert dest.is_file() and not dest.is_symlink()
 
 
@@ -144,6 +136,18 @@ def test_the_child_face_models_are_no_longer_downloaded():
     for key in ("pulid_flux", "antelopev2", "eva02_clip_l", "bisenet"):
         assert key not in BY_KEY, key
     assert {"inswapper", "buffalo_l", "retinaface_r50", "parsenet"} <= set(BY_KEY)
+
+
+def test_the_storyforge_style_loras_are_no_longer_downloaded():
+    # Storyforge Studio, the only user of the five illustration style LoRAs, was
+    # removed on 2026-12-12; Virtual Staging's interior style LoRA stays.
+    for key in ("style_realism", "style_cinematic", "style_pixar_3d", "style_anime", "style_vector"):
+        assert key not in BY_KEY, key
+    assert [m.key for m in dcm.MANIFEST if m.group == "styles"] == ["interior_style"]
+    for name in ("flux_realism_lora.safetensors", "flux_cinematic_lora.safetensors",
+                 "flux_pixar_3d_lora.safetensors", "flux_anime_lora.safetensors",
+                 "flux_vector_lora.safetensors"):
+        assert name not in config.COMFY_AUX_MODEL_FILES, name
 
 
 def test_the_wan_gates_look_where_the_downloader_puts_the_wan_unet(tmp_path, monkeypatch):

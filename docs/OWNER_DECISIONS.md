@@ -19,7 +19,7 @@ Each item names its gate:
 |---|---|---|---|---|
 | 1 | KI-125: Place loses the piece in a small box | Denoise 0.45 for small boxes only; the size threshold comes from one more sheet | Sheet → owner (threshold) | done 2026-12-12: the owner chose 0.45 below 10 % of the picture; built, tested and confirmed through the app (KI-125 fixed) |
 | 2 | KI-123: child face ignores the age | Sheet of a later PuLID `start_at` plus stronger age words | Sheet → owner | dropped: child-face removed 2026-12-12 at the owner's request |
-| 3 | KI-129: Storyforge photoreal looks like CGI | Sheet of the cinematic film LoRA with photographic wording | Sheet → owner | the owner chose the film LoRA (2026-12-12), after one more run without "natural-light": that sheet (`KI-129_photoreal_film2.png`) is nearly identical, the story's night and sunrise still turn to daylight; waiting for the owner to confirm before building |
+| 3 | KI-129: Storyforge photoreal looks like CGI | Sheet of the cinematic film LoRA with photographic wording | Sheet → owner | dropped: Storyforge Studio removed 2026-12-12 at the owner's request, so the film-LoRA question is moot (the sheets `KI-129_photoreal_film*.png` stay on machine 2) |
 | 4 | DV-134: four style presets look alike | Sheet of the weak presets with palette "No preference"; stronger preset words if still weak | Sheet → owner | done 2026-12-12: the owner chose palette "No preference" as the default and the stronger words (farmhouse without its floor lamp); built, tested and confirmed through the app |
 | 5 | KI-121: Edit follows the photo over a short prompt | A hint in the Edit pane (**Do**); a sheet of a softer subject mask for replace-background | Do + Sheet → owner | done 2026-12-12: the hint, and the owner chose grow 32 / feather 16 for replace-background; built, tested and confirmed through the app (KI-121 fixed) |
 | 6 | KI-127: the sweep reloads the wrong base | Reload whichever base was loaded before the sweep | Do | done 2026-12-12 (code and tests; KI-127 fixed) |
@@ -28,7 +28,7 @@ Each item names its gate:
 | 9 | KI-120 / KI-119 leftovers | Delete the two "Hero" stub LoRAs and facexlib's three unused weight copies | Do | done 2026-12-12 (deleted; face swap and face restore ran with no download line) |
 
 Suggested order: the items without the GPU first (9, 6, the hint in 5), then the sheets one GPU job at a
-time (1, 4, 3, 5, 7), showing each sheet to the owner as it is ready.
+time (1, 4, 5, 7; 2 and 3 were dropped with their features), showing each sheet to the owner as it is ready.
 
 ## How to work (the owner's standing rules)
 
@@ -101,6 +101,10 @@ app setting today). The age words come from `IMAGE_STUDIO_CHILDFACE_AGE_BANDS` a
    age words. Add tests, confirm through the app, and update DV-121 and KI-123.
 
 ## 3. KI-129: Storyforge's photoreal style looks like CGI
+
+**Dropped 2026-12-12:** the owner asked for Storyforge Studio to be removed, so there is nothing to build.
+The two sheets (`KI-129_photoreal_film.png`, `KI-129_photoreal_film2.png`) were built; the owner's last yes or
+no on the film LoRA is moot. Kept for history.
 
 **Context.** The photoreal style draws a glossy 3D cartoon, close to pixar_3d. Cinematic, with the same
 story and seed, looks like a photograph. Wording alone helped only partly: "a wildlife photograph, shot on

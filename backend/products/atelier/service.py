@@ -2,8 +2,8 @@
 
 `01_PROJECT_DESIGN.md` §7.1 "Product Objective" / §7.4 "UX / User Journey":
 Atelier is an **umbrella**, not one always-loaded product. Each of its
-sub-modules (Language Teacher, Wedding, Storyforge Studio, Brand Designer,
-Clothes Designer) is its OWN
+sub-modules (Language Teacher, Wedding, Brand Designer, Clothes Designer)
+is its OWN
 product-scope with the Model
 Manager/idle policy/session store -- distinct from the umbrella "atelier"
 id the dashboard tile itself uses (`backend/main.py::PRODUCTS`) -- so that
@@ -80,7 +80,8 @@ class SubModuleInfo(BaseModel):
 # honest-limit notes (e.g. pronunciation scoring) belong to their own
 # sub-module views, not this picker. PPT Maker, Dance Coach and Acting Coach
 # were removed on 2026-12-08 (owner decision); Brand Designer and Clothes
-# Designer were added the same day.
+# Designer were added the same day. Storyforge Studio was removed on
+# 2026-12-12 (owner decision).
 SUB_MODULES: List[SubModuleInfo] = [
     SubModuleInfo(
         id="language_teacher",
@@ -100,15 +101,6 @@ SUB_MODULES: List[SubModuleInfo] = [
             "retouch, and custom songs."
         ),
         icon="\U0001F492",  # wedding
-    ),
-    SubModuleInfo(
-        id="storyforge_studio",
-        name="Storyforge Studio",
-        description=(
-            "An illustrated storybook with a consistent recurring "
-            "character across pages, exported as a narrated PDF book."
-        ),
-        icon="\U0001F4D6",  # open book
     ),
     SubModuleInfo(
         id="brand_designer",

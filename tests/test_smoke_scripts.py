@@ -1,5 +1,5 @@
 """scripts/test_generate.py, test_edit.py, test_sketch_style.py,
-test_storyforge_ip.py, test_staging.py, test_tryon.py, test_subject_infer.py and test_faceswap.py -- the smoke scripts' options (the KI-090 job timeout, which also raises the driver's
+test_staging.py, test_tryon.py, test_subject_infer.py and test_faceswap.py -- the smoke scripts' options (the KI-090 job timeout, which also raises the driver's
 per-prompt limit, KI-103; and the --seed / --size / --ip-weight / --image /
 --out options added for the real-hardware Generate checks), plus end-to-end
 mock runs of an IP-Adapter strength sweep and the OOM fallback."""
@@ -30,7 +30,6 @@ def _load(name: str, filename: str):
 gen = _load("smoke_test_generate", "test_generate.py")
 edit = _load("smoke_test_edit", "test_edit.py")
 sketch = _load("smoke_test_sketch_style", "test_sketch_style.py")
-storyforge = _load("smoke_test_storyforge_ip", "test_storyforge_ip.py")
 
 IMAGES = [("puck", "data:image/png;base64,AAA"), ("bridge", "data:image/png;base64,BBB")]
 
@@ -283,44 +282,6 @@ def test_sketch_style_sweep_end_to_end(mock_app_env, monkeypatch):
         "04_style-stacked_flux-ip-adapter-v2_ip0.4_s9.png"]
 
 
-# --- test_storyforge_ip.py: character pages through the IP-Adapter (KI-089) -----
-
-def test_storyforge_story_puts_the_character_on_every_page():
-    story = storyforge.build_story("Pip the fox", ["at sea", "at night"])
-    assert [p["index"] for p in story["pages"]] == [0, 1, 2]
-    assert all(p["illustration_prompt"].startswith("Pip the fox, ") for p in story["pages"])
-    assert all(p["character_ids"] == [storyforge.CHARACTER_ID] for p in story["pages"])
-
-
-def test_storyforge_sweep_end_to_end(mock_app_env, monkeypatch):
-    sent = []
-    real_run = comfy_driver.run_workflow
-
-    def spy(workflow, params=None, *args, **kwargs):
-        ip = (params or {}).get("title:IP-Adapter Apply")
-        sent.append((Path(workflow).name, ip and params["title:Load IP-Adapter"]["ipadatper"],
-                     ip and ip["ip_scale"], params["title:Sampler"]["seed"]))
-        return real_run(workflow, params, *args, **kwargs)
-
-    monkeypatch.setattr(comfy_driver, "run_workflow", spy)
-    out = mock_app_env / "out"
-    defaults = (config.STORYFORGE_IP_ADAPTER, config.STORYFORGE_IP_ADAPTER_WEIGHT)
-    v1, v2 = "flux-ip-adapter.safetensors", "flux-ip-adapter-v2.safetensors"
-    assert storyforge.main(["--ip-adapter", v1, v2, "--ip-weight", "0.9", "0.5",
-                            "--out", str(out)]) == 0
-    first, *later = sent
-    assert first[:3] == ("illustrate.json", None, None)  # page 1: fp8, no IP-Adapter
-    ip = "illustrate_ip_q5ks.json"
-    assert [s[:3] for s in later] == (  # adapters x strengths, two later pages each
-        [(ip, v1, 0.9)] * 2 + [(ip, v1, 0.5)] * 2 + [(ip, v2, 0.9)] * 2 + [(ip, v2, 0.5)] * 2)
-    assert len({s[3] for s in sent}) == 1, "one fixed seed for the character's pages"
-    assert (config.STORYFORGE_IP_ADAPTER, config.STORYFORGE_IP_ADAPTER_WEIGHT) == defaults
-    names = sorted(p.name for p in out.iterdir())
-    assert len(names) == 9 and names[0] == "page1_pixar_3d.png"
-    assert "page3_pixar_3d_flux-ip-adapter_ip0.9.png" in names
-    assert "page2_pixar_3d_flux-ip-adapter-v2_ip0.5.png" in names
-
-
 # --- test_staging.py: real-mode Virtual Staging smoke (DV-137 / DV-145 / DV-151) --
 
 staging = _load("smoke_test_staging", "test_staging.py")
@@ -492,38 +453,6 @@ def test_staging_seed_pins_touchup_and_the_fp8_inpaint_then_restores_them():
     assert (finishing.random, edit_service._edit_seed) == before
     staging.unpin_finishing_seeds(staging.pin_finishing_seeds(None))
     assert (finishing.random, edit_service._edit_seed) == before
-
-
-# --- test_storyforge_book.py: a whole book through the app (DV-223 / DV-225) ----
-
-book = _load("smoke_test_storyforge_book", "test_storyforge_book.py")
-
-
-def test_book_authors_and_illustrates_every_page_per_style(mock_app_env, capsys):
-    out = mock_app_env / "book"
-    assert book.main(["--pages", "4", "--styles", "pixar_3d", "anime", "--timeout", "60",
-                      "--out", str(out)]) == 0
-    text = capsys.readouterr().out
-    assert "validate_story -> OK" in text
-    for style in ("pixar_3d", "anime"):
-        assert sorted(p.name for p in (out / style).glob("page_*.png")) == [
-            "page_01.png", "page_02.png", "page_03.png", "page_04.png"]
-        meta = json.loads((out / style / "meta.json").read_text())
-        assert (meta["meta"]["fp8_pages"], meta["meta"]["q5ks_pages"]) == (1, 3)
-    assert json.loads((out / "story.json").read_text())["pages"]
-
-
-def test_book_imports_a_saved_story_instead_of_asking_the_vlm(mock_app_env, capsys):
-    first = mock_app_env / "first"
-    assert book.main(["--pages", "3", "--styles", "pixar_3d", "--timeout", "60",
-                      "--out", str(first)]) == 0
-    capsys.readouterr()
-    again = mock_app_env / "again"
-    assert book.main(["--story", str(first / "story.json"), "--styles", "vector",
-                      "--timeout", "60", "--out", str(again)]) == 0
-    text = capsys.readouterr().out
-    assert "author job" not in text
-    assert len(list((again / "vector").glob("page_*.png"))) == 3
 
 
 # --- test_tryon.py / test_subject_infer.py (KI-090) and test_faceswap.py ------

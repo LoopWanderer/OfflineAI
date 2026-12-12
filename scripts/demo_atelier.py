@@ -84,7 +84,7 @@ def main() -> int:
         for m in modules:
             print(f"  {m['icon']}  {m['name']:<20} ({m['id']})")
         assert {m["id"] for m in modules} == {
-            "language_teacher", "wedding", "storyforge_studio",
+            "language_teacher", "wedding", "brand_designer", "clothes_designer",
         }
 
         rule("2. Open Language Teacher from the picker -> POST /api/atelier/switch")
@@ -138,14 +138,14 @@ def main() -> int:
         )
         switch = client.post(
             "/api/atelier/switch",
-            json={"to_module": "storyforge_studio", "from_module": "wedding"},
+            json={"to_module": "brand_designer", "from_module": "wedding"},
         ).json()
         show("response", switch)
         assert switch["unloaded"] is False
 
         rule("6. Back to the bare picker -> POST /api/atelier/switch {to_module: null}")
         switch = client.post(
-            "/api/atelier/switch", json={"from_module": "storyforge_studio"}
+            "/api/atelier/switch", json={"from_module": "brand_designer"}
         ).json()
         show("response", switch)
 
