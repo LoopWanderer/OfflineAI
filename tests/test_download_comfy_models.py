@@ -138,19 +138,12 @@ def test_download_with_a_store_links_the_file_and_writes_the_sidecar(tmp_path, m
     assert dcm.status(entry).startswith("TOO SMALL")  # the fake file is 64 bytes
 
 
-def test_pulid_child_face_reads_every_facexlib_model_from_models_facedetection():
-    """KI-119: PuLID-Flux's face helper (the pip facexlib) fetched its detector and
-    two face parsers from GitHub into its own package folder on first use, which
-    fails offline. The pack's patch points facexlib at models/facedetection/; all
-    three files it loads there must come from the downloader."""
-    folder = {m.name: m for m in dcm.MANIFEST if m.folder == "facedetection"}
-    for name in ("detection_Resnet50_Final.pth", "parsing_parsenet.pth", "parsing_bisenet.pth"):
-        assert name in folder, name
-    assert BY_KEY["bisenet"].url.endswith("/v0.2.0/parsing_bisenet.pth")
-    patch = (REPO / "scripts/patches/ComfyUI-PuLID-Flux-comfy047.patch").read_text(encoding="utf-8")
-    assert 'facexlib_dir = os.path.join(folder_paths.models_dir, "facedetection")' in patch
-    assert "+            model_rootpath=facexlib_dir," in patch
-    assert "init_parsing_model(model_name='bisenet', device=device, model_rootpath=facexlib_dir)" in patch
+def test_the_child_face_models_are_no_longer_downloaded():
+    # The child-face mode, the only user of PuLID-Flux and its helpers, was removed
+    # on 2026-12-12; the face-swap models stay.
+    for key in ("pulid_flux", "antelopev2", "eva02_clip_l", "bisenet"):
+        assert key not in BY_KEY, key
+    assert {"inswapper", "buffalo_l", "retinaface_r50", "parsenet"} <= set(BY_KEY)
 
 
 def test_the_wan_gates_look_where_the_downloader_puts_the_wan_unet(tmp_path, monkeypatch):

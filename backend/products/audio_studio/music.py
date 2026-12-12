@@ -14,7 +14,7 @@ music) imports:
 **How it is served (`01_PROJECT_DESIGN.md` "How models are served").**
 ACE-Step is an ``inprocess`` model (MODEL_TABLE key ``music``, engine
 ``music``, <4GB): it loads directly in Python, NOT through llama-server or
-ComfyUI, exactly like XTTS (`tts.py`) and RVC (`voice_convert.py`). So the
+ComfyUI, exactly like XTTS (`tts.py`). So the
 loader/unloader pair below is registered with the Model Manager via
 `register_inprocess()` (`register_with_manager`); acquiring ``music`` runs the
 generator's `load()`; the service policy + one-product-at-a-time rule

@@ -2085,3 +2085,34 @@ ComfyUI was restarted on its default flags afterwards, then stopped with the sam
 
 The full suite after these runs, with the KI-126 and KI-128 fixes (`f6cf7a7`, `c228394`) and nothing on the
 GPU (`CUDA_VISIBLE_DEVICES=""`, ComfyUI port 18188): **1,900 passed** in 7.6 min.
+
+## 2026-12-12 — Machine 2: child face and Convert Voice (RVC) removed (owner's request)
+
+The owner asked for two features to go: Image Studio's child face (the PuLID-Flux "guess" of two parents'
+child) and Audio Studio's Convert Voice tab (RVC speech and singing conversion, and train-a-voice). Code
+only; nothing ran on the GPU.
+
+**Removed.** Child face: the endpoint, `childface.json`, its settings, the PuLID entries in
+`COMFY_AUX_MODEL_FILES`, the downloader entries (`pulid_flux`, `antelopev2`, `eva02_clip_l`, `bisenet`), the
+PuLID-Flux pack in `setup_comfyui_linux.sh` (9 packs now) and its patch. Face swap stays;
+`demo_faceswap_childface.py` is now `demo_faceswap.py`, and `test_faceswap.py` keeps the swap cases only.
+Convert Voice: the tab, `voice_convert.py`, the `rvc` component, the `voice_conversion` and `voice_train`
+`MODEL_TABLE` rows (21 now), the `rvc_assets` download, `docs/RVC_SETUP.md`, the RVC demo, mock trainer and
+tests. Audio Studio has four tabs; its engine swap chain is XTTS → whisper → ACE-Step.
+
+**Left on disk, pending the owner's OK** (nothing reads them; `PROJECT_STATUS.md` §6 item 4): the installed
+PuLID-Flux pack in `custom_nodes/` (ComfyUI still loads it at start), the PuLID, AntelopeV2, BiSeNet and
+EVA-CLIP model files (about 2.4 GB), and two mock files a verify run left in `audio_studio/voice_models/`.
+No RVC assets were on this machine.
+
+**Checks** (mock engines). `verify_phase2.py`: PASS (20/20 checks passed). `verify_phase5.py`: PASS (13 passed,
+0 failed / 13 checks). Both pages load in headless Chrome with no script errors. `scripts/demo_audio_studio.py` was already failing at HEAD (`c43e916`); updated with this change (it
+now expects `['music']` resident), it passes.
+
+**Docs.** Ledger: DV-120…DV-122 (child face) and DV-194…DV-201 (Convert Voice) retired; the Phase 2 and 5 rows
+renumbered to the new check ids. Tally 71 pass, 19 partial, 160 pending, 39 retired (289 rows). Known issues
+retired: KI-050…KI-052 (RVC), KI-071, KI-118 and KI-123 (child face); KI-119 too, except facexlib's venv
+copies (`OWNER_DECISIONS.md` item 9). `OWNER_DECISIONS.md` item 2 (KI-123's sheet) is dropped.
+
+The full suite: **1,847 passed, 0 failed** in 7.5 min, run in place with nothing on the GPU (1,900 before; the
+removed features' tests went with them).

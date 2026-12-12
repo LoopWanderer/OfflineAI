@@ -41,15 +41,15 @@ def _run_script(timeout: float = 180.0) -> subprocess.CompletedProcess:
     )
 
 
-def test_full_verify_passes_twentyone_of_twentyone_in_mock_mode():
+def test_full_verify_passes_twenty_of_twenty_in_mock_mode():
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    assert "PHASE 2 OFFLINE VERIFY: PASS  (21/21 checks passed)" in output, output
+    assert "PHASE 2 OFFLINE VERIFY: PASS  (20/20 checks passed)" in output, output
     fail_lines = [line for line in output.splitlines() if "[FAIL]" in line]
     assert not fail_lines, fail_lines
     # Every check ran under its stable P2-xx id -- no P2-?? crash placeholder.
-    for i in range(1, 22):
+    for i in range(1, 21):
         assert f"P2-{i:02d}" in output, f"missing P2-{i:02d} in output:\n{output}"
 
 
@@ -85,7 +85,7 @@ def test_running_twice_in_a_row_is_independently_green():
 
 
 def test_script_never_writes_into_the_real_shared_lora_store():
-    # The LoRA it uploads for Custom-Subject inference (P2-17) must land in
+    # The LoRA it uploads for Custom-Subject inference (P2-16) must land in
     # the scratch temp dir the script redirects to at import time, NEVER in
     # the real backend/products/image_studio/loras/ tree.
     real_store = _REPO_ROOT / "backend" / "products" / "image_studio" / "loras"

@@ -1,5 +1,5 @@
 /*
- * audio_studio.js -- the Audio Studio page: five-tab shell (Task 5.1).
+ * audio_studio.js -- the Audio Studio page: four-tab shell (Task 5.1).
  *
  * Drives frontend/pages/audio_studio.html against
  * backend/products/audio_studio/service.py:
@@ -9,9 +9,6 @@
  *   DELETE /api/audio_studio/voices/{id}            -> {status}
  *   POST   /api/audio_studio/tts                    -> a JOB
  *   POST   /api/audio_studio/transcribe             -> a JOB
- *   GET    /api/audio_studio/voice_models          -> {voice_models: [...]} (pure data)
- *   POST   /api/audio_studio/convert                -> a JOB
- *   POST   /api/audio_studio/convert/train         -> a JOB
  *   POST   /api/audio_studio/music                  -> a JOB
  *   GET    /api/audio_studio/job/{id}              -> the SHARED poll every
  *                                                      tab's progress bar reads
@@ -26,9 +23,9 @@
  * Opening this page loads no models (01_PROJECT_DESIGN.md "When models load
  * and unload" -- the lazy-load rule): clicking a tab only toggles which
  * `.studio-view` is visible, and recording/uploading a clip only stages it
- * client-side -- neither fetches anything. Only a form's Submit does, and
- * even then this Task-5.1 stub never touches the Model Manager (that lands
- * with each tab's real engine, Tasks 5.2-5.5).
+ * client-side -- neither fetches anything. Only a form's Submit does: it
+ * loads that tab's engine through the Model Manager (Tasks 5.2, 5.3, 5.5).
+ * (The Convert Voice tab, RVC, was removed on 2026-12-12.)
  *
  * Plain JS, no framework, no build step, no CDN.
  */
@@ -92,24 +89,6 @@
     transcribe(payload) {
       return postJSON("/api/audio_studio/transcribe", payload);
     },
-    listVoiceModels() {
-      return requestJSON("/api/audio_studio/voice_models");
-    },
-    convert(payload) {
-      return postJSON("/api/audio_studio/convert", payload);
-    },
-    convertTrain(payload) {
-      return postJSON("/api/audio_studio/convert/train", payload);
-    },
-    convertTrainStatus() {
-      return requestJSON("/api/audio_studio/convert/train/status");
-    },
-    convertTrainCancel(jobId) {
-      return postJSON("/api/audio_studio/convert/train/cancel", { job_id: jobId || null });
-    },
-    importVoiceModel(payload) {
-      return postJSON("/api/audio_studio/voice_models/import", payload);
-    },
     music(payload) {
       return postJSON("/api/audio_studio/music", payload);
     },
@@ -144,7 +123,7 @@
   // -------------------------------------------------------------------------
   // Tab switcher -- pure client-side view toggling, no fetch. Fires
   // "studio-tab-change" so a tab can lazily refresh its own pickers
-  // (Text->Speech's speaker list, Convert Voice's voice-model list) the
+  // (Text->Speech's speaker list) the
   // moment it becomes visible, and so every open microphone stream is
   // released the instant the user navigates away from its tab.
   // -------------------------------------------------------------------------
@@ -171,50 +150,9 @@
   }
 
   // -------------------------------------------------------------------------
-  // Generic sub-mode pill groups (Convert Voice's Convert/Train and
-  // Speech/Singing toggles) -- mirrors image_studio.js's wirePillGroup.
-  // -------------------------------------------------------------------------
-
-  function wirePillGroup(pillsEl) {
-    const scope = pillsEl.closest(".studio-view") || document;
-    const buttons = Array.from(pillsEl.querySelectorAll(".studio-pill"));
-    const validValues = new Set(buttons.map((b) => b.dataset.value));
-
-    function relevantTargets() {
-      return Array.from(scope.querySelectorAll("[data-show-for]")).filter((el) => {
-        const values = el.dataset.showFor.split(",").map((s) => s.trim());
-        return values.every((v) => validValues.has(v));
-      });
-    }
-
-    function activate(value) {
-      pillsEl.dataset.value = value;
-      buttons.forEach((button) => {
-        const active = button.dataset.value === value;
-        button.classList.toggle("is-active", active);
-        button.setAttribute("aria-pressed", String(active));
-      });
-      relevantTargets().forEach((el) => {
-        const values = el.dataset.showFor.split(",").map((s) => s.trim());
-        el.hidden = !values.includes(value);
-      });
-      pillsEl.dispatchEvent(new CustomEvent("studio-pill-change", { detail: { value } }));
-    }
-
-    buttons.forEach((button) => button.addEventListener("click", () => activate(button.dataset.value)));
-    activate(pillsEl.dataset.value || (buttons[0] && buttons[0].dataset.value));
-  }
-
-  function wireAllPillGroups() {
-    document.querySelectorAll(".studio-pills").forEach(wirePillGroup);
-  }
-
-  // -------------------------------------------------------------------------
   // Audio source -- the Record/Upload sub-tabs shared by Transcribe, Clone
-  // Voice, and Convert Voice. Deliberately its OWN class (`.audio-source-
-  // tabs`, not `.studio-pills`) so `wireAllPillGroups()` above never
-  // double-wires it -- this one also has to release the microphone on
-  // switch-away, which the generic pill wiring does not do.
+  // Voice, and Make Music's "Add my vocal". It also has to release the
+  // microphone on switch-away.
   //
   // Recording goes through the shared frontend/js/recorder.js component
   // (`OfflineAI.createAudioRecorder`); Upload is a plain file dropzone. Both
@@ -358,87 +296,6 @@
         source.stopStream();
       }
     });
-  }
-
-  // -------------------------------------------------------------------------
-  // Multi-file audio dropzone -- Convert Voice's training dataset upload
-  // (many clean recordings of one voice). No recorder option here; a
-  // dataset is assembled from existing files.
-  // -------------------------------------------------------------------------
-
-  function wireAudioMultiDropzone(prefix) {
-    const dropzone = document.getElementById(`${prefix}-dropzone`);
-    if (!dropzone) {
-      return null;
-    }
-    const fileInput = dropzone.querySelector("input[type=file]");
-    const listEl = document.getElementById(`${prefix}-file-list`);
-    let files = []; // [{dataUrl, name}]
-
-    function render() {
-      if (!listEl) return;
-      listEl.innerHTML = "";
-      files.forEach((item, index) => {
-        const chip = document.createElement("span");
-        chip.className = "audio-file-chip";
-        const label = document.createElement("span");
-        label.textContent = item.name;
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.className = "audio-file-chip-remove";
-        remove.setAttribute("aria-label", "Remove file");
-        remove.textContent = "×"; // ×
-        remove.addEventListener("click", () => {
-          files.splice(index, 1);
-          render();
-        });
-        chip.appendChild(label);
-        chip.appendChild(remove);
-        listEl.appendChild(chip);
-      });
-    }
-
-    function addFiles(fileList) {
-      Array.from(fileList || []).forEach((file) => {
-        readFileAsDataUrl(file, (item) => {
-          files.push(item);
-          render();
-        });
-      });
-    }
-
-    dropzone.addEventListener("click", () => fileInput.click());
-    dropzone.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        fileInput.click();
-      }
-    });
-    fileInput.addEventListener("change", () => {
-      addFiles(fileInput.files);
-      fileInput.value = "";
-    });
-    ["dragover", "dragleave", "drop"].forEach((type) => {
-      dropzone.addEventListener(type, (event) => {
-        event.preventDefault();
-        if (type === "dragover") {
-          dropzone.classList.add("studio-dropzone-active");
-        } else {
-          dropzone.classList.remove("studio-dropzone-active");
-          if (type === "drop" && event.dataTransfer && event.dataTransfer.files) {
-            addFiles(event.dataTransfer.files);
-          }
-        }
-      });
-    });
-
-    return {
-      getFiles: () => files.map((item) => item.dataUrl),
-      clear: () => {
-        files = [];
-        render();
-      },
-    };
   }
 
   // -------------------------------------------------------------------------
@@ -955,313 +812,6 @@
   }
 
   // -------------------------------------------------------------------------
-  // Convert Voice -- conversion + train-a-voice (Task 5.4 wires real RVC).
-  // -------------------------------------------------------------------------
-
-  function wireConvert() {
-    const submodePills = document.getElementById("convert-submode-pills");
-    if (!submodePills) {
-      return;
-    }
-
-    // -- Convert ---------------------------------------------------------------
-    const form = document.getElementById("convert-form");
-    const submit = document.getElementById("convert-submit");
-    const errorEl = document.getElementById("convert-error");
-    const modePills = document.getElementById("convert-mode-pills");
-    const voiceModelSelect = document.getElementById("convert-voice-model");
-    const transposeInput = document.getElementById("convert-transpose");
-    const transposeValue = document.getElementById("convert-transpose-value");
-    const indexRateInput = document.getElementById("convert-index-rate");
-    const indexRateValue = document.getElementById("convert-index-rate-value");
-    const source = wireAudioSource("convert", {
-      maxSeconds: 120,
-      hint: "Record or upload the clip to convert.",
-    });
-    audioSources.push(source);
-
-    // The Speech/Singing toggle's tuned index-rate defaults (singing tracks
-    // the target voice more closely -- "RMVPE + tuned index"). Reflected in the
-    // slider when the mode changes; the user can still override it.
-    const MODE_INDEX_RATE = { speech: 0.5, singing: 0.75 };
-
-    transposeInput.addEventListener("input", () => {
-      transposeValue.textContent = transposeInput.value;
-    });
-    indexRateInput.addEventListener("input", () => {
-      indexRateValue.textContent = indexRateInput.value;
-    });
-    modePills.addEventListener("studio-pill-change", () => {
-      const preset = MODE_INDEX_RATE[modePills.dataset.value];
-      if (preset !== undefined) {
-        indexRateInput.value = String(preset);
-        indexRateValue.textContent = String(preset);
-      }
-    });
-
-    function loadVoiceModels() {
-      return audioStudioApi
-        .listVoiceModels()
-        .then((result) => {
-          const keep = voiceModelSelect.value;
-          voiceModelSelect.innerHTML = "";
-          const models = result.voice_models || [];
-          if (!models.length) {
-            const option = document.createElement("option");
-            option.value = "";
-            option.textContent = "No voice models yet — import or train one";
-            voiceModelSelect.appendChild(option);
-            return;
-          }
-          models.forEach((model) => {
-            const option = document.createElement("option");
-            option.value = model.id;
-            option.textContent = model.label + (model.has_index ? "" : " (no index)");
-            voiceModelSelect.appendChild(option);
-          });
-          if (keep && models.some((m) => m.id === keep)) {
-            voiceModelSelect.value = keep;
-          }
-        })
-        .catch((err) => console.error("audio_studio: could not load voice models", err));
-    }
-    loadVoiceModels();
-    document.addEventListener("studio-tab-change", (event) => {
-      if (event.detail.tab === "convert") {
-        loadVoiceModels();
-      }
-    });
-
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      errorEl.hidden = true;
-      const audioDataUrl = source ? source.getAudio() : null;
-      if (!audioDataUrl) {
-        errorEl.textContent = "Record or upload a clip to convert first.";
-        errorEl.hidden = false;
-        return;
-      }
-      submit.disabled = true;
-      showJobError("convert", null);
-      try {
-        const job = await audioStudioApi.convert({
-          mode: modePills.dataset.value,
-          audio: audioDataUrl,
-          voice_model_id: voiceModelSelect.value || null,
-          transpose: Number(transposeInput.value),
-          index_rate: Number(indexRateInput.value),
-        });
-        pollJob(
-          "convert",
-          job.id,
-          { progressId: "convert-progress", phaseId: "convert-phase", fillId: "convert-progress-fill" },
-          (finished) => {
-            renderAudioResult("convert", finished.audio);
-            submit.disabled = false;
-          },
-          (message) => {
-            showJobError("convert", message);
-            submit.disabled = false;
-          }
-        );
-      } catch (err) {
-        errorEl.textContent = err.message;
-        errorEl.hidden = false;
-        submit.disabled = false;
-      }
-    });
-
-    // -- Import a voice model (.pth + optional .index) ---------------------------
-    const importPth = document.getElementById("convert-import-pth");
-    const importIndex = document.getElementById("convert-import-index");
-    const importName = document.getElementById("convert-import-name");
-    const importSubmit = document.getElementById("convert-import-submit");
-    const importError = document.getElementById("convert-import-error");
-    const importInfo = document.getElementById("convert-import-info");
-    if (importSubmit) {
-      importSubmit.addEventListener("click", async () => {
-        importError.hidden = true;
-        importInfo.hidden = true;
-        const name = (importName.value || "").trim();
-        const pthFile = importPth.files && importPth.files[0];
-        if (!name) {
-          importError.textContent = "Give the imported voice a name.";
-          importError.hidden = false;
-          return;
-        }
-        if (!pthFile) {
-          importError.textContent = "Choose a .pth model file.";
-          importError.hidden = false;
-          return;
-        }
-        importSubmit.disabled = true;
-        try {
-          const pth = await new Promise((res) => readFileAsDataUrl(pthFile, (r) => res(r.dataUrl)));
-          let index = null;
-          const indexFile = importIndex.files && importIndex.files[0];
-          if (indexFile) {
-            index = await new Promise((res) => readFileAsDataUrl(indexFile, (r) => res(r.dataUrl)));
-          }
-          const entry = await audioStudioApi.importVoiceModel({ name, pth, index });
-          await loadVoiceModels();
-          voiceModelSelect.value = entry.id;
-          importInfo.textContent = `Imported “${entry.label}”.`;
-          importInfo.hidden = false;
-          importName.value = "";
-          importPth.value = "";
-          importIndex.value = "";
-        } catch (err) {
-          importError.textContent = err.message;
-          importError.hidden = false;
-        } finally {
-          importSubmit.disabled = false;
-        }
-      });
-    }
-
-    // -- Train a voice (long-running exclusive-GPU job) --------------------------
-    const trainForm = document.getElementById("convert-train-form");
-    const trainSubmit = document.getElementById("convert-train-submit");
-    const trainCancel = document.getElementById("convert-train-cancel");
-    const trainError = document.getElementById("convert-train-error");
-    const trainSummary = document.getElementById("convert-train-summary");
-    const trainNameInput = document.getElementById("convert-train-name");
-    const trainMode = document.getElementById("convert-mode-pills");
-    const downloadsBox = document.getElementById("convert-train-downloads");
-    const downloadPth = document.getElementById("convert-train-download-pth");
-    const downloadIndex = document.getElementById("convert-train-download-index");
-    const dataset = wireAudioMultiDropzone("convert-train");
-    let activeTrainingJobId = null;
-
-    function showDownloads(meta) {
-      if (!downloadsBox) {
-        return;
-      }
-      const hasPth = Boolean(meta && meta.download_url);
-      const hasIndex = Boolean(meta && meta.index_download_url);
-      if (hasPth) {
-        downloadPth.href = meta.download_url;
-        downloadPth.hidden = false;
-      }
-      if (hasIndex) {
-        downloadIndex.href = meta.index_download_url;
-        downloadIndex.hidden = false;
-      }
-      downloadsBox.hidden = !(hasPth || hasIndex);
-    }
-
-    function attachTrainingJob(jobId, { resumed } = {}) {
-      activeTrainingJobId = jobId;
-      trainSubmit.disabled = true;
-      trainCancel.hidden = false;
-      trainError.hidden = true;
-      if (resumed) {
-        trainSummary.hidden = false;
-        trainSummary.textContent = "Re-attached to a training run in progress…";
-      }
-      pollJob(
-        "convert-train",
-        jobId,
-        {
-          progressId: "convert-train-progress",
-          phaseId: "convert-train-phase",
-          fillId: "convert-train-progress-fill",
-        },
-        (finished) => {
-          activeTrainingJobId = null;
-          trainSubmit.disabled = false;
-          trainCancel.hidden = true;
-          trainSummary.hidden = false;
-          trainSummary.textContent = finished.phase;
-          showDownloads(finished.meta || {});
-          loadVoiceModels(); // the new voice model shows up in the Convert picker
-        },
-        (message) => {
-          activeTrainingJobId = null;
-          trainSubmit.disabled = false;
-          trainCancel.hidden = true;
-          if (message === "cancelled") {
-            trainSummary.hidden = false;
-            trainSummary.textContent = "Training cancelled.";
-          } else {
-            trainError.textContent = message;
-            trainError.hidden = false;
-          }
-        }
-      );
-    }
-
-    trainForm.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      trainError.hidden = true;
-      trainSummary.hidden = true;
-      if (downloadsBox) {
-        downloadsBox.hidden = true;
-        downloadPth.hidden = true;
-        downloadIndex.hidden = true;
-      }
-      const name = trainNameInput.value.trim();
-      const files = dataset ? dataset.getFiles() : [];
-      if (!name) {
-        trainError.textContent = "Give this voice model a name.";
-        trainError.hidden = false;
-        return;
-      }
-      if (!files.length) {
-        trainError.textContent = "Upload at least one clean audio file (10+ minutes recommended).";
-        trainError.hidden = false;
-        return;
-      }
-      trainSubmit.disabled = true;
-      try {
-        const job = await audioStudioApi.convertTrain({
-          name: name,
-          dataset: files,
-          mode: trainMode ? trainMode.dataset.value : "speech",
-        });
-        attachTrainingJob(job.id);
-      } catch (err) {
-        trainError.textContent = err.message;
-        trainError.hidden = false;
-        trainSubmit.disabled = false;
-      }
-    });
-
-    trainCancel.addEventListener("click", async () => {
-      trainCancel.disabled = true;
-      try {
-        await audioStudioApi.convertTrainCancel(activeTrainingJobId);
-      } catch (err) {
-        trainError.textContent = err.message;
-        trainError.hidden = false;
-      } finally {
-        trainCancel.disabled = false;
-      }
-    });
-
-    // Re-attach to a long-running run after a reload / navigating back (the run
-    // lives outside the session, so leaving the page never stops it).
-    function reattachRunningTraining() {
-      audioStudioApi
-        .convertTrainStatus()
-        .then((status) => {
-          if (status.active && status.job && status.job.id !== activeTrainingJobId) {
-            attachTrainingJob(status.job.id, { resumed: true });
-          }
-        })
-        .catch(() => {
-          /* no run in progress / endpoint unavailable -- nothing to re-attach */
-        });
-    }
-    reattachRunningTraining();
-    document.addEventListener("studio-tab-change", (event) => {
-      if (event.detail.tab === "convert" && !activeTrainingJobId) {
-        reattachRunningTraining();
-      }
-    });
-  }
-
-  // -------------------------------------------------------------------------
   // Make Music (Task 5.5 wires real ACE-Step): text->music / text+lyrics->sung
   // (with structure-tag hints) / optional reference audio; the iterative ops
   // Retake / Repaint / Extend on the current result; and the "add my vocal"
@@ -1574,11 +1124,9 @@
 
   function init() {
     wireTabs();
-    wireAllPillGroups();
     wireTTS();
     wireTranscribe();
     wireClone();
-    wireConvert();
     wireMusic();
     // Privacy: never leave a microphone live once the user steers away from
     // the tab that opened it, or leaves the page entirely.

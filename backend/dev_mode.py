@@ -161,14 +161,11 @@ def on_reload_shutdown() -> None:
     stopped, llama-server is stopped, ComfyUI frees its models. The worker's
     own in-process models are freed by its exit."""
     from backend import model_manager
-    from backend.products.audio_studio import voice_convert
     from backend.products.image_studio import subject_train
 
     steps = (
         ("stop a LoRA training run",
          lambda: subject_train.cancel_training(reason="backend reloading")),
-        ("stop a voice training run",
-         lambda: voice_convert.cancel_training(reason="backend reloading")),
         ("release the engine processes",
          lambda: model_manager.get_manager().release_engine_processes()),
     )

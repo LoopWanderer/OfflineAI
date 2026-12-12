@@ -1,8 +1,8 @@
 """audio_io.py -- small, dependency-free audio byte helpers (Task 5.1).
 
 Two things every Audio Studio tab needs, kept out of `service.py` so Tasks
-5.2-5.5's own engine modules (`tts.py`, `stt.py`, `voice_convert.py`,
-`music.py`) can reuse them without reaching into the router:
+5.2-5.5's own engine modules (`tts.py`, `stt.py`, `music.py`) can reuse
+them without reaching into the router:
 
 1. A base64 `data:audio/...` URL codec -- the same "everything travels as
    an in-memory data URL, no upload endpoint, no on-disk footprint"
@@ -13,7 +13,7 @@ Two things every Audio Studio tab needs, kept out of `service.py` so Tasks
 2. `write_tone_wav_bytes()` -- a valid short WAV (sine tone or silence) via
    the stdlib `wave` module only, no numpy/ffmpeg/pydub. Per
    `dev_phases/01_SANDBOX_WORKFLOW.md` section 2's mock-behavior table
-   ("XTTS/TTS: writes a valid short WAV (tone or silence)... RVC/ACE-Step:
+   ("XTTS/TTS: writes a valid short WAV (tone or silence)... ACE-Step:
    same pattern"), this is the ONE placeholder-audio generator every
    Task-5.1 stub endpoint shares; Tasks 5.2-5.5 may keep calling it from
    their own engine module's mock branch, or grow their own.
@@ -269,8 +269,8 @@ def tone_pcm16(
 ) -> bytes:
     """Raw mono PCM16 frames of a sine tone (NO WAV header), built by tiling
     one precomputed period so even a long tone is cheap + deterministic. The
-    frame-level counterpart to the WAV-returning placeholder tones tts.py /
-    voice_convert.py build; `music.py`'s mock splices these into a prior clip
+    frame-level counterpart to the WAV-returning placeholder tones tts.py
+    builds; `music.py`'s mock splices these into a prior clip
     for the repaint/extend ops. Returns `b""` for a zero/negative duration."""
     n_samples = max(0, int(round(max(0.0, duration_s) * sample_rate)))
     if n_samples == 0:

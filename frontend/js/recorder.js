@@ -8,7 +8,8 @@
  * (frontend/js/audio_studio.js), just from a microphone instead of a file
  * picker. A standalone, multi-instance getUserMedia/MediaRecorder
  * component because it has several call sites: Audio Studio's Clone Voice +
- * Convert Voice + Transcribe, and the Language Teacher's speaking practice.
+ * Transcribe + Make Music's "add my vocal", and the Language Teacher's
+ * speaking practice.
  *
  * One instance per call site -- `OfflineAI.createAudioRecorder(options)`
  * builds its own little widget (a Record/Stop button, a running timer, an

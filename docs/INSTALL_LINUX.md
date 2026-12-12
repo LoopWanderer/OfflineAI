@@ -137,10 +137,10 @@ decoding.
 ### 4a. ComfyUI and custom nodes
 
 There's no "portable" ComfyUI for Linux. The setup script clones ComfyUI, builds its own venv
-and installs the ten custom-node packs the recipes need, each **at the commit verified on the
+and installs the nine custom-node packs the recipes need, each **at the commit verified on the
 bring-up machine** (ComfyUI 0.47.0; the list is in the script and in `docs/COMFYUI_CUSTOM_NODES.md`).
-It also applies the local fixes in `scripts/patches/` (two: the XLabs IP-Adapter pack, KI-088, and
-PuLID-Flux for the child face, KI-118 and KI-119):
+It also applies the local fix in `scripts/patches/` (the XLabs IP-Adapter pack, KI-088; the PuLID-Flux
+pack and its patch were removed with the child face on 2026-12-12):
 
 ```bash
 scripts/setup_comfyui_linux.sh          # needs git + python3.12 or uv; re-runnable
@@ -168,7 +168,7 @@ Log in to Hugging Face first (below): `core` and `fill` include gated files.
 ```bash
 env/bin/python scripts/download_comfy_models.py --list          # what's needed, what's on disk
 env/bin/python scripts/download_comfy_models.py --group core --group tools        # 32.2 GB
-env/bin/python scripts/download_comfy_models.py --group control --group reference --group faces  # 11.5 GB
+env/bin/python scripts/download_comfy_models.py --group control --group reference --group faces  # 9.6 GB
 env/bin/python scripts/download_comfy_models.py --group fill --group preproc      # 29.1 GB
 env/bin/python scripts/download_comfy_models.py --group styles --group tryon      # 3.2 GB
 env/bin/python scripts/download_comfy_models.py --group video                     # 12.9 GB (Stage 4)
@@ -219,7 +219,7 @@ OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real env/bin/python scripts/test
   steered by mock maps (KI-108). `OFFLINE_AI_EXECUTION_MODE=real` flips both.
 
 - **Cold start:** the first image job after the app starts waits for ComfyUI to boot. On slow
-  disks that takes minutes, mostly importing torch, ReActor and PuLID (KI-086).
+  disks that takes minutes, mostly importing torch and ReActor (KI-086).
   `start_offline_ai.sh` allows 900 s; when running the scripts directly, set
   `OFFLINE_AI_COMFY_STARTUP_TIMEOUT_S` yourself.
 - **Faster start on network storage** (e.g. RunPod `/workspace`): copy ComfyUI's venv to local
@@ -244,8 +244,8 @@ seconds during ComfyUI's `/free`).
 
 The rest is the Phase 8 bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`). Linux notes:
 
-- **FluxGym / RVC**: the trainer paths already resolve `env/bin/python` on Linux
-  (`OFFLINE_AI_FLUXGYM_PYTHON_EXE`, `OFFLINE_AI_AUDIO_STUDIO_RVC_PYTHON_EXE`).
+- **FluxGym**: the trainer path already resolves `env/bin/python` on Linux
+  (`OFFLINE_AI_FLUXGYM_PYTHON_EXE`).
 - **Subprocesses**: on Windows, engines start without a console window. On Linux they are ordinary
   child processes. Stop the app with Ctrl+C: the shutdown path then stops llama-server and ComfyUI
   and wipes the Knowledge Base.
@@ -253,13 +253,13 @@ The rest is the Phase 8 bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`). Lin
 
   ```bash
   env/bin/python scripts/download_all.py --phase 7 --dry-run   # plan + on-disk status
-  env/bin/python scripts/download_all.py --phase 7             # FluxGym T5, TripoSR, XTTS-v2, RVC assets, ACE-Step
+  env/bin/python scripts/download_all.py --phase 7             # FluxGym T5, TripoSR, XTTS-v2, ACE-Step
   env/bin/python scripts/download_all.py --phase 7 --packs     # + SigLIP-2, ColQwen2.5, Higgs Audio v2 (optional)
   ```
 
-  The engines themselves (coqui-tts, RVC, ACE-Step, TripoSR, FluxGym, Higgs) are not installed yet;
-  RVC's and FluxGym's checkouts go into folders that already hold their downloaded files
-  (`docs/RVC_SETUP.md` §2.1, `docs/FLUXGYM_SETUP.md` §2.1).
+  The engines themselves (coqui-tts, ACE-Step, TripoSR, FluxGym, Higgs) are not installed yet;
+  FluxGym's checkout goes into a folder that already holds its downloaded files
+  (`docs/FLUXGYM_SETUP.md` §2.1).
 - **Video Studio**: the Wan2.2 recipes need the VideoHelperSuite pack, which
   `setup_comfyui_linux.sh` already installs, plus the Wan models (`download_comfy_models.py --group video`).
 

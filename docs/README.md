@@ -13,7 +13,7 @@ Start with **`PROJECT_STATUS.md`**. It says where the project stands and what to
 | `INSTALL_OFFLINE.md` | Windows: dev machine → encrypted bundle → offline install (Task 0.12) |
 | `MODEL_SOURCES.md` | every model file: source repo, destination, size, license; what no downloader fetches yet |
 | `COMFYUI_CUSTOM_NODES.md` | ComfyUI node packs (with the versions tested), model folders, offline rules |
-| `FLUXGYM_SETUP.md`, `RVC_SETUP.md` | trainer installs (LoRA training, voice training) |
+| `FLUXGYM_SETUP.md` | trainer install (LoRA training) |
 | `VERIFY_PHASE0.md` … `VERIFY_PHASE7.md` | per-phase offline acceptance checklists (with `scripts/verify_phaseN.py`) |
 | `verify_phase6_screenshots/` | reference screenshots for the Phase 6 checklist |
 

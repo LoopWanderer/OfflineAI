@@ -141,7 +141,7 @@ PRODUCTS: list[Product] = [
         name="Audio Studio",
         description=(
             "Text-to-speech with voice cloning, transcription, "
-            "voice/singing conversion, and music generation."
+            "and music generation."
         ),
     ),
     Product(
@@ -446,8 +446,8 @@ app.include_router(comfy_driver.router)
 # Image Studio (Task 2.2 -- mode-switcher shell)
 # ---------------------------------------------------------------------------
 # One stub endpoint per mode under /api/image_studio/* -- generate / inpaint /
-# removebg / upscale / facerestore / tryon / subject train+infer / faceswap /
-# childface -- plus the shared GET /api/image_studio/job/{id} poll every mode
+# removebg / upscale / facerestore / tryon / subject train+infer / faceswap
+# -- plus the shared GET /api/image_studio/job/{id} poll every mode
 # pane's progress bar reads (backend/products/image_studio/service.py). Each
 # stub validates input and renders a placeholder image with no Model Manager
 # involvement; Tasks 2.3-2.9 replace each stub's job runner with a real
@@ -487,14 +487,13 @@ app.include_router(image_3d_service.router)
 # ---------------------------------------------------------------------------
 # Audio Studio (Phase 5 -- Task 5.1 tab shell)
 # ---------------------------------------------------------------------------
-# One stub endpoint per tab under /api/audio_studio/* -- tts / transcribe /
-# clone / convert (+ convert/train) / music -- plus the shared voices/
-# voice_models pickers and the GET /api/audio_studio/job/{id} poll every
-# tab's progress bar reads (backend/products/audio_studio/service.py). Each
-# stub validates input and renders a placeholder WAV (or transcript, or a
-# simulated training run) with NO Model Manager involvement; Tasks 5.2-5.5
-# replace each stub's job runner with a real XTTS-v2/faster-whisper/RVC/
-# ACE-Step call without changing this router's mount point or shapes.
+# One endpoint per tab under /api/audio_studio/* -- tts / transcribe /
+# clone / music -- plus the shared voices picker and the
+# GET /api/audio_studio/job/{id} poll every tab's progress bar reads
+# (backend/products/audio_studio/service.py). Tasks 5.2, 5.3 and 5.5 replaced
+# each Task-5.1 stub's job runner with a real XTTS-v2/faster-whisper/ACE-Step
+# call without changing this router's mount point or shapes. (The Convert
+# Voice tab, RVC, was removed on 2026-12-12.)
 
 app.include_router(audio_studio_service.router)
 

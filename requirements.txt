@@ -8,7 +8,7 @@
 # This is the Task 0.1 starting set (Phase 0 foundation only). Later
 # phases append what they need (torch CUDA build, diffusers,
 # transformers, llama-cpp-python if the VLM is served in-process instead
-# of via llama-server.exe, XTTS/RVC/ACE-Step packages, reportlab, pypdf,
+# of via llama-server.exe, XTTS/ACE-Step packages, reportlab, pypdf,
 # python-docx, opencv, ffmpeg-python, ...).
 #
 # Active lines carry compatible-release pins (~=) at the versions verified in

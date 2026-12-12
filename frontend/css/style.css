@@ -1909,11 +1909,6 @@ a {
   margin-top: 0;
 }
 
-.studio-note-fun {
-  color: var(--accent);
-  font-weight: 600;
-}
-
 /* Virtual Staging -- the collapsible "structure" preview (Task 3.1): the
    extracted line + depth control maps shown side by side under a <details>. */
 .studio-structure {
@@ -2261,8 +2256,8 @@ a {
   display: none;
 }
 
-/* Convert Voice (Task 5.4) -- the voice-model import disclosure + the trained
-   model's download links. */
+/* A collapsible <details> option group (Make Music's reference clip and
+   "add my vocal" mixer). */
 .studio-import {
   margin-top: 10px;
   font-size: 0.82rem;
@@ -2279,21 +2274,6 @@ a {
   background: var(--bg-tile);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-}
-
-.studio-train-downloads {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 14px;
-}
-
-.studio-train-downloads[hidden] {
-  display: none;
-}
-
-.studio-train-downloads a[hidden] {
-  display: none;
 }
 
 /* Custom Subject trainer (Task 2.7) -- caption review table, the "hours --
@@ -2659,15 +2639,13 @@ a {
 
 /* ------------------------------------------------------------------------ */
 /* Audio Studio (Task 5.1): the Record/Upload audio-source sub-tabs, the    */
-/* shared audio-player result card, the Clone Voice saved-voice list, the   */
-/* Transcribe transcript view, and Convert Voice's training file chips.     */
+/* shared audio-player result card, the Clone Voice saved-voice list, and  */
+/* the Transcribe transcript view.                                          */
 /* ------------------------------------------------------------------------ */
 
 /* Audio source -- Record/Upload sub-tabs shared by Transcribe, Clone Voice,
-   and Convert Voice. `.audio-source-tab` layers onto `.studio-pill` for the
-   pill look; the CONTAINER is deliberately its own class (not
-   `.studio-pills`) so audio_studio.js's generic pill auto-wiring never
-   double-wires it (see wireAudioSource's own comment). */
+   and Make Music's "add my vocal". `.audio-source-tab` layers onto
+   `.studio-pill` for the pill look. */
 .audio-source {
   margin: 14px 0 10px;
 }
@@ -2735,7 +2713,7 @@ a {
 
 /* The shared audio player result card (01_PROJECT_DESIGN.md §5.4: "a
    results area using a shared audio player component -- HTML5 <audio>,
-   download button"). Reused by Text->Speech, Convert Voice, Make Music, and
+   download button"). Reused by Text->Speech, Make Music, and
    (for source-clip playback) Transcribe. */
 .audio-player {
   margin: 8px 0 14px;
@@ -2858,52 +2836,6 @@ a {
 .transcript-segment:focus-visible {
   color: var(--text);
   border-color: var(--accent);
-}
-
-/* Convert Voice -- the training dataset's file chips (no thumbnail; audio
-   files are named, not pictured). */
-.audio-file-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.audio-file-list:empty {
-  margin-top: 0;
-}
-
-.audio-file-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 6px 4px 10px;
-  background: var(--bg-tile);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  font-size: 0.78rem;
-  color: var(--text-muted);
-  max-width: 220px;
-}
-
-.audio-file-chip span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.audio-file-chip-remove {
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  font-size: 1rem;
-  line-height: 1;
-  padding: 2px 4px;
-}
-
-.audio-file-chip-remove:hover {
-  color: var(--text);
 }
 
 /* -------------------------------------------------------------------------

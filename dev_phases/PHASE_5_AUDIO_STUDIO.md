@@ -39,6 +39,8 @@
 **Done when:** a 10-minute file transcribes with correct timestamps; srt export loads in a video player; whisper unloads after idle.
 
 ## Task 5.4 — Voice / singing conversion (RVC)
+> **Removed 2026-12-12 (owner decision):** the Convert Voice tab, `voice_convert.py`, train-a-voice and the RVC downloads. Audio Studio now has four tabs. The task below is kept as history.
+
 **What:** `voice_convert.py` — RVC conversion with the Speech/Singing toggle (singing uses RMVPE pitch extraction + tuned index per the risk register), use-a-pretrained-voice and **train-a-voice** (downloadable voice model) flows.
 **Files:** `backend/products/audio_studio/voice_convert.py`, Convert Voice tab wiring.
 **Model · Effort:** Claude Opus 4.8 · `xhigh` — RVC integration + training orchestration is the fiddliest audio task.

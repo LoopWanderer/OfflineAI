@@ -885,22 +885,17 @@
     </section>
 
     <!-- ==================================================================
-         Face Swap -- ReActor swap + PuLID-Flux child-face novelty (Task 2.9). -->
+         Face Swap -- ReActor swap (Task 2.9). -->
     <section class="studio-view" id="view-faceswap" data-mode="faceswap" hidden>
       <div class="studio-layout">
 
         <div class="studio-form-pane">
           <h2>Face Swap</h2>
           <p class="studio-view-intro">
-            Swap a face onto a target photo, or blend two parents' faces into
-            a child-face guess (a novelty, not a prediction).
+            Swap a face onto a target photo.
           </p>
-          <div class="studio-pills" id="faceswap-submode-pills" data-value="swap">
-            <button type="button" class="studio-pill is-active" data-value="swap">Swap</button>
-            <button type="button" class="studio-pill" data-value="childface">Child-Face (novelty)</button>
-          </div>
 
-          <form class="studio-form" id="faceswap-swap-form" data-show-for="swap">
+          <form class="studio-form" id="faceswap-swap-form">
             <div class="studio-upload-field">
               <label>Source face</label>
               <div
@@ -934,49 +929,6 @@
               <div class="studio-thumb-row" data-preview-slot="faceswap-target"></div>
             </div>
             <button type="submit" class="hub-submit" id="faceswap-swap-submit">Swap face</button>
-          </form>
-
-          <form class="studio-form" id="faceswap-childface-form" data-show-for="childface" hidden>
-            <p class="studio-note studio-note-fun">
-              &#x1F389; For fun &mdash; not a prediction.
-            </p>
-            <div class="studio-upload-field">
-              <label>Parent A</label>
-              <div
-                class="studio-dropzone"
-                data-upload-slot="childface-a"
-                data-max-images="1"
-                tabindex="0"
-                role="button"
-                aria-label="Upload parent A's photo"
-              >
-                <span class="studio-dropzone-icon" aria-hidden="true">&#x1F4F7;</span>
-                <span class="studio-dropzone-text">Drag &amp; drop, or click to choose</span>
-                <input type="file" accept="image/*" hidden />
-              </div>
-              <div class="studio-thumb-row" data-preview-slot="childface-a"></div>
-            </div>
-            <div class="studio-upload-field">
-              <label>Parent B</label>
-              <div
-                class="studio-dropzone"
-                data-upload-slot="childface-b"
-                data-max-images="1"
-                tabindex="0"
-                role="button"
-                aria-label="Upload parent B's photo"
-              >
-                <span class="studio-dropzone-icon" aria-hidden="true">&#x1F4F7;</span>
-                <span class="studio-dropzone-text">Drag &amp; drop, or click to choose</span>
-                <input type="file" accept="image/*" hidden />
-              </div>
-              <div class="studio-thumb-row" data-preview-slot="childface-b"></div>
-            </div>
-            <div class="studio-slider-field">
-              <label for="childface-age">Approximate age <span class="studio-slider-value" id="childface-age-value">6</span></label>
-              <input type="range" id="childface-age" min="0" max="17" step="1" value="6" />
-            </div>
-            <button type="submit" class="hub-submit" id="faceswap-childface-submit">Generate child face</button>
           </form>
 
           <p class="hub-error" id="faceswap-error" role="alert" hidden></p>

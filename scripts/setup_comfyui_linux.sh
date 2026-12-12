@@ -45,7 +45,6 @@ declare -A NODE_REPOS=(
     [x-flux-comfyui]=https://github.com/XLabs-AI/x-flux-comfyui               # ApplyFluxIPAdapter
     [ComfyUI_IPAdapter_plus]=https://github.com/cubiq/ComfyUI_IPAdapter_plus  # IPAdapterModelLoader (see docs/KNOWN_ISSUES.md)
     [ComfyUI-ReActor]=https://github.com/Gourieff/ComfyUI-ReActor              # ReActorFaceSwap, ReActorRestoreFace
-    [ComfyUI-PuLID-Flux]=https://github.com/balazik/ComfyUI-PuLID-Flux         # PulidFlux* loaders, ApplyPulidFlux
 )
 # The commits verified on real hardware (bring-up pod, 2026-12-07 .. 2026-12-11;
 # docs/COMFYUI_CUSTOM_NODES.md). Full hashes: GitHub serves them to a shallow fetch.
@@ -60,14 +59,13 @@ declare -A NODE_TESTED=(
     [x-flux-comfyui]=00328556efc9472410d903639dc9e68a8471f7ac
     [ComfyUI_IPAdapter_plus]=a0f451a5113cf9becb0847b92884cb10cbdec0ef
     [ComfyUI-ReActor]=a321171082deef0d3e59666921e30220e8c09297
-    [ComfyUI-PuLID-Flux]=a80912fc3435c358607bf4b43a58dbcbebdb09ff
 )
 if [[ "${LATEST:-0}" == 1 ]]; then
     COMFY_TESTED=""
     NODE_TESTED=()
     echo "[setup_comfyui] LATEST=1: upstream master, not the tested commits"
 fi
-DEFAULT_NODES="ComfyUI-GGUF ComfyUI-MultiGPU ComfyUI-KJNodes comfyui_controlnet_aux ComfyUI_BiRefNet_ll ComfyUI-VideoHelperSuite x-flux-comfyui ComfyUI_IPAdapter_plus ComfyUI-ReActor ComfyUI-PuLID-Flux"
+DEFAULT_NODES="ComfyUI-GGUF ComfyUI-MultiGPU ComfyUI-KJNodes comfyui_controlnet_aux ComfyUI_BiRefNet_ll ComfyUI-VideoHelperSuite x-flux-comfyui ComfyUI_IPAdapter_plus ComfyUI-ReActor"
 NODES="${NODES:-$DEFAULT_NODES}"
 
 clone_or_update() {  # <dir> <url> [ref]
@@ -139,7 +137,7 @@ done
 # --- model folders the recipes reference ---------------------------------------
 for d in unet diffusion_models clip text_encoders vae controlnet loras clip_vision \
          ipadapter xlabs/ipadapters upscale_models facerestore_models BiRefNet \
-         insightface pulid; do
+         insightface; do
     mkdir -p "$COMFY/models/$d"
 done
 

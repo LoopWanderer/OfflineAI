@@ -1,11 +1,12 @@
 <!DOCTYPE html>
 <!--
-  Audio Studio -- five-tab shell (Task 5.1, dev_phases/PHASE_5_AUDIO_STUDIO.md).
+  Audio Studio -- four-tab shell (Task 5.1, dev_phases/PHASE_5_AUDIO_STUDIO.md).
   01_PROJECT_DESIGN.md §5.2 "Features" and §5.4 "UX / User Journey".
 
-  Five tabs across the top: Text->Speech, Transcribe, Clone Voice, Convert
-  Voice, Make Music. Switching tabs is pure client-side view toggling
-  (frontend/js/audio_studio.js) -- nothing is fetched, so opening this page
+  Four tabs across the top: Text->Speech, Transcribe, Clone Voice, Make
+  Music. (Convert Voice, RVC, was removed on 2026-12-12.) Switching tabs is
+  pure client-side view toggling (frontend/js/audio_studio.js) -- nothing is
+  fetched, so opening this page
   or clicking through every tab loads no models (the lazy-load rule). Each
   tab has a form pane (varying per tab -- text, a recorded/uploaded clip,
   sliders) and a shared results pane built around one audio player component
@@ -14,15 +15,13 @@
 
   The microphone recorder (frontend/js/recorder.js,
   OfflineAI.createAudioRecorder) is shared by Transcribe, Clone Voice, and
-  Convert Voice's "Record" option; each of those tabs also offers a plain
+  Make Music's "Add my vocal"; each of those also offers a plain
   file-upload alternative.
 
-  Every submit endpoint (backend/products/audio_studio/service.py) is a
-  STUB today: it validates input and renders a placeholder WAV (or
-  transcript, or a simulated training run) with NO Model Manager
-  involvement, so VRAM stays flat even through Submit. Tasks 5.2-5.5 wire
-  the real XTTS-v2/faster-whisper/RVC/ACE-Step engines behind these same
-  forms.
+  Each submit endpoint (backend/products/audio_studio/service.py) drives
+  its engine through the Model Manager: Tasks 5.2, 5.3 and 5.5 wired the
+  real XTTS-v2/faster-whisper/ACE-Step engines behind these forms (mock
+  engines in the sandbox).
 
   No frameworks, no build step, no CDN links -- every asset is local.
 -->
@@ -57,12 +56,12 @@
     <a class="back-link" href="/">&larr; Back to dashboard</a>
     <h1>&#x1F3A7; Audio Studio</h1>
     <p class="studio-intro">
-      Text-to-speech with voice cloning, transcription, voice/singing
-      conversion, and music generation &mdash; one engine per tab. Pick a
+      Text-to-speech with voice cloning, transcription, and music
+      generation &mdash; one engine per tab. Pick a
       tab below &mdash; nothing loads until you press its submit button.
     </p>
 
-    <!-- The tab switcher. All five tabs are active today; each tab's real
+    <!-- The tab switcher. All four tabs are active today; each tab's real
          engine lands in its own Phase-5 task (5.2-5.5) behind these same
          forms. Clicking one toggles which .studio-view is visible -- pure
          client-side switching, no fetch. -->
@@ -78,10 +77,6 @@
       <button type="button" class="studio-mode" data-mode="clone" aria-pressed="false">
         <span class="studio-mode-icon" aria-hidden="true">&#x1F3A4;</span>
         <span class="studio-mode-name">Clone Voice</span>
-      </button>
-      <button type="button" class="studio-mode" data-mode="convert" aria-pressed="false">
-        <span class="studio-mode-icon" aria-hidden="true">&#x1F501;</span>
-        <span class="studio-mode-name">Convert Voice</span>
       </button>
       <button type="button" class="studio-mode" data-mode="music" aria-pressed="false">
         <span class="studio-mode-icon" aria-hidden="true">&#x1F3B5;</span>
@@ -313,161 +308,6 @@
           <h3 class="studio-results-title">Saved voices</h3>
           <div class="voice-list" id="clone-voices-list"></div>
           <p class="studio-empty" id="clone-voices-empty">No cloned voices yet &mdash; record or upload a clip and save it.</p>
-        </div>
-
-      </div>
-    </section>
-
-    <!-- ==================================================================
-         Convert Voice (Task 5.4 wires real RVC: Speech/Singing toggle,
-         use-pretrained or train-a-voice). -->
-    <section class="studio-view" id="view-convert" data-mode="convert" hidden>
-      <div class="studio-layout">
-
-        <div class="studio-form-pane">
-          <h2>Convert Voice</h2>
-          <p class="studio-view-intro">
-            Convert a recording to a target voice. Singing uses different
-            pitch handling than plain speech.
-          </p>
-          <div class="studio-pills" id="convert-submode-pills" data-value="convert">
-            <button type="button" class="studio-pill is-active" data-value="convert">Convert</button>
-            <button type="button" class="studio-pill" data-value="train">Train a voice</button>
-          </div>
-
-          <div data-show-for="convert">
-            <div class="studio-pills studio-pills-small" id="convert-mode-pills" data-value="speech">
-              <button type="button" class="studio-pill is-active" data-value="speech">Speech</button>
-              <button type="button" class="studio-pill" data-value="singing">Singing</button>
-            </div>
-            <form class="studio-form" id="convert-form">
-              <div class="audio-source" data-prefix="convert">
-                <div class="audio-source-tabs" id="convert-source-tabs" data-value="record" role="group" aria-label="Audio source">
-                  <button type="button" class="studio-pill audio-source-tab is-active" data-value="record" aria-pressed="true">Record</button>
-                  <button type="button" class="studio-pill audio-source-tab" data-value="upload" aria-pressed="false">Upload</button>
-                </div>
-                <div class="audio-source-panel" id="convert-record-panel">
-                  <div id="convert-recorder"></div>
-                </div>
-                <div class="audio-source-panel" id="convert-upload-panel" hidden>
-                  <div
-                    class="studio-dropzone"
-                    id="convert-dropzone"
-                    tabindex="0"
-                    role="button"
-                    aria-label="Upload the clip to convert"
-                  >
-                    <span class="studio-dropzone-icon" aria-hidden="true">&#x1F501;</span>
-                    <span class="studio-dropzone-text">Drag &amp; drop, or click to choose an audio file</span>
-                    <input type="file" accept="audio/*" hidden />
-                  </div>
-                  <p class="studio-note" id="convert-upload-info" hidden></p>
-                </div>
-              </div>
-              <div class="hub-field">
-                <label for="convert-voice-model">Target voice</label>
-                <select id="convert-voice-model" class="hub-select">
-                  <option value="">No voice models yet</option>
-                </select>
-                <details class="studio-import" id="convert-import">
-                  <summary>Import a voice model (.pth + optional .index)</summary>
-                  <div class="hub-field">
-                    <label for="convert-import-name">Name</label>
-                    <input type="text" id="convert-import-name" class="hub-input" placeholder="e.g. Downloaded voice" />
-                  </div>
-                  <div class="hub-field">
-                    <label for="convert-import-pth">Model file (.pth)</label>
-                    <input type="file" id="convert-import-pth" accept=".pth" />
-                  </div>
-                  <div class="hub-field">
-                    <label for="convert-import-index">Retrieval index (.index, optional)</label>
-                    <input type="file" id="convert-import-index" accept=".index" />
-                  </div>
-                  <button type="button" class="hub-secondary" id="convert-import-submit">Import voice model</button>
-                  <p class="hub-error" id="convert-import-error" role="alert" hidden></p>
-                  <p class="studio-note" id="convert-import-info" hidden></p>
-                </details>
-              </div>
-              <div class="studio-slider-row">
-                <div class="studio-slider-field">
-                  <label for="convert-transpose">Transpose <span class="studio-slider-value" id="convert-transpose-value">0</span></label>
-                  <input type="range" id="convert-transpose" min="-12" max="12" step="1" value="0" />
-                </div>
-                <div class="studio-slider-field">
-                  <label for="convert-index-rate">Index rate <span class="studio-slider-value" id="convert-index-rate-value">0.75</span></label>
-                  <input type="range" id="convert-index-rate" min="0" max="1" step="0.05" value="0.75" />
-                </div>
-              </div>
-              <button type="submit" class="hub-submit" id="convert-submit">Convert</button>
-            </form>
-            <p class="hub-error" id="convert-error" role="alert" hidden></p>
-
-            <div class="studio-progress" id="convert-progress" hidden aria-live="polite">
-              <div class="studio-progress-phase" id="convert-phase">Starting&hellip;</div>
-              <div class="kb-progress"><div class="kb-progress-fill" id="convert-progress-fill"></div></div>
-            </div>
-            <p class="hub-error" id="convert-job-error" role="alert" hidden></p>
-            <div class="audio-player" id="convert-player" hidden>
-              <audio controls></audio>
-              <div class="audio-player-row">
-                <span class="audio-player-meta"></span>
-                <a class="hub-secondary audio-download" download>Download</a>
-              </div>
-            </div>
-            <p class="studio-empty" id="convert-empty">No result yet &mdash; record or upload a clip and submit.</p>
-          </div>
-
-          <div data-show-for="train" hidden>
-            <form class="studio-form" id="convert-train-form">
-              <div class="hub-field">
-                <label for="convert-train-name">Voice model name</label>
-                <input type="text" id="convert-train-name" class="hub-input" placeholder="e.g. My singing voice" required />
-              </div>
-              <div class="studio-upload-field">
-                <label>Training clips (10+ minutes of clean audio recommended)</label>
-                <div
-                  class="studio-dropzone"
-                  id="convert-train-dropzone"
-                  tabindex="0"
-                  role="button"
-                  aria-label="Upload training audio files"
-                >
-                  <span class="studio-dropzone-icon" aria-hidden="true">&#x1F3A7;</span>
-                  <span class="studio-dropzone-text">Drag &amp; drop multiple audio files, or click to choose</span>
-                  <input type="file" accept="audio/*" multiple hidden />
-                </div>
-                <div class="audio-file-list" id="convert-train-file-list"></div>
-              </div>
-              <div class="studio-train-notice" id="convert-train-notice">
-                <strong>Run this when you don't need the GPU.</strong>
-                Training a voice reserves the <em>whole</em> graphics card and
-                runs for a long time (best left overnight) &mdash; nothing else
-                can generate while it runs. You can leave this page; the run
-                keeps going and this pane re-attaches when you come back. Use
-                <em>Release&nbsp;VRAM</em> or Cancel to stop it.
-              </div>
-              <button type="submit" class="hub-submit" id="convert-train-submit">Start training</button>
-              <button type="button" class="hub-secondary" id="convert-train-cancel" hidden>Cancel training</button>
-            </form>
-            <p class="hub-error" id="convert-train-error" role="alert" hidden></p>
-            <div class="studio-progress" id="convert-train-progress" hidden aria-live="polite">
-              <div class="studio-progress-phase" id="convert-train-phase">Starting&hellip;</div>
-              <div class="kb-progress"><div class="kb-progress-fill" id="convert-train-progress-fill"></div></div>
-            </div>
-            <div class="studio-train-summary" id="convert-train-summary" hidden></div>
-          </div>
-        </div>
-
-        <div class="studio-results-pane" data-show-for="train" hidden>
-          <h3 class="studio-results-title">Training</h3>
-          <p class="studio-view-intro" id="convert-train-result-intro">
-            When training finishes, your voice model (.pth + retrieval index)
-            appears here to download and shows up in the Convert picker.
-          </p>
-          <div class="studio-train-downloads" id="convert-train-downloads" hidden>
-            <a class="hub-secondary" id="convert-train-download-pth" download hidden>Download model (.pth)</a>
-            <a class="hub-secondary" id="convert-train-download-index" download hidden>Download index (.index)</a>
-          </div>
         </div>
 
       </div>

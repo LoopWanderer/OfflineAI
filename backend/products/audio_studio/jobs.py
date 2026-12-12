@@ -9,11 +9,9 @@ that -- deliberately mirroring the shape of
 the request handler creates and returns immediately, a background worker
 that fills it in, and a poll that reads its live progress) but carrying
 **one audio result and/or a transcript** instead of a list of images, since
-that is what an Audio Studio tab produces: Text-to-Speech / Convert Voice /
-Make Music each produce exactly one audio clip; Transcribe produces a
-transcript and no new audio; Convert Voice's training sub-flow produces
-neither (just an epoch/loss progression in `meta`, like Custom-Subject
-training's stub once did).
+that is what an Audio Studio tab produces: Text-to-Speech / Make Music each
+produce exactly one audio clip; Transcribe produces a transcript and no new
+audio.
 
 Kept standalone rather than sharing `image_studio.jobs` / `text_hub.jobs`
 -- per that same precedent, every product's job shape differs and nothing
@@ -34,7 +32,7 @@ Design notes (same two hard constraints as the sibling `jobs.py` modules):
 Sandbox note (`dev_phases/01_SANDBOX_WORKFLOW.md` §2): every line here is
 pure Python (threads, locks, dataclasses) and runs FOR REAL in the sandbox;
 there is no engine/model touchpoint in this module at all -- the actual
-XTTS/whisper/RVC/ACE-Step call is each later task's job, wired inside
+XTTS/whisper/ACE-Step call is each later task's job, wired inside
 `service.py`'s job *runner*, not here.
 """
 
@@ -63,7 +61,7 @@ TERMINAL_STATUSES = frozenset({STATUS_COMPLETE, STATUS_ERROR, STATUS_CANCELLED})
 @dataclass
 class AudioResult:
     """One produced audio clip (a stdlib-`wave` placeholder tone in the
-    sandbox; a real XTTS/RVC/ACE-Step render from Task 5.2+). `data_url`
+    sandbox; a real XTTS/ACE-Step render from Task 5.2+). `data_url`
     embeds the bytes directly (base64 `data:audio/...`) -- everything Audio
     Studio produces is ephemeral and in-memory, so there is no separate
     file-serving route or on-disk footprint to path-traversal-guard."""

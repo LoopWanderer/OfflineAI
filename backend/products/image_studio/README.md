@@ -21,7 +21,7 @@ mock mode). What has been proven on real hardware is in `docs/PROJECT_STATUS.md`
 | **Try-On** (CatVTON-Flux) | `tryon` / `tryon/mask` | **Real** (Task 2.6) |
 | **Custom Subject — train** (FluxGym + VLM captioning) | `subject/caption` / `subject/train` (+ `train/status`, `train/cancel`, `loras`, `lora/{id}/download`) | **Real** (Task 2.7) |
 | Custom Subject — infer | `subject/infer` | **Real** (Task 2.8) |
-| Face Swap / child-face | `faceswap` / `childface` | **Real** (Task 2.9) |
+| Face Swap | `faceswap` | **Real** (Task 2.9) |
 | Virtual Staging | `staging/...` (see `virtual_staging/README.md`) | **Real** (Phase 3) |
 | Image-to-3D | `image_3d/reconstruct` (see `image_3d/README.md`) | **Real** (Phase 4) |
 | **Enhance** (exposure/colour, denoise, sharpen, upscale; optional face restore and AI detail) | `POST /api/image_studio/enhance` | **Real** (2026-12-08; CPU steps run for real, model steps are mock-verified only) |

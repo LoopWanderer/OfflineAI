@@ -202,7 +202,6 @@ def test_normal_shutdown_still_stops_comfyui(monkeypatch):
 
 def test_on_reload_shutdown_stops_trainers_and_engines_and_never_raises(monkeypatch):
     from backend import model_manager
-    from backend.products.audio_studio import voice_convert
     from backend.products.image_studio import subject_train
 
     calls = []
@@ -219,11 +218,9 @@ def test_on_reload_shutdown_stops_trainers_and_engines_and_never_raises(monkeypa
             calls.append("release_all")
 
     monkeypatch.setattr(subject_train, "cancel_training", boom)
-    monkeypatch.setattr(voice_convert, "cancel_training",
-                        lambda **kw: calls.append(("voice", kw["reason"])))
     monkeypatch.setattr(model_manager, "get_manager", lambda: Mgr())
     dev_mode.on_reload_shutdown()  # the failing first step does not stop the rest
-    assert calls == [("lora", "backend reloading"), ("voice", "backend reloading"), "engines"]
+    assert calls == [("lora", "backend reloading"), "engines"]
 
 
 # ---------------------------------------------------------------------------

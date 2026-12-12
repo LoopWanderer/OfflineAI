@@ -24,7 +24,7 @@ Gated entries (Black Forest Labs' repos) need a Hugging Face account that has
 accepted the model license, logged in with
     HF_HOME=<repo>/hf_home env/bin/hf auth login
 LICENSES: FLUX.1-dev and everything derived from it (fp8 / GGUF conversions,
-Fill, the ControlNets / IP-Adapter / PuLID trained for it) are under the
+Fill, the ControlNets / IP-Adapter trained for it) are under the
 FLUX.1-dev NON-COMMERCIAL license. See docs/MODEL_SOURCES.md.
 """
 
@@ -126,7 +126,7 @@ MANIFEST: tuple[ComfyModel, ...] = (
                "city96/FLUX.1-dev-gguf", "flux1-dev-Q5_K_S.gguf", 8.3,
                "FLUX.1-dev Non-Commercial"),
     # The Q5_K_S -> Q4_K_M out-of-memory fallback of the control recipes (sketch,
-    # style, child face, staging, multiview: config.IMAGE_STUDIO_CN_Q4KM_UNET).
+    # style, staging, multiview: config.IMAGE_STUDIO_CN_Q4KM_UNET).
     # city96 publishes no Q4_K_M (KI-106); unsloth's has the same GGUF layout.
     ComfyModel("flux_q4km", "core", "unet", "flux1-dev-Q4_K_M.gguf",
                "unsloth/FLUX.1-dev-GGUF", "flux1-dev-Q4_K_M.gguf", 6.93,
@@ -252,7 +252,7 @@ MANIFEST: tuple[ComfyModel, ...] = (
     # ComfyUI_BiRefNet_ll registers models/BiRefNet (case matters on Linux).
     ComfyModel("birefnet", "tools", "BiRefNet", "BiRefNet.safetensors",
                "ZhengPeng7/BiRefNet", "model.safetensors", 0.44, "MIT"),
-    # --- faces: face swap / child-face identity blend ---
+    # --- faces: face swap ---
     ComfyModel("inswapper", "faces", "insightface", "inswapper_128.onnx",
                "ezioruan/inswapper_128.onnx", "inswapper_128.onnx", 0.55,
                "non-commercial research (InsightFace)"),
@@ -262,27 +262,6 @@ MANIFEST: tuple[ComfyModel, ...] = (
                "Gourieff/ReActor (HF dataset, models/buffalo_l.zip)", "models/buffalo_l.zip", 0.016,
                "non-commercial research (InsightFace)", unzip=True,
                url="https://huggingface.co/datasets/Gourieff/ReActor/resolve/main/models/buffalo_l.zip"),
-    ComfyModel("pulid_flux", "faces", "pulid", "pulid_flux_v0.9.1.safetensors",
-               "guozinan/PuLID", "pulid_flux_v0.9.1.safetensors", 1.1, "Apache-2.0"),
-    # PuLID-Flux's two extra models (KI-071). AntelopeV2: the face analysis pack
-    # its InsightFace loader opens from models/insightface/models/antelopev2/ (the
-    # source its README names; the zip has its own antelopev2/ folder).
-    # EVA02-CLIP-L-336: its EVA-CLIP loader calls hf_hub_download itself, so the
-    # file goes into the shared HF cache that ComfyUI runs with (HF_HOME, offline).
-    ComfyModel("antelopev2", "faces", "insightface/models/antelopev2", "glintr100.onnx",
-               "MonsterMMORPG/tools (antelopev2.zip)", "antelopev2.zip", 0.26,
-               "non-commercial research (InsightFace)", unzip=True, unzip_root="insightface/models",
-               url="https://huggingface.co/MonsterMMORPG/tools/resolve/main/antelopev2.zip"),
-    ComfyModel("eva02_clip_l", "faces", "", "EVA02_CLIP_L_336_psz14_s6B.pt",
-               "QuanSun/EVA-CLIP", "EVA02_CLIP_L_336_psz14_s6B.pt", 0.86, "MIT", hf_cache=True),
-    # PuLID-Flux's face helper (the pip facexlib, not ReActor's copy) also loads the
-    # BiSeNet face parser. scripts/patches/ComfyUI-PuLID-Flux-comfy047.patch points
-    # it at models/facedetection/, where the retinaface_r50 + parsenet entries
-    # above already land; without the patch facexlib fetches all three from GitHub
-    # into its own package folder on first use (KI-119).
-    ComfyModel("bisenet", "faces", "facedetection", "parsing_bisenet.pth",
-               "xinntao/facexlib (GitHub release v0.2.0)", "parsing_bisenet.pth", 0.053, "MIT",
-               url="https://github.com/xinntao/facexlib/releases/download/v0.2.0/parsing_bisenet.pth"),
     # --- video: Wan2.2 TI2V-5B (Video Studio Style, Virtual Staging's sweep clip) ---
     ComfyModel("wan_ti2v_q8", "video", "unet", "wan2.2-ti2v-5b-Q8_0.gguf",
                "QuantStack/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q8_0.gguf", 5.4, "Apache-2.0"),

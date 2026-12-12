@@ -70,10 +70,11 @@ def test_component_mode_dict_matches_sandbox_workflow_spec():
     # plus the Virtual Staging structure extractor added in Task 3.1 (structure)
     # -- each its own engine wrapper keying off component_mode(). The rPPG ROI
     # extractor and the four Atelier engines (lip_sync, dance_pose, acting_ser,
-    # acting_fer) went with their features on 2026-12-08.
+    # acting_fer) went with their features on 2026-12-08; RVC (Convert Voice)
+    # on 2026-12-12.
     expected_keys = {
         "vlm", "comfy", "whisper", "tts",
-        "rvc", "music", "triposr", "embeddings",
+        "music", "triposr", "embeddings",
         "siglip", "colqwen",
         "tryon_mask",
         "fluxgym",
@@ -168,7 +169,7 @@ def test_model_table_has_one_entry_per_job_in_the_rule_table():
     expected_keys = {
         "vlm", "embeddings", "image_primary", "image_control",
         "image_inpaint", "tts", "tts_emotional", "stt",
-        "voice_conversion", "music", "video", "image_to_3d",
+        "music", "video", "image_to_3d",
         # Base-independent Edit + face tools (§4.2b "Base-independent"):
         # BiRefNet / Real-ESRGAN / GFPGAN (Task 2.4) and ReActor face swap
         # (Task 2.9) each get their OWN small MODEL_TABLE row so the Model
@@ -201,14 +202,11 @@ def test_model_table_has_one_entry_per_job_in_the_rule_table():
         # it can be acquired EXCLUSIVELY (the whole GPU for hours) and aborted
         # via its registered unloader (Release VRAM).
         "lora_train",
-        # RVC train-a-voice (Task 5.4, §5.4): the RVC trainer subprocess gets
-        # its own row (SEPARATE from the ~4GB `voice_conversion` inference row)
-        # so it too can be acquired EXCLUSIVELY and aborted via Release VRAM --
-        # the same pattern as `lora_train`.
-        "voice_train",
+        # (RVC's `voice_conversion` and `voice_train` rows went with Convert
+        # Voice on 2026-12-12.)
     }
     assert set(config.MODEL_TABLE.keys()) == expected_keys
-    assert len(config.MODEL_TABLE) == 23
+    assert len(config.MODEL_TABLE) == 21
 
 
 def test_visual_pack_specs_are_optional_and_flagged_off_by_default():

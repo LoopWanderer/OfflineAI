@@ -3,15 +3,15 @@
 `01_PROJECT_DESIGN.md` §4.2 "Modes / Features" and §4.4 "UX / User Journey".
 The Task-2.2 shell opened every mode as a placeholder stub; Tasks 2.3-2.9
 then wired each mode to a REAL ComfyUI-driven recipe through the Model
-Manager (the last stubs -- Face Swap + child-face -- went real in Task 2.9),
+Manager (the last stub -- Face Swap -- went real in Task 2.9),
 without changing the request/response shapes these tests pin.
 
 Covers: the page renders all modes -- every one live (Virtual Staging in
 Phase 3, Image-to-3D in Task 4.1), so no "coming soon" badge remains; the rPPG
-mode was removed on 2026-12-08 -- and no CDN/external links; opening the product and listing LoRAs
-loads nothing;
+mode was removed on 2026-12-08 and the child-face novelty on 2026-12-12 -- and
+no CDN/external links; opening the product and listing LoRAs loads nothing;
 every mode endpoint (generate/inpaint/removebg/upscale/facerestore/sketch/
-style/tryon/subject-train/subject-infer/faceswap/childface) round-trips
+style/tryon/subject-train/subject-infer/faceswap) round-trips
 through the shared `GET /api/image_studio/job/{id}` poll to a `complete`
 status with a decodable PNG (training instead reports an epoch/loss summary
 with zero images); each mode lazy-loads EXACTLY its own model set through the
@@ -1478,8 +1478,7 @@ def test_upload_lora_does_not_touch_the_model_manager(studio_env):
 
 
 # ---------------------------------------------------------------------------
-# Face swap (Task 2.9 wires ReActor, base-independent) + child-face novelty
-# (Task 2.9 wires PuLID-Flux on Flux GGUF Q5_K_S)
+# Face swap (Task 2.9 wires ReActor, base-independent)
 # ---------------------------------------------------------------------------
 
 
@@ -1596,159 +1595,8 @@ def test_faceswap_recipe_loads_no_flux_checkpoint():
     assert not any("flux1-dev" in f or "flux1-fill" in f for f in files), files
 
 
-# -- Child-face novelty (PuLID-Flux on Q5_K_S) ------------------------------
-
-
-def test_childface_round_trips_on_q5ks_and_flags_the_novelty(studio_env):
-    # Child-face blends two parent faces on Flux GGUF Q5_K_S + PuLID-Flux
-    # (image_control, shared with sketch/style). A NOVELTY: the meta carries
-    # novelty=True + the "For fun -- not a prediction." disclaimer.
-    response = client.post(
-        "/api/image_studio/childface",
-        json={"parent_a_image": _png_data_url(), "parent_b_image": _png_data_url(), "age": 6},
-    )
-    assert response.status_code == 200
-    body = response.json()
-    assert body["mode"] == "childface"
-    job = _poll_to_terminal(body["id"])
-    assert job["status"] == "complete"
-    assert len(job["images"]) == 1
-    assert job["meta"]["novelty"] is True
-    assert job["meta"]["disclaimer"] == config.IMAGE_STUDIO_CHILDFACE_DISCLAIMER
-    assert job["meta"]["age"] == 6
-    assert job["meta"]["base"] == "Q5_K_S"
-    # The age-conditioned prompt mentions the age; the face comes from PuLID.
-    assert "6-year-old" in job["meta"]["prompt"]
-    assert _loaded_models() == ["image_control"]
-    assert job["meta"]["est_peak_vram_gb"] < 16
-
-
-def test_childface_requires_both_parents(studio_env):
-    response = client.post(
-        "/api/image_studio/childface", json={"parent_a_image": _png_data_url()}
-    )
-    assert response.status_code == 422
-
-
-def test_childface_clamps_the_age_into_range(studio_env):
-    response = client.post(
-        "/api/image_studio/childface",
-        json={"parent_a_image": _png_data_url(), "parent_b_image": _png_data_url(), "age": 99},
-    )
-    job = _poll_to_terminal(response.json()["id"])
-    assert job["meta"]["age"] == config.IMAGE_STUDIO_CHILDFACE_MAX_AGE  # 17
-
-
-def test_childface_age_phrase_bands():
-    # Age 0 gets the dedicated newborn phrase; older ages read "a N-year-old <noun>".
-    assert service._childface_age_phrase(0) == config.IMAGE_STUDIO_CHILDFACE_NEWBORN_PHRASE
-    assert service._childface_age_phrase(1) == "a 1-year-old baby"
-    assert service._childface_age_phrase(3) == "a 3-year-old toddler"
-    assert service._childface_age_phrase(6) == "a 6-year-old young child"
-    assert service._childface_age_phrase(15) == "a 15-year-old teenager"
-
-
-def test_childface_oom_falls_back_to_q4km(studio_env):
-    # Child-face is a control-heavy Q5_K_S task, so it inherits the documented
-    # Q5_K_S -> Q4_K_M OOM fallback (§4.3). Force it by raising the resolution
-    # to/above the sandbox OOM edge (mock raises the typed OOM; the retry runs
-    # on Q4_K_M for real).
-    edge = config.IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX
-    response = client.post(
-        "/api/image_studio/childface",
-        json={
-            "parent_a_image": _png_data_url(), "parent_b_image": _png_data_url(),
-            "age": 6, "width": edge, "height": edge,
-        },
-    )
-    job = _poll_to_terminal(response.json()["id"])
-    assert job["status"] == "complete"
-    assert job["meta"]["base"] == "Q4_K_M"
-    assert job["meta"]["downgraded"] is True
-    assert job["meta"]["est_peak_vram_gb"] < 16
-    assert _loaded_models() == ["image_control"]
-
-
-def test_switching_from_generate_to_childface_swaps_to_q5ks(studio_env):
-    client.post("/api/image_studio/generate", json={"prompt": "hello"})
-    assert _loaded_models() == ["image_primary"]
-    response = client.post(
-        "/api/image_studio/childface",
-        json={"parent_a_image": _png_data_url(), "parent_b_image": _png_data_url()},
-    )
-    _poll_to_terminal(response.json()["id"])
-    assert _loaded_models() == ["image_control"]  # fp8 gone, Q5_K_S resident
-
-
-def test_childface_shares_the_control_base_with_sketch_style(studio_env):
-    # Both sketch/style and child-face run on the SAME Q5_K_S control base, so a
-    # sketch then a child-face never stacks two bases -- one image_control row.
-    client.post("/api/image_studio/sketch", json={"image": _png_data_url(), "prompt": "a room"})
-    assert _loaded_models() == ["image_control"]
-    response = client.post(
-        "/api/image_studio/childface",
-        json={"parent_a_image": _png_data_url(), "parent_b_image": _png_data_url()},
-    )
-    _poll_to_terminal(response.json()["id"])
-    assert _loaded_models() == ["image_control"]
-
-
-def test_leaving_the_product_unloads_the_childface_base(studio_env):
-    client.post(
-        "/api/image_studio/childface",
-        json={"parent_a_image": _png_data_url(), "parent_b_image": _png_data_url()},
-    )
-    assert _loaded_models() == ["image_control"]
-    client.post("/api/session/wipe", json={"product_id": "image_studio"})
-    _assert_nothing_loaded()
-
-
-def test_release_vram_frees_the_childface_base(studio_env):
-    client.post(
-        "/api/image_studio/childface",
-        json={"parent_a_image": _png_data_url(), "parent_b_image": _png_data_url()},
-    )
-    assert _loaded_models() == ["image_control"]
-    client.post("/api/vram/release")
-    _assert_nothing_loaded()
-
-
-def test_childface_returns_503_when_the_base_fails_to_load(studio_env, monkeypatch):
-    from backend import comfy_driver as cd
-
-    manager = model_manager.get_manager()
-
-    def boom(*_args, **_kwargs):
-        raise cd.ComfyServerStartupError("ComfyUI failed to start")
-
-    monkeypatch.setattr(manager, "acquire", boom)
-    response = client.post(
-        "/api/image_studio/childface",
-        json={"parent_a_image": _png_data_url(), "parent_b_image": _png_data_url()},
-    )
-    assert response.status_code == 503
-    assert "ComfyUI failed to start" in response.json()["detail"]
-    _assert_nothing_loaded()
-
-
-def test_childface_recipe_uses_q5ks_and_pulid_not_fp8():
-    # §4.2b: child-face is a Q5_K_S control task with PuLID-Flux. The recipe must
-    # load the Q5_K_S base (UnetLoaderGGUF, addressable for the Q4_K_M fallback)
-    # and the PuLID model -- and NOT the fp8 base.
-    from backend import comfy_driver as cd
-
-    workflow = cd.load_workflow(service.WORKFLOWS_DIR / "childface.json")
-    files = {r.filename for r in cd.collect_model_references(workflow)}
-    assert "flux1-dev-Q5_K_S.gguf" in files
-    assert "pulid_flux_v0.9.1.safetensors" in files
-    assert "flux1-dev-fp8.safetensors" not in files
-    # Two chained ApplyPulidFlux passes = the two-parent blend.
-    pulid_applies = [n for n in workflow.values() if n.get("class_type") == "ApplyPulidFlux"]
-    assert len(pulid_applies) == 2
-
-
-def test_faceswap_and_childface_recipes_parse_validate_and_inject():
-    # Both recipes parse, validate strictly against the offline-bundle manifest
+def test_faceswap_recipe_parses_validates_and_injects():
+    # The recipe parses, validates strictly against the offline-bundle manifest
     # (no unknown model file), and every param the service injects resolves.
     from backend import comfy_driver as cd
 
@@ -1756,24 +1604,32 @@ def test_faceswap_and_childface_recipes_parse_validate_and_inject():
     cd.validate_workflow(fs, strict_models=True)
     cd.inject_params(fs, service._faceswap_params(True))
 
-    cf = cd.load_workflow(service.WORKFLOWS_DIR / "childface.json")
-    cd.validate_workflow(cf, strict_models=True)
-    cd.inject_params(cf, service._childface_params("a child", 1024, 1024))
 
-
-def test_faceswap_pane_has_swap_child_submodes_age_slider_and_disclaimer():
-    # The Task-2.9 "Done when": the novelty disclaimer is visible. The pane
-    # (built in the Task-2.2 shell) has both sub-modes, two uploads each, the age
-    # slider, and the "For fun -- not a prediction." disclaimer.
+def test_faceswap_pane_has_the_two_uploads():
     html = (config.FRONTEND_PAGES_DIR / "image_studio.html").read_text(encoding="utf-8")
     assert 'id="view-faceswap"' in html
-    assert 'data-value="swap"' in html and 'data-value="childface"' in html
+    assert 'id="faceswap-swap-form"' in html
     assert 'data-upload-slot="faceswap-source"' in html
     assert 'data-upload-slot="faceswap-target"' in html
-    assert 'data-upload-slot="childface-a"' in html
-    assert 'data-upload-slot="childface-b"' in html
-    assert 'id="childface-age"' in html  # the age slider
-    assert "For fun" in html and "not a prediction" in html  # the novelty disclaimer
+
+
+def test_child_face_was_removed(studio_env):
+    # The owner removed the child-face novelty on 2026-12-12: no endpoint, no
+    # pane controls, no recipe, no PuLID model in the offline-bundle manifest.
+    response = client.post(
+        "/api/image_studio/childface",
+        json={"parent_a_image": _png_data_url(), "parent_b_image": _png_data_url(), "age": 6},
+    )
+    assert response.status_code in (404, 405)
+    html = (config.FRONTEND_PAGES_DIR / "image_studio.html").read_text(encoding="utf-8")
+    js = (config.FRONTEND_DIR / "js" / "image_studio.js").read_text(encoding="utf-8")
+    for text in (html, js):
+        assert "childface" not in text.lower()
+        assert "child-face" not in text.lower()
+    assert not (service.WORKFLOWS_DIR / "childface.json").exists()
+    assert not hasattr(service, "childface")
+    assert not any(name.startswith("IMAGE_STUDIO_CHILDFACE") for name in dir(config))
+    assert "pulid_flux_v0.9.1.safetensors" not in config.COMFY_AUX_MODEL_FILES
 
 
 # ---------------------------------------------------------------------------

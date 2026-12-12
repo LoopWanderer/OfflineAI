@@ -15,53 +15,51 @@ no separate server process.
 Per `02_DEVELOPMENT_PLAN.md` "Phase 5 -> Offline verify" +
 `dev_phases/PHASE_5_AUDIO_STUDIO.md` Task 5.6's own "Done when": network
 disconnected -- TTS in all 7 languages; clone from a ~6s reference and
-synthesize; transcribe with timestamps + srt; speech AND singing conversion;
-music (instrumental, sung, vocal mix); engines load on submit and swap
-ONE-AT-A-TIME (verified from the Model Manager's own logs that
-XTTS->whisper->RVC->ACE-Step transitions unload their predecessor); idle
+synthesize; transcribe with timestamps + srt; music (instrumental, sung,
+vocal mix); engines load on submit and swap ONE-AT-A-TIME (verified from
+the Model Manager's own logs that XTTS->whisper->ACE-Step transitions
+unload their predecessor); idle
 unloads; Release VRAM -> baseline; session wipe clears recordings/results.
 
 The check ids (P5-xx) map 1:1 to `docs/VERIFY_PHASE5.md`:
 
     P5-01   offline environment switches
-    P5-02   opening Audio Studio loads no model (all 5 tabs)
+    P5-02   opening Audio Studio loads no model (all 4 tabs)
     P5-03   Text->Speech: all 7 languages synthesize (XTTS alone, ~5GB)
     P5-04   Clone Voice: save a ~6s reference, then synthesize with it
             (the cloned voice audibly differs from the default -- proves
             the reference clip flows through)
     P5-05   Transcribe: segments with timestamps + .txt + .srt export
-    P5-06   Convert Voice: SPEECH conversion (RVC, ~4GB)
-    P5-07   Convert Voice: SINGING conversion (RMVPE + the tuned higher
-            index rate -- a different profile + pitch than Speech)
-    P5-08   Make Music: instrumental (prompt only, no lyrics)
-    P5-09   Make Music: sung (lyrics + structure tags)
-    P5-10   Make Music: vocal mix (generate an instrumental, then mix a
+    P5-06   Make Music: instrumental (prompt only, no lyrics)
+    P5-07   Make Music: sung (lyrics + structure tags)
+    P5-08   Make Music: vocal mix (generate an instrumental, then mix a
             user vocal over it)
-    P5-11   Engines load on submit and swap ONE-AT-A-TIME across the whole
-            chain (TTS->Transcribe->Convert->Music), confirmed from the
-            Model Manager's own log lines -- never two engines resident
-            at once
-    P5-12   Idle unload: a resident engine frees with no further activity
+    P5-09   Engines load on submit and swap ONE-AT-A-TIME across the whole
+            chain (TTS->Transcribe->Music), confirmed from the Model
+            Manager's own log lines -- never two engines resident at once
+    P5-10   Idle unload: a resident engine frees with no further activity
             after its (shortened, for the test) service idle window
-    P5-13   Release VRAM returns to baseline
-    P5-14   Session wipe clears the voice library, every job, and every
+    P5-11   Release VRAM returns to baseline
+    P5-12   Session wipe clears the voice library, every job, and every
             tab's temp uploads/results
-    P5-15   Peak VRAM stayed within the Phase-5 budget (~2-8GB, never
+    P5-13   Peak VRAM stayed within the Phase-5 budget (~2-8GB, never
             stacked -- one engine at a time)
+
+(The Convert Voice checks -- RVC speech and singing conversion, formerly
+P5-06/P5-07 -- were removed with the tab on 2026-12-12.)
 
 Sandbox vs. hardware (`dev_phases/01_SANDBOX_WORKFLOW.md`). In mock mode
 (the sandbox default) every check runs for real against the real routing /
 Model-Manager / idle-policy / session code paths -- the engine SWAP
 ORDERING, the service-policy lazy-load/unload, the idle sweep, and the VRAM
 accounting are all genuine. Only the engines' own OUTPUT is mocked: XTTS/
-Higgs/RVC/ACE-Step each write a deterministic placeholder WAV keyed on their
-real inputs (language/voice/text, source+model+mode+transpose,
-prompt+lyrics+seed) so a test can tell two different requests apart by
+Higgs/ACE-Step each write a deterministic placeholder WAV keyed on their
+real inputs (language/voice/text, prompt+lyrics+seed) so a test can tell two different requests apart by
 pitch, and whisper fabricates timestamped segments from the real probed
 clip duration. So a green run here proves the plumbing, the one-engine-at-
 a-time swap ORDER, the idle-unload MECHANISM, and the VRAM ACCOUNTING -- not
 real speech/singing/music quality or real gigabytes. Everything that needs
-the real XTTS-v2/whisper/RVC/ACE-Step weights, real audio quality, or
+the real XTTS-v2/whisper/ACE-Step weights, real audio quality, or
 `nvidia-smi` is registered in `docs/DEFERRED_VERIFICATION.md` (Phase-5 rows
 DV-180..DV-208 from Tasks 5.1-5.5, plus this task's DV-209+) and confirmed
 by re-running this exact script with `OFFLINE_AI_EXECUTION_MODE=real` on the
@@ -150,7 +148,6 @@ class Context:
     baseline_vram_gb: Optional[float] = None
     peak_vram_gb: float = 0.0
     vram_samples: int = 0
-    voice_model_id: Optional[str] = None        # for P5-06/P5-07's convert
 
     def note(self, used_gb: float) -> None:
         self.vram_samples += 1
@@ -160,7 +157,7 @@ class Context:
 
 class _LogCapture(logging.Handler):
     """Captures every `offline_ai.*` log record emitted while attached, so
-    the engine-swap claims (P5-11) can be asserted straight from the log
+    the engine-swap claims (P5-09) can be asserted straight from the log
     lines a real Phase-8 operator would read in the server console -- and so
     the exact excerpt can be committed into `docs/VERIFY_PHASE5.md`."""
 
@@ -214,8 +211,7 @@ def _data_url_bytes(data_url: str) -> bytes:
 
 def _tone_freq(wav_bytes: bytes) -> float:
     """Estimate a mono-PCM16 sine tone's frequency by counting zero
-    crossings -- enough to tell two mock renders apart by pitch (mirrors
-    `tests/test_voice_convert.py::_tone_freq`)."""
+    crossings -- enough to tell two mock renders apart by pitch."""
     with wave.open(io.BytesIO(wav_bytes), "rb") as w:
         rate = w.getframerate()
         frames = w.readframes(w.getnframes())
@@ -223,12 +219,6 @@ def _tone_freq(wav_bytes: bytes) -> float:
     crossings = sum(1 for i in range(1, len(samples)) if samples[i - 1] < 0 <= samples[i])
     seconds = len(samples) / rate
     return crossings / seconds if seconds else 0.0
-
-
-# A minimal byte string that passes `voice_convert._looks_like_torch_pth`'s
-# format sniff (a ZIP local-file-header magic, what a real torch.save()
-# checkpoint starts with) without needing torch/a real checkpoint.
-_FAKE_PTH_BYTES = b"PK\x03\x04" + b"\x00" * 256
 
 
 # ---------------------------------------------------------------------------
@@ -314,14 +304,14 @@ def check_offline_environment(api: Api, ctx: Context, log: _LogCapture) -> Check
         "P5-01", "Offline environment",
         f"offline switches set; EXECUTION_MODE={config.EXECUTION_MODE}, "
         f"tts={config.component_mode('tts')}, whisper={config.component_mode('whisper')}, "
-        f"rvc={config.component_mode('rvc')}, music={config.component_mode('music')}",
+        f"music={config.component_mode('music')}",
         hardware_note="the network cable physically OUT + zero outbound requests on "
         "the production machine is DV-209 (mirrors DV-176/DV-159/DV-125/DV-068/DV-037).",
     )
 
 
 def check_pane_open_loads_nothing(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P5-02 -- opening Audio Studio loads no model; all five tabs are
+    """P5-02 -- opening Audio Studio loads no model; all four tabs are
     lazy-load (nothing resident until a tab's form is submitted)."""
     api.activate(AUDIO_STUDIO_PRODUCT_ID)
     status = api.models_status()
@@ -438,97 +428,8 @@ def check_transcribe(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     )
 
 
-def _import_fake_voice_model(api: Api) -> str:
-    resp = api.client.post(
-        f"{PREFIX}/voice_models/import",
-        json={
-            "name": "verify-phase5 voice model",
-            "pth": "data:application/octet-stream;base64," + base64.b64encode(_FAKE_PTH_BYTES).decode("ascii"),
-        },
-    )
-    resp.raise_for_status()
-    return resp.json()["id"]
-
-
-def check_convert_speech(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P5-06 -- Convert Voice, SPEECH mode: RVC conversion (~4GB) with the
-    Speech pitch-extraction profile."""
-    ctx.voice_model_id = _import_fake_voice_model(api)
-    job = api.submit(
-        f"{PREFIX}/convert",
-        {"mode": "speech", "audio": _wav_data_url(2.0, freq_hz=200.0), "voice_model_id": ctx.voice_model_id},
-    )
-    meta = job.get("meta") or {}
-    problems: List[str] = []
-    if job.get("status") != "complete" or not job.get("audio"):
-        problems.append(f"status={job.get('status')} audio={bool(job.get('audio'))}")
-    if meta.get("sub_mode") != "speech":
-        problems.append(f"sub_mode={meta.get('sub_mode')!r}, expected 'speech'")
-    expected_rate = config.AUDIO_STUDIO_CONVERT_PROFILES["speech"]["index_rate"]
-    if meta.get("index_rate") != expected_rate:
-        problems.append(f"index_rate={meta.get('index_rate')}, expected the speech profile's {expected_rate}")
-    if meta.get("loaded_models") != [config.AUDIO_STUDIO_CONVERT_KEY]:
-        problems.append(f"loaded_models={meta.get('loaded_models')}, expected only "
-                        f"[{config.AUDIO_STUDIO_CONVERT_KEY!r}]")
-    if problems:
-        return bad("P5-06", "Convert Voice: SPEECH conversion", "; ".join(problems))
-    ctx.note(api.vram_used_gb())
-    return ok(
-        "P5-06", "Convert Voice: SPEECH conversion",
-        f"speech profile (f0={meta.get('f0_method')}, index_rate={meta.get('index_rate')}) produced a "
-        f"decodable WAV; only {config.AUDIO_STUDIO_CONVERT_KEY!r} resident (~"
-        f"{config.MODEL_TABLE[config.AUDIO_STUDIO_CONVERT_KEY].vram_gb:.0f}GB)",
-        hardware_note="a REAL speech conversion producing clean, intelligible output in the "
-        "target voice's timbre is DV-194.",
-    )
-
-
-def check_convert_singing(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P5-07 -- Convert Voice, SINGING mode: RMVPE + the tuned higher index
-    rate (the risk register row) -- a different profile AND a different
-    output pitch than Speech mode on the same source+model."""
-    if ctx.voice_model_id is None:
-        return bad("P5-07", "Convert Voice: SINGING conversion", "no voice model imported (P5-06 must run first)")
-    source = _wav_data_url(2.0, freq_hz=200.0)
-    speech_job = api.submit(
-        f"{PREFIX}/convert", {"mode": "speech", "audio": source, "voice_model_id": ctx.voice_model_id}
-    )
-    singing_job = api.submit(
-        f"{PREFIX}/convert", {"mode": "singing", "audio": source, "voice_model_id": ctx.voice_model_id}
-    )
-    meta = singing_job.get("meta") or {}
-    problems: List[str] = []
-    if singing_job.get("status") != "complete" or not singing_job.get("audio"):
-        problems.append(f"status={singing_job.get('status')} audio={bool(singing_job.get('audio'))}")
-    if meta.get("sub_mode") != "singing":
-        problems.append(f"sub_mode={meta.get('sub_mode')!r}, expected 'singing'")
-    expected_rate = config.AUDIO_STUDIO_CONVERT_PROFILES["singing"]["index_rate"]
-    if meta.get("index_rate") != expected_rate:
-        problems.append(f"index_rate={meta.get('index_rate')}, expected the singing profile's {expected_rate}")
-    speech_rate = (speech_job.get("meta") or {}).get("index_rate")
-    if speech_rate is not None and speech_rate >= (meta.get("index_rate") or 0):
-        problems.append(
-            f"expected singing's tuned index_rate ({meta.get('index_rate')}) > speech's "
-            f"({speech_rate}) -- the risk register's 'RMVPE + tuned index'"
-        )
-    speech_freq = _tone_freq(_data_url_bytes(speech_job["audio"]["data_url"])) if speech_job.get("audio") else -1
-    singing_freq = _tone_freq(_data_url_bytes(singing_job["audio"]["data_url"])) if singing_job.get("audio") else -2
-    if speech_freq == singing_freq:
-        problems.append("expected Speech and Singing to produce audibly different output on the same input")
-    if problems:
-        return bad("P5-07", "Convert Voice: SINGING conversion", "; ".join(problems))
-    return ok(
-        "P5-07", "Convert Voice: SINGING conversion",
-        f"singing profile (f0={meta.get('f0_method')}, index_rate={meta.get('index_rate')} > speech's "
-        f"{speech_rate}) produced a decodable WAV measurably different from the same source converted "
-        f"in Speech mode ({singing_freq:.1f}Hz vs {speech_freq:.1f}Hz)",
-        hardware_note="a REAL singing conversion tracking pitch cleanly through sustained/vibrato "
-        "notes (the risk register's top Task-5.4 concern) is DV-195.",
-    )
-
-
 def check_music_instrumental(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P5-08 -- Make Music: text->music instrumental (prompt only, no
+    """P5-06 -- Make Music: text->music instrumental (prompt only, no
     lyrics), with ONLY ACE-Step (`music`, <4GB) resident."""
     job = api.submit(f"{PREFIX}/music", {"prompt": "an upbeat acoustic guitar folk tune", "duration": 6.0})
     meta = job.get("meta") or {}
@@ -541,10 +442,10 @@ def check_music_instrumental(api: Api, ctx: Context, log: _LogCapture) -> CheckR
         problems.append(f"loaded_models={meta.get('loaded_models')}, expected only "
                         f"[{config.AUDIO_STUDIO_MUSIC_KEY!r}]")
     if problems:
-        return bad("P5-08", "Make Music: instrumental", "; ".join(problems))
+        return bad("P5-06", "Make Music: instrumental", "; ".join(problems))
     ctx.note(api.vram_used_gb())
     return ok(
-        "P5-08", "Make Music: instrumental",
+        "P5-06", "Make Music: instrumental",
         f"a prompt-only request produced a {job['audio']['duration_s']:.1f}s instrumental track "
         f"(has_lyrics=False); only {config.AUDIO_STUDIO_MUSIC_KEY!r} resident (~"
         f"{config.MODEL_TABLE[config.AUDIO_STUDIO_MUSIC_KEY].vram_gb:.1f}GB)",
@@ -554,7 +455,7 @@ def check_music_instrumental(api: Api, ctx: Context, log: _LogCapture) -> CheckR
 
 
 def check_music_sung(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P5-09 -- Make Music: text+lyrics->sung vocals, with structure tags
+    """P5-07 -- Make Music: text+lyrics->sung vocals, with structure tags
     ([verse]/[chorus]) shaping the arrangement."""
     lyrics = "[verse]\nSandbox skies are turning gold\n[chorus]\nOffline and unstoppable"
     job = api.submit(
@@ -571,9 +472,9 @@ def check_music_sung(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     if not ("[verse]" in tags and "[chorus]" in tags):
         problems.append(f"expected [verse]/[chorus] in structure_tags, got {tags}")
     if problems:
-        return bad("P5-09", "Make Music: sung (lyrics + structure tags)", "; ".join(problems))
+        return bad("P5-07", "Make Music: sung (lyrics + structure tags)", "; ".join(problems))
     return ok(
-        "P5-09", "Make Music: sung (lyrics + structure tags)",
+        "P5-07", "Make Music: sung (lyrics + structure tags)",
         f"a prompt+lyrics request produced a {job['audio']['duration_s']:.1f}s sung track "
         f"(has_lyrics=True, structure_tags={tags})",
         hardware_note="REAL intelligible sung vocals following the lyrics, with the "
@@ -582,7 +483,7 @@ def check_music_sung(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
 
 
 def check_music_vocal_mix(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P5-10 -- Make Music: the "your own singing + generated backing" flow
+    """P5-08 -- Make Music: the "your own singing + generated backing" flow
     -- generate a fresh instrumental, then mix a user vocal over it."""
     vocal = _wav_data_url(4.0, freq_hz=260.0)
     job = api.submit(
@@ -598,9 +499,9 @@ def check_music_vocal_mix(api: Api, ctx: Context, log: _LogCapture) -> CheckResu
     if meta.get("op") != "mix":
         problems.append(f"op={meta.get('op')!r}, expected 'mix'")
     if problems:
-        return bad("P5-10", "Make Music: vocal mix (instrumental + your vocal)", "; ".join(problems))
+        return bad("P5-08", "Make Music: vocal mix (instrumental + your vocal)", "; ".join(problems))
     return ok(
-        "P5-10", "Make Music: vocal mix (instrumental + your vocal)",
+        "P5-08", "Make Music: vocal mix (instrumental + your vocal)",
         f"generated a fresh instrumental then mixed the vocal over it (offset={meta.get('offset_s')}s) "
         f"into a {job['audio']['duration_s']:.1f}s track",
         hardware_note="a REAL generated backing + a REAL recorded vocal mixing to a natural, "
@@ -610,8 +511,8 @@ def check_music_vocal_mix(api: Api, ctx: Context, log: _LogCapture) -> CheckResu
 
 
 def check_engine_swap_one_at_a_time(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P5-11 -- "engines load on submit and swap one-at-a-time": drive the
-    whole chain TTS -> Transcribe -> Convert -> Make Music WITHOUT leaving
+    """P5-09 -- "engines load on submit and swap one-at-a-time": drive the
+    whole chain TTS -> Transcribe -> Make Music WITHOUT leaving
     Audio Studio between them, and confirm from the Model Manager's OWN log
     lines that each transition unloads its predecessor FIRST -- never two
     engines resident at once (`config.AUDIO_STUDIO_ENGINE_KEYS`, Task 5.6)."""
@@ -623,9 +524,6 @@ def check_engine_swap_one_at_a_time(api: Api, ctx: Context, log: _LogCapture) ->
          (f"{PREFIX}/tts", {"text": "swap check", "language": "en"})),
         ("whisper (stt)", config.KB_STT_KEY,
          (f"{PREFIX}/transcribe", {"audio": _wav_data_url(1.0)})),
-        ("RVC (voice_conversion)", config.AUDIO_STUDIO_CONVERT_KEY,
-         (f"{PREFIX}/convert", {"mode": "speech", "audio": _wav_data_url(1.0),
-                                 "voice_model_id": ctx.voice_model_id})),
         ("ACE-Step (music)", config.AUDIO_STUDIO_MUSIC_KEY,
          (f"{PREFIX}/music", {"prompt": "swap check tune", "duration": 5.0})),
     ]
@@ -650,11 +548,11 @@ def check_engine_swap_one_at_a_time(api: Api, ctx: Context, log: _LogCapture) ->
         excerpt.extend(log.matching("swapping engine") or (["(no swap needed -- first engine)"] if previous_key is None else []))
         previous_key = key
     if problems:
-        return bad("P5-11", "Engines swap ONE-AT-A-TIME (log-verified)", "; ".join(problems))
+        return bad("P5-09", "Engines swap ONE-AT-A-TIME (log-verified)", "; ".join(problems))
     ctx.note(api.vram_used_gb())
     return ok(
-        "P5-11", "Engines swap ONE-AT-A-TIME (log-verified)",
-        "XTTS -> whisper -> RVC -> ACE-Step, each transition's own Model-Manager log line "
+        "P5-09", "Engines swap ONE-AT-A-TIME (log-verified)",
+        "XTTS -> whisper -> ACE-Step, each transition's own Model-Manager log line "
         "confirms the predecessor was unloaded before the next engine loaded; loaded_models "
         "never held more than one key at a time. Log excerpt:\n    " + "\n    ".join(excerpt),
         hardware_note="the real VRAM meter visibly dipping to baseline between each swap "
@@ -663,7 +561,7 @@ def check_engine_swap_one_at_a_time(api: Api, ctx: Context, log: _LogCapture) ->
 
 
 def check_idle_unload(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P5-12 -- with no further activity, a resident service-style engine
+    """P5-10 -- with no further activity, a resident service-style engine
     (TTS) unloads on its own after the (shortened, for this run) service
     idle window -- no user action needed."""
     api.wipe(AUDIO_STUDIO_PRODUCT_ID)
@@ -683,16 +581,16 @@ def check_idle_unload(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
         f"loaded_after_submit={loaded_after_submit} unloaded={unloaded} waited={waited:.1f}s"
     )
     if not passed:
-        return bad("P5-12", "Idle unload (service window)", detail)
+        return bad("P5-10", "Idle unload (service window)", detail)
     return ok(
-        "P5-12", "Idle unload (service window)", detail,
+        "P5-10", "Idle unload (service window)", detail,
         hardware_note="the REAL ~5-min window freeing REAL VRAM with no user action is DV-191 "
         "(mirrors DV-007/DV-043/DV-052).",
     )
 
 
 def check_release_vram(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P5-13 -- Release VRAM frees every Audio Studio model and returns the
+    """P5-11 -- Release VRAM frees every Audio Studio model and returns the
     meter to baseline, from a warm state (an engine resident)."""
     api.wipe(AUDIO_STUDIO_PRODUCT_ID)
     model_manager.get_manager().release_all()
@@ -711,11 +609,11 @@ def check_release_vram(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
         and vram_after <= baseline + 0.5
     )
     if not ok_flags:
-        return bad("P5-13", "Release VRAM returns to baseline",
+        return bad("P5-11", "Release VRAM returns to baseline",
                    f"loaded_before={loaded_before} after={status_after} vram={vram_after:.2f} "
                    f"baseline={baseline:.2f} job_status={job.get('status')}")
     return ok(
-        "P5-13", "Release VRAM returns to baseline",
+        "P5-11", "Release VRAM returns to baseline",
         f"synthesized with {loaded_before} loaded -> POST /api/vram/release -> nothing resident, "
         f"meter back to {vram_after:.2f}GB (baseline {baseline:.2f}GB)",
         hardware_note="Release VRAM dropping the REAL ~5GB XTTS footprint (or whichever engine "
@@ -724,15 +622,15 @@ def check_release_vram(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
 
 
 def check_session_wipe(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P5-14 -- leaving Audio Studio wipes the voice library, every job
-    (tts/transcribe/convert/music), and every tab's temp uploads/results: a
+    """P5-12 -- leaving Audio Studio wipes the voice library, every job
+    (tts/transcribe/music), and every tab's temp uploads/results: a
     later poll of any job id 404s, the saved voice is gone, and nothing
     survives on disk."""
     api.wipe(AUDIO_STUDIO_PRODUCT_ID)
     model_manager.get_manager().release_all()
     store = session.get_store()
 
-    # A fresh clone: earlier checks' own wipes (P5-06..P5-13, each resetting
+    # A fresh clone: earlier checks' own wipes (P5-06..P5-11, each resetting
     # state) already dropped P5-04's cloned voice, so this check clones its
     # own to prove wiping drops the SAVED VOICE LIBRARY too, not just jobs.
     clone_resp = api.client.post(
@@ -769,12 +667,12 @@ def check_session_wipe(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
         and all(c == 404 for c in after_codes) and voice_gone
     )
     if not ok_flags:
-        return bad("P5-14", "Session wipe clears recordings/results",
+        return bad("P5-12", "Session wipe clears recordings/results",
                    f"had_cloned_voice={had_cloned_voice} had_uploads={had_uploads} "
                    f"before_codes={before_codes} temp_gone={temp_gone} after_codes={after_codes} "
                    f"voice_gone={voice_gone}")
     return ok(
-        "P5-14", "Session wipe clears recordings/results",
+        "P5-12", "Session wipe clears recordings/results",
         "a TTS job, a Transcribe job, and a Music job all existed pre-wipe (all pollable, temp "
         "uploads on disk, the cloned voice listed); after leaving Audio Studio the temp folder is "
         "gone, every job poll 404s, and the cloned voice is gone from the library",
@@ -784,18 +682,18 @@ def check_session_wipe(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
 
 
 def check_peak_budget(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P5-15 -- across the whole run, peak VRAM never exceeded this phase's
+    """P5-13 -- across the whole run, peak VRAM never exceeded this phase's
     own ~2-8GB budget (`dev_phases/PHASE_5_AUDIO_STUDIO.md` header) -- the
-    four engines never stack (one at a time, Task 5.6)."""
+    engines never stack (one at a time, Task 5.6)."""
     peak = ctx.peak_vram_gb
     if peak > VRAM_BUDGET_GB:
-        return bad("P5-15", "Peak VRAM stayed within the Phase-5 budget (~2-8GB)",
+        return bad("P5-13", "Peak VRAM stayed within the Phase-5 budget (~2-8GB)",
                    f"peak {peak:.2f}GB exceeded the {VRAM_BUDGET_GB:.0f}GB budget")
     return ok(
-        "P5-15", "Peak VRAM stayed within the Phase-5 budget (~2-8GB)",
+        "P5-13", "Peak VRAM stayed within the Phase-5 budget (~2-8GB)",
         f"peak observed across the run: {peak:.2f}GB over {ctx.vram_samples} sample(s) "
-        f"(budget {VRAM_BUDGET_GB:.0f}GB) -- XTTS/whisper/RVC/ACE-Step never co-resident",
-        hardware_note="real peak VRAM per engine (~4-6GB XTTS, ~2-3GB whisper, ~4GB RVC, <4GB "
+        f"(budget {VRAM_BUDGET_GB:.0f}GB) -- XTTS/whisper/ACE-Step never co-resident",
+        hardware_note="real peak VRAM per engine (~4-6GB XTTS, ~2-3GB whisper, <4GB "
         "ACE-Step), confirmed one-at-a-time on nvidia-smi, is DV-184/DV-191/DV-196/DV-205.",
     )
 
@@ -812,16 +710,14 @@ def _build_checks() -> List[Callable]:
         check_tts_all_languages,                # P5-03
         check_clone_voice_and_synthesize,       # P5-04
         check_transcribe,                       # P5-05
-        check_convert_speech,                   # P5-06
-        check_convert_singing,                  # P5-07
-        check_music_instrumental,               # P5-08
-        check_music_sung,                       # P5-09
-        check_music_vocal_mix,                  # P5-10
-        check_engine_swap_one_at_a_time,        # P5-11
-        check_idle_unload,                      # P5-12
-        check_release_vram,                     # P5-13
-        check_session_wipe,                     # P5-14
-        check_peak_budget,                      # P5-15
+        check_music_instrumental,               # P5-06
+        check_music_sung,                       # P5-07
+        check_music_vocal_mix,                  # P5-08
+        check_engine_swap_one_at_a_time,        # P5-09
+        check_idle_unload,                      # P5-10
+        check_release_vram,                     # P5-11
+        check_session_wipe,                     # P5-12
+        check_peak_budget,                      # P5-13
     ]
 
 
@@ -847,7 +743,7 @@ def print_report(results: List[CheckResult], ctx: Context) -> bool:
     print("  OFFLINE AI -- Phase 5 (Audio Studio) offline verification")
     print("  scripts/verify_phase5.py")
     print(f"  EXECUTION_MODE={config.EXECUTION_MODE}  tts={config.component_mode('tts')}  "
-          f"whisper={config.component_mode('whisper')}  rvc={config.component_mode('rvc')}  "
+          f"whisper={config.component_mode('whisper')}  "
           f"music={config.component_mode('music')}")
     print("=" * 78)
     for r in results:

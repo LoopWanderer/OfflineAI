@@ -19,7 +19,6 @@
  *   POST /api/image_studio/subject/lora/upload    -> {id, label, trigger_word, ...} (multipart, synchronous)
  *   POST /api/image_studio/subject/infer          -> a JOB
  *   POST /api/image_studio/faceswap               -> a JOB
- *   POST /api/image_studio/childface               -> a JOB
  *   GET  /api/image_studio/job/{id}               -> the SHARED poll every
  *                                                     mode's progress bar reads
  *
@@ -133,9 +132,6 @@
     },
     faceswap(payload) {
       return postJSON("/api/image_studio/faceswap", payload);
-    },
-    childface(payload) {
-      return postJSON("/api/image_studio/childface", payload);
     },
     /** POST /api/image_studio/staging/structure -> a shared image job (Task 3.1). */
     stagingStructure(payload) {
@@ -1640,23 +1636,15 @@
   }
 
   // -------------------------------------------------------------------------
-  // Face Swap -- ReActor swap + PuLID-Flux child-face novelty.
+  // Face Swap -- ReActor swap.
   // -------------------------------------------------------------------------
 
   function wireFaceSwap() {
-    const pills = document.getElementById("faceswap-submode-pills");
-    if (!pills) {
+    const swapForm = document.getElementById("faceswap-swap-form");
+    if (!swapForm) {
       return;
     }
     const errorEl = document.getElementById("faceswap-error");
-    const swapForm = document.getElementById("faceswap-swap-form");
-    const childForm = document.getElementById("faceswap-childface-form");
-    const ageInput = document.getElementById("childface-age");
-    const ageValue = document.getElementById("childface-age-value");
-
-    ageInput.addEventListener("input", () => {
-      ageValue.textContent = ageInput.value;
-    });
 
     swapForm.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -1674,53 +1662,11 @@
       try {
         const job = await imageStudioApi.faceswap({ source_image: source, target_image: target });
         pollJob(
-          // A distinct key per sub-form (not the shared "faceswap" results
-          // pane) -- switching sub-tabs mid-flight must not orphan the OTHER
-          // form's submit button in its disabled state.
           "faceswap-swap",
           job.id,
           { progressId: "faceswap-progress", phaseId: "faceswap-phase", fillId: "faceswap-progress-fill" },
           (finished) => {
             renderResultsGrid("faceswap", finished.images, { primarySlot: "faceswap-target" });
-            submit.disabled = false;
-          },
-          (message) => {
-            showJobError("faceswap", message);
-            submit.disabled = false;
-          }
-        );
-      } catch (err) {
-        errorEl.textContent = err.message;
-        errorEl.hidden = false;
-        submit.disabled = false;
-      }
-    });
-
-    childForm.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      errorEl.hidden = true;
-      const parentA = slotImages("childface-a")[0];
-      const parentB = slotImages("childface-b")[0];
-      if (!parentA || !parentB) {
-        errorEl.textContent = "Upload both parents' photos.";
-        errorEl.hidden = false;
-        return;
-      }
-      const submit = document.getElementById("faceswap-childface-submit");
-      submit.disabled = true;
-      showJobError("faceswap", null);
-      try {
-        const job = await imageStudioApi.childface({
-          parent_a_image: parentA,
-          parent_b_image: parentB,
-          age: Number(ageInput.value),
-        });
-        pollJob(
-          "faceswap-childface",
-          job.id,
-          { progressId: "faceswap-progress", phaseId: "faceswap-phase", fillId: "faceswap-progress-fill" },
-          (finished) => {
-            renderResultsGrid("faceswap", finished.images, {});
             submit.disabled = false;
           },
           (message) => {

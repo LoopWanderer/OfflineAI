@@ -5,6 +5,8 @@
 > **Companion document.** `02_DEVELOPMENT_PLAN.md` describes *how and in what order to build* this project.
 >
 > **Scope change, 2026-12-08 (owner decision).** Removed: the rPPG heart-rate mode (Image Studio); Video Studio's user-facing Generate mode (text/image/video-to-video; the Wan engine stays for Style and the staging sweep); Atelier's PPT Maker, Dance Coach and Acting Coach; Wedding's talking-photo Keepsakes; Storyforge's short-clip output. Changed: in Text Hub only the Chatbot and the Essay Writer use the Knowledge Base, and only when the user switches it on; both take attached files; two personas (Artist, Musician) were added. Added: Image Studio's **Enhance** mode and Virtual Staging's **look-around tour** (§4.2), Video Studio's **Enhance** option on Upscale (§6), and Atelier's **Brand Designer** and **Clothes Designer** (§7.2). The sections below describe the product as it is now. The original task plans in `dev_phases/` are kept as history.
+>
+> **Scope change, 2026-12-12 (owner decision).** Removed: Image Studio's child-face novelty (PuLID-Flux) and Audio Studio's Convert Voice tab (RVC voice/singing conversion and train-a-voice).
 
 ---
 
@@ -25,7 +27,7 @@ Four rules shape every decision:
 ### The six dashboard tiles at a glance
 - **Text Hub** — all text work: chatbot-style features (general chat + expert personas) and service-style features (translation, novel writer, essay writer). The Chatbot and the Essay Writer can ground on the shared Knowledge Base when the user switches it on.
 - **Image Studio** — all image work: generation, editing (inpaint/outpaint, background, upscale, face restore, sketch), virtual try-on, the Custom Subject (person/object) LoRA trainer, face swap, one-click photo **Enhance** — **plus Virtual Staging and Image-to-3D** as modes.
-- **Audio Studio** — TTS + voice cloning, transcription, voice/singing conversion, music.
+- **Audio Studio** — TTS + voice cloning, transcription, music.
 - **Video Studio** — video face swap, upscale, style.
 - **Atelier** — the creative suite: **Language Teacher, Wedding, Storyforge Studio, Brand Designer, and Clothes Designer**, each a separate module inside Atelier that loads only its own models.
 - **Knowledge Base** — a built-in background service (not a heavy product): the shared RAG store every text task queries. Shown as the last tile so the user can add/manage documents.
@@ -50,12 +52,11 @@ The whole suite deliberately uses **one model per job, in one fixed format.** Si
 | **All text AND all image/video understanding** (every chatbot persona, translation, writers, RAG answering, image/video captioning, document/image/video Q&A) | **Qwen2.5-VL-7B-Instruct** | **GGUF Q4_K_M + mmproj-f16** (two files) | ~4.7GB model + ~1.35GB mmproj (more with images/video) |
 | RAG text retrieval (embeddings) | bge-m3 | as published (runs on CPU) | ~0 |
 | **Most image tasks** (text-to-image, image-to-image, reference-guided, background fill, Storyforge illustration, custom-subject inference) + **LoRA training** | **Flux.1-dev** | **fp8 safetensors (~11GB)** — primary base (also the file training requires); T5 offloaded to system RAM | ~13.5–15.5GB base-only; fits |
-| **Control-heavy image tasks** (Virtual Staging, sketch-to-image, style-via-ControlNet, multi-view, child-face blend) | **Flux.1-dev** | **GGUF Q5_K_S (~8.3GB)** — used only where fp8 + control models bust 16GB | ~13–15GB with ControlNet+IP-Adapter |
+| **Control-heavy image tasks** (Virtual Staging, sketch-to-image, style-via-ControlNet, multi-view) | **Flux.1-dev** | **GGUF Q5_K_S (~8.3GB)** — used only where fp8 + control models bust 16GB | ~13–15GB with ControlNet+IP-Adapter |
 | **Inpaint / outpaint / try-on / masked placement** | **FLUX.1-Fill-dev** | **fp8** (or GGUF Q5_K_S for the stacked place-furniture case) | fits |
 | **All speech: text-to-speech + voice cloning**, all 7 languages | XTTS-v2 | as published | ~4–6GB |
 | Optional rich-emotional narration | Higgs Audio v2 | as published | heavy (optional pack) |
 | Transcription (speech-to-text; also used for video/audio RAG) | faster-whisper large-v3 | as published | ~2–3GB |
-| Voice / singing conversion | RVC | as published | ~4GB |
 | Music generation | ACE-Step | as published | <4GB |
 | Short video (Style, staging sweep) | Wan2.2 TI2V-5B | **GGUF Q8** | ~12–14GB |
 | Image → 3D | TripoSR | as published | ~6GB |
@@ -65,14 +66,14 @@ A single **vision-language model (Qwen2.5-VL-7B-Instruct in GGUF)** handles **al
 
 ### One image model: Flux.1-dev (GGUF) for everything
 The project uses **Flux.1-dev as the single image model for all image tasks** — SDXL is no longer used. Flux is higher quality than SDXL (prompt adherence, coherence, in-image text) even when quantized, and the GGUF format + CPU/RAM offloading make even the hard cases fit 16GB. Two important, precise points:
-- **fp8 is the primary base; GGUF is the specialist.** LoRA **training cannot use GGUF** (it's inference-only), so the **fp8 safetensors (~11GB)** must be on the machine anyway — so fp8 is also used as the inference base for every task where it fits in 16GB (plain generation, image-to-image, single-reference, background fill, Storyforge, custom-subject inference). The **GGUF Q5_K_S (~8.3GB)** is used **only** for the control-heavy tasks where fp8 + a ControlNet (+ IP-Adapter) would bust 16GB — Virtual Staging, sketch-to-image, style-via-ControlNet, multi-view, and child-face blend. The rule: **base + stacked ControlNet/IP-Adapter → GGUF; everything else → fp8.**
+- **fp8 is the primary base; GGUF is the specialist.** LoRA **training cannot use GGUF** (it's inference-only), so the **fp8 safetensors (~11GB)** must be on the machine anyway — so fp8 is also used as the inference base for every task where it fits in 16GB (plain generation, image-to-image, single-reference, background fill, Storyforge, custom-subject inference). The **GGUF Q5_K_S (~8.3GB)** is used **only** for the control-heavy tasks where fp8 + a ControlNet (+ IP-Adapter) would bust 16GB — Virtual Staging, sketch-to-image, style-via-ControlNet, and multi-view. The rule: **base + stacked ControlNet/IP-Adapter → GGUF; everything else → fp8.**
 - **Why the split exists (the VRAM math, T5 always in system RAM).** fp8 base alone ≈13.5–15.5GB → fits. fp8 + one ControlNet ≈16–18GB → busts 16GB. fp8 + ControlNet + IP-Adapter ≈18–20GB → far over. But **Q5_K_S + ControlNet + IP-Adapter ≈13–15GB → fits.** That's exactly why control-heavy tasks drop to GGUF while everything else stays on fp8. For 1024px stability on the staging stack, run the **ControlNet pass and the IP-Adapter/reference pass sequentially** rather than stacked; Q4_K_M (~6.9GB) is the fallback if OOM still occurs. Two tasks sit right at the fp8 edge — single-reference generation and Storyforge with a stacked IP-Adapter — and should fall back to Q5_K_S if they OOM at 1024px.
 
 ### The format rule in one breath
 VLM brain → **GGUF Q4_K_M + mmproj-f16** (two files); image (Flux.1-dev) → **fp8 safetensors** as the primary base for most tasks **+ GGUF Q5_K_S** for control-heavy tasks; Wan2.2 video → **GGUF Q8**; **everything else used exactly as published.** Fallback lever if image OOM: Q5_K_S → Q4_K_M.
 
 ### These are tools, not choices
-The Flux toolkit — **ControlNet Union Pro 2.0** (depth/canny/pose/soft-edge; use the FP8 version), **MistoLine Flux** (lineart, the straight-line/architecture control that replaces SDXL's MLSD), **IP-Adapter** (reference), **PuLID-Flux** (identity/child-face blend), **BiRefNet** (background), **Real-ESRGAN** (upscale), **GFPGAN** (face restore), **ReActor** (face swap), **CatVTON-Flux LoRA on FLUX.1-Fill-dev** (try-on) — are small standard tools that attach to Flux. The owner never picks between them; each does one job. BiRefNet/Real-ESRGAN/GFPGAN/ReActor are base-model-independent.
+The Flux toolkit — **ControlNet Union Pro 2.0** (depth/canny/pose/soft-edge; use the FP8 version), **MistoLine Flux** (lineart, the straight-line/architecture control that replaces SDXL's MLSD), **IP-Adapter** (reference), **BiRefNet** (background), **Real-ESRGAN** (upscale), **GFPGAN** (face restore), **ReActor** (face swap), **CatVTON-Flux LoRA on FLUX.1-Fill-dev** (try-on) — are small standard tools that attach to Flux. The owner never picks between them; each does one job. BiRefNet/Real-ESRGAN/GFPGAN/ReActor are base-model-independent.
 
 ---
 
@@ -187,7 +188,7 @@ Double-click **`start_offline_ai.bat`** → it launches the FastAPI backend (whi
 - **Fixed compact formats:** VLM GGUF Q4_K_M (~4.7GB) + mmproj-f16 (~1.35GB); Flux **fp8 (~11GB, primary base + training)** + Flux **GGUF Q5_K_S (~8.3GB, control-heavy tasks)**; video Wan2.2-5B GGUF Q8.
 - **Static frontend** removes Node/npm/`node_modules` and the build toolchain.
 - **One required embedder (bge-m3)** for the shared Knowledge Base; SigLIP/ColQwen are optional packs only.
-- **Optional packs** (Higgs, extra style LoRAs, lip-sync, 3D, RVC, SigLIP) added later only if wanted.
+- **Optional packs** (Higgs, extra style LoRAs, lip-sync, 3D, SigLIP) added later only if wanted.
 - **Prune the environment:** only CUDA-build PyTorch; strip caches/tests.
 - **Targets:** **lean core ≈ 40–55GB**; **full suite ≈ 150–200GB.**
 
@@ -241,7 +242,7 @@ offline_ai/
 │     ├─ image_studio/             # generate/edit/upscale/face/try-on/custom-subject
 │     │  ├─ virtual_staging/       # staging + place-my-furniture + multi-view (a mode)
 │     │  └─ image_3d/              # image-to-3D (a mode)
-│     ├─ audio_studio/             # TTS + cloning / STT / voice conversion / music
+│     ├─ audio_studio/             # TTS + cloning / STT / music
 │     ├─ video_studio/             # face swap, upscale, style
 │     └─ atelier/                  # umbrella; each sub-module loads only its own models
 │        ├─ language_teacher/      # 7-language course generator + practice
@@ -304,7 +305,7 @@ offline_ai/
 | **Text + vision brain (all text, captioning, RAG)** | Qwen2.5-VL-7B-Instruct **GGUF** — backbone `...-Q4_K_M.gguf` **+** `...-mmproj-f16.gguf` (both files, same folder) | served via llama.cpp; GGUF repo: `ggml-org/Qwen2.5-VL-7B-Instruct-GGUF` |
 | RAG text embeddings | `BAAI/bge-m3` | MIT; CPU |
 | Image base — primary (most tasks + training) | `black-forest-labs/FLUX.1-dev` → **flux1-dev fp8 safetensors (~11GB)** (`ComfyUI/models/unet/` for inference; also FluxGym for training) | GATED; the file training requires, reused for inference |
-| Image base — control-heavy tasks | `city96/FLUX.1-dev-gguf` → **flux1-dev-Q5_K_S.gguf (~8.3GB)** | used only where fp8 + ControlNet busts 16GB (staging, sketch, style-CN, multi-view, child-face) |
+| Image base — control-heavy tasks | `city96/FLUX.1-dev-gguf` → **flux1-dev-Q5_K_S.gguf (~8.3GB)** | used only where fp8 + ControlNet busts 16GB (staging, sketch, style-CN, multi-view) |
 | Text encoders | `city96/t5-v1_1-xxl-encoder-gguf` (T5, Q5_K_M/Q4_K_M, offload to RAM) + `comfyanonymous/flux_text_encoders` (clip_l) → `models/clip/` | |
 | VAE | `black-forest-labs/FLUX.1-dev` → `ae.safetensors` → `models/vae/` | |
 | GGUF loader (node) | GitHub `city96/ComfyUI-GGUF` | + a MultiGPU/DisTorch offload node for T5→RAM |
@@ -314,7 +315,6 @@ offline_ai/
 | Flux IP-Adapter (reference/style) | `XLabs-AI/flux-ip-adapter` + node GitHub `XLabs-AI/x-flux-comfyui` | furniture placement, style ref |
 | Inpaint/outpaint + try-on base | `black-forest-labs/FLUX.1-Fill-dev` (GGUF: `YarvixPA/FLUX.1-Fill-dev-GGUF`) | GATED |
 | Virtual try-on | GitHub `nftblackmagic/catvton-flux` → **LoRA weights** on FLUX.1-Fill-dev → `models/loras/` | 16GB-viable via LoRA (full weights need 40GB) |
-| Identity / child-face blend | GitHub `balazik/ComfyUI-PuLID-Flux` (+ InsightFace AntelopeV2) | use 8/16-bit Flux for best results |
 | Background removal | `ZhengPeng7/BiRefNet` | MIT; base-independent |
 | Upscale | GitHub `xinntao/Real-ESRGAN` | base-independent |
 | Face restore | GitHub `TencentARC/GFPGAN` | base-independent |
@@ -323,7 +323,6 @@ offline_ai/
 | **TTS + voice cloning (all speech)** | `coqui/XTTS-v2` | single voice engine; all 7 languages; non-commercial |
 | Emotional narration (optional) | `bosonai/higgs-audio-v2-generation-3B-base` + `bosonai/higgs-audio-v2-tokenizer` | heavy; optional pack |
 | Transcription / video-audio RAG | `Systran/faster-whisper-large-v3` | MIT |
-| Voice conversion | GitHub `RVC-Project/Retrieval-based-Voice-Conversion-WebUI` | |
 | Music | GitHub `ace-step/ACE-Step-1.5` + `ACE-Step/ACE-Step-v1-3.5B` | Apache; <4GB |
 | Video | `Wan-AI/Wan2.2-TI2V-5B` | GGUF Q8 |
 | Image-to-3D | `stabilityai/TripoSR` | ~6GB |
@@ -431,7 +430,7 @@ One home for every image task, all on a **single image model: Flux.1-dev (GGUF)*
 - **Edit** (Flux + FLUX.1-Fill + toolkit): inpaint/outpaint, background removal/replacement, upscaling 2×/4×, blemish/face restoration, sketch-to-image, style transfer.
 - **Try-On** (FLUX.1-Fill + CatVTON-Flux LoRA): clothes designer + virtual try-on.
 - **Custom Subject (Person or Object) trainer** (FluxGym): split train/infer.
-- **Face swap** (ReActor); child-face "guess" (novelty).
+- **Face swap** (ReActor). (The child-face "guess" novelty was removed on 2026-12-12.)
 - **Virtual Staging** *(the #1-priority workflow)* — furnish/restyle/exterior + **Place My Furniture** (masked placement) + **multi-view** + a **look-around tour** (added 2026-12-08: a Street-View-style 360° view per room, from one photo — the AI invents the walls it cannot see — or a phone panorama, with rooms linked by arrows and the tour exportable as one offline HTML file); export with the AB-723 disclosure label + retained original.
 - **Image-to-3D** (TripoSR) — single image → mesh + turntable (single objects).
 - **Enhance** (added 2026-12-08) — one-click photo enhancer: exposure/colour fix, denoise and sharpen on the CPU (no model), then an upscale to 1×/2×/4× (Real-ESRGAN), with optional face restore (GFPGAN) and an optional **AI detail** pass (Flux fp8 img2img at a low denoise, 0.1–0.45). Each model step loads on its own; with the optional steps off and 1× it loads nothing.
@@ -456,13 +455,12 @@ The base is always paired with the shared T5 (offloaded to RAM) + CLIP-L + VAE (
 | Place My Furniture (masked) | FLUX.1-Fill-dev **GGUF Q5_K_S** | IP-Adapter + depth ControlNet + Fill inpaint |
 | Multi-view staging | Flux.1-dev **GGUF Q5_K_S** | depth ControlNet (seed/style locked); Wan2.2 sweep |
 | Look-around 360 (per room) | FLUX.1-Fill-dev **fp8** (paint the unseen parts, 1536×768) | optional staging pass (Q5_K_S stack above); Real-ESRGAN to 4096×2048 |
-| Child-face novelty (blend) | Flux.1-dev **GGUF Q5_K_S** | PuLID-Flux (+ EVA-CLIP + InsightFace AntelopeV2) |
 | Enhance — AI detail (optional) | Flux.1-dev **fp8** (img2img, low denoise, ≤1024px) | then GFPGAN / Real-ESRGAN, each loaded alone |
 
 Base-independent (no Flux base loaded): **upscale** Real-ESRGAN, **face restore** GFPGAN, **face swap** ReActor (+ InsightFace), **bg removal** BiRefNet. (Image-to-3D = TripoSR — not a Flux task.)
 
 ### 4.3 Technical Stack
-- **Base (one model, two formats): Flux.1-dev.** **fp8 (~11GB)** is the primary base — used for training AND for every task that fits in 16GB (T2I, image-to-image, single-reference, background fill, Storyforge, custom-subject inference). **GGUF Q5_K_S (~8.3GB)** is used only for control-heavy tasks where fp8 + control models bust 16GB (Virtual Staging, sketch-to-image, style-via-ControlNet, multi-view, child-face blend). T5 always offloaded to system RAM. **Flux toolkit:** ControlNet Union Pro 2.0 (FP8) for depth/canny/pose/soft-edge; **MistoLine Flux** for lineart/straight-line (the MLSD-equivalent for architecture); **IP-Adapter** for reference; **FLUX.1-Fill-dev** for inpaint/outpaint/try-on; **CatVTON-Flux LoRA** (on FLUX.1-Fill) for try-on; **PuLID-Flux** for identity/child-face blend; base-independent **BiRefNet** (bg), **Real-ESRGAN** (upscale), **GFPGAN** (face restore), **ReActor** (face swap). **LoRA training:** FluxGym (fp8 base, low-VRAM). **Captioning for training:** the VLM auto-captions (review before train). **3D:** TripoSR. **Staging multi-view/sweep:** depth-locked re-render + optional Wan2.2 sweep clip.
+- **Base (one model, two formats): Flux.1-dev.** **fp8 (~11GB)** is the primary base — used for training AND for every task that fits in 16GB (T2I, image-to-image, single-reference, background fill, Storyforge, custom-subject inference). **GGUF Q5_K_S (~8.3GB)** is used only for control-heavy tasks where fp8 + control models bust 16GB (Virtual Staging, sketch-to-image, style-via-ControlNet, multi-view). T5 always offloaded to system RAM. **Flux toolkit:** ControlNet Union Pro 2.0 (FP8) for depth/canny/pose/soft-edge; **MistoLine Flux** for lineart/straight-line (the MLSD-equivalent for architecture); **IP-Adapter** for reference; **FLUX.1-Fill-dev** for inpaint/outpaint/try-on; **CatVTON-Flux LoRA** (on FLUX.1-Fill) for try-on; base-independent **BiRefNet** (bg), **Real-ESRGAN** (upscale), **GFPGAN** (face restore), **ReActor** (face swap). **LoRA training:** FluxGym (fp8 base, low-VRAM). **Captioning for training:** the VLM auto-captions (review before train). **3D:** TripoSR. **Staging multi-view/sweep:** depth-locked re-render + optional Wan2.2 sweep clip.
 - **VRAM note (why the split):** fp8 base alone ≈13.5–15.5GB (fits); fp8 + ControlNet ≈16–18GB (busts) → so control-heavy tasks use GGUF Q5_K_S, which with ControlNet + IP-Adapter lands ~13–15GB (fits). For 1024px staging stability, run ControlNet and IP-Adapter as **sequential passes**; fallback Q4_K_M. Single-reference and Storyforge-with-IP-Adapter sit at the fp8 edge → drop to Q5_K_S if they OOM at 1024px.
 - The Model Manager loads only the models the **active mode** needs, so Image Studio never exceeds 16GB.
 
@@ -490,21 +488,21 @@ frontend/pages/image_studio.html (+ js)  # with a mode switcher
 
 ---
 
-## 5. Audio Studio (TTS + cloning, transcription, voice/singing conversion, music)
+## 5. Audio Studio (TTS + cloning, transcription, music)
 
 ### 5.1 Product Objective
 All speech and music tasks in one product.
 
 ### 5.2 Features
-Text-to-speech with **multilingual voice cloning**; transcription; voice conversion (speaking) and singing-voice conversion; music generation (text prompt; +lyrics; +reference voice; your own singing + generated backing).
+Text-to-speech with **multilingual voice cloning**; transcription; music generation (text prompt; +lyrics; +reference voice; your own singing + generated backing). Voice and singing conversion (RVC) was removed on 2026-12-12.
 
 ### 5.3 Technical Stack
 - **The single voice engine (TTS + cloning, all 7 languages):** **XTTS-v2** — plain narration and voice cloning everywhere.
 - **Optional emotional pack:** Higgs Audio v2 (heavier; load-one-at-a-time).
-- **Transcription:** faster-whisper large-v3. **Voice conversion:** RVC. **Music:** ACE-Step (text→music; text+lyrics→sung; +reference-voice approximate; "your singing + generated backing" via generate-instrumental-then-mix-your-vocal; also lyrics tags, duration, reference audio, repaint, retake, edit, extend).
+- **Transcription:** faster-whisper large-v3. **Music:** ACE-Step (text→music; text+lyrics→sung; +reference-voice approximate; "your singing + generated backing" via generate-instrumental-then-mix-your-vocal; also lyrics tags, duration, reference audio, repaint, retake, edit, extend).
 
 ### 5.4 UX / User Journey
-Dashboard → **Audio Studio** → tabs **Text→Speech / Transcribe / Clone Voice / Convert Voice / Make Music**. Models load on **submit**. Clone Voice (XTTS-v2) clones from a ~6s clip. Voice/singing conversion has a **Speech / Singing** toggle and supports use-pretrained or train-a-voice (downloadable voice model). Wiped on exit.
+Dashboard → **Audio Studio** → tabs **Text→Speech / Transcribe / Clone Voice / Make Music**. Models load on **submit**. Clone Voice (XTTS-v2) clones from a ~6s clip. Wiped on exit.
 
 ### 5.5 Product Folder Structure
 ```
@@ -512,7 +510,6 @@ backend/products/audio_studio/
 ├─ service.py
 ├─ tts.py                # XTTS (TTS + cloning); Higgs optional
 ├─ stt.py                # faster-whisper
-├─ voice_convert.py      # RVC speech + singing toggle
 ├─ music.py              # ACE-Step incl. instrumental+vocal mix
 └─ README.md
 frontend/pages/audio_studio.html (+ js)

@@ -11,8 +11,8 @@ is done.
 > (inpaint / outpaint / background removal+replace / upscale / face
 > restore), the **control-heavy** modes forced onto Flux GGUF Q5_K_S
 > (sketch-to-image, style transfer), **Try-On** (CatVTON-Flux), **Custom
-> Subject** (trainer + inference), and **Face Swap + child-face novelty** —
-> all running **with the network unplugged**, each lazy-loading exactly the
+> Subject** (trainer + inference), and **Face Swap** (the child-face
+> novelty was removed on 2026-12-12, owner decision) — all running **with the network unplugged**, each lazy-loading exactly the
 > models `01_PROJECT_DESIGN.md` §4.2b prescribes and nothing more. Source:
 > `02_DEVELOPMENT_PLAN.md` → "Phase 2 — Image Studio (core)" (Offline
 > verify + VRAM budget) and "Definition of Done";
@@ -68,10 +68,10 @@ and prints **PASS/FAIL per item**.
 python scripts\verify_phase2.py
 ```
 
-- [ ] The script finishes with **`PHASE 2 OFFLINE VERIFY: PASS (21/21
+- [ ] The script finishes with **`PHASE 2 OFFLINE VERIFY: PASS (20/20
   checks passed)`** and exit code 0. **DV-124.**
 
-The 21 automated checks and the manual/UI item each backs:
+The 20 automated checks and the manual/UI item each backs:
 
 | ID | Automated check | Manual/UI item it supports | Real-HW row |
 |----|-----------------|----------------------------|-------------|
@@ -90,12 +90,11 @@ The 21 automated checks and the manual/UI item each backs:
 | P2-13 | Style transfer (Q5_K_S + ControlNet + IP-Adapter in one pass) | §5 | DV-092…DV-093 |
 | P2-14 | Try-On (CatVTON-Flux on FLUX.1-Fill) | §5 | DV-097…DV-100 |
 | P2-15 | Face swap (ReActor, base-independent) | §6 | DV-117…DV-119 |
-| P2-16 | Child-face novelty (Q5_K_S + PuLID-Flux) | §5 | DV-120…DV-122 |
-| P2-17 | Custom Subject inference (uploaded LoRA + Flux fp8) | §7 | DV-111…DV-116 |
-| P2-18 | Image Studio → Text Hub unloads image models before the VLM loads | §8 | DV-128 |
-| P2-19 | Release VRAM → baseline | §9 | DV-003/DV-013 |
-| P2-20 | Session wipe clears uploads/results | §10 | — |
-| P2-21 | Peak VRAM stayed within the 16GB budget | §5–§7 (VRAM column) | DV-126 |
+| P2-16 | Custom Subject inference (uploaded LoRA + Flux fp8) | §7 | DV-111…DV-116 |
+| P2-17 | Image Studio → Text Hub unloads image models before the VLM loads | §8 | DV-128 |
+| P2-18 | Release VRAM → baseline | §9 | DV-003/DV-013 |
+| P2-19 | Session wipe clears uploads/results | §10 | — |
+| P2-20 | Peak VRAM stayed within the 16GB budget | §5–§7 (VRAM column) | DV-126 |
 
 The remaining sections are the **human eyeball** checks the script cannot
 make (results look plausible, the mask-brush canvas paints, the novelty
@@ -154,7 +153,7 @@ EXACTLY `image_primary`, `meta.base == "fp8"`, and the `"fp8 primary
 FLUX.1-Fill-dev fp8"`), **P2-10** (`image_upscale` alone), **P2-11**
 (`image_facerestore` alone).
 
-## 5. Control-heavy (Q5_K_S), Try-On, and child-face novelty
+## 5. Control-heavy (Q5_K_S) and Try-On
 
 - [ ] **Sketch-to-image** — a rough room sketch becomes a coherent,
   photorealistic render on **Flux GGUF Q5_K_S** + a line ControlNet
@@ -166,16 +165,12 @@ FLUX.1-Fill-dev fp8"`), **P2-10** (`image_upscale` alone), **P2-11**
   while the layout holds, under 16GB (measured 12.3–13.8GB at 1024²).
 - [ ] **Try-On** — person + garment photos produce the garment plausibly
   worn; try both the automatic mask and the manual mask-brush fallback.
-- [ ] **Child-face novelty** — two parent photos + an age slider produce a
-  plausible blended child face at roughly the chosen age, with the **"For
-  fun — not a prediction."** disclaimer visible in the UI.
 
 *Automated echo:* **P2-12** (`image_control`, `meta.base == "Q5_K_S"`, log
 line `"Q5_K_S + mistoline ControlNet"`), **P2-13** (`image_control`,
 ControlNet + IP-Adapter in one pass for a 1024px style-reference request),
-**P2-14** (`image_inpaint`, `meta.base == "FLUX.1-Fill-dev fp8 + CatVTON
-LoRA"`), **P2-16** (`image_control`, `meta.novelty == true`, log line
-`"Q5_K_S + PuLID-Flux"`).
+and **P2-14** (`image_inpaint`, `meta.base == "FLUX.1-Fill-dev fp8 + CatVTON
+LoRA"`).
 
 ## 6. Base-independent tools run with NO Flux base loaded
 
@@ -200,7 +195,7 @@ InsightFace (base-independent)"`).
 - [ ] The strength slider changes influence — compare a low- and
   high-strength render at the same seed. **DV-112.**
 
-*Automated echo:* **P2-17** proves the plumbing this section depends on
+*Automated echo:* **P2-16** proves the plumbing this section depends on
 without needing a real overnight training run: it uploads a tiny external
 `.safetensors` (Task 2.8's "upload a LoRA and generate" path — the same
 mechanism a Task-2.7-trained or externally-downloaded LoRA uses), then
@@ -217,7 +212,7 @@ own instruction.
   rises only to the VLM's ~6GB footprint — the Flux base is freed before
   the VLM loads, never stacked.
 
-*Automated echo:* **P2-18** — a Generate T2I loads `image_primary` under
+*Automated echo:* **P2-17** — a Generate T2I loads `image_primary` under
 `active_product == "image_studio"`; a Text Hub chat then shows
 `loaded_models == ["vlm"]` and `active_product == "text_hub"`, with the
 Model Manager's own `"one-product-at-a-time: 'text_hub' is switching in --
@@ -229,7 +224,7 @@ unloading 'image_studio' ... first"` log line captured as proof.
   dashboard. The bar drops back to baseline within seconds and `nvidia-smi`
   confirms the GPU memory is freed.
 
-*Automated echo:* **P2-19** (`POST /api/vram/release` → `loaded_models ==
+*Automated echo:* **P2-18** (`POST /api/vram/release` → `loaded_models ==
 []`, `estimated_vram_gb == 0`, meter back to the pre-load baseline).
 
 ## 10. Session wipe clears uploads and results
@@ -239,7 +234,7 @@ unloading 'image_studio' ... first"` log line captured as proof.
   temp-uploads folder (which held the upload + mask) is gone; a later poll
   of the job's id 404s.
 
-*Automated echo:* **P2-20** (the inpaint job's uploaded image+mask and its
+*Automated echo:* **P2-19** (the inpaint job's uploaded image+mask and its
 rendered result both exist pre-wipe; after leaving the product the
 temp-uploads folder is gone and the job poll 404s).
 
@@ -270,12 +265,11 @@ alongside this table's assertions if `MODEL_TABLE` estimates ever change.**
 | Virtual try-on | FLUX.1-Fill-dev fp8 + CatVTON LoRA | `image_inpaint` | no | 11.00 GB | ____ GB |
 | Custom Subject — inference | fp8 + LoRA | `image_primary` | no | 14.50 GB | ____ GB |
 | Face swap | ReActor + InsightFace | `image_faceswap` | **yes** | 2.00 GB | ____ GB |
-| Child-face novelty (blend) | Flux GGUF **Q5_K_S** + PuLID-Flux | `image_control` | no | 14.00 GB | ____ GB |
 
-All fifteen rows sit comfortably under the 16GB budget in the sandbox
+All fourteen rows sit comfortably under the 16GB budget in the sandbox
 estimate; every row's Model-Manager key(s) exactly match
 `01_PROJECT_DESIGN.md` §4.2b's per-task model map (asserted by
-`scripts/verify_phase2.py` P2-03…P2-17, each also cross-checked against the
+`scripts/verify_phase2.py` P2-03…P2-16, each also cross-checked against the
 literal `offline_ai.image_studio`/`offline_ai.model_manager` log line a
 Phase-8 operator would read). Custom Subject **training** (Task 2.7) is not
 a row here — it always needs the whole 16GB card exclusively and is
@@ -291,7 +285,7 @@ verified by its own overnight run log (DV-103…DV-110), not this table.
 
 - [ ] With the **cable still out**, open Image Studio, run **one mode from
   each group** (Generate, Edit, a control-heavy mode, Try-On, Custom
-  Subject inference, Face Swap or child-face), watch the VRAM meter **rise**
+  Subject inference, Face Swap), watch the VRAM meter **rise**
   on each lazy-load and correctly swap (never stack) between modes, then
   **Release VRAM** and watch it drop to baseline. The full round-trip —
   open → load → task → unload → wipe — completes offline. **DV-124/DV-125.**
@@ -300,7 +294,7 @@ verified by its own overnight run log (DV-103…DV-110), not this table.
 
 ## Exit criteria
 
-- [ ] `scripts\verify_phase2.py` → **PASS (21/21)** in **real** mode with
+- [ ] `scripts\verify_phase2.py` → **PASS (20/20)** in **real** mode with
   the network out (**DV-124**).
 - [ ] Every manual box above ticked (**DV-125/DV-127** and the per-task DV
   rows they cite — DV-078…DV-123).
@@ -315,7 +309,7 @@ verified by its own overnight run log (DV-103…DV-110), not this table.
   (`dev_phases/PHASE_2_IMAGE_STUDIO_CORE.md` → "Phase exit criteria").
 
 > **In the sandbox now:** `python scripts/verify_phase2.py` (mock mode)
-> prints `PHASE 2 OFFLINE VERIFY: PASS (21/21 checks passed)` and reports
+> prints `PHASE 2 OFFLINE VERIFY: PASS (20/20 checks passed)` and reports
 > **peak VRAM 14.50GB / 16GB budget** — the Model Manager's estimate for
 > the largest single mode (the fp8 base alone), proving every mode's
 > plumbing AND its fp8-vs-Q5_K_S/base-independent selection logic. The

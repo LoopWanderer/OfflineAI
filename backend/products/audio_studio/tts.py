@@ -834,7 +834,7 @@ def _higgs_weights_present() -> bool:  # pragma: no cover - real check, Phase 8
 def acquire_engine(manager, engine: str, product_id: Optional[str] = None) -> dict:
     """Make `engine`'s model resident for `product_id` through the Model
     Manager, SWAPPING out whatever OTHER Audio Studio engine is resident under
-    this product first -- XTTS (~5GB), Higgs (~14GB), whisper, RVC, and
+    this product first -- XTTS (~5GB), Higgs (~14GB), whisper, and
     ACE-Step must never co-reside on the 16GB card ("load one at a time",
     §5.3/§5.4/§5.5, Task 5.6). Returns the post-acquire status.
 
@@ -842,7 +842,7 @@ def acquire_engine(manager, engine: str, product_id: Optional[str] = None) -> di
     one-product-at-a-time rule; every Audio Studio tab shares ONE product id,
     so this additionally covers the WITHIN-product swap that rule does not:
     both the TTS-family swap -- XTTS<->Higgs -- and the cross-engine swap --
-    TTS<->STT<->RVC<->ACE-Step.)"""
+    TTS<->STT<->ACE-Step.)"""
     product_id = product_id or config.AUDIO_STUDIO_PRODUCT_ID
     if engine not in _ENGINE_KEY:
         raise UnknownEngineError(

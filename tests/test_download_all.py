@@ -293,17 +293,14 @@ def test_repo_files_expectations_check_each_exact_path(tmp_path):
 
 def test_engine_models_land_where_the_app_loads_them():
     by_key = {m.key: m for m in download_all.build_manifest()}
-    rvc = {rf.dest for rf in by_key["rvc_assets"].files}
-    assert config.AUDIO_STUDIO_RVC_HUBERT_PATH in rvc and config.AUDIO_STUDIO_RVC_RMVPE_PATH in rvc
-    tag = config.AUDIO_STUDIO_RVC_SAMPLE_RATE_TAG
-    assert config.AUDIO_STUDIO_RVC_PRETRAINED_DIR / f"f0G{tag}.pth" in rvc
+    assert "rvc_assets" not in by_key  # Convert Voice (RVC) was removed on 2026-12-12
     assert by_key["fluxgym_t5"].files[0].dest == config.FLUXGYM_T5XXL
     assert by_key["music"].repo_id == config.AUDIO_STUDIO_ACE_MODEL_ID
     assert by_key["triposr"].repo_id == config.IMAGE_STUDIO_3D_MODEL_ID
     assert by_key["xtts"].ignore_patterns == ("samples/*", "dvae.pth")  # coqui-tts' own list
     # ACE-Step reads <checkpoint dir>/models--org--name; the default dir is HF_HOME/hub
     assert Path(config.AUDIO_STUDIO_ACE_CHECKPOINT_DIR) == by_key["music"].hf_home / "hub"
-    assert {by_key[k].phase_introduced for k in ("xtts", "rvc_assets", "music")} == {5}
+    assert {by_key[k].phase_introduced for k in ("xtts", "music")} == {5}
     assert {by_key[k].phase_introduced for k in ("triposr", "triposr_dino")} == {4}
 
 

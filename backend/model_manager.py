@@ -20,7 +20,7 @@ How each model is *served* (01_PROJECT_DESIGN.md "How models are served"):
   `ComfyUIBackend` protocol; the real implementation is Task 2.1's
   `backend/comfy_driver.py` `ComfyUIManager` (wired in via
   `_default_comfy_backend()` when `component_mode("comfy") == "real"`).
-- ``inprocess`` -- everything else (whisper, XTTS, RVC, ACE-Step,
+- ``inprocess`` -- everything else (whisper, XTTS, ACE-Step,
   TripoSR, CatVTON, ...) loads directly in Python via a
   loader/unloader callable pair that each product task registers with
   `ModelManager.register_inprocess()`.

@@ -40,7 +40,6 @@ Endpoint -> task map (so each later task's diff here stays small):
     POST /api/image_studio/subject/infer   Task 2.8 (LoRA picker + Flux fp8)  [REAL]
     GET  /api/image_studio/subject/loras   Task 2.7/2.8 (the shared loras/ store)  [REAL]
     POST /api/image_studio/faceswap        Task 2.9 (ReActor, base-independent)  [REAL]
-    POST /api/image_studio/childface       Task 2.9 (PuLID-Flux novelty, Q5_K_S)  [REAL]
     GET  /api/image_studio/job/{id}        shared poll surface for all of the above
 
 Every result image is embedded as a base64 `data:` URL directly in the job's
@@ -129,13 +128,6 @@ SUBJECT_INFER_FEATURE = "subject_infer"
 # for iterative swaps until the user leaves Image Studio / the ~5-min idle window
 # expires. This is the "face swap runs without the Flux base loaded" guarantee.
 FACESWAP_FEATURE = "faceswap"
-
-# Idle-policy feature name for the Child-face novelty (Task 2.9). Service-style
-# like sketch/style: each child-face submit lazy-loads the Flux GGUF Q5_K_S
-# control base (`image_control`, SHARED with sketch/style -- PuLID-Flux attaches
-# inside the workflow) and keeps it warm until the user leaves Image Studio / the
-# ~5-min idle window expires.
-CHILDFACE_FEATURE = "childface"
 
 
 def _job_key(job_id: str) -> str:
@@ -1426,8 +1418,7 @@ def _run_control_workflow(
     pass once an earlier pass already downgraded, so the whole run stays on the
     lighter quant). `touch_idle` re-touches the CALLER's service idle window on
     the OOM retry (so a slow downgrade can't let the window expire mid-job);
-    defaults to the sketch/style control feature, but child-face (Task 2.9)
-    passes its own -- it reuses this helper but registers its own idle feature.
+    defaults to the sketch/style control feature.
 
     This is the documented OOM-fallback contract (`comfy_driver.
     run_workflow_with_fallback`, design doc §4.3), inlined so (a) the Q5_K_S ->
@@ -2648,39 +2639,25 @@ async def upload_lora(
 
 
 # ===========================================================================
-# Face swap (Task 2.9, ReActor) + child-face novelty (Task 2.9, PuLID-Flux)
-# (REAL ComfyUI path)
+# Face swap (Task 2.9, ReActor) (REAL ComfyUI path)
 # ===========================================================================
-# `01_PROJECT_DESIGN.md` §4.2 "Face swap; child-face 'guess' (novelty)", §4.2b
-# row "Child-face novelty (blend)", and Appendix C (ReActor/InsightFace are
-# research/non-commercial -- fine for personal use). Two tasks under one pane:
+# `01_PROJECT_DESIGN.md` §4.2 "Face swap" and Appendix C (ReActor/InsightFace are
+# research/non-commercial -- fine for personal use). ReActor's `ReActorFaceSwap`
+# swaps a source face onto a target photo (InSwapper ONNX + InsightFace) with an
+# OPTIONAL GFPGAN restore pass (workflows/faceswap.json). **Base-independent**:
+# only the small `image_faceswap` tool loads -- NO Flux checkpoint -- so the meter
+# never shows an 11GB footprint. `_acquire_edit_models` makes exactly that key
+# resident (unloading any warm Flux/Fill base first), the "face swap runs without
+# the Flux base loaded" guarantee (Task-2.9 "Done when").
 #
-#   * FACE SWAP (`/faceswap`) -- ReActor's `ReActorFaceSwap` swaps a source face
-#     onto a target photo (InSwapper ONNX + InsightFace) with an OPTIONAL GFPGAN
-#     restore pass (workflows/faceswap.json). **Base-independent**: only the
-#     small `image_faceswap` tool loads -- NO Flux checkpoint -- so the meter
-#     never shows an 11GB footprint. `_acquire_edit_models` makes exactly that
-#     key resident (unloading any warm Flux/Fill base first), the "face swap runs
-#     without the Flux base loaded" guarantee (Task-2.9 "Done when").
-#   * CHILD-FACE NOVELTY (`/childface`) -- PuLID-Flux (+ EVA-CLIP + InsightFace
-#     AntelopeV2) on the Flux **GGUF Q5_K_S** control base (`image_control`,
-#     SHARED with sketch/style): two parent face embeddings are blended by two
-#     chained `ApplyPulidFlux` passes, with an age/child-conditioned prompt
-#     (workflows/childface.json). A clearly-labelled NOVELTY -- the job meta and
-#     the UI both carry "For fun -- not a prediction." Q5_K_S -> Q4_K_M OOM
-#     fallback like the other control tasks (reuses `_run_control_workflow`).
+# The Child-face novelty that shared this pane was removed on 2026-12-12 at the
+# owner's request, with its PuLID-Flux recipe.
 
 
 def _touch_faceswap_idle() -> None:
     """Re-touch the Face Swap service idle window (mirrors `_touch_edit_idle`) so
     a slow swap + restore can't have the ~5-min window expire mid-job."""
     idle_policy.get_policy().touch(PRODUCT_ID, feature=FACESWAP_FEATURE)
-
-
-def _touch_childface_idle() -> None:
-    """Re-touch the Child-face service idle window so a slow Q5_K_S PuLID render
-    (or the Q4_K_M fallback) can't have the ~5-min window expire mid-job."""
-    idle_policy.get_policy().touch(PRODUCT_ID, feature=CHILDFACE_FEATURE)
 
 
 # --- Face swap -------------------------------------------------------------
@@ -2798,178 +2775,4 @@ def faceswap(payload: FaceSwapRequest) -> JobResponse:
     )
     log.info("image_studio: started 'faceswap' job %s (restore=%s, base-independent)",
              job.id, payload.restore)
-    return _to_response(job)
-
-
-# --- Child-face novelty ----------------------------------------------------
-
-
-class ChildFaceRequest(BaseModel):
-    """`01_PROJECT_DESIGN.md` §4.2b "Child-face novelty (blend)". `parent_a_image`
-    + `parent_b_image` are the two parents' photos (base64 data URLs); `age` (the
-    frontend's 0-17 slider) conditions the prompt for how old the guessed child
-    looks. A NOVELTY, not a prediction (the result carries the disclaimer)."""
-
-    parent_a_image: str
-    parent_b_image: str
-    age: int = config.IMAGE_STUDIO_CHILDFACE_DEFAULT_AGE
-    width: int = config.IMAGE_STUDIO_CHILDFACE_DEFAULT_EDGE
-    height: int = config.IMAGE_STUDIO_CHILDFACE_DEFAULT_EDGE
-
-
-def _childface_age_phrase(age: int) -> str:
-    """Turn the clamped age into a descriptive noun phrase for the prompt, e.g.
-    6 -> "a 6-year-old young child"; 0 -> the dedicated newborn phrase (a
-    "0-year-old baby" reads oddly). Bands are `config.IMAGE_STUDIO_CHILDFACE_AGE_BANDS`."""
-    if age <= 0:
-        return config.IMAGE_STUDIO_CHILDFACE_NEWBORN_PHRASE
-    for max_age, noun in config.IMAGE_STUDIO_CHILDFACE_AGE_BANDS:
-        if age <= max_age:
-            return f"a {age}-year-old {noun}"
-    # Past the last band (shouldn't happen after clamping) -> the last noun.
-    return f"a {age}-year-old {config.IMAGE_STUDIO_CHILDFACE_AGE_BANDS[-1][1]}"
-
-
-def _childface_prompt(age: int) -> str:
-    return config.IMAGE_STUDIO_CHILDFACE_PROMPT_TEMPLATE.format(
-        age_phrase=_childface_age_phrase(age)
-    )
-
-
-def _childface_params(prompt: str, width: int, height: int) -> Dict[str, dict]:
-    """Map a child-face request onto childface.json's injection targets (by title;
-    the same titles the Q4_K_M fallback's loader swap addresses). The two parents'
-    identities are blended by the two `Apply PuLID Parent {A,B}` passes at the
-    configured weights; the prompt sets age/framing (the face comes from PuLID)."""
-    return {
-        "title:Positive Prompt": {"text": prompt},
-        "title:Negative Prompt": {"text": config.IMAGE_STUDIO_CHILDFACE_NEGATIVE_PROMPT},
-        "title:Flux Guidance": {"guidance": config.IMAGE_STUDIO_CHILDFACE_GUIDANCE},
-        "title:Sampler": {
-            "seed": _edit_seed(),
-            "steps": config.IMAGE_STUDIO_CHILDFACE_STEPS,
-            "denoise": 1.0,
-        },
-        "title:Empty Latent": {"width": width, "height": height, "batch_size": 1},
-        "title:Apply PuLID Parent A": {"weight": config.IMAGE_STUDIO_CHILDFACE_PULID_WEIGHT_A},
-        "title:Apply PuLID Parent B": {"weight": config.IMAGE_STUDIO_CHILDFACE_PULID_WEIGHT_B},
-    }
-
-
-def _childface_vram_estimate(base_used: str) -> float:
-    """Estimated peak VRAM (GB) = the Q5_K_S/Q4_K_M base + the PuLID stack
-    (PuLID-Flux + EVA-CLIP + InsightFace AntelopeV2). The finer per-run counterpart
-    to the Model Manager's coarse `image_control` estimate (mirrors the Task-2.5
-    `_cn_vram_estimate`); the REAL peak is a Phase-8 nvidia-smi measurement."""
-    return round(_cn_base_vram_gb(base_used) + config.IMAGE_STUDIO_CHILDFACE_PULID_VRAM_GB, 2)
-
-
-def _run_childface_job(
-    job: jobs.ImageJob, parent_a_path: Path, parent_b_path: Path, age: int,
-    width: int, height: int,
-) -> None:
-    """Background worker: the two-parent PuLID-Flux blend on Q5_K_S (Q4_K_M on
-    OOM), age-conditioned. Reuses `_run_control_workflow` (the shared control OOM
-    fallback) since child-face is a control-heavy Q5_K_S task. Peak VRAM (base +
-    PuLID stack estimate) is logged for the Task-2.9 "<16GB" evidence."""
-    manager = model_manager.get_manager()
-    prompt = _childface_prompt(age)
-    est = _childface_vram_estimate("Q5_K_S")
-    log.info("childface job %s: Q5_K_S + PuLID-Flux two-parent blend (age %d), est "
-             "peak VRAM %.2fGB (MM estimate %.2fGB) -- NOVELTY", job.id, age, est,
-             manager.estimated_vram_gb())
-    job.update_meta(
-        est_peak_vram_gb=est, est_vram_gb=manager.estimated_vram_gb(), prompt=prompt,
-    )
-
-    def on_progress(event: comfy_driver.ProgressEvent) -> None:
-        _apply_comfy_progress(job, event)
-        _touch_childface_idle()
-
-    try:
-        images, base_used = _run_control_workflow(
-            job,
-            workflow_name="childface",
-            workflow_path=WORKFLOWS_DIR / "childface.json",
-            params=_childface_params(prompt, width, height),
-            input_images={
-                "title:Parent A": parent_a_path,
-                "title:Parent B": parent_b_path,
-            },
-            on_progress=on_progress,
-            save_dir=_edit_results_dir(job.id),
-            force_oom=_should_force_cn_mock_oom(width, height),
-            touch_idle=_touch_childface_idle,
-        )
-    except comfy_driver.ComfyError as exc:
-        log.warning("childface job %s failed: %s", job.id, exc)
-        job.fail(str(exc))
-        return
-
-    peak = _childface_vram_estimate(base_used)
-    results = [_comfy_image_to_result(img, i) for i, img in enumerate(images)]
-    job.update_meta(
-        base=base_used, downgraded=(base_used == "Q4_K_M"),
-        est_peak_vram_gb=peak, est_vram_gb=manager.estimated_vram_gb(),
-    )
-    tag = " (Q4_K_M fallback)" if base_used == "Q4_K_M" else ""
-    job.complete(
-        results,
-        phase=f"Done — {len(results)} child-face guess{'es' if len(results) != 1 else ''}"
-              f"{tag} · {config.IMAGE_STUDIO_CHILDFACE_DISCLAIMER}",
-    )
-    log.info("childface job %s: %d image(s) via %s base, est peak VRAM %.2fGB%s "
-             "(< %.0fGB: %s)", job.id, len(results), base_used, peak, tag,
-             config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB, peak < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB)
-
-
-@router.post("/childface", response_model=JobResponse)
-def childface(payload: ChildFaceRequest) -> JobResponse:
-    """Child-face novelty: blend two parent faces into a plausible child, on Flux
-    GGUF Q5_K_S + PuLID-Flux, age-conditioned. Loads the Q5_K_S control base
-    through the Model Manager (service policy) and runs childface.json via the
-    driver (Q4_K_M on OOM). Clearly a NOVELTY, not a prediction -- the job meta
-    carries the disclaimer. Returns a pollable job."""
-    parent_a_data, parent_a_mime, _pa_size = _decode_uploaded_image(
-        payload.parent_a_image, field="parent_a_image"
-    )
-    parent_b_data, parent_b_mime, _pb_size = _decode_uploaded_image(
-        payload.parent_b_image, field="parent_b_image"
-    )
-    age = max(
-        config.IMAGE_STUDIO_CHILDFACE_MIN_AGE,
-        min(config.IMAGE_STUDIO_CHILDFACE_MAX_AGE, int(payload.age)),
-    )
-    width, height = _cn_working_size(payload.width, payload.height)
-    parent_a_path = _persist_edit_input(parent_a_data, parent_a_mime, "childface_parent_a")
-    parent_b_path = _persist_edit_input(parent_b_data, parent_b_mime, "childface_parent_b")
-
-    # Service policy: register the Child-face feature, touch its idle window, and
-    # lazy-load EXACTLY the Q5_K_S control base -- unloading any warm fp8/Fill base
-    # from another mode first, so the meter shows only the Q5_K_S footprint (PuLID
-    # attaches inside the workflow). A real load failure surfaces as a clean 503.
-    policy = idle_policy.get_policy()
-    policy.register_feature(PRODUCT_ID, CHILDFACE_FEATURE, idle_policy.STYLE_SERVICE)
-    policy.touch(PRODUCT_ID, feature=CHILDFACE_FEATURE)
-    manager = model_manager.get_manager()
-    try:
-        _acquire_edit_models(manager, [config.IMAGE_STUDIO_CHILDFACE_KEY])
-    except comfy_driver.ComfyError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-
-    job = jobs.new_job(
-        "childface", product_id=PRODUCT_ID,
-        meta={
-            "sub_mode": "childface", "age": age, "novelty": True,
-            "disclaimer": config.IMAGE_STUDIO_CHILDFACE_DISCLAIMER,
-            "width": width, "height": height, "base": "Q5_K_S",
-            "model_keys": [config.IMAGE_STUDIO_CHILDFACE_KEY],
-        },
-    )
-    job.mark_running(phase="Loading Flux (GGUF Q5_K_S) + PuLID-Flux…")
-    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
-    jobs.run_in_thread(
-        job, lambda: _run_childface_job(job, parent_a_path, parent_b_path, age, width, height)
-    )
-    log.info("image_studio: started 'childface' job %s (age=%d, NOVELTY)", job.id, age)
     return _to_response(job)

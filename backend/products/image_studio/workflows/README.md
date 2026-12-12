@@ -68,7 +68,7 @@ In the sandbox (mock mode) an unknown filename is a hard error; add the file to
 `config.COMFY_AUX_MODEL_FILES` when a new recipe needs a new toolkit model, and
 ship it in the bundle (`scripts/download_all.py`). The custom nodes those
 recipes need (ComfyUI-GGUF, controlnet_aux, x-flux-comfyui, MistoControlNet,
-ReActor, PuLID-Flux) are documented in
+ReActor) are documented in
 [`docs/COMFYUI_CUSTOM_NODES.md`](../../../../docs/COMFYUI_CUSTOM_NODES.md).
 
 ## `trivial.json`
@@ -481,20 +481,18 @@ path (`docs/FLUXGYM_SETUP.md` §4) is now also reachable from the UI.
 > effect on a real render — see `docs/DEFERRED_VERIFICATION.md`
 > (DV-111…DV-116).
 
-## Face swap + child-face novelty (Task 2.9)
+## Face swap (Task 2.9)
 
-Face swap and the child-face "guess" novelty (`01_PROJECT_DESIGN.md` §4.2
-"Face swap; child-face 'guess' (novelty)", §4.2b row "Child-face novelty
-(blend)", Appendix C — ReActor/InsightFace are research/non-commercial, fine
-for personal use). Driven by `service.py`'s `faceswap` / `childface`
-endpoints; the custom nodes (ReActor, PuLID-Flux) are documented in
-[`docs/COMFYUI_CUSTOM_NODES.md`](../../../../docs/COMFYUI_CUSTOM_NODES.md) rows
-5–6.
+Face swap (`01_PROJECT_DESIGN.md` §4.2, Appendix C — ReActor/InsightFace are
+research/non-commercial, fine for personal use). Driven by `service.py`'s
+`faceswap` endpoint; the custom node (ReActor) is row 5 of
+[`docs/COMFYUI_CUSTOM_NODES.md`](../../../../docs/COMFYUI_CUSTOM_NODES.md).
+The child-face novelty (`childface.json`, PuLID-Flux) was removed on
+2026-12-12 (owner decision).
 
 | Recipe | Task | Base | Adds |
 |--------|------|------|------|
 | `faceswap.json` | face swap | **base-independent** (ReActor + InsightFace) | `ReActorFaceSwap` (InSwapper ONNX) swaps the source face onto the target photo, then an optional `ReActorRestoreFace` (GFPGAN) pass. Loads **no Flux base**. |
-| `childface.json` | child-face novelty (blend) | Flux.1-dev **GGUF Q5_K_S** (`image_control`) | PuLID-Flux (+ EVA-CLIP + InsightFace AntelopeV2): two chained `ApplyPulidFlux` passes blend the two parents' identities, with an age/child-conditioned prompt. |
 
 ### Face swap (base-independent — no Flux base)
 
@@ -515,48 +513,19 @@ second node; `restore=false` nulls it with `visibility=0.0` (the node stays in
 the static graph, inert — truly pruning it is a Phase-8 optimisation, mirroring
 Generate's strength-0 ControlNet).
 
-### Child-face novelty (Q5_K_S + PuLID-Flux — a NOVELTY)
-
-`childface.json` runs on the **same Q5_K_S control base** sketch/style use
-(`image_control`) via `UnetLoaderGGUF` + the RAM-offloaded T5
-(`DualCLIPLoaderGGUFMultiGPU` `device=cpu`) + `clip_l` + the Flux VAE. The two
-parents' identities are blended by **two chained `ApplyPulidFlux` passes** (each
-injects one parent's face embedding at the configured `weight`); the
-age-conditioned prompt sets how old the guessed child looks (the face itself
-comes from PuLID). PuLID-Flux / EVA-CLIP / InsightFace attach **inside** the
-workflow (not their own Model-Manager row, like the CatVTON LoRA / IP-Adapter),
-so acquiring `image_control` is the only load. It inherits the control tasks'
-**Q5_K_S → Q4_K_M OOM fallback** (§4.3) — child-face reuses `_run_control_workflow`.
-
-The result is clearly a **novelty, not a prediction**: the job meta carries
-`novelty: true` + the `"For fun — not a prediction."` disclaimer, and the pane
-shows the same words.
-
 ### Injectable nodes (titles)
 
 | Title | Node type | Injectable inputs | Recipe |
 |-------|-----------|-------------------|--------|
 | `Restore Face (GFPGAN)` | `ReActorRestoreFace` | `visibility` (0 = restore off), `codeformer_weight` | faceswap |
-| `Load Diffusion Model` | `UnetLoaderGGUF` | `unet_name` (Q5_K_S ↔ Q4_K_M fallback) | childface |
-| `Positive Prompt` / `Negative Prompt` | `CLIPTextEncode` | `text` (age-conditioned / negatives) | childface |
-| `Flux Guidance` | `FluxGuidance` | `guidance` | childface |
-| `Empty Latent` | `EmptySD3LatentImage` | `width`, `height`, `batch_size` | childface |
-| `Apply PuLID Parent A` / `Apply PuLID Parent B` | `ApplyPulidFlux` | `weight` (blend ratio) | childface |
-| `Sampler` | `KSampler` | `seed`, `steps`, `denoise` | childface |
-| `Save` | `SaveImage` | `filename_prefix` | both |
+| `Save` | `SaveImage` | `filename_prefix` | faceswap |
 
 Input **images** via `run_workflow(input_images={selector: path})`: the swap's
-source face → `Source Face` and target → `Target Image` (faceswap); each
-parent → `Parent A` / `Parent B` (childface).
+source face → `Source Face` and target → `Target Image`.
 
 > **Blind-authored, reconciled in Phase 8** (§5). The ReActor `ReActorFaceSwap`
-> node + its `swap_model`/`facedetection`/`face_restore_model` widgets, the
-> PuLID-Flux node set (`PulidFluxModelLoader` `pulid_file`,
-> `PulidFluxEvaClipLoader`, `PulidFluxInsightFaceLoader` `provider`,
-> `ApplyPulidFlux` `weight`/`start_at`/`end_at`), and the filenames
-> (`inswapper_128.onnx`, `pulid_flux_v0.9.1.safetensors`, `GFPGANv1.4.pth`,
-> `flux1-dev-Q5_K_S.gguf`) are the expected values to confirm on real hardware,
-> along with the InsightFace AntelopeV2 pack + EVA-CLIP the PuLID loaders pull
-> from their own model dirs — see `docs/DEFERRED_VERIFICATION.md` (DV-117…DV-123)
-> and `docs/COMFYUI_CUSTOM_NODES.md`. Swap/blend *quality* on real frontal
-> photos is Phase-8 work.
+> node + its `swap_model`/`facedetection`/`face_restore_model` widgets and the
+> filenames (`inswapper_128.onnx`, `GFPGANv1.4.pth`) are the expected values
+> to confirm on real hardware — see `docs/DEFERRED_VERIFICATION.md`
+> (DV-117…DV-119, DV-123) and `docs/COMFYUI_CUSTOM_NODES.md`. Swap *quality*
+> on real frontal photos is Phase-8 work.

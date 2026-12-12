@@ -349,7 +349,7 @@ def structure_map(upload_key: str, which: str) -> FileResponse:
 #   GET  /api/image_studio/staging/presets     the style/room/palette/aspect pickers
 
 # Idle-policy feature name for staging GENERATION. Service-style like sketch/
-# style/child-face: each submit lazy-loads the mode's Q5_K_S base and keeps it
+# style: each submit lazy-loads the mode's Q5_K_S base and keeps it
 # warm for iterative "refine again" until
 # the user leaves Image Studio / the ~5-min idle window expires. Distinct from
 # STAGING_STRUCTURE_FEATURE (the base-independent preprocessors) even though both

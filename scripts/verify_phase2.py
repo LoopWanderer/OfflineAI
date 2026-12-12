@@ -10,26 +10,26 @@ item.
 Boots the FastAPI app IN-PROCESS via `fastapi.testclient.TestClient` --
 exactly like Tasks 2.1-2.9's own mock-mode demos (`scripts/demo_image_studio
 .py`, `demo_sketch_style.py`, `demo_tryon.py`, `demo_subject_infer.py`,
-`demo_faceswap_childface.py`) -- so it needs no separate server process.
+`demo_faceswap.py`) -- so it needs no separate server process.
 
 What it checks (each prints PASS/FAIL), mapping to Task 2.10's checklist:
 
     P2-01       offline environment switches
     P2-02       opening Image Studio (+ listing LoRAs) loads no model
-    P2-03..16   the fourteen Flux/ComfyUI modes run one job successfully:
+    P2-03..15   the thirteen Flux/ComfyUI modes run one job successfully:
                 T2I, img2img, reference, inpaint, outpaint, bg removal,
                 bg replace, upscale, face restore, sketch, style transfer,
-                try-on, face swap, child-face
-    P2-17       Custom Subject inference (upload a LoRA, generate through it)
-    P2-18       Image Studio -> Text Hub unloads image models before the
+                try-on, face swap
+    P2-16       Custom Subject inference (upload a LoRA, generate through it)
+    P2-17       Image Studio -> Text Hub unloads image models before the
                 VLM loads (one-product-at-a-time across products)
-    P2-19       Release VRAM returns the meter to baseline
-    P2-20       session wipe clears Image Studio's uploads AND results
-    P2-21       peak VRAM (sampled across the whole run) stayed <16GB
+    P2-18       Release VRAM returns the meter to baseline
+    P2-19       session wipe clears Image Studio's uploads AND results
+    P2-20       peak VRAM (sampled across the whole run) stayed <16GB
 
 Per Task 2.10 ("Training (2.7) is verified separately by its own overnight
 run log"), Custom Subject *training* (FluxGym) is intentionally NOT one of
-the modes run here -- P2-17 (inference) instead uploads a tiny external
+the modes run here -- P2-16 (inference) instead uploads a tiny external
 `.safetensors` (`scripts/mock_fluxgym.write_minimal_safetensors`, the same
 helper `scripts/demo_subject_infer.py` uses for its "upload an EXTERNAL
 LoRA" step) so the real LoRA-loader-node code path is exercised without
@@ -312,8 +312,8 @@ class Api:
 
 
 # ---------------------------------------------------------------------------
-# Mode specs -- the fourteen data-driven Flux/ComfyUI modes (Custom-Subject
-# inference is handled separately, P2-17, since it needs a just-uploaded
+# Mode specs -- the thirteen data-driven Flux/ComfyUI modes (Custom-Subject
+# inference is handled separately, P2-16, since it needs a just-uploaded
 # LoRA id threaded through its payload).
 # ---------------------------------------------------------------------------
 
@@ -494,19 +494,6 @@ def _mode_specs() -> List[ModeSpec]:
             expected_base_label="ReActor (base-independent)",
             log_substring="ReActor + InsightFace (base-independent)",
         ),
-        ModeSpec(
-            id="childface", label="Child-face novelty (Q5_K_S + PuLID-Flux)",
-            design_ref="§4.2b Child-face novelty (blend)",
-            endpoint="/api/image_studio/childface",
-            payload=lambda: {
-                "parent_a_image": _portrait_png(), "parent_b_image": _portrait_png(skin="#a9724b"),
-                "age": 8,
-            },
-            expected_keys=(config.IMAGE_STUDIO_CHILDFACE_KEY,),
-            expected_base_independent=False,
-            expected_base_label="Q5_K_S",
-            log_substring="Q5_K_S + PuLID-Flux",
-        ),
     ]
 
 
@@ -629,11 +616,11 @@ def check_page_open_loads_nothing(api: Api, ctx: Context, log: _LogCapture) -> C
 
 
 def check_subject_infer(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P2-17 -- Custom Subject inference: upload a tiny EXTERNAL `.safetensors`
+    """P2-16 -- Custom Subject inference: upload a tiny EXTERNAL `.safetensors`
     (standing in for "any downloaded Flux LoRA" per §4.2b -- deliberately NOT
     Task 2.7's training subprocess, which Task 2.10 verifies separately) and
     generate through it on the fp8 base, exactly like Generate's T2I."""
-    check_id = "P2-17"
+    check_id = "P2-16"
     label = "Custom Subject inference (LoRA + Flux fp8)"
     try:
         with tempfile.TemporaryDirectory() as scratch:
@@ -700,7 +687,7 @@ def check_subject_infer(api: Api, ctx: Context, log: _LogCapture) -> CheckResult
 def check_switch_to_text_hub_unloads_image_models(
     api: Api, ctx: Context, log: _LogCapture
 ) -> CheckResult:
-    """P2-18 -- switching from Image Studio to Text Hub unloads image models
+    """P2-17 -- switching from Image Studio to Text Hub unloads image models
     BEFORE the VLM loads (one-product-at-a-time across products, not just
     across Image Studio's own sub-modes)."""
     api.wipe(IMAGE_STUDIO_PRODUCT_ID)
@@ -747,7 +734,7 @@ def check_switch_to_text_hub_unloads_image_models(
     )
     api.wipe("text_hub")
     return CheckResult(
-        "P2-18", "Image Studio -> Text Hub unloads image models before the VLM loads",
+        "P2-17", "Image Studio -> Text Hub unloads image models before the VLM loads",
         passed, detail,
         hardware_note="the same swap with REAL Flux weights AND real llama.cpp both "
         "genuinely resident (not just Model-Manager bookkeeping) is DV-128 (mirrors "
@@ -756,7 +743,7 @@ def check_switch_to_text_hub_unloads_image_models(
 
 
 def check_release_vram_returns_to_baseline(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P2-19 -- Release VRAM frees every Image Studio model and returns the
+    """P2-18 -- Release VRAM frees every Image Studio model and returns the
     meter to baseline (re-confirms DV-003/DV-013 from inside Image Studio,
     same as Phase 1's P1-11)."""
     api.wipe(IMAGE_STUDIO_PRODUCT_ID)
@@ -787,7 +774,7 @@ def check_release_vram_returns_to_baseline(api: Api, ctx: Context, log: _LogCapt
         f"vram={vram_after:.2f} baseline={baseline:.2f}"
     )
     return CheckResult(
-        "P2-19", "Release VRAM returns to baseline", passed, detail,
+        "P2-18", "Release VRAM returns to baseline", passed, detail,
         hardware_note="Release VRAM dropping REAL GPU memory to baseline is "
         "DV-003/DV-013, re-confirmed here from inside Image Studio's Q5_K_S "
         "control base.",
@@ -797,7 +784,7 @@ def check_release_vram_returns_to_baseline(api: Api, ctx: Context, log: _LogCapt
 def check_session_wipe_clears_uploads_and_results(
     api: Api, ctx: Context, log: _LogCapture
 ) -> CheckResult:
-    """P2-20 -- leaving Image Studio wipes BOTH the session temp-uploads
+    """P2-19 -- leaving Image Studio wipes BOTH the session temp-uploads
     folder (the painted input + mask an inpaint submit persisted) AND the
     in-memory job result (a later poll 404s) -- `01_PROJECT_DESIGN.md` §4.4
     "Live inputs/outputs are wiped on exit", mirrors Phase 1's P1-12."""
@@ -836,11 +823,11 @@ def check_session_wipe_clears_uploads_and_results(
         f"job_visible_before={job_visible_before} temp_gone={temp_gone} "
         f"job_gone={job_gone}"
     )
-    return CheckResult("P2-20", "Session wipe clears uploads/results", passed, detail)
+    return CheckResult("P2-19", "Session wipe clears uploads/results", passed, detail)
 
 
 def check_peak_vram_budget(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P2-21 -- across every check above, the peak VRAM observed never
+    """P2-20 -- across every check above, the peak VRAM observed never
     exceeded the 16GB production budget."""
     peak = ctx.peak_vram_gb
     passed = peak <= VRAM_BUDGET_GB
@@ -849,7 +836,7 @@ def check_peak_vram_budget(api: Api, ctx: Context, log: _LogCapture) -> CheckRes
         f"sample(s) (budget {VRAM_BUDGET_GB:.0f}GB)"
     )
     return CheckResult(
-        "P2-21", "Peak VRAM stayed within the 16GB budget", passed, detail,
+        "P2-20", "Peak VRAM stayed within the 16GB budget", passed, detail,
         hardware_note="the sandbox meter is an ESTIMATE, not a pynvml reading; real "
         "peak VRAM < 16GB across the whole Phase-2 run (nvidia-smi -l 1) is DV-126.",
     )
@@ -878,10 +865,10 @@ def _make_mode_check(check_id: str, spec: ModeSpec) -> Callable[[Api, Context, _
 
 def _build_checks() -> List[Callable[[Api, Context, _LogCapture], CheckResult]]:
     mode_specs = _mode_specs()
-    assert len(mode_specs) == 14, (
-        f"expected 14 data-driven modes (T2I, img2img, reference, inpaint, "
+    assert len(mode_specs) == 13, (
+        f"expected 13 data-driven modes (T2I, img2img, reference, inpaint, "
         f"outpaint, bg removal, bg replace, upscale, face restore, sketch, "
-        f"style, try-on, face swap, child-face); got {len(mode_specs)}"
+        f"style, try-on, face swap); got {len(mode_specs)}"
     )
     mode_checks = [
         _make_mode_check(f"P2-{index:02d}", spec)

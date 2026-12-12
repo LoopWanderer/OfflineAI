@@ -5,10 +5,13 @@ the source of truth; this page explains them.
 
 | Script | What it fetches | Where it goes |
 |---|---|---|
-| `scripts/download_all.py --phase N [--packs] [--only KEY]` | VLM (Qwen2.5-VL GGUF + mmproj), bge-m3, faster-whisper; FluxGym's T5; TripoSR; XTTS-v2, RVC assets, ACE-Step; with `--packs` the optional SigLIP-2, ColQwen2.5 and Higgs Audio v2 | `models_gguf/`, `hf_home/`, `engines/fluxgym/models/`, `engines/rvc/assets/` |
+| `scripts/download_all.py --phase N [--packs] [--only KEY]` | VLM (Qwen2.5-VL GGUF + mmproj), bge-m3, faster-whisper; FluxGym's T5; TripoSR; XTTS-v2, ACE-Step; with `--packs` the optional SigLIP-2, ColQwen2.5 and Higgs Audio v2 | `models_gguf/`, `hf_home/`, `engines/fluxgym/models/` |
 | `scripts/download_comfy_models.py --group G` | every file the ComfyUI recipes load by name | `engines/comfyui/ComfyUI/models/<folder>/` (a few into `hf_home/` or the app's LoRA store) |
 
 All of these folders are gitignored. `--list` / `--dry-run` / `--check-only` print on-disk status at any time.
+
+Removed on 2026-12-12 with the child face and Convert Voice (owner decision): PuLID-Flux's files (PuLID,
+AntelopeV2, EVA02-CLIP, BiSeNet) and the RVC assets are no longer in either script.
 
 **Model store (one machine only).** Where the project disk is short of space, put the path of another
 disk in `model_store.local` at the repo root (gitignored) or in `OFFLINE_AI_MODEL_STORE`. Both
@@ -28,7 +31,7 @@ pod restart reads as missing, and re-running the downloader fetches it again.
   Hugging Face account, then log in so the scripts can use your token:
   `HF_HOME=$PWD/hf_home env/bin/hf auth login` (Windows: `set HF_HOME=%CD%\hf_home` then
   `env\Scripts\hf auth login`).
-- **InSwapper (`inswapper_128.onnx`)** and the InsightFace **`buffalo_l`** and **AntelopeV2** packs are released by InsightFace for non-commercial research only.
+- **InSwapper (`inswapper_128.onnx`)** and the InsightFace **`buffalo_l`** pack are released by InsightFace for non-commercial research only.
 - **Also non-commercial:** Depth-Anything-V2-Large (CC-BY-NC-4.0; the Small model is Apache-2.0),
   the CMU OpenPose weights (`body_pose_model.pth`, `hand_pose_model.pth`, `facenet.pth`),
   CodeFormer's `parsing_parsenet.pth` (S-Lab License 1.0) and the CatVTON-Flux try-on LoRA
@@ -41,9 +44,9 @@ pod restart reads as missing, and re-running the downloader fetches it again.
   FLUX.1-dev (XLabs realism/anime and Shakker-Labs Vector Journey: FLUX.1-dev Non-Commercial;
   alvdansen film look and Canopus Pixar 3D: CreativeML OpenRAIL-M), and the interior style LoRA
   (`SedatAl/Interior-Flux-Lora`), whose model card states **no license**: personal use only.
-- Qwen2.5-VL-7B: Apache-2.0. bge-m3, faster-whisper, BiRefNet, Real-ESRGAN, GFPGAN, PuLID, T5,
-  CLIP, EVA02-CLIP, Wan2.2 TI2V-5B (with its UMT5 encoder and VAE), TripoSR, ACE-Step, SigLIP-2,
-  ColQwen2.5, the RVC assets: permissive (MIT / Apache-2.0 / BSD).
+- Qwen2.5-VL-7B: Apache-2.0. bge-m3, faster-whisper, BiRefNet, Real-ESRGAN, GFPGAN, T5,
+  CLIP, Wan2.2 TI2V-5B (with its UMT5 encoder and VAE), TripoSR, ACE-Step, SigLIP-2,
+  ColQwen2.5: permissive (MIT / Apache-2.0 / BSD).
 
 ## Text, retrieval and speech (`download_all.py`)
 
@@ -63,7 +66,6 @@ The previously listed repo `bartowski/Qwen2.5-VL-7B-Instruct-GGUF` doesn't exist
 | triposr (4) | `stabilityai/TripoSR` | `config.yaml` + `model.ckpt` → HF cache (`TSR.from_pretrained`) | 1.68 GB |
 | triposr_dino (4) | `facebook/dino-vitb16` | `config.json` only → HF cache (TripoSR's image tokenizer builds its ViT from it) | <1 KB |
 | xtts (5) | `tts-hub/XTTS-v2` | snapshot without `samples/` and `dvae.pth` → HF cache, the repo and ignore list coqui-tts 0.28 uses for `xtts_v2` | 2.1 GB |
-| rvc_assets (5) | `lj1995/VoiceConversionWebUI` | `hubert_base.pt`, `rmvpe.pt`, `pretrained_v2/f0G40k.pth` + `f0D40k.pth` → `engines/rvc/assets/{hubert,rmvpe,pretrained_v2}/` (`config.AUDIO_STUDIO_RVC_*`) | 0.59 GB |
 | music (5) | `ACE-Step/ACE-Step-v1-3.5B` (now redirects to `ACE-Music/ACE-Step-v1-3.5B`; the cache keeps the old id the code asks for) | full snapshot → HF cache (`ACEStepPipeline(checkpoint_dir=hf_home/hub)`) | 8.3 GB |
 | siglip (pack) | `google/siglip2-base-patch16-224` | snapshot → HF cache | 1.5 GB |
 | colqwen (pack) | `vidore/colqwen2.5-v0.2` | the PEFT adapter → HF cache | 0.26 GB |
@@ -104,10 +106,6 @@ Real runs skip the two Flux scaffold entries of phase 2, and the integrity check
 | tools | `BiRefNet/BiRefNet.safetensors` (capital `BiRefNet/`: the node pack's folder; case matters on Linux) | `ZhengPeng7/BiRefNet` (`model.safetensors`) | 0.44 GB | no |
 | faces | `insightface/inswapper_128.onnx` | `ezioruan/inswapper_128.onnx` | 0.55 GB | no |
 | faces | `insightface/models/buffalo_l/` (ReActor face detection; unzipped) | HF dataset `Gourieff/ReActor` (`models/buffalo_l.zip`) | 0.34 GB | no |
-| faces | `pulid/pulid_flux_v0.9.1.safetensors` | `guozinan/PuLID` | 1.14 GB | no |
-| faces | `insightface/models/antelopev2/` (PuLID's face analysis; the zip's own `antelopev2/` folder is extracted into `insightface/models/`) | `MonsterMMORPG/tools` (`antelopev2.zip`, the source the PuLID-Flux README names) | 0.36 GB | no |
-| faces | `EVA02_CLIP_L_336_psz14_s6B.pt` → the **Hugging Face cache** (`hf_home/`), where PuLID's EVA-CLIP loader looks | `QuanSun/EVA-CLIP` | 0.86 GB | no |
-| faces | `facedetection/parsing_bisenet.pth` (PuLID-Flux's face parser, read from `facedetection/` with the KI-119 patch; it also uses the two `facedetection/` files above) | official GitHub release `xinntao/facexlib` v0.2.0 | 0.05 GB | no |
 | video | `unet/wan2.2-ti2v-5b-Q8_0.gguf` (renamed from `Wan2.2-TI2V-5B-Q8_0.gguf`) | `QuantStack/Wan2.2-TI2V-5B-GGUF` | 5.4 GB | no |
 | video | `clip/umt5-xxl-encoder-Q8_0.gguf` (Wan's text encoder, kept in RAM) | `city96/umt5-xxl-encoder-gguf` | 6.0 GB | no |
 | video | `vae/wan2.2_vae.safetensors` | `Comfy-Org/Wan_2.2_ComfyUI_Repackaged` (`split_files/vae/wan2.2_vae.safetensors`) | 1.4 GB | no |

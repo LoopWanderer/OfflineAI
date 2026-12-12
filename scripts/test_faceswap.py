@@ -1,16 +1,13 @@
-"""Real-hardware smoke test: Image Studio **Face swap** (ReActor) and the
-**child-face** novelty (PuLID-Flux on Flux GGUF Q5_K_S) -- Task 2.9, through the
-real endpoints. The real-mode twin of `scripts/demo_faceswap_childface.py`
-(which only works in mock mode: crude Pillow portraits, 120 s timeouts and a
-mock out-of-memory step).
+"""Real-hardware smoke test: Image Studio **Face swap** (ReActor) -- Task 2.9,
+through the real endpoint. The real-mode twin of `scripts/demo_faceswap.py`
+(which only works in mock mode: crude Pillow portraits and 120 s timeouts).
 
 Run from the repo root with `OFFLINE_AI_COMPONENT_MODES=comfy=real`:
 
     python scripts/test_faceswap.py swap            --source FACE --target PHOTO
     python scripts/test_faceswap.py swap-norestore  --source FACE --target PHOTO
     python scripts/test_faceswap.py after-generate  --source FACE --target PHOTO
-    python scripts/test_faceswap.py childface       --parent-a A --parent-b B [--ages 2 8 15]
-    python scripts/test_faceswap.py all ...         # after-generate, swap-norestore, childface
+    python scripts/test_faceswap.py all ...         # after-generate, swap-norestore
 
 Several cases can be named at once; they run in that order in one process.
 
@@ -20,25 +17,16 @@ Several cases can be named at once; they run in that order in one process.
 - `after-generate`: a Generate T2I first (loads the ~11 GB fp8 base), then a
   swap with restore on: the fp8 base must be unloaded before the swap runs
   (DV-118; read `--verbose` for the order).
-- `childface`: `POST /api/image_studio/childface`, once per `--ages` value, back
-  to back on the loaded Q5_K_S base (DV-120..DV-122). Asserts only
-  `image_control` is resident; `--expect-q4km` fails a run that did not end on
-  the Q4_K_M out-of-memory fallback.
 
 Options:
 
     --source P / --target P        the face to swap from / the photo to swap it onto
-    --parent-a P / --parent-b P    the child-face parents
                                    (each defaults to a crude Pillow portrait)
-    --ages N [N ...]               child-face ages (default 2 8 15)
-    --size PX                      child-face edge (default config, 1024)
-    --seed N                       the child-face sampler seed (the API has no seed
-                                   field, so this pins the service's random edit seed
-                                   in this process) and the after-generate render's
+    --seed N                       the after-generate render's seed; also pins the
+                                   service's random edit seed in this process
     --timeout S                    seconds to wait for each job (default 1800); also
                                    raises the driver's per-prompt limit
                                    (COMFY_EXECUTION_TIMEOUT_S), in this process only
-    --expect-q4km                  childface: fail unless it ended on Q4_K_M
     --out DIR                      save every result, the inputs and the job meta
     --verbose                      the backend's INFO log lines with timestamps
 
@@ -67,9 +55,8 @@ from backend.products.image_studio import jobs  # noqa: E402
 PRODUCT_ID = "image_studio"
 VRAM_LIMIT_GB = 16.0
 DEFAULT_TIMEOUT_S = 1800.0
-DEFAULT_AGES = [2, 8, 15]
-CASES = ["swap", "swap-norestore", "after-generate", "childface"]
-ALL_CASES = ["after-generate", "swap-norestore", "childface"]
+CASES = ["swap", "swap-norestore", "after-generate"]
+ALL_CASES = ["after-generate", "swap-norestore"]
 
 
 def rule(title: str) -> None:
@@ -120,8 +107,8 @@ def raise_comfy_execution_timeout(config_module, timeout: float) -> float:
 
 
 def pin_edit_seed(seed: Optional[int]):
-    """Make the service's random edit seed return `seed` (child-face has no seed
-    field); returns the original so it can be put back. `None` leaves it random."""
+    """Make the service's random edit seed return `seed` (the face-swap API has no
+    seed field); returns the original so it can be put back. `None` leaves it random."""
     from backend.products.image_studio import service
 
     original = service._edit_seed  # noqa: SLF001
@@ -139,23 +126,11 @@ def loaded_line(client) -> "tuple[float, list]":
     return float(status["estimated_vram_gb"]), list(status["loaded_models"])
 
 
-def check_fallback(meta: dict) -> List[str]:
-    """Problems with a child-face job that should have ended on the Q4_K_M fallback."""
-    problems = []
-    if meta.get("base") != "Q4_K_M":
-        problems.append(f"meta.base={meta.get('base')!r}, not 'Q4_K_M'")
-    if not meta.get("downgraded"):
-        problems.append("meta.downgraded is not true")
-    return problems
-
-
 class Run:
     def __init__(self, args: argparse.Namespace):
         self.args = args
         self.source = image_or_portrait(args.source, skin="#e2b48c", hair="#3a2a1a")
         self.target = image_or_portrait(args.target, skin="#c98d63", hair="#111111", bg="#cbd6e2")
-        self.parent_a = image_or_portrait(args.parent_a, skin="#e8c4a0", hair="#5a3a1a")
-        self.parent_b = image_or_portrait(args.parent_b, skin="#a9724b", hair="#0c0c0c", bg="#e6ded0")
         self.rc = 0
 
     def save(self, label: str, final: dict, inputs: dict) -> None:
@@ -239,34 +214,10 @@ def run_after_generate(client, run: Run) -> None:
     run_swap(client, run, restore=True, label="swap after generate (restore on)")
 
 
-def run_childface(client, run: Run) -> None:
-    for age in run.args.ages:
-        label = f"childface age {age}"
-        payload = {"parent_a_image": run.parent_a, "parent_b_image": run.parent_b, "age": age}
-        if run.args.size:
-            payload.update(width=run.args.size, height=run.args.size)
-        final = run.job(client, f"CHILD FACE :: {label}", "/api/image_studio/childface", payload,
-                        config.IMAGE_STUDIO_CHILDFACE_KEY)
-        meta = final["meta"]
-        print(f"     age={meta.get('age')} prompt={meta.get('prompt')!r} "
-              f"downgraded={meta.get('downgraded')} novelty={meta.get('novelty')}", flush=True)
-        if not meta.get("novelty") or not meta.get("disclaimer"):
-            raise SystemExit(f"FAIL {label}: the novelty disclaimer is missing from the meta")
-        if run.args.expect_q4km:
-            problems = check_fallback(meta)
-            print("=== Q4_K_M FALLBACK " + ("OK" if not problems else "FAIL: " + "; ".join(problems)),
-                  flush=True)
-            if problems:
-                run.rc = 1
-        run.save(label, final, {"parent_a": run.parent_a, "parent_b": run.parent_b})
-        print(f"  OK {label}: PuLID-Flux blend on {meta.get('base')}", flush=True)
-
-
 RUNNERS = {
     "swap": lambda c, r: run_swap(c, r, restore=True),
     "swap-norestore": lambda c, r: run_swap(c, r, restore=False),
     "after-generate": run_after_generate,
-    "childface": run_childface,
 }
 
 
@@ -275,13 +226,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("case", nargs="+", choices=[*CASES, "all"])
     parser.add_argument("--source", type=Path, default=None)
     parser.add_argument("--target", type=Path, default=None)
-    parser.add_argument("--parent-a", type=Path, default=None)
-    parser.add_argument("--parent-b", type=Path, default=None)
-    parser.add_argument("--ages", type=int, nargs="+", default=list(DEFAULT_AGES), metavar="N")
-    parser.add_argument("--size", type=int, default=None, metavar="PX")
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, metavar="S")
-    parser.add_argument("--expect-q4km", action="store_true")
     parser.add_argument("--out", type=Path, default=None, metavar="DIR")
     parser.add_argument("--verbose", action="store_true")
     return parser

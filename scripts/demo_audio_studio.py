@@ -6,8 +6,8 @@ Run from the repo root:
 
 It drives the live backend through the same `/api/audio_studio/*` calls
 `frontend/js/audio_studio.js` makes from `frontend/pages/audio_studio.html`
-for every tab (Text->Speech / Transcribe / Clone Voice / Convert Voice /
-Make Music), polling each job to completion and printing what each tab's
+for every tab (Text->Speech / Transcribe / Clone Voice / Make Music),
+polling each job to completion and printing what each tab's
 results pane would render:
 
 1. confirms opening the product loads nothing -- the VRAM meter (Model
@@ -18,25 +18,19 @@ results pane would render:
 4. transcribes a clip -- language auto-detect and an explicit hint (Task 5.3:
    loads whisper, reusing the Phase-0 KB registration -- see `demo_stt.py`
    for the full Task-5.3 proof);
-5. converts a clip in both Speech and Singing modes, and runs the
-   train-a-voice sub-flow (a simulated epoch/loss progression -- no images,
-   like Custom-Subject training's own stub once did) -- still a Task-5.4 stub;
-6. generates an instrumental and a "sung" (lyrics-bearing) track -- still a
-   Task-5.5 stub;
-7. exercises input validation (empty text, missing audio, out-of-range
+5. generates an instrumental and a "sung" (lyrics-bearing) track;
+6. exercises input validation (empty text, missing audio, out-of-range
    values that clamp rather than error);
-8. confirms the Model Manager / VRAM meter holds EXACTLY XTTS-v2 (Task 5.2)
-   + whisper (Task 5.3) resident -- the two real engines used above -- and
-   nothing more (Convert Voice / Make Music are still stubs and load
-   nothing); Release VRAM then returns the meter to baseline;
-9. wipes the session (the exit-wipe hook) and confirms the cloned voice and
+7. confirms the Model Manager / VRAM meter holds EXACTLY the last engine
+   used (ACE-Step) -- the Audio Studio engines swap one at a time; Release
+   VRAM then returns the meter to baseline;
+8. wipes the session (the exit-wipe hook) and confirms the cloned voice and
    a job from step 3 are both gone.
 
 This runs against the real FastAPI app via `TestClient` (no separate server
 process, no network). In the sandbox (`EXECUTION_MODE="mock"`) Text->Speech
-and Transcribe are real (mock-backend) engines through the Model Manager;
-Convert Voice's output is still a `wave`-module placeholder tone and Make
-Music's a placeholder track -- those land in Tasks 5.4-5.5.
+and Transcribe are real (mock-backend) engines through the Model Manager.
+(The Convert Voice tab, RVC, was removed on 2026-12-12.)
 """
 
 from __future__ import annotations
@@ -194,24 +188,7 @@ def main() -> int:
             f"Task-5.3 proof: a 10-minute file, srt export, idle-unload)"
         )
 
-        rule("5. Convert Voice -- Speech + Singing, then train-a-voice")
-        submit_and_wait(
-            client, "/api/audio_studio/convert",
-            {"mode": "speech", "audio": clip, "transpose": 2}, "convert (speech)",
-        )
-        submit_and_wait(
-            client, "/api/audio_studio/convert",
-            {"mode": "singing", "audio": clip, "transpose": -3, "index_rate": 0.9},
-            "convert (singing)",
-        )
-        submit_and_wait(
-            client, "/api/audio_studio/convert/train",
-            {"name": "Demo Model", "dataset": [clip, clip, clip]}, "convert -> train-a-voice",
-        )
-        voice_models = client.get("/api/audio_studio/voice_models").json()
-        print(f"  voice_models (empty until Task 5.4 trains/imports one): {voice_models}")
-
-        rule("6. Make Music -- instrumental + a sung (lyrics) track")
+        rule("5. Make Music -- instrumental + a sung (lyrics) track")
         submit_and_wait(
             client, "/api/audio_studio/music",
             {"prompt": "upbeat acoustic folk", "duration": 8}, "music (instrumental)",
@@ -223,27 +200,25 @@ def main() -> int:
             "music (sung, seeded)",
         )
 
-        rule("7. Validation -- every endpoint rejects bad input")
+        rule("6. Validation -- every endpoint rejects bad input")
         for path, payload in (
             ("/api/audio_studio/tts", {"text": "   "}),
             ("/api/audio_studio/tts", {"text": "hi", "language": "xx"}),
             ("/api/audio_studio/clone", {"name": "", "audio": clip}),
             ("/api/audio_studio/clone", {"name": "x", "audio": "not-a-data-url"}),
             ("/api/audio_studio/transcribe", {"audio": ""}),
-            ("/api/audio_studio/convert", {"mode": "speech", "audio": "garbage"}),
-            ("/api/audio_studio/convert/train", {"name": "x", "dataset": []}),
             ("/api/audio_studio/music", {"prompt": ""}),
         ):
             r = client.post(path, json=payload)
             print(f"  POST {path}  {_short(payload)}  ->  {r.status_code}")
             assert r.status_code == 422
 
-        rule("8. XTTS-v2 + whisper resident (the two real engines used above); Release VRAM -> baseline")
-        print_models_status(client, "after submitting every tab's form", expect_loaded=["tts", "stt"])
+        rule("7. Only ACE-Step resident (engines swap one at a time); Release VRAM -> baseline")
+        print_models_status(client, "after submitting every tab's form", expect_loaded=["music"])
         client.post("/api/vram/release")
         print_models_status(client, "after Release VRAM")
 
-        rule("9. Exit-wipe hook -- leaving Audio Studio drops the voice library + jobs")
+        rule("8. Exit-wipe hook -- leaving Audio Studio drops the voice library + jobs")
         last_job = client.post(
             "/api/audio_studio/tts", json={"text": "wipe me"}
         ).json()
@@ -264,7 +239,7 @@ def main() -> int:
         assert after_job.status_code == 404
         assert not any(v["kind"] == "cloned" for v in after_voices["voices"])
 
-    rule("DONE -- all five tabs, lazy-load + Release VRAM verified, exit-wipe verified")
+    rule("DONE -- all four tabs, lazy-load + Release VRAM verified, exit-wipe verified")
     print(
         "  page-open lazy-load rule, every tab's endpoint(s), input validation, "
         "Release VRAM back to baseline, and the exit-wipe hook (jobs + the "

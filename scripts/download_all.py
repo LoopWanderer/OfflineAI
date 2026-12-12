@@ -130,8 +130,8 @@ class SnapshotSentinel:
 @dataclass(frozen=True)
 class RepoFile:
     """One file fetched from a repo to an exact path (kind ``repo_files``), for
-    engines that read a fixed file path rather than the HF cache (RVC's
-    assets/, FluxGym's models/)."""
+    engines that read a fixed file path rather than the HF cache (FluxGym's
+    models/)."""
 
     repo_path: str
     dest: Path
@@ -415,30 +415,6 @@ def build_manifest(
             ignore_patterns=("samples/*", "dvae.pth"),
             sentinels=(SnapshotSentinel(names=("model.pth",), approx_bytes=1_870_000_000,
                                         min_bytes=1_700_000_000),),
-        )
-    )
-    tag = config.AUDIO_STUDIO_RVC_SAMPLE_RATE_TAG
-    manifest.append(
-        ModelDownload(
-            key="rvc_assets",
-            title=f"Voice conversion / training — RVC assets (HuBERT, RMVPE, v2 {tag} base)",
-            repo_id="lj1995/VoiceConversionWebUI",
-            kind="repo_files",
-            phase_introduced=5,
-            license="MIT",
-            files=(
-                RepoFile("hubert_base.pt", config.AUDIO_STUDIO_RVC_HUBERT_PATH,
-                         approx_bytes=189_500_000, min_bytes=180_000_000),
-                RepoFile("rmvpe.pt", config.AUDIO_STUDIO_RVC_RMVPE_PATH,
-                         approx_bytes=181_200_000, min_bytes=170_000_000),
-                RepoFile(f"pretrained_v2/f0G{tag}.pth",
-                         config.AUDIO_STUDIO_RVC_PRETRAINED_DIR / f"f0G{tag}.pth",
-                         approx_bytes=73_100_000, min_bytes=60_000_000),
-                RepoFile(f"pretrained_v2/f0D{tag}.pth",
-                         config.AUDIO_STUDIO_RVC_PRETRAINED_DIR / f"f0D{tag}.pth",
-                         approx_bytes=142_900_000, min_bytes=130_000_000),
-            ),
-            notes="Land in the RVC checkout's assets/ (engines/rvc/, docs/RVC_SETUP.md).",
         )
     )
     # ACE-Step: ACEStepPipeline(checkpoint_dir=<HF hub cache>) snapshot_downloads

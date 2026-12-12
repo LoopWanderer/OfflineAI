@@ -615,17 +615,10 @@ def test_subject_switch_captions_three_photos_then_renders_on_the_fp8_base_alone
 
 def test_faceswap_matrix_end_to_end_saves_every_result(mock_app_env):
     out = mock_app_env / "out"
-    assert faceswap.main(["all", "--ages", "2", "15", "--seed", "3", "--timeout", "60",
-                          "--out", str(out)]) == 0
+    assert faceswap.main(["all", "--seed", "3", "--timeout", "60", "--out", str(out)]) == 0
     names = {p.name for p in out.glob("*.png")}
-    assert {"swap_after_generate_restore_on.png", "swap_restore_off.png",
-            "childface_age_2.png", "childface_age_15.png"} <= names
-
-
-def test_faceswap_expect_q4km_fails_a_childface_that_stayed_on_q5ks(mock_app_env, capsys):
-    assert faceswap.main(["childface", "--ages", "6", "--timeout", "60", "--expect-q4km"]) == 1
-    assert "Q4_K_M FALLBACK FAIL" in capsys.readouterr().out
-    assert faceswap.check_fallback({"base": "Q4_K_M", "downgraded": True}) == []
+    assert {"swap_after_generate_restore_on.png", "swap_restore_off.png"} <= names
+    assert not any("childface" in name for name in names)
 
 
 def test_edit_saves_each_submode_result_under_a_readable_name(mock_app_env):

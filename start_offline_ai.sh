@@ -75,7 +75,7 @@ if [[ -n "$NV_LIBS" ]]; then
 fi
 
 # A cold ComfyUI start with every custom-node pack can take several minutes
-# on slow disks (ReActor/PuLID imports); the 180 s config default is too
+# on slow disks (ReActor imports); the 180 s config default is too
 # short there (docs/KNOWN_ISSUES.md KI-086).
 export OFFLINE_AI_COMFY_STARTUP_TIMEOUT_S="${OFFLINE_AI_COMFY_STARTUP_TIMEOUT_S:-900}"
 

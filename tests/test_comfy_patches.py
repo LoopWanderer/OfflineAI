@@ -2,9 +2,9 @@
 
 `scripts/setup_comfyui_linux.sh` applies every `<pack>-*.patch` to the pack it
 names after checking the pack out at its pinned commit; on Windows they are
-applied by hand (`docs/COMFYUI_CUSTOM_NODES.md`). KI-088 (x-flux) and KI-118 /
-KI-119 (PuLID-Flux): packs that replace FLUX's forward code break when ComfyUI
-passes new arguments.
+applied by hand (`docs/COMFYUI_CUSTOM_NODES.md`). KI-088 (x-flux): packs that
+replace FLUX's forward code break when ComfyUI passes new arguments. (The PuLID-Flux
+patch for KI-118 / KI-119 went with the child-face mode, removed on 2026-12-12.)
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ REPO = Path(__file__).resolve().parent.parent
 PATCHES = REPO / "scripts" / "patches"
 SETUP = REPO / "scripts" / "setup_comfyui_linux.sh"
 COMFY = REPO / "engines" / "comfyui" / "ComfyUI"
-PULID_PATCH = PATCHES / "ComfyUI-PuLID-Flux-comfy047.patch"
 
 
 def _setup_nodes() -> list:
@@ -38,31 +37,16 @@ def _pack_of(patch: Path, nodes: list) -> str:
 def test_every_patch_names_a_pack_setup_installs():
     nodes = _setup_nodes()
     patches = sorted(PATCHES.glob("*.patch"))
-    assert {p.name for p in patches} >= {"x-flux-comfyui-attn-mask.patch", PULID_PATCH.name}
+    assert {p.name for p in patches} >= {"x-flux-comfyui-attn-mask.patch"}
     for patch in patches:
         _pack_of(patch, nodes)
 
 
-def test_pulid_patch_accepts_what_comfyui_047_passes_and_refuses_what_it_cannot_honour():
-    # KI-118: every child-face job failed in KSampler with "forward_orig() got an
-    # unexpected keyword argument 'timestep_zero_index'".
-    added = [line[1:].strip() for line in PULID_PATCH.read_text(encoding="utf-8").splitlines()
-             if line.startswith("+") and not line.startswith("+++")]
-    for arg in ("timestep_zero_index=None,", "transformer_options={},", "attn_mask=None,",
-                "**kwargs,"):
-        assert arg in added, arg
-    assert ("if timestep_zero_index is not None or attn_mask is not None:" in added)
-
-
-def test_pulid_patch_covers_the_keywords_the_installed_comfyui_passes():
-    flux = COMFY / "comfy" / "ldm" / "flux" / "model.py"
-    if not flux.is_file():
-        pytest.skip("ComfyUI is not installed here")
-    call = re.search(r"self\.forward_orig\((.*?)\)\n", flux.read_text(encoding="utf-8"), re.S)
-    passed = set(re.findall(r"(\w+)=", call.group(1)))
-    patch = PULID_PATCH.read_text(encoding="utf-8")
-    for name in passed:
-        assert f"+    {name}=" in patch, f"ComfyUI passes {name}= that the PuLID patch does not name"
+def test_pulid_flux_is_no_longer_installed_or_patched():
+    # The child-face mode, PuLID-Flux's only user, was removed on 2026-12-12.
+    assert "ComfyUI-PuLID-Flux" not in _setup_nodes()
+    assert "PuLID" not in SETUP.read_text(encoding="utf-8")
+    assert not list(PATCHES.glob("ComfyUI-PuLID-Flux-*.patch"))
 
 
 @pytest.mark.parametrize("patch", sorted(PATCHES.glob("*.patch")), ids=lambda p: p.name)

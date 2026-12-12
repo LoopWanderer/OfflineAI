@@ -18,7 +18,7 @@ Each item names its gate:
 | # | Issue | Decision | Gate | Status |
 |---|---|---|---|---|
 | 1 | KI-125: Place loses the piece in a small box | Denoise 0.45 for small boxes only; the size threshold comes from one more sheet | Sheet → owner (threshold) | approved, not started |
-| 2 | KI-123: child face ignores the age | Sheet of a later PuLID `start_at` plus stronger age words | Sheet → owner | approved, not started |
+| 2 | KI-123: child face ignores the age | Sheet of a later PuLID `start_at` plus stronger age words | Sheet → owner | dropped: child-face removed 2026-12-12 at the owner's request |
 | 3 | KI-129: Storyforge photoreal looks like CGI | Sheet of the cinematic film LoRA with photographic wording | Sheet → owner | approved, not started |
 | 4 | DV-134: four style presets look alike | Sheet of the weak presets with palette "No preference"; stronger preset words if still weak | Sheet → owner | approved, not started |
 | 5 | KI-121: Edit follows the photo over a short prompt | A hint in the Edit pane (**Do**); a sheet of a softer subject mask for replace-background | Do + Sheet → owner | approved, not started |
@@ -28,7 +28,7 @@ Each item names its gate:
 | 9 | KI-120 / KI-119 leftovers | Delete the two "Hero" stub LoRAs and facexlib's three unused weight copies | Do | approved, not started |
 
 Suggested order: the items without the GPU first (9, 6, the hint in 5), then the sheets one GPU job at a
-time (1, 4, 3, 2, 5, 7), showing each sheet to the owner as it is ready.
+time (1, 4, 3, 5, 7), showing each sheet to the owner as it is ready.
 
 ## How to work (the owner's standing rules)
 
@@ -76,6 +76,9 @@ Sheet: `KI-125_place_small_denoise.png`.
 4. Confirm through the app on the small box, then mark KI-125 fixed.
 
 ## 2. KI-123: the child face ignores the age
+
+**Dropped 2026-12-12:** the owner asked for child face to be removed, so there is nothing to build.
+Kept for history.
 
 **Context.** The blend of the two made parents works, but the age barely changes anything: age 2 comes out
 about 10–12, and ages 8 and 15 look like the same teenager. The two PuLID identity passes (weight 0.9 each)
@@ -219,8 +222,9 @@ it does.
   `engines/comfyui/venv/lib/python3.12/site-packages/facexlib/weights/` `detection_Resnet50_Final.pth`,
   `parsing_parsenet.pth` and `parsing_bisenet.pth` (about 248 MB). The patched pack reads the copies in
   `engines/comfyui/ComfyUI/models/facedetection/`. The production machine won't have the venv copies, so
-  keeping them here could hide a missing patch.
+  keeping them here could hide a missing patch. (The PuLID-Flux pack and its patch went with child face on
+  2026-12-12, so nothing reads these copies now; the deletion still stands.)
 
 **Steps.** Check with `cmp` that each venv copy matches the one in `models/facedetection/`, then delete
-them. Confirm the stubs are gone from the LoRA list. Run one child face and check that ComfyUI's log has no
-download line. Record it in `BRINGUP_LOG.md`.
+them. Confirm the stubs are gone from the LoRA list. Run one face swap and one Edit face restore and check
+that ComfyUI's log has no download line. Record it in `BRINGUP_LOG.md`.

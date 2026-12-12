@@ -38,47 +38,46 @@ def test_full_verify_passes_in_mock_mode():
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    assert "PHASE 5 OFFLINE VERIFY: PASS  (15 passed, 0 failed / 15 checks)" in output, output
+    assert "PHASE 5 OFFLINE VERIFY: PASS  (13 passed, 0 failed / 13 checks)" in output, output
     fail_lines = [line for line in output.splitlines() if "[FAIL]" in line]
     assert not fail_lines, fail_lines
-    for i in range(1, 16):
+    for i in range(1, 14):
         assert f"P5-{i:02d}" in output, f"missing P5-{i:02d} in output:\n{output}"
     assert "P5-??" not in output, output
 
 
-def test_all_five_tabs_covered():
+def test_all_four_tabs_covered():
     # A content-level spot check on top of the PASS count: every tab's own
-    # journey actually ran (TTS/Clone/Transcribe/Convert/Music).
+    # journey actually ran (TTS/Clone/Transcribe/Music).
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert "7/7 languages" in output, output
     assert "the reference clip demonstrably shapes the output" in output, output
     assert ".srt has '-->' timecodes" in output, output
-    assert "speech profile" in output and "singing profile" in output, output
     assert "instrumental track" in output and "sung track" in output, output
     assert "mixed the vocal over it" in output, output
 
 
 def test_engine_swap_is_asserted_from_logs():
-    # The task's own "verify from Model Manager logs that XTTS->RVC->ACE
-    # transitions unload predecessors" wording -- P5-11 requires the literal
+    # The task's own "verify from Model Manager logs that the engine
+    # transitions unload predecessors" wording -- P5-09 requires the literal
     # swap log lines to have been captured, not just a loaded_models reading.
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    line = next((l for l in output.splitlines() if "P5-11" in l and "[" in l), "")
+    line = next((l for l in output.splitlines() if "P5-09" in l and "[" in l), "")
     assert "[PASS]" in line, (line, output)
     assert "unloading ['tts'] before loading 'stt'" in output, output
-    assert "unloading ['stt'] before loading 'voice_conversion'" in output, output
-    assert "unloading ['voice_conversion'] before loading 'music'" in output, output
+    assert "unloading ['stt'] before loading 'music'" in output, output
+    assert "voice_conversion" not in output, output
 
 
 def test_idle_unload_asserted_from_logs():
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    line = next((l for l in output.splitlines() if "P5-12" in l and "[" in l), "")
+    line = next((l for l in output.splitlines() if "P5-10" in l and "[" in l), "")
     assert "[PASS]" in line, (line, output)
 
 

@@ -35,7 +35,7 @@ PyPI at install time, so a later install may get a newer torch than the one test
 | `x-flux-comfyui` | XLabs-AI/x-flux-comfyui | `0032855` | `ApplyFluxIPAdapter` (+ `LoadFluxIPAdapter`, see KI-044) |
 | `ComfyUI_IPAdapter_plus` | cubiq/ComfyUI_IPAdapter_plus | `a0f451a` | `IPAdapterModelLoader`: the recipes mix this with XLabs' apply node, which can't work (KI-044) |
 | `ComfyUI-ReActor` | Gourieff/ComfyUI-ReActor | `a321171` | `ReActorFaceSwap`, `ReActorRestoreFace` |
-| `ComfyUI-PuLID-Flux` | balazik/ComfyUI-PuLID-Flux | `a80912f` | `PulidFluxModelLoader`, `PulidFluxInsightFaceLoader`, `PulidFluxEvaClipLoader`, `ApplyPulidFlux` (EVA-CLIP and AntelopeV2 pre-fetched by `download_comfy_models.py --only eva02_clip_l --only antelopev2`, KI-071; patched, KI-118 and KI-119: facexlib reads `models/facedetection/`, so `--only retinaface_r50 --only parsenet --only bisenet` too) |
+| `ComfyUI-PuLID-Flux` | balazik/ComfyUI-PuLID-Flux | `a80912f` | **Removed 2026-12-12** with the child-face novelty (owner decision); `setup_comfyui_linux.sh` no longer installs it, and its patch (KI-118, KI-119) is gone |
 
 Differences from the blind list below:
 
@@ -65,14 +65,11 @@ Differences from the blind list below:
   offline_ai:
     loras: ../../../backend/products/image_studio/loras
   ```
-- **Patched:** two packs need a local patch to run on ComfyUI 0.47. `setup_comfyui_linux.sh` applies
-  both. On Windows, apply each by hand from its pack's folder:
+- **Patched:** one pack needs a local patch to run on ComfyUI 0.47. `setup_comfyui_linux.sh` applies
+  it. On Windows, apply it by hand from the pack's folder (PuLID-Flux's patch went with the pack on
+  2026-12-12):
   - `x-flux-comfyui`: `scripts/patches/x-flux-comfyui-attn-mask.patch` (KI-088):
     `git apply ..\..\..\..\..\scripts\patches\x-flux-comfyui-attn-mask.patch`.
-  - `ComfyUI-PuLID-Flux`: `scripts/patches/ComfyUI-PuLID-Flux-comfy047.patch` (KI-118, KI-119): its
-    copy of FLUX's `forward_orig` takes the arguments ComfyUI 0.47 passes, and its face helper reads
-    facexlib's detector and parsers from `models/facedetection/` instead of downloading them:
-    `git apply ..\..\..\..\..\scripts\patches\ComfyUI-PuLID-Flux-comfy047.patch`.
 - **Preprocessor checkpoints:** `comfyui_controlnet_aux` would download its models on first use,
   which fails offline. `download_comfy_models.py --group preproc` puts them in the pack's `ckpts/`
   folder (KI-087).
@@ -158,7 +155,7 @@ offline copy is reproducible.
 | 3 | **x-flux-comfyui** — `XLabs-AI/x-flux-comfyui` | `x-flux-comfyui` | Flux **IP-Adapter** (reference / style carry) + XLabs samplers — reference-guided generation, staging. |
 | 4 | **MistoControlNet-Flux-dev** — `TheMistoAI/MistoControlNet-Flux-dev` (MistoLine Flux nodes) | `MistoControlNet-Flux-dev` | Lineart / straight-line (MLSD-equivalent) ControlNet for **architecture** — sketch-to-image and Virtual Staging structure. |
 | 5 | **ReActor** — `Gourieff/ComfyUI-ReActor` (+ the `Gourieff/ReActor` core, needs InsightFace) | `ComfyUI-ReActor` | **Face swap** (base-independent — no Flux checkpoint loaded); also provides the **`ReActorRestoreFace`** node used for GFPGAN **face restore** (Edit, Task 2.4). |
-| 6 | **PuLID-Flux** — `balazik/ComfyUI-PuLID-Flux` (+ EVA-CLIP + InsightFace **AntelopeV2**) | `ComfyUI-PuLID-Flux` | Identity / **child-face "guess" novelty** blend on Flux GGUF Q5_K_S. |
+| 6 | *(removed 2026-12-12)* PuLID-Flux — `balazik/ComfyUI-PuLID-Flux` | — | Was the child-face novelty's identity blend; removed with it (owner decision). The number is kept because other docs and code cite #5 and #7. |
 | 7 | **BiRefNet** — `lldacing/ComfyUI_BiRefNet_ll` (or `1038lab/ComfyUI-BiRefNet`) | `ComfyUI_BiRefNet_ll` | **Background removal** (base-independent — no Flux checkpoint). Provides `LoadRembgByBiRefNetModel` + `RembgByBiRefNet` → transparent PNG; Edit removebg / replacebg (Task 2.4). |
 
 > **Base-independent Edit tools (Task 2.4).** **Upscale** uses ComfyUI's **core**
@@ -181,24 +178,20 @@ git clone https://github.com/Fannovel16/comfyui_controlnet_aux
 git clone https://github.com/XLabs-AI/x-flux-comfyui
 git clone https://github.com/TheMistoAI/MistoControlNet-Flux-dev
 git clone https://github.com/Gourieff/ComfyUI-ReActor
-git clone https://github.com/balazik/ComfyUI-PuLID-Flux
 git clone https://github.com/lldacing/ComfyUI_BiRefNet_ll
 
 REM install each node's Python deps INTO the embedded interpreter
 cd ..\..
-for %%N in (comfyui_controlnet_aux ComfyUI-ReActor ComfyUI-PuLID-Flux ComfyUI-GGUF ComfyUI_BiRefNet_ll) do (
+for %%N in (comfyui_controlnet_aux ComfyUI-ReActor ComfyUI-GGUF ComfyUI_BiRefNet_ll) do (
   if exist ComfyUI\custom_nodes\%%N\requirements.txt (
     python_embeded\python.exe -s -m pip install -r ComfyUI\custom_nodes\%%N\requirements.txt
   )
 )
 ```
 
-`ReActor` and `PuLID-Flux` need **InsightFace**; install the matching
-`insightface` wheel into `python_embeded` and drop the **AntelopeV2** model
-into `ComfyUI/models/insightface/models/antelopev2/` (`download_comfy_models.py --only antelopev2`).
-PuLID's EVA02-CLIP-L-336 is read from the Hugging Face cache (`HF_HOME`, which ComfyUI runs with
-offline), so `--only eva02_clip_l` downloads it into `hf_home/` rather than `models/`. ReActor's swap model
-(`inswapper_128.onnx`) goes in `ComfyUI/models/insightface/`.
+`ReActor` needs **InsightFace**; install the matching `insightface` wheel into
+`python_embeded`. ReActor's swap model (`inswapper_128.onnx`) goes in
+`ComfyUI/models/insightface/`.
 
 ### Transfer to the offline production machine
 
@@ -238,7 +231,7 @@ the dev machine:
 | `interior_style.safetensors` | the app's LoRA store `backend/products/image_studio/loras/` (`--only interior_style`), read through `extra_model_paths.yaml` |
 | CatVTON masker: `DensePose/model_final_162be9.pkl` (+ 2 yaml), `SCHP/exp-schp-*-{atr,lip}.pth` | the HF cache, `hf_home/hub/models--zhengchong--CatVTON/` (`--group tryon`) |
 | `RealESRGAN_x4plus.pth`, `GFPGANv1.4.pth`, `BiRefNet.safetensors` | `models/upscale_models/`, `models/facerestore_models/`, `models/BiRefNet/` (capital; case matters on Linux) |
-| `inswapper_128.onnx`, `pulid_flux_v0.9.1.safetensors` | `models/insightface/`, `models/pulid/` |
+| `inswapper_128.onnx` | `models/insightface/` |
 
 If a published filename differs from the expected name above, rename the file
 to match (or add the real name to `OFFLINE_AI_COMFY_AUX_MODEL_FILES`) and

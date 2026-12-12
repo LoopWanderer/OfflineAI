@@ -79,6 +79,8 @@
 **Done when:** a LoRA from Task 2.7 (or any downloaded Flux LoRA) generates its subject; strength slider visibly changes influence.
 
 ## Task 2.9 — Face swap (ReActor) + child-face novelty (PuLID)
+> **Removed 2026-12-12 (owner decision):** the child-face novelty, its `childface.json` recipe and the PuLID-Flux pack. Face swap stays. The task below is kept as history.
+
 **What:** face swap via ReActor (base-independent), and the child-face "guess" novelty via PuLID-Flux on **Q5_K_S** (two parent faces blended, age-conditioned prompt) — clearly labeled a novelty.
 **Files:** `backend/products/image_studio/workflows/{faceswap.json, childface.json}`, endpoints + pane.
 **Model · Effort:** Claude Opus 4.8 · `high`

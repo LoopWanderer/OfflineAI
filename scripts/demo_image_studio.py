@@ -202,13 +202,10 @@ def main() -> int:
             "prompt": "mrc0person hiking in the mountains", "strength": 0.9,
         }, "subject -> infer")
 
-        rule("7. Face Swap -- swap + child-face novelty")
+        rule("7. Face Swap")
         submit_and_wait(client, "/api/image_studio/faceswap", {
             "source_image": png_data_url(), "target_image": png_data_url(colour="blue"),
         }, "faceswap -> swap")
-        submit_and_wait(client, "/api/image_studio/childface", {
-            "parent_a_image": png_data_url(), "parent_b_image": png_data_url(colour="blue"), "age": 8,
-        }, "faceswap -> child-face (novelty)")
 
         rule("8. Validation -- every endpoint rejects bad input")
         for path, payload in (
