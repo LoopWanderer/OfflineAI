@@ -1,5 +1,7 @@
 # Phase 6 — Atelier (six sub-modules)
 
+> **Scope note (2026-12-12):** Atelier now has **four** sub-modules: Language Teacher (Task 6.2), Wedding (Task 6.5, without its Keepsakes tab), Brand Designer and Clothes Designer. PPT Maker, Dance Coach and Acting Coach (Tasks 6.3, 6.6, 6.7) and Wedding's Keepsakes were removed on 2026-12-08, and Storyforge Studio (Task 6.4) on 2026-12-12 (owner decisions). Brand Designer and Clothes Designer were added on 2026-12-08 and are specified in `docs/PROJECT_STATUS.md` §6a and their READMEs under `backend/products/atelier/`. Phase 6 verify has 9 checks (P6-04 retired). The six-module text below is kept as the record of what was built.
+
 > The creative & coaching umbrella: **Language Teacher, PPT Maker, Storyforge Studio, Wedding, Dance Coach, Acting Coach.** Atelier is orchestration — nearly every heavy engine already exists (VLM, Flux/ComfyUI, XTTS, whisper, ACE-Step, Wan). Each sub-module loads only its own models on submit and unloads on exit/idle, so Atelier never exceeds 16GB.
 >
 > Reference: `01_PROJECT_DESIGN.md` §7 "Atelier"; `02_DEVELOPMENT_PLAN.md` "Phase 6" + risk rows (pronunciation approximate; dance/acting = objective mirror; character consistency).
@@ -31,6 +33,8 @@
 **Done when:** a generated course is coherent JSON that renders fully (text/images/audio); speaking practice gives sensible word-level feedback; the honest note is visible; engine swaps logged correctly.
 
 ## Task 6.3 — PPT Maker
+> **Removed 2026-12-08 (owner decision):** PPT Maker, its `ppt_maker/` module and the `python-pptx` requirement. The task below is kept as history.
+
 **What:** VLM → schema-enforced slide JSON → python-pptx → editable .pptx (+ PDF export), optional Flux slide images.
 **Files:** `backend/products/atelier/ppt_maker/{outline.py, render_pptx.py, slide_images.py}`, module view.
 **Model · Effort:** Claude Opus 4.8 · `high`
@@ -49,6 +53,8 @@
 **Done when:** the recurring character is recognizably the same across all 8 pages in both styles; PDF and narration export; the fp8→Q5_K_S switch fires when IP-Adapter stacks (log).
 
 ## Task 6.5 — Wedding
+> **Changed 2026-12-08 (owner decision):** the Keepsakes tab (MuseTalk talking photo) was removed. Wedding has four tabs: Plan, Invite, Photos, Music. The highlight reel was never built.
+
 **What:** the full-lifecycle wedding helper that **orchestrates existing engines only** (no new heavy models): planning/checklists (VLM + KB), invitations (Flux + text), photo retouch/restore (Image Studio recipes), highlight reel (Video Studio-lite via existing recipes/Wan when available), custom song/background music (ACE-Step), talking-photo animations (MuseTalk optional pack).
 **Files:** `backend/products/atelier/wedding/{service.py, presets.py}`, module view.
 **Model · Effort:** Claude Opus 4.8 · `high`
@@ -57,6 +63,8 @@
 **Done when:** all lifecycle tabs function through existing engines; MuseTalk (if installed) animates a portrait; Model Manager logs show clean engine hand-offs.
 
 ## Task 6.6 — Dance Coach
+> **Removed 2026-12-08 (owner decision):** Dance Coach and its `dance_coach/` module. The task below is kept as history.
+
 **What:** VLM instruction + ACE-Step practice music + the feedback loop: record → MediaPipe pose → DTW comparison to a reference → match score + per-limb feedback. Honest framing: objective practice mirror, not expert critique. MimicMotion reference generation optional.
 **Files:** `backend/products/atelier/dance_coach/{pose.py, compare.py, reference_gen.py}`, module view.
 **Model · Effort:** Claude Opus 4.8 · `xhigh` — pose normalization + DTW scoring is algorithmically the trickiest Atelier piece.
@@ -65,6 +73,8 @@
 **Done when:** the matching clip scores clearly higher than the off clip; per-limb feedback points at the planted differences; overlay playback works; honest note visible.
 
 ## Task 6.7 — Acting Coach
+> **Removed 2026-12-08 (owner decision):** Acting Coach and its `acting_coach/` module. The task below is kept as history.
+
 **What:** VLM scene partner (script-following chat + XTTS-voiced cue lines) + delivery feedback: speech-emotion (wav2vec2), facial-expression (ViT), and whisper-based pacing vs. intended delivery. Honest framing: objective signals, not judgment of "good acting."
 **Files:** `backend/products/atelier/acting_coach/{scene_partner.py, delivery_feedback.py}`, module view.
 **Model · Effort:** Claude Opus 4.8 · `high`
@@ -73,6 +83,8 @@
 **Done when:** a full scene run-through works with voiced cues; feedback shows emotion/expression/pacing vs intent per line; honest note visible; small models swap cleanly with XTTS/whisper.
 
 ## Task 6.8 — Phase 6 offline verification
+> **Now (2026-12-12):** `scripts/verify_phase6.py` runs 9 checks over the four live sub-modules (Brand Designer P6-09, Clothes Designer P6-10); P6-04 (Storyforge) is retired. Checklist: `docs/VERIFY_PHASE6.md`.
+
 **What:** per-sub-module offline verify (the plan requires "offline verify each").
 **Model · Effort:** Claude Sonnet 5 · `medium`
 **Prompt:**

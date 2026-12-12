@@ -75,6 +75,13 @@ done.
 
 ## 0. Preconditions
 
+> **Server log lines (KI-136).** The app configures no logging, so when it is started with
+> `start_offline_ai.sh` / `.bat` its own INFO lines (`offline_ai.*`: model loads and unloads,
+> session wipes, cache hits) never reach the console; only warnings (such as OOM retries) do. The
+> automated script captures them in-process, so its checks are unaffected. For the manual
+> steps below that read the server log, start the server with root logging at INFO
+> (`logging.basicConfig(level=logging.INFO)` before uvicorn starts) until KI-136 is fixed.
+
 - [ ] **Phases 0–4 are green** on this machine.
 - [ ] **Real mode is selected**, with the Phase-5 model files present:
   `OFFLINE_AI_EXECUTION_MODE=real` (or the `COMPONENT_MODE` overrides for
@@ -108,7 +115,7 @@ The 13 automated checks and the manual/UI item each backs:
 | P5-01 | Offline environment | §0 | DV-209 |
 | P5-02 | Opening Audio Studio loads no model (all 4 tabs) | §2 | — |
 | P5-03 | Text→Speech: all 7 languages synthesize, only XTTS resident | §3 | DV-181 |
-| P5-04 | Clone Voice: save a ~6s reference, synthesize with it (audibly differs from default) | §4 | DV-182, DV-186 |
+| P5-04 | Clone Voice: save a ~6s reference, synthesize with it (audibly differs from default) | §3 | DV-182, DV-186 |
 | P5-05 | Transcribe: timestamps + `.srt`/`.txt` export, only whisper resident | §5 | DV-187, DV-188, DV-189, DV-190 |
 | P5-06 | Make Music: instrumental (prompt only) | §7 | DV-202 |
 | P5-07 | Make Music: sung (lyrics + `[verse]`/`[chorus]` tags) | §7 | DV-203 |
@@ -123,7 +130,7 @@ The 13 automated checks and the manual/UI item each backs:
 
 The remaining sections are the **human eyeball** checks the script cannot
 make (the synthesized speech actually sounds like the target language and
-the cloned voice, the generated music is actually listenable, a real webcam/mic round-trip)
+the cloned voice, the generated music is actually listenable, a real microphone round-trip)
 plus the exact per-item expectations. Tick each after you observe it.
 
 ---

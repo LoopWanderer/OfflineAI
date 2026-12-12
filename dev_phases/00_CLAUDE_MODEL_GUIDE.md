@@ -69,7 +69,7 @@ Phase 0  Foundation            → PHASE_0_FOUNDATION.md
 Phase 1  Text Hub              → PHASE_1_TEXT_HUB.md
 Phase 2  Image Studio core     → PHASE_2_IMAGE_STUDIO_CORE.md
 Phase 3  Virtual Staging  [#1] → PHASE_3_VIRTUAL_STAGING.md
-Phase 4  Image-to-3D + rPPG    → PHASE_4_IMAGE3D_RPPG.md
+Phase 4  Image-to-3D (+ rPPG, removed 2026-12-08) → PHASE_4_IMAGE3D_RPPG.md
 Phase 5  Audio Studio          → PHASE_5_AUDIO_STUDIO.md
 Phase 6  Atelier               → PHASE_6_ATELIER.md
 Phase 7  Video Studio          → PHASE_7_VIDEO_STUDIO.md

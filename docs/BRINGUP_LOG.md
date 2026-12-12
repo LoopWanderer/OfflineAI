@@ -2438,3 +2438,54 @@ left the manifest. All nine were plain files (no links into a model store). Comf
 Studio's LoRA list (`subject_train.list_loras()`) returns only `interior_style`. DV-111's row notes that its next
 run needs a subject LoRA from Task 2.7 or another upload. Outside the repo, the KI-129 sheets and
 `~/bringup_inputs/stage2/tools/sf_photoreal_*.py` stay; they're harmless.
+
+## 2026-12-12 — Docs audit against the code (machine 2, mock mode)
+
+Every doc read against the code it describes. Six area reviews (Text Hub + KB, Image Studio, Virtual Staging,
+Audio + Video, Atelier, platform and install), with each claim re-checked in the code before a doc was changed.
+No code changed.
+
+**Checked.**
+- The full suite: 1,811 passed, 0 failed in 7 min 15 s (run in place, `CUDA_VISIBLE_DEVICES=""`).
+- The ledger tally in `PROJECT_STATUS.md` §2 holds: 289 rows, 68 pass, 18 partial, 155 pending, 48 retired, the
+  same per phase.
+- The counts the docs quote: 16 personas + general, 40 ComfyUI recipes, `MODEL_TABLE` 21 rows, 12 `COMPONENT_MODE`
+  keys, verify checks per phase 14/13/20/18/8/13/9/9.
+- All 35 demo scripts in mock mode: 31 pass. `demo_text_hub.py` fails as before (KI-095); `demo_wedding.py`,
+  `demo_image_studio.py` and `demo_packaging.py` are stale (KI-138).
+- Logging under the launcher: with uvicorn's own logging config an `offline_ai.*` INFO line is dropped (KI-136).
+
+**Fixed in the docs** (where they had drifted from the code):
+- `01_PROJECT_DESIGN.md`: which products use the KB (Chatbot and Essay behind the switch, the Wedding planner; not
+  Translation, Novel or Language Teacher), the exceptions to "nothing kept" (the LoRA store; ComfyUI's
+  input/output folders, KI-003), Image Studio's ten modes and recipes, the one-pass staging and Place recipes,
+  the AB-723 export (scoped out), the per-product endpoint prefixes, and the source trees.
+- The product READMEs: Text Hub (persona switch, attachments, test count), KB (users, store layout, file types),
+  Virtual Staging and its workflows (resident base per mode, Place's 0.45 for small boxes, multi-view, sweep,
+  touch-up, hidden exterior choices), Audio Studio (Convert Voice gone; voice export/import; `/tts_engines`),
+  Video Studio and its workflows (the sweep's own recipe, the Style pane's controls), Atelier and its four
+  modules.
+- `VERIFY_PHASE0…7.md`: real mode by environment variable only (editing `COMPONENT_MODE` has no effect), P2-13 and
+  P2-15's wording, Phase 3's ControlNets and Fill fallback, Phase 6's citations and LT → Wedding unload, and a
+  KI-136 note in each §0.
+- `dev_phases/PHASE_4…7`: scope notes for what was removed or changed.
+- `INSTALL_OFFLINE.md`, `INSTALL_LINUX.md`, `FLUXGYM_SETUP.md`: the environment variables, Ctrl+C (KI-101),
+  FluxGym's venv, the smoke test's real mode.
+- `COMFYUI_CUSTOM_NODES.md`: IPAdapter_plus installed but unused since KI-044; the Windows clone list matches the
+  nine packs `setup_comfyui_linux.sh` installs (no MistoControlNet, KI-070); models from
+  `download_comfy_models.py`.
+- `MODEL_SOURCES.md`: IP-Adapter v2 for Generate, Style and Place (v1 unused by default); the Fill Q5_K_S users;
+  two table rows that sat outside the table.
+- `scripts/README.md`, `02_DEVELOPMENT_PLAN.md`, `DEFERRED_VERIFICATION.md` (DV-040, DV-069, DV-249 annotated),
+  `PROJECT_STATUS.md`.
+
+**New rows in `KNOWN_ISSUES.md`:** KI-134 (the look-around's first step acquires `image_control` and skips the
+VLM phrases), KI-135 (Wedding Music leaves the VLM beside ACE-Step), KI-136 (no logging setup), KI-137 (the
+staging description cache survives the wipe), KI-138 (three stale demos), KI-139 (the vocal-start slider passes
+the server's 60 s cap), KI-140 ("3.00" angles), KI-141 (Language Teacher import errors read "Unprocessable
+Entity"), KI-142 (KB ingestion never registers with the idle policy, so its models never idle-unload). None is
+high; all open.
+
+**Left as they are** (noted, not changed): stale comments in the code, and three user-visible strings: Image
+Studio's Edit intro ("…once Task 2.4 lands") and two dashboard tile texts in `backend/main.py` (Text Hub "all
+grounded in the shared Knowledge Base"; the KB tile's "every text task"). They need a code change and a test run.

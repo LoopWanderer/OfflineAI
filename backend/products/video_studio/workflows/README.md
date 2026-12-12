@@ -73,15 +73,15 @@ Load Input Video (v2v) · Encode Input Frames (v2v)
 ```
 
 `wan_i2v.json` is the **canonical Wan image-to-video** recipe. The Phase-3 staging
-sweep (`image_studio/virtual_staging/multiview.py`) is Wan image-to-video and can
-import it via `backend.products.video_studio.recipes` (`WAN_I2V_WORKFLOW` +
-`i2v_params`) instead of carrying its own copy — it shares the titles above. (The
-sweep keeps its own thin wrapper today; the recipe + its injection points have a
-single home here.)
+sweep (`image_studio/virtual_staging/multiview.py`) is Wan image-to-video too, but it
+runs its own recipe, `image_studio/virtual_staging/workflows/sweep.json`
+(`config.IMAGE_STUDIO_SWEEP_WORKFLOW`). It could import this one via
+`backend.products.video_studio.recipes` (`WAN_I2V_WORKFLOW` + `i2v_params`), which
+shares the titles above, but doesn't today.
 
 Since the user-facing Generate mode and the Storyforge clip button were removed
-(2026-12-08), `wan_v2v.json` serves Style and `wan_i2v.json` the sweep;
-`wan_t2v.json` has no caller and is kept only so the recipe set stays complete.
+(2026-12-08), only `wan_v2v.json` has a caller (Style). `wan_i2v.json` and
+`wan_t2v.json` are kept so the recipe set stays complete.
 
 ## Injection points (via `recipes.py`)
 

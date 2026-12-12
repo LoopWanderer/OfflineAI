@@ -26,7 +26,9 @@ box below is ticked, Phase 1 is done.
 > **plumbing**, not model quality, translation fidelity, essay/novel prose
 > quality, or the real gigabytes. Everything that needs the real
 > Qwen2.5-VL weights, real bge-m3 semantics, or the 16 GB card is registered
-> in `docs/DEFERRED_VERIFICATION.md` (rows **DV-040 … DV-070**) and
+> in `docs/DEFERRED_VERIFICATION.md` (rows **DV-040 … DV-070**, plus
+> **DV-276 … DV-278** for the 2026-12-08 KB switch, attached files and the
+> Artist/Musician personas) and
 > confirmed by re-running this exact checklist in **real mode** in Phase 8.
 >
 > **Also unlike `docs/VERIFY_PHASE0.md`'s helper script**, `verify_phase1.py`
@@ -40,6 +42,13 @@ box below is ticked, Phase 1 is done.
 ---
 
 ## 0. Preconditions
+
+> **Server log lines (KI-136).** The app configures no logging, so when it is started with
+> `start_offline_ai.sh` / `.bat` its own INFO lines (`offline_ai.*`: model loads and unloads,
+> session wipes, cache hits) never reach the console; only warnings (such as OOM retries) do. The
+> automated script captures them in-process, so its checks are unaffected. For the manual
+> steps below that read the server log, start the server with root logging at INFO
+> (`logging.basicConfig(level=logging.INFO)` before uvicorn starts) until KI-136 is fixed.
 
 - [ ] **Phase 0 is green.** `docs/VERIFY_PHASE0.md`'s checklist passed on
   this machine (offline install complete, real mode selected, network
@@ -80,7 +89,7 @@ The 13 automated checks and the manual/UI item each backs:
 
 | ID | Automated check | Manual/UI item it supports | Real-HW row |
 |----|-----------------|----------------------------|-------------|
-| P1-01 | Offline environment (no outbound network) | §0 | DV-068 |
+| P1-01 | Offline switches set (`HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE`, `HF_HOME`); the no-outbound-traffic check is the manual §0 | §0 | DV-068 |
 | P1-02 | Personas + routing (all 16 + general) | §2 | DV-040 |
 | P1-03 | Chatbot streams (SSE) + recalls within a session | §2 | DV-041, DV-016 |
 | P1-04 | Persona switch clears the session | §3 | — |
@@ -265,7 +274,7 @@ same run is still there).
 - [ ] `scripts\verify_phase1.py` → **PASS (13/13)** in **real** mode with
   the network out (**DV-067**).
 - [ ] Every manual box above ticked (**DV-068 / DV-070** and the
-  per-feature DV rows they cite — DV-040 … DV-066).
+  per-feature DV rows they cite — DV-040 … DV-066 and DV-276 … DV-278).
 - [ ] Peak VRAM observed during the run recorded below.
 - [ ] Committed and tagged **`phase-1-complete`**
   (`dev_phases/PHASE_1_TEXT_HUB.md` → "Phase exit criteria").

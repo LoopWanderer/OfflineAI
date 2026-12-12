@@ -9,7 +9,7 @@ request.)
 
 ## Status
 
-**Tasks 5.1-5.5 are built -- all four tabs are LIVE.** `service.py` is an
+**Tasks 5.1-5.3 and 5.5 are built -- all four tabs are LIVE** (Task 5.4, Convert Voice, was removed on 2026-12-12). `service.py` is an
 `APIRouter` (mounted in `backend/main.py`) behind
 `frontend/pages/audio_studio.html` (+ `frontend/js/audio_studio.js` and the
 shared `frontend/js/recorder.js` microphone component). Every tab drives a real
@@ -19,7 +19,10 @@ Manager:
 | Route | Tab | Real logic lands in |
 |---|---|---|
 | `GET  /api/audio_studio/voices` | Text->Speech, Clone Voice | pure data (builtin + session-saved cloned voices) |
-| `POST /api/audio_studio/clone` | Clone Voice | **Task 5.2 LIVE** (real XTTS-v2 cloning + disk export/import) |
+| `POST /api/audio_studio/clone` | Clone Voice | **Task 5.2 LIVE** (saves a reference clip as a named session voice, synchronously, with no model load; XTTS-v2 conditions on it at `/tts` time; at most 20 voices) |
+| `POST /api/audio_studio/voices/{id}/export` | Clone Voice | download the voice as a `.oaivoice.json` bundle (the reference clip inside) |
+| `POST /api/audio_studio/voices/import` | Clone Voice | restore an exported bundle into this session |
+| `GET  /api/audio_studio/tts_engines` | Text->Speech | the engines offered: XTTS-v2, plus Higgs Audio v2 when `OFFLINE_AI_AUDIO_STUDIO_HIGGS_ENABLED` is on and its weights are present (the Engine picker shows only with two or more) |
 | `DELETE /api/audio_studio/voices/{id}` | Clone Voice | -- |
 | `POST /api/audio_studio/tts` | Text->Speech | **Task 5.2 LIVE** (XTTS-v2, all 7 languages -- `tts.py`) |
 | `POST /api/audio_studio/transcribe` | Transcribe | **Task 5.3 LIVE** (faster-whisper large-v3, reusing the Phase-0 KB loader -- `stt.py`) |
@@ -29,7 +32,7 @@ Manager:
 | `POST /api/audio_studio/music/repaint` | Make Music | **Task 5.5 LIVE** (regenerate a time range) |
 | `POST /api/audio_studio/music/extend` | Make Music | **Task 5.5 LIVE** (append more music) |
 | `POST /api/audio_studio/music/mix` | Make Music | **Task 5.5 LIVE** (your vocal over a generated backing) |
-| `GET  /api/audio_studio/job/{id}` | every tab | shared async-job poll |
+| `GET  /api/audio_studio/job/{id}` | Text->Speech, Transcribe, Make Music | shared async-job poll (Clone Voice is synchronous) |
 
 `tts.py` (Task 5.2) is the single voice engine: `synthesize(text, lang,
 voice) -> Path` is the clean internal API Atelier imports in Phase 6.
@@ -40,7 +43,7 @@ a duplicate: it only adds Audio-Studio-facing acquisition (its own product
 id + idle-unload feature), a language hint alongside auto-detection, and
 `.srt`/`.txt` export. `transcribe(path, language=...) -> TranscriptResult`
 is its own clean internal API Atelier imports in Phase 6 (Language Teacher's
-speaking practice, Acting Coach's scene-line advancement + pacing).
+speaking practice; Acting Coach, its other caller, was removed on 2026-12-08).
 Transcribe accepts an audio (mp3/wav/m4a) OR video (its audio track --
 faster-whisper decodes any container directly, no separate extraction step)
 upload, or a mic recording.
@@ -61,7 +64,8 @@ repaint/extend (so the ops are observable in the sandbox); real ACE-Step +
 audio quality (and decoding a compressed recorded vocal via ffmpeg) are Phase-8
 ledger rows (`docs/DEFERRED_VERIFICATION.md` DV-202…DV-208). `music.generate(
 prompt, lyrics=..., duration=..., ...) -> MusicResult` is the clean internal API
-Atelier imports in Phase 6 (Wedding custom songs, Dance Coach practice music).
+Atelier imports in Phase 6 (Wedding custom songs; Dance Coach, its other caller,
+was removed on 2026-12-08).
 
 The reusable microphone recorder (`frontend/js/recorder.js`,
 `OfflineAI.createAudioRecorder(...)`) wires the Transcribe, Clone Voice,

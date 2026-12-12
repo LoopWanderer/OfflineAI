@@ -7,7 +7,9 @@ index/kb.faiss        the FAISS vector index
 index/kb_meta.json    per-chunk metadata sidecar (doc id, source file,
                       chunk text, media type, timestamps)
 index/kb_docs.json    per-document manifest (original file registry)
-originals/<doc_id>/   the original files the user has added
+index/kb_siglip.* / kb_colqwen.*   the optional visual packs' indexes
+originals/<doc_id>/   the original files the user has added, plus a
+                      video's keyframes/ and (ColQwen pack only) a PDF's pages/
 ```
 
 Everything above is wiped by `lifecycle.py` on every server start AND stop

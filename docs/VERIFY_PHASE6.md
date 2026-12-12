@@ -39,7 +39,9 @@ is done.
 >   FLUX.1-Fill → optional Real-ESRGAN 2×). No new model.
 >
 > Every sub-module loads only its own engines, one at a time, so Atelier
-> never exceeds the 16GB budget (`01_PROJECT_DESIGN.md` §7.1).
+> never exceeds the 16GB budget (`01_PROJECT_DESIGN.md` §7.1). One known
+> gap: Wedding's Music loads ACE-Step beside a still-warm planner VLM
+> (~9.6 GB together, still under budget; KI-135).
 >
 > Source: `02_DEVELOPMENT_PLAN.md` → "Phase 6 → VRAM: each sub-module
 > sequential, ≤16GB; Offline verify each"; `dev_phases/PHASE_6_ATELIER.md`
@@ -86,9 +88,11 @@ is done.
 >
 > **A second finding.** Not every switch has something real to unload:
 > Language Teacher/Wedding's Flux calls release
-> **immediately** after each job (burst-load), so by the time the *next*
-> switch runs there is usually nothing left for `unload_product()` to do
-> (`unload_product('atelier_X'): nothing to unload` — correct, not a bug).
+> **immediately** after each job (burst-load). Wedding's invitation leaves
+> nothing behind; Language Teacher's lesson media releases Flux after the
+> flashcards but keeps its XTTS narration engine resident, so the
+> Language Teacher → Wedding switch in P6-05 unloads `tts`. Where nothing is
+> left, `unload_product('atelier_X'): nothing to unload` is correct, not a bug.
 > Wedding's ACE-Step music engine and its Planner VLM are the exceptions:
 > they stay **resident/warm** after use (service-style), which is why the
 > Release-VRAM check (§6) warms the GPU with a Wedding plan.
@@ -96,6 +100,13 @@ is done.
 ---
 
 ## 0. Preconditions
+
+> **Server log lines (KI-136).** The app configures no logging, so when it is started with
+> `start_offline_ai.sh` / `.bat` its own INFO lines (`offline_ai.*`: model loads and unloads,
+> session wipes, cache hits) never reach the console; only warnings (such as OOM retries) do. The
+> automated script captures them in-process, so its checks are unaffected. For the manual
+> steps below that read the server log, start the server with root logging at INFO
+> (`logging.basicConfig(level=logging.INFO)` before uvicorn starts) until KI-136 is fixed.
 
 - [ ] **Phases 0–5 are green** on this machine.
 - [ ] **Real mode is selected**, with the Phase-6 model files present:
@@ -164,14 +175,14 @@ scenario runs).
 
 - [ ] Author a Spanish (A1) course focused on "travel and greetings". The
   VLM-authored course is coherent (units → lessons → vocab/exercises).
-  **DV-211, DV-213** (schema-retry path).
+  **DV-211, DV-212** (schema-retry path).
 - [ ] Open a lesson: flashcard images render (Flux, lazily/batched) and
   every foreign-language string has a working play button (XTTS audio).
-  **DV-214, DV-215.**
+  **DV-213, DV-214.**
 - [ ] Complete one speaking-practice exercise: record the target sentence,
   get per-word ✓/✗ feedback, and see the honest note **exactly**:
   *"Offline pronunciation scoring is approximate — feedback is word-level,
-  not phoneme-level."* **DV-217.**
+  not phoneme-level."* **DV-215.**
 
   ![Language Teacher speaking practice, pronunciation honest note](verify_phase6_screenshots/language_teacher_pronunciation_note.png)
 

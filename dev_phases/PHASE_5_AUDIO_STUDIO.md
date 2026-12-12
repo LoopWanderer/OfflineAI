@@ -1,5 +1,7 @@
 # Phase 5 — Audio Studio
 
+> **Scope note (2026-12-12):** Convert Voice (RVC, Task 5.4) was removed on 2026-12-12 (owner decision). Audio Studio has four tabs: Text→Speech, Transcribe, Clone Voice, Make Music; Phase 5 verify has 13 checks. The tasks below are kept as the record of what was built.
+
 > All speech and music in one product: XTTS-v2 as the single voice engine (TTS + ~6s voice cloning, all 7 languages), faster-whisper transcription, RVC voice/singing conversion, ACE-Step music generation. Higgs Audio v2 is an optional emotional-narration pack. Atelier (Phase 6) depends on this phase's engines.
 >
 > Reference: `01_PROJECT_DESIGN.md` §5 "Audio Studio"; `02_DEVELOPMENT_PLAN.md` "Phase 5" + risk rows (Higgs heaviness, singing pitch).

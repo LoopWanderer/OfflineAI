@@ -49,8 +49,10 @@ personas (see "2026-12-08 additions" below). `service.py` is an `APIRouter` (mou
   vision model) and are stored in the securely-wiped session temp folder.
 - **Persona rules** (`01_PROJECT_DESIGN.md` §3.2): **one persona at a
   time**; none selected == **general**; unselecting returns to general;
-  **switching a persona CLEARS the session** — server-side (turns, summary,
-  dropped images) and in the UI (a visible "session cleared" affordance) —
+  **switching a persona CLEARS the chat** — server-side (the turns and the
+  rolling summary, `session.clear_chat`; dropped-image temp files, attached
+  files and essay/novel jobs stay until the page-exit wipe, KI-010) and in
+  the UI (a visible "session cleared" affordance) —
   because mixing two personas' histories under different system prompts
   confuses the single VLM brain. The `/chat` route enforces the invariant
   defensively even if a client skips `/chat/persona`.
@@ -139,7 +141,7 @@ grounded image answer, threshold tuning) are deferred to Phase 8 — see
   revision reuses the loaded VLM, **unload on leaving the product / ~5-min
   idle** (`backend/idle_policy.py`; the job re-touches the window per section).
 
-Verified by `pytest tests/test_writers.py` (59 tests: essay-type
+Verified by `pytest tests/test_writers.py` (63 tests: essay-type
 normalization, budgeting, outline JSON-parse + fallback, per-section
 generation with rolling summaries, assembly, revision, the `jobs.py`
 lifecycle, and the routes — including a gated-mock test that deterministically
@@ -266,7 +268,9 @@ DV-060…DV-066.
   keep a session-only list of files the user attached straight to them (up to
   `TEXT_HUB_ATTACH_MAX_FILES`=8 files of up to 25 MB). Documents (PDF, DOCX,
   TXT/MD, CSV/TSV, JSON, HTML/XML, RTF, LOG, SRT/VTT/LRC) are parsed once on
-  upload with the KB's own parsers; images are accepted by the Essay Writer
+  upload (PDF with the KB's parser, DOCX with python-docx, the text formats
+  decoded directly; text past 400,000 characters is cut); images are accepted
+  by the Essay Writer
   (the chat's per-message image drop already covers images). The files are
   wiped with the session on leaving Text Hub, and are independent of the KB
   switch. Each chat turn / essay call gets an excerpt that fits a token budget

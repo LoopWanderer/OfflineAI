@@ -2,13 +2,14 @@
 
 A single-user AI suite that runs **fully offline** on one PC with a 16 GB NVIDIA GPU. It covers
 chat and documents, images, audio, video and a set of guided "Atelier" apps. Nothing leaves the
-machine, and nothing is remembered across restarts.
+machine, and nothing is remembered across restarts, with two exceptions: the LoRAs you train or
+upload (kept by design) and, in real mode, ComfyUI's own input/output folders (KI-003).
 
 | Product | What it does | Main engines |
 |---|---|---|
 | Text Hub | chat (16 personas, attached files), essays, novels, translation, image questions | Qwen2.5-VL-7B on llama.cpp |
-| Knowledge Base | upload documents, images, audio and video; answers cite them | bge-m3, FAISS, faster-whisper |
-| Image Studio | generate, edit, enhance, try-on, face tools, Virtual Staging (with a 360° look-around tour), Image-to-3D | FLUX.1-dev on ComfyUI, TripoSR |
+| Knowledge Base | upload documents, images, audio and video; Chatbot and Essay answers cite them when the "Use Knowledge Base" switch is on; emptied on every start and stop | bge-m3, FAISS, faster-whisper, Qwen2.5-VL captions |
+| Image Studio | generate, edit, enhance, sketch-to-image, style transfer, try-on, Custom Subject (train a LoRA), face swap, Virtual Staging (with a 360° look-around tour), Image-to-3D | FLUX.1-dev and FLUX.1-Fill on ComfyUI, FluxGym, TripoSR |
 | Audio Studio | text-to-speech, transcription, voice cloning, music | XTTS-v2, faster-whisper, ACE-Step |
 | Video Studio | face swap, upscale (with an optional enhance pass), style transfer | Wan2.2 TI2V-5B, ReActor, Real-ESRGAN on ComfyUI |
 | Atelier | Language Teacher, Wedding, Brand Designer (logo + brand kit), Clothes Designer (design + try-on) | the engines above |
@@ -20,8 +21,9 @@ A Model Manager loads one product's models at a time so the 16 GB VRAM budget ho
 
 Phases 0–7 are built and tested in **mock mode**: placeholder engines and no GPU needed. Phase 8,
 bringing up the real engines, is in progress on Linux. Text Hub and the Knowledge Base run for
-real; Image Studio is being brought up (Generate, Edit, sketch, style and Virtual Staging have run
-on real FLUX). Setting up another Linux machine: `docs/INSTALL_LINUX.md` §0 and
+real; Image Studio is being brought up (Generate, Edit, sketch, style, try-on with a painted mask,
+Custom Subject with a ready-made LoRA, face swap and Virtual Staging, its Wan camera sweep included,
+have run for real). Audio Studio, Video Studio, Atelier and Image-to-3D have not been brought up yet. Setting up another Linux machine: `docs/INSTALL_LINUX.md` §0 and
 `docs/PROJECT_STATUS.md` §4a.
 
 **For the current state and the next task, read [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md).**
@@ -40,8 +42,9 @@ OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real ./start_offline
 Windows (the design target; [`docs/INSTALL_OFFLINE.md`](docs/INSTALL_OFFLINE.md)):
 `scripts\install_offline.bat`, then `start_offline_ai.bat`.
 
-Tests: `env/bin/python -m pytest -q` (install `pytest` into `env/` first). Everything passes (1,858
-tests on 2026-12-11); the run takes 12–45 minutes, depending on the disk.
+Tests: `env/bin/python -m pytest -q` (install `pytest` into `env/` first). Everything passes (1,811
+tests on 2026-12-12); the run takes about 7 minutes with the venv on a local disk, up to ~45 minutes on
+network storage.
 
 ## Documentation map
 

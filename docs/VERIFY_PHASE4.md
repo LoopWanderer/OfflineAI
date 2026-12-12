@@ -43,6 +43,13 @@ is done.
 
 ## 0. Preconditions
 
+> **Server log lines (KI-136).** The app configures no logging, so when it is started with
+> `start_offline_ai.sh` / `.bat` its own INFO lines (`offline_ai.*`: model loads and unloads,
+> session wipes, cache hits) never reach the console; only warnings (such as OOM retries) do. The
+> automated script captures them in-process, so its checks are unaffected. For the manual
+> steps below that read the server log, start the server with root logging at INFO
+> (`logging.basicConfig(level=logging.INFO)` before uvicorn starts) until KI-136 is fixed.
+
 - [ ] **Phases 0–3 are green** on this machine.
 - [ ] **Real mode is selected**, with the Phase-4 model files present:
   `OFFLINE_AI_EXECUTION_MODE=real` (or the `COMPONENT_MODE` override for

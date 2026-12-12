@@ -8,7 +8,9 @@ most VRAM-constrained engine, so it runs **alone** on the 16GB card.
 
 The user-facing **Generate** mode (text/image/video-to-video, `POST /generate`) was
 removed on 2026-12-08 (owner decision). Its Wan render core (below) stays, because
-Style runs on it and the Phase-3 staging sweep uses its image-to-video recipe.
+Style runs on it. Virtual Staging's camera sweep runs the same Wan2.2 TI2V-5B model
+through its own recipe (`image_studio/virtual_staging/workflows/sweep.json`), not
+this product's `wan_i2v.json`.
 
 Reference: `01_PROJECT_DESIGN.md` §6, `dev_phases/PHASE_7_VIDEO_STUDIO.md`.
 
@@ -18,7 +20,7 @@ Reference: `01_PROJECT_DESIGN.md` §6, `dev_phases/PHASE_7_VIDEO_STUDIO.md`.
 service.py    FastAPI router + the pollable render job (exclusive Wan acquire)
 jobs.py       VideoJob — step progress + a self-correcting ETA
 render.py     the engine touchpoint: real Wan recipe vs a Pillow mock clip
-recipes.py    the recipes + param builders, importable by the staging sweep
+recipes.py    the recipes + param builders (Style uses wan_v2v)
 workflows/    wan_{t2v,i2v,v2v}.json (+ README: node choices + 16GB offload)
 ```
 
@@ -34,9 +36,9 @@ workflows/    wan_{t2v,i2v,v2v}.json (+ README: node choices + 16GB offload)
 ### What the core provides
 
 1. **GGUF-Q8 recipes** — `workflows/wan_{t2v,i2v,v2v}.json`, driven via
-   `recipes.py`. Style uses `wan_v2v`; `wan_i2v` is the canonical Wan
-   image-to-video, importable by the Phase-3 staging sweep. `wan_t2v` has no
-   caller since Generate was removed. Node choices + the encoder/VAE offload
+   `recipes.py`. Style uses `wan_v2v`. `wan_i2v` (the canonical Wan
+   image-to-video) and `wan_t2v` have no caller since Generate was removed; the
+   staging sweep carries its own `sweep.json` and could import `wan_i2v` later. Node choices + the encoder/VAE offload
    strategy: `workflows/README.md`.
 2. **Hard caps from config** — max duration (~5s), max long edge (≤720p), fps (24),
    clamped on **every** request (`config.video_studio_*` helpers); the UI shows the
@@ -221,6 +223,7 @@ cleaned up before it is upscaled (`UpscaleRequest.enhance`, an
 | `denoise` | `light` | `off` / `light` / `strong`. OpenCV's multi-frame non-local means: each frame is cleaned using its neighbours (`VIDEO_STUDIO_ENHANCE_TEMPORAL_WINDOW` = 3, mirrored at the clip's ends), so the noise does not crawl. Clips shorter than the window fall back to per-frame denoise. |
 | `sharpen` | 0.3 | Unsharp mask, 0–1. |
 | `face_restore` | off | GFPGAN on every frame (Image Studio's `facerestore.json`, key `image_facerestore`, loaded beside Real-ESRGAN; still no Wan or Flux base). Can flicker on small or turning faces. |
+| `face_strength` | 0.7 | GFPGAN blend strength, 0–1, used only with `face_restore` (`IMAGE_STUDIO_EDIT_FACERESTORE_DEFAULT_STRENGTH`). API only: the pane has no control for it. |
 
 The CPU steps are Image Studio's Enhance code (`image_studio/enhance.py`:
 `measure_fix`, `apply_fix`, `enhance_frames`). With every setting off the
@@ -229,8 +232,8 @@ settings), `enhance_applied` (the steps in order, shown under the result) and
 `enhance_stats` (the measured correction).
 
 In the sandbox the CPU steps run for real on the mock path; the face restore is
-listed as "skipped in the sandbox preview". Tests: `tests/test_video_upscale.py`
-§8. Real-footage check: DV-283.
+listed as "skipped in the sandbox preview". Tests: `tests/test_video_upscale.py`,
+the section headed "The 'Enhance' option". Real-footage check: DV-283.
 
 ## Task 7.4 — style transfer (preset restyle over V2V)
 
@@ -243,7 +246,8 @@ config.py     VIDEO_STUDIO_STYLE_PRESETS + the strength→bounded-denoise helper
 
 No workflow file of its own and **no new model**: Style drives `wan_v2v.json`
 (Task 7.1) with a preset's prompt fragment + a tuned bounded denoise, and renders
-through the SAME exclusive-Wan `_run_generate_job` path as generation — so it
+through the SAME exclusive-Wan render path (`_run_generate_job`, the core's job
+runner, named for the removed Generate mode) — so it
 inherits every guarantee (caps, exclusivity, the job/ETA pipeline, the player +
 download) rather than re-implementing them.
 
@@ -254,7 +258,7 @@ download) rather than re-implementing them.
 | `GET`  | `/api/video_studio/style/presets` | the style presets + caps + capability |
 | `GET`  | `/api/video_studio/style/caps` | alias of `/style/presets` |
 | `POST` | `/api/video_studio/style` | clip + preset + strength → a pollable job |
-| `GET`  | `/api/video_studio/job/{id}` | poll step progress + ETA + the clip (**shared** with generation) |
+| `GET`  | `/api/video_studio/job/{id}` | poll step progress + ETA + the clip (the Wan core's poll) |
 | `GET`  | `/api/video_studio/result/{id}/{name}` | download the restyled clip (**shared**) |
 
 ### What Task 7.4 asks for
@@ -270,12 +274,14 @@ download) rather than re-implementing them.
    input clip's motion + composition **always** survive — subtle looks (film-look)
    sit low, heavy transforms (claymation/pixar/pixel) sit higher, but none escapes
    the motion-preserving band.
-3. **The same caps + expectation copy** — Style reuses the generation `caps()`
+3. **The same caps + expectation copy** — Style uses the Wan core's `caps()`
    (≤5s, ≤720p, 24fps) and the honest *"short clips, several minutes to render"*
    line; the pane shows them up front.
 4. **Pane** — `#vs-style-panel` / `video_style.js`: clip upload, a preset picker
    (cards), the strength slider (which reflects the real mapped denoise), an
-   optional extra-detail box, the result player + download.
+   optional extra-detail box, duration (1–5 s, default 4), resolution (512–720,
+   default 704) and seed controls, the result player + download. `steps` and
+   `negative_prompt` are API only.
 
 ### Preset denoise windows (blind-authored; Phase-8-tunable)
 
@@ -311,7 +317,7 @@ enough at preservable denoise, the fallback is never needed.
 
 ### VRAM budget
 
-Identical to generation: the Wan `video` pack (~**13GB**), acquired **EXCLUSIVELY**
+The Wan core's footprint: the `video` pack (~**13GB**), acquired **EXCLUSIVELY**
 (everything else unloads first, other products blocked while resident). Margin under
 16GB ≈ **3GB** (`meta.vram_margin_gb`). Style adds nothing to the footprint.
 

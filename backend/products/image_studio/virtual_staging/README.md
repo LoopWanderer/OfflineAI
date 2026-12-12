@@ -13,7 +13,8 @@ Furnish/restyle/exterior staging, Place My Furniture (masked placement), and mul
 | 3.2 ⭐ | `staging.py` + `describe.py` + `service.py` (furnish/restyle/exterior + presets endpoints) + `workflows/fill_band{,_lora}.json` (furnish/restyle) + `workflows/exterior{,_lora}.json` | **done** |
 | 3.3 ⭐ | `place_furniture.py` + `service.py` (place_furniture endpoint) + `workflows/place_furniture_ip.json` | **done** |
 | 3.4 | `multiview.py` + `service.py` (multiview + sweep + sweep/capability endpoints) + `workflows/multiview{,_lora}.json` + `workflows/sweep.json` | **done** |
-| 3.5–3.6 | refine/upscale, AB-723 disclosure export | to do |
+| 3.5 | `finishing.py` + `service.py` (`touch_up` + `upscale` endpoints) + `workflows/touch_up.json` — touch-up (a masked Fill pass on the current result) and Real-ESRGAN 2×/4× upscale | **done** |
+| 3.6 | AB-723 disclosure export | **scoped out by the owner** (not built; `docs/VERIFY_PHASE3.md` §9, P3-15 SKIP) |
 | 2026-12-08 | `lookaround.py` + `service.py` (`lookaround` endpoint) + `frontend/js/lookaround_viewer.js` — the look-around tour | **done (mock-verified)** |
 
 ### Task 3.1 — structure extraction
@@ -58,9 +59,12 @@ job, a recipe per mode (`config.IMAGE_STUDIO_STAGING_MODE_SAMPLER`):
   windows and ceiling above the band stay the photo's own;
 - **restyle** — a furnished room → a style swap that keeps the room: the same
   Fill recipe from 40 % down at depth 0.5, so the old furniture is replaced;
-- **exterior** — an exterior photo → lawn / facade / sky dressing: img2img on the
+- **exterior** — an exterior photo → facade dressing: img2img on the
   Flux.1-dev control base with **MistoLine** (lineart) chained into **Union**
-  (depth).
+  (depth). The lawn and sky choices are hidden from the picker since 2026-12-12
+  (they barely changed the picture, KI-109): `GET /presets` leaves them out, the
+  API still accepts them, and
+  `OFFLINE_AI_IMAGE_STUDIO_STAGING_HIDDEN_EXTERIOR_ASPECTS=""` shows them again.
 
 Before furnish/restyle, the VLM (Qwen2.5-VL, `describe.py`) names the floor —
 "polished grey concrete" — and the prompt says to keep it ("on the existing …
@@ -76,13 +80,17 @@ adds a prompt fragment + an **optional interior style LoRA** from the shared
 prompt. **Control-strength sliders**: for fill_band, structure fidelity scales
 the depth strength and creativity moves the top of the band (more creativity → a
 taller band); for exterior they map to the ControlNet strength and the denoise.
-Only the defaults are measured on the card. Every recipe carries the **Q5_K_S →
+Only the defaults are measured on the card. Defaults: style Modern, room Living
+room, palette **No preference** (since 2026-12-12, DV-134; the scandinavian,
+farmhouse, luxury and traditional presets name their furniture), structure
+fidelity 0.85, creativity 0.35. Every recipe carries the **Q5_K_S →
 Q4_K_M OOM fallback**. Peak estimates: furnish/restyle 13.5 GB, exterior 15.5 GB.
 
 - **Endpoints** (`service.py`, under `/api/image_studio/staging`):
   - `POST /{furnish|restyle|exterior}` — a pollable staging job (reuses the
-    Task-3.1 structure cache; the control base stays resident so **refine again**
-    re-runs with no reload).
+    Task-3.1 structure cache; the mode's base stays resident — the Fill Q5_K_S
+    base, `image_place`, for furnish/restyle, the Flux.1-dev Q5_K_S control base,
+    `image_control`, for exterior — so **refine again** re-runs with no reload).
   - `GET /presets` — the style / room / palette / exterior-aspect pickers + the
     control-strength defaults.
 - **UI:** Image Studio → Virtual Staging → mode tabs + style/room/palette +
@@ -117,19 +125,24 @@ Furniture (masked)"; a named Phase-3 risk, "furniture placement realism").
    mask is the size cue**; a strongly portrait/landscape mask also folds a
    "tall"/"wide" hint into the prompt.
 3. **Blend** — ONE pass of `place_furniture_ip.json`: FLUX.1-Fill (GGUF Q5_K_S)
-   re-draws the mask at denoise 0.65 with the XLabs IP-Adapter v2 at 1.0 on the
+   re-draws the mask at denoise 0.65 (0.45 when the brushed mask covers under
+   10 % of the picture, so a small piece keeps its shape: KI-125,
+   `IMAGE_STUDIO_PLACE_SMALL_BOX_COVERAGE` / `_SMALL_BOX_DENOISE`) with the
+   XLabs IP-Adapter v2 at 1.0 on the
    cutout, so the piece keeps its shape and colours while its light and edges
    blend into the room. Peak est ≈ 12.6 GB. Carries the **Q5_K_S → Q4_K_M OOM
    fallback**. (Until 2026-12-11 this was two passes — a Fill + depth placement
    from scratch, then this recipe at 0.85 — which drew a generic chair: KI-113.)
 4. **Untouched outside the mask** — the render is composited back onto the original
    room **through the mask in Python** (pure Pillow, feather clipped inside the
-   brush), so every pixel the user didn't brush is byte-identical to the original.
+   brush), so every pixel the user didn't brush is byte-identical to the
+   working-size copy of the original (EXIF-rotated, long edge ≤ 1024 px).
 
 - **Endpoint** (`service.py`, under `/api/image_studio/staging`):
   - `POST /place_furniture` — a pollable job (room + mask + furniture → placement).
-    Reuses the Task-3.1 structure cache and keeps the Fill base resident,
-    so **regenerate placement** / **adjust mask** re-run with no reload.
+    Reuses the Task-3.1 structure cache. Each run loads BiRefNet for the cutout
+    first and then the Fill base again, so **regenerate placement** / **adjust
+    mask** pay the Fill load each time.
   - `GET /presets` now also returns the `placements` picker + `default_object`.
 - **UI:** Image Studio → Virtual Staging → **Place furniture** tab → brush the
   mask on the room photo (reuses the Task-2.4 mask-brush canvas) + upload the
@@ -152,24 +165,29 @@ consistent extra **stills** + a short **clip**, *not* a 3D walkthrough
 (`01_PROJECT_DESIGN.md` §4.2b row "Multi-view staging", §4.4 "no free-roam 3D
 walkthrough from one photo"; the risk row "say so in UI"):
 
-1. **Angles.** From the staged result, generate N alternate viewpoints by
-   **warping/perturbing the room's depth map** to simulate a **modest** camera
-   shift (small translations/rotations only — the plausible range is
-   `pan ±8% · tilt ±5% · yaw ±6° · zoom ±6%`, clamped in code), then
-   **re-rendering** the staged still through the **depth ControlNet** with the
-   **SAME seed, style prompt, LoRAs and ControlNet stack LOCKED** (only the warped
-   depth differs) so the furnishing stays consistent across angles (the
-   risk-register mitigation). Runs on the shared Flux.1-dev **GGUF Q5_K_S** control
-   base (`image_control`), img2img from the still at a modest denoise; Q4_K_M on
-   OOM. Renders run one after another on the resident base (no reload). Real via
+1. **Angles.** From the staged result, generate N alternate viewpoints (1–6,
+   default 3: pan left, pan right, step closer; also step back, raise view,
+   lower view) for a **modest** camera shift (the plausible range is
+   `pan ±8% · tilt ±5% · yaw ±6° · zoom ±6%`, clamped in code). Since
+   2026-12-11 (KI-115, option C) the **staged still and its depth map are warped
+   together** over the full frame; the strip the warp uncovers is filled
+   (OpenCV Telea) and a DifferentialDiffusion mask re-renders that strip fully
+   and the rest lightly (about denoise 0.45), through Union depth only, with the
+   **SAME seed, style prompt and LoRA LOCKED** so the furnishing stays consistent
+   across angles. Runs on the shared Flux.1-dev **GGUF Q5_K_S** control base
+   (`image_control`); Q4_K_M on OOM (once one angle falls back, the rest stay on
+   Q4_K_M). Renders run one after another on the resident base (no reload). Real via
    `multiview{,_lora}.json` / mock a **representative warp of the actual staged
    still** (same room, modest shift — `config.component_mode("comfy")`).
 2. **Sweep (optional).** Feed the staged still into **Wan2.2 TI2V-5B (GGUF Q8)**
    for a short (~3–5s) gentle camera-sweep clip. Wan needs ~12–14GB and **cannot
    co-reside** with the ~14GB Flux stack, so the Model Manager does an **explicit,
-   logged load-swap**: **unload the Flux control base FIRST → load Wan → render →
-   reload the control base on return** (the ColQwen-ingest precedent; the two bases
-   never stack). Real via `sweep.json` / mock a genuinely-viewable animated-WebP
+   logged load-swap**: **unload the Flux base FIRST → load Wan → render → on
+   return, reload whichever Flux base Image Studio held before the sweep, or
+   nothing if none was loaded** (KI-127, 2026-12-12; `meta.model_swap` records it;
+   `OFFLINE_AI_IMAGE_STUDIO_SWEEP_RELOAD_KEY` names a fixed key instead, `""` reloads
+   nothing). The two bases never stack. Real via `sweep.json` (4 s at 24 fps,
+   704 px) / mock a genuinely-viewable animated-WebP (GIF if WebP is unavailable)
    "Ken Burns" clip. Gated behind a **capability check** so the button degrades
    gracefully (mock → available; real → only if the Wan GGUF is installed, else an
    honest "lands with Phase 7" note) — *"or the button is cleanly gated"*.
@@ -218,7 +236,9 @@ on the shared poll). The source is either:
 
 The steps, each model loaded alone (`_acquire_edit_models`):
 
-1. *(photo + "Stage it")* stage the photo with the normal staging pipeline;
+1. *(photo + "Stage it")* stage the photo with the furnish/restyle recipe
+   (`staging.run_staging`; unlike a Furnish job this skips the VLM's floor and
+   reference phrases, KI-134);
 2. project onto a 1536×768 canvas (CPU, `lookaround.py`);
 3. **Fill** (FLUX.1-Fill fp8, `image_inpaint`, the Edit inpaint recipe) paints
    the unknown area; the mask reaches 1% of the width into the known area so

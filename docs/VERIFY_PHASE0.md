@@ -29,14 +29,23 @@ cable physically out**. When every box below is ticked, Phase 0 is done.
 
 ## 0. Preconditions
 
+> **Server log lines (KI-136).** The app configures no logging, so when it is started with
+> `start_offline_ai.sh` / `.bat` its own INFO lines (`offline_ai.*`: model loads and unloads,
+> session wipes, cache hits) never reach the console; only warnings (such as OOM retries) do. The
+> automated script captures them in-process, so its checks are unaffected. For the manual
+> steps below that read the server log, start the server with root logging at INFO
+> (`logging.basicConfig(level=logging.INFO)` before uvicorn starts) until KI-136 is fixed.
+
 - [ ] **Offline install is complete.** The bundle was unpacked and
   `scripts\install_offline.bat` ran to completion, then
   `python scripts\verify_offline_install.py --require-models --phase 1`
   printed **`VERIFY: PASS`** — the wheelhouse install + Phase-1 model files are
   in place. (Full walkthrough: `docs/INSTALL_OFFLINE.md`.)
-- [ ] **Real mode is selected.** On the production machine, either set
-  `COMPONENT_MODE`/`EXECUTION_MODE` to `"real"` in `backend/config.py`, or
-  `set OFFLINE_AI_EXECUTION_MODE=real` in the shell before launching, so the
+- [ ] **Real mode is selected.** On the production machine,
+  `set OFFLINE_AI_EXECUTION_MODE=real` (or
+  `set OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real`) in the
+  shell before launching. Editing `COMPONENT_MODE` in `backend/config.py` has no
+  effect: `EXECUTION_MODE` overwrites it at import. That way the
   real llama.cpp / faster-whisper / bge-m3 engines are used. *(In the sandbox
   this stays `mock`; the checklist still runs, proving plumbing.)*
 - [ ] **The network is physically disconnected.** Pull the Ethernet cable and

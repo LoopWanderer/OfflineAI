@@ -29,7 +29,7 @@ VLM is served by `llama.cpp`.
 | Thing | Built once on the dev machine | Copied to prod |
 |---|---|---|
 | **Python packages** | `wheelhouse\` (wheels/sdists via `pip download`) | installed offline with `--no-index` |
-| **AI model weights** | one shared `hf_home\` cache + `models_gguf\` | copied as-is, never duplicated per product |
+| **AI model weights** | one shared `hf_home\` cache + `models_gguf\`, plus ComfyUI's `engines\comfyui\ComfyUI\models\` (FLUX, ControlNets, IP-Adapter, Wan, tools) and FluxGym's `engines\fluxgym\models\` | copied as-is, never duplicated per product |
 | **Code + static frontend** | this repo | copied directly |
 
 Everything is assembled into **one encrypted 7-Zip archive** for transit, then
@@ -46,8 +46,9 @@ build anything, decide the target and use the **same** on both machines:
 - **Python:** **3.11 or 3.12, 64-bit** — the *same minor version* on dev and
   prod. A 3.12 wheelhouse will not install into a 3.11 venv.
 - **GPU/CUDA (Phase 2+):** the CUDA `torch` build in the wheelhouse must match
-  the production driver. Phase 0/1 has no `torch` requirement yet, so this
-  only bites once image/audio/video packages are added.
+  the production driver. `torch` is already pulled in through
+  `sentence-transformers` (bge-m3), so build the wheelhouse against the CUDA
+  index rather than letting pip take PyPI's CPU-only Windows build.
 
 ---
 
@@ -105,8 +106,13 @@ Through **Phase 1** this fetches three models (Master Download List):
 | RAG text embeddings (CPU) | `BAAI/bge-m3` | `hf_home\` |
 | Transcription (STT) | `Systran/faster-whisper-large-v3` | `hf_home\` |
 
-`--phase N` fetches the cumulative set through phase *N* (later phases extend
-the same script — e.g. `--phase 2` adds the **gated** Flux image stack).
+`--phase N` fetches the cumulative set through phase *N* (`--phase 7 --packs`
+is everything this script fetches: FluxGym's T5, TripoSR, XTTS-v2, ACE-Step and
+the optional packs). The FLUX image stack is **not** fetched here (its
+`--phase 2` entries are placeholders the script skips): the ComfyUI model files,
+including the gated FLUX.1-dev and FLUX.1-Fill-dev, come from
+`python scripts\download_comfy_models.py` (`--list` to see every file and its
+group, `--group core --group fill ...` to fetch, `--check` to verify).
 
 **GATED repos (Phase 2+: `FLUX.1-dev`, `FLUX.1-Fill-dev`).** A one-time setup
 is required before they can be fetched — the script prints these steps and
@@ -238,7 +244,10 @@ reads the GGUFs from `.\models_gguf` — no per-product copies.
    live (top bar).
 4. Open a product, run one action, watch the VRAM meter rise then return to
    baseline after **Release VRAM** — proving the VLM lazy-loads via
-   `llama.cpp` and unloads, all with no network. *(Full functional checklist:
+   `llama.cpp` and unloads, all with no network. The launcher starts every
+   engine in **mock** mode; for this step run `set OFFLINE_AI_EXECUTION_MODE=real`
+   (or `set OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real`)
+   in the same `cmd` window before `start_offline_ai.bat`. *(Full functional checklist:
    `docs/VERIFY_PHASE0.md`, Task 0.14.)*
 
 If every step passes with the cable out, the offline install is complete.

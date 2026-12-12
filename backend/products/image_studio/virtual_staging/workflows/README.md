@@ -160,7 +160,9 @@ image; `virtual_staging/place_furniture.py` puts THE piece into the masked regio
 is pasted into the mask (`place_furniture.paste_cutout`: cropped to its opaque
 pixels, scaled to 94 % of the mask's box at most with its aspect kept, centred,
 standing 2 % of the box height above its bottom edge), then ONE pass of
-`place_furniture_ip.json` re-draws the masked region at denoise 0.65 with the
+`place_furniture_ip.json` re-draws the masked region at denoise 0.65 (0.45 when
+the mask covers under 10 % of the picture, KI-125, `place_furniture.blend_denoise_for`)
+with the
 XLabs IP-Adapter **v2** (`IMAGE_STUDIO_PLACE_IP_ADAPTER`, injected into `Load
 IP-Adapter`) at 1.0 on the cutout: the piece keeps its shape and colours, its
 light and edges blend in. Peak est = Fill base + IP-Adapter ≈ 12.6 GB. The old
@@ -193,7 +195,7 @@ Task-3.3 "Done when", enforced in code rather than trusted to the model.
 | `Flux Guidance` | `FluxGuidance` | `guidance` | place_furniture_ip |
 | `IP-Adapter Apply` | `ApplyFluxIPAdapter` | `ip_scale` (1.0) | place_furniture_ip |
 | `Resize Input` / `Resize Mask` | `ImageScale` | `width`, `height` (working size) | place_furniture_ip |
-| `Sampler` | `KSampler` | `seed`, `steps`, `denoise` (0.65) | place_furniture_ip |
+| `Sampler` | `KSampler` | `seed`, `steps`, `denoise` (0.65; 0.45 below 10 % coverage) | place_furniture_ip |
 | `Save` | `SaveImage` | `filename_prefix` | place_furniture_ip |
 
 Input **images** via `run_workflow(input_images=…)`: the room with the cutout
@@ -206,3 +208,15 @@ region regenerates.
 > `t8star/FLUX.1-Fill-dev-GGUF-Aix`), `InpaintModelConditioning` + `noise_mask`
 > and the XLabs IP-Adapter have run on the real ComfyUI 0.47 (DV-144). Render
 > quality is DV-141/DV-142; peak VRAM DV-143.
+
+## Task 3.4–3.5 — multi-view, sweep and touch-up (summary)
+
+| Recipe | Base | What it does |
+|---|---|---|
+| `multiview.json` / `multiview_lora.json` | Flux.1-dev GGUF Q5_K_S (`image_control`; Q4_K_M on OOM) | One angle: inputs `Staged Image` (the warped still), `Depth Map` (the warped depth) and `Denoise Mask`; DifferentialDiffusion re-renders the uncovered strip fully and the rest lightly, sampler denoise 1.0, Union depth only (no MistoLine). The `_lora` variant adds a `Style LoRA` node (`LoraLoaderModelOnly`, `interior_style.safetensors`); the plain one has no LoRA node. |
+| `sweep.json` | Wan2.2 TI2V-5B GGUF Q8 (`video`) | The camera-sweep clip: the staged still through `Wan22ImageToVideoLatent` (KI-126), `VHS_VideoCombine` to an h264 mp4 at 24 fps. Its own recipe, not Video Studio's `wan_i2v.json`. |
+| `touch_up.json` | FLUX.1-Fill GGUF Q5_K_S (`image_place`; Q4_K_M on OOM) | A plain masked inpaint on the current result with Edit's settings: 25 steps, guidance 30, denoise 1.0, long edge ≤ 1024. |
+
+The injectable titles of each are in the recipe JSON (`_meta.title`) and the code
+that fills them: `multiview.py` (`_render_params` / `_real_render_angle`, `_sweep_params` / `_real_sweep`) and
+`finishing.py` (`run_touch_up`).

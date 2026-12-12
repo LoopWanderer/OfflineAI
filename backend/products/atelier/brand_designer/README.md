@@ -19,6 +19,10 @@ idle-policy / session product scope (`config.BRAND_PRODUCT_ID`).
 | 2. Logo marks | `POST /logos` (job) | Flux (shared `generate_t2i.json`) | 1–4 **text-free** marks in the chosen style (symbol, emblem, mascot, line, monogram) |
 | 3. Brand kit | `POST /kit` (sync) | none (Pillow) | the files below plus `brand_kit_<name>.zip` |
 
+Also `GET /config` (the form's choices: logo styles, moods, fonts and whether each
+font file was found) and `GET /job/{id}` (the concept and logo jobs' poll). The
+concept asks the VLM for five colours; a kit accepts 2 to 6.
+
 The owner can skip step 1 and type their own name, palette and idea, and can
 upload their own mark instead of drawing one in step 2.
 

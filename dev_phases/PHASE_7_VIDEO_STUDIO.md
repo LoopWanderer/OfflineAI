@@ -1,5 +1,7 @@
 # Phase 7 — Video Studio
 
+> **Scope note (2026-12-12):** the user-facing Generate mode (T2V/I2V/V2V) and the Storyforge clip button were removed on 2026-12-08 (owner decision). Video Studio has three modes: Face Swap, Upscale (with an optional Enhance pass, added 2026-12-08) and Style. The Wan render core stays for Style; Virtual Staging's camera sweep runs Wan through its own `sweep.json`. Phase 7 verify has 9 checks. The tasks below are kept as the record of what was built.
+
 > The heaviest, most VRAM-constrained product, deliberately last: short T2V/I2V/V2V on Wan2.2 TI2V-5B (GGUF Q8), video face swap (ReActor), per-frame upscale (Real-ESRGAN), and video style transfer. Expectations are set in the UI up front: short, lower-resolution clips, multi-minute renders on 16GB.
 >
 > Reference: `01_PROJECT_DESIGN.md` §6 "Video Studio"; `02_DEVELOPMENT_PLAN.md` "Phase 7" + risk rows (HunyuanVideo/Wan 14B cut; long/high-res deferred).
@@ -15,6 +17,8 @@
 ---
 
 ## Task 7.1 — Wan2.2 generation workflows (T2V / I2V / V2V) ⭐
+> **Changed 2026-12-08 (owner decision):** the Generate mode's endpoint and pane were removed. The render core and the three recipes stay; only `wan_v2v.json` (Style) has a caller. The task below is kept as history.
+
 **What:** the core generation recipes on Wan2.2 TI2V-5B GGUF Q8 through the ComfyUI driver: text-to-video, image-to-video, and short video-to-video, with hard caps on duration/resolution and honest expectation copy.
 **Files:** `backend/products/video_studio/{service.py, workflows/wan_t2v.json, workflows/wan_i2v.json, workflows/wan_v2v.json}`.
 **Model · Effort:** Claude Opus 4.8 · `xhigh` — **escalation candidate: Fable 5** if fitting Wan Q8 + encoders into 16GB requires deep offload tuning (the plan calls this phase "hardest").

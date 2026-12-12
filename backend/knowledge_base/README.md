@@ -1,7 +1,9 @@
 # Knowledge Base
 
 A **shared, background RAG service** (not a product under `backend/products/`)
-used by every text task across the whole project. It lives only while the
+used by Text Hub's Chatbot and Essay Writer (when their "Use Knowledge Base"
+switch is on; it is off by default) and by Atelier's Wedding planner (always).
+Translation and the Novel Writer never query it. It lives only while the
 server runs and is wiped both on server start and on server stop -- nothing
 in it survives a restart. See `01_PROJECT_DESIGN.md` §8 for the full spec.
 
@@ -45,8 +47,12 @@ store/
 ├─ index/
 │  ├─ kb.faiss               FAISS index
 │  ├─ kb_meta.json           per-chunk metadata sidecar
-│  └─ kb_docs.json           per-document manifest
-└─ originals/<doc_id>/<file> the original uploaded files
+│  ├─ kb_docs.json           per-document manifest
+│  └─ kb_siglip.* / kb_colqwen.*   the optional visual packs' indexes (Task 0.13)
+└─ originals/<doc_id>/
+   ├─ <file>                 the original uploaded file
+   ├─ keyframes/             a video's captioned keyframes
+   └─ pages/                 a PDF's page renders (ColQwen pack only)
 ```
 
 Run `python scripts/demo_kb.py` for the mock-mode walkthrough.
@@ -76,7 +82,9 @@ pool and the frontend polls **`GET /api/kb/status/{doc_id}`** (state, stage,
 **Model Manager.** Whisper is the small in-process `stt` model (loader/
 unloader registered) and the VLM is the `llama_server` brain; both are
 acquired under one product id (`config.KB_INGEST_PRODUCT_ID`) so they
-co-reside for a video instead of being swapped one-at-a-time.
+co-reside for a video instead of being swapped one-at-a-time. Ingestion
+doesn't register with the idle policy, so they stay loaded after an upload
+until another product loads its models or Release VRAM is pressed (KI-142).
 
 **Answer-time pixels.** `KnowledgeBase.resolve_media(hits)` /
 `ingest.resolve_media(hits)` attach the **original file path** to image /
@@ -93,7 +101,13 @@ DV-019..DV-023).
 
 Run `python scripts/test_kb_ingest.py` for the mock-mode acceptance
 walkthrough (one of each media type ingested with visible progress + a
-query per type + a grounded image answer). The frontend page is Task 0.11.
+query per type + a grounded image answer). The frontend page is Task 0.11:
+`frontend/pages/knowledge_base.html` + `frontend/js/kb.js` (drag-and-drop or
+picker upload of several files, per-item progress, Open in a new tab or
+Download, Delete and "Clear Knowledge Base" behind confirm dialogs). Accepted
+types: documents .txt .pdf .docx; images .png .jpg .jpeg .gif .webp .bmp;
+video .mp4 .webm .mov .mkv .avi .m4v; audio .mp3 .wav .m4a .ogg .oga .flac
+(anything else gets a 415). There is no upload size limit.
 
 ## Task 0.13 status — optional visual packs (built, both default OFF)
 
@@ -112,8 +126,9 @@ to a clean no-op when its flag is off or its weights are absent.
   colour tokens from real pixels (a genuine appearance match on CPU); real:
   `google/siglip2-*` via transformers (Phase 8).
 - **ColQwen2.5 — visual-PDF indexing via a VLM-unload load-swap
-  (`colqwen_index.py`).** For a visually-dense PDF, `ColqwenPageStore.ingest_pdf`
-  asks the Model Manager to **unload the VLM → load ColQwen (~16GB, acquired
+  (`colqwen_index.py`).** With the flag on, every PDF (up to
+  `KB_COLQWEN_MAX_PAGES` = 50 pages) goes through `ColqwenPageStore.ingest_pdf`,
+  which asks the Model Manager to **unload the VLM → load ColQwen (~16GB, acquired
   under `config.KB_COLQWEN_PRODUCT_ID` so one-product-at-a-time evicts the VLM)
   → index each page as an image → unload ColQwen → reload nothing** (the VLM
   lazy-reloads on next use). Page hits (`media_type="pdf_page"`) merge into KB

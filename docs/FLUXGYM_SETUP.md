@@ -112,8 +112,9 @@ engines\fluxgym\env\Scripts\python -m accelerate.commands.launch --help
 engines\fluxgym\env\Scripts\python engines\fluxgym\sd-scripts\flux_train_network.py --help
 ```
 
-Then flip `COMPONENT_MODE["fluxgym"]` to `"real"` (or
-`OFFLINE_AI_EXECUTION_MODE=real`) and run the DV-104 small-epoch end-to-end
+Then set `OFFLINE_AI_COMPONENT_MODES=fluxgym=real` (or
+`OFFLINE_AI_EXECUTION_MODE=real`; editing `COMPONENT_MODE` in `config.py` has no
+effect, `EXECUTION_MODE` overwrites it at import) and run the DV-104 small-epoch end-to-end
 check from the ledger.
 
 ## 3. The 16GB low-VRAM profile (what we generate, and why)

@@ -125,7 +125,7 @@ transcription still fails with a CUDA error, run it on CPU with
 | Image understanding (mmproj vision file) | shapes, colours and text in an uploaded image read correctly |
 | Knowledge Base text ingest (real bge-m3, CPU) + grounded chat | answer drawn only from the uploaded document (relevance 0.77); first ingest ~4 min while bge-m3 loads from network storage |
 | Knowledge Base audio ingest (real faster-whisper large-v3, GPU) | accurate timestamped transcript; ~3.8 GB VRAM |
-| Ctrl+C / SIGTERM shutdown | `llama-server` stopped, VRAM back to baseline |
+| Ctrl+C shutdown | `llama-server` stopped, VRAM back to baseline (Ctrl+C signals the whole process group; a SIGTERM to uvicorn alone leaves `llama-server` running, KI-101) |
 
 Bring-up fixes found while running for real: the VLM download repo is
 `ggml-org/Qwen2.5-VL-7B-Instruct-GGUF` (the previous `bartowski/...` id doesn't exist), and PyAV is
@@ -211,7 +211,7 @@ OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real,comfy=real,stru
 # per-feature matrices (each starts ComfyUI itself)
 OFFLINE_AI_COMPONENT_MODES=comfy=real env/bin/python scripts/test_edit.py upscale
 OFFLINE_AI_COMPONENT_MODES=comfy=real env/bin/python scripts/test_generate.py t2i
-OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real env/bin/python scripts/test_staging.py furnish --image ROOM
+OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real env/bin/python scripts/test_staging.py furnish --image ROOM
 ```
 
 - **Virtual Staging needs `structure=real` too.** The structure maps are their own component and
@@ -244,11 +244,12 @@ seconds during ComfyUI's `/free`).
 
 The rest is the Phase 8 bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`). Linux notes:
 
-- **FluxGym**: the trainer path already resolves `env/bin/python` on Linux
-  (`OFFLINE_AI_FLUXGYM_PYTHON_EXE`).
+- **FluxGym**: the trainer runs in FluxGym's own venv, `engines/fluxgym/env/bin/python` on Linux
+  (`OFFLINE_AI_FLUXGYM_PYTHON_EXE`), not the app's `env/` (`docs/FLUXGYM_SETUP.md`).
 - **Subprocesses**: on Windows, engines start without a console window. On Linux they are ordinary
-  child processes. Stop the app with Ctrl+C: the shutdown path then stops llama-server and ComfyUI
-  and wipes the Knowledge Base.
+  child processes. Stop the app with Ctrl+C: the signal reaches the whole process group, which
+  stops llama-server; the shutdown path stops ComfyUI and wipes the Knowledge Base. (The shutdown
+  path itself never stops llama-server, so a SIGTERM to uvicorn alone leaves it running, KI-101.)
 - **Models** for every later stage (on the bring-up machine since 2026-12-09):
 
   ```bash

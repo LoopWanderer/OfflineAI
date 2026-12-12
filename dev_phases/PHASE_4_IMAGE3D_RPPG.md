@@ -1,5 +1,7 @@
 # Phase 4 — Image Studio → Image-to-3D + rPPG modes
 
+> **Scope note (2026-12-12):** the rPPG heart-rate mode (Task 4.2) was removed on 2026-12-08 (owner decision); Image-to-3D is the phase's only live mode, and Phase 4 verify has 8 checks. The tasks below are kept as the record of what was built.
+
 > Two small additions to Image Studio: single-image → 3D mesh + turntable (TripoSR), and heart-rate estimation from a short face clip (rPPG-Toolbox POS on CPU + MediaPipe ROI) — framed strictly as wellness/novelty, not medical.
 >
 > Reference: `01_PROJECT_DESIGN.md` §4.2 (Image-to-3D, rPPG) and §4.5; `02_DEVELOPMENT_PLAN.md` "Phase 4" + risk rows (TRELLIS cut → TripoSR; rPPG sensitivity/bias → say so in UI).
@@ -23,6 +25,8 @@
 **Done when:** an object photo yields a downloadable mesh and a viewable turntable offline; VRAM ~6GB during, baseline after; the single-object note is visible.
 
 ## Task 4.2 — rPPG heart-rate mode
+> **Removed 2026-12-08 (owner decision):** the rPPG mode, its `rppg/` module and its downloads. The task below is kept as history.
+
 **What:** `rppg/` — record or upload a short face clip → MediaPipe face ROI → POS algorithm (rPPG-Toolbox, CPU) → estimated BPM + pulse waveform plot, with the "wellness/novelty, not medical" framing and the lighting/motion/skin-tone caveats in the UI.
 **Files:** `backend/products/image_studio/rppg/{roi.py, estimate.py}`, mode pane.
 **Model · Effort:** Claude Opus 4.8 · `high`

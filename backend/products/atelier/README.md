@@ -5,14 +5,16 @@ idle-policy / session product-scope (`atelier_<module id>`), so opening one neve
 loads another's models, and Atelier never exceeds the 16 GB VRAM ceiling.
 
 - **Design spec:** `01_PROJECT_DESIGN.md §7`
-- **Built in:** `dev_phases/PHASE_6_ATELIER.md`
+- **Built in:** `dev_phases/PHASE_6_ATELIER.md` (Language Teacher, Wedding); Brand
+  Designer and Clothes Designer were specified in the 2026-12-08 scope update
+  (`docs/PROJECT_STATUS.md` §6a and their own READMEs)
 
 ## Sub-modules
 
 | Module | Folder | What it does |
 |--------|--------|--------------|
 | Language Teacher | `language_teacher/` | VLM-authored courses, Flux flashcards, XTTS audio, word-level speaking practice (faster-whisper) |
-| Wedding | `wedding/` | planning (KB-grounded), invitations, photo touch-ups and a first-dance song, all on engines built elsewhere |
+| Wedding | `wedding/` | planning (KB-grounded), invitations, photo touch-ups and music (first dance, ceremony, cocktail hour, reception party), all on engines built elsewhere |
 | Brand Designer | `brand_designer/` | a brand concept for a product (VLM), text-free logo marks (Flux), and a ready-to-use brand kit with the name set in a real font (Pillow) |
 | Clothes Designer | `clothes_designer/` | reads a full-body photo, designs each piece from the owner's options (Flux), then tries the pieces on the photo (CatVTON on FLUX.1-Fill) |
 
@@ -23,9 +25,14 @@ itself was removed on 2026-12-12 (owner decision).
 
 ## How it fits together
 
-- `service.py` holds the picker (`GET /api/atelier/modules`, the `SUB_MODULES`
-  catalog) and the switch hook (`POST /api/atelier/switch`): leaving a sub-module
-  unloads its models and wipes its session immediately, before the next one opens.
+- `service.py` holds the `SUB_MODULES` catalog (`GET /api/atelier/modules`; the
+  page's four cards are written into `atelier.html`), a per-module status
+  (`GET /api/atelier/{module}/status`: loaded models and estimated VRAM) and the
+  switch hook (`POST /api/atelier/switch`): leaving a sub-module unloads its
+  models and wipes its session immediately, before the next one opens.
+- Leaving the Atelier page wipes the open sub-module's session too: on pagehide
+  the page beacons `POST /api/session/wipe` for `atelier_<module>` (KI-130), or
+  nothing while the picker is showing.
 - `__init__.py` aggregates every sub-module's router under `/api/atelier/<id>/...`,
   so `backend/main.py` mounts one router for the whole suite.
 - `design_jobs.py` is the small job/upload/download helper Brand Designer and

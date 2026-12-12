@@ -8,7 +8,7 @@ the source of truth; this page explains them.
 | `scripts/download_all.py --phase N [--packs] [--only KEY]` | VLM (Qwen2.5-VL GGUF + mmproj), bge-m3, faster-whisper; FluxGym's T5; TripoSR; XTTS-v2, ACE-Step; with `--packs` the optional SigLIP-2, ColQwen2.5 and Higgs Audio v2 | `models_gguf/`, `hf_home/`, `engines/fluxgym/models/` |
 | `scripts/download_comfy_models.py --group G` | every file the ComfyUI recipes load by name | `engines/comfyui/ComfyUI/models/<folder>/` (a few into `hf_home/` or the app's LoRA store) |
 
-All of these folders are gitignored. `--list` / `--dry-run` / `--check-only` print on-disk status at any time.
+All of these folders are gitignored. `download_all.py --list` / `--dry-run` / `--check-only` and `download_comfy_models.py --list` / `--check` print on-disk status at any time.
 
 Removed on 2026-12-12 with the child face and Convert Voice (owner decision): PuLID-Flux's files (PuLID,
 AntelopeV2, EVA02-CLIP, BiSeNet) and the RVC assets are no longer in either script.
@@ -88,13 +88,13 @@ Real runs skip the two Flux scaffold entries of phase 2, and the integrity check
 | core | `clip/clip_l.safetensors` | `comfyanonymous/flux_text_encoders` | 0.25 GB | no |
 | core | `vae/ae.safetensors` | `black-forest-labs/FLUX.1-dev` | 0.34 GB | **yes** |
 | fill | `unet/flux1-fill-dev-fp8.safetensors` | `boricuapab/flux1-fill-dev-fp8` | 11.9 GB | **yes** |
-| fill | `unet/flux1-fill-dev-Q5_K_S.gguf` (stacked place-furniture / touch-up) | `YarvixPA/FLUX.1-Fill-dev-GGUF` | 8.3 GB | no |
+| fill | `unet/flux1-fill-dev-Q5_K_S.gguf` (`image_place`: staging furnish/restyle (`fill_band`), Place My Furniture, touch-up) | `YarvixPA/FLUX.1-Fill-dev-GGUF` | 8.3 GB | no |
 | fill | `ggml-model-Q4_K_M.gguf` → `unet/flux1-fill-dev-Q4_K_M.gguf` (its out-of-memory fallback, `config.IMAGE_STUDIO_PLACE_Q4KM_UNET`; YarvixPA publishes no Q4_K_M, KI-106; by the ComfyUI workflow author T8star-Aix, a real Fill model, 384 input channels; the card states no licence, the FLUX.1-dev Non-Commercial licence covers the weights; sha256 `24f456bc…`) | `t8star/FLUX.1-Fill-dev-GGUF-Aix` | 6.94 GB | no |
 | tryon | `pytorch_lora_weights.safetensors` → `loras/catvton-flux-lora.safetensors` (CatVTON-Flux LoRA for the Fill base; Image Studio Try-on and Atelier's Clothes Designer) | `xiaozaa/catvton-flux-lora-alpha` | 0.72 GB | no |
 | control | `controlnet/FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors` | `ABDALLALSWAITI/FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8` (`diffusion_pytorch_model.safetensors`) | 2.14 GB | no |
 | control | `controlnet/mistoline_flux.dev_v1.safetensors` | `TheMistoAI/MistoLine_Flux.dev` | 2.79 GB | no |
 | reference | `xlabs/ipadapters/flux-ip-adapter.safetensors` | `XLabs-AI/flux-ip-adapter` (`ip_adapter.safetensors`) | 0.98 GB | no |
-| reference | `xlabs/ipadapters/flux-ip-adapter-v2.safetensors` (v2, 16 image tokens; Generate's reference mode since 2026-12-09, `config.IMAGE_STUDIO_GEN_IP_ADAPTER`; Style transfer (and Storyforge, removed 2026-12-12) since 2026-12-10, `config.IMAGE_STUDIO_STYLE_IP_ADAPTER`; KI-089. v1 above is still used by Place and Staging) | `XLabs-AI/flux-ip-adapter-v2` (`ip_adapter.safetensors`) | 1.06 GB | no |
+| reference | `xlabs/ipadapters/flux-ip-adapter-v2.safetensors` (v2, 16 image tokens; Generate's reference mode since 2026-12-09, `config.IMAGE_STUDIO_GEN_IP_ADAPTER`; Style transfer (and Storyforge, removed 2026-12-12) since 2026-12-10, `config.IMAGE_STUDIO_STYLE_IP_ADAPTER`; KI-089; Place My Furniture's blend too, `config.IMAGE_STUDIO_PLACE_IP_ADAPTER`. Furnish and restyle use no IP-Adapter since KI-111, so no recipe uses v1 above by default; it stays downloadable for comparison and can be picked through those settings) | `XLabs-AI/flux-ip-adapter-v2` (`ip_adapter.safetensors`) | 1.06 GB | no |
 | reference | `clip_vision/clip_vision_l.safetensors` | `openai/clip-vit-large-patch14` (`model.safetensors`) | 1.71 GB | no |
 | tools | `upscale_models/RealESRGAN_x4plus.pth` | `lllyasviel/Annotators` | 0.07 GB | no |
 | tools | `facerestore_models/GFPGANv1.4.pth` | `gmk123/GFPGAN` | 0.35 GB | no |
@@ -109,11 +109,10 @@ Real runs skip the two Flux scaffold entries of phase 2, and the integrity check
 | video | `vae/wan2.2_vae.safetensors` | `Comfy-Org/Wan_2.2_ComfyUI_Repackaged` (`split_files/vae/wan2.2_vae.safetensors`) | 1.4 GB | no |
 | preproc | `depth_anything_v2_vitl.pth` → `custom_nodes/comfyui_controlnet_aux/ckpts/depth-anything/Depth-Anything-V2-Large/` (Depth-Anything-V2 preprocessor) | `depth-anything/Depth-Anything-V2-Large` | 1.34 GB | no |
 | preproc | `ControlNetHED.pth`, `mlsd_large_512_fp32.pth`, `sk_model.pth`, `sk_model2.pth`, `body_pose_model.pth`, `hand_pose_model.pth`, `facenet.pth` → `custom_nodes/comfyui_controlnet_aux/ckpts/lllyasviel/Annotators/` (HED, M-LSD, LineArt, OpenPose preprocessors) | `lllyasviel/Annotators` | 0.58 GB total | no |
-
-The `preproc` files land in the controlnet_aux pack's own `ckpts/` folder, which is where it looks before trying to download (KI-087). Canny and Scribble need no model.
-
 | tryon | DensePose R50-FPN (`DensePose/model_final_162be9.pkl` + its two `.yaml` configs) and SCHP ATR + LIP (`SCHP/exp-schp-201908301523-atr.pth`, `SCHP/exp-schp-201908261155-lip.pth`) → the **HF cache**, where the CatVTON node pack's `LoadAutoMasker` reads them (`snapshot_download("zhengchong/CatVTON")`; a partial snapshot is enough offline) | `zhengchong/CatVTON` | 0.79 GB | no |
 | styles | `interior_style.safetensors` → the **app's LoRA store** `backend/products/image_studio/loras/` (+ an `interior_style.json` sidecar, trigger `interior`): the multiview recipe's default, and selectable as a staging style LoRA; ComfyUI sees the store through `extra_model_paths.yaml` (KI-099) | `SedatAl/Interior-Flux-Lora` (`interior-lora.safetensors`) | 0.08 GB | no |
+
+The `preproc` files land in the controlnet_aux pack's own `ckpts/` folder, which is where it looks before trying to download (KI-087). Canny and Scribble need no model.
 
 Storyforge's five style LoRAs (`flux_realism`, `flux_cinematic`, `flux_pixar_3d`, `flux_anime`,
 `flux_vector`; 1.6 GB, chosen 2026-12-09) left the manifest with Storyforge Studio on 2026-12-12; machine 2's

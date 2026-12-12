@@ -31,7 +31,8 @@ is done.
 > gigabytes. Everything that needs the real Flux/ComfyUI weights, the
 > 16 GB card, or `nvidia-smi` is registered in
 > `docs/DEFERRED_VERIFICATION.md` (rows **DV-124…DV-128**, plus the
-> per-task rows **DV-078…DV-123** from Tasks 2.3–2.9) and confirmed by
+> per-task rows **DV-078…DV-123** from Tasks 2.3–2.9; DV-120…DV-122, the
+> child face, are retired) and confirmed by
 > re-running this exact checklist in **real mode** in Phase 8.
 >
 > **Training (Task 2.7) is out of scope here on purpose** — per the task's
@@ -45,6 +46,13 @@ is done.
 ---
 
 ## 0. Preconditions
+
+> **Server log lines (KI-136).** The app configures no logging, so when it is started with
+> `start_offline_ai.sh` / `.bat` its own INFO lines (`offline_ai.*`: model loads and unloads,
+> session wipes, cache hits) never reach the console; only warnings (such as OOM retries) do. The
+> automated script captures them in-process, so its checks are unaffected. For the manual
+> steps below that read the server log, start the server with root logging at INFO
+> (`logging.basicConfig(level=logging.INFO)` before uvicorn starts) until KI-136 is fixed.
 
 - [ ] **Phase 0 and Phase 1 are green.** `docs/VERIFY_PHASE0.md` and
   `docs/VERIFY_PHASE1.md` both passed on this machine.
@@ -87,7 +95,7 @@ The 20 automated checks and the manual/UI item each backs:
 | P2-10 | Edit: upscale 4× (Real-ESRGAN, base-independent) | §4, §6 | DV-086 |
 | P2-11 | Edit: face restore (GFPGAN, base-independent) | §4, §6 | DV-087 |
 | P2-12 | Sketch-to-image (Q5_K_S + MistoLine/MLSD) | §5 | DV-090…DV-091 |
-| P2-13 | Style transfer (Q5_K_S + ControlNet + IP-Adapter in one pass) | §5 | DV-092…DV-093 |
+| P2-13 | Style transfer with a reference (Q5_K_S + ControlNet + IP-Adapter) | §5 | DV-092…DV-093 |
 | P2-14 | Try-On (CatVTON-Flux on FLUX.1-Fill) | §5 | DV-097…DV-100 |
 | P2-15 | Face swap (ReActor, base-independent) | §6 | DV-117…DV-119 |
 | P2-16 | Custom Subject inference (uploaded LoRA + Flux fp8) | §7 | DV-111…DV-116 |
@@ -97,8 +105,8 @@ The 20 automated checks and the manual/UI item each backs:
 | P2-20 | Peak VRAM stayed within the 16GB budget | §5–§7 (VRAM column) | DV-126 |
 
 The remaining sections are the **human eyeball** checks the script cannot
-make (results look plausible, the mask-brush canvas paints, the novelty
-disclaimer renders) plus the exact per-item expectations. Tick each after
+make (results look plausible, the mask-brush canvas paints) plus the
+exact per-item expectations. Tick each after
 you observe it. **DV-127.**
 
 ---
@@ -106,8 +114,9 @@ you observe it. **DV-127.**
 ## 2. Opening Image Studio loads no model
 
 - [ ] Open `http://127.0.0.1:8000/pages/image_studio.html`. The mode
-  switcher renders (Generate / Edit / Try-On / Custom Subject / Face Swap /
-  Virtual Staging / Image-to-3D). Virtual Staging and Image-to-3D went live
+  switcher renders its ten modes (Generate / Edit / Sketch → Image / Style
+  Transfer / Try-On / Custom Subject / Face Swap / Virtual Staging /
+  Image-to-3D / Enhance). Virtual Staging and Image-to-3D went live
   in Phases 3–4, so no "coming soon" badge remains. (The rPPG mode was
   removed on 2026-12-08.) The VRAM meter stays at baseline
   until a form is submitted.
@@ -124,9 +133,13 @@ listing the LoRA picker shows `loaded_models: []`, `estimated_vram_gb: 0`).
 - [ ] **Reference-guided** — one reference image via IP-Adapter (content/
   style carry), optionally with ControlNet depth/canny/pose, produces an
   image that visibly carries the reference's content/style/structure.
-- [ ] Force the documented fp8→Q5_K_S fallback by raising the resolution
-  past `IMAGE_STUDIO_GEN_FP8_OOM_EDGE_PX` on a reference-guided request —
-  the job completes on `image_control` with `meta.downgraded == true`.
+- [ ] Force the documented fp8→Q5_K_S fallback — the job completes on
+  `image_control` with `meta.downgraded == true`. In mock mode, raise the
+  resolution past `IMAGE_STUDIO_GEN_FP8_OOM_EDGE_PX` (a mock-only sentinel:
+  it never fires in real mode). On the card, start ComfyUI with
+  `OFFLINE_AI_COMFY_EXTRA_ARGS=--highvram` so ComfyUI 0.47 runs out of
+  memory instead of streaming weights (`PROJECT_STATUS.md` §6, "Practical
+  notes").
 
 *Automated echo:* **P2-03/04/05** (each sub-mode completes with ≥1 image on
 EXACTLY `image_primary`, `meta.base == "fp8"`, and the `"fp8 primary
@@ -168,7 +181,9 @@ FLUX.1-Fill-dev fp8"`), **P2-10** (`image_upscale` alone), **P2-11**
 
 *Automated echo:* **P2-12** (`image_control`, `meta.base == "Q5_K_S"`, log
 line `"Q5_K_S + mistoline ControlNet"`), **P2-13** (`image_control`,
-ControlNet + IP-Adapter in one pass for a 1024px style-reference request),
+`meta.base == "Q5_K_S"` and a `"Q5_K_S"` log line for a 1024px
+style-reference request; the one stacked pass, `meta.stacked`, is the
+manual box above, not asserted by the script),
 and **P2-14** (`image_inpaint`, `meta.base == "FLUX.1-Fill-dev fp8 + CatVTON
 LoRA"`).
 
@@ -181,10 +196,11 @@ LoRA"`).
 
 *Automated echo:* **P2-08/10/11** (`meta.base_independent == true`,
 `estimated_vram_gb` ≤ ~2GB — never the ~11-14.5GB a Flux base would show)
-and **P2-15** (face swap: a Generate T2I runs first inside the check,
-loading `image_primary`, then the swap's `loaded_models` shows ONLY
-`image_faceswap` — the fp8 base is gone, not stacked; log line `"ReActor +
-InsightFace (base-independent)"`).
+and **P2-15** (face swap: after the session wipe that follows the previous
+mode's check, the swap's `loaded_models` shows ONLY `image_faceswap`, with
+no Flux base; log line `"ReActor + InsightFace (base-independent)"`. The
+"warm base is unloaded, not stacked" case is the manual box above and
+`test_faceswap.py after-generate`).
 
 ## 7. Custom Subject inference (Task 2.8) — training is verified separately
 

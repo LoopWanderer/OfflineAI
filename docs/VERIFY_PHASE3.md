@@ -15,8 +15,9 @@ cable physically out**, after `docs/VERIFY_PHASE0.md`, `VERIFY_PHASE1.md`, and
 > one pass per step at 1024px with a **Q4_K_M** OOM fallback) and nothing more.
 > Since 2026-12-11 (KI-109, KI-111, KI-113, KI-115): furnish and restyle run
 > FLUX.1-**Fill** on a band over the floor + Union depth, after the VLM names the
-> floor (and describes a style reference); exterior and multi-view run the Flux
-> control base + MistoLine / Union depth; Place My Furniture pastes the cutout and
+> floor (and describes a style reference); exterior runs the Flux control base +
+> MistoLine + Union depth, multi-view the control base + Union depth; Place My
+> Furniture pastes the cutout and
 > blends it with one Fill + IP-Adapter pass. Source: `02_DEVELOPMENT_PLAN.md` → "Phase 3 — Image Studio → Virtual
 > Staging mode" (Offline verify + VRAM budget) and "Definition of Done";
 > `dev_phases/PHASE_3_VIRTUAL_STAGING.md` Task 3.7.
@@ -56,6 +57,13 @@ cable physically out**, after `docs/VERIFY_PHASE0.md`, `VERIFY_PHASE1.md`, and
 
 ## 0. Preconditions
 
+> **Server log lines (KI-136).** The app configures no logging, so when it is started with
+> `start_offline_ai.sh` / `.bat` its own INFO lines (`offline_ai.*`: model loads and unloads,
+> session wipes, cache hits) never reach the console; only warnings (such as OOM retries) do. The
+> automated script captures them in-process, so its checks are unaffected. For the manual
+> steps below that read the server log, start the server with root logging at INFO
+> (`logging.basicConfig(level=logging.INFO)` before uvicorn starts) until KI-136 is fixed.
+
 - [ ] **Phases 0, 1, and 2 are green** on this machine.
 - [ ] **Real mode is selected**, with the Phase-3 model files present:
   `OFFLINE_AI_EXECUTION_MODE=real` (or the `COMPONENT_MODE` overrides for
@@ -73,7 +81,8 @@ cable physically out**, after `docs/VERIFY_PHASE0.md`, `VERIFY_PHASE1.md`, and
 Most of this checklist is automated by `scripts/verify_phase3.py`. It boots
 Image Studio in-process, drives the **whole staging journey on one room photo
 in order** (without wiping between steps, so the per-upload structure cache is
-reused and the control base stays resident for "refine again"), and prints
+reused and the mode's base stays resident for "refine again": the Fill base for
+furnish/restyle, the control base for exterior), and prints
 **PASS / FAIL / SKIP per item**.
 
 ```bat
@@ -177,7 +186,8 @@ completes on Q4_K_M, downgraded, the `Q5_K_S OOM … retrying on Q4_K_M` log lin
 - [ ] Brush a placement mask on the room, upload a specific furniture product
   image. The piece is **background-removed** (BiRefNet cutout), **pasted** into
   the mask (scaled to fit its box) and **blended** in by one Fill + IP-Adapter
-  pass (v2 at 1.0, denoise 0.65): it reads as **THE uploaded piece** (colour,
+  pass (v2 at 1.0, denoise 0.65, or 0.45 when the mask covers under 10 % of the
+  picture, KI-125): it reads as **THE uploaded piece** (colour,
   type, pose), sits on the floor with **plausible perspective + shadow**, and
   **the rest of the image is untouched** outside the mask. **DV-141/DV-142/DV-146.**
 - [ ] Confirm the **one pass** (`meta.passes` = `paste_blend`) and that it
@@ -305,7 +315,7 @@ Manager's estimate and the exterior-fallback row the module's
 | Furnish (Fill band) | FLUX.1-Fill **Q5_K_S** + Union depth | `image_place` | no | 13.5 GB | **13.5 GB** | 13.5 GB | 11.16–11.29 GB ³ |
 | Restyle (Fill band, ± reference) | FLUX.1-Fill **Q5_K_S** + Union depth | `image_place` | no | 13.5 GB | **13.5 GB** | 13.5 GB | 11.20–11.23 GB ³ |
 | Exterior (geometry pass) | Flux GGUF **Q5_K_S** + MistoLine + Union depth | `image_control` | no | 14.0 GB | **15.5 GB** | 15.5 GB | 14.49 GB ¹ |
-| Furnish/restyle — **Q4_K_M OOM fallback** | FLUX.1-Fill **Q4_K_M** + Union depth | `image_place` | no | 13.5 GB | 12.1 GB | — | not forced yet ⁴ |
+| Furnish/restyle — **Q4_K_M OOM fallback** | FLUX.1-Fill **Q4_K_M** + Union depth | `image_place` | no | 13.5 GB | 12.1 GB | — | ~9.73 GB ⁴ |
 | Exterior — **Q4_K_M OOM fallback** | Flux GGUF **Q4_K_M** + ControlNets | `image_control` | no | 14.0 GB | 14.1 GB | — | ~13.0 GB ² |
 | Place My Furniture (paste + blend) | FLUX.1-Fill **Q5_K_S** + IP-Adapter v2 | `image_place` | no | 13.5 GB | **12.6 GB** | 12.6 GB | 10.17–10.88 GB ³ |
 | Multi-view (per angle) | Flux GGUF **Q5_K_S** + depth ControlNet | `image_control` | no | 14.0 GB | 13.0 GB | — | 11.26–12.41 GB ¹ ³ |
@@ -326,7 +336,9 @@ than Q5_K_S on the card. Place My Furniture on Fill Q4_K_M (5.0 GiB held, DV-145
 is the job's peak through the app, the VLM step included. With the LoRA (`fill_band_lora.json`) furnish read
 11.52 GB and sampled 47 % slower. Place includes the BiRefNet cutout (2.38 GB). Multi-view on the new
 angle recipe: 11.26 GB (2026-12-10 runs of the same recipe: 12.31–12.41 GB).
-⁴ The Fill Q4_K_M swap is the same `Load Fill Model` / file as Place's fallback, which ran on the card (DV-145).
+⁴ Forced on the pod on 2026-12-11 (the KI-112 re-check, `BRINGUP_LOG.md`): a `fill_band` furnish with 5.5 GiB held hit
+the device-mismatch OOM on Q5_K_S, fell back and finished on Fill Q4_K_M in 492 s; ComfyUI's share was ~9.73 GB while
+sampling (DV-137). It is the same `Load Fill Model` / file as Place's fallback (DV-145).
 ⁵ Measured on machine 2 (the same card model, 2026-12-11, `BRINGUP_LOG.md`), ComfyUI on its default flags, `nvidia-smi` every 2 s. The sweep after the KI-126 fix: a 704×528 clip, 93 frames, the Fill base unloaded to 0.17 GB first. Touch-up on the Fill Q5_K_S base, two boxes; with `--highvram` 9.2 GB, and its forced Q4_K_M fallback ran (DV-157). Upscale 2× from the warm Fill base, which was unloaded first. Place's one-pass blend on Q5_K_S read 10.1–12.1 GB there, and its forced Q4_K_M fallback ran too (DV-145).
 
 Every row's **Pass peak** sits under the 16GB budget in the sandbox estimate;
@@ -394,8 +406,10 @@ the estimates above): `IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB` (10.5),
   structure → furnish → Place My Furniture → multi-view (+ sweep if Wan is
   installed) → touch-up → upscale. Watch the VRAM meter **rise** on each
   lazy-load and correctly **swap (never stack)** between steps (structure
-  preprocessors → Q5_K_S control base → Fill base → Wan via the load-swap →
-  Real-ESRGAN), then **Release VRAM** and watch it drop to baseline, then leave
+  preprocessors → VLM (floor / reference description) → Fill Q5_K_S base
+  (furnish) → BiRefNet → Fill Q5_K_S (Place) → Q5_K_S control base (multi-view)
+  → Wan via the load-swap, then the Flux base held before it → Fill Q5_K_S
+  (touch-up) → Real-ESRGAN), then **Release VRAM** and watch it drop to baseline, then leave
   the product and confirm the session is wiped. The full round-trip — open → load
   → task → unload → wipe — completes offline. **DV-162/DV-165.**
 

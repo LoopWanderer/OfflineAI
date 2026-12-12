@@ -32,8 +32,8 @@ PyPI at install time, so a later install may get a newer torch than the one test
 | `comfyui_controlnet_aux` | Fannovel16/comfyui_controlnet_aux | `c2655d2` | `AIO_Preprocessor` |
 | `ComfyUI_BiRefNet_ll` | lldacing/ComfyUI_BiRefNet_ll | `5443a2a` | `LoadRembgByBiRefNetModel`, `RembgByBiRefNet` |
 | `ComfyUI-VideoHelperSuite` | Kosinkadink/ComfyUI-VideoHelperSuite | `775ae69` | `VHS_LoadVideo`, `VHS_VideoCombine` (**not in the original list**) |
-| `x-flux-comfyui` | XLabs-AI/x-flux-comfyui | `0032855` | `ApplyFluxIPAdapter` (+ `LoadFluxIPAdapter`, see KI-044) |
-| `ComfyUI_IPAdapter_plus` | cubiq/ComfyUI_IPAdapter_plus | `a0f451a` | `IPAdapterModelLoader`: the recipes mix this with XLabs' apply node, which can't work (KI-044) |
+| `x-flux-comfyui` | XLabs-AI/x-flux-comfyui | `0032855` | `LoadFluxIPAdapter` → `ApplyFluxIPAdapter` (KI-044 fixed; patched for KI-088) |
+| `ComfyUI_IPAdapter_plus` | cubiq/ComfyUI_IPAdapter_plus | `a0f451a` | none: since KI-044 was fixed no recipe uses its nodes (they all use XLabs' pair). `setup_comfyui_linux.sh` still installs it; it is unused |
 | `ComfyUI-ReActor` | Gourieff/ComfyUI-ReActor | `a321171` | `ReActorFaceSwap`, `ReActorRestoreFace` |
 | `ComfyUI-PuLID-Flux` | balazik/ComfyUI-PuLID-Flux | `a80912f` | **Removed 2026-12-12** with the child-face novelty (owner decision); `setup_comfyui_linux.sh` no longer installs it, and its patch (KI-118, KI-119) is gone |
 
@@ -153,7 +153,7 @@ offline copy is reproducible.
 | 1b | **MultiGPU / DisTorch offload** — `pollockjj/ComfyUI-MultiGPU` (a.k.a. the GGUF DisTorch/MultiGPU nodes) | `ComfyUI-MultiGPU` | **Offload the T5 text encoder to system RAM** so the 16GB card holds the Flux base + control models (§4.3 "T5 always offloaded to system RAM"). Provides the `*DistorchMultiGPU` / device-override loader variants. |
 | 2 | **controlnet_aux** — `Fannovel16/comfyui_controlnet_aux` | `comfyui_controlnet_aux` | Preprocessors (MLSD / lineart / depth / canny / pose) that feed the ControlNet — sketch-to-image, style transfer, Virtual Staging. |
 | 3 | **x-flux-comfyui** — `XLabs-AI/x-flux-comfyui` | `x-flux-comfyui` | Flux **IP-Adapter** (reference / style carry) + XLabs samplers — reference-guided generation, staging. |
-| 4 | **MistoControlNet-Flux-dev** — `TheMistoAI/MistoControlNet-Flux-dev` (MistoLine Flux nodes) | `MistoControlNet-Flux-dev` | Lineart / straight-line (MLSD-equivalent) ControlNet for **architecture** — sketch-to-image and Virtual Staging structure. |
+| 4 | *(not installed, not needed)* MistoControlNet-Flux-dev — `TheMistoAI/MistoControlNet-Flux-dev` | — | MistoLine, the lineart / straight-line ControlNet for sketch-to-image and the exterior staging, loads with core ComfyUI's `ControlNetLoader` (KI-070, 2026-12-10). The number is kept because other docs cite #5 and #7. The packs actually installed are in the table at the top. |
 | 5 | **ReActor** — `Gourieff/ComfyUI-ReActor` (+ the `Gourieff/ReActor` core, needs InsightFace) | `ComfyUI-ReActor` | **Face swap** (base-independent — no Flux checkpoint loaded); also provides the **`ReActorRestoreFace`** node used for GFPGAN **face restore** (Edit, Task 2.4). |
 | 6 | *(removed 2026-12-12)* PuLID-Flux — `balazik/ComfyUI-PuLID-Flux` | — | Was the child-face novelty's identity blend; removed with it (owner decision). The number is kept because other docs and code cite #5 and #7. |
 | 7 | **BiRefNet** — `lldacing/ComfyUI_BiRefNet_ll` (or `1038lab/ComfyUI-BiRefNet`) | `ComfyUI_BiRefNet_ll` | **Background removal** (base-independent — no Flux checkpoint). Provides `LoadRembgByBiRefNetModel` + `RembgByBiRefNet` → transparent PNG; Edit removebg / replacebg (Task 2.4). |
@@ -172,17 +172,23 @@ On the **dev machine (online)**, from `engines/comfyui/`:
 
 ```bat
 cd ComfyUI\custom_nodes
+REM the nine packs scripts/setup_comfyui_linux.sh installs; check out the
+REM tested commit of each (the table above) with `git -C <pack> checkout <commit>`
 git clone https://github.com/city96/ComfyUI-GGUF
 git clone https://github.com/pollockjj/ComfyUI-MultiGPU
+git clone https://github.com/kijai/ComfyUI-KJNodes
 git clone https://github.com/Fannovel16/comfyui_controlnet_aux
-git clone https://github.com/XLabs-AI/x-flux-comfyui
-git clone https://github.com/TheMistoAI/MistoControlNet-Flux-dev
-git clone https://github.com/Gourieff/ComfyUI-ReActor
 git clone https://github.com/lldacing/ComfyUI_BiRefNet_ll
+git clone https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite
+git clone https://github.com/XLabs-AI/x-flux-comfyui
+git clone https://github.com/cubiq/ComfyUI_IPAdapter_plus
+git clone https://github.com/Gourieff/ComfyUI-ReActor
+REM (MistoLine needs no pack: core ComfyUI loads it, KI-070.) Apply
+REM scripts\patches\x-flux-comfyui-attn-mask.patch to x-flux-comfyui (KI-088).
 
 REM install each node's Python deps INTO the embedded interpreter
 cd ..\..
-for %%N in (comfyui_controlnet_aux ComfyUI-ReActor ComfyUI-GGUF ComfyUI_BiRefNet_ll) do (
+for %%N in (ComfyUI-GGUF ComfyUI-MultiGPU ComfyUI-KJNodes comfyui_controlnet_aux ComfyUI_BiRefNet_ll ComfyUI-VideoHelperSuite x-flux-comfyui ComfyUI_IPAdapter_plus ComfyUI-ReActor) do (
   if exist ComfyUI\custom_nodes\%%N\requirements.txt (
     python_embeded\python.exe -s -m pip install -r ComfyUI\custom_nodes\%%N\requirements.txt
   )
@@ -212,14 +218,14 @@ recorded as a Phase-8 deferred-verification row.
 
 The recipe loader nodes reference these filenames; the driver validates them
 against `config.COMFY_AUX_MODEL_FILES` (see `backend/comfy_driver.py
-known_model_files()`), and they are fetched by `scripts/download_all.py` on
-the dev machine:
+known_model_files()`), and they are fetched by `scripts/download_comfy_models.py`
+on the dev machine (`--list` shows every file, its group and its folder):
 
 | File (expected name — confirm in Phase 8) | ComfyUI folder |
 |--------------------------------------------|----------------|
 | `flux1-dev-fp8.safetensors` | `models/unet/` (or `checkpoints/`) |
 | `flux1-dev-Q5_K_S.gguf` | `models/unet/` |
-| `t5xxl_fp16.safetensors` / `t5-v1_1-xxl-encoder-Q5_K_M.gguf` | `models/clip/` (or `text_encoders/`) — offloaded to RAM |
+| `t5-v1_1-xxl-encoder-Q5_K_M.gguf` | `models/clip/` (or `text_encoders/`) — offloaded to RAM (`t5xxl_fp16.safetensors` is FluxGym's, in `engines/fluxgym/models/clip/`) |
 | `clip_l.safetensors` | `models/clip/` |
 | `ae.safetensors` (Flux VAE) | `models/vae/` |
 | `FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors` | `models/controlnet/` |
