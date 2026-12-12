@@ -375,6 +375,37 @@ def test_busy_releases_its_hold_when_the_job_raises(harness):
     assert policy.sweep() == ["image_studio"]
 
 
+def test_leaving_a_background_service_mid_work_defers_the_unload(harness):
+    # KI-142: Knowledge Base ingestion goes on after the user leaves the KB
+    # page, so leaving while a document processes keeps its models; the
+    # service window then counts from the end of the work.
+    policy, manager, clock = harness
+    policy.register_feature("knowledge_base", "kb_ingest", STYLE_SERVICE)
+    policy.register_background("knowledge_base")
+    policy.touch("knowledge_base", feature="kb_ingest")
+    manager.acquire("knowledge_base", ["brain"])
+    with policy.busy("knowledge_base"):
+        assert policy.product_left("knowledge_base") is False
+        assert loaded(manager) == ["brain"]
+        clock.advance(SERVICE_S * 2)
+        assert policy.sweep() == []
+    clock.advance(SERVICE_S - 1)
+    assert policy.sweep() == []
+    clock.advance(2)
+    assert policy.sweep() == ["knowledge_base"]
+    assert loaded(manager) == []
+
+
+def test_leaving_an_idle_background_service_unloads_at_once(harness):
+    policy, manager, clock = harness
+    policy.register_feature("knowledge_base", "kb_ingest", STYLE_SERVICE)
+    policy.register_background("knowledge_base")
+    policy.touch("knowledge_base", feature="kb_ingest")
+    manager.acquire("knowledge_base", ["brain"])
+    assert policy.product_left("knowledge_base") is True
+    assert loaded(manager) == []
+
+
 def test_leaving_a_busy_product_still_unloads_at_once(harness):
     # The hold only stops the idle sweeper; leaving the product (and Release
     # VRAM) still free everything on the spot.

@@ -2546,4 +2546,10 @@ The small issues the doc audit found, fixed in code with a regression test each.
   server on a spare port, with the mix cap set to 45 s: the slider's max read 45, the angles "3" (the old script:
   "3.00"), fidelity still "0.85", the import error as above, and no console errors on the Audio Studio, Image
   Studio and Atelier pages.
+- **KI-142** (KB ingestion never idle-unloaded): `run_ingest` registers the service feature `kb_ingest`, touches
+  it and holds the policy's `busy()` for each document. Leaving the KB page with nothing processing unloads at
+  once. *Chosen by session 1, for the owner to review:* leaving while a document still processes keeps the
+  models until it ends (then the 5-minute window), through a new `IdlePolicy.register_background` that only the
+  KB uses, because ingestion goes on after the page closes and unloading the VLM there would fail the document.
+  On the card: DV-292 (new).
 

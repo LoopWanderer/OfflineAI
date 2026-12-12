@@ -42,11 +42,15 @@ from typing import List, Optional, Protocol, Sequence, Tuple
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel
 
-from backend import config
+from backend import config, idle_policy
 from backend.knowledge_base import colqwen_index, file_server, retrieve
 from backend.knowledge_base.retrieve import Chunk
 
 log = logging.getLogger("offline_ai.kb.service")
+
+# Idle-policy feature name for ingestion (KI-142): service-style, under
+# config.KB_INGEST_PRODUCT_ID, held (busy) while a document processes.
+KB_INGEST_FEATURE = "kb_ingest"
 
 
 # ---------------------------------------------------------------------------
@@ -433,6 +437,21 @@ class KnowledgeBase:
         if record is None:
             log.warning("run_ingest: no manifest entry for '%s' -- skipping", doc_id)
             return record  # type: ignore[return-value]
+        # KI-142: ingestion's models (the VLM, whisper) follow the service
+        # idle rule like any product's: held while a document processes, then
+        # unloaded once the window has passed since the last document ended.
+        policy = idle_policy.get_policy()
+        policy.register_feature(config.KB_INGEST_PRODUCT_ID, KB_INGEST_FEATURE,
+                                idle_policy.STYLE_SERVICE)
+        policy.register_background(config.KB_INGEST_PRODUCT_ID)
+        policy.touch(config.KB_INGEST_PRODUCT_ID, feature=KB_INGEST_FEATURE)
+        with policy.busy(config.KB_INGEST_PRODUCT_ID):
+            return self._run_ingest_held(doc_id, record, progress)
+
+    def _run_ingest_held(self, doc_id: str, record: "DocRecord", progress) -> "DocRecord":
+        """`run_ingest`'s body, run while the idle policy holds the KB."""
+        from backend.knowledge_base import ingest
+
         try:
             path = file_server.safe_resolve(self.store_dir, record.stored_path)
             progress.update(doc_id, state=ingest.STATE_PROCESSING, stage="starting",

@@ -564,6 +564,43 @@ def test_route_async_ingest_reports_progress_to_complete(kb_store):
         assert docs[0]["num_chunks"] > 0
 
 
+def test_ingest_models_follow_the_service_idle_rule(kb_store, monkeypatch):
+    # KI-142: ingestion acquired the VLM (and whisper) under 'knowledge_base'
+    # but never registered with the idle policy, so neither the 5-minute
+    # window nor leaving the KB page unloaded them.
+    from backend import idle_policy
+    from backend.main import app
+
+    policy = idle_policy.get_policy()
+    policy.clear()
+    now = [1000.0]
+    monkeypatch.setattr(policy, "_clock", lambda: now[0])
+    manager = model_manager.get_manager()
+    product = config.KB_INGEST_PRODUCT_ID
+    with TestClient(app) as client:
+        for name, ct, data in (("pic.png", "image/png", make_png()),
+                               ("clip.mp4", "video/mp4", make_fake_mp4())):
+            r = client.post("/api/kb/add", files={"file": (name, data, ct)})
+            assert wait_ingest(client, r.json()["document"]["doc_id"]) == "complete"
+        assert set(manager.status()["loaded_models"]) == {config.KB_VLM_KEY, config.KB_STT_KEY}
+        assert not policy.is_busy(product)
+        assert policy.seconds_until_unload(product) == pytest.approx(policy.service_idle_s)
+
+        now[0] += policy.service_idle_s - 1
+        assert policy.sweep() == []
+        now[0] += 2
+        assert policy.sweep() == [product]
+        assert manager.status()["loaded_models"] == []
+
+        # Leaving the KB page with nothing processing unloads at once.
+        r = client.post("/api/kb/add", files={"file": ("pic2.png", make_png(), "image/png")})
+        assert wait_ingest(client, r.json()["document"]["doc_id"]) == "complete"
+        assert manager.status()["loaded_models"] == [config.KB_VLM_KEY]
+        client.post("/api/session/wipe", json={"product_id": "knowledge_base"})
+        assert manager.status()["loaded_models"] == []
+    policy.clear()
+
+
 def test_route_status_unknown_doc_returns_404(kb_store):
     from backend.main import app
 

@@ -120,6 +120,10 @@ class IdlePolicy:
         self._activity: Dict[str, Dict[str, float]] = {}
         # product_id -> number of its jobs still running (busy()).
         self._busy: Dict[str, int] = {}
+        # Background services (the Knowledge Base's ingestion, KI-142): their
+        # work is not part of a page session, so leaving the page while it
+        # runs defers the unload until the work ends (register_background()).
+        self._background: set = set()
 
     @property
     def _manager(self) -> model_manager.ModelManager:
@@ -202,6 +206,16 @@ class IdlePolicy:
                     for style in windows:
                         windows[style] = now
 
+    def register_background(self, product_id: str) -> None:
+        """Mark `product_id` as a background service (KI-142: the Knowledge
+        Base, whose ingestion goes on after the user leaves its page). Leaving
+        it while one of its jobs runs (`busy()`) keeps its models and its
+        service window: the window restarts when the work ends and the
+        sweeper unloads after it. Leaving it with nothing running unloads at
+        once, as for any service product. Idempotent."""
+        with self._lock:
+            self._background.add(product_id)
+
     def is_busy(self, product_id: str) -> bool:
         """True while at least one job of `product_id` is running."""
         with self._lock:
@@ -213,9 +227,19 @@ class IdlePolicy:
         means the iterative service session is over. Chatbot-style
         activity keeps the models resident until its own idle window
         expires (the design gives chatbots only the 10-minute rule).
-        Returns True iff models were unloaded right now."""
+        Returns True iff models were unloaded right now. A background
+        service (`register_background`) that is still busy keeps its models
+        until its work ends and its window expires."""
         with self._lock:
             windows = self._activity.get(product_id)
+            if (product_id in self._background and self._busy.get(product_id)
+                    and windows):
+                log.info(
+                    "product_left('%s'): background work still running -- models "
+                    "stay until it ends and the %.0fs service window expires",
+                    product_id, self.service_idle_s,
+                )
+                return False
             had_service = bool(windows) and STYLE_SERVICE in windows
             if windows is not None:
                 windows.pop(STYLE_SERVICE, None)

@@ -83,8 +83,13 @@ pool and the frontend polls **`GET /api/kb/status/{doc_id}`** (state, stage,
 unloader registered) and the VLM is the `llama_server` brain; both are
 acquired under one product id (`config.KB_INGEST_PRODUCT_ID`) so they
 co-reside for a video instead of being swapped one-at-a-time. Ingestion
-doesn't register with the idle policy, so they stay loaded after an upload
-until another product loads its models or Release VRAM is pressed (KI-142).
+follows the service idle rule (feature `kb_ingest`, KI-142): the idle policy
+holds the KB while a document processes, and the models unload once the
+5-minute window has passed since the last document ended. Leaving the KB page
+with nothing processing unloads them at once; leaving while a document still
+processes keeps them until it ends, because ingestion is a background service
+that goes on after the page is closed (the KB is registered as one,
+`IdlePolicy.register_background`).
 
 **Answer-time pixels.** `KnowledgeBase.resolve_media(hits)` /
 `ingest.resolve_media(hits)` attach the **original file path** to image /
