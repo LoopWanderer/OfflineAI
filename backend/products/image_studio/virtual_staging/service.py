@@ -42,7 +42,7 @@ from __future__ import annotations
 import io
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
@@ -394,6 +394,44 @@ class StagingRequest(BaseModel):
     line_preprocessor: Literal["mlsd", "lineart"] = config.IMAGE_STUDIO_STRUCTURE_DEFAULT_LINE
 
 
+def _describe_for_staging(
+    job: jobs.ImageJob,
+    manager: model_manager.ModelManager,
+    options: staging.StagingOptions,
+    maps: structure.StructureMaps,
+    *,
+    reference_path: Optional[Path] = None,
+    reference_bytes: Optional[bytes] = None,
+    on_phase: Callable[[str], None],
+) -> Tuple[staging.StagingOptions, bool]:
+    """Fold the VLM's floor phrase (furnish/restyle, KI-109) and the style
+    reference's description (KI-111) into `options`, making the VLM resident
+    only when the per-process cache can't answer. A VLM failure is not fatal:
+    the render goes ahead on the presets alone. Shared by the staging
+    endpoints and the look-around tour's stage step (KI-134). Returns the
+    options and whether the VLM was loaded."""
+    mode = options.mode
+    if not describe.wants_vlm(mode, has_reference=reference_path is not None):
+        return options, False
+    loaded = False
+    try:
+        source_bytes = maps.source_path.read_bytes()
+        if describe.needs_vlm(mode, image=source_bytes if describe.wants_floor(mode) else None,
+                              reference=reference_bytes):
+            on_phase("Reading the room (VLM)…")
+            _acquire_edit_models(manager, [config.KB_VLM_KEY])
+            loaded = True
+        said = describe.describe(mode, image_path=maps.source_path,
+                                 reference_path=reference_path)
+    except Exception as exc:  # noqa: BLE001 -- the render goes ahead on the presets alone
+        log.warning("staging %s job %s: the VLM step failed (%s) -- rendering without "
+                    "the floor / reference phrases", mode, job.id, exc)
+        said = describe.Descriptions(warnings=[f"VLM step failed: {exc}"])
+    job.update_meta(describe=said.to_public())
+    return (staging.with_descriptions(options, floor=said.floor_phrase,
+                                      reference=said.reference_phrase), loaded)
+
+
 def _run_staging_job(
     job: jobs.ImageJob,
     *,
@@ -442,22 +480,10 @@ def _run_staging_job(
     reference_path = None
     if reference_bytes is not None:
         reference_path = store.save_upload(PRODUCT_ID, "staging_reference.png", reference_bytes)
-    if describe.wants_vlm(mode, has_reference=reference_path is not None):
-        source_bytes = maps.source_path.read_bytes()
-        try:
-            if describe.needs_vlm(mode, image=source_bytes if describe.wants_floor(mode) else None,
-                                  reference=reference_bytes):
-                on_phase("Reading the room (VLM)…")
-                _acquire_edit_models(manager, [config.KB_VLM_KEY])
-            said = describe.describe(mode, image_path=maps.source_path,
-                                     reference_path=reference_path)
-        except Exception as exc:  # noqa: BLE001 -- the render goes ahead on the presets alone
-            log.warning("staging %s job %s: the VLM step failed (%s) -- rendering without "
-                        "the floor / reference phrases", mode, job.id, exc)
-            said = describe.Descriptions(warnings=[f"VLM step failed: {exc}"])
-        options = staging.with_descriptions(options, floor=said.floor_phrase,
-                                            reference=said.reference_phrase)
-        job.update_meta(describe=said.to_public())
+    options, _vlm_loaded = _describe_for_staging(
+        job, manager, options, maps, reference_path=reference_path,
+        reference_bytes=reference_bytes, on_phase=on_phase,
+    )
 
     # Swap the Model Manager to EXACTLY the mode's base -- this unloads the VLM or
     # the small `image_structure` preprocessors used above; when neither ran,
@@ -1663,8 +1689,17 @@ def _lookaround_stage(
         _acquire_edit_models(manager, [config.IMAGE_STUDIO_STRUCTURE_KEY])
         used.append(config.IMAGE_STUDIO_STRUCTURE_KEY)
     maps = structure.extract_structure(data, line_preprocessor=line_key, store=store)
-    _acquire_edit_models(manager, [config.IMAGE_STUDIO_STAGING_KEY])
-    used.append(config.IMAGE_STUDIO_STAGING_KEY)
+    # KI-134: the same prompt and base as the staging endpoints -- the VLM's
+    # floor phrase first, then the mode's own base (Fill for furnish/restyle).
+    options, vlm_loaded = _describe_for_staging(
+        job, manager, options, maps,
+        on_phase=lambda text: job.update(phase=f"Staging: {text[:1].lower()}{text[1:]}"),
+    )
+    if vlm_loaded:
+        used.append(config.KB_VLM_KEY)
+    base_key = staging.mode_model_key(options.mode)
+    _acquire_edit_models(manager, [base_key])
+    used.append(base_key)
     result = staging.run_staging(
         options=options, maps=maps, save_dir=_staging_results_dir(job.id),
         on_progress=_band_progress(job, "Staging", band),

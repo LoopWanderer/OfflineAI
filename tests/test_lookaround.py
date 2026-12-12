@@ -21,7 +21,7 @@ from PIL import Image
 from backend import config, idle_policy, model_manager, resource_monitor, session
 from backend.main import app
 from backend.products.image_studio import jobs
-from backend.products.image_studio.virtual_staging import lookaround
+from backend.products.image_studio.virtual_staging import describe, lookaround
 
 client = TestClient(app)
 
@@ -29,6 +29,8 @@ FILL = config.IMAGE_STUDIO_LOOKAROUND_FILL_KEY
 UPSCALE = config.IMAGE_STUDIO_EDIT_UPSCALE_KEY
 STRUCTURE = config.IMAGE_STUDIO_STRUCTURE_KEY
 CONTROL = config.IMAGE_STUDIO_STAGING_KEY
+PLACE = config.IMAGE_STUDIO_PLACE_KEY  # the Fill base furnish/restyle render on
+VLM = config.KB_VLM_KEY
 
 
 def _split_photo(width: int = 400, height: int = 300) -> Image.Image:
@@ -189,7 +191,9 @@ def tour_env(monkeypatch, tmp_path):
     manager.release_all()
     policy.clear()
     store.wipe_all()
+    describe.clear_cache()
     yield
+    describe.clear_cache()
     manager.release_all()
     policy.clear()
     store.wipe_all()
@@ -238,7 +242,10 @@ def test_a_panorama_staged_as_a_whole_loads_each_model_alone(tour_env):
     assert job["status"] == "complete", job["error"]
     meta = job["meta"]
     assert meta["kind"] == "panorama" and meta["stage"] == "furnish"
-    assert meta["models_used"] == [FILL, FILL, STRUCTURE, CONTROL, UPSCALE]
+    # KI-134: the staging step reads the floor (VLM), then renders on the
+    # mode's own base -- the Fill base for furnish, not the control base.
+    assert meta["models_used"] == [FILL, FILL, STRUCTURE, VLM, PLACE, UPSCALE]
+    assert CONTROL not in meta["models_used"]
     assert _loaded() == [UPSCALE]
     assert meta["pasted_back"] is False  # the staged canvas replaced the real pixels
     assert any("less reliable" in note for note in meta["notes"])
@@ -247,8 +254,34 @@ def test_a_panorama_staged_as_a_whole_loads_each_model_alone(tour_env):
 def test_a_photo_is_staged_before_it_is_expanded(tour_env):
     job = _run({"image": _data_url(_split_photo()), "stage": "restyle"})
     assert job["status"] == "complete", job["error"]
-    assert job["meta"]["models_used"] == [STRUCTURE, CONTROL, FILL, FILL, UPSCALE]
+    assert job["meta"]["models_used"] == [STRUCTURE, VLM, PLACE, FILL, FILL, UPSCALE]
     assert job["meta"]["pasted_back"] is True
+
+
+def test_the_stage_step_builds_its_prompt_like_the_staging_endpoints(tour_env, monkeypatch):
+    # KI-134: step 1 used to skip the VLM's floor phrase that /staging/furnish
+    # and /restyle add, and recorded the control base on the meter.
+    from backend.products.image_studio.virtual_staging import staging
+
+    seen = []
+    real_run = staging.run_staging
+
+    def spy(*, options, **kwargs):
+        seen.append((options, model_manager.get_manager().status()["loaded_models"]))
+        return real_run(options=options, **kwargs)
+
+    monkeypatch.setattr(staging, "run_staging", spy)
+    job = _run({"image": _data_url(_split_photo()), "stage": "furnish"})
+    assert job["status"] == "complete", job["error"]
+    options, resident = seen[0]
+    assert resident == [PLACE]
+    assert options.floor and options.floor in options.prompt
+    assert job["meta"]["describe"]["floor"]
+
+    # The floor is cached per photo: a second tour of the same photo skips the VLM.
+    again = _run({"image": _data_url(_split_photo()), "stage": "furnish"})
+    # (the structure maps are cached per upload too, so it goes straight to the base)
+    assert again["meta"]["models_used"] == [PLACE, FILL, FILL, UPSCALE]
 
 
 def test_the_staged_style_feeds_the_invented_walls(tour_env):

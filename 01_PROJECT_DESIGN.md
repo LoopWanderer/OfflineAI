@@ -454,7 +454,7 @@ The base is always paired with the shared T5 (offloaded to RAM) + CLIP-L + VAE (
 | **Virtual Staging** — exterior | Flux.1-dev **GGUF Q5_K_S** (img2img) | MistoLine (lineart/MLSD) + Union depth |
 | Place My Furniture (masked) | FLUX.1-Fill-dev **GGUF Q5_K_S** | BiRefNet cutout pasted into the mask, then one Fill + IP-Adapter v2 pass (denoise 0.65; 0.45 under 10 % of the picture) |
 | Multi-view staging | Flux.1-dev **GGUF Q5_K_S** | depth ControlNet (seed/style locked); Wan2.2 sweep |
-| Look-around 360 (per room) | FLUX.1-Fill-dev **fp8** (paint the unseen parts, 1536×768) | optional staging pass (the furnish/restyle Fill recipe above, without the VLM step); Real-ESRGAN to 4096×2048 |
+| Look-around 360 (per room) | FLUX.1-Fill-dev **fp8** (paint the unseen parts, 1536×768) | optional staging pass (the furnish/restyle Fill recipe above, with the VLM's floor phrase); Real-ESRGAN to 4096×2048 |
 | Enhance — AI detail (optional) | Flux.1-dev **fp8** (img2img, low denoise, ≤1024px) | then GFPGAN / Real-ESRGAN, each loaded alone |
 
 Base-independent (no Flux base loaded): **upscale** Real-ESRGAN, **face restore** GFPGAN, **face swap** ReActor (+ InsightFace), **bg removal** BiRefNet.

@@ -2528,4 +2528,9 @@ The small issues the doc audit found, fixed in code with a regression test each.
   with uvicorn itself on a spare port: the startup KB wipe, the idle sweeper, a model load, a session wipe and
   the unload now print with a time stamp beside uvicorn's own lines. The `VERIFY_PHASE*.md` §0 notes drop the
   workaround.
+- **KI-134** (the look-around's stage step): step 1 now builds its prompt the way the staging endpoints do (the
+  VLM names the floor, cached per photo; the code is shared, `_describe_for_staging()`) and acquires the mode's
+  own base, so furnish and restyle record the Fill base `image_place`, not `image_control`. The look-around tests
+  had pinned the old order; they now expect structure → VLM → `image_place` → Fill → Fill → Real-ESRGAN. On the
+  card: DV-290 (new).
 

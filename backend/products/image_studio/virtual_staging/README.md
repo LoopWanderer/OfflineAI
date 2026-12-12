@@ -236,9 +236,10 @@ on the shared poll). The source is either:
 
 The steps, each model loaded alone (`_acquire_edit_models`):
 
-1. *(photo + "Stage it")* stage the photo with the furnish/restyle recipe
-   (`staging.run_staging`; unlike a Furnish job this skips the VLM's floor and
-   reference phrases, KI-134);
+1. *(photo + "Stage it")* stage the photo with the furnish/restyle recipe,
+   as a Furnish or Restyle job does: the VLM names the floor (cached per
+   photo), then the mode's own base renders it (the Fill base, `image_place`;
+   KI-134);
 2. project onto a 1536×768 canvas (CPU, `lookaround.py`);
 3. **Fill** (FLUX.1-Fill fp8, `image_inpaint`, the Edit inpaint recipe) paints
    the unknown area; the mask reaches 1% of the width into the known area so
