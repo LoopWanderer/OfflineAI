@@ -1,6 +1,6 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-13 (machine 2, before the bring-up moves to machine 3: every doc checked against the code and corrected; KI-146 (a demo wrote mock LoRAs into the real LoRA store) and KI-150 (ReActor's NSFW-check model was in no downloader, so offline face swaps would come back black) fixed; KI-147…KI-149 recorded, KI-149 high: `session_tmp/` isn't wiped when the server starts or stops; the test suite passes (1,857); `check_workflows.py` 39/40 against 1,602 node types; `BRINGUP_LOG.md` 2026-12-13. Every earlier update is in `BRINGUP_LOG.md`, newest last, and summarised in §6b) · **Branch:** `main` (the Linux bring-up work, plus the owner's scope update,
+**Last updated:** 2026-12-13 (machine 2, before the bring-up moves to machine 3: every doc checked against the code and corrected; KI-146 (a demo wrote mock LoRAs into the real LoRA store; the three it left were deleted with the owner's OK) and KI-150 (ReActor's NSFW-check model was in no downloader, so offline face swaps would come back black) fixed; KI-147…KI-149 recorded, KI-149 high: `session_tmp/` isn't wiped when the server starts or stops; the test suite passes (1,857); `check_workflows.py` 39/40 against 1,602 node types; `BRINGUP_LOG.md` 2026-12-13. Every earlier update is in `BRINGUP_LOG.md`, newest last, and summarised in §6b) · **Branch:** `main` (the Linux bring-up work, plus the owner's scope update,
 §6a, merged from `scope-update-2026-12` on 2026-12-09 via PR #1; that branch is deleted) ·
 **Repo:** <https://github.com/LoopWanderer/OfflineAI> (**public**: never commit tokens; `hf_home/`,
 where the Hugging Face login token lives, is gitignored)
@@ -152,9 +152,9 @@ time; pictures of people stay synthetic and outside the repo; never commit the H
      behind relative symlinks, and `-L` would store each file up to three times. Copy `models_gguf/`
      (5.7 GiB), `hf_home/hub/` (38), `engines/comfyui/ComfyUI/models/` (78),
      `engines/comfyui/ComfyUI/custom_nodes/comfyui_controlnet_aux/ckpts/` (1.8), `engines/fluxgym/models/`
-     (9.2) and `backend/products/image_studio/loras/interior_style.{safetensors,json}`. Leave behind the
-     `marco-*` files in that LoRA store (mock leftovers, KI-146), ComfyUI's `input/` and `output/`,
-     `training_runs/` and `session_tmp/`. Machine 2 has no `model_store.local`; write one on machine 3
+     (9.2) and `backend/products/image_studio/loras/interior_style.{safetensors,json}` (the only LoRA in
+     machine 2's store). Leave behind ComfyUI's `input/` and `output/`, `training_runs/` and
+     `session_tmp/`. Machine 2 has no `model_store.local`; write one on machine 3
      only if its project disk is short of room (`INSTALL_LINUX.md` §3b).
    - *Check either way:* `download_comfy_models.py --check` (all 43 entries OK, exit 0) and
      `download_all.py --phase 7 --packs --check-only` (13 PASS, 2 SKIP for the two FLUX placeholders;
@@ -296,7 +296,7 @@ All 34 demo scripts (`scripts/README.md`) also pass in mock mode (2026-12-12; `d
    - Atelier (Phase 6): Language Teacher, Wedding, Brand Designer, Clothes Designer (`VERIFY_PHASE6.md`).
    - The optional Knowledge Base packs (SigLIP-2, ColQwen2.5; off by default).
 6. **The owner's open items** (`OWNER_DECISIONS.md` "Open for the owner"): KI-011's message size cap; a look
-   at the choices made in the 2026-12-12 core fixes; deleting machine 2's mock `marco-*` LoRAs (KI-146);
+   at the choices made in the 2026-12-12 core fixes; the machine-3 installs and models;
    KI-149's fix is listed there too for visibility. Item 8 (KI-116) waits for the Windows machine.
 7. **Windows and Phase 9:** Phase 8 proper on the production PC (`docs/INSTALL_OFFLINE.md`,
    `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`; every live ledger row still owes its ✅ Windows pass), then final

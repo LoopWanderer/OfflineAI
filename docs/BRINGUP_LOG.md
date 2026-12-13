@@ -2695,7 +2695,8 @@ ACE-Step's repo, the launcher's CUDA-library note, the verifier's `.bat` hint on
 
 - **KI-146** (low): `demo_image_studio.py` wrote a mock "Marco" LoRA into the real LoRA store and a run folder into
   `training_runs/` on every manual run. It now points both at a temp folder, like the other two demos that train.
-  Machine 2's three placeholder LoRAs and run folders are left for the owner (`OWNER_DECISIONS.md` item C).
+  Machine 2's three placeholder LoRAs and run folders were left for the owner (`OWNER_DECISIONS.md` item C),
+  and deleted later the same day with their OK (below).
 - **KI-147** (low): a staging launch whose first load (the VLM) was refused as busy queued the job anyway; it now
   answers the 503 at once.
 - **KI-150** (high, real-only): ReActor's NSFW-check model was in no downloader; offline, every face swap would
@@ -2718,3 +2719,10 @@ MistoLine in `image_studio.html`, `release_vram.js`'s "stub route"; `demo_music.
 
 At the end: the full suite passes (1,857 passed, 0 failed, 7 min 5 s) and `demo_image_studio.py` passes with the real LoRA store
 unchanged.
+
+**Later the same day: the mock LoRAs deleted** (the owner's OK, `OWNER_DECISIONS.md` item C). Each was checked
+first (`trainer_mode: mock`, `job_id` matching its run folder), then deleted by exact path:
+`backend/products/image_studio/loras/marco-{77e97a,8c1cc4,515a44}.{safetensors,json}` and
+`training_runs/img-{77e97a2b5fc3,8c1cc4964ed6,515a442bf9e2}/` (16 KB each: `dataset.toml`, `train_command.txt`,
+`train.log`, an empty `outputs/`). The LoRA store holds only `interior_style` again and `training_runs/` is empty.
+Both folders are gitignored, so nothing in git changed but these docs.
