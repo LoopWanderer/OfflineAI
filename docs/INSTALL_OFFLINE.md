@@ -150,8 +150,10 @@ offline_ai\
 └─ installers\           (from 1.1 — NVIDIA driver .exe, python-*.exe, 7-Zip)
 ```
 
-Do **not** include `env\` (rebuilt on prod), `session_tmp\`, or
-`backend\knowledge_base\store\*` (runtime-only; wiped on every start/stop).
+Do **not** include `env\` (rebuilt on prod), `session_tmp\`, `training_runs\`, ComfyUI's
+`input\` and `output\` folders, or `backend\knowledge_base\store\*` (runtime-only; wiped on every
+start/stop). Delete the Hugging Face login from the staged `hf_home\` (`token` and `stored_tokens`):
+the offline machine needs no login, and the bundle shouldn't carry a credential.
 
 ### 1.5 Encrypt for transit (Appendix B)
 

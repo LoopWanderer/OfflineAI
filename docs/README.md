@@ -7,14 +7,14 @@ Start with **`PROJECT_STATUS.md`**. It says where the project stands and what to
 | `PROJECT_STATUS.md` | current state per phase, stage and engine; how to resume; next tasks |
 | `BRINGUP_LOG.md` | dated log of real-hardware work: what was run, found and fixed |
 | `KNOWN_ISSUES.md` | register of every known defect (KI-xxx): severity, location, status |
-| `OWNER_DECISIONS.md` | the owner's approved decisions still to build: gate, steps, status |
+| `OWNER_DECISIONS.md` | the owner's standing rules for the work, the decisions made and built, and what is open for the owner |
 | `DEFERRED_VERIFICATION.md` | the Phase-8 hardware-check ledger (DV-xxx); every sandbox task appended rows; 🐧 marks checks passed on Linux |
 | `INSTALL_LINUX.md` | running on Linux: launchers, llama.cpp CUDA build, ComfyUI setup, mock/real switches, verified results |
 | `INSTALL_OFFLINE.md` | Windows: dev machine → encrypted bundle → offline install (Task 0.12) |
-| `MODEL_SOURCES.md` | every model file: source repo, destination, size, license; what no downloader fetches yet |
+| `MODEL_SOURCES.md` | every model file: source repo, destination, size, license |
 | `COMFYUI_CUSTOM_NODES.md` | ComfyUI node packs (with the versions tested), model folders, offline rules |
 | `FLUXGYM_SETUP.md` | trainer install (LoRA training) |
-| `VERIFY_PHASE0.md` … `VERIFY_PHASE7.md` | per-phase offline acceptance checklists (with `scripts/verify_phaseN.py`); Phase 4's is a retired note, its features were removed |
+| `VERIFY_PHASE0.md` … `VERIFY_PHASE7.md` | per-phase offline acceptance checklists (with `scripts/verify_phaseN.py`, mock mode only until KI-148 is fixed); Phase 4's is a retired note, its features were removed |
 | `verify_phase6_screenshots/` | reference screenshots for the Phase 6 checklist |
 
 Still to be written in later phases: `TROUBLESHOOTING.md`, `LICENSES.md`, `SIZE_REPORT.md`,

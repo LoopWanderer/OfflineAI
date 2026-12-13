@@ -20,8 +20,8 @@ disk in `model_store.local` at the repo root (gitignored) or in `OFFLINE_AI_MODE
 downloaders then write new files under that folder (same relative path) and leave a symlink at the
 usual path, so the app and engines see the same layout (`scripts/model_store.py`). Without it,
 everything downloads in place: this is the default, and what the production PC uses. The RunPod
-bring-up machine uses it (`/home/kasm-user/oa-models`, the container disk); a dangling link after a
-pod restart reads as missing, and re-running the downloader fetches it again.
+pod (retired) used one because its `/workspace` was nearly full; machine 2 keeps every model in place.
+A dangling link reads as missing, and re-running the downloader fetches the file again.
 
 ## Licensing (read before shipping anything)
 
@@ -53,7 +53,7 @@ pod restart reads as missing, and re-running the downloader fetches it again.
 | Key | Repo | Files | Size |
 |---|---|---|---|
 | vlm | `ggml-org/Qwen2.5-VL-7B-Instruct-GGUF` | `Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf` + `mmproj-Qwen2.5-VL-7B-Instruct-f16.gguf` (saved as `Qwen2.5-VL-7B-Instruct-mmproj-f16.gguf`) | 4.7 + 1.35 GB |
-| embeddings | `BAAI/bge-m3` | snapshot | 2.2 GB |
+| embeddings | `BAAI/bge-m3` | snapshot | 4.6 GB (the whole repo, including a 2.2 GB ONNX export the app doesn't load) |
 | stt | `Systran/faster-whisper-large-v3` | snapshot | 3.1 GB |
 
 The previously listed repo `bartowski/Qwen2.5-VL-7B-Instruct-GGUF` doesn't exist (KI-082).
@@ -104,6 +104,7 @@ Real runs skip the two Flux scaffold entries of phase 2, and the integrity check
 | tools | `BiRefNet/BiRefNet.safetensors` (capital `BiRefNet/`: the node pack's folder; case matters on Linux) | `ZhengPeng7/BiRefNet` (`model.safetensors`) | 0.44 GB | no |
 | faces | `insightface/inswapper_128.onnx` | `ezioruan/inswapper_128.onnx` | 0.55 GB | no |
 | faces | `insightface/models/buffalo_l/` (ReActor face detection; unzipped) | HF dataset `Gourieff/ReActor` (`models/buffalo_l.zip`) | 0.34 GB | no |
+| faces | `nsfw_detector/vit-base-nsfw-detector/` (`model.safetensors`, `config.json`, `preprocessor_config.json`: ReActor's NSFW check, Apache-2.0; added 2026-12-13, KI-150) | `AdamCodd/vit-base-nsfw-detector` | 0.34 GB | no |
 | video | `unet/wan2.2-ti2v-5b-Q8_0.gguf` (renamed from `Wan2.2-TI2V-5B-Q8_0.gguf`) | `QuantStack/Wan2.2-TI2V-5B-GGUF` | 5.4 GB | no |
 | video | `clip/umt5-xxl-encoder-Q8_0.gguf` (Wan's text encoder, kept in RAM) | `city96/umt5-xxl-encoder-gguf` | 6.0 GB | no |
 | video | `vae/wan2.2_vae.safetensors` | `Comfy-Org/Wan_2.2_ComfyUI_Repackaged` (`split_files/vae/wan2.2_vae.safetensors`) | 1.4 GB | no |
@@ -121,7 +122,8 @@ only when picked or set in a preset.
 
 Entries with a direct URL (GitHub releases, the ReActor zip) are fetched with `urllib` instead of the HF hub; the zip is extracted in place.
 
-**Not in any downloader:** nothing the recipes or engines load (KI-085 fixed 2026-12-09). The
+**Not in any downloader:** nothing the recipes or engines load (KI-085 fixed 2026-12-09; ReActor's
+NSFW-check model, which it fetched itself on first use, was added on 2026-12-13, KI-150). The
 CatVTON node pack is code, not a model: see `docs/COMFYUI_CUSTOM_NODES.md`. (MediaPipe, MuseTalk,
 MimicMotion and the SER/FER classifiers are no longer needed: their features were removed on 2026-12-08.)
 

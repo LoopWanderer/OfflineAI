@@ -55,9 +55,10 @@ export TRANSFORMERS_OFFLINE=1
 export HF_HOME="$PWD/hf_home"
 export TOKENIZERS_PARALLELISM=false
 
-# CTranslate2 (faster-whisper) loads libcublas/libcudnn by name; on Linux the
-# copies installed by the nvidia-*-cu12 pip wheels (pulled in with torch) are
-# not on the loader path by default. Prepend them if present.
+# CTranslate2 (faster-whisper) loads libcublas/libcudnn by name, and 4.9 wants
+# CUDA 12's libcublas.so.12. torch's pip wheels bring CUDA 13 libraries
+# (nvidia/*/lib), so the CUDA 12 copy comes from engines/llama_cpp/lib (below)
+# or the CUDA 12.8 toolkit. Neither folder is on the loader path by default.
 NV_LIBS="$(python - <<'PY' 2>/dev/null || true
 import glob, os, site
 dirs = []

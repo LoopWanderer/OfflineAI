@@ -4,6 +4,8 @@
 >
 > Reference: `01_PROJECT_DESIGN.md` §3 "Text Hub"; `02_DEVELOPMENT_PLAN.md` "Phase 1".
 
+> **Scope note (2026-12-08, owner decision):** only the Chatbot and the Essay Writer ground on the Knowledge Base, and only with their "Use Knowledge Base" switch on (off by default); Translation and the Novel Writer never use it. The same change added file attachments (Chatbot, Essay Writer) and the Artist and Musician personas (16 in all). Current behaviour: `backend/products/text_hub/README.md`. The tasks below are kept as the record of what was built.
+
 > **⚠️ Claude Code on web / sandbox development.** Phases 0–7 are built entirely in Claude Code on web — **no GPU, no model weights, no runnable engines** until the end of the project. Apply `01_SANDBOX_WORKFLOW.md` to every task below: paste its Prompt Addendum with each prompt, build against the mock engine layer, satisfy the sandbox-tier "Done when" items, and move every GPU/model-dependent check into `docs/DEFERRED_VERIFICATION.md`. Where a prompt says "run on the GPU machine and paste the output," read it as: *write the script now, defer the run to Phase 8 (hardware bring-up).* The per-phase offline-verification task still writes its script/checklist — execution happens in Phase 8.
 
 **Objective:** the Text Hub tile opens a page with four cards (Chatbot / Translation / Novel Writer / Essay Writer). Chat streams token-by-token with persona switching; the three services return finished text. Every feature grounds on the KB when it has content and answers model-only when empty.

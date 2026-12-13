@@ -96,3 +96,5 @@
 ## Phase exit criteria
 - Tasks 6.1–6.8 done; verification green; tagged `phase-6-complete`.
 - Optional packs (Higgs, MuseTalk, MimicMotion) either installed+verified or cleanly capability-gated.
+
+> **Today (2026-12-13):** Tasks 6.1, 6.2, 6.5 and 6.8 stand, plus Brand Designer and Clothes Designer (2026-12-08); 6.3, 6.4, 6.6 and 6.7 were removed. Verification is 9 checks (`docs/VERIFY_PHASE6.md`). No optional pack remains in Atelier: MuseTalk and MimicMotion left with Keepsakes and Dance Coach, and Atelier doesn't use Higgs.

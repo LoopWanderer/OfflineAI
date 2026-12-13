@@ -41,10 +41,20 @@ from __future__ import annotations
 
 import base64
 import io
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+# Keep the demo self-contained (KI-146): Custom Subject's mock training would
+# otherwise write a placeholder "Marco" LoRA into the app's real LoRA store,
+# which persists across restarts and lists in every LoRA picker, and a run
+# folder into the real `training_runs/`. Set before `backend` is imported.
+_tmp = tempfile.mkdtemp(prefix="offline_ai_demo_image_studio_")
+os.environ.setdefault("OFFLINE_AI_IMAGE_STUDIO_LORAS_DIR", str(Path(_tmp) / "loras"))
+os.environ.setdefault("OFFLINE_AI_IMAGE_STUDIO_TRAIN_RUNS_DIR", str(Path(_tmp) / "training_runs"))
 
 from fastapi.testclient import TestClient  # noqa: E402
 from PIL import Image  # noqa: E402

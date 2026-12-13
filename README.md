@@ -4,6 +4,8 @@ A single-user AI suite that runs **fully offline** on one PC with a 16 GB NVIDIA
 chat and documents, images, audio, video and a set of guided "Atelier" apps. Nothing leaves the
 machine, and nothing is remembered across restarts, with one exception: the LoRAs you train or
 upload (kept by design). The app also deletes its own files from ComfyUI's input/output folders.
+One known gap (KI-149, to be fixed next): a product's session files are wiped when you leave its page,
+but not yet when the server stops or starts, so stopping the app with a page open leaves them on disk.
 
 | Product | What it does | Main engines |
 |---|---|---|
@@ -23,8 +25,9 @@ Phases 0–7 are built and tested in **mock mode**: placeholder engines and no G
 bringing up the real engines, is in progress on Linux. Text Hub and the Knowledge Base run for
 real; Image Studio is being brought up (Generate, Edit, sketch, style, try-on with a painted mask,
 Custom Subject with a ready-made LoRA, face swap and Virtual Staging, its Wan camera sweep included,
-have run for real). Audio Studio, Video Studio and Atelier have not been brought up yet. Setting up another Linux machine: `docs/INSTALL_LINUX.md` §0 and
-`docs/PROJECT_STATUS.md` §4a.
+have run for real). Audio Studio, Video Studio and Atelier have not been brought up yet. The bring-up
+moves to a third Ubuntu GPU machine next (2026-12-13): `docs/PROJECT_STATUS.md` §4a is the checklist,
+`docs/INSTALL_LINUX.md` the install guide.
 
 **For the current state and the next task, read [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md).**
 
@@ -42,8 +45,8 @@ OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real ./start_offline
 Windows (the design target; [`docs/INSTALL_OFFLINE.md`](docs/INSTALL_OFFLINE.md)):
 `scripts\install_offline.bat`, then `start_offline_ai.bat`.
 
-Tests: `env/bin/python -m pytest -q` (install `pytest` into `env/` first). Everything passes (1,782
-tests on 2026-12-12); the run takes about 7 minutes with the venv on a local disk, up to ~45 minutes on
+Tests: `env/bin/python -m pytest -q` (install `pytest` into `env/` first). Everything passes (1,857
+tests on 2026-12-13); the run takes about 7.5 minutes with the venv on a local disk, up to ~45 minutes on
 network storage.
 
 ## Documentation map
@@ -53,6 +56,7 @@ network storage.
 | [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) | where things stand, how to resume, next tasks |
 | [`docs/BRINGUP_LOG.md`](docs/BRINGUP_LOG.md) | dated history of real-hardware work |
 | [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) | every known defect, with severity and status |
+| [`docs/OWNER_DECISIONS.md`](docs/OWNER_DECISIONS.md) | the owner's standing rules for the work, and what waits for the owner |
 | [`docs/DEFERRED_VERIFICATION.md`](docs/DEFERRED_VERIFICATION.md) | the checks that need real hardware, and which have passed |
 | [`docs/INSTALL_LINUX.md`](docs/INSTALL_LINUX.md) / [`docs/INSTALL_OFFLINE.md`](docs/INSTALL_OFFLINE.md) | installing on Linux / Windows |
 | [`docs/MODEL_SOURCES.md`](docs/MODEL_SOURCES.md) | every model file: where it comes from, its size, its license |

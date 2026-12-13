@@ -8,7 +8,7 @@
 
 **Objective:** Image Studio opens with a mode switcher; Generate, Edit, Try-On, Custom Subject (train + infer), and Face Swap all work within 16GB. This phase also builds the ComfyUI driver that Phases 3, 6, and 7 reuse.
 
-**Prerequisites:** Phase 0 (Model Manager, ComfyUI portable installed under `engines/comfyui/`); Phase-2 downloads: FLUX.1-dev fp8 (~11GB, GATED), `city96/FLUX.1-dev-gguf` Q5_K_S (~8.3GB), T5 GGUF + clip_l, VAE, ControlNet Union Pro 2.0 FP8, MistoLine, IP-Adapter (+ x-flux-comfyui), FLUX.1-Fill-dev, CatVTON-Flux LoRA, PuLID-Flux (+ InsightFace AntelopeV2), BiRefNet, Real-ESRGAN, GFPGAN, ReActor, ComfyUI-GGUF node, controlnet_aux node, FluxGym.
+**Prerequisites:** Phase 0 (Model Manager, ComfyUI portable installed under `engines/comfyui/`); Phase-2 downloads: FLUX.1-dev fp8 (~11GB, GATED), `city96/FLUX.1-dev-gguf` Q5_K_S (~8.3GB), T5 GGUF + clip_l, VAE, ControlNet Union Pro 2.0 FP8, MistoLine, IP-Adapter (+ x-flux-comfyui), FLUX.1-Fill-dev, CatVTON-Flux LoRA, PuLID-Flux (+ InsightFace AntelopeV2; removed 2026-12-12 with child face), BiRefNet, Real-ESRGAN, GFPGAN, ReActor, ComfyUI-GGUF node, controlnet_aux node, FluxGym.
 
 **VRAM budget:** ~7–14GB depending on task; **rule: base + stacked ControlNet/IP-Adapter → GGUF Q5_K_S; everything else → fp8; T5 always offloaded to system RAM.**
 

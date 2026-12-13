@@ -51,6 +51,8 @@
 **Done when:** two presets restyle the test clip with recognizable content/motion; settings documented; no unapproved new models.
 
 ## Task 7.5 — Phase 7 offline verification + gated-feature unlock
+> **Changed 2026-12-08 (owner decision):** with Generate and the Storyforge clip removed, the shipped checklist covers Face Swap, Upscale, Style and the staging sweep (9 checks, `docs/VERIFY_PHASE7.md`). The task below is kept as history.
+
 **What:** phase-closing offline verify, plus flipping the Phase 3 sweep and Phase 6 Storyforge clip buttons live and re-testing them against the real Wan install.
 **Model · Effort:** Claude Sonnet 5 · `medium`
 **Prompt:**

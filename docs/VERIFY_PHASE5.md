@@ -81,7 +81,7 @@ done.
 > cache hits, idle unloads) print there at INFO with a time stamp, beside uvicorn's own lines
 > (KI-136, fixed 2026-12-12). The automated script captures them in-process as before.
 
-- [ ] **Phases 0–4 are green** on this machine.
+- [ ] **Phases 0–3 are green** on this machine (Phase 4 has no checklist: its features were removed).
 - [ ] **Real mode is selected**, with the Phase-5 model files present:
   `OFFLINE_AI_EXECUTION_MODE=real` (or the `COMPONENT_MODE` overrides for
   `tts` + `whisper` + `music`) so real XTTS-v2 / faster-whisper /
@@ -234,6 +234,10 @@ between them, watching the server log.
 - [ ] Each transition's log shows the Model Manager unloading the PREVIOUS
   engine before the NEXT one loads — never two Audio Studio engines
   resident at once. **DV-210.**
+- [ ] Wait for each job to finish before the next tab's submit. A submit
+  while another tab's job still runs is refused with a 503 "busy: wait for
+  the Audio Studio <mode> job to finish …" (KI-001: a running job's engine
+  is leased); try it once to see the message. **DV-295.**
 
 *Automated echo:* **P5-09** drives exactly this sequence and asserts, from
 `manager.status()["loaded_models"]`, that it is **always exactly one key**
@@ -289,6 +293,10 @@ returning to 0 with no further activity AND the literal idle-sweep log line.
   voice is gone from the library, the per-session temp folder (uploads +
   results for every tab) is gone, and a later poll of any job id 404s.
   Nothing survives a page exit. **DV-209.**
+- [ ] Start a Make Music job and leave Audio Studio while it runs: the log
+  shows "session wipe: cancelled the Audio Studio music job"; ACE-Step
+  finishes the call it is in (the GPU stays busy until then), and nothing
+  of the song is kept (KI-002). **DV-294.**
 
 *Automated echo:* **P5-12** (a cloned voice + a TTS job + a Transcribe job +
 a Music job all exist pre-wipe — all pollable, temp uploads on disk, the

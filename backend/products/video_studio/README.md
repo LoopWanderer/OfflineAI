@@ -47,10 +47,19 @@ workflows/    wan_{t2v,i2v,v2v}.json (+ README: node choices + 16GB offload)
 3. **A long pollable job with step progress + ETA** — `jobs.VideoJob` run in a
    worker thread; Wan registers with the Model Manager as **EXCLUSIVE**: acquiring
    it unloads **everything else first** and blocks any other product from loading
-   while it is resident (`acquire(..., exclusive=True)`).
+   while it is resident (`acquire(..., exclusive=True)`). Since KI-001 (2026-12-12)
+   that unload is `release_all(unless_busy=True)`: if another job is still using
+   the GPU, the accepted Style job fails with "busy: wait for the … job to finish"
+   instead of breaking it.
 4. **A result player + mp4 download** — the clip is embedded as a data-URL for the
    inline `<video>`/`<img>` player and written to the session temp dir for the
-   guarded download route.
+   guarded download route. ComfyUI's copies (the app's `offline_ai_*` upload, the
+   result clip, and the first-frame PNG / `-audio` file VHS writes beside it) are
+   deleted after each run (KI-003), so the clip lives only in the session temp dir.
+
+**Leaving Video Studio** (2026-12-12, KI-002) cancels its running jobs: a queued
+ComfyUI prompt is taken off the queue, a running one is interrupted, and the job
+ends `cancelled`; nothing it produced is kept (real check: DV-294).
 
 ### VRAM budget
 
@@ -102,7 +111,9 @@ workflows/    reactor_video_faceswap.json (VHS_LoadVideo → batched ReActorFace
    node (default on; `restore=false` nulls it with visibility 0.0).
 4. **Base-independent — no Wan/Flux loaded** — acquiring the small `video_faceswap`
    tool (~2GB) **unloads everything else first** (incl. any warm Wan base), so no
-   diffusion base is resident (the Task-7.2 "Done when"). The reverse also holds: a
+   diffusion base is resident (the Task-7.2 "Done when") — unless a job is still
+   using those models: then the request is refused with a 503 "busy: wait for the
+   Video Studio <mode> job to finish …" (KI-001); Release VRAM still frees everything. The reverse also holds: a
    later Wan render frees the warm face-swap tool first, so Wan still runs alone.
 5. **Hard caps from config + honest expectation copy** — input length (seconds /
    frame count) + resolution capped server-side; a longer/higher-res upload is
@@ -179,7 +190,8 @@ verbatim** — and submits it once per extracted frame (see
 4. **VRAM small (ESRGAN only)** — **base-independent**: acquires the SAME
    `image_upscale` MODEL_TABLE row Task 2.4 already registered (~0.5GB), so it
    loads **neither** the Wan base **nor** any Flux base; acquiring it unloads
-   Video Studio's own warm siblings (incl. any exclusive Wan) first.
+   Video Studio's own warm siblings (incl. any exclusive Wan) first — unless a
+   job is still using them: then a 503 "busy: wait for … to finish" (KI-001).
 5. **Side-by-side before/after preview** — the job completes with **two**
    clips (`clips[0]` = the original upload, `clips[1]` = the upscaled result),
    both downloadable; the pane (`vs-upscale-panel` / `video_upscale.js`) renders
@@ -201,7 +213,8 @@ the per-frame job/ETA pipeline, the before/after clip pair + download, the
 ffmpeg-absent extract/mux guards. `upscale.py`'s mock does a **real** Pillow
 LANCZOS resize + UnsharpMask on every frame — not a labelled placeholder — so
 the before/after preview is honest evidence: the "after" clip's decoded pixel
-size is exactly `scale`× the "before" clip's. `scripts/demo_video_upscale.py`
+size is `scale`× the "before" clip's (for sources within the 960 px input cap; the
+output edge is clamped to 2560 px). `scripts/demo_video_upscale.py`
 runs the whole flow at 2x and 4x, proving base-independence (a warm
 Flux/exclusive-Wan base is freed) and the before/after pairing.
 

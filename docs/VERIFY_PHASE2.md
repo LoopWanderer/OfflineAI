@@ -67,7 +67,8 @@ is done.
 ## 1. One-command automated verification
 
 Most of this checklist is automated by `scripts/verify_phase2.py`. It boots
-Image Studio in-process, drives every mode through the real API surface,
+Image Studio in-process, drives every mode except Enhance and Virtual Staging
+(Phase 3 has its own checklist) through the real API surface,
 and prints **PASS/FAIL per item**.
 
 ```bat
@@ -152,8 +153,8 @@ EXACTLY `image_primary`, `meta.base == "fp8"`, and the `"fp8 primary
 - [ ] **Background removal** — returns a clean transparent-background PNG.
 - [ ] **Background replacement** — the subject is preserved while the
   background becomes the prompted scene.
-- [ ] **Upscale** 2×/4× — output dimensions are exactly input×scale with
-  real added detail (not a naive resize).
+- [ ] **Upscale** 2×/4× — output dimensions are exactly input×scale (long edge
+  capped at 4096 px) with real added detail (not a naive resize).
 - [ ] **Face restore** — the strength slider visibly changes how much the
   face is restored.
 
@@ -190,7 +191,9 @@ LoRA"`).
 - [ ] With a Flux base warm (e.g. right after a Generate T2I), submit an
   **upscale** — the VRAM bar visibly **drops** from ~14.5GB to ~0.5GB
   before rising again (the base is unloaded, never stacked). Repeat for
-  **face restore**, **background removal**, and **face swap**.
+  **face restore**, **background removal**, and **face swap**. Wait for each
+  job to finish first: while one runs, a mode that would unload its models is
+  refused with a 503 `busy: wait for the Image Studio … job to finish` (KI-001).
 
 *Automated echo:* **P2-08/10/11** (`meta.base_independent == true`,
 `estimated_vram_gb` ≤ ~2GB — never the ~11-14.5GB a Flux base would show)
@@ -246,7 +249,9 @@ unloading 'image_studio' ... first"` log line captured as proof.
 - [ ] Run an inpaint (uploads an image + a painted mask), then **leave
   Image Studio** (close the tab / navigate away). The per-session
   temp-uploads folder (which held the upload + mask) is gone; a later poll
-  of the job's id 404s.
+  of the job's id 404s. A job still running when you leave is cancelled
+  (KI-002, **DV-294**), and ComfyUI's `input/` and `output/` hold no
+  `offline_ai_*` files after a run (KI-003, **DV-293**).
 
 *Automated echo:* **P2-19** (the inpaint job's uploaded image+mask and its
 rendered result both exist pre-wipe; after leaving the product the
@@ -299,8 +304,10 @@ verified by its own overnight run log (DV-103…DV-110), not this table.
 
 - [ ] With the **cable still out**, open Image Studio, run **one mode from
   each group** (Generate, Edit, a control-heavy mode, Try-On, Custom
-  Subject inference, Face Swap), watch the VRAM meter **rise**
-  on each lazy-load and correctly swap (never stack) between modes, then
+  Subject inference, Face Swap), one after another (wait for each job: a
+  mode that would unload a running job's models is refused, KI-001), watch
+  the VRAM meter **rise** on each lazy-load and correctly swap (never stack)
+  between modes, then
   **Release VRAM** and watch it drop to baseline. The full round-trip —
   open → load → task → unload → wipe — completes offline. **DV-124/DV-125.**
 

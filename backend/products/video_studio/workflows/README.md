@@ -89,12 +89,15 @@ Since the user-facing Generate mode and the Storyforge clip button were removed
 workflow` accepts, addressing:
 
 - `title:Positive Prompt` / `title:Negative Prompt` → `text`
-- `title:Resize Input` / `title:Wan Image To Video` / `title:Empty Wan Latent
-  Video` → `width`, `height`, `length`
+- `title:Resize Input` → `width`, `height`; `title:Wan Image To Video` /
+  `title:Empty Wan Latent Video` → `width`, `height`, `length`
 - `title:Sampler` → `seed`, `steps`, `cfg`, `sampler_name`, `scheduler`, `denoise`
 - `title:Video Combine` → `frame_rate`
 - i2v uploads the still into `title:Source Image` via `run_workflow(input_images=…)`
-- v2v uploads the clip into `title:Load Input Video`'s `video` widget
+- v2v uploads the clip into `title:Load Input Video`'s `video` widget and sets its
+  `force_rate` / `frame_load_cap` (the clip's fps and frame cap)
+- every recipe's `filename_prefix` starts `offline_ai_` (`offline_ai_video_*`), so
+  the app can delete its own outputs from ComfyUI after each run (KI-003)
 
 `length` is the Wan latent frame count — snapped to `4n+1` by
 `config.video_studio_frame_count()` (Wan's temporal-VAE requirement); width/height

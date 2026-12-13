@@ -1068,6 +1068,32 @@ def test_staging_returns_503_when_the_base_fails_to_load(staging_env, monkeypatc
     assert _loaded() == []
 
 
+def test_staging_refuses_at_once_when_the_vlm_load_is_busy(staging_env, monkeypatch, tmp_path):
+    """KI-147: when the first model to load is the VLM and a running job holds
+    the models, the busy refusal was logged as "the VLM did not load" and the
+    job queued anyway, to fail on its next load. It must be the 503 now, with
+    no job started."""
+    source = tmp_path / "room.png"
+    source.write_bytes(b"png")
+    monkeypatch.setattr(structure, "peek_cache",
+                        lambda *_a, **_k: type("Cached", (), {"source_path": source})())
+    monkeypatch.setattr(describe, "needs_vlm", lambda *_a, **_k: True)
+    manager = model_manager.get_manager()
+
+    def busy(product_id, keys, *_a, **_k):
+        assert list(keys) == [config.KB_VLM_KEY]
+        raise model_manager.ModelBusyError("busy: wait for the Image Studio test job to finish")
+
+    monkeypatch.setattr(manager, "acquire", busy)
+    started = []
+    monkeypatch.setattr(jobs, "new_job", lambda *a, **k: started.append(a) or (_ for _ in ()).throw(
+        AssertionError("a job was started")))
+    resp = client.post("/api/image_studio/staging/furnish", json={"image": _room_png()})
+    assert resp.status_code == 503
+    assert resp.json()["detail"].startswith("busy: wait for the Image Studio test job")
+    assert started == []
+
+
 def test_staging_attaches_an_interior_lora_when_present_in_the_store(staging_env, monkeypatch, tmp_path):
     # Point the "modern" preset at a store LoRA and place the file there: the job
     # runs the *_lora recipe and records the attached LoRA on its meta.

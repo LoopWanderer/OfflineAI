@@ -3873,8 +3873,8 @@ AUDIO_STUDIO_MUSIC_MIX_MAX_NORMALIZE_BOOST_DB: float = float(
 )
 
 # --- ACE-Step (the REAL path; loaded/run in Phase 8) ------------------------
-# ACE-Step is fetched offline into the shared HF cache (`ace-step/ACE-Step-1.5`
-# + `ACE-Step/ACE-Step-v1-3.5B`, `scripts/download_all.py`) and driven by the
+# ACE-Step is fetched offline into the shared HF cache (`ACE-Step/ACE-Step-v1-3.5B`,
+# `scripts/download_all.py`) and driven by the
 # `acestep` package's `ACEStepPipeline`. Every knob is env-overridable so
 # Phase-8 bring-up never edits code. Blind-authored from the ACE-Step repo +
 # reconciled against the pinned checkout in Phase 8 (DV-207).

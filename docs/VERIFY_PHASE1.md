@@ -51,8 +51,9 @@ box below is ticked, Phase 1 is done.
 - [ ] **Phase 0 is green.** `docs/VERIFY_PHASE0.md`'s checklist passed on
   this machine (offline install complete, real mode selected, network
   already confirmed disconnected).
-- [ ] **Real mode is selected.** `OFFLINE_AI_EXECUTION_MODE=real` (or the
-  `COMPONENT_MODE` entries for `vlm`/`embeddings`) is set so the real
+- [ ] **Real mode is selected.** `OFFLINE_AI_EXECUTION_MODE=real` (or
+  `OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real`, plus `whisper=real` for
+  audio/video KB items) is set so the real
   Qwen2.5-VL (llama.cpp) and bge-m3 engines are used. *(In the sandbox this
   stays `mock`; the checklist still runs, proving plumbing.)*
 - [ ] **The network is physically disconnected.** Pull the Ethernet cable
@@ -79,6 +80,10 @@ prints **PASS/FAIL per item**.
 ```bat
 python scripts\verify_phase1.py
 ```
+
+Stop the app first: the script boots its own copy in-process, whose start and
+stop wipe the Knowledge Base store, and in real mode it starts its own
+llama-server on port 8080.
 
 - [ ] The script finishes with **`PHASE 1 OFFLINE VERIFY: PASS (13/13
   checks passed)`** and exit code 0. **DV-067.**
@@ -133,6 +138,10 @@ expectations. Tick each after you observe it. **DV-070.**
 - [ ] Drop an image into the chat and ask about it — the vision answer
   describes the real picture (not a placeholder), grounded on the actual
   pixels through the memory guard. **DV-042.**
+- [ ] Paste ~100,000 characters into the chat and send. The bubble shows
+  `[error] This message is too long for the model (… the model holds 16384).
+  Send a shorter one.` Then send "What is 2+2?": it gets a normal answer (the
+  failed message left the history, KI-011). **DV-298.**
 
 *Automated echo:* **P1-02** (all 16 + general list, and each persona's
 system prompt provably reaches the model), **P1-03** (SSE streaming + the
@@ -141,7 +150,7 @@ turn-3-recalls-turn-1 proof).
 ## 3. Persona switch clears the session
 
 - [ ] With an active conversation, click a **different** persona chip (or
-  back to General). The visible chat log clears and a **"session
+  click the active chip again to return to General). The visible chat log clears and a **"session
   cleared"** message/banner shows.
 - [ ] Ask a follow-up that would only make sense if the prior history
   leaked (e.g. "what did I just tell you?") — the model has no memory of
@@ -200,6 +209,10 @@ token log shows **zero** context-window overflows).
   document's fact, and shows the **"grounded on: `<file>`"** chip.
   **DV-045.** All of this with the network still unplugged — the
   Knowledge Base is entirely local FAISS + local files.
+- [ ] Add a photo to the KB and, while its row shows `captioning image`, send
+  a chat message. The bubble shows `[error] POST /api/text_hub/chat failed: 503
+  busy: wait for the Knowledge Base's processing of a document to finish (…)`.
+  Once the row reads Ready, the same message is answered (KI-001). **DV-295.**
 
 *Automated echo:* **P1-08** (empty KB → no `sources` event on the wire;
 after adding the correcting document, the same question with the switch off
@@ -217,7 +230,9 @@ knowledge, which is what DV-045 needs real weights to prove).
   confirm a **persona switch** (§3) does **not** unload the model — only a
   chat clears. **DV-043.**
 - [ ] Submit one translation, then leave the product (navigate away) — the
-  VLM unloads **immediately** (service-style), unlike the chatbot's linger.
+  VLM unloads **immediately** (service-style), unlike the chatbot's linger (if a
+  chat message was sent within the chatbot window, the VLM stays until that
+  window ends).
   Submit another translation and leave it idle — it also auto-unloads
   after its own ~5-minute window with no further submissions.
   **DV-052** (translate), **DV-059** (essay), **DV-065** (novel).
@@ -244,7 +259,11 @@ Manager's estimate; DV-069 is the real `nvidia-smi` confirmation).
 - [ ] Drop an image into the chat, then start (but don't wait out) an essay
   or novel job. **Leave the page** (close the tab / navigate away). The
   per-session temp-uploads folder (which held the dropped image) is
-  gone; a later poll of the job's id 404s.
+  gone; a later poll of the job's id 404s. The server log shows
+  `session 'text_hub': wipe cancelled 1 running job(s)`, then the job stopping
+  (`essay|novel job … cancelled (session wiped mid-generation)` or `job …
+  stopped: the session wipe cancelled it`) after its current call (KI-002).
+  **DV-294.**
 - [ ] Confirm the **shared Knowledge Base is untouched** by any of the
   above — Text Hub's session wipe only ever clears Text Hub's own
   ephemeral state (chat history, temp uploads, in-flight jobs, a novel's
@@ -270,9 +289,11 @@ same run is still there).
 ## Exit criteria
 
 - [ ] `scripts\verify_phase1.py` → **PASS (13/13)** in **real** mode with
-  the network out (**DV-067**).
+  the network out (**DV-067**; the verify scripts have not run in real mode
+  yet, see KI-148).
 - [ ] Every manual box above ticked (**DV-068 / DV-070** and the
-  per-feature DV rows they cite — DV-040 … DV-066 and DV-276 … DV-278).
+  per-feature DV rows they cite — DV-040 … DV-066, DV-276 … DV-278, DV-294,
+  DV-295 and DV-298).
 - [ ] Peak VRAM observed during the run recorded below.
 - [ ] Committed and tagged **`phase-1-complete`**
   (`dev_phases/PHASE_1_TEXT_HUB.md` → "Phase exit criteria").

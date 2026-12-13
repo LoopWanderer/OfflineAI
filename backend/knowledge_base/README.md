@@ -91,6 +91,15 @@ processes keeps them until it ends, because ingestion is a background service
 that goes on after the page is closed (the KB is registered as one,
 `IdlePolicy.register_background`).
 
+While a document processes, the models it loads are leased (KI-001,
+2026-12-12): a chat or another product's request that would unload them gets a
+503 `busy: wait for the Knowledge Base's processing of a document to finish (it
+is using vlm…)`. A TXT, PDF or DOCX loads no model and blocks nothing. The other
+way round, an image, video or audio added while another product's job holds the
+GPU (e.g. a Text Hub essay or novel) fails at once with that job's busy message:
+the row shows Failed, and hovering it gives the reason. The KB's own processing
+is not cancelled by a page wipe (it is a background service).
+
 **Answer-time pixels.** `KnowledgeBase.resolve_media(hits)` /
 `ingest.resolve_media(hits)` attach the **original file path** to image /
 video-keyframe hits so a caller (Text Hub, Phase 1) can feed the actual
@@ -131,8 +140,8 @@ to a clean no-op when its flag is off or its weights are absent.
   colour tokens from real pixels (a genuine appearance match on CPU); real:
   `google/siglip2-*` via transformers (Phase 8).
 - **ColQwen2.5 — visual-PDF indexing via a VLM-unload load-swap
-  (`colqwen_index.py`).** With the flag on, every PDF (up to
-  `KB_COLQWEN_MAX_PAGES` = 50 pages) goes through `ColqwenPageStore.ingest_pdf`,
+  (`colqwen_index.py`).** With the flag on, the first
+  `KB_COLQWEN_MAX_PAGES` = 50 pages of every PDF go through `ColqwenPageStore.ingest_pdf`,
   which asks the Model Manager to **unload the VLM → load ColQwen (~16GB, acquired
   under `config.KB_COLQWEN_PRODUCT_ID` so one-product-at-a-time evicts the VLM)
   → index each page as an image → unload ColQwen → reload nothing** (the VLM

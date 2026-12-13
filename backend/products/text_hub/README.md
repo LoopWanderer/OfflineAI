@@ -56,6 +56,14 @@ personas (see "2026-12-08 additions" below). `service.py` is an `APIRouter` (mou
   because mixing two personas' histories under different system prompts
   confuses the single VLM brain. The `/chat` route enforces the invariant
   defensively even if a client skips `/chat/persona`.
+- **When a reply fails** (KI-011, 2026-12-12) the bubble shows `[error] …`: a
+  model that can't load (503, e.g. `busy: wait for …`), a refused or broken-off
+  request, a timeout, or the memory guard. A message too long for the 16k
+  context reads "This message is too long for the model (…). Send a shorter
+  one." The failed message stays on screen but is dropped from the history the
+  model sees, so the next message works. There is no message-size cap yet
+  (KI-011's open half, waiting for the owner's default). Tests:
+  `tests/test_chat_errors.py`; real check DV-298.
 
 Opening the page still loads no models (the lazy-load rule); only sending
 a chat message does. Verified by `pytest tests/test_personas.py` +
@@ -135,11 +143,16 @@ grounded image answer, threshold tuning) are deferred to Phase 8 — see
   Starlette response returns; a thread does), and returns immediately. The
   `Job` lives in the ephemeral SessionStore, so it is **wiped on page exit**
   with everything else; `GET /job/{id}` polls its live per-section progress and
-  final result, and cancellation is cooperative (a wiped job stops its worker
-  at the next section boundary).
+  final result. Leaving Text Hub cancels the job (KI-002, `backend/job_context.py`):
+  it reads `cancelled` at once, and the worker stops at its next checkpoint (the
+  next section, a session write, a model load), keeping nothing; a later poll 404s.
 - **Model policy** — service-style: **load on submit**, **stay resident** so a
   revision reuses the loaded VLM, **unload on leaving the product / ~5-min
   idle** (`backend/idle_policy.py`; the job re-touches the window per section).
+  While the job runs its VLM is leased (KI-001): another product's request that
+  would unload it is refused at once with a 503 `busy: wait for the Text Hub
+  essay job to finish (…)`, and a Knowledge Base image, video or audio added
+  meanwhile fails with that text. Text Hub's own chat and translation still work.
 
 Verified by `pytest tests/test_writers.py` (63 tests: essay-type
 normalization, budgeting, outline JSON-parse + fallback, per-section
@@ -190,8 +203,9 @@ to Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows DV-054…DV-059.
   5. **Checkpointed async job** — reuses `jobs.py`. Chapters are written
      **incrementally**: after every finished chapter the job **republishes** its
      public result (`Job.checkpoint`), so a poll mid-run can read *and download*
-     the draft-so-far. Progress shows chapter/scene; cancellation is cooperative
-     (a wiped session stops the worker at the next boundary). The job survives
+     the draft-so-far. Progress shows chapter/scene. Leaving Text Hub cancels
+     the job (KI-002): it stops at its next checkpoint (scene, session write,
+     model load) and keeps nothing. The job survives
      within the server session but is **wiped on exit** — the UI carries a
      persistent "download the draft to keep it" warning.
   6. **Token budgeting** (`TokenAccountant`) — every call's estimated
@@ -211,7 +225,8 @@ to Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows DV-054…DV-059.
 
 - **Model policy** — service-style: **load on submit**, unload on leaving the
   product / ~5-min idle (`backend/idle_policy.py`; the job re-touches the window
-  each chapter/scene).
+  each chapter/scene). As for essays, the running job's VLM is leased (KI-001), so
+  another product's conflicting request gets a 503 `busy: …` until it ends.
 
 #### Full-length run projection (200–300 pages)
 

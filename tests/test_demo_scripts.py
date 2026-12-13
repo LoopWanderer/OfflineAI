@@ -46,3 +46,40 @@ def test_the_fixed_demo_scripts_pass_in_mock_mode(script, tmp_path):
     output = (result.stdout + result.stderr)[-4000:]
     assert result.returncode == 0, f"{script} exited {result.returncode}:\n{output}"
     assert "Traceback" not in result.stderr, output
+
+
+def _demo_scripts_that_write_loras():
+    names = sorted(p.name for p in SCRIPTS.glob("demo_*.py")) + sorted(
+        p.name for p in SCRIPTS.glob("*_demo.py")
+    )
+    writers = []
+    for name in names:
+        source = (SCRIPTS / name).read_text(encoding="utf-8")
+        if "/subject/train" in source or "/subject/lora/upload" in source:
+            writers.append(name)
+    return writers
+
+
+def test_the_lora_writing_demos_are_found():
+    # Guards the scan below: if the endpoints were renamed it would find nothing.
+    assert {"demo_image_studio.py", "demo_subject_train.py", "demo_subject_infer.py"} <= set(
+        _demo_scripts_that_write_loras()
+    )
+
+
+@pytest.mark.parametrize("script", _demo_scripts_that_write_loras())
+def test_demos_that_train_or_upload_keep_the_lora_store_in_a_temp_folder(script):
+    """KI-146: run by hand (no test env), `demo_image_studio.py` trained its mock
+    "Marco" LoRA into the app's real LoRA store, which persists and lists in every
+    LoRA picker, and left a run folder in `training_runs/`. A demo that trains or
+    uploads a LoRA must point both folders at a temp folder before it imports
+    `backend` (config reads them at import)."""
+    source = (SCRIPTS / script).read_text(encoding="utf-8")
+    backend_imports = [i for i in (source.find("from backend"), source.find("import backend")) if i >= 0]
+    assert backend_imports, f"{script} does not import backend"
+    first_backend_import = min(backend_imports)
+    for var in ("OFFLINE_AI_IMAGE_STUDIO_LORAS_DIR", "OFFLINE_AI_IMAGE_STUDIO_TRAIN_RUNS_DIR"):
+        position = source.find(f'os.environ.setdefault("{var}"')
+        assert 0 <= position < first_backend_import, (
+            f"{script} must set {var} to a temp folder before importing backend"
+        )

@@ -8,7 +8,8 @@ their checks and ledger rows (DV-232, DV-251, DV-252, DV-258, now
 `➖ retired`); the Wan render core they shared stays, because Style runs on
 it. Run it on the **production-spec machine** (Windows, 16 GB NVIDIA
 card) with the **network cable physically out**, after `docs/VERIFY_PHASE0.md`
-through `VERIFY_PHASE6.md` are green. When every box below is ticked, Phase 7
+through `VERIFY_PHASE6.md` are green (Phase 4 has no checklist: its features were
+removed). When every box below is ticked, Phase 7
 is done.
 
 > **What Phase 7 delivers (the thing under test):** the Video Studio tile —
@@ -44,7 +45,7 @@ is done.
 > log lines), the two base-independent tools proving only their own small
 > footprint is ever resident, and the Flux↔Wan load-swap for the sweep. Only
 > each engine's own *output* is mocked: Wan renders a representative Pillow
-> clip (Style — a synthetic pattern), ReActor composites a temporally-stable
+> clip (Style — the input clip's own frames, re-timed with a denoise-scaled tint), ReActor composites a temporally-stable
 > face-swap region, Real-ESRGAN genuinely resizes+sharpens each frame, and the
 > sweep renders a Ken-Burns pan/zoom of the real staged still. So a green run
 > here proves the **plumbing, the jobs' orchestration, the exclusivity +
@@ -65,7 +66,7 @@ is done.
 > cache hits, idle unloads) print there at INFO with a time stamp, beside uvicorn's own lines
 > (KI-136, fixed 2026-12-12). The automated script captures them in-process as before.
 
-- [ ] **Phases 0–6 are green** on this machine.
+- [ ] **Phases 0–6 are green** on this machine (Phase 4 has no checklist).
 - [ ] **Real mode is selected**, with the Phase-7 model files present:
   `OFFLINE_AI_EXECUTION_MODE=real` (or the `COMPONENT_MODE` override for
   `comfy`) so real Wan2.2 TI2V-5B / ReActor / Real-ESRGAN are used, with
@@ -170,8 +171,13 @@ expectation copy; `POST /style` completes with a restyled clip;
 - [ ] With an Image Studio Flux base resident, run another Style job. The log
   shows the Flux base's unload before Wan loads.
 - [ ] While Wan is resident, attempt another product's action (e.g. an Image
-  Studio generate). It is refused with a clear "GPU held exclusively"
-  message until Video Studio is left / Release VRAM is pressed.
+  Studio generate). It is refused with a 503: "'video_studio' holds the GPU
+  exclusively (a Wan video job: the Wan2.2 video model is loaded -- …)
+  … cannot load models until Video Studio releases it (leave Video Studio, or
+  press Release VRAM)" (KI-133's wording).
+- [ ] While a Style render is running, submit a Face Swap: it is refused with a
+  503 "busy: wait for the Video Studio style job to finish …", and the render
+  goes on undisturbed (KI-001: a running job's models are leased). **DV-295.**
 
 *Automated echo:* **P7-05** — the strongest exclusivity evidence in the run:
 two swaps proven back-to-back, one with a resident VLM, one with a resident
@@ -223,6 +229,11 @@ None`).
 - [ ] After running through Face Swap + Upscale + Style, navigate
   back to the dashboard (leaving Video Studio entirely). Every job's data is
   gone; nothing survives a page exit.
+- [ ] Leave Video Studio while a job is still rendering: the log shows
+  "session wipe: cancelled the Video Studio <mode> job" and "ComfyUI:
+  interrupted prompt …", and the GPU goes idle (KI-002). **DV-294.**
+- [ ] After a Face Swap and a Style run, ComfyUI's `input/` and `output/`
+  folders hold no `offline_ai_*` files (KI-003). **DV-293.**
 
 *Automated echo:* **P7-08** (with a Style job AND a face-swap job both on
 record, `POST /api/session/wipe {"product_id": "video_studio"}` 404s both

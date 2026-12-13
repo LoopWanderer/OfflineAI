@@ -55,6 +55,8 @@
 **Done when:** brush-fix and upscale work on staged outputs; undo steps back through the chain; upscale runs without the Flux base loaded.
 
 ## Task 3.6 — AB-723 disclosure export + retained original
+
+> **Out of scope (the owner's decision):** not built. There is no `disclosure.py` and no export route; `docs/VERIFY_PHASE3.md` §9 records the skip. If staged images are ever used in a real listing, the disclosure duty still applies.
 **What:** the legal export path (day-one requirement per the risk register): every exported staged image carries the "Virtually Staged / digitally altered" disclosure label and is delivered together with the retained original photo (California AB 723 §10140.8, effective Jan 1 2026 — confirm the exact citation, effective date, and applicable jurisdiction with a professional before any real-listing use; see `01_PROJECT_DESIGN.md` Appendix C).
 **Files:** `backend/products/image_studio/virtual_staging/disclosure.py`, export UI.
 **Model · Effort:** Claude Sonnet 5 · `medium`

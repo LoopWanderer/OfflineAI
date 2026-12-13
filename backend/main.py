@@ -519,8 +519,8 @@ app.include_router(image_studio_service.router)
 # The staging sub-router under /api/image_studio/staging/* -- Task 3.1 wires
 # structure extraction (room photo -> the cached line + depth control maps that
 # lock geometry) + its debug map endpoint; later 3.x tasks add furnish/restyle/
-# exterior, Place My Furniture, multi-view, and the AB-723 disclosure export
-# alongside it (backend/products/image_studio/virtual_staging/service.py). Its
+# exterior, Place My Furniture, multi-view, touch-up/upscale and the look-around
+# tour alongside it (the AB-723 disclosure export, Task 3.6, is out of scope) (backend/products/image_studio/virtual_staging/service.py). Its
 # jobs share Image Studio's session + the GET /api/image_studio/job/{id} poll.
 
 app.include_router(virtual_staging_service.router)

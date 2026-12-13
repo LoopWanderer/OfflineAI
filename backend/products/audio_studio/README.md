@@ -90,3 +90,13 @@ sibling and unloads it first -- XTTS->whisper->ACE-Step now swap
 one-at-a-time, verified from the Model Manager's own log lines (see
 `docs/VERIFY_PHASE5.md` §8's committed excerpt; the design gap was tracked
 as `docs/DEFERRED_VERIFICATION.md` DV-192, closed by DV-210).
+
+**While a job runs (2026-12-12, KI-001 and KI-002).** A running job's engine
+is leased: while another tab's job is still running, a submit that needs a
+different engine is refused with a 503 "busy: wait for the Audio Studio
+<mode> job to finish (...)" instead of unloading it; wait, then submit again
+(real check: DV-295). Release VRAM still frees everything. Leaving Audio
+Studio cancels its running jobs: each ends `cancelled` and nothing it
+produced is kept, but an engine that runs inside the app (XTTS-v2, Higgs,
+faster-whisper, ACE-Step) finishes the call it is in first, so a song render
+keeps the GPU busy until then (real check: DV-294).

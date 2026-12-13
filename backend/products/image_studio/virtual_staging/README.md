@@ -40,8 +40,9 @@ reuses them without re-preprocessing. Base-independent: it loads only the small
     an already-complete job with no model load and no preprocessing.
   - `GET /structure/{upload_key}/map/{which}` — debug: the `source`/`line`/`depth`
     map as a raw PNG, so extraction quality is inspectable.
-- **UI:** Image Studio → Virtual Staging → upload a room photo → *Extract
-  structure* → a collapsible **Structure preview** shows the line + depth maps.
+- **UI:** Image Studio → Virtual Staging → upload a room photo → **Preview
+  structure maps** → a collapsible **Structure preview** shows the line + depth
+  maps (a staging job doesn't fill the preview).
 - **Manual test:** `python scripts/staging_structure_demo.py` (3 sample rooms).
 - **Deferred to Phase 8** (`docs/DEFERRED_VERIFICATION.md` DV-129…DV-132): real
   MLSD/depth quality, the controlnet_aux node/preprocessor-name reconciliation,
@@ -206,14 +207,26 @@ walkthrough from one photo"; the risk row "say so in UI"):
   limit notice, an **extra-angles** slider + **Generate angles** (→ an angles
   strip of consistent viewpoints) and **Generate sweep** (gated; → a clip player,
   `<video>` for mp4 / `<img>` for the animated preview).
-- **Manual test:** the mock-mode demo below drives 2 staged rooms → 3 angles each
-  + a sweep, and prints the Flux↔Wan swap ordering.
+- **Manual test:** `python scripts/multiview_demo.py` (mock mode: 2 staged rooms →
+  3 angles each + a sweep; prints the Flux↔Wan swap ordering).
 - **Deferred to Phase 8** (`docs/DEFERRED_VERIFICATION.md` DV-148…DV-154): the 3
   angles reading as the same staged room on real Flux depth-locked re-renders, the
   plausible-range tuning before the warp tears, the measured per-angle peak VRAM
   (<16GB), the real Q4_K_M fallback, the real Wan2.2 clip quality + the measured
   Flux↔Wan swap on hardware (both bases never co-resident), and the blind-authored
   `multiview.json` / `sweep.json` (Wan node) reconciliation.
+
+### Task 3.5 — touch-up, upscale and undo
+
+- **Touch-up** (`POST /staging/touch_up`, `finishing.py`, `workflows/touch_up.json`):
+  a plain FLUX.1-Fill GGUF Q5_K_S inpaint (`image_place`, shared with Place) on the
+  current result, inside a painted mask (a mask is required, else 422), with an
+  optional prompt: 25 steps, guidance 30, denoise 1.0 (Edit's inpaint settings),
+  long edge ≤ 1024, the Q4_K_M fallback on an OOM, no ControlNet or IP-Adapter.
+- **Upscale** (`POST /staging/upscale`): Real-ESRGAN 2× or 4× (`image_upscale`,
+  base-independent); the Flux base is unloaded first.
+- **Undo:** a client-side stack of the finishing chain (nothing kept on the server).
+- **Manual test:** `python scripts/finishing_demo.py`. Real checks: DV-155…DV-158.
 
 ### Look-around tour (2026-12-08)
 
@@ -265,10 +278,17 @@ looking" puts an arrow to the chosen room in the current direction, and
 optionally one back, placed behind you on arrival. **Export tour** writes one
 offline HTML file with three.js (r128, MIT) and `lookaround_viewer.js` inlined,
 so the tour opens on any device with no server. Nothing is kept on the server:
-leaving Image Studio wipes the jobs, so export the tour to keep it.
+leaving Image Studio wipes the jobs (and cancels a build still running, KI-002),
+so export the tour to keep it. A tour holds at most 24 rooms; "Download this 360°
+image" saves `<name>_360.jpg`, and "Use the current staged result" builds a room
+from the staging pane's last result. A room build that would unload the models a
+staging job is using (or the reverse) is refused with a 503 `busy: wait for the
+Image Studio … job to finish` (KI-001). On a structure-cache miss, step 1 loads
+the structure preprocessors (`image_structure`) before the VLM.
 
-**Viewer** (`frontend/js/lookaround_viewer.js`): drag to look, scroll to zoom
-(30–100°), arrow keys, pitch limited to ±85°, a fade between rooms. Without
+**Viewer** (`frontend/js/lookaround_viewer.js`): drag to look, scroll or `+`/`-` to
+zoom (30–100°), arrow keys, pitch limited to ±85°, a fade between rooms (no touch
+pinch handler). Without
 WebGL it shows the flat 360 image with buttons for the arrows.
 
 **Limits:** the invented walls, ceiling and floor are guesses; straight up and

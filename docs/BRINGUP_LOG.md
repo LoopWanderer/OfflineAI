@@ -2180,7 +2180,7 @@ Phase 6 row (PPT Maker's VLM→Flux hand-off, retired), DV-210 is P5-09's own ro
 numbers during each transition remain"), and Phase 5's rows end at DV-210 (DV-211 starts Phase 6). Both now say
 DV-210, and so does `tests/test_verify_phase5.py`'s docstring, which also still named RVC.
 
-**The full suite after these steps:** 1,856 passed, 1 failed in 7.6 min (run in place, nothing on the GPU). The
+**The full suite after these steps:** 1,857 passed, 1 failed in 7.6 min (run in place, nothing on the GPU). The
 failure came from the KI-127 change: `verify_phase7.py` P7-06 swept with nothing loaded, so the sweep now
 reloaded nothing and the run's peak fell from 14.00 GB (the old fixed `image_control` reload) to 13.00 GB (Wan),
 against `test_verify_phase7.py`'s 14.00 GB. P7-06 now starts from the base a multi-view leaves (`image_control`),
@@ -2646,3 +2646,75 @@ At the end of Part B the full suite passes on machine 2 (1,851 passed, 0 failed,
 34 demo scripts pass in mock mode, run one after another. Each fix's new tests fail on the code before it. One older
 test changed with KI-001: `test_faceswap_runs_with_the_flux_base_unloaded` started a face swap while its Generate
 was still running, which is now refused (the Generate's model is leased); it now lets the Generate finish first.
+
+## 2026-12-13 — Machine 2: docs checked against the code before the move to machine 3
+
+The owner is moving the real-hardware work to a third Ubuntu GPU machine and asked that every doc match the code, so
+that anyone can start or resume a task from the docs alone. No GPU job ran, except one ComfyUI started by hand for
+`check_workflows.py`. Card idle (2 MiB) and ports 8000, 8188 and 8080 free before and after.
+
+**Checked against the code** (with five review passes: product docs, platform docs, install and model docs, the KI
+register, the ledger):
+
+- Full suite at `64d9d20`, before any change: 1,851 passed in 7 min 8 s.
+- Ledger re-tallied: 298 rows, 68 pass, 18 partial, 156 pending, 56 retired; by phase exactly as in
+  `PROJECT_STATUS.md` §2. No duplicates or gaps.
+- Counts: 11 `COMPONENT_MODE` keys, 20 `MODEL_TABLE` rows, 40 recipes, 34 demo scripts, 16 personas plus General;
+  verify checks per phase 14 / 13 / 20 / 18 / 13 / 9 / 9 (P0–P3, P5–P7); Image Studio 9 modes, Audio Studio 4 tabs,
+  Video Studio 3 modes, Text Hub 4 views, Atelier 4 modules.
+- `check_workflows.py -q` against a ComfyUI started by hand: **39/40 against 1,602 node types**; only `tryon_mask.json`
+  fails (`CatVTONAutoMasker`, KI-049). The nine packs import cleanly; no download line. ComfyUI stopped by its PID.
+- Engine checkouts all at the pins in `setup_comfyui_linux.sh` (ComfyUI `237920d` 0.47.0, GGUF `6ea2651`, MultiGPU
+  `37a73fe`, KJNodes `a0fc6e4`, controlnet_aux `c2655d2`, BiRefNet_ll `5443a2a`, VHS `775ae69`, x-flux `0032855` with
+  the KI-088 patch, IPAdapter_plus `a0f451a`, ReActor `a321171`); llama.cpp `8387d233a` (build 13063). Left as they
+  are: pinned, tested and patched.
+- `download_comfy_models.py --check`: 43/43 OK (after KI-150 below); `download_all.py --phase 7 --packs --check-only`:
+  13 PASS, 2 SKIP (the FLUX placeholders).
+- Disk: models 133 GiB (ComfyUI `models/` 78, `hf_home/` 38, FluxGym's T5 9.2, `models_gguf/` 5.7, preprocessor
+  checkpoints 1.8); `env/` 6.2, ComfyUI's venv 8.8, llama.cpp 2.1; `~/bringup_inputs/` 446 MB; 87 GB free.
+- Git: `main` in sync with `origin/main`; no other branch, stash or open PR in this repo or the owner's two other
+  GitHub repos.
+
+**Docs corrected** where they had drifted: the product READMEs (Image Studio and its LoRA store, workflows and Virtual
+Staging, including a Task 3.5 section; Audio Studio; Video Studio and its workflows; Text Hub; Atelier; the Knowledge
+Base) now describe the 2026-12-12 behaviour (KI-001 busy refusals, KI-002 cancels, KI-003 file deletion, KI-011
+chat errors); the verify checklists (P0, P1, P2, P3, P5, P6, P7); the design doc (lazy loading, Release VRAM, the
+privacy rules with KI-149's caveat, the endpoints, the folder tree, the download list, the install steps); the
+development plan and the phase plans 0, 1, 2, 3, 6, 7, 8 and 9 (dated notes where the build differs); the sandbox
+workflow; `INSTALL_LINUX.md` (a hand-start command for ComfyUI, the CUDA 12 cuBLAS that faster-whisper needs,
+Ubuntu 24.04's `python3.12-venv`, sizes measured on machine 2, the setup-before-copy order), `INSTALL_OFFLINE.md`
+(no HF token in the bundle), `MODEL_SOURCES.md`, `COMFYUI_CUSTOM_NODES.md`, `FLUXGYM_SETUP.md`, `scripts/README.md`,
+the KI register (stale statuses: KI-023 fixed by KI-003, KI-043 partly, KI-089, KI-092, KI-104, KI-119 and others).
+`PROJECT_STATUS.md` is rewritten around the move: a short "Last updated", machine 3 in §4, a new §4a checklist
+(machine 2 → machine 3: survey, install, download or copy the models with `rsync -a`, the bring-up inputs, the
+checks with machine 2's expected results), a new ordered §6, the history moved to §6b. `OWNER_DECISIONS.md` has an
+"Open for the owner" section. Stale code comments fixed where they misled (the AB-723 export that is out of scope,
+ACE-Step's repo, the launcher's CUDA-library note, the verifier's `.bat` hint on Linux).
+
+**Fixed** (each with a test that fails on the old code):
+
+- **KI-146** (low): `demo_image_studio.py` wrote a mock "Marco" LoRA into the real LoRA store and a run folder into
+  `training_runs/` on every manual run. It now points both at a temp folder, like the other two demos that train.
+  Machine 2's three placeholder LoRAs and run folders are left for the owner (`OWNER_DECISIONS.md` item C).
+- **KI-147** (low): a staging launch whose first load (the VLM) was refused as busy queued the job anyway; it now
+  answers the 503 at once.
+- **KI-150** (high, real-only): ReActor's NSFW-check model was in no downloader; offline, every face swap would
+  return a black image. Three `faces` entries added to `download_comfy_models.py` (43 entries).
+
+**Recorded, open:** KI-148 (medium: the `verify_phase*.py` scripts can't pass in real mode as written) and **KI-149**
+(high, privacy: `session_tmp/` isn't wiped on server start or stop). Both are next in `PROJECT_STATUS.md` §6 item 3.
+
+**Noted, not changed** (stale comments and strings that mislead only a reader of the code; fix them when the file is
+next touched): "until Phase 7 installs Wan" (`config.py`, `multiview.py`, `virtual_staging/service.py`); the "STUB"
+notes in `image_studio.html`, `image_studio.js`, `text_hub.html` and `main.py`; "five active modes"
+(`image_studio/service.py`); "SIX sub-module" (`session_wipe.js`); Dance Coach and PPT Maker mentions (`config.py`,
+`invitations.py`); "no toggle" for the KB (`config.py`, `kb_client.py`); retired DV rows cited by `verify_phase5.py`
+(DV-196) and `verify_phase6.py`, and P0-14's "§14" (should be §11) in `verify_phase0.py`; `test_staging.py`'s
+docstring, `place_furniture_demo.py`'s "no reloads", `lookaround_viewer.js`'s "pinch", the staging copy naming
+MistoLine in `image_studio.html`, `release_vram.js`'s "stub route"; `demo_music.py` naming an undefined
+`OFFLINE_AI_AUDIO_STUDIO_VOICE_MODELS_DIR`; `dev_mode.py` logging as `backend.dev_mode`, outside KI-136's handler;
+`config.py` calling the ComfyUI folders "informational"; an unused `WEDDING_MAX_INVITES`; `.gitignore`'s
+`scratch_rppg/`.
+
+At the end: the full suite passes (1,857 passed, 0 failed, 7 min 5 s) and `demo_image_studio.py` passes with the real LoRA store
+unchanged.

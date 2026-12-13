@@ -6,7 +6,13 @@ sidecar (label, trigger word, person/object kind, the training preset, final
 loss). Written by `subject_train.py` (Task 2.7), listed by
 `GET /api/image_studio/subject/loras`, served by
 `GET /api/image_studio/subject/lora/{id}/download`, and consumed by the Infer
-pane (Task 2.8).
+pane (Task 2.8). A ready-made LoRA can also be added from the Infer pane's
+Upload (`POST /api/image_studio/subject/lora/upload`: a `.safetensors` up to
+512 MB, `IMAGE_STUDIO_SUBJECT_INFER_MAX_UPLOAD_MB`, header-checked). There is no
+delete endpoint or button: remove a LoRA by deleting its file and sidecar here.
+The list shows every `.safetensors` in the folder, newest first, so Virtual
+Staging's room-style LoRA (`interior_style`, kind "style") shows in the Infer
+picker too.
 
 Unlike session results, the store **survives session wipes and restarts by
 design** — a trained LoRA is a durable artifact the user paid hours of GPU

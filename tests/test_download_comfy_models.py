@@ -168,3 +168,16 @@ def test_the_wan_gates_look_where_the_downloader_puts_the_wan_unet(tmp_path, mon
     folder.mkdir()
     (folder / wan.name).write_bytes(b"gguf")
     assert multiview.wan_model_present() and video_service.wan_model_present()
+
+
+def test_reactors_nsfw_check_model_is_downloaded():
+    """KI-150: ReActor's swap node runs an NSFW check that downloads its model on
+    first use; offline the download fails, every image counts as unsafe and the
+    swap returns a black image. All three files ReActor looks for must be in the
+    manifest, in the folder ReActor reads them from."""
+    reactor_files = ("config.json", "model.safetensors", "preprocessor_config.json")
+    entries = [m for m in dcm.MANIFEST if m.repo == "AdamCodd/vit-base-nsfw-detector"]
+    assert sorted(m.name for m in entries) == sorted(reactor_files)
+    for m in entries:
+        assert m.group == "faces" and not (m.hf_cache or m.app_loras or m.url)
+        assert m.dest == dcm.MODELS_DIR / "nsfw_detector" / "vit-base-nsfw-detector" / m.name

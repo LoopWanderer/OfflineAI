@@ -45,7 +45,7 @@ Differences from the blind list below:
   Row 4 and its `git clone` line below are the original blind list; skip them.
 - **Added:** `ComfyUI-KJNodes` and `ComfyUI-VideoHelperSuite`. The recipes use their nodes, but the
   original list didn't name them.
-- **Downloaded but disabled (2026-12-09):** `Comfyui-CatVTON.disabled`, from
+- **Downloaded but disabled (2026-12-09, on the pod only; machine 2 never cloned it):** `Comfyui-CatVTON.disabled`, from
   `pzc163/Comfyui-CatVTON` at `6ffd4a4`, for the automatic try-on mask (KI-049). It is the modified
   official CatVTON node; the official `Zheng-Chong/CatVTON` GitHub repo now returns 404. ComfyUI skips
   folders ending in `.disabled`. Clone it with
@@ -237,6 +237,11 @@ on the dev machine (`--list` shows every file, its group and its folder):
 | CatVTON masker: `DensePose/model_final_162be9.pkl` (+ 2 yaml), `SCHP/exp-schp-*-{atr,lip}.pth` | the HF cache, `hf_home/hub/models--zhengchong--CatVTON/` (`--group tryon`) |
 | `RealESRGAN_x4plus.pth`, `GFPGANv1.4.pth`, `BiRefNet.safetensors` | `models/upscale_models/`, `models/facerestore_models/`, `models/BiRefNet/` (capital; case matters on Linux) |
 | `inswapper_128.onnx` | `models/insightface/` |
+| ReActor's NSFW check: `model.safetensors`, `config.json`, `preprocessor_config.json` (not a loader widget; ReActor reads them by path) | `models/nsfw_detector/vit-base-nsfw-detector/` (`--group faces`, KI-150) |
+
+The table lists the loader-widget files. Every file the downloader fetches (also the Fill bases, the
+Q4_K_M fallbacks, the Wan trio, the face-restore detectors, buffalo_l and Real-ESRGAN x2) is in
+`env/bin/python scripts/download_comfy_models.py --list`.
 
 If a published filename differs from the expected name above, rename the file
 to match (or add the real name to `OFFLINE_AI_COMFY_AUX_MODEL_FILES`) and

@@ -186,7 +186,8 @@ import the file.
 3. Train; take `outputs/<name>.safetensors`.
 4. **Import**: copy the file into the shared store
    `backend/products/image_studio/loras/<lora-id>.safetensors` on the
-   production machine (any `[A-Za-z0-9._-]` stem). Optionally add
+   production machine (a stem of `[A-Za-z0-9._-]` that starts with a letter or
+   digit). Optionally add
    `<lora-id>.json` beside it:
 
    ```json
@@ -224,7 +225,8 @@ scripting an import).
 
 - **Exclusive GPU**: while a run is live, the Model Manager refuses every
   other product's load (`ExclusiveGpuLockError` → HTTP 503 "training in
-  progress"). Cancel (the pane button / `POST
+  progress"). Starting a run while another Image Studio job is still running
+  is refused too (409 `busy: …`, KI-001). Cancel (the pane button / `POST
   /api/image_studio/subject/train/cancel`) or the dashboard's **Release
   VRAM** stops the trainer and every process it started (it runs in a
   process group of its own: `accelerate launch` starts the real trainer as a
@@ -238,8 +240,8 @@ scripting an import).
   `kill -9`), the trainer runs on until it finishes on its own.
 - **Privacy**: the run's dataset folder (the uploaded photos + captions) is
   overwritten and deleted the moment the run ends, and at the next app start
-  if the app died before that; `training_runs/<job-id>/` keeps only
-  `dataset.toml`, `train_command.txt`, and `train.log` for debugging.
+  if the app died before that; `training_runs/<job-id>/` keeps
+  `dataset.toml`, `train_command.txt`, `train.log` and `outputs/` for debugging.
 - **Artifacts per run**: `training_runs/<job-id>/{dataset.toml,
   train_command.txt, train.log, outputs/}` — attach `train.log` to any
   Phase-8 bug report.

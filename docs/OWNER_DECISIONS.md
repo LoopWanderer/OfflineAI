@@ -4,9 +4,9 @@ The owner's decisions on the open quality and housekeeping calls from machine 2'
 (`BRINGUP_LOG.md` 2026-12-11, the four "Machine 2: ..." entries). The owner approved every recommendation
 on 2026-12-11 and asked that the work wait for a later session; on 2026-12-12 they said to start it. Work
 through it from here, and keep the status column current. The sheets, inputs and harness named below
-are on machine 2 only, outside the repo: sheets in `~/bringup_inputs/stage2/sheets/`, inputs in
-`~/bringup_inputs/stage2/inputs/` and `~/bringup_inputs/staging/inputs/`, the harness in
-`~/bringup_inputs/stage2/tools/`.
+are outside the repo, on machine 2 (copied to machine 3 with `PROJECT_STATUS.md` §4a step 4): sheets in
+`~/bringup_inputs/stage2/sheets/`, inputs in `~/bringup_inputs/stage2/inputs/` and
+`~/bringup_inputs/staging/inputs/`, the harness in `~/bringup_inputs/stage2/tools/`.
 
 Each item names its gate:
 
@@ -30,6 +30,19 @@ Each item names its gate:
 Suggested order: the items without the GPU first (9, 6, the hint in 5), then the sheets one GPU job at a
 time (1, 4, 5, 7; 2 and 3 were dropped with their features), showing each sheet to the owner as it is ready.
 
+## Open for the owner (2026-12-13)
+
+Nothing here blocks the machine-3 setup or the checks in `PROJECT_STATUS.md` §6; each waits for the owner's word.
+
+| # | What | Why it waits | Where |
+|---|---|---|---|
+| A | **KI-011's message size cap**: the longest chat message allowed before the app refuses it | It needs a new default, and defaults are the owner's call. Until then llama-server's context check is the cap, and an over-long message gets a plain "too long" message in the bubble | `KNOWN_ISSUES.md` KI-011; DV-298 |
+| B | **The smaller choices made in the 2026-12-12 core fixes**, built and tested, each easy to change: KI-003's content-hash upload names, the deferred sweep and the overwrite before delete; KI-002's "a wipe doesn't stop a LoRA training" and the VLM's 10-minute linger after a wipe; KI-001's "Release VRAM frees everything, even a running job's models", a Knowledge Base photo, video or audio file holding its model while it processes, and the job labels' wording; KI-042's "a dev-mode reload stops a training too"; KI-142's "leaving the KB page mid-document keeps its models until it ends" | Chosen by the session that built them, marked for review | `BRINGUP_LOG.md` 2026-12-12 "the core fixes", "the doc audit's quick fixes" |
+| C | **Delete machine 2's three mock LoRAs** (`marco-77e97a`, `marco-8c1cc4`, `marco-515a44` in `backend/products/image_studio/loras/`, 4 KB each, `trainer_mode: mock`) and their three run folders in `training_runs/` | Files in the model store: deleting them needs the owner's OK. They list in every LoRA picker on machine 2. Don't copy them to machine 3 | KI-146 |
+| D | **KI-149's fix** (wipe `session_tmp/` on server start and stop) | A pure bug fix that needs no choice; listed so the owner knows that until it lands, stopping the app with a page open leaves that product's files on disk | `PROJECT_STATUS.md` §6 item 3 |
+| E | **Installs for the next stages**: coqui-tts (XTTS-v2; the owner accepts its CPML first, KI-098), ACE-Step, FluxGym, and the CatVTON pack's detectron2 build for the automatic try-on mask (KI-049); on machine 3 also the base install and ~143 GB of models | The standing rule: ask before installing packages or using more than ~40 GB | `PROJECT_STATUS.md` §4a, §6 items 4–5 |
+| F | Item 8 above (KI-116) | Waits for the Windows machine | — |
+
 ## How to work (the owner's standing rules)
 
 - One GPU job at a time; only one ComfyUI can run (port 8188). Before each job check that the card is idle
@@ -43,7 +56,7 @@ time (1, 4, 5, 7; 2 and 3 were dropped with their features), showing each sheet 
 - Pictures of people: synthetic only, made with the app's FLUX Generate, kept in `~/bringup_inputs`, never
   in the repo. Sheets go in `~/bringup_inputs/stage2/sheets/`.
 - A default, recipe or strength changes only after the owner has seen the sheet and chosen. Pure bug fixes
-  (crashes, wrong wiring): fix them, add a regression test, record a KI row (the next free ID is KI-146).
+  (crashes, wrong wiring): fix them, add a regression test, record a KI row (the next free ID is KI-151).
 - Ask the owner before installing system or Python packages, before deleting model files other than those
   in item 9, and before a step that would take more than about 40 GB of disk.
 - Record: flip ledger rows in `DEFERRED_VERIFICATION.md` naming the machine, update the KI rows, add a dated

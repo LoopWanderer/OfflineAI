@@ -141,7 +141,9 @@ locally, no `http(s)://`/`cdn.` in the page).
   Enter. The reply fills the bubble **token-by-token** (a visible typing
   effect), not in one lump. **DV-014.**
 - [ ] Closing the tab mid-reply **stops** generation server-side (the `cmd`
-  log shows `client disconnected mid-stream … stopping VLM generation`).
+  log shows `client disconnected mid-stream … stopping VLM generation`, or,
+  when uvicorn cancels the response first, `stream cancelled after N token(s)
+  -- stopping VLM generation`).
   **DV-015.**
 
 *Automated echo:* **P0-04** (`POST /api/dev/chat` yields ≥2 `data:` token events

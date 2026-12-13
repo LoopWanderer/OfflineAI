@@ -245,6 +245,18 @@ MANIFEST: tuple[ComfyModel, ...] = (
                "Gourieff/ReActor (HF dataset, models/buffalo_l.zip)", "models/buffalo_l.zip", 0.016,
                "non-commercial research (InsightFace)", unzip=True,
                url="https://huggingface.co/datasets/Gourieff/ReActor/resolve/main/models/buffalo_l.zip"),
+    # ReActor's swap node checks every input image with this NSFW classifier
+    # first, fetching its three files on first use (scripts/reactor_sfw.py). If
+    # the fetch fails, as it does offline, the check treats every image as
+    # unsafe and the node returns a black 512x512 image (KI-150). Pre-fetch all
+    # three: ReActor only uses the model when all of them are present.
+    *(ComfyModel(key, "faces", "nsfw_detector/vit-base-nsfw-detector", name,
+                 "AdamCodd/vit-base-nsfw-detector", name, gb, "Apache-2.0")
+      for key, name, gb in (
+          ("nsfw_detector", "model.safetensors", 0.34),
+          ("nsfw_detector_config", "config.json", 0.0),
+          ("nsfw_detector_preproc", "preprocessor_config.json", 0.0),
+      )),
     # --- video: Wan2.2 TI2V-5B (Video Studio Style, Virtual Staging's sweep clip) ---
     ComfyModel("wan_ti2v_q8", "video", "unet", "wan2.2-ti2v-5b-Q8_0.gguf",
                "QuantStack/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q8_0.gguf", 5.4, "Apache-2.0"),

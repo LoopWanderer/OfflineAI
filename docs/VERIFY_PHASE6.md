@@ -69,7 +69,8 @@ is done.
 > audio/image/video quality, or `nvidia-smi` is registered in
 > `docs/DEFERRED_VERIFICATION.md` (the live Phase-6 rows among **DV-211…DV-238**
 > from Tasks 6.1–6.5, plus this task's **DV-249…DV-250**) and confirmed by re-running
-> this exact checklist in **real mode** in Phase 8.
+> this checklist in **real mode** in Phase 8 (the script itself needs KI-148's fix
+> first; the manual steps don't).
 >
 > **A finding this task's peak-VRAM check surfaced.** A naive "poll
 > `/api/resources` right after each job completes" approach *understates*
@@ -130,7 +131,11 @@ python scripts\verify_phase6.py
 ```
 
 - [ ] The script finishes with **`PHASE 6 OFFLINE VERIFY: PASS (9 passed,
-  0 failed / 9 checks)`** and exit code 0. **DV-249.**
+  0 failed / 9 checks)`** and exit code 0. **DV-249.** (In mock mode. In real
+  mode the script does not pass as written yet, KI-148: P6-03 sends no recording,
+  since `mock_spoken_text` is honoured only with a mock whisper, so `/speaking`
+  answers 422; each job has a 60 s limit; and P6-02/P6-07/P6-10 expect the meter
+  at exactly 0.00 GB. Until it is fixed, walk §2–§8 by hand in real mode.)
 
 The 9 automated checks, in the order the script runs them (P6-08 reads
 every scenario's peak, so it runs last) and the manual/UI item each backs.
@@ -174,8 +179,9 @@ scenario runs).
 - [ ] Author a Spanish (A1) course focused on "travel and greetings". The
   VLM-authored course is coherent (units → lessons → vocab/exercises).
   **DV-211, DV-212** (schema-retry path).
-- [ ] Open a lesson: flashcard images render (Flux, lazily/batched) and
-  every foreign-language string has a working play button (XTTS audio).
+- [ ] Open a lesson and click **Prepare flashcards & audio** (opening it shows
+  only the text): flashcard images render (Flux, batched) and every
+  foreign-language string has a working play button (XTTS audio).
   **DV-213, DV-214.**
 - [ ] Complete one speaking-practice exercise: record the target sentence,
   get per-word ✓/✗ feedback, and see the honest note **exactly**:
@@ -194,8 +200,8 @@ scenario runs).
 and greetings" → `POST /author`; render unit 0 / lesson 0's media →
 `POST /lesson_media`, asserting a `data:image/…` flashcard and a
 `data:audio/…` clip; one speaking attempt with `mock_spoken_text` matching
-the target → `POST /speaking` returns `score: 100.0` with every word's
-`ok: true`, and `note` equals `config.LANGUAGE_TEACHER_PRONUNCIATION_NOTE`
+the target → `POST /speaking` returns per-word `ok` flags (all true and
+`score: 100.0` in mock mode; the script checks only that the flags exist), and `note` equals `config.LANGUAGE_TEACHER_PRONUNCIATION_NOTE`
 verbatim, confirmed on both `/speaking`'s response AND `GET /config`).
 
 ## 4. (removed — Storyforge Studio)
@@ -223,9 +229,10 @@ immediately 404/empty, proving the wipe fired on switch, not deferred; `POST /in
 
 ## 6. Release VRAM returns to baseline
 
-- [ ] With any sub-module's engine resident, click **Release VRAM** on the
-  dashboard. The bar drops to baseline within seconds and `nvidia-smi`
-  confirms the GPU memory is freed.
+- [ ] With any sub-module's engine resident (e.g. after a Wedding plan), click
+  **Release VRAM** in the Atelier page's top bar (not on the dashboard: leaving
+  Atelier already unloads the open sub-module's models, KI-130). The bar drops
+  to baseline within seconds and `nvidia-smi` confirms the GPU memory is freed.
 
 *Automated echo:* **P6-06** (author a Wedding checklist → the Planner VLM
 stays resident, so `loaded_models` is non-empty → `POST /api/vram/release` → `loaded_models == []`,
@@ -235,7 +242,13 @@ stays resident, so `loaded_models` is non-empty → `POST /api/vram/release` →
 
 - [ ] After running through every sub-module, navigate back to the
   dashboard (leaving Atelier entirely). Every sub-module's data (courses,
-  plans, invitations/jobs) is gone; nothing survives a page exit.
+  plans, invitations/jobs) is gone; nothing survives a page exit. A job still
+  running when you leave or switch sub-modules is cancelled (log:
+  `session wipe: cancelled the Wedding music job (…)`) and its GPU work stops
+  (KI-002, **DV-294**). While a job runs, a second job in the same sub-module
+  that needs another engine fails with `busy: wait for the … job to finish`, and
+  a direct request (speaking check, planner chat) gets a 503 with that text
+  (KI-001, **DV-295**).
 
 *Automated echo:* **P6-07** — the LAST sub-module (Wedding) is wiped on
 its own switch-out to the bare picker (`atelier: left 'wedding' ->
@@ -250,7 +263,8 @@ check re-confirms it is still empty at the end of the journey:
 ## 7a. Brand Designer — concept, logo marks, brand kit
 
 - [ ] Open Atelier → **Brand Designer**. Describe a product (e.g. "small-batch
-  cold brew coffee"), pick up to three moods, and generate a concept. The
+  cold brew coffee"), pick up to three **Personality** chips, and click **Get
+  ideas**. The
   name ideas, taglines, palette, font pairing and logo ideas read as
   sensible for the product. **DV-284.**
 - [ ] Pick a logo idea and draw marks. The marks contain **no lettering**
@@ -265,7 +279,8 @@ check re-confirms it is still empty at the end of the journey:
 *Automated echo:* **P6-09** (`POST /concept` → only the VLM resident;
 `POST /logos {"count": 4}` → 4 PNG candidates with only Flux resident;
 `POST /kit` → logo_mark, lockups, app icon, palette, business card, brand
-sheet, product mockup, brand.json plus a zip, with no model loaded).
+sheet, product mockup, brand.json plus a zip; the script checks the file set,
+of the lockups only `logo_horizontal.png`).
 
 ## 7b. Clothes Designer — design, then try on
 
@@ -320,10 +335,12 @@ the overall run's peak also ≤ 16GB; a peak recorded for every scenario).
 ## Exit criteria
 
 - [ ] `scripts\verify_phase6.py` → **PASS (9 passed, 0 failed)** in
-  **real** mode with the network out (**DV-249**).
+  **real** mode with the network out (**DV-249**), once KI-148 is fixed (until
+  then the script passes in mock mode only; walk §2–§8 by hand in real mode).
 - [ ] Every manual box above ticked (the live per-task rows they cite among
-  DV-211…DV-238, DV-249…DV-250 from this task, and DV-284…DV-289 for
-  Brand Designer and Clothes Designer).
+  DV-211…DV-238, DV-249…DV-250 from this task, DV-284…DV-289 for
+  Brand Designer and Clothes Designer, and the fix rows DV-291, DV-294 (item 5)
+  and DV-298 (the Wedding planner part)).
 - [ ] The committed peak-VRAM table (§8) has its "Real peak VRAM" column
   filled in from the production machine.
 - [ ] The pronunciation honest-limit-notice screenshot (§3) is reproduced on

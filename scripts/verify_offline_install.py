@@ -183,8 +183,9 @@ def main(argv: list[str] | None = None) -> int:
 
     print("\n" + "=" * 60)
     if required_ok:
+        launcher = "start_offline_ai.bat" if os.name == "nt" else "./start_offline_ai.sh"
         print("VERIFY: PASS — the offline install is ready. "
-              "Run start_offline_ai.bat.")
+              f"Run {launcher}.")
         if not kb_ok and not args.strict:
             print("  (note: some KB/heavy imports failed — fine if those "
                   "phases aren't installed yet; re-run with --strict to enforce.)")

@@ -28,11 +28,17 @@ itself was removed on 2026-12-12 (owner decision).
 - `service.py` holds the `SUB_MODULES` catalog (`GET /api/atelier/modules`; the
   page's four cards are written into `atelier.html`), a per-module status
   (`GET /api/atelier/{module}/status`: loaded models and estimated VRAM) and the
-  switch hook (`POST /api/atelier/switch`): leaving a sub-module unloads its
-  models and wipes its session immediately, before the next one opens.
-- Leaving the Atelier page wipes the open sub-module's session too: on pagehide
-  the page beacons `POST /api/session/wipe` for `atelier_<module>` (KI-130), or
-  nothing while the picker is showing.
+  switch hook (`POST /api/atelier/switch`): leaving a sub-module first cancels
+  its running jobs (KI-002), then unloads its models and wipes its session,
+  before the next one opens.
+- Leaving the Atelier page does the same for the open sub-module: on pagehide
+  the page beacons `POST /api/session/wipe` for `atelier_<module>` (KI-130), which
+  cancels its running jobs, wipes its session and unloads its models at once;
+  nothing is sent while the picker is showing.
+- A running job keeps its models (KI-001): a second job in the same sub-module
+  that needs another engine fails with "busy: wait for the <Module> <kind> job to
+  finish …", and a direct request (the speaking check, the planner chat) gets a
+  503 with that text. Release VRAM still frees everything.
 - `__init__.py` aggregates every sub-module's router under `/api/atelier/<id>/...`,
   so `backend/main.py` mounts one router for the whole suite.
 - `design_jobs.py` is the small job/upload/download helper Brand Designer and

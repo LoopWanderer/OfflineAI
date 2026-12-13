@@ -6,17 +6,18 @@ The design rules don't change: 16 GB VRAM ceiling, one product at a time, nothin
 across restarts.
 
 Tested on Ubuntu 20.04 (x86_64) with an NVIDIA RTX 2000 Ada 16 GB, driver 595 / CUDA 13.2 and
-Python 3.12 (the RunPod bring-up machine, `docs/PROJECT_STATUS.md` §4). Setting up a second machine:
-follow this guide top to bottom, after the checklist in `docs/PROJECT_STATUS.md` §4a.
+Python 3.12, on two machines: the RunPod pod (retired) and machine 2, a Kasm container
+(`docs/PROJECT_STATUS.md` §4). Setting up another machine: follow this guide top to bottom, after the
+checklist in `docs/PROJECT_STATUS.md` §4a.
 
 ## 0. Before you start
 
 | Need | Why / how to check |
 |---|---|
-| NVIDIA driver that supports **CUDA 13.2** (the 580 series or newer) | `nvidia-smi` must show `CUDA Version: 13.2` or higher. Both venvs get torch from PyPI, whose Linux build is CUDA 13.2 (`torch 2.15.0+cu132` on the bring-up machine). On an older driver, either upgrade it or install torch into each venv from the newest PyTorch index the driver supports (e.g. `uv pip install --python env/bin/python torch --index-url https://download.pytorch.org/whl/cu128`; the same for `engines/comfyui/venv/bin/python` with `torchvision`), then check `torch.cuda.is_available()`. |
-| `git`, `curl`, `ffmpeg`, `build-essential` | `sudo apt-get install git curl ffmpeg build-essential`. ffmpeg and ffprobe must be on `PATH`: Video Studio's upscale and face swap extract and reassemble frames with them, MP3 export (music) and decoding a recorded vocal need them, and video frame reading falls back to them when OpenCV can't. |
+| NVIDIA driver that supports **CUDA 13.2** (595 series; both bring-up machines ran 595.112.07) | `nvidia-smi` must show `CUDA Version: 13.2` or higher. Both venvs get torch from PyPI, whose Linux build is CUDA 13.2 (`torch 2.15.0+cu132` on the bring-up machine). On an older driver, either upgrade it or install torch into each venv from the newest PyTorch index the driver supports (e.g. `uv pip install --python env/bin/python torch --index-url https://download.pytorch.org/whl/cu128`; the same for `engines/comfyui/venv/bin/python` with `torchvision`), then check `torch.cuda.is_available()`. |
+| `git`, `curl`, `wget`, `ffmpeg`, `build-essential` | `sudo apt-get install git curl wget ffmpeg build-essential` (Ubuntu 24.04: also `python3.12-venv`, because `setup_comfyui_linux.sh` builds ComfyUI's venv with the system python3.12 when there is one; on 20.04/22.04 it uses uv's Python). ffmpeg and ffprobe must be on `PATH`: Video Studio's upscale and face swap extract and reassemble frames with them, MP3 export (music) and decoding a recorded vocal need them, and video frame reading falls back to them when OpenCV can't. |
 | [uv](https://docs.astral.sh/uv/) | `curl -LsSf https://astral.sh/uv/install.sh \| sh`. It fetches Python 3.12 if the distro's is older (Ubuntu 20.04 has 3.8), and it works where `pip install` is blocked (Ubuntu 23.04+ marks the system Python "externally managed"). |
-| ~180 GB free disk (~160 GB without the optional packs) | models ~150 GB (139 GiB on the bring-up machine: §3b 10.7, §4b 73 for Image Studio, Wan video 12.9, try-on and styles 3.2, §5 19 + optional packs 20, plus the repos' extra files; 1.6 GB less since Storyforge's style LoRAs left on 2026-12-12), `env/` ~10 GB, ComfyUI's venv ~15 GB, the ComfyUI and llama.cpp checkouts a few GB. Short of room on the project disk: `model_store.local` (§3b). |
+| ~180 GB free disk (~160 GB without the optional packs) | models ~143 GB (133 GiB measured on machine 2 on 2026-12-13: ComfyUI `models/` 78, the preprocessor checkpoints 1.8, `hf_home/` 38 of which the optional packs are ~21, FluxGym's T5 9.2, `models_gguf/` 5.7), `env/` ~7 GB, ComfyUI's venv ~9 GB, llama.cpp ~2 GB, plus the CUDA 12.8 packages of §3a. Short of room on the project disk: `model_store.local` (§3b). |
 | RAM | the design assumes 64 GB. The bring-up machine was capped at 29.5 GB and peaked at 19–21 GB on FLUX jobs. |
 | A Hugging Face account that accepted the FLUX licences | §4b. Log in on the new machine before the first ComfyUI download. |
 
@@ -45,7 +46,8 @@ Every product opens and runs end to end with placeholder outputs. The resource m
 and real VRAM (via NVML).
 
 For an offline machine, build the wheelhouse on a networked Linux machine with the same Python minor
-version (`scripts/build_wheelhouse.sh`), copy it over, and run `scripts/install_offline.sh`.
+version (`PYTHON=python3.12 scripts/build_wheelhouse.sh`, with a Python that has pip), copy it over,
+and run `scripts/install_offline.sh`.
 
 ## 2. Mock vs real engines
 
@@ -90,15 +92,15 @@ This installs `engines/llama_cpp/llama-server`. Without the argument it builds u
 The CUDA toolkit version only has to be supported by the installed driver, which is backward
 compatible. The full toolkit isn't needed.
 
-### 3b. Models (~10.6 GB, needs the network once)
+### 3b. Models (~14 GB, needs the network once)
 
 **Short of disk on the project volume?** Put the path of a folder on another disk in
 `model_store.local` at the repo root (one line; the file is gitignored), or export
 `OFFLINE_AI_MODEL_STORE`. Both downloaders then write new model files there and leave a symlink at
 the usual path, so nothing else changes (`scripts/model_store.py`). Files already in place stay put.
-Leave it unset on the production PC and on machines with room. The RunPod bring-up machine uses it
-because `/workspace` (128 GB) is nearly full: `/home/kasm-user/oa-models` on the container disk, which
-a pod restart wipes. After a restart, re-run the download commands; they fetch only what is missing.
+Leave it unset on the production PC and on machines with room. The RunPod pod (retired) used one
+because its `/workspace` was nearly full; machine 2 keeps every model in place. The download commands
+fetch only what is missing, so re-running them is safe.
 
 ```bash
 python scripts/download_all.py --phase 1      # Qwen2.5-VL GGUF + mmproj, bge-m3, faster-whisper
@@ -112,10 +114,11 @@ OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real ./start_offline
 python scripts/verify_offline_install.py --require-models --phase 1
 ```
 
-`start_offline_ai.sh` adds the CUDA libraries installed with the `nvidia-*-cu12` pip wheels to
-`LD_LIBRARY_PATH`, which faster-whisper (CTranslate2) needs to find cuBLAS/cuDNN on Linux. If
-transcription still fails with a CUDA error, run it on CPU with
-`OFFLINE_AI_KB_WHISPER_DEVICE=cpu`.
+`start_offline_ai.sh` puts `engines/llama_cpp/lib/` (the CUDA 12 cuBLAS that
+`build_llama_cpp_linux.sh` bundles) and the pip wheels' `nvidia/*/lib` folders on `LD_LIBRARY_PATH`.
+faster-whisper's CTranslate2 4.9 loads `libcublas.so.12`, which only that bundle or the CUDA 12.8
+toolkit of §3a provide (torch's wheels are CUDA 13). If transcription still fails with a CUDA error,
+run it on CPU with `OFFLINE_AI_KB_WHISPER_DEVICE=cpu`.
 
 ### 3d. What was verified (RTX 2000 Ada 16 GB, 2026-12-07)
 
@@ -146,6 +149,9 @@ pack and its patch were removed with the child face on 2026-12-12):
 scripts/setup_comfyui_linux.sh          # needs git + python3.12 or uv; re-runnable
 ```
 
+Run it before copying any model files into `engines/comfyui/ComfyUI/`: its `git clone` refuses a
+folder that isn't empty.
+
 | Result | Path |
 |---|---|
 | ComfyUI checkout | `engines/comfyui/ComfyUI/` |
@@ -161,23 +167,40 @@ The app starts ComfyUI itself on port 8188. If a ComfyUI already answers there (
 as the bring-up does for `--highvram` runs), the app uses that one, says so in its log, and leaves
 it running when the app exits (KI-114).
 
-### 4b. Models (~73 GB; ~87 GB with video, try-on and styles)
+To check every recipe against the installed nodes, start ComfyUI by hand the way the app does, run
+the checker, then stop only that process:
+
+```bash
+R=$PWD; (cd engines/comfyui/ComfyUI && HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HOME=$R/hf_home \
+  ../venv/bin/python -s main.py --listen 127.0.0.1 --port 8188 --disable-auto-launch --dont-print-server \
+  >> ../comfyui.log 2>&1 & echo $! > ../comfyui.hand.pid)
+env/bin/python scripts/check_workflows.py -q   # 2026-12-13: "39/40 workflows pass against 1602 node types"
+kill "$(cat engines/comfyui/comfyui.hand.pid)"
+```
+
+Only `tryon_mask.json` fails (its `CatVTONAutoMasker` node pack isn't installed, KI-049). The count
+assumes every ComfyUI model group, `video` included, is on disk.
+
+### 4b. Models (~71 GB; ~86 GB with video, try-on and styles)
 
 Log in to Hugging Face first (below): `core` and `fill` include gated files.
 
 ```bash
 env/bin/python scripts/download_comfy_models.py --list          # what's needed, what's on disk
 env/bin/python scripts/download_comfy_models.py --group core --group tools        # 32.2 GB
-env/bin/python scripts/download_comfy_models.py --group control --group reference --group faces  # 9.6 GB
+env/bin/python scripts/download_comfy_models.py --group control --group reference --group faces  # 9.9 GB
 env/bin/python scripts/download_comfy_models.py --group fill --group preproc      # 29.1 GB
 env/bin/python scripts/download_comfy_models.py --group styles --group tryon      # 1.6 GB
 env/bin/python scripts/download_comfy_models.py --group video                     # 12.9 GB (Stage 4)
+env/bin/python scripts/download_comfy_models.py --check     # all 43 entries "OK", exit 0
 ```
 
 `core` and `fill` each hold three FLUX bases: fp8, Q5_K_S and the Q4_K_M out-of-memory fallback
 (KI-106). `reference` has both XLabs IP-Adapters (v2 is the one in use, KI-089). `preproc` is the
 controlnet_aux preprocessor checkpoints (depth, HED, M-LSD, LineArt, OpenPose). Without them every
-ControlNet recipe fails offline (KI-087). `tryon` is the CatVTON LoRA + the auto-mask's
+ControlNet recipe fails offline (KI-087). `faces` is the InSwapper model, InsightFace's buffalo_l
+and ReActor's NSFW-check model: without that last one, offline, every face swap returns a black image
+(KI-150). `tryon` is the CatVTON LoRA + the auto-mask's
 DensePose/SCHP files; `styles` is the interior style LoRA (Storyforge's five style LoRAs left with it on
 2026-12-12), which lands in the app's LoRA store (`backend/products/image_studio/loras/`), where Virtual Staging's `_lora`
 recipes and multi-view look for it.
@@ -250,7 +273,7 @@ The rest is the Phase 8 bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`). Lin
   child processes. Stop the app with Ctrl+C: the signal reaches the whole process group, which
   stops llama-server; the shutdown path stops ComfyUI and wipes the Knowledge Base. (The shutdown
   path itself never stops llama-server, so a SIGTERM to uvicorn alone leaves it running, KI-101.)
-- **Models** for every later stage (on the bring-up machine since 2026-12-09):
+- **Models** for every later stage (on the pod since 2026-12-09; on machine 2 since 2026-12-12):
 
   ```bash
   env/bin/python scripts/download_all.py --phase 7 --dry-run   # plan + on-disk status

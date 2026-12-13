@@ -142,7 +142,7 @@ typed exception.
 | `Control Image` | `LoadImage` | `image` (uploaded) | reference |
 | `Load IP-Adapter` | `LoadFluxIPAdapter` | `ipadatper` (sic; `config.IMAGE_STUDIO_GEN_IP_ADAPTER`) | reference |
 | `IP-Adapter Apply` | `ApplyFluxIPAdapter` | `ip_scale` | reference |
-| `Union Type` | `SetUnionControlNetType` | `type` (depth/canny/openpose) | reference |
+| `Union Type` | `SetUnionControlNetType` | `type` (`depth` / `canny/lineart/anime_lineart/mlsd` / `openpose`) | reference |
 | `Structure Preprocessor` | `AIO_Preprocessor` | `preprocessor` | reference |
 | `Apply ControlNet` | `ControlNetApplyAdvanced` | `strength` (0 = ControlNet off) | reference |
 | `Save` | `SaveImage` | `filename_prefix` | all |
@@ -233,7 +233,7 @@ Injectable nodes:
 - **`upscale.json`** — `UpscaleModelLoader` (`Load Upscaler`, `model_name`
   injected: `RealESRGAN_x2plus.pth` for 2×, `RealESRGAN_x4plus.pth` for 4×) →
   `ImageUpscaleWithModel` → `ImageScale` (`Resize To Target`, `width`/`height` =
-  input×scale). No Flux.
+  input×scale, long edge capped at 4096 px, `IMAGE_STUDIO_EDIT_UPSCALE_MAX_EDGE`). No Flux.
 - **`facerestore.json`** — `ReActorRestoreFace` (`Restore Face (GFPGAN)`,
   `model="GFPGANv1.4.pth"`, `visibility` = the strength control injected). No Flux.
 

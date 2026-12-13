@@ -137,7 +137,8 @@ activating Image Studio → `loaded_models: []`, `estimated_vram_gb: 0`).
 - [ ] Upload a room photo. The **structure** step returns a clean **line map**
   (straight architectural lines — walls, windows, door frames, via MistoLine's
   MLSD preprocessor) and a **depth map** (near/far planes, via
-  Depth-Anything-V2), visible in the collapsible "structure" preview. The VRAM
+  Depth-Anything-V2), visible in the collapsible **Structure preview** after
+  **Preview structure maps**. The VRAM
   meter shows only the **~1.5GB** base-independent preprocessors — **no ~8GB
   Flux base**. **DV-129/DV-130/DV-131/DV-132.**
 - [ ] Run a second staging op on the **same** photo — the server log shows
@@ -243,12 +244,17 @@ resident` + `reloaded the Flux base … on return` log lines).
 ## 8. Geometry-fidelity spot check (lineart overlay)
 
 - [ ] Overlay each photo's **line map** at ~50% opacity on its **staged result**
-  (`scripts\staging_demo.py --out staged`, then composite `staged\*_line.png` on
-  `staged\*_after.png` in an image editor). The staged render's walls, window
-  frames, and door frames sit **ON** the line-map edges — no warped/extra/moved
-  openings. MistoLine + Union depth held the geometry (the #1 quality bar). If any
-  drift, raise the fidelity default / `IMAGE_STUDIO_STAGING_*_CONTROL_STRENGTH`.
-  **DV-133/DV-165.**
+  (`scripts\test_staging.py furnish --image ROOM.jpg --out staged`, then
+  composite `staged\*_line.png` on `staged\*_after.png` in an image editor;
+  `staging_demo.py` renders synthetic rooms, not your photos). The staged
+  render's walls, window frames, and door frames sit **ON** the line-map edges —
+  no warped/extra/moved openings. Furnish and restyle keep everything above the
+  Fill band as the photo's own pixels and hold the band with Union depth;
+  exterior holds the facade with MistoLine + Union depth. If any drift: for
+  furnish/restyle raise `depth` or lower `band_top` through
+  `OFFLINE_AI_IMAGE_STUDIO_STAGING_MODE_SAMPLER` (JSON); for exterior raise the
+  fidelity default (`IMAGE_STUDIO_STAGING_DEFAULT_STRUCTURE_FIDELITY`) or
+  `IMAGE_STUDIO_STAGING_MIN_CONTROL_STRENGTH`. **DV-133/DV-165.**
 
 *Automated echo:* **P3-14** proves the **alignment precondition** the overlay
 depends on — the furnish render is sized to the structure line map (same working
@@ -285,6 +291,10 @@ real geometry-DRIFT judgement is the human check above (**DV-133**).
   navigate away). The per-session temp folder (uploads + rendered results) is
   gone, a later poll of the job id 404s, **and** the cached structure maps are
   gone (the debug map endpoint 404s). Nothing survives a page exit. **DV-160.**
+  The VLM's floor / reference descriptions are dropped too (KI-137); a job still
+  running when you leave is cancelled (KI-002, **DV-294**); and ComfyUI's
+  `input/` and `output/` hold no `offline_ai_*` files after a run (KI-003,
+  **DV-293**).
 
 *Automated echo:* **P3-17** (uploads + result + cached line map all exist
 pre-wipe; after leaving the product the temp folder is gone, the job poll 404s,
@@ -405,7 +415,8 @@ the estimates above): `IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB` (10.5),
   installed) → touch-up → upscale. Watch the VRAM meter **rise** on each
   lazy-load and correctly **swap (never stack)** between steps (structure
   preprocessors → VLM (floor / reference description) → Fill Q5_K_S base
-  (furnish) → BiRefNet → Fill Q5_K_S (Place) → Q5_K_S control base (multi-view)
+  (furnish) → [structure preprocessors, for a new image] → BiRefNet → Fill Q5_K_S
+  (Place) → [structure preprocessors, for a new image] → Q5_K_S control base (multi-view)
   → Wan via the load-swap, then the Flux base held before it → Fill Q5_K_S
   (touch-up) → Real-ESRGAN), then **Release VRAM** and watch it drop to baseline, then leave
   the product and confirm the session is wiped. The full round-trip — open → load

@@ -21,8 +21,8 @@ Give a single user (the owner) one application, opened in a web browser, whose d
 Four rules shape every decision:
 1. **Fully offline in production.** No network access; everything installed without the internet; nothing "phones home."
 2. **16GB of GPU memory (VRAM) is the ceiling.** Every model fits and runs within 16GB.
-3. **One product at a time.** Opening a product loads only its models; switching unloads the old ones first. This makes a large suite possible on a fixed, modest amount of GPU memory.
-4. **Nothing is remembered across server restarts.** Live chat/session text and temporary uploads are wiped when the user leaves a product. The shared **Knowledge Base** lives on disk only **while the server is running** so the text features that use it can ground on it during a session — but it is **wiped both when the server stops and when it starts** (start-time wipe is a safety net after a crash). Nothing survives a restart, except on purpose the Custom Subject LoRA store (a trained or uploaded LoRA is a durable artifact). ComfyUI's own `input/` and `output/` folders keep none of the app's files either: each job's uploads and results are deleted right after the job, and the app's leftovers on start, stop and session wipe (KI-003); any other file there is left alone.
+3. **One product at a time.** Using a product loads only its models (opening its page loads nothing; the first action does); switching unloads the old ones first. This makes a large suite possible on a fixed, modest amount of GPU memory.
+4. **Nothing is remembered across server restarts.** Live chat/session text and temporary uploads are wiped when the user leaves a product. The shared **Knowledge Base** lives on disk only **while the server is running** so the text features that use it can ground on it during a session — but it is **wiped both when the server stops and when it starts** (start-time wipe is a safety net after a crash). Nothing survives a restart, except on purpose the Custom Subject LoRA store (a trained or uploaded LoRA is a durable artifact). ComfyUI's own `input/` and `output/` folders keep none of the app's files either: each job's uploads and results are deleted right after the job, and the app's leftovers on start, stop and session wipe (KI-003); any other file there is left alone. *(Today, KI-149: a product's session folder under `session_tmp/` is wiped only when its page is left, not when the server starts or stops.)*
 
 ### The six dashboard tiles at a glance
 - **Text Hub** — all text work: chatbot-style features (general chat + expert personas) and service-style features (translation, novel writer, essay writer). The Chatbot and the Essay Writer can ground on the shared Knowledge Base when the user switches it on.
@@ -37,9 +37,9 @@ Four rules shape every decision:
   - *Chatbot-style features:* on the user's **first chat message**.
   - *Service-style features* (translation, writers, image/audio/video/Atelier services): on **input submission** — when the user submits the input that kicks off the service.
 - **Unload:**
-  - *Chatbot-style features:* after **~10 minutes of no activity.**
+  - *Chatbot-style features:* after **~10 minutes of no activity** (600 s; the idle windows count from the end of the last job, and a running job holds them, KI-128).
   - *Service-style features:* on **leaving the product**, or after a **short idle (≈5 min) with no further submissions** — **not** on every single result. (Many services are iterative — stage a room, then refine or request another angle — so models stay resident while the user keeps working, and unload only when they're clearly done. This still guarantees one product's models in VRAM at a time.)
-  - The landing-page **"Release VRAM"** button unloads everything immediately on demand.
+  - The **"Release VRAM"** button, in every page's top bar, unloads everything immediately on demand: it stops llama-server, asks ComfyUI to free its memory and ends a running LoRA training (KI-042).
 
 ---
 
@@ -82,10 +82,10 @@ The Flux toolkit — **ControlNet Union Pro 2.0** (depth/canny/pose/soft-edge; u
 
 ### Backend (the engine room)
 - **Python with FastAPI** exposes the project's features as a local API **and serves the static frontend pages**.
-- **The Model Manager** — the most important component. It knows which models each product needs (the table above), loads them when a product opens, **unloads** the previous product's models first, reports live VRAM/RAM, enforces **one-product-at-a-time**, and exposes a **"release all VRAM"** command for the landing-page button. While a job runs, the models it uses are leased: a request that would unload them is refused at once with a message naming the running job ("busy: wait for the … to finish"); only "release all VRAM" overrides that (KI-001).
+- **The Model Manager** — the most important component. It knows which models each product needs (the table above), loads them when the product's first action needs them, **unloads** the previous product's models first, reports live VRAM/RAM, enforces **one-product-at-a-time**, and exposes a **"release all VRAM"** command for the button in every page's top bar. While a job runs, the models it uses are leased: a request that would unload them is refused at once with a message naming the running job ("busy: wait for the … to finish"); only "release all VRAM" overrides that (KI-001).
 - **Text + vision brain (the VLM):** Qwen2.5-VL-7B-Instruct in **GGUF** — a text-backbone GGUF (Q4_K_M) plus its **mmproj-f16** vision-encoder file. Served locally by **llama.cpp** (`llama-server.exe`, which supports vision via libmtmd/mtmd), exposed to the frontend through FastAPI. This keeps serving simple and fully Windows-native (no vLLM/AutoAWQ needed).
 - **Image / video engine:** ComfyUI in API mode — driven by saved workflow recipes; told to free GPU memory between products.
-- **Other models** (speech, music, 3D, pose, heart-rate) load directly in Python and unload when the product closes.
+- **Other models** (faster-whisper, bge-m3, XTTS-v2, ACE-Step, the optional SigLIP-2 / ColQwen2.5 packs) load directly in Python and unload when the product is left or idles out. LoRA training runs FluxGym as a subprocess.
 - **VLM memory guard:** the backend caps images-per-prompt, image resolution, and video-frame count so the VLM stays within 16GB during image/video understanding.
 
 ### Frontend (what the user sees) — static HTML / CSS / JavaScript served by FastAPI
@@ -96,7 +96,7 @@ What it provides:
 - **The always-visible resource meter** — on every page, two live bars (VRAM, RAM) updated by a small timer polling `/api/resources`.
 - **The "Release VRAM" button** on the landing page — one `fetch()` to `/api/vram/release` that completely frees GPU memory; the VRAM bar drops to baseline.
 - **One page per product**, each tailored to its task.
-- **Exit = wipe** — leaving a product calls `/api/session/wipe`, which also cancels the product's running jobs and discards what they produced (a LoRA training goes on; KI-002).
+- **Exit = wipe** — leaving a product calls `/api/session/wipe`, which also cancels the product's running jobs and discards what they produced (a LoRA training and a Knowledge Base ingestion go on; KI-002).
 
 ### Why not Docker / not a JS framework
 For a single offline user, Docker and a JS framework add packaging weight with no benefit. The project ships as a **prepared Python environment + a shared model cache + a static frontend folder** — lighter and easier to install offline.
@@ -142,18 +142,15 @@ Separate three things: **Python packages** (downloaded once as installer files, 
 
 ### On the dev machine (HAS internet)
 1. Install the matching Python (3.11/3.12, 64-bit) — same as production.
-2. Create `requirements.txt` (include `torch` CUDA build, `diffusers`, `transformers`, `faster-whisper`, `llama-cpp-python` if serving the VLM in-process, etc.).
+2. Use the repo's `requirements.txt` (FastAPI, faster-whisper, sentence-transformers, which brings `torch` and `transformers`, FAISS, the document readers, …). There is no `diffusers` or `llama-cpp-python`: images and video run in ComfyUI's own environment, and the VLM in llama.cpp's `llama-server`.
 3. Download all packages as installer files:
    ```
    py -m pip download -r requirements.txt -d wheelhouse
    ```
-4. Set ONE model-cache location and download every model into it. The VLM needs BOTH its files:
+4. Download every model with the two scripts, which write into one shared cache (`hf_home\`), `models_gguf\` and ComfyUI's `models\` (exact files, repos, folders and sizes: `docs/MODEL_SOURCES.md`):
    ```
-   set HF_HOME=D:\offline_ai\hf_home
-   hf download <qwen2.5-vl-7b-gguf-repo> Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf --local-dir models_gguf
-   hf download <qwen2.5-vl-7b-gguf-repo> Qwen2.5-VL-7B-Instruct-mmproj-f16.gguf --local-dir models_gguf
-   hf download BAAI/bge-m3
-   ...   (every other model from the download list below)
+   python scripts\download_all.py --phase 7 --packs
+   python scripts\download_comfy_models.py --group core --group tools ...   (every group; docs/INSTALL_OFFLINE.md)
    ```
 5. Download the runtime tools (driver `.exe`, Python installer, **llama.cpp release**, ComfyUI portable).
 6. **Encrypt the whole bundle for transit** (Appendix B) into one password-protected archive.
@@ -180,14 +177,14 @@ Copy the encrypted archive to the production machine. If a courier carries it, s
 6. **Verify offline:** disconnect the network and confirm each product opens, loads, runs once, and unloads.
 
 ### Running it day to day
-Double-click **`start_offline_ai.bat`** → it launches the FastAPI backend (which serves the static frontend), the VLM via **llama.cpp** on demand, and ComfyUI as needed, then opens the browser to `http://localhost:8000`.
+Double-click **`start_offline_ai.bat`** → it launches the FastAPI backend (which serves the static frontend), the VLM via **llama.cpp** on demand, and ComfyUI as needed, then opens the browser to `http://127.0.0.1:8000`.
 
 ### Reducing total size (a stated priority)
 - **One model per job** (the table) — never duplicated. Small **LoRAs** (10–220MB) add styles, not full checkpoints.
 - **Fixed compact formats:** VLM GGUF Q4_K_M (~4.7GB) + mmproj-f16 (~1.35GB); Flux **fp8 (~11GB, primary base + training)** + Flux **GGUF Q5_K_S (~8.3GB, control-heavy tasks)**; video Wan2.2-5B GGUF Q8.
 - **Static frontend** removes Node/npm/`node_modules` and the build toolchain.
 - **One required embedder (bge-m3)** for the shared Knowledge Base; SigLIP/ColQwen are optional packs only.
-- **Optional packs** (Higgs, extra style LoRAs, lip-sync, 3D, SigLIP) added later only if wanted.
+- **Optional packs** (Higgs Audio v2, SigLIP-2, ColQwen2.5) added later only if wanted.
 - **Prune the environment:** only CUDA-build PyTorch; strip caches/tests.
 - **Targets:** **lean core ≈ 40–55GB**; **full suite ≈ 150–200GB.**
 
@@ -201,29 +198,37 @@ Double-click **`start_offline_ai.bat`** → it launches the FastAPI backend (whi
 5. **Use the product.** For chatbots, replies **stream token-by-token** (see Backend → streaming). For services, the result returns when the job finishes; models stay resident so the user can refine.
 6. **Unload.** Chatbots unload after ~10 min idle; services unload on leaving the product or after ~5 min idle. **Only one product's models are ever in memory.**
 7. **Privacy.** Leaving a product **wipes** its live session (chat text, in-memory results, temp uploads). The **Knowledge Base** holds only documents the user explicitly added, exists only while the server runs, and is **wiped on server stop and on server start** — nothing survives a restart. Conversations are never written to the Knowledge Base.
-8. **Shut down.** Closing the app stops the backend; no conversation data is left behind (only the Knowledge Base the user chose to build).
+8. **Shut down.** Closing the app stops the backend; no conversation data is left behind (only the Knowledge Base the user chose to build). *(Today, KI-149: the Knowledge Base is wiped at start and stop, but a product's session folder under `session_tmp/` is wiped only when the page is left, so stopping the server with a page open leaves that product's uploads and results until it is next opened and left.)*
 
 ---
 
 ## Project Folder Structure
-Each product lives in its own self-contained folder, so handing over "the code for Virtual Staging" means zipping `backend/products/virtual_staging/` plus its frontend page.
+Each product lives in its own self-contained folder, so handing over "the code for Virtual Staging" means zipping `backend/products/image_studio/virtual_staging/` plus its frontend view. The tree below is the layout as built (2026-12-13).
 
 ```
 offline_ai/
 ├─ start_offline_ai.bat            # one click: starts backend (serves frontend) + opens browser
-├─ requirements.txt                # all Python packages (torch, diffusers, faster-whisper, llama-cpp-python, ...)
+├─ start_offline_ai.sh             # the Linux launcher (--open, --dev)
+├─ requirements.txt                # the app's Python packages (FastAPI, faster-whisper, sentence-transformers, FAISS, ...)
 ├─ wheelhouse/                     # offline package installers (gitignored)
 ├─ env/                            # Python virtual environment (gitignored)
 ├─ hf_home/                        # SINGLE shared model cache for ALL products (gitignored)
 ├─ models_gguf/                    # the VLM's GGUF backbone + mmproj (Wan2.2's GGUF lives with ComfyUI's models)
 │
 ├─ engines/
-│  ├─ comfyui/                     # ComfyUI portable — shared image/video engine
-│  └─ llama_cpp/                   # llama-server.exe — serves the VLM (GGUF + mmproj)
+│  ├─ comfyui/                     # ComfyUI (portable on Windows; checkout + venv on Linux) — shared image/video engine
+│  ├─ llama_cpp/                   # llama-server(.exe) — serves the VLM (GGUF + mmproj)
+│  └─ fluxgym/                     # the LoRA trainer (its own venv) + its T5 in models/
+├─ training_runs/                  # one folder per LoRA training run (runtime, gitignored)
+├─ session_tmp/                    # each product's session files (runtime, wiped when the product is left)
 │
 ├─ backend/
 │  ├─ main.py                      # FastAPI app; API routes + serves the static frontend
-│  ├─ model_manager.py             # loads/unloads; tracks VRAM/RAM; release-all-VRAM
+│  ├─ model_manager.py             # loads/unloads; tracks VRAM/RAM; leases; release-all-VRAM
+│  ├─ idle_policy.py               # the idle windows (chatbot 600 s, service 300 s) and the sweeper
+│  ├─ job_context.py               # job tickets: a wipe cancels the product's running jobs (KI-002)
+│  ├─ comfy_driver.py              # starts/stops ComfyUI, runs a workflow, fetches results, OOM fallback
+│  ├─ dev_mode.py                  # --dev: backend auto-restart + page reloads (Linux)
 │  ├─ vlm.py                       # Qwen2.5-VL load/serve via llama.cpp (GGUF+mmproj); memory guard; SSE streaming
 │  ├─ resource_monitor.py          # feeds the live VRAM/RAM meters
 │  ├─ session.py                   # ephemeral in-memory sessions; rolling summary; wipe-on-exit
@@ -238,8 +243,9 @@ offline_ai/
 │  ├─ config.py                    # paths, offline switches, the model table
 │  └─ products/                    # ONE folder per product (easy hand-off)
 │     ├─ text_hub/                 # chatbot personas + service-style: translation, novel, essay
-│     ├─ image_studio/             # generate/edit/upscale/face/try-on/custom-subject
-│     │  └─ virtual_staging/       # staging + place-my-furniture + multi-view (a mode)
+│     ├─ image_studio/             # generate/edit/sketch/style/try-on/custom-subject/face swap/enhance
+│     │  ├─ loras/                 # the LoRA store (interior style, trained and uploaded LoRAs; survives restarts)
+│     │  └─ virtual_staging/       # staging + place-my-furniture + multi-view + touch-up + look-around (a mode)
 │     ├─ audio_studio/             # TTS + cloning / STT / music
 │     ├─ video_studio/             # face swap, upscale, style
 │     └─ atelier/                  # umbrella; each sub-module loads only its own models
@@ -253,17 +259,23 @@ offline_ai/
 │  ├─ css/style.css
 │  ├─ js/
 │  │  ├─ resource_meter.js         # always-visible VRAM/RAM bars
-│  │  ├─ release_vram.js           # dashboard Release VRAM button
+│  │  ├─ release_vram.js           # the Release VRAM button in every top bar
+│  │  ├─ session_wipe.js           # wipes the product's session when its page is left
 │  │  ├─ stream.js                 # reads SSE token stream into chat bubbles
-│  │  └─ api.js                    # fetch() helpers to /api
+│  │  ├─ api.js                    # fetch() helpers to /api
+│  │  └─ <product>.js, ...         # one script per page and Atelier module; mask brush, recorder, 360° viewer
 │  └─ pages/                       # text_hub, image_studio, audio_studio, video_studio,
-│                                  # atelier (+ its sub-module views), knowledge_base
+│                                  # atelier (+ its sub-module views), knowledge_base, dev_chat (dev only)
 │
 ├─ scripts/                        # packaging + per-phase verify + acceptance scripts
-│  ├─ download_all.py              # fetch models into hf_home/ + models_gguf/ (--phase N)
-│  ├─ build_wheelhouse.bat         # pip download -r requirements.txt -d wheelhouse
-│  ├─ install_offline.bat          # venv + pip install --no-index from wheelhouse
-│  └─ verify_phase*.py             # per-phase offline checks (authored 0–7, run in Phase 8)
+│  ├─ download_all.py              # fetch models into hf_home/ + models_gguf/ (--phase N, --packs)
+│  ├─ download_comfy_models.py     # every ComfyUI model file, by group
+│  ├─ build_wheelhouse.bat/.sh     # pip download -r requirements.txt -d wheelhouse
+│  ├─ install_offline.bat/.sh      # venv + pip install --no-index from wheelhouse
+│  ├─ setup_comfyui_linux.sh, build_llama_cpp_linux.sh  # the Linux engine installs
+│  ├─ test_*.py, check_workflows.py # real-hardware smoke tests (Phase 8)
+│  ├─ demo_*.py                    # mock-mode demos (scripts/README.md)
+│  └─ verify_phase*.py             # per-phase offline checks (0–3, 5–7; Phase 4 has none; run for real in Phase 8)
 │
 ├─ 01_PROJECT_DESIGN.md            # this document (lives at the repo root)
 ├─ 02_DEVELOPMENT_PLAN.md          # the build plan (repo root)
@@ -273,10 +285,12 @@ offline_ai/
 │  └─ PHASE_0_*.md … PHASE_9_*.md  # one doc per phase (0–7 build, 8 bring-up, 9 acceptance)
 │
 └─ docs/                           # generated during the build (created as phases run)
+   ├─ PROJECT_STATUS.md            # read first: where things stand and what's next
    ├─ DEFERRED_VERIFICATION.md     # the Phase-8 hardware-check ledger
-   ├─ INSTALL_OFFLINE.md           # dev machine → encrypted bundle → offline install
-   ├─ VERIFY_PHASE0.md … PHASE7.md # per-phase offline checklists
-   └─ TROUBLESHOOTING.md · LICENSES.md · SIZE_REPORT.md · VRAM_MEASURED.md · ACCEPTANCE.md
+   ├─ KNOWN_ISSUES.md · BRINGUP_LOG.md · OWNER_DECISIONS.md
+   ├─ INSTALL_OFFLINE.md · INSTALL_LINUX.md · MODEL_SOURCES.md · COMFYUI_CUSTOM_NODES.md · FLUXGYM_SETUP.md
+   ├─ VERIFY_PHASE0.md … PHASE7.md # per-phase offline checklists (Phase 4's is a retired note)
+   └─ planned for Phase 9, not written yet: TROUBLESHOOTING.md · LICENSES.md · SIZE_REPORT.md · VRAM_MEASURED.md · ACCEPTANCE.md
 ```
 
 **Each product/sub-module folder** contains `service.py`, its ComfyUI `workflows/` or prompts, a per-module `README.md`, and helpers — so handing over, say, Virtual Staging means zipping `backend/products/image_studio/virtual_staging/` plus its frontend view. **Shared things** (the model cache, the VLM, ComfyUI, the Knowledge Base) are *referenced*, never copied per product.
@@ -286,6 +300,8 @@ offline_ai/
 ## Master Download List (everything to fetch on the dev machine)
 
 > **GATED** items require a one-time Hugging Face login + license acceptance on the dev machine. **No Node.js/npm.** The VLM is served by **llama.cpp**.
+>
+> This table names the jobs. The exact files, repos, folders, sizes and licences, including the Q4_K_M out-of-memory fallbacks, the preprocessor checkpoints, CatVTON's masker files, the interior LoRA and the face tools, are in `docs/MODEL_SOURCES.md` and the two downloaders (`scripts/download_all.py`, `scripts/download_comfy_models.py --list`). Rows corrected to the code on 2026-12-13.
 
 **Toolchain (official):**
 - NVIDIA GPU driver: https://www.nvidia.com/en-us/drivers/
@@ -295,7 +311,7 @@ offline_ai/
 - 7-Zip (encrypted transit archive): https://www.7-zip.org/download.html
 - llama.cpp releases (serves the VLM, GGUF + mmproj vision): https://github.com/ggml-org/llama.cpp/releases
 - ComfyUI portable: https://github.com/comfyanonymous/ComfyUI/releases
-- ComfyUI-Manager: https://github.com/ltdrdata/ComfyUI-Manager
+- ComfyUI-Manager (optional; the Linux setup doesn't install it): https://github.com/ltdrdata/ComfyUI-Manager
 
 **AI models:**
 
@@ -303,28 +319,28 @@ offline_ai/
 |---|---|---|
 | **Text + vision brain (all text, captioning, RAG)** | Qwen2.5-VL-7B-Instruct **GGUF** — backbone `...-Q4_K_M.gguf` **+** `...-mmproj-f16.gguf` (both files, same folder) | served via llama.cpp; GGUF repo: `ggml-org/Qwen2.5-VL-7B-Instruct-GGUF` |
 | RAG text embeddings | `BAAI/bge-m3` | MIT; CPU |
-| Image base — primary (most tasks + training) | `black-forest-labs/FLUX.1-dev` → **flux1-dev fp8 safetensors (~11GB)** (`ComfyUI/models/unet/` for inference; also FluxGym for training) | GATED; the file training requires, reused for inference |
+| Image base — primary (most tasks + training) | FLUX.1-dev → **flux1-dev fp8 safetensors (~11.9GB)** from `Kijai/flux-fp8` (`ComfyUI/models/unet/` for inference; also FluxGym for training) | not gated (the licence is still FLUX.1-dev non-commercial); the file training requires, reused for inference |
 | Image base — control-heavy tasks | `city96/FLUX.1-dev-gguf` → **flux1-dev-Q5_K_S.gguf (~8.3GB)** | used only where fp8 + ControlNet busts 16GB (staging, sketch, style-CN, multi-view) |
-| Text encoders | `city96/t5-v1_1-xxl-encoder-gguf` (T5, Q5_K_M/Q4_K_M, offload to RAM) + `comfyanonymous/flux_text_encoders` (clip_l) → `models/clip/` | |
-| VAE | `black-forest-labs/FLUX.1-dev` → `ae.safetensors` → `models/vae/` | |
+| Text encoders | `city96/t5-v1_1-xxl-encoder-gguf` (T5, Q5_K_M, offload to RAM) + `comfyanonymous/flux_text_encoders` (clip_l) → `models/clip/` | |
+| VAE | `black-forest-labs/FLUX.1-dev` → `ae.safetensors` → `models/vae/` | GATED |
 | GGUF loader (node) | GitHub `city96/ComfyUI-GGUF` | + a MultiGPU/DisTorch offload node for T5→RAM |
 | Flux control (depth/canny/pose/soft-edge) | `Shakker-Labs/FLUX.1-dev-ControlNet-Union-Pro-2.0` (FP8: `ABDALLALSWAITI/FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8`) → `models/controlnet/` | ~4GB / FP8 smaller |
-| Flux lineart / straight-line (MLSD-equivalent, staging) | `TheMistoAI/MistoLine_Flux.dev` + node suite GitHub `TheMistoAI/MistoControlNet-Flux-dev` | architecture/interiors |
+| Flux lineart / straight-line (MLSD-equivalent, sketch) | `TheMistoAI/MistoLine_Flux.dev` | loaded by core ComfyUI's ControlNetLoader; no extra node suite (KI-070) |
 | MLSD + other preprocessors (node) | GitHub `Fannovel16/comfyui_controlnet_aux` | feeds line-maps to the ControlNet |
-| Flux IP-Adapter (reference/style) | `XLabs-AI/flux-ip-adapter` + node GitHub `XLabs-AI/x-flux-comfyui` | furniture placement, style ref |
-| Inpaint/outpaint + try-on base | `black-forest-labs/FLUX.1-Fill-dev` (GGUF: `YarvixPA/FLUX.1-Fill-dev-GGUF`) | GATED |
+| Flux IP-Adapter (reference/style) | `XLabs-AI/flux-ip-adapter-v2` (in use) and `XLabs-AI/flux-ip-adapter` (v1), `openai/clip-vit-large-patch14` as `clip_vision_l`, + node GitHub `XLabs-AI/x-flux-comfyui` (patched, KI-088) | Generate's reference, Style, furniture placement |
+| Inpaint/outpaint + try-on base | FLUX.1-Fill-dev: fp8 from `boricuapab/flux1-fill-dev-fp8`, Q5_K_S from `YarvixPA/FLUX.1-Fill-dev-GGUF`, Q4_K_M fallback from `t8star/FLUX.1-Fill-dev-GGUF-Aix` | GATED (accept on `black-forest-labs/FLUX.1-Fill-dev` and on `boricuapab/flux1-fill-dev-fp8`) |
 | Virtual try-on | GitHub `nftblackmagic/catvton-flux` → **LoRA weights** on FLUX.1-Fill-dev → `models/loras/` | 16GB-viable via LoRA (full weights need 40GB) |
 | Background removal | `ZhengPeng7/BiRefNet` | MIT; base-independent |
 | Upscale | GitHub `xinntao/Real-ESRGAN` | base-independent |
 | Face restore | GitHub `TencentARC/GFPGAN` | base-independent |
-| Face swap | GitHub `Gourieff/ComfyUI-ReActor` + `Gourieff/ReActor` | research/non-commercial |
+| Face swap | GitHub `Gourieff/ComfyUI-ReActor` + InSwapper + `buffalo_l` (`Gourieff/ReActor`) + ReActor's NSFW check (`AdamCodd/vit-base-nsfw-detector`, KI-150) | research/non-commercial |
 | LoRA training | GitHub `cocktailpeanut/fluxgym` | trains Flux LoRA on 16GB (fp8 base) |
-| **TTS + voice cloning (all speech)** | `coqui/XTTS-v2` | single voice engine; all 7 languages; non-commercial |
+| **TTS + voice cloning (all speech)** | XTTS-v2 (the downloader takes the `tts-hub/XTTS-v2` mirror) | single voice engine; all 7 languages; non-commercial (CPML) |
 | Emotional narration (optional) | `bosonai/higgs-audio-v2-generation-3B-base` + `bosonai/higgs-audio-v2-tokenizer` | heavy; optional pack |
 | Transcription / video-audio RAG | `Systran/faster-whisper-large-v3` | MIT |
-| Music | GitHub `ace-step/ACE-Step-1.5` + `ACE-Step/ACE-Step-v1-3.5B` | Apache; <4GB |
-| Video | `Wan-AI/Wan2.2-TI2V-5B` | GGUF Q8 |
-| **Knowledge-Base visual packs** | `google/siglip2-*` (co-resident visual embeddings); `vidore/colqwen2.5-v0.2` (visual-PDF, ~16GB, loaded via VLM-unload swap at ingestion) | both usable on 16GB; improve image / visual-doc retrieval |
+| Music | `ACE-Step/ACE-Step-v1-3.5B`, run by the `acestep` package (GitHub `ace-step/ACE-Step`) | Apache |
+| Video | Wan2.2 TI2V-5B: `QuantStack/Wan2.2-TI2V-5B-GGUF` (Q8), `city96/umt5-xxl-encoder-gguf` (Q8), `Comfy-Org/Wan_2.2_ComfyUI_Repackaged` (VAE) | Apache-2.0 |
+| **Knowledge-Base visual packs** | `google/siglip2-*` (co-resident visual embeddings); `vidore/colqwen2.5-v0.2` with its base `vidore/colqwen2.5-base` (visual-PDF, loaded via VLM-unload swap at ingestion) | both usable on 16GB; improve image / visual-doc retrieval |
 
 ---
 
@@ -333,24 +349,25 @@ offline_ai/
 
 ### What it does
 - **Serves the API and the static frontend.** API routes under `/api/...`; the `frontend/` folder is served as the website.
-- **Manages models and memory (the Model Manager).** Knows each product's required models and VRAM cost; opening a product unloads the previous one and loads the new one; enforces one-product-at-a-time. A running job's models are never unloaded under it: a request that needs them gone is refused with a busy message instead (KI-001).
+- **Manages models and memory (the Model Manager).** Knows each product's required models and VRAM cost; the first action in a product unloads the previous product's models and loads its own; enforces one-product-at-a-time. A running job's models are never unloaded under it: a request that needs them gone is refused with a busy message instead (KI-001).
 - **Serves the VLM brain.** `vlm.py` loads Qwen2.5-VL-7B-Instruct (GGUF backbone + mmproj-f16) via **llama.cpp (`llama-server.exe`)** and answers text + image/video prompts. It applies a **memory guard** (cap images-per-prompt, image resolution, video-frame count) so vision work stays within 16GB. It **lazy-loads** the model only on the first chat/first submit, and unloads it on the idle timeouts above.
-- **Streams chatbot replies (Server-Sent Events).** For chatbot-style features the reply is streamed token-by-token so the user sees a live "typing" effect. llama.cpp produces tokens one at a time; FastAPI wraps that generator in a **`StreamingResponse`** with media type `text/event-stream`, emitting each token as a `data:` event; the browser reads the stream incrementally (`fetch()` + `ReadableStream`, or `EventSource`) and appends each chunk to the chat bubble. This needs no extra library and works fully offline. (Service-style features don't stream — they return the finished result in one response.)
+- **Streams chatbot replies (Server-Sent Events).** For chatbot-style features the reply is streamed token-by-token so the user sees a live "typing" effect. llama.cpp produces tokens one at a time; FastAPI wraps that generator in a **`StreamingResponse`** with media type `text/event-stream`, emitting each token as a `data:` event; the browser reads the stream incrementally (`fetch()` + `ReadableStream`) and appends each chunk to the chat bubble. This needs no extra library and works fully offline. (Service-style features don't stream: they start a background job and the page polls it until the result is ready.)
 - **Hosts the shared Knowledge Base.** `knowledge_base/` is a shared RAG store that Text Hub's Chatbot and Essay Writer query when their **Use Knowledge Base** switch is on, and Atelier's Wedding planner always does (each falls back to model-only answers when empty). Documents, images, videos, and **audio (mp3/wav)** the user adds are parsed/captioned/transcribed once and indexed into a FAISS store on disk (`knowledge_base/store/`) alongside the original files. The store lives **only while the server runs** and is **wiped on server start and stop** (see Appendix A). Items can be opened in a new tab or downloaded, deleted individually, or cleared entirely from the frontend.
-- **Releases all VRAM on demand** — one command (the dashboard button) unloads everything and clears PyTorch's GPU cache.
+- **Releases all VRAM on demand** — one command (the button in every page's top bar) unloads everything, even models a running job holds: it stops llama-server, asks ComfyUI to free its memory, ends a running LoRA training and clears PyTorch's GPU cache.
 - **Stays offline** — sets `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `HF_HOME` at startup.
-- **Keeps everything ephemeral across restarts.** Live chat text, in-memory results, and temporary uploads live only in memory / a temp folder and are wiped on exit (`session.py`); a chat **rolling summary** is kept in memory during a session so the bot can synthesize earlier answers, then wiped. The **Knowledge Base** is stored on disk only **while the server runs** and is **wiped on server startup and shutdown** (startup wipe covers a prior crash). Only user-added source documents ever go into it; conversation text never does.
+- **Keeps everything ephemeral across restarts.** Live chat text, in-memory results, and temporary uploads live only in memory / a temp folder (`session_tmp/`) and are wiped when the product is left (`session.py`; today not yet on server start or stop, KI-149); a chat **rolling summary** is kept in memory during a session so the bot can synthesize earlier answers, then wiped. The **Knowledge Base** is stored on disk only **while the server runs** and is **wiped on server startup and shutdown** (startup wipe covers a prior crash). Only user-added source documents ever go into it; conversation text never does.
 - **Feeds the meters** — `resource_monitor.py` reports live VRAM (via `pynvml`) and RAM.
 
 ### Key backend endpoints
 - `GET /api/products`; `POST /api/products/{id}/activate` (opens page; load is deferred to first action).
 - Product actions live under one prefix per product: `/api/text_hub/...` (`/chat` [SSE stream], `/translate`, `/essay`, `/novel`), `/api/image_studio/...` (`/generate`, `/staging/multiview`, ...), `/api/audio_studio/...`, `/api/video_studio/...`, `/api/atelier/<module>/...`. Only `activate` sits under `/api/products/{id}`.
 - **Knowledge Base:** `POST /api/kb/add` (ingest a document), `GET /api/kb/status/{doc_id}`, `GET /api/kb/list`, `GET /api/kb/file/{doc_id}`, `DELETE /api/kb/{doc_id}`, `POST /api/kb/clear`, `POST /api/kb/query` (text features query the KB in-process, not through this route).
-- `GET /api/resources`; `POST /api/vram/release`; `POST /api/session/wipe`.
+- `GET /api/resources`; `POST /api/vram/release`; `POST /api/session/wipe`; `GET /api/models/status` (what is loaded, by the Model Manager's estimates).
+- ComfyUI jobs: `GET /api/comfy/jobs`, `GET /api/comfy/job/{job_id}`. Dev only: `POST /api/dev/submit`, `POST /api/dev/chat`, `GET /api/dev/state` (dev-mode reloads).
 - `GET /` and static routes — serve the frontend.
 
 ### How models are served
-The **VLM** via llama.cpp (`llama-server.exe`), using the GGUF backbone + mmproj, streamed over SSE for chat; **image/video** via ComfyUI (with its free-memory call between products); **audio/3D/vision helper models** loaded directly in Python and unloaded on product close.
+The **VLM** via llama.cpp (`llama-server.exe`), using the GGUF backbone + mmproj, streamed over SSE for chat; **image/video** via ComfyUI (with its free-memory call between products); **audio and retrieval models** (faster-whisper, bge-m3, XTTS-v2, ACE-Step, the optional visual packs) loaded directly in Python and unloaded when the product is left or idles out.
 
 ---
 
@@ -361,7 +378,7 @@ The **VLM** via llama.cpp (`llama-server.exe`), using the GGUF backbone + mmproj
 - **The always-visible resource meter** (`resource_meter.js`) — two live bars (VRAM, RAM) on every page, polling `/api/resources`.
 - **The "Release VRAM" button** (`release_vram.js`) — one `fetch()` to `/api/vram/release`.
 - **One page per product** under `pages/`.
-- **Exit = wipe** — leaving a product calls `/api/session/wipe`, which also cancels the product's running jobs and discards what they produced (a LoRA training goes on; KI-002).
+- **Exit = wipe** — leaving a product calls `/api/session/wipe`, which also cancels the product's running jobs and discards what they produced (a LoRA training and a Knowledge Base ingestion go on; KI-002).
 - **No build:** the files in `frontend/` are the final site; FastAPI serves them directly; pages use plain `fetch()` (helpers in `api.js`).
 
 ---
@@ -398,7 +415,7 @@ Text Hub's page shows **four choices: Chatbot, Translation, Novel Writer, Essay 
 Dashboard → **Text Hub** → four cards: **Chatbot / Translation / Novel Writer / Essay Writer** (no model loaded yet).
 - **Chatbot:** opens in general mode with a persona selector. Selecting a persona (one at a time) re-frames the assistant and **clears the chat**; unselecting returns to general (also clearing). Typing the first message lazy-loads the VLM and the reply **streams in live**; with **Use Knowledge Base** on, answers are grounded in the KB when it has something relevant, otherwise from the model alone. **Attach files** adds documents the chat reads on every message; a "read:" chip shows which files a reply used.
 - **Translation / Novel / Essay:** fill the form and press **Translate** / **Start draft** / **Write essay** → loads the model and runs it (translation returns the finished text; the essay and the book run as jobs with a progress view, a book building chapter by chapter). The Essay Writer can take attached files and, with its switch on, ground on the KB.
-Live text is wiped on exit; results are kept by downloading them (.md / .txt), and documents worth grounding on are added to the Knowledge Base explicitly.
+Live text is wiped on exit; essays and novels are kept by downloading them (.md / .txt), a translation with its Copy button, and documents worth grounding on are added to the Knowledge Base explicitly.
 
 ### 3.5 Product Folder Structure
 ```
@@ -411,7 +428,6 @@ backend/products/text_hub/
 ├─ jobs.py               # async essay / novel jobs
 ├─ kb_client.py          # queries the shared Knowledge Base (backend/knowledge_base)
 ├─ attachments.py        # files attached to the Chatbot / Essay Writer (session-only)
-├─ longform.py           # bible + rolling summary + draft retrieval (200-300pp books)
 └─ README.md
 frontend/pages/text_hub.html (+ js)
 ```
@@ -422,10 +438,10 @@ frontend/pages/text_hub.html (+ js)
 ## 4. Image Studio (all image work)
 
 ### 4.1 Product Objective
-One home for every image task, all on a **single image model family: Flux.1-dev** (fp8 as the primary base, GGUF Q5_K_S for the control-heavy tasks, FLUX.1-Fill-dev for inpainting and try-on; §4.3). It also hosts **Virtual Staging and Image-to-3D** as modes, since both start from an uploaded image.
+One home for every image task, all on a **single image model family: Flux.1-dev** (fp8 as the primary base, GGUF Q5_K_S for the control-heavy tasks, FLUX.1-Fill-dev for inpainting and try-on; §4.3). It also hosts **Virtual Staging** as a mode, since it starts from an uploaded image (Image-to-3D was removed on 2026-12-12).
 
 ### 4.2 Modes / Features
-- **Generate** (Flux): text-to-image, **image-to-image**, and **reference-guided** generation — one or more reference images via **IP-Adapter** (carry content/style) and **ControlNet** (depth/canny/pose). Flux is not text-only.
+- **Generate** (Flux): text-to-image, **image-to-image**, and **reference-guided** generation — one or two reference images via **IP-Adapter** (carry content/style) and **ControlNet** (depth/canny/pose). Flux is not text-only.
 - **Edit** (FLUX.1-Fill + toolkit): inpaint/outpaint, background removal/replacement, upscaling 2×/4×, blemish/face restoration.
 - **Sketch → Image** and **Style Transfer** (Flux GGUF Q5_K_S + ControlNet; Style adds an optional reference through IP-Adapter v2): each its own mode.
 - **Try-On** (FLUX.1-Fill + CatVTON-Flux LoRA): clothes designer + virtual try-on.
@@ -442,9 +458,9 @@ The base is always paired with the shared T5 (offloaded to RAM) + CLIP-L + VAE (
 |---|---|---|
 | Text-to-image | Flux.1-dev **fp8** | — |
 | Image-to-image | Flux.1-dev **fp8** | — |
-| Reference-guided gen | Flux.1-dev **fp8** *(→ Q5_K_S if OOM at 1024px)* | IP-Adapter (+ CLIP-vision) |
+| Reference-guided gen | Flux.1-dev **fp8** *(→ Q5_K_S if OOM at 1024px)* | XLabs IP-Adapter v2 at 0.7 (+ CLIP-vision); optional ControlNet Union Pro 2.0 (depth/canny/pose) |
 | Inpaint / outpaint | FLUX.1-Fill-dev **fp8** | — |
-| Background replacement | Flux.1-dev / Fill **fp8** | BiRefNet (removal) |
+| Background replacement | FLUX.1-Fill-dev **fp8** | BiRefNet (removal) |
 | Virtual try-on | FLUX.1-Fill-dev **fp8** | CatVTON-Flux LoRA; mask/densepose prep |
 | Custom Subject — **training** | Flux.1-dev **fp8** (required) | FluxGym; VLM captioning |
 | Custom Subject — inference | Flux.1-dev **fp8** | trained `.safetensors` LoRA |
@@ -474,7 +490,7 @@ Live inputs/outputs are wiped on exit.
 ```
 backend/products/image_studio/
 ├─ service.py            # mode routing
-├─ workflows/            # generate (+ _q5ks) / inpaint / outpaint / removebg / replacebg / upscale / facerestore / faceswap / sketch / style / tryon / subject_infer JSON
+├─ workflows/            # generate t2i/i2i/ref (+ _q5ks) / inpaint / outpaint / removebg / replacebg / upscale / facerestore / faceswap / sketch (+ sketch_union) / style_cn / style_stacked / tryon / tryon_mask / subject_infer / trivial (driver test) JSON
 ├─ enhance.py            # the Enhance mode's CPU steps
 ├─ tryon_prep.py         # try-on canvas + mask prep
 ├─ jobs.py               # pollable jobs
@@ -566,7 +582,7 @@ Atelier is an **umbrella** grouping distinct creative workflows. It is *not* one
 Reuses the master-table jobs: VLM (all text/authoring, brand concepts, the clothes photo read), Flux (flashcards, invitations, logo marks, garment designs; FLUX.1-Fill for Wedding's replace-background), GFPGAN / Real-ESRGAN / BiRefNet (Wedding's photo tools), FLUX.1-Fill + CatVTON with BiRefNet and Real-ESRGAN (the Clothes Designer try-on, Image Studio's recipes), Pillow (the brand kit), XTTS (all narration/voices, incl. all 7 teacher languages), faster-whisper (speaking practice), ACE-Step (music). (Atelier doesn't use Higgs: Language Teacher always narrates with XTTS.)
 
 ### 7.4 UX / User Journey
-Dashboard → **Atelier** → a **sub-module picker** (Language Teacher / Wedding / Brand Designer / Clothes Designer). Choosing one opens its page; **submitting its input** lazy-loads just that sub-module's models. Switching sub-modules unloads the previous one. Live work is wiped on exit; anything worth keeping is exported (a course `.oaicourse.json`, a wedding plan `.oaiwedding.json`, the guest-list CSV, images, songs, the brand-kit zip).
+Dashboard → **Atelier** → a **sub-module picker** (Language Teacher / Wedding / Brand Designer / Clothes Designer). Choosing one opens its view on the same page; **submitting its input** lazy-loads just that sub-module's models. Switching sub-modules stops the previous one's running jobs, unloads its models and wipes its session. Live work is wiped on exit; anything worth keeping is exported (a course `.oaicourse.json`, a wedding plan `.oaiwedding.json`, the guest-list CSV, images, songs, the brand-kit zip).
 
 ### 7.5 Folder Structure
 ```
@@ -593,11 +609,12 @@ A **built-in background service** (not a heavy product) providing **one shared R
   - *Images* → **VLM-captioned.**
   - *Videos* → **keyframes captioned + audio transcribed (faster-whisper).**
   - *Audio (mp3/wav)* → **transcribed with faster-whisper** (with timestamps) — treated like a video's audio track.
-  All become text embeddings (bge-m3) in a FAISS index, with the original files kept for answer-time viewing. Optionally, images/keyframes are also given **SigLIP-2 visual embeddings**, and, with that pack switched on, every PDF (up to 50 pages) can be indexed page-as-image with **ColQwen2.5** (see §8.3).
+  All become text embeddings (bge-m3) in a FAISS index, with the original files kept for answer-time viewing. Optionally, images/keyframes are also given **SigLIP-2 visual embeddings**, and, with that pack switched on, the first 50 pages of every PDF can be indexed page-as-image with **ColQwen2.5** (see §8.3).
 - **Query (used by the Chatbot and Essay Writer when switched on, and the Wedding planner):** retrieve the most relevant chunks/captions/segments; the backend feeds the **original retrieved images/keyframes** (not just captions) to the VLM so answers are grounded in the actual pixels.
 - **Open / download content:** each item in the list can be **opened in a new browser tab** when the browser can render it (PDF, images, plain text, mp4, **mp3/wav**); **unsupported types (e.g. docx) download to the local machine instead.** The backend serves these files only from **inside the KB store** (never arbitrary disk paths) so a malformed request can't read other files.
 - **Lifetime = the server's lifetime (fully ephemeral across restarts).** The KB is kept on disk **only while the server runs** (disk, not RAM, so large libraries don't exhaust memory). It is **wiped when the server stops and again when it starts** (the start-time wipe is a safety net after a crash). Nothing in the KB survives a restart. Conversation text is never written to it.
 - **Manage from the frontend:** a **"Clear Knowledge Base"** button empties everything, and each item has its own **Delete** control (removing it from the index and disk).
+- **Ingestion runs in the background:** it goes on after the KB page is left. Its VLM and whisper unload 5 minutes after the last document (at once if the page is left with nothing processing, KI-142); while a document processes they are held for it, so a conflicting request gets "busy: wait for …" (KI-001).
 
 ### 8.3 Using SigLIP-2 AND ColQwen2.5 (both are usable in this project)
 The **default caption-and-index pipeline already does multi-modal RAG with no extra models** (VLM captions → bge-m3 index → VLM sees real images at answer time). Both optional models can be added on a 16GB card because neither needs to be resident *at the same instant* as the VLM in a conflicting way:
@@ -629,9 +646,9 @@ frontend/pages/knowledge_base.html (+ js)   # list, open/download, per-item dele
 ---
 
 ## Appendix A — Privacy & Ephemeral Sessions (all products)
-Live session/chat state lives **only in memory / a temp folder**, never written to disk or logs; a chat **rolling summary** is kept in memory during a session and wiped with the rest. Temporary uploads used by a product (images, audio, video, documents dropped into a chat) are **securely deleted** on exit. Exit, tab close, and a timeout all trigger the wipe, which also cancels the product's running jobs (a LoRA training, designed to run on overnight, excepted); the dashboard **"Release VRAM"** button frees all GPU memory on demand.
+Live session/chat state lives **only in memory / a temp folder**, never written to disk or logs; a chat **rolling summary** is kept in memory during a session and wiped with the rest. Temporary uploads used by a product (images, audio, video, documents dropped into a chat) are **securely deleted** on exit. Leaving the product (another page, a tab close, a reload) triggers the wipe, which also cancels the product's running jobs (a LoRA training, designed to run on overnight, and a Knowledge Base ingestion excepted); there is no idle-timeout wipe (an idle timeout unloads models only). The **"Release VRAM"** button frees all GPU memory on demand. *(Today, KI-149: stopping the server with a page open, or a crash, leaves that product's `session_tmp/` folder until the product is next opened and left.)*
 
-**The Knowledge Base is also ephemeral across restarts.** It holds only source files the user *explicitly adds*, exists on disk **only while the server runs**, and is **wiped both when the server stops and when it starts** (start-time wipe covers a crash that skipped clean shutdown). Conversation text is never written to it, and the user can delete individual items or clear it entirely from the frontend at any time. Nothing in the project survives a server restart.
+**The Knowledge Base is also ephemeral across restarts.** It holds only source files the user *explicitly adds*, exists on disk **only while the server runs**, and is **wiped both when the server stops and when it starts** (start-time wipe covers a crash that skipped clean shutdown). Conversation text is never written to it, and the user can delete individual items or clear it entirely from the frontend at any time. Nothing in the project survives a server restart, except on purpose the Custom Subject LoRA store (a trained or uploaded LoRA is a durable artifact) and, until KI-149 is fixed, a product's session folder left by a stop with its page open.
 
 ## Appendix B — Code Protection (transit + at rest)
 **Transit:** pack the whole project into one **7-Zip AES-256** archive with **filename encryption on** (`-mhe=on`); send the **password by a separate channel**. **At rest:** optionally **PyArmor**-obfuscate the shipped Python. **Honest limit:** local Python must be decryptable to run, so this defeats casual inspection only — the stated goal.

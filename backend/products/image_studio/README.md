@@ -21,14 +21,27 @@ mock mode). What has been proven on real hardware is in `docs/PROJECT_STATUS.md`
 | **Style Transfer** | `POST /api/image_studio/style` | **Real** (Task 2.5) |
 | **Try-On** (CatVTON-Flux) | `tryon` / `tryon/mask` | **Real** (Task 2.6) |
 | **Custom Subject — train** (FluxGym + VLM captioning) | `subject/caption` / `subject/train` (+ `train/status`, `train/cancel`, `loras`, `lora/{id}/download`) | **Real** (Task 2.7) |
-| Custom Subject — infer | `subject/infer` | **Real** (Task 2.8) |
+| Custom Subject — infer | `subject/infer` (+ `subject/lora/upload`, a ready-made LoRA, answered directly) | **Real** (Task 2.8) |
 | Face Swap | `faceswap` | **Real** (Task 2.9) |
 | Virtual Staging | `staging/...` (see `virtual_staging/README.md`) | **Real** (Phase 3) |
 | **Enhance** (exposure/colour, denoise, sharpen, upscale; optional face restore and AI detail) | `POST /api/image_studio/enhance` | **Real** (2026-12-08; CPU steps run for real, model steps are mock-verified only) |
 
-Every mode submits a background job the frontend polls at the shared
-`GET /api/image_studio/job/{id}`; results are base64 `data:` URLs embedded in
-the job (no on-disk footprint), wiped on leaving the product.
+Every mode except `tryon/mask` and `subject/lora/upload` (answered directly)
+submits a background job the frontend polls at the shared
+`GET /api/image_studio/job/{id}`; results are base64 `data:` URLs in the job.
+Inputs and results are also kept in the session temp folder
+(`session_tmp/image_studio/`), and the app's copies in ComfyUI's `input/` and
+`output/` (named `offline_ai_*`) are deleted after each run (KI-003). Leaving the
+product wipes them and cancels any running job (KI-002), LoRA training excepted.
+
+**While a job runs (2026-12-12, KI-001).** Its models are leased: a submit that
+would unload them is refused at once with HTTP 503 `busy: wait for the Image
+Studio <mode> job to finish (…)` (nothing is queued); starting a LoRA training
+then gets 409. Enhance loads its models inside the job, and Virtual Staging all
+but its first one (a busy first load, the VLM included, is the 503 since
+2026-12-13, KI-147), so there the same conflict can fail the job with that message
+instead. A second job
+on the models already loaded is accepted. Release VRAM still frees everything.
 
 ## Enhance (2026-12-08)
 
@@ -48,7 +61,8 @@ CPU steps; `service.py` (`POST /enhance`, `_run_enhance_job`) runs the chain:
 5. **Face restore** (optional): Edit's `facerestore.json` (GFPGAN).
 6. **Upscale**: Edit's `upscale.json` (Real-ESRGAN 2x or 4x model, whichever
    reaches the target) to 1x/2x/4x the **original** size, capped at 4096 px on
-   the long edge but never smaller than the input. A small step down after the
+   the long edge but never smaller than the input (inputs above 6000 px are shrunk
+   to 6000 px first and come back at that size). A small step down after the
    model steps is a local Lanczos resize.
 
 Each model step makes exactly its own key resident (`_acquire_edit_models`), so
@@ -70,17 +84,17 @@ Model Manager (service policy) and the ComfyUI driver (`backend/comfy_driver.py`
   content/style carry + optional ControlNet Union Pro 2.0 in depth/canny/pose
   mode with the matching `controlnet_aux` preprocessor)
 
-**fp8 → Q5_K_S OOM fallback (§4.3).** Reference-guided at 1024px sits at the fp8
-edge; on a CUDA OOM the driver retries once with the **GGUF Q5_K_S**
+**fp8 → Q5_K_S OOM fallback (§4.3).** Every Generate sub-mode (reference-guided at
+1024 px sits closest to the fp8 edge) retries once on a CUDA OOM with the **GGUF Q5_K_S**
 (`image_control`) variant (`generate_*_q5ks.json`) of the same recipe and logs
 the downgrade. The Model Manager is swapped fp8 → Q5_K_S (the OOM'd fp8 is freed
 first) so peak VRAM never stacks the two bases. See `workflows/README.md` for
 the recipe/injection details and `scripts/test_generate.py` for the per-sub-mode
 manual test matrix (run on the GPU machine, Phase 8).
 
-The recipes, T5→RAM offload node, and every model filename are **blind-authored**
-from the design doc and `docs/COMFYUI_CUSTOM_NODES.md`, and reconciled on real
-hardware in Phase 8 (`dev_phases/01_SANDBOX_WORKFLOW.md` §5;
+The recipes, T5→RAM offload node, and every model filename were authored blind in
+the sandbox, then checked against a real ComfyUI 0.47.0 (`scripts/check_workflows.py`)
+and run on the card in Phase 8, 2026-12-08…11 (`docs/PROJECT_STATUS.md` §2;
 `docs/DEFERRED_VERIFICATION.md` rows DV-077…).
 
 ## Control-heavy: sketch-to-image + style transfer (Task 2.5)
@@ -116,8 +130,8 @@ past `config.IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX`.
 
 See `workflows/README.md` for the recipe/injection tables and
 `scripts/test_sketch_style.py` for the per-case manual test matrix (mock-runnable
-here, real on the GPU box). Recipes/node names are **blind-authored** and
-reconciled in Phase 8 (`docs/DEFERRED_VERIFICATION.md` rows DV-090…DV-096).
+here, real on the GPU box). Recipes/node names were authored blind, then run on
+the card on 2026-12-10 (`docs/DEFERRED_VERIFICATION.md` rows DV-090…DV-096).
 
 ## Try-On (Task 2.6)
 
@@ -146,8 +160,9 @@ orchestration, no new recipe).
 See `workflows/README.md` for the recipe/injection tables and
 `scripts/test_tryon.py` for the **2 people × 2 garments** manual test matrix
 (mock-runnable here, real on the GPU box); `python scripts/demo_tryon.py` narrates
-the flow. Recipes/node names (`ImageConcanate`, `CatVTONAutoMasker`, …) are
-**blind-authored** and reconciled in Phase 8 (`docs/DEFERRED_VERIFICATION.md` rows
+the flow. Recipes/node names were authored blind; `tryon.json` (painted masks) has
+run on the card (2026-12-11), while `tryon_mask.json`'s `CatVTONAutoMasker` still
+has no installed node pack (KI-049; `docs/DEFERRED_VERIFICATION.md` rows
 DV-097…DV-102).
 
 ## Custom Subject trainer (Task 2.7)
@@ -174,7 +189,9 @@ the endpoint shapes:
    profile** (adafactor + `--fp8_base` + gradient checkpointing; presets:
    person dim 16 / object dim 8, lr 8e-4, 16/12 epochs — rationale in
    `config.py` §15f). kohya stdout is parsed into the pollable job (epoch/
-   step/loss + a bounded loss-curve history).
+   step/loss + a bounded loss-curve history). A second run, or a start while
+   another Image Studio job is running (KI-001), is refused with 409; a missing
+   FluxGym install with 503 naming the missing files.
 4. **On completion** the `.safetensors` moves into the shared **`loras/`
    store** with a JSON sidecar (trigger word, kind, preset, final loss) —
    `GET /subject/loras` lists it, `GET /subject/lora/{id}/download` serves it.
@@ -182,10 +199,12 @@ the endpoint shapes:
 Long-run behaviour: the run + its job live in a **wipe-surviving registry**
 (leaving the page never kills an overnight run; the pane re-attaches via
 `GET /subject/train/status`); training is NOT idle-policy-governed — only
-completion, **`POST /subject/train/cancel`**, or **Release VRAM** (the row's
-registered unloader kills the subprocess) end it. The run's dataset (the
-user's photos) is deleted at terminal state; `training_runs/<job-id>/` keeps
-`dataset.toml` + `train_command.txt` + `train.log` for Phase-8 debugging.
+completion or failure, **`POST /subject/train/cancel`**, **Release VRAM** (the
+row's registered unloader), or stopping the app end it; each stops the trainer's
+whole process group (KI-042, 2026-12-12; Windows: `taskkill /T /F`). The run's
+dataset (the user's photos) is overwritten and deleted when the run ends, and at
+the next app start if the app died first; `training_runs/<job-id>/` keeps
+`dataset.toml`, `train_command.txt`, `train.log` and `outputs/` for debugging.
 
 The sandbox seam is `config.component_mode("fluxgym")`: **mock** launches
 `scripts/mock_fluxgym.py` — a real subprocess emitting kohya-shaped log lines
