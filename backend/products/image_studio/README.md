@@ -42,7 +42,7 @@ then gets 409. Enhance loads its models inside the job, and Virtual Staging all
 but its first one (a busy first load, the VLM included, is the 503 since
 2026-12-13, KI-147), so there the same conflict can fail the job with that message
 instead. A second job
-on the models already loaded is accepted. Release VRAM still frees everything.
+on the models already loaded is accepted. Release VRAM still frees everything (it asks first while a job runs).
 
 ## Enhance (2026-12-08)
 

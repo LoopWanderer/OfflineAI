@@ -38,7 +38,7 @@ The owner answered A, B, E, G, H, I and KI-049 on 2026-12-15: the answers are un
 | # | What | Why it waits | Where |
 |---|---|---|---|
 | A | ~~KI-011's message size cap~~ **Done 2026-12-15** (the owner's answer): no extra chat-size cap. llama-server's 16,384-token context check stays the limit, and an over-long message gets the plain "too long" message in the bubble (DV-298). KI-011 fixed | — | `KNOWN_ISSUES.md` KI-011; DV-298 |
-| B | **The smaller choices made in the 2026-12-12 core fixes** (B1–B10 under the table). **Answered 2026-12-15:** B1–B5, B7, B9 and B10 kept as built; B8 (a plain busy message) built 2026-12-15; B6 (Release VRAM asks first while a job runs) approved, being built on branch `owner-decisions-2026-12-15` | B6: being built | `BRINGUP_LOG.md` 2026-12-12 "the core fixes", "the doc audit's quick fixes" |
+| B | **The smaller choices made in the 2026-12-12 core fixes** (B1–B10 under the table). **Answered 2026-12-15:** B1–B5, B7, B9 and B10 kept as built; B6 (Release VRAM asks first while a job runs) and B8 (a plain busy message) built 2026-12-15 on branch `owner-decisions-2026-12-15` | — | `BRINGUP_LOG.md` 2026-12-12 "the core fixes", "the doc audit's quick fixes" |
 | C | ~~Delete machine 2's three mock LoRAs~~ **Done 2026-12-13** (the owner's OK): `marco-77e97a`, `marco-8c1cc4` and `marco-515a44` (`.safetensors` + `.json`, `trainer_mode: mock`) deleted from `backend/products/image_studio/loras/`, and their run folders `training_runs/img-77e97a2b5fc3`, `img-8c1cc4964ed6`, `img-515a442bf9e2` with them. The store now holds only `interior_style`; `training_runs/` is empty | — | KI-146 |
 | D | **KI-149's fix** (wipe `session_tmp/` on server start and stop) | A pure bug fix that needs no choice; listed so the owner knows that until it lands, stopping the app with a page open leaves that product's files on disk | `PROJECT_STATUS.md` §6 item 3 |
 | E | **Installs for the next stages**: **approved 2026-12-15, pending install**. ACE-Step, XTTS-v2 (coqui-tts; the owner accepted its CPML on 2026-12-15, KI-098) and FluxGym, and KI-049's automatic try-on mask, option (c) (under the table). (Machine 3's base install and all its models are done, 2026-12-15: the owner's OK for the Phase 7 and pack models) | The installs session builds them | `PROJECT_STATUS.md` §4a, §6 items 4–5; KI-098, KI-049 |
@@ -65,6 +65,8 @@ The owner answered A, B, E, G, H, I and KI-049 on 2026-12-15: the answers are un
   To build:
   - B6: Release VRAM stays the panic button. When any job is running, the page first asks "A job is running.
     Stop it and free the GPU?". Cancel does nothing; OK frees the GPU as before. With no job running, no question.
+    **Built 2026-12-15:** the page reads `GET /api/jobs/running` (the running jobs' plain names). If that check
+    itself fails, the button frees the GPU without asking, so the panic button never stops working.
   - B8: the busy (503) message becomes plain, with no internal names, e.g. "Busy: the Video Studio face swap is
     still running. Try again when it finishes." The internal detail (model keys, product ids, what the load would
     unload) goes to the log only. Each job gets a plain, user-facing name. **Built 2026-12-15:** the names are in

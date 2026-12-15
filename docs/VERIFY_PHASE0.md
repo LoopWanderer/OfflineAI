@@ -211,6 +211,11 @@ upload securely deleted, the temp root removed).
   VRAM bar, then click **Release VRAM** on the dashboard. The bar drops back to
   **baseline** within seconds and `nvidia-smi` confirms the GPU memory is
   freed (llama-server stopped). **DV-003 / DV-013.**
+- [ ] Start a job (e.g. an Image Studio Generate) and click **Release VRAM** while
+  it runs: the page first asks "A job is running. Stop it and free the GPU?".
+  **Cancel** changes nothing (the job goes on); **OK** frees the GPU as above.
+  With no job running there is no question (the owner's decision B6,
+  2026-12-15). **DV-295** case (4).
 
 *Automated echo:* **P0-13** (load a model → `POST /api/vram/release` →
 `loaded_models == []`, `estimated_vram_gb == 0`, meter back to the baseline

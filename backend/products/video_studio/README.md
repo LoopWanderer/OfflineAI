@@ -113,7 +113,7 @@ workflows/    reactor_video_faceswap.json (VHS_LoadVideo → batched ReActorFace
    tool (~2GB) **unloads everything else first** (incl. any warm Wan base), so no
    diffusion base is resident (the Task-7.2 "Done when") — unless a job is still
    using those models: then the request is refused with a 503 "Busy: the Video
-   Studio restyle is still running. Try again when it finishes." (KI-001); Release VRAM still frees everything. The reverse also holds: a
+   Studio restyle is still running. Try again when it finishes." (KI-001); Release VRAM still frees everything (it asks first while a job runs). The reverse also holds: a
    later Wan render frees the warm face-swap tool first, so Wan still runs alone.
 5. **Hard caps from config + honest expectation copy** — input length (seconds /
    frame count) + resolution capped server-side; a longer/higher-res upload is

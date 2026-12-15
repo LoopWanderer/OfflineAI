@@ -187,6 +187,16 @@ def open_tickets(product_id: Optional[str] = None) -> List[JobTicket]:
                 if product_id is None or t.product_id == product_id]
 
 
+def running_job_names() -> List[str]:
+    """The plain names of the jobs running now, oldest first (a job a wipe
+    cancelled is stopping, so it doesn't count). The Release VRAM button asks
+    before it frees the GPU while this is not empty (the owner's decision B6,
+    2026-12-15)."""
+    with _lock:
+        tickets = sorted(_open.values(), key=lambda t: t.number)
+        return [t.description for t in tickets if not t.is_cancelled]
+
+
 def add_after_cancelled(callback: Callable[[str], None]) -> None:
     """Run `callback(product_id)` after a cancelled job's worker ends."""
     with _lock:

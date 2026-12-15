@@ -61,6 +61,12 @@
       return requestJSON("/api/resources");
     },
 
+    /** GET /api/jobs/running -- the plain names of the jobs running now
+     *  (`running_jobs`); the Release VRAM button asks first while one runs. */
+    getRunningJobs() {
+      return requestJSON("/api/jobs/running");
+    },
+
     /** POST /api/vram/release -- frees all GPU memory on demand. */
     releaseVram() {
       return requestJSON("/api/vram/release", { method: "POST" });

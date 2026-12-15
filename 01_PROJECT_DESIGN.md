@@ -362,7 +362,7 @@ offline_ai/
 - `GET /api/products`; `POST /api/products/{id}/activate` (opens page; load is deferred to first action).
 - Product actions live under one prefix per product: `/api/text_hub/...` (`/chat` [SSE stream], `/translate`, `/essay`, `/novel`), `/api/image_studio/...` (`/generate`, `/staging/multiview`, ...), `/api/audio_studio/...`, `/api/video_studio/...`, `/api/atelier/<module>/...`. Only `activate` sits under `/api/products/{id}`.
 - **Knowledge Base:** `POST /api/kb/add` (ingest a document), `GET /api/kb/status/{doc_id}`, `GET /api/kb/list`, `GET /api/kb/file/{doc_id}`, `DELETE /api/kb/{doc_id}`, `POST /api/kb/clear`, `POST /api/kb/query` (text features query the KB in-process, not through this route).
-- `GET /api/resources`; `POST /api/vram/release`; `POST /api/session/wipe`; `GET /api/models/status` (what is loaded, by the Model Manager's estimates).
+- `GET /api/resources`; `POST /api/vram/release`; `POST /api/session/wipe`; `GET /api/models/status` (what is loaded, by the Model Manager's estimates); `GET /api/jobs/running` (the plain names of the jobs running now: the Release VRAM button asks "A job is running. Stop it and free the GPU?" while there are any).
 - ComfyUI jobs: `GET /api/comfy/jobs`, `GET /api/comfy/job/{job_id}`. Dev only: `POST /api/dev/submit`, `POST /api/dev/chat`, `GET /api/dev/state` (dev-mode reloads).
 - `GET /` and static routes — serve the frontend.
 
