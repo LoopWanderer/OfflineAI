@@ -59,6 +59,8 @@ class FakeComfyUI:
         if request.url.path == "/free":
             self.frees += 1
             return httpx.Response(200)
+        if request.url.path == "/prompt":  # the tiny one that follows each /free (KI-176)
+            return httpx.Response(200, json={"prompt_id": "tiny", "node_errors": {}})
         return httpx.Response(404)
 
 
@@ -159,6 +161,15 @@ def test_waits_until_the_prompt_ends_and_its_vram_drops(portable_files, caplog):
     assert any("waited 0.5 s for ComfyUI to free the card before loading 'vlm'"
                in r.getMessage() for r in caplog.records)
     assert mgr.wait_until_freed() == 0.0  # waited once; nothing pending now
+
+
+def test_a_shrinking_cache_is_not_the_card_being_freed(portable_files):
+    """KI-176, machine 3: 8.56 GB at /free, then 8.36 GB with FLUX still loaded; the vision
+    model was started on a full card and failed."""
+    comfy = FakeComfyUI([(1, 0, 8_560_000_000), (0, 0, 8_360_000_000), (0, 0, 100_000_000)])
+    mgr, _ = make_comfy(portable_files, comfy)
+    mgr.free_memory()
+    assert mgr.wait_until_freed(before="loading 'vlm'") == pytest.approx(0.25)
 
 
 def test_gives_up_at_the_limit_and_goes_ahead(portable_files, monkeypatch, caplog):

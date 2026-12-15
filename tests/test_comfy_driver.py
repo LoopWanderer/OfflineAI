@@ -684,16 +684,37 @@ def test_free_memory_swallows_connect_error():
 
 
 def test_free_memory_posts_free():
-    seen = {}
+    seen = []
 
     def handler(request):
-        seen["path"] = request.url.path
-        seen["body"] = json.loads(request.content)
-        return httpx.Response(200, json={})
+        seen.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"prompt_id": "p", "node_errors": {}})
 
     make_http_client(handler).free_memory()
-    assert seen["path"] == "/free"
-    assert seen["body"] == {"unload_models": True, "free_memory": True}
+    assert seen[0] == ("/free", {"unload_models": True, "free_memory": True})
+
+
+def test_a_free_that_comes_while_comfyui_tidies_up_still_frees_the_card():
+    """KI-176: ComfyUI's worker reads the `/free` flag after a prompt, tidies up, then
+    sleeps until a prompt comes. Leaving a page stops the prompt and sends `/free` at
+    once; the flag landed in that moment, woke nobody, and 10 GB stayed on the card."""
+    comfy = {"asleep": False, "flag": False, "vram": 10}
+
+    def wake():
+        if comfy["flag"]:
+            comfy.update(flag=False, vram=0)
+
+    def handler(request):
+        if request.url.path == "/free":
+            comfy["flag"] = True
+            if comfy["asleep"]:
+                wake()
+        elif request.url.path == "/prompt":
+            wake()
+        return httpx.Response(200, json={"prompt_id": "p", "node_errors": {}})
+
+    make_http_client(handler).free_memory()
+    assert comfy["vram"] == 0
 
 
 def test_freeing_comfyui_also_unloads_reactors_face_models():
@@ -708,7 +729,8 @@ def test_freeing_comfyui_also_unloads_reactors_face_models():
     client = make_http_client(handler)
     client.submit_prompt(trivial_workflow())
     client.free_memory()
-    assert [path for path, _ in sent] == ["/prompt", "/free"]  # no ReActor ran: nothing more
+    assert [path for path, _ in sent] == ["/prompt", "/free", "/prompt"]
+    assert "ReActorUnload" not in str(sent[2])  # no ReActor ran
 
     sent.clear()
     swap = json.loads((config.PRODUCTS_DIR / "video_studio" / "workflows"
@@ -716,14 +738,16 @@ def test_freeing_comfyui_also_unloads_reactors_face_models():
     client.submit_prompt({k: v for k, v in swap.items() if "class_type" in v})
     client.free_memory()
     client.free_memory()
-    assert [path for path, _ in sent] == ["/prompt", "/prompt", "/free", "/free"]
-    unload = [node["class_type"] for node in sent[1][1]["prompt"].values()]
+    assert [path for path, _ in sent] == ["/prompt", "/free", "/prompt", "/free", "/prompt"]
+    unload = [node["class_type"] for node in sent[2][1]["prompt"].values()]
     assert "ReActorUnload" in unload and not {"SaveImage", "PreviewImage"} & set(unload)
+    assert "ReActorUnload" not in str(sent[4])  # once is enough
 
 
-@pytest.mark.parametrize("answer", [
-    httpx.ConnectError("down"), httpx.Response(400, json={"error": {"message": "no such node"}})])
-def test_a_reactor_that_cannot_unload_does_not_stop_the_release(answer):
+@pytest.mark.parametrize("answer, calls", [
+    (httpx.ConnectError("down"), ["/free"]),
+    (httpx.Response(400, json={"error": {"message": "no such node"}}), ["/free", "/prompt"])])
+def test_a_reactor_that_cannot_unload_does_not_stop_the_release(answer, calls):
     sent = []
 
     def handler(request):
@@ -735,7 +759,7 @@ def test_a_reactor_that_cannot_unload_does_not_stop_the_release(answer):
     client = make_http_client(handler)
     client._reactor_loaded = True
     client.free_memory()
-    assert sent == ["/prompt", "/free"]
+    assert sent == calls and client._reactor_loaded is False
 
 
 def test_real_upload_image(tmp_path):

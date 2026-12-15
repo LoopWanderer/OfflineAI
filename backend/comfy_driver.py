@@ -1422,8 +1422,6 @@ class ComfyClient:
         call when ComfyUI is not running (connection errors are swallowed --
         the Model Manager invokes this unconditionally as a release safety
         net)."""
-        if self._reactor_loaded:
-            self._unload_reactor()
         payload = {"unload_models": unload_models, "free_memory": free_memory}
         try:
             with self._http() as client:
@@ -1433,27 +1431,36 @@ class ComfyClient:
                      unload_models, free_memory)
         except httpx.ConnectError:
             log.info("ComfyUI /free: server not reachable -- nothing to free (ok)")
+            self._reactor_loaded = False  # its models went with the process
+            return
         except httpx.HTTPError as exc:
             log.warning("ComfyUI /free call failed: %s (continuing)", exc)
+        self._apply_free_now()
 
-    def _unload_reactor(self) -> None:
-        """KI-174: ReActor keeps its face models (about 2 GB of VRAM) in variables of its
-        own, which `/free` doesn't reach. Its ReActorUnload node drops them. ComfyUI runs
-        this prompt after whatever it is running now, and applies `/free` after that."""
+    def _apply_free_now(self) -> None:
+        """Queue one tiny prompt after `/free`, for two things `/free` can't do alone.
+
+        KI-176: `/free` only sets a flag. ComfyUI's worker reads it after each prompt,
+        tidies up, then sleeps until a prompt comes (up to 1,000 s); a flag set while it
+        tidied up woke nobody, and the card stayed full. A queued prompt always wakes it,
+        and the flag is read right after.
+
+        KI-174: ReActor keeps its face models (about 2 GB of VRAM) in variables of its
+        own, which `/free` doesn't reach. Its ReActorUnload node drops them."""
+        prompt: Dict[str, dict] = {
+            # A new colour each time: ComfyUI skips a prompt it has just run.
+            "1": {"class_type": "EmptyImage", "inputs": {
+                "width": 16, "height": 16, "batch_size": 1,
+                "color": uuid.uuid4().int % 0xFFFFFF}},
+            "3": {"class_type": "PreviewAny", "inputs": {"source": ["1", 0]}},
+        }
+        if self._reactor_loaded:
+            prompt["2"] = {"class_type": "ReActorUnload", "inputs": {"trigger": ["1", 0]}}
+            prompt["3"]["inputs"]["source"] = ["2", 0]
         try:
-            self.submit_prompt({
-                # A new colour each time: ComfyUI skips a prompt it has just run.
-                "1": {"class_type": "EmptyImage", "inputs": {
-                    "width": 16, "height": 16, "batch_size": 1,
-                    "color": uuid.uuid4().int % 0xFFFFFF}},
-                "2": {"class_type": "ReActorUnload", "inputs": {"trigger": ["1", 0]}},
-                "3": {"class_type": "PreviewAny", "inputs": {"source": ["2", 0]}},
-            })
-            log.info("asked ReActor to unload its face models")
-        except ComfyNotRunningError:
-            pass  # they went with the process
+            self.submit_prompt(prompt)
         except (ComfyError, httpx.HTTPError) as exc:
-            log.warning("ReActor's face models could not be unloaded: %s (continuing)", exc)
+            log.warning("ComfyUI may free the card late: %s (continuing)", exc)
         self._reactor_loaded = False
 
     def system_stats(self) -> dict:
@@ -1808,6 +1815,9 @@ class MockComfyClient:
         self.freed += 1
         log.info("[mock comfyui] /free called (no real VRAM to free in mock mode)")
 
+    def interrupt(self, prompt_id: str) -> None:
+        log.info("[mock comfyui] /interrupt called (the mock runs each prompt inside the call)")
+
     def queue_status(self) -> Tuple[int, int]:
         return 0, 0  # the mock runs each prompt inside the call: never a queue
 
@@ -2080,6 +2090,9 @@ def _delete_run_outputs(images: Sequence[ComfyImage]) -> int:
 
 # KI-157: how often `ComfyUIManager.wait_until_freed` asks ComfyUI again.
 _FREE_WAIT_POLL_S = 0.25
+# ComfyUI has freed the card once it holds less than half of what it held, or less than
+# this. Its cache alone shrinks by some 0.2 GB after any prompt (KI-176).
+_FREE_WAIT_EMPTY_BYTES = 500_000_000
 
 
 class ComfyUIManager:
@@ -2265,7 +2278,7 @@ class ComfyUIManager:
                          limit_s: Optional[float] = None) -> float:
         """Before a load outside ComfyUI (the owner's decision G, 2026-12-15):
         if `/free` went out while a prompt ran, wait until ComfyUI is idle (its
-        queue empty, nothing running) and its VRAM has dropped below what it
+        queue empty, nothing running) and its VRAM has dropped well below what it
         held then, up to `config.COMFY_FREE_WAIT_S` (30 s). Then return, whatever
         happened: the caller loads anyway, and the existing out-of-memory
         handling deals with the rest. No wait when nothing is pending (`/free`
@@ -2289,7 +2302,7 @@ class ComfyUIManager:
                             "longer answers (%s): going ahead", waited, before, exc)
                 return waited
             waited = self._clock() - start
-            if not running and not waiting and (vram < held or vram == 0):
+            if not running and not waiting and vram < max(held / 2, _FREE_WAIT_EMPTY_BYTES):
                 log.info("waited %.1f s for ComfyUI to free the card before %s (its VRAM "
                          "%.2f -> %.2f GB)", waited, before, held / 1e9, vram / 1e9)
                 return waited
