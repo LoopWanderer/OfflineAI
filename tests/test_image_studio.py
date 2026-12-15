@@ -1215,7 +1215,10 @@ def test_training_holds_the_exclusive_gpu_lock_against_other_products(studio_env
         # app-wide ExclusiveGpuLockError handler (here: a Generate submit).
         blocked = client.post("/api/image_studio/generate", json={"prompt": "x"})
         assert blocked.status_code == 503
-        assert "training in progress" in blocked.json()["detail"]
+        # B8 (the owner, 2026-12-15): the refusal names the job in plain words.
+        assert blocked.json()["detail"] == (
+            "Busy: the Custom Subject training is using the whole GPU. "
+            "Try again when it finishes, or cancel it.")
         assert model_manager.get_manager().exclusive_product() == \
             config.IMAGE_STUDIO_TRAIN_PRODUCT_ID
     finally:
