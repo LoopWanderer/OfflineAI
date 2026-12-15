@@ -254,53 +254,20 @@ def test_faceswap_is_base_independent_only_reactor_resident(client):
     assert swap["loaded"] == config.VIDEO_STUDIO_FACESWAP_KEY
     loaded = mgr.status()["loaded_models"]
     assert loaded == [config.VIDEO_STUDIO_FACESWAP_KEY]
-    assert config.VIDEO_STUDIO_MODEL_KEY not in loaded  # no Wan
     assert "image_primary" not in loaded  # no Flux
     assert done["meta"]["base_independent"] is True
     assert done["meta"]["est_peak_vram_gb"] <= 4.0
 
 
-def test_faceswap_unloads_a_warm_exclusive_wan(client):
-    """Even when a Wan base is warm AND holds the GPU EXCLUSIVELY (a prior
-    Style render), starting a face swap frees it so the swap runs base-independent
-    (no diffusion base resident) and the exclusive lock is cleared."""
+def test_faceswap_unloads_video_studios_own_warm_tool(client):
+    """A same-product acquire adds to what is loaded, so the upscaler an earlier
+    job left warm has to be freed first: the swap runs alone."""
     mgr = model_manager.get_manager()
-    gen = client.post("/api/video_studio/style", json={"clip": _clip_data_url(), "preset": "watercolor", "steps": 3})
-    _wait_gen(client, gen.json()["id"])
-    assert config.VIDEO_STUDIO_MODEL_KEY in mgr.status()["loaded_models"]
-    assert mgr.exclusive_product() == config.VIDEO_STUDIO_PRODUCT_ID
-
+    mgr.acquire("video_studio", [config.VIDEO_STUDIO_UPSCALE_KEY])
     done = _wait(client, _start(client).json()["id"])
     assert done["status"] == "complete", done
-    swap = done["meta"]["model_swap"]
-    assert config.VIDEO_STUDIO_MODEL_KEY in swap["unloaded_others"]  # Wan freed
+    assert config.VIDEO_STUDIO_UPSCALE_KEY in done["meta"]["model_swap"]["unloaded_others"]
     assert mgr.status()["loaded_models"] == [config.VIDEO_STUDIO_FACESWAP_KEY]
-    assert mgr.exclusive_product() is None  # exclusive lock cleared
-
-
-def test_wan_render_after_faceswap_runs_wan_alone(client):
-    """The reverse guarantee: a Wan render started AFTER a face swap (which leaves
-    its base-independent tool warm) frees that sibling first, so Wan runs ALONE
-    (never co-resident with the ReActor tool)."""
-    mgr = model_manager.get_manager()
-    done = _wait(client, _start(client).json()["id"])
-    assert done["status"] == "complete"
-    assert mgr.status()["loaded_models"] == [config.VIDEO_STUDIO_FACESWAP_KEY]
-
-    gen = client.post("/api/video_studio/style", json={"clip": _clip_data_url(), "preset": "watercolor", "steps": 3})
-    gdone = _wait_gen(client, gen.json()["id"])
-    assert gdone["status"] == "complete", gdone
-    assert config.VIDEO_STUDIO_FACESWAP_KEY in gdone["meta"]["model_swap"]["unloaded_others"]
-    assert mgr.status()["loaded_models"] == [config.VIDEO_STUDIO_MODEL_KEY]  # Wan alone
-
-
-def _wait_gen(client, job_id, *, timeout=15.0):
-    deadline = time.time() + timeout
-    body = client.get(f"/api/video_studio/job/{job_id}").json()
-    while body["status"] not in ("complete", "error", "cancelled") and time.time() < deadline:
-        time.sleep(0.02)
-        body = client.get(f"/api/video_studio/job/{job_id}").json()
-    return body
 
 
 # ---------------------------------------------------------------------------

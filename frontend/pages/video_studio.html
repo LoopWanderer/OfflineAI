@@ -2,24 +2,24 @@
 <!--
   Video Studio -- face swap + upscale/enhance + style (Task 7.2: per-frame
   ReActor video face swap; Task 7.3: per-frame Real-ESRGAN upscale plus the
-  optional enhance pass; Task 7.4: preset restyle over Wan2.2 V2V). The
-  Generate mode (text/image/video-to-video) was removed on 2026-12-08.
+  optional enhance pass; Style: six image-filter looks). The Generate mode
+  (text/image/video-to-video) was removed on 2026-12-08, and Wan2.2 with it on
+  2026-12-15.
 
   Face Swap: a source face + a short target clip -> the face swapped onto the
   subject on every frame, with the original audio kept. **Base-independent** --
-  no Wan/Flux base loaded (only the ~2GB ReActor tool). Its own caps + honest
+  no diffusion base loaded (only the ~2GB ReActor tool). Its own caps + honest
   expectation copy.
 
   Upscale: a short clip -> every frame upscaled 2x/4x via Real-ESRGAN (ffmpeg
   extraction/reassembly, original audio muxed back), shown as a side-by-side
-  before/after preview + download. **Base-independent** -- no Wan/Flux base
+  before/after preview + download. **Base-independent** -- no diffusion base
   loaded (only the ~0.5GB Real-ESRGAN tool, shared with Image Studio's Task-2.4
   upscale). Per-frame upscaling is slow -- the pane says so up front.
 
-  Style (Task 7.4): a short clip -> restyled in a chosen PRESET (anime /
-  watercolor / cinematic film-look / claymation / …) at a subtle<->strong
-  strength, while its motion + composition survive. A THIN preset layer over the
-  Task-7.1 V2V recipe -- the SAME exclusive Wan base + caps + expectation copy.
+  Style: a short clip + a look (cinematic / watercolor / oil / ink comic / flat
+  vector / cartoon) at a subtle<->strong strength. Classic image filters on the
+  CPU: no model loads, and the clip keeps its size, frame rate and sound.
 -->
 <html lang="en">
 <head>
@@ -89,6 +89,7 @@
     .vs-preset {
       border: 1.5px solid var(--border, #3a3d46); border-radius: 10px; padding: 10px 12px;
       background: rgba(255,255,255,0.03); cursor: pointer; text-align: left;
+      color: inherit; font-family: inherit; /* a button's own text is black (KI-172) */
     }
     .vs-preset.active { border-color: #4a52c8; background: rgba(74,82,200,0.14); }
     .vs-preset-name { font-size: 13.5px; font-weight: 600; margin-bottom: 3px; }
@@ -116,8 +117,8 @@
   <main class="product-page">
     <a class="back-link" href="/">&larr; Back to dashboard</a>
     <h1>&#x1F3AC; Video Studio</h1>
-    <p>Swap a face in a clip, upscale and enhance a clip, or restyle it. Each
-       mode loads only its own models; Style runs Wan2.2 alone on the GPU.</p>
+    <p>Swap a face in a clip, upscale and enhance a clip, or give it a painted or
+       film look. Each mode loads only what it needs; Style loads no model at all.</p>
 
     <div class="vs-modes" id="vs-modes">
       <button type="button" class="vs-mode-tab active" data-mode="faceswap">Face Swap</button>
@@ -263,60 +264,35 @@
       </div>
     </div><!-- /vs-upscale-panel -->
 
-    <!-- ================= Style panel (Task 7.4) ================= -->
+    <!-- ================= Style panel: six image-filter looks ================= -->
     <div id="vs-style-panel" class="vs-hidden">
-      <div class="vs-expectation" id="st-expectation">Loading style expectations…</div>
+      <div class="vs-expectation" id="st-expectation">Loading the looks…</div>
       <div class="vs-caps" id="st-caps"></div>
 
       <div class="vs-form">
         <div class="vs-field">
           <label>Source clip (short)</label>
           <div class="vs-dropzone" id="st-clip-drop">
-            <span id="st-clip-hint">Drop a short clip here or click to choose — it will be restyled while keeping its motion.</span>
+            <span id="st-clip-hint">Drop a short clip here or click to choose. It keeps its motion, size and sound.</span>
             <input type="file" id="st-clip-input" accept="video/*,image/gif,image/webp" class="vs-hidden" />
           </div>
         </div>
 
         <div class="vs-field">
-          <label>Style preset</label>
+          <label>Look</label>
           <div class="vs-presets" id="st-presets"></div>
         </div>
 
         <div class="vs-field">
-          <label>Restyle strength: <span id="st-strength-val">subtle ↔ strong</span>
-            <span style="opacity:0.6">(higher = a stronger restyle; motion is always kept)</span>
-          </label>
+          <label for="st-strength">Strength: <span id="st-strength-val">balanced</span></label>
           <input type="range" id="st-strength" min="0" max="1" step="0.05" value="0.5" />
         </div>
 
-        <div class="vs-field">
-          <label>Extra detail (optional)</label>
-          <textarea class="vs-textarea" id="st-prompt" placeholder="Optional extra direction folded into the style…" style="min-height:48px"></textarea>
-        </div>
+        <label class="vs-check" id="st-letterbox-row">
+          <input type="checkbox" id="st-letterbox" /> Add cinema bars (2.39:1) at the top and bottom
+        </label>
 
-        <div class="vs-row">
-          <div class="vs-field">
-            <label>Duration: <span id="st-seconds-val">4</span>s</label>
-            <input type="range" id="st-seconds" min="1" max="5" step="0.5" value="4" />
-          </div>
-          <div class="vs-field">
-            <label>Resolution (long edge)</label>
-            <select class="vs-select" id="st-edge">
-              <option value="512">512 px</option>
-              <option value="576">576 px</option>
-              <option value="640">640 px</option>
-              <option value="704" selected>704 px</option>
-              <option value="720">720 px</option>
-            </select>
-          </div>
-          <div class="vs-field">
-            <label>Seed (blank = random)</label>
-            <input type="number" class="vs-input" id="st-seed" placeholder="random" style="width:120px" />
-          </div>
-        </div>
-
-        <button type="button" class="vs-generate" id="st-style">Restyle clip</button>
-        <div class="vs-vram" id="st-vram"></div>
+        <button type="button" class="vs-generate" id="st-style">Apply look</button>
       </div>
 
       <div class="vs-progress" id="st-progress">

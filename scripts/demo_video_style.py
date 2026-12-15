@@ -1,45 +1,21 @@
-"""Task 7.4 mock-mode demo: Video Studio style transfer (preset restyle over V2V).
+"""Video Studio Style demo: every look over one clip, on the CPU (no model, no server).
 
 Run from the repo root:
 
-    python scripts/demo_video_style.py
+    python scripts/demo_video_style.py [--clip CLIP.mp4] [--strength 0.5] [--out DIR]
 
-Reproduces the Task-7.4 manual test in the sandbox (`EXECUTION_MODE="mock"`):
-"one clip x two presets" -- a short input clip is restyled in TWO different
-presets while its motion + composition survive. It drives the exact
-`/api/video_studio/*` calls `frontend/js/video_style.js` makes, against the real
-FastAPI app via `TestClient` (no server process, no network):
-
-  1. GET  /style/presets     print the preset catalogue + the HARD caps + the
-                             honest expectation line.
-  2. For TWO presets at two strengths (subtle / strong) on the SAME clip:
-       POST /style           start the pollable job -- Style runs the Wan V2V
-                             recipe, acquiring the GPU EXCLUSIVELY (everything
-                             else unloads first), preset prompt + tuned denoise
-                             baked in.
-       poll /job/{id}        watch step progress + the ETA count down.
-       GET  /result/{id}/{n} download the restyled clip (mp4 on hardware; a
-                             genuinely-viewable animated WebP in the sandbox).
-  3. Prove EXCLUSIVITY: while Wan is resident, another product's load is refused
-     with ExclusiveGpuLockError; Release VRAM clears it.
-
-Style is a THIN layer over Task 7.1's V2V: no new pipeline, no new model. The
-(preset, strength) pair maps to a composed prompt + a BOUNDED denoise (clamped to
-the motion-preserving V2V window), then the SAME exclusive-Wan render path runs.
-
-Only the REAL Wan V2V restyle + real VRAM + look quality are Phase-8 ledger rows
-(docs/DEFERRED_VERIFICATION.md, DV-270..DV-273). Here every line of plumbing runs
-for real; the clip itself is the Pillow mock (the input's own frames re-timed with
-a denoise-scaled restyle tint, so MOTION is preserved).
-
-Writes each clip to a temp dir and prints the paths.
+It drives the same `/api/video_studio/style` calls the page makes, through
+`TestClient`. Style has no mock: this is the real result. Without `--clip` it draws
+a small moving one. For each look it saves the clip and prints how long it took and
+how steady it is: the mean change from frame to frame where the source stands still,
+next to the source's own (the source's is its noise, so a look at or below it does
+not shimmer). `sheet.png` shows three moments of every look under the source's.
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
-import io
-import logging
 import sys
 import tempfile
 import time
@@ -47,136 +23,100 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-logging.basicConfig(level=logging.INFO, format="%(levelname)-7s %(name)s: %(message)s")
-
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from PIL import Image  # noqa: E402
 
-from backend import config, idle_policy, model_manager, resource_monitor, session  # noqa: E402
+from backend import clip_io, session  # noqa: E402
+from backend.products.video_studio import jobs  # noqa: E402
 
 BASE = "/api/video_studio"
 
 
-def _clip_data_url(frames: int = 10) -> str:
-    """A tiny moving animated WebP so the restyle mock has real MOTION to keep."""
-    imgs = []
-    for i in range(frames):
-        im = Image.new("RGB", (384, 256), (24, 28, 48))
-        for x in range(384):
-            im.putpixel((x, (i * 22 + x) % 256), (250, 130, 60))
-        imgs.append(im)
-    buf = io.BytesIO()
-    imgs[0].save(buf, "WEBP", save_all=True, append_images=imgs[1:], duration=100, loop=0)
-    return "data:image/webp;base64," + base64.b64encode(buf.getvalue()).decode()
-
-
-def _wait(client: TestClient, job_id: str, *, timeout: float = 60.0) -> dict:
-    deadline = time.time() + timeout
-    body = client.get(f"{BASE}/job/{job_id}").json()
-    while body["status"] not in ("complete", "error", "cancelled") and time.time() < deadline:
-        eta = body.get("eta_seconds")
-        print(f"    …{body['phase']} — step {body['step']}/{body['total_steps']} "
-              f"({body['progress'] * 100:4.0f}%)" + (f", ETA ~{eta:.0f}s" if eta else ""))
-        time.sleep(0.4)
-        body = client.get(f"{BASE}/job/{job_id}").json()
-    return body
-
-
-def _save_clip(client: TestClient, clip: dict, out_dir: Path, tag: str) -> Path:
-    dl = client.get(clip["download_url"])
-    ext = Path(clip["download_name"]).suffix or ".webp"
-    path = out_dir / f"style_{tag}{ext}"
-    path.write_bytes(dl.content)
+def _draw_clip(path: Path) -> Path:
+    """Two seconds of a ball crossing a shaded wall."""
+    ramp = np.linspace(120, 220, 384, dtype=np.float32)
+    wall = np.repeat(np.stack([ramp * 0.75, ramp * 0.9, ramp], -1)[None], 256, 0).astype(np.uint8)
+    cv2.rectangle(wall, (290, 60), (350, 220), (60, 90, 40), -1)
+    with clip_io.Mp4Writer(path, (384, 256), 24) as out:
+        for i in range(48):
+            frame = wall.copy()
+            cv2.circle(frame, (60 + 4 * i, 130), 34, (60, 80, 210), -1, cv2.LINE_AA)
+            out.write(frame)
     return path
 
 
+def _read(path: Path) -> list:
+    info = clip_io.probe_video(path)
+    if info is None:
+        raise SystemExit(f"{path} could not be read")
+    size = (clip_io.even(info.width), clip_io.even(info.height))
+    with clip_io.ClipReader(path, size, max_frames=info.frames) as reader:
+        return list(reader)
+
+
+def still_change(frames: list, source: list) -> float:
+    """The mean change (in levels of 255) from one frame to the next, counted only
+    where the source barely changes."""
+    values = []
+    for k in range(1, min(len(frames), len(source))):
+        moved = cv2.absdiff(source[k], source[k - 1]).max(axis=2).astype(np.float32)
+        still = cv2.GaussianBlur(moved, (0, 0), 3) < 2.0
+        if still.any():
+            values.append(float(cv2.absdiff(frames[k], frames[k - 1])[still].mean()))
+    return float(np.mean(values)) if values else 0.0
+
+
 def main() -> int:
-    # Make the ETA visibly count down in the sandbox mock.
-    config.VIDEO_STUDIO_MOCK_STEP_DELAY_S = 0.15
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--clip", type=Path, help="the clip to style (default: a drawn one)")
+    parser.add_argument("--strength", type=float, default=0.5, help="0 subtle .. 1 strong")
+    parser.add_argument("--out", type=Path, help="where the clips go (default: a temp folder)")
+    args = parser.parse_args()
+    if clip_io.ffmpeg_path() is None:
+        print("This demo needs ffmpeg.")
+        return 1
+    out_dir = args.out or Path(tempfile.mkdtemp(prefix="video_style_demo_"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    clip = args.clip or _draw_clip(out_dir / "source.mp4")
+    source = _read(clip)
+    url = "data:video/mp4;base64," + base64.b64encode(clip.read_bytes()).decode()
 
-    # Clean app-wide singletons so the demo is reproducible.
-    if getattr(resource_monitor, "_query_gpu_vram_via_pynvml", None) is not None:
-        resource_monitor._query_gpu_vram_via_pynvml = lambda: None  # type: ignore
-    manager = model_manager.get_manager()
-    manager.release_all()
-    idle_policy.get_policy().clear()
-    session.get_store().wipe_all()
+    from backend.main import app
 
-    import backend.main as m
-
-    out_dir = Path(tempfile.mkdtemp(prefix="video_style_demo_"))
-
-    with TestClient(m.app) as client:
-        print("\n=== Video Studio — style transfer (preset restyle over V2V, mock mode) ===\n")
-
-        body = client.get(f"{BASE}/style/presets").json()
-        caps = body["caps"]
-        print("HARD CAPS:")
-        print(f"  duration ≤ {caps['max_seconds']}s   fps {caps['fps']}   "
-              f"long edge ≤ {caps['max_edge']}px   (Wan2.2 TI2V-5B V2V, EXCLUSIVE, "
-              f"est peak ≈ {caps['est_peak_vram_gb']}GB, margin {caps['vram_margin_gb']}GB < 16GB)")
-        print(f"  expectation: \"{caps['expectation']}\"")
-        print(f"  capability : {body['capability']['reason']}\n")
-
-        print(f"STYLE PRESETS ({len(caps['presets'])}):")
-        for p in caps["presets"]:
-            print(f"  {p['id']:12s} {p['label']:20s} denoise {p['denoise_lo']:.2f}–{p['denoise_hi']:.2f}  "
-                  f"— {p['description']}")
-        print()
-
-        clip = _clip_data_url()
-
-        # The Task-7.4 manual test: ONE clip x TWO presets (at contrasting strengths).
-        scenarios = [
-            ("anime-strong", {"preset": "anime", "strength": 0.85}),
-            ("watercolor-subtle", {"preset": "watercolor", "strength": 0.25}),
-        ]
-
-        peak_rows = []
-        for tag, opts in scenarios:
-            payload = {"clip": clip, "steps": 12, "seconds": 4, "edge": 704, **opts}
-            print(f"--- {tag} — POST /style (preset={opts['preset']}, "
-                  f"strength={opts['strength']}) ---")
-            r = client.post(f"{BASE}/style", json=payload)
-            assert r.status_code == 200, (tag, r.status_code, r.text)
-            done = _wait(client, r.json()["id"])
-            assert done["status"] == "complete", (tag, done.get("error"))
-            out = done["clips"][0]
-            meta = done["meta"]
-            st = meta["style"]
-            path = _save_clip(client, out, out_dir, tag)
-            swap = meta["model_swap"]
-            print(f"  ✓ {st['label']} @ strength {st['strength']:.2f} -> denoise "
-                  f"{st['denoise']:.3f} (window {st['denoise_window'][0]:.2f}–"
-                  f"{st['denoise_window'][1]:.2f}, bounded to keep motion)")
-            print(f"    clip: {out['mime']}, ~{out['seconds']:.0f}s @ {out['fps']}fps, "
-                  f"{out['frames']} frames -> {path.name} ({path.stat().st_size} bytes)")
-            print(f"    prompt: \"{st['composed_prompt'][:88]}…\"")
-            print(f"    exclusive holder = {meta['exclusive_holder']}, unloaded first "
-                  f"= {swap['unloaded_others'] or 'nothing'}, est peak VRAM "
-                  f"{meta['est_peak_vram_gb']}GB (margin {meta['vram_margin_gb']}GB < 16GB)\n")
-            peak_rows.append((tag, meta["est_peak_vram_gb"], meta["vram_margin_gb"]))
-
-        # -- exclusivity: another product is blocked while Wan is resident --------
-        print("--- exclusivity: Wan holds the GPU EXCLUSIVELY (Style is the same base) ---")
-        print(f"  exclusive holder now: {manager.exclusive_product()}")
-        try:
-            manager.acquire("image_studio", ["image_primary"])
-            print("  ✗ ERROR: expected ExclusiveGpuLockError")
-        except model_manager.ExclusiveGpuLockError as exc:
-            print(f"  ✓ image_studio blocked: {exc}")
-        manager.release_all()
-        print(f"  ✓ after Release VRAM: exclusive holder = {manager.exclusive_product()}, "
-              f"loaded = {manager.status()['loaded_models']}\n")
-
-        print("=== PEAK-VRAM TABLE (est; real numbers are Phase-8 DV-270..273) ===")
-        for tag, peak, margin in peak_rows:
-            print(f"  {tag:20s} est peak {peak:>5.1f}GB   margin {margin:>4.1f}GB under 16GB")
-        print(f"\nClips written to: {out_dir}")
-        print("(mock = the input clip's own frames re-timed + tinted, motion preserved; "
-              "on the production GPU these are real Wan2.2 V2V restyles.)")
-
-    return 0
+    failed = 0
+    with TestClient(app) as client:
+        caps = client.get(f"{BASE}/style/presets").json()["caps"]
+        print(f"\n{caps['expectation']}\n")
+        rows = []
+        for look in caps["presets"]:
+            started = time.time()
+            job = client.post(f"{BASE}/style", json={
+                "clip": url, "preset": look["id"], "strength": args.strength}).json()
+            jobs.join(job["id"])
+            took = time.time() - started
+            job = client.get(f"{BASE}/job/{job['id']}").json()
+            if job["status"] != "complete":
+                print(f"  {look['label']:20s} FAILED: {job['error']}")
+                failed += 1
+                continue
+            path = out_dir / job["clips"][0]["download_name"]
+            path.write_bytes(client.get(job["clips"][0]["download_url"]).content)
+            frames = _read(path)
+            shape = job["meta"]["clip"]
+            print(f"  {look['label']:20s} {took:6.1f} s  {shape['width']}x{shape['height']}, "
+                  f"{len(frames)} frames, still areas change {still_change(frames, source):.2f} "
+                  f"a frame (source {still_change(source, source):.2f}) -> {path.name}")
+            rows.append(frames)
+        session.get_store().wipe_all()
+    size = rows[0][0].shape[1::-1] if rows else None
+    if size:
+        moments = [int(len(source) * t) for t in (0.1, 0.5, 0.9)]
+        sheet = [np.hstack([cv2.resize(row[min(k, len(row) - 1)], size) for k in moments])
+                 for row in [source, *rows]]
+        cv2.imwrite(str(out_dir / "sheet.png"), np.vstack(sheet))
+    print(f"\nClips and sheet.png: {out_dir}")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

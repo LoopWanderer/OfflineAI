@@ -578,15 +578,12 @@ app.include_router(atelier.router)
 
 
 # ---------------------------------------------------------------------------
-# Video Studio -- the shared Wan2.2 render path + Style (Tasks 7.1 / 7.4)
+# Video Studio -- Style: six image-filter looks on the CPU
 # ---------------------------------------------------------------------------
-# POST /api/video_studio/style (a pollable job) + /job/{id} + /caps +
-# /capability + /result/{id}/{name} download
-# (backend/products/video_studio/service.py). Wan2.2 TI2V-5B GGUF Q8 acquires
-# the GPU EXCLUSIVELY (unloads everything else first, blocks other products
-# while resident), with HARD caps on duration/resolution. The user-facing
-# Generate mode (T2V / I2V / V2V) was removed on 2026-12-08; Style still runs
-# through its V2V render path. Face swap and upscale add their routers below.
+# POST /api/video_studio/style (a pollable job) + /style/presets + /job/{id} +
+# /result/{id}/{name} download (backend/products/video_studio/service.py). No
+# model and no lease: the filters (filters.py) run the same in mock and real mode.
+# Face swap and upscale add their routers below.
 
 app.include_router(video_studio_service.router)
 

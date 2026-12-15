@@ -143,3 +143,26 @@ def test_the_webp_fallback_animates_for_the_clips_length(tmp_path):
             frame.load()
             durations.append(frame.info["duration"])
     assert len(durations) == 15 and sum(durations) == 1000
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("mode", ["faceswap", "upscale"])
+def test_an_upright_phone_clip_is_not_squashed(tmp_path, mode):
+    """KI-171: a phone stores an upright clip sideways with a rotation beside it.
+    Face swap and Upscale took the stored size, so a clip above their size cap had
+    its upright frames squeezed into a sideways one."""
+    from backend.products.video_studio import faceswap, upscale
+
+    module = {"faceswap": faceswap, "upscale": upscale}[mode]
+    flat = tmp_path / "flat.mp4"
+    with clip_io.Mp4Writer(flat, (1920, 1080), 24) as out:
+        for _ in range(3):
+            out.write(np.zeros((1080, 1920, 3), np.uint8))
+    phone = tmp_path / "phone.mp4"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(flat), "-c", "copy",
+                    "-metadata:s:v:0", "rotate=90", str(phone)], check=True)
+    info = module.probe_clip(phone)
+    assert (info.width, info.height, info.frames) == (1080, 1920, 3)
+    capped = {"faceswap": lambda: faceswap._capped_working_size(info),
+              "upscale": lambda: upscale._capped_source_size(info)}[mode]()
+    assert capped[0] / capped[1] == pytest.approx(1080 / 1920, abs=0.01)

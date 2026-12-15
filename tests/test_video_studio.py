@@ -1,26 +1,16 @@
-"""test_video_studio.py -- Video Studio's shared Wan2.2 render path (Task 7.1).
+"""test_video_studio.py -- Video Studio's Wan2.2 recipes and shared frame helpers.
 
-The user-facing Generate mode (T2V / I2V / V2V) was removed on 2026-12-08; its
-render path stays because Style (Task 7.4) runs through the V2V recipe and the
-staging sweep mirrors the I2V recipe. Everything that runs FOR REAL in the
-sandbox (01_SANDBOX_WORKFLOW.md): the three recipes validate, the hard caps
-clamp, the pollable job renders a watchable clip with step-progress + ETA, Wan
-acquires the GPU EXCLUSIVELY (unloads everything else first + blocks other
-products), and the clip player data-URL + the guarded mp4/webp download work. The real Wan render + VRAM/quality checks are
-docs/DEFERRED_VERIFICATION.md rows (DV-251..).
+The user-facing Generate mode was removed on 2026-12-08, and Style stopped using
+Wan2.2 on 2026-12-15 (test_video_style.py).
 """
 
 from __future__ import annotations
-
-import base64
-import io
-import time
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from backend import comfy_driver, config, model_manager, session
+from backend import comfy_driver, config
 from backend.products.video_studio import recipes, render
 
 
@@ -35,35 +25,6 @@ def client():
 
     with TestClient(m.app) as c:
         yield c
-    # Reset the shared Model Manager + session between tests (exclusive lock!).
-    model_manager.get_manager().release_all()
-    session.get_store().wipe_all()
-
-
-def _img_data_url(w: int = 640, h: int = 480) -> str:
-    im = Image.new("RGB", (w, h), (0, 0, 0))
-    for x in range(w):
-        for y in range(0, h, 30):
-            im.putpixel((x, y), (x % 255, 120, 200))
-    buf = io.BytesIO()
-    im.save(buf, "PNG")
-    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
-
-
-def _clip_data_url(frames: int = 6) -> str:
-    imgs = [Image.new("RGB", (320, 240), (i * 30 % 255, 60, 180)) for i in range(frames)]
-    buf = io.BytesIO()
-    imgs[0].save(buf, "WEBP", save_all=True, append_images=imgs[1:], duration=100, loop=0)
-    return "data:image/webp;base64," + base64.b64encode(buf.getvalue()).decode()
-
-
-def _wait(client, job_id, *, timeout=15.0):
-    deadline = time.time() + timeout
-    body = client.get(f"/api/video_studio/job/{job_id}").json()
-    while body["status"] not in ("complete", "error", "cancelled") and time.time() < deadline:
-        time.sleep(0.02)
-        body = client.get(f"/api/video_studio/job/{job_id}").json()
-    return body
 
 
 # ---------------------------------------------------------------------------
@@ -124,21 +85,6 @@ def test_param_builders_inject_resolvably():
 # ---------------------------------------------------------------------------
 
 
-def test_caps_endpoint_exposes_hard_caps_and_expectation(client):
-    body = client.get("/api/video_studio/caps").json()
-    caps = body["caps"]
-    assert caps["max_seconds"] == config.VIDEO_STUDIO_MAX_SECONDS
-    assert caps["max_edge"] == config.VIDEO_STUDIO_MAX_EDGE
-    assert caps["fps"] == config.VIDEO_STUDIO_FPS
-    assert caps["expectation"] == config.VIDEO_STUDIO_EXPECTATION
-    assert "several minutes" in caps["expectation"]
-    # <=720p and the 16GB margin are surfaced for the UI.
-    assert caps["max_edge"] <= 720
-    assert caps["est_peak_vram_gb"] <= 16.0
-    assert caps["vram_margin_gb"] == round(16.0 - caps["est_peak_vram_gb"], 2)
-    assert body["capability"]["available"] is True  # mock mode
-
-
 def test_caps_helpers_clamp():
     assert config.video_studio_seconds(999) == config.VIDEO_STUDIO_MAX_SECONDS
     assert config.video_studio_working_edge(4000) == 720
@@ -159,148 +105,9 @@ def test_caps_helpers_clamp():
 # route are all exercised through POST /style below.
 
 
-def _style(client, **extra):
-    body = {"clip": _clip_data_url(), "preset": "watercolor", "steps": 4}
-    body.update(extra)
-    return client.post("/api/video_studio/style", json=body)
-
-
 def test_generate_route_is_gone(client):
     r = client.post("/api/video_studio/generate", json={"mode": "t2v", "prompt": "x"})
     assert r.status_code in (404, 405)
-
-
-def test_style_renders_clip_through_the_v2v_path(client):
-    r = _style(client, steps=8)
-    assert r.status_code == 200
-    done = _wait(client, r.json()["id"])
-    assert done["status"] == "complete", done
-    clip = done["clips"][0]
-    assert clip["mime"].startswith(("video/", "image/"))
-    assert clip["frames"] >= 2 and clip["seconds"] > 0
-    assert done["total_steps"] == 8
-    assert done["progress"] == 1.0
-
-
-def test_step_progress_and_eta_flow(client, monkeypatch):
-    """A render reports step progress AND an ETA (Task 7.1 item 3) -- the mock
-    emits synthetic per-step events with a small delay so the pipeline is
-    exercised for real."""
-    monkeypatch.setattr(config, "VIDEO_STUDIO_MOCK_STEP_DELAY_S", 0.03)
-    jid = _style(client, steps=6).json()["id"]
-    saw_eta = False
-    saw_partial = False
-    for _ in range(800):
-        b = client.get(f"/api/video_studio/job/{jid}").json()
-        if 0 < b["progress"] < 1.0:
-            saw_partial = True
-        if b["eta_seconds"] is not None and b["eta_seconds"] > 0:
-            saw_eta = True
-        if b["status"] == "complete":
-            break
-        time.sleep(0.005)
-    assert saw_partial, "never observed a partial step-progress snapshot"
-    assert saw_eta, "never observed a positive ETA"
-    assert b["elapsed_seconds"] is not None
-
-
-# ---------------------------------------------------------------------------
-# 4. HARD-cap clamping over the wire
-# ---------------------------------------------------------------------------
-
-
-def test_request_over_caps_is_clamped(client):
-    done = _wait(client, _style(client, seconds=60, edge=1600, steps=500).json()["id"])
-    meta = done["meta"]
-    assert meta["seconds"] <= config.VIDEO_STUDIO_MAX_SECONDS
-    assert meta["edge"] <= config.VIDEO_STUDIO_MAX_EDGE
-    assert meta["steps"] <= config.VIDEO_STUDIO_MAX_STEPS
-
-
-# ---------------------------------------------------------------------------
-# 5. Exclusivity -- Wan unloads EVERYTHING else first + blocks other products
-# ---------------------------------------------------------------------------
-
-
-def test_wan_unloads_everything_else_first(client):
-    """Acquiring Wan first unloads a resident OTHER product (§6.1 'Wan runs
-    alone'). Load Image Studio's fp8 base, then a Video Studio render must unload
-    it before Wan becomes resident."""
-    mgr = model_manager.get_manager()
-    mgr.acquire("image_studio", ["image_primary"])
-    assert "image_primary" in mgr.status()["loaded_models"]
-
-    done = _wait(client, _style(client).json()["id"])
-    assert done["status"] == "complete", done
-    swap = done["meta"]["model_swap"]
-    assert "image_primary" in swap["unloaded_others"]
-    assert swap["loaded"] == config.VIDEO_STUDIO_MODEL_KEY
-    assert mgr.status()["loaded_models"] == [config.VIDEO_STUDIO_MODEL_KEY]
-
-
-def test_wan_holds_gpu_exclusively(client):
-    """While Wan is resident it is EXCLUSIVE: another product's acquire is
-    refused with ExclusiveGpuLockError until release."""
-    mgr = model_manager.get_manager()
-    done = _wait(client, _style(client).json()["id"])
-    assert done["status"] == "complete"
-    assert mgr.exclusive_product() == config.VIDEO_STUDIO_PRODUCT_ID
-    assert done["meta"]["exclusive"] is True
-    assert done["meta"]["exclusive_holder"] == config.VIDEO_STUDIO_PRODUCT_ID
-    with pytest.raises(model_manager.ExclusiveGpuLockError):
-        mgr.acquire("image_studio", ["image_primary"])
-    # The panic button clears it.
-    mgr.release_all()
-    assert mgr.exclusive_product() is None
-
-
-def test_exclusive_lock_maps_to_503_for_other_products(client):
-    """A blocked other-product submit surfaces as a readable 503, not a 500
-    (backend/main.py's ExclusiveGpuLockError handler)."""
-    _wait(client, _style(client).json()["id"])
-    # An Image Studio generate now hits the exclusive lock at acquire time.
-    r2 = client.post("/api/image_studio/generate", json={"mode": "t2i", "prompt": "hello"})
-    assert r2.status_code == 503
-    # KI-133: the 503 names Video Studio's video model, not a training run; and
-    # B8 (the owner, 2026-12-15): in plain words, no internal names.
-    detail = r2.json()["detail"]
-    assert detail.startswith("Busy: Video Studio's video model is using the whole GPU")
-    assert "training" not in detail.lower() and "video_studio" not in detail
-
-
-# ---------------------------------------------------------------------------
-# 6. Result player + download
-# ---------------------------------------------------------------------------
-
-
-def test_result_download_serves_the_clip(client):
-    done = _wait(client, _style(client).json()["id"])
-    clip = done["clips"][0]
-    dl = client.get(clip["download_url"])
-    assert dl.status_code == 200
-    assert len(dl.content) > 0
-    assert dl.headers["content-type"] == clip["mime"]
-
-
-def test_download_path_traversal_guard(client):
-    jid = _wait(client, _style(client).json()["id"])["id"]
-    bad = client.get(f"/api/video_studio/result/{jid}/..%2f..%2fsecret.txt")
-    assert bad.status_code in (400, 404)
-
-
-# ---------------------------------------------------------------------------
-# 7. Validation / gating
-# ---------------------------------------------------------------------------
-
-
-def test_unknown_job_404(client):
-    assert client.get("/api/video_studio/job/vid-does-not-exist").status_code == 404
-
-
-def test_capability_endpoint(client):
-    cap = client.get("/api/video_studio/capability").json()
-    assert cap["available"] is True
-    assert cap["mode"] == "mock"
 
 
 def test_page_has_no_generate_mode(client):

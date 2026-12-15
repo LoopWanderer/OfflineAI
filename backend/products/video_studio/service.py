@@ -1,45 +1,21 @@
-"""service.py -- Video Studio's shared Wan2.2 render path + Style (Tasks 7.1/7.4).
+"""service.py -- Video Studio's Style mode: six looks made with image filters.
 
-`01_PROJECT_DESIGN.md` §6 (Video Studio -- "heaviest workload, most constrained
-on 16GB"), `02_DEVELOPMENT_PLAN.md` Phase 7. Wan2.2 TI2V-5B GGUF Q8 through the
-shared Phase-2 ComfyUI driver.
+The owner's decision N (2026-12-15): Style is no longer a generative model. A look
+is a chain of classic filters (`filters.py`) applied to every frame of the clip, on
+the CPU, the same in mock and real mode. So a Style job takes no Model Manager lease,
+loads nothing, and leaves whatever is loaded where it is.
 
-The user-facing Generate mode (POST /generate: text/image/video-to-video) was
-removed on 2026-12-08 (owner decision). Its render path (`_run_generate_job`,
-the exclusive Wan acquire, the caps, the job/ETA pipeline, the download route)
-stays, because Style (POST /style, below) is a thin preset layer over the V2V
-recipe:
+  GET  /api/video_studio/style/presets     the looks, the caps, the expectation copy
+  POST /api/video_studio/style             clip + look + strength -> a pollable job
+  GET  /api/video_studio/job/{id}          its progress, ETA and clip
+  GET  /api/video_studio/result/{id}/{f}   download the clip
 
-  POST /api/video_studio/style             clip + preset + strength -> a job
-  GET  /api/video_studio/job/{id}          poll step progress + ETA + the clip
-  GET  /api/video_studio/caps              hard caps + the expectation copy
-  GET  /api/video_studio/capability        is generation available? (button gate)
-  GET  /api/video_studio/result/{id}/{f}   download the rendered clip (mp4/webp)
+The clip keeps its size, frame rate, length and sound, within the caps in
+`config.VIDEO_STUDIO_STYLE_*`. Frames go from ffmpeg through the filter and back to
+ffmpeg one at a time (`backend/clip_io.py`). Animated WebP/GIF/APNG uploads are read
+with Pillow: ffprobe sees one frame in them (KI-020).
 
-What Task 7.1 built, still used by Style:
-
- 1. **Three GGUF-Q8 recipes** -- `workflows/wan_{t2v,i2v,v2v}.json`, driven via
-    `recipes.py` (Style uses wan_v2v; wan_i2v is the canonical Wan
-    image-to-video the Phase-3 staging sweep mirrors). Node choices + the 16GB
-    offload strategy: `workflows/README.md`.
- 2. **HARD caps from config** -- max duration (~5s), max long edge (<=720p), fps
-    (24), clamped on every request; the UI shows them plus the expectation line
-    "Short, lower-resolution clips -- a render takes several minutes on this
-    hardware."
- 3. **A long pollable job with step progress + ETA** -- `jobs.VideoJob`
-    (`jobs.py`), run in a worker thread; Wan registers with the Model Manager as
-    **EXCLUSIVE** -- acquiring it unloads EVERYTHING else first and blocks any
-    other product from loading while it is resident.
- 4. **A result player + mp4 download** -- the clip is embedded as a data-URL for
-    the inline `<video>`/`<img>` player AND written to the session temp dir for
-    the guarded download route (real Wan emits mp4; the sandbox mock an animated
-    WebP/GIF).
-
-Sandbox note (`dev_phases/01_SANDBOX_WORKFLOW.md`): the Model Manager, the
-job/ETA pipeline, the caps clamping, the exclusivity, the clip player + download
-all run FOR REAL here; only the Wan render itself is mocked (a representative
-Pillow clip via `render.py`). Every GPU/weights/quality check is a
-`docs/DEFERRED_VERIFICATION.md` row.
+The other modes have their own routers: `faceswap.py` and `upscale.py`.
 """
 
 from __future__ import annotations
@@ -48,38 +24,33 @@ import base64
 import binascii
 import logging
 import re
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from backend import comfy_driver, config, idle_policy, model_manager, session, vlm
-from backend.products.video_studio import jobs, render
+from backend import clip_io, config, job_context, session, vlm
+from backend.products.video_studio import filters, jobs, render
 
 log = logging.getLogger("offline_ai.video_studio.service")
 
 router = APIRouter(prefix="/api/video_studio", tags=["video_studio"])
 
 PRODUCT_ID = config.VIDEO_STUDIO_PRODUCT_ID
-VIDEO_KEY = config.VIDEO_STUDIO_MODEL_KEY
-WORKFLOWS_DIR = Path(__file__).resolve().parent / "workflows"
 
-# Idle-policy feature name. Generation is service-style: Wan loads on submit and
-# unloads on leaving Video Studio / after the ~5-min service idle window. Because
-# the acquire is EXCLUSIVE, the idle/leave unload is also what releases the GPU
-# lock so another product can load again.
-GENERATE_FEATURE = "generate"
-# Style mode (Task 7.4) is the SAME exclusive Wan base driven through the V2V
-# recipe -- its own idle feature name, but it holds the identical exclusive GPU
-# lock as generation (leaving the page / the idle window releases it).
-STYLE_FEATURE = "style"
+# How many frames, spread over the clip, a look picks its colours from.
+_SAMPLE_FRAMES = 8
+_DEFAULT_FPS = 12.0  # an animated image that does not say how fast it plays
+
+WEBP_NOTE = (
+    "ffmpeg is not installed, so this clip is an animated WebP instead of an mp4."
+)
 
 _DATA_URL_RE = re.compile(r"^data:(?P<mime>[\w/.+-]+);base64,(?P<b64>.+)$", re.DOTALL)
 
-# Accept an input CLIP (v2v) as any of these -- the sandbox mock produces
-# animated webp/gif; real Wan input clips are mp4/webm.
 _CLIP_MIME_EXT = {
     "video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov",
     "image/gif": ".gif", "image/webp": ".webp", "image/apng": ".png",
@@ -87,130 +58,161 @@ _CLIP_MIME_EXT = {
 
 
 # ===========================================================================
-# Capability gate (mirrors multiview.sweep_capability)
+# What the page shows
 # ===========================================================================
 
 
-def wan_model_present() -> bool:
-    """True iff the Wan2.2 diffusion GGUF is installed in ComfyUI's models/unet/
-    (`config.WAN22_VIDEO_GGUF_DIR`, KI-124) -- the real-mode half of the capability
-    gate, reusing the SAME file the staging sweep probes for."""
-    return (config.WAN22_VIDEO_GGUF_DIR / config.VIDEO_STUDIO_WAN_UNET).is_file()
-
-
-def generation_capability() -> Dict[str, Any]:
-    """Whether generation is OFFERED, and why -- so the product degrades
-    gracefully until Phase 7 installs Wan2.2 (identical shape to the sweep's
-    gate)."""
-    mode = config.component_mode("comfy")
+def style_capability() -> Dict[str, Any]:
+    """Style needs no model and no ComfyUI, so only the product's switch counts."""
     if not config.VIDEO_STUDIO_ENABLED:
-        return {"available": False, "installed": wan_model_present(), "mode": mode,
-                "reason": "Video generation is disabled by configuration."}
-    if mode == "mock":
-        return {
-            "available": True, "installed": False, "mode": "mock",
-            "reason": "Sandbox preview — a representative clip renders here; the "
-                      "real Wan2.2 render lands on the production GPU (Phase 7/8).",
-        }
-    if not wan_model_present():
-        return {
-            "available": False, "installed": False, "mode": "real",
-            "reason": "Wan2.2 TI2V-5B isn’t installed yet — video generation "
-                      "lands with the Phase 7 (Video Studio) setup.",
-        }
-    return {"available": True, "installed": True, "mode": "real",
-            "reason": "Wan2.2 TI2V-5B ready."}
+        return {"available": False, "reason": "Video Studio is disabled by configuration."}
+    return {"available": True, "reason": "Runs on the processor: no model is loaded."}
 
 
-def caps() -> Dict[str, Any]:
-    """The HARD caps + the honest expectation copy the UI shows in every mode.
-    ONE server-side source of truth (Task 7.1 item 2)."""
-    est = config.video_studio_est_peak_vram_gb()
+def style_caps() -> Dict[str, Any]:
     return {
-        "max_seconds": config.VIDEO_STUDIO_MAX_SECONDS,
-        "default_seconds": config.VIDEO_STUDIO_DEFAULT_SECONDS,
-        "fps": config.VIDEO_STUDIO_FPS,
-        "max_edge": config.VIDEO_STUDIO_MAX_EDGE,
-        "default_edge": config.VIDEO_STUDIO_DEFAULT_EDGE,
-        "min_edge": config.VIDEO_STUDIO_MIN_EDGE,
-        "max_frames": config.video_studio_frame_count(config.VIDEO_STUDIO_MAX_SECONDS),
-        "v2v_denoise": {
-            "default": config.VIDEO_STUDIO_V2V_DENOISE_DEFAULT,
-            "min": config.VIDEO_STUDIO_V2V_DENOISE_MIN,
-            "max": config.VIDEO_STUDIO_V2V_DENOISE_MAX,
-        },
-        "expectation": config.VIDEO_STUDIO_EXPECTATION,
-        "base": "Wan2.2 TI2V-5B (GGUF Q8)",
-        "exclusive": config.VIDEO_STUDIO_EXCLUSIVE,
-        "est_peak_vram_gb": est,
-        "vram_budget_gb": 16.0,
-        "vram_margin_gb": round(16.0 - est, 2),
-        "modes": list(config.VIDEO_STUDIO_WORKFLOWS),
+        "mode": "style",
+        "presets": config.video_studio_style_presets_public(),
+        "default_preset": config.VIDEO_STUDIO_STYLE_DEFAULT_PRESET,
+        "strength": {"default": config.VIDEO_STUDIO_STYLE_STRENGTH_DEFAULT, "min": 0.0, "max": 1.0},
+        "max_seconds": config.VIDEO_STUDIO_STYLE_MAX_SECONDS,
+        "max_frames": config.VIDEO_STUDIO_STYLE_MAX_FRAMES,
+        "max_edge": config.VIDEO_STUDIO_STYLE_MAX_EDGE,
+        "max_upload_mb": config.VIDEO_STUDIO_MAX_UPLOAD_MB,
+        "expectation": config.VIDEO_STUDIO_STYLE_EXPECTATION,
+        "audio_preserved": True,
     }
 
 
+@router.get("/style/presets")
+def get_style_presets() -> Dict[str, Any]:
+    """The looks, the caps and whether Style is on."""
+    return {"caps": style_caps(), "capability": style_capability()}
+
+
+@router.get("/style/caps")
+def get_style_caps() -> Dict[str, Any]:
+    """Alias of `/style/presets`, named like the other modes' `/caps`."""
+    return get_style_presets()
+
+
 # ===========================================================================
-# Input decoding (pure Python + Pillow / base64; no engine)
+# Reading the clip
 # ===========================================================================
 
 
-def _decode_image(data_url: str, *, field: str = "image") -> bytes:
-    """Decode a base64 `data:image/...` URL to bytes, validating it is a real
-    image (a clean 422 on a malformed upload -- the same contract Image Studio
-    uses)."""
-    try:
-        data, _mime = vlm.data_url_to_image_bytes(data_url)
-    except vlm.MemoryGuardError as exc:
-        raise HTTPException(status_code=422, detail=f"{field}: {exc}") from exc
-    from PIL import Image, UnidentifiedImageError
-
-    import io as _io
-
-    try:
-        with Image.open(_io.BytesIO(data)) as img:
-            img.load()
-    except (UnidentifiedImageError, OSError, ValueError) as exc:
-        raise HTTPException(
-            status_code=422, detail=f"{field}: could not decode image data ({exc})"
-        ) from exc
-    return data
-
-
-def _decode_clip(data_url: str, *, field: str = "clip") -> Tuple[bytes, str]:
-    """Decode a base64 `data:` URL for an input CLIP (v2v) -- accepts video/* and
-    animated image/* (the sandbox mock's own webp/gif). Returns (bytes, ext).
-    Enforces a size cap so a huge upload can't exhaust memory."""
+def _decode_clip(data_url: str) -> Tuple[bytes, str]:
+    """The uploaded clip's bytes and file extension, or a 422."""
     match = _DATA_URL_RE.match(data_url or "")
     if match is None:
-        raise HTTPException(
-            status_code=422,
-            detail=f"{field}: must be a base64 'data:<mime>;base64,...' URL",
-        )
+        raise HTTPException(status_code=422,
+                            detail="clip: must be a base64 'data:<mime>;base64,...' URL")
     mime = match.group("mime").lower()
     ext = _CLIP_MIME_EXT.get(mime)
     if ext is None:
         raise HTTPException(
             status_code=422,
-            detail=f"{field}: unsupported clip type '{mime}' (accepted: "
-                   f"{', '.join(sorted(_CLIP_MIME_EXT))})",
-        )
+            detail=f"clip: unsupported clip type '{mime}' (accepted: "
+                   f"{', '.join(sorted(_CLIP_MIME_EXT))})")
     try:
         data = base64.b64decode(match.group("b64"))
     except (binascii.Error, ValueError) as exc:
-        raise HTTPException(status_code=422, detail=f"{field}: invalid base64 ({exc})") from exc
-    max_bytes = config.VIDEO_STUDIO_MAX_UPLOAD_MB * 1024 * 1024
-    if len(data) > max_bytes:
+        raise HTTPException(status_code=422, detail=f"clip: invalid base64 ({exc})") from exc
+    if len(data) > config.VIDEO_STUDIO_MAX_UPLOAD_MB * 1024 * 1024:
         raise HTTPException(
             status_code=422,
-            detail=f"{field}: clip is {len(data) // (1024 * 1024)}MB — the cap is "
-                   f"{config.VIDEO_STUDIO_MAX_UPLOAD_MB}MB (keep V2V inputs short)",
-        )
+            detail=f"clip: {len(data) // (1024 * 1024)} MB is over the "
+                   f"{config.VIDEO_STUDIO_MAX_UPLOAD_MB} MB limit (keep clips short)")
     return data, ext
 
 
+@dataclass
+class _Source:
+    """The uploaded clip, capped: `frames` of `size` will be styled."""
+
+    path: Path
+    size: Tuple[int, int]
+    fps: float
+    frames: int
+    source_size: Tuple[int, int]
+    source_frames: int
+    has_audio: bool
+    images: Optional[list] = None  # an animated image's frames, already decoded
+
+    def read(self) -> Iterator["Any"]:
+        """The frames to style, as BGR arrays of `size`."""
+        if self.images is None:
+            with clip_io.ClipReader(self.path, self.size, max_frames=self.frames) as reader:
+                yield from reader
+            return
+        import numpy as np
+        from PIL import Image
+
+        for image in self.images:
+            job_context.check_cancelled()
+            if image.size != self.size:
+                image = image.resize(self.size, Image.LANCZOS)
+            yield np.ascontiguousarray(np.asarray(image)[:, :, ::-1])
+
+
+def _read_animation(path: Path) -> Tuple[list, float, int]:
+    """(RGB frames within the caps, frame rate, the file's own frame count)."""
+    from PIL import Image, UnidentifiedImageError
+
+    try:
+        with Image.open(path) as opened:
+            total = getattr(opened, "n_frames", 1)
+            frames, length_ms = [], 0.0
+            limit = min(total, config.VIDEO_STUDIO_STYLE_MAX_FRAMES)
+            for i in range(limit):
+                job_context.check_cancelled()
+                opened.seek(i)
+                frames.append(opened.convert("RGB"))
+                length_ms += float(opened.info.get("duration") or 0)
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise clip_io.ClipError(f"this clip could not be read ({exc})") from exc
+    fps = 1000.0 * len(frames) / length_ms if length_ms else _DEFAULT_FPS
+    return frames, fps, total
+
+
+def open_clip(path: Path) -> _Source:
+    """Look at the uploaded clip and work out what will be styled."""
+    images = None
+    if render.is_animated_image_format(path):
+        images, fps, total = _read_animation(path)
+        width, height = images[0].size
+        has_audio = False
+    else:
+        if clip_io.ffmpeg_path() is None:
+            raise clip_io.FfmpegMissingError(
+                "ffmpeg is needed to read this video, and it was not found on this computer.")
+        info = clip_io.probe_video(path)
+        if info is None:
+            raise clip_io.ClipError("this clip could not be read: is it a video file?")
+        width, height, fps, total = info.width, info.height, info.fps, info.frames
+        has_audio = info.has_audio
+    frames = min(total, config.video_studio_style_frame_cap(fps))
+    scale = min(1.0, config.VIDEO_STUDIO_STYLE_MAX_EDGE / float(max(width, height)))
+    return _Source(
+        path=path, size=(clip_io.even(width * scale), clip_io.even(height * scale)), fps=fps,
+        frames=frames, source_size=(width, height), source_frames=total, has_audio=has_audio,
+        images=None if images is None else images[:frames],
+    )
+
+
 # ===========================================================================
-# Wire shapes + the job poll
+# The job
 # ===========================================================================
+
+
+class StyleRequest(BaseModel):
+    """`preset` is a look's id; `strength` runs from subtle (0) to strong (1);
+    `letterbox` adds cinema bars, for the cinematic look only."""
+
+    clip: str
+    preset: str = config.VIDEO_STUDIO_STYLE_DEFAULT_PRESET
+    strength: Optional[float] = None
+    letterbox: bool = False
 
 
 class ClipOut(BaseModel):
@@ -241,8 +243,7 @@ class JobResponse(BaseModel):
 
 
 def _job_key(job_id: str) -> str:
-    """Session-results key one Video Studio job is stored under -- wiped with the
-    product's session on page exit (mirrors Image Studio's `_job_key`)."""
+    """The session-results key of one job: wiped with the session on page exit."""
     return f"video_studio_job:{job_id}"
 
 
@@ -250,86 +251,20 @@ def _to_response(job: jobs.VideoJob) -> JobResponse:
     return JobResponse(**job.to_public())
 
 
-@router.get("/job/{job_id}", response_model=JobResponse)
-def get_job(job_id: str) -> JobResponse:
-    """Poll one job's live step progress + ETA + result clip. 404s once the
-    session is wiped (leaving Video Studio) or after a restart (in-memory only)."""
+def _find_job(job_id: str) -> jobs.VideoJob:
     job = session.get_store().get_result(PRODUCT_ID, _job_key(job_id))
     if not isinstance(job, jobs.VideoJob):
         raise HTTPException(
             status_code=404,
-            detail=f"unknown or expired video job '{job_id}' (jobs are wiped on "
-                   f"leaving Video Studio)",
-        )
-    return _to_response(job)
+            detail=f"unknown or expired video job '{job_id}' (jobs are wiped on leaving "
+                   f"Video Studio)")
+    return job
 
 
-@router.get("/caps")
-def get_caps() -> Dict[str, Any]:
-    """The hard caps + the expectation copy + capability (the UI shows the caps
-    and the honest render-time expectation in every mode)."""
-    return {"caps": caps(), "capability": generation_capability()}
-
-
-@router.get("/capability")
-def get_capability() -> Dict[str, Any]:
-    """Is generation offered, and why (button gate; degrades gracefully until
-    Wan2.2 is installed in Phase 7)."""
-    return generation_capability()
-
-
-# ===========================================================================
-# Exclusive acquisition -- Wan unloads EVERYTHING else first (Task 7.1 item 3)
-# ===========================================================================
-
-
-def acquire_wan_exclusive(
-    *, manager: Optional[model_manager.ModelManager] = None
-) -> Dict[str, Any]:
-    """Acquire the Wan base EXCLUSIVELY for Video Studio: the Model Manager
-    unloads everything else first (one-product-at-a-time), then takes the
-    exclusive GPU lock so NO other product can load while Wan is resident (§6.1
-    "Wan runs alone"). Returns the swap evidence recorded on the job meta.
-
-    If Video Studio itself already holds a resident sibling under this product
-    (e.g. the base-independent `video_faceswap` tool left warm by a prior Task-7.2
-    swap), it is unloaded first so Wan really does run ALONE -- a same-product
-    acquire would otherwise co-load Wan next to the sibling and break the
-    "one Wan in VRAM" guarantee."""
-    manager = manager or model_manager.get_manager()
-    status0 = manager.status()
-    before = list(status0["loaded_models"])
-    others = [k for k in before if k != VIDEO_KEY]
-    # A DIFFERENT product's models are unloaded by the acquire below
-    # (one-product-at-a-time). A SAME-product sibling (Video Studio's own
-    # base-independent face-swap tool) is not, so free everything first.
-    if status0["active_product"] == PRODUCT_ID and others:
-        log.info(
-            "video_studio: freeing Video Studio's warm sibling(s) %s so Wan runs "
-            "alone", others,
-        )
-        manager.release_all(unless_busy=True)  # KI-001: refused while a job uses them
-    log.info(
-        "video_studio: acquiring Wan '%s' EXCLUSIVELY — unloading everything "
-        "else first (%s)", VIDEO_KEY, others or "nothing resident",
-    )
-    status = manager.acquire(
-        PRODUCT_ID, [VIDEO_KEY], exclusive=config.VIDEO_STUDIO_EXCLUSIVE
-    )
-    return {
-        "before": before,
-        "unloaded_others": others,
-        "loaded": VIDEO_KEY,
-        "exclusive": config.VIDEO_STUDIO_EXCLUSIVE,
-        "exclusive_holder": manager.exclusive_product(),
-        "after": list(status["loaded_models"]),
-        "est_vram_gb": status["estimated_vram_gb"],
-    }
-
-
-# ===========================================================================
-# Generate -- the pollable render job
-# ===========================================================================
+@router.get("/job/{job_id}", response_model=JobResponse)
+def get_job(job_id: str) -> JobResponse:
+    """Poll one job. 404 once the session is wiped, or after a restart."""
+    return _to_response(_find_job(job_id))
 
 
 def _results_dir(job_id: str) -> Path:
@@ -338,348 +273,129 @@ def _results_dir(job_id: str) -> Path:
     return directory
 
 
-def _touch_idle(feature: str = GENERATE_FEATURE) -> None:
-    """Re-touch the service idle window so a slow multi-minute render can't have
-    the ~5-min window expire out from under it. `feature` is the idle-policy
-    feature the job registered (`generate` for T2V/I2V/V2V, `style` for the
-    Task-7.4 restyle -- both hold the same exclusive Wan lock)."""
-    idle_policy.get_policy().touch(PRODUCT_ID, feature=feature)
+def _counted(job: jobs.VideoJob, frames: Iterator[Any], total: int, name: str) -> Iterator[Any]:
+    """Pass `frames` through, moving the job's bar once each one is dealt with.
+    Each pass over the clip has its own named bar and ETA, like the face swap's."""
+    job.set_total_steps(total)
+    job.begin_pass(0)
+    job.update(phase=f"{name} 0/{total}")
+    for i, frame in enumerate(frames, start=1):
+        yield frame
+        job.step_progress(i, max(total, i), phase=f"{name} {i}/{max(total, i)}")
 
 
-def _apply_progress(job: jobs.VideoJob, event: comfy_driver.ProgressEvent) -> None:
-    """Map a ComfyUI execution event onto the job's step progress + ETA."""
-    if event.type == "start":
-        job.mark_running(phase="Sampling…")
-        job.begin_timing()
-    elif event.type == "progress" and event.max:
-        job.step_progress(event.value, event.max, phase=f"Sampling… step {event.value}/{event.max}")
-    elif event.type == "executed":
-        job.update(phase="Decoding & assembling the clip…")
+def _sample(job: jobs.VideoJob, source: _Source) -> list:
+    """A few frames spread over the clip, for the look to choose its colours from."""
+    wanted = {round(k * (source.frames - 1) / max(1, _SAMPLE_FRAMES - 1))
+              for k in range(_SAMPLE_FRAMES)}
+    frames = _counted(job, source.read(), source.frames, "Choosing the colours")
+    return [frame for i, frame in enumerate(frames) if i in wanted]
 
 
-def _clip_result(
-    clip: render.ClipRender, *, job_id: str, download_mode: Optional[str] = None
-) -> jobs.ClipResult:
-    """Wrap a rendered clip into the poll-facing result: a base64 data-URL for
-    the inline player + a guarded download URL for the on-disk file.
-    `download_mode` overrides the download filename tag (Style mode renders
-    through the V2V recipe but downloads as `video_style_clip`)."""
-    data_url = vlm.image_bytes_to_data_url(clip.data, clip.mime)
-    download_url = f"/api/video_studio/result/{job_id}/{clip.filename}"
-    ext = Path(clip.filename).suffix or ".webp"
-    tag = download_mode or clip.mode
-    return jobs.ClipResult(
-        filename=clip.filename, mime=clip.mime, data_url=data_url,
-        seconds=clip.seconds, fps=clip.fps, frames=clip.frames,
-        download_url=download_url, download_name=f"video_{tag}_clip{ext}",
-    )
-
-
-def _run_generate_job(
-    job: jobs.VideoJob,
-    *,
-    mode: str,
-    prompt: str,
-    negative: str,
-    seconds: float,
-    edge: int,
-    steps: int,
-    seed: int,
-    denoise: float,
-    image_bytes: Optional[bytes],
-    clip_bytes: Optional[bytes],
-    clip_ext: str,
-    style: Optional[Dict[str, Any]] = None,
-) -> None:
-    """Background worker: acquire Wan EXCLUSIVELY (unload everything else first),
-    render the clip (real recipe or mock), and record the peak-VRAM estimate +
-    exclusivity evidence on the job meta. Wan is left resident (service-style,
-    warm for iterative generation); leaving the page / the idle window releases
-    it (and the exclusive lock).
-
-    `style` (Task 7.4): when present, this render IS a Style-mode restyle -- it
-    runs through the SAME V2V recipe (`mode="v2v"`) with the preset's composed
-    prompt + tuned denoise already baked into `prompt`/`negative`/`denoise`; the
-    dict is only for meta + the download/phase label, so Style stays a thin layer
-    with no new engine path."""
-    label = "style" if style else mode
-    feature = STYLE_FEATURE if style else GENERATE_FEATURE
-    manager = model_manager.get_manager()
-    store = session.get_store()
-    save_dir = _results_dir(job.id)
-
-    def on_progress(event: comfy_driver.ProgressEvent) -> None:
-        _apply_progress(job, event)
-        _touch_idle(feature)
-
-    def on_phase(text: str) -> None:
-        job.update(phase=text)
-        _touch_idle(feature)
-
-    # -- exclusive acquire: unload EVERYTHING else first ----------------------
-    job.mark_running(phase="Unloading everything else, loading Wan2.2 TI2V-5B (~13GB)…")
+def _run_style_job(job: jobs.VideoJob, *, clip_path: Path, look: str, strength: float,
+                   letterbox: bool) -> None:
+    """Background worker: read, filter and write the clip, frame by frame."""
     try:
-        swap = acquire_wan_exclusive(manager=manager)
-    except model_manager.ExclusiveGpuLockError as exc:
-        job.fail(str(exc))
-        return
-    except comfy_driver.ComfyError as exc:
-        log.warning("video_studio job %s: Wan load failed: %s", job.id, exc)
-        job.fail(str(exc))
-        return
-
-    est = manager.estimated_vram_gb()
-    job.update_meta(
-        model_swap=swap, est_vram_gb=est,
-        est_peak_vram_gb=config.video_studio_est_peak_vram_gb(),
-        vram_margin_gb=round(16.0 - config.video_studio_est_peak_vram_gb(), 2),
-        base="Wan2.2 TI2V-5B (GGUF Q8)", exclusive=config.VIDEO_STUDIO_EXCLUSIVE,
-        exclusive_holder=manager.exclusive_product(),
-        expectation=config.VIDEO_STUDIO_EXPECTATION,
-    )
-    if style is not None:
-        job.update_meta(style=style)
-    log.info(
-        "video_studio job %s: Wan resident EXCLUSIVELY (holder=%s), everything "
-        "else unloaded (%s); est VRAM %.2fGB (peak est %.2fGB, margin %.2fGB < 16GB)",
-        job.id, manager.exclusive_product(), swap["unloaded_others"], est,
-        config.video_studio_est_peak_vram_gb(),
-        16.0 - config.video_studio_est_peak_vram_gb(),
-    )
-
-    # Persist the inputs to the session temp dir (i2v image / v2v clip).
-    image_path = clip_path = None
-    if image_bytes is not None:
-        image_path = store.save_upload(PRODUCT_ID, "video_input.png", image_bytes)
-    if clip_bytes is not None:
-        clip_path = store.save_upload(PRODUCT_ID, f"video_input{clip_ext}", clip_bytes)
-
-    # Seed the total steps so the progress bar has a scale before step 1 lands.
-    job.set_total_steps(steps)
-
-    try:
-        result = render.render(
-            mode=mode, prompt=prompt, negative=negative, seconds=seconds, edge=edge,
-            steps=steps, seed=seed, denoise=denoise, fps=config.VIDEO_STUDIO_FPS,
-            input_image_path=image_path, input_clip_path=clip_path,
-            save_dir=save_dir, on_progress=on_progress, on_phase=on_phase,
+        source = open_clip(clip_path)
+        truncated = source.source_frames > source.frames
+        job.update_meta(
+            source_frames=source.source_frames, source_fps=round(source.fps, 3),
+            source_resolution=list(source.source_size), source_has_audio=source.has_audio,
         )
-    except (render.RenderError, comfy_driver.ComfyError) as exc:
-        log.warning("video_studio job %s (%s) failed: %s", job.id, mode, exc)
+        samples = _sample(job, source) if look in filters.PALETTE_LOOKS else ()
+        style = filters.StyleFilter(look, strength, source.size, samples, letterbox=letterbox)
+        styled = (style(frame) for frame in
+                  _counted(job, source.read(), source.frames, "Applying the look"))
+        save_dir = _results_dir(job.id)
+        if clip_io.ffmpeg_path() is not None:
+            path, mime, note = save_dir / f"style_{look}.mp4", "video/mp4", ""
+            with clip_io.Mp4Writer(path, source.size, source.fps,
+                                   audio_from=source.path if source.has_audio else None) as out:
+                for frame in styled:
+                    out.write(frame)
+                job.update(phase="Finishing the clip…")
+            count = out.frames
+            if not count:
+                path.unlink(missing_ok=True)
+                raise clip_io.ClipError("this clip has no frames that could be read")
+        else:
+            path, mime, note = save_dir / f"style_{look}.webp", "image/webp", WEBP_NOTE
+            count = clip_io.write_webp(styled, path, source.fps)
+    except clip_io.ClipError as exc:
+        log.warning("video_studio style job %s failed: %s", job.id, exc)
         job.fail(str(exc))
         return
 
-    clip_result = _clip_result(result, job_id=job.id, download_mode=label)
+    label = config.video_studio_style_preset(look)["label"]
+    seconds = count / source.fps
     job.update_meta(
-        clip={"seconds": result.seconds, "fps": result.fps, "frames": result.frames,
-              "mode": result.mode, "mime": result.mime,
-              "width": result.width, "height": result.height},
-        render_mode=config.component_mode("comfy"),
-        est_vram_gb=manager.estimated_vram_gb(),
+        clip={"seconds": round(seconds, 3), "fps": round(source.fps, 3), "frames": count,
+              "mime": mime, "width": source.size[0], "height": source.size[1]},
+        truncated=truncated, note=note,
+        truncate_note=(
+            f"Only the first {count} of {source.source_frames} frames were styled (the "
+            f"{config.VIDEO_STUDIO_STYLE_MAX_SECONDS:g} s / "
+            f"{config.VIDEO_STUDIO_STYLE_MAX_FRAMES}-frame limit)." if truncated else ""),
+        audio_preserved=source.has_audio,
+        audio_note="original audio kept" if source.has_audio else "this clip has no audio track",
     )
-    if style is not None:
-        done_phase = (f"Styled clip ready — {style['label']} @ strength "
-                      f"{style['strength']:.2f} ({result.mime})")
-    else:
-        done_phase = f"Clip ready — ~{result.seconds:.0f}s {mode.upper()} ({result.mime})"
-    job.complete([clip_result], phase=done_phase)
-    log.info(
-        "video_studio job %s: %s %s clip (%s, ~%.0fs @ %dfps, %d frames, %dx%d), "
-        "est peak VRAM %.2fGB (margin %.2fGB < 16GB)",
-        job.id, config.component_mode("comfy"), label, result.mime, result.seconds,
-        result.fps, result.frames, result.width, result.height,
-        config.video_studio_est_peak_vram_gb(),
-        16.0 - config.video_studio_est_peak_vram_gb(),
-    )
-
-
-# ===========================================================================
-# Style mode (Task 7.4) -- a THIN preset layer over the Task-7.1 V2V recipe
-# ===========================================================================
-# `01_PROJECT_DESIGN.md` §6.2 ("video style transfer"). Style mode is NOT a new
-# pipeline: it is the Wan V2V recipe (`wan_v2v.json`) driven with a STYLE PRESET's
-# prompt fragment + a TUNED bounded denoise, plus a subtle<->strong strength
-# slider. The preset + strength are resolved to a composed prompt + a denoise
-# clamped inside the motion-preserving V2V window (`config.video_studio_style_*`),
-# then handed to the SAME exclusive-Wan render path (`_run_generate_job`) as
-# generation -- so every guarantee (caps, exclusivity, the job/ETA pipeline, the
-# player + download) is inherited, not re-implemented. Real restyle quality is a
-# Phase-8 ledger row (docs/DEFERRED_VERIFICATION.md DV-270..).
-
-
-class StyleRequest(BaseModel):
-    """Restyle a short input clip via a style PRESET (base64 `clip` data URL).
-    `preset` is a `VIDEO_STUDIO_STYLE_PRESETS` id; `strength` is the normalized
-    subtle<->strong slider (0..1, clamped) that positions the denoise inside the
-    preset's tuned window. `prompt` is OPTIONAL extra detail folded into the style
-    direction. `seconds`/`edge`/`steps`/`seed` are clamped to the same hard caps
-    as generation; a client cannot exceed them."""
-
-    clip: str
-    preset: str = config.VIDEO_STUDIO_STYLE_DEFAULT_PRESET
-    strength: Optional[float] = None
-    prompt: Optional[str] = None  # optional extra style detail
-    negative_prompt: Optional[str] = None
-    seconds: Optional[float] = None
-    edge: Optional[int] = None
-    steps: Optional[int] = None
-    seed: Optional[int] = None
-
-
-def style_caps() -> Dict[str, Any]:
-    """The Style pane's caps: the SAME generation caps (Style runs the exclusive
-    Wan base) plus the preset list + the strength-slider shape. ONE server-side
-    source of truth."""
-    return {
-        **caps(),
-        "presets": config.video_studio_style_presets_public(),
-        "default_preset": config.VIDEO_STUDIO_STYLE_DEFAULT_PRESET,
-        "strength": {
-            "default": config.VIDEO_STUDIO_STYLE_STRENGTH_DEFAULT,
-            "min": 0.0,
-            "max": 1.0,
-        },
-        "expectation": config.VIDEO_STUDIO_STYLE_EXPECTATION,
-        "mode": "style",
-    }
-
-
-@router.get("/style/presets")
-def get_style_presets() -> Dict[str, Any]:
-    """The style presets + caps + capability the Style pane shows (clip upload,
-    preset picker, strength). Capability mirrors generation (Style is the same
-    exclusive Wan base)."""
-    return {"caps": style_caps(), "capability": generation_capability()}
-
-
-@router.get("/style/caps")
-def get_style_caps() -> Dict[str, Any]:
-    """Alias of `/style/presets` (caps + presets + capability) for symmetry with
-    the other Video Studio modes' `/caps`."""
-    return {"caps": style_caps(), "capability": generation_capability()}
-
-
-def _compose_style_prompt(preset: Dict[str, Any], extra: str) -> str:
-    """The composed positive prompt: the preset's style fragment + any optional
-    user detail + the motion/composition-preserving clause (the honest V2V
-    promise). Deduped, non-empty parts joined."""
-    parts: List[str] = [str(preset.get("prompt", "")).strip()]
-    extra = (extra or "").strip()
-    if extra:
-        parts.append(extra)
-    parts.append("preserving the original motion and composition, smooth "
-                 "consistent frames")
-    return ", ".join(p for p in parts if p)
-
-
-def _compose_style_negative(preset: Dict[str, Any], base: str) -> str:
-    """The composed negative: the base V2V negative (or the user's override) +
-    the preset's own away-from-the-wrong-look fragment."""
-    base = (base or config.VIDEO_STUDIO_NEGATIVE_PROMPT).strip()
-    extra = str(preset.get("negative", "")).strip()
-    return f"{base}, {extra}" if extra else base
+    job.complete([jobs.ClipResult(
+        filename=path.name, mime=mime, data_url=vlm.image_bytes_to_data_url(path.read_bytes(), mime),
+        seconds=seconds, fps=int(round(source.fps)), frames=count,
+        download_url=f"/api/video_studio/result/{job.id}/{path.name}",
+        download_name=f"video_style_{look}{path.suffix}",
+    )], phase=f"Styled clip ready — {label}, {count} frame(s)"
+              + (" · audio kept" if source.has_audio else ""))
+    log.info("video_studio style job %s: '%s' at strength %.2f, %d/%d frame(s), %dx%d @ %.3ffps, "
+             "audio=%s, %s (CPU only, no model)", job.id, look, strength, count,
+             source.source_frames, source.size[0], source.size[1], source.fps, source.has_audio, mime)
 
 
 @router.post("/style", response_model=JobResponse)
 def style_transfer(payload: StyleRequest) -> JobResponse:
-    """Restyle a short clip in a chosen STYLE PRESET at a subtle<->strong
-    strength -- a THIN layer over the Task-7.1 V2V recipe. Validates the preset +
-    clip, clamps every parameter to the hard caps, maps (preset, strength) -> a
-    bounded denoise + a composed prompt, then starts the SAME pollable
-    exclusive-Wan job generation uses. Poll it at `/api/video_studio/job/{id}`
-    and download at `/api/video_studio/result/{id}/{name}` (shared routes)."""
-    cap = generation_capability()
-    if not cap.get("available"):
-        raise HTTPException(status_code=409, detail=str(cap.get("reason",
-                            "Video style transfer is unavailable in this environment.")))
-
-    preset_id = (payload.preset or "").strip()
-    preset = config.video_studio_style_preset(preset_id)
+    """Apply one look to a short clip. Returns a pollable job."""
+    capability = style_capability()
+    if not capability["available"]:
+        raise HTTPException(status_code=409, detail=capability["reason"])
+    look = (payload.preset or "").strip()
+    preset = config.video_studio_style_preset(look)
     if preset is None:
         raise HTTPException(
             status_code=422,
-            detail=f"unknown style preset '{preset_id}' (choose one of: "
-                   f"{', '.join(config.VIDEO_STUDIO_STYLE_PRESETS)})",
-        )
+            detail=f"unknown style '{look}' (choose one of: "
+                   f"{', '.join(config.VIDEO_STUDIO_STYLE_PRESETS)})")
     if not payload.clip:
-        raise HTTPException(status_code=422, detail="style transfer requires an input clip")
-    clip_bytes, clip_ext = _decode_clip(payload.clip, field="clip")
-
-    # Clamp to the hard caps (server-side; a client cannot exceed them).
-    seconds = config.video_studio_seconds(payload.seconds)
-    edge = config.video_studio_working_edge(payload.edge)
-    steps = max(1, min(config.VIDEO_STUDIO_MAX_STEPS,
-                       payload.steps if payload.steps else config.VIDEO_STUDIO_STEPS))
-    seed = int(payload.seed) if payload.seed is not None else config.video_studio_default_seed()
-
-    # (preset, strength) -> a bounded, motion-preserving denoise + composed prompt.
+        raise HTTPException(status_code=422, detail="Style needs an input clip")
+    data, ext = _decode_clip(payload.clip)
+    clip_path = session.get_store().save_upload(PRODUCT_ID, f"style_input{ext}", data)
     strength = config.video_studio_style_strength(payload.strength)
-    denoise = config.video_studio_style_denoise(preset_id, strength)
-    positive = _compose_style_prompt(preset, payload.prompt or "")
-    negative = _compose_style_negative(preset, payload.negative_prompt or "")
+    letterbox = bool(payload.letterbox) and look == "cinematic"
 
-    style_block: Dict[str, Any] = {
-        "preset": preset_id,
-        "label": preset["label"],
-        "description": preset.get("description", ""),
-        "strength": strength,
-        "denoise": denoise,
-        "denoise_window": [
-            config.video_studio_v2v_denoise(preset.get("denoise_lo", config.VIDEO_STUDIO_V2V_DENOISE_MIN)),
-            config.video_studio_v2v_denoise(preset.get("denoise_hi", config.VIDEO_STUDIO_V2V_DENOISE_MAX)),
-        ],
-        "prompt_fragment": preset.get("prompt", ""),
-        "extra_prompt": (payload.prompt or "").strip(),
-        "composed_prompt": positive,
-    }
-
-    # Service policy: register + touch the idle window. The EXCLUSIVE acquire
-    # itself happens inside the worker (it can take real time on hardware).
-    policy = idle_policy.get_policy()
-    policy.register_feature(PRODUCT_ID, STYLE_FEATURE, idle_policy.STYLE_SERVICE)
-    policy.touch(PRODUCT_ID, feature=STYLE_FEATURE)
-
-    est = config.video_studio_est_peak_vram_gb()
     job = jobs.new_job("style", product_id=PRODUCT_ID, meta={
-        "mode": "style", "prompt": positive, "negative_prompt": negative,
-        "seconds": seconds, "edge": edge, "steps": steps, "seed": seed,
-        "denoise": denoise, "fps": config.VIDEO_STUDIO_FPS,
-        "frames": config.video_studio_frame_count(seconds), "base": "Wan2.2 TI2V-5B (GGUF Q8)",
-        "style": style_block, "capability": cap, "exclusive": config.VIDEO_STUDIO_EXCLUSIVE,
-        "est_peak_vram_gb": est, "vram_margin_gb": round(16.0 - est, 2),
+        "mode": "style", "model_keys": [],
+        "style": {"preset": look, "label": preset["label"], "strength": strength,
+                  "letterbox": letterbox},
         "expectation": config.VIDEO_STUDIO_STYLE_EXPECTATION,
     })
-    job.mark_running(phase=f"Queued — restyling as {preset['label']} (a render takes "
-                           f"several minutes on this hardware)")
+    job.mark_running(phase="Reading the clip…")
     session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
-    # Style renders through the V2V recipe: same exclusive-Wan path, preset prompt
-    # + tuned denoise baked in, `style` carried only for meta + the download label.
-    jobs.run_in_thread(job, lambda: _run_generate_job(
-        job, mode="v2v", prompt=positive, negative=negative, seconds=seconds, edge=edge,
-        steps=steps, seed=seed, denoise=denoise, image_bytes=None,
-        clip_bytes=clip_bytes, clip_ext=clip_ext, style=style_block,
-    ))
-    log.info(
-        "video_studio: started 'style' job %s (preset=%s, strength=%.2f -> denoise "
-        "%.3f, ~%.0fs @ %dfps, edge %d, steps %d)", job.id, preset_id, strength,
-        denoise, seconds, config.VIDEO_STUDIO_FPS, edge, steps,
-    )
+    jobs.run_in_thread(job, lambda: _run_style_job(
+        job, clip_path=clip_path, look=look, strength=strength, letterbox=letterbox,
+    ), uses_models=False)
+    log.info("video_studio: started 'style' job %s (%s at strength %.2f)", job.id, look, strength)
     return _to_response(job)
 
 
 # ===========================================================================
-# Result download -- stream the rendered clip from the session temp dir
+# Download
 # ===========================================================================
 
 
 @router.get("/result/{job_id}/{name}")
 def download_result(job_id: str, name: str) -> FileResponse:
-    """Download a rendered clip (mp4 on real hardware; animated WebP/GIF from the
-    sandbox mock). Path-traversal guarded: the file MUST resolve inside this
-    job's results dir, and the job must still exist in the (un-wiped) session."""
-    job = session.get_store().get_result(PRODUCT_ID, _job_key(job_id))
-    if not isinstance(job, jobs.VideoJob):
-        raise HTTPException(status_code=404, detail=f"unknown or expired video job '{job_id}'")
+    """Download a styled clip. The file must be inside this job's results folder,
+    and the job must still exist in the session."""
+    job = _find_job(job_id)
     base = _results_dir(job_id).resolve()
     target = (base / name).resolve()
     if base not in target.parents and target != base:
@@ -687,9 +403,7 @@ def download_result(job_id: str, name: str) -> FileResponse:
     if not target.is_file():
         raise HTTPException(status_code=404, detail=f"result file '{name}' not found")
     clip = next((c for c in job.clips if c.filename == name), None)
-    mime = clip.mime if clip else render.clip_mime(name)
-    download_name = clip.download_name if clip else name
     return FileResponse(
-        path=str(target), media_type=mime,
-        filename=download_name,
+        path=str(target), media_type=clip.mime if clip else render.clip_mime(name),
+        filename=clip.download_name if clip else name,
     )

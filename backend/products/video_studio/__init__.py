@@ -1,23 +1,16 @@
 """Video Studio -- face swap, upscale (with enhancement), and style on short clips (Phase 7).
 
-Task 7.1 built the Wan2.2 TI2V-5B render core. Its user-facing Generate mode
-(T2V / I2V / V2V) was removed on 2026-12-08 (owner decision); the render core
-stays because Style (below) runs on it:
+  faceswap.py  per-frame ReActor swap over a short clip, an optional GFPGAN
+               restore pass, the original audio kept (Task 7.2)
+  upscale.py   per-frame Real-ESRGAN upscale, an optional enhance pass (Task 7.3)
+  service.py   Style: six looks made with image filters, on the CPU (no model)
+  filters.py   the looks themselves
+  jobs.py      the VideoJob (named passes, progress, ETA) every mode uses
+  render.py    frames <-> clips with ffmpeg, for face swap and upscale
+  workflows/   the ComfyUI recipes of face swap and upscale
 
-  service.py   the FastAPI router + the pollable render job (exclusive Wan)
-  jobs.py      the VideoJob (step progress + ETA), shared by every Video Studio job
-  render.py    the engine touchpoint: real Wan recipe vs Pillow mock clip
-  recipes.py   the workflow recipes, importable by the staging sweep (the
-               canonical Wan image-to-video)
-  workflows/   wan_{t2v,i2v,v2v}.json (+ README documenting the node choices)
-
-Task 7.2 adds video face swap (base-independent -- no Wan/Flux base loaded):
-
-  faceswap.py  per-frame ReActor swap over a short clip with face tracking, an
-               optional GFPGAN restore pass, and the original audio preserved;
-               a pollable job with PER-FRAME progress (reuses jobs.VideoJob)
-  workflows/   reactor_video_faceswap.json (VHS_LoadVideo -> batched
-               ReActorFaceSwap -> optional ReActorRestoreFace -> VHS_VideoCombine)
+Neither face swap nor upscale loads a diffusion base. Style ran on Wan2.2 until
+2026-12-15, when the owner chose filters instead (OWNER_DECISIONS.md, item N).
 
 See `01_PROJECT_DESIGN.md` §6 and `dev_phases/PHASE_7_VIDEO_STUDIO.md`.
 """

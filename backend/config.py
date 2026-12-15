@@ -4746,134 +4746,60 @@ VIDEO_STUDIO_MOCK_STEP_DELAY_S: float = float(
     os.environ.get("OFFLINE_AI_VIDEO_STUDIO_MOCK_STEP_DELAY_S", 0.0)
 )
 
-# ---- Style transfer presets (Task 7.4: a thin layer over the V2V recipe) -----
-# `01_PROJECT_DESIGN.md` §6.2 ("video style transfer"). Style mode is NOT a new
-# pipeline -- it is the Task-7.1 Wan V2V recipe (`wan_v2v.json`) driven with a
-# STYLE PROMPT FRAGMENT + a TUNED bounded denoise, so the input clip is restyled
-# while its motion + composition survive. Each preset maps to:
-#   * `prompt`     -- the positive style direction appended to the restyle intent.
-#   * `negative`   -- extra negatives that push away from the wrong look (added to
-#                     the base V2V negative).
-#   * `denoise_lo`/`denoise_hi` -- the preset's TUNED denoise window (subtle ->
-#                     strong). Both are clamped to the GLOBAL bounded V2V window
-#                     [VIDEO_STUDIO_V2V_DENOISE_MIN, _MAX] so motion is ALWAYS
-#                     preserved; a subtle look (film-look) uses a low window, a
-#                     heavy transform (claymation/anime) a higher one.
-# The strength slider is a normalized 0..1 value (subtle <-> strong) that
-# interpolates within the chosen preset's window -- see `video_studio_style_denoise`.
-# Insertion order is preserved (Python 3.7+ dict) so the picker lists them in a
-# sensible order (subtle first). The looks themselves are DEFERRED quality checks
-# (real Wan V2V restyle; docs/DEFERRED_VERIFICATION.md DV-270..).
+# ---- Style: six looks made with image filters, on the CPU (no model) ---------
+# The owner's decision N (2026-12-15): these replaced Wan2.2's video-to-video. Each
+# look is a filter chain in backend/products/video_studio/filters.py (the ids match
+# `filters.LOOKS`), the same in mock and real mode. The strength slider runs from
+# subtle (0) to strong (1) for every look.
 VIDEO_STUDIO_STYLE_PRESETS: dict = {
     "cinematic": {
         "label": "Cinematic film-look",
-        "description": "Teal-and-orange color grade, filmic contrast, subtle grain "
-                       "— keeps the footage, shifts the mood.",
-        "prompt": "cinematic film-look, professional color grading, teal and orange "
-                  "palette, filmic contrast, soft cinematic lighting, subtle film grain, "
-                  "anamorphic",
-        "negative": "flat lighting, oversaturated, cartoon, illustration",
-        "denoise_lo": 0.25,
-        "denoise_hi": 0.45,
+        "description": "Teal shadows, warm skin and light, filmic contrast, fine grain.",
     },
     "watercolor": {
         "label": "Watercolor",
-        "description": "Soft hand-painted watercolor washes with visible paper texture.",
-        "prompt": "in the style of a soft watercolor painting, translucent washes of "
-                  "color, wet-on-wet bleeding edges, visible paper texture, hand-painted",
-        "negative": "photorealistic, 3d render, hard edges, sharp digital lines",
-        "denoise_lo": 0.35,
-        "denoise_hi": 0.60,
+        "description": "Soft washes that darken at their edges, on textured paper.",
     },
     "oil_painting": {
         "label": "Oil painting",
-        "description": "Thick impasto brushstrokes, rich painterly texture.",
-        "prompt": "in the style of a classical oil painting, thick impasto brushstrokes, "
-                  "rich painterly texture, canvas grain, dramatic chiaroscuro lighting",
-        "negative": "photorealistic, flat colors, digital, smooth plastic",
-        "denoise_lo": 0.35,
-        "denoise_hi": 0.60,
-    },
-    "anime": {
-        "label": "Anime",
-        "description": "Hand-drawn cel-shaded anime — bold linework, flat vibrant color.",
-        "prompt": "in the style of hand-drawn Japanese anime, cel shading, bold clean "
-                  "linework, flat vibrant colors, expressive, 2d animation",
-        "negative": "photorealistic, 3d render, realistic skin texture, live action",
-        "denoise_lo": 0.40,
-        "denoise_hi": 0.65,
+        "description": "Patches of paint with visible brush marks, on canvas.",
     },
     "comic_ink": {
         "label": "Ink comic",
-        "description": "Graphic-novel ink: heavy black lines, halftone shading.",
-        "prompt": "in the style of an inked comic book, heavy black outlines, bold ink "
-                  "linework, halftone dot shading, high-contrast graphic-novel look",
-        "negative": "photorealistic, soft gradients, 3d render, blurry",
-        "denoise_lo": 0.40,
-        "denoise_hi": 0.65,
+        "description": "Black ink outlines over a few flat tones.",
     },
     "vector": {
         "label": "Flat vector",
-        "description": "Clean flat vector art — simple shapes, solid fills.",
-        "prompt": "in the style of flat vector illustration, clean simple geometric "
-                  "shapes, solid flat color fills, minimal shading, crisp edges",
-        "negative": "photorealistic, film grain, painterly texture, noisy",
-        "denoise_lo": 0.40,
-        "denoise_hi": 0.65,
+        "description": "Simple shapes in a small set of solid colours.",
     },
-    "pixar_3d": {
-        "label": "3D animation",
-        "description": "Glossy Pixar/Disney-style 3D render with soft studio light.",
-        "prompt": "in the style of a Pixar Disney 3d animated movie, glossy stylized "
-                  "3d render, soft studio lighting, subsurface scattering, expressive "
-                  "characters, cinematic depth of field",
-        "negative": "flat 2d, hand-drawn, photorealistic live action, harsh shadows",
-        "denoise_lo": 0.45,
-        "denoise_hi": 0.70,
-    },
-    "claymation": {
-        "label": "Claymation",
-        "description": "Stop-motion clay look — fingerprinted matte surfaces.",
-        "prompt": "in the style of stop-motion claymation, handmade modelling clay "
-                  "characters, matte fingerprinted clay surfaces, miniature set, "
-                  "soft practical lighting",
-        "negative": "photorealistic, smooth digital, glossy plastic, 2d flat",
-        "denoise_lo": 0.45,
-        "denoise_hi": 0.70,
-    },
-    "pixel_art": {
-        "label": "Pixel art",
-        "description": "Retro 16-bit pixel art with a limited palette.",
-        "prompt": "in the style of retro 16-bit pixel art, blocky pixels, limited color "
-                  "palette, dithering, crisp aliased edges, video-game sprite look",
-        "negative": "photorealistic, smooth gradients, anti-aliased, high detail",
-        "denoise_lo": 0.45,
-        "denoise_hi": 0.70,
-    },
-    "noir": {
-        "label": "Film noir (B&W)",
-        "description": "High-contrast black-and-white with hard shadows.",
-        "prompt": "in the style of a black and white film noir, high-contrast monochrome, "
-                  "deep hard shadows, dramatic low-key lighting, moody, grainy 1940s film",
-        "negative": "color, bright, flat lighting, cartoon, low contrast",
-        "denoise_lo": 0.30,
-        "denoise_hi": 0.55,
+    "cartoon": {
+        "label": "Cartoon",
+        "description": "Bold outlines, smooth skin, bright colour in flat bands.",
     },
 }
 
-# The default position of the subtle <-> strong strength slider (normalized 0..1);
-# 0.5 lands in the middle of each preset's tuned denoise window.
 VIDEO_STUDIO_STYLE_STRENGTH_DEFAULT: float = float(
     os.environ.get("OFFLINE_AI_VIDEO_STUDIO_STYLE_STRENGTH_DEFAULT", 0.5)
 )
-# The default preset the Style pane selects on open.
 VIDEO_STUDIO_STYLE_DEFAULT_PRESET: str = os.environ.get(
     "OFFLINE_AI_VIDEO_STUDIO_STYLE_DEFAULT_PRESET", "cinematic"
 )
-# The verbatim expectation line the Style pane shows (same honest short-clip
-# promise as every Video Studio mode -- Style runs the SAME exclusive Wan base).
+# The clip keeps its size, frame rate and length up to these caps (the face swap's).
+# A longer clip is cut, and the page says so.
+VIDEO_STUDIO_STYLE_MAX_SECONDS: float = float(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_STYLE_MAX_SECONDS", 6.0)
+)
+VIDEO_STUDIO_STYLE_MAX_FRAMES: int = int(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_STYLE_MAX_FRAMES", 180)
+)
+VIDEO_STUDIO_STYLE_MAX_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_STYLE_MAX_EDGE", 1280)
+)
 VIDEO_STUDIO_STYLE_EXPECTATION: str = os.environ.get(
-    "OFFLINE_AI_VIDEO_STUDIO_STYLE_EXPECTATION", VIDEO_STUDIO_EXPECTATION,
+    "OFFLINE_AI_VIDEO_STUDIO_STYLE_EXPECTATION",
+    "Classic image filters over your own footage: nothing is invented, and the original "
+    "audio is kept. They run on the processor, so a short clip takes from a few seconds "
+    "to about two minutes.",
 )
 
 
@@ -4945,44 +4871,15 @@ def video_studio_style_strength(requested: Optional[float] = None) -> float:
     return max(0.0, min(1.0, value))
 
 
-def video_studio_style_denoise(
-    preset_id: str, strength: Optional[float] = None
-) -> float:
-    """Map a normalized subtle<->strong `strength` (0..1) onto the preset's TUNED
-    denoise window, itself clamped to the GLOBAL bounded V2V window so the input
-    clip's motion + composition ALWAYS survive (Task 7.4: "restyle while
-    preserving motion/content"). An unknown preset falls back to the global
-    bounded window. `strength=0` -> the window's subtle end, `1` -> its strong
-    end."""
-    preset = VIDEO_STUDIO_STYLE_PRESETS.get(preset_id) or {}
-    lo = video_studio_v2v_denoise(preset.get("denoise_lo", VIDEO_STUDIO_V2V_DENOISE_MIN))
-    hi = video_studio_v2v_denoise(preset.get("denoise_hi", VIDEO_STUDIO_V2V_DENOISE_MAX))
-    if hi < lo:
-        lo, hi = hi, lo
-    s = video_studio_style_strength(strength)
-    return round(lo + (hi - lo) * s, 4)
+def video_studio_style_frame_cap(fps: float) -> int:
+    """How many frames of a clip at `fps` Style will process."""
+    by_seconds = int(round(VIDEO_STUDIO_STYLE_MAX_SECONDS * max(1.0, float(fps))))
+    return max(1, min(VIDEO_STUDIO_STYLE_MAX_FRAMES, by_seconds))
 
 
 def video_studio_style_presets_public() -> list:
-    """The presets as an ordered list of UI-facing dicts (id + label +
-    description + the tuned denoise window, clamped to the bounded V2V window so
-    the pane can show the true subtle<->strong range). ONE server-side source of
-    truth for the picker."""
-    out = []
-    for pid, preset in VIDEO_STUDIO_STYLE_PRESETS.items():
-        lo = video_studio_v2v_denoise(preset.get("denoise_lo", VIDEO_STUDIO_V2V_DENOISE_MIN))
-        hi = video_studio_v2v_denoise(preset.get("denoise_hi", VIDEO_STUDIO_V2V_DENOISE_MAX))
-        if hi < lo:
-            lo, hi = hi, lo
-        out.append({
-            "id": pid,
-            "label": preset["label"],
-            "description": preset.get("description", ""),
-            "prompt": preset.get("prompt", ""),
-            "denoise_lo": lo,
-            "denoise_hi": hi,
-        })
-    return out
+    """The looks in the order the page lists them: id, label, description."""
+    return [{"id": key, **look} for key, look in VIDEO_STUDIO_STYLE_PRESETS.items()]
 
 
 # ===========================================================================

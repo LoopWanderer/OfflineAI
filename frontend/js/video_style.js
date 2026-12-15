@@ -1,20 +1,15 @@
 /*
- * video_style.js -- Video Studio Style pane (Task 7.4: preset restyle over V2V).
+ * video_style.js -- Video Studio's Style pane: six looks made with image filters.
  *
  * Plain JS, no framework/build (same convention as every other page). Drives the
  * Style panel (#vs-style-panel), which video_studio.js shows when the "Style"
  * mode tab is active. Talks to /api/video_studio/*:
- *   GET  /style/presets           the style presets + caps + the expectation copy
- *   POST /style                   clip + preset + strength -> a pollable job
- *   GET  /job/{id}                poll step progress + ETA + the clip (shared route)
- *   GET  /result/{id}/{name}      the clip download (shared route; mp4 / animated webp)
+ *   GET  /style/presets           the looks + the caps + the expectation copy
+ *   POST /style                   clip + look + strength -> a pollable job
+ *   GET  /job/{id}                poll its progress, ETA and clip
+ *   GET  /result/{id}/{name}      the clip download
  *
- * Style mode is a THIN layer over the Task-7.1 V2V recipe: a short clip is
- * restyled in a chosen preset (anime / watercolor / cinematic film-look /
- * claymation / …) at a subtle<->strong strength, while its motion + composition
- * survive. The pane shows the caps + the "short clips, several minutes to render"
- * expectation UP FRONT, a preset picker, a strength slider (which reflects the
- * real bounded denoise), and the result + download.
+ * The filters run on the processor, so nothing here talks about VRAM.
  */
 
 (function () {
@@ -53,15 +48,14 @@
     });
   }
 
-  // ---- caps + presets ------------------------------------------------------
+  // ---- caps + looks ------------------------------------------------------
   function loadPresets() {
     getJSON(BASE + "/style/presets").then(function (body) {
       var caps = body.caps;
       $("st-expectation").textContent = caps.expectation;
       $("st-caps").textContent =
-        "Caps: up to " + caps.max_seconds + "s at " + caps.fps + " fps, long edge ≤ " +
-        caps.max_edge + " px · restyle over Wan2.2 TI2V-5B V2V (runs alone, est ≈ " +
-        caps.est_peak_vram_gb + " GB, margin " + caps.vram_margin_gb + " GB under 16 GB).";
+        "Up to " + caps.max_seconds + " s or " + caps.max_frames + " frames, long edge up to " +
+        caps.max_edge + " px. Your clip keeps its own size and frame rate. No graphics memory is used.";
       presets = caps.presets || [];
       selected = caps.default_preset || (presets[0] && presets[0].id) || null;
       renderPresets();
@@ -70,15 +64,15 @@
         $("st-strength").max = caps.strength.max;
         $("st-strength").value = caps.strength.default;
       }
-      $("st-seconds").max = caps.max_seconds;
       updateStrengthLabel();
+      updateLetterbox();
       if (!body.capability.available) {
         $("st-style").disabled = true;
         $("st-error").textContent = body.capability.reason;
         $("st-error").classList.remove("vs-hidden");
       }
     }).catch(function (err) {
-      $("st-expectation").textContent = "Could not load styles: " + err.message;
+      $("st-expectation").textContent = "Could not load the looks: " + err.message;
     });
   }
 
@@ -103,30 +97,20 @@
         Array.prototype.forEach.call(host.children, function (c) {
           c.classList.toggle("active", c.dataset.preset === selected);
         });
-        updateStrengthLabel();
+        updateLetterbox();
       });
       host.appendChild(card);
     });
   }
 
-  function currentPreset() {
-    for (var i = 0; i < presets.length; i++) {
-      if (presets[i].id === selected) return presets[i];
-    }
-    return null;
-  }
-
-  // Reflect the real bounded denoise the strength maps to, for an honest slider.
   function updateStrengthLabel() {
     var s = parseFloat($("st-strength").value);
-    var word = s <= 0.34 ? "subtle" : (s >= 0.67 ? "strong" : "balanced");
-    var label = s.toFixed(2) + " — " + word;
-    var p = currentPreset();
-    if (p && typeof p.denoise_lo === "number" && typeof p.denoise_hi === "number") {
-      var denoise = p.denoise_lo + (p.denoise_hi - p.denoise_lo) * s;
-      label += " (denoise ≈ " + denoise.toFixed(2) + ")";
-    }
-    $("st-strength-val").textContent = label;
+    $("st-strength-val").textContent = s <= 0.34 ? "subtle" : (s >= 0.67 ? "strong" : "balanced");
+  }
+
+  // The bars belong to the cinematic look only.
+  function updateLetterbox() {
+    $("st-letterbox-row").classList.toggle("vs-hidden", selected !== "cinematic");
   }
 
   // ---- dropzone ------------------------------------------------------------
@@ -158,7 +142,7 @@
     }
   }
 
-  // ---- restyle + poll ------------------------------------------------------
+  // ---- apply + poll ------------------------------------------------------
   function showProgress(show) { $("st-progress").classList.toggle("show", show); }
   function showResult(show) { $("st-result").classList.toggle("show", show); }
   function setError(msg) {
@@ -166,20 +150,17 @@
     else { $("st-error").classList.add("vs-hidden"); }
   }
 
-  function restyle() {
+  function applyLook() {
     setError(null);
     showResult(false);
-    if (!clipDataUrl) { setError("Choose a source clip to restyle."); return; }
-    if (!selected) { setError("Pick a style preset."); return; }
+    if (!clipDataUrl) { setError("Choose a source clip first."); return; }
+    if (!selected) { setError("Pick a look."); return; }
 
     var payload = {
       clip: clipDataUrl,
       preset: selected,
       strength: parseFloat($("st-strength").value),
-      prompt: $("st-prompt").value.trim() || null,
-      seconds: parseFloat($("st-seconds").value),
-      edge: parseInt($("st-edge").value, 10),
-      seed: $("st-seed").value ? parseInt($("st-seed").value, 10) : null,
+      letterbox: selected === "cinematic" && $("st-letterbox").checked,
     };
 
     $("st-style").disabled = true;
@@ -204,17 +185,12 @@
         $("st-bar-fill").style.width = Math.round((job.progress || 0) * 100) + "%";
         $("st-phase").textContent = job.phase || "Working…";
         if (job.eta_seconds !== null && job.eta_seconds !== undefined && job.status === "running") {
-          $("st-eta").textContent = "~" + Math.ceil(job.eta_seconds) + "s left" +
-            (job.step ? " (step " + job.step + "/" + job.total_steps + ")" : "");
+          $("st-eta").textContent = "~" + Math.ceil(job.eta_seconds) + "s left";
         } else {
           $("st-eta").textContent = "";
         }
-        if (job.meta && job.meta.vram_margin_gb !== undefined) {
-          $("st-vram").textContent = "Peak VRAM est ≈ " + job.meta.est_peak_vram_gb +
-            " GB (margin " + job.meta.vram_margin_gb + " GB under 16 GB); Wan holds the GPU exclusively.";
-        }
         if (job.status === "complete") { finishPoll(); renderResult(job); }
-        else if (job.status === "error") { finishPoll(); showProgress(false); setError(job.error || "the restyle failed"); }
+        else if (job.status === "error") { finishPoll(); showProgress(false); setError(job.error || "the clip could not be styled"); }
         else if (job.status === "cancelled") { finishPoll(); showProgress(false); setError("cancelled"); }
       }).catch(function (err) {
         finishPoll(); showProgress(false); setError(err.message);
@@ -241,25 +217,24 @@
     } else {
       el = document.createElement("img");
       el.src = clip.data_url;
-      el.alt = "restyled clip";
+      el.alt = "styled clip";
     }
     player.appendChild(el);
     var dl = $("st-download");
     dl.href = clip.download_url;
     dl.setAttribute("download", clip.download_name || clip.filename);
     dl.textContent = "Download " + (clip.mime.indexOf("video/") === 0 ? "mp4" : "clip");
-    var st = (job.meta && job.meta.style) || {};
+    var meta = job.meta || {};
+    var st = meta.style || {};
+    var size = meta.clip ? " · " + meta.clip.width + " × " + meta.clip.height : "";
     $("st-result-meta").textContent =
-      (st.label ? st.label + " · " : "") +
-      "~" + Math.round(clip.seconds) + "s · " + clip.fps + " fps · " +
-      clip.frames + " frames · " + clip.mime;
-    var notes = [];
-    if (st.label) {
-      notes.push("Restyled as " + st.label + " at strength " +
-        Number(st.strength).toFixed(2) + " (denoise " + Number(st.denoise).toFixed(2) +
-        ", bounded to keep the original motion & composition).");
-    }
-    $("st-notes").textContent = notes.join(" ");
+      (st.label ? st.label + " · " : "") + clip.seconds.toFixed(1) + " s · " + clip.fps +
+      " fps" + size;
+    $("st-notes").textContent = [
+      meta.audio_note ? meta.audio_note.charAt(0).toUpperCase() + meta.audio_note.slice(1) + "." : "",
+      meta.truncate_note || "",
+      meta.note || "",
+    ].filter(Boolean).join(" ");
     showResult(true);
   }
 
@@ -269,7 +244,6 @@
     loadPresets();
     wireDropzone("st-clip-drop", "st-clip-input", "st-clip-hint", function (url) { clipDataUrl = url; });
     $("st-strength").addEventListener("input", updateStrengthLabel);
-    $("st-seconds").addEventListener("input", function () { $("st-seconds-val").textContent = $("st-seconds").value; });
-    $("st-style").addEventListener("click", restyle);
+    $("st-style").addEventListener("click", applyLook);
   });
 })();

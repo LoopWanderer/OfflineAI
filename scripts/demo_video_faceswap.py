@@ -14,7 +14,7 @@ calls `frontend/js/video_faceswap.js` makes, against the real FastAPI app via
   1. GET  /faceswap/caps               print the HARD caps + the expectation line.
   2. Prove BASE-INDEPENDENCE: load an ~11GB Flux base first, then start a swap —
      it unloads the Flux base first and runs with ONLY the ~2GB ReActor tool
-     resident (no Wan, no Flux).
+     resident (no diffusion base).
   3. POST /faceswap                     start the pollable per-frame job.
      poll /faceswap/job/{id}            watch per-frame progress + the ETA.
      GET  /faceswap/result/{id}/{name}  download the swapped clip.
@@ -122,19 +122,6 @@ def _run_swap(client: TestClient, out_dir: Path, tag: str, *, restore: bool) -> 
 
 
 
-def _wan_warmup_clip() -> str:
-    """A tiny animated-WebP clip for the Style render that warms Wan (the
-    user-facing Generate mode was removed on 2026-12-08)."""
-    import base64 as _b64
-    import io as _io
-
-    from PIL import Image as _Image
-
-    frames = [_Image.new("RGB", (160, 120), (i * 40 % 255, 80, 160)) for i in range(4)]
-    buf = _io.BytesIO()
-    frames[0].save(buf, "WEBP", save_all=True, append_images=frames[1:], duration=100, loop=0)
-    return "data:image/webp;base64," + _b64.b64encode(buf.getvalue()).decode()
-
 def main() -> int:
     config.VIDEO_STUDIO_FACESWAP_MOCK_STEP_DELAY_S = 0.06  # visible per-frame ETA
 
@@ -172,28 +159,11 @@ def main() -> int:
         meta = _run_swap(client, out_dir, "restore_on", restore=True)
         assert "image_primary" in meta["model_swap"]["unloaded_others"]
         assert manager.status()["loaded_models"] == [config.VIDEO_STUDIO_FACESWAP_KEY]
-        assert config.VIDEO_STUDIO_MODEL_KEY not in manager.status()["loaded_models"]
         print("  ✓ the Flux base was unloaded; ONLY the ReActor tool is resident "
-              "(no Wan, no Flux).\n")
+              "(no diffusion base).\n")
 
         # -- restore OFF for comparison ------------------------------------------
         _run_swap(client, out_dir, "restore_off", restore=False)
-
-        # -- also prove it frees a warm EXCLUSIVE Wan base -----------------------
-        print("--- also frees a warm EXCLUSIVE Wan base (from a prior render) ---")
-        gen = client.post("/api/video_studio/style",
-                          json={"clip": _wan_warmup_clip(), "preset": "watercolor", "steps": 3})
-        gjid = gen.json()["id"]
-        gb = client.get(f"/api/video_studio/job/{gjid}").json()
-        while gb["status"] not in ("complete", "error", "cancelled"):
-            time.sleep(0.2)
-            gb = client.get(f"/api/video_studio/job/{gjid}").json()
-        print(f"  Wan resident + exclusive: {manager.exclusive_product()} "
-              f"(loaded {manager.status()['loaded_models']})")
-        meta = _run_swap(client, out_dir, "after_wan", restore=True)
-        assert config.VIDEO_STUDIO_MODEL_KEY in meta["model_swap"]["unloaded_others"]
-        assert manager.exclusive_product() is None
-        print("  ✓ the exclusive Wan base was freed; the swap ran base-independent.\n")
 
         manager.release_all()
         print(f"Clips written to: {out_dir}")

@@ -260,14 +260,19 @@ _threads_lock = threading.Lock()
 
 
 def run_in_thread(job: VideoJob, worker: Callable[[], None], *,
-                  cancel_on_wipe: bool = True) -> threading.Thread:
+                  cancel_on_wipe: bool = True, uses_models: bool = True) -> threading.Thread:
     """Run `worker()` in a daemon thread bound to `job`. Any exception it lets
-    escape is caught and recorded on the job. Deregisters itself on exit."""
+    escape is caught and recorded on the job. Deregisters itself on exit.
+
+    `uses_models=False`: a job that runs on the CPU with no model (Style's
+    filters). It takes no lease on what its product has loaded, so another
+    product can still load while it runs (KI-001)."""
 
     # KI-002: a session wipe of the product cancels the job (`job_context`).
     ticket = job_context.open_ticket(
         job.product_id, job_id=job.id, cancel_job=job.cancel,
         cancel_on_wipe=cancel_on_wipe, label=job_names.plain_name(job.product_id, job.mode),
+        lease_on_start=uses_models,
     )
 
     def _run() -> None:

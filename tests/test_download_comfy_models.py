@@ -150,25 +150,6 @@ def test_the_storyforge_style_loras_are_no_longer_downloaded():
         assert name not in config.COMFY_AUX_MODEL_FILES, name
 
 
-def test_the_wan_gate_looks_where_the_downloader_puts_the_wan_unet(tmp_path, monkeypatch):
-    """KI-124: Video Studio's capability gate probed
-    models_gguf/wan2.2-ti2v-5b-gguf-q8/, which nothing fills; the downloader puts the
-    Wan UNet in ComfyUI's models/unet/, where the recipes load it. So on a machine
-    with Wan installed the feature said "isn't installed yet" (HTTP 409)."""
-    from backend.products.video_studio import service as video_service
-
-    wan = BY_KEY["wan_ti2v_q8"]
-    assert wan.name == config.IMAGE_STUDIO_SWEEP_WAN_UNET == config.VIDEO_STUDIO_WAN_UNET
-    assert config.WAN22_VIDEO_GGUF_DIR == config.COMFYUI_DIR / "ComfyUI" / "models" / wan.folder
-
-    folder = tmp_path / wan.folder
-    monkeypatch.setattr(config, "WAN22_VIDEO_GGUF_DIR", folder)
-    assert not video_service.wan_model_present()
-    folder.mkdir()
-    (folder / wan.name).write_bytes(b"gguf")
-    assert video_service.wan_model_present()
-
-
 def test_reactors_nsfw_check_model_is_downloaded():
     """KI-150: ReActor's swap node runs an NSFW check that downloads its model on
     first use; offline the download fails, every image counts as unsafe and the

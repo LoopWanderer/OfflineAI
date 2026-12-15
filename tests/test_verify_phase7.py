@@ -3,11 +3,10 @@
 Like `tests/test_verify_phase6.py`, this runs `verify_phase7.py` ENTIRELY as a
 real subprocess (`python scripts/verify_phase7.py`), exactly as a human / CI
 would invoke it -- so a single boot of the in-process app drives the whole
-journey (Face Swap, Upscale, Style, the exclusivity swaps, the Phase-3 staging clip)
+journey (Face Swap, Upscale, Style, the Phase-3 staging clip)
 without any import-order interference with the rest of this shared pytest
 session. A green run here IS the mock-mode demo `verify_phase7.py` itself is;
-the real-hardware run (network cable out, real Wan2.2/ReActor/Real-ESRGAN) is
-Phase 8, rows DV-154, DV-259..DV-275.
+the real-hardware run (network cable out, real ReActor/Real-ESRGAN) is Phase 8.
 
 The Generate mode (T2V/I2V/V2V) and the Storyforge clip checks were removed
 with those features on 2026-12-08.
@@ -57,10 +56,11 @@ def test_all_jobs_covered():
     assert "one swap job completed" in output, output
     assert "one 2x upscale job completed" in output, output
     assert "one Enhance + 2x job (3 enhance steps)" in output, output
-    assert "one style job restyled" in output, output
+    for look in ("cinematic", "watercolor", "oil_painting", "comic_ink", "vector", "cartoon"):
+        assert f"{look} 320x240 6 frames" in output, (look, output)
     assert "POST /sweep made a 5.0 s clip" in output, output
     # Only the report itself: the config banner printed at import still
-    # names Wan's internal render recipes and the Storyforge sub-module.
+    # names the Storyforge sub-module.
     report = output[output.index("OFFLINE AI -- Phase 7"):]
     assert "t2v" not in report.lower(), report
     assert "Storyforge" not in report, report
@@ -71,24 +71,18 @@ def test_expectation_copy_present_in_every_mode():
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    assert "Short, lower-resolution clips" in output and "several minutes" in output
+    assert "Classic image filters over your own footage" in output  # Style
     assert "every frame" in output  # Face Swap
     assert "Per-frame upscaling is slow" in output  # Upscale
 
 
-def test_wan_exclusivity_unloads_vlm_and_flux_is_asserted_from_logs():
-    # The task's own "Wan exclusivity verified (acquiring it unloads the
-    # VLM/Flux, logs)" wording -- P7-05 requires BOTH swaps, log-verified.
+def test_style_leaves_the_vlm_and_the_flux_base_loaded():
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     row = next((l for l in output.splitlines() if "P7-05" in l and "[" in l), "")
     assert "[PASS]" in row, (row, output)
-    assert "unloaded a resident VLM" in output, output
-    assert "unloaded_others=['vlm']" in output, output
-    assert "a resident Flux base" in output, output
-    assert "unloaded_others=['image_primary']" in output, output
-    assert "video_studio: acquiring Wan ... EXCLUSIVELY" in output, output
+    assert "'vlm' stayed loaded" in output and "'image_primary' stayed loaded" in output, output
 
 
 def test_the_staging_clip_loads_no_model():
@@ -106,12 +100,13 @@ def test_peak_vram_within_phase7_budget_and_worst_case_recorded():
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    assert "Peak VRAM observed: 14.00GB / 16GB budget" in output, output
+    # P7-05 loads Image Studio's Flux base, the biggest model in this run.
+    assert "Peak VRAM observed: 14.50GB / 16GB budget" in output, output
     for job in (
-        "Face Swap: 2.00GB", "Upscale: 0.50GB", "Style: 13.00GB",
+        "Face Swap: 2.00GB", "Upscale: 0.50GB",
     ):
         assert job in output, output
-    assert "WORST CASE: Style at 13.00GB" in output, output
+    assert "WORST CASE: Face Swap at 2.00GB" in output, output
 
 
 def test_release_vram_and_wipe_clean_pass():

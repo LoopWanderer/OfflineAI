@@ -1,5 +1,5 @@
 """Task 7.5 -- Phase 7 (Video Studio) offline verification, automated at the API
-level, + the two Phase-3/Phase-6 gated-feature flips.
+level.
 
 The runnable half of the phase-closing offline test. `docs/VERIFY_PHASE7.md` is
 the human checklist walked with the network cable OUT; THIS script automates
@@ -11,54 +11,34 @@ Boots the FastAPI app IN-PROCESS via `fastapi.testclient.TestClient` -- exactly
 like `scripts/verify_phase0.py` .. `verify_phase6.py` -- so it needs no
 separate server process.
 
-Per `02_DEVELOPMENT_PLAN.md` "Phase 7 -> Offline verify" + `dev_phases/
-PHASE_7_VIDEO_STUDIO.md` Task 7.5's own "Done when", as trimmed on 2026-12-08:
-the user-facing Generate mode (T2V/I2V/V2V) and the Storyforge short-clip
-output were removed (owner decision), so with the network disconnected face
-swap, upscale, and style each render one capped job; peak VRAM per job
-recorded (expect 12-16GB for Wan jobs -- record the worst case); Wan
-exclusivity verified (acquiring it unloads the VLM/Flux, logs); the Phase-3
-staging clip (a pan and zoom since 2026-12-15) renders without a model;
-expectation copy visible in every mode; Release VRAM -> baseline; wipes clean.
-
 The check ids (P7-xx) map 1:1 to `docs/VERIFY_PHASE7.md`:
 
     P7-01   Offline environment
-    P7-02   Face Swap: one capped job renders, base-independent (no Wan/Flux
-            resident); expectation copy present; peak VRAM logged
-    P7-03   Upscale: one capped job renders, base-independent (no Wan/Flux
-            resident), with and without the Enhance option; expectation
-            copy present; peak VRAM logged
-    P7-04   Style: one capped job renders (a preset over the V2V recipe);
-            expectation copy present; peak VRAM logged
-    P7-05   Wan exclusivity: acquiring Wan unloads a resident VLM, and
-            separately a resident Flux base, first (logged); Wan then holds
-            the GPU exclusively
+    P7-02   Face Swap: one capped job renders, base-independent (no diffusion
+            base resident); expectation copy present; peak VRAM logged
+    P7-03   Upscale: one capped job renders, base-independent, with and without
+            the Enhance option; expectation copy present; peak VRAM logged
+    P7-04   Style: each of the six filter looks renders a clip of the source's
+            size, length and sound
+    P7-05   Style and the staging clip need no GPU: a loaded VLM, and separately a
+            loaded Flux base, stay loaded at the same VRAM through a Style job
     P7-06   Phase-3 staging clip: the pan-and-zoom renders with no model, and
             the Flux base Staging has loaded stays loaded
-    P7-07   Release VRAM -> baseline from a warm state
+    P7-07   Release VRAM -> baseline from a warm state (the face-swap tool)
     P7-08   Leaving Video Studio wipes every sub-mode's jobs + unloads
             whatever was resident
     P7-09   Peak VRAM stayed <=16GB in EVERY job; the worst-case margin is
             recorded
 
-Sandbox vs. hardware (`dev_phases/01_SANDBOX_WORKFLOW.md`). In mock mode (the
-sandbox default) every check runs for real against the real routing /
-Model-Manager / idle-policy / session code paths -- the exclusive Wan
-acquire/unload ordering, the base-independent face-swap/upscale acquires, the
-staging clip that loads nothing, the VRAM accounting,
-and the expectation copy are all genuine. Only each engine's own OUTPUT is
-mocked: Wan renders a representative Pillow clip (Style), ReActor
-composites a stable-region face swap, and Real-ESRGAN resizes+sharpens frames.
-The staging clip is the real renderer in every mode.
-So a green run here proves the plumbing, the per-mode job pipeline, the
-exclusivity + base-independence guarantees, the staging clip, and
-the VRAM accounting -- not real Wan/ReActor/Real-ESRGAN render QUALITY or real
-gigabytes. Everything that needs the real engines, real weights, real render
-quality, or `nvidia-smi` is registered in `docs/DEFERRED_VERIFICATION.md`
-(Phase-7 rows DV-251..DV-273 from Tasks 7.1-7.4, plus this task's DV-274+) and
-confirmed by re-running this exact script with `OFFLINE_AI_EXECUTION_MODE=real`
-on the production machine with the network unplugged.
+P7-04 and P7-05 were about Wan2.2 (Style's video-to-video and its exclusive GPU
+lock) until the owner replaced it with filters on 2026-12-15 (item N).
+
+Mock vs. real (`dev_phases/01_SANDBOX_WORKFLOW.md`). In mock mode every check runs
+against the real routing / Model-Manager / idle-policy / session code. Only the
+engines' own OUTPUT is mocked: ReActor composites a stable-region face swap and
+Real-ESRGAN resizes+sharpens frames. Style and the staging clip have no mock: their
+real renderer runs in every mode. What needs the real engines, or an eye, is
+registered in `docs/DEFERRED_VERIFICATION.md`.
 
 **Real mode** (KI-148). With ComfyUI real, e.g.
 
@@ -96,14 +76,14 @@ sys.path.insert(0, str(_REPO_ROOT))
 from fastapi.testclient import TestClient  # noqa: E402
 from PIL import Image  # noqa: E402
 
-from backend import config, model_manager, resource_monitor, session  # noqa: E402
+from backend import clip_io, config, model_manager, resource_monitor, session  # noqa: E402
 from backend.products.video_studio import jobs as vs_jobs  # noqa: E402
 from backend.products.video_studio import faceswap, upscale  # noqa: E402
 from scripts import verify_common  # noqa: E402
 
 VRAM_BUDGET_GB = 16.0
 JOB_TIMEOUT_S = 60.0  # mock mode; `--timeout` overrides it, real mode defaults to 1800 s
-# The engines this script drives (the VLM for P7-05's swap), and what this run
+# The engines this script drives (the VLM for P7-05), and what this run
 # decided (set by main()).
 ENGINES = ("comfy", "vlm")
 RUN = verify_common.RunMode(timeout_s=JOB_TIMEOUT_S)
@@ -157,7 +137,7 @@ class Context:
 
 class _LogCapture(logging.Handler):
     """Captures every `offline_ai.*` log record emitted while attached -- the
-    exclusivity claims (P7-05) and "no ComfyUI run" (P7-06)
+    "no model loaded, no ComfyUI run" claims (P7-04..P7-06)
     are asserted straight from the log lines a real Phase-8 operator would
     read in the server console (mirrors verify_phase6.py's `_LogCapture`)."""
 
@@ -241,9 +221,7 @@ def _face_source() -> str:
 
 
 def _style_payload(**extra) -> dict:
-    """A minimal Style request -- since the Generate mode was removed
-    (2026-12-08), Style is the user-facing route that warms Wan."""
-    payload = {"clip": _clip(), "preset": "watercolor", "strength": 0.5, "steps": 4}
+    payload = {"clip": _clip(), "preset": "watercolor", "strength": 0.5}
     payload.update(extra)
     return payload
 
@@ -317,7 +295,7 @@ def check_offline_environment(api: Api, ctx: Context, log: _LogCapture) -> Check
 
 def check_faceswap(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     """P7-02 -- Face Swap renders one capped job, base-independent (only the
-    small ReActor tool resident, no Wan/Flux base)."""
+    small ReActor tool resident, no diffusion base)."""
     log.clear()
     caps = api.client.get(f"{VS_BASE}/faceswap/caps").json()["caps"]
     problems: List[str] = []
@@ -345,7 +323,7 @@ def check_faceswap(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     return ok(
         "P7-02", "Face Swap: one capped job renders (base-independent)", (
             f"expectation copy present ({caps['expectation']!r}); one swap job completed with ONLY "
-            f"'{config.VIDEO_STUDIO_FACESWAP_KEY}' resident (no Wan/Flux); peak VRAM {peak:.2f}GB"
+            f"'{config.VIDEO_STUDIO_FACESWAP_KEY}' resident (no diffusion base); peak VRAM {peak:.2f}GB"
         ),
         hardware_note="REAL per-frame ReActor swap quality + temporal stability is DV-259/DV-260 (Task 7.2).",
     )
@@ -353,7 +331,7 @@ def check_faceswap(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
 
 def check_upscale(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     """P7-03 -- Upscale renders one capped job, base-independent (only the
-    small Real-ESRGAN tool resident, no Wan/Flux base)."""
+    small Real-ESRGAN tool resident, no diffusion base)."""
     log.clear()
     caps = api.client.get(f"{VS_BASE}/upscale/caps").json()["caps"]
     problems: List[str] = []
@@ -392,114 +370,93 @@ def check_upscale(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
         "P7-03", "Upscale: one capped job renders (base-independent)", (
             f"expectation copy present ({caps['expectation']!r}); one 2x upscale job completed, and "
             f"one Enhance + 2x job ({len(applied)} enhance steps), with ONLY "
-            f"'{config.VIDEO_STUDIO_UPSCALE_KEY}' resident (no Wan/Flux); peak VRAM {peak:.2f}GB"
+            f"'{config.VIDEO_STUDIO_UPSCALE_KEY}' resident (no diffusion base); peak VRAM {peak:.2f}GB"
         ),
         hardware_note=("REAL per-frame Real-ESRGAN detail-recovery quality is DV-264 (Task 7.3); "
                        "the Enhance option on real footage (flicker, denoise, GFPGAN per frame) is DV-283."),
     )
 
 
+def _engine_used(log: _LogCapture) -> bool:
+    """True if a model was loaded or a ComfyUI workflow ran since `log.clear()`."""
+    return log.has("running ComfyUI workflow") or _log_peak_vram_gb(log) > 0
+
+
 def check_style(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P7-04 -- Style renders one capped job (a preset over the Task-7.1 V2V
-    recipe) on the exclusive Wan base."""
+    """P7-04 -- each of the six filter looks makes a clip with the source's size,
+    length and sound, without a model."""
+    name = "Style: the six filter looks render (no model)"
     log.clear()
     caps = api.client.get(f"{VS_BASE}/style/presets").json()["caps"]
     problems: List[str] = []
-    if "several minutes" not in caps.get("expectation", ""):
+    if "nothing is invented" not in caps.get("expectation", ""):
         problems.append(f"expectation copy missing/unexpected: {caps.get('expectation')!r}")
-    preset_ids = [p["id"] for p in caps.get("presets", [])]
-    if not preset_ids:
-        problems.append("no style presets exposed")
-
-    job = api.submit(vs_jobs, VS_BASE, "/style", {
-        "clip": _clip(), "preset": caps.get("default_preset", preset_ids[0] if preset_ids else ""),
-        "strength": 0.5,
-    }, label="P7-04_style")
-    if job.get("status") != "complete":
-        problems.append(f"style status={job.get('status')} error={job.get('error')}")
-    clips = job.get("clips") or []
-    if not clips or not clips[0].get("data_url", "").startswith("data:"):
-        problems.append(f"expected a restyled clip, got {clips[:1]}")
-
-    peak = max(api.vram_used_gb(), _log_peak_vram_gb(log))
-    ctx.note(peak)
-    ctx.scenario_peaks["Style"] = peak
+    looks = [p["id"] for p in caps.get("presets", [])]
+    if len(looks) != 6:
+        problems.append(f"expected six looks, got {looks}")
+    wanted = "video/mp4" if clip_io.ffmpeg_path() else "image/webp"
+    lines: List[str] = []
+    for look in looks:
+        started = time.time()
+        job = api.submit(vs_jobs, VS_BASE, "/style", _style_payload(preset=look),
+                         label=f"P7-04_{look}")
+        took = time.time() - started
+        if job.get("status") != "complete":
+            problems.append(f"{look}: status={job.get('status')} error={job.get('error')}")
+            continue
+        meta, out = job["meta"], job["clips"][0]
+        clip = meta["clip"]
+        if out["mime"] != wanted or not out["data_url"].startswith(f"data:{wanted}"):
+            problems.append(f"{look}: expected {wanted}, got {out['mime']}")
+        if clip["frames"] != min(meta["source_frames"], caps["max_frames"]):
+            problems.append(f"{look}: {clip['frames']} frames from {meta['source_frames']}")
+        if meta["audio_preserved"] != meta["source_has_audio"]:
+            problems.append(f"{look}: the sound was lost")
+        lines.append(f"{look} {clip['width']}x{clip['height']} {clip['frames']} frames {took:.1f}s")
+    if _engine_used(log):
+        problems.append("a model loaded or a ComfyUI workflow ran for a Style job")
+    ctx.note(api.vram_used_gb())
     if problems:
-        return bad("P7-04", "Style: one capped job renders", "; ".join(problems))
+        return bad("P7-04", name, "; ".join(problems))
     return ok(
-        "P7-04", "Style: one capped job renders", (
-            f"expectation copy present ({caps['expectation']!r}); one style job restyled the clip "
-            f"under '{job['meta'].get('style', {}).get('preset')}' at strength 0.5; peak VRAM {peak:.2f}GB"
-        ),
-        hardware_note="REAL restyle look at two presets is DV-270/DV-271/DV-272 (Task 7.4).",
+        "P7-04", name,
+        f"expectation copy present ({caps['expectation']!r}); {'; '.join(lines)}; no model loaded",
+        hardware_note="each look reading as itself, with no shimmer, is DV-304 (look at the clips).",
     )
 
 
-def check_wan_exclusivity(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P7-05 -- Wan acquires the GPU EXCLUSIVELY: acquiring it unloads a
-    resident VLM first (logged), and separately unloads a resident Flux base
-    first (logged); Wan then holds the exclusive lock so no other product can
-    load until it releases."""
+def check_style_needs_no_gpu(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
+    """P7-05 -- what another product has loaded stays loaded through a Style job: the
+    VLM, then a Flux base. (Until 2026-12-15 this slot checked that Wan2.2 unloaded
+    both and held the GPU alone.)"""
+    name = "Style needs no GPU: what is loaded stays loaded"
     mgr = model_manager.get_manager()
     problems: List[str] = []
-
-    # -- VLM resident -> Wan acquire unloads it first ------------------------
+    lines: List[str] = []
+    for product, key in (("text_hub", "vlm"), ("image_studio", "image_primary")):
+        mgr.release_all()
+        mgr.acquire(product, [key])
+        before = api.vram_used_gb()
+        log.clear()
+        job = api.submit(vs_jobs, VS_BASE, "/style", _style_payload(), label=f"P7-05_with_{key}")
+        after = api.vram_used_gb()
+        if job.get("status") != "complete":
+            problems.append(f"style with '{key}' loaded: status={job.get('status')} "
+                            f"error={job.get('error')}")
+        if mgr.status()["loaded_models"] != [key]:
+            problems.append(f"expected '{key}' still loaded, got {mgr.status()['loaded_models']}")
+        if abs(after - before) > verify_common.IDLE_SLACK_GB:
+            problems.append(f"VRAM moved from {before:.2f} to {after:.2f}GB with '{key}' loaded")
+        if _engine_used(log):
+            problems.append(f"a model loaded or ComfyUI ran with '{key}' loaded")
+        if mgr.exclusive_product() is not None:
+            problems.append(f"the GPU is held by {mgr.exclusive_product()!r}")
+        lines.append(f"'{key}' stayed loaded at {before:.2f} -> {after:.2f}GB")
+        ctx.note(after)
     mgr.release_all()
-    mgr.acquire("text_hub", ["vlm"])
-    if "vlm" not in mgr.status()["loaded_models"]:
-        problems.append("setup: could not get the VLM resident before the Wan acquire")
-    log.clear()
-    job1 = api.submit(vs_jobs, VS_BASE, "/style", _style_payload(), label="P7-05_style_after_vlm")
-    if job1.get("status") != "complete":
-        problems.append(f"style (post-VLM) status={job1.get('status')} error={job1.get('error')}")
-    swap1 = job1.get("meta", {}).get("model_swap", {})
-    if "vlm" not in (swap1.get("unloaded_others") or []):
-        problems.append(f"expected the VLM in unloaded_others, got {swap1.get('unloaded_others')}")
-    if not log.has("acquiring Wan", "EXCLUSIVELY"):
-        problems.append("no 'acquiring Wan ... EXCLUSIVELY' log line for the VLM->Wan swap")
-    if mgr.exclusive_product() != config.VIDEO_STUDIO_PRODUCT_ID:
-        problems.append(f"expected Wan to hold the exclusive lock, got {mgr.exclusive_product()!r}")
-    with_lock_blocked = False
-    try:
-        mgr.acquire("text_hub", ["vlm"])
-    except model_manager.ExclusiveGpuLockError:
-        with_lock_blocked = True
-    if not with_lock_blocked:
-        problems.append("expected ExclusiveGpuLockError while Wan holds the exclusive lock")
-
-    # -- Flux resident -> Wan acquire unloads it first -----------------------
-    mgr.release_all()
-    mgr.acquire("image_studio", ["image_primary"])
-    if "image_primary" not in mgr.status()["loaded_models"]:
-        problems.append("setup: could not get the Flux base resident before the second Wan acquire")
-    log.clear()
-    job2 = api.submit(vs_jobs, VS_BASE, "/style", _style_payload(), label="P7-05_style_after_flux")
-    if job2.get("status") != "complete":
-        problems.append(f"style (post-Flux) status={job2.get('status')} error={job2.get('error')}")
-    swap2 = job2.get("meta", {}).get("model_swap", {})
-    if "image_primary" not in (swap2.get("unloaded_others") or []):
-        problems.append(f"expected 'image_primary' in unloaded_others, got {swap2.get('unloaded_others')}")
-    if not log.has("acquiring Wan", "EXCLUSIVELY"):
-        problems.append("no 'acquiring Wan ... EXCLUSIVELY' log line for the Flux->Wan swap")
-    if mgr.status()["loaded_models"] != [config.VIDEO_STUDIO_MODEL_KEY]:
-        problems.append(f"expected ONLY Wan resident after the swap, got {mgr.status()['loaded_models']}")
-
-    mgr.release_all()  # the panic button clears the exclusive lock for later checks
-    peak = max(job1.get("meta", {}).get("est_peak_vram_gb", 0.0), job2.get("meta", {}).get("est_peak_vram_gb", 0.0))
-    ctx.note(peak)
     if problems:
-        return bad("P7-05", "Wan exclusivity: unloads VLM/Flux first, holds the GPU alone", "; ".join(problems))
-    return ok(
-        "P7-05", "Wan exclusivity: unloads VLM/Flux first, holds the GPU alone", (
-            "acquiring Wan unloaded a resident VLM (swap 1: "
-            f"unloaded_others={swap1.get('unloaded_others')}) and, separately, a resident Flux base "
-            f"(swap 2: unloaded_others={swap2.get('unloaded_others')}), both logged "
-            "('video_studio: acquiring Wan ... EXCLUSIVELY -- unloading everything else first'); "
-            "while resident, Wan held the exclusive GPU lock and refused another product's acquire "
-            "(ExclusiveGpuLockError); after either swap only Wan was resident"
-        ),
-        hardware_note="REAL exclusivity ordering + measured VRAM on the production card is DV-254 (Task 7.1).",
-    )
+        return bad("P7-05", name, "; ".join(problems))
+    return ok("P7-05", name, "; ".join(lines) + "; no GPU lock was taken")
 
 
 def check_staging_pan_zoom(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
@@ -534,7 +491,7 @@ def check_staging_pan_zoom(api: Api, ctx: Context, log: _LogCapture) -> CheckRes
         if mgr.status()["loaded_models"] != before:
             problems.append(f"the loaded models changed from {before} to "
                             f"{mgr.status()['loaded_models']}")
-        if log.has("running ComfyUI workflow") or _log_peak_vram_gb(log):
+        if _engine_used(log):
             problems.append("a model loaded or a ComfyUI workflow ran for the clip")
 
     ctx.note(api.vram_used_gb())
@@ -561,10 +518,11 @@ def _poll(client: TestClient, url: str, *, timeout_s: Optional[float] = None) ->
 
 
 def check_release_vram(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P7-07 -- Release VRAM frees Wan (or whatever is resident) and returns
-    the meter to baseline, from a warm state."""
+    """P7-07 -- Release VRAM frees what is resident (here the face-swap tool) and
+    returns the meter to baseline."""
     baseline_before = api.vram_used_gb()
-    warm_job = api.submit(vs_jobs, VS_BASE, "/style", _style_payload(), label="P7-07_style_warm")
+    warm_job = api.submit(vs_jobs, f"{VS_BASE}/faceswap", "", {
+        "source_image": _face_source(), "clip": _clip()}, label="P7-07_faceswap_warm")
     loaded_before = api.models_status().get("loaded_models", [])
     warmed = warm_job.get("status") == "complete" and verify_common.vram_loaded(
         api.vram_used_gb(), ctx.baseline_vram_gb, real=RUN.real)
@@ -594,17 +552,16 @@ def check_release_vram(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
         )
     return ok(
         "P7-07", "Release VRAM returns to baseline",
-        f"warmed Wan ({loaded_before} resident, exclusive lock held) -> POST /api/vram/release -> "
-        f"nothing resident, exclusive lock cleared, meter back to {vram_after:.2f}GB "
-        f"(baseline {reference:.2f}GB)",
-        hardware_note="Release VRAM dropping the REAL Wan/ReActor/Real-ESRGAN footprint to baseline "
-        "is part of DV-251..DV-273.",
+        f"warmed by a face swap ({loaded_before} resident) -> POST /api/vram/release -> "
+        f"nothing resident, meter back to {vram_after:.2f}GB (baseline {reference:.2f}GB)",
+        hardware_note="Release VRAM dropping the REAL ReActor/Real-ESRGAN footprint to baseline "
+        "is part of DV-259..DV-269.",
     )
 
 
 def check_wipe_clean(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     """P7-08 -- leaving Video Studio wipes every sub-mode's jobs and unloads
-    whatever engine is resident (Wan, or a warm base-independent tool)."""
+    whatever engine is resident (here the face-swap tool)."""
     problems: List[str] = []
 
     style_job = api.submit(vs_jobs, VS_BASE, "/style", _style_payload(), label="P7-08_style")
@@ -633,7 +590,7 @@ def check_wipe_clean(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
         return bad("P7-08", "Leaving Video Studio wipes clean", "; ".join(problems))
     return ok(
         "P7-08", "Leaving Video Studio wipes clean",
-        "with a Wan style job AND a base-independent face-swap job both recorded, wiping the "
+        "with a style job AND a face-swap job both recorded, wiping the "
         f"'{config.VIDEO_STUDIO_PRODUCT_ID}' session 404s both job polls and unloads whatever engine "
         f"was resident -- nothing left, VRAM meter at {vram:.2f}GB",
         hardware_note="the same wipe on the production machine (nothing survives a page exit) is DV-274.",
@@ -651,7 +608,7 @@ def check_peak_budget(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
             problems.append(f"{name} peaked at {peak:.2f}GB > {VRAM_BUDGET_GB:.0f}GB budget")
     if ctx.peak_vram_gb > VRAM_BUDGET_GB:
         problems.append(f"overall run peaked at {ctx.peak_vram_gb:.2f}GB > {VRAM_BUDGET_GB:.0f}GB budget")
-    expected = {"Face Swap", "Upscale", "Style"}
+    expected = {"Face Swap", "Upscale"}  # Style and the staging clip use no VRAM
     missing = expected - set(ctx.scenario_peaks)
     if missing:
         problems.append(f"missing recorded peak(s) for: {sorted(missing)}")
@@ -680,7 +637,7 @@ def _build_checks() -> List[Callable]:
         check_faceswap,              # P7-02
         check_upscale,               # P7-03
         check_style,                 # P7-04
-        check_wan_exclusivity,       # P7-05
+        check_style_needs_no_gpu,    # P7-05
         check_staging_pan_zoom,      # P7-06
         check_release_vram,          # P7-07
         check_wipe_clean,            # P7-08
@@ -743,10 +700,9 @@ def print_report(results: List[CheckResult], ctx: Context) -> bool:
         print("        (read after each job) into the Model Manager's load estimates; look at")
         print("        every saved clip (--out): a job can complete and still be wrong.")
     else:
-        print("  NOTE: mock mode -- plumbing + the per-job scenarios + the")
-        print("        exclusivity/base-independence ordering + VRAM ACCOUNTING verified.")
-        print("        Re-run with OFFLINE_AI_EXECUTION_MODE=real on the machine (network")
-        print("        cable OUT) to confirm DV-251..DV-275.")
+        print("  NOTE: mock mode -- plumbing + the per-job scenarios + base-independence +")
+        print("        VRAM ACCOUNTING verified. Style and the staging clip ran for real: they")
+        print("        have no mock. Re-run with ComfyUI real to confirm face swap and upscale.")
     if not all_ok:
         print("  See the FAIL line(s) above.")
     print("=" * 78)

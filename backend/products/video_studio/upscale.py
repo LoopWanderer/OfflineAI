@@ -52,8 +52,6 @@ import binascii
 import io
 import logging
 import re
-import shutil
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
@@ -62,7 +60,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from backend import comfy_driver, config, idle_policy, model_manager, session, vlm
+from backend import clip_io, comfy_driver, config, idle_policy, model_manager, session, vlm
 from backend.products.image_studio import enhance as image_enhance
 from backend.products.video_studio import jobs, render
 
@@ -397,42 +395,16 @@ class ClipInfo:
     source: str  # "ffprobe" | "pillow" | "pillow-still"
 
 
-def _ffprobe_clip(path: Path) -> Optional[ClipInfo]:  # pragma: no cover - no ffprobe in the sandbox
-    """Probe a real clip's dims/fps/frame-count/audio with ffprobe. None if
-    ffprobe is absent (the sandbox) or the probe fails -- the caller falls back
-    to the Pillow reader. Reconciled on real hardware in Phase 8."""
-    ffprobe = shutil.which("ffprobe")
-    if ffprobe is None:
+def _ffprobe_clip(path: Path) -> Optional[ClipInfo]:
+    """Probe a real clip with ffprobe. None if ffprobe is absent or can't read it:
+    the caller falls back to the Pillow reader. The size is the one a viewer sees
+    (KI-171): a phone stores an upright clip sideways with a rotation beside it, and
+    ffmpeg and OpenCV both turn its frames upright."""
+    info = clip_io.probe_video(path)
+    if info is None:
         return None
-    import json as _json
-
-    cmd = [
-        ffprobe, "-v", "error", "-print_format", "json",
-        "-show_streams", "-show_format", str(path),
-    ]
-    try:
-        out = subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
-        data = _json.loads(out)
-    except Exception:  # noqa: BLE001 -- any probe failure -> Pillow fallback
-        log.warning("ffprobe failed on %s -- falling back to the Pillow reader", path.name)
-        return None
-    streams = data.get("streams", [])
-    v = next((s for s in streams if s.get("codec_type") == "video"), None)
-    has_audio = any(s.get("codec_type") == "audio" for s in streams)
-    if v is None:
-        return None
-    width, height = int(v.get("width", 0)), int(v.get("height", 0))
-    num, _, den = str(v.get("avg_frame_rate", "0/1")).partition("/")
-    fps = (float(num) / float(den)) if den and float(den) else 0.0
-    if fps <= 0:
-        fps = _MOCK_DEFAULT_FPS
-    frames = int(v.get("nb_frames") or 0)
-    seconds = float(data.get("format", {}).get("duration") or 0.0)
-    if frames <= 0 and seconds > 0:
-        frames = max(1, int(round(seconds * fps)))
-    if seconds <= 0 and frames > 0:
-        seconds = frames / fps
-    return ClipInfo(width, height, fps, max(1, frames), has_audio, seconds, "ffprobe")
+    return ClipInfo(info.width, info.height, info.fps, info.frames, info.has_audio,
+                    info.seconds, "ffprobe")
 
 
 def _read_clip_frames_and_fps(path: Path) -> Tuple[list, float]:
