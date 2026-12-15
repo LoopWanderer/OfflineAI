@@ -109,7 +109,7 @@ def main() -> int:
     assert inst["status"] == "complete", inst["error"]
     print(f"    -> {inst['phase']}")
     print(f"    resident during compose: {manager.status()['loaded_models']} "
-          f"(~{manager.estimated_vram_gb():.1f}GB -- ACE-Step, <4GB)")
+          f"(~{manager.estimated_vram_gb():.1f}GB -- ACE-Step, ~8.5GB)")
     save_wav(inst["audio"]["data_url"], "1_instrumental.wav")
     result_id = inst["meta"]["result_id"]
 

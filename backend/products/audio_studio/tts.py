@@ -9,7 +9,7 @@ clean internal API Atelier's Language Teacher imports (Phase 6):
     synthesize(text, lang, voice) -> Path      # a ready-to-play WAV file
 
 **How it is served (`01_PROJECT_DESIGN.md` "How models are served").** XTTS is
-an ``inprocess`` model (MODEL_TABLE key ``tts``, engine ``tts``, ~4-6GB): it
+an ``inprocess`` model (MODEL_TABLE key ``tts``, engine ``tts``, ~2.5GB): it
 loads directly in Python, NOT through llama-server or ComfyUI. So the
 loader/unloader pair below is registered with the Model Manager via
 `register_inprocess()` (`register_with_manager`), exactly like whisper (Task
@@ -20,7 +20,7 @@ else is resident while it speaks; Release VRAM / leaving Audio Studio runs
 
 **The optional Higgs pack + the one-at-a-time swap.** Higgs Audio v2
 (MODEL_TABLE key ``tts_emotional``, ~14GB, OFF by default) is the "rich
-emotional narration" alternative. XTTS (~5GB) and Higgs (~14GB) cannot
+emotional narration" alternative. XTTS (~2.5GB) and Higgs (~14GB) cannot
 co-reside on the 16GB card, so `acquire_engine()` UNLOADS whichever TTS
 engine is resident before loading the other -- "load one at a time" (§5.3).
 Higgs is gated behind `config.AUDIO_STUDIO_HIGGS_ENABLED` **and** a
@@ -833,7 +833,7 @@ def _higgs_weights_present() -> bool:  # pragma: no cover - real check, Phase 8
 def acquire_engine(manager, engine: str, product_id: Optional[str] = None) -> dict:
     """Make `engine`'s model resident for `product_id` through the Model
     Manager, SWAPPING out whatever OTHER Audio Studio engine is resident under
-    this product first -- XTTS (~5GB), Higgs (~14GB), whisper, and
+    this product first -- XTTS (~2.5GB), Higgs (~14GB), whisper, and
     ACE-Step must never co-reside on the 16GB card ("load one at a time",
     §5.3/§5.4/§5.5, Task 5.6). Returns the post-acquire status.
 

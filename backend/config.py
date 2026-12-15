@@ -840,8 +840,10 @@ MODEL_TABLE: dict[str, ModelSpec] = {
         model_id="coqui/XTTS-v2",
         format="as published",
         engine="tts",
-        vram_gb=5.0,
-        vram_note="~4-6GB",
+        # Measured on the RTX 2000 Ada (KI-165, the owner's answer L,
+        # 2026-12-15): ~2.0-2.2GB peak while speaking or cloning.
+        vram_gb=2.5,
+        vram_note="~2-2.5GB",
     ),
     "tts_emotional": ModelSpec(
         key="tts_emotional",
@@ -871,8 +873,11 @@ MODEL_TABLE: dict[str, ModelSpec] = {
         model_id="ACE-Step/ACE-Step-v1-3.5B",
         format="as published",
         engine="music",
-        vram_gb=3.5,
-        vram_note="<4GB",
+        # Measured on the RTX 2000 Ada (KI-165, the owner's answer L,
+        # 2026-12-15): ~8.1GB resident in bf16 with CPU offload off, 8.34GB
+        # peak for a 30 s song, ~10.4GB for a second as a 60 s song decodes.
+        vram_gb=8.5,
+        vram_note="~8-8.5GB (bf16, CPU offload off)",
     ),
     "video": ModelSpec(
         key="video",
@@ -3648,7 +3653,7 @@ AUDIO_STUDIO_STUB_STEP_DELAY_S: float = float(
 # `backend/products/audio_studio/tts.py` -- the single voice engine behind
 # the Text->Speech and Clone Voice tabs and the internal `synthesize()` API
 # Atelier (Phase 6) imports. XTTS is served IN-PROCESS through the Model
-# Manager (MODEL_TABLE key `tts`, engine `tts`, ~4-6GB, service policy).
+# Manager (MODEL_TABLE key `tts`, engine `tts`, ~2.5GB, service policy).
 #
 # Sandbox note (`dev_phases/01_SANDBOX_WORKFLOW.md` §2): the engine touchpoint
 # is behind `component_mode("tts")`; the mock synthesizer writes a valid WAV
@@ -3779,7 +3784,7 @@ AUDIO_STUDIO_STT_FEATURE: str = "stt"
 # Wedding custom songs, Dance Coach practice music) imports.
 #
 # How it is served (`01_PROJECT_DESIGN.md` "How models are served"): ACE-Step
-# is an ``inprocess`` engine (MODEL_TABLE key `music`, engine `music`, <4GB,
+# is an ``inprocess`` engine (MODEL_TABLE key `music`, engine `music`, ~8.5GB,
 # service policy) -- it loads directly in Python via the Model Manager, exactly
 # like XTTS (`tts`); acquiring `music` loads it,
 # one-product-at-a-time guarantees nothing else is resident while it composes,
@@ -3799,7 +3804,7 @@ AUDIO_STUDIO_STT_FEATURE: str = "stt"
 # Phase-8 ledger rows (docs/DEFERRED_VERIFICATION.md DV-202...DV-208).
 
 AUDIO_STUDIO_MUSIC_PRODUCT_ID: str = AUDIO_STUDIO_PRODUCT_ID
-# The MODEL_TABLE key music generation loads (section 6, <4GB, engine "music").
+# The MODEL_TABLE key music generation loads (section 6, ~8.5GB, engine "music").
 AUDIO_STUDIO_MUSIC_KEY: str = "music"
 # Idle-policy feature name (service-style: unloads on leaving Audio Studio or
 # after the ~5-min service idle window -- Task 0.5).
@@ -3908,7 +3913,7 @@ AUDIO_STUDIO_ACE_DEVICE_ID: int = int(
 AUDIO_STUDIO_ACE_DTYPE: str = os.environ.get(
     "OFFLINE_AI_AUDIO_STUDIO_ACE_DTYPE", "bfloat16"
 )
-# <4GB on the 16GB card is comfortable; these keep peak VRAM in budget and are
+# ~8.5GB on the 16GB card (KI-165) leaves room; these keep peak VRAM in budget and are
 # the ACE-Step defaults for a good result. cpu_offload/torch_compile stay off
 # by default (offload trades speed for VRAM; compile needs a warmup).
 AUDIO_STUDIO_ACE_INFER_STEPS: int = int(
@@ -5363,7 +5368,7 @@ def _print_summary() -> None:
           f"{AUDIO_STUDIO_MAX_UPLOAD_MB}MB, clone ~{AUDIO_STUDIO_CLONE_RECOMMENDED_SECONDS:.0f}s "
           f"recommended, music {AUDIO_STUDIO_MUSIC_MIN_DURATION_S:.0f}-"
           f"{AUDIO_STUDIO_MUSIC_MAX_DURATION_S:.0f}s")
-    print(f"[backend.config] Audio Studio music  = ACE-Step (key '{AUDIO_STUDIO_MUSIC_KEY}', <4GB, "
+    print(f"[backend.config] Audio Studio music  = ACE-Step (key '{AUDIO_STUDIO_MUSIC_KEY}', ~8.5GB, "
           f"mode: {component_mode('music')}); ops [generate/retake/repaint/extend] + vocal mix; "
           f"lyric tags {list(AUDIO_STUDIO_MUSIC_LYRIC_TAGS)}; mix target {AUDIO_STUDIO_MUSIC_MIX_TARGET_DBFS:.0f}dBFS, "
           f"bed duck {AUDIO_STUDIO_MUSIC_MIX_BED_DUCK_DB:.0f}dB")

@@ -1064,7 +1064,7 @@ def music_tags() -> MusicTagsResponse:
 def music(payload: MusicRequest) -> JobResponse:
     """Generate music via ACE-Step: text->music, or text+lyrics->sung vocals
     (structure tags shape the singing), with an optional reference clip whose
-    style is approximated. Loads ACE-Step on submit (service policy, <4GB)
+    style is approximated. Loads ACE-Step on submit (service policy, ~8.5GB)
     BEFORE the background job, then renders."""
     prompt = payload.prompt.strip()
     if not prompt:

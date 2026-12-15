@@ -51,7 +51,7 @@ upload, or a mic recording.
 `music.py` (Task 5.5) wraps ACE-Step offline: (1) generation -- text->music,
 text+lyrics->sung vocals (structure tags like `[verse]`/`[chorus]` shape the
 singing), with an optional reference clip whose style is approximated -- served
-in-process via the Model Manager (`music`, <4GB, service policy); (2) the
+in-process via the Model Manager (`music`, ~8.5GB, service policy); (2) the
 iterative ops on a prior result -- retake (a fresh seed), repaint (regenerate
 only a `[start,end)` range -- also ACE-Step's edit when the range gets new
 lyrics), extend (append more music) -- chained off a session-scoped result

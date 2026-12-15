@@ -25,7 +25,7 @@ The check ids (P5-xx) map 1:1 to `docs/VERIFY_PHASE5.md`:
 
     P5-01   offline environment switches
     P5-02   opening Audio Studio loads no model (all 4 tabs)
-    P5-03   Text->Speech: all 7 languages synthesize (XTTS alone, ~5GB)
+    P5-03   Text->Speech: all 7 languages synthesize (XTTS alone, ~2.5GB)
     P5-04   Clone Voice: save a ~6s reference, then synthesize with it
             (the cloned voice audibly differs from the default -- proves
             the reference clip flows through)
@@ -42,8 +42,8 @@ The check ids (P5-xx) map 1:1 to `docs/VERIFY_PHASE5.md`:
     P5-11   Release VRAM returns to baseline
     P5-12   Session wipe clears the voice library, every job, and every
             tab's temp uploads/results
-    P5-13   Peak VRAM stayed within the Phase-5 budget (~2-8GB, never
-            stacked -- one engine at a time)
+    P5-13   Peak VRAM stayed within the 16GB card (one engine at a time;
+            ACE-Step alone is ~8.5GB, KI-165)
 
 (The Convert Voice checks -- RVC speech and singing conversion, formerly
 P5-06/P5-07 -- were removed with the tab on 2026-12-12.)
@@ -109,9 +109,11 @@ from backend import config, model_manager, resource_monitor, session  # noqa: E4
 from scripts import verify_common  # noqa: E402
 from backend.products.audio_studio import audio_io, jobs  # noqa: E402
 
-# Peak VRAM budget for the production card, per this phase's own header
-# ("VRAM budget: ~2-8GB", `dev_phases/PHASE_5_AUDIO_STUDIO.md`).
-VRAM_BUDGET_GB = 8.0
+# Peak VRAM budget: the production card, as in Phases 0 and 7. This phase's
+# own header ("VRAM budget: ~2-8GB", `dev_phases/PHASE_5_AUDIO_STUDIO.md`)
+# assumed ACE-Step under 4GB; on the card it holds ~8.1GB and a 60 s song
+# peaks at ~10.4GB (KI-165; the owner raised its estimate to 8.5GB, L).
+VRAM_BUDGET_GB = 16.0
 # How long a single Audio Studio job may take to reach a terminal status in
 # mock mode (`--timeout` overrides it; real mode defaults to 1800 s).
 JOB_TIMEOUT_S = 30.0
@@ -346,7 +348,7 @@ def check_pane_open_loads_nothing(api: Api, ctx: Context, log: _LogCapture) -> C
 
 def check_tts_all_languages(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     """P5-03 -- Text->Speech synthesizes in all 7 languages (§5.3 "all 7
-    languages"), with ONLY XTTS (`tts`, ~5GB) resident, nothing else."""
+    languages"), with ONLY XTTS (`tts`, ~2.5GB) resident, nothing else."""
     problems: List[str] = []
     for lang in sorted(config.AUDIO_STUDIO_LANGUAGES):
         job = api.submit(f"{PREFIX}/tts", {"text": f"This is a test sentence.", "language": lang})
@@ -447,7 +449,7 @@ def check_transcribe(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
 
 def check_music_instrumental(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     """P5-06 -- Make Music: text->music instrumental (prompt only, no
-    lyrics), with ONLY ACE-Step (`music`, <4GB) resident."""
+    lyrics), with ONLY ACE-Step (`music`, ~8.5GB) resident."""
     job = api.submit(f"{PREFIX}/music", {"prompt": "an upbeat acoustic guitar folk tune", "duration": 6.0})
     meta = job.get("meta") or {}
     problems: List[str] = []
@@ -637,7 +639,7 @@ def check_release_vram(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
         "P5-11", "Release VRAM returns to baseline",
         f"synthesized with {loaded_before} loaded -> POST /api/vram/release -> nothing resident, "
         f"meter back to {vram_after:.2f}GB (baseline {baseline:.2f}GB)",
-        hardware_note="Release VRAM dropping the REAL ~5GB XTTS footprint (or whichever engine "
+        hardware_note="Release VRAM dropping the REAL ~2.2GB XTTS footprint (or whichever engine "
         "is resident) to baseline is DV-184/DV-191/DV-196/DV-205.",
     )
 
@@ -703,19 +705,20 @@ def check_session_wipe(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
 
 
 def check_peak_budget(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P5-13 -- across the whole run, peak VRAM never exceeded this phase's
-    own ~2-8GB budget (`dev_phases/PHASE_5_AUDIO_STUDIO.md` header) -- the
-    engines never stack (one at a time, Task 5.6)."""
+    """P5-13 -- across the whole run, peak VRAM never exceeded the 16GB
+    card -- the engines never stack (one at a time, Task 5.6). (The phase's
+    own ~2-8GB header assumed ACE-Step under 4GB: KI-165.)"""
     peak = ctx.peak_vram_gb
     if peak > VRAM_BUDGET_GB:
-        return bad("P5-13", "Peak VRAM stayed within the Phase-5 budget (~2-8GB)",
+        return bad("P5-13", "Peak VRAM stayed within the 16GB card",
                    f"peak {peak:.2f}GB exceeded the {VRAM_BUDGET_GB:.0f}GB budget")
     return ok(
-        "P5-13", "Peak VRAM stayed within the Phase-5 budget (~2-8GB)",
+        "P5-13", "Peak VRAM stayed within the 16GB card",
         f"peak observed across the run: {peak:.2f}GB over {ctx.vram_samples} sample(s) "
         f"(budget {VRAM_BUDGET_GB:.0f}GB) -- XTTS/whisper/ACE-Step never co-resident",
-        hardware_note="real peak VRAM per engine (~4-6GB XTTS, ~2-3GB whisper, <4GB "
-        "ACE-Step), confirmed one-at-a-time on nvidia-smi, is DV-184/DV-191/DV-196/DV-205.",
+        hardware_note="real peak VRAM per engine (~2.2GB XTTS, ~2-3GB whisper, ~8.3GB "
+        "ACE-Step, ~10.4GB for a second as a 60 s song decodes; machine 3, KI-165), confirmed "
+        "one-at-a-time on nvidia-smi, is DV-184/DV-191/DV-196/DV-205.",
     )
 
 

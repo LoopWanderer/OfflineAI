@@ -282,3 +282,12 @@ def test_xtts_licence_is_accepted_without_a_prompt():
     root = Path(__file__).resolve().parent.parent
     assert "export COQUI_TOS_AGREED=1" in (root / "start_offline_ai.sh").read_text(encoding="utf-8")
     assert 'set "COQUI_TOS_AGREED=1"' in (root / "start_offline_ai.bat").read_text(encoding="utf-8")
+
+
+def test_the_audio_estimates_match_the_card():
+    """KI-165 (the owner's answer L, 2026-12-15): the meter's estimates for the
+    audio engines follow machine 3's measurements -- ACE-Step ~8.1GB resident
+    (8.34GB peak), XTTS-v2 2.0-2.2GB peak -- not the design's <4GB / ~5GB."""
+    assert config.MODEL_TABLE["music"].vram_gb == 8.5
+    assert config.MODEL_TABLE["tts"].vram_gb == 2.5
+    assert config.AUDIO_STUDIO_ACE_CPU_OFFLOAD is False  # offload stays off

@@ -85,7 +85,8 @@ def test_peak_vram_within_phase5_budget():
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    assert "Peak VRAM observed: 5.00GB / 8GB budget" in output, output
+    # ACE-Step (`music`, 8.5GB since KI-165) is the largest engine; the budget is the 16GB card.
+    assert "Peak VRAM observed: 8.50GB / 16GB budget" in output, output
 
 
 def test_running_twice_in_a_row_is_independently_green():

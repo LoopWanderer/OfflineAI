@@ -17,9 +17,9 @@ done.
 > (instrumental, text+lyrics→sung, reference-voice approximation, and the
 > "your singing + generated backing" mix, plus retake/repaint/extend). Every
 > engine loads lazily on submit through the Model Manager and the phase's own
-> header states the rule plainly: **"one engine at a time"** — XTTS (~4–6GB),
-> whisper (~2–3GB) and ACE-Step (<4GB) must never co-reside on the 16GB
-> card. (RVC voice/singing conversion, the Convert Voice tab, was removed on
+> header states the rule plainly: **"one engine at a time"** — XTTS (~2.5GB),
+> whisper (~2–3GB) and ACE-Step (~8.5GB; the header's <4GB was wrong, KI-165)
+> must never co-reside on the 16GB card. (RVC voice/singing conversion, the Convert Voice tab, was removed on
 > 2026-12-12, owner decision.)
 >
 > Source: `02_DEVELOPMENT_PLAN.md` → "Phase 5 → Offline verify";
@@ -147,7 +147,7 @@ plus the exact per-item expectations. Tick each after you observe it.
 
 - [ ] On Text→Speech, synthesize one sentence in each of the 7 languages
   (en/es/fr/de/ru/zh/ja). Each produces a natural, intelligible clip in that
-  language, with the VRAM meter rising to ~4–6GB (only XTTS resident) and
+  language, with the VRAM meter rising to ~2.5GB (only XTTS resident) and
   back to baseline once released. **DV-181, DV-184.**
 - [ ] On Clone Voice, **record or upload a ~6s clean reference clip**, click
   **Save voice**, then synthesize on Text→Speech with that saved voice. The
@@ -215,8 +215,9 @@ section number is kept so the references below stay valid.
 - [ ] On a prior result, try **Retake** (a fresh seed), **Repaint** (a time
   range), and **Extend** — each chains correctly off the prior track.
   **DV-206.**
-- [ ] The VRAM meter stays <4GB throughout (only ACE-Step resident) and back
-  to baseline after. **DV-205.**
+- [ ] The VRAM meter reads ~8.5GB throughout (only ACE-Step resident; the card
+  ~8.1–8.3GB, ~10.4GB for a second as a 60 s song decodes) and is back to
+  baseline after. **DV-205.**
 
 *Automated echo:* **P5-06** (a prompt-only request → `has_lyrics == False`,
 `loaded_models == ['music']`), **P5-07** (a prompt+lyrics request with
@@ -308,25 +309,26 @@ poll 404s, and the cloned voice is gone from `GET /voices`).
 
 ## 12. Peak VRAM across the phase
 
-Per `dev_phases/PHASE_5_AUDIO_STUDIO.md`'s own header — VRAM budget
-**~2–8GB**, the engines never co-resident (one at a time via the Model
-Manager, this task's fix).
+`dev_phases/PHASE_5_AUDIO_STUDIO.md`'s header gave a budget of **~2–8GB**, assuming ACE-Step
+under 4GB. On the card ACE-Step holds ~8.1GB, so the budget is now the 16GB card (KI-165, the
+owner's answer L, 2026-12-15); the engines still never co-reside (one at a time via the Model
+Manager, this task's fix). The estimates below are machine 3's measurements since then.
 
 | Engine | MM key | Sandbox estimate | Real peak (Phase 8) |
 |---|---|--:|--:|
-| XTTS-v2 (Text→Speech / Clone Voice) | `tts` | 5.0 GB | ____ GB |
+| XTTS-v2 (Text→Speech / Clone Voice) | `tts` | 2.5 GB (5.0 before KI-165) | 2.2 GB (machine 3) |
 | Higgs Audio v2 (optional pack) | `tts_emotional` | 14.0 GB | ____ GB |
 | faster-whisper large-v3 (Transcribe) | `stt` | 2.5 GB | ____ GB |
-| ACE-Step (Make Music) | `music` | 3.5 GB | ____ GB |
+| ACE-Step (Make Music) | `music` | 8.5 GB (3.5 before KI-165) | 8.34 GB, 30 s song; 10.36 GB, 60 s (machine 3) |
 
-- [ ] `scripts\verify_phase5.py`'s own printed peak (mock: **5.00GB / 8GB
-  budget**, the XTTS row — the highest of the three non-optional engines) is
+- [ ] `scripts\verify_phase5.py`'s own printed peak (mock: **8.50GB / 16GB
+  budget**, the ACE-Step row — the highest of the three non-optional engines) is
   reproduced, and the "Real peak VRAM" column above is filled in from
   `nvidia-smi -l 1` while running §3–§7 once each in real mode, network out.
   **DV-184, DV-191, DV-205.**
 
-*Automated echo:* **P5-13** (peak across the whole run ≤ the 8GB budget,
-flagging that no two engines ever co-reside).
+*Automated echo:* **P5-13** (peak across the whole run ≤ the 16GB card; before KI-165 the
+budget was 8GB).
 
 ---
 
