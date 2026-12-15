@@ -1334,6 +1334,17 @@ class ComfyClient:
         except httpx.ConnectError as exc:
             raise self._not_running(exc) from exc
 
+    def queue_status(self) -> Tuple[int, int]:
+        """How many prompts ComfyUI is running and how many wait (`GET /queue`)."""
+        try:
+            with self._http() as client:
+                resp = client.get("/queue")
+                resp.raise_for_status()
+                body = resp.json()
+        except httpx.ConnectError as exc:
+            raise self._not_running(exc) from exc
+        return len(body.get("queue_running") or []), len(body.get("queue_pending") or [])
+
 
 def _format_prompt_error(error: Any) -> str:
     """Render ComfyUI's `/prompt` 400 `error` field readably. Real ComfyUI
@@ -1655,6 +1666,9 @@ class MockComfyClient:
         self.freed += 1
         log.info("[mock comfyui] /free called (no real VRAM to free in mock mode)")
 
+    def queue_status(self) -> Tuple[int, int]:
+        return 0, 0  # the mock runs each prompt inside the call: never a queue
+
     def system_stats(self) -> dict:
         return {
             "system": {"comfyui_version": "mock", "os": os.name},
@@ -1922,6 +1936,10 @@ def _delete_run_outputs(images: Sequence[ComfyImage]) -> int:
 # =============================================================================
 
 
+# KI-157: how often `ComfyUIManager.wait_until_freed` asks ComfyUI again.
+_FREE_WAIT_POLL_S = 0.25
+
+
 class ComfyUIManager:
     """Owns the ComfyUI portable subprocess and IS the Model Manager's
     `comfyui` backend (load / free_memory / is_running from the
@@ -2001,6 +2019,9 @@ class ComfyUIManager:
         # stopped here.
         self._outside = False
         self._log_file: Optional[Any] = None
+        # KI-157: ComfyUI's VRAM (torch_vram_total, bytes) when /free went out
+        # while a prompt ran; None when nothing is pending. See wait_until_freed().
+        self._free_pending: Optional[int] = None
 
     @property
     def base_url(self) -> str:
@@ -2066,8 +2087,79 @@ class ComfyUIManager:
     def free_memory(self) -> None:
         """Release path (Model Manager release_all / product switch / idle):
         POST `/free`. Safe when ComfyUI is not running. Does NOT stop the
-        process -- ComfyUI is kept warm; a full stop is `stop()`/`kill()`."""
+        process -- ComfyUI is kept warm; a full stop is `stop()`/`kill()`.
+
+        KI-157: ComfyUI only sets a flag on `/free` and applies it once the
+        prompt it is running ends (an interrupted FLUX step can take ~10 s). If
+        a prompt runs or waits when `/free` goes out, its VRAM at that moment is
+        noted, and the next load outside ComfyUI waits for it to drop
+        (`wait_until_freed`)."""
+        held = self._vram_held_by_a_prompt()
         self.client.free_memory()
+        if held is not None:
+            with self._lock:
+                self._free_pending = held
+            log.info("ComfyUI /free sent while a prompt runs (%.2f GB held): the next "
+                     "load outside ComfyUI waits for it to free the card", held / 1e9)
+
+    def wait_until_freed(self, *, before: str = "the next load",
+                         limit_s: Optional[float] = None) -> float:
+        """Before a load outside ComfyUI (the owner's decision G, 2026-12-15):
+        if `/free` went out while a prompt ran, wait until ComfyUI is idle (its
+        queue empty, nothing running) and its VRAM has dropped below what it
+        held then, up to `config.COMFY_FREE_WAIT_S` (30 s). Then return, whatever
+        happened: the caller loads anyway, and the existing out-of-memory
+        handling deals with the rest. No wait when nothing is pending (`/free`
+        found ComfyUI idle, or mock mode) or ComfyUI isn't running. Logs how long
+        it waited; returns the seconds waited."""
+        with self._lock:
+            held, self._free_pending = self._free_pending, None
+        if held is None:
+            return 0.0
+        limit = config.COMFY_FREE_WAIT_S if limit_s is None else float(limit_s)
+        if limit <= 0 or not self.is_running():
+            return 0.0
+        start = self._clock()
+        while True:
+            try:
+                running, waiting = self.client.queue_status()
+                vram = self._torch_vram_bytes()
+            except Exception as exc:  # noqa: BLE001 -- ComfyUI went away: nothing to wait for
+                waited = self._clock() - start
+                log.warning("waited %.1f s for ComfyUI to free the card before %s; it no "
+                            "longer answers (%s): going ahead", waited, before, exc)
+                return waited
+            waited = self._clock() - start
+            if not running and not waiting and (vram < held or vram == 0):
+                log.info("waited %.1f s for ComfyUI to free the card before %s (its VRAM "
+                         "%.2f -> %.2f GB)", waited, before, held / 1e9, vram / 1e9)
+                return waited
+            if waited >= limit:
+                log.warning("waited %.1f s (the limit, OFFLINE_AI_COMFY_FREE_WAIT_S) for "
+                            "ComfyUI to free the card before %s: %d prompt(s) running, %d "
+                            "waiting, %.2f GB held (%.2f GB at /free); going ahead",
+                            waited, before, running, waiting, vram / 1e9, held / 1e9)
+                return waited
+            self._sleep(min(_FREE_WAIT_POLL_S, limit - waited))
+
+    def _vram_held_by_a_prompt(self) -> Optional[int]:
+        """ComfyUI's VRAM (bytes) if a prompt runs or waits right now, else None
+        (also when ComfyUI isn't running or can't say)."""
+        if not self.is_running():
+            return None
+        try:
+            running, waiting = self.client.queue_status()
+            if not running and not waiting:
+                return None
+            return self._torch_vram_bytes()
+        except Exception as exc:  # noqa: BLE001 -- best effort: no wait then
+            log.debug("could not read ComfyUI's queue before /free: %s", exc)
+            return None
+
+    def _torch_vram_bytes(self) -> int:
+        """What ComfyUI's torch holds on its first device (`/system_stats`)."""
+        devices = self.client.system_stats().get("devices") or []
+        return int(devices[0].get("torch_vram_total") or 0) if devices else 0
 
     def is_running(self) -> bool:
         with self._lock:

@@ -472,6 +472,9 @@ class LlamaServerManager:
         self._lock = threading.RLock()
         self._process: Optional[Any] = None
         self._log_file: Optional[Any] = None
+        # Where this start's lines begin in the (appended) log, so a startup
+        # error quotes only them, never an earlier run's (KI-157).
+        self._log_offset = 0
 
     @property
     def base_url(self) -> str:
@@ -538,6 +541,7 @@ class LlamaServerManager:
             command = self.build_command(spec)
             log.info("starting llama-server: %s", " ".join(command))
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            self._log_offset = self.log_path.stat().st_size if self.log_path.exists() else 0
             self._log_file = open(self.log_path, "ab")
             popen_kwargs: Dict[str, Any] = dict(
                 stdin=subprocess.DEVNULL,
@@ -569,7 +573,7 @@ class LlamaServerManager:
                 raise VLMServerStartupError(
                     f"llama-server exited with code {exit_code} during "
                     f"startup. Last log lines ({self.log_path}):\n"
-                    f"{self._log_tail()}"
+                    f"{self._log_tail(settle_s=1.0)}"
                 )
             if self._health_check(self.base_url):
                 return
@@ -631,12 +635,26 @@ class LlamaServerManager:
                 pass
             self._log_file = None
 
-    def _log_tail(self, lines: int = 20) -> str:
-        try:
-            text = self.log_path.read_text(errors="replace")
-        except OSError:
-            return "(no log file)"
-        return "\n".join(text.splitlines()[-lines:]) or "(log empty)"
+    def _log_tail(self, lines: int = 20, *, settle_s: float = 0.0) -> str:
+        """The last lines this start wrote to the log. KI-157: the error used to
+        quote the log's last lines whoever wrote them, so a start that failed
+        before its own lines were in showed the previous run's. Now only what
+        follows this start's offset counts; `settle_s` gives a process that has
+        just exited that long for its lines to land."""
+        tries = 1 + max(0, int(settle_s / 0.1))
+        for attempt in range(tries):
+            try:
+                with open(self.log_path, "rb") as log_file:
+                    size = log_file.seek(0, os.SEEK_END)
+                    log_file.seek(self._log_offset if size >= self._log_offset else 0)
+                    text = log_file.read().decode(errors="replace")
+            except OSError:
+                return "(no log file)"
+            if text.strip() or attempt == tries - 1:
+                break
+            self._sleep(0.1)
+        return ("\n".join(text.splitlines()[-lines:])
+                or "(llama-server wrote nothing to its log)")
 
 
 def _http_health_check(base_url: str) -> bool:

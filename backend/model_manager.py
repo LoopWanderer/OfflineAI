@@ -147,6 +147,9 @@ class ComfyUIBackend(Protocol):
 
     def is_running(self) -> bool: ...
 
+    # Optional (KI-157): `wait_until_freed(before=...) -> float`, called before a
+    # load outside ComfyUI; the Model Manager skips it when a backend lacks it.
+
 
 # ---------------------------------------------------------------------------
 # Mock backends (sandbox / EXECUTION_MODE="mock")
@@ -200,6 +203,11 @@ class MockComfyUIBackend:
         self.calls.append(("free_memory",))
         self._loaded_keys.clear()
         log.info("[mock comfyui] free-memory API called")
+
+    def wait_until_freed(self, *, before: str = "the next load",
+                         limit_s: Optional[float] = None) -> float:
+        """KI-157: mock mode never waits (no real card to free)."""
+        return 0.0
 
     def is_running(self) -> bool:
         return bool(self._loaded_keys)
@@ -575,10 +583,12 @@ class ModelManager:
             if self._llama.is_running():
                 log.info("llama-server already running -- '%s' reuses it", key)
             else:
+                self._wait_for_comfy_to_free_locked(key)
                 self._llama.start(entry.spec)
         elif entry.serving == SERVING_COMFYUI:
             self._comfy.load(entry.spec)
         else:
+            self._wait_for_comfy_to_free_locked(key)
             self._load_inprocess(entry)
         self._loaded[key] = entry
         log.info(
@@ -586,6 +596,20 @@ class ModelManager:
             key, ", ".join(self._loaded),
             self._status_locked()["estimated_vram_gb"],
         )
+
+    def _wait_for_comfy_to_free_locked(self, key: str) -> None:
+        """KI-157 (the owner's decision G, 2026-12-15): before a load outside
+        ComfyUI, give ComfyUI time to apply a `/free` sent while a prompt ran
+        (up to `config.COMFY_FREE_WAIT_S`), so the load doesn't start on a full
+        card. The backend decides whether to wait (never in mock mode or with
+        ComfyUI not started) and logs how long; the load goes ahead after it."""
+        wait = getattr(self._comfy, "wait_until_freed", None)
+        if wait is None:
+            return
+        try:
+            wait(before=f"loading '{key}'")
+        except Exception:  # noqa: BLE001 -- the wait is a courtesy: load anyway
+            log.exception("waiting for ComfyUI to free the card failed (loading '%s' anyway)", key)
 
     def _load_inprocess(self, entry: ManagedModel) -> None:
         if entry.loader is not None:

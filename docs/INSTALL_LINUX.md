@@ -248,6 +248,10 @@ OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real env/bin/python scr
   disks that takes minutes, mostly importing torch and ReActor (KI-086).
   `start_offline_ai.sh` allows 900 s; when running the scripts directly, set
   `OFFLINE_AI_COMFY_STARTUP_TIMEOUT_S` yourself.
+- **A load right after leaving a FLUX job waits for ComfyUI** (KI-157): ComfyUI frees the card only
+  when the interrupted step ends, so a llama-server, whisper, XTTS or ACE-Step load waits until
+  ComfyUI is idle and its VRAM has dropped, up to 30 s (`OFFLINE_AI_COMFY_FREE_WAIT_S`; `0` turns
+  the wait off). The server log says how long it waited ("waited N s for ComfyUI to free the card").
 - **Faster start on network storage** (e.g. RunPod `/workspace`): copy ComfyUI's venv to local
   disk once per boot, then point the app at it. This cut the start from 626 s to 97 s on the
   bring-up pod:
