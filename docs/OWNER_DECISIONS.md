@@ -45,7 +45,7 @@ The owner answered A, B, E, G, H, I and KI-049 on 2026-12-15: the answers are un
 | F | Item 8 above (KI-116) | Waits for the Windows machine | — |
 | G | **KI-157: wait for ComfyUI to free the card before the next load** (added 2026-12-15). Leaving a page or switching an Atelier card mid-FLUX-job marks the card free at once, but ComfyUI frees it only when the interrupted step ends (up to ~10 s); a llama-server, whisper, XTTS or ACE-Step load in that window can run out of memory (seen on machine 3: a Wedding plan sent at once after leaving Brand Designer) | The fix (the next load outside ComfyUI waits until ComfyUI is idle and its VRAM has dropped) needs a new time limit, and limits are the owner's call. **Done 2026-12-15** (built on branch `owner-decisions-2026-12-15`, mock mode): the load waits up to 30 s (`OFFLINE_AI_COMFY_FREE_WAIT_S`); KI-157 fixed; on the card: DV-299 | `KNOWN_ISSUES.md` KI-157; DV-294, DV-299 |
 | H | **KI-153: ReActor on the GPU** (added 2026-12-15). Video face swap runs on the CPU (24.6 min for 165 frames on machine 3) because onnxruntime's CUDA provider can't find `libcurand.so.10` | It needs a package (the CUDA 13 curand wheel in ComfyUI's venv), then a library-path change and a timed run. **Approved 2026-12-15, pending install:** the installs session installs it | `KNOWN_ISSUES.md` KI-153 |
-| I | **KI-154: how a video face swap shows its five passes** (added 2026-12-15). The bar fills five times and the ETA counts from the first pass | Restarting the ETA per pass is a plain fix; whether the bar shows one pass at a time, named, or the whole job is a display choice. **Approved 2026-12-15:** one named bar per pass, the ETA restarting with each; being built on branch `owner-decisions-2026-12-15` | `KNOWN_ISSUES.md` KI-154 |
+| I | **KI-154: how a video face swap shows its five passes** (added 2026-12-15). The bar fills five times and the ETA counts from the first pass | Restarting the ETA per pass is a plain fix; whether the bar shows one pass at a time, named, or the whole job is a display choice. **Done 2026-12-15** (mock mode): one named bar per pass, the ETA restarting with each; built on branch `owner-decisions-2026-12-15`, card check DV-300 | `KNOWN_ISSUES.md` KI-154 |
 
 ### The owner's answers (2026-12-15)
 
@@ -81,7 +81,9 @@ The owner answered A, B, E, G, H, I and KI-049 on 2026-12-15: the answers are un
   that prompt), so a load after an idle ComfyUI never waits. Checking it on the card is DV-299.
 - **I (KI-154):** a video face swap shows one named bar per pass, e.g. "Analysing faces 40/165", "Swapping faces
   40/165", "Restoring faces 40/165". The ETA restarts with each pass. The passes are named from the recipe's nodes
-  (`reactor_video_faceswap.json`), not from the order of ComfyUI's progress events.
+  (`reactor_video_faceswap.json`), not from the order of ComfyUI's progress events. Built 2026-12-15 (KI-154): the
+  passes read "Loading frames", "Checking frames", "Analysing faces", "Swapping faces" and "Restoring faces", each
+  with its own bar and ETA. Checking it on the card is DV-300.
 - **E, H and KI-049: approved, for the installs session** (recorded here, not built on this branch):
   - E: ACE-Step, XTTS-v2 and FluxGym are OK to install. The owner accepted the Coqui Public Model License for
     XTTS-v2 on 2026-12-15 (KI-098: set `COQUI_TOS_AGREED=1` in the start scripts or write `tos_agreed.txt`).

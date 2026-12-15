@@ -120,7 +120,11 @@ workflows/    reactor_video_faceswap.json (VHS_LoadVideo → batched ReActorFace
    processed up to the cap with an honest *"only the first N frames were swapped"*
    note, and frames above the long-edge cap are downscaled.
 6. **A pollable job with PER-FRAME progress + ETA** — reuses `jobs.VideoJob`
-   (frames map onto the step-progress + ETA pipeline).
+   (frames map onto the step-progress + ETA pipeline). The recipe makes several
+   passes over the frames, and the page shows one named bar per pass ("Analysing
+   faces 40/165", "Swapping faces 40/165", "Restoring faces 40/165"), its ETA
+   restarting with each (KI-154). Each pass is named from the node that sends it
+   (`faceswap.FACESWAP_PASSES`, by node type in `reactor_video_faceswap.json`).
 
 ### VRAM budget
 

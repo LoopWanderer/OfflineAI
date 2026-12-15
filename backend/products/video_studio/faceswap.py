@@ -79,6 +79,22 @@ FACESWAP_FEATURE = "faceswap"
 # The fallback mock fps when an uploaded animation carries no per-frame duration.
 _MOCK_DEFAULT_FPS = 12.0
 
+# KI-154 (the owner's decision I, 2026-12-15): one named bar per pass, its ETA
+# restarting with each. ComfyUI sends one progress bar per pass over the frames,
+# and the recipe's nodes run these passes, in this order within a node: the
+# ReActor swap node checks every frame for unsafe content, then analyses the
+# target faces, then swaps (ComfyUI-ReActor's nodes.py and
+# scripts/reactor_swapper.py), resetting its bar to 0 after each pass. A pass is
+# named from the node that sends it (its type, looked up in
+# reactor_video_faceswap.json), never from the order of the events overall.
+FACESWAP_PASSES: Dict[str, Tuple[str, ...]] = {
+    "VHS_LoadVideo": ("Loading frames",),
+    "ReActorFaceSwap": ("Checking frames", "Analysing faces", "Swapping faces"),
+    "ReActorRestoreFace": ("Restoring faces",),
+    "VHS_VideoCombine": ("Writing the clip",),
+}
+_OTHER_PASS = "Working on the frames"  # a node the table doesn't know
+
 _DATA_URL_RE = re.compile(r"^data:(?P<mime>[\w/.+-]+);base64,(?P<b64>.+)$", re.DOTALL)
 
 # Accept a target CLIP as any of these -- the sandbox mock produces animated
@@ -677,25 +693,37 @@ def _write_clip(frames: list, fps: float, out_path: Path) -> Tuple[bytes, str, s
 
 
 def _emit_mock_frames(
-    total: int, on_progress: Optional[ProgressFn], *, node: str = "60"
+    total: int, on_progress: Optional[ProgressFn], *, restore: bool = True
 ) -> None:
     """Emit a synthetic start + per-FRAME progress + executed stream so the job's
-    per-frame progress + ETA pipeline runs FOR REAL in the sandbox (the real path
-    gets these from the ComfyUI WebSocket / ReActor's per-frame logging)."""
+    per-pass progress + ETA pipeline runs FOR REAL in the sandbox. It sends the
+    passes the real recipe's nodes send (KI-154, seen on machine 3): loading the
+    frames, ReActor's check / analysis / swap (its bar reset to 0 after each),
+    the restore when it is on, then the clip node's `executed`."""
     if on_progress is None:
         return
     import time
 
     delay = float(config.VIDEO_STUDIO_FACESWAP_MOCK_STEP_DELAY_S)
+    node_of = {kind: node for node, kind in recipe_node_types().items()}
+    passes = [("VHS_LoadVideo", 1, False), ("ReActorFaceSwap", 3, True)]
+    if restore:
+        passes.append(("ReActorRestoreFace", 1, True))
     on_progress(comfy_driver.ProgressEvent(type="start"))
     total = max(1, int(total))
-    for i in range(1, total + 1):
-        if delay > 0:
-            time.sleep(delay)
-        on_progress(comfy_driver.ProgressEvent(
-            type="progress", node=node, value=i, max=total, fraction=i / total,
-        ))
-    on_progress(comfy_driver.ProgressEvent(type="executed", node=node))
+    for kind, count, resets in passes:
+        node = node_of[kind]
+        for _ in range(count):
+            for i in range(1, total + 1):
+                if delay > 0:
+                    time.sleep(delay)
+                on_progress(comfy_driver.ProgressEvent(
+                    type="progress", node=node, value=i, max=total, fraction=i / total,
+                ))
+            if resets:
+                on_progress(comfy_driver.ProgressEvent(
+                    type="progress", node=node, value=0, max=total, fraction=0.0))
+    on_progress(comfy_driver.ProgressEvent(type="executed", node=node_of["VHS_VideoCombine"]))
 
 
 def _mock_swap(
@@ -724,7 +752,7 @@ def _mock_swap(
     if truncated:
         frames = frames[:frame_cap]
 
-    _emit_mock_frames(len(frames), on_progress)
+    _emit_mock_frames(len(frames), on_progress, restore=restore)
 
     fw, fh = frames[0].size
     diameter = max(24, int(min(fw, fh) * config.VIDEO_STUDIO_FACESWAP_MOCK_FACE_FRAC))
@@ -794,14 +822,59 @@ def _touch_idle() -> None:
     idle_policy.get_policy().touch(PRODUCT_ID, feature=FACESWAP_FEATURE)
 
 
-def _apply_progress(job: jobs.VideoJob, event: comfy_driver.ProgressEvent) -> None:
-    """Map a per-frame execution event onto the job's step (=frame) progress."""
+def recipe_node_types(path: Path = FACESWAP_WORKFLOW) -> Dict[str, str]:
+    """The recipe's node ids -> their node types (KI-154)."""
+    return {
+        str(node_id): str(node.get("class_type", ""))
+        for node_id, node in comfy_driver.load_workflow(path).items()
+        if isinstance(node, dict)
+    }
+
+
+class PassTracker:
+    """Turns ComfyUI's progress events into named passes (KI-154). A pass starts
+    when the events come from another node, or when the same node's bar starts
+    again (it was reset to 0, or its count drops)."""
+
+    def __init__(self, node_types: Dict[str, str]) -> None:
+        self._types = node_types
+        self._node: Optional[str] = None
+        self._index = 0
+        self._last = 0
+        self._reset = False
+
+    def advance(self, node: Optional[str], value: int) -> Tuple[Optional[str], bool]:
+        """(the pass's name, whether this event starts a new pass), or
+        (None, False) for a bar reset between passes."""
+        if value <= 0:
+            self._reset = True
+            return None, False
+        node = None if node is None else str(node)
+        new = False
+        if node != self._node:
+            self._node, self._index, new = node, 0, True
+        elif self._reset or value < self._last:
+            self._index, new = self._index + 1, True
+        self._reset, self._last = False, value
+        names = FACESWAP_PASSES.get(self._types.get(node or "", ""), ())
+        name = names[min(self._index, len(names) - 1)] if names else _OTHER_PASS
+        return name, new
+
+
+def _apply_progress(job: jobs.VideoJob, event: comfy_driver.ProgressEvent,
+                    passes: PassTracker) -> None:
+    """Map a per-frame execution event onto the job: one named bar per pass
+    ("Analysing faces 40/165"), the ETA restarting with each pass (KI-154)."""
     if event.type == "start":
         job.mark_running(phase="Swapping the face, frame by frame…")
         job.begin_timing()
     elif event.type == "progress" and event.max:
-        job.step_progress(event.value, event.max,
-                          phase=f"Swapping frame {event.value}/{event.max}…")
+        name, new = passes.advance(event.node, event.value)
+        if name is None:
+            return  # a bar reset between two passes
+        if new:
+            job.begin_pass(event.value)
+        job.step_progress(event.value, event.max, phase=f"{name} {event.value}/{event.max}")
     elif event.type == "executed":
         job.update(phase="Reassembling the clip & keeping the audio…")
 
@@ -829,9 +902,10 @@ def _run_faceswap_job(
     for another swap); leaving the page / the idle window releases it."""
     manager = model_manager.get_manager()
     save_dir = _results_dir(job.id)
+    passes = PassTracker(recipe_node_types())
 
     def on_progress(event: comfy_driver.ProgressEvent) -> None:
-        _apply_progress(job, event)
+        _apply_progress(job, event, passes)
         _touch_idle()
 
     def on_phase(text: str) -> None:
