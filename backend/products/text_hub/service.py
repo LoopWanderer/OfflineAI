@@ -752,6 +752,13 @@ async def _run_essay_job(
         job.cancel()
         return
     except Exception as exc:  # noqa: BLE001 -- a generation failure ends this job, not the app
+        if is_cancelled():
+            # Leaving the page stops llama-server under the running request
+            # (KI-002), which then fails: that is the cancel, not a failure (KI-156).
+            log.info("essay job %s cancelled (session wiped mid-generation; its request ended "
+                     "with %s)", job.id, type(exc).__name__)
+            job.cancel()
+            return
         log.exception("essay job %s failed", job.id)
         job.fail(str(exc))
         return
@@ -1022,6 +1029,13 @@ async def _run_novel_job(
         job.cancel()
         return
     except Exception as exc:  # noqa: BLE001 -- a generation failure ends this job, not the app
+        if is_cancelled():
+            # Leaving the page stops llama-server under the running request
+            # (KI-002), which then fails: that is the cancel, not a failure (KI-156).
+            log.info("novel job %s cancelled (session wiped mid-generation; its request ended "
+                     "with %s)", job.id, type(exc).__name__)
+            job.cancel()
+            return
         log.exception("novel job %s failed", job.id)
         job.fail(str(exc))
         return

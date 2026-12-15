@@ -664,3 +664,49 @@ def test_route_projection_documents_full_length(novel_env):
     assert projection["target_pages"] == [200, 300]
     assert projection["estimated_chapters"][0] >= 1
     assert "README" in projection["note"]
+
+
+def _novel_job_hit_by(exc_factory, *, wipe_first, store):
+    """Run `_run_novel_job` with a `run_novel` that raises what llama-server's
+    stop does to a running request (optionally after the page was left)."""
+    from backend.products.text_hub import service as text_hub_service
+
+    spec = longform.NovelSpec.build(premise=PREMISE, target_chapters=1, words_per_chapter=400)
+    job = jobs.new_job("text_hub", "novel")
+    job.mark_running(stage="bible", phase="Building the story bible")
+    store.record_result("text_hub", text_hub_service._job_key(job.id), job)
+
+    async def fake_run_novel(*_args, **_kwargs):
+        if wipe_first:
+            store.wipe("text_hub")
+        raise exc_factory()
+
+    return job, text_hub_service, fake_run_novel, spec
+
+
+def test_a_novel_whose_request_dies_because_the_page_was_left_reads_cancelled(novel_env, monkeypatch, caplog):
+    """KI-156 (machine 3, 2026-12-15, DV-294 case 4): leaving Text Hub mid-chapter
+    stops llama-server under the running request, which fails with a 503; the job
+    was logged as "novel job … failed" with a traceback at ERROR. It is the cancel."""
+    import httpx
+
+    def http_503():
+        request = httpx.Request("POST", "http://127.0.0.1:8080/v1/chat/completions")
+        return httpx.HTTPStatusError("503", request=request, response=httpx.Response(503, request=request))
+
+    job, svc, fake, spec = _novel_job_hit_by(http_503, wipe_first=True, store=novel_env.store)
+    monkeypatch.setattr(longform, "run_novel", fake)
+    with caplog.at_level("INFO", logger="offline_ai"):
+        asyncio.run(svc._run_novel_job(job, spec, novel_env.store))
+    assert job.status == jobs.STATUS_CANCELLED
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+    assert any("cancelled" in r.getMessage() and job.id in r.getMessage() for r in caplog.records)
+
+
+def test_a_novel_failure_with_the_page_still_open_stays_a_failure(novel_env, monkeypatch, caplog):
+    job, svc, fake, spec = _novel_job_hit_by(lambda: RuntimeError("boom"), wipe_first=False, store=novel_env.store)
+    monkeypatch.setattr(longform, "run_novel", fake)
+    with caplog.at_level("INFO", logger="offline_ai"):
+        asyncio.run(svc._run_novel_job(job, spec, novel_env.store))
+    assert job.status == jobs.STATUS_ERROR
+    assert any(r.levelname == "ERROR" and "failed" in r.getMessage() for r in caplog.records)

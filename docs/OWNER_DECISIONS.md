@@ -30,7 +30,7 @@ Each item names its gate:
 Suggested order: the items without the GPU first (9, 6, the hint in 5), then the sheets one GPU job at a
 time (1, 4, 5, 7; 2 and 3 were dropped with their features), showing each sheet to the owner as it is ready.
 
-## Open for the owner (2026-12-13)
+## Open for the owner (2026-12-13; G–I added 2026-12-15)
 
 Nothing here blocks the machine-3 setup or the checks in `PROJECT_STATUS.md` §6; each waits for the owner's word.
 
@@ -42,6 +42,9 @@ Nothing here blocks the machine-3 setup or the checks in `PROJECT_STATUS.md` §6
 | D | **KI-149's fix** (wipe `session_tmp/` on server start and stop) | A pure bug fix that needs no choice; listed so the owner knows that until it lands, stopping the app with a page open leaves that product's files on disk | `PROJECT_STATUS.md` §6 item 3 |
 | E | **Installs for the next stages**: coqui-tts (XTTS-v2; the owner accepts its CPML first, KI-098), ACE-Step, FluxGym, and the CatVTON pack's detectron2 build for the automatic try-on mask (KI-049). (Machine 3's base install and all its models are done, 2026-12-15: the owner's OK for the Phase 7 and pack models) | The standing rule: ask before installing packages or using more than ~40 GB | `PROJECT_STATUS.md` §4a, §6 items 4–5 |
 | F | Item 8 above (KI-116) | Waits for the Windows machine | — |
+| G | **KI-157: wait for ComfyUI to free the card before the next load** (added 2026-12-15). Leaving a page or switching an Atelier card mid-FLUX-job marks the card free at once, but ComfyUI frees it only when the interrupted step ends (up to ~10 s); a llama-server, whisper, XTTS or ACE-Step load in that window can run out of memory (seen on machine 3: a Wedding plan sent at once after leaving Brand Designer) | The fix (the next load outside ComfyUI waits until ComfyUI is idle and its VRAM has dropped) needs a new time limit, and limits are the owner's call | `KNOWN_ISSUES.md` KI-157; DV-294 |
+| H | **KI-153: ReActor on the GPU** (added 2026-12-15). Video face swap runs on the CPU (24.6 min for 165 frames on machine 3) because onnxruntime's CUDA provider can't find `libcurand.so.10` | It needs a package (the CUDA 13 curand wheel in ComfyUI's venv), then a library-path change and a timed run | `KNOWN_ISSUES.md` KI-153 |
+| I | **KI-154: how a video face swap shows its five passes** (added 2026-12-15). The bar fills five times and the ETA counts from the first pass | Restarting the ETA per pass is a plain fix; whether the bar shows one pass at a time, named, or the whole job is a display choice | `KNOWN_ISSUES.md` KI-154 |
 
 ## How to work (the owner's standing rules)
 
@@ -55,9 +58,13 @@ Nothing here blocks the machine-3 setup or the checks in `PROJECT_STATUS.md` §6
 - Look at every output image: a job that completes can still be wrong.
 - Seeds 20261210 and 4242; 1024×768 for staging.
 - Pictures of people: synthetic only, made with the app's FLUX Generate, kept in `~/bringup_inputs`, never
-  in the repo. Sheets go in `~/bringup_inputs/stage2/sheets/`.
+  in the repo. Sheets go in `~/bringup_inputs/stage2/sheets/`. *Exception (the owner, 2026-12-15):* the
+  video targets (the clips a face is swapped onto, or upscaled) may be openly licensed real footage, kept
+  outside the repo in `~/bringup_inputs/video/` with its credits (`scripts/bringup/fetch_video_inputs.sh`:
+  two CC BY-SA 4.0 Wikimedia Commons clips). The source face of a swap stays synthetic
+  (`scripts/bringup/make_inputs.sh`, `faceswap_source`).
 - A default, recipe or strength changes only after the owner has seen the sheet and chosen. Pure bug fixes
-  (crashes, wrong wiring): fix them, add a regression test, record a KI row (the next free ID is KI-151).
+  (crashes, wrong wiring): fix them, add a regression test, record a KI row (the next free ID is KI-159).
 - Ask the owner before installing system or Python packages, before deleting model files other than those
   in item 9, and before a step that would take more than about 40 GB of disk.
 - Record: flip ledger rows in `DEFERRED_VERIFICATION.md` naming the machine, update the KI rows, add a dated

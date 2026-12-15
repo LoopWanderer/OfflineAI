@@ -1367,6 +1367,29 @@ def test_a_name_or_path_that_is_not_the_apps_is_never_deleted(tmp_path, comfy_di
     assert outside.read_bytes() == b"keep"
 
 
+def test_a_symlink_with_the_apps_name_never_costs_its_target(comfy_dirs):
+    """KI-152 (machine 3, 2026-12-15): an `offline_ai_*` symlink in input/ that
+    pointed at ComfyUI's own `example.png` beside it made the app-start sweep
+    delete `example.png` (the name was resolved through the link) and leave the
+    link. Neither may be touched, by the sweep or by a run's cleanup."""
+    inp, out = comfy_dirs["input"], comfy_dirs["output"]
+    (inp / "example.png").write_bytes(b"comfy's own")
+    (inp / "offline_ai_in_link.png").symlink_to(inp / "example.png")
+    (out / "ComfyUI_00001_.png").write_bytes(b"the owner's")
+    (out / "offline_ai_gen_00001_.png").symlink_to(out / "ComfyUI_00001_.png")
+    (out / "offline_ai_gen_00002_.png").write_bytes(b"x")  # a real app file: goes
+
+    assert cd._app_file("input", "", "offline_ai_in_link.png") is None
+    assert cd._delete_run_outputs([cd.ComfyImage(filename="offline_ai_gen_00001_.png", type="output")]) == 0
+    assert cd.sweep_app_files("test") == 1
+
+    assert (inp / "example.png").read_bytes() == b"comfy's own"
+    assert (inp / "offline_ai_in_link.png").is_symlink()
+    assert (out / "ComfyUI_00001_.png").read_bytes() == b"the owner's"
+    assert (out / "offline_ai_gen_00001_.png").is_symlink()
+    assert not (out / "offline_ai_gen_00002_.png").exists()
+
+
 def test_a_clip_is_deleted_with_the_files_comfyui_wrote_beside_it(comfy_dirs):
     out = comfy_dirs["output"]
     for name in ("offline_ai_video_i2v_00001.mp4", "offline_ai_video_i2v_00001.png",
@@ -1376,6 +1399,21 @@ def test_a_clip_is_deleted_with_the_files_comfyui_wrote_beside_it(comfy_dirs):
     clip = cd.ComfyImage(filename="offline_ai_video_i2v_00001.mp4", type="output")
     assert cd._delete_run_outputs([clip]) == 3
     assert _files(out) == ["offline_ai_video_i2v_000010.mp4", "offline_ai_video_i2v_00002.mp4"]
+
+
+def test_a_clip_reported_as_its_audio_copy_takes_the_video_and_frame_with_it(comfy_dirs):
+    """KI-155 (machine 3, 2026-12-15, DV-293): a face swap that keeps the audio
+    gets `…00001-audio.mp4` back from VHS, which also wrote `…00001.mp4` and
+    `…00001.png`. Only the `-audio` copy was deleted; the clip of the swapped
+    face and its first frame stayed in output/ until the next sweep."""
+    out = comfy_dirs["output"]
+    for name in ("offline_ai_video_faceswap_00001.mp4", "offline_ai_video_faceswap_00001.png",
+                 "offline_ai_video_faceswap_00001-audio.mp4", "offline_ai_video_faceswap_00002.mp4",
+                 "offline_ai_video_faceswap_000011.mp4"):
+        (out / name).write_bytes(b"x")
+    clip = cd.ComfyImage(filename="offline_ai_video_faceswap_00001-audio.mp4", type="output")
+    assert cd._delete_run_outputs([clip]) == 3
+    assert _files(out) == ["offline_ai_video_faceswap_000011.mp4", "offline_ai_video_faceswap_00002.mp4"]
 
 
 def test_real_mode_cleans_comfyuis_own_folders(tmp_path, monkeypatch):

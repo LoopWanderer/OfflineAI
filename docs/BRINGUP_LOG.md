@@ -2781,3 +2781,84 @@ After each GPU check the card was back to 2 MiB and ports 8000, 8188 and 8080 we
 repo (`cd … && python … &` sends the `cd` to the background with Python, so the `echo $! > ../comfyui.hand.pid` ran
 from the repo root), and its `kill` line then found no file. The command now runs in three plain lines and waits
 for ComfyUI to answer.
+
+## 2026-12-15 — Machine 3: the 2026-12-12 fixes on the card (DV-290…DV-298); KI-151…KI-158
+
+`PROJECT_STATUS.md` §6 item 2. The app ran as in §5 (`vlm`, `embeddings`, `whisper`, `comfy`, `structure` real; DV-292
+with only the first three), driven through its HTTP API on `127.0.0.1:8000` by a small Python client (no browser on
+machine 3): leaving a page is the page's own `POST /api/session/wipe {product_id}`, switching an Atelier card is
+`POST /api/atelier/switch`, "two tabs" are two requests from two threads. One app run per check, each started on an idle
+card (2 MiB) with ports 8000, 8188 and 8080 free and stopped with Ctrl+C to its process group (as a terminal does; each
+stop took 1.0–2.8 s and left no process, 2 MiB on the card). A monitor logged, to the millisecond, `nvidia-smi` and the
+cgroup's `total_rss` every second, `/api/models/status`, every new line of the server log and of ComfyUI's
+(`engines/comfyui/comfyui.log`), and every file added to or removed from ComfyUI's `input/` and `output/` (every 0.2 s).
+`measure.sh` wasn't used: it refuses to start while the app holds port 8000; peaks below come from the monitor's
+samples (GB = MiB ÷ 1000). The harness is in `~/bringup_inputs/dv_checks/tools/`, the runs in `~/bringup_inputs/dv_checks/`
+(outside the repo). Every output picture and clip was looked at (clips through frames pulled with `ffmpeg`).
+
+**Inputs.** The staging photos from `make_inputs.sh`; the face-swap source face, synthetic, made with the app's FLUX
+Generate (`make_inputs.sh faceswap_source`: a front-facing head-and-shoulders portrait of a grey-bearded man, seed
+20261210, 184 s, 12.22 GB; prompt in the script; into `~/bringup_inputs/people/`); the video targets from
+`scripts/bringup/fetch_video_inputs.sh` (now in the repo): two CC BY-SA 4.0 Wikimedia Commons clips, real footage
+with the owner's OK of 2026-12-15 (`OWNER_DECISIONS.md` "How to work"), cut to the app's limits, credits in
+`~/bringup_inputs/video/CREDITS.txt`. A 2 s cut (`faceswap_2s.mp4`, 60 frames) was added for a swap that has to run to
+its end.
+
+**Not run:** ACE-Step, XTTS and FluxGym aren't installed, so DV-294 case (3) and DV-295 cases (1) and (4) (Make Music)
+were skipped, and DV-291 (Wedding Music) and DV-297 (the trainer) stay pending. The second clip's harder cut
+(`wp25_mireia/faceswap_cuts_5s5.mp4`: cuts and frames with no face) wasn't needed by any row and wasn't run (~20 min
+on the CPU, KI-153).
+
+| Row | Result | Evidence |
+|---|---|---|
+| DV-293 (KI-003) | 🐧 pass, after KI-152 and KI-155 | Start, stop and leaving Image Studio swept only the app's `offline_ai_*` files once KI-152 was fixed; during a Generate i2i, an Edit upscale, a 165-frame face swap and a 93-frame video upscale each upload was in `input/` under its `offline_ai_in_<hash>` name and gone with the results when the job ended (the face swap's clip and frame stayed: KI-155, fixed, verified in DV-295); stop in 1.4 s, 2 MiB; peaks 12.09 GB (Generate), 1.88 GB (swap) |
+| DV-294 (KI-002) | 🐧 partial | (1) Generate left at step 4: interrupted 1.5 s later, 11.9 → 0.24 GB in 1.1 s; (2) face swap left at 75 s: interrupted in 0.5 s, uploads deleted (run twice); (4) Novel: the VLM unloaded at once, llama-server stopped in 0.4 s (KI-156 logged it as a failure: fixed); (5) logo → Wedding: ComfyUI stopped 5.4 s later, the plan 6 s on loaded and stayed; sent at once it hit a CUDA OOM (KI-157, open). Case (3) Make Music not run (no ACE-Step) |
+| DV-295 (KI-001) | 🐧 partial | (2) a Generate during a 60-frame face swap: 503 in 0.10 s with "busy: wait for the Video Studio faceswap job…"; the swap finished clean, then the Generate ran (12.45 GB). (3) a chat during a KB caption: refused with "busy: wait for the Knowledge Base's processing…", then answered. Cases (1) and (4) need Make Music: not run |
+| DV-296 (KI-041) | 🐧 pass | Two Generates 0.5 s apart from two threads: each progress moved only during its own prompt, both finished (2 min 16 s, 3 min 52 s); ComfyUI's `/history` shows two client ids; peak 14.43 GB |
+| DV-298 (KI-011) | 🐧 pass | 100,000 characters to Text Hub's chat and the Wedding planner: "This message is too long for the model (it needs about 19809 tokens …; the model holds 16384). Send a shorter one.", no traceback; the next "What is 2+2?" answered each time; 7.20 GB |
+| DV-290 (KI-134) | 🐧 pass | Structure maps → VLM floor phrase ("on the existing light oak board floor", 1.5 s) → llama-server stopped → `image_place`; the meter showed `image_place` for the whole staging step, never `image_control`; 4096×2048 view, floor colour kept; staging 11.17 GB, tour peak 14.83 GB, RAM 18.5 GB |
+| DV-292 (KI-142) | 🐧 pass | With the page open, the VLM and whisper unloaded 311 s after a 3.8 s video finished (llama-server stopped, 10.4 GB → 104 MiB); leaving mid-document logged "background work still running", the document completed and the unload came 314 s later; peaks 10.54 / 10.46 GB |
+
+**Found and fixed** (each with a regression test that fails on the old code):
+
+- **KI-152** (low): an `offline_ai_*` symlink in ComfyUI's folders cost its target. `_app_file()` resolved the whole
+  path, so the sweep followed the link and overwrote and deleted the file it pointed at. On the first start a test link
+  to `input/example.png` made the sweep report "removed 3" for two app files, and ComfyUI's own `example.png` went
+  (restored with `git checkout` in ComfyUI's checkout). Now only the folder part is resolved and a link is never the
+  app's file; at the next start and stop the link and `example.png` both stayed.
+- **KI-155** (medium, privacy): a face swap that keeps the audio left its swapped clip (`…00001.mp4`) and first frame
+  (`.png`) in ComfyUI's `output/` until the next sweep: VHS reports only the `-audio.mp4` it muxes, and the cleanup
+  matched siblings by that name. Now `-audio` is stripped first; DV-295's swap on the fixed code left nothing.
+- **KI-156** (low): leaving Text Hub mid-Novel logged the cancelled job as "failed" with a traceback (the leave stops
+  llama-server under the running request). A failure after the wipe now logs and reads as the cancel; the Essay job had
+  the same shape and got the same fix.
+
+**Found, recorded, left open:**
+
+- **KI-157** (medium, the owner's choice): right after a leave or an Atelier switch mid-ComfyUI-job, the Model Manager
+  shows the card free while ComfyUI still holds the base until the interrupted step ends (ComfyUI applies `/free`
+  after the prompt). A Wedding plan sent 0.03 s after leaving Brand Designer's 4-logo job failed: llama-server ran out
+  of memory (`cudaMalloc failed` for 4,168 MiB, 13.4 GB still held); the card freed 6 s after the switch. The fix (the
+  next load outside ComfyUI waits for ComfyUI to be idle and its VRAM to drop) needs a new time limit, so it waits.
+- **KI-153** (medium): ReActor runs on the CPU. `onnxruntime-gpu` 1.32 in ComfyUI's venv can't load its CUDA provider
+  (`libcurand.so.10` missing; cuBLAS/cudart 13 are in the venv but off the loader path). A 165-frame swap at 640×368
+  took 24.6 min (16 min of it finding the face in each frame, ~5.8 s a frame; the swap ~2.7 s a frame) at ≤ 1.9 GB.
+  Fixing it needs a package (the owner's OK).
+- **KI-154** (low): a video face swap's progress bar fills five times (one ComfyUI progress bar per pass: a 1 s one,
+  the NSFW check, the face analysis, the swap, the restore) and its ETA counts from the first pass: 6,067 s shown with
+  ~7 min to go.
+- **KI-151** (low, the owner's find): the test suite works in the repo's real `session_tmp/` (no `conftest.py` sets
+  the folder); a run left `session_tmp/comfy_mock_input/` and `comfy_mock_output/` there again today. The suite was
+  run only with the app stopped.
+- **KI-158** (low): two tests race their own mock job (they assert the submit reply says `pending` or `running`,
+  and a fast mock can already be `complete`); the TTS one failed once in today's first full run.
+
+Also seen: stopping the app with Video Studio open left `session_tmp/video_studio/` (225 MB: the source face, the
+target clip and both results) on disk, KI-149 as recorded; it was deleted by hand. The video upscale's clip has 94
+frames for 93 in (3.917 s for 3.875 s). ReActor reloads its NSFW classifier once per frame (KI-150's model), ~0.27 s a
+frame.
+
+**Tests:** 1,861 passed, 0 failed (5 min 26 s, the app stopped, `CUDA_VISIBLE_DEVICES=""`); the run before it had
+one failure, `test_tts_round_trips_to_a_decodable_wav` (`assert 'complete' in ('pending', 'running')`: KI-158), whose file
+then passed five times in a row. The KI-152/KI-155 tests (`tests/test_comfy_driver.py`) and the KI-156 tests
+(`tests/test_longform.py`) fail on the old code.

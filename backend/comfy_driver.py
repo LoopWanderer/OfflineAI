@@ -1757,18 +1757,24 @@ def comfy_file_dirs() -> Dict[str, Path]:
 
 def _app_file(folder_type: str, subfolder: str, filename: str) -> Optional[Path]:
     """Where one of the app's own files is, or None when the name is not
-    the app's, is not a plain file name, or would leave the folder."""
+    the app's, is not a plain file name, is a symlink, or would leave the
+    folder. Only the folder part is resolved: resolving the name too would
+    follow a symlink to its target, and the caller would then delete a file
+    that is not the app's (KI-152)."""
     base = comfy_file_dirs().get(folder_type or "output")
     name = filename or ""
     if base is None or not name.startswith(APP_FILE_PREFIX) or Path(name).name != name:
         return None
     try:
         root = base.resolve()
-        target = (base / (subfolder or "") / name).resolve()
+        parent = (base / (subfolder or "")).resolve()
     except (OSError, RuntimeError):
         return None
-    if root not in target.parents:
+    if parent != root and root not in parent.parents:
         return None
+    target = parent / name
+    if target.is_symlink():
+        return None  # never the app's file, wherever it points
     return target
 
 
@@ -1880,6 +1886,10 @@ def sweep_app_files(reason: str, *, force: bool = False) -> int:
         return 0
 
 
+# The suffix VHS_VideoCombine gives the copy of a clip it muxed with audio.
+_VHS_AUDIO_SUFFIX = "-audio"
+
+
 def _delete_run_outputs(images: Sequence[ComfyImage]) -> int:
     """Delete a finished run's results from ComfyUI's output/ folder, with
     the files ComfyUI wrote beside each one under the same name (VHS writes
@@ -1891,6 +1901,11 @@ def _delete_run_outputs(images: Sequence[ComfyImage]) -> int:
         if path is None:
             continue
         stem = path.stem
+        # With audio, VHS writes `<name>.mp4` (video only) and `<name>.png`, then
+        # muxes `<name>-audio.mp4` and reports that one: match its siblings by
+        # `<name>`, or the first two stay behind (KI-155).
+        if stem.endswith(_VHS_AUDIO_SUFFIX):
+            stem = stem[: -len(_VHS_AUDIO_SUFFIX)]
         try:
             siblings = [p for p in path.parent.iterdir()
                         if p.name.startswith(stem) and p.name[len(stem):][:1] in (".", "-")]
