@@ -113,6 +113,42 @@ def test_recipe_injection_targets_resolve():
         comfy_driver.resolve_node(wf, f"title:{title}")
 
 
+def test_restore_off_leaves_the_restore_node_out_of_the_graph():
+    """KI-164: nulled with visibility 0.0, ReActor still ran GFPGAN on every frame
+    (~45 s of 165 frames on the card) and blended none of it in."""
+    full = comfy_driver.load_workflow(faceswap.FACESWAP_WORKFLOW)
+    assert faceswap.faceswap_recipe(True) == full
+    off = faceswap.faceswap_recipe(False)
+    assert not [n for n in off.values() if n["class_type"] == "ReActorRestoreFace"]
+    swap_id = comfy_driver.resolve_node(off, "title:Face Swap")
+    combine = off[comfy_driver.resolve_node(off, "title:Video Combine")]
+    assert combine["inputs"]["images"] == [swap_id, 0]  # the clip is built from the swap
+    assert set(off) == set(full) - {comfy_driver.resolve_node(full, "title:Restore Face (GFPGAN)")}
+
+
+@pytest.mark.parametrize("restore", [True, False])
+def test_the_real_swap_sends_the_graph_for_its_restore_choice(monkeypatch, tmp_path, restore):
+    sent = {}
+
+    def run_workflow(workflow, params, **kwargs):
+        sent.update(workflow=workflow, params=params)
+        return [comfy_driver.ComfyImage(filename="offline_ai_video_faceswap_00001-audio.mp4", data=b"mp4")]
+
+    monkeypatch.setattr(faceswap.comfy_driver, "run_workflow", run_workflow)
+    info = faceswap.ClipInfo(width=640, height=368, fps=30.0, frames=165, has_audio=True,
+                             seconds=5.5, source="ffprobe")
+    result = faceswap._real_swap_uploaded(
+        comfy_driver.UploadedImage(name="offline_ai_in_clip.mp4"), source_face_path=tmp_path / "face.png",
+        target_clip_path=tmp_path / "clip.mp4", info=info, frame_cap=180, restore=restore,
+        save_dir=tmp_path, on_progress=None)
+    types = {n["class_type"] for n in sent["workflow"].values()}
+    assert ("ReActorRestoreFace" in types) is restore
+    assert ("title:Restore Face (GFPGAN)" in sent["params"]) is restore
+    if restore:
+        assert sent["params"]["title:Restore Face (GFPGAN)"]["visibility"] == config.VIDEO_STUDIO_FACESWAP_RESTORE_VISIBILITY
+    assert result.restored is restore
+
+
 # ---------------------------------------------------------------------------
 # 2. Caps + capability -- hard limits + the honest expectation copy
 # ---------------------------------------------------------------------------

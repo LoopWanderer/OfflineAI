@@ -204,6 +204,13 @@ for %%N in (ComfyUI-GGUF ComfyUI-MultiGPU ComfyUI-KJNodes comfyui_controlnet_aux
 `python_embeded`. ReActor's swap model (`inswapper_128.onnx`) goes in
 `ComfyUI/models/insightface/`.
 
+ReActor runs on the GPU only if onnxruntime's CUDA provider loads (KI-153). On Linux that needed
+CUDA 13's curand wheel (`nvidia-curand==10.4.5.76`, installed by `setup_comfyui_linux.sh`) and the
+venv's `nvidia/*/lib` folders on `LD_LIBRARY_PATH` (the app adds them when it starts ComfyUI).
+On Windows, not checked yet: if ComfyUI's console says `Failed to create CUDAExecutionProvider`,
+install the same wheel into `python_embeded` and make its `nvidia\cu13\bin` folder findable (on
+`PATH`, or `onnxruntime.preload_dlls()`); otherwise the swap runs on the CPU, about 13× slower.
+
 ### Transfer to the offline production machine
 
 `custom_nodes/` is self-contained once its deps are installed into

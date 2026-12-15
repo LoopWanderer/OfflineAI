@@ -150,6 +150,16 @@ for node in $NODES; do
     fi
 done
 
+# --- ReActor on the GPU (KI-153) -------------------------------------------------
+# onnxruntime-gpu (ReActor's face analysis and swapper) wants CUDA 13's
+# libcurand.so.10, which torch's wheels don't bring; without it onnxruntime
+# runs on the CPU without a word. The driver puts the venv's nvidia/*/lib
+# folders on ComfyUI's LD_LIBRARY_PATH (comfy_driver.venv_cuda_lib_dirs).
+CURAND_PIN="nvidia-curand==10.4.5.76"   # verified on machine 3, 2026-12-15
+if [[ -d "$COMFY/custom_nodes/ComfyUI-ReActor" ]]; then
+    "${PIP[@]}" "$CURAND_PIN"
+fi
+
 # --- model folders the recipes reference ---------------------------------------
 for d in unet diffusion_models clip text_encoders vae controlnet loras clip_vision \
          ipadapter xlabs/ipadapters upscale_models facerestore_models BiRefNet \

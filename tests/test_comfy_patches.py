@@ -151,3 +151,11 @@ def test_setup_applies_the_core_patch_to_a_fresh_comfyui_checkout(tmp_path):
     # The upstream order, which this fixes:
     old = _unpatch_model_source(upstream)
     assert old.index("super().unpatch_model(") < old.index("self.partially_unload(None, 1e32)")
+
+
+def test_setup_installs_cuda_13_curand_for_reactor_after_the_packs():
+    # KI-153: onnxruntime-gpu fell back to the CPU for want of libcurand.so.10.
+    text = SETUP.read_text(encoding="utf-8")
+    pin = re.search(r'^CURAND_PIN="nvidia-curand==([0-9.]+)"', text, re.M)
+    assert pin and pin.group(1).startswith("10.")  # curand 10.x is CUDA 13's
+    assert text.index('apply_local_patches "$COMFY/custom_nodes/$node"') < text.index('"${PIP[@]}" "$CURAND_PIN"')

@@ -160,6 +160,17 @@ folder that isn't empty.
 | ComfyUI's venv | `engines/comfyui/venv/` (the default `COMFY_PYTHON_EXE` on Linux) |
 | Node packs | `engines/comfyui/ComfyUI/custom_nodes/` |
 
+**ReActor on the GPU (KI-153).** ReActor's onnxruntime-gpu needs CUDA 13's `libcurand.so.10`, which torch's
+wheels don't bring, and it finds CUDA's libraries only on the loader path. The setup script installs the
+curand wheel into ComfyUI's venv (`nvidia-curand==10.4.5.76`, verified 2026-12-15), and the app starts
+ComfyUI with the venv's `site-packages/nvidia/*/lib` folders in front of `LD_LIBRARY_PATH` (its log says
+"ComfyUI's loader path starts with its venv's CUDA libraries"). Without them onnxruntime falls back to the
+CPU without a word: a 165-frame video face swap took 24.6 min instead of 111 s. On an existing install:
+
+```bash
+uv pip install --python engines/comfyui/venv/bin/python nvidia-curand==10.4.5.76
+```
+
 Options: `LATEST=1` takes upstream master instead of the tested commits (untested: the patch or
 the recipes may break; add `UPDATE=1` to move existing clones), `COMFY_REF=<tag>` picks another
 ComfyUI, and `NODES="..."` installs only some packs. The packs and the commits tested are in
@@ -174,7 +185,8 @@ the checker, then stop only that process:
 
 ```bash
 R=$PWD; cd engines/comfyui/ComfyUI
-HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HOME=$R/hf_home \
+CUDA_LIBS=$(ls -d "$R"/engines/comfyui/venv/lib/python3.12/site-packages/nvidia/*/lib | paste -sd:)  # KI-153
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HOME=$R/hf_home LD_LIBRARY_PATH=$CUDA_LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
   ../venv/bin/python -s main.py --listen 127.0.0.1 --port 8188 --disable-auto-launch --dont-print-server \
   >> ../comfyui.log 2>&1 &
 echo $! > ../comfyui.hand.pid; cd "$R"

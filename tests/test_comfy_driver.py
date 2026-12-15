@@ -1006,6 +1006,56 @@ def test_start_waits_for_ready_then_running(portable_files):
     assert mgr.is_running()
 
 
+def _fake_venv(root, packs=("cu13", "cudnn")):
+    """A ComfyUI venv with pip's CUDA wheels in it (`site-packages/nvidia/<pack>/lib`)."""
+    venv = root / "venv"
+    (venv / "bin").mkdir(parents=True)
+    py = venv / "bin" / "python"
+    py.write_text("#!fake")
+    main = root / "main.py"
+    main.write_text("# fake ComfyUI main")
+    site = venv / "lib" / "python3.12" / "site-packages" / "nvidia"
+    for pack in packs:
+        (site / pack / "lib").mkdir(parents=True)
+    return py, main, site
+
+
+@pytest.mark.skipif(cd.os.name == "nt", reason="LD_LIBRARY_PATH is Linux's loader path")
+def test_comfyui_starts_with_its_venvs_cuda_libraries_on_the_loader_path(tmp_path, monkeypatch):
+    # KI-153: onnxruntime-gpu (ReActor) finds CUDA 13's libraries, curand among
+    # them, only on the loader path; without them it ran on the CPU silently.
+    py, main, site = _fake_venv(tmp_path)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/opt/earlier/lib")
+    monkeypatch.setenv("OFFLINE_AI_TEST_PROBE", "kept")
+    seen = {}
+
+    def popen(cmd, **kwargs):
+        seen.update(kwargs)
+        return FakeProc()
+
+    mgr = make_manager((py, main), popen_factory=popen)
+    mgr.start()
+    paths = seen["env"]["LD_LIBRARY_PATH"].split(":")
+    assert paths == [str(site / "cu13" / "lib"), str(site / "cudnn" / "lib"), "/opt/earlier/lib"]
+    assert seen["env"]["OFFLINE_AI_TEST_PROBE"] == "kept"  # the rest of the app's environment
+    assert cd.os.environ["LD_LIBRARY_PATH"] == "/opt/earlier/lib"  # the app's own is untouched
+
+
+@pytest.mark.skipif(cd.os.name == "nt", reason="LD_LIBRARY_PATH is Linux's loader path")
+def test_cu13_comes_first_and_a_venv_without_cuda_wheels_inherits_the_apps_environment(tmp_path):
+    py, main, site = _fake_venv(tmp_path, packs=("cudnn", "cu13", "nccl"))
+    assert cd.venv_cuda_lib_dirs(py)[0] == str(site / "cu13" / "lib")
+    bare_py, bare_main, _ = _fake_venv(tmp_path / "bare", packs=())
+    seen = {}
+
+    def popen(cmd, **kwargs):
+        seen.update(kwargs)
+        return FakeProc()
+
+    make_manager((bare_py, bare_main), popen_factory=popen).start()
+    assert "env" not in seen
+
+
 def test_start_is_idempotent(portable_files):
     calls = []
     mgr = make_manager(

@@ -21,8 +21,8 @@ What Task 7.2 asks for, all here:
  2. **Face tracking** -- InsightFace (retinaface) re-detects the face on every
     frame, so the swap follows (tracks) the subject across the clip.
  3. **Optional GFPGAN restore pass per frame** -- the chained `ReActorRestoreFace`
-    node; `restore=False` nulls it with visibility 0.0 (same pattern as the
-    Image Studio face swap).
+    node; `restore=False` leaves the node out of the graph sent to ComfyUI
+    (`faceswap_recipe`, KI-164), so the clip is built from the swap's frames.
  4. **Base-independent -- NO Wan/Flux loaded** -- acquiring the small
     `video_faceswap` tool unloads EVERYTHING else first (incl. any warm Wan base),
     so the swap runs with no diffusion base resident (the Task-7.2 "Done when").
@@ -494,14 +494,29 @@ class SwapResult:
     path: Optional[Path] = None
 
 
-def _restore_params(restore: bool) -> Dict[str, Any]:
-    """Inject the optional per-frame GFPGAN restore strength. The recipe always
-    carries the `ReActorRestoreFace` node; `restore=False` nulls it with
-    visibility 0.0 (the graph is static -- truly pruning the node is a Phase-8
-    optimisation, mirroring the Image Studio face swap)."""
-    visibility = config.VIDEO_STUDIO_FACESWAP_RESTORE_VISIBILITY if restore else 0.0
+def faceswap_recipe(restore: bool) -> Dict[str, dict]:
+    """The graph sent to ComfyUI. With `restore` off, the `ReActorRestoreFace`
+    node is left out and whatever read its frames reads the swap's instead
+    (KI-164): nulled with visibility 0.0, as before, ReActor still ran face
+    detection and GFPGAN on every frame (~45 s for 165 frames on the card) and
+    then blended none of it in."""
+    graph = comfy_driver.load_workflow(FACESWAP_WORKFLOW)
+    if restore:
+        return graph
+    for node_id in [n for n, node in graph.items() if node.get("class_type") == "ReActorRestoreFace"]:
+        frames = graph.pop(node_id)["inputs"]["image"]  # [the swap node's id, 0]
+        for node in graph.values():
+            for name, value in node.get("inputs", {}).items():
+                if isinstance(value, list) and len(value) == 2 and str(value[0]) == str(node_id):
+                    node["inputs"][name] = list(frames)
+    return graph
+
+
+def _restore_params() -> Dict[str, Any]:
+    """The per-frame GFPGAN restore pass's settings (restore on; with it off the
+    node isn't in the graph, `faceswap_recipe`)."""
     return {
-        "visibility": visibility,
+        "visibility": config.VIDEO_STUDIO_FACESWAP_RESTORE_VISIBILITY,
         "model": config.VIDEO_STUDIO_FACESWAP_RESTORE_MODEL,
         "codeformer_weight": config.VIDEO_STUDIO_FACESWAP_CODEFORMER_WEIGHT,
         "facedetection": config.VIDEO_STUDIO_FACESWAP_FACE_DETECTION,
@@ -582,11 +597,12 @@ def _real_swap_uploaded(
             "swap_model": config.VIDEO_STUDIO_FACESWAP_SWAP_MODEL,
             "facedetection": config.VIDEO_STUDIO_FACESWAP_FACE_DETECTION,
         },
-        "title:Restore Face (GFPGAN)": _restore_params(restore),
         "title:Video Combine": {"frame_rate": fps},
     }
+    if restore:
+        params["title:Restore Face (GFPGAN)"] = _restore_params()
     images = comfy_driver.run_workflow(
-        FACESWAP_WORKFLOW, params,
+        faceswap_recipe(restore), params,
         input_images={"title:Source Face": source_face_path},
         on_progress=on_progress, save_dir=save_dir,
         workflow_name="reactor_video_faceswap",

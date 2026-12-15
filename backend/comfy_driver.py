@@ -2072,6 +2072,23 @@ class ComfyUIManager:
         command.extend(self.extra_args)
         return command
 
+    def child_env(self) -> Optional[Dict[str, str]]:
+        """The environment ComfyUI is started with, or None to inherit the app's.
+
+        KI-153: ReActor's onnxruntime-gpu loads CUDA 13's libraries by name
+        (`libcublas.so.13`, `libcudart.so.13`, `libcurand.so.10`, cuDNN 9). On
+        Linux they are pip wheels in ComfyUI's venv (`site-packages/nvidia/*/lib`;
+        `setup_comfyui_linux.sh` adds curand), which the loader doesn't search,
+        so onnxruntime fell back to the CPU without a word. Those folders go in
+        front of `LD_LIBRARY_PATH`. Nothing changes on Windows, or for a venv
+        without them."""
+        dirs = venv_cuda_lib_dirs(self.python_exe)
+        if not dirs:
+            return None
+        env = dict(os.environ)
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(dirs + [p for p in env.get("LD_LIBRARY_PATH", "").split(os.pathsep) if p])
+        return env
+
     # -- ComfyUIBackend protocol (Model Manager drives these) -----------------
 
     def load(self, spec: Optional[ModelSpec] = None) -> None:
@@ -2209,6 +2226,11 @@ class ComfyUIManager:
             )
             if os.name == "nt":
                 popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            env = self.child_env()
+            if env is not None:
+                popen_kwargs["env"] = env
+                log.info("ComfyUI's loader path starts with its venv's CUDA libraries: %s",
+                         env["LD_LIBRARY_PATH"].split(os.pathsep)[0])
             try:
                 self._process = self._popen(command, **popen_kwargs)
             except OSError as exc:
@@ -2332,6 +2354,18 @@ class ComfyUIManager:
         except OSError:
             return "(no log file)"
         return "\n".join(text.splitlines()[-lines:]) or "(log empty)"
+
+
+def venv_cuda_lib_dirs(python_exe: Path) -> List[str]:
+    """The `nvidia/*/lib` folders of the venv `python_exe` belongs to (KI-153),
+    sorted, `cu13` first; [] on Windows or when there are none. The venv is
+    the folder above `bin/`, taken without resolving `bin/python`, which is a
+    link to the base interpreter."""
+    if os.name == "nt":
+        return []
+    venv = Path(python_exe).absolute().parent.parent  # ComfyUI runs from its own folder
+    dirs = sorted(str(p) for p in venv.glob("lib/python3*/site-packages/nvidia/*/lib") if p.is_dir())
+    return sorted(dirs, key=lambda d: Path(d).parent.name != "cu13")
 
 
 def _http_health_check(base_url: str) -> bool:
