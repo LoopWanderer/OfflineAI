@@ -3420,10 +3420,15 @@ IMAGE_STUDIO_SWEEP_PROMPT: str = os.environ.get(
     "the furniture and decor holding still, realistic natural lighting, "
     "real-estate walkthrough b-roll",
 )
+# "people, person, human figure, walking" keeps passers-by out of a room's sweep
+# (KI-163, the owner's answer K, 2026-12-15): on machine 3 the empty room's
+# sweep had someone walk in for 3 seeds of 3 without these words and for 1 of 3
+# with them, with the room and the camera move unchanged.
 IMAGE_STUDIO_SWEEP_NEGATIVE_PROMPT: str = os.environ.get(
     "OFFLINE_AI_IMAGE_STUDIO_SWEEP_NEGATIVE_PROMPT",
     "fast motion, shaky camera, warping furniture, morphing objects, flicker, "
-    "distortion, blurry, low quality, watermark, text",
+    "distortion, blurry, low quality, watermark, text, "
+    "people, person, human figure, walking",
 )
 # The estimated peak VRAM while the sweep renders lives in ONE place -- the
 # MODEL_TABLE["video"] row's `vram_gb` (~13GB) -- so the meter + job meta report

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import base64
 import io
+import os
 from pathlib import Path
 
 import pytest
@@ -2055,6 +2056,21 @@ def test_run_sweep_mock_renders_a_multi_frame_clip(tmp_path):
     with Image.open(io.BytesIO(res.clip.data)) as im:
         assert getattr(im, "n_frames", 1) > 1  # a real animation, not a still
     assert res.est_peak_vram_gb == multiview.sweep_vram_gb()
+
+
+def test_the_sweep_negative_prompt_keeps_people_out():
+    """KI-163 (the owner's answer K, 2026-12-15): Wan2.2 sent a passer-by
+    through the empty room's sweep; the sweep's negative prompt names people,
+    and keeps the motion faults it already named."""
+    assert "OFFLINE_AI_IMAGE_STUDIO_SWEEP_NEGATIVE_PROMPT" not in os.environ  # the default
+    terms = [t.strip() for t in config.IMAGE_STUDIO_SWEEP_NEGATIVE_PROMPT.split(",")]
+    for word in ("people", "person", "human figure", "walking"):
+        assert word in terms, word
+    for word in ("fast motion", "shaky camera", "warping furniture", "flicker"):
+        assert word in terms, word
+    # ... and it is what the recipe's Negative Prompt node receives.
+    params = multiview._sweep_params((704, 528), frames=96)
+    assert params["title:Negative Prompt"]["text"] == config.IMAGE_STUDIO_SWEEP_NEGATIVE_PROMPT
 
 
 # -- sweep_capability gate --------------------------------------------------
