@@ -337,6 +337,34 @@ uv pip install --python env/bin/python -c /tmp/env_pins.txt six==1.17.0 \
 Run with `OFFLINE_AI_COMPONENT_MODES=...,tts=real`. On the RTX 2000 Ada: first load ~14 s, then about
 4 s of speech per second (11.6 s of speech in ~3 s), peak 2.2 GB on the card.
 
+### 5b. Audio Studio: ACE-Step (`music`)
+
+Installed and checked on machine 3 (2026-12-15). ACE-Step's own requirements pin old versions
+(transformers 4.50.0 and others) that would move `env/`'s packages, and the PyPI package `ace-step`
+0.1.0 carries the same pins. So install what its pipeline imports under the constraints, then the
+code itself from a pinned commit with `--no-deps`:
+
+```bash
+uv pip freeze --python env/bin/python > /tmp/env_pins.txt
+uv pip install --python env/bin/python -c /tmp/env_pins.txt torchvision==0.29.2 diffusers==0.43.0 \
+  loguru==0.7.3 py3langid==0.3.0 pypinyin==0.53.0 hangul-romanize==0.1.0 spacy==3.8.21
+uv pip install --python env/bin/python --no-deps \
+  "ace-step @ git+https://github.com/ace-step/ACE-Step@2571b814cadfee592e10db0daa14a629148981e9"
+```
+
+- This assumes 5a: librosa, soundfile, num2words and torchaudio come from there. Without 5a, add
+  `librosa soundfile num2words torchaudio` to the first command.
+- torchvision 0.29.2 is the build that matches torch 2.15.0.
+- On machine 3 this added 26 packages and changed none. Japanese lyrics would also need cutlet and
+  fugashi (imported only for Japanese; not installed, not checked).
+- Weights: `scripts/download_all.py --phase 7` (ACE-Step/ACE-Step-v1-3.5B into `hf_home/`); the
+  pipeline finds them in the HF cache offline.
+
+Run with `OFFLINE_AI_COMPONENT_MODES=...,music=real`. On the RTX 2000 Ada, a 30 s sung song took
+26.5 s through the app, the load (~6 s) included; a 20 s instrumental took 18 s. ACE-Step holds
+~8.1 GB on the card while loaded (bf16, no CPU offload), peak 8.34 GB (KI-165). Songs reach the app as
+16-bit PCM WAV whatever torchaudio's backend writes (KI-053).
+
 ## 6. Dev mode: edits show up in the running app
 
 ```bash

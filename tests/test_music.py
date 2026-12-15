@@ -16,6 +16,7 @@ here.
 from __future__ import annotations
 
 import struct
+import sys
 import wave
 from pathlib import Path
 
@@ -274,6 +275,57 @@ def test_mix_accepts_a_wav_even_with_a_compressed_mime(tmp_path):
     assert _wav_duration(result.wav_path) >= 4.0
 
 
+def _float32_wav(seconds: float, sample_rate: int = 16000) -> bytes:
+    """A 32-bit float WAV (format 3), which the stdlib `wave` reader refuses."""
+    import math
+
+    n = int(seconds * sample_rate)
+    data = struct.pack("<%df" % n, *(0.5 * math.sin(2 * math.pi * 220 * i / sample_rate) for i in range(n)))
+    fmt = struct.pack("<HHIIHH", 3, 1, sample_rate, sample_rate * 4, 4, 32)
+    body = b"WAVE" + b"fmt " + struct.pack("<I", len(fmt)) + fmt + b"data" + struct.pack("<I", len(data)) + data
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def test_a_float_or_24_bit_wav_vocal_goes_through_the_decoder(monkeypatch):
+    # KI-053: such a WAV was passed through as is, and the stdlib mix rejected it.
+    decoded = []
+    monkeypatch.setattr(music, "_decode_compressed_to_wav", lambda data, mime: decoded.append(mime) or b"pcm16")
+    pcm16 = _wav_bytes(1.0)
+    assert music._decode_vocal_to_wav_bytes(pcm16, "audio/wav") is pcm16  # 16-bit PCM: untouched
+    assert music._decode_vocal_to_wav_bytes(_float32_wav(1.0), "audio/wav") == b"pcm16"
+    buf = __import__("io").BytesIO()
+    with wave.open(buf, "wb") as w:  # 24-bit PCM
+        w.setnchannels(1), w.setsampwidth(3), w.setframerate(8000), w.writeframes(b"\x00\x00\x10" * 8000)
+    assert music._decode_vocal_to_wav_bytes(buf.getvalue(), "") == b"pcm16"
+    assert decoded == ["audio/wav", "audio/wav"]
+
+
+def test_a_float_wav_vocal_mixes_over_a_bed(tmp_path):
+    pytest.importorskip("pydub")
+    import shutil
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg is not installed here")
+    bed = audio_io.pcm16_to_wav_bytes(audio_io.tone_pcm16(3.0, sample_rate=22050), 22050)
+    result = music.mix(bed, _float32_wav(2.0), "audio/wav", out_path=tmp_path / "mix.wav", offset_s=0.5)
+    assert _wav_duration(result.wav_path) >= 3.0
+
+
+def test_a_generated_song_reaches_the_app_as_16_bit_pcm():
+    """KI-053 at the source: whatever WAV ACE-Step writes, the app keeps 16-bit PCM,
+    the format its stdlib mix and MP3 export read; channels and rate are kept."""
+    pytest.importorskip("soundfile")
+    pcm16 = _wav_bytes(0.5)
+    assert music.as_pcm16_wav(pcm16) is pcm16
+    stereo_float = _float32_wav(0.5, sample_rate=48000).replace(  # make it 2 channels, 8-byte frames
+        struct.pack("<HHIIHH", 3, 1, 48000, 48000 * 4, 4, 32), struct.pack("<HHIIHH", 3, 2, 48000, 48000 * 8, 8, 32))
+    out = music.as_pcm16_wav(stereo_float)
+    with wave.open(__import__("io").BytesIO(out), "rb") as w:
+        assert (w.getsampwidth(), w.getnchannels(), w.getframerate()) == (2, 2, 48000)
+    frames, rate = audio_io.read_wav_mono_pcm16(out)
+    assert rate == 48000 and len(frames) > 0
+
+
 # ---------------------------------------------------------------------------
 # The internal generate() API + Model-Manager integration
 # ---------------------------------------------------------------------------
@@ -320,9 +372,11 @@ def test_build_generator_selects_backend_by_mode(monkeypatch):
 
 
 def test_real_generator_load_raises_without_acestep(monkeypatch):
-    """The real path is import-lazy: with neither torch nor the acestep package
-    present (the sandbox), loading raises a clear ACEStepModelMissingError --
-    the plumbing is proven; the weights are a Phase-8 ledger row."""
+    """The real path is import-lazy: without the acestep package, loading
+    raises a clear ACEStepModelMissingError. The package is hidden here, since
+    a machine with ACE-Step installed would otherwise load the real model."""
+    monkeypatch.setitem(sys.modules, "acestep", None)
+    monkeypatch.setitem(sys.modules, "acestep.pipeline_ace_step", None)
     monkeypatch.setitem(config.COMPONENT_MODE, "music", "real")
     generator = music.build_generator()
     with pytest.raises(music.ACEStepModelMissingError):

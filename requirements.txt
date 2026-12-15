@@ -87,6 +87,17 @@ opencv-python-headless~=5.1 # video keyframe extraction (headless: no GUI libs o
 # (AUDIO_STUDIO_HIGGS_ENABLED); only needed when the pack is enabled + present.
 #   boson-multimodal   # Higgs Audio v2 serve engine (bosonai/higgs-audio-v2-*)
 
+# --- Audio Studio: Make Music (Phase 5, Task 5.5) ----------------------
+# ACE-Step v1 3.5B, for COMPONENT_MODE["music"]="real". Verified on Linux
+# (machine 3, 2026-12-15; docs/INSTALL_LINUX.md §5b). Its own requirements pin
+# transformers==4.50.0 and other old versions that would move env/'s pins, so
+# the code goes in with --no-deps from a pinned commit, and before it only what
+# its pipeline imports (env/'s freeze as constraints). Left COMMENTED:
+#   torchvision==0.29.2 diffusers==0.43.0 loguru==0.7.3 py3langid==0.3.0
+#   pypinyin==0.53.0 hangul-romanize==0.1.0 spacy==3.8.21
+#   ace-step @ git+https://github.com/ace-step/ACE-Step@2571b814cadfee592e10db0daa14a629148981e9   (--no-deps)
+# librosa, soundfile, num2words and torchaudio come with coqui-tts above.
+
 # --- Audio file decode/encode for real-mode engines --------------------
 # Imported lazily, only on real-mode paths, so the sandbox mock never needs
 # them (KI-080). pydub drives the system ffmpeg binary (see above).

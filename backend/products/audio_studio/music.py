@@ -590,6 +590,25 @@ def _resolve_device_id() -> int:  # pragma: no cover - real path, Phase 8
     return int(config.AUDIO_STUDIO_ACE_DEVICE_ID)
 
 
+def as_pcm16_wav(data: bytes) -> bytes:
+    """`data` as a 16-bit PCM WAV, channels and rate kept. ACE-Step writes its
+    song with `torchaudio.save` (torchcodec since torchaudio 2.9), which gives
+    16-bit PCM for a `.wav`; a float or 24-bit WAV, which the stdlib `wave`
+    reader behind the vocal mix and MP3 export rejects (KI-053), is converted
+    with soundfile (a coqui-tts and ACE-Step dependency). A 16-bit WAV is
+    returned as is."""
+    if _is_pcm16_wav(data):
+        return data
+    import io as _io
+
+    import soundfile
+
+    samples, sample_rate = soundfile.read(_io.BytesIO(data), dtype="float32", always_2d=True)
+    buffer = _io.BytesIO()
+    soundfile.write(buffer, samples.clip(-1.0, 1.0), sample_rate, subtype="PCM_16", format="WAV")
+    return buffer.getvalue()
+
+
 class RealACEStep(MusicGenerator):
     """The real ACE-Step path via the ``acestep`` package's ``ACEStepPipeline``.
     Import-lazy so the sandbox never needs torch/acestep; blind-authored from
@@ -708,9 +727,11 @@ class RealACEStep(MusicGenerator):
                 raise ACEStepModelMissingError(
                     f"ACE-Step produced no audio for op '{request.op}'"
                 )
-            data = Path(produced).read_bytes()
+            data = as_pcm16_wav(Path(produced).read_bytes())  # KI-053
             try:
-                with wave.open(Path(produced).open("rb"), "rb") as wav_file:
+                import io as _io
+
+                with wave.open(_io.BytesIO(data), "rb") as wav_file:
                     self._sample_rate = wav_file.getframerate() or self._sample_rate
             except Exception:  # noqa: BLE001
                 log.debug("could not read ACE-Step output rate -- keeping %d", self._sample_rate)
@@ -922,8 +943,23 @@ def _decode_vocal_to_wav_bytes(data: bytes, mime: str) -> bytes:
         raise MusicVocalDecodeError("the vocal recording/upload is empty")
     base = (mime or "").split(";", 1)[0].strip().lower()
     if base in _WAV_MIMES or (data[:4] == b"RIFF" and data[8:12] == b"WAVE"):
-        return data
+        if _is_pcm16_wav(data):
+            return data
+        # KI-053: a 24-bit, 32-bit or float WAV, which the stdlib reader rejects.
+        return _decode_compressed_to_wav(data, mime or "audio/wav")
     return _decode_compressed_to_wav(data, mime)
+
+
+def _is_pcm16_wav(data: bytes) -> bool:
+    """True for a WAV the stdlib `wave` reader takes as 16-bit PCM."""
+    import io as _io
+    import wave
+
+    try:
+        with wave.open(_io.BytesIO(data), "rb") as wav_file:
+            return wav_file.getsampwidth() == 2
+    except (wave.Error, EOFError, ValueError):
+        return False  # e.g. a float WAV (format 3), which `wave` refuses
 
 
 def _decode_compressed_to_wav(data: bytes, mime: str) -> bytes:  # pragma: no cover - ffmpeg path, Phase 8
@@ -944,7 +980,7 @@ def _decode_compressed_to_wav(data: bytes, mime: str) -> bytes:  # pragma: no co
     try:
         segment = AudioSegment.from_file(_io.BytesIO(data))
         buffer = _io.BytesIO()
-        segment.set_channels(1).export(buffer, format="wav")
+        segment.set_channels(1).set_sample_width(2).export(buffer, format="wav")  # 16-bit PCM (KI-053)
         return buffer.getvalue()
     except Exception as exc:  # noqa: BLE001
         raise MusicVocalDecodeError(f"could not decode the recorded vocal: {exc}") from exc
