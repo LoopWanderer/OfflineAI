@@ -45,6 +45,9 @@ class RedrawError(RuntimeError):
     """The clip could not be redrawn; the message is for the user."""
 
 
+RELEASED_MSG = "Stopped: the GPU was released while the clip was being redrawn."
+
+
 # ===========================================================================
 # 1. Scenes, keyframes, pictures
 # ===========================================================================
@@ -210,14 +213,19 @@ def _grid(tiles: Sequence["np.ndarray"]) -> "np.ndarray":
 
 class Redrawer:
     """Redraws pictures of keyframes in one look. After one out-of-memory error it stays
-    on the smaller FLUX file (Image Studio's fallback, design doc §4.3)."""
+    on the smaller FLUX file (Image Studio's fallback, design doc §4.3).
 
-    def __init__(self, look: str, strength: float, work_dir: Path) -> None:
+    `released` says whether the Model Manager has let FLUX go (Release VRAM). Drawing on
+    would put it back on the card unseen, so the redraw stops there (KI-175)."""
+
+    def __init__(self, look: str, strength: float, work_dir: Path,
+                 released: Callable[[], bool] = lambda: False) -> None:
         self.look = config.VIDEO_STUDIO_REDRAW_LOOKS[look]
         self.denoise = denoise(look, strength)
         self.work_dir = Path(work_dir)
         self.unet = config.IMAGE_STUDIO_CN_Q5KS_UNET
         self.redrawn: Dict[int, "np.ndarray"] = {}
+        self.released = released
 
     def draw(
         self, picture: Picture, frames: Sequence["np.ndarray"], description: str,
@@ -228,6 +236,7 @@ class Redrawer:
         import cv2
         import numpy as np
 
+        self._stop_if_released()
         height, width = frames[0].shape[:2]
         source = _grid([frames[k] for k in picture.cells])
         start = _grid([self.redrawn[k] if k in picture.held else frames[k] for k in picture.cells])
@@ -253,6 +262,8 @@ class Redrawer:
         }
 
         def on_progress(event: comfy_driver.ProgressEvent) -> None:
+            if event.prompt_id and self.released():
+                comfy_driver.get_client().interrupt(event.prompt_id)
             if event.type == "progress" and event.node == SAMPLER_NODE:
                 on_step(event.value)
 
@@ -267,6 +278,11 @@ class Redrawer:
                 tile = drawn[y:y + height, x:x + width]
                 self.redrawn.setdefault(k, keep_colours(tile, frames[k]))
 
+    def _stop_if_released(self) -> None:
+        job_context.check_cancelled()  # leaving the page releases FLUX too
+        if self.released():
+            raise RedrawError(RELEASED_MSG)
+
     def _run(self, params: dict, files: dict, on_progress) -> Optional["np.ndarray"]:
         import cv2
         import numpy as np
@@ -278,8 +294,10 @@ class Redrawer:
                     comfy_driver.load_workflow(RECIPE), params, input_images=files,
                     on_progress=on_progress, workflow_name="video_flux_keyframe")
                 return cv2.imdecode(np.frombuffer(images[0].data, np.uint8), cv2.IMREAD_COLOR)
-            except comfy_driver.ComfyOutOfMemoryError:
-                if self.unet == config.IMAGE_STUDIO_CN_Q4KM_UNET:
+            except comfy_driver.ComfyExecutionError as exc:
+                self._stop_if_released()
+                if (not isinstance(exc, comfy_driver.ComfyOutOfMemoryError)
+                        or self.unet == config.IMAGE_STUDIO_CN_Q4KM_UNET):
                     raise
                 log.warning("redraw: %s ran out of memory -- freeing ComfyUI and going on with %s",
                             self.unet, config.IMAGE_STUDIO_CN_Q4KM_UNET)
