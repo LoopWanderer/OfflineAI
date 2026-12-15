@@ -254,3 +254,26 @@ def test_a_knowledge_base_document_holds_only_the_models_it_loaded(manager, tmp_
     assert manager.status()["active_product"] == "text_hub"
     ingest.reset_progress()
     ingest.reset_transcriber()
+
+
+def test_a_job_that_outlives_its_unloaded_model_frees_the_cuda_cache_when_it_ends(manager, monkeypatch):
+    """KI-168: Release VRAM during a song unloaded ACE-Step, but the render in
+    flight kept the weights until it returned, so the unload's cache clear could
+    not free them; after the song the card stayed at 8.3 GB with nothing loaded.
+    The job's end now clears the cache for an in-process model it held that was
+    unloaded meanwhile -- and only then."""
+    clears = []
+    monkeypatch.setattr(model_manager, "_clear_cuda_cache", lambda: clears.append(1) or True)
+    ticket, done, thread = _hold(manager, "audio_studio", ["music"], "the Audio Studio music generation")
+    manager.release_all()  # the panic button, mid-job
+    clears.clear()
+    done.set()
+    thread.join(5)
+    assert clears == [1]
+
+    # A job whose model is still loaded when it ends leaves the cache alone.
+    ticket, done, thread = _hold(manager, "audio_studio", ["music"], "the Audio Studio music generation")
+    done.set()
+    thread.join(5)
+    assert clears == [1]
+    assert manager.status()["loaded_models"] == ["music"]

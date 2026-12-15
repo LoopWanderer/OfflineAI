@@ -57,7 +57,7 @@ from urllib.parse import unquote
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from backend import config, idle_policy, model_manager, session
+from backend import config, idle_policy, job_context, model_manager, session
 from backend.products.audio_studio import audio_io, jobs
 from backend.products.audio_studio import music as music_engine
 from backend.products.audio_studio import stt as stt_engine
@@ -149,6 +149,15 @@ def _start_job(mode: str, meta: Dict[str, Any], *, runner) -> jobs.AudioJob:
         try:
             runner(job)
         except Exception as exc:  # noqa: BLE001 -- a stub failure must not crash the thread
+            ticket = job_context.current()
+            if ticket is not None and ticket.is_cancelled:
+                # Leaving the page wiped the session folder (and unloaded the
+                # engine) under the running render, which then failed: that is
+                # the cancel, not a failure (KI-169, as KI-156 for Text Hub).
+                log.info("audio_studio job %s (%s) cancelled (session wiped mid-run; it then "
+                         "ended with %s)", job.id, job.mode, type(exc).__name__)
+                job.cancel()
+                return
             log.exception("audio_studio job %s (%s) failed", job.id, job.mode)
             if not job.is_terminal:
                 job.fail(str(exc))

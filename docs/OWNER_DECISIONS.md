@@ -30,7 +30,7 @@ Each item names its gate:
 Suggested order: the items without the GPU first (9, 6, the hint in 5), then the sheets one GPU job at a
 time (1, 4, 5, 7; 2 and 3 were dropped with their features), showing each sheet to the owner as it is ready.
 
-## Open for the owner (2026-12-13; G–K added 2026-12-15; A–I answered 2026-12-15; D, KI-149's fix, removed 2026-12-15 once it landed)
+## Open for the owner (2026-12-13; G–L added 2026-12-15; A–I answered 2026-12-15; D, KI-149's fix, removed 2026-12-15 once it landed)
 
 Nothing here blocks the machine-3 setup or the checks in `PROJECT_STATUS.md` §6; each waits for the owner's word.
 The owner answered A, B, E, G, H, I and KI-049 on 2026-12-15: the answers are under the table.
@@ -40,13 +40,14 @@ The owner answered A, B, E, G, H, I and KI-049 on 2026-12-15: the answers are un
 | A | ~~KI-011's message size cap~~ **Done 2026-12-15** (the owner's answer): no extra chat-size cap. llama-server's 16,384-token context check stays the limit, and an over-long message gets the plain "too long" message in the bubble (DV-298). KI-011 fixed | — | `KNOWN_ISSUES.md` KI-011; DV-298 |
 | B | **The smaller choices made in the 2026-12-12 core fixes** (B1–B10 under the table). **Answered 2026-12-15:** B1–B5, B7, B9 and B10 kept as built; B6 (Release VRAM asks first while a job runs) and B8 (a plain busy message) built 2026-12-15 on branch `owner-decisions-2026-12-15` | — | `BRINGUP_LOG.md` 2026-12-12 "the core fixes", "the doc audit's quick fixes" |
 | C | ~~Delete machine 2's three mock LoRAs~~ **Done 2026-12-13** (the owner's OK): `marco-77e97a`, `marco-8c1cc4` and `marco-515a44` (`.safetensors` + `.json`, `trainer_mode: mock`) deleted from `backend/products/image_studio/loras/`, and their run folders `training_runs/img-77e97a2b5fc3`, `img-8c1cc4964ed6`, `img-515a442bf9e2` with them. The store now holds only `interior_style`; `training_runs/` is empty | — | KI-146 |
-| E | **Installs for the next stages**: **approved 2026-12-15, pending install**. ACE-Step, XTTS-v2 (coqui-tts; the owner accepted its CPML on 2026-12-15, KI-098) and FluxGym, and KI-049's automatic try-on mask, option (c) (under the table). (Machine 3's base install and all its models are done, 2026-12-15: the owner's OK for the Phase 7 and pack models) | The installs session builds them | `PROJECT_STATUS.md` §4a, §6 items 4–5; KI-098, KI-049 |
+| E | **Installs for the next stages**: approved 2026-12-15. **ACE-Step, XTTS-v2 and FluxGym installed on machine 3 on 2026-12-15** and checked on the card (`INSTALL_LINUX.md` §5a–§5c; `BRINGUP_LOG.md` 2026-12-15 "the approved installs"). **KI-049 option (c) not installed: it needs more packages than were approved** (under the table, "KI-049: what option (c) needs") | KI-049's extra packages wait for the owner's word | `PROJECT_STATUS.md` §4a, §6 items 4–5; KI-098, KI-049 |
 | F | Item 8 above (KI-116) | Waits for the Windows machine | — |
 | G | **KI-157: wait for ComfyUI to free the card before the next load** (added 2026-12-15). Leaving a page or switching an Atelier card mid-FLUX-job marks the card free at once, but ComfyUI frees it only when the interrupted step ends (up to ~10 s); a llama-server, whisper, XTTS or ACE-Step load in that window can run out of memory (seen on machine 3: a Wedding plan sent at once after leaving Brand Designer) | The fix (the next load outside ComfyUI waits until ComfyUI is idle and its VRAM has dropped) needs a new time limit, and limits are the owner's call. **Done 2026-12-15** (built on branch `owner-decisions-2026-12-15`, mock mode): the load waits up to 30 s (`OFFLINE_AI_COMFY_FREE_WAIT_S`); KI-157 fixed; on the card: DV-299 | `KNOWN_ISSUES.md` KI-157; DV-294, DV-299 |
-| H | **KI-153: ReActor on the GPU** (added 2026-12-15). Video face swap runs on the CPU (24.6 min for 165 frames on machine 3) because onnxruntime's CUDA provider can't find `libcurand.so.10` | It needs a package (the CUDA 13 curand wheel in ComfyUI's venv), then a library-path change and a timed run. **Approved 2026-12-15, pending install:** the installs session installs it | `KNOWN_ISSUES.md` KI-153 |
+| H | **KI-153: ReActor on the GPU** (added 2026-12-15). Video face swap runs on the CPU (24.6 min for 165 frames on machine 3) because onnxruntime's CUDA provider can't find `libcurand.so.10` | It needs a package (the CUDA 13 curand wheel in ComfyUI's venv), then a library-path change and a timed run. **Done 2026-12-15** (approved the same day): installed on machine 3, the 165-frame swap in 111 s on the GPU (24.6 min on the CPU), peak 3.85 GB; KI-153 fixed | `KNOWN_ISSUES.md` KI-153 |
 | I | **KI-154: how a video face swap shows its five passes** (added 2026-12-15). The bar fills five times and the ETA counts from the first pass | Restarting the ETA per pass is a plain fix; whether the bar shows one pass at a time, named, or the whole job is a display choice. **Done 2026-12-15** (mock mode): one named bar per pass, the ETA restarting with each; built on branch `owner-decisions-2026-12-15`, card check DV-300 | `KNOWN_ISSUES.md` KI-154; DV-300 |
 | J | **KI-160: what the app does when ComfyUI stops running prompts** (added 2026-12-15). A ComfyUI whose prompt worker has died (KI-159, fixed) or whose queue is stuck still answers on its port, so each job waits the full 30-minute limit at 0 % and then fails as a timeout, and every later job does the same until ComfyUI is restarted by hand | The fix (fail the job, or restart ComfyUI, once a prompt has sat queued with nothing running for some time) needs a new time limit and a choice between failing and restarting | `KNOWN_ISSUES.md` KI-160 |
 | K | **KI-163: keep people out of the staging sweep** (added 2026-12-15). A Wan sweep of an empty room had a passer-by walk into its last second | A prompt change is a recipe change: it waits for a sheet of sweeps with and without "people, person, walking" in the negative prompt | `KNOWN_ISSUES.md` KI-163 |
+| L | **KI-165: the audio engines' VRAM estimates** (added 2026-12-15, from the installs). ACE-Step (`music`) is estimated at 3.5 GB but holds ~8.1 GB on the card (peak 8.34 GB for a 30 s song, 10.36 GB for a second as a 60 s song is decoded); XTTS-v2 (`tts`) is estimated at 5.0 GB and peaks at 2.2 GB. Only the VRAM meter and the job details read these numbers, so the meter under-reports a song by ~4.6 GB | Either raise the estimates (`music` ~8.5 GB, `tts` ~2.5 GB), or turn on ACE-Step's CPU offload to keep it near 4 GB (slower, not measured): a default and a speed trade-off | `KNOWN_ISSUES.md` KI-165; DV-205 |
 
 ### The owner's answers (2026-12-15)
 
@@ -96,6 +97,31 @@ The owner answered A, B, E, G, H, I and KI-049 on 2026-12-15: the answers are un
     ComfyUI's venv (a CPU build); patch SCHP's InPlaceABN; rebuild `tryon_mask.json`. Time-boxed: stop and ask if
     detectron2 won't build or anything else has to be installed; if it can't be made to work, hide the Auto mask
     button and close KI-049 as won't-fix. Report whether a Windows path looks feasible.
+  - **Done 2026-12-15 on machine 3:** H (`nvidia-curand==10.4.5.76`, KI-153 fixed), XTTS-v2 (coqui-tts from idiap's
+    commit `7d547ee`, since 0.28.0 fails with transformers ≥ 5.24; `COQUI_TOS_AGREED=1` in `config.set_offline_env`
+    and both start scripts), ACE-Step (`2571b81`, `--no-deps`, plus the seven packages its pipeline imports) and
+    FluxGym (its own venv; torch 2.6.0 cu124 instead of the README's cu121, whose newest torch, 2.5.1, is too old
+    for FluxGym's own pins). No pin in `env/` moved. One choice came out of it: L (KI-165).
+
+### KI-049: what option (c) needs (2026-12-15, waits for the owner)
+
+Reading `pzc163/Comfyui-CatVTON` at `6ffd4a4` before installing anything showed two things the approval doesn't
+cover. Nothing has been installed for it; the pack isn't cloned into `custom_nodes`.
+
+- The pack imports `accelerate` at module level (`utils.py`, `model/pipeline.py`), and ComfyUI's venv doesn't have
+  it.
+- detectron2 (v0.6, built from source) and DensePose need eight Python packages the venv lacks: fvcore, iopath,
+  pycocotools, termcolor, tabulate, hydra-core, black and tensorboard. These are the same packages as in the pack's
+  `requirements.txt`, which the approval said not to install as a file; they would go in one by one, pinned, with the
+  venv's freeze as constraints, like every other install.
+
+Machine 3 has gcc 9.4 and no `nvcc`, so detectron2 would be a CPU build, as planned. Windows looks harder: detectron2
+has no official Windows support and its build needs the MSVC build tools, so that path should be tried on the
+Windows machine before it is promised.
+
+**The question:** install `accelerate` and those eight packages into ComfyUI's venv, then go on with option (c) as
+approved? If not, the fallback in the approval applies: hide the Auto mask button and close KI-049 as won't-fix (the
+painted mask keeps working).
 
 ## How to work (the owner's standing rules)
 

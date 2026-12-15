@@ -3018,3 +3018,95 @@ sweep's models were still on the card); they now print the reading they compare 
 `tests/test_main.py` (KI-149), 19 in `tests/test_verify_real_mode.py` (KI-148), five in `tests/test_comfy_patches.py`
 (KI-159) and two in `tests/test_video_studio.py` (KI-162); each fix's tests fail on the old code, as its KI row says.
 The suite left no `session_tmp/` behind (KI-151).
+
+## 2026-12-15 — Machine 3: the approved installs (H, E); FluxGym trains a person LoRA; the leftover rows; KI-164…KI-169
+
+The installs the owner approved on 2026-12-15 (`OWNER_DECISIONS.md` E and H; KI-049 option (c) waits, below), each
+checked on machine 3's card, then the ledger rows they unblocked. Every card run started on an idle card (2 MiB) with
+ports 8000, 8188 and 8080 free, one at a time, measured with `scripts/bringup/measure.sh` (GB = MiB ÷ 1000), driven
+through the HTTP API (and, for B6's dialog, the page itself in headless Chrome). Before each install the target's
+`uv pip freeze` was saved (`~/bringup_inputs/freeze/`) and used as constraints; afterwards no existing pin had moved
+in `env/` or in ComfyUI's venv. Pictures of people are synthetic (the app's own FLUX Generate), voices are the app's
+own TTS output, and both stay in `~/bringup_inputs/`, outside the repo. Every picture was looked at; every audio file
+was listened to through Whisper and its levels.
+
+**H (KI-153): ReActor on the GPU.** CUDA 13's curand wheel (`nvidia-curand==10.4.5.76`) in ComfyUI's venv, and the
+driver puts the venv's `nvidia/*/lib` folders in front of ComfyUI's `LD_LIBRARY_PATH` (`setup_comfyui_linux.sh`
+installs the wheel when ReActor is installed; `INSTALL_LINUX.md` §4a). The 165-frame swap: 111 s on the GPU, 24.6 min
+on the CPU before; peak 3.85 GB. Found on the way: KI-164 (with face restore off, ReActor still ran GFPGAN on every
+frame; fixed, 103 s → 64 s). DV-300 (KI-154's named bars) pass. Commit `951c282`.
+
+**E: XTTS-v2 (KI-098).** coqui-tts with its `codec` and `cuda` extras into `env/` (51 packages added, none changed;
+`six` added by hand, an undeclared import). The 0.28.0 release fails with `env/`'s transformers (≥ 5.24 passes the KV
+cache as `cache`), so it comes from idiap's commit `7d547ee` (0.28.0 plus that fix, the same dependencies). The CPML is
+accepted without a prompt: `COQUI_TOS_AGREED=1` in `config.set_offline_env` and both start scripts. On the card
+(`xtts_tts_clone`, 34 s, 2.20 GB, 6.3 GB RAM): first load ~14 s, 11.6 s of speech in ~3 s; a ~6 s clone of the app's
+own default voice (pitch 99 Hz against the reference's 101 Hz and the default's 135 Hz); Whisper read the default
+voice, the clone and a French line back word for word. `INSTALL_LINUX.md` §5a. Suite 1,936. Commit `8c10996`.
+
+**E: ACE-Step.** `ace-step` from `2571b81` with `--no-deps` (its own pins would move transformers back to 4.50), plus
+only what its pipeline imports: torchvision 0.29.2, diffusers 0.43.0, loguru, py3langid, pypinyin, hangul-romanize,
+spacy (26 packages added, none changed). KI-053 fixed (a float WAV vocal now goes through the ffmpeg decoder; every
+song is made 16-bit PCM). On the card (`acestep_song_30s`, 37 s, 8.34 GB, 4.8 GB RAM): a 30 s song with verse and
+chorus in 26.5 s, 48 kHz 16-bit stereo, Whisper reads the lyrics back in order; a 20 s instrumental with no voice; the
+XTTS narration as a float32 WAV mixed over the song in 1.9 s. Release VRAM (`audio_release_reload`, 68 s, 8.34 GB):
+XTTS unloads in 0.6 s and reloads in 9.6 s, ACE-Step in 0.9 s and 12.6 s. ACE-Step holds ~8.1 GB, not its 3.5 GB
+estimate, and a 60 s song peaks at 10.36 GB for a second at its decode: KI-165, recorded for the owner (item L).
+`INSTALL_LINUX.md` §5b. Suite 1,936. Commit `f659613`.
+
+**E: FluxGym.** FluxGym `0667073` and sd-scripts `b8d1eb0` in `engines/fluxgym/`, in their own venv
+(`engines/fluxgym/env`, Python 3.12, 186 packages, `uv pip check` clean, 8.3 GB). torch 2.6.0 cu124, as sd-scripts'
+README says, not FluxGym's cu121: that index stops at torch 2.5.1, too old for the bitsandbytes 0.51, open-clip-torch
+and optimum-quanto FluxGym pins. The fp8 base, CLIP-L and the VAE are symlinks to ComfyUI's copies; T5-XXL fp16 was
+already downloaded. `INSTALL_LINUX.md` §5c; `FLUXGYM_SETUP.md` updated to match.
+
+- *The photos* (`people_subject_set`, 750 s, 15.94 GB, 12.3 GB RAM): 12 FLUX Generate scenes of a man (three prompts ×
+  four, seeds 20261210, 4242, 20261211, 768×1024), then the app's face swap with one FLUX-made face, so all twelve show
+  the same synthetic person. Sheets in `~/bringup_inputs/dv_checks/sheets/`.
+- *The first run* failed a minute in: kohya loads the CLIP-L and T5 tokenizers by their hub names from the HF cache,
+  and nothing had fetched them (KI-166, high, fixed: `download_all.py --phase 2` fetches both, 4.4 MB; test).
+- *The training* (`fluxgym_person_train`, 1,629 s, 13.97 GB, 16.8 GB RAM): captions in 26 s (each starts with the
+  trigger, the VLM alone at 7.27 GB), 4 epochs × 5 repeats = 240 steps at 512 px, first step 52 s after the request,
+  5.14 s a step, 21 min, final loss 0.312. During it a chat and a Generate got the plain 503 ("Busy: the Custom
+  Subject training is using the whole GPU. …"); leaving the page kept the run going and the status re-attached. The
+  epoch counter lagged (kohya's `epoch N/M` sat in the pipe's buffer: KI-167, medium, fixed with
+  `PYTHONUNBUFFERED=1` and a line-buffered `train.log`; on the card, an 8-step, 2-epoch run showed epoch 2 from step
+  4). With the LoRA (`grey-2dfd1a`, 159 MB) Generate draws the subject; the same seed without it draws a young
+  dark-haired man.
+- *Stopping it* (`dv297_trainer_stops`, 296 s, 13.94 GB): Cancel, Release VRAM and app stop each stopped
+  `accelerate launch` and the trainer within 1.5 s; card at 146 MiB (2 MiB after the app stop); the run folder kept
+  only its config, command, log and outputs. A LoRA dropped into the store by hand listed, downloaded and rendered
+  pixel-identical.
+- Rows: DV-104…DV-108, DV-110, DV-111 and DV-297 pass; DV-103 (installed with the network on, not from a
+  wheelhouse) and DV-109 (a LoRA trained in FluxGym's own UI elsewhere not tried) partial.
+
+**The leftover rows** (`dv_leftovers`, 807 s, peak 15.53 GB, 16.1 GB RAM; `dv_leftovers_recheck`, 80 s, 10.36 GB):
+
+- DV-291 (Wedding Music) pass: "swapping engine -- unloading ['vlm'] before loading 'music'", llama-server stopped
+  in the same second, the card at 0.42 GB when ACE-Step started; the 30 s song in 16.4 s, peak 8.35 GB.
+- DV-294 case (3) and DV-295 cases (1) and (4) pass; both rows now pass on Linux. A Transcribe during a song: the plain
+  503 at once, the song undisturbed, the Transcribe fine afterwards. Release VRAM during a song: the page asks "A job
+  is running. Stop it and free the GPU?"; Cancel changes nothing; OK unloads in 0.6 s, and the song, whose render
+  can't be stopped mid-call, finishes 22 s later.
+- Two bugs found there, both fixed and checked on the card by running the cases again:
+  **KI-168** (medium): an in-process engine unloaded under a running job kept its memory in torch's cache after the
+  job ended, so the card stayed at 8.3 GB with nothing loaded; now the job's end clears it (130 MiB at once).
+  **KI-169** (low): leaving Audio Studio mid-song logged the cancelled job as a failure with a traceback (the render
+  wrote into the deleted session folder); now "cancelled" at INFO, as KI-156 did for Text Hub.
+- DV-299 (G, KI-157) pass: Brand Designer's logos, switch to Wedding at step 3, a plan at once: "waited 5.7 s for
+  ComfyUI to free the card before loading 'vlm'", then the plan answered and the VLM kept; no out-of-memory.
+
+**KI-049, option (c): not installed; a question for the owner.** Reading `pzc163/Comfyui-CatVTON` at `6ffd4a4`
+first showed it imports `accelerate` at module level, and detectron2 needs fvcore, iopath, pycocotools, termcolor,
+tabulate, hydra-core, black and tensorboard, none of them in ComfyUI's venv. The approval said to stop and ask before
+installing anything else, so nothing was cloned or built (`OWNER_DECISIONS.md` "KI-049: what option (c) needs",
+which also covers Windows: detectron2 has no official Windows support, so that path needs trying there first).
+
+Also fixed on the way, outside the repo: the bring-up page driver (`~/bringup_inputs/dv_checks/tools/cdp.py`) left
+headless Chrome running after the first run (the `google-chrome` wrapper exits and leaves the browser); it now stops
+the whole process group. Nothing of the app, ComfyUI, llama-server,
+FluxGym or Chrome was left running; the card is at 2 MiB.
+
+**Tests:** 1,941 passed, 0 failed (5 min 33 s, the app stopped, `CUDA_VISIBLE_DEVICES=""`). The new tests since
+1,936: one each in `tests/test_download_all.py` (KI-166), `tests/test_subject_train.py` (KI-167) and
+`tests/test_model_leases.py` (KI-168), and two in `tests/test_audio_studio.py` (KI-169); each fails on the old code.

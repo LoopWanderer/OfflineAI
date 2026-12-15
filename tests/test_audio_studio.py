@@ -664,6 +664,47 @@ def test_music_result_and_engine_are_wiped_on_leaving_the_product(studio_env):
     assert client.post("/api/audio_studio/music/retake", json={"result_id": rid}).status_code == 404
 
 
+def _job_that_fails_once_released(error: Exception):
+    """Start an Audio Studio job whose runner waits for a signal and then
+    raises `error`, as a song render does when it writes its track into the
+    session folder the leave has just deleted."""
+    import threading
+
+    go = threading.Event()
+
+    def runner(job):
+        assert go.wait(5.0)
+        raise error
+
+    job = service._start_job("music", {}, runner=runner)
+    return job, go
+
+
+def test_a_job_that_fails_because_the_page_was_left_reads_cancelled(studio_env, caplog):
+    """KI-169: leaving Audio Studio mid-song wipes the session folder; the
+    render then fails writing track.wav into it. That is the cancel, not a
+    failure: no ERROR traceback in the log."""
+    job, go = _job_that_fails_once_released(
+        FileNotFoundError("session_tmp/audio_studio/music/aud-x/track.wav"))
+    assert client.post("/api/session/wipe", json={"product_id": "audio_studio"}).status_code == 200
+    with caplog.at_level("INFO", logger="offline_ai"):
+        go.set()
+        assert jobs.join(job.id, timeout=5.0)
+    assert job.status == jobs.STATUS_CANCELLED
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+    assert any("cancelled" in r.getMessage() and job.id in r.getMessage() for r in caplog.records)
+
+
+def test_a_job_failure_with_the_page_still_open_stays_a_failure(studio_env, caplog):
+    job, go = _job_that_fails_once_released(RuntimeError("the render broke"))
+    with caplog.at_level("INFO", logger="offline_ai"):
+        go.set()
+        assert jobs.join(job.id, timeout=5.0)
+    assert job.status == jobs.STATUS_ERROR
+    assert job.error == "the render broke"
+    assert [r for r in caplog.records if r.levelname == "ERROR" and job.id in r.getMessage()]
+
+
 # ---------------------------------------------------------------------------
 # Upload-size guard (shared by every endpoint that decodes audio)
 # ---------------------------------------------------------------------------

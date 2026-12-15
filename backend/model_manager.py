@@ -509,9 +509,28 @@ class ModelManager:
                 self._lease_locked(ticket, list(self._loaded))
 
     def end_lease(self, ticket) -> None:
-        """A job ended: its models may be unloaded again."""
+        """A job ended: its models may be unloaded again.
+
+        KI-168: if an in-process model the job held was unloaded while it ran
+        (Release VRAM, or a wipe, mid-job), the engine finished the call it was
+        in with the weights still in use, so the unload's CUDA-cache clear
+        could not return them; once the job is over they are garbage, but
+        torch's cache keeps them on the card. Free them now."""
         with self._lock:
-            self._leases.pop(ticket.number, None)
+            entry = self._leases.pop(ticket.number, None)
+            held = entry[1] if entry else set()
+            unloaded_meanwhile = sorted(
+                key for key in held
+                if key not in self._loaded and key in config.MODEL_TABLE
+                and serving_kind(config.MODEL_TABLE[key]) == SERVING_INPROCESS
+            )
+        if unloaded_meanwhile:
+            import gc
+
+            gc.collect()
+            log.info("a job that used %s ended after they were unloaded: "
+                     "returning their memory to the card", unloaded_meanwhile)
+            _clear_cuda_cache()
 
     def in_use(self) -> Dict[str, List[str]]:
         """Introspection: each running job's description -> its leased keys."""
