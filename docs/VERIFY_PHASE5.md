@@ -235,9 +235,10 @@ between them, watching the server log.
   engine before the NEXT one loads — never two Audio Studio engines
   resident at once. **DV-210.**
 - [ ] Wait for each job to finish before the next tab's submit. A submit
-  while another tab's job still runs is refused with a 503 "busy: wait for
-  the Audio Studio <mode> job to finish …" (KI-001: a running job's engine
-  is leased); try it once to see the message. **DV-295.**
+  while another tab's job still runs is refused with a 503 "Busy: the Audio
+  Studio music generation is still running. Try again when it finishes."
+  (KI-001: a running job's engine is leased; plain wording, B8); try it once
+  to see the message. **DV-295.**
 
 *Automated echo:* **P5-09** drives exactly this sequence and asserts, from
 `manager.status()["loaded_models"]`, that it is **always exactly one key**
@@ -294,7 +295,7 @@ returning to 0 with no further activity AND the literal idle-sweep log line.
   results for every tab) is gone, and a later poll of any job id 404s.
   Nothing survives a page exit. **DV-209.**
 - [ ] Start a Make Music job and leave Audio Studio while it runs: the log
-  shows "session wipe: cancelled the Audio Studio music job"; ACE-Step
+  shows "session wipe: cancelled the Audio Studio music generation"; ACE-Step
   finishes the call it is in (the GPU stays busy until then), and nothing
   of the song is kept (KI-002). **DV-294.**
 

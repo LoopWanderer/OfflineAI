@@ -93,8 +93,9 @@ as `docs/DEFERRED_VERIFICATION.md` DV-192, closed by DV-210).
 
 **While a job runs (2026-12-12, KI-001 and KI-002).** A running job's engine
 is leased: while another tab's job is still running, a submit that needs a
-different engine is refused with a 503 "busy: wait for the Audio Studio
-<mode> job to finish (...)" instead of unloading it; wait, then submit again
+different engine is refused with a 503 "Busy: the Audio Studio music
+generation is still running. Try again when it finishes." instead of
+unloading it; wait, then submit again
 (real check: DV-295). Release VRAM still frees everything. Leaving Audio
 Studio cancels its running jobs: each ends `cancelled` and nothing it
 produced is kept, but an engine that runs inside the app (XTTS-v2, Higgs,

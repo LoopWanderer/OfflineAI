@@ -1082,7 +1082,8 @@ def test_staging_refuses_at_once_when_the_vlm_load_is_busy(staging_env, monkeypa
 
     def busy(product_id, keys, *_a, **_k):
         assert list(keys) == [config.KB_VLM_KEY]
-        raise model_manager.ModelBusyError("busy: wait for the Image Studio test job to finish")
+        raise model_manager.ModelBusyError(
+            "Busy: the Image Studio test job is still running. Try again when it finishes.")
 
     monkeypatch.setattr(manager, "acquire", busy)
     started = []
@@ -1090,7 +1091,7 @@ def test_staging_refuses_at_once_when_the_vlm_load_is_busy(staging_env, monkeypa
         AssertionError("a job was started")))
     resp = client.post("/api/image_studio/staging/furnish", json={"image": _room_png()})
     assert resp.status_code == 503
-    assert resp.json()["detail"].startswith("busy: wait for the Image Studio test job")
+    assert resp.json()["detail"].startswith("Busy: the Image Studio test job is still running")
     assert started == []
 
 

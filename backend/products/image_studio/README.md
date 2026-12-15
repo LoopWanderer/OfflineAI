@@ -35,8 +35,9 @@ Inputs and results are also kept in the session temp folder
 product wipes them and cancels any running job (KI-002), LoRA training excepted.
 
 **While a job runs (2026-12-12, KI-001).** Its models are leased: a submit that
-would unload them is refused at once with HTTP 503 `busy: wait for the Image
-Studio <mode> job to finish (…)` (nothing is queued); starting a LoRA training
+would unload them is refused at once with HTTP 503 "Busy: the Image Studio
+upscale is still running. Try again when it finishes." (each job's plain name is
+in `backend/job_names.py`; nothing is queued); starting a LoRA training
 then gets 409. Enhance loads its models inside the job, and Virtual Staging all
 but its first one (a busy first load, the VLM included, is the 503 since
 2026-12-13, KI-147), so there the same conflict can fail the job with that message

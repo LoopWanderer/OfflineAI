@@ -171,12 +171,12 @@ expectation copy; `POST /style` completes with a restyled clip;
 - [ ] With an Image Studio Flux base resident, run another Style job. The log
   shows the Flux base's unload before Wan loads.
 - [ ] While Wan is resident, attempt another product's action (e.g. an Image
-  Studio generate). It is refused with a 503: "'video_studio' holds the GPU
-  exclusively (a Wan video job: the Wan2.2 video model is loaded -- …)
-  … cannot load models until Video Studio releases it (leave Video Studio, or
-  press Release VRAM)" (KI-133's wording).
+  Studio generate). It is refused with a 503: "Busy: Video Studio's video
+  model is using the whole GPU. Leave Video Studio or press Release VRAM, then
+  try again." (KI-133; plain wording since B8, 2026-12-15).
 - [ ] While a Style render is running, submit a Face Swap: it is refused with a
-  503 "busy: wait for the Video Studio style job to finish …", and the render
+  503 "Busy: the Video Studio restyle is still running. Try again when it
+  finishes.", and the render
   goes on undisturbed (KI-001: a running job's models are leased). **DV-295.**
 
 *Automated echo:* **P7-05** — the strongest exclusivity evidence in the run:
@@ -230,7 +230,8 @@ None`).
   back to the dashboard (leaving Video Studio entirely). Every job's data is
   gone; nothing survives a page exit.
 - [ ] Leave Video Studio while a job is still rendering: the log shows
-  "session wipe: cancelled the Video Studio <mode> job" and "ComfyUI:
+  "session wipe: cancelled the Video Studio <job>" (e.g. "the Video Studio
+  face swap") and "ComfyUI:
   interrupted prompt …", and the GPU goes idle (KI-002). **DV-294.**
 - [ ] After a Face Swap and a Style run, ComfyUI's `input/` and `output/`
   folders hold no `offline_ai_*` files (KI-003). **DV-293.**

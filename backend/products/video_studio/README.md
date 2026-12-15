@@ -49,8 +49,8 @@ workflows/    wan_{t2v,i2v,v2v}.json (+ README: node choices + 16GB offload)
    it unloads **everything else first** and blocks any other product from loading
    while it is resident (`acquire(..., exclusive=True)`). Since KI-001 (2026-12-12)
    that unload is `release_all(unless_busy=True)`: if another job is still using
-   the GPU, the accepted Style job fails with "busy: wait for the … job to finish"
-   instead of breaking it.
+   the GPU, the accepted Style job fails with "Busy: … is still running. Try
+   again when it finishes." instead of breaking it.
 4. **A result player + mp4 download** — the clip is embedded as a data-URL for the
    inline `<video>`/`<img>` player and written to the session temp dir for the
    guarded download route. ComfyUI's copies (the app's `offline_ai_*` upload, the
@@ -112,8 +112,8 @@ workflows/    reactor_video_faceswap.json (VHS_LoadVideo → batched ReActorFace
 4. **Base-independent — no Wan/Flux loaded** — acquiring the small `video_faceswap`
    tool (~2GB) **unloads everything else first** (incl. any warm Wan base), so no
    diffusion base is resident (the Task-7.2 "Done when") — unless a job is still
-   using those models: then the request is refused with a 503 "busy: wait for the
-   Video Studio <mode> job to finish …" (KI-001); Release VRAM still frees everything. The reverse also holds: a
+   using those models: then the request is refused with a 503 "Busy: the Video
+   Studio restyle is still running. Try again when it finishes." (KI-001); Release VRAM still frees everything. The reverse also holds: a
    later Wan render frees the warm face-swap tool first, so Wan still runs alone.
 5. **Hard caps from config + honest expectation copy** — input length (seconds /
    frame count) + resolution capped server-side; a longer/higher-res upload is
@@ -191,7 +191,8 @@ verbatim** — and submits it once per extracted frame (see
    `image_upscale` MODEL_TABLE row Task 2.4 already registered (~0.5GB), so it
    loads **neither** the Wan base **nor** any Flux base; acquiring it unloads
    Video Studio's own warm siblings (incl. any exclusive Wan) first — unless a
-   job is still using them: then a 503 "busy: wait for … to finish" (KI-001).
+   job is still using them: then a 503 "Busy: … is still running. Try again when
+   it finishes." (KI-001).
 5. **Side-by-side before/after preview** — the job completes with **two**
    clips (`clips[0]` = the original upload, `clips[1]` = the upscaled result),
    both downloadable; the pane (`vs-upscale-panel` / `video_upscale.js`) renders

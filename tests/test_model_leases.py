@@ -51,14 +51,16 @@ def _hold(manager, product_id, keys, label):
 
 
 def test_another_products_request_is_refused_while_a_job_uses_the_models(manager):
-    ticket, done, thread = _hold(manager, "audio_studio", ["music"], "Audio Studio music job")
+    ticket, done, thread = _hold(manager, "audio_studio", ["music"], "the Audio Studio music generation")
     try:
         with pytest.raises(model_manager.ModelBusyError) as refused:
             manager.acquire("image_studio", ["image_primary"])
-        assert str(refused.value).startswith("busy: wait for the Audio Studio music job to finish")
-        assert "music" in str(refused.value)
+        # B8 (the owner, 2026-12-15): plain, with no internal names.
+        assert str(refused.value) == (
+            "Busy: the Audio Studio music generation is still running. "
+            "Try again when it finishes.")
         assert manager.status()["loaded_models"] == ["music"]  # nothing was unloaded
-        assert manager.in_use() == {"Audio Studio music job": ["music"]}
+        assert manager.in_use() == {"the Audio Studio music generation": ["music"]}
     finally:
         done.set()
         thread.join(5)
@@ -66,8 +68,27 @@ def test_another_products_request_is_refused_while_a_job_uses_the_models(manager
     assert manager.status()["loaded_models"] == ["image_primary"]
 
 
+def test_the_internal_detail_of_a_refusal_goes_to_the_log_only(manager, caplog):
+    """B8 (the owner, 2026-12-15): the user's message has no model keys, product ids
+    or what the load would unload; the log has them all."""
+    ticket, done, thread = _hold(manager, "audio_studio", ["music"], "the Audio Studio music generation")
+    try:
+        with caplog.at_level("INFO", logger="offline_ai.model_manager"):
+            with pytest.raises(model_manager.ModelBusyError) as refused:
+                manager.acquire("image_studio", ["image_primary"])
+        message = str(refused.value)
+        for internal in ("image_studio", "image_primary", "audio_studio", "['music']", "unload"):
+            assert internal not in message
+        logged = " ".join(r.getMessage() for r in caplog.records if "refused" in r.getMessage())
+        for internal in ("loading for 'image_studio'", "'audio_studio' job", "['music']", "unload"):
+            assert internal in logged
+    finally:
+        done.set()
+        thread.join(5)
+
+
 def test_a_same_product_swap_or_clearing_the_gpu_is_refused_too(manager):
-    ticket, done, thread = _hold(manager, "audio_studio", ["music"], "Audio Studio music job")
+    ticket, done, thread = _hold(manager, "audio_studio", ["music"], "the Audio Studio music generation")
     try:
         with pytest.raises(model_manager.ModelBusyError):
             manager.unload_product("audio_studio")  # e.g. Transcribe's swap to whisper
@@ -80,17 +101,17 @@ def test_a_same_product_swap_or_clearing_the_gpu_is_refused_too(manager):
 
 
 def test_a_job_may_still_swap_its_own_models(manager):
-    ticket = job_context.open_ticket("audio_studio", job_id="own", label="Audio Studio music job")
+    ticket = job_context.open_ticket("audio_studio", job_id="own", label="the Audio Studio music generation")
     with job_context.bound(ticket):
         manager.acquire("audio_studio", ["music"])
         assert manager.unload_product("audio_studio") is True  # its own swap
         manager.acquire("audio_studio", ["stt"])
-        assert manager.in_use() == {"Audio Studio music job": ["music", "stt"]}
+        assert manager.in_use() == {"the Audio Studio music generation": ["music", "stt"]}
     assert manager.in_use() == {}  # released when the job ended
 
 
 def test_the_release_vram_button_still_frees_everything(manager):
-    ticket, done, thread = _hold(manager, "audio_studio", ["music"], "Audio Studio music job")
+    ticket, done, thread = _hold(manager, "audio_studio", ["music"], "the Audio Studio music generation")
     try:
         manager.release_all()  # the panic button
         assert manager.status()["loaded_models"] == []
@@ -100,7 +121,7 @@ def test_the_release_vram_button_still_frees_everything(manager):
 
 
 def test_a_cancelled_jobs_lease_no_longer_counts(manager):
-    ticket, done, thread = _hold(manager, "audio_studio", ["music"], "Audio Studio music job")
+    ticket, done, thread = _hold(manager, "audio_studio", ["music"], "the Audio Studio music generation")
     try:
         job_context.cancel_product("audio_studio")  # a session wipe
         manager.acquire("image_studio", ["image_primary"])
@@ -118,7 +139,7 @@ def test_a_job_leases_what_its_request_loaded_before_it_started(manager):
     try:
         with pytest.raises(model_manager.ModelBusyError) as refused:
             manager.acquire("text_hub", ["vlm"])
-        assert "Audio Studio music job" in str(refused.value)
+        assert "the Audio Studio music generation" in str(refused.value)
     finally:
         release.set()
         assert audio_jobs.join(job.id, 5)
@@ -136,14 +157,16 @@ def test_the_busy_refusal_reaches_the_user_as_a_readable_503(manager):
             "product_id": "text_hub", "style": "service", "model_keys": ["vlm"],
         })
         assert response.status_code == 503
-        assert response.json()["detail"].startswith("busy: wait for the Audio Studio music job")
+        assert response.json()["detail"] == (
+            "Busy: the Audio Studio music generation is still running. "
+            "Try again when it finishes.")
     finally:
         release.set()
         assert audio_jobs.join(job.id, 5)
 
 
 def test_the_idle_sweeper_keeps_models_a_job_still_uses(manager):
-    ticket, done, thread = _hold(manager, "audio_studio", ["music"], "Audio Studio music job")
+    ticket, done, thread = _hold(manager, "audio_studio", ["music"], "the Audio Studio music generation")
     clock = [1000.0]
     policy = idle_policy.IdlePolicy(manager, clock=lambda: clock[0])
     try:
@@ -159,7 +182,7 @@ def test_the_idle_sweeper_keeps_models_a_job_still_uses(manager):
 
 
 def test_leaving_a_product_keeps_models_another_job_uses_and_unloads_them_later(manager):
-    ticket, done, thread = _hold(manager, "audio_studio", ["music"], "Audio Studio music job")
+    ticket, done, thread = _hold(manager, "audio_studio", ["music"], "the Audio Studio music generation")
     clock = [1000.0]
     policy = idle_policy.IdlePolicy(manager, clock=lambda: clock[0])
     try:
@@ -198,7 +221,8 @@ def test_a_knowledge_base_document_holds_only_the_models_it_loaded(manager, tmp_
         assert started.wait(10)
         with pytest.raises(model_manager.ModelBusyError) as refused:
             manager.acquire("text_hub", ["vlm"])
-        assert "Knowledge Base's processing of a document" in str(refused.value)
+        assert str(refused.value).startswith(
+            "Busy: the Knowledge Base's document processing is still running.")
     finally:
         release.set()
         worker.join(20)

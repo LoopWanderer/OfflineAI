@@ -211,7 +211,8 @@ token log shows **zero** context-window overflows).
   Knowledge Base is entirely local FAISS + local files.
 - [ ] Add a photo to the KB and, while its row shows `captioning image`, send
   a chat message. The bubble shows `[error] POST /api/text_hub/chat failed: 503
-  busy: wait for the Knowledge Base's processing of a document to finish (…)`.
+  Busy: the Knowledge Base's document processing is still running. Try again
+  when it finishes.`
   Once the row reads Ready, the same message is answered (KI-001). **DV-295.**
 
 *Automated echo:* **P1-08** (empty KB → no `sources` event on the wire;

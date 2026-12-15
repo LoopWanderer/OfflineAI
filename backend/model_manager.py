@@ -49,7 +49,7 @@ import threading
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterable, List, Optional, Protocol
 
-from backend import config, job_context
+from backend import config, job_context, job_names
 from backend.config import ModelSpec
 
 log = logging.getLogger("offline_ai.model_manager")
@@ -357,12 +357,14 @@ class ModelManager:
         keys = list(dict.fromkeys(model_keys))  # dedupe, keep caller's order
         with self._lock:
             if self._exclusive_product is not None and product_id != self._exclusive_product:
-                what, until = self._exclusive_holder_locked()
-                raise ExclusiveGpuLockError(
-                    f"'{self._exclusive_product}' holds the GPU exclusively "
-                    f"({what} -- it needs the whole 16GB card). "
-                    f"'{product_id}' cannot load models until {until}."
+                # B8 (the owner, 2026-12-15): a plain message for the user; the
+                # internal detail (product ids, model keys) goes to the log only.
+                log.info(
+                    "refused loading %s for '%s': '%s' holds the GPU exclusively "
+                    "(loaded=[%s])", keys, product_id, self._exclusive_product,
+                    ", ".join(self._loaded),
                 )
+                raise ExclusiveGpuLockError(self._exclusive_refusal_locked())
             unknown = [k for k in keys if k not in self.registry]
             if unknown:
                 raise UnknownModelKeyError(
@@ -529,26 +531,30 @@ class ModelManager:
                 continue
             busy = sorted(held & doomed)
             if busy:
-                log.info("refused %s: the %s is using %s", doing, ticket.description, busy)
-                raise ModelBusyError(
-                    f"busy: wait for the {ticket.description} to finish (it is using "
-                    f"{', '.join(busy)}, which {doing} would unload)"
+                # B8 (the owner, 2026-12-15): the user gets a plain message
+                # ("Busy: the Video Studio face swap is still running. ..."); the
+                # internal detail goes to the log only.
+                log.info(
+                    "refused %s: %s ('%s' job %s) is using %s, which it would unload",
+                    doing, ticket.description, ticket.product_id,
+                    ticket.job_id or ticket.number, busy,
                 )
+                raise ModelBusyError(job_names.busy_message(ticket.description))
 
-    def _exclusive_holder_locked(self) -> tuple[str, str]:
-        """What holds the exclusive lock and what frees it, for the refusal
-        message (KI-133: it always said "training", even while a Wan video job
-        held the lock). Read from the holder's resident models."""
+    def _exclusive_refusal_locked(self) -> str:
+        """The plain refusal while the exclusive lock is held: what holds it and
+        what frees it, read from the holder's resident models (KI-133: it always
+        said "training", even while a Wan video job held the lock). No internal
+        names (B8, the owner 2026-12-15)."""
         loaded = list(self._loaded)
         if config.IMAGE_STUDIO_TRAIN_KEY in loaded:
-            return ("LoRA training in progress",
-                    "training finishes or is cancelled")
+            return ("Busy: the Custom Subject training is using the whole GPU. "
+                    "Try again when it finishes, or cancel it.")
         if config.VIDEO_STUDIO_MODEL_KEY in loaded:
-            return ("a Wan video job: the Wan2.2 video model is loaded",
-                    "Video Studio releases it (leave Video Studio, or press "
-                    "Release VRAM)")
-        return (f"{', '.join(loaded) or 'nothing'} loaded",
-                "it releases the GPU (or press Release VRAM)")
+            return ("Busy: Video Studio's video model is using the whole GPU. "
+                    "Leave Video Studio or press Release VRAM, then try again.")
+        return ("Busy: another part of the app is using the whole GPU. "
+                "Try again when it finishes, or press Release VRAM.")
 
     def _status_locked(self) -> dict:
         return {

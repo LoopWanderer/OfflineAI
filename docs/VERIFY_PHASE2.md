@@ -193,7 +193,8 @@ LoRA"`).
   before rising again (the base is unloaded, never stacked). Repeat for
   **face restore**, **background removal**, and **face swap**. Wait for each
   job to finish first: while one runs, a mode that would unload its models is
-  refused with a 503 `busy: wait for the Image Studio … job to finish` (KI-001).
+  refused with a 503 "Busy: the Image Studio … is still running. Try again when
+  it finishes." (KI-001).
 
 *Automated echo:* **P2-08/10/11** (`meta.base_independent == true`,
 `estimated_vram_gb` ≤ ~2GB — never the ~11-14.5GB a Flux base would show)

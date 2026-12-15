@@ -18,7 +18,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from backend import idle_policy, job_context
+from backend import idle_policy, job_context, job_names
 
 log = logging.getLogger("offline_ai.atelier.design_jobs")
 
@@ -113,10 +113,9 @@ def run_in_thread(job: DesignJob, worker: Callable[[], None], *, product_id: str
     leaves its models alone (KI-128)."""
 
     # KI-002: a session wipe of the product cancels the job (`job_context`).
-    module = product_id.replace("atelier_", "").replace("_", " ").title()  # "Brand Designer"
     ticket = job_context.open_ticket(
         product_id, job_id=job.id, cancel_job=None,
-        cancel_on_wipe=cancel_on_wipe, label=f"{module} {job.kind} job",
+        cancel_on_wipe=cancel_on_wipe, label=job_names.plain_name(product_id, job.kind),
     )
 
     def _run() -> None:

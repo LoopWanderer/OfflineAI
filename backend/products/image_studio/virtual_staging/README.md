@@ -282,8 +282,8 @@ leaving Image Studio wipes the jobs (and cancels a build still running, KI-002),
 so export the tour to keep it. A tour holds at most 24 rooms; "Download this 360°
 image" saves `<name>_360.jpg`, and "Use the current staged result" builds a room
 from the staging pane's last result. A room build that would unload the models a
-staging job is using (or the reverse) is refused with a 503 `busy: wait for the
-Image Studio … job to finish` (KI-001). On a structure-cache miss, step 1 loads
+staging job is using (or the reverse) is refused with a 503 "Busy: the Virtual
+Staging furnish is still running. Try again when it finishes." (KI-001). On a structure-cache miss, step 1 loads
 the structure preprocessors (`image_structure`) before the VLM.
 
 **Viewer** (`frontend/js/lookaround_viewer.js`): drag to look, scroll or `+`/`-` to

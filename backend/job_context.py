@@ -63,7 +63,9 @@ class JobTicket:
     job_id: str = ""
     cancel_job: Optional[Callable[[], None]] = None
     cancel_on_wipe: bool = True
-    label: str = ""  # what the user would call it: "Audio Studio music job"
+    # What the user would call it, from `job_names.plain_name()`: "the Video
+    # Studio face swap". The busy message quotes it (B8, the owner 2026-12-15).
+    label: str = ""
     # KI-001: lease what its product has resident when the job starts (a
     # product's request handler loads the models just before its job).
     lease_on_start: bool = True
@@ -77,7 +79,7 @@ class JobTicket:
 
     @property
     def description(self) -> str:
-        return self.label or f"{self.product_id} job"
+        return self.label or "another job"  # never an internal id (B8)
 
 
 _lock = threading.Lock()
@@ -174,8 +176,8 @@ def cancel_product(product_id: Optional[str]) -> List[JobTicket]:
             _call_quietly(ticket.cancel_job)
         for hook in hooks:
             _call_quietly(hook)
-        log.info("session wipe: cancelled the %s (%s)",
-                 ticket.description, ticket.job_id or ticket.number)
+        log.info("session wipe: cancelled %s ('%s' job %s)",
+                 ticket.description, ticket.product_id, ticket.job_id or ticket.number)
     return [t for t, _ in callbacks]
 
 

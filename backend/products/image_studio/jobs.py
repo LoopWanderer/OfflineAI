@@ -42,7 +42,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-from backend import idle_policy, job_context
+from backend import idle_policy, job_context, job_names
 
 log = logging.getLogger("offline_ai.image_studio.jobs")
 
@@ -190,7 +190,7 @@ def run_in_thread(job: ImageJob, worker: Callable[[], None], *,
     # KI-002: a session wipe of the product cancels the job (`job_context`).
     ticket = job_context.open_ticket(
         job.product_id, job_id=job.id, cancel_job=job.cancel,
-        cancel_on_wipe=cancel_on_wipe, label=f"Image Studio {job.mode} job",
+        cancel_on_wipe=cancel_on_wipe, label=job_names.plain_name(job.product_id, job.mode),
     )
 
     def _run() -> None:
