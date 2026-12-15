@@ -1004,6 +1004,7 @@ class ComfyClient:
         self._stall_check_s = (
             stall_check_s if stall_check_s is not None else config.COMFY_STALL_CHECK_S
         )
+        self._reactor_loaded = False  # KI-174: a ReActor recipe ran since the last /free
 
     @property
     def ws_url(self) -> str:
@@ -1065,6 +1066,8 @@ class ComfyClient:
         prompt_id = body.get("prompt_id")
         if not prompt_id:
             raise ComfyError(f"ComfyUI /prompt returned no prompt_id: {body}")
+        if any(str(node.get("class_type", "")).startswith("ReActor") for node in workflow.values()):
+            self._reactor_loaded = True
         return str(prompt_id)
 
     # -- WebSocket tracking ---------------------------------------------------
@@ -1419,6 +1422,8 @@ class ComfyClient:
         call when ComfyUI is not running (connection errors are swallowed --
         the Model Manager invokes this unconditionally as a release safety
         net)."""
+        if self._reactor_loaded:
+            self._unload_reactor()
         payload = {"unload_models": unload_models, "free_memory": free_memory}
         try:
             with self._http() as client:
@@ -1430,6 +1435,26 @@ class ComfyClient:
             log.info("ComfyUI /free: server not reachable -- nothing to free (ok)")
         except httpx.HTTPError as exc:
             log.warning("ComfyUI /free call failed: %s (continuing)", exc)
+
+    def _unload_reactor(self) -> None:
+        """KI-174: ReActor keeps its face models (about 2 GB of VRAM) in variables of its
+        own, which `/free` doesn't reach. Its ReActorUnload node drops them. ComfyUI runs
+        this prompt after whatever it is running now, and applies `/free` after that."""
+        try:
+            self.submit_prompt({
+                # A new colour each time: ComfyUI skips a prompt it has just run.
+                "1": {"class_type": "EmptyImage", "inputs": {
+                    "width": 16, "height": 16, "batch_size": 1,
+                    "color": uuid.uuid4().int % 0xFFFFFF}},
+                "2": {"class_type": "ReActorUnload", "inputs": {"trigger": ["1", 0]}},
+                "3": {"class_type": "PreviewAny", "inputs": {"source": ["2", 0]}},
+            })
+            log.info("asked ReActor to unload its face models")
+        except ComfyNotRunningError:
+            pass  # they went with the process
+        except (ComfyError, httpx.HTTPError) as exc:
+            log.warning("ReActor's face models could not be unloaded: %s (continuing)", exc)
+        self._reactor_loaded = False
 
     def system_stats(self) -> dict:
         try:

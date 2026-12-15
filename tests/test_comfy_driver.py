@@ -696,6 +696,48 @@ def test_free_memory_posts_free():
     assert seen["body"] == {"unload_models": True, "free_memory": True}
 
 
+def test_freeing_comfyui_also_unloads_reactors_face_models():
+    """KI-174: ReActor keeps its models outside ComfyUI's own list, so `/free` alone left
+    about 2 GB on the card after every face swap."""
+    sent = []
+
+    def handler(request):
+        sent.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"prompt_id": f"p{len(sent)}", "node_errors": {}})
+
+    client = make_http_client(handler)
+    client.submit_prompt(trivial_workflow())
+    client.free_memory()
+    assert [path for path, _ in sent] == ["/prompt", "/free"]  # no ReActor ran: nothing more
+
+    sent.clear()
+    swap = json.loads((config.PRODUCTS_DIR / "video_studio" / "workflows"
+                       / "reactor_video_faceswap.json").read_text(encoding="utf-8"))
+    client.submit_prompt({k: v for k, v in swap.items() if "class_type" in v})
+    client.free_memory()
+    client.free_memory()
+    assert [path for path, _ in sent] == ["/prompt", "/prompt", "/free", "/free"]
+    unload = [node["class_type"] for node in sent[1][1]["prompt"].values()]
+    assert "ReActorUnload" in unload and not {"SaveImage", "PreviewImage"} & set(unload)
+
+
+@pytest.mark.parametrize("answer", [
+    httpx.ConnectError("down"), httpx.Response(400, json={"error": {"message": "no such node"}})])
+def test_a_reactor_that_cannot_unload_does_not_stop_the_release(answer):
+    sent = []
+
+    def handler(request):
+        sent.append(request.url.path)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer if request.url.path == "/prompt" else httpx.Response(200, json={})
+
+    client = make_http_client(handler)
+    client._reactor_loaded = True
+    client.free_memory()
+    assert sent == ["/prompt", "/free"]
+
+
 def test_real_upload_image(tmp_path):
     src = tmp_path / "in.png"
     src.write_bytes(png_bytes())
