@@ -29,7 +29,7 @@
 - **Image (single model: Flux.1-dev, two formats).** **fp8** is the primary base — training (GGUF can't train) plus every task that fits 16GB (T2I, img2img, single-reference, background fill, custom-subject inference; Storyforge until its removal on 2026-12-12). **GGUF Q5_K_S** only where fp8 + ControlNet/IP-Adapter busts 16GB (staging, sketch, style-CN, multi-view; child face until 2026-12-12). Budget with T5 in RAM: fp8 alone ≈13.5–15.5GB fits; fp8+ControlNet ≈16–18GB busts; Q5_K_S+ControlNet+IP-Adapter ≈13–15GB fits. ComfyUI is the offline engine. **Staging:** MistoLine Flux lineart (MLSD-preprocessed) + ControlNet Union Pro 2.0 depth; masked furniture: IP-Adapter + FLUX.1-Fill inpaint; multi-view: depth-locked re-render or short Wan2.2 sweep. **Try-on:** CatVTON-Flux LoRA on FLUX.1-Fill (16GB-viable; full weights need 40GB). Stacked ControlNet+IP-Adapter ~13–15GB at Q5_K_S — for 1024px run the two as **sequential passes**; fallback Q4_K_M. Style LoRAs include **realistic and cinematic** as well as stylized. Disclosure required for altered listing photos (AB 723, 2026).
 - **LoRA training.** FluxGym (12/16/20GB) trains person OR object LoRAs from 10–30 images on 16GB with an fp8 base; slow — train overnight or on the dev machine, deploy the LoRA. Captioning by the VLM; always auto-caption then review.
 - **Audio.** XTTS-v2 = single voice engine (narration + 6-second cloning, all 7 languages). Higgs v2 optional emotional. faster-whisper for STT (and video RAG). ACE-Step for music.
-- **Video.** Wan2.2; short, lower-res, multi-minute renders on 16GB. Hardest.
+- **Video.** Face swap, upscale and filter looks on short clips. (Planned on Wan2.2, the hardest fit on 16GB; removed on 2026-12-15, the owner's decision.)
 - **3D.** TripoSR (~6GB); TRELLIS needs ≥24GB (cut).
 - **Dance/Acting.** MediaPipe + DTW (dance); SER + FER (acting) — objective feedback only.
 - **Slides.** VLM → structured JSON → python-pptx; editable PPTX.
@@ -76,8 +76,8 @@ Owner's priority: **Virtual Staging is #1.**
 - **VRAM:** ~7–14GB. **Offline verify.**
 
 ### Phase 3 — Image Studio → Virtual Staging mode (priority)
-- **Models:** Flux.1-dev **Q5_K_S** (control-heavy → GGUF, not fp8) + MistoLine (lineart/MLSD) + ControlNet Union Pro 2.0 (depth) + IP-Adapter; interior style LoRAs; Wan2.2-5B for sweep.
-- **Milestones:** structure extraction → furnish/restyle/exterior → **Place My Furniture (masked placement)** → **multi-view (consistent angles + optional sweep)** → inpaint refine → upscale → ~~export with AB-723 disclosure + retained original~~ (out of scope by the owner's decision; Task 3.6 not built). Added 2026-12-08: the look-around 360° tour.
+- **Models:** Flux.1-dev **Q5_K_S** (control-heavy → GGUF, not fp8) + MistoLine (lineart/MLSD) + ControlNet Union Pro 2.0 (depth) + IP-Adapter; interior style LoRAs. (The camera sweep ran on Wan2.2-5B until 2026-12-15; now a pan-and-zoom clip, no model.)
+- **Milestones:** structure extraction → furnish/restyle/exterior → **Place My Furniture (masked placement)** → **multi-view (consistent angles + optional pan-and-zoom clip)** → inpaint refine → upscale → ~~export with AB-723 disclosure + retained original~~ (out of scope by the owner's decision; Task 3.6 not built). Added 2026-12-08: the look-around 360° tour.
 - **Risks:** geometry drift; furniture placement realism; multi-view consistency (lock seed+style+ControlNet); over-promising navigation; legal compliance (disclosure day one).
 - **VRAM:** ~8–12GB. **Offline verify.**
 
@@ -103,7 +103,7 @@ Owner's priority: **Virtual Staging is #1.**
 - **VRAM:** each sub-module sequential, ≤16GB at any moment. **Offline verify each.**
 
 ### Phase 7 — Video Studio
-- **Model:** Wan2.2 TI2V-5B GGUF Q8; ReActor video; Real-ESRGAN.
+- **Model:** ReActor video; Real-ESRGAN. (Wan2.2 TI2V-5B GGUF Q8 until 2026-12-15.)
 - **Milestones:** T2V/I2V → face swap → upscale → style.
 - **Risks:** short/low-res/multi-minute renders; 14B and HunyuanVideo cut.
 - **VRAM:** ~12–16GB (tight). **Offline verify.**
@@ -132,7 +132,7 @@ Phase 9  Final offline acceptance: disconnect network, run every product end-to-
 
 ## Size-Reduction Plan (a stated priority)
 - **One model per job** (master table) — never duplicated. Small **LoRAs** add styles.
-- **Fixed compact formats:** VLM GGUF Q4_K_M (~4.7GB) + mmproj-f16 (~1.35GB); Flux **fp8 (~11GB, primary base + training)** + Flux **GGUF Q5_K_S (~8.3GB, control-heavy)**; video Wan2.2-5B GGUF Q8.
+- **Fixed compact formats:** VLM GGUF Q4_K_M (~4.7GB) + mmproj-f16 (~1.35GB); Flux **fp8 (~11GB, primary base + training)** + Flux **GGUF Q5_K_S (~8.3GB, control-heavy)**.
 - **One required embedder (bge-m3)** for the shared Knowledge Base (ephemeral, wiped on server start/stop); SigLIP-2 co-resident and ColQwen load-swap are optional visual packs.
 - **Static frontend** removes Node/npm/`node_modules` and the build toolchain.
 - **Optional packs** (Higgs Audio v2, SigLIP-2, ColQwen2.5) added later only if wanted.
@@ -149,7 +149,7 @@ Phase 9  Final offline acceptance: disconnect network, run every product end-to-
 | 7B brain vs 14B text depth | Weaker on deepest reasoning | Accepted trade for multimodal; validate the 200–300pp book pipeline |
 | ColQwen2.5 visual-PDF RAG | ~16GB alone | **Optional separate mode**, can't co-run with VLM; default = caption-and-index |
 | TRELLIS image-to-3D | Needs ≥24GB | **Cut.** Use TripoSR *(Image-to-3D itself was removed on 2026-12-12)* |
-| Full HunyuanVideo / Wan2.2 14B | Too large | **Cut.** Use Wan2.2 5B |
+| Full HunyuanVideo / Wan2.2 14B | Too large | **Cut.** (Wan2.2 5B was used instead, until the owner dropped video generation on 2026-12-15) |
 | Long / high-res video | Impractical | **Defer.** Short, lower-res only |
 | fp8 base + ControlNet | ~16–18GB — busts 16GB | Control-heavy tasks use **Q5_K_S** instead of fp8 (Q5_K_S+CN+IP-Adapter ≈13–15GB, fits); T5→RAM; sequential passes at 1024px; Q4_K_M fallback |
 | Flux LoRA training (GGUF can't train) | Works on fp8, slow | Use **fp8 safetensors** (not GGUF) in FluxGym low-VRAM; train overnight / on dev machine |

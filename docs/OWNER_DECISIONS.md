@@ -30,10 +30,10 @@ Each item names its gate:
 Suggested order: the items without the GPU first (9, 6, the hint in 5), then the sheets one GPU job at a
 time (1, 4, 5, 7; 2 and 3 were dropped with their features), showing each sheet to the owner as it is ready.
 
-## Open for the owner (2026-12-13; G–M added 2026-12-15; A–L answered 2026-12-15; D, KI-149's fix, removed 2026-12-15 once it landed)
+## Open for the owner (2026-12-13; G–O added 2026-12-15; A–N answered 2026-12-15; D, KI-149's fix, removed 2026-12-15 once it landed)
 
 Nothing here blocks the machine-3 setup or the checks in `PROJECT_STATUS.md` §6; each waits for the owner's word.
-The owner answered A, B, E, G–L and KI-049 on 2026-12-15: the answers are under the table. Open: F (Windows) and M.
+The owner answered A, B, E, G–N and KI-049 on 2026-12-15: the answers are under the table. Open: F (Windows) and O (Release VRAM).
 
 | # | What | Why it waits | Where |
 |---|---|---|---|
@@ -48,7 +48,9 @@ The owner answered A, B, E, G–L and KI-049 on 2026-12-15: the answers are unde
 | J | **KI-160: what the app does when ComfyUI stops running prompts** (added 2026-12-15). A ComfyUI whose prompt worker has died (KI-159, fixed) or whose queue is stuck still answers on its port, so each job waits the full 30-minute limit at 0 % and then fails as a timeout, and every later job does the same until ComfyUI is restarted by hand | The fix (fail the job, or restart ComfyUI, once a prompt has sat queued with nothing running for some time) needs a new time limit and a choice between failing and restarting. **Answered and built 2026-12-15:** a prompt waiting with nothing running and no progress for `COMFY_STALL_S` = 120 s (`OFFLINE_AI_COMFY_STALL_S`, 0 = off) fails its job with a plain message; the app restarts its own ComfyUI, never an outside one; no retry. KI-160 fixed; on the card: DV-301 | `KNOWN_ISSUES.md` KI-160; DV-301 |
 | K | **KI-163: keep people out of the staging sweep** (added 2026-12-15). A Wan sweep of an empty room had a passer-by walk into its last second | A prompt change is a recipe change: it waits for a sheet of sweeps with and without "people, person, walking" in the negative prompt. **Answered and built 2026-12-15:** the sheet (3 seeds × without/with) was made on machine 3 and the words adopted; people in 3 sweeps of 3 without them, 1 of 3 with; KI-163 partly fixed, the rest is M | `KNOWN_ISSUES.md` KI-163; DV-302 |
 | L | **KI-165: the audio engines' VRAM estimates** (added 2026-12-15, from the installs). ACE-Step (`music`) is estimated at 3.5 GB but holds ~8.1 GB on the card (peak 8.34 GB for a 30 s song, 10.36 GB for a second as a 60 s song is decoded); XTTS-v2 (`tts`) is estimated at 5.0 GB and peaks at 2.2 GB. Only the VRAM meter and the job details read these numbers, so the meter under-reports a song by ~4.6 GB | Either raise the estimates (`music` ~8.5 GB, `tts` ~2.5 GB), or turn on ACE-Step's CPU offload to keep it near 4 GB (slower, not measured): a default and a speed trade-off. **Answered and built 2026-12-15:** option (a), `music` 8.5 GB and `tts` 2.5 GB, CPU offload stays off; KI-165 fixed (Phase 5's verify budget is now the 16 GB card) | `KNOWN_ISSUES.md` KI-165; DV-205 |
-| M | **KI-163's rest and KI-170: the sweep prompt for an empty room** (added 2026-12-15, from K's sheet). With "people, person, human figure, walking" in the negative prompt, one sweep of the empty room in three still had a woman standing at the left edge (seed 20261210); and the empty room's sweep barely moves at all (the frame shifts under 10 px in 3.9 s, the zoom within 1 %), with or without the words, while the furnished room's is a clear push-in | Each fix is a further change to the sweep's positive prompt (e.g. "an empty, unoccupied room"; a stronger push-in), or accepting the clip as it is: a recipe choice that would need another sheet | `KNOWN_ISSUES.md` KI-163, KI-170; DV-302 |
+| M | **KI-163's rest and KI-170: the sweep prompt for an empty room** (added 2026-12-15, from K's sheet). With "people, person, human figure, walking" in the negative prompt, one sweep of the empty room in three still had a woman standing at the left edge (seed 20261210); and the empty room's sweep barely moves at all (the frame shifts under 10 px in 3.9 s, the zoom within 1 %), with or without the words, while the furnished room's is a clear push-in | Each fix is a further change to the sweep's positive prompt (e.g. "an empty, unoccupied room"; a stronger push-in), or accepting the clip as it is: a recipe choice that would need another sheet. **Answered and built 2026-12-15:** no generative model for the clip; it is now a pan and zoom over the staged photo, made in code, and Wan2.2 is out of the app. KI-163 and KI-170 retired | `KNOWN_ISSUES.md` KI-163, KI-170; DV-302 (retired), DV-303 |
+| N | **Video Studio's Style without Wan** (added 2026-12-15, with M). Style ran on Wan2.2's video-to-video: minutes a clip, the whole card, and faces that changed | Which looks to keep and how to make them. **Answered and built 2026-12-15:** six looks made with classic image filters on the CPU, and a time-boxed test of FLUX keyframes for the three looks filters can't make (Claymation, 3D animation, Anime): Anime passed and is in Style, labelled "Redrawn by AI: faces and details may change" (DV-305); Claymation and 3D animation failed and were dropped | `backend/products/video_studio/README.md`; DV-304, DV-305 |
+| O | **Should Release VRAM stop every running job?** (added 2026-12-15, from KI-175). The page asks "A job is running. Stop it and free the GPU?" (B6), but OK only frees the card. A LoRA training and Style's Anime look stop. Other jobs finish what they are drawing, and one that needs ComfyUI again (e.g. Multi-view's next angle) loads its model again, unseen by the meter (read in the code, not tried on the card) | It changes what the button does on every page. **Recommended:** cancel every running job, as leaving its page does, so the button does what its question says. The other way: keep it and change the question to "Free the GPU while a job runs?" | `backend/main.py` `release_vram`, `backend/job_context.py` |
 
 ### The owner's answers (2026-12-15)
 
@@ -100,6 +102,23 @@ The owner answered A, B, E, G–L and KI-049 on 2026-12-15: the answers are unde
   DV-205's note updated. Phase 5's verify script checked peaks against the old 4 GB music budget, which the new
   number can't meet, so its budget is now the 16 GB card.
 - **K (KI-163):** sweep `make_inputs.sh`'s `empty_room.png` on 3 seeds (P7-06's included, if logged), each with and without "people, person, human figure, walking" added to `IMAGE_STUDIO_SWEEP_NEGATIVE_PROMPT`: 6 sweeps. Adopt the addition unless it visibly harms the room or the camera move in the "with" sweeps; keep the contact sheet in `~/bringup_inputs/`; record the outcome in KI-163 either way. **Done 2026-12-15** on machine 3: seed 0 is the recipe's own (P7-06's clip came out again frame for frame), plus 20261210 and 4242. Without the words someone walked in on all three; with them, seeds 0 and 4242 stayed empty and seed 20261210 had a woman standing at the left edge. The room was unharmed and the camera moved no less, so the words are adopted (KI-163 partly fixed, DV-302 partial; sheet in `~/bringup_inputs/ki163/`). What's left is item M.
+- **M (KI-163's rest, KI-170):** "I don't want to use generative AI model for walk-through video." The camera sweep
+  becomes a plain pan-and-zoom clip: every frame a moving crop of the real staged photo, nothing invented, no model.
+  **Built 2026-12-15:** `virtual_staging/panzoom.py`, on the CPU, the same in mock and real mode. "Push in" (default,
+  1.00 → 1.12), "Pan left to right" and "Pan right to left" (at 1.08), eased; 5 s at 30 fps, the photo's size up to
+  1920 px, an mp4 (an animated WebP without ffmpeg). 1.7–8.8 s a clip on machine 3, the VRAM unchanged (DV-303).
+- **N (Style):** filters instead of Wan. Six looks, the same in mock and real mode, on the CPU: cinematic film-look,
+  watercolor, oil painting, ink comic, flat vector and cartoon (in anime's place), with no shimmer between frames and
+  the audio kept; plus a ~3-hour test of FLUX keyframes carried over the clip with optical flow for Claymation, 3D
+  animation and Anime, keeping only the looks that pass. **Built 2026-12-15:** `video_studio/filters.py` (DV-304).
+  The test (nine runs, three clips a look; sheet and clips in `~/bringup_inputs/style_flux_test/`): **Anime is kept.**
+  On the interview clips it reads as anime, keeps the room and the movement, and doesn't flicker or ghost; 5.5 s take
+  8.5 minutes. On a close-up face it is a soft illustration rather than anime (DV-305). **3D animation is dropped:** it
+  looks like 3D, but the crowd changes partway through the 2 s clip, the 5.5 s one gets cupboards that aren't there, with edges
+  that bend as the man passes, and on the clip with cuts the embroidery turns into a doll's face. **Claymation is dropped:** it
+  never looks like clay, only like a photo of another man, whose face doubles. `video_studio/redraw.py`.
+  With A–N done Wan2.2 left the code the same day. Its three model files are still on disk: deleting them is the
+  owner's decision.
 - **E, H and KI-049: approved, for the installs session** (recorded here, not built on this branch):
   - E: ACE-Step, XTTS-v2 and FluxGym are OK to install. The owner accepted the Coqui Public Model License for
     XTTS-v2 on 2026-12-15 (KI-098: set `COQUI_TOS_AGREED=1` in the start scripts or write `tos_agreed.txt`).
@@ -162,7 +181,7 @@ no better (`KNOWN_ISSUES.md` KI-049).
   two CC BY-SA 4.0 Wikimedia Commons clips). The source face of a swap stays synthetic
   (`scripts/bringup/make_inputs.sh`, `faceswap_source`).
 - A default, recipe or strength changes only after the owner has seen the sheet and chosen. Pure bug fixes
-  (crashes, wrong wiring): fix them, add a regression test, record a KI row (the next free ID is KI-171).
+  (crashes, wrong wiring): fix them, add a regression test, record a KI row (the next free ID is KI-177).
 - Ask the owner before installing system or Python packages, before deleting model files other than those
   in item 9, and before a step that would take more than about 40 GB of disk.
 - Record: flip ledger rows in `DEFERRED_VERIFICATION.md` naming the machine, update the KI rows, add a dated

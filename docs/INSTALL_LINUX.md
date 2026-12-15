@@ -17,7 +17,7 @@ checklist in `docs/PROJECT_STATUS.md` §4a.
 | NVIDIA driver that supports **CUDA 13.2** (595 series; both bring-up machines ran 595.112.07) | `nvidia-smi` must show `CUDA Version: 13.2` or higher. Both venvs get torch from PyPI, whose Linux build is CUDA 13.2 (`torch 2.15.0+cu132` on the bring-up machine). On an older driver, either upgrade it or install torch into each venv from the newest PyTorch index the driver supports (e.g. `uv pip install --python env/bin/python torch --index-url https://download.pytorch.org/whl/cu128`; the same for `engines/comfyui/venv/bin/python` with `torchvision`), then check `torch.cuda.is_available()`. |
 | `git`, `curl`, `wget`, `ffmpeg`, `build-essential` | `sudo apt-get install git curl wget ffmpeg build-essential` (Ubuntu 24.04: also `python3.12-venv`, because `setup_comfyui_linux.sh` builds ComfyUI's venv with the system python3.12 when there is one; on 20.04/22.04 it uses uv's Python). ffmpeg and ffprobe must be on `PATH`: Video Studio's upscale and face swap extract and reassemble frames with them, MP3 export (music) and decoding a recorded vocal need them, and video frame reading falls back to them when OpenCV can't. |
 | [uv](https://docs.astral.sh/uv/) | `curl -LsSf https://astral.sh/uv/install.sh \| sh`. It fetches Python 3.12 if the distro's is older (Ubuntu 20.04 has 3.8), and it works where `pip install` is blocked (Ubuntu 23.04+ marks the system Python "externally managed"). |
-| ~180 GB free disk (~160 GB without the optional packs) | models ~143 GB (133 GiB measured on machine 2 on 2026-12-13: ComfyUI `models/` 78, the preprocessor checkpoints 1.8, `hf_home/` 38 of which the optional packs are ~21, FluxGym's T5 9.2, `models_gguf/` 5.7), `env/` ~7 GB, ComfyUI's venv ~9 GB, llama.cpp ~2 GB, plus the CUDA 12.8 packages of §3a. Short of room on the project disk: `model_store.local` (§3b). |
+| ~165 GB free disk (~145 GB without the optional packs) | models ~130 GB (133 GiB measured on machine 2 on 2026-12-13 with Wan2.2's 12 GiB, no longer downloaded: ComfyUI `models/` 78, the preprocessor checkpoints 1.8, `hf_home/` 38 of which the optional packs are ~21, FluxGym's T5 9.2, `models_gguf/` 5.7), `env/` ~7 GB, ComfyUI's venv ~9 GB, llama.cpp ~2 GB, plus the CUDA 12.8 packages of §3a. Short of room on the project disk: `model_store.local` (§3b). |
 | RAM | the design assumes 64 GB. The bring-up machine was capped at 29.5 GB and peaked at 19–21 GB on FLUX jobs. |
 | A Hugging Face account that accepted the FLUX licences | §4b. Log in on the new machine before the first ComfyUI download. |
 
@@ -191,13 +191,13 @@ HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HOME=$R/hf_home LD_LIBRARY_PATH=$CUDA
   >> ../comfyui.log 2>&1 &
 echo $! > ../comfyui.hand.pid; cd "$R"
 until curl -sf http://127.0.0.1:8188/system_stats >/dev/null; do sleep 2; done   # ~10 s on a local disk
-env/bin/python scripts/check_workflows.py -q   # 2026-12-13: "39/40 workflows pass against 1602 node types"
+env/bin/python scripts/check_workflows.py -q   # all but one pass (below)
 kill "$(cat engines/comfyui/comfyui.hand.pid)"
 ```
 
 Only `tryon_mask.json` fails (its `CatVTONAutoMasker` node pack isn't installed, KI-049). That is
 expected: KI-049 was closed as won't fix on 2026-12-15, and the Try-On page offers only the painted mask.
-The count assumes every ComfyUI model group, `video` included, is on disk.
+The count assumes every ComfyUI model group is on disk.
 
 **The automatic try-on mask is not installed (KI-049, won't fix).** What was tried on machine 3
 (2026-12-15), so nobody repeats it blind: `accelerate` and detectron2's eight dependencies (fvcore,
@@ -207,7 +207,7 @@ compiles extensions with `-std=c++20`, and gcc 9.4 (Ubuntu 20.04's) has no C++20
 need gcc ≥ 10 (a system package) or an older torch for ComfyUI; the packages were removed again, so the
 venv matches what `setup_comfyui_linux.sh` builds.
 
-### 4b. Models (~71 GB; ~86 GB with video, try-on and styles)
+### 4b. Models (~71 GB; ~73 GB with try-on and styles)
 
 Log in to Hugging Face first (below): `core` and `fill` include gated files.
 
@@ -217,8 +217,7 @@ env/bin/python scripts/download_comfy_models.py --group core --group tools      
 env/bin/python scripts/download_comfy_models.py --group control --group reference --group faces  # 9.9 GB
 env/bin/python scripts/download_comfy_models.py --group fill --group preproc      # 29.1 GB
 env/bin/python scripts/download_comfy_models.py --group styles --group tryon      # 1.6 GB
-env/bin/python scripts/download_comfy_models.py --group video                     # 12.9 GB (Stage 4)
-env/bin/python scripts/download_comfy_models.py --check     # all 43 entries "OK", exit 0
+env/bin/python scripts/download_comfy_models.py --check     # all 40 entries "OK", exit 0
 ```
 
 `core` and `fill` each hold three FLUX bases: fp8, Q5_K_S and the Q4_K_M out-of-memory fallback
@@ -319,8 +318,12 @@ The rest is the Phase 8 bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`). Lin
   The engines go in with the steps below (5a onwards); Higgs Audio v2 is not installed yet.
   FluxGym's checkout goes into a folder that already holds its downloaded files
   (`docs/FLUXGYM_SETUP.md` §2.1).
-- **Video Studio**: the Wan2.2 recipes need the VideoHelperSuite pack, which
-  `setup_comfyui_linux.sh` already installs, plus the Wan models (`download_comfy_models.py --group video`).
+- **Video Studio**: Face Swap needs the VideoHelperSuite and ReActor packs, which
+  `setup_comfyui_linux.sh` already installs; Style's filter looks need nothing (OpenCV on the CPU), and its Anime look
+  uses Image Studio's FLUX and ControlNet files and the chatbot's vision model. Wan2.2
+  is no longer used or downloaded (2026-12-15); on a machine that has them, its three files
+  (`unet/wan2.2-ti2v-5b-Q8_0.gguf`, `clip/umt5-xxl-encoder-Q8_0.gguf`, `vae/wan2.2_vae.safetensors`,
+  12.9 GB, under `engines/comfyui/ComfyUI/models/`) can be deleted.
 
 ### 5a. Audio Studio: XTTS-v2 (`tts`)
 

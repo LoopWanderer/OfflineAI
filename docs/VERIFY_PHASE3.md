@@ -9,7 +9,7 @@ cable physically out**, after `docs/VERIFY_PHASE0.md`, `VERIFY_PHASE1.md`, and
 > **What Phase 3 delivers (the thing under test):** the full staging journey on
 > one room photo — **upload → structure extraction → furnish / restyle /
 > exterior → Place My Furniture (masked placement) → multi-view (consistent
-> angles + the optional Wan2.2 camera sweep) → touch-up → upscale** — all
+> angles + the optional pan-and-zoom clip) → touch-up → upscale** — all
 > running **with the network unplugged**, each lazy-loading exactly the models
 > `01_PROJECT_DESIGN.md` §4.2b prescribes (GGUF **Q5_K_S** bases, T5 in RAM,
 > one pass per step at 1024px with a **Q4_K_M** OOM fallback) and nothing more.
@@ -27,13 +27,13 @@ cable physically out**, after `docs/VERIFY_PHASE0.md`, `VERIFY_PHASE1.md`, and
 > per `dev_phases/01_SANDBOX_WORKFLOW.md`. In the sandbox the script runs **for
 > real in mock mode** — every routing / Model-Manager / idle-policy / job /
 > session / **structure-cache** code path executes, including the **VLM
-> description step, the Q5_K_S→Q4_K_M OOM fallback, and the Flux↔Wan load-swap
-> ORDERING**; only the engine *outputs* (the rendered pixels / clip) and the
+> description step and the Q5_K_S→Q4_K_M OOM fallback**, and the pan-and-zoom clip is
+> made for real; only the engine *outputs* (the rendered pixels / clip) and the
 > VRAM *numbers* (the Model Manager's `MODEL_TABLE` estimates, not a `pynvml`
 > reading) are mocked. So a green run here proves the **plumbing, the
 > fallback/swap orchestration, and the VRAM accounting** — not render
 > quality or the real gigabytes. Everything that needs the real
-> Flux/ComfyUI/Wan weights, the 16 GB card, or `nvidia-smi` is registered in
+> Flux/ComfyUI weights, the 16 GB card, or `nvidia-smi` is registered in
 > `docs/DEFERRED_VERIFICATION.md` (Phase-3 rows **DV-129…DV-158**, plus this
 > task's **DV-159…DV-165**) and confirmed by re-running this exact checklist in
 > **real mode** in Phase 8.
@@ -66,8 +66,8 @@ cable physically out**, after `docs/VERIFY_PHASE0.md`, `VERIFY_PHASE1.md`, and
 - [ ] **Real mode is selected**, with the Phase-3 model files present:
   `OFFLINE_AI_EXECUTION_MODE=real` (or the `COMPONENT_MODE` overrides for
   `comfy` + `structure`) so the real ComfyUI + Flux GGUF Q5_K_S/Q4_K_M weights,
-  the MistoLine / Union-depth ControlNets, the IP-Adapter, BiRefNet, and (for
-  the sweep) Wan2.2 TI2V-5B are used. *(In the sandbox this stays `mock`; the
+  the MistoLine / Union-depth ControlNets, the IP-Adapter and BiRefNet
+  are used. *(In the sandbox this stays `mock`; the
   checklist still runs, proving plumbing + orchestration + VRAM accounting.)*
 - [ ] **The network is physically disconnected.** Pull the Ethernet cable and
   disable Wi-Fi **before** running the checklist. **DV-159.**
@@ -95,11 +95,11 @@ python scripts\verify_phase3.py
 > (`OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real`) and give the
 > script photos: `--room`, `--exterior`, `--reference` and `--furniture`
 > (`scripts/bringup/make_inputs.sh` makes a set), plus `--out DIR` to save every
-> picture and the sweep's clip, to look at. Each job waits up to `--timeout S`
-> (1800 s by default with an engine real, 30 s in mock mode). Two more SKIPs are
+> picture and the three clips, to look at. Each job waits up to `--timeout S`
+> (1800 s by default with an engine real, 30 s in mock mode). One more SKIP is
 > expected there: P3-08, because the mock forces its OOM through a size threshold
 > a real card ignores (`scripts/test_staging.py --expect-q4km` checks the fallback
-> on the card), and P3-11 when Wan2.2 isn't installed. "Nothing loaded" (P3-02,
+> on the card). "Nothing loaded" (P3-02,
 > P3-16) is the run's starting reading plus 1 GB. Results on machine 3:
 > `BRINGUP_LOG.md` 2026-12-15.
 
@@ -117,7 +117,7 @@ The 18 automated checks and the manual/UI item each backs:
 | P3-08 | **Q4_K_M OOM fallback** path (forced downgrade) | §4 | DV-137/DV-145/DV-151/DV-157 |
 | P3-09 | Place My Furniture (masked placement, paste + blend) | §5 | DV-141…DV-147 |
 | P3-10 | Multi-view (3 consistent angles, seed locked) | §6 | DV-148…DV-152 |
-| P3-11 | **Flux↔Wan swap ordering** (camera sweep, from logs) | §6 | DV-153/DV-154 |
+| P3-11 | Pan-and-zoom clip (three camera moves, no model) | §6 | DV-303 |
 | P3-12 | Touch-up (Fill Q5_K_S finishing inpaint) | §7 | DV-155…DV-157 |
 | P3-13 | Upscale (base-independent, Flux unloaded first) | §7 | DV-158 |
 | P3-14 | Geometry-fidelity spot check (lineart overlay) | §8 | DV-133/DV-165 |
@@ -127,7 +127,7 @@ The 18 automated checks and the manual/UI item each backs:
 | P3-18 | Per-step peak VRAM stayed <16GB (~13–15GB cases flagged) | §12 | DV-161 |
 
 The remaining sections are the **human eyeball** checks the script cannot make
-(results look plausible, geometry doesn't drift, the sweep clip is a gentle pan)
+(results look plausible, geometry doesn't drift, the clip is a smooth pan and zoom)
 plus the exact per-item expectations. Tick each after you observe it. **DV-162.**
 
 ---
@@ -210,7 +210,7 @@ completes on Q4_K_M, downgraded, the `Q5_K_S OOM … retrying on Q4_K_M` log lin
 *Automated echo:* **P3-09** (Fill Q5_K_S `image_place`, one paste + blend pass,
 `composited == true`, peak ~12.6GB).
 
-## 6. Multi-view — consistent angles + the Flux↔Wan camera sweep
+## 6. Multi-view — consistent angles + the pan-and-zoom clip
 
 - [ ] Generate **3 extra angles** of the staged room — each reads as the **same
   room** (same furniture, palette, style) from a modest shifted viewpoint, not a
@@ -218,23 +218,17 @@ completes on Q4_K_M, downgraded, the `Q5_K_S OOM … retrying on Q4_K_M` log lin
   across every angle. The default angles are pan left, pan right and step
   closer; each is re-rendered from the warped still, the uncovered strip drawn
   fresh (KI-115). **DV-148/DV-149.**
-- [ ] The **honest-limit** notice is visible (consistent stills + a short clip,
-  not a 3D walkthrough). If Wan2.2 isn't installed, the **camera-sweep** button is
-  cleanly gated (no error). **DV-154.**
-- [ ] Trigger the **camera sweep** (Wan installed): the log shows the **Flux↔Wan
-  load-swap ORDERING** — the Flux control base's ComfyUI free-memory **BEFORE**
-  `loading 'video'`, then Wan renders (~13GB, `nvidia-smi` shows Flux drop → Wan
-  peak <16GB, **never both resident**), then the Flux base that was loaded before
-  the sweep **reloads on return** (`image_place` after a furnish, `image_control`
-  after an exterior or multi-view; nothing if none was, KI-127). `meta.model_swap` records `unloaded_flux` / `loaded_for_sweep` /
-  `reloaded_on_return`. The clip is a short gentle pan. **DV-153/DV-154.**
+- [ ] The **honest-limit** notice is visible: consistent stills and a clip that pans and
+  zooms over the photo, not a 3D walkthrough.
+- [ ] Make a **pan-and-zoom clip** with each camera move: **Push in** (the default),
+  **Pan left to right**, **Pan right to left**. Each is 5 s, the photo's own size (long
+  edge up to 1920 px), smooth from start to stop, with no border at any edge and nothing
+  in it that isn't in the photo. The VRAM meter doesn't move and the Flux base staging
+  had loaded stays loaded: no model runs. **DV-303.**
 
 *Automated echo:* **P3-10** (3 angles, seed locked, `image_control`, honest-limit
-in meta), **P3-11** (sweep: `model_swap` records the unload-Flux-first →
-load-`video` → reload-`image_control` order (P3-10's multi-view leaves the control
-base, so that is the base it reloads); the sampled VRAM with Wan loaded is
-Wan **alone** (~13GB), proving no co-residence; the `Flux stack unloaded, Wan
-resident` + `reloaded the Flux base … on return` log lines).
+in meta), **P3-11** (all three moves: an mp4 of the set length and size, the loaded
+models and the VRAM the same before and after, no ComfyUI workflow in the log).
 
 ## 7. Touch-up + upscale (finishing loop)
 
@@ -339,7 +333,7 @@ Manager's estimate and the exterior-fallback row the module's
 | Exterior — **Q4_K_M OOM fallback** | Flux GGUF **Q4_K_M** + ControlNets | `image_control` | no | 14.0 GB | 14.1 GB | — | ~13.0 GB ² |
 | Place My Furniture (paste + blend) | FLUX.1-Fill **Q5_K_S** + IP-Adapter v2 | `image_place` | no | 13.5 GB | **12.6 GB** | 12.6 GB | 10.17–10.88 GB ³ |
 | Multi-view (per angle) | Flux GGUF **Q5_K_S** + depth ControlNet | `image_control` | no | 14.0 GB | 13.0 GB | — | 11.26–12.41 GB ¹ ³ |
-| Camera sweep (Flux↔Wan swap) | Wan2.2 TI2V-5B GGUF Q8 | `video` | no (swap) | 13.0 GB | 13.0 GB | *(Flux unloaded first)* | 14.38 GB ⁵ |
+| Pan-and-zoom clip | none (CPU) | — | **yes** | unchanged | +0 GB | — | +0 GB ⁶ |
 | Touch-up | FLUX.1-Fill **Q5_K_S** (plain inpaint) | `image_place` | no | 13.5 GB | 11.0 GB | — | 9.2–10.4 GB ⁵ |
 | Upscale | Real-ESRGAN | `image_upscale` | **yes** | 0.5 GB | 0.5 GB | — | 0.80 GB ⁵ |
 
@@ -359,7 +353,9 @@ angle recipe: 11.26 GB (2026-12-10 runs of the same recipe: 12.31–12.41 GB).
 ⁴ Forced on the pod on 2026-12-11 (the KI-112 re-check, `BRINGUP_LOG.md`): a `fill_band` furnish with 5.5 GiB held hit
 the device-mismatch OOM on Q5_K_S, fell back and finished on Fill Q4_K_M in 492 s; ComfyUI's share was ~9.73 GB while
 sampling (DV-137). It is the same `Load Fill Model` / file as Place's fallback (DV-145).
-⁵ Measured on machine 2 (the same card model, 2026-12-11, `BRINGUP_LOG.md`), ComfyUI on its default flags, `nvidia-smi` every 2 s. The sweep after the KI-126 fix: a 704×528 clip, 93 frames, the Fill base unloaded to 0.17 GB first. Touch-up on the Fill Q5_K_S base, two boxes; with `--highvram` 9.2 GB, and its forced Q4_K_M fallback ran (DV-157). Upscale 2× from the warm Fill base, which was unloaded first. Place's one-pass blend on Q5_K_S read 10.1–12.1 GB there, and its forced Q4_K_M fallback ran too (DV-145).
+⁵ Measured on machine 2 (the same card model, 2026-12-11, `BRINGUP_LOG.md`), ComfyUI on its default flags, `nvidia-smi` every 2 s. Touch-up on the Fill Q5_K_S base, two boxes; with `--highvram` 9.2 GB, and its forced Q4_K_M fallback ran (DV-157). Upscale 2× from the warm Fill base, which was unloaded first. Place's one-pass blend on Q5_K_S read 10.1–12.1 GB there, and its forced Q4_K_M fallback ran too (DV-145).
+⁶ Measured on machine 3 (2026-12-15): 10,302 MiB before, during and after each clip, 1.7–8.8 s a clip.
+It replaced the Wan2.2 camera sweep (14.38 GB) the same day.
 
 Every row's **Pass peak** sits under the 16GB budget in the sandbox estimate;
 the **peak of the whole journey is the exterior geometry pass at ~15.5GB** (the
@@ -402,12 +398,7 @@ the final settings"). All are `backend/config.py` knobs / env overrides.
    VRAM and retries the same recipe on the lighter Q4_K_M quant (only ~1.4GB
    lighter on the card); multi-view's later angles stay on Q4_K_M once one
    downgrades.
-5. **Flux↔Wan swap ordering.** The camera sweep unloads the Flux base **first**,
-   loads Wan (~13GB), renders, and reloads the base that was loaded before it on
-   return (KI-127; `OFFLINE_AI_IMAGE_STUDIO_SWEEP_RELOAD_KEY` names a fixed key
-   instead, `""` reloads nothing) — the two bases **never co-reside** (which would
-   be ~27GB).
-6. **Base-independent finishing.** Upscale unloads the Flux/Fill base first and
+5. **Base-independent finishing.** Upscale unloads the Flux/Fill base first and
    runs Real-ESRGAN alone (~0.5GB).
 
 **VRAM-estimate knobs** (tune in Phase 8 only if the measured peaks diverge from
@@ -423,13 +414,13 @@ the estimates above): `IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB` (10.5),
 ## 13. Whole-product offline round-trip (Definition of Done)
 
 - [ ] With the **cable still out**, run the whole journey on one photo: upload →
-  structure → furnish → Place My Furniture → multi-view (+ sweep if Wan is
-  installed) → touch-up → upscale. Watch the VRAM meter **rise** on each
+  structure → furnish → Place My Furniture → multi-view (+ the pan-and-zoom
+  clip) → touch-up → upscale. Watch the VRAM meter **rise** on each
   lazy-load and correctly **swap (never stack)** between steps (structure
   preprocessors → VLM (floor / reference description) → Fill Q5_K_S base
   (furnish) → [structure preprocessors, for a new image] → BiRefNet → Fill Q5_K_S
   (Place) → [structure preprocessors, for a new image] → Q5_K_S control base (multi-view)
-  → Wan via the load-swap, then the Flux base held before it → Fill Q5_K_S
+  → (the clip loads nothing) → Fill Q5_K_S
   (touch-up) → Real-ESRGAN), then **Release VRAM** and watch it drop to baseline, then leave
   the product and confirm the session is wiped. The full round-trip — open → load
   → task → unload → wipe — completes offline. **DV-162/DV-165.**
@@ -445,8 +436,6 @@ the estimates above): `IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB` (10.5),
 - [ ] The committed VRAM table (§12) has its "Real peak VRAM" column filled in
   from the production machine, and any over-budget step tuned with the §12 levers
   and re-documented (**DV-161/DV-164**).
-- [ ] The Flux↔Wan swap re-confirmed with both real bases (never co-resident)
-  (**DV-153**).
 - [ ] Committed and tagged **`phase-3-complete`**
   (`dev_phases/PHASE_3_VIRTUAL_STAGING.md` → "Phase exit criteria").
 
@@ -454,7 +443,7 @@ the estimates above): `IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB` (10.5),
 > `PHASE 3 OFFLINE VERIFY: PASS (17 passed, 1 skipped, 0 failed / 18 checks)` and
 > reports **peak VRAM 15.50GB / 16GB budget** — the exterior geometry pass, the
 > journey's tightest step — proving every staging step's plumbing, the
-> VLM-description / Q4_K_M-fallback / Flux↔Wan-swap orchestration,
+> VLM-description / Q4_K_M-fallback orchestration, the pan-and-zoom clip,
 > and the VRAM accounting. The 1 skip is the intentionally out-of-scope Task-3.6
 > export. The real-engine / real-VRAM / cable-out confirmations are
 > **DV-129…DV-165** in `docs/DEFERRED_VERIFICATION.md`, walked in Phase 8.

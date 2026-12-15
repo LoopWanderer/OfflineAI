@@ -255,7 +255,7 @@ on the dev machine (`--list` shows every file, its group and its folder):
 | ReActor's NSFW check: `model.safetensors`, `config.json`, `preprocessor_config.json` (not a loader widget; ReActor reads them by path) | `models/nsfw_detector/vit-base-nsfw-detector/` (`--group faces`, KI-150) |
 
 The table lists the loader-widget files. Every file the downloader fetches (also the Fill bases, the
-Q4_K_M fallbacks, the Wan trio, the face-restore detectors, buffalo_l and Real-ESRGAN x2) is in
+Q4_K_M fallbacks, the face-restore detectors, buffalo_l and Real-ESRGAN x2) is in
 `env/bin/python scripts/download_comfy_models.py --list`.
 
 If a published filename differs from the expected name above, rename the file

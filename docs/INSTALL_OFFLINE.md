@@ -29,7 +29,7 @@ VLM is served by `llama.cpp`.
 | Thing | Built once on the dev machine | Copied to prod |
 |---|---|---|
 | **Python packages** | `wheelhouse\` (wheels/sdists via `pip download`) | installed offline with `--no-index` |
-| **AI model weights** | one shared `hf_home\` cache + `models_gguf\`, plus ComfyUI's `engines\comfyui\ComfyUI\models\` (FLUX, ControlNets, IP-Adapter, Wan, tools) and FluxGym's `engines\fluxgym\models\` | copied as-is, never duplicated per product |
+| **AI model weights** | one shared `hf_home\` cache + `models_gguf\`, plus ComfyUI's `engines\comfyui\ComfyUI\models\` (FLUX, ControlNets, IP-Adapter, tools) and FluxGym's `engines\fluxgym\models\` | copied as-is, never duplicated per product |
 | **Code + static frontend** | this repo | copied directly |
 
 Everything is assembled into **one encrypted 7-Zip archive** for transit, then

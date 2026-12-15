@@ -45,7 +45,7 @@ A dangling link reads as missing, and re-running the downloader fetches the file
   (CC BY-NC-SA 4.0), Higgs Audio v2 (Boson community license), and the interior style LoRA
   (`SedatAl/Interior-Flux-Lora`), whose model card states **no license**: personal use only.
 - Qwen2.5-VL-7B: Apache-2.0. bge-m3, faster-whisper, BiRefNet, Real-ESRGAN, GFPGAN, T5,
-  CLIP, Wan2.2 TI2V-5B (with its UMT5 encoder and VAE), ACE-Step, SigLIP-2,
+  CLIP, ACE-Step, SigLIP-2,
   ColQwen2.5: permissive (MIT / Apache-2.0 / BSD).
 
 ## Text, retrieval and speech (`download_all.py`)
@@ -105,9 +105,6 @@ Real runs skip the two Flux scaffold entries of phase 2, and the integrity check
 | faces | `insightface/inswapper_128.onnx` | `ezioruan/inswapper_128.onnx` | 0.55 GB | no |
 | faces | `insightface/models/buffalo_l/` (ReActor face detection; unzipped) | HF dataset `Gourieff/ReActor` (`models/buffalo_l.zip`) | 0.34 GB | no |
 | faces | `nsfw_detector/vit-base-nsfw-detector/` (`model.safetensors`, `config.json`, `preprocessor_config.json`: ReActor's NSFW check, Apache-2.0; added 2026-12-13, KI-150) | `AdamCodd/vit-base-nsfw-detector` | 0.34 GB | no |
-| video | `unet/wan2.2-ti2v-5b-Q8_0.gguf` (renamed from `Wan2.2-TI2V-5B-Q8_0.gguf`) | `QuantStack/Wan2.2-TI2V-5B-GGUF` | 5.4 GB | no |
-| video | `clip/umt5-xxl-encoder-Q8_0.gguf` (Wan's text encoder, kept in RAM) | `city96/umt5-xxl-encoder-gguf` | 6.0 GB | no |
-| video | `vae/wan2.2_vae.safetensors` | `Comfy-Org/Wan_2.2_ComfyUI_Repackaged` (`split_files/vae/wan2.2_vae.safetensors`) | 1.4 GB | no |
 | preproc | `depth_anything_v2_vitl.pth` → `custom_nodes/comfyui_controlnet_aux/ckpts/depth-anything/Depth-Anything-V2-Large/` (Depth-Anything-V2 preprocessor) | `depth-anything/Depth-Anything-V2-Large` | 1.34 GB | no |
 | preproc | `ControlNetHED.pth`, `mlsd_large_512_fp32.pth`, `sk_model.pth`, `sk_model2.pth`, `body_pose_model.pth`, `hand_pose_model.pth`, `facenet.pth` → `custom_nodes/comfyui_controlnet_aux/ckpts/lllyasviel/Annotators/` (HED, M-LSD, LineArt, OpenPose preprocessors) | `lllyasviel/Annotators` | 0.58 GB total | no |
 | tryon | DensePose R50-FPN (`DensePose/model_final_162be9.pkl` + its two `.yaml` configs) and SCHP ATR + LIP (`SCHP/exp-schp-201908301523-atr.pth`, `SCHP/exp-schp-201908261155-lip.pth`) → the **HF cache**, where the CatVTON node pack's `LoadAutoMasker` reads them (`snapshot_download("zhengchong/CatVTON")`; a partial snapshot is enough offline) | `zhengchong/CatVTON` | 0.79 GB | no |
@@ -119,6 +116,10 @@ Storyforge's five style LoRAs (`flux_realism`, `flux_cinematic`, `flux_pixar_3d`
 `flux_vector`; 1.6 GB, chosen 2026-12-09) left the manifest with Storyforge Studio on 2026-12-12; machine 2's
 copies were deleted the same day with the owner's OK (`PROJECT_STATUS.md` §6 item 5). The staging style presets still name no LoRA (`lora: None`), so the interior LoRA is used
 only when picked or set in a preset.
+
+Wan2.2 TI2V-5B (`unet/wan2.2-ti2v-5b-Q8_0.gguf`, `clip/umt5-xxl-encoder-Q8_0.gguf`,
+`vae/wan2.2_vae.safetensors`; 12.9 GB, the group `video`) left the manifest on 2026-12-15, when the
+owner took Wan out of the app. ACE-Step's own `umt5-base` is a different file and stays.
 
 Entries with a direct URL (GitHub releases, the ReActor zip) are fetched with `urllib` instead of the HF hub; the zip is extracted in place.
 

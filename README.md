@@ -13,7 +13,7 @@ A product's session files are wiped when you leave its page, and all of them whe
 | Knowledge Base | upload documents, images, audio and video; Chatbot and Essay answers cite them when the "Use Knowledge Base" switch is on; emptied on every start and stop | bge-m3, FAISS, faster-whisper, Qwen2.5-VL captions |
 | Image Studio | generate, edit, enhance, sketch-to-image, style transfer, try-on, Custom Subject (train a LoRA), face swap, Virtual Staging (with a 360° look-around tour) | FLUX.1-dev and FLUX.1-Fill on ComfyUI, FluxGym |
 | Audio Studio | text-to-speech, transcription, voice cloning, music | XTTS-v2, faster-whisper, ACE-Step |
-| Video Studio | face swap, upscale (with an optional enhance pass), style transfer | Wan2.2 TI2V-5B, ReActor, Real-ESRGAN on ComfyUI |
+| Video Studio | face swap, upscale (with an optional enhance pass), six filter looks and an AI-redrawn Anime look | ReActor, Real-ESRGAN and FLUX on ComfyUI; OpenCV filters |
 | Atelier | Language Teacher, Wedding, Brand Designer (logo + brand kit), Clothes Designer (design + try-on) | the engines above |
 
 A FastAPI backend (`backend/`) serves a static web UI (`frontend/`) at `http://127.0.0.1:8000`.
@@ -24,9 +24,9 @@ A Model Manager loads one product's models at a time so the 16 GB VRAM budget ho
 Phases 0–7 are built and tested in **mock mode**: placeholder engines and no GPU needed. Phase 8,
 bringing up the real engines, is in progress on Linux. Text Hub and the Knowledge Base run for
 real; Image Studio is being brought up (Generate, Edit, sketch, style, try-on with a painted mask,
-Custom Subject with a ready-made LoRA, face swap and Virtual Staging, its Wan camera sweep included,
-have run for real). Audio Studio, Video Studio and Atelier have not been brought up yet. The bring-up
-moves to a third Ubuntu GPU machine next (2026-12-13): `docs/PROJECT_STATUS.md` §4a is the checklist,
+Custom Subject with a trained LoRA, face swap and Virtual Staging have run for real). Audio Studio's
+engines and Video Studio have run for real too (2026-12-15); parts of Atelier are still to come. The
+bring-up runs on a third Ubuntu GPU machine: `docs/PROJECT_STATUS.md` §4a is the checklist for a move,
 `docs/INSTALL_LINUX.md` the install guide.
 
 **For the current state and the next task, read [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md).**

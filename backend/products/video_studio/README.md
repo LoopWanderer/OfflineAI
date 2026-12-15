@@ -2,7 +2,8 @@
 
 Video **Face Swap**, **Upscale** and **Style** on short clips. **Face Swap** (Task 7.2)
 and **Upscale** (Task 7.3) run small per-frame models through the shared ComfyUI driver.
-**Style** (Task 7.4) is six image filters on the CPU: no model, no GPU.
+**Style** (Task 7.4) is six image filters on the CPU (no model, no GPU), and one look, Anime,
+that FLUX redraws.
 
 Wan2.2 is gone. The **Generate** mode (text/image/video-to-video) was removed on
 2026-12-08, and Style and Virtual Staging's camera clip stopped using Wan on 2026-12-15
@@ -15,8 +16,9 @@ Reference: `01_PROJECT_DESIGN.md` §6, `dev_phases/PHASE_7_VIDEO_STUDIO.md`.
 jobs.py       VideoJob: step progress, named passes, a self-correcting ETA; the job's thread
 render.py     the shared ffmpeg helpers: extract frames, build the mp4, put the audio back
 faceswap.py   Face Swap          upscale.py   Upscale (+ Enhance)
-service.py    Style's routes     filters.py   Style's six looks
-workflows/    reactor_video_faceswap.json (+ README)
+service.py    Style's routes     filters.py   Style's six filter looks
+redraw.py     Style's Anime: FLUX keyframes carried over the clip with optical flow
+workflows/    reactor_video_faceswap.json, flux_keyframe.json (+ README)
 ```
 
 ### What every tool shares
@@ -203,9 +205,9 @@ In the sandbox the CPU steps run for real on the mock path; the face restore is
 listed as "skipped in the sandbox preview". Tests: `tests/test_video_upscale.py`,
 the section headed "The 'Enhance' option". Real-footage check: DV-283.
 
-## Task 7.4 — Style: six looks made with image filters
+## Task 7.4 — Style: six looks made with image filters, and Anime
 
-The owner's decision N (2026-12-15). Every frame goes through a chain of classic image
+The owner's decision N (2026-12-15). For the six filter looks every frame goes through a chain of classic image
 filters (`filters.py`, numpy + OpenCV), the same in mock and real mode. Nothing is
 invented, no model loads, and the Model Manager is never asked, so whatever is on the
 GPU stays there.
@@ -226,6 +228,36 @@ canvas and grain are the same picture on every frame; and where the footage bare
 the result is averaged over time. A cut resets the averaging. The textures stay fixed to
 the screen, so they do not follow a moving camera.
 
+### Anime: redrawn by AI
+
+A filter can't change shapes, so it can't make anime. `redraw.py` does it with Image
+Studio's FLUX base (`image_control`, about 14 GB) in three steps:
+
+1. **Keyframes.** Each scene's first and last frame and one every 10 frames. A cut (a jump
+   in the colour histogram) starts a new scene.
+2. **FLUX redraws them** (`workflows/flux_keyframe.json`), held to the frames' outlines by the
+   Union ControlNet. Four frames share one 2x2 picture, so they come out as the same person in
+   the same room; later pictures of a scene keep two finished tiles. The local vision model
+   (Qwen2.5-VL) first describes each scene, skin colour included, for the prompt. Each keyframe
+   then gets the broad colours of its frame back (`keep_colours`, KI-173).
+3. **Optical flow carries the look** to the frames between: both neighbouring keyframes are
+   warped onto the frame, checked forward and backward, lined up with each other and blended by
+   distance in time. No model runs here.
+
+It is a GPU job, so it needs `comfy` and `vlm` real (or both mock), leases its models through
+the Model Manager, and falls back to the smaller FLUX file when memory runs out. The page labels
+it "Redrawn by AI: faces and details may change". **Strength** sets how much FLUX redraws. The
+keyframes are drawn 640 px long, so a bigger clip comes back softer than it was. A clip that
+would need more than 20 pictures (one that flashes all the time) is refused with that reason.
+
+Measured on machine 3: a 2 s clip takes 4 to 6 minutes and a 5.5 s one about 8.5 (640×368 and 540×960), with the card at 12.7–12.9 GB in most runs, 15.4 GB at most, and up to 18.8 GB of RAM.
+
+What to expect: it reads as anime on people seen from the waist up; a close-up face comes out as
+a soft illustration. Small things change: the hairline drifts over a few seconds, lettering turns
+into squiggles, a plain wall can pick up a pattern, and the mouth only roughly follows the speech.
+
+Claymation and 3D animation were tried the same way and dropped (`OWNER_DECISIONS.md` N).
+
 ### Endpoints
 
 | Method | Path | Purpose |
@@ -239,10 +271,11 @@ the screen, so they do not follow a moving camera.
 ### Limits and time
 
 A clip keeps its size, frame rate and audio, up to 6 s, 180 frames and 1280 px
-(`VIDEO_STUDIO_STYLE_MAX_*`, the face swap's caps). Measured on machine 3: a 2 s 640×368
+(`VIDEO_STUDIO_STYLE_MAX_*`, the face swap's caps). The filter looks, measured on machine 3: a 2 s 640×368
 clip takes 2–8 s; 6 s at 1280×720 takes 20 s (cinematic) to about 2 min (oil painting,
 flat vector), with up to 3.7 GB of RAM. Without ffmpeg the result is an animated WebP with
 no sound, and the job says so.
 
-Tests: `tests/test_style_filters.py` (the looks), `tests/test_video_style.py` (the job and
-the page). Demo: `scripts/demo_video_style.py --clip CLIP`. Real check: DV-304.
+Tests: `tests/test_style_filters.py` (the filter looks), `tests/test_video_redraw.py` (Anime),
+`tests/test_video_style.py` (the job and the page). Demo: `scripts/demo_video_style.py --clip CLIP`.
+Real checks: DV-304 (filters) and DV-305 (Anime).

@@ -4,9 +4,11 @@
 >
 > **Companion document.** `02_DEVELOPMENT_PLAN.md` describes *how and in what order to build* this project.
 >
-> **Scope change, 2026-12-08 (owner decision).** Removed: the rPPG heart-rate mode (Image Studio); Video Studio's user-facing Generate mode (text/image/video-to-video; the Wan engine stays for Style and the staging sweep); Atelier's PPT Maker, Dance Coach and Acting Coach; Wedding's talking-photo Keepsakes; Storyforge's short-clip output. Changed: in Text Hub only the Chatbot and the Essay Writer use the Knowledge Base, and only when the user switches it on; both take attached files; two personas (Artist, Musician) were added. Added: Image Studio's **Enhance** mode and Virtual Staging's **look-around tour** (§4.2), Video Studio's **Enhance** option on Upscale (§6), and Atelier's **Brand Designer** and **Clothes Designer** (§7.2). The sections below describe the product as it is now. The original task plans in `dev_phases/` are kept as history.
+> **Scope change, 2026-12-08 (owner decision).** Removed: the rPPG heart-rate mode (Image Studio); Video Studio's user-facing Generate mode (text/image/video-to-video; the Wan engine stayed for Style and the staging sweep until 2026-12-15); Atelier's PPT Maker, Dance Coach and Acting Coach; Wedding's talking-photo Keepsakes; Storyforge's short-clip output. Changed: in Text Hub only the Chatbot and the Essay Writer use the Knowledge Base, and only when the user switches it on; both take attached files; two personas (Artist, Musician) were added. Added: Image Studio's **Enhance** mode and Virtual Staging's **look-around tour** (§4.2), Video Studio's **Enhance** option on Upscale (§6), and Atelier's **Brand Designer** and **Clothes Designer** (§7.2). The sections below describe the product as it is now. The original task plans in `dev_phases/` are kept as history.
 >
 > **Scope change, 2026-12-12 (owner decision).** Removed: Image Studio's child-face novelty (PuLID-Flux) and Audio Studio's Convert Voice tab (RVC voice/singing conversion and train-a-voice); later the same day, Atelier's Storyforge Studio (illustrated, narrated storybooks) with its five style LoRAs, and then Image Studio's Image-to-3D mode (TripoSR) with its three.js turntable viewer.
+>
+> **Scope change, 2026-12-15 (owner decision).** Wan2.2 is out of the app, so no video-generation model is left. Virtual Staging's camera sweep is now a **pan-and-zoom clip** made in code from the staged photo ("I don't want to use generative AI model for walk-through video"), and Video Studio's Style is **six classic image filters** on the CPU, plus an **Anime** look that FLUX redraws (§4.2b, §6). Pixel art and film noir went with the old Style.
 
 ---
 
@@ -58,7 +60,6 @@ The whole suite deliberately uses **one model per job, in one fixed format.** Si
 | Optional rich-emotional narration | Higgs Audio v2 | as published | heavy (optional pack) |
 | Transcription (speech-to-text; also used for video/audio RAG) | faster-whisper large-v3 | as published | ~2–3GB |
 | Music generation | ACE-Step | as published | <4GB |
-| Short video (Style, staging sweep) | Wan2.2 TI2V-5B | **GGUF Q8** | ~12–14GB |
 
 ### Why a vision LLM (VLM) is the single text brain
 A single **vision-language model (Qwen2.5-VL-7B-Instruct in GGUF)** handles **all text tasks AND all image/video understanding** — chat, every persona, translation, writing, **captioning images for LoRA training**, and **answering questions over uploaded documents, images, and videos** (multi-modal RAG). It is a **two-file** model: a text-backbone GGUF (Q4_K_M) plus an **mmproj** vision-encoder file (kept at F16) that gives it sight; both live in the same folder. Using one multimodal brain is what makes the "everything is a RAG chatbot, over any media" design clean. (Trade-off acknowledged: a 7B brain is below a 14B at the deepest pure-text reasoning — most relevant to the 200–300 page book feature — which is the accepted cost of gaining native image/video understanding.)
@@ -69,7 +70,7 @@ The project uses **Flux.1-dev as the single image model for all image tasks** �
 - **Why the split exists (the VRAM math, T5 always in system RAM).** fp8 base alone ≈13.5–15.5GB → fits. fp8 + one ControlNet ≈16–18GB → busts 16GB. fp8 + ControlNet + IP-Adapter ≈18–20GB → far over. But **Q5_K_S + ControlNet + IP-Adapter ≈13–15GB → fits.** That's exactly why control-heavy tasks drop to GGUF while everything else stays on fp8. Q4_K_M (~6.9GB) is the fallback if OOM still occurs. (The staging stack once ran its ControlNet and IP-Adapter passes sequentially; since 2026-12-11 every staging step is one pass: furnish/restyle Fill-inpaint a band with Union depth, Place blends with one Fill + IP-Adapter v2 pass, and a style reference is described by the VLM instead.) Single-reference generation sits right at the fp8 edge and should fall back to Q5_K_S if it OOMs at 1024px.
 
 ### The format rule in one breath
-VLM brain → **GGUF Q4_K_M + mmproj-f16** (two files); image (Flux.1-dev) → **fp8 safetensors** as the primary base for most tasks **+ GGUF Q5_K_S** for control-heavy tasks; Wan2.2 video → **GGUF Q8**; **everything else used exactly as published.** Fallback lever if image OOM: Q5_K_S → Q4_K_M.
+VLM brain → **GGUF Q4_K_M + mmproj-f16** (two files); image (Flux.1-dev) → **fp8 safetensors** as the primary base for most tasks **+ GGUF Q5_K_S** for control-heavy tasks; **everything else used exactly as published.** Fallback lever if image OOM: Q5_K_S → Q4_K_M.
 
 ### These are tools, not choices
 The Flux toolkit — **ControlNet Union Pro 2.0** (depth/canny/pose/soft-edge; use the FP8 version), **MistoLine Flux** (lineart, the straight-line/architecture control that replaces SDXL's MLSD), **IP-Adapter** (reference), **BiRefNet** (background), **Real-ESRGAN** (upscale), **GFPGAN** (face restore), **ReActor** (face swap), **CatVTON-Flux LoRA on FLUX.1-Fill-dev** (try-on) — are small standard tools that attach to Flux. The owner never picks between them; each does one job. BiRefNet/Real-ESRGAN/GFPGAN/ReActor are base-model-independent.
@@ -181,7 +182,7 @@ Double-click **`start_offline_ai.bat`** → it launches the FastAPI backend (whi
 
 ### Reducing total size (a stated priority)
 - **One model per job** (the table) — never duplicated. Small **LoRAs** (10–220MB) add styles, not full checkpoints.
-- **Fixed compact formats:** VLM GGUF Q4_K_M (~4.7GB) + mmproj-f16 (~1.35GB); Flux **fp8 (~11GB, primary base + training)** + Flux **GGUF Q5_K_S (~8.3GB, control-heavy tasks)**; video Wan2.2-5B GGUF Q8.
+- **Fixed compact formats:** VLM GGUF Q4_K_M (~4.7GB) + mmproj-f16 (~1.35GB); Flux **fp8 (~11GB, primary base + training)** + Flux **GGUF Q5_K_S (~8.3GB, control-heavy tasks)**.
 - **Static frontend** removes Node/npm/`node_modules` and the build toolchain.
 - **One required embedder (bge-m3)** for the shared Knowledge Base; SigLIP/ColQwen are optional packs only.
 - **Optional packs** (Higgs Audio v2, SigLIP-2, ColQwen2.5) added later only if wanted.
@@ -213,7 +214,7 @@ offline_ai/
 ├─ wheelhouse/                     # offline package installers (gitignored)
 ├─ env/                            # Python virtual environment (gitignored)
 ├─ hf_home/                        # SINGLE shared model cache for ALL products (gitignored)
-├─ models_gguf/                    # the VLM's GGUF backbone + mmproj (Wan2.2's GGUF lives with ComfyUI's models)
+├─ models_gguf/                    # the VLM's GGUF backbone + mmproj
 │
 ├─ engines/
 │  ├─ comfyui/                     # ComfyUI (portable on Windows; checkout + venv on Linux) — shared image/video engine
@@ -339,7 +340,6 @@ offline_ai/
 | Emotional narration (optional) | `bosonai/higgs-audio-v2-generation-3B-base` + `bosonai/higgs-audio-v2-tokenizer` | heavy; optional pack |
 | Transcription / video-audio RAG | `Systran/faster-whisper-large-v3` | MIT |
 | Music | `ACE-Step/ACE-Step-v1-3.5B`, run by the `acestep` package (GitHub `ace-step/ACE-Step`) | Apache |
-| Video | Wan2.2 TI2V-5B: `QuantStack/Wan2.2-TI2V-5B-GGUF` (Q8), `city96/umt5-xxl-encoder-gguf` (Q8), `Comfy-Org/Wan_2.2_ComfyUI_Repackaged` (VAE) | Apache-2.0 |
 | **Knowledge-Base visual packs** | `google/siglip2-*` (co-resident visual embeddings); `vidore/colqwen2.5-v0.2` with its base `vidore/colqwen2.5-base` (visual-PDF, loaded via VLM-unload swap at ingestion) | both usable on 16GB; improve image / visual-doc retrieval |
 
 ---
@@ -469,20 +469,21 @@ The base is always paired with the shared T5 (offloaded to RAM) + CLIP-L + VAE (
 | **Virtual Staging** — furnish / restyle | FLUX.1-Fill-dev **GGUF Q5_K_S** (Fill-inpaints a band over the floor) | Union depth; the VLM names the floor and describes a style reference (no IP-Adapter) |
 | **Virtual Staging** — exterior | Flux.1-dev **GGUF Q5_K_S** (img2img) | MistoLine (lineart/MLSD) + Union depth |
 | Place My Furniture (masked) | FLUX.1-Fill-dev **GGUF Q5_K_S** | BiRefNet cutout pasted into the mask, then one Fill + IP-Adapter v2 pass (denoise 0.65; 0.45 under 10 % of the picture) |
-| Multi-view staging | Flux.1-dev **GGUF Q5_K_S** | depth ControlNet (seed/style locked); Wan2.2 sweep |
+| Multi-view staging | Flux.1-dev **GGUF Q5_K_S** | depth ControlNet (seed/style locked) |
+| Pan-and-zoom clip | none: made in code, on the CPU | a crop of the staged photo moves across it (push in, pan left to right, pan right to left); 5 s at 30 fps, up to 1920 px; every frame is the photo |
 | Look-around 360 (per room) | FLUX.1-Fill-dev **fp8** (paint the unseen parts, 1536×768) | optional staging pass (the furnish/restyle Fill recipe above, with the VLM's floor phrase); Real-ESRGAN to 4096×2048 |
 | Enhance — AI detail (optional) | Flux.1-dev **fp8** (img2img, low denoise, ≤1024px) | then GFPGAN / Real-ESRGAN, each loaded alone |
 
 Base-independent (no Flux base loaded): **upscale** Real-ESRGAN, **face restore** GFPGAN, **face swap** ReActor (+ InsightFace), **bg removal** BiRefNet.
 
 ### 4.3 Technical Stack
-- **Base (one model, two formats): Flux.1-dev.** **fp8 (~11GB)** is the primary base — used for training AND for every task that fits in 16GB (T2I, image-to-image, single-reference, background fill, custom-subject inference). **GGUF Q5_K_S (~8.3GB)** is used only for control-heavy tasks where fp8 + control models bust 16GB (Virtual Staging, sketch-to-image, style-via-ControlNet, multi-view). T5 always offloaded to system RAM. **Flux toolkit:** ControlNet Union Pro 2.0 (FP8) for depth/canny/pose/soft-edge; **MistoLine Flux** for lineart/straight-line (the MLSD-equivalent for architecture); **IP-Adapter** for reference; **FLUX.1-Fill-dev** for inpaint/outpaint/try-on; **CatVTON-Flux LoRA** (on FLUX.1-Fill) for try-on; base-independent **BiRefNet** (bg), **Real-ESRGAN** (upscale), **GFPGAN** (face restore), **ReActor** (face swap). **LoRA training:** FluxGym (fp8 base, low-VRAM). **Captioning for training:** the VLM auto-captions (review before train). **Staging multi-view/sweep:** depth-locked re-render + optional Wan2.2 sweep clip.
+- **Base (one model, two formats): Flux.1-dev.** **fp8 (~11GB)** is the primary base — used for training AND for every task that fits in 16GB (T2I, image-to-image, single-reference, background fill, custom-subject inference). **GGUF Q5_K_S (~8.3GB)** is used only for control-heavy tasks where fp8 + control models bust 16GB (Virtual Staging, sketch-to-image, style-via-ControlNet, multi-view). T5 always offloaded to system RAM. **Flux toolkit:** ControlNet Union Pro 2.0 (FP8) for depth/canny/pose/soft-edge; **MistoLine Flux** for lineart/straight-line (the MLSD-equivalent for architecture); **IP-Adapter** for reference; **FLUX.1-Fill-dev** for inpaint/outpaint/try-on; **CatVTON-Flux LoRA** (on FLUX.1-Fill) for try-on; base-independent **BiRefNet** (bg), **Real-ESRGAN** (upscale), **GFPGAN** (face restore), **ReActor** (face swap). **LoRA training:** FluxGym (fp8 base, low-VRAM). **Captioning for training:** the VLM auto-captions (review before train). **Staging multi-view:** depth-locked re-render of each extra angle.
 - **VRAM note (why the split):** fp8 base alone ≈13.5–15.5GB (fits); fp8 + ControlNet ≈16–18GB (busts) → so control-heavy tasks use GGUF Q5_K_S, which with ControlNet + IP-Adapter lands ~13–15GB (fits). Every staging step is one pass (since 2026-12-11); fallback Q4_K_M. Single-reference sits at the fp8 edge → drop to Q5_K_S if it OOMs at 1024px.
 - The Model Manager loads only the models the **active mode** needs, so Image Studio never exceeds 16GB.
 
 ### 4.4 UX / User Journey
 Dashboard → **Image Studio** → pick a **mode** (Generate / Edit / Sketch → Image / Style Transfer / Try-On / Custom Subject / Face Swap / **Virtual Staging** / Enhance). The page opens with no model loaded; **submitting the mode's input** lazy-loads that mode's models.
-- **Virtual Staging:** upload a room photo → structure (MLSD+depth) extracted → choose Furnish/Restyle/Exterior, or **Place My Furniture** (brush a mask, upload a furniture image), or **Multi-view** (consistent extra angles + optional sweep) → refine → touch up → upscale → download. (A disclosure export, "Virtually Staged / digitally altered" + retained original for California AB 723, was planned and scoped out by the owner; see Appendix C.) *Honest limit:* no free-roam 3D walkthrough from one photo. The **look-around tour** gives a Street-View-style 360° view per room (turn and zoom in place, arrows to the next room); built from one photo, everything outside the photo is invented.
+- **Virtual Staging:** upload a room photo → structure (MLSD+depth) extracted → choose Furnish/Restyle/Exterior, or **Place My Furniture** (brush a mask, upload a furniture image), or **Multi-view** (consistent extra angles + an optional pan-and-zoom clip) → refine → touch up → upscale → download. (A disclosure export, "Virtually Staged / digitally altered" + retained original for California AB 723, was planned and scoped out by the owner; see Appendix C.) *Honest limit:* no free-roam 3D walkthrough from one photo. The **look-around tour** gives a Street-View-style 360° view per room (turn and zoom in place, arrows to the next room); built from one photo, everything outside the photo is invented.
 - **Custom Subject:** Person/Object toggle → upload images → VLM auto-captions → review → train → **download the LoRA**; or **upload a LoRA** and generate.
 Live inputs/outputs are wiped on exit.
 
@@ -539,24 +540,25 @@ frontend/pages/audio_studio.html (+ js)
 ## 6. Video Studio (face swap, upscale, style)
 
 ### 6.1 Product Objective
-Short video editing — heaviest workload, most constrained on 16GB.
+Short video editing.
 
 ### 6.2 Features
-Video face swap; video upscaling, with an optional **Enhance** pass before it (added 2026-12-08: one exposure/colour correction for the whole clip so it cannot flicker, denoise using neighbouring frames, sharpen, optional GFPGAN face restore per frame); video style transfer (a preset layer over Wan2.2 video-to-video). The text/image/video-to-video Generate mode was removed on 2026-12-08; its Wan render core stays for Style, and Virtual Staging's sweep clip runs the same Wan model through its own recipe.
+Video face swap; video upscaling, with an optional **Enhance** pass before it (added 2026-12-08: one exposure/colour correction for the whole clip so it cannot flicker, denoise using neighbouring frames, sharpen, optional GFPGAN face restore per frame); **Style**: six looks (cinematic film-look, watercolor, oil painting, ink comic, flat vector, cartoon) made with classic image filters, with a strength slider, no flicker and the audio kept, plus **Anime**, which FLUX redraws a few frames at a time and optical flow carries over the clip (labelled "Redrawn by AI: faces and details may change"). There is no video-generation model: the text/image/video-to-video Generate mode was removed on 2026-12-08 and Wan2.2 on 2026-12-15.
 
 ### 6.3 Technical Stack
-Wan2.2 TI2V-5B GGUF Q8; ReActor video face swap; Real-ESRGAN per-frame upscale (+ OpenCV and GFPGAN for Enhance). **Cut on 16GB:** full HunyuanVideo, Wan2.2 14B, long/high-res video.
+ReActor video face swap; Real-ESRGAN per-frame upscale (+ OpenCV and GFPGAN for Enhance); numpy + OpenCV filters for Style (CPU, no model), and for its Anime look Flux.1-dev GGUF Q5_K_S + ControlNet Union, Qwen2.5-VL for the scene's description and OpenCV optical flow. **Cut:** every video-generation model (Wan2.2, HunyuanVideo), long/high-res video.
 
 ### 6.4 UX / User Journey
-Dashboard → **Video Studio** → choose mode → upload → **submit** (loads the model) → render. Expectations set up front: short, lower-resolution clips, several minutes to render on 16GB. Wiped on exit.
+Dashboard → **Video Studio** → choose mode → upload → **submit** (Face Swap and Upscale load their model, Style's Anime loads FLUX, its filter looks load none) → render. Expectations set up front: short clips, from seconds (Style's filters) to about ten minutes (Anime). Wiped on exit.
 
 ### 6.5 Product Folder Structure
 ```
 backend/products/video_studio/
-├─ service.py
-├─ workflows/            # Wan2.2 recipes (Style uses wan_v2v) + the ReActor video face swap
-├─ render.py             # the Wan render core (real recipe or mock clip)
-├─ recipes.py            # recipe paths + param builders
+├─ service.py            # Style's routes and job
+├─ filters.py            # Style's six filter looks
+├─ redraw.py             # Style's Anime: FLUX keyframes + optical flow
+├─ workflows/            # the ReActor video face swap, the FLUX keyframes
+├─ render.py             # the shared ffmpeg helpers (frames, mp4, audio)
 ├─ jobs.py               # pollable jobs with step progress + ETA
 ├─ faceswap.py
 ├─ upscale.py            # per-frame upscale + the Enhance option

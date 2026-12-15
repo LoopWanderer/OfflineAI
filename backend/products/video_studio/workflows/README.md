@@ -1,7 +1,7 @@
 # Video Studio workflow recipes
 
-One recipe lives here: the video face swap. Upscale reuses Image Studio's
-`upscale.json`, and Style is image filters with no recipe. The Wan2.2 recipes
+Two recipes live here: the video face swap and Style's Anime keyframes. Upscale reuses Image
+Studio's `upscale.json`, and Style's filter looks have no recipe. The Wan2.2 recipes
 (`wan_t2v`, `wan_i2v`, `wan_v2v`) were removed with Wan on 2026-12-15.
 
 Every recipe's `filename_prefix` starts `offline_ai_`, so the app can delete its own
@@ -54,6 +54,22 @@ exact ReActor/VHS class + widget names, batched per-frame swap behaviour, the
 `VHS_LoadVideo` audio output index, and the audio-preserving mux are the items most
 likely to need real-build tweaks. Blind-authored here from the ComfyUI-ReActor +
 VideoHelperSuite docs; validated (parse + injection + manifest) by the mock driver.
+
+---
+
+# Video Studio — Style's Anime keyframes (`flux_keyframe.json`)
+
+Image Studio's `style_cn.json` (FLUX.1-dev Q5_K_S + ControlNet Union Pro 2.0, HED soft edges,
+img2img) with three nodes more, so part of the picture can be kept. `redraw.py` submits it once
+per 2x2 picture of four keyframes.
+
+| Node (title) | Role |
+|--------------|------|
+| `Source Frames` | the four frames from the clip; the ControlNet's outlines come from here |
+| `Start Picture` | where the redraw starts: the same four frames, or finished tiles where one is kept |
+| `Redraw Mask` → `Keep Finished Tiles` | white = redraw, black = keep |
+| `Positive Prompt` | the look's prompt and the vision model's description of the scene |
+| `Sampler` | fixed seed, 12 steps; the strength slider sets `denoise` |
 
 ---
 

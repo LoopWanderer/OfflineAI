@@ -3170,3 +3170,105 @@ DV-302 partial: one sweep in three can still show a person. That remainder and K
 Nothing of the app, ComfyUI, llama-server or FluxGym was left running; the card is at 2 MiB.
 
 **Tests:** 1,952 passed, 0 failed (5 min 44 s, the app stopped, `CUDA_VISIBLE_DEVICES=""`). The new tests since 1,941: one in `tests/test_config.py` (KI-165), nine in `tests/test_comfy_driver.py` (KI-160) and one in `tests/test_virtual_staging.py` (KI-163); KI-049's two Try-On page tests in `tests/test_image_studio.py` were rewritten for the page without the Automatic mask. Each new or rewritten test fails on the old code.
+
+## 2026-12-15 — Machine 3: Wan2.2 out of the app (the owner's answers M and N)
+
+The owner's decisions M ("I don't want to use generative AI model for walk-through video") and N (Style: classic
+filters, plus a time-boxed test of FLUX keyframes for the looks a filter can't make). Nothing was installed. Every card
+run started on an idle card (2 MiB), one at a time. Every output was looked at through frames pulled from it.
+
+**A (M): the staging camera sweep is a pan-and-zoom clip.** `virtual_staging/panzoom.py`, one renderer in mock and real
+mode: every frame is a crop of the staged photo, moved and scaled with float affine warps, eased, never past the
+photo's edge. "Push in" (1.00 → 1.12), "Pan left to right", "Pan right to left" (at 1.08); 5 s at 30 fps, long edge up
+to 1920 px. Through the page on a staged room, an upscaled one, a furnished one and `empty_room.png`: 1.7–8.8 s a clip,
+the card at 10,302 MiB throughout with FLUX still loaded. Clips in `~/bringup_inputs/panzoom/`. DV-303. Commit `6c50f0b`.
+
+**B (N): Style is six filter looks.** `video_studio/filters.py`, numpy and OpenCV on the CPU: cinematic film-look,
+watercolor, oil painting (a Kuwahara filter), ink comic, flat vector and cartoon. The palette comes from sample frames,
+the paper, canvas and grain are the same on every frame, and still areas are averaged over time, so nothing shimmers.
+Pixel art and film noir went with the old engine, as did its duration, resolution, seed and extra-prompt controls.
+
+| Look | 2 s, 640×368 | 6 s, 1280×720 |
+|---|--:|--:|
+| Cinematic film-look | 2.3 s | 21 s |
+| Watercolor | 4.4 s | not timed |
+| Oil painting | 7.8 s | 117 s |
+| Ink comic | 5.0 s | not timed |
+| Flat vector | 7.9 s | 115 s |
+| Cartoon | 6.4 s | 77 s |
+
+The card didn't move (7,202 MiB, another model loaded); RAM peaked at 2.9–3.7 GB. Clips in
+`~/bringup_inputs/style_filters/`. DV-304. Found on the way and fixed: KI-171 (an upright phone clip came out squashed
+in Face Swap and Upscale) and KI-172 (unreadable look cards). Commit `4e388f1`.
+
+**C (N): FLUX keyframes for Claymation, 3D animation and Anime.** A few frames redrawn by FLUX img2img with the
+ControlNet, the frames between carried by DIS optical flow. Holding the look from keyframe to keyframe was the hard
+part. On the 2 s interview clip, Anime ("flicker" = mean change per frame where the source holds still, in grey
+levels; the source's own is 0.15):
+
+| Way | Flicker | Time | What it looked like |
+|---|--:|--:|---|
+| One keyframe at a time, same seed | 1.71 | 361 s | a different person at each keyframe |
+| … with the first keyframe as IP-Adapter reference | 1.71 | 307 s | the palette held, the person didn't |
+| … each started from the one before, warped | 1.20 | 231 s | mostly one person, but a halo behind him and faults piling up |
+| **Four keyframes in one picture** | **0.92** | **135 s** | one person |
+
+The last one was built. Two more things it needed: the local vision model's description of each scene (without it 3D
+turned the speaker, who has dark brown skin, into a pale bald man), and lining the two neighbouring keyframes up with
+each other before blending (without it, double faces halfway between them). The final settings on the owner's three clips:
+
+| Look | Interview 2 s | Interview 5.5 s | Clip with cuts, 5.5 s | Verdict |
+|---|---|---|---|---|
+| Anime | 258 s, 1.1 | 511 s, 1.0 | 519 s, 2.1 | kept |
+| 3D animation | 259 s, 2.0 | 583 s, 2.4 | 473 s, 4.1 | dropped |
+| Claymation | 221 s, 2.7 | 470 s, 3.3 | 576 s, 6.0 | dropped |
+
+(Anime through the app, the other two through the test script; the clip with cuts' own flicker is 0.57.)
+- *Anime* reads as anime on the interview, the room and the movement are kept, no ghosting. Small things change: the
+  beard's shape, faint lettering on the plain wall. On the clip with cuts it doesn't read as anime: the close-up is a
+  soft illustration and the embroidery looks like a photo. The stronger settings tried on the close-up (denoise 0.88
+  and 0.94, before the KI-173 fix) drew it as anime but darkened the skin and broke up at the edges.
+- *3D animation* looks like 3D, but the crowd changes partway through the 2 s clip, and in the 5.5 s one it invents
+  cupboards whose edges bend and break as the man passes. On the clip with cuts the embroidery becomes a doll's face.
+- *Claymation* never looks like clay: a photo of another man, his face doubling between keyframes.
+
+Checking the slider's strong end through the page showed KI-173: FLUX gave the speaker light skin, whatever the prompt
+said. Fixed before the look went in: each keyframe gets its own frame's broad colours back. At full strength both
+people now keep their skin colour. Through the app the card peaked at 12.7–12.9 GB in most runs and for a moment at
+14.4 and 15.4 GB in two; RAM at up to 18.8 GB. ComfyUI sometimes loads FLUX again between pictures (KI-116), which is why
+times vary. The sheet, the nine clips and the full-strength ones are in
+`~/bringup_inputs/style_flux_test/`. DV-305. Commit `578d91d`.
+
+**D: Wan out of the code.** `sweep.json`, `wan_t2v.json`, `wan_i2v.json`, `wan_v2v.json`, `recipes.py`, `render.py`'s
+Wan paths, `MODEL_TABLE["video"]`, the sweep and Wan settings, the Flux↔Wan swap, Wan's downloads and their tests. The
+exclusive GPU lock stays for LoRA training. KI-124, KI-126, KI-127, KI-162, KI-163 and KI-170 retired, with twelve
+ledger rows. Wan's three files are still on disk, 12.85 GB; deleting them is the owner's decision. Commit `cb0c76f`.
+
+**The verify scripts, real mode** (`comfy=real,structure=real,vlm=real`):
+
+| Script | Result | Time | Peak VRAM (card) | Peak RAM |
+|---|---|--:|--:|--:|
+| `verify_phase7.py`, first run | FAIL 8 of 10 (P7-07, P7-08: KI-174) | 700 s | 13.94 GB | — |
+| `verify_phase7.py`, after the fix | **PASS 10 of 10** | 573 s | 12.99 GB | 17.0 GB |
+| `verify_phase3.py` | **PASS 16, SKIP 2** (P3-08 mock lever, P3-15 out of scope) | 1,807 s | 14.50 GB | 20.4 GB |
+
+Every picture and clip was looked at (`~/bringup_inputs/verify/phase7_no_wan/`, `…/phase3_no_wan/`). P3-11's three
+pan-and-zoom clips left the card at 10.48 GB; P7-10's Anime clip took 258 s.
+
+**Three bugs in how the card is freed**, found by the runs above and by stopping jobs midway:
+- KI-174, from the first Phase 7 run: after a face swap ReActor kept 2 GB that ComfyUI's `/free` doesn't reach.
+  2,374 MiB after Release VRAM before, 428 MiB after. Commit `2f164be`.
+- KI-176, from stopping an Anime job mid-drawing: leaving the page left 10,268 MiB on the card for over two minutes, and
+  the next job failed. ComfyUI's worker reads the `/free` flag, collects garbage, then sleeps; a flag set in between is
+  missed. Sent right at the end of a prompt, a plain `/free` was lost 2 times in 16; through the driver, which now queues
+  a tiny prompt after it, 0 in 16. Commit `5ee3a44`.
+- KI-175, from the same test: after Release VRAM the job went on and loaded FLUX again. Now it stops. Commit `48a1223`.
+
+With all three fixed, stopping at 11.2 GB: leaving the page 2.5 s to an idle card, Release VRAM 6.5 s; after a face swap
+0.7 s. The two verify scripts ran before the KI-175 and KI-176 fixes. Whether Release VRAM should stop every job, not
+only a training and Anime, is the owner's question O.
+
+**Tests:** 2,035 passed, 0 failed (6 min 52 s, the app stopped, `CUDA_VISIBLE_DEVICES=""`). The new tests cover the pan-and-zoom clip, the
+filter looks, the Anime path and KI-171…KI-176; Wan's tests went with it.
+
+Nothing of the app, ComfyUI or llama-server was left running; the card is at 2 MiB.
