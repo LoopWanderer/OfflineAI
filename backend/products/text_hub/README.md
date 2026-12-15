@@ -57,12 +57,13 @@ personas (see "2026-12-08 additions" below). `service.py` is an `APIRouter` (mou
   confuses the single VLM brain. The `/chat` route enforces the invariant
   defensively even if a client skips `/chat/persona`.
 - **When a reply fails** (KI-011, 2026-12-12) the bubble shows `[error] …`: a
-  model that can't load (503, e.g. `busy: wait for …`), a refused or broken-off
+  model that can't load (503, e.g. "Busy: … is still running. …"), a refused or broken-off
   request, a timeout, or the memory guard. A message too long for the 16k
   context reads "This message is too long for the model (…). Send a shorter
   one." The failed message stays on screen but is dropped from the history the
-  model sees, so the next message works. There is no message-size cap yet
-  (KI-011's open half, waiting for the owner's default). Tests:
+  model sees, so the next message works. There is no separate message-size
+  cap: the owner chose (2026-12-15) to keep llama-server's 16,384-token context
+  check as the limit. Tests:
   `tests/test_chat_errors.py`; real check DV-298.
 
 Opening the page still loads no models (the lazy-load rule); only sending
@@ -150,8 +151,8 @@ grounded image answer, threshold tuning) are deferred to Phase 8 — see
   revision reuses the loaded VLM, **unload on leaving the product / ~5-min
   idle** (`backend/idle_policy.py`; the job re-touches the window per section).
   While the job runs its VLM is leased (KI-001): another product's request that
-  would unload it is refused at once with a 503 `busy: wait for the Text Hub
-  essay job to finish (…)`, and a Knowledge Base image, video or audio added
+  would unload it is refused at once with a 503 "Busy: the Text Hub essay is
+  still running. Try again when it finishes.", and a Knowledge Base image, video or audio added
   meanwhile fails with that text. Text Hub's own chat and translation still work.
 
 Verified by `pytest tests/test_writers.py` (63 tests: essay-type
@@ -226,7 +227,7 @@ to Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows DV-054…DV-059.
 - **Model policy** — service-style: **load on submit**, unload on leaving the
   product / ~5-min idle (`backend/idle_policy.py`; the job re-touches the window
   each chapter/scene). As for essays, the running job's VLM is leased (KI-001), so
-  another product's conflicting request gets a 503 `busy: …` until it ends.
+  another product's conflicting request gets a 503 "Busy: …" until it ends.
 
 #### Full-length run projection (200–300 pages)
 

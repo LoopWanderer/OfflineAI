@@ -1417,6 +1417,17 @@ COMFY_EXECUTION_TIMEOUT_S: float = float(
 COMFY_HTTP_TIMEOUT_S: float = float(
     os.environ.get("OFFLINE_AI_COMFY_HTTP_TIMEOUT_S", 60)
 )
+# KI-157 (the owner's decision G, 2026-12-15): ComfyUI applies /free only after
+# the prompt it is running ends (an interrupted FLUX step can take ~10 s), so a
+# model loaded outside ComfyUI (llama-server, faster-whisper, XTTS, ACE-Step)
+# right after a page leave or an Atelier switch could start on a full card.
+# Before such a load the Model Manager waits until ComfyUI is idle and its VRAM
+# has dropped, up to this many seconds, then loads whatever happened (the
+# existing out-of-memory handling deals with the rest). No wait in mock mode,
+# with ComfyUI not started, or when /free found ComfyUI idle. 0 turns it off.
+COMFY_FREE_WAIT_S: float = float(
+    os.environ.get("OFFLINE_AI_COMFY_FREE_WAIT_S", 30)
+)
 
 # ComfyUI stdout/stderr land here (gitignored with engines/) so a Phase 8
 # bring-up failure has a log to paste back.

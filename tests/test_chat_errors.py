@@ -194,10 +194,11 @@ def test_a_refused_load_leaves_no_turn_either(env, monkeypatch):
     _, store = env
 
     def refuse(*args, **kwargs):
-        raise model_manager.ModelBusyError("busy: wait for the Audio Studio music job to finish")
+        raise model_manager.ModelBusyError(
+            "Busy: the Audio Studio music generation is still running. Try again when it finishes.")
 
     monkeypatch.setattr(model_manager.get_manager(), "acquire", refuse)
     response = client.post("/api/text_hub/chat", json={"message": "hello"})
     assert response.status_code == 503
-    assert response.json()["detail"].startswith("busy: wait for")
+    assert response.json()["detail"].startswith("Busy: the Audio Studio music generation")
     assert store.get_turns("text_hub") == []

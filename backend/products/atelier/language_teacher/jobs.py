@@ -22,7 +22,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Optional
 
-from backend import config, idle_policy, job_context
+from backend import config, idle_policy, job_context, job_names
 
 log = logging.getLogger("offline_ai.atelier.language_teacher.jobs")
 
@@ -117,7 +117,7 @@ def run_in_thread(job: LTJob, worker: Callable[[], None], *,
     # KI-002: a session wipe of the product cancels the job (`job_context`).
     ticket = job_context.open_ticket(
         config.LANGUAGE_TEACHER_PRODUCT_ID, job_id=job.id, cancel_job=None,
-        cancel_on_wipe=cancel_on_wipe, label=f"Language Teacher {job.kind} job",
+        cancel_on_wipe=cancel_on_wipe, label=job_names.plain_name(config.LANGUAGE_TEACHER_PRODUCT_ID, job.kind),
     )
 
     def _run() -> None:

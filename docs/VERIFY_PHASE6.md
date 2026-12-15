@@ -248,9 +248,10 @@ stays resident, so `loaded_models` is non-empty → `POST /api/vram/release` →
   dashboard (leaving Atelier entirely). Every sub-module's data (courses,
   plans, invitations/jobs) is gone; nothing survives a page exit. A job still
   running when you leave or switch sub-modules is cancelled (log:
-  `session wipe: cancelled the Wedding music job (…)`) and its GPU work stops
+  `session wipe: cancelled the Wedding song (…)`) and its GPU work stops
   (KI-002, **DV-294**). While a job runs, a second job in the same sub-module
-  that needs another engine fails with `busy: wait for the … job to finish`, and
+  that needs another engine fails with "Busy: … is still running. Try again when
+  it finishes.", and
   a direct request (speaking check, planner chat) gets a 503 with that text
   (KI-001, **DV-295**).
 

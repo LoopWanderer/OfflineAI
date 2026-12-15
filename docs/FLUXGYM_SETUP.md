@@ -224,9 +224,10 @@ scripting an import).
 ## 6. Operational notes
 
 - **Exclusive GPU**: while a run is live, the Model Manager refuses every
-  other product's load (`ExclusiveGpuLockError` → HTTP 503 "training in
-  progress"). Starting a run while another Image Studio job is still running
-  is refused too (409 `busy: …`, KI-001). Cancel (the pane button / `POST
+  other product's load (`ExclusiveGpuLockError` → HTTP 503 "Busy: the Custom
+  Subject training is using the whole GPU. Try again when it finishes, or
+  cancel it."). Starting a run while another Image Studio job is still running
+  is refused too (409 "Busy: … is still running. …", KI-001). Cancel (the pane button / `POST
   /api/image_studio/subject/train/cancel`) or the dashboard's **Release
   VRAM** stops the trainer and every process it started (it runs in a
   process group of its own: `accelerate launch` starts the real trainer as a

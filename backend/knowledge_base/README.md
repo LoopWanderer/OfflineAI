@@ -93,8 +93,8 @@ that goes on after the page is closed (the KB is registered as one,
 
 While a document processes, the models it loads are leased (KI-001,
 2026-12-12): a chat or another product's request that would unload them gets a
-503 `busy: wait for the Knowledge Base's processing of a document to finish (it
-is using vlm…)`. A TXT, PDF or DOCX loads no model and blocks nothing. The other
+503 "Busy: the Knowledge Base's document processing is still running. Try
+again when it finishes." (the model keys go to the log only, B8 2026-12-15). A TXT, PDF or DOCX loads no model and blocks nothing. The other
 way round, an image, video or audio added while another product's job holds the
 GPU (e.g. a Text Hub essay or novel) fails at once with that job's busy message:
 the row shows Failed, and hovering it gives the reason. The KB's own processing

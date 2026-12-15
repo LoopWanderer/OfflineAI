@@ -30,7 +30,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-from backend import idle_policy, job_context
+from backend import idle_policy, job_context, job_names
 
 log = logging.getLogger("offline_ai.video_studio.jobs")
 
@@ -94,6 +94,10 @@ class VideoJob:
     meta: Dict[str, Any] = field(default_factory=dict)
     _clock: Callable[[], float] = field(default=time.monotonic, repr=False)
     _started_at: Optional[float] = field(default=None, repr=False)
+    # KI-154: a job that makes several passes over the frames (the video face
+    # swap) times its ETA per pass, from the first step seen in the pass.
+    _pass_started_at: Optional[float] = field(default=None, repr=False)
+    _pass_first_step: int = field(default=0, repr=False)
     _eta_seconds: Optional[float] = field(default=None, repr=False)
     _elapsed_at_complete: Optional[float] = field(default=None, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -123,9 +127,23 @@ class VideoJob:
             if self._started_at is None:
                 self._started_at = self._clock()
 
+    def begin_pass(self, first_step: int) -> None:
+        """A new pass over the frames begins at `first_step` (KI-154: the video
+        face swap's passes). Its ETA restarts: it is measured on this pass's own
+        cadence, from now and this step on. The elapsed time still counts from
+        the job's start."""
+        with self._lock:
+            now = self._clock()
+            self._pass_started_at = now
+            self._pass_first_step = int(first_step)
+            if self._started_at is None:
+                self._started_at = now
+            self._eta_seconds = None
+
     def step_progress(self, step: int, total: int, *, phase: str = "") -> None:
         """Advance the sampler step, recompute progress + ETA from the observed
-        per-step cadence, and (on the first step) stamp the start time."""
+        per-step cadence, and (on the first step) stamp the start time. Within a
+        pass (`begin_pass`) the cadence is the pass's own."""
         with self._lock:
             if self.status not in TERMINAL_STATUSES:
                 self.status = STATUS_RUNNING
@@ -140,7 +158,14 @@ class VideoJob:
                 self.progress = max(0.0, min(1.0, self.step / float(total)))
             # ETA from the measured cadence: time since the first step / steps
             # taken so far, scaled by the steps remaining.
-            if self._started_at is not None and self.step >= 1 and total > self.step:
+            if self._pass_started_at is not None:
+                done = self.step - self._pass_first_step
+                if total and self.step >= total:
+                    self._eta_seconds = 0.0
+                elif done >= 1:
+                    per_step = max(0.0, now - self._pass_started_at) / float(done)
+                    self._eta_seconds = per_step * float(total - self.step)
+            elif self._started_at is not None and self.step >= 1 and total > self.step:
                 elapsed = max(0.0, now - self._started_at)
                 per_step = elapsed / float(self.step)
                 self._eta_seconds = per_step * float(total - self.step)
@@ -242,7 +267,7 @@ def run_in_thread(job: VideoJob, worker: Callable[[], None], *,
     # KI-002: a session wipe of the product cancels the job (`job_context`).
     ticket = job_context.open_ticket(
         job.product_id, job_id=job.id, cancel_job=job.cancel,
-        cancel_on_wipe=cancel_on_wipe, label=f"Video Studio {job.mode} job",
+        cancel_on_wipe=cancel_on_wipe, label=job_names.plain_name(job.product_id, job.mode),
     )
 
     def _run() -> None:

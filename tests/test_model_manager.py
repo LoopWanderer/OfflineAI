@@ -243,15 +243,18 @@ def test_exclusive_refusal_names_what_holds_the_lock():
             manager.acquire("text_hub", ["brain"])
         return str(err.value)
 
+    # B8 (the owner, 2026-12-15): plain words, no product ids or model keys.
     blocked_by_wan = refusal("video_studio", wan)
-    assert "'video_studio' holds the GPU exclusively" in blocked_by_wan
-    assert "Wan video job" in blocked_by_wan
-    assert "until Video Studio releases it" in blocked_by_wan
+    assert blocked_by_wan == ("Busy: Video Studio's video model is using the whole GPU. "
+                              "Leave Video Studio or press Release VRAM, then try again.")
     assert "training" not in blocked_by_wan
     blocked_by_training = refusal("image_studio_training", train)
-    assert "LoRA training in progress" in blocked_by_training
-    assert "until training finishes or is cancelled" in blocked_by_training
-    assert "Wan" not in blocked_by_training
+    assert blocked_by_training == ("Busy: the Custom Subject training is using the whole GPU. "
+                                   "Try again when it finishes, or cancel it.")
+    assert "Video Studio" not in blocked_by_training
+    for message in (blocked_by_wan, blocked_by_training):  # no product ids or model keys
+        assert "_" not in message and "'" not in message.replace("Studio's", "")
+        assert train not in message and "brain" not in message
 
 
 def test_exclusive_holder_may_keep_acquiring(harness):

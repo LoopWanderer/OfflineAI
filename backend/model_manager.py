@@ -49,7 +49,7 @@ import threading
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterable, List, Optional, Protocol
 
-from backend import config, job_context
+from backend import config, job_context, job_names
 from backend.config import ModelSpec
 
 log = logging.getLogger("offline_ai.model_manager")
@@ -147,6 +147,9 @@ class ComfyUIBackend(Protocol):
 
     def is_running(self) -> bool: ...
 
+    # Optional (KI-157): `wait_until_freed(before=...) -> float`, called before a
+    # load outside ComfyUI; the Model Manager skips it when a backend lacks it.
+
 
 # ---------------------------------------------------------------------------
 # Mock backends (sandbox / EXECUTION_MODE="mock")
@@ -200,6 +203,11 @@ class MockComfyUIBackend:
         self.calls.append(("free_memory",))
         self._loaded_keys.clear()
         log.info("[mock comfyui] free-memory API called")
+
+    def wait_until_freed(self, *, before: str = "the next load",
+                         limit_s: Optional[float] = None) -> float:
+        """KI-157: mock mode never waits (no real card to free)."""
+        return 0.0
 
     def is_running(self) -> bool:
         return bool(self._loaded_keys)
@@ -357,12 +365,14 @@ class ModelManager:
         keys = list(dict.fromkeys(model_keys))  # dedupe, keep caller's order
         with self._lock:
             if self._exclusive_product is not None and product_id != self._exclusive_product:
-                what, until = self._exclusive_holder_locked()
-                raise ExclusiveGpuLockError(
-                    f"'{self._exclusive_product}' holds the GPU exclusively "
-                    f"({what} -- it needs the whole 16GB card). "
-                    f"'{product_id}' cannot load models until {until}."
+                # B8 (the owner, 2026-12-15): a plain message for the user; the
+                # internal detail (product ids, model keys) goes to the log only.
+                log.info(
+                    "refused loading %s for '%s': '%s' holds the GPU exclusively "
+                    "(loaded=[%s])", keys, product_id, self._exclusive_product,
+                    ", ".join(self._loaded),
                 )
+                raise ExclusiveGpuLockError(self._exclusive_refusal_locked())
             unknown = [k for k in keys if k not in self.registry]
             if unknown:
                 raise UnknownModelKeyError(
@@ -529,26 +539,30 @@ class ModelManager:
                 continue
             busy = sorted(held & doomed)
             if busy:
-                log.info("refused %s: the %s is using %s", doing, ticket.description, busy)
-                raise ModelBusyError(
-                    f"busy: wait for the {ticket.description} to finish (it is using "
-                    f"{', '.join(busy)}, which {doing} would unload)"
+                # B8 (the owner, 2026-12-15): the user gets a plain message
+                # ("Busy: the Video Studio face swap is still running. ..."); the
+                # internal detail goes to the log only.
+                log.info(
+                    "refused %s: %s ('%s' job %s) is using %s, which it would unload",
+                    doing, ticket.description, ticket.product_id,
+                    ticket.job_id or ticket.number, busy,
                 )
+                raise ModelBusyError(job_names.busy_message(ticket.description))
 
-    def _exclusive_holder_locked(self) -> tuple[str, str]:
-        """What holds the exclusive lock and what frees it, for the refusal
-        message (KI-133: it always said "training", even while a Wan video job
-        held the lock). Read from the holder's resident models."""
+    def _exclusive_refusal_locked(self) -> str:
+        """The plain refusal while the exclusive lock is held: what holds it and
+        what frees it, read from the holder's resident models (KI-133: it always
+        said "training", even while a Wan video job held the lock). No internal
+        names (B8, the owner 2026-12-15)."""
         loaded = list(self._loaded)
         if config.IMAGE_STUDIO_TRAIN_KEY in loaded:
-            return ("LoRA training in progress",
-                    "training finishes or is cancelled")
+            return ("Busy: the Custom Subject training is using the whole GPU. "
+                    "Try again when it finishes, or cancel it.")
         if config.VIDEO_STUDIO_MODEL_KEY in loaded:
-            return ("a Wan video job: the Wan2.2 video model is loaded",
-                    "Video Studio releases it (leave Video Studio, or press "
-                    "Release VRAM)")
-        return (f"{', '.join(loaded) or 'nothing'} loaded",
-                "it releases the GPU (or press Release VRAM)")
+            return ("Busy: Video Studio's video model is using the whole GPU. "
+                    "Leave Video Studio or press Release VRAM, then try again.")
+        return ("Busy: another part of the app is using the whole GPU. "
+                "Try again when it finishes, or press Release VRAM.")
 
     def _status_locked(self) -> dict:
         return {
@@ -569,10 +583,12 @@ class ModelManager:
             if self._llama.is_running():
                 log.info("llama-server already running -- '%s' reuses it", key)
             else:
+                self._wait_for_comfy_to_free_locked(key)
                 self._llama.start(entry.spec)
         elif entry.serving == SERVING_COMFYUI:
             self._comfy.load(entry.spec)
         else:
+            self._wait_for_comfy_to_free_locked(key)
             self._load_inprocess(entry)
         self._loaded[key] = entry
         log.info(
@@ -580,6 +596,20 @@ class ModelManager:
             key, ", ".join(self._loaded),
             self._status_locked()["estimated_vram_gb"],
         )
+
+    def _wait_for_comfy_to_free_locked(self, key: str) -> None:
+        """KI-157 (the owner's decision G, 2026-12-15): before a load outside
+        ComfyUI, give ComfyUI time to apply a `/free` sent while a prompt ran
+        (up to `config.COMFY_FREE_WAIT_S`), so the load doesn't start on a full
+        card. The backend decides whether to wait (never in mock mode or with
+        ComfyUI not started) and logs how long; the load goes ahead after it."""
+        wait = getattr(self._comfy, "wait_until_freed", None)
+        if wait is None:
+            return
+        try:
+            wait(before=f"loading '{key}'")
+        except Exception:  # noqa: BLE001 -- the wait is a courtesy: load anyway
+            log.exception("waiting for ComfyUI to free the card failed (loading '%s' anyway)", key)
 
     def _load_inprocess(self, entry: ManagedModel) -> None:
         if entry.loader is not None:

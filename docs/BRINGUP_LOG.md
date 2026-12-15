@@ -2863,6 +2863,65 @@ one failure, `test_tts_round_trips_to_a_decodable_wav` (`assert 'complete' in ('
 then passed five times in a row. The KI-152/KI-155 tests (`tests/test_comfy_driver.py`) and the KI-156 tests
 (`tests/test_longform.py`) fail on the old code.
 
+## 2026-12-15 — The owner's answers recorded; B6, B8, G and I built (branch `owner-decisions-2026-12-15`, mock mode)
+
+`OWNER_DECISIONS.md` "Open for the owner" and its new "The owner's answers (2026-12-15)"; `PROJECT_STATUS.md` §6
+item 6. The work was done in a git worktree (`~/Documents/OfflineAI-decisions`, branch `owner-decisions-2026-12-15`
+from `origin/main` at `d37d70c`), because another session was fixing KI-149, KI-147 and KI-148 in the main checkout
+on `main` at the same time and used the GPU. Mock mode only: no GPU, no app, no ComfyUI or llama-server, nothing
+installed. The tests ran with the main checkout's Python from the worktree's root (`CUDA_VISIBLE_DEVICES=""
+OFFLINE_AI_COMFY_PORT=18188`), so they used the worktree's own code and its own `session_tmp/`. The branch is pushed,
+not merged: it touches `backend/main.py` (one import, a response model and the new `GET /api/jobs/running` route),
+which that session also changes.
+
+**Recorded:**
+
+- **A (KI-011):** no extra chat-size cap; llama-server's 16,384-token context check stays the limit. KI-011 fixed;
+  DV-298's note updated.
+- **B:** B1–B5, B7, B9 and B10 kept as built ("kept, owner 2026-12-15" in KI-003, KI-002, KI-001, KI-042 and KI-142).
+- **E, H and KI-049 option (c):** approved, pending install (the installs session builds them; XTTS-v2's CPML
+  accepted, KI-098).
+
+**Built:**
+
+- **B8 (KI-001):** a busy refusal (503) names the job in plain words, e.g. "Busy: the Video Studio face swap is still
+  running. Try again when it finishes."; the internal detail (ticket, model keys, lease holders) goes to the log
+  only. New `backend/job_names.py` gives every job label a plain name (39 modes); a whole-GPU refusal names the
+  Custom Subject training, Video Studio's video model or "another part of the app", and says what to do.
+- **B6 (KI-001):** Release VRAM stays the panic button, but while any job runs the page first asks "A job is running.
+  Stop it and free the GPU?" (the new `GET /api/jobs/running`); Cancel does nothing, OK frees as before, and with no
+  job running there is no question. If the check itself fails the page frees without asking. The page's real
+  `api.js` and `release_vram.js` were run in headless Chrome (`--headless=new`, `fetch` and `confirm` stubbed, no
+  app): no job, no question, freed; a job and Cancel, the exact question, nothing freed; a job and OK, freed; the
+  check failing, freed without asking; the button enabled again each time. Card check: DV-295 case (4).
+- **G (KI-157):** before a load outside ComfyUI (llama-server, the in-app engines) the Model Manager waits until
+  ComfyUI is idle and its VRAM has dropped, up to `COMFY_FREE_WAIT_S` = 30 s (`OFFLINE_AI_COMFY_FREE_WAIT_S`; 0
+  turns it off), then goes ahead whatever happened, and logs the wait. It waits only when its `/free` went out while
+  ComfyUI had a prompt running or queued (ComfyUI applies `/free` after that prompt); no wait in mock mode or with
+  ComfyUI not started. On the way: llama-server's early-exit error quoted the whole log file, earlier runs
+  included; it now quotes only this start's lines (in KI-157's row). Card check: DV-299.
+- **I (KI-154):** a video face swap shows one named bar per pass ("Loading frames", "Checking frames", "Analysing
+  faces", "Swapping faces", "Restoring faces", e.g. "Analysing faces 40/165"), the ETA restarting with each pass on
+  that pass's own speed and the elapsed time counting from the start. Each pass is named from the node that sends
+  it, by its type in `reactor_video_faceswap.json`, not from the order of the events. The mock now sends the
+  recipe's passes. Card check: DV-300.
+
+No new KI IDs were used (KI-159 went to the bug-fix session on `main`, so the next free is KI-160); the new ledger
+rows are DV-299 and DV-300.
+
+**Tests:** 1,896: 1,895 pass and 1 is skipped; 35 new: `tests/test_job_names.py` (11),
+`test_release_vram_confirm.py` (5), `test_comfy_free_wait.py` (9), `test_faceswap_passes.py` (7), one in
+`test_model_leases.py` and two in `test_vlm.py`. The skip is `test_comfy_patches.py`'s x-flux-comfyui check (the
+worktree has no `engines/`), as in this worktree's first run on `origin/main` (1,860 passed, 1 skipped, 8 min 13 s).
+The first full run (13 min 2 s) had one failure, `test_training_holds_the_exclusive_gpu_lock_against_other_products`,
+which still looked for the old "training in progress" (fixed in the B8 follow-up commit). The second (8 min 21 s):
+1,894 passed, 1 skipped, and P0-13 (`test_full_verify_all_checks_pass_in_mock_mode`) failed: it reads the real card
+through NVML, and the bug-fix session's GPU use moved the card from 0.57 to 1.42 GB during the check, as on
+2026-12-10. Its file then passed alone (8 passed). It touches nothing changed here.
+
+The branch was merged into `main` after the KI-149/KI-148 session's push (`e232e46`); see the next entry and its
+merge commit.
+
 ## 2026-12-15 — Machine 3: KI-149 fixed; the verify scripts run on the card (KI-148); KI-159…KI-163
 
 `PROJECT_STATUS.md` §6 item 3: three recorded bugs, highest severity first. Every card run started on an idle card

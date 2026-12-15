@@ -42,7 +42,7 @@ from typing import List, Optional, Protocol, Sequence, Tuple
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel
 
-from backend import config, idle_policy, job_context
+from backend import config, idle_policy, job_context, job_names
 from backend.knowledge_base import colqwen_index, file_server, retrieve
 from backend.knowledge_base.retrieve import Chunk
 
@@ -446,13 +446,13 @@ class KnowledgeBase:
         policy.register_background(config.KB_INGEST_PRODUCT_ID)
         policy.touch(config.KB_INGEST_PRODUCT_ID, feature=KB_INGEST_FEATURE)
         # KI-001: while a document processes, the models it loads are leased,
-        # so another product's request is refused ("busy: wait for ...")
+        # so another product's request is refused ("Busy: ... is still running")
         # instead of unloading them. Only what it loads: a text document uses
         # none, so it holds back nothing a previous image left resident. A
         # session wipe doesn't stop it (background work, KI-142).
         ticket = job_context.open_ticket(
             config.KB_INGEST_PRODUCT_ID, job_id=doc_id, cancel_on_wipe=False,
-            label="Knowledge Base's processing of a document", lease_on_start=False,
+            label=job_names.plain_name("knowledge_base", "ingest"), lease_on_start=False,
         )
         with job_context.bound(ticket), policy.busy(config.KB_INGEST_PRODUCT_ID):
             return self._run_ingest_held(doc_id, record, progress)

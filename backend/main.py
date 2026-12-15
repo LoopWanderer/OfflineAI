@@ -38,6 +38,7 @@ from backend import (
     config,
     dev_mode,
     idle_policy,
+    job_context,
     model_manager,
     resource_monitor,
     session,
@@ -267,6 +268,12 @@ class ModelsStatusResponse(BaseModel):
     estimated_vram_gb: float
 
 
+class RunningJobsResponse(BaseModel):
+    # The plain names of the jobs running now, oldest first (B6, the owner
+    # 2026-12-15): the Release VRAM button asks before it stops them.
+    running_jobs: list[str]
+
+
 class DevSubmitRequest(BaseModel):
     product_id: str
     style: Literal["chatbot", "service"] = "service"
@@ -360,6 +367,13 @@ def models_status() -> ModelsStatusResponse:
     # Model Manager introspection for the UI (Task 0.4): which product is
     # active, which models are resident, and their estimated VRAM cost.
     return ModelsStatusResponse(**model_manager.get_manager().status())
+
+
+@app.get("/api/jobs/running", response_model=RunningJobsResponse)
+def running_jobs() -> RunningJobsResponse:
+    # B6 (the owner, 2026-12-15): the Release VRAM button stays the panic
+    # button, but asks first while any job is running (frontend/js/release_vram.js).
+    return RunningJobsResponse(running_jobs=job_context.running_job_names())
 
 
 @app.post("/api/dev/submit", response_model=DevSubmitResponse)

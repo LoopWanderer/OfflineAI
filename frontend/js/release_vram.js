@@ -6,6 +6,13 @@
  * markup, disabled by default until this script enables it) to
  * POST /api/vram/release, flashing a confirmation on the button itself.
  *
+ * The button stays the panic button: it frees everything, a running job's
+ * models included. While a job is running it first asks "A job is running.
+ * Stop it and free the GPU?" -- Cancel does nothing, OK frees the GPU. With no
+ * job running it asks nothing (the owner's decision B6, 2026-12-15). Whether a
+ * job runs comes from GET /api/jobs/running (`running_jobs`); if that check
+ * itself fails, the button frees the GPU without asking, as before.
+ *
  * Freeing memory for real (Model Manager release_all()) lands in Task
  * 0.4 -- this task wires the button to the stub route in backend/main.py
  * so the click round-trip works end-to-end today.
@@ -18,6 +25,7 @@
   "use strict";
 
   const FLASH_DURATION_MS = 1500;
+  const CONFIRM_WHILE_A_JOB_RUNS = "A job is running. Stop it and free the GPU?";
 
   function flash(button, text, isError) {
     const original = button.dataset.originalLabel || button.textContent;
@@ -30,10 +38,25 @@
     }, FLASH_DURATION_MS);
   }
 
+  async function jobsRunning() {
+    try {
+      const status = await global.OfflineAI.api.getRunningJobs();
+      return (status && status.running_jobs) || [];
+    } catch (err) {
+      // The panic button must still work: free the GPU without asking.
+      console.warn("release_vram: could not check for running jobs", err);
+      return [];
+    }
+  }
+
   async function onReleaseClick(event) {
     const button = event.currentTarget;
     button.disabled = true;
     try {
+      const running = await jobsRunning();
+      if (running.length > 0 && !global.confirm(CONFIRM_WHILE_A_JOB_RUNS)) {
+        return; // Cancel does nothing
+      }
       await global.OfflineAI.api.releaseVram();
       flash(button, "Released!", false);
     } catch (err) {

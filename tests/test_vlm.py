@@ -375,18 +375,52 @@ def test_start_is_idempotent_while_running(model_files, tmp_path):
     assert len(spawned) == 1
 
 
-def test_start_fails_when_process_exits_early(model_files, tmp_path):
-    (tmp_path / "llama-server.log").write_text("mmproj load failed: bad magic\n")
-    manager, _ = make_manager(
-        model_files, tmp_path,
-        process=FakeProcess(exit_immediately=True),
-        health=lambda url: False,
+def _failing_start(model_files, tmp_path, writes: bytes):
+    """A manager whose llama-server writes `writes` to its log, then exits 1."""
+    exe, backbone, mmproj = model_files
+
+    def factory(cmd, **kw):
+        kw["stdout"].write(writes)
+        kw["stdout"].flush()
+        return FakeProcess(exit_immediately=True)
+
+    return vlm.LlamaServerManager(
+        exe=exe, backbone=backbone, mmproj=mmproj, host="127.0.0.1", port=9999,
+        log_path=tmp_path / "llama-server.log", popen_factory=factory,
+        health_check=lambda url: False, sleep=lambda s: None,
     )
+
+
+def test_start_fails_when_process_exits_early(model_files, tmp_path):
+    manager = _failing_start(model_files, tmp_path, b"mmproj load failed: bad magic\n")
     with pytest.raises(vlm.VLMServerStartupError) as excinfo:
         manager.start()
     assert "exited with code 1" in str(excinfo.value)
     assert "bad magic" in str(excinfo.value)  # log tail surfaces in the error
     assert not manager.is_running()
+
+
+def test_a_failed_start_quotes_its_own_log_lines_not_the_previous_runs(model_files, tmp_path):
+    """KI-157: the error quoted llama-server.log's last lines whoever wrote them, so a
+    failed start showed the previous run's lines instead of its own."""
+    (tmp_path / "llama-server.log").write_text("previous run: server is listening\n" * 30)
+    manager = _failing_start(
+        model_files, tmp_path,
+        b"ggml_backend_cuda_buffer_type_alloc_buffer: allocating 4168.00 MiB on device 0: "
+        b"cudaMalloc failed: out of memory\n")
+    with pytest.raises(vlm.VLMServerStartupError) as excinfo:
+        manager.start()
+    assert "cudaMalloc failed: out of memory" in str(excinfo.value)
+    assert "previous run" not in str(excinfo.value)
+
+
+def test_a_failed_start_that_wrote_nothing_says_so(model_files, tmp_path):
+    (tmp_path / "llama-server.log").write_text("previous run: server is listening\n")
+    manager = _failing_start(model_files, tmp_path, b"")
+    with pytest.raises(vlm.VLMServerStartupError) as excinfo:
+        manager.start()
+    assert "(llama-server wrote nothing to its log)" in str(excinfo.value)
+    assert "previous run" not in str(excinfo.value)
 
 
 def test_startup_timeout_kills_and_raises(model_files, tmp_path):

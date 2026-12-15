@@ -36,9 +36,11 @@ itself was removed on 2026-12-12 (owner decision).
   cancels its running jobs, wipes its session and unloads its models at once;
   nothing is sent while the picker is showing.
 - A running job keeps its models (KI-001): a second job in the same sub-module
-  that needs another engine fails with "busy: wait for the <Module> <kind> job to
-  finish …", and a direct request (the speaking check, the planner chat) gets a
-  503 with that text. Release VRAM still frees everything.
+  that needs another engine fails with "Busy: the <job> is still running. Try
+  again when it finishes." (e.g. "the Wedding song"; the plain job names are in
+  `backend/job_names.py`), and a direct request (the speaking check, the planner
+  chat) gets a 503 with that text. Release VRAM still frees everything (it asks
+  first while a job runs).
 - `__init__.py` aggregates every sub-module's router under `/api/atelier/<id>/...`,
   so `backend/main.py` mounts one router for the whole suite.
 - `design_jobs.py` is the small job/upload/download helper Brand Designer and
