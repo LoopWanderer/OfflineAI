@@ -33,8 +33,8 @@ What Task 7.3 asks for, all here:
     silently mangled. The expectation copy says per-frame upscaling is slow.
  4. **VRAM small (ESRGAN only)** -- **base-independent**: acquiring the SAME
     `image_upscale` MODEL_TABLE row Task 2.4 already registered (~0.3-0.5GB)
-    loads NEITHER the Wan base NOR any Flux base; acquiring it unloads
-    Video Studio's own warm siblings (incl. any exclusive Wan) first.
+    loads no Flux base; acquiring it unloads Video Studio's own warm
+    siblings first.
 
 Sandbox note (`dev_phases/01_SANDBOX_WORKFLOW.md`): the Model Manager
 base-independence, the caps clamping, the per-frame job/ETA pipeline, the
@@ -113,7 +113,7 @@ class UpscaleError(RuntimeError):
 def realesrgan_present() -> bool:
     """True iff at least one Real-ESRGAN .pth is installed under the shared
     upscale-models cache (Phase-2 setup) -- the real-mode half of the
-    capability gate. Base-independent, so it does NOT depend on any Wan/Flux
+    capability gate. Base-independent, so it does NOT depend on any Flux
     base -- the SAME file check Image Studio's own upscale implicitly relies on
     (it has no capability gate of its own)."""
     return any(
@@ -123,9 +123,9 @@ def realesrgan_present() -> bool:
 
 
 def upscale_capability() -> Dict[str, Any]:
-    """Whether video upscale is OFFERED, and why. Base-independent, so it does
-    NOT depend on Wan being installed -- only the shared Real-ESRGAN pack.
-    Degrades gracefully (identical shape to the generation / faceswap gates)."""
+    """Whether video upscale is OFFERED, and why. Base-independent: it
+    needs only the shared Real-ESRGAN pack. Degrades gracefully (the same shape as
+    the faceswap gate)."""
     mode = config.component_mode("comfy")
     if not config.VIDEO_STUDIO_ENABLED:
         return {"available": False, "installed": realesrgan_present(), "mode": mode,
@@ -331,7 +331,7 @@ def get_capability() -> Dict[str, Any]:
 
 
 # ===========================================================================
-# Base-independent acquire -- unload EVERYTHING else first (no Wan/Flux base)
+# Base-independent acquire -- unload EVERYTHING else first (no Flux base)
 # ===========================================================================
 
 
@@ -340,9 +340,8 @@ def acquire_upscale_base_independent(
 ) -> Dict[str, Any]:
     """Acquire the small `image_upscale` tool with NO diffusion base resident
     (the Task-7.3 "VRAM small (ESRGAN only)"). If Video Studio itself already
-    holds a warm Wan (the exclusive `video` base) or any other sibling, free
-    everything first -- a same-product acquire would otherwise co-load and
-    leave Wan in VRAM. A DIFFERENT product's models (e.g. a warm Image Studio
+    holds another of its tools, free everything first -- a same-product
+    acquire would otherwise load the upscaler beside it. A DIFFERENT product's models (e.g. a warm Image Studio
     Flux base, or Image Studio's own `image_upscale` acquire) are unloaded by
     the acquire (one-product-at-a-time); a DIFFERENT product's EXCLUSIVE lock
     (LoRA training) makes the acquire raise `ExclusiveGpuLockError` -> a clean
@@ -355,12 +354,12 @@ def acquire_upscale_base_independent(
     if status0["active_product"] == PRODUCT_ID and others:
         log.info(
             "video_studio upscale: freeing Video Studio's warm sibling(s) %s "
-            "(incl. any exclusive Wan) so the upscale runs base-independent", others,
+            "so the upscale runs base-independent", others,
         )
         manager.release_all(unless_busy=True)  # KI-001: refused while a job uses them
     log.info(
         "video_studio upscale: acquiring '%s' base-independent — unloading "
-        "everything else first (%s); NO Wan/Flux base loads",
+        "everything else first (%s); NO Flux base loads",
         UPSCALE_KEY, others or "nothing resident",
     )
     status = manager.acquire(PRODUCT_ID, keys, exclusive=False)
@@ -914,7 +913,7 @@ def _run_upscale_job(
     log.info(
         "video_studio upscale job %s: %s upscale, %d/%d frame(s) at %dx, %dx%d "
         "@ %.1ffps, audio_preserved=%s, base-independent (est VRAM %.2fGB, no "
-        "Wan/Flux base)", job.id, config.component_mode("comfy"),
+        "Flux base)", job.id, config.component_mode("comfy"),
         result.processed_frames, result.source_frames, result.scale, result.width,
         result.height, result.fps, result.audio_preserved, est,
     )
@@ -925,8 +924,7 @@ def upscale(payload: UpscaleRequest) -> JobResponse:
     """Per-frame Real-ESRGAN upscale (ffmpeg extract -> Task 2.4's recipe per
     frame -> ffmpeg reassemble with the original audio muxed back).
     **Base-independent**: acquires the small, SHARED `image_upscale` tool
-    through the Model Manager -- unloading everything else first (incl. any
-    warm Wan base) -- so NO diffusion base is resident. Returns a pollable job
+    through the Model Manager -- unloading everything else first -- so NO diffusion base is resident. Returns a pollable job
     with per-frame progress."""
     cap = upscale_capability()
     if not cap.get("available"):

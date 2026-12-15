@@ -11,7 +11,7 @@
  *   GET  /upscale/result/{id}/{name} a clip download (before or after; mp4/webp)
  *
  * A short clip in -> every frame upscaled (2x/4x) via Real-ESRGAN, with the
- * ORIGINAL AUDIO kept. Base-independent (no Wan/Flux base loaded). The pane
+ * ORIGINAL AUDIO kept. Base-independent (no Flux base loaded). The pane
  * shows the caps + expectation UP FRONT (per-frame upscaling is slow), per-frame
  * progress with an ETA, and a SIDE-BY-SIDE before/after preview + download.
  */
@@ -155,7 +155,7 @@
         if (job.meta && job.meta.vram_margin_gb !== undefined) {
           $("up-vram").textContent = "Peak VRAM est ≈ " + job.meta.est_peak_vram_gb +
             " GB (margin " + job.meta.vram_margin_gb + " GB under 16 GB) — base-independent, " +
-            "no Wan/Flux base loaded.";
+            "no Flux base loaded.";
         }
         if (job.status === "complete") { finishPoll(); renderResult(job); }
         else if (job.status === "error") { finishPoll(); showProgress(false); setError(job.error || "the upscale failed"); }

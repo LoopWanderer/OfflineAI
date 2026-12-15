@@ -10,7 +10,7 @@
  *   GET  /faceswap/result/{id}/{name} the swapped clip download (mp4 / webp)
  *
  * A source face + a short target clip -> the face swapped onto the subject on
- * every frame, with the ORIGINAL AUDIO kept. Base-independent (no Wan/Flux base
+ * every frame, with the ORIGINAL AUDIO kept. Base-independent (no Flux base
  * loaded). The pane shows the caps + expectation UP FRONT, per-frame progress
  * with an ETA, and an honest note about audio + any length truncation.
  */
@@ -149,7 +149,7 @@
         if (job.meta && job.meta.vram_margin_gb !== undefined) {
           $("fs-vram").textContent = "Peak VRAM est ≈ " + job.meta.est_peak_vram_gb +
             " GB (margin " + job.meta.vram_margin_gb + " GB under 16 GB) — base-independent, " +
-            "no Wan/Flux base loaded.";
+            "no Flux base loaded.";
         }
         if (job.status === "complete") { finishPoll(); renderResult(job); }
         else if (job.status === "error") { finishPoll(); showProgress(false); setError(job.error || "the swap failed"); }

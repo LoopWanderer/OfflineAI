@@ -29,7 +29,7 @@ A running job holds its product (`busy()`, entered by every product's
 `jobs.run_in_thread`): the sweeper never unloads a product while one of its
 jobs is still running, and the idle window restarts when the last one ends.
 The window is counted from the submission, so without the hold a job longer
-than the window -- a camera sweep, a novel, a staging furnish --
+than the window -- a novel, a staging furnish, a long upscale --
 had its models unloaded halfway through (KI-128).
 
 Mixed-style products (Text Hub hosts chat personas -- chatbot -- next to

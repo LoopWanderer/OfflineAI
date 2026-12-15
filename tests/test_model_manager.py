@@ -224,12 +224,12 @@ def test_exclusive_acquire_blocks_every_other_product(harness):
 
 
 def test_exclusive_refusal_names_what_holds_the_lock():
-    """KI-133: the refusal always said "training in progress", even while a Wan
-    video job held the lock. It now names the holder from its resident models."""
-    train, wan = config.IMAGE_STUDIO_TRAIN_KEY, config.VIDEO_STUDIO_MODEL_KEY
+    """KI-133: the refusal always said "training in progress", whatever held the
+    lock. It now names the holder from its resident models."""
+    train, other = config.IMAGE_STUDIO_TRAIN_KEY, "image_primary"
     table = {
         train: make_spec(train, "inprocess", 14.0),
-        wan: make_spec(wan, "comfy", 13.0),
+        other: make_spec(other, "comfy", 13.0),
         "brain": make_spec("brain", "vlm", 6.0),
     }
 
@@ -244,16 +244,15 @@ def test_exclusive_refusal_names_what_holds_the_lock():
         return str(err.value)
 
     # B8 (the owner, 2026-12-15): plain words, no product ids or model keys.
-    blocked_by_wan = refusal("video_studio", wan)
-    assert blocked_by_wan == ("Busy: Video Studio's video model is using the whole GPU. "
-                              "Leave Video Studio or press Release VRAM, then try again.")
-    assert "training" not in blocked_by_wan
+    blocked_by_other = refusal("image_studio", other)
+    assert blocked_by_other == ("Busy: another part of the app is using the whole GPU. "
+                                "Try again when it finishes, or press Release VRAM.")
+    assert "training" not in blocked_by_other
     blocked_by_training = refusal("image_studio_training", train)
     assert blocked_by_training == ("Busy: the Custom Subject training is using the whole GPU. "
                                    "Try again when it finishes, or cancel it.")
-    assert "Video Studio" not in blocked_by_training
-    for message in (blocked_by_wan, blocked_by_training):  # no product ids or model keys
-        assert "_" not in message and "'" not in message.replace("Studio's", "")
+    for message in (blocked_by_other, blocked_by_training):  # no product ids or model keys
+        assert "_" not in message and "'" not in message
         assert train not in message and "brain" not in message
 
 
@@ -412,7 +411,7 @@ def test_default_registry_is_built_from_config_model_table():
     assert manager.registry["vlm"].serving == SERVING_LLAMA_SERVER
     assert manager.registry["image_primary"].serving == SERVING_COMFYUI
     assert manager.registry["stt"].serving == SERVING_INPROCESS
-    assert serving_kind(config.MODEL_TABLE["video"]) == SERVING_COMFYUI
+    assert serving_kind(config.MODEL_TABLE["video_faceswap"]) == SERVING_COMFYUI
 
 
 def test_register_inprocess_rejects_unknown_and_non_inprocess_models(harness):

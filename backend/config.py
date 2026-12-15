@@ -14,7 +14,6 @@ imports it first.
 from __future__ import annotations
 
 import os
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -53,17 +52,6 @@ LLAMA_SERVER_EXE: Path = Path(
 # models_gguf/ per "The One Model & Format Rule".
 VLM_BACKBONE_PATH: Path = MODELS_GGUF_DIR / "Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf"
 VLM_MMPROJ_PATH: Path = MODELS_GGUF_DIR / "Qwen2.5-VL-7B-Instruct-mmproj-f16.gguf"
-
-# The Wan2.2 diffusion GGUF lives where the recipes' UnetLoaderGGUF loads it from:
-# ComfyUI's models/unet/, which `scripts/download_comfy_models.py --group video`
-# fills. The staging sweep's and Video Studio's capability gates probe it here
-# (KI-124: they probed models_gguf/wan2.2-ti2v-5b-gguf-q8/, which nothing fills,
-# so both stayed "not installed" on a machine that had Wan).
-WAN22_VIDEO_GGUF_DIR: Path = Path(
-    os.environ.get(
-        "OFFLINE_AI_WAN22_VIDEO_GGUF_DIR", str(COMFYUI_DIR / "ComfyUI" / "models" / "unet")
-    )
-)
 
 # Application code.
 BACKEND_DIR: Path = BASE_DIR / "backend"
@@ -879,40 +867,25 @@ MODEL_TABLE: dict[str, ModelSpec] = {
         vram_gb=8.5,
         vram_note="~8-8.5GB (bf16, CPU offload off)",
     ),
-    "video": ModelSpec(
-        key="video",
-        job="Short video (Video Studio, Phase 7; the Virtual-Staging camera sweep, Task 3.4)",
-        model_id="Wan-AI/Wan2.2-TI2V-5B",
-        format="GGUF Q8",
-        engine="comfy",
-        vram_gb=13.0,
-        vram_note="~12-14GB (cannot co-reside with the ~14GB Flux control base -- load-swap)",
-        # The Wan2.2 TI2V-5B diffusion GGUF (Q8) the recipes' UnetLoaderGGUF loads.
-        # Its umt5 text encoder + Wan VAE are auxiliary bundle files
-        # (COMFY_AUX_MODEL_FILES). Blind-authored filename -- reconciled in Phase 7
-        # (Video Studio) / Phase 8 (docs/DEFERRED_VERIFICATION.md). Task 3.4's
-        # optional staging sweep is the FIRST consumer; Phase 7 builds the rest.
-        files=("wan2.2-ti2v-5b-Q8_0.gguf",),
-    ),
     # Video face swap (Task 7.2). `01_PROJECT_DESIGN.md` §6.2/§6.3 "video face
     # swap (ReActor)". The SAME ReActor + InsightFace stack the Image Studio face
     # swap (Task 2.9) uses -- InSwapper ONNX + retinaface detect/recog -- applied
     # per FRAME across a short clip, with an OPTIONAL GFPGAN restore pass per frame
     # (the shared GFPGANv1.4.pth). Its OWN small MODEL_TABLE row (like
-    # image_faceswap) so acquiring it for Video Studio loads NEITHER the ~13GB Wan
-    # base NOR the ~11GB Flux base -- the Task-7.2 "Done when": "runs without any
+    # image_faceswap) so acquiring it for Video Studio does not load the ~11GB Flux
+    # base -- the Task-7.2 "Done when": "runs without any
     # diffusion base loaded" (base-independent). InsightFace re-detects the face on
     # every frame, so the swap follows (tracks) the subject across the clip.
     "video_faceswap": ModelSpec(
         key="video_faceswap",
-        job="Video face swap (per-frame ReActor; base-independent -- no Wan/Flux base loaded)",
+        job="Video face swap (per-frame ReActor; base-independent -- no Flux base loaded)",
         model_id="Gourieff/ReActor (+ InsightFace) + TencentARC/GFPGAN",
         format="as published (research/non-commercial); base-independent",
         engine="comfy",
         vram_gb=2.0,
         vram_note=(
             "~1.5-2GB (InSwapper ONNX + InsightFace detect/recog + optional GFPGAN "
-            "restore); base-independent -- runs with NO Wan or Flux base loaded, "
+            "restore); base-independent -- runs with NO Flux base loaded, "
             "one frame at a time"
         ),
         files=("inswapper_128.onnx",),
@@ -1337,7 +1310,7 @@ NOVEL_DRAFT_INDEX_DIRNAME: str = os.environ.get(
 # ---------------------------------------------------------------------------
 # `01_PROJECT_DESIGN.md` "Backend → Image/video engine: ComfyUI in API mode"
 # and §4.3. Consumed by `backend/comfy_driver.py` — the shared engine wrapper
-# every Flux image job (Phase 2) and Wan2.2 video job (Phase 7) runs through.
+# every Flux image job (Phase 2) and video face swap / upscale (Phase 7) runs through.
 # ComfyUI portable is started headless as a localhost subprocess, driven by
 # saved API-format workflow JSON "recipes" over its HTTP + WebSocket API, and
 # told to FREE GPU MEMORY between products (the Model Manager `comfyui`
@@ -1386,7 +1359,7 @@ COMFY_OUTPUT_DIR: Path = Path(
 # Where ReActor's InSwapper ONNX + InsightFace models live (ComfyUI's
 # models/insightface/). The real-mode capability probe for BOTH the Image Studio
 # face swap and the Video Studio per-frame face swap (Task 7.2) checks the
-# InSwapper file here -- base-independent, so it does NOT depend on any Flux/Wan
+# InSwapper file here -- base-independent, so it does NOT depend on any Flux
 # base. Blind-authored path; reconciled in Phase 8.
 COMFY_INSIGHTFACE_DIR: Path = Path(
     os.environ.get(
@@ -1552,15 +1525,6 @@ COMFY_AUX_MODEL_FILES: tuple[str, ...] = tuple(
                 "BiRefNet.safetensors",
                 # Face / identity.
                 "inswapper_128.onnx",
-                # Wan2.2 TI2V-5B video toolkit (Video Studio Phase 7; the optional
-                # Virtual-Staging camera sweep, Task 3.4): the umt5 text encoder
-                # (GGUF, offloaded like Flux's T5) + the Wan VAE that the sweep
-                # recipe pairs with the Wan diffusion GGUF (MODEL_TABLE["video"]).
-                # Blind-authored filenames -- reconciled in Phase 7/8
-                # (docs/DEFERRED_VERIFICATION.md). The Wan diffusion GGUF itself is
-                # the MODEL_TABLE["video"] `files` entry, so it need not repeat here.
-                "umt5-xxl-encoder-Q8_0.gguf",
-                "wan2.2_vae.safetensors",
             )
         ),
     ).split()
@@ -3207,7 +3171,7 @@ IMAGE_STUDIO_PLACE_CUTOUT_KEY_THRESHOLD: int = int(
 # 15k. Image Studio -> Virtual Staging -- Multi-view angles + the pan-and-zoom clip (Task 3.4)
 # ---------------------------------------------------------------------------
 # `01_PROJECT_DESIGN.md` §4.2b row "Multi-view staging" (Flux.1-dev GGUF Q5_K_S +
-# depth ControlNet, seed/style locked; Wan2.2 sweep) and §4.4's HONEST LIMIT
+# depth ControlNet, seed/style locked; pan-and-zoom clip) and §4.4's HONEST LIMIT
 # ("no free-roam 3D walkthrough from one photo"); `02_DEVELOPMENT_PLAN.md` Phase 3
 # risk "Single-photo 3D navigation -> multi-view = consistent stills + short clip;
 # say so in UI". Consumed by `.../virtual_staging/multiview.py` + `.../service.py`.
@@ -3222,12 +3186,8 @@ IMAGE_STUDIO_PLACE_CUTOUT_KEY_THRESHOLD: int = int(
 #      shared Flux.1-dev GGUF Q5_K_S control base (image_control) + Union depth
 #      ControlNet (on the WARPED depth map), img2img from the staged still; Q4_K_M
 #      on OOM -- exactly like Task-3.2 staging.
-#   2. SWEEP -- optional: feed the staged still into Wan2.2 TI2V-5B (GGUF Q8) for a
-#      short (~3-5s) gentle camera-sweep clip. Wan needs ~12-14GB and CANNOT
-#      co-reside with the ~14GB Flux stack, so the Model Manager UNLOADS the Flux
-#      control base first, loads Wan, and reloads the control base on return (an
-#      explicit, logged load-swap -- the ColQwen-ingest precedent). Gated behind a
-#      capability check so the button degrades gracefully until Phase 7 installs Wan.
+#   2. THE CLIP -- a pan and zoom across the staged still, made in code on the CPU:
+#      no model, nothing invented.
 
 # -- Angles ------------------------------------------------------------------
 # The control base is SHARED with staging/sketch/style (Flux.1-dev
@@ -3364,94 +3324,6 @@ IMAGE_STUDIO_MULTIVIEW_EDGE_FEATHER_PX: int = int(
 )
 IMAGE_STUDIO_MULTIVIEW_EDGE_DENOISE: float = float(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_EDGE_DENOISE", 1.0)
-)
-
-# -- Sweep (optional Wan2.2 camera-sweep clip) -------------------------------
-# `01_PROJECT_DESIGN.md` §4.2b "Wan2.2 sweep"; §4.4 (short clip, not a walkthrough).
-# The staged still -> a short gentle camera-sweep clip on Wan2.2 TI2V-5B (GGUF Q8).
-IMAGE_STUDIO_SWEEP_KEY: str = "video"  # Wan2.2 TI2V-5B GGUF Q8 (MODEL_TABLE["video"])
-IMAGE_STUDIO_SWEEP_WORKFLOW: str = "sweep"
-# The base the sweep swaps BACK to on return, so a staging session stays warm for
-# "refine again" after a sweep (design: "reload on return"). By default (the env
-# var unset, None) the sweep reloads whichever Flux base Image Studio had loaded
-# when it started (the job's `model_swap.before`; KI-127): `image_place` after a
-# furnish, restyle, touch-up or Place, `image_control` after an exterior or a
-# multi-view, and nothing when no Flux base was loaded. Set the env var to a model
-# key to always reload that key, or to "" to reload nothing and let the next
-# staging op lazy-load instead (the ColQwen "reload nothing" variant).
-IMAGE_STUDIO_SWEEP_RELOAD_KEY: str | None = os.environ.get(
-    "OFFLINE_AI_IMAGE_STUDIO_SWEEP_RELOAD_KEY"
-)
-# The Flux bases the sweep may find resident and reload on return (never Wan, and
-# not the base-independent tools: BiRefNet, Real-ESRGAN, GFPGAN, the structure
-# preprocessors).
-IMAGE_STUDIO_SWEEP_FLUX_BASE_KEYS: tuple[str, ...] = (
-    "image_primary", "image_control", "image_inpaint", "image_place",
-)
-
-# Capability gate. The button is offered ONLY when the sweep is available:
-#   * mock mode  -> available (a representative clip renders in the sandbox so the
-#     whole flow + the Flux<->Wan swap are demonstrable; real Wan is Phase 7).
-#   * real mode  -> available ONLY if ENABLED and the Wan diffusion GGUF is present
-#     under WAN22_VIDEO_GGUF_DIR (Phase 7 setup). Missing -> the button is cleanly
-#     gated with an honest "lands with Phase 7" reason, the feature degrades
-#     gracefully (the Task-3.4 "or the button is cleanly gated").
-IMAGE_STUDIO_SWEEP_ENABLED: bool = _env_flag("OFFLINE_AI_IMAGE_STUDIO_SWEEP_ENABLED", True)
-# The Wan diffusion GGUF filename the capability check probes for under
-# WAN22_VIDEO_GGUF_DIR (real mode) -- matches MODEL_TABLE["video"].files[0].
-IMAGE_STUDIO_SWEEP_WAN_UNET: str = os.environ.get(
-    "OFFLINE_AI_IMAGE_STUDIO_SWEEP_WAN_UNET", "wan2.2-ti2v-5b-Q8_0.gguf"
-)
-
-# Clip shape (~3-5s gentle sweep). Wan2.2 TI2V-5B is a 24fps model; keep the
-# staging sweep short + light so it stays within the ~12-14GB budget.
-IMAGE_STUDIO_SWEEP_SECONDS: float = float(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SWEEP_SECONDS", 4.0)
-)
-IMAGE_STUDIO_SWEEP_FPS: int = int(os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SWEEP_FPS", 24))
-# The working long-edge the sweep renders at (Wan TI2V-5B is happiest ~704px;
-# lower than the 1024px staging edge to stay within the video VRAM budget).
-IMAGE_STUDIO_SWEEP_EDGE: int = int(os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SWEEP_EDGE", 704))
-IMAGE_STUDIO_SWEEP_STEPS: int = int(os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SWEEP_STEPS", 30))
-# The camera-sweep prompt (a GENTLE move -- the honest short clip, not a fly-through).
-IMAGE_STUDIO_SWEEP_PROMPT: str = os.environ.get(
-    "OFFLINE_AI_IMAGE_STUDIO_SWEEP_PROMPT",
-    "a slow gentle cinematic camera pan across the room, smooth steady motion, "
-    "the furniture and decor holding still, realistic natural lighting, "
-    "real-estate walkthrough b-roll",
-)
-# "people, person, human figure, walking" keeps passers-by out of a room's sweep
-# (KI-163, the owner's answer K, 2026-12-15): on machine 3 the empty room's
-# sweep had someone walk in for 3 seeds of 3 without these words and for 1 of 3
-# with them, with the room and the camera move unchanged.
-IMAGE_STUDIO_SWEEP_NEGATIVE_PROMPT: str = os.environ.get(
-    "OFFLINE_AI_IMAGE_STUDIO_SWEEP_NEGATIVE_PROMPT",
-    "fast motion, shaky camera, warping furniture, morphing objects, flicker, "
-    "distortion, blurry, low quality, watermark, text, "
-    "people, person, human figure, walking",
-)
-# The estimated peak VRAM while the sweep renders lives in ONE place -- the
-# MODEL_TABLE["video"] row's `vram_gb` (~13GB) -- so the meter + job meta report
-# the Model Manager's estimate (the Flux stack is unloaded first, so the two bases
-# never stack). Phase 8 reconciles the measured peak by editing that row.
-
-# --- Mock (sandbox) representative-clip tuning ------------------------------
-# The MOCK sweep (component_mode('comfy') == 'mock') produces a genuinely-viewable
-# short clip from the ACTUAL staged still with pure Pillow -- a gentle "Ken Burns"
-# pan+zoom across the frames, written as an animated WebP (GIF fallback) -- NOT a
-# labelled placeholder. So the whole sweep flow, the Flux<->Wan swap, and the UI
-# clip player are demonstrable in the sandbox; real Wan2.2 render is Phase 7/8.
-IMAGE_STUDIO_SWEEP_MOCK_FRAMES: int = int(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SWEEP_MOCK_FRAMES", 16)
-)
-# The mock clip's long edge (kept small so the base64 data-URL stays light).
-IMAGE_STUDIO_SWEEP_MOCK_EDGE: int = int(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SWEEP_MOCK_EDGE", 384)
-)
-# How far the mock Ken-Burns move pans/zooms across the clip (fraction of the
-# frame) -- a gentle sweep, matching the honest "not a fly-through" promise.
-IMAGE_STUDIO_SWEEP_MOCK_PAN: float = float(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SWEEP_MOCK_PAN", 0.12)
 )
 
 # -- The pan-and-zoom clip ---------------------------------------------------
@@ -4592,158 +4464,18 @@ CLOTHES_HONEST_NOTE: str = (
 )
 
 # ---------------------------------------------------------------------------
-# 17. Video Studio -- Wan2.2 TI2V-5B generation (T2V / I2V / V2V) (Task 7.1)
+# 17. Video Studio -- Face Swap, Upscale and Style
 # ---------------------------------------------------------------------------
-# `01_PROJECT_DESIGN.md` §6 (Video Studio -- "heaviest workload, most
-# constrained on 16GB") + `02_DEVELOPMENT_PLAN.md` Phase 7. The core generation
-# recipes on Wan2.2 TI2V-5B GGUF Q8 through the shared Phase-2 ComfyUI driver:
-# text-to-video, image-to-video, and short video-to-video, with HARD caps on
-# duration/resolution and honest expectation copy.
-#
-# The VRAM story (why this product runs ALONE): Wan2.2 TI2V-5B Q8 (~13GB, the
-# MODEL_TABLE["video"] row) plus its umt5-xxl text encoder and Wan VAE do not
-# leave room for anything else on a 16GB card, so Video Studio acquires the
-# `video` model EXCLUSIVELY -- the Model Manager unloads EVERYTHING else first
-# and refuses every other product's load while Wan is resident (§6.1, the
-# "Wan runs alone" budget line in PHASE_7_VIDEO_STUDIO.md). The offload story
-# lives in the recipes: the umt5 encoder is a GGUF loaded via CLIPLoaderGGUF and
-# kept in system RAM (the same "T5 always offloaded" trick Flux uses), and the
-# Wan VAE is small -- so only the ~13GB diffusion transformer sits in VRAM.
+# `01_PROJECT_DESIGN.md` §6. Face Swap and Upscale run small per-frame models;
+# Style is image filters on the CPU. Video generation on Wan2.2 (and its GPU-wide
+# lock here) was removed on 2026-12-15, the owner's decisions M and N.
 VIDEO_STUDIO_PRODUCT_ID: str = "video_studio"
-# The MODEL_TABLE row Wan2.2 TI2V-5B is served under (shared with the Phase-3
-# staging sweep -- both animate through the SAME `video` row / weights file, one
-# Wan at a time).
-VIDEO_STUDIO_MODEL_KEY: str = "video"
 VIDEO_STUDIO_ENABLED: bool = _env_flag("OFFLINE_AI_VIDEO_STUDIO_ENABLED", True)
 
-# Wan acquires the GPU EXCLUSIVELY (Model Manager `acquire(..., exclusive=True)`):
-# acquiring it unloads everything else first AND blocks any other product from
-# loading until Video Studio releases (leaving the page / idle unload / Release
-# VRAM). This is the one product where the exclusive lock is the whole point.
-VIDEO_STUDIO_EXCLUSIVE: bool = _env_flag("OFFLINE_AI_VIDEO_STUDIO_EXCLUSIVE", True)
-
-# The Wan diffusion GGUF filename the real-mode capability check probes for under
-# WAN22_VIDEO_GGUF_DIR (shared with the staging sweep so both gate on the same
-# installed file). Matches MODEL_TABLE["video"].files[0].
-VIDEO_STUDIO_WAN_UNET: str = os.environ.get(
-    "OFFLINE_AI_VIDEO_STUDIO_WAN_UNET", "wan2.2-ti2v-5b-Q8_0.gguf"
-)
-
-# ---- HARD caps (the honest short-clip promise, enforced server-side) --------
-# A render takes SEVERAL MINUTES on 16GB, so the caps are deliberately tight and
-# clamped on every request -- a client cannot ask Wan for a long 1080p clip.
-#   * duration -- ~5s max (the "short clips" line in §6). Default a touch under.
-#   * resolution -- <=720p long edge is what Q8 sustains inside the 16GB budget
-#     (Wan TI2V-5B is happiest ~704px; 720 is the hard ceiling). Both are
-#     multiples of 16 (Wan's spatial requirement). The working edge is snapped
-#     DOWN to a multiple of 16.
-#   * frame rate -- 24fps (Wan2.2 TI2V-5B is a 24fps model).
-VIDEO_STUDIO_MAX_SECONDS: float = float(
-    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_MAX_SECONDS", 5.0)
-)
-VIDEO_STUDIO_DEFAULT_SECONDS: float = float(
-    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_DEFAULT_SECONDS", 4.0)
-)
-VIDEO_STUDIO_FPS: int = int(os.environ.get("OFFLINE_AI_VIDEO_STUDIO_FPS", 24))
-VIDEO_STUDIO_MAX_EDGE: int = int(os.environ.get("OFFLINE_AI_VIDEO_STUDIO_MAX_EDGE", 720))
-VIDEO_STUDIO_DEFAULT_EDGE: int = int(
-    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_DEFAULT_EDGE", 704)
-)
-VIDEO_STUDIO_MIN_EDGE: int = int(os.environ.get("OFFLINE_AI_VIDEO_STUDIO_MIN_EDGE", 256))
-
-# The verbatim expectation line the UI shows in EVERY mode, under the caps
-# (§6.4 "Expectations set up front: short, lower-resolution clips, several
-# minutes to render on 16GB"). ONE server-side source of truth, surfaced via
-# GET /api/video_studio/caps.
-VIDEO_STUDIO_EXPECTATION: str = os.environ.get(
-    "OFFLINE_AI_VIDEO_STUDIO_EXPECTATION",
-    "Short, lower-resolution clips — a render takes several minutes on this "
-    "hardware.",
-)
-
-# The base64 upload cap for a V2V input clip (keep V2V inputs short -- the whole
-# product is about short clips, and a big upload would exhaust memory on decode).
+# The upload cap for a clip (the whole product is about short clips, and a big
+# upload would exhaust memory on decode).
 VIDEO_STUDIO_MAX_UPLOAD_MB: int = int(
     os.environ.get("OFFLINE_AI_VIDEO_STUDIO_MAX_UPLOAD_MB", 64)
-)
-
-# ---- Sampler shape (Wan2.2 TI2V-5B norms; blind-authored, reconciled Phase 8) ---
-VIDEO_STUDIO_STEPS: int = int(os.environ.get("OFFLINE_AI_VIDEO_STUDIO_STEPS", 30))
-# The hard ceiling on requested sampler steps (each step is slow on 16GB).
-VIDEO_STUDIO_MAX_STEPS: int = int(os.environ.get("OFFLINE_AI_VIDEO_STUDIO_MAX_STEPS", 40))
-VIDEO_STUDIO_CFG: float = float(os.environ.get("OFFLINE_AI_VIDEO_STUDIO_CFG", 5.0))
-VIDEO_STUDIO_SAMPLER: str = os.environ.get("OFFLINE_AI_VIDEO_STUDIO_SAMPLER", "uni_pc")
-VIDEO_STUDIO_SCHEDULER: str = os.environ.get("OFFLINE_AI_VIDEO_STUDIO_SCHEDULER", "simple")
-
-# ---- V2V bounded denoise (restyle/nudge motion WITHOUT losing the input) -----
-# Video-to-video runs a BOUNDED denoise so the input clip's motion + composition
-# survive -- too high and Wan invents a new clip; too low and nothing changes.
-VIDEO_STUDIO_V2V_DENOISE_DEFAULT: float = float(
-    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_V2V_DENOISE_DEFAULT", 0.5)
-)
-VIDEO_STUDIO_V2V_DENOISE_MIN: float = float(
-    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_V2V_DENOISE_MIN", 0.2)
-)
-VIDEO_STUDIO_V2V_DENOISE_MAX: float = float(
-    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_V2V_DENOISE_MAX", 0.7)
-)
-
-# ---- Default prompts (per sub-mode) ----------------------------------------
-VIDEO_STUDIO_T2V_PROMPT: str = os.environ.get(
-    "OFFLINE_AI_VIDEO_STUDIO_T2V_PROMPT",
-    "a short cinematic clip, smooth natural motion, realistic lighting, "
-    "high detail",
-)
-VIDEO_STUDIO_I2V_PROMPT: str = os.environ.get(
-    "OFFLINE_AI_VIDEO_STUDIO_I2V_PROMPT",
-    "gently bring this image to life, subtle natural motion, the subject "
-    "holding steady, smooth cinematic movement",
-)
-VIDEO_STUDIO_V2V_PROMPT: str = os.environ.get(
-    "OFFLINE_AI_VIDEO_STUDIO_V2V_PROMPT",
-    "restyle this clip while preserving its motion and composition, smooth "
-    "consistent frames",
-)
-VIDEO_STUDIO_NEGATIVE_PROMPT: str = os.environ.get(
-    "OFFLINE_AI_VIDEO_STUDIO_NEGATIVE_PROMPT",
-    "fast motion, shaky camera, morphing, warping, flicker, distortion, "
-    "blurry, low quality, watermark, text",
-)
-
-# sub_mode -> recipe basename (the API-format ComfyUI workflow JSON in
-# backend/products/video_studio/workflows/). wan_i2v is also imported by the
-# Phase-3 staging sweep (see workflows/README.md).
-VIDEO_STUDIO_WORKFLOWS: dict = {
-    "t2v": "wan_t2v",
-    "i2v": "wan_i2v",
-    "v2v": "wan_v2v",
-}
-
-# --- Mock (sandbox) representative-clip tuning ------------------------------
-# The MOCK render (component_mode('comfy') == 'mock') produces a genuinely-
-# viewable short clip with pure Pillow -- NOT a labelled placeholder -- so the
-# whole flow (caps, exclusivity, the job/ETA pipeline, the clip player + mp4
-# download) is demonstrable in the sandbox. Real Wan2.2 render is Phase 7/8:
-#   * i2v -> a gentle "Ken Burns" pan/zoom of the ACTUAL uploaded image;
-#   * t2v -> a moving prompt-derived gradient card (no input image to animate);
-#   * v2v -> the uploaded clip's frames re-timed with a denoise-scaled restyle
-#     tint (preserving motion), or a Ken-Burns of its first frame as a fallback.
-# Written as an animated WebP (GIF fallback) so it plays inline everywhere.
-VIDEO_STUDIO_MOCK_FRAMES: int = int(
-    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_MOCK_FRAMES", 16)
-)
-VIDEO_STUDIO_MOCK_EDGE: int = int(
-    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_MOCK_EDGE", 384)
-)
-VIDEO_STUDIO_MOCK_PAN: float = float(
-    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_MOCK_PAN", 0.12)
-)
-# The mock render emits SYNTHETIC per-step progress events (so the step-progress
-# + ETA pipeline is exercised for real in the sandbox). This delay per synthetic
-# step lets the demo's progress bar + ETA visibly move; default 0.0 keeps the
-# pytest suite fast.
-VIDEO_STUDIO_MOCK_STEP_DELAY_S: float = float(
-    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_MOCK_STEP_DELAY_S", 0.0)
 )
 
 # ---- Style: six looks made with image filters, on the CPU (no model) ---------
@@ -4854,54 +4586,6 @@ def video_studio_redraw_est_peak_vram_gb() -> float:
     return float(MODEL_TABLE[VIDEO_STUDIO_REDRAW_KEY].vram_gb)
 
 
-def video_studio_working_edge(requested: Optional[int] = None) -> int:
-    """Clamp a requested long-edge to the Video Studio hard caps and snap DOWN
-    to a multiple of 16 (Wan's spatial requirement). None -> the default edge."""
-    edge = VIDEO_STUDIO_DEFAULT_EDGE if requested is None else int(requested)
-    edge = max(VIDEO_STUDIO_MIN_EDGE, min(VIDEO_STUDIO_MAX_EDGE, edge))
-    return max(16, (edge // 16) * 16)
-
-
-def video_studio_seconds(requested: Optional[float] = None) -> float:
-    """Clamp a requested duration to (0, VIDEO_STUDIO_MAX_SECONDS]. None -> the
-    default duration."""
-    seconds = VIDEO_STUDIO_DEFAULT_SECONDS if requested is None else float(requested)
-    if seconds <= 0:
-        seconds = VIDEO_STUDIO_DEFAULT_SECONDS
-    return min(VIDEO_STUDIO_MAX_SECONDS, seconds)
-
-
-def video_studio_frame_count(seconds: float, fps: Optional[int] = None) -> int:
-    """The Wan latent LENGTH for a clip of `seconds` at `fps`. Wan's temporal
-    VAE wants length = 4n+1, so the raw frame count is snapped DOWN to the
-    nearest valid length (>= 5). Duration is clamped to the cap first."""
-    fps = VIDEO_STUDIO_FPS if fps is None else int(fps)
-    raw = max(1, int(round(video_studio_seconds(seconds) * fps)))
-    length = ((raw - 1) // 4) * 4 + 1
-    return max(5, length)
-
-
-def video_studio_default_seed() -> int:
-    """A per-render default seed when the request omits one -- time-derived so
-    repeated submits vary, mirroring the image-generate default-seed policy."""
-    return int(time.time() * 1000) & 0x7FFFFFFF
-
-
-def video_studio_v2v_denoise(requested: Optional[float] = None) -> float:
-    """Clamp a V2V denoise strength to the bounded [min, max] window (so the
-    input clip's motion + composition survive). None -> the default."""
-    value = VIDEO_STUDIO_V2V_DENOISE_DEFAULT if requested is None else float(requested)
-    return max(VIDEO_STUDIO_V2V_DENOISE_MIN, min(VIDEO_STUDIO_V2V_DENOISE_MAX, value))
-
-
-def video_studio_est_peak_vram_gb() -> float:
-    """The estimated peak VRAM while a Wan clip renders -- the MODEL_TABLE
-    ['video'] row (~13GB). ONE source of truth for the meter + job meta; Phase 8
-    reconciles the measured peak by editing that row (margin = 16 - this)."""
-    spec = MODEL_TABLE.get(VIDEO_STUDIO_MODEL_KEY)
-    return float(getattr(spec, "vram_gb", 13.0)) if spec else 13.0
-
-
 # ---- Style transfer helpers (Task 7.4) -------------------------------------
 
 
@@ -4949,11 +4633,11 @@ def video_studio_style_presets_public() -> list:
 # EVERY frame (InsightFace re-detects the face per frame, so the swap tracks the
 # subject), with an OPTIONAL GFPGAN restore pass per frame, the original AUDIO
 # track preserved, and per-frame progress. **Base-independent**: its own small
-# `video_faceswap` MODEL_TABLE row loads NEITHER the Wan base NOR any Flux base
+# `video_faceswap` MODEL_TABLE row loads no Flux base
 # (Task-7.2 "Done when": "runs without any diffusion base loaded"). Reuses the
 # Phase-2 ReActor install (InSwapper ONNX + retinaface + the shared GFPGAN).
 
-VIDEO_STUDIO_FACESWAP_KEY: str = "video_faceswap"  # ReActor + InsightFace (+ GFPGAN); no Wan/Flux base
+VIDEO_STUDIO_FACESWAP_KEY: str = "video_faceswap"  # ReActor + InsightFace (+ GFPGAN); no Flux base
 
 # HARD caps (the honest short-clip promise, enforced server-side, mirroring the
 # generation caps). Per-frame ReActor is slow, so even a short clip takes a few
@@ -5040,7 +4724,7 @@ VIDEO_STUDIO_FACESWAP_MOCK_STEP_DELAY_S: float = float(
 
 def video_studio_faceswap_est_peak_vram_gb() -> float:
     """Estimated peak VRAM while a per-frame face swap runs -- the small
-    `video_faceswap` row (~2GB). Base-independent: NO Wan/Flux base. ONE source
+    `video_faceswap` row (~2GB). Base-independent: NO Flux base. ONE source
     of truth for the meter + job meta (Phase 8 reconciles the measured peak)."""
     spec = MODEL_TABLE.get(VIDEO_STUDIO_FACESWAP_KEY)
     return float(getattr(spec, "vram_gb", 2.0)) if spec else 2.0
@@ -5057,7 +4741,7 @@ def video_studio_faceswap_frame_cap(fps: float) -> int:
 def video_studio_faceswap_working_edge(edge: int) -> int:
     """Clamp a source long-edge to the face-swap resolution cap (a frame above it
     is downscaled, aspect preserved). No multiple-of-16 snap -- ReActor has no
-    such spatial requirement (unlike Wan)."""
+    such spatial requirement."""
     return max(16, min(VIDEO_STUDIO_FACESWAP_MAX_EDGE, int(edge)))
 
 
@@ -5071,7 +4755,7 @@ def video_studio_faceswap_working_edge(edge: int) -> int:
 # the `image_upscale` MODEL_TABLE row) -- literally REUSED, not re-authored --
 # -> ffmpeg reassembles the upscaled frames into an mp4 at the SOURCE fps with
 # the ORIGINAL audio muxed back in. **Base-independent**: acquiring
-# `image_upscale` for Video Studio loads NEITHER the Wan base NOR any Flux base
+# `image_upscale` for Video Studio loads no Flux base
 # (~0.3-0.5GB only) -- the Task-7.3 "Done when": "VRAM small (ESRGAN only)".
 # Per-frame upscaling is SLOW (one ComfyUI submission per frame), so the caps
 # are tight and the expectation copy says so up front.
@@ -5198,7 +4882,7 @@ def video_studio_upscale_output_size(width: int, height: int, scale: int) -> tup
 
 def video_studio_upscale_est_peak_vram_gb() -> float:
     """Estimated peak VRAM while a per-frame upscale runs -- the small, SHARED
-    `image_upscale` row (~0.3-0.5GB). Base-independent: NO Wan/Flux base. ONE
+    `image_upscale` row (~0.3-0.5GB). Base-independent: NO Flux base. ONE
     source of truth for the meter + job meta (Phase 8 reconciles the measured
     peak by editing that one MODEL_TABLE row)."""
     spec = MODEL_TABLE.get(VIDEO_STUDIO_UPSCALE_KEY)
@@ -5355,13 +5039,8 @@ def _print_summary() -> None:
           f"(max {IMAGE_STUDIO_MULTIVIEW_MAX_ANGLES}); plausible range pan+/-"
           f"{IMAGE_STUDIO_MULTIVIEW_MAX_PAN:.0%}, tilt+/-{IMAGE_STUDIO_MULTIVIEW_MAX_TILT:.0%}, "
           f"yaw+/-{IMAGE_STUDIO_MULTIVIEW_MAX_YAW_DEG:.0f}deg, zoom+/-{IMAGE_STUDIO_MULTIVIEW_MAX_ZOOM:.0%}")
-    print(f"[backend.config] Multi-view sweep   = '{IMAGE_STUDIO_SWEEP_KEY}' "
-          f"(Wan2.2 TI2V-5B GGUF Q8, ~{MODEL_TABLE['video'].vram_gb:.0f}GB); enabled="
-          f"{IMAGE_STUDIO_SWEEP_ENABLED}, ~{IMAGE_STUDIO_SWEEP_SECONDS:.0f}s@"
-          f"{IMAGE_STUDIO_SWEEP_FPS}fps; Flux<->Wan LOAD-SWAP (unload control base "
-          f"-> Wan -> reload "
-          f"{'the base loaded before' if IMAGE_STUDIO_SWEEP_RELOAD_KEY is None else repr(IMAGE_STUDIO_SWEEP_RELOAD_KEY or 'nothing')}); "
-          f"gated behind capability until Phase 7")
+    print(f"[backend.config] Staging clip       = pan and zoom over the photo, on the CPU (no model); "
+          f"{IMAGE_STUDIO_PANZOOM_SECONDS:g}s@{IMAGE_STUDIO_PANZOOM_FPS}fps")
     print(f"[backend.config] Staging finishing  = touch-up on "
           f"'{IMAGE_STUDIO_TOUCHUP_KEY}' (FLUX.1-Fill-dev GGUF Q5_K_S, shared "
           f"with Place My Furniture, Q4_K_M fallback, no ControlNet/IP-Adapter); "
@@ -5399,11 +5078,8 @@ def _print_summary() -> None:
           f"{CLOTHES_MAX_VARIANTS} variants); try-on via CatVTON, masks {list(CLOTHES_MASK_MODES)} "
           f"(default '{CLOTHES_DEFAULT_MASK_MODE}')")
     print(f"[backend.config] Video Studio       = product '{VIDEO_STUDIO_PRODUCT_ID}', "
-          f"Wan2.2 TI2V-5B '{VIDEO_STUDIO_MODEL_KEY}' "
-          f"(exclusive={VIDEO_STUDIO_EXCLUSIVE}, est peak "
-          f"{video_studio_est_peak_vram_gb():.0f}GB); caps: <={VIDEO_STUDIO_MAX_SECONDS:.0f}s @ "
-          f"{VIDEO_STUDIO_FPS}fps, long edge <={VIDEO_STUDIO_MAX_EDGE}px; "
-          f"Wan recipes {list(VIDEO_STUDIO_WORKFLOWS)} (Style + the staging sweep)")
+          f"style looks {list(VIDEO_STUDIO_STYLE_PRESETS)} (image filters on the CPU, "
+          f"<={VIDEO_STUDIO_STYLE_MAX_SECONDS:.0f}s, long edge <={VIDEO_STUDIO_STYLE_MAX_EDGE}px)")
     print(f"[backend.config] Video face swap    = per-frame ReActor '{VIDEO_STUDIO_FACESWAP_KEY}' "
           f"(base-independent, est peak {video_studio_faceswap_est_peak_vram_gb():.0f}GB, "
           f"GFPGAN restore {'on' if VIDEO_STUDIO_FACESWAP_RESTORE_DEFAULT else 'off'}); "

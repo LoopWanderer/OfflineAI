@@ -209,14 +209,16 @@ region regenerates.
 > and the XLabs IP-Adapter have run on the real ComfyUI 0.47 (DV-144). Render
 > quality is DV-141/DV-142; peak VRAM DV-143.
 
-## Task 3.4–3.5 — multi-view, sweep and touch-up (summary)
+## Task 3.4–3.5 — multi-view and touch-up (summary)
 
 | Recipe | Base | What it does |
 |---|---|---|
 | `multiview.json` / `multiview_lora.json` | Flux.1-dev GGUF Q5_K_S (`image_control`; Q4_K_M on OOM) | One angle: inputs `Staged Image` (the warped still), `Depth Map` (the warped depth) and `Denoise Mask`; DifferentialDiffusion re-renders the uncovered strip fully and the rest lightly, sampler denoise 1.0, Union depth only (no MistoLine). The `_lora` variant adds a `Style LoRA` node (`LoraLoaderModelOnly`, `interior_style.safetensors`); the plain one has no LoRA node. |
-| `sweep.json` | Wan2.2 TI2V-5B GGUF Q8 (`video`) | The camera-sweep clip: the staged still through `Wan22ImageToVideoLatent` (KI-126), `VHS_VideoCombine` to an h264 mp4 at 24 fps. Its own recipe, not Video Studio's `wan_i2v.json`. |
 | `touch_up.json` | FLUX.1-Fill GGUF Q5_K_S (`image_place`; Q4_K_M on OOM) | A plain masked inpaint on the current result with Edit's settings: 25 steps, guidance 30, denoise 1.0, long edge ≤ 1024. |
 
 The injectable titles of each are in the recipe JSON (`_meta.title`) and the code
-that fills them: `multiview.py` (`_render_params` / `_real_render_angle`, `_sweep_params` / `_real_sweep`) and
+that fills them: `multiview.py` (`_render_params` / `_real_render_angle`) and
 `finishing.py` (`run_touch_up`).
+
+The pan-and-zoom clip has no recipe: `panzoom.py` makes it on the CPU. It replaced the
+Wan2.2 camera sweep (`sweep.json`) on 2026-12-15.

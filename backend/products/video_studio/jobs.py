@@ -1,18 +1,18 @@
 """jobs.py -- Video Studio's pollable render job with step progress + ETA (Task 7.1).
 
-A Wan2.2 render takes SEVERAL MINUTES on 16GB (`01_PROJECT_DESIGN.md` §6.4), so
-every Wan render (`POST /api/video_studio/style`) returns immediately with a job id the
+A clip takes from seconds to several minutes (`01_PROJECT_DESIGN.md` §6.4), so every
+Video Studio tool (Face Swap, Upscale, Style) returns immediately with a job id the
 frontend polls for **step progress and an ETA**. This module is the thread-safe
 job record behind that -- the same shape as `image_studio/jobs.py`'s `ImageJob`
 (a record the request handler creates and returns, a background worker that fills
 it in, a poll that reads its live state) but carrying a **video clip** result and
-an **ETA** derived from the sampler's step cadence.
+an **ETA** derived from the steps' cadence.
 
 The ETA is honest and self-correcting: the job stamps `started_at` (monotonic
-clock) when the sampler's first step lands, then on each step estimates the
+clock) when the first step lands, then on each step estimates the
 remaining time from the observed per-step rate -- `eta_seconds = per_step *
 (total_steps - step)`. Before the first step it is None (unknown). This needs no
-model of Wan's speed; it measures the real cadence of whatever engine is running
+model of an engine's speed; it measures the real cadence of whatever engine is running
 (mock or real).
 
 Sandbox note (`dev_phases/01_SANDBOX_WORKFLOW.md`): every line here is pure

@@ -88,8 +88,7 @@ class BackendStopTimeout(RuntimeError):
 
 class ExclusiveGpuLockError(RuntimeError):
     """Another product tried to load models while an exclusive acquisition
-    holds them all (Task 2.7's LoRA training, or Video Studio's Wan: each needs
-    the whole GPU). Raised by `acquire()`; `backend/main.py` maps it to a
+    holds them all (Task 2.7's LoRA training needs the whole GPU). Raised by `acquire()`; `backend/main.py` maps it to a
     readable 503 that names what holds the lock, instead of a 500."""
 
 
@@ -571,15 +570,12 @@ class ModelManager:
     def _exclusive_refusal_locked(self) -> str:
         """The plain refusal while the exclusive lock is held: what holds it and
         what frees it, read from the holder's resident models (KI-133: it always
-        said "training", even while a Wan video job held the lock). No internal
-        names (B8, the owner 2026-12-15)."""
+        said "training", whatever held the lock). No internal names (B8, the
+        owner 2026-12-15)."""
         loaded = list(self._loaded)
         if config.IMAGE_STUDIO_TRAIN_KEY in loaded:
             return ("Busy: the Custom Subject training is using the whole GPU. "
                     "Try again when it finishes, or cancel it.")
-        if config.VIDEO_STUDIO_MODEL_KEY in loaded:
-            return ("Busy: Video Studio's video model is using the whole GPU. "
-                    "Leave Video Studio or press Release VRAM, then try again.")
         return ("Busy: another part of the app is using the whole GPU. "
                 "Try again when it finishes, or press Release VRAM.")
 

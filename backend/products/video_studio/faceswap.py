@@ -23,9 +23,8 @@ What Task 7.2 asks for, all here:
  3. **Optional GFPGAN restore pass per frame** -- the chained `ReActorRestoreFace`
     node; `restore=False` leaves the node out of the graph sent to ComfyUI
     (`faceswap_recipe`, KI-164), so the clip is built from the swap's frames.
- 4. **Base-independent -- NO Wan/Flux loaded** -- acquiring the small
-    `video_faceswap` tool unloads EVERYTHING else first (incl. any warm Wan base),
-    so the swap runs with no diffusion base resident (the Task-7.2 "Done when").
+ 4. **Base-independent -- NO Flux loaded** -- acquiring the small
+    `video_faceswap` tool unloads EVERYTHING else first, so the swap runs with no diffusion base resident (the Task-7.2 "Done when").
  5. **Hard caps from config + honest expectation copy** -- input length (seconds /
     frame count) + resolution capped server-side; a longer/higher-res upload is
     processed up to the cap (with an honest "only the first Ns were swapped"
@@ -122,9 +121,8 @@ def reactor_present() -> bool:
 
 
 def faceswap_capability() -> Dict[str, Any]:
-    """Whether video face swap is OFFERED, and why. Base-independent, so it does
-    NOT depend on Wan being installed -- only the ReActor pack. Degrades
-    gracefully (identical shape to the generation / sweep gates)."""
+    """Whether video face swap is OFFERED, and why. Base-independent: it
+    needs only the ReActor pack. Degrades gracefully (the same shape as the upscale gate)."""
     mode = config.component_mode("comfy")
     if not config.VIDEO_STUDIO_ENABLED:
         return {"available": False, "installed": reactor_present(), "mode": mode,
@@ -157,7 +155,7 @@ def caps() -> Dict[str, Any]:
         "max_upload_mb": config.VIDEO_STUDIO_FACESWAP_MAX_UPLOAD_MB,
         "restore_default": config.VIDEO_STUDIO_FACESWAP_RESTORE_DEFAULT,
         "expectation": config.VIDEO_STUDIO_FACESWAP_EXPECTATION,
-        "base": "ReActor + InsightFace (base-independent; no Wan/Flux base)",
+        "base": "ReActor + InsightFace (base-independent; no Flux base)",
         "base_independent": True,
         "audio_preserved": True,
         "est_peak_vram_gb": est,
@@ -304,7 +302,7 @@ def get_capability() -> Dict[str, Any]:
 
 
 # ===========================================================================
-# Base-independent acquire -- unload EVERYTHING else first (no Wan/Flux base)
+# Base-independent acquire -- unload EVERYTHING else first (no Flux base)
 # ===========================================================================
 
 
@@ -313,9 +311,8 @@ def acquire_faceswap_base_independent(
 ) -> Dict[str, Any]:
     """Acquire the small `video_faceswap` tool with NO diffusion base resident
     (the Task-7.2 "runs without any diffusion base loaded"). If Video Studio
-    itself already holds a warm Wan (the exclusive `video` base) or any other
-    sibling, free everything first -- a same-product acquire would otherwise
-    co-load and leave Wan in VRAM. A DIFFERENT product's models are unloaded by
+    itself already holds another of its tools, free everything first -- a
+    same-product acquire would otherwise load the swap beside it. A DIFFERENT product's models are unloaded by
     the acquire (one-product-at-a-time); a DIFFERENT product's EXCLUSIVE lock
     (LoRA training) makes the acquire raise `ExclusiveGpuLockError` -> a clean
     503 (you can't face-swap while the GPU is held for training). Returns the
@@ -327,12 +324,12 @@ def acquire_faceswap_base_independent(
     if status0["active_product"] == PRODUCT_ID and others:
         log.info(
             "video_studio faceswap: freeing Video Studio's warm siblings %s "
-            "(incl. any exclusive Wan) so the swap runs base-independent", others,
+            "so the swap runs base-independent", others,
         )
         manager.release_all(unless_busy=True)  # KI-001: refused while a job uses them
     log.info(
         "video_studio faceswap: acquiring '%s' base-independent — unloading "
-        "everything else first (%s); NO Wan/Flux base loads",
+        "everything else first (%s); NO Flux base loads",
         FACESWAP_KEY, others or "nothing resident",
     )
     status = manager.acquire(PRODUCT_ID, [FACESWAP_KEY], exclusive=False)
@@ -532,7 +529,7 @@ def _real_swap(
 ) -> SwapResult:  # pragma: no cover - real path, Phase 7/8
     """Run the ReActor per-frame swap recipe through the shared ComfyUI driver.
     The service has already acquired `video_faceswap` base-independent (no
-    Wan/Flux resident). `VHS_LoadVideo` caps the frames + downscales to the
+    Flux resident). `VHS_LoadVideo` caps the frames + downscales to the
     resolution cap; batched `ReActorFaceSwap` swaps every frame (InsightFace
     tracks the face); the optional `ReActorRestoreFace` restores each frame;
     `VHS_VideoCombine` muxes the SOURCE audio back in. Node names are Phase-8
@@ -965,7 +962,7 @@ def _run_faceswap_job(
     log.info(
         "video_studio faceswap job %s: %s swap, %d/%d frame(s), %dx%d @ %.1ffps, "
         "restore=%s, audio_preserved=%s, base-independent (est VRAM %.2fGB, no "
-        "Wan/Flux base)", job.id, config.component_mode("comfy"),
+        "Flux base)", job.id, config.component_mode("comfy"),
         result.processed_frames, result.source_frames, result.width, result.height,
         result.fps, result.restored, result.audio_preserved, est,
     )
@@ -976,8 +973,7 @@ def faceswap(payload: FaceSwapRequest) -> JobResponse:
     """Video face swap on ReActor (source face -> every frame of a short clip),
     with an optional per-frame GFPGAN restore pass and the original audio kept.
     **Base-independent**: acquires the small `video_faceswap` tool through the
-    Model Manager -- unloading everything else first (incl. any warm Wan base) --
-    so NO diffusion base is resident. Returns a pollable job with per-frame
+    Model Manager -- unloading everything else first -- so NO diffusion base is resident. Returns a pollable job with per-frame
     progress."""
     cap = faceswap_capability()
     if not cap.get("available"):

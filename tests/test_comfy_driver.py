@@ -879,8 +879,8 @@ def test_execute_workflow_merges_history_when_ws_missed_output(tmp_path):
 
 def test_track_collects_a_video_combine_clip_reported_under_gifs():
     # KI-040: VHS_VideoCombine reports its mp4 under "gifs", not "images"; reading
-    # "images" alone made every Wan render fail with "recipe produced no clip".
-    clip = {"filename": "offline_ai_video_i2v_00001.mp4", "subfolder": "", "type": "output",
+    # "images" alone made every video job fail with "recipe produced no clip".
+    clip = {"filename": "offline_ai_video_faceswap_00001.mp4", "subfolder": "", "type": "output",
             "format": "video/h264-mp4", "frame_rate": 24.0}
     frames = [
         frame("executed", node="30", prompt_id="abc", output={"gifs": [clip]}),
@@ -1442,13 +1442,13 @@ def test_a_symlink_with_the_apps_name_never_costs_its_target(comfy_dirs):
 
 def test_a_clip_is_deleted_with_the_files_comfyui_wrote_beside_it(comfy_dirs):
     out = comfy_dirs["output"]
-    for name in ("offline_ai_video_i2v_00001.mp4", "offline_ai_video_i2v_00001.png",
-                 "offline_ai_video_i2v_00001-audio.mp4", "offline_ai_video_i2v_00002.mp4",
-                 "offline_ai_video_i2v_000010.mp4"):
+    for name in ("offline_ai_video_faceswap_00001.mp4", "offline_ai_video_faceswap_00001.png",
+                 "offline_ai_video_faceswap_00001-audio.mp4", "offline_ai_video_faceswap_00002.mp4",
+                 "offline_ai_video_faceswap_000010.mp4"):
         (out / name).write_bytes(b"x")
-    clip = cd.ComfyImage(filename="offline_ai_video_i2v_00001.mp4", type="output")
+    clip = cd.ComfyImage(filename="offline_ai_video_faceswap_00001.mp4", type="output")
     assert cd._delete_run_outputs([clip]) == 3
-    assert _files(out) == ["offline_ai_video_i2v_000010.mp4", "offline_ai_video_i2v_00002.mp4"]
+    assert _files(out) == ["offline_ai_video_faceswap_000010.mp4", "offline_ai_video_faceswap_00002.mp4"]
 
 
 def test_a_clip_reported_as_its_audio_copy_takes_the_video_and_frame_with_it(comfy_dirs):

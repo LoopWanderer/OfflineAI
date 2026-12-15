@@ -5,8 +5,8 @@ Real-ESRGAN recipe (reused verbatim from Task 2.4 / Image Studio) validates,
 the hard caps clamp input length/resolution, the pollable job upscales every
 frame of a short clip with PER-FRAME progress + ETA, every frame is GENUINELY
 resized larger (not a labelled placeholder), the job is BASE-INDEPENDENT (only
-the ~0.5GB `image_upscale` tool resident -- NO Wan/Flux base, even when a Wan
-base was warm/exclusive), the audio-preservation plumbing + the ffmpeg-absent
+the ~0.5GB `image_upscale` tool resident -- NO Flux base, even when one was
+warm), the audio-preservation plumbing + the ffmpeg-absent
 guards behave, the before/after clip pair + guarded download work, and the
 scale factor (2x/4x) clamps. The real per-frame Real-ESRGAN pass + real ffmpeg
 extraction/mux + VRAM/quality are docs/DEFERRED_VERIFICATION.md rows (DV-264..).
@@ -98,7 +98,7 @@ def test_recipe_model_files_are_realesrgan_and_manifested():
     files = {r.filename for r in comfy_driver.collect_model_references(wf)}
     assert "RealESRGAN_x2plus.pth" in config.IMAGE_STUDIO_EDIT_UPSCALE_MODELS.values()
     assert files <= comfy_driver.known_model_files()
-    assert not any("wan" in f.lower() or "flux" in f.lower() for f in files)
+    assert not any("flux" in f.lower() for f in files)
 
 
 def test_recipe_injection_targets_resolve():
@@ -235,13 +235,13 @@ def test_audio_flags_honest_in_mock(client):
 
 
 # ---------------------------------------------------------------------------
-# 4. Base-independence -- NO Wan/Flux base loaded (the Task-7.3 headline)
+# 4. Base-independence -- NO Flux base loaded (the Task-7.3 headline)
 # ---------------------------------------------------------------------------
 
 
 def test_upscale_is_base_independent_only_realesrgan_resident(client):
     """After an upscale, ONLY the small (SHARED) `image_upscale` tool is
-    resident -- no Wan, no Flux. Loading a Flux base first must be unloaded
+    resident -- no Flux. Loading a Flux base first must be unloaded
     before the upscale."""
     mgr = model_manager.get_manager()
     mgr.acquire("image_studio", ["image_primary"])  # a warm ~11GB Flux base

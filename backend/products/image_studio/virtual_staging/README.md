@@ -12,7 +12,7 @@ Furnish/restyle/exterior staging, Place My Furniture (masked placement), and mul
 | 3.1 ⭐ | `structure.py` + `service.py` (structure endpoint + debug map endpoint) + `workflows/structure_{lines,depth}.json` | **done** |
 | 3.2 ⭐ | `staging.py` + `describe.py` + `service.py` (furnish/restyle/exterior + presets endpoints) + `workflows/fill_band{,_lora}.json` (furnish/restyle) + `workflows/exterior{,_lora}.json` | **done** |
 | 3.3 ⭐ | `place_furniture.py` + `service.py` (place_furniture endpoint) + `workflows/place_furniture_ip.json` | **done** |
-| 3.4 | `multiview.py` + `service.py` (multiview + sweep + sweep/capability endpoints) + `workflows/multiview{,_lora}.json` + `workflows/sweep.json` | **done** |
+| 3.4 | `multiview.py` + `panzoom.py` + `service.py` (multiview + sweep endpoints) + `workflows/multiview{,_lora}.json` | **done** |
 | 3.5 | `finishing.py` + `service.py` (`touch_up` + `upscale` endpoints) + `workflows/touch_up.json` — touch-up (a masked Fill pass on the current result) and Real-ESRGAN 2×/4× upscale | **done** |
 | 3.6 | AB-723 disclosure export | **scoped out by the owner** (not built; `docs/VERIFY_PHASE3.md` §9, P3-15 SKIP) |
 | 2026-12-08 | `lookaround.py` + `service.py` (`lookaround` endpoint) + `frontend/js/lookaround_viewer.js` — the look-around tour | **done (mock-verified)** |
@@ -160,9 +160,9 @@ Furniture (masked)"; a named Phase-3 risk, "furniture placement realism").
   fallback, and the blend denoise tuning — most now measured on the card (see
   the ledger rows).
 
-### Task 3.4 — Multi-view: consistent angles + optional sweep
+### Task 3.4 — Multi-view angles and the pan-and-zoom clip
 
-`multiview.py` adds the two multi-view features under one **honest promise** —
+`multiview.py` and `panzoom.py` add two features under one **honest promise** —
 consistent extra **stills** + a short **clip**, *not* a 3D walkthrough
 (`01_PROJECT_DESIGN.md` §4.2b row "Multi-view staging", §4.4 "no free-roam 3D
 walkthrough from one photo"; the risk row "say so in UI"):
@@ -181,40 +181,34 @@ walkthrough from one photo"; the risk row "say so in UI"):
    Q4_K_M). Renders run one after another on the resident base (no reload). Real via
    `multiview{,_lora}.json` / mock a **representative warp of the actual staged
    still** (same room, modest shift — `config.component_mode("comfy")`).
-2. **Sweep (optional).** Feed the staged still into **Wan2.2 TI2V-5B (GGUF Q8)**
-   for a short (~3–5s) gentle camera-sweep clip. Wan needs ~12–14GB and **cannot
-   co-reside** with the ~14GB Flux stack, so the Model Manager does an **explicit,
-   logged load-swap**: **unload the Flux base FIRST → load Wan → render → on
-   return, reload whichever Flux base Image Studio held before the sweep, or
-   nothing if none was loaded** (KI-127, 2026-12-12; `meta.model_swap` records it;
-   `OFFLINE_AI_IMAGE_STUDIO_SWEEP_RELOAD_KEY` names a fixed key instead, `""` reloads
-   nothing). The two bases never stack. Real via `sweep.json` (4 s at 24 fps,
-   704 px) / mock a genuinely-viewable animated-WebP (GIF if WebP is unavailable)
-   "Ken Burns" clip. Gated behind a **capability check** so the button degrades
-   gracefully (mock → available; real → only if the Wan GGUF is installed, else an
-   honest "lands with Phase 7" note) — *"or the button is cleanly gated"*.
+2. **Pan-and-zoom clip.** A crop of the staged photo moves across it in code
+   (`panzoom.py`): **Push in** (the default, 1.00 → 1.12), **Pan left to right** or
+   **Pan right to left** (at 1.08), eased, sub-pixel, never past the photo's edge. 5 s at
+   30 fps, the photo's own size up to 1920 px, an H.264 mp4 (an animated WebP without
+   ffmpeg, and the job says so). It runs on the CPU, the same in mock and real mode: no
+   model, no ComfyUI, no VRAM, and the Flux models staging has loaded stay loaded. It
+   replaced the Wan2.2 camera sweep on 2026-12-15 (the owner's decision M): every frame
+   is the photo, nothing is invented. Config: `IMAGE_STUDIO_PANZOOM_*`.
 
 - **Endpoints** (`service.py`, under `/api/image_studio/staging`):
   - `POST /multiview` — a pollable job: staged still → N angle stills (reuses the
     Task-3.1 structure cache for the depth map; keeps the control base resident).
-  - `POST /sweep` — a pollable job performing the Flux↔Wan load-swap → a clip
-    (`video/mp4` real / animated `image/webp` mock; 409 when gated).
-  - `GET /sweep/capability` — is the sweep offered (the button gate)?
+  - `POST /sweep` — `{image, preset}` → a pollable job that makes the pan-and-zoom
+    clip (the route kept its old name).
   - `GET /presets` now also returns `multiview` (angle presets, count defaults, the
-    documented `plausible_range`, the sweep capability, and the **verbatim-close
+    documented `plausible_range`, the clip's camera moves, and the **verbatim-close
     honest-limit notice** — one server-side source of truth).
 - **UI:** under the staged before/after — a **Multi-view** panel with the honest-
   limit notice, an **extra-angles** slider + **Generate angles** (→ an angles
-  strip of consistent viewpoints) and **Generate sweep** (gated; → a clip player,
-  `<video>` for mp4 / `<img>` for the animated preview).
+  strip of consistent viewpoints) and a **Pan-and-zoom clip** button with its three
+  camera moves (→ a clip player and a download).
 - **Manual test:** `python scripts/multiview_demo.py` (mock mode: 2 staged rooms →
-  3 angles each + a sweep; prints the Flux↔Wan swap ordering).
+  3 angles each + a clip per camera move).
 - **Deferred to Phase 8** (`docs/DEFERRED_VERIFICATION.md` DV-148…DV-154): the 3
   angles reading as the same staged room on real Flux depth-locked re-renders, the
   plausible-range tuning before the warp tears, the measured per-angle peak VRAM
-  (<16GB), the real Q4_K_M fallback, the real Wan2.2 clip quality + the measured
-  Flux↔Wan swap on hardware (both bases never co-resident), and the blind-authored
-  `multiview.json` / `sweep.json` (Wan node) reconciliation.
+  (<16GB), the real Q4_K_M fallback and the blind-authored `multiview.json`
+  reconciliation. The clip's real check is DV-303.
 
 ### Task 3.5 — touch-up, upscale and undo
 

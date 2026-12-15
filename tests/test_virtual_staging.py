@@ -1916,55 +1916,6 @@ def test_multiview_q4km_unet_swap_validates():
     assert report.unknown_models == []
 
 
-def test_sweep_recipe_is_wan_ti2v_and_references_manifest():
-    wf = _mv_wf("sweep")
-    report = comfy_driver.validate_workflow(wf, strict_models=True)
-    assert report.unknown_models == [], report.unknown_models
-    # the Wan diffusion GGUF (Q8) + its umt5 encoder + Wan VAE all resolve
-    refs = {r.filename for r in report.model_refs}
-    assert config.IMAGE_STUDIO_SWEEP_WAN_UNET in refs
-    titles = {n.get("_meta", {}).get("title") for n in wf.values()}
-    for needed in ("Staged Image", "Wan Image To Video", "Sampler", "Video Combine"):
-        assert needed in titles, needed
-
-
-@pytest.mark.parametrize("recipe", [
-    "backend/products/image_studio/virtual_staging/workflows/sweep.json",
-    "backend/products/video_studio/workflows/wan_i2v.json",
-])
-def test_wan_ti2v_image_to_video_puts_the_start_image_in_the_latent(recipe):
-    """KI-126: Wan2.2 TI2V-5B reads the start image only from its latent (48
-    channels, 16x spatial): `Wan22ImageToVideoLatent` encodes it into the first
-    latent frame and masks it from the noise. The recipes used Wan 2.1's
-    `WanImageToVideo`, which passes the image as concat conditioning the 5B model
-    has no input for and sizes the latent for an 8x VAE: on the card the sweep drew
-    an unrelated room at twice the size, 25 minutes for 4 s."""
-    import json
-
-    wf = json.loads((Path(__file__).resolve().parent.parent / recipe).read_text(encoding="utf-8"))
-    by_title = {n.get("_meta", {}).get("title"): (nid, n) for nid, n in wf.items()}
-    i2v_id, i2v = by_title["Wan Image To Video"]
-    assert i2v["class_type"] == "Wan22ImageToVideoLatent"
-    assert not any(n["class_type"] == "WanImageToVideo" for n in wf.values())
-    image_id = by_title["Resize Input"][0]
-    vae_id = by_title["Load Wan VAE"][0]
-    assert i2v["inputs"]["start_image"] == [image_id, 0]
-    assert i2v["inputs"]["vae"] == [vae_id, 0]
-    sampler = by_title["Sampler"][1]["inputs"]
-    assert sampler["latent_image"] == [i2v_id, 0]
-    assert sampler["positive"] == [by_title["Positive Prompt"][0], 0]
-    assert sampler["negative"] == [by_title["Negative Prompt"][0], 0]
-    assert by_title["Load Wan Diffusion Model"][1]["inputs"]["unet_name"] == config.IMAGE_STUDIO_SWEEP_WAN_UNET
-
-
-def test_video_model_table_row_names_the_wan_gguf():
-    row = config.MODEL_TABLE["video"]
-    assert row.engine == "comfy"
-    assert config.IMAGE_STUDIO_SWEEP_WAN_UNET in row.files
-    # 12-14GB -- cannot co-reside with the ~14GB Flux control base.
-    assert 12.0 <= row.vram_gb <= 14.0
-
-
 # -- run_multiview module orchestration (mock) ------------------
 
 

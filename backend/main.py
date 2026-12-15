@@ -148,7 +148,7 @@ session.add_wipe_hook(
 )
 
 
-# Task 2.7: while a Custom-Subject LoRA training run (or Video Studio's Wan)
+# Task 2.7: while a Custom-Subject LoRA training run
 # holds the GPU exclusively, EVERY other product's model acquire raises
 # ExclusiveGpuLockError. Map it app-wide to a readable 503 so any submit
 # (Text Hub chat, a KB ingest, another Image Studio mode, ...) tells the
@@ -596,7 +596,7 @@ app.include_router(video_studio_service.router)
 # (backend/products/video_studio/faceswap.py). A source face + a short target clip
 # -> the face swapped onto the subject on EVERY frame, with the original audio
 # kept. **Base-independent**: acquiring the small `video_faceswap` tool unloads
-# everything else first (incl. any warm Wan base), so NO diffusion base is
+# everything else first, so NO diffusion base is
 # resident -- the Task-7.2 "runs without any diffusion base loaded".
 
 app.include_router(video_studio_faceswap_service.router)
@@ -611,8 +611,8 @@ app.include_router(video_studio_faceswap_service.router)
 # extraction -> each frame through Task 2.4's Real-ESRGAN recipe (reused
 # verbatim) -> ffmpeg reassembly at the source fps with the original audio
 # muxed back in. **Base-independent**: acquiring the small, SHARED
-# `image_upscale` tool unloads everything else first (incl. any warm Wan
-# base), so VRAM stays small (ESRGAN only).
+# `image_upscale` tool unloads everything else first,
+# so VRAM stays small (ESRGAN only).
 
 app.include_router(video_studio_upscale_service.router)
 

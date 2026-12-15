@@ -169,7 +169,7 @@ def test_model_table_has_one_entry_per_job_in_the_rule_table():
     expected_keys = {
         "vlm", "embeddings", "image_primary", "image_control",
         "image_inpaint", "tts", "tts_emotional", "stt",
-        "music", "video",
+        "music",
         # Base-independent Edit + face tools (§4.2b "Base-independent"):
         # BiRefNet / Real-ESRGAN / GFPGAN (Task 2.4) and ReActor face swap
         # (Task 2.9) each get their OWN small MODEL_TABLE row so the Model
@@ -179,8 +179,8 @@ def test_model_table_has_one_entry_per_job_in_the_rule_table():
         # Video face swap (Task 7.2, §6.2/§6.3 "video face swap (ReActor)"): the
         # SAME base-independent ReActor + InsightFace + GFPGAN stack applied per
         # frame across a clip gets its OWN small row so acquiring it for Video
-        # Studio loads NEITHER the ~13GB Wan base NOR the ~11GB Flux base -- the
-        # Task-7.2 "runs without any diffusion base loaded".
+        # Studio does not load the ~11GB Flux base -- the Task-7.2 "runs without
+        # any diffusion base loaded".
         "video_faceswap",
         # Virtual Staging structure extraction (Task 3.1): the controlnet_aux
         # MLSD/lineart + Depth-Anything-V2 preprocessors get their OWN small row
@@ -207,7 +207,7 @@ def test_model_table_has_one_entry_per_job_in_the_rule_table():
         # same day.)
     }
     assert set(config.MODEL_TABLE.keys()) == expected_keys
-    assert len(config.MODEL_TABLE) == 20
+    assert len(config.MODEL_TABLE) == 19
 
 
 def test_visual_pack_specs_are_optional_and_flagged_off_by_default():

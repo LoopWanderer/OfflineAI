@@ -3,8 +3,8 @@
 ComfyUI is the project's single image/video engine (`01_PROJECT_DESIGN.md`
 "Backend -> Image/video engine: ComfyUI in API mode" and §4.3). Every Flux
 image job (Phase 2: Generate / Edit / Try-On / Custom-Subject / Face-swap /
-Virtual Staging) and the Wan2.2 video job (Phase 7) run through this one
-wrapper by submitting a saved **API-format workflow JSON "recipe"** with
+Virtual Staging) and Video Studio's face swap and upscale (Phase 7) run
+through this one wrapper by submitting a saved **API-format workflow JSON "recipe"** with
 parameters injected, then collecting the output images. Later phases only add
 recipes -- the plumbing lives here.
 

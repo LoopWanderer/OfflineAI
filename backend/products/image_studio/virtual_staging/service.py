@@ -612,8 +612,8 @@ def _launch_staging(mode: str, payload: StagingRequest) -> JobResponse:
     except comfy_driver.ComfyError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except model_manager.ExclusiveGpuLockError:
-        # A running job holds the models, or Wan / training holds the card: refuse
-        # now with backend/main.py's readable 503 instead of queueing a job that
+        # A running job holds the models, or LoRA training holds the card:
+        # refuse now with backend/main.py's readable 503 instead of queueing a job that
         # would fail on its next load (KI-147).
         raise
     except Exception as exc:  # noqa: BLE001 -- a VLM that won't start is not fatal

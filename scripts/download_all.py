@@ -5,9 +5,8 @@ project needs into the two shared caches that get copied to the offline
 production machine as-is:
 
 * GGUF files (the VLM backbone + its mmproj vision projector) -> ``models_gguf/``
-  (``config.MODELS_GGUF_DIR``). The Wan2.2 video GGUF is a ComfyUI model:
-  ``scripts/download_comfy_models.py --group video`` puts it in ComfyUI's
-  ``models/unet/``;
+  (``config.MODELS_GGUF_DIR``). ComfyUI's models are
+  ``scripts/download_comfy_models.py``'s;
 * everything the Hugging Face / faster-whisper loaders resolve from the HF
   cache (bge-m3 embeddings, faster-whisper large-v3, later Flux, XTTS, ...)
   -> the single shared ``HF_HOME`` cache (``config.HF_HOME_DIR``).

@@ -50,8 +50,8 @@ def test_every_job_the_products_start_has_a_plain_name():
 
 def test_the_plain_names_have_no_internal_names():
     # Product ids and most model keys have an underscore; the rest are jargon
-    # ("vlm", "stt"), apart from "music" and "video", which are plain words.
-    jargon = {key for key in config.MODEL_TABLE if "_" not in key} - {"music", "video"}
+    # ("vlm", "stt"), apart from "music", a plain word.
+    jargon = {key for key in config.MODEL_TABLE if "_" not in key} - {"music"}
     assert jargon >= {"vlm", "stt", "tts"}
     for (product_id, mode), name in job_names.JOB_NAMES.items():
         assert product_id in job_names.PRODUCT_NAMES

@@ -64,7 +64,7 @@ APP_LORAS_DIR = Path(
 @dataclass(frozen=True)
 class ComfyModel:
     key: str
-    group: str          # core | fill | control | reference | tools | faces | preproc | tryon | styles | video
+    group: str          # core | fill | control | reference | tools | faces | preproc | tryon | styles
     folder: str         # ComfyUI models/ sub-folder
     name: str           # filename the recipes reference
     repo: str           # Hugging Face repo id
@@ -257,14 +257,6 @@ MANIFEST: tuple[ComfyModel, ...] = (
           ("nsfw_detector_config", "config.json", 0.0),
           ("nsfw_detector_preproc", "preprocessor_config.json", 0.0),
       )),
-    # --- video: Wan2.2 TI2V-5B (Video Studio Style, Virtual Staging's sweep clip) ---
-    ComfyModel("wan_ti2v_q8", "video", "unet", "wan2.2-ti2v-5b-Q8_0.gguf",
-               "QuantStack/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q8_0.gguf", 5.4, "Apache-2.0"),
-    ComfyModel("umt5_q8", "video", "clip", "umt5-xxl-encoder-Q8_0.gguf",
-               "city96/umt5-xxl-encoder-gguf", "umt5-xxl-encoder-Q8_0.gguf", 6.04, "Apache-2.0"),
-    ComfyModel("wan_vae", "video", "vae", "wan2.2_vae.safetensors",
-               "Comfy-Org/Wan_2.2_ComfyUI_Repackaged", "split_files/vae/wan2.2_vae.safetensors", 1.41,
-               "Apache-2.0"),
     # --- preproc: comfyui_controlnet_aux checkpoints for the AIO_Preprocessor
     # names the recipes use. The pack downloads them on first use into
     # custom_nodes/comfyui_controlnet_aux/ckpts/<repo>/<file>, which fails

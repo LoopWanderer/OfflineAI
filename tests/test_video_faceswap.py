@@ -4,8 +4,8 @@ Everything that runs FOR REAL in the sandbox (01_SANDBOX_WORKFLOW.md): the
 ReActor per-frame recipe validates, the hard caps clamp input length/resolution,
 the pollable job swaps every frame of a short clip with PER-FRAME progress + ETA,
 the swap HOLDS across frames without flicker, the job is BASE-INDEPENDENT (only
-the ~2GB `video_faceswap` tool resident -- NO Wan/Flux base, even when a Wan base
-was warm/exclusive), the optional GFPGAN restore pass toggles, the audio-
+the ~2GB `video_faceswap` tool resident -- NO Flux base, even when one was
+warm), the optional GFPGAN restore pass toggles, the audio-
 preservation plumbing + the ffmpeg-absent guard behave, and the clip player
 data-URL + guarded download work. The real ReActor swap + real audio remux +
 VRAM/quality are docs/DEFERRED_VERIFICATION.md rows (DV-259..).
@@ -94,14 +94,14 @@ def test_recipe_validates_strict():
 
 def test_recipe_model_files_are_reactor_and_manifested():
     """The recipe loads the InSwapper ONNX + GFPGAN -- the base-independent
-    ReActor stack (both in the manifest, NO Wan/Flux base file)."""
+    ReActor stack (both in the manifest, NO Flux base file)."""
     wf = comfy_driver.load_workflow(faceswap.FACESWAP_WORKFLOW)
     files = {r.filename for r in comfy_driver.collect_model_references(wf)}
     assert "inswapper_128.onnx" in files
     assert "GFPGANv1.4.pth" in files
     assert files <= comfy_driver.known_model_files()
     # No diffusion base sneaks in.
-    assert not any("wan" in f.lower() or "flux" in f.lower() for f in files)
+    assert not any("flux" in f.lower() for f in files)
 
 
 def test_recipe_injection_targets_resolve():
@@ -236,13 +236,13 @@ def test_audio_flags_honest_in_mock(client):
 
 
 # ---------------------------------------------------------------------------
-# 4. Base-independence -- NO Wan/Flux base loaded (the Task-7.2 headline)
+# 4. Base-independence -- NO Flux base loaded (the Task-7.2 headline)
 # ---------------------------------------------------------------------------
 
 
 def test_faceswap_is_base_independent_only_reactor_resident(client):
-    """After a swap, ONLY the small `video_faceswap` tool is resident -- no Wan,
-    no Flux. Loading a Flux base first must be unloaded before the swap."""
+    """After a swap, ONLY the small `video_faceswap` tool is resident -- no
+    Flux. Loading a Flux base first must be unloaded before the swap."""
     mgr = model_manager.get_manager()
     mgr.acquire("image_studio", ["image_primary"])  # a warm ~11GB Flux base
     assert "image_primary" in mgr.status()["loaded_models"]
