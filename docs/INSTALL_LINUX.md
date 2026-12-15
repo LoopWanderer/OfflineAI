@@ -142,8 +142,10 @@ decoding.
 There's no "portable" ComfyUI for Linux. The setup script clones ComfyUI, builds its own venv
 and installs the nine custom-node packs the recipes need, each **at the commit verified on the
 bring-up machine** (ComfyUI 0.47.0; the list is in the script and in `docs/COMFYUI_CUSTOM_NODES.md`).
-It also applies the local fix in `scripts/patches/` (the XLabs IP-Adapter pack, KI-088; the PuLID-Flux
-pack and its patch were removed with the child face on 2026-12-12):
+It also applies the local fixes in `scripts/patches/`: one to the XLabs IP-Adapter pack (KI-088) and,
+since 2026-12-15, one to ComfyUI itself (`core/`, KI-159: a `/free` after an IP-Adapter job killed
+ComfyUI's prompt worker). The PuLID-Flux pack and its patch were removed with the child face on
+2026-12-12:
 
 ```bash
 scripts/setup_comfyui_linux.sh          # needs git + python3.12 or uv; re-runnable

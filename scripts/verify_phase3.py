@@ -83,11 +83,36 @@ this task's DV-159..DV-165) and confirmed by re-running this exact script with
 `OFFLINE_AI_EXECUTION_MODE=real` on the production machine with the network
 unplugged.
 
+**Real mode** (KI-148). With the staging engines real, e.g.
+
+    OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real \\
+        python scripts/verify_phase3.py --room ROOM --exterior HOUSE \\
+        --reference REF --furniture PIECE --out DIR
+
+the same journey runs on the card, with these differences:
+
+  * each job waits up to `--timeout S` (default 1800 s with an engine real, 30 s
+    in mock mode), and ComfyUI's per-prompt limit is raised to match;
+  * the VRAM meter reads the card (NVML), so "nothing loaded" (P3-02, P3-16) is
+    the run's starting reading plus `verify_common.IDLE_SLACK_GB`, after waiting
+    for the card to drop, instead of exactly 0.0;
+  * `--room`, `--exterior`, `--reference` and `--furniture` replace the drawn
+    stand-ins with photos (`scripts/bringup/make_inputs.sh` makes a set);
+  * P3-08 is a SKIP: the mock forces its OOM by lowering a size threshold, which
+    a real card ignores. A genuine OOM needs ComfyUI started with `--highvram` and
+    VRAM held by a second process (`scripts/test_staging.py --expect-q4km`,
+    DV-137, DV-145, DV-151, DV-157);
+  * P3-11 is a SKIP when Wan2.2 isn't installed (the sweep's capability says so);
+  * staging reads the app's real LoRA store, as the app does (mock mode points
+    it at an empty scratch folder); this script never writes to it;
+  * `--out DIR` saves every job's pictures (and the sweep's clip), to look at.
+
 Exit code: 0 iff nothing FAILED (SKIPs are allowed), else 1.
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
 import io
 import logging
@@ -96,20 +121,27 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 # Allow `python scripts/verify_phase3.py` from the repo root without install.
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO_ROOT))
 
-# Redirect the shared interior-style-LoRA store to a scratch temp dir BEFORE
-# importing backend.config, so staging's optional style-LoRA lookup never reads
-# (or is confused by) the real backend/products/image_studio/loras/ tree -- the
-# sandbox has no interior LoRAs, so every preset renders prompt-only, which is
-# the correct offline behaviour (the LoRAs are optional Phase-8 Civitai
-# downloads). setdefault() never clobbers a value the caller already exported.
+from scripts import verify_common  # noqa: E402 -- imports nothing from backend
+
+# The engines the staging journey drives.
+ENGINES = ("comfy", "structure", "vlm")
+
+# In mock mode, redirect the shared interior-style-LoRA store to a scratch temp
+# dir BEFORE importing backend.config, so staging's optional style-LoRA lookup
+# never reads (or is confused by) the real backend/products/image_studio/loras/
+# tree -- the sandbox has no interior LoRAs, so every preset renders
+# prompt-only. With ComfyUI real the real store is read, as the app does
+# (ComfyUI sees only that store). setdefault() never clobbers a value the
+# caller already exported.
 _SCRATCH_DIR = Path(tempfile.mkdtemp(prefix="offline_ai_verify_phase3_"))
-os.environ.setdefault("OFFLINE_AI_IMAGE_STUDIO_LORAS_DIR", str(_SCRATCH_DIR / "loras"))
+if not verify_common.engines_real(("comfy",)):
+    os.environ.setdefault("OFFLINE_AI_IMAGE_STUDIO_LORAS_DIR", str(_SCRATCH_DIR / "loras"))
 
 from fastapi.testclient import TestClient  # noqa: E402
 from PIL import Image, ImageChops, ImageDraw, ImageOps  # noqa: E402
@@ -122,9 +154,12 @@ VRAM_BUDGET_GB = 16.0
 # The band the design doc calls the "~13-15GB stacked case" -- the control-heavy
 # staging stacks that are exactly why the Q5_K_S format + sequential passes exist.
 STACKED_BAND_GB = (13.0, 15.999)
-# How long a single staging job may take to reach a terminal status (the sweep +
-# place-furniture jobs do the most mock work).
+# How long a single staging job may take to reach a terminal status in mock mode
+# (the sweep + place-furniture jobs do the most mock work). `--timeout`
+# overrides it; real mode defaults to verify_common's 1800 s.
 JOB_TIMEOUT_S = 30.0
+# What this run decided (set by main(); the default is a mock run).
+RUN = verify_common.RunMode(timeout_s=JOB_TIMEOUT_S)
 # backend/products/image_studio/service.py PRODUCT_ID (a plain string constant,
 # not imported to avoid pulling the whole service import graph for one value).
 IMAGE_STUDIO_PRODUCT_ID = "image_studio"
@@ -331,6 +366,13 @@ def _reference_png() -> str:
     return _to_data_url(img)
 
 
+def _input(key: str, drawn: Callable[[], str]) -> str:
+    """The photo given for `key` (`--room`, `--exterior`, `--reference`,
+    `--furniture`), else the drawn stand-in."""
+    path = RUN.inputs.get(key)
+    return verify_common.file_data_url(path) if path is not None else drawn()
+
+
 def _decode_data_url(data_url: str) -> Image.Image:
     raw = base64.b64decode(data_url.split(",", 1)[1])
     return Image.open(io.BytesIO(raw)).convert("RGB")
@@ -375,20 +417,28 @@ class Api:
         response.raise_for_status()
         return response.json()
 
-    def run_staging(self, sub: str, payload: dict, *, timeout_s: float = JOB_TIMEOUT_S) -> dict:
+    def run_staging(self, sub: str, payload: dict, *, timeout_s: Optional[float] = None,
+                    label: str = "") -> dict:
         """POST a staging endpoint and poll its job to completion; return the
         final job JSON. Raises on a non-2xx submit (a 4xx/5xx is a real bug)."""
         submitted = self.submit(f"{STAGING_PREFIX}/{sub}", payload)
-        return self.poll_job(submitted["id"], timeout_s=timeout_s)
+        return self.poll_job(submitted["id"], timeout_s=timeout_s, label=label or sub)
 
-    def poll_job(self, job_id: str, *, timeout_s: float = JOB_TIMEOUT_S) -> dict:
-        finished = jobs.join(job_id, timeout=timeout_s)
+    def poll_job(self, job_id: str, *, timeout_s: Optional[float] = None, label: str = "") -> dict:
+        finished = jobs.join(job_id, timeout=RUN.timeout_s if timeout_s is None else timeout_s)
         response = self.client.get(f"/api/image_studio/job/{job_id}")
         response.raise_for_status()
         body = response.json()
-        if not finished:
-            body.setdefault("status", "timeout")
+        if not finished and body.get("status") in (None, "pending", "running"):
+            body["status"] = "timeout"  # still running at the limit: say so
+        verify_common.save_job_images(RUN, label or job_id, body)
         return body
+
+    def settled_vram_gb(self, ctx: "Context") -> float:
+        """The meter once the card has dropped after an unload (real mode waits
+        for it, up to verify_common.SETTLE_S; mock reads once)."""
+        return verify_common.wait_vram_idle(self.vram_used_gb, ctx.baseline_vram_gb,
+                                            real=RUN.real, note=ctx.note)
 
     def structure_map_status(self, upload_key: str, which: str) -> Tuple[int, bytes]:
         response = self.client.get(f"{STAGING_PREFIX}/structure/{upload_key}/map/{which}")
@@ -492,13 +542,17 @@ def check_pane_open_loads_nothing(api: Api, ctx: Context, log: _LogCapture) -> C
     status = api.models_status()
     vram = api.vram_used_gb()
     ctx.note(vram)
+    # Mock: the meter is the estimate, exactly 0.0. Real: the card's reading
+    # stays at the run's starting one (KI-148).
     ok_flags = (
         status.get("loaded_models") == [] and status.get("estimated_vram_gb", 1.0) == 0.0
-        and vram == 0.0 and "styles" in presets and "multiview" in presets
+        and verify_common.vram_idle(vram, ctx.baseline_vram_gb, real=RUN.real)
+        and "styles" in presets and "multiview" in presets
     )
     if not ok_flags:
         return bad("P3-02", "Opening the staging pane loads no model",
-                   f"status={status} vram={vram} presets_keys={list(presets)[:6]}")
+                   f"status={status} vram={vram} baseline={ctx.baseline_vram_gb} "
+                   f"presets_keys={list(presets)[:6]}")
     return ok("P3-02", "Opening the staging pane loads no model",
               f"activating Image Studio + GET /staging/presets loaded nothing "
               f"(status={status['loaded_models']}, vram={vram:.2f}GB); the pane's "
@@ -510,8 +564,9 @@ def check_structure_extraction(api: Api, ctx: Context, log: _LogCapture) -> Chec
     base-independent `image_structure` preprocessors (NEVER the ~8GB Flux base),
     produces the line + depth maps, and the run is a cache MISS the first time."""
     log.clear()
-    ctx.room_photo = _room_png()
-    job = api.run_staging("structure", {"image": ctx.room_photo, "line_preprocessor": "mlsd"})
+    ctx.room_photo = _input("room", _room_png)
+    job = api.run_staging("structure", {"image": ctx.room_photo, "line_preprocessor": "mlsd"},
+                          label="P3-03_structure")
     meta, est, keys, problems = _assess_job(
         ctx, api, job, step="structure (upload -> line + depth)",
         expect_keys=(config.IMAGE_STUDIO_STRUCTURE_KEY,), expect_base_independent=True,
@@ -546,7 +601,8 @@ def check_structure_cache_reuse(api: Api, ctx: Context, log: _LogCapture) -> Che
     if not ctx.room_photo:
         return bad("P3-04", "Structure cache reuse", "no room photo carried from P3-03")
     log.clear()
-    job = api.run_staging("structure", {"image": ctx.room_photo, "line_preprocessor": "mlsd"})
+    job = api.run_staging("structure", {"image": ctx.room_photo, "line_preprocessor": "mlsd"},
+                          label="P3-04_structure_cached")
     meta = job.get("meta") or {}
     struct = meta.get("structure") or {}
     problems: List[str] = []
@@ -575,7 +631,8 @@ def check_furnish(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     from P3-03; the VLM is swapped out before the Fill base loads."""
     log.clear()
     job = api.run_staging("furnish", {"image": ctx.room_photo, "style": "modern",
-                                      "room": "living_room", "palette": "neutral", "seed": 12321})
+                                      "room": "living_room", "palette": "neutral", "seed": 12321},
+                          label="P3-05_furnish")
     meta, est, keys, problems = _assess_job(
         ctx, api, job, step="furnish (empty room -> furnished)",
         expect_keys=(config.IMAGE_STUDIO_PLACE_KEY,), expect_base_independent=False,
@@ -617,8 +674,9 @@ def check_restyle_reference(api: Api, ctx: Context, log: _LogCapture) -> CheckRe
         return bad("P3-06", "Restyle WITH reference", "no furnished image carried from P3-05")
     log.clear()
     job = api.run_staging("restyle", {"image": ctx.furnished, "style": "scandinavian",
-                                      "room": "living_room", "reference": _reference_png(),
-                                      "seed": 4242})
+                                      "room": "living_room",
+                                      "reference": _input("reference", _reference_png),
+                                      "seed": 4242}, label="P3-06_restyle_reference")
     meta, est, keys, problems = _assess_job(
         ctx, api, job, step="restyle (+reference)",
         expect_keys=(config.IMAGE_STUDIO_PLACE_KEY,), expect_base_independent=False,
@@ -650,8 +708,10 @@ def check_exterior(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     """P3-07 -- exterior staging: the same geometry lock, dressing the lawn /
     facade / sky. A fresh photo (its own structure cache entry)."""
     log.clear()
-    job = api.run_staging("exterior", {"image": _exterior_png(), "style": "farmhouse",
-                                       "exterior_aspects": ["lawn", "facade", "sky"], "seed": 999})
+    job = api.run_staging("exterior", {"image": _input("exterior", _exterior_png),
+                                       "style": "farmhouse",
+                                       "exterior_aspects": ["lawn", "facade", "sky"], "seed": 999},
+                          label="P3-07_exterior")
     meta, est, keys, problems = _assess_job(
         ctx, api, job, step="exterior (lawn/facade/sky)",
         expect_keys=(config.IMAGE_STUDIO_STAGING_KEY,), expect_base_independent=False,
@@ -673,13 +733,26 @@ def check_q4km_fallback(api: Api, ctx: Context, log: _LogCapture) -> CheckResult
     sandbox the mock ComfyUI is forced to OOM by temporarily lowering the Q5_K_S
     OOM edge below the 1024px working size (the same lever the unit tests pull);
     on real hardware a genuine CUDA OOM triggers the identical recovery. The
-    service frees ComfyUI's VRAM and retries on the lighter Q4_K_M quant."""
+    service frees ComfyUI's VRAM and retries on the lighter Q4_K_M quant.
+
+    Real mode: a SKIP. The lowered threshold is a mock lever (a real card ignores
+    it), and a genuine OOM needs ComfyUI started with `--highvram` plus VRAM held
+    by a second process, which `scripts/test_staging.py --expect-q4km` does
+    (DV-137, DV-145, DV-151, DV-157; KI-148)."""
+    if config.component_mode("comfy") == "real":
+        return skip(
+            "P3-08", "Q4_K_M OOM fallback path",
+            "real ComfyUI: the forced OOM is a mock lever (a lowered size threshold the "
+            "card ignores). A genuine OOM needs ComfyUI started with --highvram and VRAM "
+            "held by a second process: scripts/test_staging.py --expect-q4km (DV-137, "
+            "DV-145, DV-151, DV-157)")
     log.clear()
     saved_edge = config.IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX
     try:
         config.IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX = 256  # below the ~1024 working size -> force OOM
         job = api.run_staging("furnish", {"image": ctx.room_photo, "style": "luxury",
-                                          "room": "bedroom", "seed": 7})
+                                          "room": "bedroom", "seed": 7},
+                              label="P3-08_furnish_q4km_fallback")
     finally:
         config.IMAGE_STUDIO_CN_Q5KS_OOM_EDGE_PX = saved_edge
     meta, est, keys, problems = _assess_job(
@@ -714,9 +787,9 @@ def check_place_furniture(api: Api, ctx: Context, log: _LogCapture) -> CheckResu
         return bad("P3-09", "Place My Furniture", "no staged image carried from P3-05/06")
     log.clear()
     job = api.run_staging("place_furniture", {
-        "image": ctx.staged, "mask": _mask_png(), "furniture": _furniture_png(),
+        "image": ctx.staged, "mask": _mask_png(), "furniture": _input("furniture", _furniture_png),
         "object": "sofa", "placement": "floor_wall", "seed": 55,
-    })
+    }, label="P3-09_place_furniture")
     meta, est, keys, problems = _assess_job(
         ctx, api, job, step="place furniture (paste + blend)",
         expect_keys=(config.IMAGE_STUDIO_PLACE_KEY,), expect_base_independent=False,
@@ -752,7 +825,8 @@ def check_multiview(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
         return bad("P3-10", "Multi-view", "no staged image carried from P3-09")
     log.clear()
     job = api.run_staging("multiview", {"image": ctx.staged, "angles": 3, "style": "modern",
-                                        "room": "living_room", "seed": 8888})
+                                        "room": "living_room", "seed": 8888},
+                          label="P3-10_multiview")
     meta, est, keys, problems = _assess_job(
         ctx, api, job, step="multi-view (3 angles, seed locked)",
         expect_keys=(config.IMAGE_STUDIO_MULTIVIEW_KEY,), expect_base_independent=False,
@@ -786,9 +860,12 @@ def check_flux_wan_swap(api: Api, ctx: Context, log: _LogCapture) -> CheckResult
     log.clear()
     cap = api.client.get(f"{STAGING_PREFIX}/sweep/capability").json()
     if not cap.get("available"):
+        if config.component_mode("comfy") == "real":
+            return skip("P3-11", "Flux<->Wan swap ordering (camera sweep)",
+                        f"the camera sweep is unavailable on this machine: {cap.get('reason')}")
         return bad("P3-11", "Flux<->Wan swap ordering",
                    f"the sweep should be AVAILABLE in mock mode, capability={cap}")
-    job = api.run_staging("sweep", {"image": ctx.staged})
+    job = api.run_staging("sweep", {"image": ctx.staged}, label="P3-11_sweep")
     meta = job.get("meta") or {}
     swap = meta.get("model_swap") or {}
     status = api.models_status()
@@ -854,7 +931,8 @@ def check_touch_up(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
         return bad("P3-12", "Touch-up", "no staged image carried from P3-11")
     log.clear()
     job = api.run_staging("touch_up", {"image": ctx.staged, "mask": _mask_png(),
-                                       "prompt": "remove the artifact, match the room lighting"})
+                                       "prompt": "remove the artifact, match the room lighting"},
+                          label="P3-12_touch_up")
     meta, est, keys, problems = _assess_job(
         ctx, api, job, step="touch-up (Fill Q5_K_S inpaint)",
         expect_keys=(config.IMAGE_STUDIO_TOUCHUP_KEY,), expect_base_independent=False,
@@ -882,7 +960,7 @@ def check_upscale(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     if not image:
         return bad("P3-13", "Upscale", "no image carried from P3-12")
     log.clear()
-    job = api.run_staging("upscale", {"image": image, "scale": 2})
+    job = api.run_staging("upscale", {"image": image, "scale": 2}, label="P3-13_upscale")
     meta, est, keys, problems = _assess_job(
         ctx, api, job, step="upscale (base-independent, Flux unloaded)",
         expect_keys=(config.IMAGE_STUDIO_EDIT_UPSCALE_KEY,), expect_base_independent=True,
@@ -935,6 +1013,11 @@ def check_geometry_overlay(api: Api, ctx: Context, log: _LogCapture) -> CheckRes
     overlay = ImageChops.screen(staged, tint)
     overlay_path = _SCRATCH_DIR / "geometry_overlay.png"
     overlay.save(overlay_path)
+    if RUN.out is not None:  # --out: kept with the run's other pictures, to look at
+        RUN.out.mkdir(parents=True, exist_ok=True)
+        RUN.saved += 1
+        overlay_path = RUN.out / f"{RUN.saved:02d}_P3-14_geometry_overlay.png"
+        overlay.save(overlay_path)
     # Sanity: the overlay actually changed the staged pixels where lines are (the
     # line map wasn't blank), so the check is meaningful, not vacuous.
     if ImageChops.difference(overlay, staged).getbbox() is None:
@@ -996,28 +1079,32 @@ def check_release_vram(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     baseline (the Definition of Done #3, from inside the staging journey)."""
     api.wipe(IMAGE_STUDIO_PRODUCT_ID)
     model_manager.get_manager().release_all()
-    baseline = api.vram_used_gb()
+    baseline = api.settled_vram_gb(ctx)
 
-    job = api.run_staging("furnish", {"image": _room_png(), "style": "minimalist", "seed": 3})
+    job = api.run_staging("furnish", {"image": _input("room", _room_png), "style": "minimalist",
+                                      "seed": 3}, label="P3-16_furnish_before_release")
     loaded_before = api.models_status().get("loaded_models", [])
     api.release_vram()
     status_after = api.models_status()
-    vram_after = api.vram_used_gb()
-    ctx.note(vram_after)
+    # Real mode: ComfyUI frees the card a moment after the release, and the
+    # reading is compared with the run's starting one (KI-148).
+    vram_after = api.settled_vram_gb(ctx)
 
+    # The reading compared with: in real mode the run's starting one (KI-148).
+    reference = ctx.baseline_vram_gb if RUN.real else baseline
     ok_flags = (
         bool(loaded_before) and status_after.get("loaded_models") == []
         and status_after.get("estimated_vram_gb", 1.0) == 0.0
-        and vram_after <= baseline + 0.5
+        and verify_common.vram_idle(vram_after, reference, real=RUN.real, mock_slack_gb=0.5)
     )
     if not ok_flags:
         return bad("P3-16", "Release VRAM returns to baseline",
                    f"loaded_before={loaded_before} after={status_after} "
-                   f"vram={vram_after:.2f} baseline={baseline:.2f}")
+                   f"vram={vram_after:.2f} baseline={reference:.2f}")
     return ok(
         "P3-16", "Release VRAM returns to baseline",
         f"staged with {loaded_before} loaded -> POST /api/vram/release -> nothing "
-        f"resident, meter back to {vram_after:.2f}GB (baseline {baseline:.2f}GB)",
+        f"resident, meter back to {vram_after:.2f}GB (baseline {reference:.2f}GB)",
         hardware_note="Release VRAM dropping the REAL ~13-15GB staging footprint to baseline "
         "is DV-159 (mirrors DV-003/DV-013).",
     )
@@ -1032,11 +1119,12 @@ def check_session_wipe(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     model_manager.get_manager().release_all()
     store = session.get_store()
 
-    photo = _room_png()
-    struct = api.run_staging("structure", {"image": photo})
+    photo = _input("room", _room_png)
+    struct = api.run_staging("structure", {"image": photo}, label="P3-17_structure_before_wipe")
     upload_key = (struct.get("meta") or {}).get("upload_key") \
         or ((struct.get("meta") or {}).get("structure") or {}).get("upload_key")
-    furnish = api.run_staging("furnish", {"image": photo, "style": "modern", "seed": 2})
+    furnish = api.run_staging("furnish", {"image": photo, "style": "modern", "seed": 2},
+                              label="P3-17_furnish_before_wipe")
     ctx.note(api.vram_used_gb())
 
     temp_dir = store.temp_dir(IMAGE_STUDIO_PRODUCT_ID)
@@ -1163,14 +1251,15 @@ def print_report(results: List[CheckResult], ctx: Context) -> bool:
     print("  OFFLINE AI -- Phase 3 (Virtual Staging) offline verification")
     print("  scripts/verify_phase3.py")
     print(f"  EXECUTION_MODE={config.EXECUTION_MODE}  comfy={config.component_mode('comfy')}  "
-          f"structure={config.component_mode('structure')}")
+          f"structure={config.component_mode('structure')}  vlm={config.component_mode('vlm')}  "
+          f"run={RUN.label()}  timeout={RUN.timeout_s:.0f}s")
     print("=" * 78)
     for r in results:
         mark = {"pass": "PASS", "fail": "FAIL", "skip": "SKIP"}[r.status]
         print(f"  [{mark}] {r.check_id}  {r.name}")
         if r.detail:
             print(f"         {r.detail}")
-        if r.passed and r.hardware_note:
+        if r.passed and r.hardware_note and not RUN.real:
             print(f"         (real-hardware follow-up: {r.hardware_note})")
     passed = sum(1 for r in results if r.passed)
     failed = sum(1 for r in results if r.failed)
@@ -1181,30 +1270,63 @@ def print_report(results: List[CheckResult], ctx: Context) -> bool:
     verdict = "PASS" if all_ok else "FAIL"
     print(f"  PHASE 3 OFFLINE VERIFY: {verdict}  "
           f"({passed} passed, {skipped} skipped, {failed} failed / {total} checks)")
-    if skipped:
-        print("  SKIPPED: P3-15 export+disclosure -- Task 3.6 intentionally out of scope "
-              "(owner decision); confirmed absent, not faked.")
+    for r in results:
+        if r.status != "skip":
+            continue
+        if r.check_id == "P3-15":
+            print("  SKIPPED: P3-15 export+disclosure -- Task 3.6 intentionally out of scope "
+                  "(owner decision); confirmed absent, not faked.")
+        else:
+            print(f"  SKIPPED: {r.check_id} {r.name} -- see its line above.")
     print(f"  Peak VRAM observed: {ctx.peak_vram_gb:.2f}GB / {VRAM_BUDGET_GB:.0f}GB budget "
           f"({ctx.vram_samples} samples)")
     print()
-    print("  Per-step VRAM table (sandbox estimate -- see docs/VERIFY_PHASE3.md for the")
-    print("  committed table + the Phase-8 real-GB column):")
+    print("  Per-step VRAM table (the Model Manager's estimate -- see docs/VERIFY_PHASE3.md")
+    print("  for the committed table + the Phase-8 real-GB column):")
     print(_render_vram_table(ctx))
     print()
-    if config.EXECUTION_MODE != "real":
+    if RUN.real:
+        print(f"  NOTE: real mode ({', '.join(RUN.engines)}) -- the peak above folds the card's")
+        print("        meter (read between jobs, not sampled: scripts/bringup/measure.sh does")
+        print("        that) into the modules' estimates; look at every saved picture (--out):")
+        print("        a job can complete and still be wrong.")
+    else:
         print("  NOTE: mock mode -- plumbing + sequential/fallback/swap ORCHESTRATION + VRAM")
-        print("        ACCOUNTING verified. Re-run with OFFLINE_AI_EXECUTION_MODE=real on the")
-        print("        16GB machine (network cable OUT) to confirm DV-129..DV-165.")
+        print("        ACCOUNTING verified. Re-run with the staging engines real")
+        print("        (OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real) on the")
+        print("        16GB machine to confirm DV-129..DV-165.")
     if not all_ok:
         print("  See the FAIL line(s) above.")
     print("=" * 78)
     return all_ok
 
 
-def main() -> int:
-    # Force the fast, deterministic sandbox VRAM mock ONLY when not running for
-    # real (leaves a real run's pynvml reading untouched).
-    if config.EXECUTION_MODE != "real":
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    verify_common.add_arguments(parser, mock_timeout_s=JOB_TIMEOUT_S)
+    parser.add_argument("--room", type=Path, default=None, metavar="P",
+                        help="the room photo the journey stages (default: a drawn room)")
+    parser.add_argument("--exterior", type=Path, default=None, metavar="P",
+                        help="P3-07: a house front (default: a drawn one)")
+    parser.add_argument("--reference", type=Path, default=None, metavar="P",
+                        help="P3-06: the restyle's style reference (default: a drawn one)")
+    parser.add_argument("--furniture", type=Path, default=None, metavar="P",
+                        help="P3-09: the piece to place (default: a drawn one)")
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    global RUN
+    args = parse_args(argv)
+    RUN = verify_common.run_mode(
+        args, engines=ENGINES, mock_timeout_s=JOB_TIMEOUT_S,
+        inputs={"room": args.room, "exterior": args.exterior,
+                "reference": args.reference, "furniture": args.furniture},
+    )
+    verify_common.raise_comfy_execution_timeout(config, RUN.timeout_s)
+    # The no-GPU meter (the Model Manager's estimate) only when every engine
+    # here is a mock; with one real, the meter reads the card (KI-148).
+    if not RUN.real:
         resource_monitor._query_gpu_vram_via_pynvml = lambda: None  # noqa: SLF001
 
     from backend.main import app  # imported late, after the mode patch above
@@ -1213,7 +1335,8 @@ def main() -> int:
     session.get_store().wipe_all()
 
     print(f"[verify_phase3] booting the app in-process (TestClient) -- "
-          f"EXECUTION_MODE={config.EXECUTION_MODE}")
+          f"EXECUTION_MODE={config.EXECUTION_MODE}, run {RUN.label()}, "
+          f"job limit {RUN.timeout_s:.0f}s", flush=True)
     log_capture, uninstall_log_capture = _install_log_capture()
     try:
         with TestClient(app) as client:

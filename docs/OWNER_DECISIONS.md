@@ -30,7 +30,7 @@ Each item names its gate:
 Suggested order: the items without the GPU first (9, 6, the hint in 5), then the sheets one GPU job at a
 time (1, 4, 5, 7; 2 and 3 were dropped with their features), showing each sheet to the owner as it is ready.
 
-## Open for the owner (2026-12-13; G–I added 2026-12-15)
+## Open for the owner (2026-12-13; G–K added 2026-12-15; D, KI-149's fix, removed 2026-12-15 once it landed)
 
 Nothing here blocks the machine-3 setup or the checks in `PROJECT_STATUS.md` §6; each waits for the owner's word.
 
@@ -39,12 +39,13 @@ Nothing here blocks the machine-3 setup or the checks in `PROJECT_STATUS.md` §6
 | A | **KI-011's message size cap**: the longest chat message allowed before the app refuses it | It needs a new default, and defaults are the owner's call. Until then llama-server's context check is the cap, and an over-long message gets a plain "too long" message in the bubble | `KNOWN_ISSUES.md` KI-011; DV-298 |
 | B | **The smaller choices made in the 2026-12-12 core fixes**, built and tested, each easy to change: KI-003's content-hash upload names, the deferred sweep and the overwrite before delete; KI-002's "a wipe doesn't stop a LoRA training" and the VLM's 10-minute linger after a wipe; KI-001's "Release VRAM frees everything, even a running job's models", a Knowledge Base photo, video or audio file holding its model while it processes, and the job labels' wording; KI-042's "a dev-mode reload stops a training too"; KI-142's "leaving the KB page mid-document keeps its models until it ends" | Chosen by the session that built them, marked for review | `BRINGUP_LOG.md` 2026-12-12 "the core fixes", "the doc audit's quick fixes" |
 | C | ~~Delete machine 2's three mock LoRAs~~ **Done 2026-12-13** (the owner's OK): `marco-77e97a`, `marco-8c1cc4` and `marco-515a44` (`.safetensors` + `.json`, `trainer_mode: mock`) deleted from `backend/products/image_studio/loras/`, and their run folders `training_runs/img-77e97a2b5fc3`, `img-8c1cc4964ed6`, `img-515a442bf9e2` with them. The store now holds only `interior_style`; `training_runs/` is empty | — | KI-146 |
-| D | **KI-149's fix** (wipe `session_tmp/` on server start and stop) | A pure bug fix that needs no choice; listed so the owner knows that until it lands, stopping the app with a page open leaves that product's files on disk | `PROJECT_STATUS.md` §6 item 3 |
 | E | **Installs for the next stages**: coqui-tts (XTTS-v2; the owner accepts its CPML first, KI-098), ACE-Step, FluxGym, and the CatVTON pack's detectron2 build for the automatic try-on mask (KI-049). (Machine 3's base install and all its models are done, 2026-12-15: the owner's OK for the Phase 7 and pack models) | The standing rule: ask before installing packages or using more than ~40 GB | `PROJECT_STATUS.md` §4a, §6 items 4–5 |
 | F | Item 8 above (KI-116) | Waits for the Windows machine | — |
 | G | **KI-157: wait for ComfyUI to free the card before the next load** (added 2026-12-15). Leaving a page or switching an Atelier card mid-FLUX-job marks the card free at once, but ComfyUI frees it only when the interrupted step ends (up to ~10 s); a llama-server, whisper, XTTS or ACE-Step load in that window can run out of memory (seen on machine 3: a Wedding plan sent at once after leaving Brand Designer) | The fix (the next load outside ComfyUI waits until ComfyUI is idle and its VRAM has dropped) needs a new time limit, and limits are the owner's call | `KNOWN_ISSUES.md` KI-157; DV-294 |
 | H | **KI-153: ReActor on the GPU** (added 2026-12-15). Video face swap runs on the CPU (24.6 min for 165 frames on machine 3) because onnxruntime's CUDA provider can't find `libcurand.so.10` | It needs a package (the CUDA 13 curand wheel in ComfyUI's venv), then a library-path change and a timed run | `KNOWN_ISSUES.md` KI-153 |
 | I | **KI-154: how a video face swap shows its five passes** (added 2026-12-15). The bar fills five times and the ETA counts from the first pass | Restarting the ETA per pass is a plain fix; whether the bar shows one pass at a time, named, or the whole job is a display choice | `KNOWN_ISSUES.md` KI-154 |
+| J | **KI-160: what the app does when ComfyUI stops running prompts** (added 2026-12-15). A ComfyUI whose prompt worker has died (KI-159, fixed) or whose queue is stuck still answers on its port, so each job waits the full 30-minute limit at 0 % and then fails as a timeout, and every later job does the same until ComfyUI is restarted by hand | The fix (fail the job, or restart ComfyUI, once a prompt has sat queued with nothing running for some time) needs a new time limit and a choice between failing and restarting | `KNOWN_ISSUES.md` KI-160 |
+| K | **KI-163: keep people out of the staging sweep** (added 2026-12-15). A Wan sweep of an empty room had a passer-by walk into its last second | A prompt change is a recipe change: it waits for a sheet of sweeps with and without "people, person, walking" in the negative prompt | `KNOWN_ISSUES.md` KI-163 |
 
 ## How to work (the owner's standing rules)
 
@@ -64,7 +65,7 @@ Nothing here blocks the machine-3 setup or the checks in `PROJECT_STATUS.md` §6
   two CC BY-SA 4.0 Wikimedia Commons clips). The source face of a swap stays synthetic
   (`scripts/bringup/make_inputs.sh`, `faceswap_source`).
 - A default, recipe or strength changes only after the owner has seen the sheet and chosen. Pure bug fixes
-  (crashes, wrong wiring): fix them, add a regression test, record a KI row (the next free ID is KI-159).
+  (crashes, wrong wiring): fix them, add a regression test, record a KI row (the next free ID is KI-164).
 - Ask the owner before installing system or Python packages, before deleting model files other than those
   in item 9, and before a step that would take more than about 40 GB of disk.
 - Record: flip ledger rows in `DEFERRED_VERIFICATION.md` naming the machine, update the KI rows, add a dated

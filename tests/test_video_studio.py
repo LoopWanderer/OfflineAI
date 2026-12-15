@@ -328,6 +328,46 @@ def test_assemble_frames_requires_ffmpeg_when_absent(tmp_path, monkeypatch):
     with pytest.raises(render.FfmpegMissingError):
         render.assemble_frames_to_mp4([f], fps=24, out_path=tmp_path / "out.mp4")
 
+def _real_render_size(monkeypatch, clip, tmp_path):
+    """The (width, height) `render.render()` hands the real v2v recipe for `clip`."""
+    seen = {}
+
+    def capture(**kwargs):
+        seen["size"] = (kwargs["width"], kwargs["height"])
+        raise RuntimeError("stop before ComfyUI")
+
+    monkeypatch.setattr(render.config, "component_mode", lambda name: "real")
+    monkeypatch.setattr(render, "_real_render", capture)
+    with pytest.raises(RuntimeError, match="stop before ComfyUI"):
+        render.render(mode="v2v", prompt="p", negative="n", seconds=1.0, edge=704, steps=4,
+                      seed=1, denoise=0.5, fps=24, input_clip_path=clip,
+                      save_dir=tmp_path / "out")
+    return seen["size"]
+
+
+def test_a_real_v2v_clip_keeps_its_aspect(tmp_path, monkeypatch):
+    # KI-162: Pillow can't open an mp4, so the size probe fell back to t2v's
+    # square and a 16:9 clip was styled at 704x704, cropped (machine 3, P7-04).
+    import shutil
+    import subprocess
+
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        pytest.skip("needs ffmpeg and ffprobe")
+    clip = tmp_path / "wide.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=640x368:rate=24",
+                    "-t", "0.5", "-pix_fmt", "yuv420p", str(clip)], check=True)
+    assert _real_render_size(monkeypatch, clip, tmp_path) == (704, 400)
+
+
+def test_a_v2v_clip_ffprobe_cannot_read_falls_back_to_the_square(tmp_path, monkeypatch):
+    clip = tmp_path / "input.mp4"
+    clip.write_bytes(b"\x00\x00\x00\x18ftypmp42not-a-real-clip")
+    assert render._probe_video_size(clip) is None
+    monkeypatch.setattr(render.shutil, "which", lambda name: None)  # no ffprobe at all
+    assert render._probe_video_size(clip) is None
+    assert _real_render_size(monkeypatch, clip, tmp_path) == (704, 704)
+
+
 def test_the_v2v_render_lets_go_of_its_clip_upload_even_when_the_run_fails(tmp_path, monkeypatch):
     # KI-003: the v2v path uploads the clip itself (VHS reads ComfyUI's input/),
     # so it must release it; a failed run must not leave the clip behind.

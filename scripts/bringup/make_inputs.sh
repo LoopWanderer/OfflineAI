@@ -9,8 +9,8 @@
 # The pictures go to $DEST (default ~/bringup_inputs/staging/inputs), outside the repo, and each
 # run's wall time and peaks go to ~/bringup_inputs/runs/ (scripts/bringup/measure.sh).
 # People (synthetic only, the owner's rule) go to $PEOPLE_DEST (default ~/bringup_inputs/people), also
-# outside the repo. So far only the face-swap source face (2026-12-15); the try-on set (people, garments,
-# painted masks) is still to make (BRINGUP_LOG 2026-12-15).
+# outside the repo. So far the face-swap source face and the photo it is swapped onto (2026-12-15); the
+# try-on set (people, garments, painted masks) is still to make (BRINGUP_LOG 2026-12-15).
 set -eu
 cd "$(dirname "$0")/../.."
 DEST=${DEST:-$HOME/bringup_inputs/staging/inputs}
@@ -34,9 +34,11 @@ EOF
 )
 
 # Synthetic people (into $PEOPLE_DEST). faceswap_source: the face to swap FROM in the face-swap checks
-# (Image Studio and Video Studio; DV-293, DV-294, DV-295).
+# (Image Studio and Video Studio; DV-293, DV-294, DV-295). faceswap_target: a still photo to swap it ONTO
+# (Image Studio's face swap; verify_phase2.py --face-target, KI-148).
 PEOPLE=$(cat <<'EOF'
 faceswap_source|1024x1024|studio headshot photo of a man in his fifties with short grey hair and a full grey beard, front-facing, looking straight at the camera, head and shoulders, neutral expression, soft even lighting, plain light grey background, sharp focus, photorealistic
+faceswap_target|1024x1024|photo of a woman in her thirties with shoulder-length dark brown hair, front-facing, looking at the camera, head and shoulders, slight smile, wearing a navy blue sweater, standing in a sunlit park with soft green background bokeh, natural daylight, sharp focus, photorealistic
 EOF
 )
 

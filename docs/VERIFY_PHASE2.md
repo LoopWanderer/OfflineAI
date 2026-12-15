@@ -78,6 +78,20 @@ python scripts\verify_phase2.py
 - [ ] The script finishes with **`PHASE 2 OFFLINE VERIFY: PASS (20/20
   checks passed)`** and exit code 0. **DV-124.**
 
+> **Real mode** (KI-148, 2026-12-15). Set the engines real for the run, e.g.
+> `OFFLINE_AI_COMPONENT_MODES=comfy=real,vlm=real` (on Linux through
+> `scripts/bringup/measure.sh`), and pass `--out DIR` to save every job's
+> picture: look at each, since a job that completes can still be wrong. Each job
+> waits up to `--timeout S` (1800 s by default with an engine real, 60 s in mock
+> mode; ComfyUI's per-prompt limit is raised to match). `--face-source` and
+> `--face-target` give Face Swap two real faces (the drawn stand-ins have none;
+> synthetic only: `scripts/bringup/make_inputs.sh faceswap_source faceswap_target`).
+> With ComfyUI real, P2-16 uses a LoRA already in the app's store (`--lora-id`,
+> else the first; SKIP if the store is empty), because ComfyUI sees only that
+> store. The meter then reads the card, so "nothing loaded" (P2-02, P2-18) is the
+> run's starting reading plus 1 GB (the driver's reserved memory and the ComfyUI
+> kept warm after `/free`). Results on machine 3: `BRINGUP_LOG.md` 2026-12-15.
+
 The 20 automated checks and the manual/UI item each backs:
 
 | ID | Automated check | Manual/UI item it supports | Real-HW row |

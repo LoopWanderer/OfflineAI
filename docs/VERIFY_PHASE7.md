@@ -92,6 +92,16 @@ python scripts\verify_phase7.py
 - [ ] The script finishes with **`PHASE 7 OFFLINE VERIFY: PASS (9 passed,
   0 failed / 9 checks)`** and exit code 0. **DV-274.**
 
+> **Real mode** (KI-148, 2026-12-15). Set the engines real for the run
+> (`OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real`) and give the
+> script real inputs: `--clip` (an mp4/webm/mov: an animated WebP can't reach
+> `VHS_LoadVideo`, KI-093), `--face-source` (a photo with one clear face) and
+> `--sweep-image` (a room photo for the staging sweep), plus `--out DIR` to save
+> every clip, to look at. Each job waits up to `--timeout S` (1800 s by default
+> with an engine real, 60 s in mock mode). "Nothing loaded" (P7-07, P7-08) is the
+> run's starting reading plus 1 GB. On machine 3 it passed 9/9 in 28 min (peak
+> 14.54 GB): `BRINGUP_LOG.md` 2026-12-15.
+
 The 9 automated checks and the manual/UI item each backs:
 
 | ID | Automated check | Manual/UI item | Real-HW row |

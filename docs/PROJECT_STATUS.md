@@ -1,6 +1,6 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-15 (the 2026-12-12 fixes checked on machine 3's card, §6 item 2: DV-290, DV-292, DV-293, DV-296 and DV-298 pass, DV-294 and DV-295 partly (their Make Music cases need ACE-Step), DV-291 and DV-297 still wait for ACE-Step and FluxGym; found and fixed KI-152, KI-155 and KI-156; recorded KI-151, KI-153, KI-154, KI-157 and KI-158 (G–I in `OWNER_DECISIONS.md` "Open for the owner"); 1,861 tests pass; `BRINGUP_LOG.md` 2026-12-15 "the 2026-12-12 fixes on the card". Earlier the same day machine 3 was set up and checked. Every earlier update is in `BRINGUP_LOG.md`, newest last, and summarised in §6b) · **Branch:** `main` (the Linux bring-up work, plus the owner's scope update,
+**Last updated:** 2026-12-15 (§6 item 3 done on machine 3: KI-149 fixed, so `session_tmp/` is wiped at every server start and stop; KI-147 was already fixed; KI-148 fixed, and the Phase 2, 3 and 7 verify scripts passed on the card in real mode (20/20, 16 + 2 SKIP, 9/9; DV-124, DV-159, DV-274, DV-275 partial). Found on the way: KI-159 (ComfyUI's prompt worker died after an IP-Adapter job; fixed with a local ComfyUI patch) and KI-162 (Style made a real video square; fixed); recorded KI-160, KI-161 and KI-163 (J and K in `OWNER_DECISIONS.md`); 1,891 tests pass; `BRINGUP_LOG.md` 2026-12-15 "KI-149 fixed; the verify scripts run on the card". Earlier the same day machine 3 was set up and the 2026-12-12 fixes were checked on its card. Every earlier update is in `BRINGUP_LOG.md`, newest last, and summarised in §6b) · **Branch:** `main` (the Linux bring-up work, plus the owner's scope update,
 §6a, merged from `scope-update-2026-12` on 2026-12-09 via PR #1; that branch is deleted) ·
 **Repo:** <https://github.com/LoopWanderer/OfflineAI> (**public**: never commit tokens; `hf_home/`,
 where the Hugging Face login token lives, is gitignored)
@@ -32,7 +32,7 @@ in `02_DEVELOPMENT_PLAN.md`.
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0–7 | Foundation, Text Hub, Image Studio, Virtual Staging, Audio, Atelier, Video (Phase 4's two modes were removed) | **Built in mock mode** (sandbox, no GPU). Every feature runs end to end with placeholder engines; 1,861 pytest tests (2026-12-15). Several built features were removed on 2026-12-08 (§6a), and four more on 2026-12-12 (§6b). |
+| 0–7 | Foundation, Text Hub, Image Studio, Virtual Staging, Audio, Atelier, Video (Phase 4's two modes were removed) | **Built in mock mode** (sandbox, no GPU). Every feature runs end to end with placeholder engines; 1,891 pytest tests (2026-12-15). Several built features were removed on 2026-12-08 (§6a), and four more on 2026-12-12 (§6b). |
 | 8 | Hardware bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`) | **In progress**, on Linux (see §4). Windows bring-up not started. |
 | 9 | Final acceptance | Not started. |
 
@@ -45,14 +45,14 @@ real hardware:
 | 1 | Text Hub + Knowledge Base real (llama.cpp VLM, bge-m3, faster-whisper) | ✅ done, commit `93b3e6e` |
 | 2 | Image Studio on real ComfyUI + FLUX | 🟡 in progress. **Real on FLUX** (2026-12-08/09): t2i, i2i, reference + depth / canny / pose ControlNet, the fp8 → Q5_K_S OOM fallback (forced with `--highvram`), inpaint, outpaint, replace background, plus remove background / upscale / face restore. Sketch and style (2026-12-10, DV-090…DV-096): MistoLine and Union sketch (Union now at 0.5 / 0.6, KI-107; MistoLine renders still read as illustrations, DV-090 partial), style without a reference, Style with a reference as **one stacked ControlNet + IP-Adapter pass** (KI-105; 12.3–13.8 GB), the Q5_K_S → Q4_K_M fallback on a real OOM (KI-106's files downloaded), and the switch to another product unloading the control base. Generate's reference mode uses the XLabs v2 IP-Adapter at 0.7, Style transfer v2 at 0.85 (KI-089). **Virtual Staging** (2026-12-10, DV-135…DV-137): real structure maps (M-LSD + Depth-Anything-V2, 2.1–2.3 GB), furnish and restyle with a reference as two sequential passes (14.52 GB, then 10.1–12.8 GB), and the Q5_K_S → Q4_K_M fallback on a real OOM with pass 2 staying on Q4_K_M. **Place My Furniture** (DV-143…DV-145): Fill + depth then Fill + IP-Adapter (12.35 then 10.27 GB), the same fallback on the Fill models, 0 pixels changed outside the mask, but the placed piece isn't the uploaded one (KI-113), and a swallowed OOM could bypass the fallback (KI-112, fixed since and verified on the card on 2026-12-11). **Multi-view** (DV-150…DV-152): the base loaded once for three angles (12.31–12.35 GB each), the same fallback with angles 2–3 straight on Q4_K_M, and the room LoRA applied; but the angles didn't move (KI-115). Exterior and the `_lora` recipes ran too (DV-135 pass, 14.5–15.0 GB). **Staging quality fixed on 2026-12-11** (owner's choices, `BRINGUP_LOG.md`): furnish and restyle Fill-inpaint a band over the floor with Union depth and the VLM's floor description, one pass, 11.2–11.5 GB (KI-109; exterior's lawn and sky still barely change, open, and their choices are hidden since 2026-12-12); a style reference is described by the VLM, its colours and materials now show (KI-111); Place pastes the cutout and blends it with one Fill + IP-Adapter v2 pass, the uploaded piece every time, 10.2–10.9 GB (KI-113); multi-view re-renders each angle from the warped still and the angles move ±146 px / step closer 1.05×, the same furniture in each, 11.3 GB (KI-115). A style LoRA changes the layout but shows no style of its own (DV-139). Peak VRAM 12–15.9 GB, peak RAM 19 GB (21 GB for a few seconds during ComfyUI's `/free`). Place now loads IP-Adapter v2 at 1.0 and staging no adapter (KI-089). The driver's per-prompt limit is now 1800 s (KI-103). **Machine 2** (2026-12-11): try-on with painted masks (12.3–14.1 GB; the automatic mask still waits on KI-049), Custom Subject with style LoRAs standing in for a subject (DV-111 partial), face swap (0.7–1.3 GB) and child face (10.8 GB, after the PuLID patch, KI-118; the age barely steers, KI-123; child face was removed on 2026-12-12), the ten staging presets (five read as their style, DV-134; on 2026-12-12 the palette default became "No preference" and the four weak presets name their furniture, and all ten furnish in their style), touch-up, upscale and the camera sweep (Wan2.2 TI2V-5B, 14.4 GB, a 704×528 push-in, after KI-124/KI-126), exteriors (curb appeal still fails, KI-109), a third furniture piece and mask sizes (a small box breaks the blend at denoise 0.65, KI-125, fixed 2026-12-12: 0.45 below 10 % of the picture), forced Q4_K_M fallbacks on Place's one-pass blend and touch-up, the structure maps with lineart, Release VRAM and the session wipe. The owner's calls on Stage 2 are all made and built (`OWNER_DECISIONS.md`; item 8 waits for Windows). Open: the cable-out rows, the automatic try-on mask (KI-049), real FluxGym training (Custom Subject has only run with ready-made LoRAs, DV-111 partial), exterior curb appeal (KI-109; its choices are hidden) and the look-around tour on the card (§6) |
 | 3 | Audio Studio (XTTS, ACE-Step) | not started; all models downloaded (on RunPod 2026-12-09; on machine 2 2026-12-12), engines not installed |
-| 4 | Video Studio (Wan2.2 TI2V-5B) | not started; models downloaded (2026-12-09). The staging camera sweep runs Wan2.2 TI2V-5B for real on machine 2 (2026-12-11, after KI-124 and KI-126; Video Studio's `wan_i2v.json` got the same node fix). On machine 3 (2026-12-15) Video Studio's face swap and upscale ran through the app for real in the checks of the 2026-12-12 fixes (DV-293…DV-295): clean results, the swap on the CPU (KI-153, 24.6 min for 165 frames) with a wrong progress bar (KI-154), the upscale 1.01 GB |
+| 4 | Video Studio (Wan2.2 TI2V-5B) | not started; models downloaded (2026-12-09). The staging camera sweep runs Wan2.2 TI2V-5B for real on machine 2 (2026-12-11, after KI-124 and KI-126; Video Studio's `wan_i2v.json` got the same node fix). On machine 3 (2026-12-15) Video Studio's face swap and upscale ran through the app for real in the checks of the 2026-12-12 fixes (DV-293…DV-295): clean results, the swap on the CPU (KI-153, 24.6 min for 165 frames) with a wrong progress bar (KI-154), the upscale 1.01 GB. Then the real `verify_phase7.py` passed 9/9 (2026-12-15, 28 min, 14.54 GB): face swap, upscale with Enhance, Style on Wan2.2 (cinematic and watercolor), Wan's exclusive swaps, Release VRAM, the session wipe and the staging sweep (DV-274, DV-275 partial). It found KI-162 (Style made a real video square; fixed: 704×400 on the card) and KI-163 (a passer-by in the empty room's sweep). The watercolor preset changed the speaker's face in three of four runs: Style's presets and strength are still to be judged |
 | 5 | Atelier, remaining engines | not started; models downloaded (2026-12-09: TripoSR (unused since Image-to-3D's removal, 2026-12-12), FluxGym T5, Storyforge style LoRAs (deleted 2026-12-12 with Storyforge), optional packs). Early run: Storyforge illustrations in pixar_3d on FLUX (2026-12-09, page 1 on fp8 then IP-Adapter pages on Q5_K_S, peak 12.35 GB; DV-226 pass, DV-225/DV-228 partial), now with the v2 IP-Adapter at 0.75 (KI-089). On machine 2 (2026-12-11): the other four styles render with their LoRAs (photoreal looks like 3D CGI, not a photo: KI-129), and a VLM-written 8-page book through the app keeps the character the same on every page in pixar_3d and anime (DV-223, DV-225 pass). Storyforge Studio was removed on 2026-12-12 at the owner's request (DV-223…DV-231 retired; KI-129 moot) |
 
-**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, re-tallied 2026-12-15 after the checks of the
-2026-12-12 fixes): 298 rows, of which 73 pass on Linux, 20 partly pass, 149 are pending and 56 are retired (their features were removed or
+**Hardware-check ledger** (`docs/DEFERRED_VERIFICATION.md`, re-tallied 2026-12-15 after the real-mode verify
+runs): 298 rows, of which 73 pass on Linux, 24 partly pass, 145 are pending and 56 are retired (their features were removed or
 changed, §6a and §6b). By phase (pass / partial / pending / retired):
-0 → 8/0/31/0 · 1 → 0/0/29/2 · 2 → 35/6/14/3 · 3 → 25/10/2/0 · 4 → 0/0/0/13 · 5 → 0/0/24/8 ·
-6 → 0/0/13/27 · 7 → 0/0/22/3 · scope update (DV-276…DV-289) → 0/2/12/0 · fixes needing the card (DV-290…) → 5/2/2/0. The 🐧 rows up to 2026-12-11's machine move ran
+0 → 8/0/31/0 · 1 → 0/0/29/2 · 2 → 35/7/13/3 · 3 → 25/11/1/0 · 4 → 0/0/0/13 · 5 → 0/0/24/8 ·
+6 → 0/0/13/27 · 7 → 0/2/20/3 · scope update (DV-276…DV-289) → 0/2/12/0 · fixes needing the card (DV-290…) → 5/2/2/0. The 🐧 rows up to 2026-12-11's machine move ran
 on the RunPod machine; later ones say "machine 2" or "machine 3" (§4). No row has been run on Windows yet, so every live row still
 owes its Windows (✅) pass.
 
@@ -67,7 +67,7 @@ Switch engines with `OFFLINE_AI_COMPONENT_MODES=name=real,...` or set everything
 | `vlm` | llama.cpp `llama-server` + Qwen2.5-VL-7B Q4_K_M + mmproj | ✅ verified | chat, vision, KB grounding (`BRINGUP_LOG.md` Stage 1) |
 | `embeddings` | bge-m3 (CPU) | ✅ verified | KB ingest + retrieval |
 | `whisper` | faster-whisper large-v3 (GPU) | ✅ verified | KB audio ingest |
-| `comfy` | ComfyUI 0.47.0 + 9 node packs (x-flux patched, KI-088) | 🟡 Generate (t2i/i2i/reference + depth/canny/pose, and the fp8 → Q5_K_S OOM fallback), Edit (inpaint/outpaint/replacebg/removebg/upscale/facerestore), sketch (MistoLine, Union) and style (with and without a reference, the Q5_K_S → Q4_K_M OOM fallback) verified for real; Virtual Staging furnish and restyle with a reference, including the Q4_K_M fallback in a two-pass job (2026-12-10, DV-137), Place My Furniture with the BiRefNet cutout and the Fill Q4_K_M fallback (DV-143…DV-145), and multi-view with the Q4_K_M fallback and a room LoRA (DV-150…DV-152); every staging recipe, exterior and the `_lora` ones included, has run (DV-135). On machine 2 (2026-12-11): try-on (painted masks), face swap, child face (PuLID-Flux patched for 0.47, KI-118; removed 2026-12-12), Custom Subject with an uploaded LoRA, touch-up, upscale, the camera sweep on Wan2.2 TI2V-5B (KI-124, KI-126) and Storyforge in all five styles (removed 2026-12-12); forced Q4_K_M fallbacks on Place's one-pass blend and touch-up, and Generate's fp8 → Q5_K_S again. On machine 3 (2026-12-15): Video Studio's face swap and upscale through the app (ReActor's onnxruntime on the CPU, KI-153), the interrupt on leaving a page (DV-294) and two queued prompts each on its own socket (DV-296) | `scripts/test_generate.py`, `test_edit.py`, `test_sketch_style.py`, `check_workflows.py`; results in `BRINGUP_LOG.md` |
+| `comfy` | ComfyUI 0.47.0 (one local patch, KI-159) + 9 node packs (x-flux patched, KI-088) | 🟡 Generate (t2i/i2i/reference + depth/canny/pose, and the fp8 → Q5_K_S OOM fallback), Edit (inpaint/outpaint/replacebg/removebg/upscale/facerestore), sketch (MistoLine, Union) and style (with and without a reference, the Q5_K_S → Q4_K_M OOM fallback) verified for real; Virtual Staging furnish and restyle with a reference, including the Q4_K_M fallback in a two-pass job (2026-12-10, DV-137), Place My Furniture with the BiRefNet cutout and the Fill Q4_K_M fallback (DV-143…DV-145), and multi-view with the Q4_K_M fallback and a room LoRA (DV-150…DV-152); every staging recipe, exterior and the `_lora` ones included, has run (DV-135). On machine 2 (2026-12-11): try-on (painted masks), face swap, child face (PuLID-Flux patched for 0.47, KI-118; removed 2026-12-12), Custom Subject with an uploaded LoRA, touch-up, upscale, the camera sweep on Wan2.2 TI2V-5B (KI-124, KI-126) and Storyforge in all five styles (removed 2026-12-12); forced Q4_K_M fallbacks on Place's one-pass blend and touch-up, and Generate's fp8 → Q5_K_S again. On machine 3 (2026-12-15): Video Studio's face swap and upscale through the app (ReActor's onnxruntime on the CPU, KI-153), the interrupt on leaving a page (DV-294) and two queued prompts each on its own socket (DV-296); the Phase 2, 3 and 7 verify scripts in real mode (KI-148: 20/20, 16 + 2 SKIP, 9/9), after KI-159's fix | `scripts/test_generate.py`, `test_edit.py`, `test_sketch_style.py`, `check_workflows.py`; results in `BRINGUP_LOG.md` |
 | `tryon_mask` | ComfyUI recipe `tryon_mask.json` | ❌ the CatVTON node pack and its DensePose/SCHP models are downloaded (2026-12-09), but the pack was only ever cloned on the pod, parked as `Comfyui-CatVTON.disabled` (machine 2 never had it): it needs detectron2, a patch, and a rebuilt recipe (KI-049) | — |
 | `structure` | ComfyUI controlnet_aux preprocessors | ✅ the staging structure job ran for real (2026-12-10): M-LSD + Depth-Anything-V2 at 1024×768 in ~15 s, 2.29 GB peak, clean maps; on machine 2 (2026-12-11) also lineart, 5–8 s a photo, 2.29 GB (DV-129…DV-132). Defaults to mock even with `comfy=real`: add `structure=real` (KI-108) | `scripts/test_staging.py`, `BRINGUP_LOG.md` |
 | `fluxgym` | FluxGym LoRA trainer | engine not installed; its T5-XXL fp16 is downloaded (on RunPod 2026-12-09; on machine 2 2026-12-12) | `docs/FLUXGYM_SETUP.md` |
@@ -121,7 +121,7 @@ Where things are on disk (all gitignored):
 | `engines/comfyui/ComfyUI/custom_nodes/comfyui_controlnet_aux/ckpts/` | the preprocessor checkpoints (depth, HED, M-LSD, LineArt, OpenPose; 1.8 GiB) |
 | `engines/fluxgym/models/` | FluxGym's T5-XXL fp16 (9.2 GiB); FluxGym itself isn't installed |
 | `backend/products/image_studio/loras/` | the app's LoRA store: `interior_style` (downloaded) plus any uploaded or trained LoRA. It survives restarts |
-| `training_runs/`, `session_tmp/` | runtime only: a LoRA training run's folder; each product's session files (KI-149: not wiped on start or stop yet) |
+| `training_runs/`, `session_tmp/` | runtime only: a LoRA training run's folder; each product's session files (all wiped when the server starts and stops, KI-149) |
 | `/home/kasm-user/oa-models/` | pod only (retired): the model store on its container disk. Machine 2 has none |
 
 ## 4a. Moving to another machine (machine 2 → machine 3, written 2026-12-13)
@@ -235,8 +235,8 @@ CUDA_VISIBLE_DEVICES="" OFFLINE_AI_COMFY_PORT=18188 env/bin/python -m pytest -q
 ```
 
 Expected: everything passes (`pytest-timeout` is not installed: don't pass `--timeout`). Last run:
-**1,861 passed, 0 failed** on `main` (2026-12-15, on machine 3, after the KI-152, KI-155 and KI-156 fixes, 5 min 26 s;
-the run before it had one failure, KI-158's racy test, which then passed; 1,857 earlier that day after the setup, 5 min 33 s; 2026-12-13, on machine 2, after the KI-146, KI-147 and KI-150 fixes, 7 min 5 s; 1,851 on 2026-12-12, run in place, after the core fixes KI-003, KI-002, KI-001, KI-041, KI-042 and KI-011, 7 min 5 s; 1,782 after the Image-to-3D removal, 6 min 44 s; 1,811 after the Storyforge Studio removal, 7 min 12 s, and again in the doc audit the same day, 7 min 15 s; 1,865 in 7 min 37 s with the owner's picks built; 1,857 after the KI-127 and KI-130…KI-133 fixes the same day, 1,847 after the child-face and Convert Voice removal; 1,900 on 2026-12-11 after the KI-128 fix `c228394`). On the pod it takes 12 min with a copy of the venv on
+**1,891 passed, 0 failed** on `main` (2026-12-15, on machine 3, after the KI-149, KI-148, KI-159 and KI-162 fixes, 7 min 48 s;
+1,861 earlier that day after the KI-152, KI-155 and KI-156 fixes, 5 min 26 s, the run before it with one failure, KI-158's racy test, which then passed; 1,857 earlier that day after the setup, 5 min 33 s; 2026-12-13, on machine 2, after the KI-146, KI-147 and KI-150 fixes, 7 min 5 s; 1,851 on 2026-12-12, run in place, after the core fixes KI-003, KI-002, KI-001, KI-041, KI-042 and KI-011, 7 min 5 s; 1,782 after the Image-to-3D removal, 6 min 44 s; 1,811 after the Storyforge Studio removal, 7 min 12 s, and again in the doc audit the same day, 7 min 15 s; 1,865 in 7 min 37 s with the owner's picks built; 1,857 after the KI-127 and KI-130…KI-133 fixes the same day, 1,847 after the child-face and Convert Voice removal; 1,900 on 2026-12-11 after the KI-128 fix `c228394`). On the pod it takes 12 min with a copy of the venv on
 local disk and up to ~45 min with the venv on `/workspace` (give it at least an hour of timeout).
 Per-commit results are in `BRINGUP_LOG.md`; the running count is in the `KNOWN_ISSUES.md` header.
 All 34 demo scripts (`scripts/README.md`) also pass in mock mode (2026-12-12; `demo_image_studio.py` again on
@@ -252,9 +252,9 @@ All 34 demo scripts (`scripts/README.md`) also pass in mock mode (2026-12-12; `d
 | `scripts/download_comfy_models.py --list` | every ComfyUI model file: status, and download by `--group` / `--only` |
 | `scripts/check_workflows.py` | validate all recipes against the running ComfyUI (no execution; starting one by hand: `INSTALL_LINUX.md` §4a) |
 | `scripts/localize_comfyui_venv.sh` | copy ComfyUI's venv to local disk for fast starts (slow network storage only) |
-| `scripts/patches/` | local fixes for upstream node packs, applied by `setup_comfyui_linux.sh` |
+| `scripts/patches/` | local fixes for upstream node packs and (`core/`, KI-159) ComfyUI itself, applied by `setup_comfyui_linux.sh` |
 | `scripts/test_comfy_driver.py`, `test_generate.py`, `test_edit.py`, `test_sketch_style.py`, `test_tryon.py`, `test_subject_infer.py`, `test_faceswap.py` | per-feature smoke matrices (set `OFFLINE_AI_COMPONENT_MODES=comfy=real`; options in `scripts/README.md`). There are none yet for Audio Studio, Video Studio or Atelier |
-| `scripts/verify_phase0.py` … `verify_phase7.py` | the per-phase API checks; mock mode only for now (KI-148) |
+| `scripts/verify_phase0.py` … `verify_phase7.py` | the per-phase API checks, in-process. Phases 2, 3, 5, 6 and 7 take `--timeout S`, `--out DIR` and real inputs, and run in real mode with `OFFLINE_AI_COMPONENT_MODES` (KI-148; options in `scripts/README.md`); 2, 3 and 7 have run on the card |
 | `scripts/test_staging.py` | Virtual Staging (furnish / restyle / exterior / place / multiview) through the real endpoints; needs `OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real` (KI-108; the VLM for furnish/restyle); `--expect-q4km` asserts the OOM fallback |
 
 ## 6. Next tasks, in order
@@ -271,18 +271,20 @@ All 34 demo scripts (`scripts/README.md`) also pass in mock mode (2026-12-12; `d
    (the face swap's progress bar and ETA; I), KI-151 (the suite works in the real `session_tmp/`: run it with
    the app stopped) and KI-158 (two tests race their own mock job; re-run one that fails). The video targets for face swap and upscale come from `scripts/bringup/fetch_video_inputs.sh`
    (§4a step 4).
-3. **Fix the issues recorded on 2026-12-13** (pure bug fixes: fix, regression test, KI row; no owner
-   choice needed):
-   - **KI-149 (high, privacy):** nothing wipes `session_tmp/` when the server starts or stops, so a
-     Ctrl+C or a crash with a page open leaves that product's uploads and results on disk until the
-     product is next opened and left. Call the session wipe (`SessionStore.wipe_all()`, today reached
-     only through `POST /api/session/wipe`) from the start and stop paths of the `backend/main.py`
-     lifespan, with tests; mind the singleton `SessionStore` and the test clients' own starts.
-   - **KI-148 (medium):** the `verify_phase*.py` scripts have never run in real mode and can't pass
-     there as written (30–60 s job limits with no option, VRAM-at-zero checks after release, P6-03's
-     mock-only transcript). Give them a timeout option and real-mode checks, then run them on the card.
-   - **KI-147 (low):** a staging launch whose VLM load is refused as busy queues the job anyway, which
-     then fails, instead of answering 503 at once.
+3. ~~**Fix the issues recorded on 2026-12-13**~~ **Done 2026-12-15** on machine 3 (`BRINGUP_LOG.md` 2026-12-15
+   "KI-149 fixed; the verify scripts run on the card"):
+   - **KI-149 (high, privacy), fixed:** the lifespan wipes every session and the whole `session_tmp/` at start and
+     at stop. Checked on the card with Ctrl+C, and with a `kill -9` followed by the next start.
+   - **KI-147 (low):** already fixed on 2026-12-13 (`2cba823`); its test was checked again against the old code.
+   - **KI-148 (medium), fixed:** the Phase 2, 3, 5, 6 and 7 scripts take `--timeout S`, `--out DIR` and real inputs,
+     with real-mode versions of the mock-only checks. On the card: Phase 2 20/20, Phase 3 16 + 2 SKIP, Phase 7 9/9;
+     Phases 5 and 6 in mock mode (ACE-Step and XTTS-v2 aren't installed). DV-124, DV-159, DV-274 and DV-275 partial
+     (the network was connected).
+   - Found on the way: **KI-159** (high, fixed: ComfyUI's prompt worker died on the `/free` after an IP-Adapter job,
+     so every later job hung; a local patch to ComfyUI, applied by `setup_comfyui_linux.sh`), **KI-162** (medium,
+     fixed: Style made a real video square), and, left open, **KI-160** (a dead ComfyUI worker makes each job wait
+     1800 s; `OWNER_DECISIONS.md` J), **KI-161** (Place My Furniture over a chair) and **KI-163** (a passer-by in the
+     empty room's sweep; K).
 4. **Stage 1 and Stage 2 leftovers** (on Linux):
    - The Phase 0 and Phase 1 checklists row by row (`VERIFY_PHASE0.md`, `VERIFY_PHASE1.md`): Stage 1
      proved the engines, but the 31 Phase 0 and 29 Phase 1 rows are still ⬜. Many name Windows or the
@@ -293,20 +295,21 @@ All 34 demo scripts (`scripts/README.md`) also pass in mock mode (2026-12-12; `d
    - With the owner's OK first: the automatic try-on mask (DV-098, KI-049: the CatVTON pack, detectron2,
      a patch and a rebuilt recipe) and FluxGym (install and real training, DV-103…DV-110; DV-111 is partial,
      run only with ready-made LoRAs; `docs/FLUXGYM_SETUP.md`).
-   - The cable-out rows: DV-124, DV-125, DV-127, DV-159, DV-162 and DV-131's other half.
+   - The cable-out rows: DV-124, DV-125, DV-127, DV-159, DV-162, DV-274 and DV-131's other half.
 5. **Stages 3–5** (every model is already in the downloaders; machine 2 had them all):
    - Audio Studio (Phase 5): install coqui-tts for XTTS-v2 (the owner accepts the CPML first, KI-098) and
      ACE-Step, each with the owner's OK; flip `tts` and `music`; there is no smoke script for them yet, so
      write one or work through `VERIFY_PHASE5.md`.
    - Video Studio (Phase 7): face swap, upscale (with Enhance, DV-283) and style on Wan2.2 TI2V-5B, all
-     through `comfy`; the Wan models are in the `video` group. KI-093: animated WebP/APNG can't reach
+     through `comfy`; the Wan models are in the `video` group. All three ran in the real `verify_phase7.py` run
+     (2026-12-15, item 3); their quality rows (presets, strength, Enhance) are still to be judged. KI-093: animated WebP/APNG can't reach
      `VHS_LoadVideo` yet.
    - Atelier (Phase 6): Language Teacher, Wedding, Brand Designer, Clothes Designer (`VERIFY_PHASE6.md`).
    - The optional Knowledge Base packs (SigLIP-2, ColQwen2.5; off by default).
 6. **The owner's open items** (`OWNER_DECISIONS.md` "Open for the owner"): KI-011's message size cap; a look
    at the choices made in the 2026-12-12 core fixes; the machine-3 installs and models; KI-157's wait limit, KI-153's
-   package and KI-154's progress display (G–I, found in item 2's checks);
-   KI-149's fix is listed there too for visibility. Item 8 (KI-116) waits for the Windows machine.
+   package and KI-154's progress display (G–I, found in item 2's checks); KI-160's limit for a stuck
+   ComfyUI and KI-163's sweep prompt (J, K, found in item 3's runs). Item 8 (KI-116) waits for the Windows machine.
 7. **Windows and Phase 9:** Phase 8 proper on the production PC (`docs/INSTALL_OFFLINE.md`,
    `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`; every live ledger row still owes its ✅ Windows pass), then final
    acceptance (`dev_phases/PHASE_9_FINAL_ACCEPTANCE.md`).
@@ -502,6 +505,10 @@ KI-148 and KI-149 recorded; the test suite (1,857) and `check_workflows.py` (39/
 Done on 2026-12-15 (`BRINGUP_LOG.md`, two entries): machine 3 set up (§6 item 1), then the 2026-12-12 fixes checked
 on its card (§6 item 2): five rows pass and two partly; KI-152, KI-155 and KI-156 fixed; KI-151, KI-153, KI-154,
 KI-157 and KI-158 recorded; the test suite (1,861) passes.
+
+Then the same day (`BRINGUP_LOG.md` "KI-149 fixed; the verify scripts run on the card", §6 item 3): KI-149 and
+KI-148 fixed (KI-147 was already fixed); the Phase 2, 3 and 7 verify scripts pass on the card in real mode; KI-159 and
+KI-162 found and fixed; KI-160, KI-161 and KI-163 recorded; the test suite (1,891) passes.
 
 ## 6a. Done: the owner's scope update (merged into `main`, PR #1)
 

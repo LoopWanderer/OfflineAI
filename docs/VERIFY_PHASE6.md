@@ -69,8 +69,9 @@ is done.
 > audio/image/video quality, or `nvidia-smi` is registered in
 > `docs/DEFERRED_VERIFICATION.md` (the live Phase-6 rows among **DV-211…DV-238**
 > from Tasks 6.1–6.5, plus this task's **DV-249…DV-250**) and confirmed by re-running
-> this checklist in **real mode** in Phase 8 (the script itself needs KI-148's fix
-> first; the manual steps don't).
+> this checklist in **real mode** in Phase 8 (the script has real-mode checks since
+> KI-148's fix, 2026-12-15, but has not run on the card yet: XTTS-v2 and ACE-Step
+> aren't installed).
 >
 > **A finding this task's peak-VRAM check surfaced.** A naive "poll
 > `/api/resources` right after each job completes" approach *understates*
@@ -131,11 +132,14 @@ python scripts\verify_phase6.py
 ```
 
 - [ ] The script finishes with **`PHASE 6 OFFLINE VERIFY: PASS (9 passed,
-  0 failed / 9 checks)`** and exit code 0. **DV-249.** (In mock mode. In real
-  mode the script does not pass as written yet, KI-148: P6-03 sends no recording,
-  since `mock_spoken_text` is honoured only with a mock whisper, so `/speaking`
-  answers 422; each job has a 60 s limit; and P6-02/P6-07/P6-10 expect the meter
-  at exactly 0.00 GB. Until it is fixed, walk §2–§8 by hand in real mode.)
+  0 failed / 9 checks)`** and exit code 0. **DV-249.** (In real mode, since
+  KI-148's fix, 2026-12-15: set the Atelier's engines real, give each job
+  `--timeout S` (1800 s by default with an engine real, 60 s in mock mode) and
+  P6-03 a recorded answer with `--speech-clip FILE` (with a real whisper and no
+  clip, P6-03 is a SKIP: `mock_spoken_text` is honoured only by a mock whisper).
+  P6-02, P6-06, P6-07 and P6-10 compare the meter with the run's starting reading
+  plus 1 GB, after waiting for the card to drop. Not run on the card yet: XTTS-v2
+  and ACE-Step aren't installed.)
 
 The 9 automated checks, in the order the script runs them (P6-08 reads
 every scenario's peak, so it runs last) and the manual/UI item each backs.
@@ -335,8 +339,8 @@ the overall run's peak also ≤ 16GB; a peak recorded for every scenario).
 ## Exit criteria
 
 - [ ] `scripts\verify_phase6.py` → **PASS (9 passed, 0 failed)** in
-  **real** mode with the network out (**DV-249**), once KI-148 is fixed (until
-  then the script passes in mock mode only; walk §2–§8 by hand in real mode).
+  **real** mode with the network out (**DV-249**; real-mode options since KI-148's
+  fix, 2026-12-15: `--timeout`, `--speech-clip`, `--out`).
 - [ ] Every manual box above ticked (the live per-task rows they cite among
   DV-211…DV-238, DV-249…DV-250 from this task, DV-284…DV-289 for
   Brand Designer and Clothes Designer, and the fix rows DV-291, DV-294 (item 5)

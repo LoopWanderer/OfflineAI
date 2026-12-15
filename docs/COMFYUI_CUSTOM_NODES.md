@@ -65,11 +65,15 @@ Differences from the blind list below:
   offline_ai:
     loras: ../../../backend/products/image_studio/loras
   ```
-- **Patched:** one pack needs a local patch to run on ComfyUI 0.47. `setup_comfyui_linux.sh` applies
-  it. On Windows, apply it by hand from the pack's folder (PuLID-Flux's patch went with the pack on
-  2026-12-12):
-  - `x-flux-comfyui`: `scripts/patches/x-flux-comfyui-attn-mask.patch` (KI-088):
+- **Patched:** one pack and ComfyUI itself need a local patch to run on ComfyUI 0.47.
+  `setup_comfyui_linux.sh` applies both. On Windows, apply them by hand (PuLID-Flux's patch went with
+  the pack on 2026-12-12):
+  - `x-flux-comfyui`: `scripts/patches/x-flux-comfyui-attn-mask.patch` (KI-088), from the pack's folder:
     `git apply ..\..\..\..\..\scripts\patches\x-flux-comfyui-attn-mask.patch`.
+  - ComfyUI: `scripts/patches/core/ComfyUI-dynamic-unpatch-order.patch` (KI-159; without it a `/free`
+    after a Generate reference, Style transfer or Place My Furniture job kills ComfyUI's prompt worker,
+    and every later job waits in its queue), from the `ComfyUI` folder:
+    `git apply ..\..\..\scripts\patches\core\ComfyUI-dynamic-unpatch-order.patch`.
 - **Preprocessor checkpoints:** `comfyui_controlnet_aux` would download its models on first use,
   which fails offline. `download_comfy_models.py --group preproc` puts them in the pack's `ckpts/`
   folder (KI-087).
@@ -184,7 +188,8 @@ git clone https://github.com/XLabs-AI/x-flux-comfyui
 git clone https://github.com/cubiq/ComfyUI_IPAdapter_plus
 git clone https://github.com/Gourieff/ComfyUI-ReActor
 REM (MistoLine needs no pack: core ComfyUI loads it, KI-070.) Apply
-REM scripts\patches\x-flux-comfyui-attn-mask.patch to x-flux-comfyui (KI-088).
+REM scripts\patches\x-flux-comfyui-attn-mask.patch to x-flux-comfyui (KI-088)
+REM and scripts\patches\core\ComfyUI-dynamic-unpatch-order.patch to ComfyUI (KI-159).
 
 REM install each node's Python deps INTO the embedded interpreter
 cd ..\..

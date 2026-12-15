@@ -1,0 +1,20 @@
+diff --git a/comfy/model_patcher.py b/comfy/model_patcher.py
+index dec4d8c..f8aabe4 100644
+--- a/comfy/model_patcher.py
++++ b/comfy/model_patcher.py
+@@ -2224,10 +2224,14 @@ class ModelPatcherDynamic(ModelPatcher):
+         return super().patch_model(load_weights=load_weights, force_patch_weights=force_patch_weights)
+ 
+     def unpatch_model(self, device_to=None, unpatch_weights=True):
++        # Restore weight backups before the object patches, as ModelPatcher does:
++        # a backup key can run through an object patch (x-flux IP-Adapter processors).
++        if unpatch_weights:
++            self.partially_unload(None, 1e32)
++
+         super().unpatch_model(device_to=None, unpatch_weights=False)
+ 
+         if unpatch_weights:
+-            self.partially_unload(None, 1e32)
+             self.partially_unload_ram(1e32)
+             for m in self.model.modules():
+                 move_weight_functions(m, device_to)

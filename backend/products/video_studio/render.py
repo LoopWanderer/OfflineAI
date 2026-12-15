@@ -366,6 +366,26 @@ def _read_clip_frames(path: Path) -> list:
     return frames if len(frames) > 1 else []
 
 
+def _probe_video_size(path: Path) -> Optional[Tuple[int, int]]:
+    """A real clip's (width, height) from ffprobe, or None when ffprobe is
+    absent or can't read the file (KI-162)."""
+    ffprobe = shutil.which("ffprobe")
+    if ffprobe is None:
+        return None
+    try:
+        out = subprocess.run(
+            [ffprobe, "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", str(path)],
+            check=True, capture_output=True, text=True, timeout=30,
+        ).stdout
+        width, _, height = out.strip().splitlines()[0].partition("x")
+        size = (int(width), int(height))
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        log.warning("ffprobe could not read the size of %s", Path(path).name)
+        return None
+    return size if size[0] > 0 and size[1] > 0 else None
+
+
 def _scale_to_edge(img, edge: int):
     from PIL import Image
 
@@ -606,10 +626,14 @@ def render(
         if frames:
             src_size = frames[0].size
         else:
-            try:
-                src_size = _load_still(input_clip_path).size
-            except RenderError:
-                src_size = None
+            # A real video (mp4/webm/mov): Pillow can't open it, so ask ffprobe.
+            # Without its size the render fell back to t2v's square (KI-162).
+            src_size = _probe_video_size(input_clip_path)
+            if src_size is None:
+                try:
+                    src_size = _load_still(input_clip_path).size
+                except RenderError:
+                    src_size = None
     width, height = working_size(edge, src_size)
 
     if on_phase:

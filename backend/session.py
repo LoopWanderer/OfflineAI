@@ -707,3 +707,26 @@ def get_store() -> SessionStore:
         if _store is None:
             _store = SessionStore()
         return _store
+
+
+def wipe_on_app_start_or_stop(reason: str) -> int:
+    """KI-149: the server's own wipe, at start and at stop (`backend/main.py`'s
+    lifespan). Each page wipes its product when it is left, but a Ctrl+C or a
+    crash with a page open skips that, and the product's uploads and results
+    would stay in the temp root until the product was next opened and left.
+    This runs `wipe_all()` on the app-wide store (the one the routes use, so a
+    test that points its `tmp_root` elsewhere is wiped there): every running
+    job is cancelled, every session dropped, and the whole temp root securely
+    deleted, `comfy_results/` included. At start it is the crash safety net,
+    like the Knowledge Base's. Returns how many files it deleted; logged, and
+    never raises, so a failed wipe can't stop the app starting or stopping."""
+    try:
+        store = get_store()
+        leftovers = sum(len(files) for _dir, _dirs, files in os.walk(store.tmp_root))
+        sessions = store.wipe_all()
+    except Exception:  # noqa: BLE001 -- start and stop must go on
+        log.exception("session: the %s wipe failed", reason)
+        return 0
+    log.info("session: %s wipe -- %d session(s) dropped, %d file(s) in the temp "
+             "folder securely deleted", reason, sessions, leftovers)
+    return leftovers

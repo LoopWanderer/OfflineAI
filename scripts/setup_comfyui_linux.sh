@@ -23,8 +23,8 @@
 # real hardware (docs/COMFYUI_CUSTOM_NODES.md), so a new machine gets the same
 # code the bring-up ran.
 #
-# Local fixes for upstream packs live in scripts/patches/<node>-*.patch and are
-# applied after cloning (skipped when already applied).
+# Local fixes live in scripts/patches/: <node>-*.patch for a pack, core/ComfyUI-*.patch
+# for ComfyUI itself. Each is applied after cloning (skipped when already applied).
 
 set -euo pipefail
 
@@ -68,6 +68,29 @@ fi
 DEFAULT_NODES="ComfyUI-GGUF ComfyUI-MultiGPU ComfyUI-KJNodes comfyui_controlnet_aux ComfyUI_BiRefNet_ll ComfyUI-VideoHelperSuite x-flux-comfyui ComfyUI_IPAdapter_plus ComfyUI-ReActor"
 NODES="${NODES:-$DEFAULT_NODES}"
 
+# The local patches of a checkout, one path per line: scripts/patches/core/ for
+# ComfyUI itself, scripts/patches/<pack>-*.patch for a node pack.
+local_patches() {  # <dir>
+    if [[ "$1" == "$COMFY" ]]; then
+        compgen -G "$REPO_ROOT/scripts/patches/core/ComfyUI-*.patch" || true
+    else
+        compgen -G "$REPO_ROOT/scripts/patches/$(basename "$1")-*.patch" || true
+    fi
+}
+
+apply_local_patches() {  # <dir>
+    local dir="$1" patch
+    while IFS= read -r patch; do
+        [[ -n "$patch" ]] || continue
+        if git -C "$dir" apply --reverse --check "$patch" 2>/dev/null; then
+            echo "[setup_comfyui] $(basename "$dir"): $(basename "$patch") already applied"
+        else
+            git -C "$dir" apply "$patch"
+            echo "[setup_comfyui] $(basename "$dir"): applied $(basename "$patch")"
+        fi
+    done < <(local_patches "$dir")
+}
+
 clone_or_update() {  # <dir> <url> [ref]
     local dir="$1" url="$2" ref="${3:-}"
     if [[ ! -d "$dir/.git" ]]; then
@@ -79,7 +102,7 @@ clone_or_update() {  # <dir> <url> [ref]
         local want="${ref:-HEAD}"
         if [[ "$(git -C "$dir" rev-parse HEAD)" != "$want" ]]; then
             # drop our local patches first so the checkout can move; re-applied below
-            if compgen -G "$REPO_ROOT/scripts/patches/$(basename "$dir")-*.patch" >/dev/null; then
+            if [[ -n "$(local_patches "$dir")" ]]; then
                 git -C "$dir" checkout -- .
             fi
             git -C "$dir" fetch --depth 1 origin "$want" && git -C "$dir" checkout --detach FETCH_HEAD
@@ -90,6 +113,7 @@ clone_or_update() {  # <dir> <url> [ref]
 
 mkdir -p "$BASE"
 clone_or_update "$COMFY" https://github.com/comfyanonymous/ComfyUI "${COMFY_REF:-$COMFY_TESTED}"
+apply_local_patches "$COMFY"   # KI-159
 
 # --- venv -------------------------------------------------------------------
 if [[ ! -x "$VENV/bin/python" ]]; then
@@ -119,15 +143,7 @@ for node in $NODES; do
     url="${NODE_REPOS[$node]:-}"
     [[ -n "$url" ]] || { echo "[setup_comfyui] unknown node '$node'" >&2; exit 1; }
     clone_or_update "$COMFY/custom_nodes/$node" "$url" "${NODE_TESTED[$node]:-}"
-    for patch in "$REPO_ROOT"/scripts/patches/"$node"-*.patch; do
-        [[ -f "$patch" ]] || continue
-        if git -C "$COMFY/custom_nodes/$node" apply --reverse --check "$patch" 2>/dev/null; then
-            echo "[setup_comfyui] $node: $(basename "$patch") already applied"
-        else
-            git -C "$COMFY/custom_nodes/$node" apply "$patch"
-            echo "[setup_comfyui] $node: applied $(basename "$patch")"
-        fi
-    done
+    apply_local_patches "$COMFY/custom_nodes/$node"
     if [[ -f "$COMFY/custom_nodes/$node/requirements.txt" ]]; then
         "${PIP[@]}" -r "$COMFY/custom_nodes/$node/requirements.txt" \
             || echo "[setup_comfyui] WARNING: requirements for $node failed -- see docs/KNOWN_ISSUES.md"

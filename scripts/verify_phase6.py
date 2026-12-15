@@ -72,18 +72,34 @@ and confirmed by re-running this exact script with
 `OFFLINE_AI_EXECUTION_MODE=real` on the production machine with the network
 unplugged.
 
-Exit code: 0 iff nothing FAILED, else 1.
+**Real mode** (KI-148; not yet run on the card: XTTS-v2 and ACE-Step aren't
+installed). With an engine real (`OFFLINE_AI_COMPONENT_MODES=vlm=real,...`):
+
+  * each job waits up to `--timeout S` (default 1800 s; 60 s in mock mode), and
+    ComfyUI's per-prompt limit is raised to match;
+  * the VRAM meter reads the card (NVML), so "nothing loaded" (P6-02, P6-06,
+    P6-07, P6-10) is the run's starting reading plus
+    `verify_common.IDLE_SLACK_GB` instead of exactly 0.0, and "loaded" is above
+    that;
+  * P6-03's speaking practice posts `--speech-clip` (a recording of someone
+    saying "Hola, ¿cómo estás?") when whisper is real: `mock_spoken_text` is
+    honoured only by the mock whisper. Without a clip the speaking step isn't
+    run and P6-03 is a SKIP (the course and the lesson media still checked);
+  * `--out DIR` is accepted for symmetry with the other verify scripts.
+
+Exit code: 0 iff nothing FAILED (a SKIP is not a failure), else 1.
 """
 
 from __future__ import annotations
 
+import argparse
 import logging
 import re
 import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 # Allow `python scripts/verify_phase6.py` from the repo root without install.
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -96,12 +112,16 @@ from backend.products.atelier import design_jobs  # noqa: E402
 from backend.products.atelier import service as atelier_service  # noqa: E402
 from backend.products.atelier.language_teacher import jobs as lt_jobs  # noqa: E402
 from backend.products.atelier.wedding import jobs as wed_jobs  # noqa: E402
+from scripts import verify_common  # noqa: E402
 
 # Peak VRAM budget -- the production card, per Phase 6's own header ("VRAM:
 # each sub-module sequential, <=16GB at any moment", `02_DEVELOPMENT_PLAN.md`
 # + `dev_phases/PHASE_6_ATELIER.md`).
 VRAM_BUDGET_GB = 16.0
-JOB_TIMEOUT_S = 60.0
+JOB_TIMEOUT_S = 60.0  # mock mode; `--timeout` overrides it, real mode defaults to 1800 s
+# The engines this script drives, and what this run decided (set by main()).
+ENGINES = ("vlm", "comfy", "tts", "whisper", "music")
+RUN = verify_common.RunMode(timeout_s=JOB_TIMEOUT_S)
 
 LT_BASE = f"/api/atelier/{config.LANGUAGE_TEACHER_MODULE_ID}"
 WED_BASE = f"/api/atelier/{config.WEDDING_MODULE_ID}"
@@ -118,7 +138,7 @@ CLOTHES_BASE = f"/api/atelier/{config.CLOTHES_MODULE_ID}"
 class CheckResult:
     check_id: str
     name: str
-    status: str  # "pass" | "fail"
+    status: str  # "pass" | "fail" | "skip" (real mode only; never a pass)
     detail: str = ""
     hardware_note: str = ""
 
@@ -137,6 +157,10 @@ def ok(check_id: str, name: str, detail: str = "", *, hardware_note: str = "") -
 
 def bad(check_id: str, name: str, detail: str = "") -> CheckResult:
     return CheckResult(check_id, name, "fail", detail)
+
+
+def skip(check_id: str, name: str, detail: str = "") -> CheckResult:
+    return CheckResult(check_id, name, "skip", detail)
 
 
 @dataclass
@@ -259,11 +283,12 @@ class Api:
         response.raise_for_status()
         return response.json()
 
-    def submit(self, jobs_mod, base: str, path: str, payload: dict, *, timeout_s: float = JOB_TIMEOUT_S) -> dict:
+    def submit(self, jobs_mod, base: str, path: str, payload: dict, *,
+               timeout_s: Optional[float] = None) -> dict:
         response = self.client.post(f"{base}{path}", json=payload)
         response.raise_for_status()
         job_id = response.json()["id"]
-        finished = jobs_mod.join(job_id, timeout=timeout_s)
+        finished = jobs_mod.join(job_id, timeout=RUN.timeout_s if timeout_s is None else timeout_s)
         body = self.client.get(f"{base}/job/{job_id}").json()
         if not finished:
             body.setdefault("status", "timeout")
@@ -315,7 +340,8 @@ def check_picker_loads_nothing(api: Api, ctx: Context, log: _LogCapture) -> Chec
         status = api.module_status(module_id)
         vram = api.vram_used_gb()
         ctx.note(vram)
-        if status["active"] or status["loaded_models"] or status["estimated_vram_gb"] != 0.0 or vram != 0.0:
+        if (status["active"] or status["loaded_models"] or status["estimated_vram_gb"] != 0.0
+                or not verify_common.vram_idle(vram, ctx.baseline_vram_gb, real=RUN.real)):
             problems.append(f"[{module_id}] status={status} vram={vram}")
     if problems:
         return bad("P6-02", "Atelier picker: every module listed, opening loads nothing", "; ".join(problems))
@@ -365,18 +391,31 @@ def check_language_teacher(api: Api, ctx: Context, log: _LogCapture) -> CheckRes
         if not audio or not str(audio[0].get("data_url", "")).startswith("data:audio/"):
             problems.append(f"expected a lesson audio data_url, got {audio[:1]}")
 
-    speaking = api.client.post(
-        f"{LT_BASE}/speaking",
-        json={"target": "Hola cómo estás", "language": "es", "mock_spoken_text": "hola como estas"},
-    )
-    speaking.raise_for_status()
-    speak_body = speaking.json()
-    peak = max(peak, api.vram_used_gb())
-    words = speak_body.get("words") or []
-    if not words or not all("ok" in w for w in words):
-        problems.append(f"expected word-level ok flags, got {words}")
-    if speak_body.get("note") != config.LANGUAGE_TEACHER_PRONUNCIATION_NOTE:
-        problems.append(f"pronunciation note={speak_body.get('note')!r}")
+    # The mock whisper "hears" `mock_spoken_text`; the real one transcribes a
+    # recording, so real mode needs --speech-clip or skips the step (KI-148).
+    speaking_payload = {"target": "Hola cómo estás", "language": "es"}
+    speaking_skipped = ""
+    if config.component_mode("whisper") == "real":
+        clip = RUN.inputs.get("speech_clip")
+        if clip is None:
+            speaking_skipped = ("speaking practice not run: real whisper needs a recording "
+                                "(--speech-clip, someone saying 'Hola, ¿cómo estás?')")
+        else:
+            speaking_payload["audio"] = verify_common.audio_data_url(clip)
+    else:
+        speaking_payload["mock_spoken_text"] = "hola como estas"
+    speak_body: dict = {}
+    words: list = []
+    if not speaking_skipped:
+        speaking = api.client.post(f"{LT_BASE}/speaking", json=speaking_payload)
+        speaking.raise_for_status()
+        speak_body = speaking.json()
+        peak = max(peak, api.vram_used_gb())
+        words = speak_body.get("words") or []
+        if not words or not all("ok" in w for w in words):
+            problems.append(f"expected word-level ok flags, got {words}")
+        if speak_body.get("note") != config.LANGUAGE_TEACHER_PRONUNCIATION_NOTE:
+            problems.append(f"pronunciation note={speak_body.get('note')!r}")
 
     cfg = api.client.get(f"{LT_BASE}/config").json()
     if cfg.get("pronunciation_note") != config.LANGUAGE_TEACHER_PRONUNCIATION_NOTE:
@@ -387,6 +426,13 @@ def check_language_teacher(api: Api, ctx: Context, log: _LogCapture) -> CheckRes
     ctx.scenario_peaks["Language Teacher"] = peak
     if problems:
         return bad("P6-03", "Language Teacher: course + lesson + speaking practice", "; ".join(problems))
+    if speaking_skipped:
+        return skip(
+            "P6-03", "Language Teacher: course + lesson + speaking practice",
+            f"authored a Spanish A1 course and rendered its lesson media "
+            f"({len(media.get('flashcards') or [])} flashcard(s), "
+            f"{len(media.get('audio') or [])} audio clip(s)); {speaking_skipped}; peak VRAM "
+            f"{peak:.2f}GB")
     return ok(
         "P6-03", "Language Teacher: course + lesson + speaking practice",
         f"authored a Spanish A1 course ({len(course.get('units') or [])} unit(s)); rendered lesson "
@@ -475,17 +521,22 @@ def check_release_vram(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     )
     ctx.plan_id = ((warm_job.get("result") or {}).get("plan") or {}).get("id")
     loaded_before = api.models_status().get("loaded_models", [])
-    warmed = warm_job.get("status") == "complete" and api.vram_used_gb() > 0.0
+    warmed = warm_job.get("status") == "complete" and verify_common.vram_loaded(
+        api.vram_used_gb(), ctx.baseline_vram_gb, real=RUN.real)
 
     api.release_vram()
     status_after = api.models_status()
-    vram_after = api.vram_used_gb()
-    ctx.note(vram_after)
+    # Real mode: wait for the card to drop, and compare with the run's
+    # starting reading (KI-148).
+    vram_after = verify_common.wait_vram_idle(api.vram_used_gb, ctx.baseline_vram_gb,
+                                              real=RUN.real, note=ctx.note)
 
     ok_flags = (
         warmed and bool(loaded_before) and status_after.get("loaded_models") == []
         and status_after.get("estimated_vram_gb", 1.0) == 0.0
-        and vram_after <= baseline_before + 0.5
+        and verify_common.vram_idle(vram_after,
+                                    ctx.baseline_vram_gb if RUN.real else baseline_before,
+                                    real=RUN.real, mock_slack_gb=0.5)
     )
     if not ok_flags:
         return bad(
@@ -532,9 +583,10 @@ def check_session_wipe(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
         problems.append(f"an earlier sub-module still has data: lt_courses={lt_courses}")
 
     status = model_manager.get_manager().status()
-    vram = api.vram_used_gb()
-    ctx.note(vram)
-    if status.get("loaded_models") != [] or vram != 0.0:
+    vram = verify_common.wait_vram_idle(api.vram_used_gb, ctx.baseline_vram_gb,
+                                        real=RUN.real, note=ctx.note)
+    if (status.get("loaded_models") != []
+            or not verify_common.vram_idle(vram, ctx.baseline_vram_gb, real=RUN.real)):
         problems.append(f"expected a clean baseline after the full journey: status={status} vram={vram}")
 
     if problems:
@@ -730,9 +782,10 @@ def check_clothes_designer(api: Api, ctx: Context, log: _LogCapture) -> CheckRes
     if ctx.clothes_job_id and api.client.get(f"{CLOTHES_BASE}/job/{ctx.clothes_job_id}").status_code != 404:
         problems.append("Clothes Designer session not wiped on leaving Atelier")
     status = model_manager.get_manager().status()
-    vram = api.vram_used_gb()
-    ctx.note(vram)
-    if status.get("loaded_models") != [] or vram != 0.0:
+    vram = verify_common.wait_vram_idle(api.vram_used_gb, ctx.baseline_vram_gb,
+                                        real=RUN.real, note=ctx.note)
+    if (status.get("loaded_models") != []
+            or not verify_common.vram_idle(vram, ctx.baseline_vram_gb, real=RUN.real)):
         problems.append(f"expected a clean baseline after leaving: status={status} vram={vram}")
 
     if problems:
@@ -820,10 +873,11 @@ def print_report(results: List[CheckResult], ctx: Context) -> bool:
     print("  scripts/verify_phase6.py")
     print(f"  EXECUTION_MODE={config.EXECUTION_MODE}  vlm={config.component_mode('vlm')}  "
           f"comfy={config.component_mode('comfy')}  tts={config.component_mode('tts')}  "
-          f"whisper={config.component_mode('whisper')}  music={config.component_mode('music')}")
+          f"whisper={config.component_mode('whisper')}  music={config.component_mode('music')}  "
+          f"run={RUN.label()}")
     print("=" * 78)
     for r in results:
-        mark = {"pass": "PASS", "fail": "FAIL"}[r.status]
+        mark = {"pass": "PASS", "fail": "FAIL", "skip": "SKIP"}[r.status]
         print(f"  [{mark}] {r.check_id}  {r.name}")
         if r.detail:
             for line in r.detail.split("\n"):
@@ -832,11 +886,13 @@ def print_report(results: List[CheckResult], ctx: Context) -> bool:
             print(f"         (real-hardware follow-up: {r.hardware_note})")
     passed = sum(1 for r in results if r.passed)
     failed = sum(1 for r in results if r.failed)
+    skipped = sum(1 for r in results if r.status == "skip")
     total = len(results)
     print("-" * 78)
     all_ok = failed == 0
     verdict = "PASS" if all_ok else "FAIL"
-    print(f"  PHASE 6 OFFLINE VERIFY: {verdict}  ({passed} passed, {failed} failed / {total} checks)")
+    print(f"  PHASE 6 OFFLINE VERIFY: {verdict}  ({passed} passed, "
+          f"{f'{skipped} skipped, ' if skipped else ''}{failed} failed / {total} checks)")
     print(f"  Peak VRAM observed: {ctx.peak_vram_gb:.2f}GB / {VRAM_BUDGET_GB:.0f}GB budget "
           f"({ctx.vram_samples} samples)")
     if ctx.scenario_peaks:
@@ -844,7 +900,7 @@ def print_report(results: List[CheckResult], ctx: Context) -> bool:
         for name, peak in ctx.scenario_peaks.items():
             print(f"    - {name}: {peak:.2f}GB")
     print()
-    if config.EXECUTION_MODE != "real":
+    if not RUN.real:
         print("  NOTE: mock mode -- plumbing + the per-sub-module scenarios + the")
         print("        switch-triggered unload/wipe MECHANISM + VRAM ACCOUNTING verified.")
         print("        Re-run with OFFLINE_AI_EXECUTION_MODE=real on the machine (network")
@@ -855,8 +911,24 @@ def print_report(results: List[CheckResult], ctx: Context) -> bool:
     return all_ok
 
 
-def main() -> int:
-    if config.EXECUTION_MODE != "real":
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    verify_common.add_arguments(parser, mock_timeout_s=JOB_TIMEOUT_S)
+    parser.add_argument("--speech-clip", type=Path, default=None, metavar="P",
+                        help="P6-03 with whisper real: a recording of someone saying "
+                        "'Hola, ¿cómo estás?' (wav, mp3, ...)")
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    global RUN
+    args = parse_args(argv)
+    RUN = verify_common.run_mode(args, engines=ENGINES, mock_timeout_s=JOB_TIMEOUT_S,
+                                 inputs={"speech_clip": args.speech_clip})
+    verify_common.raise_comfy_execution_timeout(config, RUN.timeout_s)
+    # The no-GPU meter (the Model Manager's estimate) only when every engine
+    # here is a mock; with one real, the meter reads the card (KI-148).
+    if not RUN.real:
         resource_monitor._query_gpu_vram_via_pynvml = lambda: None  # noqa: SLF001
 
     from backend.main import app  # imported late, after the mode patch above
@@ -865,7 +937,8 @@ def main() -> int:
     session.get_store().wipe_all()
 
     print(f"[verify_phase6] booting the app in-process (TestClient) -- "
-          f"EXECUTION_MODE={config.EXECUTION_MODE}")
+          f"EXECUTION_MODE={config.EXECUTION_MODE}, run {RUN.label()}, "
+          f"job limit {RUN.timeout_s:.0f}s", flush=True)
     log_capture, uninstall_log_capture = _install_log_capture()
     try:
         with TestClient(app) as client:

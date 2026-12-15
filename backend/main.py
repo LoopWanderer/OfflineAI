@@ -93,6 +93,11 @@ async def lifespan(app: FastAPI):
     # shutdown wipe leaves nothing behind (01_PROJECT_DESIGN.md §8.2 /
     # Appendix A). backend/knowledge_base/lifecycle.py owns the wipe.
     kb_lifecycle.on_startup()
+    # KI-149: nothing of a session survives a restart (01_PROJECT_DESIGN.md §2,
+    # §7.4). A page wipes its product when it is left; a Ctrl+C or a crash with
+    # a page open skipped that, so wipe every session's temp files here (the
+    # crash safety net) and again at stop.
+    session.wipe_on_app_start_or_stop("app start")
     # KI-003: delete the app's own leftovers in ComfyUI's input/ and output/
     # folders (a crash or a failed run can leave some); other files stay.
     comfy_driver.sweep_app_files("app start")
@@ -116,6 +121,9 @@ async def lifespan(app: FastAPI):
         # runs in a process group of its own) -- stop it and let it delete
         # its photos. Off the event loop: it waits for the trainer.
         await asyncio.to_thread(subject_train.stop_for_app_exit)
+        # KI-149: the session wipe at stop -- it cancels every running job
+        # (KI-002) and deletes the whole temp root, before ComfyUI goes.
+        session.wipe_on_app_start_or_stop("app stop")
         if config.DEV_RELOAD:
             # Dev mode: this shutdown is usually a code reload. Free the GPU
             # but keep ComfyUI's process for the next worker to adopt (a cold

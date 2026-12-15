@@ -516,8 +516,12 @@ def test_edit_intro_no_longer_promises_a_future_task():
 def test_app_start_stop_and_a_session_wipe_sweep_the_apps_comfy_files(tmp_path, monkeypatch):
     # KI-003: the app's own leftovers leave ComfyUI's input/ and output/ on
     # start, on a session wipe and on stop; any other file stays.
-    from backend import comfy_driver
+    from backend import comfy_driver, session
 
+    # The session store's temp root apart from the mock's ComfyUI stand-ins:
+    # the app's start and stop wipe the whole temp root (KI-149), and in the
+    # real app ComfyUI's folders are outside it.
+    monkeypatch.setattr(session.get_store(), "tmp_root", tmp_path / "sessions")
     monkeypatch.setattr(config, "SESSION_TMP_DIR", tmp_path / "session_tmp")
     monkeypatch.setattr(comfy_driver, "_app_files", comfy_driver._AppFiles())
     dirs = comfy_driver.comfy_file_dirs()
@@ -537,3 +541,73 @@ def test_app_start_stop_and_a_session_wipe_sweep_the_apps_comfy_files(tmp_path, 
         (dirs["output"] / "offline_ai_upscale_00001_.png").write_bytes(b"x")
     assert names(dirs["output"]) == []  # swept on stop
     assert names(dirs["input"]) == ["users_own.png"]
+
+
+# ---------------------------------------------------------------------------
+# KI-149 -- the app's start and stop wipe every session's temp files
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def session_root(tmp_path, monkeypatch):
+    """The app-wide store's temp root in a throwaway folder, the store empty
+    before and after."""
+    from backend import session
+
+    store = session.get_store()
+    monkeypatch.setattr(store, "tmp_root", tmp_path / "session_tmp")
+    store.wipe_all()
+    yield store
+    session.SessionStore.wipe_all(store)  # the class's: a test may replace the store's
+
+
+def _files_under(root):
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
+
+
+def test_app_start_deletes_what_a_crash_left_in_the_session_temp_folder(session_root):
+    # KI-149: a Ctrl+C or a crash with a page open left that product's uploads
+    # and results on disk; the next start must delete them, comfy_results/ too.
+    root = session_root.tmp_root
+    for name in ("image_studio/edit_input_1.png", "image_studio/result.png",
+                 "comfy_results/offline_ai_generate_t2i_00001_.png"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(b"left by a crash")
+    with TestClient(app) as live:
+        assert not root.exists()
+        assert live.get("/api/products").status_code == 200
+
+
+def test_app_stop_wipes_the_session_of_a_page_still_open(session_root):
+    # KI-149: stopping the server with Image Studio open (no page-leave wipe)
+    # must still drop the session and securely delete its files.
+    with TestClient(app):
+        session_root.save_upload("image_studio", "room.png", b"\x89PNG upload")
+        session_root.record_result("image_studio", "job:1", {"images": ["..."]})
+        session_root.add_turn("text_hub", "user", "a private question")
+        assert _files_under(session_root.tmp_root) == ["image_studio/room.png"]
+    assert not session_root.tmp_root.exists()
+    assert session_root.product_ids() == []
+
+
+def test_app_stop_cancels_a_running_job_before_its_files_go(session_root):
+    # KI-149 with KI-002: the stop wipe is wipe_all(), so a job still running
+    # reads cancelled and can write nothing more into the session.
+    from backend import job_context
+
+    with TestClient(app):
+        ticket = job_context.open_ticket("image_studio", job_id="stop-test")
+    try:
+        assert ticket.is_cancelled
+    finally:
+        job_context.close_ticket(ticket)
+
+
+def test_a_failed_start_or_stop_wipe_never_stops_the_app(session_root, monkeypatch):
+    # Like the Knowledge Base's wipe: logged, never raised.
+    def broken():
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(session_root, "wipe_all", broken)
+    with TestClient(app) as live:
+        assert live.get("/api/products").status_code == 200

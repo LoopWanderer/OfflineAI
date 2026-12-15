@@ -60,11 +60,25 @@ quality, or `nvidia-smi` is registered in `docs/DEFERRED_VERIFICATION.md`
 confirmed by re-running this exact script with `OFFLINE_AI_EXECUTION_MODE=real`
 on the production machine with the network unplugged.
 
+**Real mode** (KI-148). With ComfyUI real, e.g.
+
+    OFFLINE_AI_COMPONENT_MODES=comfy=real,vlm=real \\
+        python scripts/verify_phase7.py --clip CLIP --face-source FACE --out DIR
+
+each job waits up to `--timeout S` (default 1800 s; 60 s in mock mode) and
+ComfyUI's per-prompt limit is raised to match; the VRAM meter reads the card
+(NVML), so "nothing loaded" (P7-07, P7-08) is the run's starting reading plus
+`verify_common.IDLE_SLACK_GB` instead of exactly 0.0, and "loaded" is above it;
+`--clip` (an mp4: the drawn animated WebP can't reach VHS_LoadVideo, KI-093),
+`--face-source` (a synthetic face) and `--sweep-image` replace the drawn
+stand-ins; `--out DIR` saves every clip, to look at.
+
 Exit code: 0 iff nothing FAILED, else 1.
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
 import io
 import logging
@@ -73,7 +87,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Sequence
 
 # Allow `python scripts/verify_phase7.py` from the repo root without install.
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -85,9 +99,14 @@ from PIL import Image  # noqa: E402
 from backend import config, model_manager, resource_monitor, session  # noqa: E402
 from backend.products.video_studio import jobs as vs_jobs  # noqa: E402
 from backend.products.video_studio import faceswap, upscale  # noqa: E402
+from scripts import verify_common  # noqa: E402
 
 VRAM_BUDGET_GB = 16.0
-JOB_TIMEOUT_S = 60.0
+JOB_TIMEOUT_S = 60.0  # mock mode; `--timeout` overrides it, real mode defaults to 1800 s
+# The engines this script drives (the VLM for P7-05's swap), and what this run
+# decided (set by main()).
+ENGINES = ("comfy", "vlm")
+RUN = verify_common.RunMode(timeout_s=JOB_TIMEOUT_S)
 
 VS_BASE = "/api/video_studio"
 SWEEP_BASE = "/api/image_studio/staging"
@@ -207,10 +226,24 @@ def _clip_data_url(frames: int = 6) -> str:
     return "data:image/webp;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
+def _clip() -> str:
+    """The `--clip` video when given (real mode needs one: an animated WebP
+    can't reach VHS_LoadVideo, KI-093), else the drawn 6-frame WebP."""
+    path = RUN.inputs.get("clip")
+    return verify_common.file_data_url(path, "video/mp4") if path is not None else _clip_data_url()
+
+
+def _face_source() -> str:
+    """The `--face-source` photo when given (ReActor finds no face in the
+    drawn stand-in), else the drawn one."""
+    path = RUN.inputs.get("face_source")
+    return verify_common.file_data_url(path) if path is not None else _img_data_url(256, 256)
+
+
 def _style_payload(**extra) -> dict:
     """A minimal Style request -- since the Generate mode was removed
     (2026-12-08), Style is the user-facing route that warms Wan."""
-    payload = {"clip": _clip_data_url(), "preset": "watercolor", "strength": 0.5, "steps": 4}
+    payload = {"clip": _clip(), "preset": "watercolor", "strength": 0.5, "steps": 4}
     payload.update(extra)
     return payload
 
@@ -241,14 +274,16 @@ class Api:
         response.raise_for_status()
         return response.json()
 
-    def submit(self, jobs_mod, base: str, path: str, payload: dict, *, timeout_s: float = JOB_TIMEOUT_S) -> dict:
+    def submit(self, jobs_mod, base: str, path: str, payload: dict, *,
+               timeout_s: Optional[float] = None, label: str = "") -> dict:
         response = self.client.post(f"{base}{path}", json=payload)
         response.raise_for_status()
         job_id = response.json()["id"]
-        finished = jobs_mod.join(job_id, timeout=timeout_s)
+        finished = jobs_mod.join(job_id, timeout=RUN.timeout_s if timeout_s is None else timeout_s)
         body = self.client.get(f"{base}/job/{job_id}").json()
-        if not finished:
-            body.setdefault("status", "timeout")
+        if not finished and body.get("status") in (None, "pending", "running"):
+            body["status"] = "timeout"  # still running at the limit: say so
+        verify_common.save_job_images(RUN, label or job_id, body)
         return body
 
 
@@ -292,8 +327,8 @@ def check_faceswap(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
         problems.append(f"expected base_independent=True, got {caps.get('base_independent')}")
 
     job = api.submit(vs_jobs, f"{VS_BASE}/faceswap", "", {
-        "source_image": _img_data_url(256, 256), "clip": _clip_data_url(), "restore": True,
-    })
+        "source_image": _face_source(), "clip": _clip(), "restore": True,
+    }, label="P7-02_faceswap")
     if job.get("status") != "complete":
         problems.append(f"faceswap status={job.get('status')} error={job.get('error')}")
     if job.get("meta", {}).get("base_independent") is not True:
@@ -327,7 +362,8 @@ def check_upscale(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     if caps.get("base_independent") is not True:
         problems.append(f"expected base_independent=True, got {caps.get('base_independent')}")
 
-    job = api.submit(vs_jobs, f"{VS_BASE}/upscale", "", {"clip": _clip_data_url(), "scale": 2})
+    job = api.submit(vs_jobs, f"{VS_BASE}/upscale", "", {"clip": _clip(), "scale": 2},
+                     label="P7-03_upscale")
     if job.get("status") != "complete":
         problems.append(f"upscale status={job.get('status')} error={job.get('error')}")
     if job.get("meta", {}).get("base_independent") is not True:
@@ -335,9 +371,9 @@ def check_upscale(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     # The Enhance option (2026-12-08): the CPU steps run before the upscale and
     # load nothing extra (face restore off).
     enhanced = api.submit(vs_jobs, f"{VS_BASE}/upscale", "", {
-        "clip": _clip_data_url(), "scale": 2,
+        "clip": _clip(), "scale": 2,
         "enhance": {"auto_fix": True, "denoise": "light", "sharpen": 0.3},
-    })
+    }, label="P7-03_upscale_enhance")
     applied = enhanced.get("meta", {}).get("enhance_applied") or []
     if enhanced.get("status") != "complete":
         problems.append(f"enhanced upscale status={enhanced.get('status')} error={enhanced.get('error')}")
@@ -376,9 +412,9 @@ def check_style(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
         problems.append("no style presets exposed")
 
     job = api.submit(vs_jobs, VS_BASE, "/style", {
-        "clip": _clip_data_url(), "preset": caps.get("default_preset", preset_ids[0] if preset_ids else ""),
+        "clip": _clip(), "preset": caps.get("default_preset", preset_ids[0] if preset_ids else ""),
         "strength": 0.5,
-    })
+    }, label="P7-04_style")
     if job.get("status") != "complete":
         problems.append(f"style status={job.get('status')} error={job.get('error')}")
     clips = job.get("clips") or []
@@ -413,7 +449,7 @@ def check_wan_exclusivity(api: Api, ctx: Context, log: _LogCapture) -> CheckResu
     if "vlm" not in mgr.status()["loaded_models"]:
         problems.append("setup: could not get the VLM resident before the Wan acquire")
     log.clear()
-    job1 = api.submit(vs_jobs, VS_BASE, "/style", _style_payload())
+    job1 = api.submit(vs_jobs, VS_BASE, "/style", _style_payload(), label="P7-05_style_after_vlm")
     if job1.get("status") != "complete":
         problems.append(f"style (post-VLM) status={job1.get('status')} error={job1.get('error')}")
     swap1 = job1.get("meta", {}).get("model_swap", {})
@@ -437,7 +473,7 @@ def check_wan_exclusivity(api: Api, ctx: Context, log: _LogCapture) -> CheckResu
     if "image_primary" not in mgr.status()["loaded_models"]:
         problems.append("setup: could not get the Flux base resident before the second Wan acquire")
     log.clear()
-    job2 = api.submit(vs_jobs, VS_BASE, "/style", _style_payload())
+    job2 = api.submit(vs_jobs, VS_BASE, "/style", _style_payload(), label="P7-05_style_after_flux")
     if job2.get("status") != "complete":
         problems.append(f"style (post-Flux) status={job2.get('status')} error={job2.get('error')}")
     swap2 = job2.get("meta", {}).get("model_swap", {})
@@ -482,7 +518,9 @@ def check_staging_sweep_live(api: Api, ctx: Context, log: _LogCapture) -> CheckR
         problems.append(f"sweep capability not available: {cap}")
 
     log.clear()
-    r = api.client.post(f"{SWEEP_BASE}/sweep", json={"image": _img_data_url(512, 384)})
+    sweep_image = RUN.inputs.get("sweep_image")
+    r = api.client.post(f"{SWEEP_BASE}/sweep", json={
+        "image": verify_common.file_data_url(sweep_image) if sweep_image else _img_data_url(512, 384)})
     if r.status_code != 200:
         problems.append(f"POST /sweep -> {r.status_code}: {r.text}")
     else:
@@ -490,6 +528,7 @@ def check_staging_sweep_live(api: Api, ctx: Context, log: _LogCapture) -> CheckR
         # The staging job poll route lives on the parent Image Studio router
         # (`/api/image_studio/job/{id}`), not under the `/staging` prefix.
         body = _poll(api.client, f"/api/image_studio/job/{job_id}")
+        verify_common.save_job_images(RUN, "P7-06_staging_sweep", body)
         if body.get("status") != "complete":
             problems.append(f"sweep job status={body.get('status')} error={body.get('error')}")
         images = body.get("images") or []
@@ -513,8 +552,8 @@ def check_staging_sweep_live(api: Api, ctx: Context, log: _LogCapture) -> CheckR
     )
 
 
-def _poll(client: TestClient, url: str, *, timeout_s: float = JOB_TIMEOUT_S) -> dict:
-    deadline = time.time() + timeout_s
+def _poll(client: TestClient, url: str, *, timeout_s: Optional[float] = None) -> dict:
+    deadline = time.time() + (RUN.timeout_s if timeout_s is None else timeout_s)
     body = client.get(url).json()
     while body.get("status") not in ("complete", "error", "cancelled") and time.time() < deadline:
         time.sleep(0.02)
@@ -526,33 +565,39 @@ def check_release_vram(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     """P7-07 -- Release VRAM frees Wan (or whatever is resident) and returns
     the meter to baseline, from a warm state."""
     baseline_before = api.vram_used_gb()
-    warm_job = api.submit(vs_jobs, VS_BASE, "/style", _style_payload())
+    warm_job = api.submit(vs_jobs, VS_BASE, "/style", _style_payload(), label="P7-07_style_warm")
     loaded_before = api.models_status().get("loaded_models", [])
-    warmed = warm_job.get("status") == "complete" and api.vram_used_gb() > 0.0
+    warmed = warm_job.get("status") == "complete" and verify_common.vram_loaded(
+        api.vram_used_gb(), ctx.baseline_vram_gb, real=RUN.real)
 
     api.release_vram()
     status_after = api.models_status()
-    vram_after = api.vram_used_gb()
-    ctx.note(vram_after)
+    # Real mode: wait for the card to drop, and compare with the run's
+    # starting reading (KI-148).
+    vram_after = verify_common.wait_vram_idle(api.vram_used_gb, ctx.baseline_vram_gb,
+                                              real=RUN.real, note=ctx.note)
 
+    # The reading compared with: in real mode the run's starting one (KI-148);
+    # `baseline_before` can still hold the previous job's models on the card.
+    reference = ctx.baseline_vram_gb if RUN.real else baseline_before
     ok_flags = (
         warmed and bool(loaded_before) and status_after.get("loaded_models") == []
         and status_after.get("estimated_vram_gb", 1.0) == 0.0
-        and vram_after <= baseline_before + 0.5
+        and verify_common.vram_idle(vram_after, reference, real=RUN.real, mock_slack_gb=0.5)
         and model_manager.get_manager().exclusive_product() is None
     )
     if not ok_flags:
         return bad(
             "P7-07", "Release VRAM returns to baseline",
             f"warmed={warmed} loaded_before={loaded_before} after={status_after} "
-            f"vram={vram_after:.2f} baseline_before={baseline_before:.2f} "
+            f"vram={vram_after:.2f} baseline={reference:.2f} "
             f"exclusive={model_manager.get_manager().exclusive_product()!r}",
         )
     return ok(
         "P7-07", "Release VRAM returns to baseline",
         f"warmed Wan ({loaded_before} resident, exclusive lock held) -> POST /api/vram/release -> "
         f"nothing resident, exclusive lock cleared, meter back to {vram_after:.2f}GB "
-        f"(baseline {baseline_before:.2f}GB)",
+        f"(baseline {reference:.2f}GB)",
         hardware_note="Release VRAM dropping the REAL Wan/ReActor/Real-ESRGAN footprint to baseline "
         "is part of DV-251..DV-273.",
     )
@@ -563,10 +608,11 @@ def check_wipe_clean(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     whatever engine is resident (Wan, or a warm base-independent tool)."""
     problems: List[str] = []
 
-    style_job = api.submit(vs_jobs, VS_BASE, "/style", _style_payload())
+    style_job = api.submit(vs_jobs, VS_BASE, "/style", _style_payload(), label="P7-08_style")
     fs_job = api.submit(vs_jobs, f"{VS_BASE}/faceswap", "", {
-        "source_image": _img_data_url(128, 128), "clip": _clip_data_url(4),
-    })
+        "source_image": _face_source() if RUN.real else _img_data_url(128, 128),
+        "clip": _clip() if RUN.real else _clip_data_url(4),
+    }, label="P7-08_faceswap")
     if style_job.get("status") != "complete" or fs_job.get("status") != "complete":
         problems.append(f"setup jobs failed: style={style_job.get('status')} faceswap={fs_job.get('status')}")
 
@@ -578,9 +624,10 @@ def check_wipe_clean(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
         problems.append(f"Video Studio session not wiped: style_get={style_404} faceswap_get={fs_404}")
 
     status = model_manager.get_manager().status()
-    vram = api.vram_used_gb()
-    ctx.note(vram)
-    if status.get("loaded_models") != [] or vram != 0.0:
+    vram = verify_common.wait_vram_idle(api.vram_used_gb, ctx.baseline_vram_gb,
+                                        real=RUN.real, note=ctx.note)
+    if (status.get("loaded_models") != []
+            or not verify_common.vram_idle(vram, ctx.baseline_vram_gb, real=RUN.real)):
         problems.append(f"expected a clean baseline after leaving Video Studio: status={status} vram={vram}")
 
     if problems:
@@ -663,7 +710,8 @@ def print_report(results: List[CheckResult], ctx: Context) -> bool:
     print("=" * 78)
     print("  OFFLINE AI -- Phase 7 (Video Studio) offline verification")
     print("  scripts/verify_phase7.py")
-    print(f"  EXECUTION_MODE={config.EXECUTION_MODE}  comfy={config.component_mode('comfy')}")
+    print(f"  EXECUTION_MODE={config.EXECUTION_MODE}  comfy={config.component_mode('comfy')}  "
+          f"vlm={config.component_mode('vlm')}  run={RUN.label()}  timeout={RUN.timeout_s:.0f}s")
     print("=" * 78)
     for r in results:
         mark = {"pass": "PASS", "fail": "FAIL"}[r.status]
@@ -691,7 +739,11 @@ def print_report(results: List[CheckResult], ctx: Context) -> bool:
         print(f"  WORST CASE: {worst_name} at {worst:.2f}GB "
               f"(margin {VRAM_BUDGET_GB - worst:.2f}GB / {VRAM_BUDGET_GB:.0f}GB budget)")
     print()
-    if config.EXECUTION_MODE != "real":
+    if RUN.real:
+        print(f"  NOTE: real mode ({', '.join(RUN.engines)}) -- per-job peaks fold the card's meter")
+        print("        (read after each job) into the Model Manager's load estimates; look at")
+        print("        every saved clip (--out): a job can complete and still be wrong.")
+    else:
         print("  NOTE: mock mode -- plumbing + the four per-job scenarios + the")
         print("        exclusivity/base-independence ordering + VRAM ACCOUNTING verified.")
         print("        Re-run with OFFLINE_AI_EXECUTION_MODE=real on the machine (network")
@@ -702,8 +754,32 @@ def print_report(results: List[CheckResult], ctx: Context) -> bool:
     return all_ok
 
 
-def main() -> int:
-    if config.EXECUTION_MODE != "real":
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    verify_common.add_arguments(parser, mock_timeout_s=JOB_TIMEOUT_S)
+    parser.add_argument("--clip", type=Path, default=None, metavar="P",
+                        help="the clip for face swap, upscale and style (an mp4; real mode "
+                        "needs one: an animated WebP can't reach VHS_LoadVideo, KI-093)")
+    parser.add_argument("--face-source", type=Path, default=None, metavar="P",
+                        help="P7-02, P7-08: the face to swap onto the clip (a synthetic photo)")
+    parser.add_argument("--sweep-image", type=Path, default=None, metavar="P",
+                        help="P7-06: the staged room the camera sweep moves through")
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    global RUN
+    args = parse_args(argv)
+    RUN = verify_common.run_mode(args, engines=ENGINES, mock_timeout_s=JOB_TIMEOUT_S,
+                                 inputs={"clip": args.clip, "face_source": args.face_source,
+                                         "sweep_image": args.sweep_image})
+    if config.component_mode("comfy") == "real" and "clip" not in RUN.inputs:
+        print("[verify_phase7] warning: ComfyUI is real but no --clip was given; the drawn "
+              "animated WebP can't reach VHS_LoadVideo (KI-093)", flush=True)
+    verify_common.raise_comfy_execution_timeout(config, RUN.timeout_s)
+    # The no-GPU meter (the Model Manager's estimate) only when every engine
+    # here is a mock; with one real, the meter reads the card (KI-148).
+    if not RUN.real:
         resource_monitor._query_gpu_vram_via_pynvml = lambda: None  # noqa: SLF001
 
     from backend.main import app  # imported late, after the mode patch above
@@ -712,7 +788,8 @@ def main() -> int:
     session.get_store().wipe_all()
 
     print(f"[verify_phase7] booting the app in-process (TestClient) -- "
-          f"EXECUTION_MODE={config.EXECUTION_MODE}")
+          f"EXECUTION_MODE={config.EXECUTION_MODE}, run {RUN.label()}, "
+          f"job limit {RUN.timeout_s:.0f}s", flush=True)
     log_capture, uninstall_log_capture = _install_log_capture()
     try:
         with TestClient(app) as client:

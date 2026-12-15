@@ -67,11 +67,32 @@ rows DV-078..DV-123 from Tasks 2.3-2.9) and confirmed by re-running this
 exact script with `OFFLINE_AI_EXECUTION_MODE=real` on the production
 machine with the network unplugged.
 
-Exit code: 0 iff every check passed, else 1.
+**Real mode** (KI-148). With ComfyUI real, e.g.
+
+    OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real \\
+        python scripts/verify_phase2.py --face-source FACE --face-target PHOTO --out DIR
+
+the same checks run on the card, with these differences:
+
+  * each job waits up to `--timeout S` (default 1800 s with an engine real, 60 s
+    in mock mode), and ComfyUI's per-prompt limit is raised to match;
+  * the VRAM meter reads the card (NVML), so "nothing loaded" (P2-02, P2-18) is
+    the run's starting reading plus `verify_common.IDLE_SLACK_GB`, after waiting
+    for the card to drop, instead of exactly 0.0;
+  * P2-15 swaps `--face-source` onto `--face-target` (synthetic faces, the
+    owner's rule); the drawn stand-ins have no face for ReActor to find;
+  * P2-16 renders through a LoRA already in the app's store (`--lora-id`, or
+    the first one listed) and uploads nothing: ComfyUI sees only the real store
+    (`extra_model_paths.yaml`), and this script never writes to it. With no
+    LoRA in the store, P2-16 is a SKIP;
+  * `--out DIR` saves every job's pictures, to look at.
+
+Exit code: 0 iff no check failed (a SKIP is not a failure), else 1.
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
 import io
 import logging
@@ -80,19 +101,28 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 # Allow `python scripts/verify_phase2.py` from the repo root without install.
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO_ROOT))
 
-# Redirect the shared LoRA / training-run stores to a scratch temp dir BEFORE
-# importing backend.config, so this script never writes into the real
-# backend/products/image_studio/loras/ tree (mirrors
+from scripts import verify_common  # noqa: E402 -- imports nothing from backend
+
+# The engines this script drives (the VLM for P2-17's Text Hub chat).
+ENGINES = ("comfy", "vlm")
+# Real ComfyUI sees only the app's real LoRA store (extra_model_paths.yaml).
+_COMFY_REAL = bool(verify_common.engines_real(("comfy",)))
+
+# Redirect the training-run store, and in mock mode the LoRA store, to a
+# scratch temp dir BEFORE importing backend.config, so this script never writes
+# into the real backend/products/image_studio/ trees (mirrors
 # scripts/demo_subject_train.py / demo_subject_infer.py's own setdefault
 # pattern). setdefault() never clobbers a value the caller already exported.
+# With ComfyUI real, P2-16 reads the real LoRA store and uploads nothing.
 _SCRATCH_DIR = Path(tempfile.mkdtemp(prefix="offline_ai_verify_phase2_"))
-os.environ.setdefault("OFFLINE_AI_IMAGE_STUDIO_LORAS_DIR", str(_SCRATCH_DIR / "loras"))
+if not _COMFY_REAL:
+    os.environ.setdefault("OFFLINE_AI_IMAGE_STUDIO_LORAS_DIR", str(_SCRATCH_DIR / "loras"))
 os.environ.setdefault("OFFLINE_AI_IMAGE_STUDIO_TRAIN_RUNS_DIR", str(_SCRATCH_DIR / "training_runs"))
 
 from fastapi.testclient import TestClient  # noqa: E402
@@ -104,8 +134,11 @@ from scripts.mock_fluxgym import write_minimal_safetensors  # noqa: E402
 
 # Peak VRAM budget for the production 16GB card (the whole point of Phase 2).
 VRAM_BUDGET_GB = 16.0
-# How long a single mode's job may take to reach a terminal status.
+# How long a single mode's job may take to reach a terminal status in mock mode
+# (`--timeout` overrides it; real mode defaults to verify_common's 1800 s).
 JOB_TIMEOUT_S = 60.0
+# What this run decided (set by main(); the default is a mock run).
+RUN = verify_common.RunMode(timeout_s=JOB_TIMEOUT_S)
 # backend/products/image_studio/service.py PRODUCT_ID -- not imported
 # directly to avoid pulling the whole service module's import graph in
 # just for a string constant.
@@ -128,6 +161,8 @@ class CheckResult:
     # A short reminder of what real hardware still has to confirm for this
     # item (printed under a PASS in mock mode -- never used to fake a pass).
     hardware_note: str = ""
+    # Not run, for the reason in `detail` (real mode only; never a pass).
+    skipped: bool = False
 
 
 @dataclass
@@ -243,6 +278,13 @@ def _portrait_png(skin: str = "#e2b48c", bg: str = "#dfe6ee") -> str:
     return _to_data_url(image)
 
 
+def _face(key: str, **colours) -> str:
+    """The `--face-source` / `--face-target` photo when given, else the drawn
+    stand-in (enough for the mock; ReActor finds no face in it)."""
+    path = RUN.inputs.get(key)
+    return verify_common.file_data_url(path) if path is not None else _portrait_png(**colours)
+
+
 # ---------------------------------------------------------------------------
 # The in-process API wrapper
 # ---------------------------------------------------------------------------
@@ -282,14 +324,21 @@ class Api:
         response.raise_for_status()
         return response.json()
 
-    def poll_job(self, job_id: str, *, timeout_s: float = JOB_TIMEOUT_S) -> dict:
-        finished = jobs.join(job_id, timeout=timeout_s)
+    def poll_job(self, job_id: str, *, timeout_s: Optional[float] = None, label: str = "") -> dict:
+        finished = jobs.join(job_id, timeout=RUN.timeout_s if timeout_s is None else timeout_s)
         response = self.client.get(f"/api/image_studio/job/{job_id}")
         response.raise_for_status()
         body = response.json()
-        if not finished:
-            body.setdefault("status", "timeout")
+        if not finished and body.get("status") in (None, "pending", "running"):
+            body["status"] = "timeout"  # still running at the limit: say so
+        verify_common.save_job_images(RUN, label or job_id, body)
         return body
+
+    def settled_vram_gb(self, ctx: "Context") -> float:
+        """The meter once the card has dropped after an unload (real mode waits
+        for it, up to verify_common.SETTLE_S; mock reads once)."""
+        return verify_common.wait_vram_idle(self.vram_used_gb, ctx.baseline_vram_gb,
+                                            real=RUN.real, note=ctx.note)
 
     def upload_lora(self, data: bytes, *, label: str, trigger_word: str) -> dict:
         response = self.client.post(
@@ -486,7 +535,8 @@ def _mode_specs() -> List[ModeSpec]:
             design_ref="§4.2b base-independent (face swap)",
             endpoint="/api/image_studio/faceswap",
             payload=lambda: {
-                "source_image": _portrait_png(), "target_image": _portrait_png(skin="#c98d63"),
+                "source_image": _face("face_source"),
+                "target_image": _face("face_target", skin="#c98d63"),
                 "restore": True,
             },
             expected_keys=(config.IMAGE_STUDIO_FACESWAP_KEY,),
@@ -513,7 +563,7 @@ def _run_mode_check(
     log.clear()
     try:
         submitted = api.submit(spec.endpoint, spec.payload())
-        job = api.poll_job(submitted["id"])
+        job = api.poll_job(submitted["id"], label=f"{check_id}_{spec.id}")
     except Exception as exc:  # noqa: BLE001 -- a crashed mode is a FAIL, not a stop
         return CheckResult(check_id, spec.label, False, f"{type(exc).__name__}: {exc}")
 
@@ -603,14 +653,17 @@ def check_page_open_loads_nothing(api: Api, ctx: Context, log: _LogCapture) -> C
     status = api.models_status()
     vram = api.vram_used_gb()
     ctx.note(vram)
+    # Mock: the meter is the estimate, exactly 0.0. Real: the card's reading
+    # stays at the run's starting one (KI-148).
+    idle = verify_common.vram_idle(vram, ctx.baseline_vram_gb, real=RUN.real)
     passed = (
         status.get("loaded_models") == [] and status.get("estimated_vram_gb", 1.0) == 0.0
-        and vram == 0.0 and "loras" in loras
+        and idle and "loras" in loras
     )
     detail = (
         f"opening Image Studio + GET /subject/loras loaded nothing "
-        f"(status={status}, vram={vram:.2f}GB)"
-        if passed else f"status={status} vram={vram} loras={loras}"
+        f"(status={status}, vram={vram:.2f}GB, baseline {ctx.baseline_vram_gb or 0.0:.2f}GB)"
+        if passed else f"status={status} vram={vram} baseline={ctx.baseline_vram_gb} loras={loras}"
     )
     return CheckResult("P2-02", "Opening Image Studio loads no model", passed, detail)
 
@@ -623,19 +676,35 @@ def check_subject_infer(api: Api, ctx: Context, log: _LogCapture) -> CheckResult
     check_id = "P2-16"
     label = "Custom Subject inference (LoRA + Flux fp8)"
     try:
-        with tempfile.TemporaryDirectory() as scratch:
-            lora_path = Path(scratch) / "verify_phase2_subject.safetensors"
-            write_minimal_safetensors(lora_path, "verify_phase2_subject", 16)
-            uploaded = api.upload_lora(
-                lora_path.read_bytes(), label="Phase 2 Verify LoRA",
-                trigger_word="vp2subject",
-            )
+        if _COMFY_REAL:
+            # Real ComfyUI sees only the app's real store: render through a
+            # LoRA already there, and write nothing to it (KI-148, KI-146).
+            listed = api.client.get("/api/image_studio/subject/loras").json().get("loras") or []
+            wanted = RUN.inputs.get("lora_id")
+            chosen = next((e for e in listed if wanted is None or e.get("id") == str(wanted)), None)
+            if chosen is None:
+                return CheckResult(
+                    check_id, label, False, skipped=True,
+                    detail=(f"no LoRA {str(wanted)!r} in the app's store" if wanted else
+                            "the app's LoRA store is empty") + " -- real ComfyUI sees only that "
+                    "store, and this script uploads nothing to it; train or upload one, or pass "
+                    "--lora-id")
+            uploaded = {"id": chosen["id"]}
+            prompt = f"{chosen.get('trigger_word') or ''} a sunlit living room".strip()
+        else:
+            with tempfile.TemporaryDirectory() as scratch:
+                lora_path = Path(scratch) / "verify_phase2_subject.safetensors"
+                write_minimal_safetensors(lora_path, "verify_phase2_subject", 16)
+                uploaded = api.upload_lora(
+                    lora_path.read_bytes(), label="Phase 2 Verify LoRA",
+                    trigger_word="vp2subject",
+                )
+            prompt = "vp2subject hiking in the mountains"
         log.clear()
         submitted = api.submit("/api/image_studio/subject/infer", {
-            "prompt": "vp2subject hiking in the mountains",
-            "lora_id": uploaded["id"], "strength": 0.9,
+            "prompt": prompt, "lora_id": uploaded["id"], "strength": 0.9,
         })
-        job = api.poll_job(submitted["id"])
+        job = api.poll_job(submitted["id"], label=f"{check_id}_subject_infer")
     except Exception as exc:  # noqa: BLE001
         return CheckResult(check_id, label, False, f"{type(exc).__name__}: {exc}")
 
@@ -671,7 +740,7 @@ def check_subject_infer(api: Api, ctx: Context, log: _LogCapture) -> CheckResult
 
     passed = not problems
     detail = (
-        f"uploaded LoRA '{uploaded['id']}' -> infer rendered with it; "
+        f"{'store' if _COMFY_REAL else 'uploaded'} LoRA '{uploaded['id']}' -> infer rendered with it; "
         f"base={meta.get('base')!r} keys={list(got_keys)} est_vram={est:.2f}GB"
         if passed else "; ".join(problems)
     )
@@ -695,7 +764,7 @@ def check_switch_to_text_hub_unloads_image_models(
     model_manager.get_manager().release_all()
 
     gen = api.submit("/api/image_studio/generate", {"prompt": "a lighthouse at dusk"})
-    api.poll_job(gen["id"])
+    api.poll_job(gen["id"], label="P2-17_generate_before_text_hub")
     before = api.models_status()
     before_ok = (
         before.get("loaded_models") == [config.IMAGE_STUDIO_GEN_PRIMARY_KEY]
@@ -748,30 +817,33 @@ def check_release_vram_returns_to_baseline(api: Api, ctx: Context, log: _LogCapt
     same as Phase 1's P1-11)."""
     api.wipe(IMAGE_STUDIO_PRODUCT_ID)
     model_manager.get_manager().release_all()
-    baseline = api.vram_used_gb()
+    baseline = api.settled_vram_gb(ctx)
 
     submitted = api.submit("/api/image_studio/sketch", {
         "image": _room_sketch_png(), "prompt": "a cozy reading nook",
     })
-    api.poll_job(submitted["id"])
+    api.poll_job(submitted["id"], label="P2-18_sketch_before_release")
     loaded_before = api.models_status().get("loaded_models", [])
 
     api.release_vram()
     status_after = api.models_status()
-    vram_after = api.vram_used_gb()
-    ctx.note(vram_after)
+    # Real mode: ComfyUI frees the card a moment after the release, and the
+    # reading is compared with the run's starting one (KI-148).
+    vram_after = api.settled_vram_gb(ctx)
 
+    # The reading compared with: in real mode the run's starting one (KI-148).
+    reference = ctx.baseline_vram_gb if RUN.real else baseline
     passed = (
         bool(loaded_before) and status_after.get("loaded_models") == []
         and status_after.get("estimated_vram_gb", 1.0) == 0.0
-        and vram_after <= baseline + 0.5
+        and verify_common.vram_idle(vram_after, reference, real=RUN.real, mock_slack_gb=0.5)
     )
     detail = (
         f"loaded {loaded_before} -> POST /api/vram/release -> nothing resident, "
-        f"meter back to {vram_after:.2f}GB (baseline {baseline:.2f}GB)"
+        f"meter back to {vram_after:.2f}GB (baseline {reference:.2f}GB)"
         if passed else
         f"loaded_before={loaded_before} after={status_after} "
-        f"vram={vram_after:.2f} baseline={baseline:.2f}"
+        f"vram={vram_after:.2f} baseline={reference:.2f}"
     )
     return CheckResult(
         "P2-18", "Release VRAM returns to baseline", passed, detail,
@@ -795,7 +867,7 @@ def check_session_wipe_clears_uploads_and_results(
         "image": _png_data_url(96, 96), "mask": _png_data_url(96, 96, "white"),
         "prompt": "add a small lamp",
     })
-    job = api.poll_job(submitted["id"])
+    job = api.poll_job(submitted["id"], label="P2-19_inpaint_before_wipe")
     ctx.note(api.vram_used_gb())
 
     temp_dir = store.temp_dir(IMAGE_STUDIO_PRODUCT_ID)
@@ -924,46 +996,77 @@ def print_report(results: List[CheckResult], ctx: Context) -> bool:
     print("=" * 76)
     print("  OFFLINE AI -- Phase 2 offline verification (scripts/verify_phase2.py)")
     print(f"  EXECUTION_MODE={config.EXECUTION_MODE}  comfy={config.component_mode('comfy')}  "
-          f"vlm={config.component_mode('vlm')}")
+          f"vlm={config.component_mode('vlm')}  run={RUN.label()}  timeout={RUN.timeout_s:.0f}s")
     print("=" * 76)
     for r in results:
-        mark = "PASS" if r.passed else "FAIL"
+        mark = "SKIP" if r.skipped else ("PASS" if r.passed else "FAIL")
         print(f"  [{mark}] {r.check_id}  {r.name}")
         if r.detail:
             print(f"         {r.detail}")
-        if r.passed and r.hardware_note:
+        if r.passed and r.hardware_note and not RUN.real:
             print(f"         (real-hardware follow-up: {r.hardware_note})")
-    passed = sum(1 for r in results if r.passed)
+    passed = sum(1 for r in results if r.passed and not r.skipped)
+    skipped = sum(1 for r in results if r.skipped)
     total = len(results)
     print("-" * 76)
-    all_ok = passed == total
+    all_ok = passed + skipped == total
     verdict = "PASS" if all_ok else "FAIL"
-    print(f"  PHASE 2 OFFLINE VERIFY: {verdict}  ({passed}/{total} checks passed)")
+    print(f"  PHASE 2 OFFLINE VERIFY: {verdict}  ({passed}/{total} checks passed"
+          f"{f', {skipped} skipped' if skipped else ''})")
     print(f"  Peak VRAM observed: {ctx.peak_vram_gb:.2f}GB / {VRAM_BUDGET_GB:.0f}GB budget "
           f"({ctx.vram_samples} samples)")
     print()
-    print("  Per-mode VRAM table (sandbox estimate -- see docs/VERIFY_PHASE2.md for")
-    print("  the committed table + the Phase-8 real-GB column):")
+    print("  Per-mode VRAM table (the Model Manager's estimate -- see docs/VERIFY_PHASE2.md")
+    print("  for the committed table + the Phase-8 real-GB column):")
     print(_render_vram_table(ctx))
     print()
-    if config.EXECUTION_MODE != "real":
+    if RUN.real:
+        print(f"  NOTE: real mode ({', '.join(RUN.engines)}) -- the peak above is the card's")
+        print("        meter read between jobs, not a sampled peak (scripts/bringup/measure.sh")
+        print("        samples it); look at every saved picture (--out): a job can complete")
+        print("        and still be wrong.")
+    else:
         print("  NOTE: mock mode -- plumbing + fp8-vs-Q5_K_S SELECTION LOGIC verified.")
-        print("        Re-run with OFFLINE_AI_EXECUTION_MODE=real on the 16GB machine")
-        print("        (network cable OUT) to confirm DV-124..DV-128 + DV-078..DV-123.")
+        print("        Re-run with ComfyUI real (OFFLINE_AI_COMPONENT_MODES=comfy=real,...)")
+        print("        on the 16GB machine to confirm DV-124..DV-128 + DV-078..DV-123.")
     if not all_ok:
         print("  See the FAIL line(s) above.")
     print("=" * 76)
     return all_ok
 
 
-def main() -> int:
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    verify_common.add_arguments(parser, mock_timeout_s=JOB_TIMEOUT_S)
+    parser.add_argument("--face-source", type=Path, default=None, metavar="P",
+                        help="P2-15: the face to swap from (a synthetic photo)")
+    parser.add_argument("--face-target", type=Path, default=None, metavar="P",
+                        help="P2-15: the photo to swap it onto (a synthetic photo)")
+    parser.add_argument("--lora-id", default=None,
+                        help="P2-16 with ComfyUI real: the store LoRA to render through "
+                        "(default: the first one listed)")
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    global RUN
+    args = parse_args(argv)
+    RUN = verify_common.run_mode(
+        args, engines=ENGINES, mock_timeout_s=JOB_TIMEOUT_S,
+        inputs={"face_source": args.face_source, "face_target": args.face_target},
+    )
+    if args.lora_id:
+        RUN.inputs["lora_id"] = args.lora_id
+    verify_common.raise_comfy_execution_timeout(config, RUN.timeout_s)
     # Force the fast, deterministic sandbox mocks ONLY when the relevant
     # component isn't real (leaves a real per-component override untouched).
     if config.component_mode("vlm") != "real":
         from backend import vlm
 
         vlm._client = vlm.MockVLMClient(token_delay_s=0)  # noqa: SLF001
-    if config.EXECUTION_MODE != "real":
+    # The no-GPU meter (the Model Manager's estimate) only when every engine
+    # here is a mock; with one real, the meter reads the card (KI-148).
+    if not RUN.real:
         resource_monitor._query_gpu_vram_via_pynvml = lambda: None  # noqa: SLF001
 
     from backend.main import app  # imported late, after the mode patches above
@@ -972,7 +1075,8 @@ def main() -> int:
     session.get_store().wipe_all()
 
     print(f"[verify_phase2] booting the app in-process (TestClient) -- "
-          f"EXECUTION_MODE={config.EXECUTION_MODE}")
+          f"EXECUTION_MODE={config.EXECUTION_MODE}, run {RUN.label()}, "
+          f"job limit {RUN.timeout_s:.0f}s", flush=True)
     log_capture, uninstall_log_capture = _install_log_capture()
     try:
         with TestClient(app) as client:

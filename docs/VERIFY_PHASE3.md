@@ -91,6 +91,18 @@ python scripts\verify_phase3.py
   skipped, 0 failed / 18 checks)`** and exit code 0. **DV-159.**
   *(The 1 skip is P3-15 — the intentionally out-of-scope Task-3.6 export.)*
 
+> **Real mode** (KI-148, 2026-12-15). Set the staging engines real for the run
+> (`OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real`) and give the
+> script photos: `--room`, `--exterior`, `--reference` and `--furniture`
+> (`scripts/bringup/make_inputs.sh` makes a set), plus `--out DIR` to save every
+> picture and the sweep's clip, to look at. Each job waits up to `--timeout S`
+> (1800 s by default with an engine real, 30 s in mock mode). Two more SKIPs are
+> expected there: P3-08, because the mock forces its OOM through a size threshold
+> a real card ignores (`scripts/test_staging.py --expect-q4km` checks the fallback
+> on the card), and P3-11 when Wan2.2 isn't installed. "Nothing loaded" (P3-02,
+> P3-16) is the run's starting reading plus 1 GB. Results on machine 3:
+> `BRINGUP_LOG.md` 2026-12-15.
+
 The 18 automated checks and the manual/UI item each backs:
 
 | ID | Automated check | Manual/UI item | Real-HW row |

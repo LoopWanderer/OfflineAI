@@ -289,8 +289,9 @@ same run is still there).
 ## Exit criteria
 
 - [ ] `scripts\verify_phase1.py` → **PASS (13/13)** in **real** mode with
-  the network out (**DV-067**; the verify scripts have not run in real mode
-  yet, see KI-148).
+  the network out (**DV-067**; `verify_phase1.py` has not run in real mode
+  yet. KI-148's real-mode fix, 2026-12-15, covered the Phase 2, 3, 5, 6 and 7
+  scripts).
 - [ ] Every manual box above ticked (**DV-068 / DV-070** and the
   per-feature DV rows they cite — DV-040 … DV-066, DV-276 … DV-278, DV-294,
   DV-295 and DV-298).

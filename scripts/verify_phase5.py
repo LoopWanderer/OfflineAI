@@ -65,11 +65,20 @@ DV-180..DV-208 from Tasks 5.1-5.5, plus this task's DV-209+) and confirmed
 by re-running this exact script with `OFFLINE_AI_EXECUTION_MODE=real` on the
 production machine with the network unplugged.
 
+**Real mode** (KI-148; not yet run on the card: XTTS-v2 and ACE-Step aren't
+installed). With an engine real (`OFFLINE_AI_COMPONENT_MODES=tts=real,...`) each
+job waits up to `--timeout S` (default 1800 s; 30 s in mock mode), and the VRAM
+meter reads the card (NVML), so "nothing loaded" (P5-02, P5-10, P5-11) is the
+run's starting reading plus `verify_common.IDLE_SLACK_GB` instead of exactly
+0.0, and "loaded" is above that. `--out DIR` is accepted for symmetry with the
+other verify scripts (Audio Studio's jobs return sound, not pictures).
+
 Exit code: 0 iff nothing FAILED, else 1.
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
 import io
 import logging
@@ -79,7 +88,7 @@ import time
 import wave
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 # Shorten the service idle window + sweep interval BEFORE importing the
 # backend so the config singletons pick them up (same knob
@@ -97,13 +106,18 @@ sys.path.insert(0, str(_REPO_ROOT))
 from fastapi.testclient import TestClient  # noqa: E402
 
 from backend import config, model_manager, resource_monitor, session  # noqa: E402
+from scripts import verify_common  # noqa: E402
 from backend.products.audio_studio import audio_io, jobs  # noqa: E402
 
 # Peak VRAM budget for the production card, per this phase's own header
 # ("VRAM budget: ~2-8GB", `dev_phases/PHASE_5_AUDIO_STUDIO.md`).
 VRAM_BUDGET_GB = 8.0
-# How long a single Audio Studio job may take to reach a terminal status.
+# How long a single Audio Studio job may take to reach a terminal status in
+# mock mode (`--timeout` overrides it; real mode defaults to 1800 s).
 JOB_TIMEOUT_S = 30.0
+# The engines this script drives, and what this run decided (set by main()).
+ENGINES = ("tts", "whisper", "music")
+RUN = verify_common.RunMode(timeout_s=JOB_TIMEOUT_S)
 AUDIO_STUDIO_PRODUCT_ID = config.AUDIO_STUDIO_PRODUCT_ID
 PREFIX = "/api/audio_studio"
 
@@ -252,14 +266,14 @@ class Api:
         response.raise_for_status()
         return response.json()
 
-    def submit(self, endpoint: str, payload: dict, *, timeout_s: float = JOB_TIMEOUT_S) -> dict:
+    def submit(self, endpoint: str, payload: dict, *, timeout_s: Optional[float] = None) -> dict:
         response = self.client.post(endpoint, json=payload)
         response.raise_for_status()
         submitted = response.json()
         return self.poll_job(submitted["id"], timeout_s=timeout_s)
 
-    def poll_job(self, job_id: str, *, timeout_s: float = JOB_TIMEOUT_S) -> dict:
-        finished = jobs.join(job_id, timeout=timeout_s)
+    def poll_job(self, job_id: str, *, timeout_s: Optional[float] = None) -> dict:
+        finished = jobs.join(job_id, timeout=RUN.timeout_s if timeout_s is None else timeout_s)
         response = self.client.get(f"{PREFIX}/job/{job_id}")
         response.raise_for_status()
         body = response.json()
@@ -269,14 +283,15 @@ class Api:
 
 
 def _wait_for_unload(api: Api, ctx: Context, timeout_s: float) -> Tuple[bool, float]:
-    """Poll `/api/resources` until the VRAM meter reads 0.0 (nothing
-    resident) or `timeout_s` elapses. Every poll also feeds `ctx.note()`."""
+    """Poll `/api/resources` until the VRAM meter shows nothing resident (0.0
+    in mock mode; the run's starting reading plus the slack in real mode,
+    KI-148) or `timeout_s` elapses. Every poll also feeds `ctx.note()`."""
     start = time.monotonic()
     deadline = start + timeout_s
     while True:
         used = api.vram_used_gb()
         ctx.note(used)
-        if used == 0.0:
+        if verify_common.vram_idle(used, ctx.baseline_vram_gb, real=RUN.real):
             return True, time.monotonic() - start
         if time.monotonic() >= deadline:
             return False, time.monotonic() - start
@@ -317,9 +332,11 @@ def check_pane_open_loads_nothing(api: Api, ctx: Context, log: _LogCapture) -> C
     status = api.models_status()
     vram = api.vram_used_gb()
     ctx.note(vram)
-    ok_flags = status.get("loaded_models") == [] and status.get("estimated_vram_gb", 1.0) == 0.0 and vram == 0.0
+    ok_flags = (status.get("loaded_models") == [] and status.get("estimated_vram_gb", 1.0) == 0.0
+                and verify_common.vram_idle(vram, ctx.baseline_vram_gb, real=RUN.real))
     if not ok_flags:
-        return bad("P5-02", "Opening Audio Studio loads no model", f"status={status} vram={vram}")
+        return bad("P5-02", "Opening Audio Studio loads no model",
+                   f"status={status} vram={vram} baseline={ctx.baseline_vram_gb}")
     return ok(
         "P5-02", "Opening Audio Studio loads no model",
         f"activating Audio Studio loaded nothing (loaded_models={status['loaded_models']}, "
@@ -567,7 +584,8 @@ def check_idle_unload(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     api.wipe(AUDIO_STUDIO_PRODUCT_ID)
     model_manager.get_manager().release_all()
     job = api.submit(f"{PREFIX}/tts", {"text": "idle check", "language": "en"})
-    loaded_after_submit = job.get("status") == "complete" and api.vram_used_gb() > 0.0
+    loaded_after_submit = job.get("status") == "complete" and verify_common.vram_loaded(
+        api.vram_used_gb(), ctx.baseline_vram_gb, real=RUN.real)
 
     log.clear()
     unloaded, waited = _wait_for_unload(api, ctx, IDLE_WAIT_TIMEOUT_S)
@@ -600,13 +618,16 @@ def check_release_vram(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     loaded_before = api.models_status().get("loaded_models", [])
     api.release_vram()
     status_after = api.models_status()
-    vram_after = api.vram_used_gb()
-    ctx.note(vram_after)
+    # Real mode: wait for the card to drop, and compare with the run's
+    # starting reading (KI-148).
+    vram_after = verify_common.wait_vram_idle(api.vram_used_gb, ctx.baseline_vram_gb,
+                                              real=RUN.real, note=ctx.note)
 
     ok_flags = (
         bool(loaded_before) and status_after.get("loaded_models") == []
         and status_after.get("estimated_vram_gb", 1.0) == 0.0
-        and vram_after <= baseline + 0.5
+        and verify_common.vram_idle(vram_after, ctx.baseline_vram_gb if RUN.real else baseline,
+                                    real=RUN.real, mock_slack_gb=0.5)
     )
     if not ok_flags:
         return bad("P5-11", "Release VRAM returns to baseline",
@@ -764,7 +785,7 @@ def print_report(results: List[CheckResult], ctx: Context) -> bool:
     print(f"  Peak VRAM observed: {ctx.peak_vram_gb:.2f}GB / {VRAM_BUDGET_GB:.0f}GB budget "
           f"({ctx.vram_samples} samples)")
     print()
-    if config.EXECUTION_MODE != "real":
+    if not RUN.real:
         print("  NOTE: mock mode -- plumbing + the one-engine-at-a-time swap ORDER + the")
         print("        idle-unload MECHANISM + VRAM ACCOUNTING verified. Re-run with")
         print("        OFFLINE_AI_EXECUTION_MODE=real on the machine (network cable OUT) to")
@@ -775,8 +796,18 @@ def print_report(results: List[CheckResult], ctx: Context) -> bool:
     return all_ok
 
 
-def main() -> int:
-    if config.EXECUTION_MODE != "real":
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    verify_common.add_arguments(parser, mock_timeout_s=JOB_TIMEOUT_S)
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    global RUN
+    RUN = verify_common.run_mode(parse_args(argv), engines=ENGINES, mock_timeout_s=JOB_TIMEOUT_S)
+    # The no-GPU meter (the Model Manager's estimate) only when every engine
+    # here is a mock; with one real, the meter reads the card (KI-148).
+    if not RUN.real:
         resource_monitor._query_gpu_vram_via_pynvml = lambda: None  # noqa: SLF001
 
     from backend.main import app  # imported late, after the mode patch above
@@ -785,7 +816,8 @@ def main() -> int:
     session.get_store().wipe_all()
 
     print(f"[verify_phase5] booting the app in-process (TestClient) -- "
-          f"EXECUTION_MODE={config.EXECUTION_MODE}")
+          f"EXECUTION_MODE={config.EXECUTION_MODE}, run {RUN.label()}, "
+          f"job limit {RUN.timeout_s:.0f}s", flush=True)
     log_capture, uninstall_log_capture = _install_log_capture()
     try:
         with TestClient(app) as client:

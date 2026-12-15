@@ -2862,3 +2862,100 @@ frame.
 one failure, `test_tts_round_trips_to_a_decodable_wav` (`assert 'complete' in ('pending', 'running')`: KI-158), whose file
 then passed five times in a row. The KI-152/KI-155 tests (`tests/test_comfy_driver.py`) and the KI-156 tests
 (`tests/test_longform.py`) fail on the old code.
+
+## 2026-12-15 — Machine 3: KI-149 fixed; the verify scripts run on the card (KI-148); KI-159…KI-163
+
+`PROJECT_STATUS.md` §6 item 3: three recorded bugs, highest severity first. Every card run started on an idle card
+(2 MiB) with ports 8000, 8188 and 8080 free, one at a time, with `OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real`
+and the environment `start_offline_ai.sh` gives the app (offline switches, `HF_HOME`, the NVIDIA libraries), measured
+with `scripts/bringup/measure.sh` (GB = MiB ÷ 1000). Outputs are in `~/bringup_inputs/verify/phase{2,3,7}/` and the run
+logs in `~/bringup_inputs/runs/verify_phase*_real.*` (outside the repo). Every picture was looked at, and every clip
+through frames pulled with `ffmpeg`.
+
+**KI-149 (high, privacy): fixed.** The lifespan now wipes the whole session store at start and at stop
+(`session.wipe_on_app_start_or_stop()`; details and tests in the KI row). On the card: an Image Studio upscale with its
+page left open, then Ctrl+C: `session_tmp/` gone, "app stop wipe -- 1 session(s) dropped, 2 file(s) … securely
+deleted" (15 s, 1.06 GB, 3.1 GB RAM). After a `kill -9` the two files stayed, and the next start deleted them (1 s).
+The `kill -9` left the app's ComfyUI running on 8188 (196 MiB, KI-007), stopped by hand. The stop wipe was seen again
+when the hung Phase 2 run below was stopped with Ctrl+C: it cancelled the queued job, then ComfyUI stopped.
+
+**KI-147 (low): already fixed.** It was fixed on 2026-12-13 (commit `2cba823`, the doc check before the move); the
+status line still listed it. Its test (`tests/test_virtual_staging.py`) fails on the code before that commit and passes
+now. Nothing more was needed.
+
+**KI-148 (medium): fixed.** The five per-phase scripts share `scripts/verify_common.py`: `--timeout S` (each job's
+limit; in real mode the default is 1800 s, and ComfyUI's own limit is raised to match) and `--out DIR` (every picture
+and clip a job returns, numbered by check). In real mode, "nothing loaded" means the meter within 1 GB of the run's
+starting reading, after a 30 s settle (`IDLE_SLACK_GB`: the meter read 0.42 GB on the idle card and 0.59–0.84 GB with
+ComfyUI kept warm after `/free`). Each script takes real inputs (`--face-source`, `--face-target`, `--room`,
+`--exterior`, `--reference`, `--furniture`, `--speech-clip`, `--clip`, `--sweep-image`); a check that can only work
+with a mock lever says so and points to the smoke script that does it for real (P3-08). Tests:
+`tests/test_verify_real_mode.py` (19; the 13 that run the scripts fail on the old ones). Mock runs after the change:
+Phase 2 20/20, Phase 3 17 + 1 SKIP, Phase 5 13/13, Phase 6 9/9, Phase 7 9/9. Phases 5 and 6 stay in mock mode: their
+engines (ACE-Step, XTTS-v2) aren't installed.
+
+| Run | Result | Wall | Peak VRAM | Peak RAM |
+|---|---|---|---|---|
+| `verify_phase2.py`, first run | hung at P2-06 (KI-159), stopped with Ctrl+C | 1,880 s | 15.34 GB | 22.8 GB |
+| `verify_phase2.py`, ComfyUI patched | **PASS 20/20** | 1,974 s | 15.17 GB | 22.1 GB |
+| `verify_phase3.py` | **PASS 16, SKIP 2** (P3-08 mock lever, P3-15 out of scope) | 2,060 s | 14.53 GB | 22.2 GB |
+| `verify_phase7.py` | **PASS 9/9** | 1,659 s | 14.54 GB | 19.4 GB |
+
+*Phase 2* (`--face-source`/`--face-target`: the synthetic faces from `make_inputs.sh`; P2-16 the store LoRA
+`interior_style`; the other inputs are the script's drawn stand-ins, flat colours, so those pictures show wiring, not
+quality). Text-to-image (the fox), sketch, style (the blue style over the sketch's layout), the face swap (21 s on the
+CPU, KI-153), the LoRA's living room, P2-17's lighthouse and P2-18's room are right. Image-to-image, reference,
+inpaint, outpaint, background removal (fully transparent, as for a flat image), replace, upscale (the 256 px red
+square), face restore (unchanged, no face) and try-on (the flat green garment wasn't carried; the real photos worked in
+DV-097…DV-102) all match their stand-ins. DV-124: 🐧 partial.
+
+*Phase 3* (`make_inputs.sh`'s staging photos): structure maps right, the cache's second read identical (md5); furnish
+right ("on the existing light oak board floor", 1.6 s); restyle with the art-deco reference (read as "art deco,
+emerald, gold, white and black, velvet, marble, brass, walnut…", 4.1 s) carried only its accents; exterior kept the
+house; multiview three consistent angles; the sweep 93 frames at 704×528, steady; touch-up removed the odd piece;
+upscale 8 s; the geometry overlay lines up (now saved with `--out` too). Place My Furniture came out wrong (KI-161).
+DV-159: 🐧 partial.
+
+*Phase 7* (`--clip`: `faceswap_2s.mp4`, the 2 s cut of the CC BY-SA interview clip, 640×368, 60 frames;
+`--face-source` the synthetic face; `--sweep-image` the empty room). P7-02's swap is right (60 frames with the audio,
+8 min 42 s on the CPU), and so is P7-08's swap (4 min 1 s); the upscale is 1280×736, sharper with Enhance, the face
+kept (61 frames for 60: the off-by-one seen before, 94 for 93); the five Style jobs came out 704×704 (KI-162, fixed
+after the run; on the fixed code the cinematic Style rendered the same clip at 704×400, the source's framing kept, the
+speaker's features drifting a little; 127 s, 14.95 GB, above Style's 13.00 GB estimate); the sweep is the right room
+until a person walks in (KI-163). DV-274 and DV-275: 🐧 partial.
+
+**Found and fixed** (each with a regression test that fails on the old code):
+
+- **KI-159** (high): the first real Phase 2 run hung at P2-06. After P2-05 (Generate with a reference: the XLabs
+  IP-Adapter), the session wipe's `/free` killed ComfyUI's prompt worker (`AttributeError: 'DoubleStreamBlockProcessor'
+  object has no attribute 'ip_adapters'` in `unload_all_models()`); its HTTP server stayed up, so the inpaint sat in
+  the queue at 0 %. The owner's status-review session reported it at 21 minutes; the run was stopped with Ctrl+C (the
+  stop wipe cancelled the job, ComfyUI stopped, 2 MiB). ComfyUI 0.47's dynamic-VRAM patcher puts the object patches back
+  before restoring the weight backups; a local patch reverses the order, as its base class does, and
+  `setup_comfyui_linux.sh` now applies `scripts/patches/core/ComfyUI-*.patch` to ComfyUI itself. On the patched card
+  ComfyUI survived `/free` after P2-05 (154 MiB, the next prompt ran) and after P2-13 (style), and Phase 3 ran on past
+  P3-09's IP-Adapter pass.
+  The hung run's logs and pictures are kept as `~/bringup_inputs/runs/verify_phase2_real_hung_ki159.*`.
+- **KI-162** (medium): a real Style job on an mp4 came out square, stretched. `render` read the clip's size with
+  Pillow, which can't open mp4; it now asks ffprobe. The fixed code rendered the clip at 704×400 on the card.
+
+**Found, recorded, left open:**
+
+- **KI-160** (medium, the owner's choice, `OWNER_DECISIONS.md` J): the driver can't tell a dead ComfyUI worker from a
+  slow job, so each job waits the full 1800 s. A fix needs a new time limit.
+- **KI-161** (low): P3-09's fixed mask box sat on a chair the restyle had added; the sofa landed in it but reads as a
+  low bench seen from behind, with the chair showing through. Changing how a placement treats what is under the mask
+  would be the owner's call.
+- **KI-163** (low, the owner's choice, `OWNER_DECISIONS.md` K): the empty room's sweep had a passer-by walk in during
+  its last second. The negative prompt names no people; a prompt change waits for a sheet.
+
+Also seen: the watercolor Style jobs (4 steps, denoise 0.475) changed the speaker's face and skin tone in three of four
+runs (P7-05 twice, P7-07); P7-08's and the cinematic P7-04 (30 steps, denoise 0.35) kept him. Style's strength and presets
+are Stage 4 work for the owner; nothing was changed. The release checks (P2-18, P3-16, P7-07) compared with the
+run's starting reading, as meant, but printed another one as the baseline (P7-07 printed 8.65 GB, read while the
+sweep's models were still on the card); they now print the reading they compare with.
+
+**Tests:** 1,891 passed, 0 failed (7 min 48 s, the app stopped, `CUDA_VISIBLE_DEVICES=""`). The new tests: four in
+`tests/test_main.py` (KI-149), 19 in `tests/test_verify_real_mode.py` (KI-148), five in `tests/test_comfy_patches.py`
+(KI-159) and two in `tests/test_video_studio.py` (KI-162); each fix's tests fail on the old code, as its KI row says.
+The suite left no `session_tmp/` behind (KI-151).
