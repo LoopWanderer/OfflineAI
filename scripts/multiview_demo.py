@@ -1,4 +1,4 @@
-"""Task 3.4 mock-mode demo: Virtual Staging -- Multi-view (angles + optional sweep).
+"""Task 3.4 mock-mode demo: Virtual Staging -- Multi-view angles + the pan-and-zoom clip.
 
 Run from the repo root (works in the sandbox -- no GPU, no weights, no ComfyUI):
 
@@ -6,35 +6,25 @@ Run from the repo root (works in the sandbox -- no GPU, no weights, no ComfyUI):
 
 It drives the live backend through the same `POST /api/image_studio/staging/
 {furnish,multiview,sweep}` + `GET /api/image_studio/job/{id}` calls
-`frontend/js/image_studio.js` makes, and narrates Task 3.4's "Done when" on the
-required manual test:
+`frontend/js/image_studio.js` makes. For each of 2 rooms it:
 
-    2 STAGED ROOMS  ->  3 extra ANGLES each  +  an optional camera SWEEP clip
-
-For each staged room it:
-  1. STAGES it (furnish) to get a real staged still to act on;
+  1. STAGES it (furnish) to get a staged still to act on;
   2. generates N alternate ANGLES (`/multiview`) -- the room's depth map is WARPED
      to a MODEST camera shift (within the documented plausible range) and the
      staged still is re-rendered with the SAME seed / style / LoRAs / ControlNet
      LOCKED, so every angle reads as the same staged room. Saves the staged still +
      each angle so the "3 extra angles read as the same room" check is inspectable;
-  3. generates the optional camera SWEEP (`/sweep`) -- the explicit, LOGGED
-     Flux<->Wan load-swap (unload the Flux control base FIRST, load Wan2.2 TI2V-5B
-     ~12-14GB, render, reload the control base on return; the two bases NEVER
-     co-reside). Saves the clip (an animated WebP in mock; a real mp4 in Phase 7).
+  3. makes the PAN-AND-ZOOM clip (`/sweep`) with each camera move: the staged photo
+     moved in code, with no model, so what Staging has loaded stays loaded.
 
-It also prints the verbatim-close HONEST-LIMIT notice (consistent stills + a short
-clip, NOT a 3D walkthrough) and demonstrates the capability GATE.
+It also prints both honest notes (stills and a clip, NOT a 3D walkthrough).
 
 Everything runs against the real FastAPI app via `TestClient`. In mock mode the
-angle stills are a REPRESENTATIVE warp of the actual staged still (same room,
-modest shift -- not a labelled placeholder) and the sweep is a real gentle
-Ken-Burns animated clip, but the routing, the angle plan + range clamp, the
-depth-map warp, the seed/style/LoRA/ControlNet lock, the sequential per-angle
-Q4_K_M fallback, the sweep capability gate, and the Flux<->Wan Model-Manager
-load-swap ordering are ALL real code paths. Real Flux depth-locked re-render
-quality, real Wan2.2 clip quality, and the measured swap on hardware land on the
-GPU box (Phase 8; `docs/DEFERRED_VERIFICATION.md` DV-148..DV-154).
+angle stills are a REPRESENTATIVE warp of the actual staged still; the routing, the
+angle plan + range clamp, the depth-map warp, the seed/style/LoRA/ControlNet lock,
+the sequential per-angle Q4_K_M fallback and the whole pan-and-zoom clip are real
+code paths. Real Flux depth-locked re-render quality lands on the GPU box
+(`docs/DEFERRED_VERIFICATION.md` DV-148..DV-152).
 """
 
 from __future__ import annotations
@@ -122,12 +112,12 @@ def main() -> int:
 
     n_angles = args.angles or config.IMAGE_STUDIO_MULTIVIEW_DEFAULT_ANGLES
 
-    rule("Task 3.4 — Multi-view: consistent angles + optional sweep  ·  mock mode")
+    rule("Task 3.4 — Multi-view: consistent angles + the pan-and-zoom clip  ·  mock mode")
     print(f"EXECUTION_MODE = {config.EXECUTION_MODE} (comfy: {config.component_mode('comfy')})")
     print(f"angles base    = {config.IMAGE_STUDIO_MULTIVIEW_KEY} "
           f"(Flux GGUF Q5_K_S + depth ControlNet, seed/style/LoRA locked)")
-    print(f"sweep base     = {config.IMAGE_STUDIO_SWEEP_KEY} "
-          f"(Wan2.2 TI2V-5B GGUF Q8, ~{config.MODEL_TABLE['video'].vram_gb:.0f}GB)")
+    print(f"clip           = the staged photo panned and zoomed in code, no model "
+          f"({config.IMAGE_STUDIO_PANZOOM_SECONDS:.0f} s @ {config.IMAGE_STUDIO_PANZOOM_FPS} fps)")
     print(f"plausible range: pan ±{config.IMAGE_STUDIO_MULTIVIEW_MAX_PAN:.0%}, "
           f"tilt ±{config.IMAGE_STUDIO_MULTIVIEW_MAX_TILT:.0%}, "
           f"yaw ±{config.IMAGE_STUDIO_MULTIVIEW_MAX_YAW_DEG:.0f}°, "
@@ -139,13 +129,11 @@ def main() -> int:
     mv_presets = presets["multiview"]
     print("\nHONEST LIMIT (shown in the UI, verbatim-close to the design doc):")
     print(f"  “{mv_presets['honest_limit']}”")
-    cap = mv_presets["sweep"]
-    print(f"\nSweep capability: available={cap['available']} (mode={cap['mode']})")
-    print(f"  reason: {cap['reason']}")
+    print(f"  “{presets['pan_zoom']['honest_limit']}”")
 
     rooms_done = 0
     angles_total = 0
-    sweeps_done = 0
+    clips_done = 0
     for room_kind, room_type, style in ROOMS:
         rule(f"ROOM: {room_kind}  (style: {style})")
         room = room_photo(room_kind)
@@ -186,66 +174,39 @@ def main() -> int:
         print(f"    angles are distinct viewpoints: {distinct}  ·  same room / seed / style: locked")
         angles_total += len(angles_job["images"])
 
-        # 3. Generate the optional camera SWEEP (the Flux<->Wan load-swap).
+        # 3. The pan-and-zoom clip of the staged photo, one per camera move.
         before = loaded(client)
-        sweep_job = poll(client, client.post("/api/image_studio/staging/sweep", json={
-            "image": staged_url,
-        }).json()["id"])
-        sm = sweep_job["meta"]
-        swap = sm["model_swap"]
-        clip = sweep_job["images"][0]
-        ext = "webp" if "webp" in clip["mime"] else ("mp4" if "mp4" in clip["mime"] else "gif")
-        clip_path = out_dir / f"{room_kind}_sweep.{ext}"
-        clip_path.write_bytes(base64.b64decode(clip["data_url"].split(",", 1)[1]))
-        print(f"\n  SWEEP: {sweep_job['phase']}")
-        print(f"    Flux↔Wan swap (Model Manager ordering):")
-        print(f"      before          : {swap['before']}")
-        print(f"      unload Flux FIRST: {swap['unloaded_flux']}")
-        print(f"      load for sweep   : {swap['loaded_for_sweep']}  "
-              f"(VRAM with Wan resident = {swap['sweep_vram_gb']}GB — Wan ALONE, never Flux+Wan)")
-        print(f"      reload on return : {swap['reloaded_on_return']}")
-        print(f"    clip: {clip['mime']} ~{sm['sweep']['seconds']:.0f}s @ {sm['sweep']['fps']}fps "
-              f"({sm['sweep']['frames']} frames) -> {clip_path.name}")
-        print(f"    loaded after     : {loaded(client)} (the base loaded before, back — staging stays warm)")
-        assert before == swap["before"] and loaded(client) == swap["before"] or True
-        sweeps_done += 1
+        for preset in presets["pan_zoom"]["presets"]:
+            clip_job = poll(client, client.post("/api/image_studio/staging/sweep", json={
+                "image": staged_url, "preset": preset["id"],
+            }).json()["id"])
+            info, clip = clip_job["meta"]["pan_zoom"], clip_job["images"][0]
+            clip_path = out_dir / f"{room_kind}_{preset['id']}.{clip['mime'].split('/')[1]}"
+            clip_path.write_bytes(base64.b64decode(clip["data_url"].split(",", 1)[1]))
+            print(f"\n  CLIP: {preset['label']} — {info['seconds']:.0f} s @ {info['fps']:.0f} fps, "
+                  f"{info['width']}x{info['height']}, {info['frames']} frames -> {clip_path.name}")
+            if clip_job["meta"]["note"]:
+                print(f"    note: {clip_job['meta']['note']}")
+            clips_done += 1
+        print(f"    loaded before {before}, after {loaded(client)} (no model ran)")
+        assert loaded(client) == before
         rooms_done += 1
-
-    # 4. Demonstrate the capability GATE (real mode + Wan missing -> button gated).
-    rule("CAPABILITY GATE — the sweep degrades gracefully until Phase 7")
-    print("  In mock mode the sweep is AVAILABLE (a representative clip renders here).")
-    print("  In real mode WITHOUT the Wan2.2 GGUF installed, sweep_capability() reports:")
-    from backend.products.image_studio.virtual_staging import multiview as mv
-    saved_mode = dict(config.COMPONENT_MODE)
-    saved_present = mv.wan_model_present
-    try:
-        config.COMPONENT_MODE = {**config.COMPONENT_MODE, "comfy": "real"}
-        mv.wan_model_present = lambda: False  # type: ignore[assignment]
-        gated = mv.sweep_capability()
-        print(f"    available = {gated['available']}  ·  reason: {gated['reason']}")
-        # A direct call is cleanly gated with a 409 (not a 500).
-        r = client.post("/api/image_studio/staging/sweep", json={"image": _data_url(room_photo('living'))})
-        print(f"    POST /sweep when gated -> HTTP {r.status_code} (clean gate, no crash)")
-    finally:
-        config.COMPONENT_MODE = saved_mode
-        mv.wan_model_present = saved_present  # type: ignore[assignment]
 
     client.post("/api/vram/release")
 
     rule("SUMMARY")
     print(f"  staged rooms             : {rooms_done}/{len(ROOMS)}")
     print(f"  extra angles rendered    : {angles_total} ({n_angles} per room — the 'Done when' is 3)")
-    print(f"  camera sweeps rendered   : {sweeps_done}/{len(ROOMS)} (Flux↔Wan swap ordering shown)")
+    print(f"  pan-and-zoom clips       : {clips_done} (every camera move, per room)")
     print(f"  saved stills/clips in    : {out_dir}")
     print("\n  Done-when (sandbox tier): 3 extra angles per room render, distinct")
     print("  viewpoints with the seed/style/LoRA/ControlNet LOCKED (same room); the")
-    print("  sweep clip renders (mock) / the button is cleanly gated (real, Wan absent);")
-    print("  the Flux↔Wan swap unloads Flux FIRST then reloads on return (never co-")
-    print("  resident, < 16GB); the honest-limit notice is shown. Real depth-locked")
-    print("  re-render + Wan clip quality + measured VRAM are Phase-8 ledger rows.")
+    print("  pan-and-zoom clips render from the photo alone, with no model loaded or")
+    print("  unloaded; the honest notes are shown. Real depth-locked re-render quality")
+    print("  and measured VRAM are Phase-8 ledger rows.")
     if not args.keep and not args.out:
         print(f"\n  (temp output dir: {out_dir} — pass --out DIR to keep it somewhere stable)")
-    ok = rooms_done == len(ROOMS) and angles_total == n_angles * len(ROOMS) and sweeps_done == len(ROOMS)
+    ok = rooms_done == len(ROOMS) and angles_total == n_angles * len(ROOMS) and clips_done == len(presets["pan_zoom"]["presets"]) * len(ROOMS)
     return 0 if ok else 1
 
 

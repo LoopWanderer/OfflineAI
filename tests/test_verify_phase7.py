@@ -3,7 +3,7 @@
 Like `tests/test_verify_phase6.py`, this runs `verify_phase7.py` ENTIRELY as a
 real subprocess (`python scripts/verify_phase7.py`), exactly as a human / CI
 would invoke it -- so a single boot of the in-process app drives the whole
-journey (Face Swap, Upscale, Style, the exclusivity swaps, the Phase-3 sweep)
+journey (Face Swap, Upscale, Style, the exclusivity swaps, the Phase-3 staging clip)
 without any import-order interference with the rest of this shared pytest
 session. A green run here IS the mock-mode demo `verify_phase7.py` itself is;
 the real-hardware run (network cable out, real Wan2.2/ReActor/Real-ESRGAN) is
@@ -58,7 +58,7 @@ def test_all_jobs_covered():
     assert "one 2x upscale job completed" in output, output
     assert "one Enhance + 2x job (3 enhance steps)" in output, output
     assert "one style job restyled" in output, output
-    assert "sweep_capability().available == True" in output, output
+    assert "POST /sweep made a 5.0 s clip" in output, output
     # Only the report itself: the config banner printed at import still
     # names Wan's internal render recipes and the Storyforge sub-module.
     report = output[output.index("OFFLINE AI -- Phase 7"):]
@@ -91,14 +91,15 @@ def test_wan_exclusivity_unloads_vlm_and_flux_is_asserted_from_logs():
     assert "video_studio: acquiring Wan ... EXCLUSIVELY" in output, output
 
 
-def test_staging_sweep_live_is_asserted_from_logs():
-    # The task's own "Phase-3 staging sweep is now live and produces clips".
+def test_the_staging_clip_loads_no_model():
+    # The owner, 2026-12-15: a pan and zoom in code, not a Wan2.2 camera sweep.
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     row = next((l for l in output.splitlines() if "P7-06" in l and "[" in l), "")
     assert "[PASS]" in row, (row, output)
-    assert "Flux<->Wan load-swap" in output, output
+    assert "['image_control'] stayed loaded" in output, output
+    assert "with no ComfyUI run" in output, output
 
 
 def test_peak_vram_within_phase7_budget_and_worst_case_recorded():
@@ -108,10 +109,9 @@ def test_peak_vram_within_phase7_budget_and_worst_case_recorded():
     assert "Peak VRAM observed: 14.00GB / 16GB budget" in output, output
     for job in (
         "Face Swap: 2.00GB", "Upscale: 0.50GB", "Style: 13.00GB",
-        "Staging sweep (Phase 3): 14.00GB",
     ):
         assert job in output, output
-    assert "WORST CASE: Staging sweep (Phase 3) at 14.00GB" in output, output
+    assert "WORST CASE: Style at 13.00GB" in output, output
 
 
 def test_release_vram_and_wipe_clean_pass():

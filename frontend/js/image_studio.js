@@ -150,13 +150,9 @@
     multiview(payload) {
       return postJSON("/api/image_studio/staging/multiview", payload);
     },
-    /** POST /api/image_studio/staging/sweep -> a JOB carrying a short clip (Task 3.4). */
+    /** POST /api/image_studio/staging/sweep -> a JOB carrying the pan-and-zoom clip. */
     sweep(payload) {
       return postJSON("/api/image_studio/staging/sweep", payload);
-    },
-    /** GET /api/image_studio/staging/sweep/capability -> is the sweep offered? (Task 3.4). */
-    sweepCapability() {
-      return requestJSON("/api/image_studio/staging/sweep/capability");
     },
     /** POST /api/image_studio/staging/touch_up -> a JOB (Task 3.5, Fill Q5_K_S). */
     stagingTouchUp(payload) {
@@ -1744,13 +1740,10 @@
       setSlider("staging-creativity", d.creativity);
     }
     // Multi-view (Task 3.4): the honest-limit copy (one server-side source of
-    // truth), the angle-count range/default, and the sweep capability gate.
+    // truth) and the angle-count range/default.
     applyMultiviewPresets(presets.multiview || {});
+    applyPanZoomPresets(presets.pan_zoom || {});
   }
-
-  // The sweep is gated on this: cached from /presets (or /sweep/capability) so
-  // the button is disabled + explained when Wan2.2 isn't installed yet.
-  let sweepCapable = false;
 
   function applyMultiviewPresets(mv) {
     const limitEl = document.getElementById("staging-multiview-limit");
@@ -1766,23 +1759,26 @@
         setSlider("staging-angle-count", mv.default_angles);
       }
     }
-    applySweepCapability(mv.sweep || null);
   }
 
-  // Enable/disable the "Generate sweep" button by capability, with an honest note
-  // when it's gated (Wan2.2 not installed yet -> "lands with Phase 7").
-  function applySweepCapability(cap) {
-    const btn = document.getElementById("staging-sweep-btn");
-    const note = document.getElementById("staging-sweep-note");
-    sweepCapable = !!(cap && cap.available);
-    if (btn) {
-      btn.disabled = !sweepCapable;
-      btn.title = cap && cap.reason ? cap.reason : "";
+  // The pan-and-zoom clip: its camera moves and its honest note.
+  function applyPanZoomPresets(pz) {
+    const limitEl = document.getElementById("staging-panzoom-limit");
+    if (limitEl && pz.honest_limit) {
+      limitEl.textContent = pz.honest_limit;
     }
-    if (note) {
-      // Only surface the reason when the button is GATED (unavailable); when it's
-      // available the button speaks for itself.
-      note.textContent = sweepCapable ? "" : (cap && cap.reason ? cap.reason : "");
+    const select = document.getElementById("staging-panzoom-preset");
+    if (select && (pz.presets || []).length) {
+      select.innerHTML = "";
+      pz.presets.forEach((preset) => {
+        const option = document.createElement("option");
+        option.value = preset.id;
+        option.textContent = preset.label;
+        select.appendChild(option);
+      });
+      if (pz.default_preset) {
+        select.value = pz.default_preset;
+      }
     }
   }
 
@@ -1941,16 +1937,16 @@
       if (previewBtn) {
         previewBtn.disabled = busy;
       }
-      // Multi-view (Task 3.4): the angles/sweep buttons act on a staged result, so
+      // Multi-view (Task 3.4): the angles and clip buttons act on a staged result, so
       // they're only enabled once one exists AND nothing else is running (one job
-      // at a time). The sweep also needs the capability gate.
+      // at a time).
       const anglesBtn = document.getElementById("staging-angles-btn");
       const sweepBtn = document.getElementById("staging-sweep-btn");
       if (anglesBtn) {
         anglesBtn.disabled = busy || !lastStagedResult;
       }
       if (sweepBtn) {
-        sweepBtn.disabled = busy || !lastStagedResult || !sweepCapable;
+        sweepBtn.disabled = busy || !lastStagedResult;
       }
       // Finishing loop (Task 3.5): touch-up / upscale act on the current result;
       // undo needs at least one finishing step already applied (a non-empty stack).
@@ -2146,7 +2142,7 @@
       });
     }
 
-    // -- Multi-view (Task 3.4): consistent angles + optional sweep -------------
+    // -- Multi-view (Task 3.4): consistent angles, and the pan-and-zoom clip ---
     const angleCount = document.getElementById("staging-angle-count");
     const angleCountValue = document.getElementById("staging-angle-count-value");
     if (angleCount && angleCountValue) {
@@ -2214,20 +2210,22 @@
       });
     }
 
-    // "Generate sweep": the optional Wan2.2 camera-sweep clip. The button is gated
-    // by capability (disabled + explained when Wan isn't installed yet); a direct
-    // call still 409s, surfaced here as a readable note rather than a crash.
+    // "Make clip": the pan-and-zoom clip of the staged photo. No model runs, so it
+    // needs no setup and leaves the loaded models alone.
     const sweepBtn = document.getElementById("staging-sweep-btn");
     if (sweepBtn) {
       sweepBtn.addEventListener("click", () => {
-        if (!lastStagedResult || !sweepCapable) {
+        if (!lastStagedResult) {
           return;
         }
         showMvError(null);
         setBusy(true);
         showJobError("staging", null);
         imageStudioApi
-          .sweep({ image: lastStagedResult.image })
+          .sweep({
+            image: lastStagedResult.image,
+            preset: document.getElementById("staging-panzoom-preset").value,
+          })
           .then((job) => {
             pollJob(
               "staging",
@@ -2244,7 +2242,6 @@
             );
           })
           .catch((err) => {
-            // A 409 (gated) or any error -> show the reason, keep the pane usable.
             showMvError(err.message);
             setBusy(false);
           });
@@ -2454,14 +2451,14 @@
   // The last staging submission, so "Refine again" can repeat it verbatim.
   let lastStaging = null;
   // The last completed staged RESULT (image + its locked staging selections), so
-  // "Generate angles" / "Generate sweep" (Task 3.4) act on it with the seed/style
+  // "Generate angles" / "Make clip" (Task 3.4) act on it with the seed/style
   // locked. Set by renderStaged; cleared implies the multi-view controls stay off.
   let lastStagedResult = null;
 
   // The finishing-loop (Task 3.5) undo stack: every PRIOR "current result"
   // image, oldest first, pushed right before a touch-up/upscale replaces it
   // ("Undo" == pop). `lastStagedResult.image` above is the ONE source of truth
-  // for "the current result" throughout the pane (multiview/sweep/refine and
+  // for "the current result" throughout the pane (multiview/clip/refine and
   // the finishing loop all read it); this stack only ever holds what it used
   // to be. Session-held (plain in-memory pane state) -- gone the moment the
   // page is left/reloaded, the same "wiped on exit" lifecycle every other
@@ -2477,9 +2474,9 @@
     }
   }
 
-  // Hide the multi-view angle strip / sweep clip / their error banner -- shared
+  // Hide the multi-view angle strip / pan-and-zoom clip / their error banner -- shared
   // by renderStaged (a fresh base result) and setCurrentResult (a finishing
-  // step): both invalidate whatever angles/sweep were generated from whatever
+  // step): both invalidate whatever angles/clip were generated from whatever
   // the pane was showing before, so stale thumbnails don't silently keep
   // describing an image no longer on screen.
   function hideMultiviewArtifacts() {
@@ -2498,11 +2495,11 @@
   }
 
   // Make `dataUrl` the pane's "current result": update lastStagedResult (so
-  // multiview/sweep/further touch-ups/upscales act on it), the before/after
+  // multiview/clip/further touch-ups/upscales act on it), the before/after
   // view, the download link, and the VRAM/recipe note (`note`, undefined ->
   // leave it as-is). Also invalidates artifacts generated from whatever the
   // PRIOR current result was (they were the case as of that JOB, not this
-  // one): the angle strip / sweep clip, and an open touch-up panel (its mask
+  // one): the angle strip / pan-and-zoom clip, and an open touch-up panel (its mask
   // is painted against a now-stale canvas -- "Touch up" reseeds fresh on
   // reopen). Shared by applyFinishingResult and Undo so there is exactly one
   // place that does all of this.
@@ -2594,10 +2591,10 @@
     const note = document.getElementById("staging-vram-note");
     const meta = job.meta || {};
     // Multi-view (Task 3.4): a fresh staged result becomes the subject for
-    // "Generate angles" / "Generate sweep". Capture it + its LOCKED staging
+    // "Generate angles" / "Make clip". Capture it + its LOCKED staging
     // selections (seed/style/room/palette/lora, carried on furnish/restyle/
     // exterior meta) so the angle re-renders keep the same look; reveal the
-    // controls and clear any angles/sweep from a previous result.
+    // controls and clear any angles/clip from a previous result.
     if (images[0]) {
       lastStagedResult = { image: images[0].data_url, staging: meta.staging || null };
       // Task 3.5: a fresh base result (Stage/Place/"Refine again") starts a new
@@ -2619,7 +2616,7 @@
       }
       const sweepBtn = document.getElementById("staging-sweep-btn");
       if (sweepBtn) {
-        sweepBtn.disabled = !sweepCapable;
+        sweepBtn.disabled = false;
       }
     }
     if (note) {
@@ -2695,9 +2692,8 @@
     wrap.hidden = images.length === 0;
   }
 
-  // Render a completed sweep job (Task 3.4): the short clip. Real Wan produces an
-  // mp4 (a <video>); the sandbox preview an animated image (an <img>) -- branch on
-  // the result mime. Honest-limit framing stays: a clip, not a walkthrough.
+  // Show a finished pan-and-zoom clip: an mp4 (a <video>), or an animated image
+  // (an <img>) from a machine without ffmpeg, which the job's note explains.
   function renderSweep(job) {
     const fig = document.getElementById("staging-sweep-figure");
     const media = document.getElementById("staging-sweep-media");
@@ -2725,15 +2721,22 @@
       // Animated webp/gif -- an <img> loops on its own.
       node = document.createElement("img");
       node.src = clip.data_url;
-      node.alt = "A short gentle camera sweep of the staged room";
+      node.alt = "A pan-and-zoom clip of the staged room";
       node.className = "studio-sweep-img";
     }
     media.appendChild(node);
     const dl = document.getElementById("staging-sweep-download");
     if (dl) {
       dl.href = clip.data_url;
-      dl.download = clip.filename || "staging_sweep";
+      dl.download = clip.filename || "staging_clip";
       dl.hidden = false;
+    }
+    const caption = document.getElementById("staging-sweep-caption");
+    if (caption) {
+      const meta = job.meta || {};
+      const info = meta.pan_zoom || {};
+      const move = info.label ? `${info.label}, ${Math.round(info.seconds)} s. ` : "";
+      caption.textContent = `${move}Your staged photo, panned and zoomed.${meta.note ? ` ${meta.note}` : ""}`;
     }
     fig.hidden = false;
   }

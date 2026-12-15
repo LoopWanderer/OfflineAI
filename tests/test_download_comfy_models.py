@@ -150,12 +150,11 @@ def test_the_storyforge_style_loras_are_no_longer_downloaded():
         assert name not in config.COMFY_AUX_MODEL_FILES, name
 
 
-def test_the_wan_gates_look_where_the_downloader_puts_the_wan_unet(tmp_path, monkeypatch):
-    """KI-124: the staging sweep's and Video Studio's capability gates probed
+def test_the_wan_gate_looks_where_the_downloader_puts_the_wan_unet(tmp_path, monkeypatch):
+    """KI-124: Video Studio's capability gate probed
     models_gguf/wan2.2-ti2v-5b-gguf-q8/, which nothing fills; the downloader puts the
     Wan UNet in ComfyUI's models/unet/, where the recipes load it. So on a machine
-    with Wan installed both features said "isn't installed yet" (HTTP 409)."""
-    from backend.products.image_studio.virtual_staging import multiview
+    with Wan installed the feature said "isn't installed yet" (HTTP 409)."""
     from backend.products.video_studio import service as video_service
 
     wan = BY_KEY["wan_ti2v_q8"]
@@ -164,10 +163,10 @@ def test_the_wan_gates_look_where_the_downloader_puts_the_wan_unet(tmp_path, mon
 
     folder = tmp_path / wan.folder
     monkeypatch.setattr(config, "WAN22_VIDEO_GGUF_DIR", folder)
-    assert not multiview.wan_model_present() and not video_service.wan_model_present()
+    assert not video_service.wan_model_present()
     folder.mkdir()
     (folder / wan.name).write_bytes(b"gguf")
-    assert multiview.wan_model_present() and video_service.wan_model_present()
+    assert video_service.wan_model_present()
 
 
 def test_reactors_nsfw_check_model_is_downloaded():

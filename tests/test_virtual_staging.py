@@ -1562,24 +1562,22 @@ def test_leaving_the_product_unloads_the_place_base(staging_env):
 
 
 # ===========================================================================
-# Multi-view: consistent angles + optional sweep (Task 3.4)
+# Multi-view: consistent angles (Task 3.4)
 # ===========================================================================
 # `01_PROJECT_DESIGN.md` §4.2b row "Multi-view staging" (Flux GGUF Q5_K_S + depth
-# ControlNet, seed/style locked; Wan2.2 sweep) + §4.4's HONEST LIMIT. From the
-# staged result, generate N alternate viewpoints by warping the depth map to a
-# modest camera shift and re-rendering with the seed/style/LoRAs/ControlNet
-# LOCKED; plus the optional Wan2.2 camera-sweep clip behind an explicit,
-# capability-gated Flux<->Wan load-swap.
+# ControlNet, seed/style locked) + §4.4's HONEST LIMIT. From the staged result,
+# generate N alternate viewpoints by warping the depth map to a modest camera
+# shift and re-rendering with the seed/style/LoRAs/ControlNet LOCKED. The
+# pan-and-zoom clip under it is tests/test_panzoom.py.
 
 from backend.products.image_studio.virtual_staging import multiview  # noqa: E402
 
 MULTIVIEW_KEY = config.IMAGE_STUDIO_MULTIVIEW_KEY
-SWEEP_KEY = config.IMAGE_STUDIO_SWEEP_KEY
 
 
 def _staged_png(width: int = 1280, height: int = 800) -> str:
     """A synthetic STAGED still (a furnished room with 2D structure) -- the input
-    the multi-view / sweep endpoints act on."""
+    the multi-view endpoint acts on."""
     return _room_png(width, height)
 
 
@@ -1587,14 +1585,6 @@ def _mv(**body) -> dict:
     if "image" not in body:
         body["image"] = _staged_png()
     resp = client.post("/api/image_studio/staging/multiview", json=body)
-    assert resp.status_code == 200, resp.text
-    return _poll(resp.json()["id"])
-
-
-def _sweep(**body) -> dict:
-    if "image" not in body:
-        body["image"] = _staged_png()
-    resp = client.post("/api/image_studio/staging/sweep", json=body)
     assert resp.status_code == 200, resp.text
     return _poll(resp.json()["id"])
 
@@ -1881,8 +1871,6 @@ def test_multiview_vram_estimate_fits():
     # An angle re-render is base + ONE depth ControlNet (no IP-Adapter) -> < 16GB.
     assert multiview.angle_pass_vram_gb("Q5_K_S") < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
     assert multiview.angle_pass_vram_gb("Q4_K_M") < multiview.angle_pass_vram_gb("Q5_K_S")
-    # The sweep peak is the Wan row (Flux unloaded first -> the two never stack).
-    assert multiview.sweep_vram_gb() == config.MODEL_TABLE["video"].vram_gb
 
 
 # -- The blind-authored recipes parse / validate / inject -------------------
@@ -1977,7 +1965,7 @@ def test_video_model_table_row_names_the_wan_gguf():
     assert 12.0 <= row.vram_gb <= 14.0
 
 
-# -- run_multiview / run_sweep module orchestration (mock) ------------------
+# -- run_multiview module orchestration (mock) ------------------
 
 
 def _fake_maps(tmp_path, width=512, height=384):
@@ -2043,55 +2031,6 @@ def test_run_multiview_q4km_fallback_downgrades_the_rest(tmp_path, monkeypatch):
     res = multiview.run_multiview(options=opts, maps=maps, save_dir=tmp_path)
     assert res.base_used == "Q4_K_M"
     assert all(p["base"] == "Q4_K_M" for p in res.passes)
-
-
-def test_run_sweep_mock_renders_a_multi_frame_clip(tmp_path):
-    from PIL import Image
-
-    still = tmp_path / "still.png"
-    _room_image(768, 512).save(still)
-    res = multiview.run_sweep(staged_still_path=still, save_dir=tmp_path)
-    assert res.mode == "mock"
-    assert res.mime in ("image/webp", "image/gif")
-    with Image.open(io.BytesIO(res.clip.data)) as im:
-        assert getattr(im, "n_frames", 1) > 1  # a real animation, not a still
-    assert res.est_peak_vram_gb == multiview.sweep_vram_gb()
-
-
-def test_the_sweep_negative_prompt_keeps_people_out():
-    """KI-163 (the owner's answer K, 2026-12-15): Wan2.2 sent a passer-by
-    through the empty room's sweep; the sweep's negative prompt names people,
-    and keeps the motion faults it already named."""
-    assert "OFFLINE_AI_IMAGE_STUDIO_SWEEP_NEGATIVE_PROMPT" not in os.environ  # the default
-    terms = [t.strip() for t in config.IMAGE_STUDIO_SWEEP_NEGATIVE_PROMPT.split(",")]
-    for word in ("people", "person", "human figure", "walking"):
-        assert word in terms, word
-    for word in ("fast motion", "shaky camera", "warping furniture", "flicker"):
-        assert word in terms, word
-    # ... and it is what the recipe's Negative Prompt node receives.
-    params = multiview._sweep_params((704, 528), frames=96)
-    assert params["title:Negative Prompt"]["text"] == config.IMAGE_STUDIO_SWEEP_NEGATIVE_PROMPT
-
-
-# -- sweep_capability gate --------------------------------------------------
-
-
-def test_sweep_capability_available_in_mock():
-    cap = multiview.sweep_capability()
-    assert cap["available"] is True and cap["mode"] == "mock"
-
-
-def test_sweep_capability_gated_when_wan_missing_in_real(monkeypatch):
-    monkeypatch.setattr(config, "COMPONENT_MODE", {**config.COMPONENT_MODE, "comfy": "real"})
-    monkeypatch.setattr(multiview, "wan_model_present", lambda: False)
-    cap = multiview.sweep_capability()
-    assert cap["available"] is False and cap["installed"] is False
-    assert "Phase 7" in cap["reason"]
-
-
-def test_sweep_capability_disabled_by_config(monkeypatch):
-    monkeypatch.setattr(config, "IMAGE_STUDIO_SWEEP_ENABLED", False)
-    assert multiview.sweep_capability()["available"] is False
 
 
 # -- HTTP: /multiview -------------------------------------------------------
@@ -2175,169 +2114,6 @@ def test_leaving_the_product_unloads_the_multiview_base(staging_env):
     assert _loaded() == []
 
 
-# -- HTTP: /sweep -- the explicit, logged Flux<->Wan load-swap --------------
-
-
-def test_sweep_round_trips_and_renders_a_clip(staging_env):
-    job = _sweep()
-    assert job["status"] == "complete"
-    assert job["mode"] == "staging_sweep"
-    assert len(job["images"]) == 1
-    clip = job["images"][0]
-    # the clip carries a video/animation mime (NOT forced to image/png)
-    assert clip["mime"] in ("image/webp", "image/gif", "video/mp4")
-    meta = job["meta"]
-    assert meta["sweep"]["mode"] == "mock"
-    assert meta["sweep"]["frames"] > 1
-    assert "3D walkthrough" in meta["honest_limit"]
-
-
-def test_sweep_swap_unloads_flux_first_and_reloads_on_return(staging_env):
-    # Prime the staging control base (as if the user just staged), so the swap has
-    # a Flux stack to unload.
-    _mv(seed=1)
-    assert _loaded() == [MULTIVIEW_KEY]
-
-    job = _sweep()
-    assert job["status"] == "complete"
-    swap = job["meta"]["model_swap"]
-    # unload the Flux stack FIRST, then load Wan (~13GB) -- never co-resident.
-    assert swap["before"] == [MULTIVIEW_KEY]
-    assert swap["unloaded_flux"] == [MULTIVIEW_KEY]
-    assert swap["loaded_for_sweep"] == SWEEP_KEY
-    # the VRAM estimate WITH Wan resident is Wan ALONE (~13GB), not Flux+Wan (~27GB)
-    assert swap["sweep_vram_gb"] == config.MODEL_TABLE[SWEEP_KEY].vram_gb
-    assert swap["sweep_vram_gb"] < config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB
-    assert job["meta"]["est_peak_vram_gb"] == multiview.sweep_vram_gb()
-    # reload on return: the control base is back, so a staging refine stays warm.
-    assert swap["reloaded_on_return"] == MULTIVIEW_KEY
-    assert _loaded() == [MULTIVIEW_KEY]
-
-
-# KI-127: the sweep reloads the Flux base that was loaded before it, not a fixed key.
-
-
-def test_sweep_after_a_furnish_reloads_the_fill_base(staging_env, monkeypatch):
-    monkeypatch.setattr(config, "IMAGE_STUDIO_SWEEP_RELOAD_KEY", None)
-    _stage("furnish", style="modern")
-    assert _loaded() == [PLACE_KEY_FILL]
-    swap = _sweep()["meta"]["model_swap"]
-    assert swap["before"] == [PLACE_KEY_FILL]
-    assert swap["reloaded_on_return"] == PLACE_KEY_FILL
-    assert _loaded() == [PLACE_KEY_FILL]
-
-
-def test_sweep_after_an_exterior_reloads_the_control_base(staging_env, monkeypatch):
-    monkeypatch.setattr(config, "IMAGE_STUDIO_SWEEP_RELOAD_KEY", None)
-    _stage("exterior", style="coastal", exterior_aspects=["lawn"])
-    assert _loaded() == [STAGING_KEY]
-    swap = _sweep()["meta"]["model_swap"]
-    assert swap["reloaded_on_return"] == STAGING_KEY == "image_control"
-    assert _loaded() == [STAGING_KEY]
-
-
-def test_sweep_with_nothing_loaded_reloads_nothing(staging_env, monkeypatch):
-    monkeypatch.setattr(config, "IMAGE_STUDIO_SWEEP_RELOAD_KEY", None)
-    assert _loaded() == []
-    job = _sweep()
-    assert job["status"] == "complete"
-    swap = job["meta"]["model_swap"]
-    assert swap["before"] == [] and swap["reloaded_on_return"] is None
-    assert _loaded() == []  # Wan unloaded, no base reloaded
-
-
-def test_sweep_does_not_reload_a_base_independent_tool_or_another_products_model(
-        staging_env, monkeypatch):
-    monkeypatch.setattr(config, "IMAGE_STUDIO_SWEEP_RELOAD_KEY", None)
-    manager = model_manager.get_manager()
-    # Only a base-independent tool resident (the structure preprocessors).
-    manager.acquire("image_studio", [STRUCTURE_KEY])
-    swap = _sweep()["meta"]["model_swap"]
-    assert swap["reloaded_on_return"] is None and _loaded() == []
-    # A Flux base held by another product isn't staging's to reload.
-    manager.acquire("atelier", [config.IMAGE_STUDIO_GEN_PRIMARY_KEY])
-    swap = _sweep()["meta"]["model_swap"]
-    assert swap["before_product"] == "atelier"
-    assert swap["reloaded_on_return"] is None and _loaded() == []
-
-
-def test_sweep_reload_key_override_wins(staging_env, monkeypatch):
-    _stage("furnish", style="modern")  # image_place resident
-    monkeypatch.setattr(config, "IMAGE_STUDIO_SWEEP_RELOAD_KEY", "image_control")
-    swap = _sweep()["meta"]["model_swap"]
-    assert swap["reloaded_on_return"] == "image_control"
-    assert _loaded() == ["image_control"]
-    # "" reloads nothing, even with a base loaded before the sweep.
-    _stage("furnish", style="modern")
-    monkeypatch.setattr(config, "IMAGE_STUDIO_SWEEP_RELOAD_KEY", "")
-    swap = _sweep()["meta"]["model_swap"]
-    assert swap["before"] == [PLACE_KEY_FILL]
-    assert swap["reloaded_on_return"] is None and _loaded() == []
-
-
-def test_sweep_model_manager_ordering_flux_freed_before_wan(staging_env):
-    # The hardware-ordering proof (in mock): the ComfyUI free-memory call for the
-    # Flux stack happens BEFORE the Wan load, and Wan is freed before the control
-    # base reloads -- the correct swap ordering the design mandates.
-    _mv(seed=7)  # control base resident
-    manager = model_manager.get_manager()
-    manager._comfy.calls.clear()  # window the swap's engine calls
-    _sweep()
-    calls = list(manager._comfy.calls)
-    loads = [i for i, c in enumerate(calls) if c[0] == "load"]
-    frees = [i for i, c in enumerate(calls) if c[0] == "free_memory"]
-    video_load = next(i for i, c in enumerate(calls) if c == ("load", SWEEP_KEY))
-    control_reload = next(
-        i for i, c in enumerate(calls) if c == ("load", MULTIVIEW_KEY)
-    )
-    # a free-memory (the Flux unload) precedes the Wan load...
-    assert any(f < video_load for f in frees), calls
-    # ...and a free-memory (the Wan unload) precedes the control-base reload.
-    assert video_load < control_reload
-    assert any(video_load < f < control_reload for f in frees), calls
-
-
-def test_sweep_capability_endpoint(staging_env):
-    cap = client.get("/api/image_studio/staging/sweep/capability").json()
-    assert cap["available"] is True and cap["mode"] == "mock"
-
-
-def test_sweep_is_cleanly_gated_with_409_when_unavailable(staging_env, monkeypatch):
-    # When Wan isn't available (gated), the endpoint 409s cleanly (the button is
-    # hidden client-side; a direct call still degrades gracefully, no 500).
-    monkeypatch.setattr(multiview, "sweep_capability",
-                        lambda: {"available": False, "mode": "real", "installed": False,
-                                 "reason": "Wan2.2 TI2V-5B isn’t installed yet."})
-    resp = client.post("/api/image_studio/staging/sweep", json={"image": _staged_png()})
-    assert resp.status_code == 409
-    assert "isn’t installed yet" in resp.json()["detail"]
-    assert _loaded() == []
-
-
-def test_sweep_swaps_back_even_when_the_render_fails(staging_env, monkeypatch):
-    # A mid-sweep failure must still free the ~13GB Wan (swap-back in a finally),
-    # so the machine never gets stuck with Wan resident.
-    _mv(seed=1)
-    monkeypatch.setattr(multiview, "run_sweep",
-                        lambda **_k: (_ for _ in ()).throw(
-                            comfy_driver.ComfyExecutionError("sweep boom")))
-    resp = client.post("/api/image_studio/staging/sweep", json={"image": _staged_png()})
-    job = _poll(resp.json()["id"])
-    assert job["status"] == "error"
-    assert "sweep boom" in job["error"]
-    # reloaded on return -> the control base, NOT Wan, is resident (Wan freed).
-    assert _loaded() == [MULTIVIEW_KEY]
-
-
-def test_leaving_the_product_after_a_sweep_unloads_everything(staging_env):
-    _mv(seed=1)  # the control base resident before the sweep (KI-127)
-    _sweep()
-    # reload-on-return left the control base resident.
-    assert _loaded() == [MULTIVIEW_KEY]
-    client.post("/api/session/wipe", json={"product_id": "image_studio"})
-    assert _loaded() == []
-
-
 # -- /presets carries the multi-view pickers + honest limit -----------------
 
 
@@ -2351,10 +2127,8 @@ def test_presets_expose_multiview_and_honest_limit(staging_env):
     assert mv["plausible_range"]["max_pan"] == config.IMAGE_STUDIO_MULTIVIEW_MAX_PAN
     # the verbatim-close honest-limit copy (one server-side source of truth)
     assert mv["honest_limit"] == config.IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT
-    assert "consistent stills and a short clip" in mv["honest_limit"]
+    assert "consistent stills" in mv["honest_limit"]
     assert "not a 3D walkthrough" in mv["honest_limit"]
-    # the sweep capability rides along so the button gates client-side
-    assert mv["sweep"]["available"] is True
 
 
 # ===========================================================================

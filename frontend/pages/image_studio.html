@@ -1214,17 +1214,17 @@
           </div>
 
           <!-- Multi-view (Task 3.4): consistent extra ANGLES (depth-locked
-               re-renders, seed/style/LoRA locked) + an optional Wan2.2 camera
-               SWEEP clip, under the staged result. The honest-limit notice is
-               verbatim-close to the design doc (§4.4): consistent stills + a short
-               clip, NOT a 3D walkthrough. Revealed once a staged result exists. -->
+               re-renders, seed/style/LoRA locked), and the pan-and-zoom CLIP (the
+               photo itself moved in code, no model), under the staged result.
+               Each has its own honest note (§4.4: NOT a 3D walkthrough), sent by
+               /presets. Revealed once a staged result exists. -->
           <div class="studio-multiview" id="staging-multiview" hidden>
             <div class="studio-multiview-head">
               <h4 class="studio-multiview-title">Multi-view</h4>
               <p class="studio-note studio-multiview-limit" id="staging-multiview-limit">
-                Multi-view gives you consistent stills and a short clip &mdash; not
-                a 3D walkthrough. For a look-around you can drag, build a 360&deg;
-                view in the <strong>Look-around tour</strong> below.
+                Multi-view gives you consistent stills &mdash; not a 3D walkthrough.
+                For a view you can drag around, build a 360&deg; view in the
+                <strong>Look-around tour</strong> below.
               </p>
             </div>
             <div class="studio-multiview-controls">
@@ -1236,12 +1236,7 @@
               <button type="button" class="studio-thumb-btn" id="staging-angles-btn">
                 Generate angles
               </button>
-              <button type="button" class="studio-thumb-btn" id="staging-sweep-btn">
-                Generate sweep
-              </button>
-              <span class="studio-note" id="staging-sweep-note"></span>
             </div>
-            <p class="hub-error" id="staging-multiview-error" role="alert" hidden></p>
 
             <!-- The angles strip: the extra viewpoints as thumbnails (click to
                  zoom). Same room, same furniture/palette/style from each angle. -->
@@ -1252,15 +1247,36 @@
               <div class="studio-angles-strip" id="staging-angles-strip"></div>
             </div>
 
-            <!-- The sweep clip: a short gentle camera pan (a &lt;video&gt; for the
-                 real Wan mp4, an animated image for the sandbox preview). -->
+            <!-- The pan-and-zoom clip: every frame is a window onto the staged
+                 photo. An mp4 (a &lt;video&gt;), or an animated image on a machine
+                 without ffmpeg. -->
+            <div class="studio-multiview-head studio-panzoom-head">
+              <h4 class="studio-multiview-title">Pan-and-zoom clip</h4>
+              <p class="studio-note studio-multiview-limit" id="staging-panzoom-limit">
+                A smooth pan and zoom across your staged photo: every frame is your
+                photo, nothing is invented. It is not a 3D walkthrough; for a view you
+                can look around in, use the Look-around tour.
+              </p>
+            </div>
+            <div class="studio-multiview-controls">
+              <label class="studio-inline-label" for="staging-panzoom-preset">Camera move</label>
+              <select id="staging-panzoom-preset" class="hub-select">
+                <option value="push_in">Push in</option>
+                <option value="pan_right">Pan left to right</option>
+                <option value="pan_left">Pan right to left</option>
+              </select>
+              <button type="button" class="studio-thumb-btn" id="staging-sweep-btn">
+                Make clip
+              </button>
+            </div>
             <figure class="studio-sweep" id="staging-sweep-figure" hidden>
               <div class="studio-sweep-media" id="staging-sweep-media"></div>
               <figcaption class="studio-note">
-                A short gentle camera sweep &mdash; a clip, not a walkthrough.
-                <a class="studio-sweep-download" id="staging-sweep-download" download="staging_sweep" hidden>Download clip</a>
+                <span id="staging-sweep-caption">Your staged photo, panned and zoomed.</span>
+                <a class="studio-sweep-download" id="staging-sweep-download" download="staging_clip" hidden>Download clip</a>
               </figcaption>
             </figure>
+            <p class="hub-error" id="staging-multiview-error" role="alert" hidden></p>
           </div>
 
           <!-- The collapsible "structure" preview: line + depth maps side by

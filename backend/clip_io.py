@@ -1,0 +1,281 @@
+"""clip_io.py -- short clips in and out of plain frames, with ffmpeg (no model).
+
+Virtual Staging's pan-and-zoom clip and Video Studio's Style filters both make
+a clip in code, one frame at a time. This module is their one way to the disk:
+
+  Mp4Writer   frames (BGR arrays) -> H.264 mp4 (yuv420p, faststart), piped to
+              ffmpeg as they are made, so a clip is never held in memory. With
+              `audio_from`, the source clip's sound goes into the same file.
+  ClipReader  a video's frames (BGR arrays), piped out of ffmpeg one at a time.
+  probe_video its size as a viewer sees it, frame rate, length and sound.
+  write_webp  the fallback when the machine has no ffmpeg: an animated WebP.
+
+A job that is cancelled (`backend/job_context.py`) stops at the next frame:
+leaving either context manager through an exception kills its ffmpeg and
+deletes the half-written file.
+
+The mp4 is tagged and converted as BT.709, the colours every player assumes
+for HD video. Without that ffmpeg converts as BT.601 and the clip's colours
+drift from the photo's.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import logging
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Iterable, Iterator, Optional, Tuple
+
+from backend import job_context
+
+if TYPE_CHECKING:  # numpy / PIL are imported lazily, like the other engine modules
+    import numpy as np
+
+log = logging.getLogger("offline_ai.clip_io")
+
+
+# swscale's default rounding darkens a picture by 1-3 levels each way; these
+# flags keep the round trip's mean within 0.1 of a level.
+_ACCURATE = "accurate_rnd+full_chroma_int+full_chroma_inp"
+
+
+class ClipError(RuntimeError):
+    """A clip could not be read or written."""
+
+
+class FfmpegMissingError(ClipError):
+    """There is no ffmpeg on PATH."""
+
+
+def ffmpeg_path() -> Optional[str]:
+    return shutil.which("ffmpeg")
+
+
+def even(value: float) -> int:
+    """`value` as an even pixel count: yuv420p needs even frame sizes."""
+    return max(2, int(round(value)) // 2 * 2)
+
+
+def _tail(stream) -> str:
+    """The end of what ffmpeg wrote to `stream`, for an error message."""
+    stream.seek(0)
+    return stream.read().decode("utf-8", "replace").strip()[-400:]
+
+
+class _Ffmpeg:
+    """One ffmpeg process whose stderr goes to a temp file (a pipe nobody reads
+    would fill up and stall it)."""
+
+    def __init__(self, args: list, **popen) -> None:
+        exe = ffmpeg_path()
+        if exe is None:
+            raise FfmpegMissingError("ffmpeg was not found on PATH")
+        self._stderr = tempfile.TemporaryFile()
+        self.process = subprocess.Popen(
+            [exe, "-hide_banner", "-loglevel", "error", "-nostdin", *args],
+            stderr=self._stderr, **popen,
+        )
+
+    def finish(self) -> Tuple[int, str]:
+        code = self.process.wait()
+        text = _tail(self._stderr)
+        self._stderr.close()
+        return code, text
+
+    def kill(self) -> None:
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait()
+        self._stderr.close()
+
+
+class Mp4Writer:
+    """`with Mp4Writer(path, (w, h), fps) as out: out.write(bgr_frame)`."""
+
+    def __init__(
+        self, path: Path, size: Tuple[int, int], fps: float, *,
+        audio_from: Optional[Path] = None, crf: int = 17,
+    ) -> None:
+        self.path = Path(path)
+        self.width, self.height = int(size[0]), int(size[1])
+        if self.width % 2 or self.height % 2:
+            raise ClipError(f"an mp4 needs an even frame size, not {self.width}x{self.height}")
+        self.frames = 0
+        args = [
+            "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
+            "-s", f"{self.width}x{self.height}", "-r", f"{float(fps):.6f}", "-i", "pipe:0",
+        ]
+        if audio_from is not None:
+            args += ["-i", str(audio_from), "-map", "0:v:0", "-map", "1:a:0"]
+        args += [
+            "-vf", f"scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+{_ACCURATE}",
+            "-c:v", "libx264", "-preset", "medium", "-crf", str(int(crf)), "-pix_fmt", "yuv420p",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+            "-color_range", "tv",
+        ]
+        if audio_from is not None:
+            # apad + -shortest: the pictures decide the length, whether the
+            # source's sound is longer (a capped clip) or a little shorter.
+            args += ["-af", "apad", "-c:a", "aac", "-b:a", "192k", "-shortest"]
+        args += ["-movflags", "+faststart", str(self.path)]
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._ffmpeg = _Ffmpeg(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+
+    def write(self, frame: "np.ndarray") -> None:
+        job_context.check_cancelled()
+        if frame.shape != (self.height, self.width, 3):
+            raise ClipError(f"frame {self.frames} is {frame.shape}, not "
+                            f"{(self.height, self.width, 3)}")
+        try:
+            self._ffmpeg.process.stdin.write(frame.tobytes())
+        except (BrokenPipeError, OSError) as exc:
+            _code, text = self._ffmpeg.finish()
+            self.path.unlink(missing_ok=True)
+            raise ClipError(f"ffmpeg stopped while writing the clip: {text or exc}") from exc
+        self.frames += 1
+
+    def __enter__(self) -> "Mp4Writer":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if exc_type is not None:
+            with contextlib.suppress(OSError):
+                self._ffmpeg.process.stdin.close()
+            with contextlib.suppress(ValueError):  # finish() may have run already
+                self._ffmpeg.kill()
+            self.path.unlink(missing_ok=True)
+            return
+        with contextlib.suppress(BrokenPipeError):
+            self._ffmpeg.process.stdin.close()
+        code, text = self._ffmpeg.finish()
+        if code != 0 or not self.path.is_file():
+            self.path.unlink(missing_ok=True)
+            raise ClipError(f"ffmpeg could not write the clip: {text or f'exit code {code}'}")
+
+
+@dataclass(frozen=True)
+class VideoInfo:
+    """What ffprobe says about a video file, as a viewer sees it: `width` and
+    `height` are after the rotation a phone stores beside the picture."""
+
+    width: int
+    height: int
+    fps: float
+    frames: int
+    seconds: float
+    has_audio: bool
+
+
+def _rate(text: str) -> float:
+    number, _, divisor = str(text or "").partition("/")
+    try:
+        return float(number) / float(divisor or 1)
+    except (ValueError, ZeroDivisionError):
+        return 0.0
+
+
+def probe_video(path: Path) -> Optional[VideoInfo]:
+    """The video's shape, or None if ffprobe is missing or can't read the file."""
+    exe = shutil.which("ffprobe")
+    if exe is None:
+        return None
+    try:
+        out = subprocess.run(
+            [exe, "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
+            check=True, capture_output=True, text=True, timeout=60,
+        ).stdout
+        data = json.loads(out)
+        video = next(s for s in data["streams"] if s.get("codec_type") == "video")
+        width, height = int(video["width"]), int(video["height"])
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, StopIteration):
+        log.warning("ffprobe could not read %s", Path(path).name)
+        return None
+    turns = [video.get("tags", {}).get("rotate")]
+    turns += [side.get("rotation") for side in video.get("side_data_list", [])]
+    with contextlib.suppress(ValueError, TypeError):
+        turn = next((float(t) for t in turns if t is not None), 0.0)
+        if round(abs(turn)) % 180 == 90:
+            width, height = height, width  # ffmpeg turns the frames upright as it decodes
+    fps = _rate(video.get("avg_frame_rate")) or _rate(video.get("r_frame_rate")) or 24.0
+    seconds = 0.0
+    for source in (video.get("duration"), data.get("format", {}).get("duration")):
+        with contextlib.suppress(ValueError, TypeError):
+            seconds = seconds or float(source)
+    frames = 0
+    with contextlib.suppress(ValueError, TypeError):
+        frames = int(video.get("nb_frames") or 0)
+    frames = frames or max(1, int(round(seconds * fps)))
+    return VideoInfo(
+        width=width, height=height, fps=fps, frames=frames, seconds=seconds or frames / fps,
+        has_audio=any(s.get("codec_type") == "audio" for s in data["streams"]),
+    )
+
+
+class ClipReader:
+    """Iterate a video's frames as BGR arrays of `size`, at most `max_frames`,
+    every decoded frame kept (no frame-rate conversion)."""
+
+    def __init__(self, path: Path, size: Tuple[int, int], *, max_frames: int) -> None:
+        self.width, self.height = int(size[0]), int(size[1])
+        self._ffmpeg = _Ffmpeg(
+            [
+                "-i", str(path), "-map", "0:v:0", "-vsync", "0",
+                "-frames:v", str(max(1, int(max_frames))),
+                "-vf", f"scale={self.width}:{self.height}:flags=lanczos+{_ACCURATE}",
+                "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
+            ],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        )
+
+    def __iter__(self) -> Iterator["np.ndarray"]:
+        import numpy as np
+
+        count = self.width * self.height * 3
+        while True:
+            job_context.check_cancelled()
+            data = self._ffmpeg.process.stdout.read(count)
+            if len(data) < count:
+                return
+            yield np.frombuffer(data, np.uint8).reshape(self.height, self.width, 3).copy()
+
+    def __enter__(self) -> "ClipReader":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self._ffmpeg.process.stdout.close()
+        self._ffmpeg.kill()
+
+
+def write_webp(frames: Iterable["np.ndarray"], path: Path, fps: float) -> int:
+    """Write BGR `frames` as a looping animated WebP (the fallback without
+    ffmpeg; it holds every frame in memory, so keep them small). Returns the
+    frame count."""
+    from PIL import Image
+
+    images = []
+    for frame in frames:
+        job_context.check_cancelled()
+        images.append(Image.fromarray(frame[:, :, ::-1]))
+    if not images:
+        raise ClipError("there are no frames to write")
+    buffer = io.BytesIO()
+    # Whole-millisecond durations that add up to the clip's true length.
+    ends = [round(1000.0 * (i + 1) / float(fps)) for i in range(len(images))]
+    # kmax=1: every frame whole. By default WebP stores only what it thinks has
+    # changed, which smears a slow move.
+    images[0].save(
+        buffer, format="WEBP", save_all=True, append_images=images[1:], loop=0,
+        duration=[b - a for a, b in zip([0, *ends], ends)],
+        method=1, quality=82, kmin=0, kmax=1,
+    )
+    job_context.check_cancelled()
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(buffer.getvalue())
+    return len(images)

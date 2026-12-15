@@ -12,7 +12,7 @@ unlike `tests/test_verify_phase0.py` -- this file verifies `verify_phase3.py`
 ENTIRELY by running it as a real subprocess (`python scripts/verify_phase3.py`),
 exactly as a human / CI would invoke it. A green run here IS the mock-mode demo
 `verify_phase3.py` itself is; the real-hardware run (network cable out, real
-Flux/ComfyUI/Wan engines) is Phase 8, rows DV-129..DV-165.
+Flux/ComfyUI engines) is Phase 8, rows DV-129..DV-165.
 """
 
 from __future__ import annotations
@@ -87,10 +87,9 @@ def test_stacked_cases_flagged_and_peak_under_budget():
     assert "place furniture" not in p3_18, p3_18
 
 
-def test_swap_and_fallback_asserted_from_logs():
-    # The task's "verified from logs" wording: the Flux<->Wan swap ordering and
-    # the Q4_K_M OOM fallback both pass, which (per the script) requires their
-    # literal server-log lines to have been captured.
+def test_fallback_and_pan_zoom_asserted_from_logs():
+    # The Q4_K_M OOM fallback passes only with its literal server-log line
+    # captured; the pan-and-zoom clip (P3-11) only with no ComfyUI run in the log.
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output

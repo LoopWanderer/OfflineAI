@@ -18,8 +18,8 @@ output were removed (owner decision), so with the network disconnected face
 swap, upscale, and style each render one capped job; peak VRAM per job
 recorded (expect 12-16GB for Wan jobs -- record the worst case); Wan
 exclusivity verified (acquiring it unloads the VLM/Flux, logs); the Phase-3
-staging sweep is live and produces a clip; expectation copy visible in every
-mode; Release VRAM -> baseline; wipes clean.
+staging clip (a pan and zoom since 2026-12-15) renders without a model;
+expectation copy visible in every mode; Release VRAM -> baseline; wipes clean.
 
 The check ids (P7-xx) map 1:1 to `docs/VERIFY_PHASE7.md`:
 
@@ -34,8 +34,8 @@ The check ids (P7-xx) map 1:1 to `docs/VERIFY_PHASE7.md`:
     P7-05   Wan exclusivity: acquiring Wan unloads a resident VLM, and
             separately a resident Flux base, first (logged); Wan then holds
             the GPU exclusively
-    P7-06   Phase-3 staging sweep is live: produces a clip via the Flux<->Wan
-            swap
+    P7-06   Phase-3 staging clip: the pan-and-zoom renders with no model, and
+            the Flux base Staging has loaded stays loaded
     P7-07   Release VRAM -> baseline from a warm state
     P7-08   Leaving Video Studio wipes every sub-mode's jobs + unloads
             whatever was resident
@@ -46,13 +46,13 @@ Sandbox vs. hardware (`dev_phases/01_SANDBOX_WORKFLOW.md`). In mock mode (the
 sandbox default) every check runs for real against the real routing /
 Model-Manager / idle-policy / session code paths -- the exclusive Wan
 acquire/unload ordering, the base-independent face-swap/upscale acquires, the
-Flux<->Wan load-swap for the sweep, the VRAM accounting,
+staging clip that loads nothing, the VRAM accounting,
 and the expectation copy are all genuine. Only each engine's own OUTPUT is
 mocked: Wan renders a representative Pillow clip (Style), ReActor
-composites a stable-region face swap, Real-ESRGAN resizes+sharpens frames, and
-the sweep renders a Ken-Burns pan/zoom of the real input image.
+composites a stable-region face swap, and Real-ESRGAN resizes+sharpens frames.
+The staging clip is the real renderer in every mode.
 So a green run here proves the plumbing, the per-mode job pipeline, the
-exclusivity + base-independence guarantees, the gated sweep flip, and
+exclusivity + base-independence guarantees, the staging clip, and
 the VRAM accounting -- not real Wan/ReActor/Real-ESRGAN render QUALITY or real
 gigabytes. Everything that needs the real engines, real weights, real render
 quality, or `nvidia-smi` is registered in `docs/DEFERRED_VERIFICATION.md`
@@ -70,7 +70,7 @@ ComfyUI's per-prompt limit is raised to match; the VRAM meter reads the card
 (NVML), so "nothing loaded" (P7-07, P7-08) is the run's starting reading plus
 `verify_common.IDLE_SLACK_GB` instead of exactly 0.0, and "loaded" is above it;
 `--clip` (an mp4: the drawn animated WebP can't reach VHS_LoadVideo, KI-093),
-`--face-source` (a synthetic face) and `--sweep-image` replace the drawn
+`--face-source` (a synthetic face) and `--staged-image` replace the drawn
 stand-ins; `--out DIR` saves every clip, to look at.
 
 Exit code: 0 iff nothing FAILED, else 1.
@@ -109,7 +109,7 @@ ENGINES = ("comfy", "vlm")
 RUN = verify_common.RunMode(timeout_s=JOB_TIMEOUT_S)
 
 VS_BASE = "/api/video_studio"
-SWEEP_BASE = "/api/image_studio/staging"
+STAGING_BASE = "/api/image_studio/staging"
 
 
 # ---------------------------------------------------------------------------
@@ -157,7 +157,7 @@ class Context:
 
 class _LogCapture(logging.Handler):
     """Captures every `offline_ai.*` log record emitted while attached -- the
-    exclusivity claims (P7-05) and the Flux<->Wan swap claim (P7-06)
+    exclusivity claims (P7-05) and "no ComfyUI run" (P7-06)
     are asserted straight from the log lines a real Phase-8 operator would
     read in the server console (mirrors verify_phase6.py's `_LogCapture`)."""
 
@@ -502,53 +502,52 @@ def check_wan_exclusivity(api: Api, ctx: Context, log: _LogCapture) -> CheckResu
     )
 
 
-def check_staging_sweep_live(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P7-06 -- the Phase-3 staging sweep (previously capability-gated on Wan)
-    is now live: it produces a clip via the same Flux<->Wan load-swap."""
+def check_staging_pan_zoom(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
+    """P7-06 -- the Phase-3 staging clip. Until 2026-12-15 this was the Wan2.2
+    camera sweep, with a Flux<->Wan load-swap; now the staged photo is panned and
+    zoomed in code. So the Flux base multi-view leaves loaded must still be there."""
+    name = "Phase-3 staging clip (pan and zoom, no model)"
     mgr = model_manager.get_manager()
     mgr.release_all()
-    # A sweep follows a staged room: start from the base a multi-view leaves
-    # resident (`image_control`, the taller staging base), which the sweep
-    # reloads on return (KI-127: it reloads the base loaded before it).
     mgr.acquire("image_studio", [config.IMAGE_STUDIO_MULTIVIEW_KEY])
+    before = mgr.status()["loaded_models"]
     problems: List[str] = []
-
-    cap = api.client.get(f"{SWEEP_BASE}/sweep/capability").json()
-    if not cap.get("available"):
-        problems.append(f"sweep capability not available: {cap}")
+    clip: dict = {}
 
     log.clear()
-    sweep_image = RUN.inputs.get("sweep_image")
-    r = api.client.post(f"{SWEEP_BASE}/sweep", json={
-        "image": verify_common.file_data_url(sweep_image) if sweep_image else _img_data_url(512, 384)})
+    staged = RUN.inputs.get("staged_image")
+    r = api.client.post(f"{STAGING_BASE}/sweep", json={
+        "image": verify_common.file_data_url(staged) if staged else _img_data_url(512, 384)})
     if r.status_code != 200:
         problems.append(f"POST /sweep -> {r.status_code}: {r.text}")
     else:
-        job_id = r.json()["id"]
         # The staging job poll route lives on the parent Image Studio router
         # (`/api/image_studio/job/{id}`), not under the `/staging` prefix.
-        body = _poll(api.client, f"/api/image_studio/job/{job_id}")
-        verify_common.save_job_images(RUN, "P7-06_staging_sweep", body)
+        body = _poll(api.client, f"/api/image_studio/job/{r.json()['id']}")
+        verify_common.save_job_images(RUN, "P7-06_staging_clip", body)
+        clip = (body.get("meta") or {}).get("pan_zoom") or {}
         if body.get("status") != "complete":
-            problems.append(f"sweep job status={body.get('status')} error={body.get('error')}")
+            problems.append(f"clip job status={body.get('status')} error={body.get('error')}")
         images = body.get("images") or []
         if not images or not str(images[0].get("data_url", "")).startswith("data:"):
-            problems.append(f"expected a rendered sweep clip, got {images[:1]}")
-        if not log.has("staging sweep", "Flux stack unloaded", "Wan resident"):
-            problems.append("no 'staging sweep ... Flux stack unloaded, Wan resident' swap log line")
+            problems.append(f"expected a rendered clip, got {images[:1]}")
+        if mgr.status()["loaded_models"] != before:
+            problems.append(f"the loaded models changed from {before} to "
+                            f"{mgr.status()['loaded_models']}")
+        if log.has("running ComfyUI workflow") or _log_peak_vram_gb(log):
+            problems.append("a model loaded or a ComfyUI workflow ran for the clip")
 
-    peak = max(api.vram_used_gb(), _log_peak_vram_gb(log))
-    ctx.note(peak)
-    ctx.scenario_peaks["Staging sweep (Phase 3)"] = peak
+    ctx.note(api.vram_used_gb())
     mgr.release_all()
     if problems:
-        return bad("P7-06", "Phase-3 staging sweep is now live", "; ".join(problems))
+        return bad("P7-06", name, "; ".join(problems))
     return ok(
-        "P7-06", "Phase-3 staging sweep is now live", (
-            f"sweep_capability().available == True; POST /sweep produced a real clip via the logged "
-            f"Flux<->Wan load-swap; peak VRAM {peak:.2f}GB"
+        "P7-06", name, (
+            f"POST /sweep made a {clip.get('seconds')} s clip ({clip.get('width')}x"
+            f"{clip.get('height')}, {clip.get('frames')} frames) with no ComfyUI run; "
+            f"{before} stayed loaded"
         ),
-        hardware_note="REAL Wan2.2 camera-sweep clip quality on the production card is DV-154 (Task 3.4).",
+        hardware_note="the clip looking smooth, with no border and nothing invented, is DV-303.",
     )
 
 
@@ -652,7 +651,7 @@ def check_peak_budget(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
             problems.append(f"{name} peaked at {peak:.2f}GB > {VRAM_BUDGET_GB:.0f}GB budget")
     if ctx.peak_vram_gb > VRAM_BUDGET_GB:
         problems.append(f"overall run peaked at {ctx.peak_vram_gb:.2f}GB > {VRAM_BUDGET_GB:.0f}GB budget")
-    expected = {"Face Swap", "Upscale", "Style", "Staging sweep (Phase 3)"}
+    expected = {"Face Swap", "Upscale", "Style"}
     missing = expected - set(ctx.scenario_peaks)
     if missing:
         problems.append(f"missing recorded peak(s) for: {sorted(missing)}")
@@ -682,7 +681,7 @@ def _build_checks() -> List[Callable]:
         check_upscale,               # P7-03
         check_style,                 # P7-04
         check_wan_exclusivity,       # P7-05
-        check_staging_sweep_live,    # P7-06
+        check_staging_pan_zoom,      # P7-06
         check_release_vram,          # P7-07
         check_wipe_clean,            # P7-08
         check_peak_budget,           # P7-09
@@ -744,7 +743,7 @@ def print_report(results: List[CheckResult], ctx: Context) -> bool:
         print("        (read after each job) into the Model Manager's load estimates; look at")
         print("        every saved clip (--out): a job can complete and still be wrong.")
     else:
-        print("  NOTE: mock mode -- plumbing + the four per-job scenarios + the")
+        print("  NOTE: mock mode -- plumbing + the per-job scenarios + the")
         print("        exclusivity/base-independence ordering + VRAM ACCOUNTING verified.")
         print("        Re-run with OFFLINE_AI_EXECUTION_MODE=real on the machine (network")
         print("        cable OUT) to confirm DV-251..DV-275.")
@@ -762,8 +761,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         "needs one: an animated WebP can't reach VHS_LoadVideo, KI-093)")
     parser.add_argument("--face-source", type=Path, default=None, metavar="P",
                         help="P7-02, P7-08: the face to swap onto the clip (a synthetic photo)")
-    parser.add_argument("--sweep-image", type=Path, default=None, metavar="P",
-                        help="P7-06: the staged room the camera sweep moves through")
+    parser.add_argument("--staged-image", type=Path, default=None, metavar="P",
+                        help="P7-06: the staged room the pan-and-zoom clip moves across")
     return parser.parse_args(argv)
 
 
@@ -772,7 +771,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
     RUN = verify_common.run_mode(args, engines=ENGINES, mock_timeout_s=JOB_TIMEOUT_S,
                                  inputs={"clip": args.clip, "face_source": args.face_source,
-                                         "sweep_image": args.sweep_image})
+                                         "staged_image": args.staged_image})
     if config.component_mode("comfy") == "real" and "clip" not in RUN.inputs:
         print("[verify_phase7] warning: ComfyUI is real but no --clip was given; the drawn "
               "animated WebP can't reach VHS_LoadVideo (KI-093)", flush=True)

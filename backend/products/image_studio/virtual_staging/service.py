@@ -50,7 +50,16 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from backend import comfy_driver, config, idle_policy, model_manager, session, vlm
+from backend import (
+    clip_io,
+    comfy_driver,
+    config,
+    idle_policy,
+    job_context,
+    model_manager,
+    session,
+    vlm,
+)
 from PIL import Image, ImageFilter
 
 from backend.products.image_studio import enhance, jobs
@@ -73,6 +82,7 @@ from backend.products.image_studio.virtual_staging import (
     finishing,
     lookaround,
     multiview,
+    panzoom,
     place_furniture,
     staging,
     structure,
@@ -679,8 +689,7 @@ def staging_presets() -> Dict[str, Any]:
             "creativity": config.IMAGE_STUDIO_STAGING_DEFAULT_CREATIVITY,
         },
         # Multi-view (Task 3.4): the angle presets + count defaults, the DOCUMENTED
-        # plausible viewpoint range, the sweep capability (so the button gates
-        # gracefully), and the verbatim-close HONEST-LIMIT notice (§4.4). One
+        # plausible viewpoint range, and the HONEST-LIMIT notice (§4.4). One
         # server-side source of truth for the copy the pane shows.
         "multiview": {
             "angles": multiview.angle_presets(),
@@ -688,7 +697,12 @@ def staging_presets() -> Dict[str, Any]:
             "max_angles": config.IMAGE_STUDIO_MULTIVIEW_MAX_ANGLES,
             "plausible_range": multiview.plausible_range(),
             "honest_limit": config.IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT,
-            "sweep": multiview.sweep_capability(),
+        },
+        # The pan-and-zoom clip: its camera moves and its own honest note.
+        "pan_zoom": {
+            "presets": panzoom.presets_public(),
+            "default_preset": config.IMAGE_STUDIO_PANZOOM_DEFAULT_PRESET,
+            "honest_limit": config.IMAGE_STUDIO_PANZOOM_HONEST_LIMIT,
         },
     }
 
@@ -1151,233 +1165,77 @@ def multiview_endpoint(payload: MultiviewRequest) -> JobResponse:
 
 
 # ===========================================================================
-# Multi-view: the optional Wan2.2 camera sweep (Task 3.4) -- the Flux<->Wan swap
+# The pan-and-zoom clip -- the staged photo, moved in code (the owner, 2026-12-15)
 # ===========================================================================
-# `01_PROJECT_DESIGN.md` §4.2b "Wan2.2 sweep"; §4.4 (short clip, not a walkthrough).
-# The staged still -> a short gentle camera-sweep clip on Wan2.2 TI2V-5B (GGUF Q8).
-# Wan needs ~12-14GB and CANNOT co-reside with the ~14GB Flux stack, so the Model
-# Manager UNLOADS the Flux control base FIRST, loads Wan, renders, and reloads the
-# control base ON RETURN -- an explicit, LOGGED load-swap (the ColQwen-ingest
-# precedent). Gated behind a capability check so the button degrades gracefully
-# until Phase 7 installs Wan.
+# It replaced the Wan2.2 camera sweep (OWNER_DECISIONS.md M) and kept its
+# endpoint. `panzoom.py` renders it on the CPU from the photo itself, in mock and
+# real mode alike: no Model Manager, no ComfyUI, and whatever Flux base Staging
+# has loaded stays loaded.
 #
-#   POST /api/image_studio/staging/sweep             staged still -> a clip (a JOB)
-#   GET  /api/image_studio/staging/sweep/capability  is the sweep offered? (button gate)
+#   POST /api/image_studio/staging/sweep   staged still + camera move -> a clip (a JOB)
 
 STAGING_SWEEP_FEATURE = "staging_sweep"
 
 
-def _touch_staging_sweep_idle() -> None:
-    """Re-touch the sweep idle window so a slow Wan render can't have the ~5-min
-    window expire mid-job."""
-    idle_policy.get_policy().touch(PRODUCT_ID, feature=STAGING_SWEEP_FEATURE)
-
-
-def _sweep_results_dir(job_id: str) -> Path:
-    directory = session.get_store().temp_dir(PRODUCT_ID) / "sweep" / job_id
-    directory.mkdir(parents=True, exist_ok=True)
-    return directory
-
-
 class SweepRequest(BaseModel):
-    """A camera-sweep request (`01_PROJECT_DESIGN.md` §4.2b). `image` is the STAGED
-    still (base64 data URL) to animate into a short gentle camera-sweep clip. No
-    other inputs -- the sweep is a Wan image-to-video of the staged room."""
+    """`image` is the STAGED still (base64 data URL). `preset` is the camera
+    move: "push_in" (the default), "pan_right" or "pan_left"."""
 
     image: str
+    preset: Optional[str] = None
 
 
-def _sweep_clip_result(clip: comfy_driver.ComfyImage, mime: str) -> jobs.ImageResult:
-    """Embed the sweep clip as an in-memory base64 `data:` URL, PRESERVING its
-    video/animation mime (`_comfy_image_to_result` would force image/png). Real
-    Wan produces `video/mp4`; the sandbox mock an animated `image/webp` -- the
-    frontend renders a `<video>` or `<img>` by this mime."""
-    return jobs.ImageResult(
-        index=0, filename=clip.filename, mime=mime,
-        data_url=vlm.image_bytes_to_data_url(clip.data, mime),
-    )
+def _run_sweep_job(job: jobs.ImageJob, *, image_bytes: bytes, preset: str) -> None:
+    """Background worker: render the clip frame by frame. A session wipe stops
+    it at the next frame (`clip_io` checks, kills ffmpeg and removes the file)."""
+    directory = session.get_store().temp_dir(PRODUCT_ID) / "panzoom" / job.id
+    directory.mkdir(parents=True, exist_ok=True)
 
+    def on_frame(done: int, total: int) -> None:
+        job.update(progress=0.98 * done / total, phase=f"Rendering frame {done}/{total}")
 
-def _sweep_reload_keys(swap: Dict[str, Any]) -> List[str]:
-    """What the sweep reloads on return (KI-127). An explicit
-    `OFFLINE_AI_IMAGE_STUDIO_SWEEP_RELOAD_KEY` wins ("" reloads nothing).
-    Otherwise: the Flux base(s) Image Studio had loaded when the sweep started
-    (`swap["before"]`, recorded only when Image Studio was the active product),
-    never Wan and never a base-independent tool; none -> nothing."""
-    override = config.IMAGE_STUDIO_SWEEP_RELOAD_KEY
-    if override is not None:
-        return [override] if override else []
-    if swap.get("before_product") != PRODUCT_ID:
-        return []
-    return [k for k in swap.get("before", [])
-            if k in config.IMAGE_STUDIO_SWEEP_FLUX_BASE_KEYS]
-
-
-def _swap_back_from_sweep(manager: model_manager.ModelManager, swap: Dict[str, Any]) -> None:
-    """RELOAD ON RETURN: unload Wan and reload the Flux base that was loaded
-    before the sweep, so the staging session stays warm for the next step
-    (design: "reload on return"; KI-127: `image_place` after a furnish,
-    `image_control` after an exterior). Best-effort -- a reload hiccup must never
-    crash the worker or mask the sweep's own outcome (mirrors the free_memory
-    best-effort pattern). Records what happened on `swap` for the job meta (the
-    swap-ordering evidence): `reloaded_on_return` is the reloaded key, or None."""
-    reload_keys = _sweep_reload_keys(swap)
     try:
-        if reload_keys:
-            _acquire_edit_models(manager, reload_keys)  # unloads Wan, loads the base
-            swap["reloaded_on_return"] = (
-                reload_keys[0] if len(reload_keys) == 1 else list(reload_keys))
-            log.info("staging sweep: Wan unloaded -- reloaded the Flux base "
-                     "'%s' on return", ", ".join(reload_keys))
-        else:
-            manager.unload_product(PRODUCT_ID)  # unload Wan; next staging op lazy-loads
-            swap["reloaded_on_return"] = None
-            log.info("staging sweep: Wan unloaded -- no Flux base to reload; the "
-                     "next staging op loads its own")
-    except Exception as exc:  # noqa: BLE001 -- best-effort; never crash the worker on reload
-        swap["reload_error"] = str(exc)
-        log.warning("staging sweep: reload-on-return failed (%s) -- Release VRAM / the "
-                    "next staging op will recover", exc)
-
-
-def _run_sweep_job(job: jobs.ImageJob, *, image_bytes: bytes) -> None:
-    """Background worker: the explicit, logged Flux<->Wan LOAD-SWAP + the sweep.
-
-    Ordering (proven in the server log by the Model Manager + recorded on the job
-    meta's `model_swap`): unload the Flux stack FIRST -> load Wan (~12-14GB) ->
-    render the clip -> reload the base found before ON RETURN. Wan is swapped back in a
-    `finally` so a mid-sweep failure never leaves ~13GB resident. The two bases
-    never co-reside (that would bust 16GB)."""
-    manager = model_manager.get_manager()
-    store = session.get_store()
-    save_dir = _sweep_results_dir(job.id)
-
-    def on_progress(event: comfy_driver.ProgressEvent) -> None:
-        _apply_comfy_progress(job, event)
-        _touch_staging_sweep_idle()
-
-    def on_phase(text: str) -> None:
-        job.update(phase=text)
-        _touch_staging_sweep_idle()
-
-    # Capability guard (belt-and-suspenders; the endpoint already gated a 409).
-    cap = multiview.sweep_capability()
-    if not cap.get("available"):
-        job.fail(str(cap.get("reason", "The camera sweep is unavailable.")))
+        clip = panzoom.make_clip(image_bytes, preset, directory, on_frame=on_frame)
+        data = clip.path.read_bytes()
+    except (panzoom.PanZoomError, clip_io.ClipError, OSError) as exc:
+        log.warning("pan-and-zoom job %s failed: %s", job.id, exc)
+        job.fail(str(exc))
         return
-
-    still_path = store.save_upload(PRODUCT_ID, "sweep_staged.png", image_bytes)
-
-    # -- the explicit Flux<->Wan LOAD-SWAP: unload the Flux stack FIRST ----------
-    pre_status = manager.status()
-    pre = pre_status["loaded_models"]
-    swap: Dict[str, Any] = {
-        "before": list(pre),
-        "before_product": pre_status["active_product"],
-        "unloaded_flux": [k for k in pre if k != config.IMAGE_STUDIO_SWEEP_KEY],
-        "loaded_for_sweep": config.IMAGE_STUDIO_SWEEP_KEY,
-    }
-    on_phase("Unloading the Flux stack, loading Wan2.2 TI2V-5B (~12–14GB)…")
-    try:
-        # _acquire_edit_models unloads the currently-resident DIFFERENT set (the
-        # Flux control base) BEFORE loading Wan -- so the two never co-reside. The
-        # Model Manager logs the unload-then-load ordering.
-        _acquire_edit_models(manager, [config.IMAGE_STUDIO_SWEEP_KEY])
-    except comfy_driver.ComfyError as exc:
-        log.warning("staging sweep job %s: Wan base load failed: %s", job.id, exc)
-        job.fail(str(exc))
-        _swap_back_from_sweep(manager, swap)  # nothing loaded, but restore the base
-        job.update_meta(model_swap=swap)
-        return
-
-    est = manager.estimated_vram_gb()
-    # Record the resident-VRAM estimate WITH Wan loaded (and Flux unloaded) -- this
-    # is the no-co-residence evidence: it is Wan's footprint ALONE (~13GB), never
-    # Flux (~14GB) + Wan (~13GB) = ~27GB, proving the Flux stack was unloaded FIRST.
-    swap["sweep_vram_gb"] = est
-    job.update_meta(
-        model_swap=swap, est_vram_gb=est, est_peak_vram_gb=multiview.sweep_vram_gb(),
-        base="Wan2.2-TI2V-5B", honest_limit=config.IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT,
+    job.update_meta(pan_zoom=clip.to_public(), note=clip.note)
+    job_context.check_cancelled()  # nothing lands in a session wiped meanwhile
+    job.complete(
+        [jobs.ImageResult(
+            index=0, filename=clip.path.name, mime=clip.mime,
+            data_url=vlm.image_bytes_to_data_url(data, clip.mime),
+        )],
+        phase=f"{panzoom.PRESETS[preset]}: {clip.seconds:.0f} s clip ready",
     )
-    log.info("staging sweep job %s: Flux stack unloaded, Wan resident -- est VRAM "
-             "%.2fGB (< %.0fGB; Flux+Wan never co-resident)", job.id, est,
-             config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB)
-
-    result = None
-    try:
-        result = multiview.run_sweep(
-            staged_still_path=still_path, save_dir=save_dir,
-            on_progress=on_progress, on_phase=on_phase,
-        )
-    except multiview.SweepUnavailableError as exc:
-        job.fail(str(exc))
-    except (multiview.MultiviewError, comfy_driver.ComfyError) as exc:
-        log.warning("staging sweep job %s failed: %s", job.id, exc)
-        job.fail(str(exc))
-    finally:
-        # RELOAD ON RETURN -- always (even on failure), so the ~13GB Wan is freed.
-        _swap_back_from_sweep(manager, swap)
-
-    job.update_meta(model_swap=swap, est_vram_gb=manager.estimated_vram_gb())
-    if result is None:
-        return  # the job already failed above
-
-    clip_result = _sweep_clip_result(result.clip, result.mime)
-    job.update_meta(
-        sweep={"seconds": result.seconds, "fps": result.fps, "frames": result.frames,
-               "mode": result.mode, "mime": result.mime},
-        est_peak_vram_gb=result.est_peak_vram_gb,
-    )
-    job.complete([clip_result], phase="Camera sweep ready — a short clip, not a walkthrough")
-    log.info(
-        "staging sweep job %s: %s clip (%s), swap %s -> reloaded '%s', est peak VRAM "
-        "%.2fGB (< %.0fGB)",
-        job.id, result.mode, result.mime, swap.get("unloaded_flux"),
-        swap.get("reloaded_on_return"), result.est_peak_vram_gb,
-        config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB,
-    )
-
-
-@router.get("/sweep/capability")
-def sweep_capability_endpoint() -> Dict[str, Any]:
-    """Is the camera-sweep button offered, and why (Task 3.4)? The frontend gates
-    the button on `available` so the feature degrades gracefully until Phase 7
-    installs Wan2.2 (the "or the button is cleanly gated")."""
-    return multiview.sweep_capability()
 
 
 @router.post("/sweep", response_model=JobResponse)
 def sweep_endpoint(payload: SweepRequest) -> JobResponse:
-    """Render a short gentle camera-sweep clip from a staged still (Task 3.4).
-
-    Gated by the capability check (409 if Wan2.2 is unavailable -- the button is
-    cleanly gated client-side too). Starts a pollable job that performs the
-    explicit Flux<->Wan load-swap (unload the Flux stack first, load Wan, render,
-    reload the control base on return). The honest limit stands: a short clip, NOT
-    a 3D walkthrough."""
+    """Make a short pan-and-zoom clip of a staged still: a pollable job, like
+    every staging step, but with no model behind it. Every frame is the photo."""
     data, _mime, _size = _decode_uploaded_image(payload.image, field="image")
+    try:
+        preset = panzoom.resolve_preset(payload.preset)
+    except panzoom.PanZoomError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    cap = multiview.sweep_capability()
-    if not cap.get("available"):
-        # 409 Conflict: the request is well-formed but the feature isn't available
-        # in this environment yet (Wan not installed / disabled) -- a clean gate,
-        # not a 500. The frontend hides the button, but a direct call still gates.
-        raise HTTPException(status_code=409, detail=str(cap.get("reason",
-                            "The camera sweep is unavailable in this environment.")))
-
+    # The user is at work in Staging, so the models it has loaded stay warm.
     policy = idle_policy.get_policy()
     policy.register_feature(PRODUCT_ID, STAGING_SWEEP_FEATURE, idle_policy.STYLE_SERVICE)
     policy.touch(PRODUCT_ID, feature=STAGING_SWEEP_FEATURE)
 
     job = jobs.new_job("staging_sweep", product_id=PRODUCT_ID, meta={
-        "sub_mode": "sweep", "model_keys": [config.IMAGE_STUDIO_SWEEP_KEY],
-        "base": "Wan2.2-TI2V-5B", "capability": cap,
-        "honest_limit": config.IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT,
+        "sub_mode": "pan_zoom", "preset": preset, "model_keys": [],
+        "honest_limit": config.IMAGE_STUDIO_PANZOOM_HONEST_LIMIT,
     })
-    job.mark_running(phase="Preparing the Flux↔Wan swap…")
+    job.mark_running(phase="Reading the photo…")
     session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
-    jobs.run_in_thread(job, lambda: _run_sweep_job(job, image_bytes=data))
-    log.info("staging sweep: started job %s (mode=%s)", job.id, cap.get("mode"))
+    jobs.run_in_thread(
+        job, lambda: _run_sweep_job(job, image_bytes=data, preset=preset), uses_models=False)
+    log.info("pan-and-zoom: started job %s (%s)", job.id, preset)
     return _to_response(job)
 
 

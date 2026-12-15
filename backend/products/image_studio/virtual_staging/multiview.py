@@ -1,53 +1,39 @@
-"""multiview.py -- Virtual Staging multi-view: consistent angles + optional sweep (Task 3.4).
+"""multiview.py -- Virtual Staging multi-view: consistent extra angles (Task 3.4).
 
 `01_PROJECT_DESIGN.md` §4.2b row "Multi-view staging" (Flux.1-dev **GGUF Q5_K_S**
-+ depth ControlNet, **seed/style locked**; Wan2.2 sweep) and §4.4's HONEST LIMIT
-("no free-roam 3D walkthrough from one photo"); `02_DEVELOPMENT_PLAN.md` Phase 3
-risk "Single-photo 3D navigation -> multi-view = consistent stills + short clip;
-say so in UI". Two features under one honest promise -- consistent extra STILLS +
-a short CLIP, NOT a 3D walkthrough:
++ depth ControlNet, **seed/style locked**) and §4.4's HONEST LIMIT ("no free-roam
+3D walkthrough from one photo"); `02_DEVELOPMENT_PLAN.md` Phase 3 risk
+"Single-photo 3D navigation".
 
-  1. **ANGLES.** From the staged result, generate N alternate viewpoints by
-     WARPING the staged still and the room's depth map as a MODEST camera move
-     (small translations/rotations only -- the plausible range is documented in
-     `plan_angles` and enforced by `plan_angles`/`AnglePlan`), then RE-RENDERING
-     with the **SAME seed, style prompt, LoRAs, and ControlNet stack LOCKED** so
-     the furnishing stays consistent across angles (the risk-register mitigation).
-     Runs on the shared Flux.1-dev GGUF Q5_K_S control base (`image_control`) +
-     Union depth ControlNet conditioned on the WARPED depth map, starting from the
-     WARPED still (KI-115 option C: `warp_angle_inputs`): the strip the move
-     uncovers is filled and re-rendered fully, the rest gets a light touch (a
-     per-pixel DifferentialDiffusion mask); Q4_K_M on OOM (exactly like Task-3.2
-     staging). The per-angle re-render is a full ControlNet render, so multiple
-     angles run one after another on the resident base (no reload).
+From the staged result, generate N alternate viewpoints by WARPING the staged
+still and the room's depth map as a MODEST camera move (small translations/
+rotations only -- the plausible range is documented in `plan_angles` and enforced
+by `plan_angles`/`AnglePlan`), then RE-RENDERING with the **SAME seed, style
+prompt, LoRAs, and ControlNet stack LOCKED** so the furnishing stays consistent
+across angles (the risk-register mitigation). Runs on the shared Flux.1-dev GGUF
+Q5_K_S control base (`image_control`) + Union depth ControlNet conditioned on the
+WARPED depth map, starting from the WARPED still (KI-115 option C:
+`warp_angle_inputs`): the strip the move uncovers is filled and re-rendered fully,
+the rest gets a light touch (a per-pixel DifferentialDiffusion mask); Q4_K_M on
+OOM (exactly like Task-3.2 staging). The per-angle re-render is a full ControlNet
+render, so multiple angles run one after another on the resident base (no reload).
 
-  2. **SWEEP (optional).** Feed the staged still into Wan2.2 TI2V-5B (GGUF Q8) for
-     a short (~3-5s) gentle camera-sweep clip. Wan needs ~12-14GB and CANNOT
-     co-reside with the ~14GB Flux stack, so the Model Manager UNLOADS the Flux
-     control base first, loads Wan, and reloads the control base on return -- an
-     explicit, logged load-swap orchestrated by the service (the ColQwen-ingest
-     precedent). Gated behind `sweep_capability()` so the button degrades
-     gracefully until Phase 7 installs Wan.
+The short clip that used to live here (a Wan2.2 camera sweep) is now a plain
+pan and zoom of the photo, with no model: `panzoom.py` (the owner, 2026-12-15).
 
 The honest limit made concrete: a single photo carries no true 3D, so only a
 MODEST parallax is believable -- beyond the documented range the depth warp tears
 (disocclusion holes the re-render cannot invent). The angle presets stay within
-the range; the UI says so verbatim-close (`IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT`).
+the range; the UI says so (`IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT`).
 
 Sandbox seam (`dev_phases/01_SANDBOX_WORKFLOW.md` §1-2): the ONLY engine
-touchpoints are the re-render (`multiview.json`) and the sweep (`sweep.json`) via
-`comfy_driver.run_workflow`. Following the structure.py / place_furniture.py mock
-philosophy, both ALSO carry a genuinely-representative pure-Pillow mock derived
-from the ACTUAL staged still -- an angle is the warped, filled still the real
-render starts from (`warp_angle_inputs`, the SAME transform as its depth map), so
-the sandbox angles move exactly as the real ones do, and the sweep is a gentle
-"Ken Burns" pan/zoom animated WebP (a real short clip). Everything else -- angle
-planning + range clamping, the depth-map warp, the seed/style/LoRA/ControlNet
-lock, the sequential per-angle orchestration, the Q4_K_M fallback, and the sweep
-capability gate -- runs FOR REAL in the sandbox. Real Flux depth-locked re-render
-quality, real Wan2.2 clip quality, measured VRAM, and the real Flux<->Wan swap on
-hardware are Phase-8 ledger rows (`docs/DEFERRED_VERIFICATION.md`). OS-agnostic
-(`pathlib`); no model file is ever downloaded here.
+touchpoint is the re-render (`multiview.json`) via `comfy_driver.run_workflow`.
+Its mock is the warped, filled still the real render starts from
+(`warp_angle_inputs`, the SAME transform as its depth map), so the sandbox angles
+move exactly as the real ones do. Everything else -- angle planning + range
+clamping, the depth-map warp, the seed/style/LoRA/ControlNet lock, the sequential
+per-angle orchestration and the Q4_K_M fallback -- runs FOR REAL in the sandbox.
+OS-agnostic (`pathlib`); no model file is ever downloaded here.
 """
 
 from __future__ import annotations
@@ -71,7 +57,7 @@ if TYPE_CHECKING:  # PIL / numpy / cv2 imported lazily inside functions (structu
 
 log = logging.getLogger("offline_ai.image_studio.virtual_staging.multiview")
 
-# The re-render + sweep recipes live alongside this module.
+# The re-render recipe lives alongside this module.
 WORKFLOWS_DIR = Path(__file__).resolve().parent / "workflows"
 
 # A ComfyUI progress-event callback (same shape staging.py / service.py use).
@@ -81,13 +67,6 @@ ProgressFn = Callable[[comfy_driver.ProgressEvent], None]
 # staging._MOCK_OOM_NODE_ID) -- so the documented Q5_K_S->Q4_K_M fallback is
 # exercised for real in the sandbox by raising the resolution. Never in real mode.
 _MOCK_OOM_NODE_ID = "__mock_multiview_oom__"
-
-# The inset margin (fraction of each edge) the MOCK SWEEP's Ken-Burns window
-# leaves as headroom so its pan/zoom frames sample from inside the image (no
-# black edge). The ANGLES no longer use it (KI-115): an inset window magnified
-# every angle 1.15-1.45x and made "step back" zoom in; they use the full-frame
-# warp (`warp_full_frame`) and fill the strip the move uncovers instead.
-_VIEW_INSET = 0.12
 
 # FLUX's sigma shift (ComfyUI's flux1-dev model sampling, simple scheduler): it
 # converts an img2img denoise into the DifferentialDiffusion mask value with the
@@ -110,13 +89,6 @@ _DEPTH_EASE_PX = 64.0
 class MultiviewError(ValueError):
     """A bad multi-view request (unknown style/room/palette, an undecodable
     staged still, a bad angle count). Surfaced by the service as a 422."""
-
-
-class SweepUnavailableError(RuntimeError):
-    """The camera sweep was requested but Wan2.2 is not available (not installed
-    yet, or disabled). The service maps this to a clean 409 so the button gates
-    gracefully rather than 500-ing (the Task-3.4 "or the button is cleanly
-    gated")."""
 
 
 # ===========================================================================
@@ -269,76 +241,6 @@ def plan_angles(count: Optional[int] = None) -> List[AnglePlan]:
             base["key"] = f"{base.get('key', 'angle')}_{i}"
         out.append(_clamp_angle(base))
     return out
-
-
-# ===========================================================================
-# The mock sweep's Ken-Burns window -- a modest sub-window -> full frame
-# ===========================================================================
-
-
-def _view_quad(width: int, height: int, angle: AnglePlan) -> Tuple[float, ...]:
-    """The SOURCE quadrilateral (in input pixels) that PIL's QUAD transform maps
-    onto the full output frame for the MOCK SWEEP's Ken-Burns frames.
-
-    A shifted/scaled sub-window of the image is stretched to the full frame, so
-    the clip pans and dollies WITHOUT a black border (the window stays inside the
-    image thanks to `_VIEW_INSET` headroom + a final clamp). The angles do not use
-    this (KI-115): see `_full_view_quad`. Returned as PIL's 8-tuple in QUAD order:
-    upper-left, lower-left, lower-right, upper-right.
-
-      * zoom > 0 (step closer) -> a SMALLER central window (magnify);
-        zoom < 0 (step back)   -> a LARGER window.
-      * pan  > 0 (camera right) -> sample from further right (scene moves left).
-      * tilt > 0 (camera down)  -> sample from lower down.
-      * yaw  != 0 -> a horizontal keystone (one vertical edge wider) so the frame
-        reads as a small turn, not just a slide.
-    """
-    m = _VIEW_INSET
-    cx, cy = width / 2.0, height / 2.0
-    left, right = m * width, (1.0 - m) * width
-    top, bottom = m * height, (1.0 - m) * height
-
-    # zoom about the centre (contract for step-in, expand for step-back).
-    scale = 1.0 - angle.zoom
-    def _zoom(x: float, y: float) -> Tuple[float, float]:
-        return (cx + (x - cx) * scale, cy + (y - cy) * scale)
-
-    tl = _zoom(left, top)
-    tr = _zoom(right, top)
-    br = _zoom(right, bottom)
-    bl = _zoom(left, bottom)
-
-    # pan / tilt: slide the whole window.
-    dx, dy = angle.pan * width, angle.tilt * height
-    tl = (tl[0] + dx, tl[1] + dy)
-    tr = (tr[0] + dx, tr[1] + dy)
-    br = (br[0] + dx, br[1] + dy)
-    bl = (bl[0] + dx, bl[1] + dy)
-
-    # yaw: horizontal keystone -- push the left corners left and right corners
-    # right (widen one vertical edge) so the shift reads as a turn.
-    yaw_shift = (angle.yaw / 45.0) * (right - left) * 0.5
-    tl = (tl[0] - yaw_shift, tl[1])
-    bl = (bl[0] - yaw_shift, bl[1])
-    tr = (tr[0] + yaw_shift, tr[1])
-    br = (br[0] + yaw_shift, br[1])
-
-    def _clamp(pt: Tuple[float, float]) -> Tuple[float, float]:
-        return (min(max(pt[0], 0.0), float(width)), min(max(pt[1], 0.0), float(height)))
-
-    tl, bl, br, tr = _clamp(tl), _clamp(bl), _clamp(br), _clamp(tr)
-    # PIL QUAD order: upper-left, lower-left, lower-right, upper-right.
-    return (tl[0], tl[1], bl[0], bl[1], br[0], br[1], tr[0], tr[1])
-
-
-def _warp_view(image: "PILImage", angle: AnglePlan) -> "PILImage":
-    """One Ken-Burns frame of the mock sweep (pure Pillow, borderless, bicubic)."""
-    from PIL import Image
-
-    quad = _view_quad(image.width, image.height, angle)
-    return image.transform(
-        (image.width, image.height), Image.QUAD, quad, resample=Image.BICUBIC
-    )
 
 
 # ===========================================================================
@@ -611,12 +513,6 @@ def angle_pass_vram_gb(base: str) -> float:
     (no IP-Adapter) -- comfortably < 16GB, like a Task-3.2 geometry pass without
     the second ControlNet."""
     return round(base_vram_gb(base) + config.IMAGE_STUDIO_CN_CONTROLNET_VRAM_GB, 2)
-
-
-def sweep_vram_gb() -> float:
-    """The estimated peak while the Wan sweep renders -- MODEL_TABLE['video'] (the
-    Flux stack is UNLOADED first, so the two bases never stack)."""
-    return round(config.MODEL_TABLE[config.IMAGE_STUDIO_SWEEP_KEY].vram_gb, 2)
 
 
 # ===========================================================================
@@ -976,248 +872,4 @@ def run_multiview(
         base_used=base_used,
         est_peak_vram_gb=est_peak,
         passes=passes,
-    )
-
-
-# ===========================================================================
-# Sweep -- the optional Wan2.2 camera-sweep clip (capability-gated)
-# ===========================================================================
-
-
-def wan_model_present() -> bool:
-    """True iff the Wan2.2 diffusion GGUF is installed in ComfyUI's models/unet/
-    (`config.WAN22_VIDEO_GGUF_DIR`, KI-124). The real-mode half of the capability gate."""
-    return (config.WAN22_VIDEO_GGUF_DIR / config.IMAGE_STUDIO_SWEEP_WAN_UNET).is_file()
-
-
-def sweep_capability() -> Dict[str, object]:
-    """Whether the camera-sweep button should be OFFERED, and why -- the gate that
-    lets the feature degrade gracefully until Phase 7 installs Wan2.2.
-
-      * disabled by config      -> unavailable.
-      * mock mode               -> AVAILABLE (a representative clip renders in the
-        sandbox so the whole flow + the Flux<->Wan swap are demonstrable).
-      * real mode + Wan present  -> AVAILABLE.
-      * real mode + Wan missing  -> UNAVAILABLE, with an honest "lands with Phase 7"
-        reason (the button is cleanly gated, no error).
-    """
-    mode = config.component_mode("comfy")
-    if not config.IMAGE_STUDIO_SWEEP_ENABLED:
-        return {"available": False, "installed": wan_model_present(), "mode": mode,
-                "reason": "The camera sweep is disabled by configuration."}
-    if mode == "mock":
-        return {
-            "available": True, "installed": False, "mode": "mock",
-            "reason": "Sandbox preview — a representative sweep clip renders here; "
-                      "the real Wan2.2 clip lands with Phase 7 (Video Studio).",
-        }
-    if not wan_model_present():
-        return {
-            "available": False, "installed": False, "mode": "real",
-            "reason": "Wan2.2 TI2V-5B isn’t installed yet — the camera-sweep clip "
-                      "lands with the Phase 7 (Video Studio) setup.",
-        }
-    return {"available": True, "installed": True, "mode": "real",
-            "reason": "Wan2.2 TI2V-5B ready."}
-
-
-@dataclass
-class SweepResult:
-    """The rendered sweep clip + the evidence the service records."""
-
-    clip: comfy_driver.ComfyImage
-    mime: str
-    seconds: float
-    fps: int
-    frames: int
-    mode: str
-    est_peak_vram_gb: float
-
-
-def _sweep_params(working: Tuple[int, int], *, frames: int) -> Dict[str, dict]:
-    width, height = working
-    return {
-        "title:Positive Prompt": {"text": config.IMAGE_STUDIO_SWEEP_PROMPT},
-        "title:Negative Prompt": {"text": config.IMAGE_STUDIO_SWEEP_NEGATIVE_PROMPT},
-        "title:Resize Input": {"width": width, "height": height},
-        "title:Wan Image To Video": {"width": width, "height": height, "length": frames},
-        "title:Sampler": {"steps": config.IMAGE_STUDIO_SWEEP_STEPS},
-        "title:Video Combine": {"frame_rate": config.IMAGE_STUDIO_SWEEP_FPS},
-    }
-
-
-def _sweep_working_size(width: int, height: int) -> Tuple[int, int]:
-    """The sweep render size: the staged still scaled so its LONG edge fits
-    `IMAGE_STUDIO_SWEEP_EDGE` (Wan's happy resolution, below the 1024px staging
-    edge), each edge floored to /16 (video latents), aspect preserved."""
-    edge = config.IMAGE_STUDIO_SWEEP_EDGE
-    scale = min(1.0, edge / float(max(width, height) or 1))
-
-    def _floor16(v: float) -> int:
-        return max(16, (int(v) // 16) * 16)
-
-    return _floor16(width * scale), _floor16(height * scale)
-
-
-def _real_sweep(
-    staged_still_path: Path,
-    *,
-    working: Tuple[int, int],
-    frames: int,
-    save_dir: Path,
-    on_progress: Optional[ProgressFn],
-) -> comfy_driver.ComfyImage:
-    """REAL path (Phase 7/8): run the Wan2.2 TI2V-5B sweep recipe (`sweep.json`)
-    through the ComfyUI driver and return the produced clip. The service has
-    already swapped the Model Manager to the Wan base (`video`) -- unloading the
-    Flux stack first. The real client's video-output fetch + the exact Wan node
-    names are Phase-7/8 reconciliation items (docs/DEFERRED_VERIFICATION.md)."""
-    workflow_path = WORKFLOWS_DIR / f"{config.IMAGE_STUDIO_SWEEP_WORKFLOW}.json"
-    images = comfy_driver.run_workflow(
-        workflow_path,
-        _sweep_params(working, frames=frames),
-        input_images={"title:Staged Image": staged_still_path},
-        on_progress=on_progress,
-        save_dir=save_dir,
-        workflow_name="staging_sweep",
-    )
-    if not images:
-        raise comfy_driver.ComfyExecutionError(
-            "staging sweep: the Wan2.2 recipe produced no clip"
-        )
-    return images[0]
-
-
-def _mock_sweep(
-    staged_still_path: Path, *, frames: int, seconds: float, out_path: Path
-) -> comfy_driver.ComfyImage:
-    """MOCK path: a genuinely-viewable short clip from the ACTUAL staged still --
-    a gentle "Ken Burns" pan+zoom across the frames, written as an animated WebP
-    (GIF fallback). NOT a labelled placeholder: a real gentle-sweep animation of
-    the real staged room, so the whole sweep flow, the Flux<->Wan swap, and the UI
-    clip player are demonstrable in the sandbox. Real Wan2.2 render is Phase 7/8."""
-    from PIL import Image, UnidentifiedImageError
-
-    try:
-        with Image.open(staged_still_path) as opened:
-            still = opened.convert("RGB")
-    except (UnidentifiedImageError, OSError, ValueError) as exc:
-        raise MultiviewError(f"could not read the staged still ({exc})") from exc
-
-    # Scale the source down so the clip's base64 data-URL stays light.
-    edge = config.IMAGE_STUDIO_SWEEP_MOCK_EDGE
-    scale = min(1.0, edge / float(max(still.size) or 1))
-    if scale < 1.0:
-        still = still.resize(
-            (max(16, int(still.width * scale)), max(16, int(still.height * scale))),
-            Image.LANCZOS,
-        )
-
-    n = max(2, frames)
-    pan = config.IMAGE_STUDIO_SWEEP_MOCK_PAN
-    frame_imgs: List["PILImage"] = []
-    for i in range(n):
-        t = i / (n - 1)  # 0..1
-        # A gentle left->right pan with a slight steady dolly-in (the honest,
-        # non-fly-through sweep). Reuse the shared viewpoint warp per frame.
-        angle = AnglePlan(
-            key=f"sweep_{i}", label="sweep",
-            pan=pan * (t - 0.5), tilt=0.0, yaw=0.0, zoom=0.06 * t,
-        )
-        frame_imgs.append(_warp_view(still, angle))
-
-    duration_ms = max(1, int(round(1000.0 * seconds / n)))
-    filename = "staging_sweep.webp"
-    buffer = io.BytesIO()
-    try:
-        frame_imgs[0].save(
-            buffer, format="WEBP", save_all=True, append_images=frame_imgs[1:],
-            duration=duration_ms, loop=0, method=4, quality=80,
-        )
-        mime = "image/webp"
-    except Exception:  # noqa: BLE001 -- some Pillow builds lack animated WebP; GIF fallback
-        log.info("[mock sweep] animated WebP unavailable -- falling back to GIF")
-        buffer = io.BytesIO()
-        frame_imgs[0].save(
-            buffer, format="GIF", save_all=True, append_images=frame_imgs[1:],
-            duration=duration_ms, loop=0, disposal=2,
-        )
-        filename = "staging_sweep.gif"
-        mime = "image/gif"
-    data = buffer.getvalue()
-    out_path = out_path.with_name(filename)
-    _write_bytes_atomic(data, out_path)
-    log.info("[mock sweep] %d-frame gentle Ken-Burns clip -> %s (%d bytes, %s)",
-             n, out_path.name, len(data), mime)
-    return comfy_driver.ComfyImage(
-        filename=filename, data=data, path=out_path,
-        meta={"workflow": "sweep", "mode": "mock", "kind": "clip", "mime": mime,
-              "representative": True, "frames": n},
-    )
-
-
-def clip_mime(filename: str) -> str:
-    """The MIME type for a sweep clip by extension -- so the frontend renders a
-    `<video>` (mp4/webm) or an `<img>` (animated webp/gif). Real Wan produces mp4;
-    the sandbox mock produces animated webp/gif."""
-    ext = Path(filename).suffix.lower()
-    return {
-        ".mp4": "video/mp4",
-        ".webm": "video/webm",
-        ".gif": "image/gif",
-        ".webp": "image/webp",
-    }.get(ext, "video/mp4")
-
-
-def run_sweep(
-    *,
-    staged_still_path: Path,
-    save_dir: Path,
-    on_progress: Optional[ProgressFn] = None,
-    on_phase: Optional[Callable[[str], None]] = None,
-) -> SweepResult:
-    """Render the optional gentle camera-sweep clip from the staged still.
-
-    Dispatches real (`sweep.json` via the ComfyUI driver -- the service has already
-    swapped the Model Manager to the Wan base, unloading the Flux stack first) vs
-    mock (a representative animated-WebP Ken-Burns clip). Raises
-    `SweepUnavailableError` if the sweep is not available (the capability gate) --
-    the service maps it to a clean 409. Takes the staged still DIRECTLY (a sweep is
-    a Wan image-to-video: it needs the picture, not the geometry maps), so it never
-    loads the structure preprocessors."""
-    cap = sweep_capability()
-    if not cap.get("available"):
-        raise SweepUnavailableError(str(cap.get("reason", "The camera sweep is unavailable.")))
-
-    from PIL import Image, UnidentifiedImageError
-
-    mode = config.component_mode("comfy")
-    seconds = float(config.IMAGE_STUDIO_SWEEP_SECONDS)
-    fps = int(config.IMAGE_STUDIO_SWEEP_FPS)
-    if mode == "mock":
-        frames = max(2, int(config.IMAGE_STUDIO_SWEEP_MOCK_FRAMES))
-    else:
-        frames = max(2, int(round(seconds * fps)))
-    if on_phase:
-        on_phase(f"Rendering a ~{seconds:.0f}s camera sweep (Wan2.2 TI2V-5B)…")
-
-    if mode == "mock":
-        clip = _mock_sweep(staged_still_path, frames=frames, seconds=seconds,
-                           out_path=save_dir / "staging_sweep.webp")
-    else:
-        try:
-            with Image.open(staged_still_path) as opened:
-                size = opened.size
-        except (UnidentifiedImageError, OSError, ValueError) as exc:
-            raise MultiviewError(f"could not read the staged still ({exc})") from exc
-        working = _sweep_working_size(size[0], size[1])
-        clip = _real_sweep(staged_still_path, working=working, frames=frames,
-                           save_dir=save_dir, on_progress=on_progress)
-    mime = str((clip.meta or {}).get("mime") or clip_mime(clip.filename))
-    log.info("staging sweep: done -- %s clip (%s, ~%.0fs @ %dfps, %d frames), est peak "
-             "VRAM %.2fGB (< %.0fGB)", mode, mime, seconds, fps, frames, sweep_vram_gb(),
-             config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB)
-    return SweepResult(
-        clip=clip, mime=mime, seconds=seconds, fps=fps, frames=frames, mode=mode,
-        est_peak_vram_gb=sweep_vram_gb(),
     )

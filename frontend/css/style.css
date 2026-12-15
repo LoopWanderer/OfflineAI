@@ -1979,8 +1979,8 @@ a {
   display: block;
 }
 
-/* Virtual Staging -- Multi-view (Task 3.4): consistent extra ANGLES + an optional
-   camera SWEEP clip under the staged result, with the honest-limit notice. */
+/* Virtual Staging -- Multi-view (Task 3.4): consistent extra ANGLES, and the
+   pan-and-zoom CLIP, under the staged result, each with its honest note. */
 .studio-multiview {
   margin: 16px 0;
   padding: 14px 16px;
@@ -1999,7 +1999,7 @@ a {
 }
 
 /* The honest-limit notice -- a touch more prominent than a plain note so the
-   "consistent stills + a short clip, NOT a 3D walkthrough" copy is read. */
+   "NOT a 3D walkthrough" copy is read. */
 .studio-multiview-limit {
   margin: 0 0 10px;
   padding-left: 10px;
@@ -2064,8 +2064,14 @@ a {
   text-align: center;
 }
 
-/* The sweep clip player (a <video> for the real mp4, an <img> for the sandbox
-   animated preview). */
+/* The pan-and-zoom clip: its own heading under the angles, and the player (a
+   <video> for the mp4, an <img> for the animated image without ffmpeg). */
+.studio-panzoom-head {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
 .studio-sweep {
   margin: 14px 0 0;
 }

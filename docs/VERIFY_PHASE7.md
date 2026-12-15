@@ -96,7 +96,7 @@ python scripts\verify_phase7.py
 > (`OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real`) and give the
 > script real inputs: `--clip` (an mp4/webm/mov: an animated WebP can't reach
 > `VHS_LoadVideo`, KI-093), `--face-source` (a photo with one clear face) and
-> `--sweep-image` (a room photo for the staging sweep), plus `--out DIR` to save
+> `--staged-image` (a staged room for the pan-and-zoom clip), plus `--out DIR` to save
 > every clip, to look at. Each job waits up to `--timeout S` (1800 s by default
 > with an engine real, 60 s in mock mode). "Nothing loaded" (P7-07, P7-08) is the
 > run's starting reading plus 1 GB. On machine 3 it passed 9/9 in 28 min (peak

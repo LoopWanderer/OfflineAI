@@ -17,7 +17,7 @@ colours; the script prints a warning for each):
     python scripts/test_staging.py touchup   --image STAGED [--mask MASK | --touch-box L,T,R,B] [--prompt TEXT]
     python scripts/test_staging.py touchup-fp8 ...        # the same repaint via Task 2.4's fp8 inpaint
     python scripts/test_staging.py upscale   --image STAGED [--scale 2]
-    python scripts/test_staging.py sweep     --image STAGED
+    python scripts/test_staging.py sweep     --image STAGED --move pan_right
 
 Each command POSTs to `/api/image_studio/staging/{furnish,restyle,exterior,
 place_furniture,multiview}`, polls `GET /api/image_studio/job/{id}`, and prints
@@ -63,7 +63,8 @@ Options:
                        and the seed steps by one each time when --seed is given
                        (--refine-same-seed keeps it, to compare presets on one seed)
     --then STEP [...]  after the job, run finishing steps on its result in the same
-                       warm session: touchup, upscale, sweep (DV-153, DV-158)
+                       warm session: touchup, upscale, sweep (DV-158; `sweep` is
+                       the pan-and-zoom clip, its endpoint's name)
     --mask / --touch-box L,T,R,B / --prompt TEXT   touchup: the brushed region
                        (default box 0.40,0.62,0.60,0.88) and what it becomes
     --scale 2|4        upscale: the factor
@@ -103,7 +104,7 @@ STAGING_MODES = ("furnish", "restyle", "exterior")
 # Where each job keeps its intermediate files (the service's per-job dirs under
 # the session temp folder, wiped when the product is left).
 _JOB_DIRS = {"staging": "staging_results", "place": "place_furniture",
-             "multiview": "multiview", "sweep": "sweep", "touchup": "finishing",
+             "multiview": "multiview", "sweep": "panzoom", "touchup": "finishing",
              "upscale": "finishing"}
 # The finishing steps that run on a staged still (Task 3.4/3.5): standalone cases,
 # or `--then` follow-ups on the first job's result in the same (warm) session.
@@ -224,7 +225,8 @@ def touch_mask_url(image_url: str, args: argparse.Namespace) -> str:
 def finishing_request(case: str, image_url: str, args: argparse.Namespace) -> Tuple[str, dict]:
     """(path, payload) for a finishing step on a staged still (`image_url`):
     touch-up on the Fill Q5_K_S base, the same repaint through Task 2.4's fp8
-    inpaint (`touchup-fp8`, the DV-155 comparison), upscale, or the camera sweep."""
+    inpaint (`touchup-fp8`, the DV-155 comparison), upscale, or the pan-and-zoom clip
+    (`sweep`, its endpoint's name)."""
     base = "/api/image_studio/staging"
     if case in ("touchup", "touchup-fp8"):
         payload = {"image": image_url, "mask": touch_mask_url(image_url, args),
@@ -232,7 +234,7 @@ def finishing_request(case: str, image_url: str, args: argparse.Namespace) -> Tu
         return ("/api/image_studio/inpaint" if case == "touchup-fp8" else f"{base}/touch_up"), payload
     if case == "upscale":
         return f"{base}/upscale", {"image": image_url, "scale": args.scale}
-    return f"{base}/sweep", {"image": image_url}
+    return f"{base}/sweep", {"image": image_url, "preset": args.move}
 
 
 def pin_finishing_seeds(seed: Optional[int]) -> "Tuple[object, object]":
@@ -376,6 +378,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--refine-same-seed", action="store_true",
                         help="with --refine and --seed: keep the seed (compare presets on one "
                              "seed) instead of stepping it by one")
+    parser.add_argument("--move", default=None, choices=["push_in", "pan_right", "pan_left"],
+                        help="sweep: the clip's camera move (default: the app's, push_in)")
     parser.add_argument("--then", nargs="+", default=[], choices=list(FINISHING), metavar="STEP",
                         help="after the job, run these finishing steps on its result in the same "
                              "session (touchup, upscale, sweep)")

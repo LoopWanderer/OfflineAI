@@ -3204,7 +3204,7 @@ IMAGE_STUDIO_PLACE_CUTOUT_KEY_THRESHOLD: int = int(
 
 
 # ---------------------------------------------------------------------------
-# 15k. Image Studio -> Virtual Staging -- Multi-view: angles + optional sweep (Task 3.4)
+# 15k. Image Studio -> Virtual Staging -- Multi-view angles + the pan-and-zoom clip (Task 3.4)
 # ---------------------------------------------------------------------------
 # `01_PROJECT_DESIGN.md` §4.2b row "Multi-view staging" (Flux.1-dev GGUF Q5_K_S +
 # depth ControlNet, seed/style locked; Wan2.2 sweep) and §4.4's HONEST LIMIT
@@ -3454,15 +3454,44 @@ IMAGE_STUDIO_SWEEP_MOCK_PAN: float = float(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_SWEEP_MOCK_PAN", 0.12)
 )
 
-# The verbatim-close honest-limit notice the staging pane shows under the angles/
-# sweep controls (§4.4 "no free-roam 3D walkthrough from one photo"; the risk row
-# "say so in UI"). Surfaced to the frontend via /presets so the copy has ONE
-# server-side source of truth.
+# -- The pan-and-zoom clip ---------------------------------------------------
+# The owner's decision M (2026-12-15): no generative model for a room's clip. A
+# crop of the real staged photo moves across it in code (`virtual_staging/
+# panzoom.py`), on the CPU: no lease, no ComfyUI, no VRAM.
+IMAGE_STUDIO_PANZOOM_SECONDS: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PANZOOM_SECONDS", 5.0)
+)
+IMAGE_STUDIO_PANZOOM_FPS: int = int(os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PANZOOM_FPS", 30))
+# The clip is the photo's own size, its long edge capped here.
+IMAGE_STUDIO_PANZOOM_MAX_EDGE: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PANZOOM_MAX_EDGE", 1920)
+)
+# The closest view of any move: "Push in" ends here (from the whole photo, 1.0).
+IMAGE_STUDIO_PANZOOM_MAX_ZOOM: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PANZOOM_MAX_ZOOM", 1.12)
+)
+# A pan keeps this zoom throughout: the window needs room to slide in. Never
+# closer than the maximum above.
+IMAGE_STUDIO_PANZOOM_PAN_ZOOM: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_PANZOOM_PAN_ZOOM", 1.08)
+)
+IMAGE_STUDIO_PANZOOM_DEFAULT_PRESET: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_PANZOOM_DEFAULT_PRESET", "push_in"
+)
+
+# The honest notes the staging pane shows, one for the clip and one for the extra
+# angles (§4.4 "no free-roam 3D walkthrough from one photo"; the risk row "say so
+# in UI"). Sent to the page by /presets, so the copy has one source.
+IMAGE_STUDIO_PANZOOM_HONEST_LIMIT: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_PANZOOM_HONEST_LIMIT",
+    "A smooth pan and zoom across your staged photo: every frame is your photo, "
+    "nothing is invented. It is not a 3D walkthrough; for a view you can look "
+    "around in, use the Look-around tour.",
+)
 IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT: str = os.environ.get(
     "OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT",
-    "Multi-view gives you consistent stills and a short clip — not a 3D "
-    "walkthrough. For a view you can drag around, build a 360° view in the "
-    "Look-around tour below.",
+    "Multi-view gives you consistent stills — not a 3D walkthrough. For a view "
+    "you can drag around, build a 360° view in the Look-around tour below.",
 )
 
 

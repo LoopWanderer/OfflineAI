@@ -21,7 +21,7 @@ it):
 
     upload -> structure -> furnish -> restyle(+reference) ->
     exterior -> [Q4_K_M fallback] -> place furniture -> multi-view ->
-    camera sweep (the Flux<->Wan load-swap) -> touch-up -> upscale ->
+    pan-and-zoom clip (no model) -> touch-up -> upscale ->
     geometry-fidelity spot check (lineart overlay) -> export -> Release VRAM
     -> session wipe.
 
@@ -37,7 +37,7 @@ The check ids (P3-xx) map 1:1 to `docs/VERIFY_PHASE3.md`:
     P3-08   Q4_K_M OOM fallback path                  <- forced-OOM downgrade
     P3-09   Place My Furniture (masked placement)     paste + one blend pass
     P3-10   multi-view (3 consistent angles, seed locked)
-    P3-11   the Flux<->Wan swap ordering (camera sweep)   <- verified from logs
+    P3-11   the pan-and-zoom clip (three moves)       <- no model loads or unloads
     P3-12   touch-up (Fill Q5_K_S finishing inpaint)
     P3-13   upscale (base-independent, Flux unloaded first)
     P3-14   geometry-fidelity spot check (lineart overlay)
@@ -64,8 +64,8 @@ Two things this script asserts throughout, per the task's own wording:
     pass (~15.5GB, two co-resident ControlNets) and the furnish/restyle Fill
     band (~13.5GB, Fill + one ControlNet) -- flagged. (Since 2026-12-11 Place
     My Furniture is one Fill + IP-Adapter pass, ~12.6GB, KI-113.)
-  * **Swap ordering from logs.** The VLM -> Fill base swap, the Q5_K_S->Q4_K_M
-    OOM fallback, and the Flux<->Wan load-swap are each asserted from the literal
+  * **Swap ordering from logs.** The VLM -> Fill base swap and the
+    Q5_K_S->Q4_K_M OOM fallback are each asserted from the literal
     `offline_ai.*` log line a Phase-8 operator would read in the server console
     (a `logging.Handler` attached for the run and grepped) -- the task's
     "verified from logs" wording -- as well as from the job `meta`.
@@ -77,7 +77,7 @@ engine *outputs* (the rendered pixels / clip) and the VRAM *numbers* (the Model
 Manager's MODEL_TABLE estimates, not a `pynvml` reading) are mocked. So a green
 run here proves the plumbing, the sequential/fallback/swap ORCHESTRATION, and
 the VRAM ACCOUNTING -- not render quality or real gigabytes. Everything that
-needs the real Flux/ComfyUI/Wan weights, the 16GB card, or `nvidia-smi` is
+needs the real Flux/ComfyUI weights, the 16GB card, or `nvidia-smi` is
 registered in `docs/DEFERRED_VERIFICATION.md` (Phase-3 rows DV-129..DV-158, plus
 this task's DV-159..DV-165) and confirmed by re-running this exact script with
 `OFFLINE_AI_EXECUTION_MODE=real` on the production machine with the network
@@ -102,10 +102,9 @@ the same journey runs on the card, with these differences:
     a real card ignores. A genuine OOM needs ComfyUI started with `--highvram` and
     VRAM held by a second process (`scripts/test_staging.py --expect-q4km`,
     DV-137, DV-145, DV-151, DV-157);
-  * P3-11 is a SKIP when Wan2.2 isn't installed (the sweep's capability says so);
   * staging reads the app's real LoRA store, as the app does (mock mode points
     it at an empty scratch folder); this script never writes to it;
-  * `--out DIR` saves every job's pictures (and the sweep's clip), to look at.
+  * `--out DIR` saves every job's pictures (and the pan-and-zoom clips), to look at.
 
 Exit code: 0 iff nothing FAILED (SKIPs are allowed), else 1.
 """
@@ -146,8 +145,9 @@ if not verify_common.engines_real(("comfy",)):
 from fastapi.testclient import TestClient  # noqa: E402
 from PIL import Image, ImageChops, ImageDraw, ImageOps  # noqa: E402
 
-from backend import config, model_manager, resource_monitor, session  # noqa: E402
+from backend import clip_io, config, model_manager, resource_monitor, session  # noqa: E402
 from backend.products.image_studio import jobs  # noqa: E402
+from backend.products.image_studio.virtual_staging import panzoom  # noqa: E402
 
 # Peak VRAM budget for the production 16GB card (the whole point of Phase 3).
 VRAM_BUDGET_GB = 16.0
@@ -155,7 +155,7 @@ VRAM_BUDGET_GB = 16.0
 # staging stacks that are exactly why the Q5_K_S format + sequential passes exist.
 STACKED_BAND_GB = (13.0, 15.999)
 # How long a single staging job may take to reach a terminal status in mock mode
-# (the sweep + place-furniture jobs do the most mock work). `--timeout`
+# (the pan-and-zoom clips + place-furniture jobs do the most mock work). `--timeout`
 # overrides it; real mode defaults to verify_common's 1800 s.
 JOB_TIMEOUT_S = 30.0
 # What this run decided (set by main(); the default is a mock run).
@@ -228,7 +228,7 @@ class VramRow:
         its peak lands in the band. This flags the exterior geometry pass (~15.5GB)
         and the furnish/restyle Fill band (~13.5GB) -- and excludes the downgraded
         Q4_K_M fallback, Place My Furniture's blend pass (~12.6GB) and the steps
-        that record no stacked figure (multi-view, sweep)."""
+        that record no stacked figure (multi-view)."""
         lo, hi = STACKED_BAND_GB
         return self.est_stacked_vram_gb > 0 and lo <= self.est_peak_vram_gb <= hi
 
@@ -258,7 +258,7 @@ class Context:
 
 class _LogCapture(logging.Handler):
     """Captures every `offline_ai.*` log record emitted while attached, so a
-    step's sequential-pass split / Q4_K_M downgrade / Flux<->Wan swap ordering
+    step's sequential-pass split / Q4_K_M downgrade
     can be asserted straight from the log line a real Phase-8 operator would read
     in the server console -- the task's "verified from logs" wording. Attached to
     the `offline_ai` PARENT logger so every module's logger propagates in."""
@@ -849,77 +849,59 @@ def check_multiview(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     )
 
 
-def check_flux_wan_swap(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
-    """P3-11 -- the Flux<->Wan LOAD-SWAP ordering (the camera sweep), verified
-    from logs + the job's `model_swap` meta. The Flux control base unloads FIRST,
-    Wan2.2 loads (~13GB, so the two never co-reside), the clip renders, and the
-    base loaded before it RELOADS on return (KI-127). In mock mode the sweep is a representative
-    clip -- the ORDERING + bookkeeping are real."""
+def check_pan_zoom(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
+    """P3-11 -- the pan-and-zoom clip of the staged room (the owner, 2026-12-15; it
+    replaced the Wan2.2 camera sweep). All three camera moves run. Each clip is the
+    photo moved in code, so no model may load or unload: the Flux base multi-view
+    left resident must still be there, at the same VRAM, after each one."""
+    name = "Pan-and-zoom clip (three moves, no model)"
     if not ctx.staged:
-        return bad("P3-11", "Flux<->Wan swap ordering", "no staged image carried from P3-10")
+        return bad("P3-11", name, "no staged image carried from P3-10")
     log.clear()
-    cap = api.client.get(f"{STAGING_PREFIX}/sweep/capability").json()
-    if not cap.get("available"):
-        if config.component_mode("comfy") == "real":
-            return skip("P3-11", "Flux<->Wan swap ordering (camera sweep)",
-                        f"the camera sweep is unavailable on this machine: {cap.get('reason')}")
-        return bad("P3-11", "Flux<->Wan swap ordering",
-                   f"the sweep should be AVAILABLE in mock mode, capability={cap}")
-    job = api.run_staging("sweep", {"image": ctx.staged}, label="P3-11_sweep")
-    meta = job.get("meta") or {}
-    swap = meta.get("model_swap") or {}
-    status = api.models_status()
-    est = float(status.get("estimated_vram_gb", 0.0))
-    keys = tuple(sorted(status.get("loaded_models", [])))
-    ctx.note(api.vram_used_gb())
-
+    before, used_before = api.models_status(), api.vram_used_gb()
     problems: List[str] = []
-    if job.get("status") != "complete" or not job.get("images"):
-        problems.append(f"status={job.get('status')} images={len(job.get('images') or [])}")
-    # Ordering evidence, straight off the recorded swap.
-    if config.IMAGE_STUDIO_STAGING_KEY not in (swap.get("unloaded_flux") or []):
-        problems.append(f"expected the Flux control base in unloaded_flux, got {swap.get('unloaded_flux')}")
-    if swap.get("loaded_for_sweep") != config.IMAGE_STUDIO_SWEEP_KEY:
-        problems.append(f"expected loaded_for_sweep={config.IMAGE_STUDIO_SWEEP_KEY!r}, "
-                        f"got {swap.get('loaded_for_sweep')!r}")
-    # Reload on return: the Flux base loaded before the sweep (KI-127; P3-10's
-    # multi-view leaves the control base), unless the env override names one.
-    expected_reload = (config.IMAGE_STUDIO_SWEEP_RELOAD_KEY
-                       if config.IMAGE_STUDIO_SWEEP_RELOAD_KEY is not None
-                       else config.IMAGE_STUDIO_MULTIVIEW_KEY) or None
-    if swap.get("reloaded_on_return") != expected_reload:
-        problems.append(f"expected reloaded_on_return={expected_reload!r}, "
-                        f"got {swap.get('reloaded_on_return')!r}")
-    # No co-residence: the VRAM sampled WITH Wan loaded is Wan ALONE (~13GB), not
-    # Flux (~14GB) + Wan (~13GB) ~= 27GB.
-    sweep_vram = float(swap.get("sweep_vram_gb", 0.0) or 0.0)
-    if not (0.0 < sweep_vram <= VRAM_BUDGET_GB):
-        problems.append(f"sweep_vram_gb={sweep_vram} outside (0, {VRAM_BUDGET_GB}] -- the two "
-                        f"bases must not co-reside")
-    # After the swap the control base is reloaded on return (the session stays warm).
-    if keys != ((expected_reload,) if expected_reload else ()):
-        problems.append(f"after the sweep the base loaded before it should be reloaded, "
-                        f"loaded_models={list(keys)}")
-    # Assert-from-logs: the Model Manager's unload-then-load ordering + the sweep worker's line.
-    if not log.has("Flux stack unloaded, Wan resident"):
-        problems.append("assert-from-logs: the 'Flux stack unloaded, Wan resident' line was not emitted")
-    if expected_reload and not log.has("reloaded the Flux base"):
-        problems.append("assert-from-logs: the 'reloaded the Flux base ... on return' line was not emitted")
-
-    ctx.vram_table.append(VramRow(
-        step="camera sweep (Flux<->Wan swap)", base=str(meta.get("base", "Wan2.2-TI2V-5B")),
-        model_keys=keys, est_vram_gb=est, est_peak_vram_gb=sweep_vram,
-        est_stacked_vram_gb=0.0, sequential=False, note="Wan alone -- Flux unloaded first",
-    ))
+    shapes: List[str] = []
+    for preset in panzoom.PRESETS:
+        job = api.run_staging("sweep", {"image": ctx.staged, "preset": preset},
+                              label=f"P3-11_{preset}")
+        meta = job.get("meta") or {}
+        clip = meta.get("pan_zoom") or {}
+        image = (job.get("images") or [{}])[0]
+        if job.get("status") != "complete" or not image.get("data_url"):
+            problems.append(f"{preset}: status={job.get('status')} error={job.get('error')!r}")
+            continue
+        wanted = "video/mp4" if clip_io.ffmpeg_path() else "image/webp"
+        if image.get("mime") != wanted or clip.get("mime") != wanted:
+            problems.append(f"{preset}: expected {wanted}, got {image.get('mime')}")
+        if clip.get("preset") != preset:
+            problems.append(f"{preset}: the clip says preset={clip.get('preset')!r}")
+        if abs(float(clip.get("seconds", 0)) - config.IMAGE_STUDIO_PANZOOM_SECONDS) > 0.1:
+            problems.append(f"{preset}: {clip.get('seconds')} s long, expected "
+                            f"{config.IMAGE_STUDIO_PANZOOM_SECONDS}")
+        if "nothing is invented" not in (meta.get("honest_limit") or ""):
+            problems.append(f"{preset}: the honest note is missing from the meta")
+        shapes.append(f"{preset} {clip.get('width')}x{clip.get('height')} "
+                      f"{clip.get('frames')} frames")
+        after = api.models_status()
+        if after.get("loaded_models") != before.get("loaded_models"):
+            problems.append(f"{preset}: the loaded models changed from "
+                            f"{before.get('loaded_models')} to {after.get('loaded_models')}")
+    if config.IMAGE_STUDIO_MULTIVIEW_KEY not in before.get("loaded_models", []):
+        problems.append(f"expected multi-view's Flux base still loaded before the clip, got "
+                        f"{before.get('loaded_models')}")
+    used_after = api.vram_used_gb()
+    ctx.note(used_after)
+    if abs(used_after - used_before) > verify_common.IDLE_SLACK_GB:
+        problems.append(f"VRAM moved from {used_before:.2f} to {used_after:.2f}GB")
+    if log.has("running ComfyUI workflow"):
+        problems.append("assert-from-logs: a ComfyUI workflow ran for the clip")
     if problems:
-        return bad("P3-11", "Flux<->Wan swap ordering (camera sweep)", "; ".join(problems))
+        return bad("P3-11", name, "; ".join(problems))
     return ok(
-        "P3-11", "Flux<->Wan swap ordering (camera sweep)",
-        f"unload {swap.get('unloaded_flux')} -> load {swap.get('loaded_for_sweep')!r} "
-        f"(~{sweep_vram:.1f}GB, no co-residence) -> reload {swap.get('reloaded_on_return')!r}; "
-        f"honest-limit clip, not a walkthrough",
-        hardware_note="the swap freeing + reclaiming REAL VRAM in this order (never both bases "
-        "resident) is DV-153; real Wan clip quality is DV-154.",
+        "P3-11", name,
+        f"{'; '.join(shapes)}; {before.get('loaded_models')} stayed loaded, VRAM "
+        f"{used_before:.2f} -> {used_after:.2f}GB, no ComfyUI run",
+        hardware_note="the clip looking smooth, with no border and nothing invented, is DV-303.",
     )
 
 
@@ -1202,7 +1184,7 @@ def _build_checks() -> List[Callable[[Api, Context, _LogCapture], CheckResult]]:
         check_q4km_fallback,              # P3-08
         check_place_furniture,            # P3-09
         check_multiview,                  # P3-10
-        check_flux_wan_swap,              # P3-11
+        check_pan_zoom,              # P3-11
         check_touch_up,                   # P3-12
         check_upscale,                    # P3-13
         check_geometry_overlay,           # P3-14

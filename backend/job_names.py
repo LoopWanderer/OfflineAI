@@ -58,7 +58,7 @@ JOB_NAMES: Dict[Tuple[str, str], str] = {
     ("image_studio", "staging_exterior"): "the Virtual Staging exterior",
     ("image_studio", "staging_place_furniture"): "the Virtual Staging furniture placement",
     ("image_studio", "staging_multiview"): "the Virtual Staging multi-view",
-    ("image_studio", "staging_sweep"): "the Virtual Staging camera sweep",
+    ("image_studio", "staging_sweep"): "the Staging pan-and-zoom clip",
     ("image_studio", "staging_touch_up"): "the Virtual Staging touch-up",
     ("image_studio", "staging_upscale"): "the Virtual Staging upscale",
     ("image_studio", "staging_lookaround"): "the look-around tour's 360° view",
