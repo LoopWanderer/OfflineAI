@@ -345,6 +345,10 @@ def set_offline_env() -> None:
     os.environ["HF_HOME"] = str(HF_HOME_DIR)
     # Quiets a common HF/tokenizers fork warning; has no effect on offline-ness.
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+    # KI-098: coqui-tts asks on stdin to accept the Coqui Public Model License
+    # every time it resolves XTTS-v2, which blocks or fails inside the server. The
+    # owner accepted the CPML (non-commercial) on 2026-12-15 (OWNER_DECISIONS.md E).
+    os.environ.setdefault("COQUI_TOS_AGREED", "1")
 
 
 # ---------------------------------------------------------------------------

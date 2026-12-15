@@ -74,7 +74,13 @@ opencv-python-headless~=5.1 # video keyframe extraction (headless: no GUI libs o
 # deps here). Left COMMENTED so the base install stays lean; uncomment + add to
 # the wheelhouse when enabling on the production machine, and fetch the weights
 # (coqui/XTTS-v2) into the shared HF cache with scripts/download_all.py.
-#   coqui-tts          # the maintained XTTS-v2 fork of Coqui TTS (`from TTS.api import TTS`)
+# Verified on Linux (machine 3, 2026-12-15; docs/INSTALL_LINUX.md §5): the
+# release 0.28.0 breaks on transformers >= 5.24 (the KV cache is passed as
+# `cache`), so install the upstream commit with that fix until 0.29 is out:
+#   coqui-tts[codec,cuda] @ git+https://github.com/idiap/coqui-ai-TTS@7d547eed8580be4fbcd409b7f3082d1d44acbe64
+#                      # the maintained XTTS-v2 fork of Coqui TTS (`from TTS.api import TTS`);
+#                      # [codec,cuda] bring torchaudio + torchcodec (torch >= 2.9 needs both)
+#   six==1.17.0        # imported by coqui's text code but not declared
 #   torch              # CUDA build (shared with the image/video stacks above)
 # Optional "rich emotional narration" pack -- Higgs Audio v2 (~14GB, heavy;
 # load-one-at-a-time, swapped in XTTS's place). OFF by default

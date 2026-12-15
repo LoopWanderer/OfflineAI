@@ -302,11 +302,40 @@ The rest is the Phase 8 bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`). Lin
   env/bin/python scripts/download_all.py --phase 7 --packs     # + SigLIP-2, ColQwen2.5, Higgs Audio v2 (optional)
   ```
 
-  The engines themselves (coqui-tts, ACE-Step, FluxGym, Higgs) are not installed yet;
+  The engines go in with the steps below (5a onwards); Higgs Audio v2 is not installed yet.
   FluxGym's checkout goes into a folder that already holds its downloaded files
   (`docs/FLUXGYM_SETUP.md` §2.1).
 - **Video Studio**: the Wan2.2 recipes need the VideoHelperSuite pack, which
   `setup_comfyui_linux.sh` already installs, plus the Wan models (`download_comfy_models.py --group video`).
+
+### 5a. Audio Studio: XTTS-v2 (`tts`)
+
+Installed and checked on machine 3 (2026-12-15). Install into `env/` with the current packages as
+constraints, so nothing already there can move:
+
+```bash
+export PATH=$HOME/.local/bin:$PATH
+uv pip freeze --python env/bin/python > /tmp/env_pins.txt
+uv pip install --python env/bin/python -c /tmp/env_pins.txt six==1.17.0 \
+  "coqui-tts[codec,cuda] @ git+https://github.com/idiap/coqui-ai-TTS@7d547eed8580be4fbcd409b7f3082d1d44acbe64"
+```
+
+- Not the 0.28.0 release: with transformers ≥ 5.24 every synthesis fails with
+  `'NoneType' object has no attribute 'get_seq_length'` (the KV cache now arrives as `cache`). The
+  commit above is 0.28.0 plus that fix and a few English text-normalisation fixes, with the same
+  dependencies. Use 0.29.0 or later from PyPI once it is out.
+- `[codec,cuda]` adds torchaudio and torchcodec: with torch ≥ 2.9 coqui-tts refuses to load without
+  them. torchcodec uses the system FFmpeg's shared libraries (FFmpeg 4.2 works).
+- `six` is imported by coqui's text code but not declared.
+- On machine 3 this added 51 packages (coqui-tts, coqui-tts-trainer, torchaudio 2.11.1, torchcodec
+  1.0.0, six, librosa, numba, matplotlib, tensorboard …) and changed none.
+- The licence (CPML, non-commercial) was accepted by the owner on 2026-12-15. The app sets
+  `COQUI_TOS_AGREED=1` itself (`start_offline_ai.sh`/`.bat` and `backend/config.py`), so the first
+  load never stops at coqui's licence prompt (KI-098).
+- Weights: `scripts/download_all.py --phase 7` (coqui/XTTS-v2 into `hf_home/`).
+
+Run with `OFFLINE_AI_COMPONENT_MODES=...,tts=real`. On the RTX 2000 Ada: first load ~14 s, then about
+4 s of speech per second (11.6 s of speech in ~3 s), peak 2.2 GB on the card.
 
 ## 6. Dev mode: edits show up in the running app
 

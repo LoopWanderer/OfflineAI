@@ -54,6 +54,9 @@ export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 export HF_HOME="$PWD/hf_home"
 export TOKENIZERS_PARALLELISM=false
+# XTTS-v2's licence (CPML, non-commercial), accepted by the owner on 2026-12-15:
+# without it coqui-tts asks on stdin at every load (KI-098).
+export COQUI_TOS_AGREED=1
 
 # CTranslate2 (faster-whisper) loads libcublas/libcudnn by name, and 4.9 wants
 # CUDA 12's libcublas.so.12. torch's pip wheels bring CUDA 13 libraries

@@ -34,6 +34,8 @@ set "HF_HUB_OFFLINE=1"
 set "TRANSFORMERS_OFFLINE=1"
 set "HF_HOME=%~dp0hf_home"
 set "TOKENIZERS_PARALLELISM=false"
+REM XTTS-v2's licence (CPML, non-commercial), accepted by the owner on 2026-12-15 (KI-098).
+set "COQUI_TOS_AGREED=1"
 
 set "OFFLINE_AI_HOST=127.0.0.1"
 set "OFFLINE_AI_PORT=8000"
