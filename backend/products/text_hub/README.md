@@ -61,8 +61,9 @@ personas (see "2026-12-08 additions" below). `service.py` is an `APIRouter` (mou
   request, a timeout, or the memory guard. A message too long for the 16k
   context reads "This message is too long for the model (…). Send a shorter
   one." The failed message stays on screen but is dropped from the history the
-  model sees, so the next message works. There is no message-size cap yet
-  (KI-011's open half, waiting for the owner's default). Tests:
+  model sees, so the next message works. There is no separate message-size
+  cap: the owner chose (2026-12-15) to keep llama-server's 16,384-token context
+  check as the limit. Tests:
   `tests/test_chat_errors.py`; real check DV-298.
 
 Opening the page still loads no models (the lazy-load rule); only sending

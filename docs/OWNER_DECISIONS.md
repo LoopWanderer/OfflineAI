@@ -30,21 +30,62 @@ Each item names its gate:
 Suggested order: the items without the GPU first (9, 6, the hint in 5), then the sheets one GPU job at a
 time (1, 4, 5, 7; 2 and 3 were dropped with their features), showing each sheet to the owner as it is ready.
 
-## Open for the owner (2026-12-13; G–I added 2026-12-15)
+## Open for the owner (2026-12-13; G–I added 2026-12-15; answered 2026-12-15)
 
 Nothing here blocks the machine-3 setup or the checks in `PROJECT_STATUS.md` §6; each waits for the owner's word.
+The owner answered A, B, E, G, H, I and KI-049 on 2026-12-15: the answers are under the table.
 
 | # | What | Why it waits | Where |
 |---|---|---|---|
-| A | **KI-011's message size cap**: the longest chat message allowed before the app refuses it | It needs a new default, and defaults are the owner's call. Until then llama-server's context check is the cap, and an over-long message gets a plain "too long" message in the bubble | `KNOWN_ISSUES.md` KI-011; DV-298 |
-| B | **The smaller choices made in the 2026-12-12 core fixes**, built and tested, each easy to change: KI-003's content-hash upload names, the deferred sweep and the overwrite before delete; KI-002's "a wipe doesn't stop a LoRA training" and the VLM's 10-minute linger after a wipe; KI-001's "Release VRAM frees everything, even a running job's models", a Knowledge Base photo, video or audio file holding its model while it processes, and the job labels' wording; KI-042's "a dev-mode reload stops a training too"; KI-142's "leaving the KB page mid-document keeps its models until it ends" | Chosen by the session that built them, marked for review | `BRINGUP_LOG.md` 2026-12-12 "the core fixes", "the doc audit's quick fixes" |
+| A | ~~KI-011's message size cap~~ **Done 2026-12-15** (the owner's answer): no extra chat-size cap. llama-server's 16,384-token context check stays the limit, and an over-long message gets the plain "too long" message in the bubble (DV-298). KI-011 fixed | — | `KNOWN_ISSUES.md` KI-011; DV-298 |
+| B | **The smaller choices made in the 2026-12-12 core fixes** (B1–B10 under the table). **Answered 2026-12-15:** B1–B5, B7, B9 and B10 kept as built; B6 (Release VRAM asks first while a job runs) and B8 (a plain busy message) approved, being built on branch `owner-decisions-2026-12-15` | B6 and B8: being built | `BRINGUP_LOG.md` 2026-12-12 "the core fixes", "the doc audit's quick fixes" |
 | C | ~~Delete machine 2's three mock LoRAs~~ **Done 2026-12-13** (the owner's OK): `marco-77e97a`, `marco-8c1cc4` and `marco-515a44` (`.safetensors` + `.json`, `trainer_mode: mock`) deleted from `backend/products/image_studio/loras/`, and their run folders `training_runs/img-77e97a2b5fc3`, `img-8c1cc4964ed6`, `img-515a442bf9e2` with them. The store now holds only `interior_style`; `training_runs/` is empty | — | KI-146 |
 | D | **KI-149's fix** (wipe `session_tmp/` on server start and stop) | A pure bug fix that needs no choice; listed so the owner knows that until it lands, stopping the app with a page open leaves that product's files on disk | `PROJECT_STATUS.md` §6 item 3 |
-| E | **Installs for the next stages**: coqui-tts (XTTS-v2; the owner accepts its CPML first, KI-098), ACE-Step, FluxGym, and the CatVTON pack's detectron2 build for the automatic try-on mask (KI-049). (Machine 3's base install and all its models are done, 2026-12-15: the owner's OK for the Phase 7 and pack models) | The standing rule: ask before installing packages or using more than ~40 GB | `PROJECT_STATUS.md` §4a, §6 items 4–5 |
+| E | **Installs for the next stages**: **approved 2026-12-15, pending install**. ACE-Step, XTTS-v2 (coqui-tts; the owner accepted its CPML on 2026-12-15, KI-098) and FluxGym, and KI-049's automatic try-on mask, option (c) (under the table). (Machine 3's base install and all its models are done, 2026-12-15: the owner's OK for the Phase 7 and pack models) | The installs session builds them | `PROJECT_STATUS.md` §4a, §6 items 4–5; KI-098, KI-049 |
 | F | Item 8 above (KI-116) | Waits for the Windows machine | — |
-| G | **KI-157: wait for ComfyUI to free the card before the next load** (added 2026-12-15). Leaving a page or switching an Atelier card mid-FLUX-job marks the card free at once, but ComfyUI frees it only when the interrupted step ends (up to ~10 s); a llama-server, whisper, XTTS or ACE-Step load in that window can run out of memory (seen on machine 3: a Wedding plan sent at once after leaving Brand Designer) | The fix (the next load outside ComfyUI waits until ComfyUI is idle and its VRAM has dropped) needs a new time limit, and limits are the owner's call | `KNOWN_ISSUES.md` KI-157; DV-294 |
-| H | **KI-153: ReActor on the GPU** (added 2026-12-15). Video face swap runs on the CPU (24.6 min for 165 frames on machine 3) because onnxruntime's CUDA provider can't find `libcurand.so.10` | It needs a package (the CUDA 13 curand wheel in ComfyUI's venv), then a library-path change and a timed run | `KNOWN_ISSUES.md` KI-153 |
-| I | **KI-154: how a video face swap shows its five passes** (added 2026-12-15). The bar fills five times and the ETA counts from the first pass | Restarting the ETA per pass is a plain fix; whether the bar shows one pass at a time, named, or the whole job is a display choice | `KNOWN_ISSUES.md` KI-154 |
+| G | **KI-157: wait for ComfyUI to free the card before the next load** (added 2026-12-15). Leaving a page or switching an Atelier card mid-FLUX-job marks the card free at once, but ComfyUI frees it only when the interrupted step ends (up to ~10 s); a llama-server, whisper, XTTS or ACE-Step load in that window can run out of memory (seen on machine 3: a Wedding plan sent at once after leaving Brand Designer) | The fix (the next load outside ComfyUI waits until ComfyUI is idle and its VRAM has dropped) needs a new time limit, and limits are the owner's call. **Approved 2026-12-15:** wait up to 30 s (a config value); being built on branch `owner-decisions-2026-12-15` | `KNOWN_ISSUES.md` KI-157; DV-294 |
+| H | **KI-153: ReActor on the GPU** (added 2026-12-15). Video face swap runs on the CPU (24.6 min for 165 frames on machine 3) because onnxruntime's CUDA provider can't find `libcurand.so.10` | It needs a package (the CUDA 13 curand wheel in ComfyUI's venv), then a library-path change and a timed run. **Approved 2026-12-15, pending install:** the installs session installs it | `KNOWN_ISSUES.md` KI-153 |
+| I | **KI-154: how a video face swap shows its five passes** (added 2026-12-15). The bar fills five times and the ETA counts from the first pass | Restarting the ETA per pass is a plain fix; whether the bar shows one pass at a time, named, or the whole job is a display choice. **Approved 2026-12-15:** one named bar per pass, the ETA restarting with each; being built on branch `owner-decisions-2026-12-15` | `KNOWN_ISSUES.md` KI-154 |
+
+### The owner's answers (2026-12-15)
+
+- **A (KI-011):** no extra chat-size cap. llama-server's 16,384-token context check stays the limit. Item closed;
+  KI-011 fixed.
+- **B: the choices session 1 made in the 2026-12-12 core fixes.** Kept as built (each KI row says "kept, owner
+  2026-12-15"):
+  - B1: KI-003's content-hash upload names (`offline_ai_in_<hash>`).
+  - B2: KI-003's deferred sweep (it waits while a ComfyUI run is in flight).
+  - B3: the overwrite before delete (KI-003's ComfyUI files, KI-042's training photos).
+  - B4: a page leave (a session wipe) doesn't stop a LoRA training (KI-002).
+  - B5: the VLM's 10-minute linger after a wipe (KI-002).
+  - B7: a Knowledge Base photo, video or audio file holds its model while it processes (KI-001).
+  - B9: a dev-mode reload stops a training (KI-042).
+  - B10: leaving the KB page mid-document keeps its models until it ends (KI-142).
+
+  To build:
+  - B6: Release VRAM stays the panic button. When any job is running, the page first asks "A job is running.
+    Stop it and free the GPU?". Cancel does nothing; OK frees the GPU as before. With no job running, no question.
+  - B8: the busy (503) message becomes plain, with no internal names, e.g. "Busy: the Video Studio face swap is
+    still running. Try again when it finishes." The internal detail (model keys, product ids, what the load would
+    unload) goes to the log only. Each job gets a plain, user-facing name.
+- **G (KI-157):** before a load outside ComfyUI (llama-server, faster-whisper, XTTS, ACE-Step), wait until ComfyUI is
+  idle (its queue empty, nothing running) and its VRAM has dropped, up to 30 s: a config value with an
+  `OFFLINE_AI_*` override. After the wait, go ahead whatever happened and let the existing out-of-memory handling
+  deal with the rest. Log how long it waited. In mock mode, or with ComfyUI not started, don't wait at all.
+- **I (KI-154):** a video face swap shows one named bar per pass, e.g. "Analysing faces 40/165", "Swapping faces
+  40/165", "Restoring faces 40/165". The ETA restarts with each pass. The passes are named from the recipe's nodes
+  (`reactor_video_faceswap.json`), not from the order of ComfyUI's progress events.
+- **E, H and KI-049: approved, for the installs session** (recorded here, not built on this branch):
+  - E: ACE-Step, XTTS-v2 and FluxGym are OK to install. The owner accepted the Coqui Public Model License for
+    XTTS-v2 on 2026-12-15 (KI-098: set `COQUI_TOS_AGREED=1` in the start scripts or write `tos_agreed.txt`).
+  - H (KI-153): the CUDA 13 curand package in ComfyUI's venv, for ReActor on the GPU, is OK. Install it once the
+    bug-fix session has stopped using ComfyUI; then put the venv's `nvidia/cu13/lib` on ComfyUI's library path and
+    time a swap on the card.
+  - KI-049, option (c): clone `pzc163/Comfyui-CatVTON` at `6ffd4a4` (read its code first; don't install its
+    requirements) and add it to `scripts/setup_comfyui_linux.sh`; build detectron2 + DensePose from source into
+    ComfyUI's venv (a CPU build); patch SCHP's InPlaceABN; rebuild `tryon_mask.json`. Time-boxed: stop and ask if
+    detectron2 won't build or anything else has to be installed; if it can't be made to work, hide the Auto mask
+    button and close KI-049 as won't-fix. Report whether a Windows path looks feasible.
 
 ## How to work (the owner's standing rules)
 
