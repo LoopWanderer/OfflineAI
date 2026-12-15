@@ -40,7 +40,7 @@ The owner answered A, B, E, G, H, I and KI-049 on 2026-12-15: the answers are un
 | A | ~~KI-011's message size cap~~ **Done 2026-12-15** (the owner's answer): no extra chat-size cap. llama-server's 16,384-token context check stays the limit, and an over-long message gets the plain "too long" message in the bubble (DV-298). KI-011 fixed | — | `KNOWN_ISSUES.md` KI-011; DV-298 |
 | B | **The smaller choices made in the 2026-12-12 core fixes** (B1–B10 under the table). **Answered 2026-12-15:** B1–B5, B7, B9 and B10 kept as built; B6 (Release VRAM asks first while a job runs) and B8 (a plain busy message) built 2026-12-15 on branch `owner-decisions-2026-12-15` | — | `BRINGUP_LOG.md` 2026-12-12 "the core fixes", "the doc audit's quick fixes" |
 | C | ~~Delete machine 2's three mock LoRAs~~ **Done 2026-12-13** (the owner's OK): `marco-77e97a`, `marco-8c1cc4` and `marco-515a44` (`.safetensors` + `.json`, `trainer_mode: mock`) deleted from `backend/products/image_studio/loras/`, and their run folders `training_runs/img-77e97a2b5fc3`, `img-8c1cc4964ed6`, `img-515a442bf9e2` with them. The store now holds only `interior_style`; `training_runs/` is empty | — | KI-146 |
-| E | **Installs for the next stages**: approved 2026-12-15. **ACE-Step, XTTS-v2 and FluxGym installed on machine 3 on 2026-12-15** and checked on the card (`INSTALL_LINUX.md` §5a–§5c; `BRINGUP_LOG.md` 2026-12-15 "the approved installs"). **KI-049 option (c) not installed: it needs more packages than were approved** (under the table, "KI-049: what option (c) needs") | KI-049's extra packages wait for the owner's word | `PROJECT_STATUS.md` §4a, §6 items 4–5; KI-098, KI-049 |
+| E | **Installs for the next stages**: approved 2026-12-15. **ACE-Step, XTTS-v2 and FluxGym installed on machine 3 on 2026-12-15** and checked on the card (`INSTALL_LINUX.md` §5a–§5c; `BRINGUP_LOG.md` 2026-12-15 "the approved installs"). **KI-049 option (c): tried with the owner's OK for the extra packages, then closed as won't fix** (2026-12-15; under the table, "KI-049: what option (c) needs"): detectron2 can't be built with machine 3's compiler | — | `PROJECT_STATUS.md` §4a, §6 items 4–5; KI-098, KI-049 |
 | F | Item 8 above (KI-116) | Waits for the Windows machine | — |
 | G | **KI-157: wait for ComfyUI to free the card before the next load** (added 2026-12-15). Leaving a page or switching an Atelier card mid-FLUX-job marks the card free at once, but ComfyUI frees it only when the interrupted step ends (up to ~10 s); a llama-server, whisper, XTTS or ACE-Step load in that window can run out of memory (seen on machine 3: a Wedding plan sent at once after leaving Brand Designer) | The fix (the next load outside ComfyUI waits until ComfyUI is idle and its VRAM has dropped) needs a new time limit, and limits are the owner's call. **Done 2026-12-15** (built on branch `owner-decisions-2026-12-15`, mock mode): the load waits up to 30 s (`OFFLINE_AI_COMFY_FREE_WAIT_S`); KI-157 fixed; on the card: DV-299 | `KNOWN_ISSUES.md` KI-157; DV-294, DV-299 |
 | H | **KI-153: ReActor on the GPU** (added 2026-12-15). Video face swap runs on the CPU (24.6 min for 165 frames on machine 3) because onnxruntime's CUDA provider can't find `libcurand.so.10` | It needs a package (the CUDA 13 curand wheel in ComfyUI's venv), then a library-path change and a timed run. **Done 2026-12-15** (approved the same day): installed on machine 3, the 165-frame swap in 111 s on the GPU (24.6 min on the CPU), peak 3.85 GB; KI-153 fixed | `KNOWN_ISSUES.md` KI-153 |
@@ -119,9 +119,16 @@ Machine 3 has gcc 9.4 and no `nvcc`, so detectron2 would be a CPU build, as plan
 has no official Windows support and its build needs the MSVC build tools, so that path should be tried on the
 Windows machine before it is promised.
 
-**The question:** install `accelerate` and those eight packages into ComfyUI's venv, then go on with option (c) as
-approved? If not, the fallback in the approval applies: hide the Auto mask button and close KI-049 as won't-fix (the
-painted mask keeps working).
+**The owner's answer (2026-12-15):** install them, pinned, into ComfyUI's venv only, and carry on; if anything more
+is needed or the build fails, take the fallback without asking.
+
+**What happened (2026-12-15):** the nine packages (19 with their own dependencies) installed cleanly with no existing
+version moved. detectron2 (main at `120de07`, from source, CPU build) then failed in 8 s: torch 2.15 compiles
+extensions as C++20, and Ubuntu 20.04's gcc 9.4 can't (`<compare>` is missing). A newer compiler was outside the
+approval, so the fallback applied: the Try-On page no longer offers the Automatic mask or its preview (the painted
+mask works as before), KI-049 is closed as won't fix, DV-098 is retired, and the 19 packages were removed again.
+The DensePose and SCHP model files (`--group tryon`) are now unused: deleting them is yours to decide. Windows looks
+no better (`KNOWN_ISSUES.md` KI-049).
 
 ## How to work (the owner's standing rules)
 

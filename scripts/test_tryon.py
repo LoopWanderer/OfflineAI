@@ -35,7 +35,8 @@ Options for real-hardware runs:
                          person1_upper.png, person2_lower.png, ... (white = the
                          region to regenerate). With it, every try-on case uses
                          its person's painted mask (mask_source manual) instead
-                         of the automatic one; the auto mask is KI-049's
+                         of the automatic one. On the card, use it: the
+                         automatic mask is KI-049, won't fix (2026-12-15)
     --design-prompt TEXT / --design-category C   the designer case's garment
                          prompt (default "a red silk evening dress") and the
                          category it is tried on as (default upper)
@@ -58,8 +59,9 @@ over IDM-VTON on 16GB (a small LoRA vs ~40GB full weights).
 Sandbox (`EXECUTION_MODE="mock"`): no GPU, no ComfyUI, no weights -- every image
 is a Pillow placeholder, the auto mask is a geometric Pillow mask, and the VRAM
 figures are ESTIMATES. On the GPU box set `OFFLINE_AI_COMPONENT_MODES=comfy=real`
-(the automatic mask needs `tryon_mask=real`, which can't run until KI-049 is
-done; with it mock, "auto" is the geometric mask) and look at the saved results
+(the real automatic mask, `tryon_mask=real`, will not run: KI-049 was closed as
+won't fix on 2026-12-15 and the page offers only the painted mask; pass
+`--masks`. With `tryon_mask` mock, "auto" is the geometric mask) and look at the saved results
 -- rows DV-097..DV-102 in `docs/DEFERRED_VERIFICATION.md`, where the REAL try-on
 quality + masking + peak VRAM are checked against `nvidia-smi`.
 """

@@ -1021,15 +1021,18 @@ def test_edit_pane_hints_for_inpaint_and_replace_background():
     assert field < bg < text.index('data-show-for="upscale"')
 
 
-def test_tryon_pane_has_designer_category_mask_modes_and_beforeafter():
+def test_tryon_pane_has_designer_category_painted_mask_and_beforeafter():
     text = client.get("/pages/image_studio.html").text
     for needle in (
         'id="tryon-designer"', 'id="tryon-design-prompt"', 'id="tryon-design-submit"',
-        'id="tryon-category"', 'id="tryon-mask-mode"', 'data-value="manual"',
-        'id="tryon-mask-preview-btn"', 'id="tryon-mask-stage"',
+        'id="tryon-category"', 'id="tryon-mask-field"', 'id="tryon-mask-stage"',
         'id="tryon-beforeafter"', 'id="tryon-ba-slider"',
     ):
         assert needle in text, needle
+    # KI-049 (won't fix, 2026-12-15): no Automatic mask choice and no preview of
+    # a detected mask; the painted mask is the only one.
+    for gone in ('id="tryon-mask-mode"', 'id="tryon-mask-preview-btn"', "Preview detected mask"):
+        assert gone not in text, gone
     # The category selector offers all three garment types.
     for cat in config.IMAGE_STUDIO_TRYON_CATEGORIES:
         assert f'value="{cat}"' in text, cat
@@ -1040,13 +1043,16 @@ def test_tryon_pane_has_designer_category_mask_modes_and_beforeafter():
     assert "http://" not in text and "https://" not in text
 
 
-def test_tryon_js_wires_the_designer_mask_preview_and_beforeafter():
+def test_tryon_js_wires_the_designer_painted_mask_and_beforeafter():
     js = client.get("/js/image_studio.js").text
     for needle in (
         "function wireTryOn", "function wireTryOnDesigner", "function showBeforeAfter",
-        "/api/image_studio/tryon/mask",
+        "mask: paintedMask",
     ):
         assert needle in js, needle
+    # KI-049 (won't fix): the page never asks the server to detect a mask, and
+    # never submits a try-on without the painted one.
+    assert "/api/image_studio/tryon/mask" not in js
 
 
 # ---------------------------------------------------------------------------

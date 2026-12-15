@@ -2427,8 +2427,8 @@ a {
 }
 
 /* ==========================================================================
-   Try-On (Task 2.6): the clothes-designer sub-pane, the auto-mask preview,
-   and the before/after comparison slider.
+   Try-On (Task 2.6): the clothes-designer sub-pane and the before/after
+   comparison slider.
    ========================================================================== */
 
 /* Clothes designer -- a collapsible sub-pane above the try-on form. */
@@ -2461,25 +2461,6 @@ a {
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-
-/* Auto-mask preview -- the detected clothing mask shown before submit. */
-.studio-mask-preview {
-  margin-top: 10px;
-}
-
-.studio-mask-preview[hidden] {
-  display: none;
-}
-
-.studio-mask-preview img {
-  display: block;
-  max-width: 100%;
-  max-height: 320px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background:
-    repeating-conic-gradient(var(--bg-elevated) 0% 25%, transparent 0% 50%) 50% / 20px 20px;
 }
 
 /* Before/after slider -- drag to wipe between the original person and the

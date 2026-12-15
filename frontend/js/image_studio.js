@@ -100,9 +100,6 @@
     tryon(payload) {
       return postJSON("/api/image_studio/tryon", payload);
     },
-    tryonMask(payload) {
-      return postJSON("/api/image_studio/tryon/mask", payload);
-    },
     subjectCaption(payload) {
       return postJSON("/api/image_studio/subject/caption", payload);
     },
@@ -1029,20 +1026,11 @@
     const submit = document.getElementById("tryon-submit");
     const errorEl = document.getElementById("tryon-error");
     const categoryEl = document.getElementById("tryon-category");
-    const maskModeEl = document.getElementById("tryon-mask-mode");
     const brushSize = document.getElementById("tryon-brush-size");
     const brushSizeValue = document.getElementById("tryon-brush-size-value");
     const maskClear = document.getElementById("tryon-mask-clear");
     const maskHint = document.getElementById("tryon-mask-hint");
-    const previewBtn = document.getElementById("tryon-mask-preview-btn");
-    const previewWrap = document.getElementById("tryon-mask-preview");
-    const previewImg = document.getElementById("tryon-mask-preview-img");
-
-    function maskMode() {
-      return maskModeEl ? maskModeEl.dataset.value : "auto";
-    }
-
-    // The manual mask-brush canvas (shared frontend/js/mask_brush.js): paint the
+    // The mask-brush canvas (shared frontend/js/mask_brush.js): paint the
     // clothing region to replace directly over the person photo.
     const maskBrush =
       global.OfflineAI && global.OfflineAI.createMaskBrush
@@ -1063,7 +1051,7 @@
       maskClear.addEventListener("click", () => maskBrush.clear());
     }
 
-    // Keep the mask brush + preview in sync with the person upload slot.
+    // Keep the mask brush in sync with the person upload slot.
     function syncPerson() {
       const person = slotImages("tryon-person")[0] || null;
       if (maskBrush) {
@@ -1072,49 +1060,12 @@
       if (maskHint) {
         maskHint.hidden = !!person;
       }
-      // A new person invalidates any shown auto-mask preview.
-      if (previewWrap) {
-        previewWrap.hidden = true;
-      }
     }
     document.addEventListener("studio-slot-change", (event) => {
       if (event.detail && event.detail.slotId === "tryon-person") {
         syncPerson();
       }
     });
-
-    // Automatic mask preview (design: "automatic first"). Loads no Flux base.
-    if (previewBtn) {
-      previewBtn.addEventListener("click", async () => {
-        errorEl.hidden = true;
-        const person = slotImages("tryon-person")[0];
-        if (!person) {
-          errorEl.textContent = "Upload a person photo first.";
-          errorEl.hidden = false;
-          return;
-        }
-        previewBtn.disabled = true;
-        previewBtn.textContent = "Detecting…";
-        try {
-          const result = await imageStudioApi.tryonMask({
-            person_image: person,
-            category: categoryEl ? categoryEl.value : "upper",
-          });
-          if (previewImg) {
-            previewImg.src = result.mask;
-          }
-          if (previewWrap) {
-            previewWrap.hidden = false;
-          }
-        } catch (err) {
-          errorEl.textContent = err.message;
-          errorEl.hidden = false;
-        } finally {
-          previewBtn.disabled = false;
-          previewBtn.textContent = "Preview detected mask";
-        }
-      });
-    }
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -1127,16 +1078,13 @@
         return;
       }
 
-      // Manual mask mode: require a painted mask (else the auto path would run
-      // anyway -- make the user's intent explicit, mirroring the Edit inpaint UX).
-      let manualMask = null;
-      if (maskMode() === "manual") {
-        manualMask = maskBrush ? maskBrush.exportMask() : null;
-        if (!manualMask) {
-          errorEl.textContent = "Paint the clothing region to replace, or switch the mask to Automatic.";
-          errorEl.hidden = false;
-          return;
-        }
+      // The painted mask is required: the automatic mask isn't offered (KI-049,
+      // won't fix), so a request without one would fall back to it.
+      const paintedMask = maskBrush ? maskBrush.exportMask() : null;
+      if (!paintedMask) {
+        errorEl.textContent = "Paint over the clothes you want to replace on the person photo.";
+        errorEl.hidden = false;
+        return;
       }
 
       submit.disabled = true;
@@ -1146,7 +1094,7 @@
           person_image: person,
           garment_image: garment,
           category: categoryEl ? categoryEl.value : "upper",
-          mask: manualMask, // null -> the backend auto-detects the clothing region
+          mask: paintedMask,
         });
         pollJob(
           "tryon",

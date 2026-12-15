@@ -160,6 +160,12 @@ if [[ -d "$COMFY/custom_nodes/ComfyUI-ReActor" ]]; then
     "${PIP[@]}" "$CURAND_PIN"
 fi
 
+# --- not installed: the automatic try-on mask (KI-049, won't fix, 2026-12-15) ----
+# pzc163/Comfyui-CatVTON's AutoMasker needs detectron2 + DensePose built from
+# source, and detectron2 can't be compiled against this venv's torch (2.15 wants
+# a C++20 compiler; Ubuntu 20.04's gcc 9.4 isn't one). The Try-On page offers
+# only the painted mask, so nothing is installed for it here.
+
 # --- model folders the recipes reference ---------------------------------------
 for d in unet diffusion_models clip text_encoders vae controlnet loras clip_vision \
          ipadapter xlabs/ipadapters upscale_models facerestore_models BiRefNet \

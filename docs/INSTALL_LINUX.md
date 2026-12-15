@@ -195,8 +195,17 @@ env/bin/python scripts/check_workflows.py -q   # 2026-12-13: "39/40 workflows pa
 kill "$(cat engines/comfyui/comfyui.hand.pid)"
 ```
 
-Only `tryon_mask.json` fails (its `CatVTONAutoMasker` node pack isn't installed, KI-049). The count
-assumes every ComfyUI model group, `video` included, is on disk.
+Only `tryon_mask.json` fails (its `CatVTONAutoMasker` node pack isn't installed, KI-049). That is
+expected: KI-049 was closed as won't fix on 2026-12-15, and the Try-On page offers only the painted mask.
+The count assumes every ComfyUI model group, `video` included, is on disk.
+
+**The automatic try-on mask is not installed (KI-049, won't fix).** What was tried on machine 3
+(2026-12-15), so nobody repeats it blind: `accelerate` and detectron2's eight dependencies (fvcore,
+iopath, pycocotools, termcolor, tabulate, hydra-core, black, tensorboard) install cleanly into ComfyUI's
+venv under its freeze, but detectron2 itself (built from source, CPU only) fails at once: torch 2.15
+compiles extensions with `-std=c++20`, and gcc 9.4 (Ubuntu 20.04's) has no C++20 `<compare>`. It would
+need gcc ≥ 10 (a system package) or an older torch for ComfyUI; the packages were removed again, so the
+venv matches what `setup_comfyui_linux.sh` builds.
 
 ### 4b. Models (~71 GB; ~86 GB with video, try-on and styles)
 
@@ -218,7 +227,7 @@ controlnet_aux preprocessor checkpoints (depth, HED, M-LSD, LineArt, OpenPose). 
 ControlNet recipe fails offline (KI-087). `faces` is the InSwapper model, InsightFace's buffalo_l
 and ReActor's NSFW-check model: without that last one, offline, every face swap returns a black image
 (KI-150). `tryon` is the CatVTON LoRA + the auto-mask's
-DensePose/SCHP files; `styles` is the interior style LoRA (Storyforge's five style LoRAs left with it on
+DensePose/SCHP files (the latter unused since KI-049 was closed as won't fix); `styles` is the interior style LoRA (Storyforge's five style LoRAs left with it on
 2026-12-12), which lands in the app's LoRA store (`backend/products/image_studio/loras/`), where Virtual Staging's `_lora`
 recipes and multi-view look for it.
 

@@ -22,7 +22,7 @@ ComfyUI **0.47.0** (commit `237920d`), torch 2.15.0+cu132, Python 3.12. Run
 below (full hashes in the script; `LATEST=1` takes upstream master instead, untested). torch comes from
 PyPI at install time, so a later install may get a newer torch than the one tested. All nine packs import with no errors, and the real
 `/object_info` lists 1,602 node types (machine 2, 2026-12-12, after the PuLID-Flux pack was deleted; 1,606 with it). Every node type the recipes use exists **except
-`CatVTONAutoMasker`** (KI-049).
+`CatVTONAutoMasker`** (KI-049, closed as won't fix on 2026-12-15: the page no longer offers the automatic try-on mask).
 
 | Pack (folder under `custom_nodes/`) | Repo | Commit tested | Node types the recipes use |
 |---|---|---|---|
@@ -53,8 +53,11 @@ Differences from the blind list below:
   Do **not** `pip install -r` its requirements: they pull `xformers` (which replaces torch) and build
   detectron2 v0.6 from git. Its nodes are `LoadCatVTONPipeline`, `LoadAutoMasker`, `CatVTON` and
   `AutoMasker`, not the recipe's `CatVTONAutoMasker`. Its masker models are downloaded
-  (`download_comfy_models.py --group tryon`). What enabling it takes is in KI-049: detectron2 +
-  DensePose, a patch for SCHP's import-time CUDA build, and a rebuilt `tryon_mask.json`.
+  (`download_comfy_models.py --group tryon`). **Not installed, and won't be (KI-049, won't fix,
+  2026-12-15):** on machine 3 the pack's Python packages installed cleanly, but detectron2 can't be
+  compiled against ComfyUI's torch 2.15 with Ubuntu 20.04's gcc 9.4 (torch's headers need C++20), and a
+  newer compiler was outside the approval. The page offers only the painted mask now; the masker
+  models in `--group tryon` are unused.
 - **App LoRA store (KI-099):** `ComfyUI/extra_model_paths.yaml` maps
   `backend/products/image_studio/loras/` as an extra `loras` folder, so the LoRAs the app keeps there
   (trained or uploaded subjects, `interior_style.safetensors`) resolve by filename.

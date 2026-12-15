@@ -586,10 +586,11 @@
 
     <!-- ==================================================================
          Try-On -- CatVTON-Flux on FLUX.1-Fill-dev (Task 2.6): person photo +
-         garment (uploaded OR designed) -> the garment worn. The clothing region
-         is masked automatically (mask/densepose prep), with a manual mask-brush
-         fallback reusing the Task 2.4 canvas. A before/after slider compares the
-         original person with the result. -->
+         garment (uploaded OR designed) -> the garment worn. The user paints the
+         clothing region with the Task 2.4 mask-brush canvas. (The automatic
+         mask was dropped on 2026-12-15: KI-049, won't fix -- its detector,
+         detectron2, can't be built against this torch.) A before/after slider
+         compares the original person with the result. -->
     <section class="studio-view" id="view-tryon" data-mode="tryon" hidden>
       <div class="studio-layout">
 
@@ -598,9 +599,9 @@
           <p class="studio-view-intro">
             Upload a person photo and a garment &mdash; or <strong>design a
             garment</strong> below &mdash; to see it worn. Runs on
-            <strong>FLUX.1-Fill-dev</strong> + the CatVTON-Flux LoRA. The clothing
-            region is detected automatically; switch the mask to
-            <strong>Manual</strong> to paint it yourself. Submitting loads the model.
+            <strong>FLUX.1-Fill-dev</strong> + the CatVTON-Flux LoRA. Paint over
+            the clothes you want to replace on the person photo. Submitting loads
+            the model.
           </p>
 
           <!-- Clothes designer: generate a garment via the Generate T2I recipe,
@@ -670,30 +671,11 @@
               </select>
             </div>
 
-            <div class="hub-field">
-              <label>Clothing mask</label>
-              <div class="studio-pills" id="tryon-mask-mode" data-value="auto">
-                <button type="button" class="studio-pill is-active" data-value="auto">Automatic</button>
-                <button type="button" class="studio-pill" data-value="manual">Manual (paint)</button>
-              </div>
-            </div>
-
-            <!-- Automatic: preview the detected clothing mask (the design's
-                 "automatic first"). Loads no Flux base -- just the mask prep. -->
-            <div data-show-for="auto">
-              <button type="button" class="studio-thumb-btn" id="tryon-mask-preview-btn">Preview detected mask</button>
-              <div class="studio-mask-preview" id="tryon-mask-preview" hidden>
-                <img id="tryon-mask-preview-img" alt="Detected clothing mask" />
-                <p class="studio-note">
-                  White = the region that will be replaced. Not right? Switch the
-                  mask to <strong>Manual</strong> and paint it.
-                </p>
-              </div>
-            </div>
-
-            <!-- Manual fallback: paint the clothing region on the person photo
-                 (reuses the Task 2.4 mask-brush canvas, frontend/js/mask_brush.js). -->
-            <div data-show-for="manual">
+            <!-- The clothing mask: paint the region on the person photo (reuses
+                 the Task 2.4 mask-brush canvas, frontend/js/mask_brush.js). The
+                 automatic mask (KI-049) is not offered: won't fix, 2026-12-15. -->
+            <div class="hub-field" id="tryon-mask-field">
+              <label>Clothing mask (paint it)</label>
               <div class="mask-brush-toolbar">
                 <div class="studio-slider-field mask-brush-size">
                   <label for="tryon-brush-size">Brush <span class="studio-slider-value" id="tryon-brush-size-value">36</span></label>
