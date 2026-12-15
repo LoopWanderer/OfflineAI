@@ -4797,10 +4797,61 @@ VIDEO_STUDIO_STYLE_MAX_EDGE: int = int(
 )
 VIDEO_STUDIO_STYLE_EXPECTATION: str = os.environ.get(
     "OFFLINE_AI_VIDEO_STUDIO_STYLE_EXPECTATION",
-    "Classic image filters over your own footage: nothing is invented, and the original "
-    "audio is kept. They run on the processor, so a short clip takes from a few seconds "
-    "to about two minutes.",
+    "Six looks are classic image filters over your own footage: nothing is invented, and a "
+    "short clip takes from a few seconds to about two minutes. Anime is redrawn by AI on the "
+    "graphics card. The original audio is kept.",
 )
+
+
+# ---- Style: looks redrawn by FLUX (keyframes + optical flow) -----------------
+# The other half of decision N: looks a filter can't make, because they change shapes.
+# FLUX redraws a frame every INTERVAL frames and at every cut, and optical flow carries
+# the result over the frames between (backend/products/video_studio/redraw.py). A GPU
+# job: it takes the vision model (to describe each scene), then Image Studio's GGUF FLUX
+# base with its ControlNet. `denoise` is how much FLUX redraws at strength 0, 0.5 and 1;
+# `control` / `control_end` hold the frame's own outlines (`structure`, a key of
+# IMAGE_STUDIO_STYLE_STRUCTURE). Claymation and 3D animation were tried on the card on
+# 2026-12-15 and dropped (docs/OWNER_DECISIONS.md N).
+VIDEO_STUDIO_REDRAW_LOOKS: dict = {
+    "anime": {
+        "label": "Anime",
+        "description": "Hand-drawn lines, flat shading, large eyes.",
+        "prompt": (
+            "Four screenshots of a hand-drawn 2D anime film in a 2x2 grid, the same anime "
+            "characters in all four. Clean thin line art, flat cel shading with hard-edged "
+            "shadows, large anime eyes, the background painted as a simple anime background, "
+            "vivid colours. Skin, hair and clothes keep their own colours."
+        ),
+        "denoise": (0.62, 0.78, 0.88),
+        "control": 0.6, "control_end": 0.6, "guidance": 3.5, "structure": "softedge",
+    },
+}
+VIDEO_STUDIO_REDRAW_LABEL: str = "Redrawn by AI: faces and details may change"
+VIDEO_STUDIO_REDRAW_KEY: str = IMAGE_STUDIO_CONTROL_KEY  # Flux.1-dev GGUF Q5_K_S (shared)
+VIDEO_STUDIO_REDRAW_INTERVAL: int = int(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_REDRAW_INTERVAL", 10)
+)
+# The long edge FLUX redraws a frame at. Four frames go into one picture, so 640 makes a
+# 1280x736 picture; the finished clip is enlarged back to its own size.
+VIDEO_STUDIO_REDRAW_EDGE: int = int(os.environ.get("OFFLINE_AI_VIDEO_STUDIO_REDRAW_EDGE", 640))
+VIDEO_STUDIO_REDRAW_STEPS: int = int(os.environ.get("OFFLINE_AI_VIDEO_STUDIO_REDRAW_STEPS", 12))
+VIDEO_STUDIO_REDRAW_SEED: int = int(os.environ.get("OFFLINE_AI_VIDEO_STUDIO_REDRAW_SEED", 7))
+# How much of the frame's own (lightness, colour) a redrawn keyframe gets back, 0..1.
+VIDEO_STUDIO_REDRAW_KEEP_COLOURS: tuple = (0.8, 0.9)
+# How far the colour histogram must jump between two frames (0..1) to count as a cut.
+VIDEO_STUDIO_REDRAW_CUT: float = float(os.environ.get("OFFLINE_AI_VIDEO_STUDIO_REDRAW_CUT", 0.35))
+
+# At about 50 s a picture, 20 is some 17 minutes. An uncut clip at the caps needs 9; a clip
+# that cuts or flashes all the time would need one or more per cut, and is refused.
+VIDEO_STUDIO_REDRAW_MAX_PICTURES: int = int(
+    os.environ.get("OFFLINE_AI_VIDEO_STUDIO_REDRAW_MAX_PICTURES", 20)
+)
+
+
+def video_studio_redraw_est_peak_vram_gb() -> float:
+    """The peak VRAM of a redrawn look: FLUX's, which is larger than the vision model's
+    (the two are never loaded together)."""
+    return float(MODEL_TABLE[VIDEO_STUDIO_REDRAW_KEY].vram_gb)
 
 
 def video_studio_working_edge(requested: Optional[int] = None) -> int:
@@ -4859,7 +4910,7 @@ def video_studio_style_preset(preset_id: Optional[str]) -> Optional[dict]:
     validates the id and 422s on an unknown preset)."""
     if not preset_id:
         return None
-    return VIDEO_STUDIO_STYLE_PRESETS.get(preset_id)
+    return VIDEO_STUDIO_STYLE_PRESETS.get(preset_id) or VIDEO_STUDIO_REDRAW_LOOKS.get(preset_id)
 
 
 def video_studio_style_strength(requested: Optional[float] = None) -> float:
@@ -4878,8 +4929,16 @@ def video_studio_style_frame_cap(fps: float) -> int:
 
 
 def video_studio_style_presets_public() -> list:
-    """The looks in the order the page lists them: id, label, description."""
-    return [{"id": key, **look} for key, look in VIDEO_STUDIO_STYLE_PRESETS.items()]
+    """The looks in the order the page lists them: id, label, description, and for the
+    ones FLUX redraws what the page must say about them."""
+    looks = [{"id": key, **look, "redrawn": False} for key, look in VIDEO_STUDIO_STYLE_PRESETS.items()]
+    for key, look in VIDEO_STUDIO_REDRAW_LOOKS.items():
+        looks.append({
+            "id": key, "label": look["label"], "description": look["description"],
+            "redrawn": True, "warning": VIDEO_STUDIO_REDRAW_LABEL,
+            "vram_gb": video_studio_redraw_est_peak_vram_gb(),
+        })
+    return looks
 
 
 # ===========================================================================

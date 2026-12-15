@@ -2,7 +2,7 @@
 <!--
   Video Studio -- face swap + upscale/enhance + style (Task 7.2: per-frame
   ReActor video face swap; Task 7.3: per-frame Real-ESRGAN upscale plus the
-  optional enhance pass; Style: six image-filter looks). The Generate mode
+  optional enhance pass; Style: image-filter looks and AI-redrawn ones). The Generate mode
   (text/image/video-to-video) was removed on 2026-12-08, and Wan2.2 with it on
   2026-12-15.
 
@@ -19,7 +19,8 @@
 
   Style: a short clip + a look (cinematic / watercolor / oil / ink comic / flat
   vector / cartoon) at a subtle<->strong strength. Classic image filters on the
-  CPU: no model loads, and the clip keeps its size, frame rate and sound.
+  CPU: no model loads, and the clip keeps its size, frame rate and sound. The
+  looks marked "Redrawn by AI" (Anime) are drawn by FLUX on the graphics card.
 -->
 <html lang="en">
 <head>
@@ -94,6 +95,7 @@
     .vs-preset.active { border-color: #4a52c8; background: rgba(74,82,200,0.14); }
     .vs-preset-name { font-size: 13.5px; font-weight: 600; margin-bottom: 3px; }
     .vs-preset-desc { font-size: 11.5px; opacity: 0.72; line-height: 1.35; }
+    .vs-preset-warning { font-size: 11px; line-height: 1.35; margin-top: 5px; color: #e8b458; }
   </style>
 </head>
 <body>
@@ -118,7 +120,7 @@
     <a class="back-link" href="/">&larr; Back to dashboard</a>
     <h1>&#x1F3AC; Video Studio</h1>
     <p>Swap a face in a clip, upscale and enhance a clip, or give it a painted or
-       film look. Each mode loads only what it needs; Style loads no model at all.</p>
+       film look. Each mode loads only what it needs; Style's filter looks load no model at all.</p>
 
     <div class="vs-modes" id="vs-modes">
       <button type="button" class="vs-mode-tab active" data-mode="faceswap">Face Swap</button>
@@ -264,7 +266,7 @@
       </div>
     </div><!-- /vs-upscale-panel -->
 
-    <!-- ================= Style panel: six image-filter looks ================= -->
+    <!-- ================= Style panel: image-filter looks + AI-redrawn ones ================= -->
     <div id="vs-style-panel" class="vs-hidden">
       <div class="vs-expectation" id="st-expectation">Loading the looks…</div>
       <div class="vs-caps" id="st-caps"></div>
@@ -281,6 +283,7 @@
         <div class="vs-field">
           <label>Look</label>
           <div class="vs-presets" id="st-presets"></div>
+          <div class="vs-note" id="st-cost"></div>
         </div>
 
         <div class="vs-field">

@@ -278,10 +278,10 @@ def test_each_pass_has_its_own_named_bar(studio, monkeypatch, tmp_path):
 # -- the routes and the page -------------------------------------------------
 
 
-def test_the_presets_route_names_the_six_looks_and_the_caps():
+def test_the_presets_route_names_the_looks_and_the_caps():
     body = client.get(f"{BASE}/style/presets").json()
     caps = body["caps"]
-    assert [p["id"] for p in caps["presets"]] == [
+    assert [p["id"] for p in caps["presets"] if not p["redrawn"]] == [
         "cinematic", "watercolor", "oil_painting", "comic_ink", "vector", "cartoon"]
     assert all(p["label"] and p["description"] for p in caps["presets"])
     assert caps["default_preset"] == "cinematic" and caps["strength"]["default"] == 0.5

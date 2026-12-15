@@ -1,9 +1,13 @@
-"""service.py -- Video Studio's Style mode: six looks made with image filters.
+"""service.py -- Video Studio's Style mode: image filters, and looks redrawn by FLUX.
 
-The owner's decision N (2026-12-15): Style is no longer a generative model. A look
-is a chain of classic filters (`filters.py`) applied to every frame of the clip, on
-the CPU, the same in mock and real mode. So a Style job takes no Model Manager lease,
-loads nothing, and leaves whatever is loaded where it is.
+The owner's decision N (2026-12-15). Two kinds of look:
+
+* Filter looks (`filters.py`): a chain of classic filters applied to every frame, on the
+  CPU, the same in mock and real mode. Such a job takes no Model Manager lease, loads
+  nothing, and leaves whatever is loaded where it is.
+* Redrawn looks (`redraw.py`, `config.VIDEO_STUDIO_REDRAW_LOOKS`): FLUX redraws a few
+  frames and optical flow carries them over the clip. A GPU job like Image Studio's: it
+  leases the vision model, then the FLUX base, and can be refused while another job runs.
 
   GET  /api/video_studio/style/presets     the looks, the caps, the expectation copy
   POST /api/video_studio/style             clip + look + strength -> a pollable job
@@ -24,6 +28,7 @@ import base64
 import binascii
 import logging
 import re
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
@@ -32,14 +37,17 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from backend import clip_io, config, job_context, session, vlm
-from backend.products.video_studio import filters, jobs, render
+from backend import (
+    clip_io, comfy_driver, config, idle_policy, job_context, model_manager, session, vlm,
+)
+from backend.products.video_studio import filters, jobs, redraw, render
 
 log = logging.getLogger("offline_ai.video_studio.service")
 
 router = APIRouter(prefix="/api/video_studio", tags=["video_studio"])
 
 PRODUCT_ID = config.VIDEO_STUDIO_PRODUCT_ID
+STYLE_FEATURE = "style"  # the idle window of the redrawn looks' models
 
 # How many frames, spread over the clip, a look picks its colours from.
 _SAMPLE_FRAMES = 8
@@ -63,10 +71,21 @@ _CLIP_MIME_EXT = {
 
 
 def style_capability() -> Dict[str, Any]:
-    """Style needs no model and no ComfyUI, so only the product's switch counts."""
+    """The filter looks need no model and no ComfyUI, so only the product's switch
+    counts. The redrawn looks have their own check (`redraw_capability`)."""
     if not config.VIDEO_STUDIO_ENABLED:
         return {"available": False, "reason": "Video Studio is disabled by configuration."}
-    return {"available": True, "reason": "Runs on the processor: no model is loaded."}
+    return {"available": True, "reason": "The filter looks run on the processor: no model is loaded."}
+
+
+def redraw_capability() -> Dict[str, Any]:
+    """A redrawn look needs FLUX (ComfyUI) and the vision model that tells it what is in
+    the clip. With placeholder engines (mock mode) both are always there."""
+    if config.component_mode("comfy") == "real" and config.component_mode("vlm") != "real":
+        return {"available": False, "reason": (
+            "This look needs the vision model to describe the clip first, and it is "
+            "switched off here (OFFLINE_AI_COMPONENT_MODES=vlm=real).")}
+    return {"available": True, "reason": ""}
 
 
 def style_caps() -> Dict[str, Any]:
@@ -292,9 +311,76 @@ def _sample(job: jobs.VideoJob, source: _Source) -> list:
     return [frame for i, frame in enumerate(frames) if i in wanted]
 
 
+def _filtered(job: jobs.VideoJob, source: _Source, look: str, strength: float,
+              letterbox: bool) -> Iterator[Any]:
+    """The clip's frames through a filter look, one at a time."""
+    samples = _sample(job, source) if look in filters.PALETTE_LOOKS else ()
+    style = filters.StyleFilter(look, strength, source.size, samples, letterbox=letterbox)
+    for frame in _counted(job, source.read(), source.frames, "Applying the look"):
+        yield style(frame)
+
+
+def _only(manager: model_manager.ModelManager, key: str) -> None:
+    """Make `key` the only model Video Studio holds: the vision model and FLUX don't fit
+    on the card together."""
+    loaded = manager.status()
+    if loaded["active_product"] == PRODUCT_ID and set(loaded["loaded_models"]) - {key}:
+        manager.unload_product(PRODUCT_ID)
+    manager.acquire(PRODUCT_ID, [key])
+
+
+def _redrawn(job: jobs.VideoJob, source: _Source, look: str, strength: float) -> Iterator[Any]:
+    """The clip's frames in a look FLUX draws (`redraw.py`), each step with its own bar.
+    All of it happens at the working size; only the finished frames are enlarged."""
+    import cv2
+
+    size = redraw.working_size(*source.size)
+    frames = [cv2.resize(frame, size, interpolation=cv2.INTER_AREA) for frame in
+              _counted(job, source.read(), source.frames, "Reading the clip")]
+    if not frames:
+        return
+    scenes = redraw.find_scenes(frames)
+    keys = redraw.pick_keyframes(len(frames), scenes, config.VIDEO_STUDIO_REDRAW_INTERVAL)
+    pictures = redraw.plan(len(frames), scenes, keys)
+    job.update_meta(scenes=len(scenes), keyframes=len(keys))
+    if len(pictures) > config.VIDEO_STUDIO_REDRAW_MAX_PICTURES:
+        raise redraw.RedrawError(
+            f"This clip cuts or flashes too often for an AI-redrawn look ({len(scenes)} scenes). "
+            "Use a shorter or calmer clip, or one of the filter looks.")
+
+    manager = model_manager.get_manager()
+    _only(manager, config.KB_VLM_KEY)
+    descriptions = [redraw.describe(frame) for frame in _counted(
+        job, (frames[first] for first in scenes), len(scenes), "Looking at the scene")]
+    # The words are the clip's content: they stay out of the log.
+
+    job.update(phase="Loading FLUX…")
+    _only(manager, config.VIDEO_STUDIO_REDRAW_KEY)
+    work_dir = _results_dir(job.id) / "keyframes"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    artist = redraw.Redrawer(look, strength, work_dir)
+    steps = config.VIDEO_STUDIO_REDRAW_STEPS
+    total = len(pictures) * steps
+    job.set_total_steps(total)
+    job.begin_pass(0)
+    for n, picture in enumerate(pictures):
+        phase = f"Restyling keyframes {len(artist.redrawn) + len(picture.new)}/{len(keys)}"
+        job.step_progress(n * steps, total, phase=phase)
+        artist.draw(picture, frames, descriptions[picture.scene],
+                    lambda step, n=n, phase=phase: job.step_progress(n * steps + step, total, phase=phase))
+        idle_policy.get_policy().touch(PRODUCT_ID, feature=STYLE_FEATURE)
+    shutil.rmtree(work_dir, ignore_errors=True)
+
+    for frame in _counted(job, redraw.carry(frames, artist.redrawn), len(frames),
+                          "Carrying the look to the frames"):
+        yield frame if size == source.size else cv2.resize(
+            frame, source.size, interpolation=cv2.INTER_CUBIC)
+
+
 def _run_style_job(job: jobs.VideoJob, *, clip_path: Path, look: str, strength: float,
                    letterbox: bool) -> None:
-    """Background worker: read, filter and write the clip, frame by frame."""
+    """Background worker: read the clip, style its frames, write the new clip."""
+    redrawn = look in config.VIDEO_STUDIO_REDRAW_LOOKS
     try:
         source = open_clip(clip_path)
         truncated = source.source_frames > source.frames
@@ -302,10 +388,8 @@ def _run_style_job(job: jobs.VideoJob, *, clip_path: Path, look: str, strength: 
             source_frames=source.source_frames, source_fps=round(source.fps, 3),
             source_resolution=list(source.source_size), source_has_audio=source.has_audio,
         )
-        samples = _sample(job, source) if look in filters.PALETTE_LOOKS else ()
-        style = filters.StyleFilter(look, strength, source.size, samples, letterbox=letterbox)
-        styled = (style(frame) for frame in
-                  _counted(job, source.read(), source.frames, "Applying the look"))
+        styled = (_redrawn(job, source, look, strength) if redrawn
+                  else _filtered(job, source, look, strength, letterbox))
         save_dir = _results_dir(job.id)
         if clip_io.ffmpeg_path() is not None:
             path, mime, note = save_dir / f"style_{look}.mp4", "video/mp4", ""
@@ -321,7 +405,8 @@ def _run_style_job(job: jobs.VideoJob, *, clip_path: Path, look: str, strength: 
         else:
             path, mime, note = save_dir / f"style_{look}.webp", "image/webp", WEBP_NOTE
             count = clip_io.write_webp(styled, path, source.fps)
-    except clip_io.ClipError as exc:
+    except (clip_io.ClipError, redraw.RedrawError, comfy_driver.ComfyError,
+            vlm.VLMError, model_manager.ExclusiveGpuLockError) as exc:
         log.warning("video_studio style job %s failed: %s", job.id, exc)
         job.fail(str(exc))
         return
@@ -331,7 +416,8 @@ def _run_style_job(job: jobs.VideoJob, *, clip_path: Path, look: str, strength: 
     job.update_meta(
         clip={"seconds": round(seconds, 3), "fps": round(source.fps, 3), "frames": count,
               "mime": mime, "width": source.size[0], "height": source.size[1]},
-        truncated=truncated, note=note,
+        truncated=truncated,
+        note=" ".join(filter(None, [f"{config.VIDEO_STUDIO_REDRAW_LABEL}." if redrawn else "", note])),
         truncate_note=(
             f"Only the first {count} of {source.source_frames} frames were styled (the "
             f"{config.VIDEO_STUDIO_STYLE_MAX_SECONDS:g} s / "
@@ -347,8 +433,9 @@ def _run_style_job(job: jobs.VideoJob, *, clip_path: Path, look: str, strength: 
     )], phase=f"Styled clip ready — {label}, {count} frame(s)"
               + (" · audio kept" if source.has_audio else ""))
     log.info("video_studio style job %s: '%s' at strength %.2f, %d/%d frame(s), %dx%d @ %.3ffps, "
-             "audio=%s, %s (CPU only, no model)", job.id, look, strength, count,
-             source.source_frames, source.size[0], source.size[1], source.fps, source.has_audio, mime)
+             "audio=%s, %s (%s)", job.id, look, strength, count, source.source_frames,
+             source.size[0], source.size[1], source.fps, source.has_audio, mime,
+             "FLUX keyframes + optical flow" if redrawn else "CPU only, no model")
 
 
 @router.post("/style", response_model=JobResponse)
@@ -363,26 +450,43 @@ def style_transfer(payload: StyleRequest) -> JobResponse:
         raise HTTPException(
             status_code=422,
             detail=f"unknown style '{look}' (choose one of: "
-                   f"{', '.join(config.VIDEO_STUDIO_STYLE_PRESETS)})")
+                   f"{', '.join(look['id'] for look in config.video_studio_style_presets_public())})")
     if not payload.clip:
         raise HTTPException(status_code=422, detail="Style needs an input clip")
+    redrawn = look in config.VIDEO_STUDIO_REDRAW_LOOKS
+    if redrawn and not redraw_capability()["available"]:
+        raise HTTPException(status_code=409, detail=redraw_capability()["reason"])
     data, ext = _decode_clip(payload.clip)
     clip_path = session.get_store().save_upload(PRODUCT_ID, f"style_input{ext}", data)
     strength = config.video_studio_style_strength(payload.strength)
     letterbox = bool(payload.letterbox) and look == "cinematic"
 
-    job = jobs.new_job("style", product_id=PRODUCT_ID, meta={
-        "mode": "style", "model_keys": [],
+    meta: Dict[str, Any] = {
+        "mode": "style", "model_keys": [], "redrawn": redrawn,
         "style": {"preset": look, "label": preset["label"], "strength": strength,
                   "letterbox": letterbox},
         "expectation": config.VIDEO_STUDIO_STYLE_EXPECTATION,
-    })
+    }
+    if redrawn:
+        # Load the first model now, so that a busy card or a failed start is refused here
+        # (503) and not after the job has begun.
+        policy = idle_policy.get_policy()
+        policy.register_feature(PRODUCT_ID, STYLE_FEATURE, idle_policy.STYLE_SERVICE)
+        policy.touch(PRODUCT_ID, feature=STYLE_FEATURE)
+        try:
+            _only(model_manager.get_manager(), config.KB_VLM_KEY)
+        except vlm.VLMError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        meta.update(model_keys=[config.KB_VLM_KEY, config.VIDEO_STUDIO_REDRAW_KEY],
+                    est_peak_vram_gb=config.video_studio_redraw_est_peak_vram_gb())
+
+    job = jobs.new_job("style_redraw" if redrawn else "style", product_id=PRODUCT_ID, meta=meta)
     job.mark_running(phase="Reading the clip…")
     session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
     jobs.run_in_thread(job, lambda: _run_style_job(
         job, clip_path=clip_path, look=look, strength=strength, letterbox=letterbox,
-    ), uses_models=False)
-    log.info("video_studio: started 'style' job %s (%s at strength %.2f)", job.id, look, strength)
+    ), uses_models=redrawn)
+    log.info("video_studio: started '%s' job %s (%s at strength %.2f)", job.mode, job.id, look, strength)
     return _to_response(job)
 
 

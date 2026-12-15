@@ -29,6 +29,8 @@ The check ids (P7-xx) map 1:1 to `docs/VERIFY_PHASE7.md`:
             whatever was resident
     P7-09   Peak VRAM stayed <=16GB in EVERY job; the worst-case margin is
             recorded
+    P7-10   Style: each look FLUX redraws renders a clip of the source's size,
+            length and sound, and says it was redrawn; peak VRAM logged
 
 P7-04 and P7-05 were about Wan2.2 (Style's video-to-video and its exclusive GPU
 lock) until the owner replaced it with filters on 2026-12-15 (item N).
@@ -37,7 +39,8 @@ Mock vs. real (`dev_phases/01_SANDBOX_WORKFLOW.md`). In mock mode every check ru
 against the real routing / Model-Manager / idle-policy / session code. Only the
 engines' own OUTPUT is mocked: ReActor composites a stable-region face swap and
 Real-ESRGAN resizes+sharpens frames. Style and the staging clip have no mock: their
-real renderer runs in every mode. What needs the real engines, or an eye, is
+real renderer runs in every mode; of a redrawn look, FLUX and the VLM are mocked and the
+rest (scenes, optical flow) is real. What needs the real engines, or an eye, is
 registered in `docs/DEFERRED_VERIFICATION.md`.
 
 **Real mode** (KI-148). With ComfyUI real, e.g.
@@ -83,7 +86,7 @@ from scripts import verify_common  # noqa: E402
 
 VRAM_BUDGET_GB = 16.0
 JOB_TIMEOUT_S = 60.0  # mock mode; `--timeout` overrides it, real mode defaults to 1800 s
-# The engines this script drives (the VLM for P7-05), and what this run
+# The engines this script drives (the VLM for P7-05 and P7-10), and what this run
 # decided (set by main()).
 ENGINES = ("comfy", "vlm")
 RUN = verify_common.RunMode(timeout_s=JOB_TIMEOUT_S)
@@ -391,9 +394,9 @@ def check_style(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     problems: List[str] = []
     if "nothing is invented" not in caps.get("expectation", ""):
         problems.append(f"expectation copy missing/unexpected: {caps.get('expectation')!r}")
-    looks = [p["id"] for p in caps.get("presets", [])]
+    looks = [p["id"] for p in caps.get("presets", []) if not p["redrawn"]]
     if len(looks) != 6:
-        problems.append(f"expected six looks, got {looks}")
+        problems.append(f"expected six filter looks, got {looks}")
     wanted = "video/mp4" if clip_io.ffmpeg_path() else "image/webp"
     lines: List[str] = []
     for look in looks:
@@ -457,6 +460,47 @@ def check_style_needs_no_gpu(api: Api, ctx: Context, log: _LogCapture) -> CheckR
     if problems:
         return bad("P7-05", name, "; ".join(problems))
     return ok("P7-05", name, "; ".join(lines) + "; no GPU lock was taken")
+
+
+def check_style_redrawn(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
+    """P7-10 -- each look FLUX redraws: the clip keeps its size, length and sound, the
+    page and the result say it was redrawn, and the two models never load together."""
+    name = "Style: the looks redrawn by FLUX render"
+    caps = api.client.get(f"{VS_BASE}/style/presets").json()["caps"]
+    problems: List[str] = []
+    lines: List[str] = []
+    for look in (p for p in caps["presets"] if p["redrawn"]):
+        log.clear()
+        started = time.time()
+        job = api.submit(vs_jobs, VS_BASE, "/style", _style_payload(preset=look["id"]),
+                         label=f"P7-10_{look['id']}")
+        took = time.time() - started
+        if job.get("status") != "complete":
+            problems.append(f"{look['id']}: status={job.get('status')} error={job.get('error')}")
+            continue
+        meta = job["meta"]
+        clip = meta["clip"]
+        if clip["frames"] != min(meta["source_frames"], caps["max_frames"]):
+            problems.append(f"{look['id']}: {clip['frames']} frames from {meta['source_frames']}")
+        if meta["audio_preserved"] != meta["source_has_audio"]:
+            problems.append(f"{look['id']}: the sound was lost")
+        if look["warning"] not in meta["note"]:
+            problems.append(f"{look['id']}: the result doesn't say it was redrawn")
+        loaded = model_manager.get_manager().status()["loaded_models"]
+        if loaded != [config.VIDEO_STUDIO_REDRAW_KEY]:
+            problems.append(f"{look['id']}: expected only FLUX still loaded, got {loaded}")
+        peak = max(_log_peak_vram_gb(log), api.vram_used_gb())
+        ctx.note(peak)
+        ctx.scenario_peaks[f"Style ({look['label']})"] = peak
+        lines.append(f"{look['id']} {clip['width']}x{clip['height']} {clip['frames']} frames, "
+                     f"{meta['scenes']} scene(s), {meta['keyframes']} keyframes, {took:.1f}s, "
+                     f"peak {peak:.2f}GB")
+    if not lines and not problems:
+        problems.append("no redrawn look is offered")
+    if problems:
+        return bad("P7-10", name, "; ".join(problems))
+    return ok("P7-10", name, "; ".join(lines),
+              hardware_note="the look itself, and no ghosting between keyframes, is DV-305.")
 
 
 def check_staging_pan_zoom(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
@@ -608,7 +652,9 @@ def check_peak_budget(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
             problems.append(f"{name} peaked at {peak:.2f}GB > {VRAM_BUDGET_GB:.0f}GB budget")
     if ctx.peak_vram_gb > VRAM_BUDGET_GB:
         problems.append(f"overall run peaked at {ctx.peak_vram_gb:.2f}GB > {VRAM_BUDGET_GB:.0f}GB budget")
-    expected = {"Face Swap", "Upscale"}  # Style and the staging clip use no VRAM
+    # The filter looks and the staging clip use no VRAM.
+    expected = {"Face Swap", "Upscale"} | {
+        f"Style ({look['label']})" for look in config.VIDEO_STUDIO_REDRAW_LOOKS.values()}
     missing = expected - set(ctx.scenario_peaks)
     if missing:
         problems.append(f"missing recorded peak(s) for: {sorted(missing)}")
@@ -638,6 +684,7 @@ def _build_checks() -> List[Callable]:
         check_upscale,               # P7-03
         check_style,                 # P7-04
         check_style_needs_no_gpu,    # P7-05
+        check_style_redrawn,         # P7-10 (here so that P7-09 counts its peak)
         check_staging_pan_zoom,      # P7-06
         check_release_vram,          # P7-07
         check_wipe_clean,            # P7-08

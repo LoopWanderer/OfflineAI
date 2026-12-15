@@ -1,5 +1,5 @@
 /*
- * video_style.js -- Video Studio's Style pane: six looks made with image filters.
+ * video_style.js -- Video Studio's Style pane: image-filter looks, and looks redrawn by AI.
  *
  * Plain JS, no framework/build (same convention as every other page). Drives the
  * Style panel (#vs-style-panel), which video_studio.js shows when the "Style"
@@ -9,7 +9,8 @@
  *   GET  /job/{id}                poll its progress, ETA and clip
  *   GET  /result/{id}/{name}      the clip download
  *
- * The filters run on the processor, so nothing here talks about VRAM.
+ * The filter looks run on the processor. A redrawn look (preset.redrawn) uses the
+ * graphics card for minutes, and the page says so when it is picked.
  */
 
 (function () {
@@ -55,7 +56,7 @@
       $("st-expectation").textContent = caps.expectation;
       $("st-caps").textContent =
         "Up to " + caps.max_seconds + " s or " + caps.max_frames + " frames, long edge up to " +
-        caps.max_edge + " px. Your clip keeps its own size and frame rate. No graphics memory is used.";
+        caps.max_edge + " px. Your clip keeps its own size and frame rate.";
       presets = caps.presets || [];
       selected = caps.default_preset || (presets[0] && presets[0].id) || null;
       renderPresets();
@@ -65,7 +66,7 @@
         $("st-strength").value = caps.strength.default;
       }
       updateStrengthLabel();
-      updateLetterbox();
+      updateForLook();
       if (!body.capability.available) {
         $("st-style").disabled = true;
         $("st-error").textContent = body.capability.reason;
@@ -92,12 +93,18 @@
       desc.textContent = p.description || "";
       card.appendChild(name);
       card.appendChild(desc);
+      if (p.redrawn) {
+        var warning = document.createElement("div");
+        warning.className = "vs-preset-warning";
+        warning.textContent = p.warning;
+        card.appendChild(warning);
+      }
       card.addEventListener("click", function () {
         selected = p.id;
         Array.prototype.forEach.call(host.children, function (c) {
           c.classList.toggle("active", c.dataset.preset === selected);
         });
-        updateLetterbox();
+        updateForLook();
       });
       host.appendChild(card);
     });
@@ -108,9 +115,14 @@
     $("st-strength-val").textContent = s <= 0.34 ? "subtle" : (s >= 0.67 ? "strong" : "balanced");
   }
 
-  // The bars belong to the cinematic look only.
-  function updateLetterbox() {
+  // The bars belong to the cinematic look only; the cost line depends on the kind of look.
+  function updateForLook() {
+    var look = presets.filter(function (p) { return p.id === selected; })[0] || {};
     $("st-letterbox-row").classList.toggle("vs-hidden", selected !== "cinematic");
+    $("st-cost").textContent = look.redrawn
+      ? look.warning + ". It uses the graphics card (up to about " + Math.round(look.vram_gb) +
+        " GB) and takes about 5 minutes for a 2-second clip, about 10 for 5 seconds."
+      : "This look uses no graphics memory.";
   }
 
   // ---- dropzone ------------------------------------------------------------

@@ -39,7 +39,7 @@ def test_full_verify_passes_in_mock_mode():
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    assert "PHASE 7 OFFLINE VERIFY: PASS  (9 passed, 0 failed / 9 checks)" in output, output
+    assert "PHASE 7 OFFLINE VERIFY: PASS  (10 passed, 0 failed / 10 checks)" in output, output
     fail_lines = [line for line in output.splitlines() if "[FAIL]" in line]
     assert not fail_lines, fail_lines
     for i in range(1, 10):
@@ -71,7 +71,7 @@ def test_expectation_copy_present_in_every_mode():
     result = _run_script()
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    assert "Classic image filters over your own footage" in output  # Style
+    assert "classic image filters over your own footage" in output  # Style
     assert "every frame" in output  # Face Swap
     assert "Per-frame upscaling is slow" in output  # Upscale
 
@@ -103,10 +103,10 @@ def test_peak_vram_within_phase7_budget_and_worst_case_recorded():
     # P7-05 loads Image Studio's Flux base, the biggest model in this run.
     assert "Peak VRAM observed: 14.50GB / 16GB budget" in output, output
     for job in (
-        "Face Swap: 2.00GB", "Upscale: 0.50GB",
+        "Face Swap: 2.00GB", "Upscale: 0.50GB", "Style (Anime): 14.00GB",
     ):
         assert job in output, output
-    assert "WORST CASE: Face Swap at 2.00GB" in output, output
+    assert "WORST CASE: Style (Anime) at 14.00GB" in output, output
 
 
 def test_release_vram_and_wipe_clean_pass():
