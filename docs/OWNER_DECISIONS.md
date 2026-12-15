@@ -30,10 +30,10 @@ Each item names its gate:
 Suggested order: the items without the GPU first (9, 6, the hint in 5), then the sheets one GPU job at a
 time (1, 4, 5, 7; 2 and 3 were dropped with their features), showing each sheet to the owner as it is ready.
 
-## Open for the owner (2026-12-13; G–L added 2026-12-15; A–I answered 2026-12-15; D, KI-149's fix, removed 2026-12-15 once it landed)
+## Open for the owner (2026-12-13; G–M added 2026-12-15; A–L answered 2026-12-15; D, KI-149's fix, removed 2026-12-15 once it landed)
 
 Nothing here blocks the machine-3 setup or the checks in `PROJECT_STATUS.md` §6; each waits for the owner's word.
-The owner answered A, B, E, G, H, I and KI-049 on 2026-12-15: the answers are under the table.
+The owner answered A, B, E, G–L and KI-049 on 2026-12-15: the answers are under the table. Open: F (Windows) and M.
 
 | # | What | Why it waits | Where |
 |---|---|---|---|
@@ -46,8 +46,9 @@ The owner answered A, B, E, G, H, I and KI-049 on 2026-12-15: the answers are un
 | H | **KI-153: ReActor on the GPU** (added 2026-12-15). Video face swap runs on the CPU (24.6 min for 165 frames on machine 3) because onnxruntime's CUDA provider can't find `libcurand.so.10` | It needs a package (the CUDA 13 curand wheel in ComfyUI's venv), then a library-path change and a timed run. **Done 2026-12-15** (approved the same day): installed on machine 3, the 165-frame swap in 111 s on the GPU (24.6 min on the CPU), peak 3.85 GB; KI-153 fixed | `KNOWN_ISSUES.md` KI-153 |
 | I | **KI-154: how a video face swap shows its five passes** (added 2026-12-15). The bar fills five times and the ETA counts from the first pass | Restarting the ETA per pass is a plain fix; whether the bar shows one pass at a time, named, or the whole job is a display choice. **Done 2026-12-15** (mock mode): one named bar per pass, the ETA restarting with each; built on branch `owner-decisions-2026-12-15`, card check DV-300 | `KNOWN_ISSUES.md` KI-154; DV-300 |
 | J | **KI-160: what the app does when ComfyUI stops running prompts** (added 2026-12-15). A ComfyUI whose prompt worker has died (KI-159, fixed) or whose queue is stuck still answers on its port, so each job waits the full 30-minute limit at 0 % and then fails as a timeout, and every later job does the same until ComfyUI is restarted by hand | The fix (fail the job, or restart ComfyUI, once a prompt has sat queued with nothing running for some time) needs a new time limit and a choice between failing and restarting. **Answered and built 2026-12-15:** a prompt waiting with nothing running and no progress for `COMFY_STALL_S` = 120 s (`OFFLINE_AI_COMFY_STALL_S`, 0 = off) fails its job with a plain message; the app restarts its own ComfyUI, never an outside one; no retry. KI-160 fixed; on the card: DV-301 | `KNOWN_ISSUES.md` KI-160; DV-301 |
-| K | **KI-163: keep people out of the staging sweep** (added 2026-12-15). A Wan sweep of an empty room had a passer-by walk into its last second | A prompt change is a recipe change: it waits for a sheet of sweeps with and without "people, person, walking" in the negative prompt | `KNOWN_ISSUES.md` KI-163 |
+| K | **KI-163: keep people out of the staging sweep** (added 2026-12-15). A Wan sweep of an empty room had a passer-by walk into its last second | A prompt change is a recipe change: it waits for a sheet of sweeps with and without "people, person, walking" in the negative prompt. **Answered and built 2026-12-15:** the sheet (3 seeds × without/with) was made on machine 3 and the words adopted; people in 3 sweeps of 3 without them, 1 of 3 with; KI-163 partly fixed, the rest is M | `KNOWN_ISSUES.md` KI-163; DV-302 |
 | L | **KI-165: the audio engines' VRAM estimates** (added 2026-12-15, from the installs). ACE-Step (`music`) is estimated at 3.5 GB but holds ~8.1 GB on the card (peak 8.34 GB for a 30 s song, 10.36 GB for a second as a 60 s song is decoded); XTTS-v2 (`tts`) is estimated at 5.0 GB and peaks at 2.2 GB. Only the VRAM meter and the job details read these numbers, so the meter under-reports a song by ~4.6 GB | Either raise the estimates (`music` ~8.5 GB, `tts` ~2.5 GB), or turn on ACE-Step's CPU offload to keep it near 4 GB (slower, not measured): a default and a speed trade-off. **Answered and built 2026-12-15:** option (a), `music` 8.5 GB and `tts` 2.5 GB, CPU offload stays off; KI-165 fixed (Phase 5's verify budget is now the 16 GB card) | `KNOWN_ISSUES.md` KI-165; DV-205 |
+| M | **KI-163's rest and KI-170: the sweep prompt for an empty room** (added 2026-12-15, from K's sheet). With "people, person, human figure, walking" in the negative prompt, one sweep of the empty room in three still had a woman standing at the left edge (seed 20261210); and the empty room's sweep barely moves at all (the frame shifts under 10 px in 3.9 s, the zoom within 1 %), with or without the words, while the furnished room's is a clear push-in | Each fix is a further change to the sweep's positive prompt (e.g. "an empty, unoccupied room"; a stronger push-in), or accepting the clip as it is: a recipe choice that would need another sheet | `KNOWN_ISSUES.md` KI-163, KI-170; DV-302 |
 
 ### The owner's answers (2026-12-15)
 
@@ -86,6 +87,19 @@ The owner answered A, B, E, G, H, I and KI-049 on 2026-12-15: the answers are un
   (`reactor_video_faceswap.json`), not from the order of ComfyUI's progress events. Built 2026-12-15 (KI-154): the
   passes read "Loading frames", "Checking frames", "Analysing faces", "Swapping faces" and "Restoring faces", each
   with its own bar and ETA. Checking it on the card is DV-300.
+- **J (KI-160):** a prompt counts as stalled when it has sat in ComfyUI's queue with nothing running and no progress
+  for `COMFY_STALL_S` = 120 s (`OFFLINE_AI_COMFY_STALL_S`; 0 turns it off). A prompt queued behind a running one, or
+  one loading a model, is not stalled. On a stall, fail the job with a plain message ("The image engine stopped
+  responding. It has been restarted; please try again.") and log the detail; if the app started that ComfyUI,
+  restart it so the next job works; if it is an outside ComfyUI the app reuses (KI-114), leave it running, fail the
+  job and say ComfyUI needs a restart. Never retry the job by itself. **Built 2026-12-15** (KI-160): the driver
+  reads `/queue` every 5 s while it waits; on the card (DV-301) a blocked worker failed the job 137 s after the
+  request, the restart took 8 s, and the next Generate ran.
+- **L (KI-165):** option (a): raise the `music` estimate to ~8.5 GB and lower `tts` to ~2.5 GB, from the
+  measurements; ACE-Step's CPU offload stays off. **Built 2026-12-15:** `music` 8.5 GB, `tts` 2.5 GB, the tests and
+  DV-205's note updated. Phase 5's verify script checked peaks against the old 4 GB music budget, which the new
+  number can't meet, so its budget is now the 16 GB card.
+- **K (KI-163):** sweep `make_inputs.sh`'s `empty_room.png` on 3 seeds (P7-06's included, if logged), each with and without "people, person, human figure, walking" added to `IMAGE_STUDIO_SWEEP_NEGATIVE_PROMPT`: 6 sweeps. Adopt the addition unless it visibly harms the room or the camera move in the "with" sweeps; keep the contact sheet in `~/bringup_inputs/`; record the outcome in KI-163 either way. **Done 2026-12-15** on machine 3: seed 0 is the recipe's own (P7-06's clip came out again frame for frame), plus 20261210 and 4242. Without the words someone walked in on all three; with them, seeds 0 and 4242 stayed empty and seed 20261210 had a woman standing at the left edge. The room was unharmed and the camera moved no less, so the words are adopted (KI-163 partly fixed, DV-302 partial; sheet in `~/bringup_inputs/ki163/`). What's left is item M.
 - **E, H and KI-049: approved, for the installs session** (recorded here, not built on this branch):
   - E: ACE-Step, XTTS-v2 and FluxGym are OK to install. The owner accepted the Coqui Public Model License for
     XTTS-v2 on 2026-12-15 (KI-098: set `COQUI_TOS_AGREED=1` in the start scripts or write `tos_agreed.txt`).
@@ -103,7 +117,7 @@ The owner answered A, B, E, G, H, I and KI-049 on 2026-12-15: the answers are un
     FluxGym (its own venv; torch 2.6.0 cu124 instead of the README's cu121, whose newest torch, 2.5.1, is too old
     for FluxGym's own pins). No pin in `env/` moved. One choice came out of it: L (KI-165).
 
-### KI-049: what option (c) needs (2026-12-15, waits for the owner)
+### KI-049: what option (c) needs (2026-12-15; answered, tried, closed as won't fix)
 
 Reading `pzc163/Comfyui-CatVTON` at `6ffd4a4` before installing anything showed two things the approval doesn't
 cover. Nothing has been installed for it; the pack isn't cloned into `custom_nodes`.
@@ -148,7 +162,7 @@ no better (`KNOWN_ISSUES.md` KI-049).
   two CC BY-SA 4.0 Wikimedia Commons clips). The source face of a swap stays synthetic
   (`scripts/bringup/make_inputs.sh`, `faceswap_source`).
 - A default, recipe or strength changes only after the owner has seen the sheet and chosen. Pure bug fixes
-  (crashes, wrong wiring): fix them, add a regression test, record a KI row (the next free ID is KI-164).
+  (crashes, wrong wiring): fix them, add a regression test, record a KI row (the next free ID is KI-171).
 - Ask the owner before installing system or Python packages, before deleting model files other than those
   in item 9, and before a step that would take more than about 40 GB of disk.
 - Record: flip ledger rows in `DEFERRED_VERIFICATION.md` naming the machine, update the KI rows, add a dated

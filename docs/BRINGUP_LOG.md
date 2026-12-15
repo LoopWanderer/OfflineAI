@@ -3110,3 +3110,63 @@ FluxGym or Chrome was left running; the card is at 2 MiB.
 **Tests:** 1,941 passed, 0 failed (5 min 33 s, the app stopped, `CUDA_VISIBLE_DEVICES=""`). The new tests since
 1,936: one each in `tests/test_download_all.py` (KI-166), `tests/test_subject_train.py` (KI-167) and
 `tests/test_model_leases.py` (KI-168), and two in `tests/test_audio_studio.py` (KI-169); each fails on the old code.
+
+## 2026-12-15 — Machine 3: the owner's answers J, K, L; KI-049 option (c) tried and closed; KI-160 fixed, KI-163 partly, KI-170 recorded
+
+The owner's answers to J, K and L, and their OK for KI-049 option (c)'s extra packages (`OWNER_DECISIONS.md`
+"The owner's answers"). Every card run started on an idle card (2 MiB) with ports 8000, 8188 and 8080 free, one at a
+time, measured with `scripts/bringup/measure.sh`. Every frame sheet was looked at.
+
+**KI-049 option (c): tried, closed as won't fix.** With the owner's OK, `accelerate` and detectron2's eight packages
+(fvcore, iopath, pycocotools, termcolor, tabulate, hydra-core, black, tensorboard) went into ComfyUI's venv only,
+pinned, with the venv's freeze as constraints: 19 packages with their own dependencies, no existing version moved
+(`~/bringup_inputs/freeze/comfyui_venv_before_ki049_2026-12-15.txt`, `…_after_ki049_deps_…`). detectron2 (main at
+`120de07`, from source, a CPU build) then failed in 8 s: torch 2.15 builds extensions with `-std=c++20`, which
+Ubuntu 20.04's gcc 9.4 doesn't accept, and a `-std=c++2a` test failed on the missing `<compare>` header. A newer
+compiler was outside the approval, so the owner's fallback applied: the Try-On page no longer offers the Automatic
+mask or its preview (the painted mask as before), KI-049 closed as won't fix, DV-098 retired, DV-101 pass for
+`tryon.json`. The 19 packages were removed; the venv's freeze is again identical to the one before. The DensePose and
+SCHP files (`--group tryon`) are unused now; deleting them is the owner's call. Windows looks no better: detectron2
+has no official Windows support. Commit `a093b9f`.
+
+**L (KI-165): the audio estimates.** `music` 8.5 GB (CPU offload off) and `tts` 2.5 GB, from the measurements, with
+the docstrings, DV-205's note and the tests that asserted the old numbers. `verify_phase5.py` checked the peaks
+against the old 4 GB music budget, which the new estimate can't meet; its budget is now the 16 GB card (P5-13).
+Commit `90a56de`.
+
+**J (KI-160): a stuck ComfyUI.** `COMFY_STALL_S` = 120 s (`OFFLINE_AI_COMFY_STALL_S`, 0 = off): while the driver
+waits on a prompt it reads `/queue` every 5 s; a prompt still waiting with nothing running and no progress for 120 s
+fails its job with "The image engine stopped responding. It has been restarted; please try again.", the prompt is
+taken off the queue, and the app restarts the ComfyUI it started (an outside one is left running and the message
+says to restart it). A prompt behind a running one, or a running prompt with no events (a model loading), never
+counts; there is no retry. Nine tests against the mock and a fake clock. On the card (`ki160_stall`, 281 s, peak
+12.18 GB, 7.8 GB RAM): a throwaway node in `custom_nodes/` blocked ComfyUI's prompt worker; `/queue` showed the
+prompt waiting with nothing running; at 120 s the log read "ComfyUI stalled: …", ComfyUI was restarted (ready in
+8 s) and the job failed with the plain message 137 s after the request, with one `/prompt` only. The next Generate
+ran on the fresh ComfyUI in 136 s with a correct picture. The throwaway node was deleted. DV-301 pass. Commit
+`1e99dba`.
+
+**K (KI-163): people in the empty room's sweep.** Six sweeps of `make_inputs.sh`'s `empty_room.png` through the
+app's own `multiview.run_sweep` (`ki163_sweep_sheet`, 1,455 s, 236–266 s a sweep, peak 14.43 GB, 11.9 GB RAM), on
+seeds 0, 20261210 and 4242, each without and with "people, person, human figure, walking" appended to
+`IMAGE_STUDIO_SWEEP_NEGATIVE_PROMPT`. Seed 0 is the recipe's own, so P7-06's: its clip came out again frame for frame.
+The contact sheet (six frames a clip, and the last second at 5-frame steps) is in `~/bringup_inputs/ki163/`.
+- Without the words someone walked in on every seed: the red jacket again (seed 0), a man in a dark suit crossing
+  (20261210), a figure on a stepladder trolley in mid-room (4242).
+- With them, seeds 0 and 4242 stayed empty. On seed 20261210 a woman in a teal jacket stood at the left edge from
+  0.75 s to the end.
+- The room in the three "with" sweeps is unharmed: window, radiator, floor and sunlight as without.
+- The camera moves no less. Tracking the room's corners frame to frame (RANSAC, so people count as outliers), the
+  centre shifts 0.3–9.5 px and the zoom stays within 1 % on seeds 0 and 20261210, with or without the words. Seed
+  4242 with them drifts 37 px; its last frames show the new floor coming in along the bottom edge. So the empty
+  room's sweep is close to a still picture whatever the negative prompt. The furnished room's sweep (P3-11) is a
+  clear push-in: its coffee table ends ~1.4× wider. Recorded as KI-170.
+
+By the owner's rule (adopt unless it harms the room or the move) the words are now the default, with a regression
+test (`test_the_sweep_negative_prompt_keeps_people_out`, which fails on the old default). KI-163 is partly fixed and
+DV-302 partial: one sweep in three can still show a person. That remainder and KI-170 go to the owner as item M
+(`OWNER_DECISIONS.md`), since each would be another change to the sweep's positive prompt.
+
+Nothing of the app, ComfyUI, llama-server or FluxGym was left running; the card is at 2 MiB.
+
+**Tests:** 1,952 passed, 0 failed (5 min 44 s, the app stopped, `CUDA_VISIBLE_DEVICES=""`). The new tests since 1,941: one in `tests/test_config.py` (KI-165), nine in `tests/test_comfy_driver.py` (KI-160) and one in `tests/test_virtual_staging.py` (KI-163); KI-049's two Try-On page tests in `tests/test_image_studio.py` were rewritten for the page without the Automatic mask. Each new or rewritten test fails on the old code.
