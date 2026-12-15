@@ -221,6 +221,35 @@ class ComfyTimeoutError(ComfyError):
     """Execution did not finish within the execution timeout."""
 
 
+# The plain messages a stalled prompt fails its job with (KI-160, the owner's
+# decision J): which one depends on what could be done about ComfyUI.
+STALL_MSG_RESTARTED = ("The image engine stopped responding. It has been restarted; "
+                       "please try again.")
+STALL_MSG_OUTSIDE = ("The image engine stopped responding. It was started outside this "
+                     "app, so it needs a restart: restart ComfyUI, then try again.")
+STALL_MSG_RESTART_FAILED = ("The image engine stopped responding, and restarting it "
+                            "failed. Restart the app, then try again.")
+
+
+class ComfyStalledError(ComfyError):
+    """KI-160: the prompt sat in ComfyUI's queue with nothing running and no
+    progress for `config.COMFY_STALL_S` seconds -- a dead prompt worker or a
+    stuck queue. Raised by the wait with `detail` for the log; `run_workflow`
+    then restarts the app's own ComfyUI (never an outside one) and sets the
+    plain message the job fails with. The job is never retried."""
+
+    def __init__(self, detail: str, *, prompt_id: str = "", waited_s: float = 0.0) -> None:
+        super().__init__(STALL_MSG_OUTSIDE)
+        self.detail = detail
+        self.prompt_id = prompt_id
+        self.waited_s = waited_s
+        self.restarted: Optional[bool] = None
+
+    def set_outcome(self, message: str, restarted: Optional[bool]) -> None:
+        self.args = (message,)
+        self.restarted = restarted
+
+
 # =============================================================================
 # Workflow loading + parameter injection (address nodes by id or title)
 # =============================================================================
@@ -876,6 +905,64 @@ def _apply_event_to_job(job: Optional[ComfyJob], event: ProgressEvent) -> None:
 # =============================================================================
 
 
+class _StallWatch:
+    """KI-160: tells a prompt that will never run from a slow one, while
+    `ComfyClient._track` waits on it.
+
+    Any event for the prompt is a sign of life. Once the prompt has been quiet
+    for a check interval, `/queue` is read every interval: if something is
+    running (this prompt loading a model or in a long node, or another prompt
+    ahead of it), that is a sign of life too. Only a prompt still waiting in
+    the queue with nothing running, and no sign of life for `stall_s` seconds,
+    is stalled. A `/queue` that can't be read, or a prompt in neither list,
+    decides nothing (the execution timeout still applies)."""
+
+    def __init__(self, client: "ComfyClient", prompt_id: str) -> None:
+        self._client = client
+        self._prompt_id = prompt_id
+        self._limit = float(client._stall_s or 0.0)
+        self._every = max(0.5, float(client._stall_check_s or 5.0))
+        self._quiet_since = client._clock()
+        self._next_check = self._quiet_since + self._every
+
+    def alive(self) -> None:
+        self._quiet_since = self._client._clock()
+        self._next_check = self._quiet_since + self._every
+
+    def window(self) -> float:
+        """The longest the WebSocket may wait for a message before the next check."""
+        if self._limit <= 0:
+            return 5.0
+        return max(0.1, self._next_check - self._client._clock())
+
+    def check(self) -> None:
+        if self._limit <= 0:
+            return
+        now = self._client._clock()
+        if now < self._next_check:
+            return
+        self._next_check = now + self._every
+        try:
+            running, pending = self._client.queue_snapshot()
+        except Exception as exc:  # noqa: BLE001 -- a check that can't read /queue decides nothing
+            log.debug("stall check: /queue unreadable (%s)", exc)
+            return
+        if running:
+            self._quiet_since = now  # something runs: this prompt, or one ahead of it
+            return
+        if self._prompt_id not in pending:
+            return  # neither waiting nor running: not a stall (the timeout still applies)
+        waited = now - self._quiet_since
+        if waited >= self._limit:
+            raise ComfyStalledError(
+                f"prompt {self._prompt_id} sat in ComfyUI's queue for {waited:.0f}s with "
+                f"nothing running and no progress ({len(pending)} prompt(s) waiting): its "
+                f"prompt worker is dead or its queue is stuck (KI-160; limit "
+                f"OFFLINE_AI_COMFY_STALL_S={self._limit:.0f})",
+                prompt_id=self._prompt_id, waited_s=waited,
+            )
+
+
 class ComfyClient:
     """REAL client for a running ComfyUI's HTTP + WebSocket API.
 
@@ -896,6 +983,8 @@ class ComfyClient:
         http_timeout_s: Optional[float] = None,
         execution_timeout_s: Optional[float] = None,
         clock: Callable[[], float] = time.monotonic,
+        stall_s: Optional[float] = None,
+        stall_check_s: Optional[float] = None,
     ) -> None:
         self.base_url = (base_url or config.COMFY_BASE_URL).rstrip("/")
         self.client_id = client_id or uuid.uuid4().hex
@@ -910,6 +999,11 @@ class ComfyClient:
             else config.COMFY_EXECUTION_TIMEOUT_S
         )
         self._clock = clock
+        # KI-160: the stall check (0 turns it off) and how often it reads /queue.
+        self._stall_s = stall_s if stall_s is not None else config.COMFY_STALL_S
+        self._stall_check_s = (
+            stall_check_s if stall_check_s is not None else config.COMFY_STALL_CHECK_S
+        )
 
     @property
     def ws_url(self) -> str:
@@ -1004,8 +1098,10 @@ class ComfyClient:
         deadline = self._clock() + timeout
         outputs: Dict[str, List[dict]] = {}
         set_timeout = getattr(ws, "settimeout", None)
+        stall = _StallWatch(self, prompt_id)
         while True:
             job_context.check_cancelled()  # KI-002: a wipe stops the wait here
+            stall.check()  # KI-160: raises ComfyStalledError
             remaining = deadline - self._clock()
             if remaining <= 0:
                 raise ComfyTimeoutError(
@@ -1015,7 +1111,7 @@ class ComfyClient:
                 )
             if set_timeout is not None:
                 try:
-                    set_timeout(min(remaining, 5.0))
+                    set_timeout(min(remaining, 5.0, stall.window()))
                 except Exception:  # noqa: BLE001 -- best-effort recv timeout
                     pass
             try:
@@ -1028,6 +1124,7 @@ class ComfyClient:
                 ) from exc
             if isinstance(message, (bytes, bytearray)):
                 # A binary preview image frame.
+                stall.alive()
                 _emit(on_event, ProgressEvent(type="preview", prompt_id=prompt_id))
                 continue
             if not message:
@@ -1036,6 +1133,11 @@ class ComfyClient:
                 data = json.loads(message)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(data, dict):
+                continue
+            body = data.get("data")
+            if isinstance(body, dict) and body.get("prompt_id") == prompt_id:
+                stall.alive()  # an event for this prompt: it is moving
             done = self._handle_ws_message(data, prompt_id, outputs, on_event)
             if done:
                 break
@@ -1243,7 +1345,11 @@ class ComfyClient:
             # KI-002: if a session wipe cancels this job, take its prompt off
             # ComfyUI's queue, or interrupt it if it is the one running.
             stop_interrupting = job_context.on_cancel(lambda: self.interrupt(prompt_id))
-            outputs = self._track(ws, prompt_id, on_event, timeout)
+            try:
+                outputs = self._track(ws, prompt_id, on_event, timeout)
+            except ComfyStalledError:
+                self.interrupt(prompt_id)  # off the queue, so it can't run later by itself
+                raise
         finally:
             stop_interrupting()
             _close_ws_quietly(ws)
@@ -1336,6 +1442,12 @@ class ComfyClient:
 
     def queue_status(self) -> Tuple[int, int]:
         """How many prompts ComfyUI is running and how many wait (`GET /queue`)."""
+        running, pending = self.queue_snapshot()
+        return len(running), len(pending)
+
+    def queue_snapshot(self) -> Tuple[List[str], List[str]]:
+        """The ids of the prompts ComfyUI is running and of those waiting
+        (`GET /queue`; each entry is `[number, prompt_id, prompt, ...]`)."""
         try:
             with self._http() as client:
                 resp = client.get("/queue")
@@ -1343,7 +1455,12 @@ class ComfyClient:
                 body = resp.json()
         except httpx.ConnectError as exc:
             raise self._not_running(exc) from exc
-        return len(body.get("queue_running") or []), len(body.get("queue_pending") or [])
+
+        def ids(items: Any) -> List[str]:
+            return [str(item[1]) for item in (items or [])
+                    if isinstance(item, (list, tuple)) and len(item) > 1]
+
+        return ids(body.get("queue_running")), ids(body.get("queue_pending"))
 
 
 def _format_prompt_error(error: Any) -> str:
@@ -2322,6 +2439,30 @@ class ComfyUIManager:
             self._close_log()
             log.info("ComfyUI stopped")
 
+    def restart_after_stall(self, stop_timeout_s: float = 10.0) -> Optional[bool]:
+        """KI-160: restart the ComfyUI this app started, after a prompt stalled
+        in its queue, so the next job works. True when restarted; False when it
+        was started outside the app (KI-114), which is never stopped; None when
+        the restart itself failed. Nothing here retries the job."""
+        with self._lock:
+            if self._outside:
+                log.warning("a prompt stalled on the ComfyUI on %s, which this app did not "
+                            "start: leaving it running; it needs a restart by hand",
+                            self.base_url)
+                return False
+            log.warning("restarting ComfyUI after a stalled prompt (KI-160)")
+            try:
+                try:
+                    self.stop(timeout_s=stop_timeout_s)
+                except BackendStopTimeout:
+                    self.kill()
+                self.start()
+            except ComfyError as exc:
+                log.error("ComfyUI did not come back after the stall: %s", exc)
+                return None
+            log.info("ComfyUI restarted after the stall; the next job can run")
+            return True
+
     def kill(self) -> None:
         """Hard-kill. Safe at any time, even with nothing running. An outside
         ComfyUI (KI-114) is only forgotten, never killed."""
@@ -2422,6 +2563,21 @@ def _append_injection(params: Any, selector: Union[str, int], inputs: dict) -> L
     return normalized
 
 
+def _recover_from_stall(exc: ComfyStalledError, active_client: Any) -> None:
+    """KI-160: log the stall, restart the app's own ComfyUI (never an outside
+    one, KI-114), and set the plain message the job fails with. The job itself
+    is not retried."""
+    log.error("ComfyUI stalled: %s", exc.detail)
+    manager = _manager
+    if manager is not None and active_client is manager._client:
+        restarted = manager.restart_after_stall()
+    else:
+        restarted = False  # a client the app doesn't manage: never touch it
+    message = {True: STALL_MSG_RESTARTED, False: STALL_MSG_OUTSIDE}.get(
+        restarted, STALL_MSG_RESTART_FAILED)
+    exc.set_outcome(message, restarted)
+
+
 def run_workflow(
     workflow: Union[str, os.PathLike, Dict[str, dict]],
     params: Any = None,
@@ -2490,6 +2646,8 @@ def run_workflow(
         )
         _delete_run_outputs(images)  # KI-003: the results are in memory and saved
     except ComfyError as exc:
+        if isinstance(exc, ComfyStalledError):
+            _recover_from_stall(exc, active_client)
         if job is not None:
             job.fail(str(exc), error_type=type(exc).__name__)
         log.warning("ComfyUI workflow failed: %s: %s", type(exc).__name__, exc)

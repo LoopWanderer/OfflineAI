@@ -275,6 +275,11 @@ OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real env/bin/python scr
   when the interrupted step ends, so a llama-server, whisper, XTTS or ACE-Step load waits until
   ComfyUI is idle and its VRAM has dropped, up to 30 s (`OFFLINE_AI_COMFY_FREE_WAIT_S`; `0` turns
   the wait off). The server log says how long it waited ("waited N s for ComfyUI to free the card").
+- **A stuck ComfyUI is restarted** (KI-160): a prompt that waits in ComfyUI's queue with nothing
+  running and no progress for 120 s (`OFFLINE_AI_COMFY_STALL_S`; `0` turns the check off) fails its
+  job with "The image engine stopped responding. It has been restarted; please try again.", and the
+  app restarts the ComfyUI it started (the log: "ComfyUI stalled: …", "restarting ComfyUI after a
+  stalled prompt"). A ComfyUI you started yourself is left running: restart it by hand.
 - **Faster start on network storage** (e.g. RunPod `/workspace`): copy ComfyUI's venv to local
   disk once per boot, then point the app at it. This cut the start from 626 s to 97 s on the
   bring-up pod:

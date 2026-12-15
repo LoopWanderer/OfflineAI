@@ -1437,6 +1437,20 @@ COMFY_HTTP_TIMEOUT_S: float = float(
 COMFY_FREE_WAIT_S: float = float(
     os.environ.get("OFFLINE_AI_COMFY_FREE_WAIT_S", 30)
 )
+# KI-160 (the owner's decision J, 2026-12-15): a ComfyUI whose prompt worker
+# has died (KI-159) or whose queue is stuck still answers on its port, so a job
+# used to wait the whole COMFY_EXECUTION_TIMEOUT_S at 0 %. A prompt that sits
+# in ComfyUI's queue with nothing running and no progress for this many
+# seconds is stalled: the job fails with a plain message and, if this app
+# started that ComfyUI, ComfyUI is restarted so the next job works (an outside
+# one, KI-114, is left alone). A prompt queued behind a running one, or one
+# that is running (loading a model, a long node), is never stalled. The job is
+# never retried by itself. 0 turns the check off.
+COMFY_STALL_S: float = float(
+    os.environ.get("OFFLINE_AI_COMFY_STALL_S", 120)
+)
+# How often the stall check reads ComfyUI's /queue while a prompt is quiet.
+COMFY_STALL_CHECK_S: float = 5.0
 
 # ComfyUI stdout/stderr land here (gitignored with engines/) so a Phase 8
 # bring-up failure has a log to paste back.

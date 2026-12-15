@@ -1610,3 +1610,200 @@ def test_two_runs_at_once_each_hear_their_own_progress(tmp_path):
     client_ids = [client_id for _, client_id in comfy.prompts]
     assert len(set(client_ids)) == 2 and "cid" not in client_ids
     assert set(client_ids) == set(comfy.sockets)  # each prompt named its own socket
+
+
+# ---------------------------------------------------------------------------
+# KI-160 (the owner's decision J): a prompt that sits in ComfyUI's queue with
+# nothing running and no progress for COMFY_STALL_S is stalled -- the job fails
+# with a plain message, the app's own ComfyUI is restarted, an outside one is
+# left alone, and nothing retries the job.
+# ---------------------------------------------------------------------------
+
+
+class _Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+class _TimedWS:
+    """recv() waits on the fake clock up to the timeout last set, returning
+    the next scripted frame due by then; otherwise it times out."""
+
+    class _Timeout(Exception):
+        pass
+
+    def __init__(self, clock, frames=()):
+        self.clock = clock
+        self.frames = sorted(frames, key=lambda f: f[0])
+        self.timeout = 5.0
+        self.closed = False
+
+    def settimeout(self, value):
+        self.timeout = value
+
+    def recv(self):
+        limit = self.clock.t + self.timeout
+        if self.frames and self.frames[0][0] <= limit:
+            at, data = self.frames.pop(0)
+            self.clock.t = max(self.clock.t, at)
+            return data
+        self.clock.t = limit
+        raise self._Timeout("recv timed out")
+
+    def close(self):
+        self.closed = True
+
+
+def _comfy_queue(state, calls):
+    """A fake ComfyUI HTTP API whose /queue reports `state['running']` and
+    `state['pending']` (prompt ids); records every call."""
+    def entries(ids):
+        return [[n, pid, {}, {}, []] for n, pid in enumerate(ids)]
+
+    def handler(request):
+        path, method = request.url.path, request.method
+        calls.append((method, path, request.content.decode() if request.content else ""))
+        if path == "/prompt":
+            return httpx.Response(200, json={"prompt_id": "p1", "number": 1, "node_errors": {}})
+        if path == "/queue" and method == "GET":
+            return httpx.Response(200, json={"queue_running": entries(state["running"]),
+                                             "queue_pending": entries(state["pending"])})
+        if path == "/history/p1":
+            return httpx.Response(200, json={})
+        return httpx.Response(200, json={})
+
+    return handler
+
+
+def _stall_client(state, calls, clock, ws, **kwargs):
+    return cd.ComfyClient(
+        "http://comfy.test:8188", client_id="cid",
+        http_transport=httpx.MockTransport(_comfy_queue(state, calls)),
+        ws_factory=lambda url: ws, clock=clock,
+        stall_s=kwargs.pop("stall_s", 120.0), stall_check_s=5.0, **kwargs,
+    )
+
+
+def test_a_prompt_waiting_with_nothing_running_is_stalled_after_the_limit():
+    clock = _Clock()
+    state, calls = {"running": [], "pending": ["p1"]}, []
+    client = _stall_client(state, calls, clock, _TimedWS(clock))
+    with pytest.raises(cd.ComfyStalledError) as excinfo:
+        client._track(_TimedWS(clock), "p1", None, timeout=1800)
+    assert 120 <= clock.t < 130  # within one check of the limit, far short of 1800 s
+    assert excinfo.value.prompt_id == "p1" and excinfo.value.waited_s >= 120
+    assert "nothing running" in excinfo.value.detail
+
+
+def test_a_prompt_queued_behind_a_running_one_is_not_stalled():
+    clock = _Clock()
+    state, calls = {"running": ["other"], "pending": ["p1"]}, []
+    client = _stall_client(state, calls, clock, None)
+    with pytest.raises(cd.ComfyTimeoutError):  # only the execution timeout ends the wait
+        client._track(_TimedWS(clock), "p1", None, timeout=600)
+    assert clock.t >= 600
+
+
+def test_a_running_prompt_without_progress_events_is_not_stalled():
+    # Loading a model or a long node: ComfyUI lists the prompt as running.
+    clock = _Clock()
+    state, calls = {"running": ["p1"], "pending": []}, []
+    client = _stall_client(state, calls, clock, None)
+    with pytest.raises(cd.ComfyTimeoutError):
+        client._track(_TimedWS(clock), "p1", None, timeout=600)
+
+
+def test_slow_progress_keeps_a_prompt_alive():
+    # A step every 100 s (under the 120 s limit) while /queue shows nothing
+    # running: each event for the prompt is a sign of life, so it finishes.
+    clock = _Clock()
+    state, calls = {"running": [], "pending": ["p1"]}, []
+    frames = [(100.0 * i, frame("progress", prompt_id="p1", node="3", value=i, max=5)) for i in range(1, 6)]
+    frames.append((550.0, frame("executing", prompt_id="p1", node=None)))
+    client = _stall_client(state, calls, clock, None)
+    assert client._track(_TimedWS(clock, frames), "p1", None, timeout=1800) == {}
+    assert clock.t == 550.0
+
+
+def test_the_stall_check_is_off_at_zero():
+    clock = _Clock()
+    state, calls = {"running": [], "pending": ["p1"]}, []
+    client = _stall_client(state, calls, clock, None, stall_s=0)
+    with pytest.raises(cd.ComfyTimeoutError):
+        client._track(_TimedWS(clock), "p1", None, timeout=300)
+    assert not [c for c in calls if c[1] == "/queue"]  # never even looked
+
+
+def test_the_stall_limit_comes_from_the_config(monkeypatch):
+    import os
+
+    if "OFFLINE_AI_COMFY_STALL_S" not in os.environ:
+        assert config.COMFY_STALL_S == 120
+    monkeypatch.setattr(config, "COMFY_STALL_S", 45.0)
+    assert cd.ComfyClient("http://comfy.test:8188")._stall_s == 45.0
+
+
+def _stalling_manager(portable_files, monkeypatch, *, outside):
+    """A manager whose client is a stalling ComfyUI, registered as the app's
+    singleton; `outside` makes it a ComfyUI the app did not start (KI-114)."""
+    clock = _Clock()
+    state, calls = {"running": [], "pending": ["p1"]}, []
+    procs = []
+
+    def popen(*a, **k):
+        procs.append(FakeProc())
+        return procs[-1]
+
+    if outside:
+        mgr = make_manager(portable_files, health_check=lambda url: True)
+    else:
+        mgr = make_manager(portable_files, popen_factory=popen)
+    mgr.start()
+    mgr._client = _stall_client(state, calls, clock, _TimedWS(clock))
+    monkeypatch.setattr(cd, "_manager", mgr)
+    return mgr, procs, calls
+
+
+def test_a_stall_restarts_the_apps_own_comfyui_and_fails_the_job_plainly(portable_files, monkeypatch):
+    mgr, procs, calls = _stalling_manager(portable_files, monkeypatch, outside=False)
+    first = procs[0]
+    job = cd.ComfyJob(id="j1", workflow="w")
+    with pytest.raises(cd.ComfyStalledError) as excinfo:
+        cd.run_workflow(trivial_workflow(), client=mgr._client, job=job)
+    assert str(excinfo.value) == cd.STALL_MSG_RESTARTED
+    assert excinfo.value.restarted is True
+    assert first.terminated and len(procs) == 2 and mgr.is_running()  # a fresh ComfyUI
+    assert job.status == "error" and job.error == cd.STALL_MSG_RESTARTED
+    # The stalled prompt was taken off the queue, and the job was not re-sent.
+    assert ("POST", "/queue", json.dumps({"delete": ["p1"]})) in calls or any(
+        c[:2] == ("POST", "/queue") and '"p1"' in c[2] for c in calls)
+    assert len([c for c in calls if c[1] == "/prompt"]) == 1
+
+
+def test_a_stall_on_an_outside_comfyui_leaves_it_running(portable_files, monkeypatch):
+    mgr, procs, calls = _stalling_manager(portable_files, monkeypatch, outside=True)
+    assert mgr._outside and not procs
+    job = cd.ComfyJob(id="j1", workflow="w")
+    with pytest.raises(cd.ComfyStalledError) as excinfo:
+        cd.run_workflow(trivial_workflow(), client=mgr._client, job=job)
+    assert str(excinfo.value) == cd.STALL_MSG_OUTSIDE
+    assert excinfo.value.restarted is False
+    assert not procs and mgr._outside  # nothing spawned, nothing stopped
+    assert job.error == cd.STALL_MSG_OUTSIDE
+    assert len([c for c in calls if c[1] == "/prompt"]) == 1
+
+
+def test_a_failed_restart_says_so(portable_files, monkeypatch):
+    mgr, procs, calls = _stalling_manager(portable_files, monkeypatch, outside=False)
+
+    def broken_start(spec=None):
+        raise cd.ComfyServerStartupError("ComfyUI exited with code 1 during startup")
+
+    monkeypatch.setattr(mgr, "start", broken_start)
+    with pytest.raises(cd.ComfyStalledError) as excinfo:
+        cd.run_workflow(trivial_workflow(), client=mgr._client)
+    assert str(excinfo.value) == cd.STALL_MSG_RESTART_FAILED
+    assert excinfo.value.restarted is None
