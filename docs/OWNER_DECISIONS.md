@@ -4,9 +4,9 @@ The owner's decisions on the open quality and housekeeping calls from machine 2'
 (`BRINGUP_LOG.md` 2026-12-11, the four "Machine 2: ..." entries). The owner approved every recommendation
 on 2026-12-11 and asked that the work wait for a later session; on 2026-12-12 they said to start it. Work
 through it from here, and keep the status column current. The sheets, inputs and harness named below
-are outside the repo, on machine 2 (copied to machine 3 with `PROJECT_STATUS.md` §4a step 4): sheets in
-`~/bringup_inputs/stage2/sheets/`, inputs in `~/bringup_inputs/stage2/inputs/` and
-`~/bringup_inputs/staging/inputs/`, the harness in `~/bringup_inputs/stage2/tools/`.
+were outside the repo on machine 2 (sheets in `~/bringup_inputs/stage2/sheets/`, inputs in
+`~/bringup_inputs/stage2/inputs/` and `~/bringup_inputs/staging/inputs/`, the harness in `~/bringup_inputs/stage2/tools/`)
+and were lost with it on 2026-12-15. The decisions below stand; their sheets can no longer be opened.
 
 Each item names its gate:
 
@@ -40,7 +40,7 @@ Nothing here blocks the machine-3 setup or the checks in `PROJECT_STATUS.md` §6
 | B | **The smaller choices made in the 2026-12-12 core fixes**, built and tested, each easy to change: KI-003's content-hash upload names, the deferred sweep and the overwrite before delete; KI-002's "a wipe doesn't stop a LoRA training" and the VLM's 10-minute linger after a wipe; KI-001's "Release VRAM frees everything, even a running job's models", a Knowledge Base photo, video or audio file holding its model while it processes, and the job labels' wording; KI-042's "a dev-mode reload stops a training too"; KI-142's "leaving the KB page mid-document keeps its models until it ends" | Chosen by the session that built them, marked for review | `BRINGUP_LOG.md` 2026-12-12 "the core fixes", "the doc audit's quick fixes" |
 | C | ~~Delete machine 2's three mock LoRAs~~ **Done 2026-12-13** (the owner's OK): `marco-77e97a`, `marco-8c1cc4` and `marco-515a44` (`.safetensors` + `.json`, `trainer_mode: mock`) deleted from `backend/products/image_studio/loras/`, and their run folders `training_runs/img-77e97a2b5fc3`, `img-8c1cc4964ed6`, `img-515a442bf9e2` with them. The store now holds only `interior_style`; `training_runs/` is empty | — | KI-146 |
 | D | **KI-149's fix** (wipe `session_tmp/` on server start and stop) | A pure bug fix that needs no choice; listed so the owner knows that until it lands, stopping the app with a page open leaves that product's files on disk | `PROJECT_STATUS.md` §6 item 3 |
-| E | **Installs for the next stages**: coqui-tts (XTTS-v2; the owner accepts its CPML first, KI-098), ACE-Step, FluxGym, and the CatVTON pack's detectron2 build for the automatic try-on mask (KI-049); on machine 3 also the base install and ~143 GB of models | The standing rule: ask before installing packages or using more than ~40 GB | `PROJECT_STATUS.md` §4a, §6 items 4–5 |
+| E | **Installs for the next stages**: coqui-tts (XTTS-v2; the owner accepts its CPML first, KI-098), ACE-Step, FluxGym, and the CatVTON pack's detectron2 build for the automatic try-on mask (KI-049). (Machine 3's base install and all its models are done, 2026-12-15: the owner's OK for the Phase 7 and pack models) | The standing rule: ask before installing packages or using more than ~40 GB | `PROJECT_STATUS.md` §4a, §6 items 4–5 |
 | F | Item 8 above (KI-116) | Waits for the Windows machine | — |
 
 ## How to work (the owner's standing rules)
@@ -49,8 +49,9 @@ Nothing here blocks the machine-3 setup or the checks in `PROJECT_STATUS.md` §6
   (`nvidia-smi` about 2 MiB) and that ports 8000, 8188 and 8080 are free. Stop only processes you started.
 - Staging needs `OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real`. Give the smoke scripts a
   generous `--timeout`. Record wall time, peak VRAM (`nvidia-smi` every 2 s; 0.2 s for short peaks) and peak
-  RAM (the cgroup's `total_rss`) for each job. The harness in `~/bringup_inputs/stage2/tools/` does this
-  (`run.sh`, `sampler.sh`, `memlog.sh`; `comfy_start.sh` starts ComfyUI offline).
+  RAM (the cgroup's `total_rss`) for each job. `scripts/bringup/measure.sh <label> <command...>` does this
+  (machine 2's harness in `~/bringup_inputs/stage2/tools/` was lost with the machine); starting ComfyUI by hand:
+  `INSTALL_LINUX.md` §4a.
 - Look at every output image: a job that completes can still be wrong.
 - Seeds 20261210 and 4242; 1024×768 for staging.
 - Pictures of people: synthetic only, made with the app's FLUX Generate, kept in `~/bringup_inputs`, never

@@ -2726,3 +2726,58 @@ first (`trainer_mode: mock`, `job_id` matching its run folder), then deleted by 
 `training_runs/img-{77e97a2b5fc3,8c1cc4964ed6,515a442bf9e2}/` (16 KB each: `dataset.toml`, `train_command.txt`,
 `train.log`, an empty `outputs/`). The LoRA store holds only `interior_style` again and `training_runs/` is empty.
 Both folders are gitignored, so nothing in git changed but these docs.
+
+## 2026-12-15 — Machine 3 set up (PROJECT_STATUS §4a); the bring-up inputs made again
+
+**The machine.** A Kasm container like machine 2: NVIDIA RTX 2000 Ada Generation 16 GB (16,380 MiB), driver
+595.112.13 / CUDA 13.2, Ubuntu 20.04, RAM capped at 31.0 GB by the cgroup (v1; `free` shows 251 GB), a 219 GB
+local overlay disk with the repo at `~/Documents/OfflineAI`. Same card, same RAM cap and nearly the same driver as
+machine 2 and the pod, so peaks and OOM holds compare directly (§4a step 7).
+
+**Install** (`INSTALL_LINUX.md` §0–§5, done by the owner earlier the same day): `env/` on Python 3.12.16,
+llama.cpp at `8387d233a` against `/usr/local/cuda-12.8`, ComfyUI 0.47.0 (`237920d`) with torch 2.15.0+cu132 and
+the nine packs from `setup_comfyui_linux.sh`, the Hugging Face login (`hf_home/token`, mode 600).
+
+**Models, all downloaded (none copied):** `download_all.py --phase 1`, every ComfyUI group (`video` included) and,
+this session with the owner's OK, `download_all.py --phase 7 --packs` (XTTS-v2, ACE-Step, Higgs Audio v2 and its
+tokenizer, SigLIP-2, ColQwen2.5 and its base, FluxGym's T5-XXL). Checks: `download_comfy_models.py --check` all 43
+OK (exit 0); `download_all.py --phase 7 --packs --check-only` 13 PASS, 2 SKIP (the FLUX placeholders). On disk:
+ComfyUI models 79 GB, `hf_home/` 38 GB, `engines/fluxgym/models/` 9.2 GB, `models_gguf/` 5.7 GB; 57 GB of the
+disk free afterwards. No `model_store.local`. The LoRA store holds `interior_style` only.
+
+**The bring-up inputs are lost.** Machine 2 was destroyed before `~/bringup_inputs/` (446 MB: the staging photos,
+the people, garments and painted masks, both harnesses, `exp/` and the owner's sheets) was copied off, so §4a
+step 4 could not be done, and the prompts behind those photos were never recorded. In their place, two scripts are
+now in the repo (`scripts/README.md`):
+
+- `scripts/bringup/measure.sh <label> <command...>`: one job's wall time, the card's peak VRAM (`nvidia-smi` every
+  2 s, GB = MiB ÷ 1000 as in every entry here) and the cgroup's peak `total_rss`; refuses to start unless the
+  card is idle and ports 8000, 8188 and 8080 are free; output in `~/bringup_inputs/runs/`.
+- `scripts/bringup/make_inputs.sh`: the staging set made again with the app's FLUX Generate, seed 20261210, prompts
+  in the script so the set can be made again anywhere: `empty_room`, `empty_bedroom`, `empty_kitchen_diner`,
+  `furnished_living`, `furnished_bedroom`, `house_front`, `house_bungalow` (1024×768), `armchair`, `sofa`
+  (1024×1024) and `artdeco_reference` (1024×768), into `~/bringup_inputs/staging/inputs/` (outside the repo). Every
+  picture was looked at. The first `empty_kitchen_diner` had a table and bar stools (FLUX draws what "no table or
+  chairs" names); its prompt now describes only the bare floor and the kitchen wall, and the remake is empty.
+  Each took 162–185 s cold, peak 12.0–13.7 GB, RAM 15.2–15.6 GB.
+
+Still to make: the try-on and face-swap set (made people, garments, painted masks), when §6 next needs it.
+**Comparisons with earlier results are by numbers only from now on:** the new photos are not the old ones.
+
+**Checks (§4a step 5):**
+
+| Check | Result |
+|---|---|
+| `verify_offline_install.py --require-models --phase 1` | VERIFY: PASS |
+| Test suite (`CUDA_VISIBLE_DEVICES="" OFFLINE_AI_COMFY_PORT=18188`, GPU idle) | **1,857 passed**, 0 failed, 5 min 33 s (machine 2: 7 min 5 s) |
+| `check_workflows.py -q`, ComfyUI started by hand (up in 10 s) | **39/40 against 1,602 node types**, only `tryon_mask.json` (KI-049); the nine packs imported with no failure |
+| `test_comfy_driver.py` | OK in 11 s (machine 2: 35 s), peak 0.10 GB |
+| `test_generate.py t2i` (1024², random seed, fp8) | a correct photo (a fox in snow) in 182 s; peak VRAM **14.44 GB** (machine 2: 11.94 GB, same card), RAM 15.6 GB. The 1024×768 input renders peaked at 12.0–13.7 GB; the 14.44 GB is a short peak the 2 s sampling caught here and missed on machine 2, still under the 16 GB ceiling. Watch it on the next fp8 checks |
+| `test_staging.py furnish` on the new `empty_room.png`, `--style modern --room living_room --seed 20261210`, comfy + structure + VLM real | complete in **211 s** wall (machine 2: 230 s); `fill_band` on Q5_K_S, no fallback; VLM floor "light oak board" in 1.57 s; peak VRAM **11.13 GB** (machine 2: 10.90 GB); RAM 8.9 GB (machine 2: 6.6 GB). Walls, window and radiator kept; two armchairs, a sofa, an ottoman, a coffee table with a vase and a rug added. Mean difference from the empty source 22.2/255 (machine 2's on the old photo: 25.3). Looked at: the floor's board seams turned into a plain cork-like texture inside the band, and the armchairs are a little shapeless. Not a regression check (a new photo), so no ledger row changes. Output in `~/bringup_inputs/staging/exp/machine3_furnish_room_s20261210/`. This is machine 3's reference result |
+
+After each GPU check the card was back to 2 MiB and ports 8000, 8188 and 8080 were free.
+
+**Docs fix:** `INSTALL_LINUX.md` §4a's command for starting ComfyUI by hand wrote its pid file one folder above the
+repo (`cd … && python … &` sends the `cd` to the background with Python, so the `echo $! > ../comfyui.hand.pid` ran
+from the repo root), and its `kill` line then found no file. The command now runs in three plain lines and waits
+for ComfyUI to answer.

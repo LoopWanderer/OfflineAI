@@ -1,6 +1,6 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-13 (machine 2, before the bring-up moves to machine 3: every doc checked against the code and corrected; KI-146 (a demo wrote mock LoRAs into the real LoRA store; the three it left were deleted with the owner's OK) and KI-150 (ReActor's NSFW-check model was in no downloader, so offline face swaps would come back black) fixed; KI-147…KI-149 recorded, KI-149 high: `session_tmp/` isn't wiped when the server starts or stops; the test suite passes (1,857); `check_workflows.py` 39/40 against 1,602 node types; `BRINGUP_LOG.md` 2026-12-13. Every earlier update is in `BRINGUP_LOG.md`, newest last, and summarised in §6b) · **Branch:** `main` (the Linux bring-up work, plus the owner's scope update,
+**Last updated:** 2026-12-15 (machine 3 set up and checked: every model downloaded (the Phase 7 and pack models with the owner's OK), 1,857 tests pass, 39/40 recipes against 1,602 node types, the driver, t2i and the reference furnish pass. Machine 2 is gone and its `~/bringup_inputs/` with it: the staging photos were made again with `scripts/bringup/make_inputs.sh`, and `scripts/bringup/measure.sh` records each job's peaks; `BRINGUP_LOG.md` 2026-12-15. Every earlier update is in `BRINGUP_LOG.md`, newest last, and summarised in §6b) · **Branch:** `main` (the Linux bring-up work, plus the owner's scope update,
 §6a, merged from `scope-update-2026-12` on 2026-12-09 via PR #1; that branch is deleted) ·
 **Repo:** <https://github.com/LoopWanderer/OfflineAI> (**public**: never commit tokens; `hf_home/`,
 where the Hugging Face login token lives, is gitignored)
@@ -81,13 +81,13 @@ Video Studio (Wan2.2) has no component of its own: it runs through `comfy`.
 | Machine | GPU / driver | RAM limit | Disk | Status |
 |---|---|---|---|---|
 | **RunPod pod** (below) | RTX 2000 Ada 16 GB, 595 / CUDA 13.2 | 29.5 GB (cgroup) | 128 GB network volume `/workspace` (slow) + container disk (wiped on restart) | every Linux result up to 2026-12-11; no longer used |
-| **Machine 2** (Kasm container, `BRINGUP_LOG.md` 2026-12-11 "Second machine set up") | RTX 2000 Ada 16 GB, 595.112.07 / CUDA 13.2 | 31.0 GB / 28.9 GiB (cgroup v1) | 251 GB local overlay disk, repo at `~/Documents/OfflineAI`; 87 GB free on 2026-12-13 | **previous** (2026-12-11 … 2026-12-13; it may stay available as the source to copy models and inputs from, §4a). Stages 0–2 installed, plus the `video` group (Wan2.2, Stage 4's models; the engine is ComfyUI, so nothing else to install); install check, driver, 44/45 recipes (only `tryon_mask.json`, KI-049), t2i and a staging furnish pass; the furnish matches the pod's (0.5/255). Test suite 1,858 passed in 7.5 min, run in place (after the KI-117 test fix). Then the rest of Stage 2 (2026-12-11, `BRINGUP_LOG.md`), with a harness copy in `~/bringup_inputs/stage2/`. Its phase 7 and pack models came down on 2026-12-12; its last day (2026-12-13) was the docs check before the move, with 39/40 recipes against 1,602 node types |
-| **Machine 3** (another Ubuntu GPU machine) | to record (§4a step 1) | to record | to record | **next**: set up from §4a, nothing installed yet |
+| **Machine 2** (Kasm container, `BRINGUP_LOG.md` 2026-12-11 "Second machine set up") | RTX 2000 Ada 16 GB, 595.112.07 / CUDA 13.2 | 31.0 GB / 28.9 GiB (cgroup v1) | 251 GB local overlay disk, repo at `~/Documents/OfflineAI`; 87 GB free on 2026-12-13 | **gone** (2026-12-11 … 2026-12-13; destroyed before its `~/bringup_inputs/` was copied off, §4a step 4). Stages 0–2 installed, plus the `video` group (Wan2.2, Stage 4's models; the engine is ComfyUI, so nothing else to install); install check, driver, 44/45 recipes (only `tryon_mask.json`, KI-049), t2i and a staging furnish pass; the furnish matches the pod's (0.5/255). Test suite 1,858 passed in 7.5 min, run in place (after the KI-117 test fix). Then the rest of Stage 2 (2026-12-11, `BRINGUP_LOG.md`), with a harness copy in `~/bringup_inputs/stage2/`. Its phase 7 and pack models came down on 2026-12-12; its last day (2026-12-13) was the docs check before the move, with 39/40 recipes against 1,602 node types |
+| **Machine 3** (Kasm container, `BRINGUP_LOG.md` 2026-12-15) | RTX 2000 Ada 16 GB, 595.112.13 / CUDA 13.2; Ubuntu 20.04 | 31.0 GB (cgroup v1) | 219 GB local overlay disk, repo at `~/Documents/OfflineAI`; 57 GB free on 2026-12-15 | **current** (from 2026-12-15). Stages 0–2 installed and every model downloaded (Phase 1, all 43 ComfyUI entries, Phase 7 and the packs; none copied). Install check PASS, 1,857 tests passed in 5 min 33 s, 39/40 recipes (only `tryon_mask.json`, KI-049), driver 11 s, t2i 182 s at 14.44 GB, the reference furnish 211 s at 11.13 GB. The bring-up inputs are new (`scripts/bringup/make_inputs.sh`, in `~/bringup_inputs/staging/inputs/`): compare with earlier results by numbers only |
 
-Machine 2 has the same card, driver and OS as the pod, so peaks and OOM holds compare directly between
-those two. Machine 3's card and RAM decide whether its numbers compare (§4a step 7). On machine 2 the
-bring-up inputs are in `~/bringup_inputs/staging` (the pod's transfer bundle; its scripts still name the
-pod's paths) and `~/bringup_inputs/stage2` (machine 2's harness, inputs, outputs and the owner's sheets).
+Machines 2 and 3 have the same card, RAM cap, OS and (nearly) driver as the pod, so peaks and OOM holds compare directly
+between all three. On machine 3 the bring-up material is in `~/bringup_inputs/` (outside the repo): `staging/inputs/`
+(the photos from `scripts/bringup/make_inputs.sh`), `staging/exp/` (results) and `runs/` (each measured job's output and
+peaks, from `scripts/bringup/measure.sh`). Machine 2's `staging/` and `stage2/` folders, which older entries cite, are lost.
 
 The pod, for the record: RunPod container: Ubuntu 20.04, RTX 2000 Ada 16 GB, driver 595 / CUDA 13.2. Things that will
 surprise you:
@@ -126,6 +126,9 @@ Where things are on disk (all gitignored):
 
 ## 4a. Moving to another machine (machine 2 → machine 3, written 2026-12-13)
 
+*Used for machine 3 on 2026-12-15, which downloaded every model rather than copying. For the next move, read
+"machine 2" below as the machine you are leaving (machine 3), and copy its `~/bringup_inputs/` too (step 4).*
+
 GitHub holds all the code and docs; `main` is the only branch. Everything else is per machine: rebuilt
 from the docs, or copied from machine 2. The owner's rules apply throughout (`OWNER_DECISIONS.md` "How to
 work"): ask before installing packages and before any download or copy over ~40 GB; one GPU job at a
@@ -159,17 +162,15 @@ time; pictures of people stay synthetic and outside the repo; never commit the H
    - *Check either way:* `download_comfy_models.py --check` (all 43 entries OK, exit 0) and
      `download_all.py --phase 7 --packs --check-only` (13 PASS, 2 SKIP for the two FLUX placeholders;
      without `--phase` it checks only the Phase 1 set).
-4. **Bring-up inputs** (not in git; on machine 2 in `~/bringup_inputs/`, 446 MB). Copy them to the same
-   place so the next checks reuse the same photos, people and seeds (20261210) and compare across machines:
-   - `staging/` (47 MB): the ten photos in `inputs/` (three empty rooms, two furnished rooms, two houses,
-     the armchair, the sofa, the art-deco reference), `tools/`, `make_inputs.py`, `exp/NOTES.md` and the
-     reference results in `exp/app17/`;
-   - from `stage2/`: `inputs/` (7.6 MB of synthetic people, garments and painted masks), `tools/` (the
-     harness: `run.sh`, `sampler.sh`, `comfy_start.sh`, …) and `make_inputs.py`. `stage2/exp/` (369 MB of
-     outputs) and `stage2/sheets/` (23 MB, the owner's comparison sheets) only if you want to compare.
-   - The scripts hard-code paths: `stage2/tools/` names `/home/kasm-user/Documents/OfflineAI` (machine 2)
-     and `staging/tools/` the pod's `/workspace/...`. Edit them if the repo lives elsewhere.
-5. **Check the install**, in this order (the expected results are machine 2's):
+4. **Bring-up inputs** (not in git, in `~/bringup_inputs/`). **Copy them off before a machine goes away:** machine 2's
+   (446 MB: the photos, people, masks, harnesses and the owner's sheets) were lost with it on 2026-12-15, and the
+   prompts behind them were never written down. Machine 3 made a new staging set with
+   `scripts/bringup/make_inputs.sh` (the prompts and seed 20261210 are in the script, so it makes the same set on
+   any machine with the same models). On a new machine, copy machine 3's `~/bringup_inputs/` with `rsync -a`, or run
+   `make_inputs.sh` again (about 3 min a photo). The try-on and face-swap set (made people, garments, painted
+   masks) hasn't been made again yet; make it when §6 next needs it, and add it to the script.
+5. **Check the install**, in this order (the expected results are machine 2's; machine 3's, on the new photos, are in
+   `BRINGUP_LOG.md` 2026-12-15 and its §4 row):
    - `env/bin/python scripts/verify_offline_install.py --require-models --phase 1` → "VERIFY: PASS";
    - the test suite (§5) → 1,857 passed, ~7.5 min;
    - `scripts/check_workflows.py -q` against a ComfyUI started by hand (`INSTALL_LINUX.md` §4a, which
@@ -199,7 +200,7 @@ time; pictures of people stay synthetic and outside the repo; never commit the H
 **Run the app** (Text Hub, Knowledge Base and Image Studio engines real, the rest mock):
 
 ```bash
-cd OfflineAI          # ~/Documents/OfflineAI on machine 2
+cd OfflineAI          # ~/Documents/OfflineAI on machine 3
 OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real,comfy=real,structure=real ./start_offline_ai.sh
 # then from your PC: ssh -L 8000:127.0.0.1:8000 <machine>   and open http://127.0.0.1:8000
 ```
@@ -230,7 +231,7 @@ CUDA_VISIBLE_DEVICES="" OFFLINE_AI_COMFY_PORT=18188 env/bin/python -m pytest -q
 ```
 
 Expected: everything passes (`pytest-timeout` is not installed: don't pass `--timeout`). Last run:
-**1,857 passed, 0 failed** on `main` (2026-12-13, on machine 2, after the KI-146, KI-147 and KI-150 fixes, 7 min 5 s; 1,851 on 2026-12-12, run in place, after the core fixes KI-003, KI-002, KI-001, KI-041, KI-042 and KI-011, 7 min 5 s; 1,782 after the Image-to-3D removal, 6 min 44 s; 1,811 after the Storyforge Studio removal, 7 min 12 s, and again in the doc audit the same day, 7 min 15 s; 1,865 in 7 min 37 s with the owner's picks built; 1,857 after the KI-127 and KI-130…KI-133 fixes the same day, 1,847 after the child-face and Convert Voice removal; 1,900 on 2026-12-11 after the KI-128 fix `c228394`). On the pod it takes 12 min with a copy of the venv on
+**1,857 passed, 0 failed** on `main` (2026-12-15, on machine 3, 5 min 33 s; 2026-12-13, on machine 2, after the KI-146, KI-147 and KI-150 fixes, 7 min 5 s; 1,851 on 2026-12-12, run in place, after the core fixes KI-003, KI-002, KI-001, KI-041, KI-042 and KI-011, 7 min 5 s; 1,782 after the Image-to-3D removal, 6 min 44 s; 1,811 after the Storyforge Studio removal, 7 min 12 s, and again in the doc audit the same day, 7 min 15 s; 1,865 in 7 min 37 s with the owner's picks built; 1,857 after the KI-127 and KI-130…KI-133 fixes the same day, 1,847 after the child-face and Convert Voice removal; 1,900 on 2026-12-11 after the KI-128 fix `c228394`). On the pod it takes 12 min with a copy of the venv on
 local disk and up to ~45 min with the venv on `/workspace` (give it at least an hour of timeout).
 Per-commit results are in `BRINGUP_LOG.md`; the running count is in the `KNOWN_ISSUES.md` header.
 All 34 demo scripts (`scripts/README.md`) also pass in mock mode (2026-12-12; `demo_image_studio.py` again on
@@ -253,9 +254,8 @@ All 34 demo scripts (`scripts/README.md`) also pass in mock mode (2026-12-12; `d
 
 ## 6. Next tasks, in order
 
-1. **Set up machine 3** (§4a): the survey, the owner's OK for the installs and for ~143 GB of models
-   (download, or copy from machine 2), the install, the checks in §4a step 5, and the machine recorded in §4
-   and `BRINGUP_LOG.md`.
+1. ~~**Set up machine 3**~~ **Done 2026-12-15** (§4, `BRINGUP_LOG.md` 2026-12-15): every model downloaded, every
+   §4a step 5 check passed, the staging photos made again. Measure each GPU job with `scripts/bringup/measure.sh`.
 2. **Check the 2026-12-12 fixes on the card**, ledger rows DV-290…DV-298 (each row's last column says how;
    the `VERIFY_PHASE*.md` checklists cite them): DV-293 (KI-003: no app files left in ComfyUI's `input/`
    and `output/`), DV-294 (KI-002: leaving a product mid-job stops the job and frees the card), DV-295

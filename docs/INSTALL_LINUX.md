@@ -171,9 +171,12 @@ To check every recipe against the installed nodes, start ComfyUI by hand the way
 the checker, then stop only that process:
 
 ```bash
-R=$PWD; (cd engines/comfyui/ComfyUI && HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HOME=$R/hf_home \
+R=$PWD; cd engines/comfyui/ComfyUI
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HOME=$R/hf_home \
   ../venv/bin/python -s main.py --listen 127.0.0.1 --port 8188 --disable-auto-launch --dont-print-server \
-  >> ../comfyui.log 2>&1 & echo $! > ../comfyui.hand.pid)
+  >> ../comfyui.log 2>&1 &
+echo $! > ../comfyui.hand.pid; cd "$R"
+until curl -sf http://127.0.0.1:8188/system_stats >/dev/null; do sleep 2; done   # ~10 s on a local disk
 env/bin/python scripts/check_workflows.py -q   # 2026-12-13: "39/40 workflows pass against 1602 node types"
 kill "$(cat engines/comfyui/comfyui.hand.pid)"
 ```
