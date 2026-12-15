@@ -588,3 +588,45 @@ def test_app_start_deletes_photos_a_crashed_run_left_behind(train_env):
     assert not (crashed / "dataset").exists()
     assert (crashed / "train.log").is_file()  # the config and log stay for debugging
     assert subject_train.sweep_leftover_datasets() == 0
+
+
+# A stand-in for `accelerate launch`'s trainer: kohya announces each epoch with
+# accelerate's print() (stdout, block-buffered when stdout is a pipe) and its
+# steps bar with tqdm (stderr, unbuffered).
+_EPOCH_THEN_STEPS = (
+    "import sys, time\n"
+    "print('epoch 1/2')\n"
+    "sys.stderr.write('steps:  50%|#####     | 1/2 [00:01<00:01,  1.00s/it, avr_loss=0.5]\\n')\n"
+    "sys.stderr.flush()\n"
+    "time.sleep(30)\n"
+)
+
+
+def test_the_epoch_shows_while_the_trainer_still_runs(train_env, monkeypatch):
+    """KI-167: the trainer's stdout is a pipe, so without PYTHONUNBUFFERED its
+    `epoch N/M` lines sat in an 8 KB buffer while the steps (stderr) arrived:
+    the page said "epoch 1/4" for most of a four-epoch run. train.log also lagged
+    up to 8 KB behind the trainer."""
+    import sys
+
+    monkeypatch.delenv("PYTHONUNBUFFERED", raising=False)
+    monkeypatch.setattr(subject_train, "build_command",
+                        lambda run_dir, preset, lora_id: [sys.executable, "-c", _EPOCH_THEN_STEPS])
+    run = _make_run(name="Epochs")
+    manager = model_manager.get_manager()
+    subject_train.register_with_manager(manager)
+    manager.acquire(config.IMAGE_STUDIO_TRAIN_PRODUCT_ID, [config.IMAGE_STUDIO_TRAIN_KEY], exclusive=True)
+    jobs.run_in_thread(run.job, lambda: subject_train.run_training(run))
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not (
+            run.job.to_public()["meta"].get("step") and run.job.to_public()["meta"].get("epoch")
+        ):
+            time.sleep(0.05)
+        meta = run.job.to_public()["meta"]
+        assert meta.get("step") == 1, "the stand-in's steps line never arrived"
+        assert (meta.get("epoch"), meta.get("epochs")) == (1, 2), "the epoch line is stuck in the trainer's buffer"
+        assert "1/2 [00:01" in (run.run_dir / "train.log").read_text(encoding="utf-8")
+    finally:
+        assert subject_train.cancel_training(run.job.id) is True
+        assert jobs.join(run.job.id, timeout=8)

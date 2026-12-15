@@ -579,6 +579,17 @@ _IS_WINDOWS = os.name == "nt"
 _STOP_GRACE_S = 10.0  # as before: SIGTERM, then a kill after 10 s
 
 
+def _trainer_env() -> Dict[str, str]:
+    """The app's environment plus PYTHONUNBUFFERED=1 (KI-167). kohya announces
+    each epoch with accelerate's print() on stdout, which Python block-buffers
+    when stdout is a pipe, while the steps bar (tqdm, stderr) is unbuffered: the
+    page would read "epoch 1/N" for most of a run. accelerate passes the
+    variable on to the trainer it starts."""
+    env = dict(os.environ)
+    env["PYTHONUNBUFFERED"] = "1"
+    return env
+
+
 def _popen_group_kwargs() -> Dict[str, Any]:
     if _IS_WINDOWS:
         return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)}
@@ -770,7 +781,8 @@ def run_training(run: TrainingRun) -> None:
 
         job.update(phase="Launching the FluxGym trainer…" if mode == "real"
                    else "Launching the mock FluxGym trainer…")
-        with (run.run_dir / "train.log").open("w", encoding="utf-8") as log_file:
+        # Line-buffered, so train.log is current while the run goes on (KI-167).
+        with (run.run_dir / "train.log").open("w", encoding="utf-8", buffering=1) as log_file:
             proc = subprocess.Popen(
                 command,
                 stdout=subprocess.PIPE,
@@ -780,6 +792,7 @@ def run_training(run: TrainingRun) -> None:
                 errors="replace",
                 bufsize=1,
                 cwd=str(run.run_dir),
+                env=_trainer_env(),
                 **_popen_group_kwargs(),  # KI-042: a group of its own
             )
             run.proc = proc

@@ -49,7 +49,10 @@ If `scripts/download_all.py` already put `t5xxl_fp16.safetensors` in `engines/fl
 `git remote add origin <url>`, `git fetch --depth 1 origin <commit>`, `git checkout FETCH_HEAD`.
 
 Pin both (record the exact commits in the bundle manifest) — FluxGym's
-README pairs its requirements with the sd-scripts `sd3` branch.
+README pairs its requirements with the sd-scripts `sd3` branch. Verified on
+Linux (machine 3, 2026-12-15): fluxgym `0667073462fc226f2bf09c7d20b9eb99401de188`
+and sd-scripts `b8d1eb067eba32bb105984678b97f05b11452940`. The Linux commands are
+in `docs/INSTALL_LINUX.md` §5c.
 
 ### 2.2 Build FluxGym's own venv (dev machine, then ship the wheelhouse)
 
@@ -61,9 +64,16 @@ cd engines\fluxgym
 python -m venv env
 env\Scripts\pip download -r sd-scripts\requirements.txt -d ..\..\wheelhouse\fluxgym
 env\Scripts\pip download -r requirements.txt -d ..\..\wheelhouse\fluxgym
-:: torch with CUDA (FluxGym README: torch 2.4/cu121 class builds)
-env\Scripts\pip download torch torchvision --index-url https://download.pytorch.org/whl/cu121 -d ..\..\wheelhouse\fluxgym
+:: torch with CUDA: 2.6.0 (cu124), the build sd-scripts documents
+env\Scripts\pip download torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cu124 -d ..\..\wheelhouse\fluxgym
 ```
+
+Not the cu121 index FluxGym's README names: it stops at torch 2.5.1, and FluxGym's
+own requirements (bitsandbytes 0.51, open-clip-torch, optimum-quanto) need torch
+≥ 2.6. Install the three files in this order (sd-scripts', FluxGym's, torch): each
+later step overrides the one before (FluxGym's diffusers 0.38.0 and transformers
+4.49.0 replace sd-scripts'), as in FluxGym's README. Then `pip check` should find
+nothing.
 
 On the production machine (no internet):
 
@@ -72,14 +82,17 @@ cd engines\fluxgym
 python -m venv env
 env\Scripts\pip install --no-index --find-links ..\..\wheelhouse\fluxgym -r sd-scripts\requirements.txt
 env\Scripts\pip install --no-index --find-links ..\..\wheelhouse\fluxgym -r requirements.txt
-env\Scripts\pip install --no-index --find-links ..\..\wheelhouse\fluxgym torch torchvision
+env\Scripts\pip install --no-index --find-links ..\..\wheelhouse\fluxgym torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0
 ```
 
 > The Gradio-serving deps in `requirements.txt` are unused headless but keep
 > the install identical to a stock FluxGym, which is what its profiles were
-> tuned on. `HF_HUB_OFFLINE=1` is already set app-wide (`backend/config.py`);
-> kohya loads everything from the four local files below, so nothing phones
-> home.
+> tuned on. `HF_HUB_OFFLINE=1` is already set app-wide (`backend/config.py`).
+> kohya loads the models from the four local files below, but it loads the
+> CLIP-L and T5 **tokenizers** by hub id (`openai/clip-vit-large-patch14`,
+> `google/t5-v1_1-xxl`) from the shared HF cache the trainer inherits:
+> `scripts/download_all.py --phase 2` fetches their files (~4 MB). Without
+> them every run fails at start with "Can't load tokenizer" (KI-166).
 
 ### 2.3 Model files (reference the bundle's copies — don't duplicate 11GB)
 

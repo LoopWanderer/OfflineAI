@@ -402,3 +402,20 @@ def test_human_readable_sizes():
     assert download_all.human(1500).endswith("KB")
     assert download_all.human(5_000_000_000).endswith("GB")
     assert download_all.human(None) == "?"
+
+
+def test_phase_2_fetches_the_tokenizers_kohya_loads_by_hub_id():
+    """KI-166: kohya's FLUX trainer loads the CLIP-L and T5 tokenizers by hub id
+    (sd-scripts library/strategy_flux.py), with the app's HF_HOME and offline
+    mode. Without them in the shared cache every training run fails at start."""
+    by_key = {m.key: m for m in download_all.models_for_phase(2)}
+    clip, t5 = by_key["fluxgym_clip_tokenizer"], by_key["fluxgym_t5_tokenizer"]
+    assert clip.repo_id == "openai/clip-vit-large-patch14"
+    assert t5.repo_id == "google/t5-v1_1-xxl"
+    for entry, needed in ((clip, {"vocab.json", "merges.txt", "tokenizer_config.json"}),
+                          (t5, {"spiece.model", "tokenizer_config.json"})):
+        assert entry.kind == "hf_snapshot" and not entry.gated and not entry.scaffold
+        assert entry.hf_home == config.HF_HOME_DIR  # the cache the trainer inherits
+        # tokenizer files only: never the multi-GB weights next to them
+        assert needed <= set(entry.allow_patterns)
+        assert not any(p.endswith((".bin", ".safetensors", ".msgpack", ".h5")) for p in entry.allow_patterns)

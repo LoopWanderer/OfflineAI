@@ -365,6 +365,50 @@ Run with `OFFLINE_AI_COMPONENT_MODES=...,music=real`. On the RTX 2000 Ada, a 30 
 ~8.1 GB on the card while loaded (bf16, no CPU offload), peak 8.34 GB (KI-165). Songs reach the app as
 16-bit PCM WAV whatever torchaudio's backend writes (KI-053).
 
+### 5c. FluxGym (`fluxgym`, Custom Subject training)
+
+Installed on machine 3 (2026-12-15), in FluxGym's own venv `engines/fluxgym/env` (nothing goes into
+`env/`). `engines/fluxgym/` already holds `models/clip/t5xxl_fp16.safetensors` from `download_all.py`,
+so the checkout goes in place (`docs/FLUXGYM_SETUP.md` §2.1):
+
+```bash
+export PATH=$HOME/.local/bin:$PATH
+cd engines/fluxgym
+git init -q && git remote add origin https://github.com/cocktailpeanut/fluxgym
+git fetch --depth 1 origin 0667073462fc226f2bf09c7d20b9eb99401de188 && git checkout FETCH_HEAD
+mkdir sd-scripts && cd sd-scripts
+git init -q && git remote add origin https://github.com/kohya-ss/sd-scripts
+git fetch --depth 1 origin b8d1eb067eba32bb105984678b97f05b11452940 && git checkout FETCH_HEAD
+uv venv --python 3.12 ../env
+uv pip install --python ../env/bin/python -r requirements.txt     # sd-scripts' (its "-e ." needs this folder)
+cd ..
+uv pip install --python env/bin/python -r requirements.txt        # FluxGym's; replaces diffusers, transformers
+uv pip install --python env/bin/python torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0 \
+  --index-url https://download.pytorch.org/whl/cu124
+uv pip check --python env/bin/python                               # "All installed packages are compatible"
+mkdir -p models/unet models/vae                                    # ComfyUI's copies, linked, not copied
+ln -s ../../../comfyui/ComfyUI/models/unet/flux1-dev-fp8.safetensors models/unet/
+ln -s ../../../comfyui/ComfyUI/models/clip/clip_l.safetensors models/clip/
+ln -s ../../../comfyui/ComfyUI/models/vae/ae.safetensors models/vae/
+```
+
+- torch 2.6.0 (cu124) is the build sd-scripts documents. FluxGym's README names the cu121 index,
+  which stops at torch 2.5.1, while FluxGym's own requirements (bitsandbytes 0.51, open-clip-torch,
+  optimum-quanto) need torch ≥ 2.6. The order matters: each step overrides the one before, as in
+  FluxGym's README.
+- The venv: Python 3.12 (FluxGym tests 3.10 and says 3.11/3.12 work), 186 packages, 8.3 GB.
+- The app finds everything at its default paths (`config.FLUXGYM_*`); no environment variables needed.
+- Smoke test (`docs/FLUXGYM_SETUP.md` §2.4): `env/bin/python -m accelerate.commands.launch --help`
+  and, from `sd-scripts/`, `../env/bin/python flux_train_network.py --help`.
+
+- The tokenizers: kohya loads the CLIP-L and T5 tokenizers by hub id from `hf_home/`;
+  `scripts/download_all.py --phase 2` fetches them (~4 MB, KI-166).
+
+Run with `OFFLINE_AI_COMPONENT_MODES=...,fluxgym=real` (Custom Subject → Train). On the RTX 2000 Ada: the
+first step comes ~50 s after Train (latent and T5 caching), then ~5.1 s a step at 512 px; 13.9 GB on the
+card while stepping, ~17 GB RAM. A 12-photo person LoRA at 4 epochs × 5 repeats (240 steps) took 21 min;
+the full person preset (16 epochs × 10 repeats, 1,920 steps) would take about 2.7 h for 12 photos.
+
 ## 6. Dev mode: edits show up in the running app
 
 ```bash

@@ -79,6 +79,11 @@ _REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]
 # resolve to "everything known" (monotonic), so `--phase 9` never under-fetches.
 MAX_KNOWN_PHASE = 7
 
+# The tokenizers kohya's FLUX trainer loads by hub id (sd-scripts
+# library/strategy_flux.py), fetched into the shared HF cache (KI-166).
+FLUXGYM_CLIP_TOKENIZER_REPO = "openai/clip-vit-large-patch14"
+FLUXGYM_T5_TOKENIZER_REPO = "google/t5-v1_1-xxl"
+
 PHASE_TITLES: dict[int, str] = {
     0: "Foundation",
     1: "Text Hub",
@@ -365,6 +370,33 @@ def build_manifest(
             notes="Read only while caching text embeddings at the start of a run (RAM, not VRAM).",
         )
     )
+    # kohya also loads the CLIP-L and T5 TOKENIZERS by hub id (sd-scripts
+    # library/strategy_flux.py: CLIP_L_TOKENIZER_ID, T5_XXL_TOKENIZER_ID), not
+    # from the files above. The trainer inherits the app's HF_HOME and offline
+    # mode, so their files must already be in the shared cache, or every run
+    # fails at start with "Can't load tokenizer" (KI-166). Tokenizer files only.
+    for key, repo_id, patterns, sentinel, approx, minimum in (
+        ("fluxgym_clip_tokenizer", FLUXGYM_CLIP_TOKENIZER_REPO,
+         ("vocab.json", "merges.txt", "tokenizer.json", "tokenizer_config.json",
+          "special_tokens_map.json", "config.json"), "vocab.json", 961_143, 900_000),
+        ("fluxgym_t5_tokenizer", FLUXGYM_T5_TOKENIZER_REPO,
+         ("spiece.model", "tokenizer_config.json", "special_tokens_map.json", "config.json"),
+         "spiece.model", 791_656, 700_000),
+    ):
+        manifest.append(
+            ModelDownload(
+                key=key,
+                title=f"LoRA training — {repo_id} tokenizer for kohya (a few MB)",
+                repo_id=repo_id,
+                kind="hf_snapshot",
+                phase_introduced=2,
+                license="MIT (CLIP)" if "clip" in key else "Apache-2.0 (T5)",
+                hf_home=hf_home_dir,
+                allow_patterns=patterns,
+                sentinels=(SnapshotSentinel(names=(sentinel,), approx_bytes=approx, min_bytes=minimum),),
+                notes="Tokenizer files only; kohya reads them by hub id at the start of every run.",
+            )
+        )
 
     # (Phase 4's TripoSR files went with Image-to-3D on 2026-12-12.)
 
