@@ -79,7 +79,8 @@ class LTJob:
     def fail(self, error: str) -> None:
         with self._lock:
             self.status = STATUS_ERROR
-            self.error = str(error)
+            # A stopped job ends on whatever its models going away broke.
+            self.error = job_context.why_stopped() or str(error)
             self.phase = "Failed"
 
     @property
@@ -114,7 +115,7 @@ def run_in_thread(job: LTJob, worker: Callable[[], None], *,
     """Run `worker()` in a daemon thread bound to `job`, recording any escaped
     exception on the job (defense in depth). Deregisters on exit."""
 
-    # KI-002: a session wipe of the product cancels the job (`job_context`).
+    # KI-002: a session wipe of the product, or Release VRAM, cancels the job (`job_context`).
     ticket = job_context.open_ticket(
         config.LANGUAGE_TEACHER_PRODUCT_ID, job_id=job.id, cancel_job=None,
         cancel_on_wipe=cancel_on_wipe, label=job_names.plain_name(config.LANGUAGE_TEACHER_PRODUCT_ID, job.kind),
@@ -124,10 +125,10 @@ def run_in_thread(job: LTJob, worker: Callable[[], None], *,
         try:
             with job_context.bound(ticket), idle_policy.get_policy().busy(config.LANGUAGE_TEACHER_PRODUCT_ID):
                 worker()
-        except job_context.JobCancelledError:
-            log.info("language_teacher job %s (%s) stopped: the session wipe cancelled it", job.id, job.kind)
+        except job_context.JobCancelledError as exc:
+            log.info("language_teacher job %s (%s) ended: %s", job.id, job.kind, exc)
             if not job.is_terminal:
-                job.fail("cancelled: the session was wiped")
+                job.fail(str(exc))
         except Exception as exc:  # noqa: BLE001 -- never let a worker die silently
             log.exception("language_teacher job %s (%s) crashed", job.id, job.kind)
             if not job.is_terminal:

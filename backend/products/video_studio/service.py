@@ -329,11 +329,6 @@ def _only(manager: model_manager.ModelManager, key: str) -> None:
     manager.acquire(PRODUCT_ID, [key])
 
 
-def _holds(manager: model_manager.ModelManager, key: str) -> bool:
-    loaded = manager.status()
-    return loaded["active_product"] == PRODUCT_ID and key in loaded["loaded_models"]
-
-
 def _redrawn(job: jobs.VideoJob, source: _Source, look: str, strength: float) -> Iterator[Any]:
     """The clip's frames in a look FLUX draws (`redraw.py`), each step with its own bar.
     All of it happens at the working size; only the finished frames are enlarged."""
@@ -363,9 +358,7 @@ def _redrawn(job: jobs.VideoJob, source: _Source, look: str, strength: float) ->
     _only(manager, config.VIDEO_STUDIO_REDRAW_KEY)
     work_dir = _results_dir(job.id) / "keyframes"
     work_dir.mkdir(parents=True, exist_ok=True)
-    artist = redraw.Redrawer(
-        look, strength, work_dir,
-        released=lambda: not _holds(manager, config.VIDEO_STUDIO_REDRAW_KEY))
+    artist = redraw.Redrawer(look, strength, work_dir)
     steps = config.VIDEO_STUDIO_REDRAW_STEPS
     total = len(pictures) * steps
     job.set_total_steps(total)

@@ -885,14 +885,17 @@
         phaseEl.textContent = job.phase || "Done";
         fillEl.style.width = "100%";
         renderResult(job.result);
-        if (job.status !== "complete") {
-          return;
+        if (job.status !== "complete") { // a draft so far: say why it ends there
+          showError("novel", job.error || "novel generation stopped");
         }
         progress.hidden = true;
       } else if (job.status === "error") {
         showError("novel", job.error || "novel generation failed");
         progress.hidden = true;
       } else if (job.status === "cancelled") {
+        if (job.error) {
+          showError("novel", job.error); // why it was stopped
+        }
         progress.hidden = true;
       }
     }
@@ -1160,6 +1163,9 @@
         showError("essay", job.error || "essay generation failed");
         progress.hidden = true;
       } else if (job.status === "cancelled") {
+        if (job.error) {
+          showError("essay", job.error); // why it was stopped
+        }
         progress.hidden = true;
       }
     }

@@ -34,6 +34,11 @@ The Model Manager also uses the tickets for its leases (KI-001): from a job's
 start to its end, nothing else may unload the models it uses
 (`add_job_hooks`).
 
+The Release VRAM button stops jobs the same way (`cancel_all`, the owner's answer O,
+2026-12-15), on every page at once and including the two kinds above: its
+question is "Stop it and free the GPU?". The page stays open there, so a stopped
+job says why (`JobTicket.why`).
+
 This module imports nothing from the app, so the session store, the Model
 Manager and the ComfyUI driver can all use it without an import cycle.
 """
@@ -50,8 +55,14 @@ from typing import Callable, Dict, Iterator, List, Optional
 log = logging.getLogger("offline_ai.job_context")
 
 
+# What a job says once it was stopped.
+WIPED = "Stopped: the page was left."
+RELEASED = "Stopped: Release VRAM freed the GPU."
+
+
 class JobCancelledError(RuntimeError):
-    """Raised in a job's worker thread once a session wipe cancelled it."""
+    """Raised in a job's worker thread once it was cancelled (a session wipe, or
+    Release VRAM). Its text is for the user."""
 
 
 @dataclass(eq=False)
@@ -70,6 +81,7 @@ class JobTicket:
     # product's request handler loads the models just before its job).
     lease_on_start: bool = True
     number: int = 0
+    why: str = ""  # once cancelled: the reason, for the user
     cancelled: threading.Event = field(default_factory=threading.Event)
     on_cancel: List[Callable[[], None]] = field(default_factory=list)
 
@@ -127,14 +139,18 @@ def current() -> Optional[JobTicket]:
 
 
 def check_cancelled() -> None:
-    """Raise `JobCancelledError` if this thread runs a job a wipe cancelled.
+    """Raise `JobCancelledError` if this thread runs a job that was cancelled.
     A no-op anywhere else (request handlers, tests, scripts)."""
     ticket = current()
     if ticket is not None and ticket.is_cancelled:
-        raise JobCancelledError(
-            f"job {ticket.job_id or ticket.number} of '{ticket.product_id}' was "
-            f"cancelled by the session wipe"
-        )
+        raise JobCancelledError(ticket.why)
+
+
+def why_stopped() -> str:
+    """Why this thread's job was cancelled; "" if it wasn't (or there is none). A
+    cancelled job often ends on an error that is only its own models going away."""
+    ticket = current()
+    return ticket.why if ticket is not None and ticket.is_cancelled else ""
 
 
 def on_cancel(callback: Callable[[], None]) -> Callable[[], None]:
@@ -162,13 +178,21 @@ def on_cancel(callback: Callable[[], None]) -> Callable[[], None]:
 def cancel_product(product_id: Optional[str]) -> List[JobTicket]:
     """Cancel every open job of `product_id` (every product's when None) that
     a wipe may cancel. Returns the tickets it cancelled."""
+    return _cancel(lambda t: t.cancel_on_wipe and product_id in (None, t.product_id),
+                   WIPED, "session wipe")
+
+
+def cancel_all() -> List[JobTicket]:
+    """Cancel every open job of every product, waiting ones included (the Release
+    VRAM button). Returns the tickets it cancelled."""
+    return _cancel(lambda t: True, RELEASED, "Release VRAM")
+
+
+def _cancel(chosen: Callable[[JobTicket], bool], why: str, by: str) -> List[JobTicket]:
     with _lock:
-        tickets = [
-            t for t in _open.values()
-            if t.cancel_on_wipe and not t.is_cancelled
-            and (product_id is None or t.product_id == product_id)
-        ]
+        tickets = [t for t in _open.values() if not t.is_cancelled and chosen(t)]
         for ticket in tickets:
+            ticket.why = why
             ticket.cancelled.set()
         callbacks = [(t, list(t.on_cancel)) for t in tickets]
     for ticket, hooks in callbacks:
@@ -176,7 +200,7 @@ def cancel_product(product_id: Optional[str]) -> List[JobTicket]:
             _call_quietly(ticket.cancel_job)
         for hook in hooks:
             _call_quietly(hook)
-        log.info("session wipe: cancelled %s ('%s' job %s)",
+        log.info("%s: cancelled %s ('%s' job %s)", by,
                  ticket.description, ticket.product_id, ticket.job_id or ticket.number)
     return [t for t, _ in callbacks]
 

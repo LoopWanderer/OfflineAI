@@ -12,10 +12,11 @@ import time
 
 import pytest
 
-from backend import config
+from backend import config, job_context
 from backend.model_manager import (
     GRACEFUL_STOP_TIMEOUT_S,
     ExclusiveGpuLockError,
+    ModelBusyError,
     ModelManager,
     SERVING_COMFYUI,
     SERVING_INPROCESS,
@@ -487,12 +488,15 @@ def test_release_all_can_interleave_with_acquires_without_corrupting_state(harne
     stop = threading.Event()
 
     def acquirer():
-        try:
-            while not stop.is_set():
-                manager.acquire(*PRODUCT_A)
-                manager.acquire(*PRODUCT_B)
-        except Exception as exc:  # pragma: no cover - only on failure
-            errors.append(exc)
+        while not stop.is_set():
+            for product in (PRODUCT_A, PRODUCT_B):
+                try:
+                    manager.acquire(*product)
+                except ModelBusyError as exc:  # released while it waited or loaded
+                    if str(exc) != job_context.RELEASED:
+                        errors.append(exc)
+                except Exception as exc:  # pragma: no cover - only on failure
+                    errors.append(exc)
 
     def releaser():
         try:

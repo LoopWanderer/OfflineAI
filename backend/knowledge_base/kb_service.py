@@ -424,7 +424,16 @@ class KnowledgeBase:
                  filename, doc_id, media_type, len(data))
         return record
 
-    def run_ingest(self, doc_id: str) -> DocRecord:
+    def open_ingest_ticket(self, doc_id: str) -> job_context.JobTicket:
+        """A document waiting for its turn is a running job too: Release VRAM
+        stops it before it starts. A session wipe stops neither (background
+        work, KI-142)."""
+        return job_context.open_ticket(
+            config.KB_INGEST_PRODUCT_ID, job_id=doc_id, cancel_on_wipe=False,
+            label=job_names.plain_name("knowledge_base", "ingest"), lease_on_start=False,
+        )
+
+    def run_ingest(self, doc_id: str, ticket: Optional[job_context.JobTicket] = None) -> DocRecord:
         """The heavy, background half of ingestion: run the matched ingestor
         (parse/caption/transcribe -> chunks), embed + index them, and mark
         the document `complete`. Updates the pollable progress record
@@ -436,6 +445,8 @@ class KnowledgeBase:
         record = self.get_doc(doc_id)
         if record is None:
             log.warning("run_ingest: no manifest entry for '%s' -- skipping", doc_id)
+            if ticket is not None:
+                job_context.close_ticket(ticket)
             return record  # type: ignore[return-value]
         # KI-142: ingestion's models (the VLM, whisper) follow the service
         # idle rule like any product's: held while a document processes, then
@@ -448,12 +459,8 @@ class KnowledgeBase:
         # KI-001: while a document processes, the models it loads are leased,
         # so another product's request is refused ("Busy: ... is still running")
         # instead of unloading them. Only what it loads: a text document uses
-        # none, so it holds back nothing a previous image left resident. A
-        # session wipe doesn't stop it (background work, KI-142).
-        ticket = job_context.open_ticket(
-            config.KB_INGEST_PRODUCT_ID, job_id=doc_id, cancel_on_wipe=False,
-            label=job_names.plain_name("knowledge_base", "ingest"), lease_on_start=False,
-        )
+        # none, so it holds back nothing a previous image left resident.
+        ticket = ticket or self.open_ingest_ticket(doc_id)
         with job_context.bound(ticket), policy.busy(config.KB_INGEST_PRODUCT_ID):
             return self._run_ingest_held(doc_id, record, progress)
 
@@ -462,6 +469,7 @@ class KnowledgeBase:
         from backend.knowledge_base import ingest
 
         try:
+            job_context.check_cancelled()  # stopped while it waited
             path = file_server.safe_resolve(self.store_dir, record.stored_path)
             progress.update(doc_id, state=ingest.STATE_PROCESSING, stage="starting",
                             progress=0.02)
@@ -475,6 +483,7 @@ class KnowledgeBase:
             result = ingestor.ingest(
                 doc_id=doc_id, path=path, filename=record.original_filename
             )
+            job_context.check_cancelled()  # an ingestor may have gone on without its model
             progress.update(doc_id, stage="indexing", progress=0.95)
             # Embed outside the lock (slow), then index under it only if the
             # doc still exists: delete()/clear() hold the same lock, so a doc
@@ -519,8 +528,12 @@ class KnowledgeBase:
                 else:
                     # Expected: the original vanished under a running ingestor.
                     return self._discard_ingest_locked(doc_id)
-            log.exception("KB ingest failed for doc %s", doc_id)
-            progress.fail(doc_id, str(exc))
+            why = job_context.why_stopped()
+            if why:
+                log.info("KB ingest: doc %s ended: %s", doc_id, why)
+            else:
+                log.exception("KB ingest failed for doc %s", doc_id)
+            progress.fail(doc_id, why or str(exc))
         return self.get_doc(doc_id)  # type: ignore[return-value]
 
     def _is_current_locked(self, doc_id: str, record: DocRecord) -> bool:
@@ -831,7 +844,7 @@ def get_ingest_executor():
 def schedule_ingest(kb: "KnowledgeBase", doc_id: str) -> None:
     """Run `kb.run_ingest(doc_id)` in the background pool (fire-and-forget;
     `run_ingest` records its own errors into the progress registry)."""
-    future = get_ingest_executor().submit(kb.run_ingest, doc_id)
+    future = get_ingest_executor().submit(kb.run_ingest, doc_id, kb.open_ingest_ticket(doc_id))
     _pending_futures.add(future)
     future.add_done_callback(_pending_futures.discard)
 

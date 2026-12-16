@@ -407,8 +407,7 @@ def test_the_page_says_which_looks_ai_redraws():
 def test_release_vram_stops_it_and_flux_is_not_loaded_again(studio, monkeypatch, tmp_path):
     """KI-175: the button freed the card, but the job drew its next picture, so ComfyUI
     loaded FLUX again while the meter said nothing was loaded."""
-    ordinary, runs, interrupted = comfy_driver.run_workflow, [], []
-    monkeypatch.setattr(comfy_driver.get_client(), "interrupt", interrupted.append)
+    ordinary, runs = comfy_driver.run_workflow, []
 
     def run(*args, on_progress, **kwargs):
         runs.append(1)
@@ -422,19 +421,6 @@ def test_release_vram_stops_it_and_flux_is_not_loaded_again(studio, monkeypatch,
 
     monkeypatch.setattr(comfy_driver, "run_workflow", run)
     job = _finish(client.post(f"{BASE}/style", json=_upload(tmp_path, _clip(90))).json()["id"])
-    assert job["status"] == "error" and job["error"] == redraw.RELEASED_MSG
+    assert job["status"] == "cancelled" and job["error"] == job_context.RELEASED
     assert len(runs) == 2 and job["clips"] == []
-    assert interrupted and len(set(interrupted)) == 1  # the picture being drawn, at once
     assert studio.status()["loaded_models"] == []
-
-
-def test_a_picture_interrupted_by_release_vram_says_why(monkeypatch, tmp_path):
-    def run(*_args, **_kwargs):
-        released.append(1)
-        raise comfy_driver.ComfyExecutionError("ComfyUI reported the execution was interrupted")
-
-    released: list = []
-    monkeypatch.setattr(comfy_driver, "run_workflow", run)
-    artist = redraw.Redrawer("anime", 0.5, tmp_path, released=lambda: bool(released))
-    with pytest.raises(redraw.RedrawError, match="GPU was released"):
-        artist.draw(redraw.Picture(0, (), (0,)), _clip(1), "", lambda _step: None)

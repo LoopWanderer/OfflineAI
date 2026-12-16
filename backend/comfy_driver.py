@@ -1200,6 +1200,7 @@ class ComfyClient:
         elif mtype == "execution_error":
             raise self._classify_execution_error(d)
         elif mtype == "execution_interrupted":
+            job_context.check_cancelled()  # it was this job's own cancel
             raise ComfyExecutionError(
                 f"ComfyUI reported the execution was interrupted (prompt "
                 f"{prompt_id}, node {d.get('node_id')}).",
@@ -1816,9 +1817,6 @@ class MockComfyClient:
     def free_memory(self, *, unload_models: bool = True, free_memory: bool = True) -> None:
         self.freed += 1
         log.info("[mock comfyui] /free called (no real VRAM to free in mock mode)")
-
-    def interrupt(self, prompt_id: str) -> None:
-        log.info("[mock comfyui] /interrupt called (the mock runs each prompt inside the call)")
 
     def queue_status(self) -> Tuple[int, int]:
         return 0, 0  # the mock runs each prompt inside the call: never a queue

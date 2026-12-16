@@ -100,6 +100,8 @@ class ImageJob:
 
     def mark_running(self, *, phase: str = "") -> None:
         with self._lock:
+            if self.status == STATUS_CANCELLED:
+                return  # a stopped job stays stopped
             self.status = STATUS_RUNNING
             if phase:
                 self.phase = phase
@@ -124,6 +126,8 @@ class ImageJob:
 
     def complete(self, images: List[ImageResult], *, phase: str = "") -> None:
         with self._lock:
+            if self.status == STATUS_CANCELLED:
+                return  # a stopped job stays stopped
             self.status = STATUS_COMPLETE
             self.progress = 1.0
             self.images = list(images)
@@ -131,14 +135,18 @@ class ImageJob:
 
     def fail(self, error: str) -> None:
         with self._lock:
+            if self.status == STATUS_CANCELLED:
+                return  # its models went away because it was stopped
             self.status = STATUS_ERROR
             self.error = str(error)
             self.phase = "Failed"
 
-    def cancel(self) -> None:
+    def cancel(self, why: str = "") -> None:
+        """`why`: what the page shows."""
         with self._lock:
             if self.status not in TERMINAL_STATUSES:
                 self.status = STATUS_CANCELLED
+                self.error = why
                 self.phase = "Cancelled"
 
     # -- snapshot --------------------------------------------------------------
@@ -182,18 +190,22 @@ _threads_lock = threading.Lock()
 
 
 def run_in_thread(job: ImageJob, worker: Callable[[], None], *,
-                  cancel_on_wipe: bool = True, uses_models: bool = True) -> threading.Thread:
+                  cancel_on_wipe: bool = True, uses_models: bool = True,
+                  stop: Optional[Callable[[], Any]] = None) -> threading.Thread:
     """Run `worker()` in a daemon thread bound to `job`. Any exception it lets
     escape is caught and recorded on the job (defense in depth -- the worker
     should already do its own error handling). Deregisters itself on exit.
 
     `uses_models=False`: a job that runs on the CPU with no model (the
     pan-and-zoom clip). It takes no lease on what its product has loaded, so
-    another product can still load while it runs (KI-001)."""
+    another product can still load while it runs (KI-001).
 
-    # KI-002: a session wipe of the product cancels the job (`job_context`).
+    `stop`: how to stop a job that runs a program of its own (LoRA training). It
+    marks the job cancelled itself, once that program is gone."""
+
+    # KI-002: a session wipe of the product, or Release VRAM, cancels the job (`job_context`).
     ticket = job_context.open_ticket(
-        job.product_id, job_id=job.id, cancel_job=job.cancel,
+        job.product_id, job_id=job.id, cancel_job=stop or (lambda: job.cancel(ticket.why)),
         cancel_on_wipe=cancel_on_wipe, label=job_names.plain_name(job.product_id, job.mode),
         lease_on_start=uses_models,
     )
@@ -202,9 +214,9 @@ def run_in_thread(job: ImageJob, worker: Callable[[], None], *,
         try:
             with job_context.bound(ticket), idle_policy.get_policy().busy(job.product_id):
                 worker()
-        except job_context.JobCancelledError:
-            log.info("image_studio job %s (%s) stopped: the session wipe cancelled it", job.id, job.mode)
-            job.cancel()
+        except job_context.JobCancelledError as exc:
+            log.info("image_studio job %s (%s) ended: %s", job.id, job.mode, exc)
+            job.cancel(str(exc))
         except Exception as exc:  # noqa: BLE001 -- never let a worker thread die silently
             log.exception("image_studio job %s (%s) worker crashed", job.id, job.mode)
             if not job.is_terminal:

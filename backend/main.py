@@ -358,6 +358,9 @@ def release_vram() -> VramReleaseResponse:
     # in-process unloader runs, the CUDA cache is cleared, ComfyUI is told
     # to free memory, and the llama-server subprocess is stopped (hard-kill
     # fallback). See backend/model_manager.py release_all().
+    # First every running job stops, on every page (the owner's answer O,
+    # 2026-12-15): one that went on would load its models again.
+    job_context.cancel_all()
     model_manager.get_manager().release_all()
     return VramReleaseResponse(status="ok")
 

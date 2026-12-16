@@ -159,7 +159,7 @@
         }
         if (job.status === "complete") { finishPoll(); renderResult(job); }
         else if (job.status === "error") { finishPoll(); showProgress(false); setError(job.error || "the upscale failed"); }
-        else if (job.status === "cancelled") { finishPoll(); showProgress(false); setError("cancelled"); }
+        else if (job.status === "cancelled") { finishPoll(); showProgress(false); setError(job.error || "cancelled"); }
       }).catch(function (err) {
         finishPoll(); showProgress(false); setError(err.message);
       });

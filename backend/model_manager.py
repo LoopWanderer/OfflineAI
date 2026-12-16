@@ -313,6 +313,7 @@ class ModelManager:
         # is impossible -- that IS the point -- so in practice: unload_product
         # by the holder, or release_all).
         self._exclusive_product: Optional[str] = None
+        self._releases = 0  # how many times Release VRAM was pressed
 
     # -- registry -----------------------------------------------------------
 
@@ -362,7 +363,9 @@ class ModelManager:
         # the next product's models); it stops here.
         job_context.check_cancelled()
         keys = list(dict.fromkeys(model_keys))  # dedupe, keep caller's order
+        releases = self._releases
         with self._lock:
+            self._stop_if_released(releases)
             if self._exclusive_product is not None and product_id != self._exclusive_product:
                 # B8 (the owner, 2026-12-15): a plain message for the user; the
                 # internal detail (product ids, model keys) goes to the log only.
@@ -397,6 +400,7 @@ class ModelManager:
                              "(idempotent acquire)", key, product_id)
                     continue
                 self._load_locked(key)
+                self._stop_if_released(releases)
             if exclusive:
                 self._exclusive_product = product_id
                 log.info(
@@ -407,6 +411,14 @@ class ModelManager:
             if me is not None:
                 self._lease_locked(me, keys)  # a job's own loads are its to use
             return self._status_locked()
+
+    def _stop_if_released(self, releases: int) -> None:
+        """Release VRAM pressed since `acquire` was called (it waits for a load to
+        end): most requests load their model before their job starts, and the job
+        must not start now and load it again."""
+        if self._releases != releases:
+            job_context.check_cancelled()
+            raise ModelBusyError(job_context.RELEASED)
 
     def exclusive_product(self) -> Optional[str]:
         """The product currently holding the exclusive GPU lock (or None)."""
@@ -456,6 +468,8 @@ class ModelManager:
         `unless_busy=True`: then a running job's models make it raise
         `ModelBusyError` instead (KI-001).
         """
+        if not unless_busy:
+            self._releases += 1
         with self._lock:
             if unless_busy:
                 self._refuse_if_in_use_locked(self._loaded, "freeing the GPU")

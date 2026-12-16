@@ -398,7 +398,7 @@
           } else if (job.status === "error") {
             finish(() => onError(job.error || "the job failed"));
           } else if (job.status === "cancelled") {
-            finish(() => onError("cancelled"));
+            finish(() => onError(job.error || "cancelled"));
           } else {
             state.timer = setTimeout(tick, POLL_INTERVAL_MS);
           }

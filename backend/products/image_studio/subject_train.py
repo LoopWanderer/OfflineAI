@@ -79,7 +79,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
-from backend import config, model_manager, session
+from backend import config, job_context, model_manager, session
 from backend.products.image_studio import jobs
 
 log = logging.getLogger("offline_ai.image_studio.subject_train")
@@ -776,7 +776,7 @@ def run_training(run: TrainingRun) -> None:
         )
 
         if run.cancel_requested.is_set():
-            job.cancel()
+            job.cancel(job_context.why_stopped())
             return
 
         job.update(phase="Launching the FluxGym trainer…" if mode == "real"
@@ -802,7 +802,7 @@ def run_training(run: TrainingRun) -> None:
             returncode = proc.wait()
 
         if run.cancel_requested.is_set():
-            job.cancel()
+            job.cancel(job_context.why_stopped())
             log.info("training %s: cancelled (trainer exit code %s)", job.id, returncode)
             return
         if returncode != 0:

@@ -739,8 +739,8 @@ async def _run_essay_job(
     was wiped (the Job is no longer the one stored under its id) the worker
     stops and stores NOTHING (honoring the wipe)."""
 
-    def is_cancelled() -> bool:
-        return store.get_result(PRODUCT_ID, _job_key(job.id)) is not job
+    def is_cancelled() -> bool:  # Release VRAM cancels the job; a wipe drops it too
+        return job.is_terminal or store.get_result(PRODUCT_ID, _job_key(job.id)) is not job
 
     job.mark_running(stage="outline", phase="Planning the outline")
     try:
@@ -748,15 +748,14 @@ async def _run_essay_job(
             spec, on_event=_make_essay_reporter(job), is_cancelled=is_cancelled,
         )
     except writers.EssayCancelled:
-        log.info("essay job %s cancelled (session wiped mid-generation)", job.id)
+        log.info("essay job %s cancelled mid-generation", job.id)
         job.cancel()
         return
     except Exception as exc:  # noqa: BLE001 -- a generation failure ends this job, not the app
         if is_cancelled():
-            # Leaving the page stops llama-server under the running request
-            # (KI-002), which then fails: that is the cancel, not a failure (KI-156).
-            log.info("essay job %s cancelled (session wiped mid-generation; its request ended "
-                     "with %s)", job.id, type(exc).__name__)
+            # Leaving the page, or Release VRAM, stops llama-server under the running
+            # request (KI-002), which then fails: that is the cancel, not a failure (KI-156).
+            log.info("essay job %s cancelled mid-generation (its request ended with %s)", job.id, type(exc).__name__)
             job.cancel()
             return
         log.exception("essay job %s failed", job.id)
@@ -990,11 +989,12 @@ async def _run_novel_job(
     tree (wiped on exit -- NEVER the shared KB), drives `longform.run_novel`
     with per-chapter checkpointing, mirrors its progress onto the job, and -- on
     success -- stores the result. Cancellation is cooperative (the session was
-    wiped -> the Job is no longer the one stored under its id) and, either way,
+    wiped -> the Job is no longer the one stored under its id; or Release VRAM
+    cancelled it) and, either way,
     the draft index is securely deleted when the worker finishes."""
 
-    def is_cancelled() -> bool:
-        return store.get_result(PRODUCT_ID, _job_key(job.id)) is not job
+    def is_cancelled() -> bool:  # Release VRAM cancels the job; a wipe drops it too
+        return job.is_terminal or store.get_result(PRODUCT_ID, _job_key(job.id)) is not job
 
     # Session-local draft index: <session temp>/novel_draft/<job id>/. It lives
     # inside the session temp tree, so the page-exit / session wipe securely
@@ -1025,15 +1025,14 @@ async def _run_novel_job(
             checkpoint=checkpoint,
         )
     except longform.NovelCancelled:
-        log.info("novel job %s cancelled (session wiped mid-generation)", job.id)
+        log.info("novel job %s cancelled mid-generation", job.id)
         job.cancel()
         return
     except Exception as exc:  # noqa: BLE001 -- a generation failure ends this job, not the app
         if is_cancelled():
-            # Leaving the page stops llama-server under the running request
-            # (KI-002), which then fails: that is the cancel, not a failure (KI-156).
-            log.info("novel job %s cancelled (session wiped mid-generation; its request ended "
-                     "with %s)", job.id, type(exc).__name__)
+            # Leaving the page, or Release VRAM, stops llama-server under the running
+            # request (KI-002), which then fails: that is the cancel, not a failure (KI-156).
+            log.info("novel job %s cancelled mid-generation (its request ended with %s)", job.id, type(exc).__name__)
             job.cancel()
             return
         log.exception("novel job %s failed", job.id)

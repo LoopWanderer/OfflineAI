@@ -75,7 +75,8 @@ class DesignJob:
     def fail(self, error: str) -> None:
         with self._lock:
             self.status = STATUS_ERROR
-            self.error = str(error)
+            # A stopped job ends on whatever its models going away broke.
+            self.error = job_context.why_stopped() or str(error)
             self.phase = "Failed"
 
     @property
@@ -112,7 +113,7 @@ def run_in_thread(job: DesignJob, worker: Callable[[], None], *, product_id: str
     Clothes Designer) is held busy while the worker runs, so the idle sweeper
     leaves its models alone (KI-128)."""
 
-    # KI-002: a session wipe of the product cancels the job (`job_context`).
+    # KI-002: a session wipe of the product, or Release VRAM, cancels the job (`job_context`).
     ticket = job_context.open_ticket(
         product_id, job_id=job.id, cancel_job=None,
         cancel_on_wipe=cancel_on_wipe, label=job_names.plain_name(product_id, job.kind),
@@ -122,10 +123,10 @@ def run_in_thread(job: DesignJob, worker: Callable[[], None], *, product_id: str
         try:
             with job_context.bound(ticket), idle_policy.get_policy().busy(product_id):
                 worker()
-        except job_context.JobCancelledError:
-            log.info("atelier design job %s (%s) stopped: the session wipe cancelled it", job.id, job.kind)
+        except job_context.JobCancelledError as exc:
+            log.info("atelier design job %s (%s) ended: %s", job.id, job.kind, exc)
             if not job.is_terminal:
-                job.fail("cancelled: the session was wiped")
+                job.fail(str(exc))
         except Exception as exc:  # noqa: BLE001 -- never let a worker die silently
             log.exception("atelier design job %s (%s) crashed", job.id, job.kind)
             if not job.is_terminal:

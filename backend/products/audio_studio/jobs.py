@@ -143,6 +143,8 @@ class AudioJob:
 
     def mark_running(self, *, phase: str = "") -> None:
         with self._lock:
+            if self.status == STATUS_CANCELLED:
+                return  # a stopped job stays stopped
             self.status = STATUS_RUNNING
             if phase:
                 self.phase = phase
@@ -172,6 +174,8 @@ class AudioJob:
         phase: str = "",
     ) -> None:
         with self._lock:
+            if self.status == STATUS_CANCELLED:
+                return  # a stopped job stays stopped
             self.status = STATUS_COMPLETE
             self.progress = 1.0
             self.audio = audio
@@ -180,14 +184,18 @@ class AudioJob:
 
     def fail(self, error: str) -> None:
         with self._lock:
+            if self.status == STATUS_CANCELLED:
+                return  # its models went away because it was stopped
             self.status = STATUS_ERROR
             self.error = str(error)
             self.phase = "Failed"
 
-    def cancel(self) -> None:
+    def cancel(self, why: str = "") -> None:
+        """`why`: what the page shows."""
         with self._lock:
             if self.status not in TERMINAL_STATUSES:
                 self.status = STATUS_CANCELLED
+                self.error = why
                 self.phase = "Cancelled"
 
     # -- snapshot --------------------------------------------------------------
@@ -240,9 +248,9 @@ def run_in_thread(job: AudioJob, worker: Callable[[], None], *,
     worker should already do its own error handling). Deregisters itself
     on exit."""
 
-    # KI-002: a session wipe of the product cancels the job (`job_context`).
+    # KI-002: a session wipe of the product, or Release VRAM, cancels the job (`job_context`).
     ticket = job_context.open_ticket(
-        job.product_id, job_id=job.id, cancel_job=job.cancel,
+        job.product_id, job_id=job.id, cancel_job=lambda: job.cancel(ticket.why),
         cancel_on_wipe=cancel_on_wipe, label=job_names.plain_name(job.product_id, job.mode),
     )
 
@@ -250,9 +258,9 @@ def run_in_thread(job: AudioJob, worker: Callable[[], None], *,
         try:
             with job_context.bound(ticket), idle_policy.get_policy().busy(job.product_id):
                 worker()
-        except job_context.JobCancelledError:
-            log.info("audio_studio job %s (%s) stopped: the session wipe cancelled it", job.id, job.mode)
-            job.cancel()
+        except job_context.JobCancelledError as exc:
+            log.info("audio_studio job %s (%s) ended: %s", job.id, job.mode, exc)
+            job.cancel(str(exc))
         except Exception as exc:  # noqa: BLE001 -- never let a worker thread die silently
             log.exception("audio_studio job %s (%s) worker crashed", job.id, job.mode)
             if not job.is_terminal:

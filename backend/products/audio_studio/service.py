@@ -151,11 +151,12 @@ def _start_job(mode: str, meta: Dict[str, Any], *, runner) -> jobs.AudioJob:
         except Exception as exc:  # noqa: BLE001 -- a stub failure must not crash the thread
             ticket = job_context.current()
             if ticket is not None and ticket.is_cancelled:
-                # Leaving the page wiped the session folder (and unloaded the
-                # engine) under the running render, which then failed: that is
-                # the cancel, not a failure (KI-169, as KI-156 for Text Hub).
-                log.info("audio_studio job %s (%s) cancelled (session wiped mid-run; it then "
-                         "ended with %s)", job.id, job.mode, type(exc).__name__)
+                # Leaving the page wiped the session folder, or Release VRAM
+                # unloaded the engine, under the running render, which then
+                # failed: that is the cancel, not a failure (KI-169, as KI-156
+                # for Text Hub).
+                log.info("audio_studio job %s (%s) cancelled mid-run (it then ended with %s)",
+                         job.id, job.mode, type(exc).__name__)
                 job.cancel()
                 return
             log.exception("audio_studio job %s (%s) failed", job.id, job.mode)
