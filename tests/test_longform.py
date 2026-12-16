@@ -369,6 +369,108 @@ def test_a_model_that_plans_one_chapter_at_a_time_is_not_asked_for_ever():
     assert outline.template_chapters == list(range(9, 25)) and "9 to 24" in notes[0]
 
 
+STORY = longform.Story(truth="TRUTH the pilot did it.", answers=[], ending="ENDING the bell is raised.",
+                       acts=["ACT1 the theft", "ACT2 the flight", "ACT3 the trial"])
+
+
+def _planned_with_story(client, chapters):
+    spec = _spec(target_chapters=chapters)
+    bible = longform.build_fallback_bible(spec)
+    bible.truth, bible.acts, bible.ending = STORY.truth, STORY.acts, STORY.ending
+    outline = run(longform.generate_book_outline(spec, bible, client=client, accountant=longform.TokenAccountant()))
+    return outline
+
+
+class _Repeater:
+    """Plans 12 chapters a reply. In its second part chapter 15 is chapter 3 again, unless
+    it is told so (or, `stubborn`, even then)."""
+
+    def __init__(self, stubborn=False):
+        self.stubborn, self.prompts = stubborn, []
+
+    async def chat(self, messages, **settings):
+        prompt = longform.messages_text(messages)
+        self.prompts.append(prompt)
+        first, last = map(int, re.search(r"numbers (\d+) to (\d+)", prompt).groups())
+        repeat = "told some things twice" not in prompt or self.stubborn
+        chapters = []
+        for n in range(first, last + 1):
+            own = "".join(chr(97 + int(d)) for d in str(3 if n == 15 and repeat else n))
+            chapters.append({"number": n, "title": f"The {own} tide", "pov": "Mara",
+                             "arc": " ".join(f"{word}{own}" for word in ("boat", "rope", "lamp", "coin", "mast"))})
+        return json.dumps({"chapters": chapters})
+
+
+def test_each_part_of_a_long_plan_gets_only_its_own_act():
+    """KI-237: shown the whole story, a plan of 60 chapters was over by chapter 10."""
+    client = _Repeater()
+    _planned_with_story(client, 30)
+    first, second, _, third = client.prompts  # the second part was asked for twice
+    assert "chapters 1 to 12: ACT1" in first and "don't tell any of it yet: ACT2" in first and "ACT3" not in first
+    assert "chapters 13 to 24: ACT2" in second and "ACT1" not in second and "don't tell any of it yet: ACT3" in second
+    assert "chapters 25 to 30: ACT3" in third and "ACT2" not in third and "ENDING" in third
+    assert "ENDING" not in first + second and all("TRUTH" in p for p in client.prompts)
+
+
+@pytest.mark.parametrize("stubborn", [False, True])
+def test_a_chapter_that_tells_an_earlier_one_again_is_planned_anew(stubborn):
+    client = _Repeater(stubborn)
+    outline = _planned_with_story(client, 24)
+    assert len(client.prompts) == 3  # once more, not for ever
+    assert "chapter 15 (The d tide" in client.prompts[2] and "chapter 3 (The d tide" in client.prompts[2]
+    titles = [c.title for c in outline.chapters]
+    assert len(titles) == 24 and (len(set(titles)) == 23) == stubborn
+
+
+@pytest.mark.parametrize("acts, total, spans", [
+    (5, 60, [(1, 12), (13, 24), (25, 36), (37, 48), (49, 60)]), (3, 30, [(1, 12), (13, 24), (25, 30)]),
+    (3, 5, [(1, 2), (3, 3), (4, 5)]), (3, 3, [(1, 1), (2, 2), (3, 3)]), (1, 1, [(1, 1)]), (2, 2, [(1, 1), (2, 2)]),
+])
+def test_the_acts_share_out_the_chapters(acts, total, spans):
+    assert longform._act_spans(acts, total) == spans and longform._n_acts(total) == acts
+
+
+def test_a_story_needs_all_its_parts_and_an_ending():
+    good = {"truth": "T", "answers": ["a", "b", "c"], "parts": ["1", {"part": 2, "happens": "2"}, "3", "4"], "ending": "E"}
+    story = longform.parse_story(json.dumps(good), 2, 3)
+    assert story.acts == ["1", "2", "3 4"] and story.answers == ["a", "b"] and story.ending == "E"
+    assert longform.parse_story(json.dumps(good), 4, 3).answers == ["a", "b", "c", ""]
+    assert longform.parse_story(json.dumps({**good, "ending": ""}), 2, 3) is None
+    assert longform.parse_story(json.dumps(good), 2, 5) is None and longform.parse_story("Sure!", 2, 3) is None
+
+
+def test_an_answer_that_says_nothing_is_asked_for_again():
+    """KI-239: the planned answer was "a secret about the truth", so no text could give one."""
+    spec = _spec(target_chapters=3)
+    bible = longform.build_fallback_bible(spec)
+    bible.threads = [longform.PlotThread(description=q) for q in ("What is in the box?", "Who sent it?")]
+    prompts = []
+
+    class Vague:
+        async def chat(self, messages, **settings):
+            prompts.append(longform.messages_text(messages))
+            box = "A great secret." if len(prompts) == 1 else "The mayor's forged map."
+            return json.dumps({"truth": "T", "answers": [box, "Her uncle Bram"], "parts": ["1", "2", "3"], "ending": "E"})
+
+    run(longform.generate_story(spec, bible, client=Vague(), accountant=longform.TokenAccountant()))
+    assert len(prompts) == 2 and prompts[1].endswith("- What is in the box?")
+    assert [t.answer for t in bible.threads] == ["The mayor's forged map.", "Her uncle Bram"]
+
+
+def test_a_thread_with_several_questions_becomes_several():
+    """KI-239: one of three was answered, and all three counted as solved."""
+    assert longform._single_questions("What is the key for? Who is the stranger? What does he hide?") == \
+        ["What is the key for?", "Who is the stranger?", "What does he hide?"]
+    assert longform._single_questions("Who sent it, and why?") == ["Who sent it, and why?"]
+    assert longform._single_questions("The feud of the two houses") == ["The feud of the two houses"]
+
+
+def test_an_open_question_is_not_taken_up_in_every_chapter_after_its_own():
+    bible = longform.build_fallback_bible(_spec(target_chapters=9))
+    bible.threads = [longform.PlotThread(description="Q", resolve_by_chapter=3)]
+    assert [n for n in range(1, 10) if bible.due_threads(n, 9)] == [3, 4, 9]
+
+
 def test_the_novel_job_carries_the_notes(draft_index, monkeypatch):
     from backend.products.text_hub import service
 
@@ -407,6 +509,26 @@ def test_the_novel_page_shows_the_notes(open_page):
         const answer = (method, path) => /novel|job/.test(path)
           ? { id: 'n1', status: 'running', phase: 'Writing', sections: [], meta: { notes } } : {};
     """) == [["A standard plan was used.", False], ["", True]]
+
+
+def test_the_novel_page_shows_what_a_stopped_book_had_planned_and_where_an_answer_stands(open_page):
+    """KI-237, KI-239: the rest of the plan, and the sentence that answers a question."""
+    assert open_page("pages/text_hub.html", """
+        byId('novel-premise').value = 'A thief.';
+        byId('novel-form').requestSubmit();
+        await later(3000);
+        const items = [...byId('novel-bible-body').querySelectorAll('li')].map((li) => li.textContent);
+        return [items, byId('novel-result').hidden, byId('novel-error').textContent];
+    """, answers="""
+        const result = { title: 'T', complete: false, chapter_count: 1, word_count: 2,
+          chapters: [{ index: 1, title: 'Fog', text: 'It rained.' }],
+          story_bible: { threads: [{ description: 'Who rings?', status: 'resolved', resolved_chapter: 1, answer: 'Tom',
+                                     evidence: '"It was Tom."' }] },
+          plan: { chapters: [{ number: 1, title: 'Fog', arc: 'A' }, { number: 2, title: 'Ice', arc: 'They skate.' }] } };
+        const answer = (method, path) => /novel|job/.test(path)
+          ? { id: 'n1', status: 'cancelled', error: 'Stopped.', sections: [], meta: {}, result } : {};
+    """) == [["Who rings? (resolved ch.1: Tom) — in the text: “It was Tom.”", "Chapter 2: Ice — They skate."],
+             False, "Stopped."]
 
 
 def test_fallback_chapter_outline_scene_count_and_canon():
@@ -468,18 +590,27 @@ class _NoGuardAccountant(longform.TokenAccountant):
 
 
 class _LongBookClient:
-    """Answers like a wordy real model: a full story bible, and scene beats that
+    """Answers like a wordy real model: a full story bible, a story, and scenes that
     name their chapter. Keeps what it was sent."""
 
+    THINGS = ("ledger", "lighthouse", "drowned bell", "forged map", "sealed letter", "missing pilot")
     THREADS = [f"Thread {i}: the matter of the {word} that nobody at the harbour will "
                f"speak about until the tide has turned for good"
-               for i, word in enumerate(("ledger", "lighthouse", "drowned bell", "forged map",
-                                         "sealed letter", "missing pilot"), start=1)]
+               for i, word in enumerate(THINGS, start=1)]
+    ANSWERS = [f"At the harbour PersonA told the matter of the {word}: the pilot sold it for money." for word in THINGS]
 
     def __init__(self, chapters, *, prose=150):
         self.chapters = chapters
         self.prose = prose  # sentences per scene
         self.sent = []  # (prompt text, max_tokens)
+
+    def of(self, kind):
+        return [prompt for prompt, _ in self.sent if kind in prompt]
+
+    @staticmethod
+    def event(n, scene):
+        own = "".join(chr(97 + int(digit)) for digit in f"{n}{scene}")  # no two scenes alike
+        return f"Clue{n}x turns up and " + " ".join(f"{word}{own}" for word in ("boat", "rope", "lamp", "coin") * 5)
 
     async def chat(self, messages, *, max_tokens=None, temperature=None, **kwargs):
         prompt = longform.messages_text(messages)
@@ -496,6 +627,11 @@ class _LongBookClient:
                 "threads": [{"description": t, "resolve_by_chapter": self.chapters}
                             for t in self.THREADS],
             })
+        if '"answers": [' in prompt:
+            parts = len(re.findall(r"^- part \d+: ", prompt, re.MULTILINE))
+            return json.dumps({"truth": "The pilot sank the city. " * 20, "answers": self.ANSWERS,
+                               "parts": [f"ACT{n} " + "the tide takes one more street " * 14 for n in range(1, parts + 1)],
+                               "ending": "ENDING the bell is raised " * 12})
         if '{"chapters": [' in prompt:
             part = re.search(r"numbers (\d+) to (\d+)", prompt)
             first, last = part.groups() if part else (1, self.chapters)
@@ -503,21 +639,28 @@ class _LongBookClient:
                 {"number": n, "title": f"The {n}th tide", "arc": "The harbour learns a secret " * 20,
                  "pov": "PersonA"} for n in range(int(first), int(last) + 1)]})
         if '{"scenes": [' in prompt:
-            n = re.search(r"Chapter (\d+) of \d+", prompt).group(1)
+            chapters = re.findall(r"^(\d+)\. The \d+th tide", prompt, re.MULTILINE)
             return json.dumps({"scenes": [
-                {"beat": f"Clue{n}x turns up in Dr. Vale's boat and " + "PersonA hides it from PersonB "
-                         * 4 + ". Then they row home.",
-                 "setting": "Place 1", "characters": ["PersonA", "PersonB"]}] * 2})
+                {"chapter": int(n), "event": self.event(n, scene), "change": "PersonA now has the key of the boat house",
+                 "setting": "Place 1", "characters": ["PersonA", "PersonB"]} for n in chapters for scene in (1, 2)]})
+        if '"missing": ' in prompt:
+            return json.dumps({"missing": "", "happened": True})
+        if '"answered": <true' in prompt:
+            thing = re.search(r"Question: .*matter of the (.+) that nobody", prompt).group(1)
+            sentence = self.ANSWERS[self.THINGS.index(thing)]
+            return json.dumps({"answer": f"The pilot sold the {thing} for money", "sentence": sentence, "answered": True})
         if '"happened": ' in prompt:
             n = int(re.search(r"^Chapter (\d+)", prompt, re.MULTILINE).group(1))
             open_questions = len(re.findall(r"^\d+\. Thread ", prompt, re.MULTILINE))
             return json.dumps({
                 "happened": f"Clue{n}x turns up in Dr. Vale's boat and " + "PersonA hides it from PersonB " * 14,
+                "now": [f"Person{c}: " + "waits in the boat house, wet through, " * 3 for c in "ABCDEFGH"],
                 "facts": [f"Fact {n}.{i}: " + "the key is in the boat house " * 3 for i in range(8)],
-                "answered": [{"question": q, "answer": "PersonA did it for the money."}
+                "answered": [{"question": q, "answer": "The pilot sold it for money.", "sentence": self.ANSWERS[q - 1]}
                              for q in range(1, open_questions + 1)] if n == self.chapters else []})
-        return " ".join(f"The tide of call {len(self.sent)} came in and line {i} spoke of it."
-                        for i in range(self.prose))
+        tide = [f"The tide of call {len(self.sent)} came in and line {i} spoke of it." for i in range(self.prose)]
+        last = f"Chapter {self.chapters}, scene 2" in prompt
+        return " ".join([*tide, *(self.ANSWERS if last else [])])
 
 
 def _long_book(draft_index, chapters=60, **kwargs):
@@ -540,7 +683,11 @@ def test_a_60_chapter_novel_never_overflows_the_context(draft_index):
     assert result.complete and len(result.chapters) == 60 and result.bible.model_authored
     assert _largest_call(client) <= _WINDOW_WITH_MARGIN
     assert result.accountant.summary()["overflows"] == 0
-    assert len(client.sent) == result.accountant.summary()["calls"] == 1 + 5 + 60 * 4
+    # The bible, the story, 5 parts of chapters, 10 of scenes; 2 scenes and the notes a chapter;
+    # then a look at each of the six answers and at the ending.
+    assert len(client.sent) == result.accountant.summary()["calls"] == 1 + 1 + 5 + 10 + 60 * 3 + 6 + 1
+    assert longform.setup_calls(60, 2) == 1 + 1 + 5 + 10 + 1
+    assert longform.check_consistency(result).ok
 
 
 def test_the_no_overflow_check_sees_an_overflow(draft_index, monkeypatch):
@@ -566,8 +713,9 @@ def test_every_earlier_chapter_and_open_thread_is_in_a_long_novels_prompts(draft
     # KI-012: past chapter ~8 the early chapters dropped out, the synopsis was in no
     # prompt at all, and the open threads were the first thing cut from the bible.
     _, client = _long_book(draft_index)
-    last_outline, *last_scenes, _ = [prompt for prompt, _ in client.sent][-4:]
-    for prompt in (last_outline, *last_scenes):
+    last_scenes = client.of("Now write Chapter 60")
+    assert len(last_scenes) == 2
+    for prompt in last_scenes:
         story, _, _ = prompt.partition("The previous chapter ended:")
         story, _, _ = story.partition("From your notes on earlier chapters")
         missing = [n for n in range(1, 60) if f"Clue{n}x" not in story]
@@ -581,7 +729,7 @@ def test_every_earlier_chapter_and_open_thread_is_in_a_long_novels_prompts(draft
 
 def test_a_short_novel_still_gets_every_summary_in_full(draft_index):
     result, client = _long_book(draft_index, chapters=5)
-    last_scene = client.sent[-2][0]
+    last_scene = client.of("Now write Chapter 5")[0]
     for chapter in result.chapters[:-1]:
         assert f"- {chapter.summary}" in last_scene
     assert "What happened in earlier chapters" not in last_scene  # not said twice
@@ -597,6 +745,7 @@ def test_the_bible_and_the_summaries_stay_within_any_budget(draft_index, budget)
         block, _ = longform._pack_summaries(
             summaries, result.bible.recaps(), budget_tokens=budget)
         assert len(block) <= limit
+    assert len(longform._state_block(result.bible, budget_tokens=budget)) <= limit
 
 
 def test_a_summary_does_not_end_at_an_abbreviation():
@@ -690,12 +839,12 @@ def test_run_updates_bible_after_every_chapter(draft_index):
     assert result.bible.revision == 4
 
 
-def test_run_calls_checkpoint_once_per_chapter_with_growing_draft(draft_index):
+def test_run_calls_checkpoint_with_the_plan_and_then_once_per_chapter(draft_index):
     seen = []
     def checkpoint(res: longform.NovelResult):
         seen.append(len(res.chapters))
     run(_run(_spec(target_chapters=3), index=draft_index, checkpoint=checkpoint))
-    assert seen == [1, 2, 3]  # incremental, one per finished chapter
+    assert seen == [0, 1, 2, 3]  # the plan, then one per finished chapter
 
 
 def test_run_emits_chapter_and_scene_progress(draft_index):

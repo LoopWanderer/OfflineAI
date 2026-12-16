@@ -98,6 +98,42 @@ def test_a_text_that_repeats_is_written_once_more(second, kept):
     assert model.settings[1]["repeat_penalty"] > 1
 
 
+def test_chinese_characters_in_an_english_text_are_written_anew():
+    """KI-210: "Her voice was 坚决而坚定." stood in a real English book."""
+    ask = [vlm.make_text_message("user", "Write.")]
+    model = Model(f"{A} Her voice was 坚决而坚定.", f"{A} Her voice was firm.")
+    assert run(prose.write_anew(model, ask, earlier=set(), clean=str.strip, max_tokens=50, temperature=0.8, one_script=True)) == \
+        f"{A} Her voice was firm."
+    assert "slipped into Chinese" in user(model.asked[1]) and "repeat_penalty" not in model.settings[1]
+    # Asked for, or in a Chinese text: one call.
+    for request, text in (("Write about the sign 出口.", f"{A} The sign said 出口."), ("写", "灯灭了。她走下堤岸，没有回头。OK。")):
+        model = Model(text)
+        assert run(prose.write_anew(model, [vlm.make_text_message("user", request)], earlier=set(), clean=str.strip,
+                                    max_tokens=50, temperature=0.8, one_script=True)) == text
+
+
+# --- what a sentence is about --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("event, earlier, told", [
+    ("Ilse finds the brass key under the floor of the old mill.", "In the mill Ilse found a brass key below the floor.", True),
+    ("Ilse opens the mill door with the brass key.", "In the mill Ilse found a brass key below the floor.", False),
+    ("伊尔丝在旧磨坊的地板下发现了一把黄铜钥匙。", "伊尔丝在旧磨坊的地板下找到一把黄铜钥匙。", True),
+    ("伊尔丝用钥匙打开了门。", "伊尔丝在旧磨坊的地板下找到一把黄铜钥匙。", False),
+])
+def test_the_same_event_in_other_words_is_seen(event, earlier, told):
+    assert bool(text_checks.told_before(event, ["Nothing much.", earlier], "Ilse 伊尔丝")) == told
+
+
+@pytest.mark.parametrize("quote, found", [
+    (B, 1), (B.upper().rstrip("."), 1), (f"“{B}”", 1), ("Nobody in the village had seen the boat", 1),
+    (f"{B} {C}", 1), (B.replace("come in", "came in"), 1),  # it and the next one; one slip of the pen
+    ("No one from the village saw that boat arrive.", None), ("the boat", None), ("", None),
+])
+def test_a_sentence_is_found_only_where_it_stands(quote, found):
+    assert text_checks.find_quote(quote, LONG) == found
+
+
 def test_a_plan_that_was_cut_off_gets_more_room():
     """KI-186: the story bible fell back to the template, most likely because it was cut off."""
     model = Model(cut('{"title": "The Be'), '{"title": "The Bell"}')
@@ -160,16 +196,25 @@ def test_an_essay_section_that_repeats_an_earlier_one_is_written_again():
 # --- the novel ------------------------------------------------------------------------------
 
 THREADS = ["Who rings the bell?", "Where is the mayor's boat?"]
+ANSWERS = ["It was Tom who rings the bell, to warn his son.", "The mayor's boat lies in the mill pond."]
+EVENTS = ["Mara looks for the ringer", "She rows out into the fog", "The mill door is locked", "A net comes up empty",
+          "Tom shows her his lantern", "They cut down the rope"]
+ENDING = "Mara takes the rope off the bell and throws it into the sea."
 
 
 class Novelist:
     """A model that writes two scenes a chapter. `answers`: which questions each chapter's text
-    answers, {chapter: [thread]}; the closing scene answers `closing`. `repeats`: the scene
-    it copies from the first one at its first try. `unreadable`: chapters it gives no notes on."""
+    answers, {chapter: [thread]}; the closing scene answers `closing`. `claims`: what its notes
+    say is answered, the same way, when that is something else. `repeats`: the scene it copies
+    from the first one at its first try. `unreadable`: chapters it gives no notes on. `no_scenes`:
+    chapters its scene plan leaves out. `ends`: whether the planned ending has happened."""
 
-    def __init__(self, answers=None, closing=(), repeats=0, unreadable=(), cut_off=0):
+    def __init__(self, answers=None, closing=(), repeats=0, unreadable=(), cut_off=0, claims=None, no_scenes=(),
+                 ends=True, gullible=False):
         self.answers = {1: [], 2: [1], 3: [0]} if answers is None else answers
+        self.claims = self.answers if claims is None else claims
         self.closing, self.repeats, self.unreadable, self.cut_off = closing, repeats, unreadable, cut_off
+        self.no_scenes, self.ends, self.gullible = no_scenes, ends, gullible
         self.prompts, self.scenes = [], 0
 
     def of(self, kind):
@@ -190,19 +235,34 @@ class Novelist:
                 {"number": 1, "title": "Chapter 1: The First Toll", "arc": "The bell rings", "pov": "Mara"},
                 {"number": 2, "title": "Chapter Two - Fog", "arc": "The search", "pov": "Mara"},
                 {"number": 3, "title": "Chapter 3", "arc": "The end", "pov": "Mara"}]})
-        if '{"scenes": [' in prompt:
-            n = len(self.of('{"scenes": ['))
+        if '"answers": [' in prompt:
+            return json.dumps({"truth": "Tom's son smuggles salt.", "answers": ["Tom rings it to warn his son", "in the mill pond"],
+                               "parts": ["ACT1 The bell rings.", "ACT2 They search.", "ACT3 It comes out."], "ending": ENDING})
+        if '"event": ' in prompt:
             return json.dumps({"scenes": [
-                {"beat": f"PLAN{n}.{i} Mara looks for the ringer.", "setting": "Harbour", "characters": ["Mara"]} for i in (1, 2)]})
+                {"chapter": n, "event": f"PLAN{n}.{i} {EVENTS[2 * n + i - 3]}.", "change": f"CHANGE{n}.{i} she has a rope",
+                 "setting": "Harbour", "characters": ["Mara"]} for n in (1, 2, 3) if n not in self.no_scenes for i in (1, 2)]})
+        if '{"scenes": [' in prompt:
+            n = re.search(r"^Chapter (\d+) of", prompt, re.MULTILINE).group(1)
+            return json.dumps({"scenes": [
+                {"beat": f"LATE{n}.{i} Mara looks for the ringer.", "setting": "Harbour", "characters": ["Mara"]} for i in (1, 2)]})
+        if '"missing": ' in prompt:
+            return json.dumps({"missing": "" if self.ends else "the rope", "happened": self.ends})
+        if '"answered": <true' in prompt:
+            passage, question = re.search(r"Passage:\n(.*)\n\nQuestion: (.*?)\n", prompt, re.DOTALL).groups()
+            true = ANSWERS[THREADS.index(question)]
+            return json.dumps({"answer": f"ANSWER: {true}", "sentence": true, "answered": self.gullible or true in passage})
         if '"happened": ' in prompt:
             n = int(re.search(r"^Chapter (\d+)", prompt, re.MULTILINE).group(1))
             if n in self.unreadable:
                 return "What a lovely chapter!"
             closed = "closing scene text" in prompt
             listed = re.findall(r"^(\d+)\. (.+)$", prompt, re.MULTILINE)
-            answered = [THREADS[i] for i in (self.closing if closed else self.answers.get(n, []))]
+            claimed = self.closing if closed else self.claims.get(n, [])
             return json.dumps({"happened": f"WRITTEN{n} Mara finds a rope.", "facts": [f"FACT{n} the rope is red"],
-                               "answered": [{"question": int(k), "answer": f"ANSWER{n}"} for k, q in listed if q in answered]
+                               "now": [f"Mara: NOW{n} in the mill"],
+                               "answered": [{"question": int(k), "answer": f"ANSWER{n}", "sentence": ANSWERS[THREADS.index(q)]}
+                                            for k, q in listed if THREADS.index(q) in claimed]
                                + [{"question": 1, "answer": "not yet revealed"}, {"question": 9, "answer": "x"}]})
         if "cut off" in prompt:
             return "The boat turned for home at last."
@@ -211,9 +271,13 @@ class Novelist:
         self.scenes += 1
         if self.scenes == self.repeats:
             return self.first
-        kind = "closing scene text" if "closing scene of the book" in prompt else "scene text"
+        closes = "closing scene of the book" in prompt
+        kind = "closing scene text" if closes else "scene text"
+        n, scene = map(int, re.search(r"Now write Chapter (\d+), scene (\d+)", prompt).groups())
+        told = [ANSWERS[i] for i in (self.closing if closes else self.answers.get(n, []) if scene == 2 else [])]
         text = (f"{kind} {self.scenes} opens on the water near the harbour.\n\n"
-                f"Middle {self.scenes} of it is told at some length here.\n\nTAIL{self.scenes} is how it ends for now.")
+                f"Middle {self.scenes} of it is told at some length here. {' '.join(told)}\n\n"
+                f"TAIL{self.scenes} is how it ends for now.")
         if self.scenes == 1:
             self.first = text
         return cut(text + " And then") if self.scenes == self.cut_off else text
@@ -233,7 +297,7 @@ def test_a_scene_goes_on_from_the_scene_before(tmp_path):
     assert "scene before this one ended" in scenes[1] and "TAIL1" in scenes[1]
     assert "previous chapter ended" in scenes[2] and "TAIL2" in scenes[2]
     assert "TAIL3" in scenes[3] and "TAIL2" not in scenes[3]
-    assert "- scene 1: PLAN2.1" in scenes[3]
+    assert "- scene 1: PLAN2.1" in scenes[3] and "→ CHANGE2.1" in scenes[3]
     assert "Go straight on" not in scenes[0] and all("Go straight on" in s for s in scenes[1:])
 
 
@@ -243,20 +307,22 @@ def test_later_chapters_get_facts_and_what_happened_not_old_prose_or_the_plan(tm
     last = model.of("Now write Chapter 3")[0]
     assert "FACT1 the rope is red" in last and "FACT2" in last and "WRITTEN1" in last and "WRITTEN2" in last
     assert last.count("FACT1") == 1  # not said twice
+    assert "NOW2" in last and "NOW1" not in last  # where Mara is now, not where she was
     for old in ("PLAN1", "PLAN2", "scene text 1", "Middle 1", "TAIL1"):
         assert old not in last
     assert [c.summary.split(": ", 1)[1] for c in book.chapters] == [f"WRITTEN{n} Mara finds a rope." for n in (1, 2, 3)]
     assert [e.label for e in book.bible.timeline if e.chapter] == [f"WRITTEN{n} Mara finds a rope" for n in (1, 2, 3)]
-    reading = model.of('"happened": ')
+    reading = model.of('"happened": "<what')
     assert len(reading) == 3 and "TAIL1" in reading[0] and "TAIL2" in reading[0]
 
 
 def test_each_question_has_a_planned_answer_and_a_scene_that_gives_it(tmp_path):
     model = Novelist()
     _novel(tmp_path, model)
-    plans, scenes = model.of('{"scenes": ['), model.of("Now write Chapter")
-    assert ["in the mill pond" in p for p in plans] == [False, True, False]
-    assert ["Tom rings it to warn" in p for p in plans] == [False, False, True]
+    plans, scenes = model.of('"event": '), model.of("Now write Chapter")
+    assert len(plans) == 1
+    first, second, third = re.findall(r"^\d\. .+(?:\n   .+)?", plans[0], re.MULTILINE)
+    assert "learns the answer" not in first and "in the mill pond" in second and "Tom rings it to warn" in third
     assert ["the answer: in the mill pond" in s for s in scenes] == [False] * 3 + [True] + [False] * 2
     assert ["the answer: Tom rings it" in s for s in scenes] == [False] * 5 + [True]
 
@@ -267,7 +333,8 @@ def test_a_question_is_resolved_only_when_the_text_answers_it(tmp_path):
     model = Novelist(answers={2: [1]})
     book = _novel(tmp_path, model, on_event=seen.append)
     assert [(t.description, t.status) for t in book.bible.threads] == [(THREADS[0], "open"), (THREADS[1], "resolved")]
-    assert book.bible.threads[1].answer == "ANSWER2"
+    assert ANSWERS[1] in book.bible.threads[1].answer and book.bible.threads[1].evidence == ANSWERS[1]
+    assert book.bible.to_public()["threads"][1]["evidence"] in book.draft_markdown
     report = longform.check_consistency(book)
     assert not report.ok and not report.checks["threads_resolved"] and not report.checks["central_thread_resolved"]
     assert any("Who rings the bell" in note for note in seen[-1].notes)
@@ -280,17 +347,97 @@ def test_a_question_left_open_at_the_end_gets_a_closing_scene(tmp_path):
     assert "Tom rings it to warn" in closing and "in the mill pond" in closing and "TAIL6" in closing
     assert book.chapters[2].scene_count == 3 and "closing scene text" in book.chapters[2].text
     assert longform.check_consistency(book).ok and longform.book_notes(book) == []
-    assert len(_calls(book)) == 2 + 3 * 4 + 2
+    assert ENDING in closing  # it is the last scene of the book now
+    assert len(_calls(book)) == 4 + 3 * 3 + 2 + 2  # the plan, the chapters, the closing scene and its notes, two answers
 
 
 def _calls(book):
     return book.accountant.calls
 
 
-def test_a_book_that_solves_itself_needs_one_call_more_a_chapter(tmp_path):
+def test_a_book_that_solves_itself_needs_no_second_tries(tmp_path):
     book = _novel(tmp_path, Novelist())
     assert longform.check_consistency(book).ok and longform.book_notes(book) == []
-    assert len(_calls(book)) == 2 + 3 * (1 + 2 + 1)
+    assert len(_calls(book)) == longform.setup_calls(3) + 3 * (2 + 1) + 2  # and a look at both answers
+
+
+def test_notes_that_claim_an_answer_the_text_does_not_give_solve_nothing(tmp_path):
+    """KI-239: two real books were reported as solved and weren't."""
+    model = Novelist(answers={}, claims={1: [0], 2: [1], 3: [0, 1]})
+    book = _novel(tmp_path, model)
+    assert [t.status for t in book.bible.threads] == ["open", "open"]
+    assert not model.of('"answered": <true')  # the sentence isn't in the chapter: nothing to look at
+    assert not longform.check_consistency(book).ok
+
+
+def test_the_reader_of_a_passage_has_to_copy_the_sentence_from_it(tmp_path):
+    """The sentence stands in the chapter, but the one who checks it makes up another."""
+    model = Novelist(answers={}, gullible=True)
+    bible = longform.PlotThread(description=THREADS[0], answer="Tom rings it")
+    sentences = ["Who rings the bell at night, Mara asked.", "Nobody in the village rings it, said Tom."]
+    assert run(longform._confirmed(bible, 1, sentences, client=model, accountant=longform.TokenAccountant(), label="")) is None
+    sentences.append(ANSWERS[0])
+    answer, sentence = run(longform._confirmed(bible, 1, sentences, client=model, accountant=longform.TokenAccountant(), label=""))
+    assert sentence == ANSWERS[0] and "Tom" in answer
+
+
+def test_a_passage_about_something_else_is_not_even_looked_at():
+    model = Model()  # would fail if it were asked
+    thread = longform.PlotThread(description="What was the sealed box meant for, and who built it?")
+    assert run(longform._confirmed(thread, 0, ["The oxygen ran low."], client=model,
+                                   accountant=longform.TokenAccountant(), label="")) is None
+
+
+def test_an_answer_the_notes_miss_is_found_by_its_planned_words(tmp_path):
+    """KI-239: the third real book gave its answer in its last lines and was reported open."""
+    book = _novel(tmp_path, Novelist(claims={}))
+    assert [t.status for t in book.bible.threads] == ["resolved", "resolved"]
+    assert book.bible.threads[0].evidence == ANSWERS[0]
+
+
+def test_the_last_chapters_know_how_the_book_ends(tmp_path):
+    """KI-237: the planned ending was in no prompt."""
+    model = Novelist()
+    _novel(tmp_path, model)
+    scenes = model.of("Now write Chapter")
+    assert [ENDING in s for s in scenes] == [False, False, True, True, True, True]
+    assert ["last scene of the book" in s for s in scenes] == [False] * 5 + [True]
+    assert [s.count("in the next scene") for s in scenes] == [1] * 5 + [0]
+    assert "PLAN2.1" in scenes[1]  # what comes next, over the end of the chapter
+
+
+def test_a_book_that_is_stopped_keeps_its_plan(tmp_path):
+    """KI-237: what was planned for the rest was lost with the book."""
+    seen, stop = [], []
+
+    def checkpoint(result):
+        seen.append((result.draft_markdown, result.draft_text, result.to_public()["plan"]))
+        stop.extend([1] * (len(result.chapters) == 1))
+
+    with pytest.raises(longform.NovelCancelled):
+        _novel(tmp_path, Novelist(), checkpoint=checkpoint, is_cancelled=lambda: bool(stop))
+    assert len(seen) == 2
+    for text in seen[-1][:2]:
+        written, _, rest = text.partition("Not written yet")
+        assert "TAIL2" in written and "PLAN" not in written
+        assert "PLAN1" not in rest and "PLAN2.1" in rest and "CHANGE3.2" in rest and rest.index("PLAN3.2") < rest.index(ENDING)
+    plan = seen[0][2]  # already before the first chapter is written
+    assert plan["ending"] == ENDING and len(plan["parts"]) == 3 and [len(c["scenes"]) for c in plan["chapters"]] == [2, 2, 2]
+    assert "Not written yet" not in _novel(tmp_path, Novelist()).draft_markdown
+
+
+def test_a_book_without_its_ending_gets_one_more_scene(tmp_path):
+    model = Novelist(ends=False)
+    book = _novel(tmp_path, model)
+    assert book.chapters[2].scene_count == 3 and ENDING in model.of("closing scene of the book")[0]
+
+
+def test_a_chapter_without_planned_scenes_gets_them_when_it_is_written(tmp_path):
+    model = Novelist(no_scenes=(2,))
+    book = _novel(tmp_path, model)
+    assert len(model.of('"event": ')) == 2  # asked for once more first
+    assert "LATE2.1" in model.of("Now write Chapter 2")[0] and "PLAN3.1" in model.of("Now write Chapter 3")[0]
+    assert book.standard_scenes == []
 
 
 def test_a_chapter_without_usable_notes_answers_nothing(tmp_path):

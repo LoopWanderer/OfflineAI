@@ -3880,3 +3880,26 @@ after. KI-097's fix made everything opaque that isn't connected background, and 
   The code before KI-097 has 10 of 16 by this count; the 2 of 16 in DV-309 were counted by eye.
 - Background inside a ring or a loop stays, as decided. The mark of thin loops keeps its pale patches.
 - 0.7 s for a mark of 1024 px, 7.4 s for one of 4096 px (before: 4.9 s).
+
+**KI-239 and KI-237, the novel that goes in circles and the plan that is over by chapter 10.** One change for both, in
+`longform.py`: the whole book is planned before its first scene is written.
+- **The story first** (one more call): what is really behind the plot, the answer to each question, the acts and the ending. A
+  planned answer that says nothing ("a great secret") is asked for once more. A thread with three questions becomes three.
+- **The chapter plan:** each part of 12 chapters gets its own act and the line "comes only after these chapters".
+- **The scene plan** is new: all scenes of the book, 12 a call, each with one event and one thing that changes. The plan per
+  chapter just before writing it is gone, except for chapters the scene plan leaves out.
+- **Plans that tell something twice** are found by their words (four shared words and 60 % of the shorter one, or the same title)
+  and asked for once more. Tried on group 7's saved plans: it finds the doubles of the 25-chapter plan and gives a few false alarms
+  in the 30-chapter one, which only cost a call.
+- **Each scene** is told where things are now, what has already happened for good, what the next scene tells, and, in the last
+  tenth of the book, how it ends.
+- **An answer counts only with its sentence.** The code looks for the sentence in the chapter. One short call then sees only that
+  passage, has to find the question answered and to quote the sentence again. Tried without the model on the three saved books:
+  the place where the bell book answers its question is found; whether the second look refuses the two wrong ones is for the card.
+- **A stopped book keeps its plan.** A new page test showed an older fault: the page hid a stopped book behind the message right
+  after showing it. Fixed.
+- **Calls:** a book of five chapters about as many as before (20 and one for each checked answer; it was 22), one of 60 chapters
+  198 instead of 246. At the measured 12 s a call that is no longer wait; the quick calls are the ones that went, so the time for
+  a book stays about the same.
+
+**KI-210, new:** Chinese words in the English glacier book. Such a scene is written once more.

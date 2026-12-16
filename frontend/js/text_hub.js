@@ -879,7 +879,7 @@
 
     // ---- story bible rendering ----------------------------------------------
 
-    function renderBible(bible) {
+    function renderBible(bible, result) {
       if (!bible) {
         bibleEl.hidden = true;
         return;
@@ -918,8 +918,15 @@
           t.status === "resolved" ? "novel-bible-thread-resolved" : "novel-bible-thread-open";
         li.textContent =
           t.status === "resolved"
-            ? `${t.description} (resolved ch.${t.resolved_chapter}${t.answer ? `: ${t.answer}` : ""})`
+            ? `${t.description} (resolved ch.${t.resolved_chapter}${t.answer ? `: ${t.answer}` : ""})` +
+              (t.evidence ? ` — in the text: “${t.evidence.replace(/^["“”]+|["“”]+$/g, "")}”` : "")
             : `${t.description} (open)`;
+      });
+      // A book that isn't finished, or was stopped: what was planned for the rest (KI-237).
+      const planned = result.complete || !result.plan ? [] : result.plan.chapters || [];
+      section("Planned, not written yet", planned.slice((result.chapters || []).length), (li, c) => {
+        li.textContent =
+          `Chapter ${c.number}${c.title && c.title !== `Chapter ${c.number}` ? `: ${c.title}` : ""} — ${c.arc}`;
       });
       bibleEl.hidden = false;
     }
@@ -956,7 +963,7 @@
       const words = result.word_count != null ? `${result.word_count} words` : "";
       const chapters = result.chapter_count != null ? `${result.chapter_count} ch.` : "";
       wordcountEl.textContent = [chapters, words].filter(Boolean).join(" · ");
-      renderBible(result.story_bible);
+      renderBible(result.story_bible, result);
       renderChapters(result);
       resultBox.hidden = false;
     }
@@ -968,10 +975,10 @@
       if ((job.status === "complete" || job.result) && job.result) {
         phaseEl.textContent = job.phase || "Done";
         fillEl.style.width = "100%";
-        renderResult(job.result);
         if (job.status !== "complete") { // a draft so far: say why it ends there
-          showError("novel", job.error || "novel generation stopped");
+          showError("novel", job.error || "The novel was stopped.");
         }
+        renderResult(job.result); // last: an error hides the result
         progress.hidden = true;
       } else if (job.status === "error") {
         showError("novel", job.error || "novel generation failed");

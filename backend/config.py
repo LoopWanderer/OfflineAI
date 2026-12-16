@@ -1321,6 +1321,15 @@ NOVEL_OUTLINE_MAX_TOKENS: int = int(os.environ.get("OFFLINE_AI_NOVEL_OUTLINE_MAX
 NOVEL_OUTLINE_PART_CHAPTERS: int = int(
     os.environ.get("OFFLINE_AI_NOVEL_OUTLINE_PART_CHAPTERS", 12)
 )
+# The scenes of the whole book are planned before the first is written, in parts of about
+# this many scenes: a part fits in one reply of NOVEL_OUTLINE_MAX_TOKENS (KI-239).
+NOVEL_SCENE_PLAN_PART_SCENES: int = int(
+    os.environ.get("OFFLINE_AI_NOVEL_SCENE_PLAN_PART_SCENES", 12)
+)
+# The room for the scenes planned so far in the prompt of the next part.
+NOVEL_SCENE_PLAN_BUDGET_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_NOVEL_SCENE_PLAN_BUDGET_TOKENS", 2500)
+)
 NOVEL_CHAPTER_OUTLINE_MAX_TOKENS: int = int(
     os.environ.get("OFFLINE_AI_NOVEL_CHAPTER_OUTLINE_MAX_TOKENS", 1000)
 )
@@ -1334,6 +1343,10 @@ NOVEL_BIBLE_MAX_TOKENS: int = int(os.environ.get("OFFLINE_AI_NOVEL_BIBLE_MAX_TOK
 NOVEL_BIBLE_BUDGET_TOKENS: int = int(os.environ.get("OFFLINE_AI_NOVEL_BIBLE_BUDGET_TOKENS", 1200))
 NOVEL_SUMMARIES_BUDGET_TOKENS: int = int(
     os.environ.get("OFFLINE_AI_NOVEL_SUMMARIES_BUDGET_TOKENS", 1200)
+)
+# Where things are now and what is already done, from the notes on the finished chapters (KI-239).
+NOVEL_STATE_BUDGET_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_NOVEL_STATE_BUDGET_TOKENS", 500)
 )
 NOVEL_PREV_TAIL_BUDGET_TOKENS: int = int(
     os.environ.get("OFFLINE_AI_NOVEL_PREV_TAIL_BUDGET_TOKENS", 600)

@@ -1031,6 +1031,8 @@ def _make_novel_reporter(job: jobs.Job):
     def on_event(event: longform.NovelEvent) -> None:
         if event.stage == "bible":
             job.set_stage("bible", phase="Building the story bible")
+        elif event.stage == "story":
+            job.set_stage("outline", phase="Working out the story from beginning to end")
         elif event.stage == "planning":
             job.set_stage("outline", phase=(
                 "Planning the chapters" if event.last_chapter - event.chapter + 1 >= event.total_chapters
@@ -1043,6 +1045,11 @@ def _make_novel_reporter(job: jobs.Job):
                 for p in event.outline.chapters
             ])
             job.set_stage("chapters", phase="Story bible + outline ready — writing chapters")
+        elif event.stage == "scene_plan":
+            job.set_stage("outline", phase=(
+                "Planning the scenes" if event.last_chapter - event.chapter + 1 >= event.total_chapters
+                else f"Planning the scenes of chapters {event.chapter} to {event.last_chapter} of {event.total_chapters}"
+            ))
         elif event.stage == "chapter_start":
             job.mark_section(
                 event.chapter, jobs.SECTION_WRITING,
@@ -1098,13 +1105,14 @@ async def _run_novel_job(
 
     def checkpoint(result: longform.NovelResult) -> None:
         # Republish the draft-so-far (the privacy warning tells the user to
-        # download it); the job stays RUNNING until the final chapter.
+        # download it); the job stays RUNNING until the final chapter. The first time
+        # there is only the plan of the whole book.
         job.checkpoint(
             result.to_public(),
             phase=(
                 f"Chapter {len(result.chapters)} of {spec.target_chapters} done "
                 f"— {result.word_count} words so far (downloadable)"
-            ),
+            ) if result.chapters else "The plan is ready — writing chapter 1",
         )
 
     job.mark_running(stage="bible", phase="Building the story bible")

@@ -180,23 +180,37 @@ to Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows DV-054…DV-059.
      `parse_bible`, with a deterministic structural fallback) and **UPDATED
      after every chapter** (`update_after_chapter`: fold in new cast/settings,
      append a timeline event, add the facts, close the threads the text has
-     answered, bump a `revision` counter). Every thread is planned with its
-     answer and the chapter that gives it. Its `render(budget_tokens=…)` is the compact,
-     **token-budgeted** canon block injected into *every* generation call.
-  2. **Hierarchical generation** — premise → **book outline** (per-chapter
-     dramatic arcs) → **per-chapter outline** (scene beats) → **scene prose**.
+     answered, bump a `revision` counter). Every thread is **one** question, planned
+     with its answer and the chapter that gives it. Its `render(budget_tokens=…)` is the
+     compact, **token-budgeted** canon block injected into *every* generation call.
+  2. **Hierarchical generation, the whole book planned before its first scene**
+     (KI-237, KI-239) — premise → **story** (`generate_story`: what is really behind the
+     plot, the answer to each question, the story in as many acts as the chapter plan has
+     parts, or three, and the ending) → **book outline** in parts of 12 chapters, each part
+     with **its own act only** → **all scenes of the book** (`generate_scene_plan`, about 12
+     a call, each with one event and one thing that changes) → **scene prose**. A part of a
+     plan that tells what an earlier part tells (`text_checks.told_before`, or the same
+     title) is asked for once more. The last chapters' prompts carry the planned ending.
      Each level asks the VLM for compact JSON and falls back to a deterministic
      **structural planner** when the reply can't be parsed (the sandbox mock
      emits no JSON) — a real template planner that threads **one named cast**
      through every chapter, gives the book a setup→climax→resolution arc, and
-     schedules plot threads to open early and resolve by the finale.
+     schedules plot threads to open early and resolve by the finale. A chapter that the
+     scene plan left out gets its scenes when it is written (`generate_chapter_outline`).
   3. **Notes on every finished chapter** (`record_chapter`, KI-187) — one more
-     model call reads the chapter and notes what happened, the facts to keep and
-     the plot questions the text answers. The rolling summaries, the bible's
+     model call reads the chapter and notes what happened, where everybody and
+     everything is now, what is done for good, and the plot questions the text answers.
+     The rolling summaries, the bible's
      update and the consistency check come from these notes, not from the plan.
-     Chapter *N*'s prompt carries the summaries of chapters 1..*N*−1, and every
+     Chapter *N*'s prompt carries the summaries of chapters 1..*N*−1, "where things are
+     now" and "already happened, not again" (`_state_block`), and every
      scene **the end of the scene before it** (`_prev_tail_block`). What is
-     still open after the last chapter gets one closing scene.
+     still open after the last chapter, the planned ending included, gets one closing scene.
+     **An answer counts only with its sentence** (KI-239): the notes must quote it, the
+     code looks whether it stands in the chapter (`text_checks.find_quote`), and one short
+     call that sees only that passage must find the question answered and quote the
+     sentence again (`_confirmed`). A due question that the notes miss is looked for by its
+     planned answer. The page shows the sentence in the story bible.
   4. **Retrieval of facts** (`DraftIndex`) — those facts are indexed in a
      **session-local FAISS index** that **reuses the KB embedding utilities**
      (`retrieve.Retriever` + `build_embedder`) **but is a completely SEPARATE
@@ -211,15 +225,18 @@ to Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows DV-054…DV-059.
      the job (KI-002): it stops at its next checkpoint (scene, session write,
      model load) and keeps nothing. The job survives
      within the server session but is **wiped on exit** — the UI carries a
-     persistent "download the draft to keep it" warning.
+     persistent "download the draft to keep it" warning. The first checkpoint is the plan
+     of the whole book; a book that is stopped keeps it, in the download and on the page
+     (KI-237).
   6. **Checks on each scene** (`prose.py`, shared with the essay writer) — a
      scene that ran out of room gets its ending (KI-186); one with more than 5 %
      of its text in sentences used before is written once more, and the better
-     one is kept (KI-187). An unreadable plan is asked for a second time.
+     one is kept (KI-187). The same for a scene of a novel with Chinese characters in
+     another language's text (KI-210). An unreadable plan is asked for a second time.
   7. **Token budgeting** (`TokenAccountant`) — every call's estimated
      prompt+output tokens are **computed, logged, and checked against
-     `VLM_CTX_SIZE`**; each injected block (bible / summaries / previous-chapter
-     tail / retrieved facts) is packed to its own token budget so the prompt
+     `VLM_CTX_SIZE`**; each injected block (bible / summaries / how things stand /
+     previous-chapter tail / retrieved facts) is packed to its own token budget so the prompt
      **never overflows**. The per-call records ride out on the result
      (`token_log` / `token_summary`), so "no context overflows" is an assertable
      fact. A `ContextBudgetError` guard refuses any would-be overflow up front.
@@ -242,31 +259,37 @@ to Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows DV-054…DV-059.
 
 `project_full_length()` projects the wall-clock from the run's real call
 profile; the numbers below assume **~275 words/page** and the default
-**1500 words/chapter** (override in the request). Up front the pipeline makes
-**one call for the StoryBible + one for every 12 chapters of the book outline**;
-then **per chapter** it makes **one chapter-outline call + one call per scene +
+**1500 words/chapter** (override in the request). Once per book the pipeline makes
+**one call for the StoryBible, one for the story, one for every 12 chapters of the book
+outline, one for every 12 scenes of the scene plan, and one look at the ending**;
+then **per chapter** it makes **one call per scene +
 one for the notes on the finished chapter** (scenes/chapter ≈
 `words_per_chapter / NOVEL_WORDS_PER_SCENE`, default **2** for a 1500-word
-chapter → **4 calls/chapter**). Scenes written twice, endings of cut-off scenes
-and a closing scene come on top. Every call stays far under
-the 16 384-token context window (the validation run peaks at ~2.8k tokens — see
-the token log), so a full book **never** approaches an overflow.
+chapter → **3 calls/chapter**). On top come one short call for every answer to a plot
+question that is checked, parts of the plan that are asked for twice, scenes written
+twice, endings of cut-off scenes and a closing scene. Every call stays far under
+the 16 384-token context window (see the token log), so a full book **never**
+approaches an overflow.
 
-| Book size | Words (~275/pg) | Chapters @1500 w/ch | VLM calls* | Measured, 12 s/call† | The default, 20 s/call |
+| Book size | Words (~275/pg) | Chapters @1500 w/ch | VLM calls* | At 12 s/call† | The default, 20 s/call |
 |---|---|---|---|---|---|
-| 200 pages | ~55,000 | ~37 | ~153 | ~31 min | ~51 min |
-| 250 pages | ~68,750 | ~46 | ~189 | ~38 min | ~63 min |
-| 300 pages | ~82,500 | ~55 | ~226 | ~45 min | ~75 min |
+| 200 pages | ~55,000 | ~37 | ~125 | ~25 min | ~42 min |
+| 250 pages | ~68,750 | ~46 | ~153 | ~31 min | ~51 min |
+| 300 pages | ~82,500 | ~55 | ~183 | ~37 min | ~61 min |
 
-\* `1 + chapters/12 + chapters × (scenes/chapter + 2)` calls (setup + per chapter:
-1 chapter-outline + 1/scene + 1 for the notes; 2 scenes/chapter at 1500 words). † Measured
-on the 16 GB card on 2026-12-16 (DV-066): 12.3 and 11.3 s per call, over all
-calls of two five-chapter books with chapters of 1,300 to 1,600 words.
+\* `3 + chapters/12 + chapters/6 + chapters × (scenes/chapter + 1)` calls, at 2
+scenes/chapter; expect 5 to 15 more. Before KI-239's fix it was one call more per chapter (its own
+scene outline), so a book of five chapters now takes about as many calls as before (20, and 3 to 6
+for checked answers; it was 22) and a long one fewer. † Measured on the 16 GB card on
+2026-12-16 (DV-066), **before** that change: 12.3 and 11.3 s per call, over all
+calls of two five-chapter books with chapters of 1,300 to 1,600 words. The outline calls that
+are gone were the quick ones (about 2 s), so the average will rise, and the time for a book should
+stay about what it was: 31 minutes for 200 pages, 45 for 300. DV-378 measures it.
 `seconds_per_call` in `project_full_length()` still assumes 20 s, on the safe
 side. The job is checkpointed and downloadable mid-run. Fewer/longer chapters cut the call count (e.g. 2500 words/chapter → ~22–33
 chapters for 200–300 pp).
 
-Verified by `pytest tests/test_longform.py` (43 tests: spec/clamping, the
+Verified by `pytest tests/test_longform.py tests/test_prose_checks.py` (spec/clamping, the
 StoryBible generate/render-budget/update/parse, name mining, book + chapter
 outline fallback and JSON-parse with off-canon dropping, the token-budget guard
 + a full-run "no overflows" assertion, rolling summaries, the **session-local

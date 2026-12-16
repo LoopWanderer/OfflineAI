@@ -1,8 +1,8 @@
 """prose.py -- asking the model for text and getting all of it (KI-186, KI-187).
 
 The essay and the novel writer ask through these: a reply that ran out of room gets its
-ending, one that repeats earlier text is asked for once more, and a plan in JSON that
-can't be read is asked for a second time.
+ending, one that repeats earlier text or slips into Chinese characters is asked for once
+more, and a plan in JSON that can't be read is asked for a second time.
 """
 
 from __future__ import annotations
@@ -59,24 +59,47 @@ async def write(
 async def write_anew(
     client: vlm.ChatClient, messages: List[dict], *, earlier: Set[str], clean: Callable[[str], str],
     max_tokens: int, temperature: float, label: str = "", account: Account = _no_account,
+    one_script: bool = False,
 ) -> str:
     """Like `write`, for a text that mustn't repeat `earlier` (from `known_sentences`).
     When it does, it is written once more, with those sentences forbidden, and the better
-    of the two is kept, without the paragraphs that are repeated whole."""
+    of the two is kept, without the paragraphs that are repeated whole. With `one_script`
+    likewise when it has Chinese characters in it that the request hasn't (KI-210); an essay
+    may well quote some."""
+    asked = "".join(_text_of(message) for message in messages)
+
+    def faults(text: str) -> tuple:
+        strays = text_checks.stray_characters(text, asked) if one_script else ""
+        share = text_checks.Repeats(text, earlier).share
+        return bool(strays) + (share > MOST_REPEATED), share, strays
+
     text = clean(await write(client, messages, max_tokens=max_tokens, temperature=temperature,
                              label=label, account=account))
-    repeats = text_checks.Repeats(text, earlier)
-    if repeats.share > MOST_REPEATED and not vlm.is_canned(client):
-        log.info("%s: %.0f%% of it was used before; writing it again", label or "a text", 100 * repeats.share)
-        used = "\n".join(f"- {sentence[:200]}" for sentence in repeats.sentences[:8])
-        again = [*messages[:-1], _with_more_text(messages[-1], (
-            "Your last try repeated sentences that the reader has already read. Write it in new words, and "
-            f"with something new happening or being said. Don't use these again:\n{used}"))]
+    found, share, strays = faults(text)
+    if found and not vlm.is_canned(client):
+        wishes, settings = [], {}
+        if share > MOST_REPEATED:
+            log.info("%s: %.0f%% of it was used before; writing it again", label or "a text", 100 * share)
+            used = "\n".join(f"- {sentence[:200]}" for sentence in text_checks.Repeats(text, earlier).sentences[:8])
+            settings["repeat_penalty"] = 1.1
+            wishes.append("Your last try repeated sentences that the reader has already read. Write it in new words, "
+                          f"and with something new happening or being said. Don't use these again:\n{used}")
+        if strays:
+            log.info("%s: %d Chinese character(s) slipped in; writing it again", label or "a text", len(strays))
+            wishes.append("Your last try slipped into Chinese in the middle of a sentence. Write every word in the "
+                          "language of the rest of the text.")
+        again = [*messages[:-1], _with_more_text(messages[-1], "\n\n".join(wishes))]
         second = clean(await write(client, again, max_tokens=max_tokens, temperature=temperature,
-                                   label=f"{label}:again", account=account, repeat_penalty=1.1))
-        if second and text_checks.Repeats(second, earlier).share < repeats.share:
+                                   label=f"{label}:again", account=account, **settings))
+        if second and faults(second)[:2] < (found, share):
             text = second
     return text_checks.drop_repeated_paragraphs(text, earlier) or text
+
+
+def _text_of(message: dict) -> str:
+    content = message["content"]
+    return content if isinstance(content, str) else " ".join(
+        part.get("text", "") for part in content if isinstance(part, dict))
 
 
 def _with_more_text(message: dict, more: str) -> dict:

@@ -9,6 +9,8 @@ or tell the user. They lean towards saying nothing: a doubtful text passes.
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Dict, FrozenSet, Iterable, List, Optional, Set
 
 # The commonest small words of each language: a text of some length is full of them.
@@ -171,3 +173,86 @@ def drop_repeated_paragraphs(text: str, earlier: Set[str]) -> str:
         kept.append(paragraph)
         seen.update(b for b in bare if b)
     return "\n\n".join(kept)
+
+
+# ---------------------------------------------------------------------------
+# What a sentence is about (KI-239, KI-237)
+# ---------------------------------------------------------------------------
+
+_LITTLE_WORDS = frozenset().union(*_SMALL_WORDS.values()) | frozenset(
+    "who what when where why how which whose whom does did do done has been being into out up over after before about "
+    "than then there them him me my your our i if can could will would must shall may one two more no any some all "
+    "each other only just also while until through within between against during both again now still here".split())
+_ENDINGS = ("ings", "ing", "edly", "ed", "ies", "es", "ly", "s", "e")
+
+
+def _stem(word: str) -> str:
+    """`word` without its commonest English ending, so that "opens" is "opened"."""
+    word = re.sub("['’]s$", "", word)
+    for ending in _ENDINGS:
+        if word.endswith(ending) and len(word) - len(ending) >= 4:
+            return word[:-len(ending)]
+    return word
+
+
+@lru_cache(maxsize=4096)
+def content_words(text: str) -> FrozenSet[str]:
+    """The words of `text` that say what it is about. Chinese and Japanese, which put no
+    spaces between words, come as pairs of characters."""
+    words = {_stem(word) for word in re.findall(r"[^\W\d_]+(?:['’]s)?|\d+", text.lower())
+             if word not in _LITTLE_WORDS and (len(word) > 2 or word.isdigit())
+             and not _HAN_RE.search(word) and not _KANA_RE.search(word)}
+    for run in re.findall("[ぁ-ゖァ-ヺー㐀-䶿一-鿿]+", text):
+        words |= {run[i:i + 2] for i in range(len(run) - 1)}
+    return frozenset(words)
+
+
+def told_before(event: str, earlier: Iterable[str], names: str = "") -> Optional[str]:
+    """Which of `earlier` tells the same event as `event` in much the same words, if any.
+    `names`: words that stand in every event of the story, such as its characters'."""
+    common = content_words(names)
+    words = content_words(event) - common
+    for other in earlier:
+        others = content_words(other) - common
+        both = words & others
+        if len(both) >= 4 and len(both) >= 0.6 * min(len(words), len(others)):
+            return other
+    return None
+
+
+def sentences(text: str) -> List[str]:
+    """The sentences of `text`, in order."""
+    return _sentences(text)
+
+
+def _loose(text: str) -> str:
+    """`text` without its capitals, punctuation and spaces: what a quotation must share
+    with the sentence it was copied from."""
+    return re.sub(r"[\W_]+", "", text.lower())
+
+
+def find_quote(quote: str, text: str) -> Optional[int]:
+    """Which sentence of `text` (an index into `sentences(text)`) `quote` was copied from,
+    or None when no such sentence stands there. Punctuation, quotation marks and one small
+    slip of the pen are forgiven; a sentence put in other words is not."""
+    wanted = _loose(quote)
+    if len(wanted) < (6 if _HAN_RE.search(quote) or _KANA_RE.search(quote) else 15):
+        return None
+    found = _sentences(text)
+    loose = [_loose(sentence) for sentence in found]
+    for i, sentence in enumerate(loose):
+        # The whole sentence, a good part of it, or it and the next ones.
+        if sentence and (wanted in sentence or (sentence in wanted and wanted in "".join(loose[i:i + 4]))):
+            return i
+    best = max(range(len(found)), key=lambda i: SequenceMatcher(None, wanted, loose[i], autojunk=False).ratio(),
+               default=None)
+    if best is not None and SequenceMatcher(None, wanted, loose[best], autojunk=False).ratio() >= 0.93:
+        return best
+    return None
+
+
+def stray_characters(text: str, allowed: str = "") -> str:
+    """Chinese or Japanese characters in a text that is otherwise in Latin or Cyrillic
+    letters: a slip of the model (KI-210). Those in `allowed` are meant."""
+    strays = [c for c in text if (_HAN_RE.match(c) or _KANA_RE.match(c)) and c not in allowed]
+    return "".join(strays) if strays and 5 * len(strays) < sum(c.isalpha() for c in text) else ""
