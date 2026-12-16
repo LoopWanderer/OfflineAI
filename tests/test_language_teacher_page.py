@@ -198,3 +198,14 @@ def test_a_cancelled_lesson_without_cards_stays_as_it_was(lesson_page):
         click(button('Prepare flashcards & audio')); await later(3000);
         return [Boolean(button('Prepare flashcards & audio')), byId('lt-lesson-error').textContent];
     """) == [True, "Stopped: you cancelled it."]
+
+
+def test_every_lesson_says_that_the_course_is_written_by_ai(lesson_page):
+    """KI-220: no check finds a wrong fact. The note is there in every lesson and can't be closed."""
+    assert lesson_page("""
+        const note = byId('lt-ai-note');
+        const first = shown(note);
+        await chooseLesson(1);
+        return [first, shown(note), note.textContent.replace(/\\s+/g, ' ').trim(), note.querySelectorAll('button').length];
+    """) == [True, True, ("This course is written by AI. Words, grammar rules and facts can be wrong, "
+                          "so check them before you rely on them."), 0]
