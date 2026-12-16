@@ -3508,3 +3508,41 @@ Commons recording of hands embroidering, shrunk, and two dim, noisy versions of 
 `enh_probe.py` (the noise step alone), `netfast.py` (a faster network watcher).
 
 Nothing of the app, ComfyUI or llama-server was left running; the card is at 2 MiB.
+
+## 2026-12-16 — Machine 3: the pending hardware checks, group 4 (Audio Studio)
+
+Group 4 ran on commit `8965374`, partly on the real page in headless Chrome, partly through the HTTP API.
+
+**Result: 17 rows: 12 pass, 5 partial, 0 failed.** New issues: KI-195, KI-196 and KI-197 (high), KI-198 (medium). KI-183's fix
+was measured too (DV-315, partial): it works, with a side effect.
+
+| Job | Time | Peak VRAM (card) | Peak RAM |
+|---|--:|--:|--:|
+| Seven languages, a clone, a long narration | 177 s | 3.79 GB | 23.2 GB |
+| Recording, uploads and 10 minutes of transcription on the page | 218 s | 3.79 GB | **30.3 GB, the app was killed** |
+| The rest of the page: recorder, engine chain, mix | 119 s | 9.28 GB | 18.9 GB |
+| Songs, repaint, extend, a reference | 92 s | 10.39 GB | 10.5 GB |
+| A chain: song, extend, repaint, extend | 50 s | 9.60 GB | 7.7 GB |
+| 75 short sentences, read back | 151 s | 3.74 GB | 10.5 GB |
+| Transcription settings compared, 8 clips, 6 ways | 513 s | 5.07 GB | 5.3 GB |
+| `verify_phase5.py`, real mode | 143 s | 8.36 GB | 14.1 GB |
+
+- **The app runs out of RAM, KI-195 (high).** Each change between speech and transcription leaves 2 to 3.5 GB behind; after
+  about nine the system killed the app. One call after each unload stops it (measured).
+- **Retake always fails, KI-196 (high).** Repaint and Extend work, also on each other's results.
+- **Chinese and Japanese can't be spoken, KI-197 (high).** Chinese needs one line, Japanese a package (question T). The
+  other five languages, cloning and a 4-minute narration work.
+- **Speech sometimes ends in invented words, KI-198 (medium),** mostly German and Russian, worst in very short sentences.
+- **Transcription is accurate** (3 % word errors over 10 minutes, all 7 languages recognised) and no longer invents text. But
+  since KI-183's fix longer recordings come without punctuation and capitals, in subtitles of up to 20 s.
+- **One engine at a time works,** and Release VRAM, leaving and five idle minutes all empty the card.
+- **`verify_phase5.py`** passes 12 of 13 (Chinese and Japanese). Three of its checks only worked in mock mode and are fixed.
+- **Network:** no outbound connection in any run, with `ORT_DISABLE_TELEMETRY=1` set from outside (KI-191 was not fixed yet).
+
+**Inputs** (outside the repo, `~/bringup_inputs/audio/`, sources in its `CREDITS`): LibriVox readings (public domain) in seven
+languages. Only a synthetic voice was cloned. Sound was judged by Whisper, levels, pitch and comparison, not by ear. To listen
+to, in `~/bringup_inputs/dv_checks/run_g4_audio/`: `results/{long_narration,clone_es,tts_de,song,repaint,extend,ch_extend2,ref_song,mix_webm}.wav`,
+`tail/{fr_0_0,de_0_0}.wav` and `results/rt_retake_var05.wav` (Retake as it would sound once fixed). New tools: `g4_audio.py`,
+`g4_tail.py`, `g4_retake.py`, `g4_last.py`, `ram_swaps.py`, `whisper_style.py`, `music_compare.py`.
+
+Nothing of the app, ComfyUI or llama-server was left running; the card is at 2 MiB.
