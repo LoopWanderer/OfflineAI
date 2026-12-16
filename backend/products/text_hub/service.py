@@ -710,7 +710,7 @@ def _refuse_while_writing(store: session.SessionStore) -> None:
             raise HTTPException(
                 status_code=409,
                 detail=f"{name} is still being written, and only one can be written at a time. "
-                "Wait until it is done, or press Release VRAM to stop it, then try again.",
+                "Wait until it is done, or cancel it, then try again.",
             )
 
 

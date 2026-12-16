@@ -39,6 +39,11 @@ The Release VRAM button stops jobs the same way (`cancel_all`, the owner's answe
 question is "Stop it and free the GPU?". The page stays open there, so a stopped
 job says why (`JobTicket.why`). The app's own stop uses it too (KI-034).
 
+The Cancel button beside a job's progress bar stops that job alone (`cancel_job`, the
+owner's answer P, 2026-12-16). Its models stay loaded, so whatever waits on one has to
+end by itself: a reply from the chat model is broken off (`vlm.py`), ComfyUI is
+interrupted, and a call that can't be broken off runs inside `uninterruptible`.
+
 This module imports nothing from the app, so the session store, the Model
 Manager and the ComfyUI driver can all use it without an import cycle.
 """
@@ -59,11 +64,15 @@ log = logging.getLogger("offline_ai.job_context")
 WIPED = "Stopped: the page was left."
 RELEASED = "Stopped: Release VRAM freed the GPU."
 CLOSED = "Stopped: the app was closed."
+CANCELLED = "Stopped: you cancelled it."
 
 
-class JobCancelledError(RuntimeError):
-    """Raised in a job's worker thread once it was cancelled (a session wipe, or
-    Release VRAM). Its text is for the user."""
+class JobCancelledError(BaseException):
+    """Raised in a job's worker thread once it was cancelled (a session wipe, Release
+    VRAM, or its Cancel button). Its text is for the user.
+
+    Not an `Exception`, like asyncio's own: a step that goes on without what failed (a
+    render without the room's description) must not go on when the job was stopped."""
 
 
 @dataclass(eq=False)
@@ -85,6 +94,10 @@ class JobTicket:
     why: str = ""  # once cancelled: the reason, for the user
     cancelled: threading.Event = field(default_factory=threading.Event)
     on_cancel: List[Callable[[], None]] = field(default_factory=list)
+    # Inside `uninterruptible`: what to tell the user about the wait. `finishing`: the
+    # user cancelled it there, and the call is still running.
+    cannot_stop: Optional[str] = None
+    finishing: bool = False
 
     @property
     def is_cancelled(self) -> bool:
@@ -176,6 +189,35 @@ def on_cancel(callback: Callable[[], None]) -> Callable[[], None]:
     return remove
 
 
+_engines: Dict[str, threading.Lock] = {}
+
+
+@contextlib.contextmanager
+def uninterruptible(engine: str, tell_user: str = "") -> Iterator[None]:
+    """Round a call into an in-process model that can't be broken off. A job cancelled
+    during the call ends when it returns. Until then the next job with this engine waits
+    here, so two never use it at once, and after the Cancel button the Model Manager
+    keeps the model in place (`JobTicket.finishing`). `tell_user` is added to what the
+    page says, for a call that takes long enough to notice."""
+    with _lock:
+        engine_lock = _engines.setdefault(engine, threading.Lock())
+    while not engine_lock.acquire(timeout=0.25):
+        check_cancelled()
+    ticket = current()
+    try:
+        check_cancelled()
+        if ticket is not None:
+            with _lock:
+                ticket.cannot_stop = tell_user
+        yield
+    finally:
+        if ticket is not None:
+            with _lock:
+                ticket.cannot_stop, ticket.finishing = None, False
+        engine_lock.release()
+    check_cancelled()
+
+
 def cancel_product(product_id: Optional[str]) -> List[JobTicket]:
     """Cancel every open job of `product_id` (every product's when None) that
     a wipe may cancel. Returns the tickets it cancelled."""
@@ -189,12 +231,26 @@ def cancel_all(why: str = RELEASED, by: str = "Release VRAM") -> List[JobTicket]
     return _cancel(lambda t: True, why, by)
 
 
-def _cancel(chosen: Callable[[JobTicket], bool], why: str, by: str) -> List[JobTicket]:
+def cancel_job(job_id: str) -> List[JobTicket]:
+    """Cancel one job, running or waiting (its Cancel button). Returns its ticket, or
+    nothing if it has ended or was cancelled before."""
+    return _cancel(lambda t: bool(job_id) and t.job_id == job_id, CANCELLED, "Cancel",
+                   one_job=True)
+
+
+def _cancel(chosen: Callable[[JobTicket], bool], why: str, by: str, *,
+            one_job: bool = False) -> List[JobTicket]:
     with _lock:
-        tickets = [t for t in _open.values() if not t.is_cancelled and chosen(t)]
+        asked = [t for t in _open.values() if chosen(t)]
+        tickets = [t for t in asked if not t.is_cancelled]
         for ticket in tickets:
             ticket.why = why
             ticket.cancelled.set()
+        for ticket in asked:
+            # Release VRAM and a wipe free the GPU whatever still runs on it.
+            ticket.finishing = one_job and ticket.cannot_stop is not None
+            if ticket.finishing and ticket.cannot_stop:
+                ticket.why = f"{why} {ticket.cannot_stop}"
         callbacks = [(t, list(t.on_cancel)) for t in tickets]
     for ticket, hooks in callbacks:
         if ticket.cancel_job is not None:

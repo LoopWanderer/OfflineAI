@@ -146,6 +146,7 @@
     const phaseEl = phaseId ? $(phaseId) : null;
     const progressEl = progressId ? $(progressId) : null;
     if (progressEl) progressEl.hidden = false;
+    window.OfflineAI.showCancel(progressEl, jobId);
 
     function finish(fn) {
       if (progressEl) progressEl.hidden = true;

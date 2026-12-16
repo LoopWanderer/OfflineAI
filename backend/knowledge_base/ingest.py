@@ -130,6 +130,7 @@ STATE_QUEUED = "queued"
 STATE_PROCESSING = "processing"
 STATE_COMPLETE = "complete"
 STATE_ERROR = "error"
+STATE_STOPPED = "stopped"  # its Cancel button, Release VRAM, or the app's stop
 
 
 @dataclass
@@ -182,8 +183,8 @@ class IngestProgressRegistry:
     ) -> None:
         with self._lock:
             job = self._jobs.get(doc_id)
-            if job is None:
-                return
+            if job is None or job.state == STATE_STOPPED:
+                return  # a stopped one stays stopped while its worker winds down
             if state is not None:
                 job.state = state
             if stage is not None:
@@ -206,6 +207,9 @@ class IngestProgressRegistry:
 
     def fail(self, doc_id: str, message: str) -> None:
         self.update(doc_id, state=STATE_ERROR, stage="error", error=message)
+
+    def stop(self, doc_id: str, why: str) -> None:
+        self.update(doc_id, state=STATE_STOPPED, stage="stopped", error=why)
 
     def get(self, doc_id: str) -> Optional[IngestStatus]:
         with self._lock:

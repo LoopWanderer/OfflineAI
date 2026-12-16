@@ -49,7 +49,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Union
 
-from backend import config, model_manager
+from backend import config, job_context, model_manager
 from backend.knowledge_base import ingest as kb_ingest
 
 log = logging.getLogger("offline_ai.audio_studio.stt")
@@ -216,6 +216,7 @@ def render(
     duration = kb_ingest.probe_duration(path)
 
     def _on_segment(_seg) -> None:
+        job_context.check_cancelled()  # a stopped job ends at the next stretch of speech
         # Progress side-channel only -- the authoritative segment list comes
         # from the returned TranscriptionResult below, not accumulated here.
         if duration > 0:

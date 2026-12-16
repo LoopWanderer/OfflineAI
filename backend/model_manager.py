@@ -567,7 +567,7 @@ class ModelManager:
         me = job_context.current()
         doomed = set(keys)
         for ticket, held in self._leases.values():
-            if ticket is me or ticket.is_cancelled:
+            if ticket is me or (ticket.is_cancelled and not ticket.finishing):
                 continue
             busy = sorted(held & doomed)
             if busy:

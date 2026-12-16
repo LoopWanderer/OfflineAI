@@ -76,7 +76,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
-from backend import config, model_manager
+from backend import config, job_context, model_manager
 
 from . import audio_io
 
@@ -305,6 +305,7 @@ class Synthesizer(ABC):
         with self._lock:
             if self._loaded:
                 return
+            job_context.check_cancelled()  # a stopped job doesn't load its model again
             self._do_load()
             self._loaded = True
 
@@ -368,11 +369,12 @@ class Synthesizer(ABC):
                 0.95 * idx / total,
                 f"Synthesizing sentence {idx + 1}/{total} ({language})",
             )
-            wav_chunks.append(
-                self._render_chunk_wav(
-                    chunk, language, speaker_wav=speaker_wav, builtin_speaker=builtin_speaker
+            with job_context.uninterruptible(self.engine):  # one sentence
+                wav_chunks.append(
+                    self._render_chunk_wav(
+                        chunk, language, speaker_wav=speaker_wav, builtin_speaker=builtin_speaker
+                    )
                 )
-            )
             self._stage_pause()
 
         progress(0.97, "Joining audio")

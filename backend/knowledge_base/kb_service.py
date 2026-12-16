@@ -271,7 +271,7 @@ class DocRecord:
     num_chunks: int
     added_at: str
     stored_path: str         # store-relative: "originals/<doc_id>/<file>"
-    status: str = "complete"  # queued | processing | complete | error
+    status: str = "complete"  # queued | processing | complete | error | stopped
     note: str = ""           # shown beside the finished document
 
     def to_public(self) -> dict:
@@ -462,10 +462,26 @@ class KnowledgeBase:
         """A document waiting for its turn is a running job too: Release VRAM
         stops it before it starts. A session wipe stops neither (background
         work, KI-142)."""
-        return job_context.open_ticket(
+        ticket = job_context.open_ticket(
             config.KB_INGEST_PRODUCT_ID, job_id=doc_id, cancel_on_wipe=False,
+            cancel_job=lambda: self._mark_stopped(doc_id, ticket.why),
             label=job_names.plain_name("knowledge_base", "ingest"), lease_on_start=False,
         )
+        return ticket
+
+    def _mark_stopped(self, doc_id: str, why: str) -> None:
+        """The document was cancelled, running or waiting: the list says so at once. Its
+        file stays, until the user deletes it."""
+        from backend.knowledge_base import ingest
+
+        with self._lock:
+            record = self._docs.get(doc_id)
+            if record is None:
+                return
+            record.status = ingest.STATE_STOPPED
+            record.note = why
+            self._persist_docs_locked()
+        ingest.get_progress().stop(doc_id, why)
 
     def run_ingest(self, doc_id: str, ticket: Optional[job_context.JobTicket] = None) -> DocRecord:
         """The heavy, background half of ingestion: run the matched ingestor
@@ -554,11 +570,22 @@ class KnowledgeBase:
             progress.complete(doc_id, num_chunks=len(ids))
             log.info("KB ingest: doc %s complete (%d chunk(s), %s)",
                      doc_id, len(ids), result.media_type)
+        except job_context.JobCancelledError as exc:
+            log.info("KB ingest: doc %s ended: %s", doc_id, exc)
+            with self._lock:
+                if not self._is_current_locked(doc_id, record):
+                    return self._discard_ingest_locked(doc_id)
+                # Nothing of a half-read document is found in a search.
+                self.retriever.remove_doc(doc_id)
+                self.siglip_store.remove_doc(doc_id)
+                self.colqwen_store.remove_doc(doc_id)
+            self._mark_stopped(doc_id, str(exc))
         except Exception as exc:  # noqa: BLE001 - detached worker; never propagate
             with self._lock:
                 current = self._is_current_locked(doc_id, record)
                 if current:
-                    record.status = "error"
+                    if record.status != ingest.STATE_STOPPED:
+                        record.status = "error"
                     self._persist_docs_locked()
                 else:
                     # Expected: the original vanished under a running ingestor.
@@ -1009,7 +1036,7 @@ class StatusResponse(BaseModel):
     doc_id: str
     filename: str
     media_type: str
-    state: str          # queued | processing | complete | error
+    state: str          # queued | processing | complete | error | stopped
     stage: str          # short human label ("captioning keyframes", ...)
     progress: float     # 0.0 - 1.0
     detail: str = ""

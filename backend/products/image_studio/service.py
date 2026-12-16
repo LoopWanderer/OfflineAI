@@ -68,7 +68,9 @@ from fastapi.responses import FileResponse
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from backend import comfy_driver, config, idle_policy, model_manager, session, uploads, vlm
+from backend import (
+    comfy_driver, config, idle_policy, job_context, model_manager, session, uploads, vlm,
+)
 from backend.products.image_studio import caption, enhance, jobs, subject_infer, subject_train, tryon_prep
 
 log = logging.getLogger("offline_ai.image_studio")
@@ -2404,7 +2406,7 @@ def subject_train_endpoint(payload: SubjectTrainRequest) -> JobResponse:
     # Not cancelled by a session wipe (KI-002): an overnight run goes on after
     # the page is closed (Task 2.7); Cancel and Release VRAM still stop it.
     jobs.run_in_thread(job, lambda: subject_train.run_training(run), cancel_on_wipe=False,
-                       stop=lambda: subject_train.cancel_training(job.id, reason="Release VRAM"))
+                       stop=lambda: subject_train.cancel_training(job.id, reason="its job was stopped"))
     log.info(
         "image_studio: started 'subject_train' job %s (%s '%s', trigger=%s, "
         "%d image(s), exclusive lock held by '%s')",
@@ -2441,7 +2443,11 @@ class SubjectTrainCancelRequest(BaseModel):
 def subject_train_cancel(payload: SubjectTrainCancelRequest) -> SubjectTrainStatusResponse:
     """Abort the running training job (terminates the trainer subprocess and
     releases the exclusive GPU lock). 404 when nothing is running."""
-    if not subject_train.cancel_training(payload.job_id, reason="cancel endpoint"):
+    run = subject_train.current_run()
+    job_id = payload.job_id or (run.job.id if run else "")
+    # Through its job, so that it says why it stopped; a run that is only starting has none.
+    if not (job_context.cancel_job(job_id)
+            or subject_train.cancel_training(payload.job_id, reason="cancel endpoint")):
         raise HTTPException(status_code=404, detail="no training run is in progress")
     run = subject_train.current_run()
     return SubjectTrainStatusResponse(

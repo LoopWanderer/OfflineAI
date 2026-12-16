@@ -366,6 +366,7 @@
     if (progressEl) {
       progressEl.hidden = false;
     }
+    global.OfflineAI.showCancel(progressEl, jobId);
 
     function finish(action) {
       if (activePolls[key] === state) {

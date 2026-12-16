@@ -973,6 +973,7 @@
           style_notes: textOrNull(document.getElementById("novel-style").value),
         });
         currentJobId = job.id;
+        global.OfflineAI.showCancel(progress, job.id);
         if (job.status === "running" || job.status === "pending") {
           renderProgress(job);
           pollTimer = setTimeout(poll, NOVEL_POLL_INTERVAL_MS);
@@ -1244,6 +1245,7 @@
           use_kb: Boolean(useKb && useKb.checked),
         });
         currentJobId = job.id;
+        global.OfflineAI.showCancel(progress, job.id);
         if (job.status === "running" || job.status === "pending") {
           renderProgress(job);
           pollTimer = setTimeout(poll, ESSAY_POLL_INTERVAL_MS);

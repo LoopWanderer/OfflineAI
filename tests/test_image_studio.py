@@ -1074,7 +1074,7 @@ def test_trainer_pane_has_caption_review_notice_losscurve_and_download():
     for needle in (
         'id="subject-caption-submit"', 'id="subject-caption-table"',
         'id="subject-train-notice"', "overnight",
-        'id="subject-loss-curve"', 'id="subject-train-cancel"',
+        'id="subject-loss-curve"',
         'id="subject-lora-download"',
     ):
         assert needle in text, needle
@@ -1082,7 +1082,7 @@ def test_trainer_pane_has_caption_review_notice_losscurve_and_download():
     for needle in (
         "/api/image_studio/subject/caption",
         "/api/image_studio/subject/train/status",
-        "/api/image_studio/subject/train/cancel",
+        "Cancel training",  # the button of job_cancel.js
         "renderTrainMeta", "loss_history",
     ):
         assert needle in js, needle

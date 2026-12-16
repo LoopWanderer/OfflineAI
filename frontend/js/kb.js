@@ -32,7 +32,7 @@
   const STATUS_POLL_MS = 700;
 
   // Terminal ingestion states -- once here, stop polling.
-  const TERMINAL_STATES = new Set(["complete", "error"]);
+  const TERMINAL_STATES = new Set(["complete", "error", "stopped"]);
 
   // media_type (document-level, from the manifest) -> a small emoji + label.
   const MEDIA_META = {
@@ -227,6 +227,14 @@
         badge.title = status.error;
       }
       cell.appendChild(badge);
+    } else if (state === "stopped") {
+      const badge = document.createElement("span");
+      badge.className = "kb-badge";
+      badge.textContent = "Stopped";
+      const note = document.createElement("span");
+      note.className = "kb-note";
+      note.textContent = status.error || doc.note || "";
+      cell.append(badge, note);
     } else {
       // queued / processing -> a progress bar + a stage label.
       const percent = pct(status.progress);
@@ -307,6 +315,13 @@
     del.textContent = "Delete";
     del.addEventListener("click", () => onDelete(doc));
 
+    // Beside the progress bar. Not inside the status cell: that is rebuilt every second,
+    // which would lose a click.
+    if (!TERMINAL_STATES.has(statusOf(doc).state)) {
+      const cancel = global.OfflineAI.cancelButton(doc.doc_id);
+      cancel.classList.add("kb-btn");
+      actions.append(cancel);
+    }
     actions.append(open, del);
 
     row.append(main, statusCell, actions);

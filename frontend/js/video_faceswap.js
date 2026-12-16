@@ -136,6 +136,7 @@
 
   function poll(jobId) {
     if (pollTimer) clearInterval(pollTimer);
+    window.OfflineAI.showCancel($("fs-progress"), jobId);
     pollTimer = setInterval(function () {
       getJSON(BASE + "/job/" + encodeURIComponent(jobId)).then(function (job) {
         $("fs-bar-fill").style.width = Math.round((job.progress || 0) * 100) + "%";

@@ -281,6 +281,11 @@ class ModelsStatusResponse(BaseModel):
     estimated_vram_gb: float
 
 
+class JobCancelResponse(BaseModel):
+    stopped: bool  # False: it had already ended
+    message: str   # what the page says
+
+
 class RunningJobsResponse(BaseModel):
     # The plain names of the jobs running now, oldest first (B6, the owner
     # 2026-12-15): the Release VRAM button asks before it stops them.
@@ -390,6 +395,15 @@ def running_jobs() -> RunningJobsResponse:
     # B6 (the owner, 2026-12-15): the Release VRAM button stays the panic
     # button, but asks first while any job is running (frontend/js/release_vram.js).
     return RunningJobsResponse(running_jobs=job_context.running_job_names())
+
+
+@app.post("/api/jobs/{job_id}/cancel", response_model=JobCancelResponse)
+def cancel_job(job_id: str) -> JobCancelResponse:
+    # P (the owner, 2026-12-16): the Cancel button beside a job's progress bar, on every
+    # page. Only that job stops; the models it used stay loaded. A job that has just ended
+    # by itself is no error: the page's next look at it shows its result.
+    stopped = job_context.cancel_job(job_id)
+    return JobCancelResponse(stopped=bool(stopped), message=stopped[0].why if stopped else "")
 
 
 @app.post("/api/dev/submit", response_model=DevSubmitResponse)

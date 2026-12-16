@@ -611,6 +611,32 @@ a {
   text-overflow: ellipsis;
 }
 
+/* The Cancel button beside a job's progress bar (job_cancel.js). */
+.job-cancel {
+  margin-top: 10px;
+  padding: 6px 14px;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.job-cancel:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.job-cancel:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.kb-item-actions .job-cancel,
+.lt-progress .job-cancel { /* in a row with the bar */
+  margin-top: 0;
+}
+
 /* A whole sentence about a finished document: it wraps. */
 .kb-note {
   font-size: 0.75rem;
@@ -2309,13 +2335,6 @@ a {
 
 .studio-loss-curve polyline {
   stroke: var(--accent);
-}
-
-.studio-cancel-btn {
-  margin-top: 12px;
-  background: transparent;
-  border: 1px solid #d05b5b;
-  color: #d05b5b;
 }
 
 .studio-download-btn {

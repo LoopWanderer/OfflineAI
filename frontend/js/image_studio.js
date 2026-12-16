@@ -109,9 +109,6 @@
     subjectTrainStatus() {
       return requestJSON("/api/image_studio/subject/train/status");
     },
-    subjectTrainCancel(payload) {
-      return postJSON("/api/image_studio/subject/train/cancel", payload || {});
-    },
     subjectInfer(payload) {
       return postJSON("/api/image_studio/subject/infer", payload);
     },
@@ -513,6 +510,7 @@
     if (progressEl) {
       progressEl.hidden = false;
     }
+    global.OfflineAI.showCancel(progressEl, jobId, ids.cancel);
 
     function finish(action) {
       if (activePolls[key] === state) {
@@ -1204,7 +1202,6 @@
     const statsEl = document.getElementById("subject-train-stats");
     const lossSvg = document.getElementById("subject-loss-curve");
     const lossLine = document.getElementById("subject-loss-polyline");
-    const cancelBtn = document.getElementById("subject-train-cancel");
     const downloadLink = document.getElementById("subject-lora-download");
 
     // The images the current caption set belongs to. Training sends THESE
@@ -1279,11 +1276,14 @@
     }
 
     function attachTrainPoll(jobId) {
-      cancelBtn.hidden = false;
       pollJob(
         "subject-train",
         jobId,
         {
+          cancel: {
+            label: "Cancel training",
+            question: "Stop the training? It can't be resumed, and no LoRA is saved.",
+          },
           progressId: "subject-train-progress",
           phaseId: "subject-train-phase",
           fillId: "subject-train-progress-fill",
@@ -1392,17 +1392,6 @@
       } catch (err) {
         showTrainError(err.message);
         trainSubmit.disabled = false;
-      }
-    });
-
-    cancelBtn.addEventListener("click", async () => {
-      cancelBtn.disabled = true;
-      try {
-        await imageStudioApi.subjectTrainCancel({});
-      } catch (err) {
-        showTrainError(err.message);
-      } finally {
-        cancelBtn.disabled = false;
       }
     });
 

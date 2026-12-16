@@ -51,6 +51,8 @@ class LTJob:
 
     def mark_running(self, *, phase: str = "") -> None:
         with self._lock:
+            if self.status in TERMINAL_STATUSES:
+                return  # a stopped job stays stopped
             self.status = STATUS_RUNNING
             if phase:
                 self.phase = phase
@@ -71,13 +73,25 @@ class LTJob:
 
     def complete(self, result: Dict[str, Any], *, phase: str = "") -> None:
         with self._lock:
+            if self.status in TERMINAL_STATUSES:
+                return
             self.status = STATUS_COMPLETE
             self.progress = 1.0
             self.result = result
             self.phase = phase or "Done"
 
+    def stop(self, why: str) -> None:
+        """Cancelled: the page shows `why` at once, while the worker still winds down."""
+        with self._lock:
+            if self.status not in TERMINAL_STATUSES:
+                self.status = STATUS_ERROR
+                self.error = why
+                self.phase = "Stopped"
+
     def fail(self, error: str) -> None:
         with self._lock:
+            if self.status in TERMINAL_STATUSES:
+                return
             self.status = STATUS_ERROR
             # A stopped job ends on whatever its models going away broke.
             self.error = job_context.why_stopped() or str(error)
@@ -117,7 +131,7 @@ def run_in_thread(job: LTJob, worker: Callable[[], None], *,
 
     # KI-002: a session wipe of the product, or Release VRAM, cancels the job (`job_context`).
     ticket = job_context.open_ticket(
-        config.LANGUAGE_TEACHER_PRODUCT_ID, job_id=job.id, cancel_job=None,
+        config.LANGUAGE_TEACHER_PRODUCT_ID, job_id=job.id, cancel_job=lambda: job.stop(ticket.why),
         cancel_on_wipe=cancel_on_wipe, label=job_names.plain_name(config.LANGUAGE_TEACHER_PRODUCT_ID, job.kind),
     )
 

@@ -78,11 +78,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
-from backend import config, model_manager
+from backend import config, job_context, model_manager
 
 from . import audio_io
 
 log = logging.getLogger("offline_ai.audio_studio.music")
+
+# What the page says when a song is cancelled (ACE-Step has no way to break off a render;
+# measured on machine 3: 25 s for a 60 s song).
+CANNOT_STOP = ("A song can't be broken off halfway, so the GPU stays busy until this one is "
+               "finished: about 25 seconds for a one-minute song.")
 
 # A generation progress callback: (fraction 0..1, phase label).
 ProgressCb = Callable[[float, str], None]
@@ -318,6 +323,7 @@ class MusicGenerator(ABC):
         with self._lock:
             if self._loaded:
                 return
+            job_context.check_cancelled()  # a stopped job doesn't load its model again
             self._do_load()
             self._loaded = True
 
@@ -371,7 +377,8 @@ class MusicGenerator(ABC):
         progress(0.05, f"Preparing {request.op}…")
         self._stage_pause()
         progress(0.35, self._phase_label(request))
-        wav_bytes, sample_rate = self._render(request)
+        with job_context.uninterruptible("music", CANNOT_STOP):
+            wav_bytes, sample_rate = self._render(request)
         self._stage_pause()
         progress(0.9, "Finalizing track…")
         out_path.write_bytes(wav_bytes)

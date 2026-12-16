@@ -93,6 +93,7 @@
     const fill = $(`${prefix}-fill`);
     const phase = $(`${prefix}-phase`);
     progress.hidden = false;
+    window.OfflineAI.showCancel(progress, jobId);
     function finish(fn) {
       progress.hidden = true;
       fn();

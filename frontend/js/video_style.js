@@ -192,6 +192,7 @@
 
   function poll(jobId) {
     if (pollTimer) clearInterval(pollTimer);
+    window.OfflineAI.showCancel($("st-progress"), jobId);
     pollTimer = setInterval(function () {
       getJSON(BASE + "/job/" + encodeURIComponent(jobId)).then(function (job) {
         $("st-bar-fill").style.width = Math.round((job.progress || 0) * 100) + "%";

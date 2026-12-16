@@ -268,7 +268,8 @@ def test_a_job_that_outlives_its_unloaded_model_frees_the_cuda_cache_when_it_end
     manager.release_all()  # the panic button, mid-job
     clears.clear()
     done.set()
-    thread.join(5)
+    thread.join(60)  # it collects garbage first, which takes a while on a busy machine
+    assert not thread.is_alive()
     assert clears == [1]
 
     # A job whose model is still loaded when it ends leaves the cache alone.

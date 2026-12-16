@@ -47,6 +47,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextlib
 import copy
 import hashlib
 import io
@@ -76,7 +77,7 @@ from typing import (
 
 import httpx
 
-from backend import config
+from backend import config, job_context
 from backend.config import ModelSpec
 from backend.model_manager import BackendStopTimeout
 
@@ -809,6 +810,26 @@ class ChatClient(Protocol):
     ) -> AsyncIterator[str]: ...
 
 
+@contextlib.asynccontextmanager
+async def _ends_with_its_job():
+    """Round a request to llama-server: if the job that waits for it is cancelled, the
+    request is broken off, and llama-server, which stays loaded, stops writing. Nothing
+    changes outside a job."""
+    if job_context.current() is None:
+        yield
+        return
+    loop, task = asyncio.get_running_loop(), asyncio.current_task()
+    remove = job_context.on_cancel(lambda: loop.call_soon_threadsafe(task.cancel))
+    try:
+        yield
+    except asyncio.CancelledError:
+        job_context.check_cancelled()
+        raise
+    finally:
+        remove()
+    job_context.check_cancelled()
+
+
 class VLMClient:
     """REAL async client for the llama-server OpenAI-compatible API.
 
@@ -869,7 +890,7 @@ class VLMClient:
             temperature=temperature, max_images=max_images,
         )
         try:
-            async with self._client() as client:
+            async with _ends_with_its_job(), self._client() as client:
                 response = await client.post(
                     f"{self.base_url}/v1/chat/completions", json=payload
                 )
