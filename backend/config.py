@@ -3587,16 +3587,18 @@ IMAGE_STUDIO_LOOKAROUND_PROMPT_SUFFIX: str = (
     "matching light and materials, photorealistic"
 )
 # The photo's own colours for that text, unless the user described the room (KI-229, the
-# owner's answer X): `virtual_staging/room_colours.py`.
+# owner's answer X): `virtual_staging/room_colours.py`. No example colours in here: the
+# model copies examples into its answer (KI-245), and a wrong colour is worse than none.
 IMAGE_STUDIO_LOOKAROUND_COLOURS_PROMPT: str = os.environ.get(
     "OFFLINE_AI_IMAGE_STUDIO_LOOKAROUND_COLOURS_PROMPT",
-    "Look at the walls, the floor and the ceiling of this room. Reply with JSON only, no "
-    'other text, in exactly this form: {"walls": "<their colour and finish, one to four '
-    'words, e.g. warm yellow, white tiled>", "floor": "<its colour and material, two to '
-    'five words, e.g. beige carpet, light oak boards>", "ceiling": "<its colour, one to '
-    'three words, e.g. white>"}. Describe only these surfaces, not the furniture, doors, '
-    'windows or pictures. Write "unknown" for a surface that isn\'t in the photo or that '
-    "you aren't sure about.",
+    "Look at the walls, the floor and the ceiling in this photo of a room and name the "
+    "colours you see. Reply with JSON only, no other text, in exactly this form: "
+    '{"walls": "<one to four words: the shade and the colour, then the finish>", '
+    '"floor": "<two to five words: the shade and the colour, then the material>", '
+    '"ceiling": "<one to three words: the shade and the colour>"}. One answer for each, '
+    "without a comma. Describe only these surfaces, not the furniture, doors, windows or "
+    'pictures. Write "unknown" for a surface that isn\'t in the photo or that you aren\'t '
+    "sure about.",
 )
 IMAGE_STUDIO_LOOKAROUND_MAX_ROOMS: int = 24   # per tour, in the page
 

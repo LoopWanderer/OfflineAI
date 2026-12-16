@@ -13,6 +13,7 @@ import base64
 import io
 import json
 import math
+import re
 
 import numpy as np
 import pytest
@@ -352,12 +353,34 @@ def test_the_staged_style_feeds_the_invented_walls(tour_env):
     ('{"walls": "white with a large painting", "floor": "wooden floor", "ceiling": ""}', "with a wooden floor"),
     ('{"walls": "unknown", "floor": "unknown", "ceiling": "unknown"}', ""),
     ('{"walls": ["white", "blue"], "floor": null}', ""),
+    ('{"walls": "dark blue,", "floor": "black and white tiles", "ceiling": "pale grey."}',
+     "with dark blue walls, a black and white tile floor and a pale grey ceiling"),
+    # Two answers in one field: the reader hasn't decided, or has copied the question's
+    # examples, which it had once. "Warm yellow" for blue walls is worse than nothing.
+    ('{"walls": "warm yellow, white tiled", "floor": "beige carpet, light oak boards", "ceiling": "white"}',
+     "with a white ceiling"),
+    ('{"walls": "green or blue", "floor": "oak/walnut boards", "ceiling": "white; beige"}', ""),
+    ('{"walls": "the shade and the colour", "floor": "the colour, then the material"}', ""),
     ('{"walls": "<their colour and finish>", "floor": "floor", "ceiling": "ceiling"}', ""),
     ("The walls are white and the floor is oak.", ""),
     ("", ""),
 ])
 def test_the_colours_in_the_readers_answer(reply, words):
     assert room_colours.phrase(room_colours.from_answer(reply)) == words
+
+
+def test_the_question_about_the_colours_names_none():
+    """The photo reader copies examples into its answer (KI-245)."""
+    asked = config.IMAGE_STUDIO_LOOKAROUND_COLOURS_PROMPT.lower()
+    words = set(re.findall(r"[a-z]+", asked))
+    assert "e.g" not in asked and "for example" not in asked
+    assert not words & {"white", "black", "grey", "gray", "beige", "cream", "brown", "yellow", "red", "blue",
+                        "green", "warm", "cool", "light", "dark", "oak", "wood", "wooden", "carpet", "tiles",
+                        "tiled", "boards", "concrete", "painted"}
+    # Nor does a copy of the whole form count as an answer, with or without its < >.
+    form = re.search(r"\{.*\}", config.IMAGE_STUDIO_LOOKAROUND_COLOURS_PROMPT).group(0)
+    for copied in (form, re.sub(r"[<>]", "", form), re.sub(r"<[^:]*: |>", "", form)):
+        assert room_colours.from_answer(copied) == {}, copied
 
 
 def _painted(monkeypatch) -> list:

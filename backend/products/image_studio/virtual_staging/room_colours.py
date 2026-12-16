@@ -7,8 +7,9 @@ greyer than the photo's. With the colours named in the text they keep the photo'
 "with warm yellow walls, a beige carpet floor and a white ceiling".
 
 The user's own description of the room comes first: with one, the photo isn't read. A
-surface the reader can't see or isn't sure about is left out, and without any the text is
-the one there was before. The tour never fails for want of the colours.
+surface the reader can't see or isn't sure about is left out, and so is one with two
+answers ("warm yellow, white tiled"); without any the text is the one there was before.
+The tour never fails for want of the colours.
 
 Answers are kept for the session in the cache of `describe.py`, which is wiped with it.
 """
@@ -33,13 +34,17 @@ _NOT_SURE = frozenset({"none", "unknown", "n/a", "visible", "unclear", "cannot",
                        "not", "no", "maybe", "various", "different"})
 # "beige carpet" is a floor, though "carpet" must never come out of a style reference.
 _OBJECTS = describe._FURNITURE_WORDS - {"carpet"}  # noqa: SLF001
+# Two answers in one field: the reader hasn't decided, or has copied the question.
+_TWO_ANSWERS = re.compile(r"[,;/|]|\bor\b")
+# The question's own words, sent back without its < >.
+_ECHO = frozenset("one two three four five to words the shade and colour color then finish material".split())
 _OWN_NAME = re.compile(r"\s+(?:(?:painted\s+)?walls?|floor(?:ing)?|floors|ceilings?)$")
 _ARTICLE = re.compile(r"^(?:an?|the)\s+")
 
 
 def _surface(name: str, value: object) -> str:
     """"warm yellow" for the answer "Warm yellow walls.", "" for one that says nothing."""
-    if not isinstance(value, str):
+    if not isinstance(value, str) or _TWO_ANSWERS.search(value.lower().strip(" .,;:")):
         return ""
     if name == "floor":
         text = describe.clean_floor(value)
@@ -48,7 +53,7 @@ def _surface(name: str, value: object) -> str:
         text = _OWN_NAME.sub("", text)
     words = re.findall(r"[a-z/']+", text)
     if not words or len(words) > 6 or "<" in text or set(words) & (_NOT_SURE | _OBJECTS) \
-            or text in (*SURFACES, "wall"):
+            or set(words) <= _ECHO or text in (*SURFACES, "wall"):
         return ""
     return text
 
