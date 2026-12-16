@@ -41,7 +41,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -49,6 +48,7 @@ from typing import Any, Callable, Dict, List, Optional
 from backend import comfy_driver, config, model_manager, session, vlm
 from backend.knowledge_base import ingest as kb_ingest
 from backend.products.atelier.language_teacher import course_author as ca
+from backend.products.atelier.language_teacher.exercises import normalize_answer
 from backend.products.audio_studio import audio_io
 from backend.products.audio_studio import tts as tts_engine
 
@@ -191,14 +191,15 @@ def foreign_strings(lesson: Dict[str, Any]) -> List[ForeignString]:
     return out
 
 
-def flashcard_requests(lesson: Dict[str, Any]) -> List[FlashcardRequest]:
+def flashcard_requests(lesson: Dict[str, Any], language: str = "") -> List[FlashcardRequest]:
     """Every vocab item's flashcard request (§7.2 "flashcard images generated
-    lazily per vocab item")."""
+    lazily per vocab item"). `language` is the course's: an imported course may have its
+    picture descriptions in it, and those are made anew in English (KI-199)."""
     out: List[FlashcardRequest] = []
     for ii, item in enumerate(lesson.get("items", [])):
         if item.get("type") != ca.ITEM_VOCAB:
             continue
-        prompt = (item.get("flashcard_prompt") or "").strip()
+        prompt = ca.flashcard_prompt(item, language)
         if not prompt:
             continue
         out.append(
@@ -386,7 +387,7 @@ def render_lesson_media(
     except tts_engine.TTSError as exc:
         raise LessonRenderError(str(exc)) from exc
 
-    cards = flashcard_requests(lesson)
+    cards = flashcard_requests(lesson, language)
     strings = foreign_strings(lesson)
 
     def card_progress(frac: float, phase: str) -> None:
@@ -414,19 +415,6 @@ def render_lesson_media(
 # ===========================================================================
 # Exercise answer checking (server helper; the SAME logic runs client-side)
 # ===========================================================================
-
-
-def normalize_answer(text: str) -> str:
-    """Normalize an exercise answer for comparison: NFC, casefold, collapse
-    whitespace, strip surrounding punctuation. Deliberately simple + identical
-    to the client-side JS in atelier_language_teacher.js so a check made in the
-    browser and one made here agree."""
-    if not text:
-        return ""
-    norm = unicodedata.normalize("NFC", text).strip().casefold()
-    norm = " ".join(norm.split())
-    # strip a leading/trailing run of common punctuation
-    return norm.strip(" \t\r\n.,!?;:¿¡\"'()[]{}«»。！？、")
 
 
 def check_answer(user_answer: str, item: Dict[str, Any]) -> bool:

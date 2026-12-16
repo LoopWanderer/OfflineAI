@@ -1,0 +1,763 @@
+{
+ "_about": "Answers of the real model (Qwen2.5-VL 7B) from the hardware checks of 2026-12-16, shortened. Used by the Language Teacher, Brand Designer and Clothes Designer tests.",
+ "courses": {
+  "es_A1": {
+   "schema_version": 1,
+   "language": "es",
+   "level": "A1",
+   "focus": "travel and greetings",
+   "title": "¡Hola! Viajes y saludos",
+   "description": "Este curso de español básico te ayudará a aprender palabras y frases útiles para viajar y saludar. A través de vocabulario, ejemplos, gramática y ejercicios, mejorarás tu comunicación en situaciones de viaje.",
+   "units": [
+    {
+     "title": "¡Bienvenido al mundo de los viajes!",
+     "lessons": [
+      {
+       "title": "¡Hola! Saludos y expresiones de bienvenida",
+       "items": [
+        {
+         "type": "vocab",
+         "term": "hola",
+         "translation": "hello",
+         "example": "¡Hola, ¿cómo estás?",
+         "flashcard_prompt": "Una persona saludando con una sonrisa"
+        },
+        {
+         "type": "vocab",
+         "term": "buenos días",
+         "translation": "good morning",
+         "example": "¡Buenos días!",
+         "flashcard_prompt": "Un sol brillante en el cielo"
+        },
+        {
+         "type": "vocab",
+         "term": "buenas noches",
+         "translation": "good evening",
+         "example": "¡Buenas noches!",
+         "flashcard_prompt": "Una luna llena en el cielo"
+        },
+        {
+         "type": "example",
+         "text": "¡Hola, ¿cómo estás?",
+         "translation": "Hello, how are you?"
+        },
+        {
+         "type": "example",
+         "text": "¡Buenas noches!",
+         "translation": "Good evening!"
+        },
+        {
+         "type": "grammar",
+         "title": "El uso de '¡Hola!' y '¡Buenas noches!'",
+         "explanation": "¡Hola! se usa para saludar en el día y la tarde. ¡Buenas noches! se usa para saludar en la noche."
+        },
+        {
+         "type": "exercise",
+         "exercise_type": "multiple_choice",
+         "question": "¿Cuándo se dice '¡Buenas noches!'?",
+         "answer": "en la noche",
+         "choices": [
+          "en la tarde",
+          "en el día",
+          "en la noche"
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "en_A1": {
+   "schema_version": 1,
+   "language": "en",
+   "level": "A1",
+   "focus": "at the market",
+   "title": "At the Market: A1 English Course",
+   "description": "This course introduces A1-level learners to basic vocabulary and phrases related to shopping and the market. It includes simple sentences and exercises to help learners practice using these words and phrases in context.",
+   "units": [
+    {
+     "title": "Market Basics",
+     "lessons": [
+      {
+       "title": "Fruits and Vegetables",
+       "items": [
+        {
+         "type": "vocab",
+         "term": "apple",
+         "translation": "яблоко",
+         "flashcard_prompt": "A red fruit with a green stem."
+        },
+        {
+         "type": "example",
+         "text": "Я хочу купить яблоко.",
+         "translation": "I want to buy an apple."
+        },
+        {
+         "type": "grammar",
+         "title": "Plural Nouns",
+         "explanation": "To make a noun plural, add -s or -es. For example, 'apples'."
+        },
+        {
+         "type": "exercise",
+         "exercise_type": "fill_blank",
+         "question": "Я хочу купить ___.",
+         "answer": "яблоки",
+         "choices": [
+          "яблоки",
+          "яблоко",
+          "яблока"
+         ]
+        }
+       ]
+      },
+      {
+       "title": "Meat and Fish",
+       "items": [
+        {
+         "type": "vocab",
+         "term": "chicken",
+         "translation": "курица",
+         "flashcard_prompt": "A bird with white meat and yellow skin."
+        },
+        {
+         "type": "example",
+         "text": "Я хочу купить куриную грудку.",
+         "translation": "I want to buy chicken breast."
+        },
+        {
+         "type": "grammar",
+         "title": "Possessive Adjectives",
+         "explanation": "To express ownership, use the possessive adjective. For example, 'my chicken'."
+        },
+        {
+         "type": "exercise",
+         "exercise_type": "multiple_choice",
+         "question": "Я хочу купить ___.",
+         "answer": "курицу",
+         "choices": [
+          "курицу",
+          "курицы",
+          "курицах"
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "de_A1": {
+   "schema_version": 1,
+   "language": "de",
+   "level": "A1",
+   "focus": "Reise und Grüße",
+   "title": "Reise und Grüße",
+   "description": "Dieser Kurs hilft Ihnen, grundlegende Reise- und Grüßewörter im Deutschen zu lernen. Er ist speziell für Anfänger auf Niveau A1 ausgelegt und enthält einfache, aber nützliche Wörter sowie grundlegende Sprachregeln.",
+   "units": [
+    {
+     "title": "Grüße und Reise",
+     "lessons": [
+      {
+       "title": "Grüße lernen",
+       "items": [
+        {
+         "type": "vocab",
+         "term": "Hallo",
+         "translation": "Hello",
+         "part_of_speech": "",
+         "example": "Hallo, wie geht es Ihnen?",
+         "flashcard_prompt": "Ein freundlicher Gruß an jemanden"
+        },
+        {
+         "type": "vocab",
+         "term": "Guten Tag",
+         "translation": "Good morning",
+         "part_of_speech": "",
+         "example": "Guten Tag, ich heiße Maria.",
+         "flashcard_prompt": "Ein freundlicher Gruß am Morgen"
+        },
+        {
+         "type": "vocab",
+         "term": "Guten Abend",
+         "translation": "Good evening",
+         "part_of_speech": "",
+         "example": "Guten Abend, ich heiße Johannes.",
+         "flashcard_prompt": "Ein freundlicher Gruß am Abend"
+        },
+        {
+         "type": "vocab",
+         "term": "Tschüss",
+         "translation": "Goodbye",
+         "part_of_speech": "",
+         "example": "Tschüss, bis bald!",
+         "flashcard_prompt": "Ein Abschiedsgruß"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "de_C1": {
+   "schema_version": 1,
+   "language": "de",
+   "level": "C1",
+   "focus": "Debating city traffic and the environment",
+   "title": "Stadtverkehr und Umwelt: Eine Diskussion",
+   "description": "Dieses Kursmodul zielt darauf ab, die Fähigkeiten der Teilnehmer:innen im Deutschen auf C1-Niveau zu verbessern, indem sie über städtische Verkehrsprobleme und deren Auswirkungen auf die Umwelt debattieren.",
+   "units": [
+    {
+     "title": "Umweltbewusstes Fahren",
+     "lessons": [
+      {
+       "title": "Verkehrspolitik",
+       "items": [
+        {
+         "type": "vocab",
+         "term": "Klimaschutz",
+         "translation": "climate protection",
+         "example": "Die Stadt hat neue Maßnahmen zur Verbesserung des Klimaschutzes beschlossen.",
+         "flashcard_prompt": "Ein Schild mit der Aufschrift 'Klimaschutz' an einer Straße"
+        },
+        {
+         "type": "example",
+         "text": "Wir müssen unsere Autos ökologischer betreiben, um den Klimawandel einzudämmen.",
+         "translation": "We have to drive our cars more environmentally to combat climate change."
+        },
+        {
+         "type": "grammar",
+         "title": "Passive Voice",
+         "explanation": "Passive Voice wird verwendet, wenn der Akteur nicht wichtig ist oder unbekannt ist."
+        },
+        {
+         "type": "exercise",
+         "exercise_type": "translate",
+         "question": "Übersetze ins Deutsche: 'We have to drive our cars more environmentally to combat climate change.'",
+         "answer": "Wir müssen unsere Autos ökologischer betreiben, um den Klimawandel einzudämmen.",
+         "choices": [
+          "Wir müssen unsere Autos ökologischer betreiben, um den Klimawandel einzudämmen.",
+          "Wir müssen unsere Autos ökologischer betreiben, um den Klimawandel zu bekämpfen."
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Verkehrsentwicklung",
+     "lessons": [
+      {
+       "title": "Öffentliche Verkehrsmittel",
+       "items": [
+        {
+         "type": "vocab",
+         "term": "Förderung",
+         "translation": "promotion",
+         "example": "Die Stadt fördert den Einsatz von Öffentlichen Verkehrsmitteln.",
+         "flashcard_prompt": "Ein Schild mit der Aufschrift 'Förderung Öffentlicher Verkehrsmittel' an einer Bushaltestelle"
+        },
+        {
+         "type": "example",
+         "text": "Die Stadt fördert den Einsatz von Öffentlichen Verkehrsmitteln.",
+         "translation": "The city promotes the use of public transportation."
+        },
+        {
+         "type": "grammar",
+         "title": "Subjekt-Prädikat-Konstruktion",
+         "explanation": "In diesem Konstruktionsmuster steht das Subjekt vor dem Prädikat."
+        },
+        {
+         "type": "exercise",
+         "exercise_type": "multiple_choice",
+         "question": "Wähle die richtige Formulierung: 'Die Stadt _ den Einsatz von Öffentlichen Verkehrsmitteln.'",
+         "answer": "fördert",
+         "choices": [
+          "fördert",
+          "unterstützt",
+          "verbietet"
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ru_A1": {
+   "schema_version": 1,
+   "language": "ru",
+   "level": "A1",
+   "focus": "family and home",
+   "title": "Моя семья и дом",
+   "description": "Этот курс поможет вам начать говорить на русском языке о своей семье и доме. Вы узнаете новые слова, предложения и правила грамматики, которые помогут вам общаться с родными и друзьями.",
+   "units": [
+    {
+     "title": "Моя семья",
+     "lessons": [
+      {
+       "title": "Семья",
+       "items": [
+        {
+         "type": "vocab",
+         "term": "родители",
+         "translation": "parents",
+         "flashcard_prompt": "Два человека, которые заботятся о вас."
+        },
+        {
+         "type": "vocab",
+         "term": "дети",
+         "translation": "children",
+         "flashcard_prompt": "Маленькие люди, которые еще не взрослые."
+        },
+        {
+         "type": "vocab",
+         "term": "брат",
+         "translation": "brother",
+         "flashcard_prompt": "Мужчина, который у вас есть."
+        },
+        {
+         "type": "vocab",
+         "term": "сестра",
+         "translation": "sister",
+         "flashcard_prompt": "Женщина, которая у вас есть."
+        },
+        {
+         "type": "example",
+         "text": "Мой брат живет в другой стране.",
+         "translation": "My brother lives in another country."
+        },
+        {
+         "type": "grammar",
+         "title": "Прилагательные",
+         "explanation": "Прилагательные в русском языке обычно стоят перед существительным."
+        },
+        {
+         "type": "exercise",
+         "exercise_type": "fill_blank",
+         "question": "Моя сестра ____________ студентка.",
+         "answer": "сестра",
+         "choices": [
+          "брат",
+          "сестра",
+          "родители"
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ja_A1": {
+   "schema_version": 1,
+   "language": "ja",
+   "level": "A1",
+   "focus": "travel and greetings",
+   "title": "旅と挨拶の日本語",
+   "description": "このコースでは、旅行と挨拶に関する基本的な日本語を学びます。フレーズの覚えるだけでなく、実際の会話で使用するための例文や、簡単な文法の説明も含まれています。",
+   "units": [
+    {
+     "title": "旅の準備",
+     "lessons": [
+      {
+       "title": "旅行の準備",
+       "items": [
+        {
+         "type": "vocab",
+         "term": "飛行機",
+         "translation": "airplane",
+         "flashcard_prompt": "青空を飛ぶ飛行機"
+        },
+        {
+         "type": "vocab",
+         "term": "鉄道",
+         "translation": "train",
+         "flashcard_prompt": "山の中を走る電車"
+        },
+        {
+         "type": "vocab",
+         "term": "荷物",
+         "translation": "luggage",
+         "flashcard_prompt": "荷物を運ぶ手"
+        },
+        {
+         "type": "example",
+         "text": "飛行機で東京に行く。",
+         "translation": "Take a plane to Tokyo."
+        },
+        {
+         "type": "example",
+         "text": "鉄道で京都に行く。",
+         "translation": "Take a train to Kyoto."
+        },
+        {
+         "type": "grammar",
+         "title": "て形",
+         "explanation": "て形は、動作や状態を表す動詞の後につく。"
+        },
+        {
+         "type": "exercise",
+         "exercise_type": "fill_blank",
+         "question": "荷物を運ぶためには、_____を使う。",
+         "answer": "荷物",
+         "choices": [
+          "荷物",
+          "飛行機",
+          "鉄道"
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "fr_A2": {
+   "schema_version": 1,
+   "language": "fr",
+   "level": "A2",
+   "focus": "ordering in a cafe",
+   "title": "Commande au café",
+   "description": "Ce cours vous aidera à comprendre et à pratiquer les expressions utiles pour commander dans un café, en utilisant des termes simples et des phrases courtes. Vous apprendrez à demander des boissons, à préciser vos préférences et à exprimer des souhaits.",
+   "units": [
+    {
+     "title": "Commande de base",
+     "lessons": [
+      {
+       "title": "Commande de boissons",
+       "items": [
+        {
+         "type": "vocab",
+         "term": "café",
+         "translation": "coffee",
+         "example": "Je veux un café.",
+         "flashcard_prompt": "Un verre rempli de café noir."
+        },
+        {
+         "type": "vocab",
+         "term": "thé",
+         "translation": "tea",
+         "example": "Je préfère un thé vert.",
+         "flashcard_prompt": "Une tasse de thé vert avec des feuilles."
+        },
+        {
+         "type": "vocab",
+         "term": "boisson",
+         "translation": "drink",
+         "example": "Je veux une boisson fraîche.",
+         "flashcard_prompt": "Un verre de jus de fruit."
+        },
+        {
+         "type": "example",
+         "text": "Je veux un café, s'il vous plaît.",
+         "translation": "I want a coffee, please."
+        },
+        {
+         "type": "example",
+         "text": "Je préfère un thé vert, s'il vous plaît.",
+         "translation": "I prefer a green tea, please."
+        },
+        {
+         "type": "grammar",
+         "title": "Préposition 'de'",
+         "explanation": "La préposition 'de' est utilisée pour exprimer la quantité ou le type de boisson. Par exemple, 'un café' signifie 'one cup of coffee'."
+        },
+        {
+         "type": "exercise",
+         "exercise_type": "fill_blank",
+         "question": "Je veux __________, s'il vous plaît.",
+         "answer": "un café",
+         "choices": [
+          "un thé",
+          "un jus",
+          "un café"
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "zh_A1": {
+   "schema_version": 1,
+   "language": "zh",
+   "level": "A1",
+   "focus": "food and drink",
+   "title": "美食与饮品入门",
+   "description": "本课程旨在帮助初学者掌握基础的食品和饮品词汇，通过单词卡片、例句、语法点和练习题，逐步提高对食品和饮品相关词汇的理解和运用。",
+   "units": [
+    {
+     "title": "美食与饮品",
+     "lessons": [
+      {
+       "title": "认识食品",
+       "items": [
+        {
+         "type": "vocab",
+         "term": "面包",
+         "translation": "bread",
+         "part_of_speech": "noun",
+         "example": "我今天吃了面包。",
+         "flashcard_prompt": "一个新鲜出炉的面包，表面金黄，内部松软多孔"
+        },
+        {
+         "type": "vocab",
+         "term": "苹果",
+         "translation": "apple",
+         "part_of_speech": "noun",
+         "example": "我喜欢吃苹果。",
+         "flashcard_prompt": "一个红彤彤的苹果，表面光滑，带有一小片叶子"
+        },
+        {
+         "type": "example",
+         "text": "我今天吃了面包。",
+         "translation": "I ate bread today."
+        },
+        {
+         "type": "example",
+         "text": "我喜欢吃苹果。",
+         "translation": "I like eating apples."
+        },
+        {
+         "type": "grammar",
+         "title": "名词单复数",
+         "explanation": "名词在中文中没有单复数变化，但有时需要根据上下文理解其数量。"
+        },
+        {
+         "type": "exercise",
+         "exercise_type": "fill_blank",
+         "question": "我今天吃了________。",
+         "answer": "面包",
+         "choices": [
+          "面包",
+          "苹果"
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "photo_analyses": {
+  "half": {
+   "full_body": true,
+   "summary": "The person has a slim build and is wearing a red checkered shirt.",
+   "colours": [
+    "red",
+    "black",
+    "white"
+   ],
+   "outfit": "separates",
+   "suggestions": {
+    "top": {
+     "neckline": "collared",
+     "sleeve": "long sleeves"
+    },
+    "bottom": {
+     "cut": "slim",
+     "length": "ankle length"
+    }
+   },
+   "occasion": "work",
+   "style": "classic",
+   "tips": [
+    "Pair the shirt with slim fit trousers for a polished look.",
+    "Consider adding a blazer for a more formal appearance."
+   ]
+  },
+  "p1": {
+   "full_body": true,
+   "summary": "The person has long hair and is wearing a casual outfit with a gray t-shirt and blue jeans.",
+   "colours": [
+    "gray",
+    "blue",
+    "white"
+   ],
+   "outfit": "separates",
+   "suggestions": {
+    "top": {
+     "neckline": "crew neck",
+     "sleeve": "short sleeves"
+    },
+    "bottom": {
+     "cut": "straight",
+     "length": "ankle length"
+    }
+   },
+   "occasion": "everyday",
+   "style": "streetwear",
+   "tips": [
+    "Pair with sneakers for a more casual look.",
+    "Consider adding a belt for a more defined waistline."
+   ]
+  },
+  "p2": {
+   "full_body": true,
+   "summary": "The person has a well-proportioned frame with broad shoulders and long legs. They are currently wearing a white dress shirt and dark trousers.",
+   "colours": [
+    "white",
+    "black",
+    "brown"
+   ],
+   "outfit": "separates",
+   "suggestions": {
+    "top": {
+     "neckline": "collared",
+     "sleeve": "long sleeves"
+    },
+    "bottom": {
+     "cut": "straight",
+     "length": "ankle length"
+    }
+   },
+   "occasion": "work",
+   "style": "classic",
+   "tips": [
+    "Pair a crisp white dress shirt with dark trousers for a polished look.",
+    "Consider adding a blazer for a more formal appearance."
+   ]
+  },
+  "p3": {
+   "full_body": true,
+   "summary": "The person is wearing a navy cardigan over a cream blouse paired with beige trousers and white shoes. They have a classic and elegant style.",
+   "colours": [
+    "navy",
+    "cream",
+    "beige",
+    "white"
+   ],
+   "outfit": "separates",
+   "suggestions": {
+    "top": {
+     "neckline": "scoop neck",
+     "sleeve": "long sleeves"
+    },
+    "bottom": {
+     "cut": "straight",
+     "fabric": "cotton"
+    }
+   },
+   "occasion": "everyday",
+   "style": "classic",
+   "tips": [
+    "Pair the outfit with a statement necklace for a touch of elegance.",
+    "Consider adding a small scarf or a belt to define the waistline."
+   ]
+  },
+  "p4": {
+   "full_body": true,
+   "summary": "A person with a broad shoulder and long legs, wearing a green dress with a V-neck and short sleeves.",
+   "colours": [
+    "green",
+    "brown",
+    "black"
+   ],
+   "outfit": "dress",
+   "suggestions": {
+    "top": {
+     "neckline": "V-neck",
+     "sleeve": "short sleeves"
+    }
+   },
+   "occasion": "everyday",
+   "style": "minimal",
+   "tips": [
+    "Pair the dress with neutral accessories for a sophisticated look.",
+    "Consider adding a belt to define the waist and create a more fitted silhouette."
+   ]
+  },
+  "p5": {
+   "full_body": true,
+   "summary": "The person is wearing a bright yellow hooded jacket, dark shorts, and black hiking boots, suitable for outdoor activities.",
+   "colours": [
+    "yellow",
+    "black",
+    "green"
+   ],
+   "outfit": "separates",
+   "suggestions": {
+    "top": {
+     "neckline": "collared",
+     "sleeve": "long sleeves"
+    },
+    "bottom": {
+     "cut": "straight",
+     "length": "ankle length"
+    }
+   },
+   "occasion": "sport",
+   "style": "streetwear",
+   "tips": [
+    "Pair the jacket with a casual shirt underneath for a relaxed look.",
+    "Consider adding a backpack for a more practical and stylish hiking outfit."
+   ]
+  }
+ },
+ "brand_concept": {
+  "name": "Nightjar",
+  "name_ideas": [
+   "Nite",
+   "Nxt"
+  ],
+  "taglines": [
+   "Fresh Brewed Midnight",
+   "The Midnight Brew",
+   "Midnight's Brew"
+  ],
+  "palette": [
+   {
+    "role": "primary",
+    "hex": "#0078D4",
+    "name": "Midnight Blue"
+   },
+   {
+    "role": "secondary",
+    "hex": "#F5C63C",
+    "name": "Sunset"
+   },
+   {
+    "role": "accent",
+    "hex": "#FF0000",
+    "name": "Crimson"
+   },
+   {
+    "role": "dark",
+    "hex": "#333333",
+    "name": "Dark Shadow"
+   },
+   {
+    "role": "light",
+    "hex": "#FFFFFF",
+    "name": "Midnight Snow"
+   }
+  ],
+  "font": "clean_sans",
+  "logo_ideas": [
+   {
+    "title": "Stellar Phase",
+    "description": "A crescent moon with a star above it",
+    "prompt": "A crescent moon with a star above it"
+   },
+   {
+    "title": "Sip of Twilight",
+    "description": "A cup with a shadow of a leaf",
+    "prompt": "A cup with a shadow of a leaf"
+   },
+   {
+    "title": "Midnight Sip",
+    "description": "A coffee bean with a dew drop",
+    "prompt": "A coffee bean with a dew drop"
+   }
+  ],
+  "voice": "Nightjar speaks with a refined, whispering tone, emphasizing the premium quality and natural origins of their cold brew. They aim to evoke a sense of quiet sophistication, inviting office workers to savor their product amidst the late-night rush.",
+  "style": "symbol",
+  "moods": [
+   "premium",
+   "natural"
+  ]
+ }
+}

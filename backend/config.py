@@ -4008,6 +4008,9 @@ LANGUAGE_TEACHER_AUTHOR_MAX_RETRIES: int = int(
 # Sanity ceilings the schema validator enforces so a runaway generation can't
 # author a 10,000-item course the renderer then tries to draw flashcards for.
 LANGUAGE_TEACHER_MAX_UNITS: int = 20
+# The prompt asks for two or three units; a course that comes back with fewer than this
+# is asked for the missing part (KI-220). Imported courses may have any number.
+LANGUAGE_TEACHER_MIN_UNITS: int = 2
 LANGUAGE_TEACHER_MAX_LESSONS_PER_UNIT: int = 20
 LANGUAGE_TEACHER_MAX_ITEMS_PER_LESSON: int = 40
 # Session-scoped course library cap (wiped on leaving the sub-module anyway);

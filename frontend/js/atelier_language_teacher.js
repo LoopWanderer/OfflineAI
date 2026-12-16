@@ -479,7 +479,10 @@
 
   function renderExercise(item) {
     const wrap = el("div", "lt-exercise");
+    // What to do and, for a gap, what the sentence means. Older exported courses have neither.
+    if (item.instruction) wrap.appendChild(el("p", "studio-note", item.instruction));
     wrap.appendChild(el("p", "lt-exercise-q", item.question));
+    if (item.hint) wrap.appendChild(el("p", "lt-translation", `— ${item.hint}`));
     const feedback = el("span", "lt-exercise-feedback");
 
     if (item.exercise_type === "multiple_choice" && Array.isArray(item.choices)) {

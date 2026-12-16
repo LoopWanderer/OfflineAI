@@ -248,7 +248,7 @@ def _run_author_job(job: jobs.LTJob, spec: ca.CourseSpec) -> None:
     _touch_idle()
     author = ca.get_author()
     try:
-        course = asyncio.run(author.author(spec))
+        course = asyncio.run(author.author(spec, on_phase=lambda phase: job.update(phase=phase)))
     except ca.CourseAuthoringError as exc:
         log.warning("language_teacher author job %s failed: %s", job.id, exc)
         job.fail(str(exc))

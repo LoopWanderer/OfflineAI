@@ -12,7 +12,10 @@ is a Phase-8 ledger row.
 from __future__ import annotations
 
 import asyncio
+import copy
+import json
 import logging
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -20,7 +23,7 @@ from fastapi.testclient import TestClient
 from backend import config, idle_policy, model_manager, resource_monitor, session
 from backend.main import app
 from backend.products.atelier.language_teacher import course_author as ca
-from backend.products.atelier.language_teacher import jobs, lesson_render, speaking
+from backend.products.atelier.language_teacher import exercises, jobs, lesson_render, speaking, wording
 
 client = TestClient(app)
 
@@ -70,6 +73,25 @@ class StubClient:
 
 def _valid_course_json(language="es", level="A1"):
     return ca.course_to_json(ca.build_mock_course(ca.CourseSpec(language, level, "greetings")))
+
+
+# The right answers to the Spanish mock course's three exercises.
+SOLVED_ES = '{"1": ["hola"], "2": ["agua"], "3": ["libro"]}'
+
+# What the real model wrote in the hardware checks of 2026-12-16, shortened.
+REAL = json.loads((Path(__file__).parent / "data" / "atelier_real_answers.json").read_text(encoding="utf-8"))
+REAL_COURSES = REAL["courses"]
+
+
+def _write_course(replies, language="es", level="A1", **options):
+    """(the finished course, the stub) for a model that gives these replies."""
+    stub = StubClient([r if isinstance(r, str) else json.dumps(r, ensure_ascii=False) for r in replies])
+    author = ca.VLMCourseAuthor(stub, **options)
+    return asyncio.run(author.author(ca.CourseSpec(language, level, "greetings"))), stub
+
+
+def _all_items(course, kind):
+    return [i for u in course["units"] for l in u["lessons"] for i in l["items"] if i["type"] == kind]
 
 
 # ===========================================================================
@@ -151,23 +173,23 @@ def test_parse_course_json_handles_fenced_and_chatty_replies():
 
 
 def test_vlm_author_succeeds_on_first_valid_reply():
-    stub = StubClient([_valid_course_json()])
+    stub = StubClient([_valid_course_json(), SOLVED_ES])
     author = ca.VLMCourseAuthor(stub)
     course = asyncio.run(author.author(ca.CourseSpec("es", "A1", "greetings")))
     assert ca.validate_course(course) == []
     assert course["id"].startswith("course-")
-    assert len(stub.calls) == 1
+    assert len(stub.calls) == 2  # the course, then its exercises solved
 
 
 def test_vlm_author_auto_retries_with_the_error_in_the_reprompt():
     # First reply is malformed (empty units); second is valid. The retry must
     # carry the validation error text (the auto-retry contract).
     bad = '{"language":"es","level":"A1","focus":"x","title":"t","description":"","units":[]}'
-    stub = StubClient([bad, _valid_course_json()])
+    stub = StubClient([bad, _valid_course_json(), SOLVED_ES])
     author = ca.VLMCourseAuthor(stub, max_retries=2)
     course = asyncio.run(author.author(ca.CourseSpec("es", "A1", "greetings")))
     assert ca.validate_course(course) == []
-    assert len(stub.calls) == 2
+    assert len(stub.calls) == 3  # two tries, then the exercises solved
     # The 2nd prompt's user message must include the previous error.
     retry_user = stub.calls[1][-1]["content"]
     assert "did NOT satisfy the schema" in retry_user
@@ -192,6 +214,299 @@ def test_unsupported_language_and_level_rejected():
         ca.CourseSpec("xx", "A1", "x").normalized()
     with pytest.raises(ca.UnsupportedLevelError):
         ca.CourseSpec("es", "Z9", "x").normalized()
+
+
+# ===========================================================================
+# KI-199: flashcards are drawn from English descriptions
+# ===========================================================================
+
+
+@pytest.mark.parametrize("key", [k for k in REAL_COURSES if k != "en_A1"])
+def test_picture_descriptions_in_other_languages_are_caught(key):
+    """KI-199: FLUX understands English only, and the model wrote these in the language taught."""
+    prompts = [i["flashcard_prompt"] for i in _all_items(REAL_COURSES[key], "vocab")]
+    assert prompts and all(wording.picture_problem(p) for p in prompts), prompts
+
+
+@pytest.mark.parametrize("prompt", [
+    "Ein Abschiedsgruß", "Rotes Auto", "Grand chien", "Perro marrón", "Koffer", "青空を飛ぶ飛行機",
+    "Un hombre saluda a su amigo en la estación", "L'homme boit de l'eau", "Мужчина, который у вас есть.",
+])
+def test_a_picture_description_must_show_that_it_is_english(prompt):
+    assert "English" in wording.picture_problem(prompt)
+
+
+@pytest.mark.parametrize("prompt", [
+    "A red fruit with a green stem.", "A bird with white meat and yellow skin.",
+    "Two people waving at each other on a street", "A cup of café au lait on a table",
+    "An open suitcase full of clothes, no text in the image", "A glass of water, without any words or letters.",
+])
+def test_good_picture_descriptions_are_left_alone(prompt):
+    assert wording.picture_problem(prompt) is None
+    assert wording.picture_prompt(prompt, "thing") == prompt
+
+
+@pytest.mark.parametrize("prompt", [
+    "A sign at a bus stop saying 'Promotion'", "A poster with the word hello", "A shop with a sign",
+    "A notebook with the letters A, B and C", 'A card with "welcome" on it',
+])
+def test_a_picture_description_must_not_ask_for_lettering(prompt):
+    assert "sign, letters or words" in wording.picture_problem(prompt)
+
+
+def test_a_lesson_about_signs_may_show_one():
+    assert wording.picture_problem("A round traffic sign beside a road", "sign") is None
+
+
+def test_greetings_are_drawn_as_a_scene():
+    """KI-199: "Guten Tag" became a puppy. A greeting on its own can't be drawn."""
+    assert "drawn" in wording.picture_problem("A friendly greeting for the morning")
+    for meaning in ("Hello", "good morning", "Good evening", "goodbye", "Thank you!", "see you (informal)"):
+        scene = wording.picture_prompt("A bright sun in the sky", meaning)
+        assert wording.picture_problem(scene, meaning) is None, scene
+        assert wording._BEINGS.search(scene), scene
+    # A scene of the model's own is kept, and a thing isn't made into a greeting.
+    assert wording.picture_prompt("Two friends hugging in a park", "hello") == "Two friends hugging in a park"
+    assert "waving" not in wording.picture_prompt("", "highway")
+
+
+def test_a_lesson_of_an_older_course_gets_english_pictures():
+    """Exported courses keep their descriptions; the cards are drawn from new ones."""
+    course = ca.course_from_json(json.dumps(REAL_COURSES["ru_A1"]))
+    cards = lesson_render.flashcard_requests(course["units"][0]["lessons"][0], "ru")
+    assert [c.prompt for c in cards] == [
+        f"a simple, clear picture of {w}" for w in ("parents", "children", "brother", "sister")]
+    assert [c.term for c in cards] == ["родители", "дети", "брат", "сестра"]
+
+
+# ===========================================================================
+# KI-220: every field in its language
+# ===========================================================================
+
+
+@pytest.mark.parametrize("key", list(REAL_COURSES))
+def test_the_real_courses_have_language_faults(key):
+    """KI-220: all of them passed the check and none explained itself in English
+    (the English one had Russian in it)."""
+    course = REAL_COURSES[key]
+    assert ca.validate_course(course) == []
+    faults = " ".join(ca.language_faults(course))
+    expected = ("items[0].translation", "items[1].text", "items[3].exercise") if key == "en_A1" else (
+        "title: must be in English", "description: must be in English", ".flashcard_prompt")
+    assert all(e in faults for e in expected), faults
+
+
+@pytest.mark.parametrize("key", list(REAL_COURSES))
+def test_courses_exported_earlier_still_import(key):
+    course = ca.course_from_json(json.dumps(REAL_COURSES[key], ensure_ascii=False))
+    assert course["title"] == REAL_COURSES[key]["title"]
+    assert _all_items(course, "exercise") == [
+        {**i, "index": n} for n, i in (
+            (n, i) for u in REAL_COURSES[key]["units"] for l in u["lessons"]
+            for n, i in enumerate(l["items"])) if i["type"] == "exercise"]
+
+
+@pytest.mark.parametrize("language", list(config.LANGUAGE_TEACHER_LANGUAGES))
+def test_a_course_in_the_right_languages_has_no_faults(language):
+    assert ca.language_faults(ca.build_mock_course(ca.CourseSpec(language, "A1", "food"))) == []
+
+
+@pytest.mark.parametrize("text", [
+    "Market Basics", "Fruits and Vegetables", "At the café", "Use der, die or das before a noun.",
+    "The verb 'быть' is usually left out: 'Я студент'.", "The て-form connects two verbs.",
+    "Nouns have one of three genders: 'der', 'die' or 'das'.", "climate protection", "Hotel",
+])
+def test_english_texts_are_not_mistaken(text):
+    assert not wording.is_not_english(text)
+
+
+@pytest.mark.parametrize("text, language, wrong", [
+    ("Ich packe meinen Koffer.", "de", False), ("I am packing my suitcase.", "de", True),
+    ("¡Voy a visitar la ciudad!", "es", False), ("Je veux un café.", "fr", False),
+    ("Я хочу купить яблоко.", "en", True), ("I want to buy an apple.", "en", False),
+    ("Мой брат живет здесь.", "ru", False), ("My brother lives here.", "ru", True),
+    ("我喜欢吃苹果。", "zh", False), ("りんごが好きです。", "zh", True),
+    ("りんごが好きです。", "ja", False), ("Hola", "ja", True),
+])
+def test_the_language_of_a_sentence(text, language, wrong):
+    assert wording.is_not_in(text, language, sentence=True) is wrong
+
+
+def test_the_prompt_names_the_language_of_every_field():
+    german = ca.build_authoring_messages(ca.CourseSpec("de", "A1", "travel"))[-1]["content"]
+    for field in ("'title'", "'description'", "'explanation'", "'translation'", "'hint'", "'flashcard_prompt'"):
+        assert field in german[german.index("- In English:"):german.index("- In German:")]
+    for field in ("'term'", "'example'", "'text'", "'sentence'", "'answer'"):
+        assert field in german[german.index("- In German:"):german.index("PICTURES:")]
+    assert "Two people waving" in german and "Never ask for a sign" in german
+    # The owner's answer V: the English course is in simple English only.
+    english = ca.build_authoring_messages(ca.CourseSpec("en", "A1", "travel"))[-1]["content"]
+    assert "Never write a word of another language" in english
+    assert "explained in short, simple English" in english
+    assert "its meaning in English" not in english and '"translate"' not in english
+
+
+def test_wrong_languages_go_back_to_the_model_with_its_own_reply():
+    wrong = ca.build_mock_course(ca.CourseSpec("es", "A1", "greetings"))
+    wrong["description"] = "Este curso de español te ayudará a saludar."
+    course, stub = _write_course([wrong, _valid_course_json(), SOLVED_ES])
+    assert course["description"].startswith("A A1 starter course")
+    roles = [m["role"] for m in stub.calls[1]]
+    assert roles == ["system", "user", "assistant", "user"]
+    assert "Este curso" in stub.calls[1][2]["content"]
+    assert "description: must be in English" in stub.calls[1][3]["content"]
+
+
+def test_what_stays_in_the_wrong_language_is_taken_out():
+    """The model keeps at it: the course still comes out, without the wrong parts."""
+    course, _ = _write_course([REAL_COURSES["de_C1"]] * 3, language="de", level="C1")
+    assert course["title"] == "German C1: greetings"
+    assert [u["title"] for u in course["units"]] == ["Unit 1", "Unit 2"]  # "Verkehrsentwicklung" too
+    assert [i["term"] for i in _all_items(course, "vocab")] == ["Klimaschutz", "Förderung"]
+    assert all(wording.picture_problem(i["flashcard_prompt"]) is None for i in _all_items(course, "vocab"))
+    assert ca.language_faults(course) == []
+
+
+@pytest.mark.parametrize("replies, language", [
+    (["no", '{"units": []}', "no"], "es"),
+    ([REAL_COURSES["en_A1"]] * 3 + ["no", "no"], "en"),  # Russian to the end: no words left
+])
+def test_a_failed_course_is_explained_in_plain_words(replies, language):
+    with pytest.raises(ca.CourseAuthoringError) as failed:
+        _write_course(replies, language=language)
+    assert str(failed.value) == ca.NO_COURSE
+    assert not set("[]{}_'") & set(str(failed.value))
+
+
+def test_the_missing_unit_is_asked_for():
+    """KI-220: the prompt asks for two or three units, and most courses had one."""
+    whole = ca.build_mock_course(ca.CourseSpec("es", "A1", "greetings"))
+    half = {**whole, "units": whole["units"][:1]}
+    course, stub = _write_course([half, whole, SOLVED_ES])  # it sent the first unit along again
+    assert [u["title"] for u in course["units"]] == ["Unit 1 — First words", "Unit 2 — Everyday things"]
+    assert "Now write the 1 missing unit(s)" in stub.calls[1][-1]["content"]
+    assert "gracias" in stub.calls[1][-1]["content"]  # what was taught already
+
+    # Two units that both lost their titles are still two units.
+    first, second = REAL_COURSES["de_C1"]["units"]
+    plain = {**REAL_COURSES["de_C1"], "units": [first]}
+    course, _ = _write_course([plain] * 3 + [{"units": [second]}], language="de", level="C1")
+    assert [u["title"] for u in course["units"]] == ["Unit 1", "Unit 2"]
+
+    # Without an answer to that, the short course is still a course.
+    course, _ = _write_course([half, "no", "no", '{"1": ["hola"], "2": ["agua"]}'])
+    assert len(course["units"]) == 1 and len(_all_items(course, "exercise")) == 2
+
+
+def test_the_page_is_told_what_the_author_is_doing():
+    phases = []
+    stub = StubClient(["no", _valid_course_json(), SOLVED_ES])
+    asyncio.run(ca.VLMCourseAuthor(stub).author(ca.CourseSpec("es", "A1", "x"), on_phase=phases.append))
+    assert phases == ["Correcting the course…", "Checking the exercises…"]
+
+
+# ===========================================================================
+# KI-220: exercises with one right answer
+# ===========================================================================
+
+
+def _tidy(language="de", **item):
+    name = config.LANGUAGE_TEACHER_LANGUAGES[language]
+    return exercises.tidy({"type": "exercise", **item}, language, name)
+
+
+def test_the_gap_is_where_the_answer_goes():
+    made = _tidy(exercise_type="fill_blank", sentence="Ich packe meinen Koffer.", answer="koffer",
+                 hint="I am packing my suitcase.")
+    assert made["question"] == "Ich packe meinen ___."
+    assert (made["instruction"], made["hint"]) == ("Fill in the gap.", "I am packing my suitcase.")
+    for sentence, answer in (
+        ("Ich packe meinen Koffer.", "Hotel"),  # not in the sentence
+        ("Der Koffer ist mein Koffer.", "Koffer"),  # there twice
+        ("Ich bin ___.", "bin müde"),  # written twice once filled in
+        ("Ich ___ nach ___.", "fahre"),  # two gaps
+        ("Koffer", "Koffer"),  # nothing left to go by
+    ):
+        assert _tidy(exercise_type="fill_blank", sentence=sentence, answer=answer) is None, sentence
+
+
+def test_faulty_exercises_of_the_real_courses_are_dropped():
+    def tidied(key):
+        language = key[:2]
+        return [exercises.tidy(i, language, config.LANGUAGE_TEACHER_LANGUAGES[language])
+                for i in _all_items(REAL_COURSES[key], "exercise")]
+    assert tidied("ru_A1") == [None]  # "Моя сестра ___ студентка.", answer "сестра"
+    assert tidied("ja_A1") == [None]  # the answer stands in the question
+    assert tidied("en_A1") == [None, None]  # Russian
+    translate, choice = tidied("de_C1")
+    assert translate is None  # a whole sentence, which can be put in many ways
+    assert choice["question"] == "Die Stadt ___ den Einsatz von Öffentlichen Verkehrsmitteln."
+    assert choice["choices"] == ["fördert", "unterstützt", "verbietet"]
+    # A gap with choices is multiple choice; the page showed a text box and no choices.
+    assert tidied("zh_A1")[0]["exercise_type"] == "multiple_choice"
+
+
+def test_multiple_choice_has_one_right_option():
+    question = {"exercise_type": "multiple_choice", "question": "Which word means 'suitcase'?"}
+    assert _tidy(**question, choices=["Koffer", "Hotel"], answer="koffer")["answer"] == "Koffer"
+    assert _tidy(**question, choices=["Koffer", "Hotel"], answer="B")["answer"] == "Hotel"
+    assert _tidy(**question, choices=["Koffer", "koffer!", "Hotel"], answer="Koffer") is None
+    assert _tidy(**question, choices=["Koffer", "Hotel"], answer="Flughafen") is None
+    assert _tidy(**question, choices=["Koffer"], answer="Koffer") is None
+
+
+def test_an_english_course_has_nothing_to_translate():
+    assert _tidy("en", exercise_type="translate", question="яблоко", answer="apple") is None
+    made = _tidy("en", exercise_type="fill_blank", sentence="I buy an apple.", answer="apple",
+                 hint="An apple is a red fruit.")
+    assert "hint" not in made  # it gives the answer away
+
+
+def test_the_model_solves_the_exercises_without_the_answers():
+    asked = [
+        _tidy(exercise_type="fill_blank", sentence="Ich packe meinen Koffer.", answer="Koffer"),
+        _tidy(exercise_type="multiple_choice", question="Which word means 'suitcase'?",
+              choices=["Koffer", "Hotel", "Ticket"], answer="Koffer"),
+    ]
+    prompt = exercises.solving_prompt(asked, "German", "A1")
+    assert "1. Fill in the gap. Ich packe meinen ___." in prompt
+    assert "packe meinen Koffer" not in prompt and '"answer"' not in prompt
+    options = {chr(65 + i): c for i, c in enumerate(exercises._shuffled(
+        asked[1]["choices"], asked[1]["question"]))}
+    right = next(letter for letter, c in options.items() if c == "Koffer")
+    other = next(letter for letter, c in options.items() if c == "Hotel")
+    for given, kept in (
+        ({1: ["Koffer"], 2: [right]}, [True, True]),
+        ({1: ["Ich packe meinen koffer."], 2: [f"{right}) Koffer"]}, [True, True]),
+        ({1: ["Koffer", "Rucksack"], 2: [right, other]}, [False, False]),  # a second right answer
+        ({1: ["Rucksack"], 2: [other]}, [False, False]),  # another answer
+        ({1: ["Koffer"]}, [True, False]),  # no answer
+        (None, [False, False]),
+    ):
+        assert exercises.keep_solved(asked, given) == kept, given
+    assert exercises.parse_solutions('Sure: {"1": ["Koffer"], "2": "B"}') == {1: ["Koffer"], 2: ["B"]}
+    assert exercises.parse_solutions("no") is None
+
+
+def test_a_lesson_never_ends_up_without_an_exercise():
+    """Dropped ones are replaced by one made from the lesson's own words."""
+    course, _ = _write_course([_valid_course_json(), '{"1": ["hola", "buenas"], "2": ["pan"], "3": []}'])
+    made = _all_items(course, "exercise")
+    assert len(made) == 2  # one per lesson
+    for item in made:
+        meaning = item["question"].split("“")[1].split("”")[0]
+        by_meaning = {i["translation"]: i["term"] for i in _all_items(course, "vocab")}
+        assert by_meaning[meaning] == item["answer"]
+        assert item["choices"].count(item["answer"]) == 1 and len(item["choices"]) == 3
+    assert all(l["items"] for u in course["units"] for l in u["lessons"])
+    # Words whose meanings overlap don't stand against each other.
+    assert exercises.from_vocabulary([{"term": "a", "translation": "good"}, {"term": "b", "translation": "good day"}], []) is None
+
+
+def test_the_page_shows_the_instruction_and_the_hint():
+    js = client.get("/js/atelier_language_teacher.js").text
+    body = js[js.index("function renderExercise("):js.index("function prepareMedia(")]
+    assert "item.instruction" in body and "item.hint" in body
 
 
 # ===========================================================================

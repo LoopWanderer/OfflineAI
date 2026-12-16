@@ -10,6 +10,10 @@ owns the *authoring* half of Language Teacher:
      human-readable, path-qualified errors (empty == valid) -- the same list is
      both the test oracle and the text fed back into the VLM on a retry.
 
+     `language_faults()` adds what only a course the model wrote is held to: a
+     course explains itself in English, teaches in the language taught, and
+     describes its flashcards in English (KI-199, KI-220; `wording.py`).
+
   2. **The authoring prompt + parse** -- `build_authoring_messages(spec)` writes
      the system+user messages instructing the model to emit STRICT JSON only;
      `parse_course_json(text)` tolerantly extracts the JSON object from a reply
@@ -20,10 +24,12 @@ owns the *authoring* half of Language Teacher:
 
        * ``VLMCourseAuthor`` (the REAL path, also runnable against the sandbox
          VLM in tests): calls the shared VLM ChatClient, parses, validates, and
-         **auto-retries** on a schema violation with the error injected into the
-         reprompt -- up to `config.LANGUAGE_TEACHER_AUTHOR_MAX_RETRIES` times --
-         then raises a clear `CourseAuthoringError` if it still cannot get a
-         valid course. This whole loop is pure Python + the frozen ChatClient
+         **auto-retries** on a schema violation or a field in the wrong language,
+         with its last reply and the errors in the reprompt -- up to
+         `config.LANGUAGE_TEACHER_AUTHOR_MAX_RETRIES` times -- then takes out what
+         is still in the wrong language, asks for a missing unit, has the model
+         solve the exercises (`exercises.py`), and raises a plain
+         `CourseAuthoringError` if it still cannot get a valid course. This whole loop is pure Python + the frozen ChatClient
          interface, so it runs FOR REAL under pytest with a stub client (a
          malformed-then-valid stub exercises the retry path).
 
@@ -49,9 +55,17 @@ import logging
 import re
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from backend import config, vlm
+from backend.products.atelier.language_teacher import exercises, wording
+from backend.products.atelier.language_teacher.exercises import (
+    EX_FILL_BLANK,
+    EX_MULTIPLE_CHOICE,
+    EX_TRANSLATE,
+    EXERCISE_TYPES,
+    ITEM_EXERCISE,
+)
 
 log = logging.getLogger("offline_ai.atelier.language_teacher.author")
 
@@ -65,14 +79,14 @@ SCHEMA_VERSION = 1
 ITEM_VOCAB = "vocab"
 ITEM_EXAMPLE = "example"
 ITEM_GRAMMAR = "grammar"
-ITEM_EXERCISE = "exercise"
 ITEM_TYPES = (ITEM_VOCAB, ITEM_EXAMPLE, ITEM_GRAMMAR, ITEM_EXERCISE)
+# The exercise kinds are in `exercises.py`. `multiple_choice` additionally carries
+# `choices`; `instruction` and `hint` (both English) are optional, and courses exported
+# before 2026-12-16 don't have them.
 
-# Exercise sub-kinds. `multiple_choice` additionally carries `choices`.
-EX_FILL_BLANK = "fill_blank"
-EX_TRANSLATE = "translate"
-EX_MULTIPLE_CHOICE = "multiple_choice"
-EXERCISE_TYPES = (EX_FILL_BLANK, EX_TRANSLATE, EX_MULTIPLE_CHOICE)
+# What the user reads when no course came out. The details are in the log.
+NO_COURSE = ("The course could not be written this time. Please try again, "
+             "perhaps with a shorter or simpler focus.")
 
 
 # ---------------------------------------------------------------------------
@@ -277,6 +291,142 @@ def validate_course(course: Any) -> List[str]:
     return errors
 
 
+# ===========================================================================
+# Which language each field is in (KI-199, KI-220)
+# ===========================================================================
+# Only courses the model writes are checked: an imported one is the user's own, and
+# those exported before this check must still open. A course explains itself in
+# English; the words and sentences being learned are in the language taught. The
+# English course is in simple English throughout.
+
+
+def _english(text: Any, language: str) -> bool:
+    """False when the text shows that it isn't English. In the English course not even
+    a quoted word may be in another language."""
+    return not wording.is_not_english(str(text or ""), quotes_allowed=language != "en")
+
+
+def _picture_meaning(item: Dict[str, Any], language: str) -> str:
+    """What a word's flashcard shows, in English."""
+    if language == "en":
+        return item.get("term") or ""  # its "translation" is an explanation
+    meaning = item.get("translation") or ""
+    is_verb = str(item.get("part_of_speech") or "").lower().startswith("verb")
+    return f"to {meaning}" if is_verb and not meaning.lower().startswith("to ") else meaning
+
+
+def flashcard_prompt(item: Dict[str, Any], language: str) -> str:
+    """The English description a word's flashcard is drawn from. Courses exported
+    before 2026-12-16 have descriptions in the language taught, which FLUX doesn't
+    understand; those are made anew from the word's meaning."""
+    return wording.picture_prompt(item.get("flashcard_prompt") or "", _picture_meaning(item, language))
+
+
+def _item_faults(item: Dict[str, Any], language: str) -> List[Tuple[str, str]]:
+    """(field, what is wrong with it) for one item of a course that fits the schema."""
+    name = config.LANGUAGE_TEACHER_LANGUAGES.get(language, language)
+    taught, english = f"must be in {name}", "must be in English"
+    faults: List[Tuple[str, str]] = []
+    if item["type"] == ITEM_VOCAB:
+        if wording.is_not_in(item["term"], language):
+            faults.append(("term", taught))
+        if not _english(item["translation"], language):
+            faults.append(("translation", english))
+        elif language == "en" and exercises.normalize_answer(
+                item["translation"]) == exercises.normalize_answer(item["term"]):
+            faults.append(("translation", "must explain the word in other, simple English words"))
+        if (item.get("example") or "").strip() and wording.is_not_in(
+                item["example"], language, sentence=True):
+            faults.append(("example", taught))
+        problem = wording.picture_problem(item["flashcard_prompt"], _picture_meaning(item, language))
+        if problem:
+            faults.append(("flashcard_prompt", problem))
+    elif item["type"] == ITEM_EXAMPLE:
+        if wording.is_not_in(item["text"], language, sentence=True):
+            faults.append(("text", taught))
+        if not _english(item["translation"], language):
+            faults.append(("translation", english))
+    elif item["type"] == ITEM_GRAMMAR:
+        faults += [(key, english) for key in ("title", "explanation") if not _english(item[key], language)]
+    else:
+        fault = exercises.language_fault(item, language, name)
+        if fault:
+            faults.append(("exercise", fault))
+    return faults
+
+
+def _titles(course: Dict[str, Any]):
+    """(path, the dict that holds it, what to call it instead) for every title."""
+    for ui, unit in enumerate(course["units"]):
+        yield f"units[{ui}].title", unit, f"Unit {ui + 1}"
+        for li, lesson in enumerate(unit["lessons"]):
+            yield f"units[{ui}].lessons[{li}].title", lesson, f"Lesson {li + 1}"
+
+
+def _wrong_titles(course: Dict[str, Any]) -> List[Tuple[str, Dict[str, Any], str]]:
+    """The unit and lesson titles that aren't English. One German word can't be told from
+    an English one ("Verkehrspolitik"), so it counts as wrong where another title is."""
+    language, titles = course["language"], list(_titles(course))
+    wrong = [t for t in titles if not _english(t[1]["title"], language)]
+    if wrong or not _english(course["title"], language):
+        wrong = [t for t in titles if t in wrong or not wording.is_surely_english(t[1]["title"])]
+    return wrong
+
+
+def language_faults(course: Dict[str, Any]) -> List[str]:
+    """Every field of a schema-valid course that is in the wrong language, as
+    path-qualified lines for the model (empty == none found)."""
+    language = course["language"]
+
+    def line(path: str, problem: str, text: Any) -> str:
+        return f"{path}: {problem} (got {str(text)[:60]!r})"
+
+    faults = [line(key, "must be in English", course[key])
+              for key in ("title", "description") if not _english(course.get(key), language)]
+    faults += [line(path, "must be in English", holder["title"]) for path, holder, _ in _wrong_titles(course)]
+    for ui, unit in enumerate(course["units"]):
+        for li, lesson in enumerate(unit["lessons"]):
+            for ii, item in enumerate(lesson["items"]):
+                faults += [
+                    line(f"units[{ui}].lessons[{li}].items[{ii}].{key}", problem, item.get(key, item.get("question")))
+                    for key, problem in _item_faults(item, language)
+                ]
+    return faults
+
+
+def repair_course(course: Dict[str, Any]) -> None:
+    """Take out of a schema-valid course what is still in the wrong language: a title gets
+    a plain English one, a picture description is made from the word's meaning, and an
+    item that teaches something wrong goes. May leave lessons without items."""
+    language, level = course["language"], course["level"]
+    name = config.LANGUAGE_TEACHER_LANGUAGES.get(language, language)
+    for _, holder, plain in _wrong_titles(course):
+        holder["title"] = plain
+    if not _english(course["title"], language):
+        course["title"] = f"{name} {level}: {course['focus']}"
+    if not _english(course.get("description"), language):
+        course["description"] = f"A {name} course at level {level}. Topic: {course['focus']}."
+    for unit in course["units"]:
+        for lesson in unit["lessons"]:
+            kept = []
+            for item in lesson["items"]:
+                wrong = {key for key, _ in _item_faults(item, language)}
+                if item["type"] == ITEM_VOCAB:
+                    item["flashcard_prompt"] = flashcard_prompt(item, language)
+                    wrong.discard("flashcard_prompt")
+                    if "example" in wrong:
+                        item.pop("example")
+                        wrong.discard("example")
+                    if wording.is_not_english(str(item.get("part_of_speech") or "")):
+                        item.pop("part_of_speech")
+                elif wrong == {"title"}:  # a grammar note
+                    item["title"] = "Grammar"
+                    wrong = set()
+                if not wrong:
+                    kept.append(item)
+            lesson["items"] = kept
+
+
 # ---------------------------------------------------------------------------
 # Normalization + ids (so the frontend can address any node stably)
 # ---------------------------------------------------------------------------
@@ -351,6 +501,9 @@ def course_from_json(text: str) -> Dict[str, Any]:
 # The authoring prompt + reply parsing
 # ===========================================================================
 
+# The most problems listed in one correction; a longer list only repeats itself.
+_MAX_ERRORS_SHOWN = 25
+
 _SYSTEM_PROMPT = (
     "You are an expert language-course author. You write structured, "
     "pedagogically-sound courses and you output ONLY strict, valid JSON -- no "
@@ -358,67 +511,125 @@ _SYSTEM_PROMPT = (
 )
 
 
-def _schema_hint() -> str:
-    """A compact, model-facing description of the required JSON shape."""
+def _schema_hint(spec: CourseSpec) -> str:
+    """The JSON the model must return, with the language of every field."""
+    taught = spec.language_name
+    if spec.language == "en":
+        meaning = "<what the word means, explained in short, simple English>"
+        example_meaning = "<the same said in other, simpler English words>"
+        hint = "<a clue in simple English, without the answer in it>"
+        translate = ""
+        languages = (
+            "LANGUAGE: everything is in English, in words a learner at this level knows. Never write a "
+            "word of another language anywhere: the learner can come from any country. 'translation' is "
+            "a short explanation in simple English, for example \"a place where people buy fresh food\".\n"
+        )
+    else:
+        meaning = "<its meaning in English>"
+        example_meaning = "<the same sentence in English>"
+        hint = "<what the whole sentence means, in English>"
+        translate = (
+            '        {"type":"exercise","exercise_type":"translate","question":"<a word of this lesson, '
+            f'in English>","answer":"<the same word in {taught}>"}},\n'
+        )
+        languages = (
+            f"LANGUAGE: the learner reads English and is only beginning to learn {taught}.\n"
+            "- In English: 'title' (of the course, every unit, every lesson and every grammar note), "
+            "'description', 'explanation', 'translation', 'part_of_speech', 'hint' and 'flashcard_prompt'.\n"
+            f"- In {taught}: 'term', 'example', 'text', 'sentence', 'choices', and the 'answer'.\n"
+        )
+    row = _STARTER_VOCAB[spec.language][3]
+    sample = json.dumps(
+        {"type": ITEM_VOCAB, "term": row[0], "translation": row[1], "part_of_speech": row[2],
+         "example": row[3], "flashcard_prompt": row[4][0].upper() + row[4][1:]}, ensure_ascii=False)
     return (
         "Return a single JSON object with this exact shape:\n"
         "{\n"
-        f'  "schema_version": {SCHEMA_VERSION},\n'
-        '  "language": "<code>",   // one of ' + ",".join(config.LANGUAGE_TEACHER_LANGUAGES) + "\n"
-        '  "level": "<CEFR>",      // one of ' + ",".join(config.LANGUAGE_TEACHER_LEVELS) + "\n"
-        '  "focus": "<the focus>",\n'
-        '  "title": "<course title>",\n'
-        '  "description": "<one-paragraph overview>",\n'
+        f'  "schema_version": {SCHEMA_VERSION}, "language": "{spec.language}", "level": "{spec.level}",\n'
+        f'  "focus": {json.dumps(spec.focus, ensure_ascii=False)},\n'
+        '  "title": "<course title in English>",\n'
+        '  "description": "<one paragraph in English>",\n'
         '  "units": [\n'
-        '    { "title": "<unit title>", "lessons": [\n'
-        '      { "title": "<lesson title>", "items": [\n'
-        '        {"type":"vocab","term":"<target-language word/phrase>",'
-        '"translation":"<English>","part_of_speech":"<optional>",'
-        '"example":"<optional target-language sentence>",'
-        '"flashcard_prompt":"<a vivid image description of the word, for an '
-        'illustrator; no text in the image>"},\n'
-        '        {"type":"example","text":"<target-language sentence>",'
-        '"translation":"<English>"},\n'
-        '        {"type":"grammar","title":"<point>","explanation":"<English '
-        'explanation>"},\n'
-        '        {"type":"exercise","exercise_type":"fill_blank|translate|'
-        'multiple_choice","question":"<prompt>","answer":"<the correct '
-        'answer>","choices":["<for multiple_choice only; must include the '
-        'answer>"]}\n'
+        '    { "title": "<unit title in English>", "lessons": [\n'
+        '      { "title": "<lesson title in English>", "items": [\n'
+        f'        {{"type":"vocab","term":"<word or phrase in {taught}>","translation":"{meaning}",'
+        f'"part_of_speech":"<optional>","example":"<a sentence in {taught} with this word>",'
+        '"flashcard_prompt":"<English description of a picture, see PICTURES>"},\n'
+        f'        {{"type":"example","text":"<a sentence in {taught}>","translation":"{example_meaning}"}},\n'
+        '        {"type":"grammar","title":"<point, in English>","explanation":"<a real rule, '
+        'explained in English>"},\n'
+        f'        {{"type":"exercise","exercise_type":"fill_blank","sentence":"<a complete sentence in '
+        f'{taught}, without a gap>","answer":"<the one word of that sentence to leave out>","hint":"{hint}"}},\n'
+        + translate +
+        '        {"type":"exercise","exercise_type":"multiple_choice","question":"<a sentence in '
+        f'{taught} with ___ where the answer goes>","choices":["<3 options in {taught}>"],'
+        f'"answer":"<the only right option>","hint":"{hint}"}}\n'
         "      ] }\n"
         "    ] }\n"
         "  ]\n"
         "}\n"
-        "Every 'vocab' item MUST carry a 'flashcard_prompt'. Every 'term', "
-        "'text', and vocab 'example' MUST be written in the target language. "
-        "Every 'exercise' MUST carry the correct 'answer'."
+        f"One vocab item as an example of the languages; don't reuse it: {sample}\n\n"
+        + languages +
+        "PICTURES: every 'vocab' item MUST carry a 'flashcard_prompt': one sentence in English that "
+        "tells an illustrator what to draw, starting with 'A', 'An' or 'Two'. It describes a thing or a "
+        "scene one can see. Never ask for a sign, letters or words in the picture. A greeting or another "
+        "word that isn't a thing needs a scene with people, for example 'Two people waving at each "
+        "other on a street'.\n"
+        "EXERCISES: each has exactly ONE right answer. With the hint only that answer fits, and the "
+        "other choices are wrong. Use words taught in the same lesson."
     )
 
 
 def build_authoring_messages(
-    spec: CourseSpec, *, previous_errors: Optional[Sequence[str]] = None
+    spec: CourseSpec, *, previous_errors: Optional[Sequence[str]] = None,
+    previous_reply: str = "",
 ) -> List[dict]:
-    """The chat messages that ask the VLM to author the course. On a retry,
-    `previous_errors` is injected so the model corrects exactly what failed."""
+    """The chat messages that ask the VLM to author the course. On a retry the
+    model gets its own last reply back, with `previous_errors`, so that it
+    corrects exactly what failed."""
     user = (
-        f"Author a {spec.language_name} ({spec.language}) language course at "
+        f"Write a course that teaches {spec.language_name} at "
         f"CEFR level {spec.level}, focused on: {spec.focus}.\n\n"
-        f"Aim for 2-3 units, each with 1-2 lessons; each lesson should mix "
-        f"several vocab entries (each with a flashcard image prompt), one or "
-        f"two example sentences, a short grammar note, and one or two "
-        f"exercises with answers. Keep it appropriate for the {spec.level} "
-        f"level.\n\n" + _schema_hint()
+        f"Write 2-3 units, each with 1-2 lessons. Each lesson has at least "
+        f"three vocab entries (each with a flashcard prompt), one or two "
+        f"example sentences, a short grammar note, and two or three exercises "
+        f"of different types. Keep it appropriate for the {spec.level} "
+        f"level.\n\n" + _schema_hint(spec)
     )
-    if previous_errors:
-        joined = "\n".join(f"- {e}" for e in previous_errors)
-        user += (
-            "\n\nYour previous reply did NOT satisfy the schema. Fix every one "
-            "of these problems and return corrected STRICT JSON only:\n" + joined
-        )
-    return [
+    messages = [
         vlm.make_text_message("system", _SYSTEM_PROMPT),
         vlm.make_text_message("user", user),
     ]
+    if previous_errors:
+        shown = list(previous_errors[:_MAX_ERRORS_SHOWN])
+        if len(previous_errors) > len(shown):
+            shown.append(f"and {len(previous_errors) - len(shown)} more of the same kinds")
+        correction = (
+            "Your previous reply did NOT satisfy the schema and the language rules. Fix every one "
+            "of these problems, keep what was right, and return the complete corrected STRICT "
+            "JSON only:\n" + "\n".join(f"- {e}" for e in shown)
+        )
+        if previous_reply:
+            messages.append(vlm.make_text_message("assistant", previous_reply))
+        messages.append(vlm.make_text_message("user", correction))
+    return messages
+
+
+def build_more_units_messages(spec: CourseSpec, course: Dict[str, Any], missing: int) -> List[dict]:
+    """Ask for the units a course is short of, with the course so far in view."""
+    so_far = {"title": course["title"], "units": [
+        {"title": u["title"], "lessons": [
+            {"title": lesson["title"], "taught": [i["term"] for i in lesson["items"] if i["type"] == ITEM_VOCAB]}
+            for lesson in u["lessons"]]}
+        for u in course["units"]]}
+    system, user = build_authoring_messages(spec)
+    return [system, vlm.make_text_message("user", (
+        f"{user['content']}\n\nThe first part is written. It has only {len(course['units'])} unit(s):\n"
+        + json.dumps(so_far, ensure_ascii=False)
+        + f"\n\nNow write the {missing} missing unit(s): the next step for the same learner, with new "
+        'words and other titles. Return one JSON object {"units": [...]} with ONLY the new unit(s), '
+        "in the shape and the languages described above."
+    ))]
 
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.S | re.I)
@@ -456,6 +667,45 @@ def parse_course_json(text: str) -> Dict[str, Any]:
 # ===========================================================================
 
 
+# Told in plain words what the author is doing, since a course takes a minute or so.
+PhaseCb = Callable[[str], None]
+
+
+def _no_phase(_phase: str) -> None:
+    pass
+
+
+def _key(text: str) -> str:
+    return exercises.normalize_answer(text)
+
+
+def _items(course: Dict[str, Any], kind: str) -> List[Dict[str, Any]]:
+    return [item for unit in course["units"] for lesson in unit["lessons"]
+            for item in lesson["items"] if item["type"] == kind]
+
+
+def _drop_empty(course: Dict[str, Any]) -> None:
+    for unit in course["units"]:
+        unit["lessons"] = [lesson for lesson in unit["lessons"] if lesson["items"]]
+    course["units"] = [unit for unit in course["units"] if unit["lessons"]]
+
+
+def _adopt(raw: Dict[str, Any], spec: CourseSpec) -> Dict[str, Any]:
+    """The model's course with what the user chose put in, so that it is judged only on
+    what it had to write, and its exercises in the fields the schema asks for."""
+    raw.update(schema_version=SCHEMA_VERSION, language=spec.language, level=spec.level, focus=spec.focus)
+    raw.setdefault("description", "")
+    units = raw.get("units")
+    for unit in units if isinstance(units, list) else []:
+        lessons = unit.get("lessons") if isinstance(unit, dict) else None
+        for lesson in lessons if isinstance(lessons, list) else []:
+            items = lesson.get("items") if isinstance(lesson, dict) else None
+            for item in items if isinstance(items, list) else []:
+                if isinstance(item, dict) and item.get("type") == ITEM_EXERCISE:
+                    exercises.settle(item)
+    return raw
+
+
 class VLMCourseAuthor:
     """The REAL author: prompt the VLM, parse, validate, auto-retry on a schema
     violation with the error in the reprompt, then normalize. Written now, run
@@ -481,49 +731,144 @@ class VLMCourseAuthor:
     def _resolve_client(self) -> "vlm.ChatClient":
         return self._client if self._client is not None else vlm.get_client()
 
-    async def author(self, spec: CourseSpec) -> Dict[str, Any]:
+    async def author(self, spec: CourseSpec, on_phase: PhaseCb = _no_phase) -> Dict[str, Any]:
         spec = spec.normalized()
         client = self._resolve_client()
-        errors: List[str] = []
-        last_reason = "no reply"
-        # 1 initial attempt + up to `_max_retries` corrective retries.
+        course = await self._write(client, spec, on_phase)
+        repair_course(course)
+        missing = config.LANGUAGE_TEACHER_MIN_UNITS - len(course["units"])
+        if missing > 0:
+            on_phase("Writing the missing part of the course…")
+            course["units"] += await self._more_units(client, spec, course, missing)
+        on_phase("Checking the exercises…")
+        await self._check_exercises(client, spec, course)
+        _drop_empty(course)
+        if not _items(course, ITEM_VOCAB):
+            log.warning("course for %s/%s: no words were left after the checks", spec.language, spec.level)
+            raise CourseAuthoringError(NO_COURSE)
+        return normalize_course(course, spec)
+
+    async def _write(
+        self, client: "vlm.ChatClient", spec: CourseSpec, on_phase: PhaseCb
+    ) -> Dict[str, Any]:
+        """The course as the model writes it: 1 attempt and up to `_max_retries`
+        corrections. Returns the attempt with the fewest language faults; raises when
+        none fits the schema."""
+        best: Optional[Dict[str, Any]] = None
+        fewest = 0
+        problems: List[str] = []
+        last_reply = ""
         for attempt in range(self._max_retries + 1):
-            messages = build_authoring_messages(
-                spec, previous_errors=errors if attempt else None
+            if attempt:
+                on_phase("Correcting the course…")
+            reply = await client.chat(
+                build_authoring_messages(
+                    spec, previous_errors=problems if attempt else None, previous_reply=last_reply),
+                max_tokens=4096, temperature=0.4,
             )
-            reply = await client.chat(messages, max_tokens=4096, temperature=0.4)
+            last_reply = str(reply)
             try:
-                raw = parse_course_json(reply)
+                raw = _adopt(parse_course_json(reply), spec)
             except CourseParseError as exc:
-                errors = [str(exc)]
-                last_reason = str(exc)
-                log.warning(
-                    "course authoring attempt %d: unparseable reply (%s) -- "
-                    "retrying", attempt + 1, exc,
-                )
+                problems = [str(exc)]
+                if vlm.ran_out_of_room(reply):
+                    problems = ["the reply was too long and was cut off: write 2 units with 1 lesson each"]
+                    last_reply = ""
+                log.warning("course authoring attempt %d: unparseable reply (%s)", attempt + 1, problems[0])
                 continue
-            # The model may omit language/level/focus; pin them from the spec
-            # before validating so it is judged only on the pedagogical content.
-            raw.setdefault("language", spec.language)
-            raw.setdefault("level", spec.level)
-            raw.setdefault("focus", spec.focus)
-            errors = validate_course(raw)
-            if not errors:
-                log.info(
-                    "course authored for %s/%s '%s' on attempt %d",
-                    spec.language, spec.level, spec.focus, attempt + 1,
-                )
-                return normalize_course(raw, spec)
-            last_reason = f"{len(errors)} schema error(s)"
-            log.warning(
-                "course authoring attempt %d: %d schema error(s) -- retrying "
-                "with the errors in the reprompt", attempt + 1, len(errors),
-            )
-        raise CourseAuthoringError(
-            f"the VLM did not produce a schema-valid course after "
-            f"{self._max_retries + 1} attempt(s) ({last_reason}). Last errors: "
-            f"{errors[:5]}"
-        )
+            problems = validate_course(raw)
+            if problems:
+                log.warning("course authoring attempt %d: %d schema error(s): %s",
+                            attempt + 1, len(problems), problems[:5])
+                continue
+            problems = language_faults(raw)
+            if best is None or len(problems) < fewest:
+                best, fewest = raw, len(problems)
+            if not problems:
+                break
+            log.warning("course authoring attempt %d: %d field(s) in the wrong language: %s",
+                        attempt + 1, len(problems), problems[:5])
+        if best is None:
+            log.warning("course for %s/%s '%s' given up after %d attempt(s): %s",
+                        spec.language, spec.level, spec.focus, self._max_retries + 1, problems[:5])
+            raise CourseAuthoringError(NO_COURSE)
+        log.info("course authored for %s/%s '%s' on attempt %d (%d language fault(s) left to repair)",
+                 spec.language, spec.level, spec.focus, attempt + 1, fewest)
+        return best
+
+    async def _more_units(
+        self, client: "vlm.ChatClient", spec: CourseSpec, course: Dict[str, Any], missing: int
+    ) -> List[Dict[str, Any]]:
+        """The units the course is short of, or none: a short course is still a course."""
+        taught = {_key(i["term"]) for i in _items(course, ITEM_VOCAB)}
+        for attempt in range(2):
+            reply = await client.chat(
+                build_more_units_messages(spec, course, missing), max_tokens=3000, temperature=0.4)
+            try:
+                raw = _adopt(parse_course_json(reply), spec)
+            except CourseParseError as exc:
+                log.warning("missing unit(s), attempt %d: %s", attempt + 1, exc)
+                continue
+            added = {**course, "units": raw.get("units")}
+            problems = validate_course(added)
+            if problems:
+                log.warning("missing unit(s), attempt %d: %s", attempt + 1, problems[:5])
+                continue
+            repair_course(added)
+            _drop_empty(added)
+            # The model may send the first unit along again: only one with new words is new.
+            new = [u for u in added["units"] if any(
+                _key(i["term"]) not in taught for i in _items({"units": [u]}, ITEM_VOCAB))][:missing]
+            if new:
+                for number, unit in enumerate(new, len(course["units"]) + 1):
+                    unit["title"] = re.sub(r"^Unit 1\b", f"Unit {number}", unit["title"])
+                return new
+            log.warning("missing unit(s), attempt %d: nothing new in the reply", attempt + 1)
+        return []
+
+    async def _check_exercises(
+        self, client: "vlm.ChatClient", spec: CourseSpec, course: Dict[str, Any]
+    ) -> None:
+        """Keep the exercises with one right answer (`exercises.py`). A lesson that had
+        or has none gets one made from its own words."""
+        lessons = [lesson for unit in course["units"] for lesson in unit["lessons"]]
+        written = len(_items(course, ITEM_EXERCISE))
+        for lesson in lessons:
+            tidied = [item if item["type"] != ITEM_EXERCISE
+                      else exercises.tidy(item, spec.language, spec.language_name)
+                      for item in lesson["items"]]
+            lesson["items"] = [item for item in tidied if item]
+        asked = _items(course, ITEM_EXERCISE)
+        kept = exercises.keep_solved(asked, await self._solve(client, spec, asked) if asked else None)
+        dropped = {id(item) for item, keep in zip(asked, kept) if not keep}
+        made, words = 0, _items(course, ITEM_VOCAB)
+        for lesson in lessons:
+            lesson["items"] = [item for item in lesson["items"] if id(item) not in dropped]
+            if not any(item["type"] == ITEM_EXERCISE for item in lesson["items"]):
+                own = exercises.from_vocabulary(
+                    [item for item in lesson["items"] if item["type"] == ITEM_VOCAB], words)
+                if own:
+                    lesson["items"].append(own)
+                    made += 1
+        log.info("exercises: %d written, %d left after the check in code, %d after the model solved "
+                 "them, %d made from the words", written, len(asked), sum(kept), made)
+
+    async def _solve(
+        self, client: "vlm.ChatClient", spec: CourseSpec, asked: List[Dict[str, Any]]
+    ) -> Optional[Dict[int, List[str]]]:
+        messages = [
+            vlm.make_text_message("system", (
+                f"You are a careful {spec.language_name} teacher who checks exercises before "
+                "learners see them. You output only JSON.")),
+            vlm.make_text_message("user", exercises.solving_prompt(asked, spec.language_name, spec.level)),
+        ]
+        for temperature in (0.0, 0.3):
+            reply = await client.chat(messages, max_tokens=200 + 60 * len(asked), temperature=temperature)
+            solutions = exercises.parse_solutions(reply)
+            if solutions is not None:
+                return solutions
+        log.warning("exercises: the model's answers could not be read")
+        return None
 
 
 class MockCourseAuthor:
@@ -534,7 +879,7 @@ class MockCourseAuthor:
 
     backend = "mock"
 
-    async def author(self, spec: CourseSpec) -> Dict[str, Any]:
+    async def author(self, spec: CourseSpec, on_phase: PhaseCb = _no_phase) -> Dict[str, Any]:
         spec = spec.normalized()
         course = build_mock_course(spec)
         errors = validate_course(course)
@@ -572,7 +917,8 @@ def get_author(
 # back to a clearly-labelled placeholder set -- still schema-valid, so the
 # pipeline runs; the honest note is that real content needs the real VLM.
 
-# term, English, part-of-speech, example (target language), flashcard subject.
+# term, English, part-of-speech, example (target language), flashcard subject. The English
+# course explains its words in simple English (the owner's answer V, 2026-12-16).
 _STARTER_VOCAB: Dict[str, List[tuple]] = {
     "es": [
         ("hola", "hello", "interjection", "¡Hola! ¿Cómo estás?", "a friendly person waving hello"),
@@ -583,12 +929,12 @@ _STARTER_VOCAB: Dict[str, List[tuple]] = {
         ("comer", "to eat", "verb", "Me gusta comer fruta por la mañana.", "a plate of colorful fresh fruit"),
     ],
     "en": [
-        ("hello", "hello", "interjection", "Hello! How are you today?", "a friendly person waving hello"),
-        ("thank you", "thank you", "phrase", "Thank you for your help.", "a person bowing in thanks with a gift"),
-        ("water", "water", "noun", "I would like a glass of water, please.", "a clear glass of water"),
-        ("book", "book", "noun", "This book is very interesting.", "an open book on a wooden table"),
-        ("house", "house", "noun", "My house is near the park.", "a small cozy house with a red roof"),
-        ("to eat", "to eat", "verb", "I like to eat fruit in the morning.", "a plate of colorful fresh fruit"),
+        ("hello", "what you say when you meet someone", "interjection", "Hello! How are you today?", "a friendly person waving hello"),
+        ("thank you", "what you say when someone helps you", "phrase", "Thank you for your help.", "a person bowing in thanks with a gift"),
+        ("water", "a clear drink that also falls as rain", "noun", "I would like a glass of water, please.", "a clear glass of water"),
+        ("book", "pages with a story to read", "noun", "This book is very interesting.", "an open book on a wooden table"),
+        ("house", "a building where a family lives", "noun", "My house is near the park.", "a small cozy house with a red roof"),
+        ("to eat", "to put food in your mouth and swallow it", "verb", "I like to eat fruit in the morning.", "a plate of colorful fresh fruit"),
     ],
     "fr": [
         ("bonjour", "hello", "interjection", "Bonjour ! Comment ça va ?", "a friendly person waving hello"),
@@ -680,23 +1026,18 @@ def build_mock_course(spec: CourseSpec) -> Dict[str, Any]:
             ),
         }
     )
-    lesson1_items.append(
-        {
-            "type": ITEM_EXERCISE,
-            "exercise_type": EX_TRANSLATE,
-            "question": f"Translate to {spec.language_name}: \"{vocab_rows[0][1]}\"",
-            "answer": vocab_rows[0][0],
-        }
-    )
-    lesson1_items.append(
-        {
-            "type": ITEM_EXERCISE,
-            "exercise_type": EX_MULTIPLE_CHOICE,
-            "question": f"Which word means \"{vocab_rows[2][1]}\"?",
-            "answer": vocab_rows[2][0],
-            "choices": [vocab_rows[2][0], vocab_rows[0][0], vocab_rows[1][0]],
-        }
-    )
+    words = [vocab_item(r) for r in vocab_rows]
+    if spec.language != "en":  # an English course has no other language to translate from
+        lesson1_items.append(
+            {
+                "type": ITEM_EXERCISE,
+                "exercise_type": EX_TRANSLATE,
+                "instruction": f"Translate into {spec.language_name}.",
+                "question": vocab_rows[0][1],
+                "answer": vocab_rows[0][0],
+            }
+        )
+    lesson1_items.append(exercises.from_vocabulary([words[2]], words))
 
     lesson2_items: List[Dict[str, Any]] = [vocab_item(r) for r in vocab_rows[3:6]]
     lesson2_items.append(
@@ -706,14 +1047,11 @@ def build_mock_course(spec: CourseSpec) -> Dict[str, Any]:
             "translation": f"Example using '{vocab_rows[3][1]}'.",
         }
     )
-    lesson2_items.append(
-        {
-            "type": ITEM_EXERCISE,
-            "exercise_type": EX_FILL_BLANK,
-            "question": f"Fill in the blank: \"___\" means \"{vocab_rows[4][1]}\".",
-            "answer": vocab_rows[4][0],
-        }
-    )
+    gaps = (exercises.tidy(
+        {"exercise_type": EX_FILL_BLANK, "sentence": word["example"], "answer": word["term"],
+         "hint": f"The missing word means: {word['translation']}"}, spec.language, spec.language_name,
+    ) for word in words[3:6])
+    lesson2_items.append(next(filter(None, gaps), None) or exercises.from_vocabulary(words[3:6], words))
 
     note = " (placeholder content -- run with a real VLM for authored material)" if placeholder else ""
     return {
