@@ -1,29 +1,31 @@
-# Wedding invitation fonts (bundled)
+# Fonts for the wedding invitations
 
-`invitations.py` lays the couple's wording over the Flux-generated background
-with Pillow, using the fonts named in `backend/config.py`:
+`lettering.py` picks the font for every word of the wording: the first one below that
+has all its letters.
 
-- `WEDDING_INVITE_TITLE_FONT` (default `GreatVibes-Regular.ttf`) — the couple's
-  names, an elegant script.
-- `WEDDING_INVITE_BODY_FONT` (default `EBGaramond-Regular.ttf`) — the headline,
-  message, date/venue, and RSVP lines, a classic serif.
+| Font | Used for | File | Size | Where it comes from |
+|---|---|---|---|---|
+| Great Vibes 1.103 | the couple's names (`WEDDING_INVITE_TITLE_FONT`); Latin and Cyrillic | `GreatVibes-Regular.ttf` | 458 KB | in this repository, from [google/fonts](https://github.com/google/fonts/tree/c1eda9233c33ad7775b27efd794f931095cf6133/ofl/greatvibes) |
+| EB Garamond 1.002 | everything else (`WEDDING_INVITE_BODY_FONT`), and names in Greek | `EBGaramond-Regular.ttf` | 627 KB | in this repository, from [octaviopardo/EBGaramond12](https://github.com/octaviopardo/EBGaramond12/tree/106a4a6d377987459ae5e68673a4570f13b957fb/fonts/ttf) |
+| Noto Serif CJK 2.003 | Chinese, Japanese and Korean | `NotoSerifCJK-Regular.ttc` | 26 MB | **download it** (below), from [notofonts/noto-cjk](https://github.com/notofonts/noto-cjk/tree/Serif2.003/Serif) |
 
-## Sandbox behaviour
+All three are under the SIL Open Font License 1.1: `GreatVibes-OFL.txt`,
+`EBGaramond-OFL.txt` and `NotoSerifCJK-OFL.txt`.
 
-These TTF files are **not committed** — the sandbox has no fonts to bundle and
-no network to fetch them. `invitations._load_font()` therefore falls back to
-Pillow's built-in default font when a file is absent, so the overlay renders end
-to end in mock mode (with a plainer typeface). The composition, wrapping,
-panel, palette, and layout are all fully real regardless.
+## Adding Noto Serif CJK
 
-## Production bundle (Phase 8)
+On a computer with internet, from the project's folder:
 
-Drop the real, open-licence TTFs into this folder on the production machine (no
-download at runtime — the app may be offline):
+    env/bin/python scripts/download_all.py --phase 6 --only invitation_fonts
 
-- **Great Vibes** — SIL Open Font License — https://fonts.google.com/specimen/Great+Vibes
-- **EB Garamond** — SIL Open Font License — https://fonts.google.com/specimen/EB+Garamond
+For an offline computer, copy `NotoSerifCJK-Regular.ttc` into this folder. Git ignores it.
+Restart the app afterwards.
 
-Any OFL/Apache-licensed script + serif pair works; override the filenames with
+## When a font is missing or lacks a letter
+
+The app goes on to the fonts in `config.WEDDING_INVITE_FALLBACK_FONTS`, looked up here and
+among the system's fonts. A letter that none of them has (an emoji, for example) is
+refused with a message that names it, before the picture is made.
+
+To use other fonts, put them here or install them on the system, and name them with
 `OFFLINE_AI_WEDDING_INVITE_TITLE_FONT` / `OFFLINE_AI_WEDDING_INVITE_BODY_FONT`.
-Reconciling the real fonts is deferred verification row **DV-236**.

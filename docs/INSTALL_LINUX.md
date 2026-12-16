@@ -311,7 +311,7 @@ The rest is the Phase 8 bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`). Lin
 
   ```bash
   env/bin/python scripts/download_all.py --phase 7 --dry-run   # plan + on-disk status
-  env/bin/python scripts/download_all.py --phase 7             # FluxGym T5, XTTS-v2, ACE-Step
+  env/bin/python scripts/download_all.py --phase 7             # FluxGym T5, XTTS-v2, ACE-Step, the invitations' CJK font
   env/bin/python scripts/download_all.py --phase 7 --packs     # + SigLIP-2, ColQwen2.5, Higgs Audio v2 (optional)
   ```
 

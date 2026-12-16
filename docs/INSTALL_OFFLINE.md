@@ -107,8 +107,9 @@ Through **Phase 1** this fetches three models (Master Download List):
 | Transcription (STT) | `Systran/faster-whisper-large-v3` | `hf_home\` |
 
 `--phase N` fetches the cumulative set through phase *N* (`--phase 7 --packs`
-is everything this script fetches: FluxGym's T5, XTTS-v2, ACE-Step and
-the optional packs). The FLUX image stack is **not** fetched here (its
+is everything this script fetches: FluxGym's T5, XTTS-v2, ACE-Step, the
+font for Chinese, Japanese and Korean invitations (26 MB, into
+`backend\products\atelier\wedding\fonts\`) and the optional packs). The FLUX image stack is **not** fetched here (its
 `--phase 2` entries are placeholders the script skips): the ComfyUI model files,
 including the gated FLUX.1-dev and FLUX.1-Fill-dev, come from
 `python scripts\download_comfy_models.py` (`--list` to see every file and its

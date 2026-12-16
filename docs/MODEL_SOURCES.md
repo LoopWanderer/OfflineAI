@@ -65,6 +65,7 @@ The previously listed repo `bartowski/Qwen2.5-VL-7B-Instruct-GGUF` doesn't exist
 | fluxgym_t5 (2) | `comfyanonymous/flux_text_encoders` | `t5xxl_fp16.safetensors` → `engines/fluxgym/models/clip/` (`config.FLUXGYM_T5XXL`; the ComfyUI bundle only has the Q5_K_M GGUF) | 9.8 GB |
 | xtts (5) | `tts-hub/XTTS-v2` | snapshot without `samples/` and `dvae.pth` → HF cache, the repo and ignore list coqui-tts 0.28 uses for `xtts_v2` | 2.1 GB |
 | music (5) | `ACE-Step/ACE-Step-v1-3.5B` (now redirects to `ACE-Music/ACE-Step-v1-3.5B`; the cache keeps the old id the code asks for) | full snapshot → HF cache (`ACEStepPipeline(checkpoint_dir=hf_home/hub)`) | 8.3 GB |
+| invitation_fonts (6) | [`notofonts/noto-cjk`](https://github.com/notofonts/noto-cjk) on GitHub, release Serif2.003, checked by sha256 | `NotoSerifCJK-Regular.ttc` → `backend/products/atelier/wedding/fonts/` (SIL Open Font License) | 26 MB |
 | siglip (pack) | `google/siglip2-base-patch16-224` | snapshot → HF cache | 1.5 GB |
 | colqwen (pack) | `vidore/colqwen2.5-v0.2` | the PEFT adapter → HF cache | 0.26 GB |
 | colqwen_base (pack) | `vidore/colqwen2.5-base` | the base the adapter names → HF cache | 7.5 GB |

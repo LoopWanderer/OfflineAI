@@ -135,12 +135,15 @@ class SnapshotSentinel:
 class RepoFile:
     """One file fetched from a repo to an exact path (kind ``repo_files``), for
     engines that read a fixed file path rather than the HF cache (FluxGym's
-    models/)."""
+    models/). With ``url`` it comes from there instead of Hugging Face, and
+    ``sha256`` says what it must be."""
 
     repo_path: str
     dest: Path
     approx_bytes: int
     min_bytes: int
+    url: str = ""
+    sha256: str = ""
 
 
 @dataclass(frozen=True)
@@ -432,6 +435,29 @@ def build_manifest(
             hf_home=hf_home_dir,
             sentinels=(SnapshotSentinel(names=("ace_step_transformer/diffusion_pytorch_model.safetensors",),
                                         approx_bytes=6_610_000_000, min_bytes=6_000_000_000),),
+        )
+    )
+
+    # --- Phase 6: Atelier ---------------------------------------------------
+    # Chinese, Japanese and Korean on wedding invitations (KI-203). The two small
+    # fonts next to it are in the repository; this one is 26 MB. Without it the app
+    # uses the system's fonts.
+    noto_commit = "9b0f1436e455d902de067a2501422e5dc71ad16b"  # release Serif2.003
+    noto_path = "Serif/OTC/NotoSerifCJK-Regular.ttc"
+    manifest.append(
+        ModelDownload(
+            key="invitation_fonts",
+            title="Wedding invitations — Noto Serif CJK, the font for Chinese, Japanese and Korean",
+            repo_id="notofonts/noto-cjk",
+            kind="repo_files",
+            phase_introduced=6,
+            license="SIL Open Font License 1.1",
+            files=(RepoFile(noto_path,
+                            config.PRODUCTS_DIR / "atelier" / "wedding" / "fonts" / "NotoSerifCJK-Regular.ttc",
+                            approx_bytes=26_411_360, min_bytes=26_411_360,
+                            url=f"https://raw.githubusercontent.com/notofonts/noto-cjk/{noto_commit}/{noto_path}",
+                            sha256="5d9c31a059600193c9d7968a998bde886ccdc77e934006ad243b41794c496a7d"),),
+            notes="From the font's own project on GitHub. Not a model: no graphics memory.",
         )
     )
 
@@ -838,7 +864,8 @@ def _require_huggingface_hub():
 
 def download_model(model: ModelDownload) -> None:
     """Fetch one model for real. Requires enable_network() to have run."""
-    hub = _require_huggingface_hub()
+    from_urls = bool(model.files) and all(rf.url for rf in model.files)
+    hub = None if from_urls else _require_huggingface_hub()
     print(f"\n=== fetching ({model.key}) {model.title} ===")
 
     if model.kind == "gguf_files":
@@ -924,14 +951,36 @@ def _download_repo_files(hub, model: ModelDownload) -> None:
         staging = model_store.staging_dir(target.parent / f".download-{model.key}")
         try:
             print(f"  fetching {model.repo_id}::{rf.repo_path} -> {rf.dest}")
-            fetched = hub.hf_hub_download(repo_id=model.repo_id, filename=rf.repo_path,
-                                          local_dir=str(staging))
+            if rf.url:
+                fetched = _download_url(rf, staging)
+            else:
+                fetched = hub.hf_hub_download(repo_id=model.repo_id, filename=rf.repo_path,
+                                              local_dir=str(staging))
         except Exception as exc:
             _maybe_explain_gated(exc, model.repo_id, model.gated)
             raise
         shutil.move(fetched, target)
         shutil.rmtree(staging, ignore_errors=True)
         print(f"  [ok] {rf.dest.name} ({human(target.stat().st_size)})")
+
+
+def _download_url(rf: RepoFile, staging: Path) -> Path:
+    """Fetch ``rf.url`` into ``staging``. Stops when the bytes aren't the expected ones."""
+    import hashlib
+    import shutil
+    import urllib.request
+
+    staging.mkdir(parents=True, exist_ok=True)
+    path = staging / rf.dest.name
+    with urllib.request.urlopen(rf.url, timeout=60) as resp, open(path, "wb") as out:
+        shutil.copyfileobj(resp, out, length=1 << 20)
+    with open(path, "rb") as done:
+        found = hashlib.file_digest(done, "sha256").hexdigest()
+    if rf.sha256 and found != rf.sha256:
+        path.unlink()
+        raise SystemExit(f"{rf.url} isn't the expected file (sha256 {found}, expected {rf.sha256}). "
+                         "Nothing was installed.")
+    return path
 
 
 def _maybe_explain_gated(exc: Exception, repo_id: str, gated: bool) -> None:

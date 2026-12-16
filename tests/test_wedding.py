@@ -275,46 +275,34 @@ def test_invitation_unknown_style_and_missing_names_error(wed_env):
         inv.InvitationFields(couple_names="   ").normalized()
 
 
-def test_invitation_font_loads_a_fallback_when_unbundled():
-    # No TTFs are bundled in the sandbox -> Pillow's default font (never raises).
-    font = inv._load_font(config.WEDDING_INVITE_TITLE_FONT, 40)
-    assert font is not None
-
-
 LONG_CJK = "我們誠摯地邀請您參加我們的婚禮，並與我們一同分享這份喜悅。" * 4
 LONG_ADDRESS = "https://wedding.example/" + "our-very-long-answer-page/" * 6
-
-
-def _measure():
-    from PIL import ImageDraw
-
-    return ImageDraw.Draw(Image.new("RGB", (8, 8)))
 
 
 @pytest.mark.parametrize("text", [LONG_CJK, LONG_ADDRESS, "Ann " + LONG_ADDRESS + " Bo", "A" * 300, "結婚式へようこそ"],
                          ids=["chinese", "address", "address_in_a_sentence", "one_word", "short_japanese"])
 def test_invitation_lines_never_get_wider_than_the_card(text):
     """KI-064: only spaces could break a line."""
-    draw, font = _measure(), inv._load_font(config.WEDDING_INVITE_BODY_FONT, 30)
-    lines = inv._wrap(draw, text, font, 600)
-    assert max(inv._text_width(draw, line, font) for line in lines) <= 600
+    font = inv._lettering("body", 30, "zh-hant")
+    lines = inv._wrap(text, font, 600)
+    assert max(font.width(line) for line in lines) <= 600
     assert "".join(lines).replace(" ", "") == text.replace(" ", "")  # nothing lost
     if text != "結婚式へようこそ":
         assert len(lines) > 1
 
 
 def test_invitation_words_still_break_at_the_spaces():
-    draw, font = _measure(), inv._load_font(config.WEDDING_INVITE_BODY_FONT, 30)
-    lines = inv._wrap(draw, "request the pleasure of your company at the old mill by the river", font, 300)
+    font = inv._lettering("body", 30, "zh-hant")
+    lines = inv._wrap("request the pleasure of your company at the old mill by the river", font, 300)
     assert len(lines) > 1
     assert " ".join(lines) == "request the pleasure of your company at the old mill by the river"
-    assert inv._wrap(draw, "  ", font, 300) == []
+    assert inv._wrap("  ", font, 300) == []
 
 
 def test_a_chinese_line_does_not_start_with_a_full_stop():
-    draw, font = _measure(), inv._load_font(config.WEDDING_INVITE_BODY_FONT, 30)
+    font = inv._lettering("body", 30, "zh-hant")
     for width in range(60, 400, 7):
-        assert not [line for line in inv._wrap(draw, "我們結婚了。請來，好嗎？" * 3, font, width) if line[0] in "。，？"]
+        assert not [line for line in inv._wrap("我們結婚了。請來，好嗎？" * 3, font, width) if line[0] in "。，？"]
 
 
 def _ink_rows(fields):

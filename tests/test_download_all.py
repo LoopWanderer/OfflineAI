@@ -419,3 +419,41 @@ def test_phase_2_fetches_the_tokenizers_kohya_loads_by_hub_id():
         # tokenizer files only: never the multi-GB weights next to them
         assert needed <= set(entry.allow_patterns)
         assert not any(p.endswith((".bin", ".safetensors", ".msgpack", ".h5")) for p in entry.allow_patterns)
+
+
+# --- the invitations' font, which isn't on Hugging Face (KI-203) -------------
+
+
+def _invitation_font(tmp_path, content: bytes):
+    import dataclasses
+    import hashlib
+
+    entry = next(m for m in download_all.build_manifest() if m.key == "invitation_fonts")
+    assert entry.phase_introduced == 6 and "Open Font License" in entry.license
+    assert entry.files[0].url.startswith("https://raw.githubusercontent.com/notofonts/noto-cjk/")
+    file = dataclasses.replace(entry.files[0], dest=tmp_path / "fonts" / "Noto.ttc", min_bytes=1,
+                               sha256=hashlib.sha256(content).hexdigest())
+    return dataclasses.replace(entry, files=(file,)), file.dest
+
+
+def test_the_invitation_font_is_fetched_without_hugging_face(tmp_path, monkeypatch):
+    import io
+    import urllib.request
+
+    entry, dest = _invitation_font(tmp_path, b"the font")
+    monkeypatch.setattr(download_all, "_require_huggingface_hub", lambda: pytest.fail("not needed"))
+    monkeypatch.setattr(urllib.request, "urlopen", lambda url, timeout: io.BytesIO(b"the font"))
+    download_all.download_model(entry)
+    assert dest.read_bytes() == b"the font"
+    assert [p.name for p in dest.parent.iterdir()] == ["Noto.ttc"]
+
+
+def test_a_changed_font_file_is_not_installed(tmp_path, monkeypatch):
+    import io
+    import urllib.request
+
+    entry, dest = _invitation_font(tmp_path, b"the font")
+    monkeypatch.setattr(urllib.request, "urlopen", lambda url, timeout: io.BytesIO(b"something else"))
+    with pytest.raises(SystemExit, match="isn't the expected file"):
+        download_all.download_model(entry)
+    assert not dest.exists()

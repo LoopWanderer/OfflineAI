@@ -4151,16 +4151,24 @@ WEDDING_INVITE_NEGATIVE_PROMPT: str = os.environ.get(
 )
 # Session-scoped invitation library cap.
 WEDDING_MAX_INVITES: int = int(os.environ.get("OFFLINE_AI_WEDDING_MAX_INVITES", 24))
-# Bundled fonts (§7.2 "text overlay via Pillow (bundled fonts)"). The overlay
-# tries these TTFs (shipped under wedding/fonts/ on the production machine), and
-# falls back to Pillow's built-in default font when none is present -- so the
-# overlay ALWAYS renders in the sandbox (real branded fonts are a Phase-8
-# reconciliation item, DV-236). Filenames are blind-authored open-licence picks.
+# The invitations' fonts: file names, looked up in wedding/fonts/, then among the
+# system's fonts. Great Vibes (the couple's names) and EB Garamond (everything else)
+# come with the app.
 WEDDING_INVITE_TITLE_FONT: str = os.environ.get(
     "OFFLINE_AI_WEDDING_INVITE_TITLE_FONT", "GreatVibes-Regular.ttf"
 )
 WEDDING_INVITE_BODY_FONT: str = os.environ.get(
     "OFFLINE_AI_WEDDING_INVITE_BODY_FONT", "EBGaramond-Regular.ttf"
+)
+# Fonts that step in for letters those two lack (KI-203), first match first. Noto
+# Serif CJK (Chinese, Japanese, Korean; 26 MB) comes with
+# `scripts/download_all.py --phase 6 --only invitation_fonts`. The rest are the usual
+# ones of Linux, Windows and macOS.
+WEDDING_INVITE_FALLBACK_FONTS: tuple = (
+    "NotoSerifCJK-Regular.ttc", "NotoSansCJK-Regular.ttc",
+    "DejaVuSerif.ttf", "LiberationSerif-Regular.ttf", "DejaVuSans.ttf", "wqy-zenhei.ttc",
+    "times.ttf", "msyh.ttc", "msjh.ttc", "YuGothR.ttc", "msgothic.ttc", "malgun.ttf", "seguisym.ttf",
+    "Songti.ttc", "PingFang.ttc", "Hiragino Sans GB.ttc", "AppleSDGothicNeo.ttc", "Arial Unicode.ttf",
 )
 
 # ---- Photo tools (reuse Image Studio recipes with wedding presets) ----------

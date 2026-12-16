@@ -39,6 +39,10 @@ backend/products/image_studio/loras/*
 # reach version control.
 backend/products/audio_studio/voice_models/
 
+# --- Invitation fonts too large for the repository (26 MB) -----------------
+# Fetched by scripts/download_all.py --phase 6 --only invitation_fonts.
+backend/products/atelier/wedding/fonts/*.ttc
+
 # --- Demo output (mock-mode demos write sample images here) -------------
 scripts/_demo_out/
 

@@ -68,16 +68,16 @@ def resolve_font_id(font_id: Optional[str]) -> str:
     return font_id if font_id in config.BRAND_FONTS else config.BRAND_DEFAULT_FONT
 
 
+def find_file(name: str) -> Optional[Path]:
+    """The installed font file called `name`, or None."""
+    return _index().get(name.lower())
+
+
 def find(font_id: str, weight: str) -> Optional[Path]:
     """The first installed candidate file for `font_id`'s `weight`
     ("title" or "body"), or None."""
     spec = config.BRAND_FONTS[resolve_font_id(font_id)]
-    index = _index()
-    for name in spec.get(weight, ()):
-        path = index.get(name.lower())
-        if path is not None:
-            return path
-    return None
+    return next((path for name in spec.get(weight, ()) if (path := find_file(name))), None)
 
 
 def load(font_id: str, weight: str, size: int) -> Tuple[object, str]:
