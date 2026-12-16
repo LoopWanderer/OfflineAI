@@ -33,8 +33,8 @@ time (1, 4, 5, 7; 2 and 3 were dropped with their features), showing each sheet 
 ## Open for the owner (2026-12-13; G–O added 2026-12-15; A–O answered 2026-12-15; D, KI-149's fix, removed 2026-12-15 once it landed; P–R added 2026-12-16)
 
 Nothing here blocks the machine-3 setup or the checks in `PROJECT_STATUS.md` §6; each waits for the owner's word.
-The owner answered A, B, E, G–O and KI-049 on 2026-12-15: the answers are under the table. Open: F (Windows), and P, Q and R,
-added on 2026-12-16.
+The owner answered A, B, E, G–O and KI-049 on 2026-12-15: the answers are under the table. Open: F (Windows), and P, Q, R
+and S, added on 2026-12-16.
 
 | # | What | Why it waits | Where |
 |---|---|---|---|
@@ -55,6 +55,7 @@ added on 2026-12-16.
 | P | **Cancel buttons for essays, novels and ComfyUI pictures** (added 2026-12-16, from KI-014 and KI-043). A job that is running can only be stopped by leaving its page or with Release VRAM, which stops every job and unloads the models. Since 2026-12-16 a second essay or novel is refused while one runs, so a long novel started by mistake blocks the next one until then | It adds a control to several pages. The server side is small: a job can already be cancelled, and a cancelled ComfyUI prompt is now taken off the queue. Options: (a) a Cancel button beside the progress bar of every job, (b) only for essays and novels, (c) leave it. Recommended: (a) | `KNOWN_ISSUES.md` KI-014, KI-043 |
 | Q | **A Japanese reading dictionary for speaking practice** (added 2026-12-16, from KI-067). If the lesson says 今日 and the app hears きょう, the word counts as wrong, although it was said right. Chinese and kana are fixed | It needs a package. Options: (a) `pykakasi`, Python only, with its dictionary inside (licence GPL-3.0); (b) `fugashi` with `unidic-lite`, more exact, larger, a compiled package; (c) leave it. Not tried yet. Check size and licence before choosing | `KNOWN_ISSUES.md` KI-067 |
 | R | **A font for invitations with accented letters** (added 2026-12-16, KI-203). Every letter outside plain English prints as an empty box on the card: "José & Zoë" loses its é and ë, and Cyrillic, Chinese, Japanese and Korean don't print at all. The two fonts the app names for invitations (Great Vibes, EB Garamond) were never added, so every card uses a plain built-in font | It changes how every card looks, or needs a download. Options: (a) add the two named fonts, and Noto Serif CJK for Chinese, Japanese and Korean (all three under the open SIL licence); (b) no download: use the system's fonts, as Brand Designer does; on machine 3 that is DejaVu, with WenQuanYi for Chinese; (c) leave it. Recommended: (a), with (b) as the fallback when a font is missing | `KNOWN_ISSUES.md` KI-203; DV-236 |
+| S | **KI-188: how close must a Knowledge Base document be before chat and essays use it?** (added 2026-12-16, from the hardware checks). The setting (`TEXT_HUB_KB_MIN_SCORE`, 0.30) lets nearly every document through, so unrelated ones are attached and shown as sources | It is a default. Measured on machine 3: unrelated questions score up to 0.435, relevant ones from 0.464; with 0.45 ten of ten test questions came out right. **Recommended: 0.45.** The risk is that a loosely worded question finds nothing and is answered without the Knowledge Base; the sample is small (23 questions, all in English) | `KNOWN_ISSUES.md` KI-188; DV-047 |
 
 ### The owner's answers (2026-12-15)
 

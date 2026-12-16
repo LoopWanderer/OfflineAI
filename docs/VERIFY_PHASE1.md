@@ -290,13 +290,14 @@ same run is still there).
 ## Exit criteria
 
 - [ ] `scripts\verify_phase1.py` → **PASS (13/13)** in **real** mode with
-  the network out (**DV-067**; `verify_phase1.py` has not run in real mode
-  yet. KI-148's real-mode fix, 2026-12-15, covered the Phase 2, 3, 5, 6 and 7
-  scripts).
+  the network out (**DV-067**; passed 13/13 in real mode on machine 3 on
+  2026-12-16 with the network connected. Since then P1-05 also fails when parts
+  of a translation come back in English, so expect 12/13 until KI-185 is fixed).
 - [ ] Every manual box above ticked (**DV-068 / DV-070** and the
   per-feature DV rows they cite — DV-040 … DV-066, DV-276 … DV-278, DV-294,
   DV-295 and DV-298).
-- [ ] Peak VRAM observed during the run recorded below.
+- [ ] Peak VRAM observed during the run recorded below. (Linux, machine 3,
+  2026-12-16: 7.22 GB, 405 s.)
 - [ ] Committed and tagged **`phase-1-complete`**
   (`dev_phases/PHASE_1_TEXT_HUB.md` → "Phase exit criteria").
 

@@ -3427,3 +3427,40 @@ window, no card and no network. It is skipped where Chrome isn't installed. It s
 run them beside a running app.
 
 **Tests:** 2,244 passed, 4 skipped (the worktree has no `engines/`), 0 failed, in 7 min 20 s with `CUDA_VISIBLE_DEVICES=""`.
+
+## 2026-12-16 — Machine 3: the pending hardware checks, group 2 (Text Hub)
+
+Group 2 ran on commit `d4bf2d0`, on the real page in headless Chrome, except `verify_phase1.py`, which runs in-process.
+
+**Result: 30 rows: 16 pass, 11 partial, 3 failed.**
+
+| Job | Time | Peak VRAM (card) | Peak RAM |
+|---|--:|--:|--:|
+| `verify_phase1.py`, real mode, **PASS 13/13** (see below) | 405 s | 7.22 GB | 5.4 GB |
+| Personas, chat memory, pictures, Knowledge Base, attachments (`g2_chat.py`) | 745 s | 7.4 GB; 13.70 GB while FLUX made one test picture | 12.7 GB |
+| Translations, essays (`g2_long.py`) | 1,508 s | 7.31 GB | 7.0 GB |
+| Follow-ups and two five-chapter novellas (`g2_last.py`) | 903 s | 7.31 GB | 11.4 GB |
+
+- **What works:** all sixteen personas, pictures in the chat, answers from attached files (also long ones, in English and
+  Chinese), answers from the Knowledge Base, essays, the idle unload, Release VRAM, downloads and progress bars.
+- **Translation, KI-185 (high).** Spanish, French and Chinese read well; German and Russian are understandable with
+  mistakes. Japanese can come back in Chinese, in English, or stuck in a loop, and nothing notices.
+- **Novels, KI-187 (high) and KI-186 (medium).** Names hold over five chapters. The story doesn't: paragraphs return word
+  for word, facts are forgotten, neither mystery is solved, and one book ends in mid-sentence. **DV-064 is a no-go for
+  200 to 300 page books as it is.** The app's own consistency check says "ok" because it checks the plan, not the text.
+- **Speed (DV-066):** 20.8 and 20.9 s per call, so the 20 s guess was right: about 39 minutes for 200 pages and 58 for 300.
+  The table in the Text Hub README and the default in `longform.py` wait until the bug-fix session is done.
+- **The Knowledge Base floor, KI-188 (medium), owner question S.** At 0.30 unrelated documents are attached and shown as
+  sources; 0.45 was right ten times out of ten in one test run. The default is unchanged.
+- **Chat memory:** KI-182 again in the page's own chat (DV-041).
+- **Low:** KI-189 (chapter titles missing from the file), KI-190 (no progress bar for a long translation).
+- **`verify_phase1.py`:** reading its output showed half of two translations still in English, which P1-05 had passed. In
+  real mode it now fails on that, so a new run should give 12/13 until KI-185 is fixed. It also frees the card at the end,
+  because the app's shutdown left llama-server running (KI-101, fixed by the bug-fix session since).
+- **Network:** connected; no connection outside 127.0.0.1 in any of the four runs.
+
+**Inputs** (outside the repo, `~/bringup_inputs/dv_checks/text_inputs/`): made-up documents, and chapters of Alice's
+Adventures in Wonderland (public domain). The texts to read are in `run_g2_long/texts/` and `run_g2_last/texts/`. New tools:
+`loops.py` and `repeats.py` (repetition in a text), `novel_retrieval.py` (which earlier passages a novel's scenes find).
+
+Nothing of the app, ComfyUI or llama-server was left running; the card is at 2 MiB.

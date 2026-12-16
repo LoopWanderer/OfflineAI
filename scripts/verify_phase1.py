@@ -89,6 +89,7 @@ import base64
 import io
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -569,6 +570,18 @@ def check_persona_switch_clears_session(api: Api, ctx: Context) -> CheckResult:
     )
 
 
+def _paragraphs_left_in_english(text: str) -> List[int]:
+    """Which paragraphs (from 1) of a translation are still the English source:
+    the real model sometimes returns a whole chunk as it got it (KI-185)."""
+    left = []
+    for number, paragraph in enumerate(text.split("\n\n"), start=1):
+        words = re.findall(r"[a-z]+", paragraph.lower())
+        common = sum(w in ("the", "of", "with", "so", "and", "this") for w in words)
+        if len(words) >= 8 and common / len(words) > 0.15:
+            left.append(number)
+    return left
+
+
 def check_translation_seven_languages(api: Api, ctx: Context) -> CheckResult:
     """P1-05 -- all seven languages translate; three are additionally
     spot-checked with a longer, multi-paragraph input so chunking is also
@@ -608,6 +621,10 @@ def check_translation_seven_languages(api: Api, ctx: Context) -> CheckResult:
             ok = False
         if not ok:
             failed.append(f"spot-check {lang}: chunk_calls={chunk_calls}")
+        left = _paragraphs_left_in_english(body.get("translated_text", "")) if REAL else []
+        if left:
+            failed.append(f"spot-check {lang}: {len(left)} of {len(paragraphs)} "
+                          f"paragraphs came back in English ({left[0]}-{left[-1]})")
         spot_detail.append(
             f"{lang}" + (f" ({chunk_calls} chunk calls)" if chunk_calls else "")
         )
@@ -1015,6 +1032,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         ctx = Context()
         results = run_checks(api, ctx)
         all_ok = print_report(results, ctx)
+    # The app's shutdown doesn't stop llama-server (KI-101): don't leave it
+    # behind with the card's memory.
+    model_manager.get_manager().release_all()
     return 0 if all_ok else 1
 
 
