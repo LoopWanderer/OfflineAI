@@ -304,6 +304,7 @@
           tr.appendChild(inputCell(item.activity, "activity", "activity"));
         } else {
           tr.appendChild(inputCell(item.category, "category", "line item"));
+          tr.appendChild(el("td", "wed-sum-cell", sumText(item)));
           tr.appendChild(inputCell(item.estimate, "estimate", "0", "number"));
           tr.appendChild(inputCell(item.actual != null ? item.actual : "", "actual", "0", "number"));
           tr.appendChild(inputCell(item.notes || "", "notes", "notes"));
@@ -312,6 +313,19 @@
       });
       host.appendChild(table);
     });
+  }
+
+  // "58 × 40 guests" beside the estimate it makes; empty for a price for everything.
+  function sumText(item) {
+    if (item.price == null || !item.unit || item.unit === "total") return "";
+    const n = (v) => Number(v).toLocaleString();
+    const many = (count, unit) => `${n(count)} ${unit}${count === 1 ? "" : "s"}`;
+    if (item.unit === "hour") {
+      return item.hours
+        ? `${n(item.price)} × ${n(item.quantity)} × ${many(item.hours, "hour")} =`
+        : `${n(item.price)} × ${many(item.quantity, "hour")} =`;
+    }
+    return `${n(item.price)} × ${many(item.quantity, item.unit)} =`;
   }
 
   function inputCell(value, field, placeholder, type) {

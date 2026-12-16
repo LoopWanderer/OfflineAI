@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -38,6 +39,7 @@ from backend.products.atelier.wedding import (
     invitations as inv,
     jobs,
     photo_tools as pt,
+    budget,
     planner,
     presets as pr,
 )
@@ -241,6 +243,157 @@ def test_vlm_author_gives_up_after_max_retries():
     author = planner.VLMPlanAuthor(StubClient(["nope", "still nope", "nope again"]), max_retries=2)
     with pytest.raises(planner.PlannerError):
         asyncio.run(author.author(spec))
+
+
+# --- budgets: price x quantity (KI-241). The two offers are the ones of DV-328. ---
+
+OFFERS = (
+    "Offer from Saltmarsh Catering, 4 March 2027. Three-course dinner: 58 euros per guest. Vegetarian menu: "
+    "52 euros per guest. Children under ten: 21 euros. Waiters: 34 euros an hour each, at least four. The offer "
+    "is valid until 30 April.\n\nPrice list, Petal and Stem. Bridal bouquet with peonies: 145 euros. Bridal "
+    "bouquet with wildflowers: 85 euros. Table arrangement: 28 euros each. Flower arch: 390 euros."
+)
+
+
+def _budget(*sections):
+    return {"kind": "budget", "title": "b", "sections": [
+        {"title": f"s{n}", "items": list(items)} for n, items in enumerate(sections)
+    ]}
+
+
+def _line(category, price, unit="total", quantity=1, **more):
+    return {"category": category, "price": price, "unit": unit, "quantity": quantity, **more}
+
+
+# What the model wrote on the card (DV-328): every price counted once, every line taken.
+AS_ON_THE_CARD = _budget(
+    [_line("Three-course dinner", 58), _line("Vegetarian menu", 52), _line("Children under ten", 21),
+     _line("Waiters", 34)],
+    [_line("Bridal bouquet with peonies", 145), _line("Bridal bouquet with wildflowers", 85),
+     _line("Table arrangement", 28), _line("Flower arch", 390)],
+)
+WORKED_OUT = _budget(
+    [_line("Three-course dinner", 58, "guest", 40), _line("Waiters", 34, "hour", 4, hours=5)],
+    [_line("Bridal bouquet with wildflowers", 85, notes="with peonies: 145"),
+     _line("Table arrangement", 28, "table", 5), _line("Flower arch", 390)],
+)
+
+
+def _authored(replies, **spec):
+    spec = pr.PlanSpec(**{"kind": "budget", "guest_count": 40, "notes": "40 guests in May", **spec})
+    stub = StubClient([json.dumps(r) if isinstance(r, dict) else r for r in replies])
+    return asyncio.run(planner.VLMPlanAuthor(stub).author(spec, grounding_context=OFFERS)), stub
+
+
+def test_a_budget_multiplies_price_and_quantity():
+    plan, stub = _authored([WORKED_OUT])
+    assert [i["estimate"] for s in plan["sections"] for i in s["items"]] == [2320, 680, 85, 140, 390]
+    assert plan["summary"]["total_estimate"] == 3615
+    assert len(stub.calls) == 1  # nothing to ask about
+    asked = stub.calls[0][-1]["content"]
+    # The number of guests stands again behind the offers, with the tables.
+    assert asked.index("40 guests come. That is about 5 table(s) of 8") > asked.index("Flower arch")
+
+
+def test_a_budget_that_counts_unit_prices_once_is_asked_about_once():
+    plan, stub = _authored([AS_ON_THE_CARD, WORKED_OUT])
+    assert plan["summary"]["total_estimate"] == 3615 and len(stub.calls) == 2
+    again = stub.calls[1][-1]["content"]
+    for said in ('the offer says "58 euros per guest"', 'the offer says "34 euros an hour"',
+                 'the offer says "28 euros each"',
+                 '"Bridal bouquet with peonies", "Bridal bouquet with wildflowers" are different kinds'):
+        assert said in again
+    assert '"Children under ten"' not in again.split("Look at these lines again")[1]
+    # Asked once, not until it is right; and a reply that can't be used changes nothing.
+    for second in (AS_ON_THE_CARD, "no plan", {"kind": "budget", "title": "b", "sections": []}):
+        plan, stub = _authored([AS_ON_THE_CARD, second])
+        assert plan["summary"]["total_estimate"] == 813 and len(stub.calls) == 2
+
+
+def test_every_menu_for_every_guest_is_asked_about():
+    menus = _budget([_line("Three-course dinner", 58, "guest", 40), _line("Vegetarian menu", 52, "guest", 40)])
+    shared = _budget([_line("Three-course dinner", 58, "guest", 36), _line("Vegetarian menu", 52, "guest", 4)])
+    plan, stub = _authored([menus, shared])
+    assert plan["summary"]["total_estimate"] == 36 * 58 + 4 * 52
+    assert "the numbers on the menus together must be 40" in stub.calls[1][-1]["content"]
+
+
+def test_a_quote_with_totals_is_taken_as_it_is():
+    # DV-238: nothing to multiply, nothing to ask.
+    quote = "Quote: venue hire 4,200 pounds. Catering for 80 guests, in total 5,600 pounds. Band 1,100 pounds."
+    plan = _budget([_line("Venue hire", 4200), _line("Catering", 5600), _line("Band", 1100)])
+    stub = StubClient([json.dumps(plan)])
+    spec = pr.PlanSpec(kind="budget", guest_count=80)
+    plan = asyncio.run(planner.VLMPlanAuthor(stub).author(spec, grounding_context=quote))
+    assert plan["summary"]["total_estimate"] == 10900 and len(stub.calls) == 1
+
+
+def test_what_the_model_leaves_out_or_works_out_itself():
+    plan = budget.work_out(_budget([
+        {"category": "Dinner", "price": "58 euros", "unit": "per person"},       # no quantity: all guests
+        {"category": "Linen", "price": 12, "unit": "table"},                     # the tables of 40 guests
+        _line("Dinner, worked out", 2320, "guest", 40),                          # multiplied already
+        _line("Arrangements, worked out", 140, "piece", 5),
+        _line("Children's menu", 21, "guest", 0),                                # nobody takes it
+        _line("Hall", 900, "total", 40),                                         # one hall, whatever it says
+        {"category": "Band", "estimate": 1100},                                  # only an amount, as before
+    ]), guests=40, offers=OFFERS)
+    items = plan["sections"][0]["items"]
+    assert [i["estimate"] for i in items] == [2320, 60, 2320, 140, 0, 900, 1100]
+    assert items[2]["price"] == 58 and items[3]["price"] == 28 and "unit" not in items[6]
+    assert pr.validate_plan(plan) == []
+
+
+def test_a_budget_line_without_a_price_is_asked_for_again():
+    broken = _budget([{"category": "Dinner", "price": "to be agreed", "unit": "guest", "quantity": 40}])
+    plan, stub = _authored([broken, WORKED_OUT])
+    assert plan["summary"]["total_estimate"] == 3615
+    again = stub.calls[1][-1]["content"]
+    assert "sections[0].items[0].price: must be a number" in again and ".estimate:" not in again
+
+
+@pytest.mark.parametrize("offer, value, per_unit", [
+    ("Dinner: 58.50 pounds a head", 58.5, True),
+    ("Per guest: 58 euros", 58, True),
+    ("Hall: 2,320 euros for the evening", 2320, False),
+    ("Menü 1.058,50 Euro pro Person", 1058.5, True),
+    ("Menu : 58 € par personne", 58, True),
+    ("Menú: 45 € por persona", 45, True),
+    ("Банкет: 3 500 ₽ за человека", 3500, True),
+    ("婚宴每位 388 元", 388, True),
+    ("披露宴は1人につき8,500円です。", 8500, True),
+])
+def test_prices_of_an_offer(offer, value, per_unit):
+    price, = budget.prices_in(offer)
+    assert price.value == value and bool(price.per_unit) is per_unit
+
+
+def test_how_many_guests_come():
+    assert budget.guests_of(40, "for 60 people") == 40
+    for notes in ("a small wedding in May, 60 guests", "60 Gäste im Juni", "60 invités", "60 personas",
+                  "на 60 человек", "大约60人", "60名"):
+        assert budget.guests_of(None, notes) == 60
+    assert budget.guests_of(None, "a tight budget of 8000") is None
+
+
+def test_an_amount_written_by_hand_counts(wed_env):
+    plan = pr.normalize_plan(budget.work_out(json.loads(json.dumps(WORKED_OUT))))
+    assert client.post(f"{BASE}/plan/import", json={"plan": plan}).status_code == 200
+    plan = client.get(f"{BASE}/plans").json()["plans"][-1]
+    plan = client.get(f"{BASE}/plan/{plan['id']}").json()
+    dinner, waiters = plan["sections"][0]["items"]
+    assert dinner["quantity"] == 40 and waiters["hours"] == 5  # an exported plan brings its sums along
+    dinner["estimate"] = 2000
+    plan = client.put(f"{BASE}/plan/{plan['id']}", json={"plan": plan}).json()["plan"]
+    dinner, waiters = plan["sections"][0]["items"]
+    assert dinner["estimate"] == 2000 and "price" not in dinner and waiters["quantity"] == 4
+    assert plan["summary"]["total_estimate"] == 3295
+
+
+def test_the_mock_budget_counts_the_guests():
+    plan = pr.build_mock_plan(pr.PlanSpec(kind="budget", guest_count=40))
+    catering = plan["sections"][0]["items"][1]
+    assert catering["estimate"] == 40 * catering["price"] and pr.validate_plan(plan) == []
 
 
 def test_acquire_vlm_swaps_out_a_resident_sibling(wed_env):

@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
 from backend import config
+from backend.products.atelier.wedding import budget
 
 log = logging.getLogger("offline_ai.atelier.wedding.presets")
 
@@ -164,7 +165,8 @@ PLAN_TEMPLATES: Dict[str, Dict[str, Any]] = {
                 "title": "Venue & catering",
                 "items": [
                     {"category": "Ceremony & reception venue", "estimate": 8000, "notes": "Includes tables and chairs"},
-                    {"category": "Catering & bar", "estimate": 9000, "notes": "Per-head plus service"},
+                    {"category": "Catering & bar", "price": 75, "unit": budget.UNIT_GUEST, "quantity": 120,
+                     "estimate": 9000, "notes": "Food, drinks and service"},
                 ],
             },
             {
@@ -291,6 +293,11 @@ def _validate_item(item: Any, path: str, kind: str, errors: List[str]) -> None:
         _need_str(item.get("activity"), f"{path}.activity", errors)
     elif kind == KIND_BUDGET:
         _need_str(item.get("category"), f"{path}.category", errors)
+        if item.get("price") is not None:  # a price per unit (`budget.py`)
+            _need_number(item.get("price"), f"{path}.price", errors)
+            for field in ("quantity", "hours"):
+                if item.get(field) is not None:
+                    _need_number(item.get(field), f"{path}.{field}", errors)
         _need_number(item.get("estimate"), f"{path}.estimate", errors)
         if item.get("actual") not in (None, ""):
             _need_number(item.get("actual"), f"{path}.actual", errors)
@@ -344,7 +351,8 @@ def normalize_plan(plan: Dict[str, Any], spec: Optional[PlanSpec] = None) -> Dic
     """Return a copy of `plan` with a `schema_version`, a plan `id`, and stable
     per-section/per-item `index`es baked in, so the frontend + CSV/edit layers
     can address anything. Assumes `plan` already validated. Budget plans also get
-    a computed `summary` (totals) that the table footer shows."""
+    a computed `summary` (totals) that the table footer shows, and lose the sum
+    beside a line whose estimate somebody has changed by hand."""
     out = json.loads(json.dumps(plan))  # deep copy, plain JSON only
     out.setdefault("schema_version", SCHEMA_VERSION)
     out["id"] = out.get("id") or f"wplan-{uuid.uuid4().hex[:12]}"
@@ -358,6 +366,9 @@ def normalize_plan(plan: Dict[str, Any], spec: Optional[PlanSpec] = None) -> Dic
             item["index"] = ii
             if kind == KIND_CHECKLIST:
                 item.setdefault("done", False)
+            elif kind == KIND_BUDGET and not budget.still_adds_up(item):
+                for field in budget.SUM_FIELDS:
+                    item.pop(field, None)
     out["summary"] = plan_summary_stats(out)
     return out
 
@@ -472,6 +483,13 @@ def build_mock_plan(spec: PlanSpec, *, grounded: bool = False) -> Dict[str, Any]
     spec = spec.normalized()
     template = PLAN_TEMPLATES[spec.kind]
     sections = json.loads(json.dumps(template["sections"]))  # deep copy
+
+    if spec.kind == KIND_BUDGET and spec.guest_count:
+        for section in sections:
+            for item in section["items"]:
+                if item.get("unit") == budget.UNIT_GUEST:
+                    item["quantity"] = spec.guest_count
+                    item["estimate"] = item["price"] * spec.guest_count
 
     # Weave the couple's notes into the first section title so a caller can see
     # the spec flowed through even in the deterministic mock.

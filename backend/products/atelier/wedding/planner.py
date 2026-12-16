@@ -37,10 +37,12 @@ All Python is OS-agnostic; no model file is ever downloaded here.
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from backend import config, model_manager, vlm
+from backend.products.atelier.wedding import budget
 from backend.products.atelier.wedding import presets as pr
 
 log = logging.getLogger("offline_ai.atelier.wedding.planner")
@@ -130,18 +132,22 @@ def _schema_hint(spec: pr.PlanSpec) -> str:
     never drift."""
     kind = spec.kind
     columns = pr.plan_columns(kind)
+    per_section = "2-8"
     if kind == pr.KIND_CHECKLIST:
         item_shape = (
             '{"task":"<what to do>","due":"<when, e.g. \'6 months\'>","done":false}'
         )
     elif kind == pr.KIND_TIMELINE:
         item_shape = '{"time":"<e.g. 1:30 PM>","activity":"<what happens>"}'
-    else:  # budget
+    else:  # budget: the app multiplies and adds up (`budget.py`)
+        columns = ["category", "price", "unit", "quantity"]
+        per_section = "1-6"
         item_shape = (
-            '{"category":"<line item>","estimate":<number>,"actual":0,'
+            '{"category":"<line item>","price":<price of ONE unit>,'
+            '"unit":"guest|table|hour|piece|total","quantity":<how many units>,'
             '"notes":"<optional>"}'
         )
-    return (
+    hint = (
         "Return a single JSON object with this exact shape:\n"
         "{\n"
         f'  "schema_version": {pr.SCHEMA_VERSION},\n'
@@ -154,8 +160,43 @@ def _schema_hint(spec: pr.PlanSpec) -> str:
         "  ]\n"
         "}\n"
         f"The plan is a wedding {pr.PLAN_TEMPLATES[kind]['label'].lower()}. Group "
-        f"items into 3-6 sensible sections, each with 2-8 items. Every item MUST "
+        f"items into 3-6 sensible sections, each with {per_section} items. Every item MUST "
         f"carry these fields: {columns}. Keep entries concise and practical."
+    )
+    return hint + ("\n\n" + _budget_rules(spec) if kind == pr.KIND_BUDGET else "")
+
+
+def _budget_rules(spec: pr.PlanSpec) -> str:
+    """How a budget line is counted. Stands at the very end of the prompt, after
+    the offers, with the number of guests in it (KI-241: named only at the top,
+    it was forgotten by the time the prices were written down)."""
+    guests = budget.guests_of(spec.guest_count, spec.notes)
+    if guests:
+        who = (
+            f"{guests} guests come. That is about {budget.tables_for(guests)} table(s) of "
+            f"{config.WEDDING_GUESTS_PER_TABLE}, unless the couple says otherwise."
+        )
+    else:
+        who = "Nobody has said how many guests come: assume a number and name it in the notes."
+    everyone = guests or "all"
+    return (
+        "How to count:\n"
+        f"- {who}\n"
+        "- Don't multiply or add up anything yourself; the app does that. \"price\" is the price of ONE "
+        "unit, exactly as the offer gives it.\n"
+        f"- A price per guest, person or head: \"unit\":\"guest\" and \"quantity\" = the guests who take it "
+        f"(normally {everyone}).\n"
+        "- A price for each table, or for something that stands on every table: \"unit\":\"table\" and "
+        "\"quantity\" = the number of tables. A price for each piece: \"unit\":\"piece\".\n"
+        "- People paid by the hour: \"unit\":\"hour\", \"quantity\" = how many people, and also "
+        "\"hours\":<hours each of them works>.\n"
+        "- A price for the whole thing, such as a quote's total: \"unit\":\"total\",\"quantity\":1.\n"
+        "- An offer or a price list is something to choose from; don't copy every line of it. Of several "
+        "kinds of the same thing take one, the one that suits the couple, and name the other in the notes. "
+        f"Each guest eats one menu, so the guests on all menus together are {everyone}. Leave out a "
+        "children's or special menu unless the couple says that somebody needs it.\n"
+        "- Use the prices of the offers where there are any. For anything else that a wedding needs, "
+        "estimate, and write \"estimate\" in the notes."
     )
 
 
@@ -164,11 +205,14 @@ def build_authoring_messages(
     *,
     grounding_context: str = "",
     previous_errors: Optional[Sequence[str]] = None,
+    previous_plan: str = "",
+    doubts: Optional[Sequence[str]] = None,
 ) -> List[dict]:
     """The chat messages that ask the VLM to author the plan. `grounding_context`
     (from the shared KB, when notes were supplied) is injected before the schema
     so the model grounds on the couple's documents. On a retry, `previous_errors`
-    is injected so the model corrects exactly what failed."""
+    is injected so the model corrects exactly what failed. `doubts` (with the
+    `previous_plan` they are about) asks for a valid plan to be looked at again."""
     user = f"Create a wedding {pr.PLAN_TEMPLATES[spec.kind]['label'].lower()}"
     if spec.couple:
         user += f" for {spec.couple}"
@@ -191,6 +235,13 @@ def build_authoring_messages(
         user += (
             "\n\nYour previous reply did NOT satisfy the schema. Fix every one of "
             "these problems and return corrected STRICT JSON only:\n" + joined
+        )
+    if doubts:
+        joined = "\n".join(f"- {d}" for d in doubts)
+        user += (
+            f"\n\nThis is the plan so far:\n{previous_plan}\n\n"
+            "Look at these lines again. Correct what is wrong, keep what is right, and return the whole "
+            f"plan as STRICT JSON:\n{joined}"
         )
     return [
         vlm.make_text_message("system", _SYSTEM_PROMPT),
@@ -239,7 +290,7 @@ class VLMPlanAuthor:
             )
             reply = await client.chat(messages, max_tokens=3072, temperature=0.4)
             try:
-                raw = pr.parse_plan_json(reply)
+                raw = self._read(reply, spec, grounding_context)
             except pr.PlanParseError as exc:
                 errors = [str(exc)]
                 last_reason = str(exc)
@@ -248,16 +299,16 @@ class VLMPlanAuthor:
                     attempt + 1, exc,
                 )
                 continue
-            # The model may omit the kind/title; pin them from the spec before
-            # validating so it is judged only on the section content.
-            raw.setdefault("kind", spec.kind)
-            raw.setdefault("title", spec.title())
             errors = pr.validate_plan(raw)
+            if spec.kind == pr.KIND_BUDGET:  # the model is asked for a price, never for an estimate
+                errors = list(dict.fromkeys(e.replace(".estimate:", ".price:") for e in errors))
             if not errors:
                 log.info(
                     "wedding plan authored (%s, %d section(s)) on attempt %d",
                     spec.kind, len(raw.get("sections", [])), attempt + 1,
                 )
+                if spec.kind == pr.KIND_BUDGET:
+                    raw = await self._look_again(client, raw, spec, grounding_context)
                 return pr.normalize_plan(raw, spec)
             last_reason = f"{len(errors)} schema error(s)"
             log.warning(
@@ -269,6 +320,65 @@ class VLMPlanAuthor:
             f"{self._max_retries + 1} attempt(s) ({last_reason}). Last errors: "
             f"{errors[:5]}"
         )
+
+    @staticmethod
+    def _read(reply: str, spec: pr.PlanSpec, grounding_context: str) -> Dict[str, Any]:
+        """The plan in a reply, with a budget's sums worked out. The model may
+        omit the kind/title; they are pinned from the spec so that it is judged
+        only on the section content."""
+        raw = pr.parse_plan_json(reply)
+        raw.setdefault("kind", spec.kind)
+        raw.setdefault("title", spec.title())
+        if raw["kind"] == pr.KIND_BUDGET:
+            budget.work_out(
+                raw, guests=budget.guests_of(spec.guest_count, spec.notes),
+                offers=f"{spec.notes}\n{grounding_context}",
+            )
+        return raw
+
+    async def _look_again(
+        self, client: "vlm.ChatClient", plan: Dict[str, Any], spec: pr.PlanSpec, grounding_context: str,
+    ) -> Dict[str, Any]:
+        """Ask ONCE about lines of a budget that are probably counted wrong. The
+        first plan stays when there is nothing to ask, or when the second reply
+        can't be used or raises more questions than it answers."""
+        about = dict(
+            guests=budget.guests_of(spec.guest_count, spec.notes),
+            offers=f"{spec.notes}\n{grounding_context}",
+        )
+        doubts = budget.doubts(plan, **about)
+        if not doubts:
+            return plan
+        log.info("wedding budget: asking again about %d line(s)", len(doubts))
+        messages = build_authoring_messages(
+            spec, grounding_context=grounding_context, doubts=doubts,
+            previous_plan=json.dumps(_as_asked(plan), ensure_ascii=False),
+        )
+        try:
+            reply = await client.chat(messages, max_tokens=3072, temperature=0.4)
+            second = self._read(reply, spec, grounding_context)
+        except (pr.PlanParseError, vlm.VLMError) as exc:
+            log.warning("wedding budget: the second look failed (%s) -- the first plan stays", exc)
+            return plan
+        if pr.validate_plan(second) or len(budget.doubts(second, **about)) > len(doubts):
+            log.warning("wedding budget: the second look is no better -- the first plan stays")
+            return plan
+        return second
+
+
+def _as_asked(plan: Dict[str, Any]) -> Dict[str, Any]:
+    """A budget in the shape the model is asked for: without the worked-out
+    amounts, which it would otherwise start to change by itself."""
+    sections = []
+    for section in plan["sections"]:
+        items = []
+        for item in section["items"]:
+            kept = {k: v for k, v in item.items() if k not in ("actual", "estimate")}
+            if "price" not in kept:
+                kept.update(price=item["estimate"], unit=budget.UNIT_TOTAL, quantity=1)
+            items.append(kept)
+        sections.append({"title": section["title"], "items": items})
+    return {"kind": plan["kind"], "title": plan["title"], "sections": sections}
 
 
 class MockPlanAuthor:

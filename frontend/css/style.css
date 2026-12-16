@@ -3194,6 +3194,7 @@ a {
 .wed-table input, .wed-table select { width: 100%; box-sizing: border-box; }
 .wed-table input[type="checkbox"] { width: auto; }
 .wed-check-cell { width: 28px; text-align: center; }
+.wed-table td.wed-sum-cell { text-align: right; white-space: nowrap; opacity: 0.8; }
 .wed-section-title { margin: 12px 0 2px; }
 .wed-result-image {
   max-width: 100%;

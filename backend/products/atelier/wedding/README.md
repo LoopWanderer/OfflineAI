@@ -16,7 +16,7 @@ VLM that is still warm before ACE-Step loads, KI-135, fixed 2026-12-12).
 
 | Tab | Module | Engine reused |
 |-----|--------|---------------|
-| **Plan** | `planner.py` + `presets.py` | VLM (checklists / timelines / budgets, KB-grounded) + a planner chat; guest-list CSV in/out |
+| **Plan** | `planner.py` + `presets.py` + `budget.py` | VLM (checklists / timelines / budgets, KB-grounded) + a planner chat; guest-list CSV in/out |
 | **Invite** | `invitations.py` | Shared Flux T2I recipe (`generate_t2i.json`) + Pillow text overlay (bundled fonts) |
 | **Photos** | `photo_tools.py` | Image Studio's restore / retouch / upscale / background recipes, verbatim |
 | **Music** | `service.py` → `audio_studio.music.generate()` | ACE-Step, wedding-tuned prompt presets |
@@ -24,6 +24,10 @@ VLM that is still warm before ACE-Step loads, KI-135, fixed 2026-12-12).
 ## Files
 
 - `presets.py` — plan templates/schema/validation, guest-list CSV, form catalogs.
+- `budget.py` — the sums of a budget (KI-241): the model gives a price, a unit (guest, table, hour, piece,
+  total) and a quantity for each line, the code multiplies, and compares the plan with the couple's offers. Where a
+  price "per guest" is counted once, two kinds of the same thing are in the plan or every menu is for every guest, the
+  model is asked one more time. An amount changed by hand counts, and its sum goes.
 - `planner.py` — VLM plan author (mock/real, KB-grounded, auto-retry) + chat helper.
 - `invitations.py` — Flux background + Pillow overlay.
 - `photo_tools.py` — dispatch to reused Image Studio Edit recipes.

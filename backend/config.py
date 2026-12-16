@@ -1316,8 +1316,8 @@ NOVEL_SCENE_MAX_OUTPUT_TOKENS: int = int(
 # (title + per-chapter arcs), one chapter's scene outline, and the StoryBible
 # (re)generation. These plan/track — never the prose itself.
 NOVEL_OUTLINE_MAX_TOKENS: int = int(os.environ.get("OFFLINE_AI_NOVEL_OUTLINE_MAX_TOKENS", 1400))
-# The chapter plan of a longer book is asked for in parts of this many chapters, so that
-# each part fits in one reply of NOVEL_OUTLINE_MAX_TOKENS (KI-200).
+# The chapter plan of a longer book is asked for in even parts of up to this many chapters,
+# so that each part fits in one reply of NOVEL_OUTLINE_MAX_TOKENS (KI-200).
 NOVEL_OUTLINE_PART_CHAPTERS: int = int(
     os.environ.get("OFFLINE_AI_NOVEL_OUTLINE_PART_CHAPTERS", 12)
 )
@@ -4146,6 +4146,10 @@ WEDDING_DEFAULT_PLAN_KIND: str = "checklist"
 # JSON does not satisfy the schema.
 WEDDING_PLAN_MAX_RETRIES: int = int(
     os.environ.get("OFFLINE_AI_WEDDING_PLAN_MAX_RETRIES", 2)
+)
+# How many guests sit at one table, for what a budget counts per table (KI-241).
+WEDDING_GUESTS_PER_TABLE: int = int(
+    os.environ.get("OFFLINE_AI_WEDDING_GUESTS_PER_TABLE", 8)
 )
 # Session-scoped plan library cap (wiped on leaving the sub-module anyway).
 WEDDING_MAX_PLANS: int = int(os.environ.get("OFFLINE_AI_WEDDING_MAX_PLANS", 24))
