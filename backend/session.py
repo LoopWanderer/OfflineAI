@@ -56,6 +56,7 @@ pure Python and run for real in mock mode; only the VLM call underneath
 
 from __future__ import annotations
 
+import itertools
 import logging
 import math
 import os
@@ -223,6 +224,12 @@ class ChatTurn:
 
     role: str  # "user" | "assistant" | "system"
     content: str
+    # The chat it was added to (`ProductSession.chat_epoch`), so a reply can
+    # be kept out of a chat that replaced this one (`add_reply`, KI-015).
+    chat_epoch: int = field(default=0, repr=False, compare=False)
+
+
+_chat_numbers = itertools.count(1)
 
 
 @dataclass
@@ -234,9 +241,10 @@ class ProductSession:
     summary: str = ""  # rolling summary of turns already compressed out
     results: Dict[str, Any] = field(default_factory=dict)
     temp_dir: Optional[Path] = None  # created lazily on first upload
-    # Bumped by `clear_chat()`, so a summary planned before the clear is
-    # discarded instead of landing in the chat that replaced it.
-    chat_epoch: int = 0
+    # Identifies this chat: no other chat gets the same number, whether it
+    # follows a `clear_chat()` or a wipe. A summary or a reply that belongs to
+    # an earlier chat is discarded instead of landing in this one.
+    chat_epoch: int = field(default_factory=lambda: next(_chat_numbers))
 
     def is_empty(self) -> bool:
         return not (self.turns or self.summary or self.results or self.temp_dir)
@@ -343,10 +351,24 @@ class SessionStore:
         turn = ChatTurn(role=role, content=content)
         with self._lock:
             session = self.get_or_create(product_id)
+            turn.chat_epoch = session.chat_epoch
             session.turns.append(turn)
             count = len(session.turns)
         log.info("session '%s': +1 %s turn (now %d verbatim)", product_id, role, count)
         return turn
+
+    def add_reply(self, product_id: str, message: ChatTurn, content: str) -> Optional[ChatTurn]:
+        """Append the assistant's reply to `message` (the object `add_turn`
+        returned), only if its chat is still the current one. If the session
+        was wiped or the chat cleared while the reply was being written, the
+        reply is dropped and None returned (KI-015): it must not show up in the
+        chat that replaced it, nor open a session of its own."""
+        with self._lock:
+            session = self._sessions.get(product_id)
+            if session is not None and session.chat_epoch == message.chat_epoch:
+                return self.add_turn(product_id, "assistant", content)
+        log.info("session '%s': a reply was dropped, its chat is gone", product_id)
+        return None
 
     def drop_turn(self, product_id: str, turn: ChatTurn) -> bool:
         """Remove `turn` (the object `add_turn` returned) from the verbatim
@@ -389,6 +411,12 @@ class SessionStore:
         with self._lock:
             session = self._sessions.get(product_id)
             return session.results.get(key, default) if session else default
+
+    def list_results(self, product_id: str) -> List[Any]:
+        """The product's transient results, oldest first (empty if no session)."""
+        with self._lock:
+            session = self._sessions.get(product_id)
+            return list(session.results.values()) if session else []
 
     # -- temp uploads ---------------------------------------------------------
 
@@ -539,7 +567,7 @@ class SessionStore:
             dropped = len(session.turns)
             session.turns.clear()
             session.summary = ""
-            session.chat_epoch += 1
+            session.chat_epoch = next(_chat_numbers)
         log.info("session '%s': chat cleared (dropped %d turn(s))", product_id, dropped)
         return dropped
 

@@ -200,27 +200,37 @@ def image_file_to_data_url(path: os.PathLike | str) -> str:
     return image_bytes_to_data_url(data, mime)
 
 
+_EXIF_ORIENTATION = 0x0112  # the tag a camera writes when the photo must be turned
+
+
 def downscale_image_bytes(
     data: bytes, max_long_edge: Optional[int] = None
 ) -> Tuple[bytes, str]:
-    """Downscale an image so its long edge is <= `max_long_edge`
-    (default `config.VLM_IMAGE_MAX_LONG_EDGE`), preserving aspect ratio.
+    """An image llama-server can read, with its long edge <= `max_long_edge`
+    (default `config.VLM_IMAGE_MAX_LONG_EDGE`) and its aspect ratio kept.
+    Never upscales.
 
-    Images already within the limit pass through byte-identical (the
-    guard is transparent when nothing needs guarding). Downscaled
-    output is JPEG quality 90 for opaque images, PNG when transparency
-    must survive. Never upscales.
+    A JPEG or PNG within the limit passes through byte-identical. Anything
+    else is encoded again, as JPEG quality 90, or PNG when it has
+    transparency: a large image, a format llama.cpp's decoder doesn't know
+    (WebP, TIFF...), and a photo whose EXIF data says it must be turned, which
+    that decoder ignores (KI-005).
     """
     limit = config.VLM_IMAGE_MAX_LONG_EDGE if max_long_edge is None else int(max_long_edge)
-    from PIL import Image
+    from PIL import Image, ImageOps
 
     with Image.open(io.BytesIO(data)) as img:
         width, height = img.size
-        fmt = (img.format or "PNG").lower()
-        if max(width, height) <= limit:
-            mime = "image/jpeg" if fmt in ("jpeg", "jpg") else f"image/{fmt}"
-            return data, mime
-        img.thumbnail((limit, limit), Image.LANCZOS)
+        too_large = max(width, height) > limit
+        turned = img.getexif().get(_EXIF_ORIENTATION, 1) != 1
+        if not too_large and not turned and img.mode != "CMYK" and img.format in ("JPEG", "PNG"):
+            return data, f"image/{img.format.lower()}"
+        if img.mode.startswith("I;16"):  # 16-bit grey (a scan): convert() alone would clip it to white
+            img = ImageOps.exif_transpose(img).convert("I").point(lambda value: value / 256).convert("L")
+        if too_large:
+            img.thumbnail((limit, limit), Image.LANCZOS)
+        if turned:
+            img = ImageOps.exif_transpose(img)  # after the thumbnail, which reads a large JPEG at a lower size
         has_alpha = img.mode in ("RGBA", "LA") or (
             img.mode == "P" and "transparency" in img.info
         )
@@ -231,10 +241,11 @@ def downscale_image_bytes(
         else:
             img.convert("RGB").save(out, format="JPEG", quality=90)
             mime = "image/jpeg"
-        log.info(
-            "memory guard: downscaled image %dx%d -> %dx%d (max long edge %d)",
-            width, height, img.size[0], img.size[1], limit,
-        )
+        if too_large:
+            log.info(
+                "memory guard: downscaled image %dx%d -> %dx%d (max long edge %d)",
+                width, height, img.size[0], img.size[1], limit,
+            )
         return out.getvalue(), mime
 
 

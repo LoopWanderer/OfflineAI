@@ -406,8 +406,9 @@ async def planner_chat(payload: ChatRequest, request: Request) -> StreamingRespo
         raise
 
     async def record_reply(reply: str) -> None:
-        store.add_turn(PRODUCT_ID, "assistant", reply)
-        await session.maybe_roll_summary(PRODUCT_ID)
+        # KI-015: not into a session that started after a wipe.
+        if store.add_reply(PRODUCT_ID, user_turn, reply) is not None:
+            await session.maybe_roll_summary(PRODUCT_ID)
 
     async def forget_message(_error: str) -> None:
         store.drop_turn(PRODUCT_ID, user_turn)  # KI-011: the reply failed
@@ -542,6 +543,7 @@ def make_invitation(payload: InvitationRequest) -> JobResponse:
             rsvp=payload.rsvp,
         ).normalized()
         style = inv.resolve_style(payload.style)
+        inv.lay_out_wording(fields, config.WEDDING_INVITE_WIDTH, config.WEDDING_INVITE_HEIGHT)  # fits?
     except inv.InvitationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _register_idle()

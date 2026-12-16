@@ -91,6 +91,8 @@
     let countdownTimer = null;
     let elapsedSeconds = 0;
     let clip = null; // {dataUrl, mimeType, durationS}
+    let take = 0; // bumped by reset(): what an earlier take still delivers is dropped
+    let opening = null; // the microphone request that is still waiting for an answer
 
     function showError(message) {
       errorEl.textContent = message || "";
@@ -100,6 +102,10 @@
     // Release the microphone -- called on stop/cancel, on re-record, and
     // exposed so the page can call it on tab-switch-away / pagehide.
     function releaseStream() {
+      if (opening) {
+        opening.dropped = true; // a microphone that only opens after this is closed again
+        opening = null;
+      }
       if (countdownTimer) {
         clearInterval(countdownTimer);
         countdownTimer = null;
@@ -121,6 +127,7 @@
     }
 
     function reset() {
+      take += 1; // before the stop below: its "stop" event must not stage the clip (KI-054)
       releaseStream();
       clip = null;
       preview.hidden = true;
@@ -141,9 +148,16 @@
         return;
       }
       recordBtn.disabled = true;
+      const request = { dropped: false };
+      opening = request;
       global.navigator.mediaDevices
         .getUserMedia({ audio: true })
         .then((mediaStream) => {
+          if (request.dropped) { // reset, or another tab chosen, while the browser asked
+            mediaStream.getTracks().forEach((track) => track.stop());
+            return;
+          }
+          opening = null;
           if (!global.MediaRecorder) {
             showError("This browser cannot record audio -- use Upload instead.");
             mediaStream.getTracks().forEach((track) => track.stop());
@@ -159,6 +173,7 @@
             }
           }
           const chunks = [];
+          const thisTake = take;
           try {
             recorder = new MediaRecorder(stream, recOptions);
           } catch (err) {
@@ -170,6 +185,9 @@
             }
           });
           recorder.addEventListener("stop", () => {
+            if (thisTake !== take) {
+              return; // thrown away; a newer take may already be recording
+            }
             const finishedSeconds = elapsedSeconds;
             const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
             releaseStream();
@@ -178,6 +196,9 @@
             }
             const reader = new FileReader();
             reader.onload = () => {
+              if (thisTake !== take) {
+                return;
+              }
               clip = { dataUrl: reader.result, mimeType: blob.type, durationS: finishedSeconds };
               audioEl.src = clip.dataUrl;
               preview.hidden = false;
@@ -203,6 +224,10 @@
           }, 1000);
         })
         .catch((err) => {
+          if (request.dropped) {
+            return;
+          }
+          opening = null;
           showError("Could not access the microphone: " + (err.message || err.name));
           recordBtn.disabled = false;
         });

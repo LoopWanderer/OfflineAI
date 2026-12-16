@@ -482,8 +482,9 @@ async def dev_chat(payload: DevChatRequest, request: Request) -> StreamingRespon
         # Only fires on a genuinely finished reply (not a mid-stream
         # disconnect). Store the assistant turn, then compress the oldest
         # turns into the rolling summary if the history is over threshold.
-        store.add_turn(payload.product_id, "assistant", reply)
-        await session.maybe_roll_summary(payload.product_id)
+        # KI-015: a chat that was wiped meanwhile gets neither.
+        if store.add_reply(payload.product_id, user_turn, reply) is not None:
+            await session.maybe_roll_summary(payload.product_id)
 
     async def forget_message(_error: str) -> None:
         store.drop_turn(payload.product_id, user_turn)  # KI-011: the reply failed
@@ -558,7 +559,8 @@ app.include_router(image_studio_service.router)
 # structure extraction (room photo -> the cached line + depth control maps that
 # lock geometry) + its debug map endpoint; later 3.x tasks add furnish/restyle/
 # exterior, Place My Furniture, multi-view, touch-up/upscale and the look-around
-# tour alongside it (the AB-723 disclosure export, Task 3.6, is out of scope) (backend/products/image_studio/virtual_staging/service.py). Its
+# tour alongside it (backend/products/image_studio/virtual_staging/service.py).
+# There is no AB-723 disclosure export: the owner dropped Task 3.6. Its
 # jobs share Image Studio's session + the GET /api/image_studio/job/{id} poll.
 
 app.include_router(virtual_staging_service.router)

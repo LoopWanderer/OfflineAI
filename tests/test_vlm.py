@@ -101,6 +101,71 @@ def test_downscale_preserves_transparency_as_png():
         assert max(img.size) == 512
 
 
+# Red on the left half, blue on the right, so a turn shows.
+def _two_colours(width: int, height: int, mode: str = "RGB") -> Image.Image:
+    image = Image.new("RGB", (width, height), "blue")
+    image.paste("red", (0, 0, width // 2, height))
+    return image.convert(mode)
+
+
+def _encode(image: Image.Image, fmt: str, orientation: int = 1) -> bytes:
+    exif = Image.Exif()
+    if orientation != 1:
+        exif[0x0112] = orientation
+    out = io.BytesIO()
+    image.save(out, format=fmt, exif=exif)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("fmt", ["WEBP", "TIFF", "BMP", "GIF"])
+def test_a_small_image_llama_server_cannot_read_is_converted(fmt):
+    """KI-005: llama.cpp's decoder knows no WebP and no TIFF."""
+    buffer = io.BytesIO()
+    _two_colours(64, 48).save(buffer, format=fmt)
+    small, mime = vlm.downscale_image_bytes(buffer.getvalue(), max_long_edge=1024)
+    with Image.open(io.BytesIO(small)) as img:
+        assert img.format in ("JPEG", "PNG")
+        assert mime == f"image/{img.format.lower()}"
+        assert img.size == (64, 48)  # never made smaller or larger
+        red, _, blue = img.convert("RGB").getpixel((8, 24))
+        assert red > 200 and blue < 60
+
+
+def test_a_small_transparent_webp_stays_transparent():
+    buffer = io.BytesIO()
+    Image.new("RGBA", (40, 30), (255, 0, 0, 0)).save(buffer, format="WEBP", lossless=True)
+    small, mime = vlm.downscale_image_bytes(buffer.getvalue(), max_long_edge=1024)
+    assert mime == "image/png"
+    with Image.open(io.BytesIO(small)) as img:
+        assert img.convert("RGBA").getpixel((5, 5))[3] == 0
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "WEBP", "PNG", "TIFF"])
+@pytest.mark.parametrize("size", [(64, 48), (1600, 1200)], ids=["small", "large"])
+def test_a_photo_taken_sideways_is_turned_upright(fmt, size):
+    """KI-005: orientation 6 means "turn it a quarter clockwise to view it"."""
+    data = _encode(_two_colours(*size), fmt, orientation=6)
+    small, _ = vlm.downscale_image_bytes(data, max_long_edge=400)
+    with Image.open(io.BytesIO(small)) as img:
+        assert img.height > img.width
+        assert img.getexif().get(0x0112, 1) == 1  # nothing turns it a second time
+        pixels = img.convert("RGB")
+        top, bottom = (pixels.getpixel((img.width // 2, img.height * n // 10)) for n in (1, 9))
+    assert top[0] > 200 and top[2] < 60  # the left half is now at the top
+    assert bottom[2] > 200 and bottom[0] < 60
+
+
+def test_a_sixteen_bit_scan_keeps_its_greys():
+    import numpy as np
+
+    grey = np.full((48, 64), 30000, dtype=np.uint16)  # a bit darker than middle grey
+    buffer = io.BytesIO()
+    Image.fromarray(grey).save(buffer, format="TIFF")
+    small, _ = vlm.downscale_image_bytes(buffer.getvalue(), max_long_edge=1024)
+    with Image.open(io.BytesIO(small)) as img:
+        assert abs(img.convert("L").getpixel((10, 10)) - 117) < 4
+
+
 def test_default_long_edge_comes_from_config(monkeypatch):
     monkeypatch.setattr(config, "VLM_IMAGE_MAX_LONG_EDGE", 256)
     small, _ = vlm.downscale_image_bytes(make_image_bytes(1000, 1000))

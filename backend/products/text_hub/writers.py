@@ -822,6 +822,7 @@ class EssayResult:
     outline_model_authored: bool = False
     use_kb: bool = False
     attachments_used: List[str] = field(default_factory=list)
+    topic: str = ""  # what the user asked for; a revision looks this up (KI-016)
 
     # -- rendering ------------------------------------------------------------
 
@@ -1011,6 +1012,7 @@ async def run_essay(
         outline_model_authored=outline.model_authored,
         use_kb=spec.use_kb,
         attachments_used=used_files,
+        topic=spec.topic,
     )
     log.info(
         "essay assembled: '%s', %d section(s), %d words, %d grounding source(s)",
@@ -1051,7 +1053,7 @@ def _result_to_spec(
     from the essay unless the revision sets it; the attached files are the
     ones attached NOW (so a file added for the revision is used)."""
     return EssaySpec(
-        topic=result.title,  # the title stands in as the topic for grounding/prompts
+        topic=result.topic or result.title,  # the user's own words (KI-016)
         essay_type=ESSAY_TYPES.get(result.essay_type, ESSAY_TYPES[DEFAULT_ESSAY_TYPE]),
         target_words=result.target_words,
         tone=result.tone,
@@ -1154,6 +1156,7 @@ async def revise_section(
         use_kb=spec.use_kb,
         attachments_used=list(result.attachments_used)
         + [n for n in generated.attachments_used if n not in result.attachments_used],
+        topic=result.topic,
     )
 
 

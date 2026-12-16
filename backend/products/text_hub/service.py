@@ -450,8 +450,10 @@ async def chat(payload: ChatRequest, request: Request) -> StreamingResponse:
     async def record_reply(reply: str) -> None:
         # Only on a genuinely finished reply (not a mid-stream disconnect):
         # store the assistant turn, then roll the summary if over threshold.
-        store.add_turn(PRODUCT_ID, "assistant", reply)
-        await session.maybe_roll_summary(PRODUCT_ID)
+        # KI-015: not if the persona was switched, or the session wiped, since
+        # the message was sent: the reply belongs to the chat that is gone.
+        if store.add_reply(PRODUCT_ID, user_turn, reply) is not None:
+            await session.maybe_roll_summary(PRODUCT_ID)
 
     async def forget_message(_error: str) -> None:
         # KI-011: the reply failed (the error shows in the bubble); drop the
@@ -697,6 +699,21 @@ def _job_key(job_id: str) -> str:
     return f"text_hub_job:{job_id}"
 
 
+def _refuse_while_writing(store: session.SessionStore) -> None:
+    """One essay or novel at a time (KI-014): a second one would share the
+    language model with the first and slow both down. Raises a 409 with a plain
+    message while one is being written or revised. A wipe (leaving the page) and
+    Release VRAM both end the running one, so they also clear the way."""
+    for job in store.list_results(PRODUCT_ID):
+        if isinstance(job, jobs.Job) and job.kind in (ESSAY_FEATURE, NOVEL_FEATURE) and not job.is_terminal:
+            name = "An essay" if job.kind == ESSAY_FEATURE else "A novel"
+            raise HTTPException(
+                status_code=409,
+                detail=f"{name} is still being written, and only one can be written at a time. "
+                "Wait until it is done, or press Release VRAM to stop it, then try again.",
+            )
+
+
 def _touch_essay_idle() -> None:
     """Re-touch the service idle window so a long, many-section essay can't
     have its ~5-min window expire out from under an in-flight job (same guard
@@ -779,7 +796,8 @@ async def essay(payload: writers.EssayRequest) -> JobResponse:
     """Start an essay job: validate, lazy-load the VLM (service policy: load on
     submit, unload on leaving the product / ~5-min idle), create the background
     job, and return it immediately. The frontend polls `GET /job/{id}` for the
-    per-section progress and the finished essay."""
+    per-section progress and the finished essay. 409 while another essay or
+    novel is being written (KI-014)."""
     try:
         spec = writers.EssaySpec.build(
             topic=payload.topic,
@@ -794,6 +812,8 @@ async def essay(payload: writers.EssayRequest) -> JobResponse:
         )
     except writers.EssaySpecError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    store = session.get_store()
+    _refuse_while_writing(store)
 
     policy = idle_policy.get_policy()
     policy.register_feature(PRODUCT_ID, ESSAY_FEATURE, idle_policy.STYLE_SERVICE)
@@ -805,7 +825,7 @@ async def essay(payload: writers.EssayRequest) -> JobResponse:
     except vlm.VLMError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    store = session.get_store()
+    _refuse_while_writing(store)  # again: another submit may have come in meanwhile
     job = jobs.new_job(
         PRODUCT_ID, "essay",
         meta={
@@ -847,13 +867,17 @@ def get_job(job_id: str) -> JobResponse:
     return JobResponse(**job.to_public())
 
 
+_REVISING = "This essay is already being revised. Wait until that is done, then try again."
+
+
 @router.post("/essay/{job_id}/revise", response_model=JobResponse)
 async def revise_essay(job_id: str, payload: writers.ReviseRequest) -> JobResponse:
     """Regenerate a SINGLE section of a finished essay ("revise section N:
     <instruction>"), reusing the resident VLM. Runs synchronously (one section
     is quick, like a translation) and updates the same job so a poller sees the
     revised essay. The `command` string or the explicit `section_index` +
-    `instruction` fields are both accepted."""
+    `instruction` fields are both accepted. If the revision fails, for whatever
+    reason, the job goes back to complete with the essay as it was (KI-016)."""
     store = session.get_store()
     job = store.get_result(PRODUCT_ID, _job_key(job_id))
     if not isinstance(job, jobs.Job):
@@ -867,6 +891,8 @@ async def revise_essay(job_id: str, payload: writers.ReviseRequest) -> JobRespon
             detail="this essay is not finished yet -- wait for it to complete "
             "before revising a section",
         )
+    if not job.is_terminal:
+        raise HTTPException(status_code=409, detail=_REVISING)
 
     # Resolve the target section + instruction from the raw command or the
     # explicit fields.
@@ -896,9 +922,10 @@ async def revise_essay(job_id: str, payload: writers.ReviseRequest) -> JobRespon
     except vlm.VLMError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    job.mark_running(
-        stage="revising", phase=f"Revising section {section_number}",
-    )
+    # No `await` between here and the `try`: from now on every way out ends the job.
+    if not job.reopen(stage="revising", phase=f"Revising section {section_number}"):
+        raise HTTPException(status_code=409, detail=_REVISING)
+    result = job.get_artifact()  # with a revision that finished while the model loaded
     try:
         revised = await writers.revise_section(
             result, section_number, instruction,
@@ -912,6 +939,15 @@ async def revise_essay(job_id: str, payload: writers.ReviseRequest) -> JobRespon
     except writers.EssaySpecError as exc:
         job.complete(result.to_public(), phase="Revision skipped")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except BaseException as exc:  # a cancelled request too: the job must not stay running
+        job.complete(result.to_public(), phase="Revision failed, the essay is unchanged")
+        if not isinstance(exc, Exception):
+            raise
+        log.exception("essay job %s: revising section %d failed", job_id, section_number)
+        detail = "The section could not be revised, so the essay is unchanged."
+        if isinstance(exc, vlm.VLMError):  # its messages are written for the page
+            raise HTTPException(status_code=503, detail=f"{detail} {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"{detail} Please try again.") from exc
 
     job.set_artifact(revised)
     job.complete(
@@ -1063,6 +1099,7 @@ async def novel(payload: longform.NovelRequest) -> JobResponse:
     submit, unload on leaving the product / ~5-min idle), create the
     checkpointed background job, and return it immediately. The frontend polls
     the SAME `GET /job/{id}` for chapter/scene progress and the assembled draft.
+    409 while another essay or novel is being written (KI-014).
     """
     try:
         spec = longform.NovelSpec.build(
@@ -1074,6 +1111,8 @@ async def novel(payload: longform.NovelRequest) -> JobResponse:
         )
     except longform.NovelSpecError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    store = session.get_store()
+    _refuse_while_writing(store)
 
     policy = idle_policy.get_policy()
     policy.register_feature(PRODUCT_ID, NOVEL_FEATURE, idle_policy.STYLE_SERVICE)
@@ -1085,7 +1124,7 @@ async def novel(payload: longform.NovelRequest) -> JobResponse:
     except vlm.VLMError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    store = session.get_store()
+    _refuse_while_writing(store)  # again: another submit may have come in meanwhile
     job = jobs.new_job(
         PRODUCT_ID, "novel",
         meta={

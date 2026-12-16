@@ -304,6 +304,52 @@ def test_speaking_cjk_tokenizes_per_character():
     assert off.matched == 0
 
 
+def _verdicts(target, heard, language):
+    return "".join("✓" if w.ok else "✗" for w in speaking.evaluate(target, heard, language).words)
+
+
+@pytest.mark.parametrize("target, heard, expected", [
+    ("我在中國銀行工作。", "我在中国银行工作", "✓✓✓✓✓✓✓✓"),  # traditional / simplified
+    ("他的頭髮很長", "他的头发很长", "✓✓✓✓✓✓"),  # 髮 is fa4, 发 is light here
+    ("孩子長大了", "孩子长大了", "✓✓✓✓✓"),  # 长 is read zhang3 here, chang2 elsewhere
+    ("她是老师", "他是老师", "✓✓✓✓"),  # the same sound, only written differently
+    ("我喜欢妈妈", "我喜欢马马", "✓✓✓✗✗"),  # another tone is another word
+    ("我买三本书", "我卖三本书", "✓✗✓✓✓"),
+    ("你好", "再见", "✗✗"),
+    ("很长的行", "很长的恒", "✓✓✓✗"),  # 行 can be read heng2, but not here
+    ("他有３只猫", "他有3只猫", "✓✓✓✓✓"),  # a full-width digit
+])
+def test_speaking_chinese_is_compared_by_sound(target, heard, expected):
+    """KI-067: whisper may write simplified characters for a traditional lesson."""
+    pytest.importorskip("pypinyin")
+    assert _verdicts(target, heard, "zh") == expected
+
+
+def test_speaking_chinese_works_without_pypinyin(monkeypatch):
+    monkeypatch.setattr(speaking, "_pypinyin", lambda: None)
+    speaking._all_readings.cache_clear()
+    try:
+        assert _verdicts("中國人", "中国人", "zh") == "✓✗✓"
+        assert _verdicts("你好", "你好", "zh") == "✓✓"
+    finally:
+        speaking._all_readings.cache_clear()
+
+
+@pytest.mark.parametrize("target, heard, expected", [
+    ("コーヒーをください", "こーひーをください", "✓✓✓✓✓✓✓✓✓"),
+    ("ありがとう", "アリガトウ", "✓✓✓✓✓"),
+    ("ﾃﾚﾋﾞ", "テレビ", "✓✓✓"),  # half-width katakana
+    ("かき", "がき", "✗✓"),  # か and が are different sounds
+])
+def test_speaking_japanese_kana_match_in_either_script(target, heard, expected):
+    assert _verdicts(target, heard, "ja") == expected
+
+
+def test_speaking_shows_the_target_as_the_learner_saw_it():
+    words = [w.word for w in speaking.evaluate("テレビを見る", "てれびを見る", "ja").words]
+    assert words == list("テレビを見る")
+
+
 def test_speaking_rejects_bad_language_and_empty_target():
     with pytest.raises(speaking.SpeakingError):
         speaking.evaluate("hi", "hi", "xx")

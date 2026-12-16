@@ -32,9 +32,12 @@ fonts) are Phase-8 ledger rows (DV-235/DV-236).
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import io
 import logging
+import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -246,22 +249,133 @@ def _text_width(draw, text: str, font) -> float:
         return draw.textlength(text, font=font)
 
 
+# Writing without spaces between the words (Chinese, Japanese): a line may break
+# after any character, except before closing and after opening punctuation.
+_NO_SPACES_RE = re.compile(
+    "[(\u3008\u300a\u300c\u300e\u3010\u3014\u3016\uff08\uff3b\uff5b]*"
+    "[\u2e80-\u2fdf\u3005-\u3007\u3021-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff10-\uff9f\U00020000-\U0003ffff]"
+    "[)!?,.\u00b7\u3001\u3002\u3009\u300b\u300d\u300f\u3011\u3015\u3017\u30fb\u30fc\uff01\uff09\uff0c\uff0e\uff1a\uff1b\uff1f\uff3d\uff5d]*"
+)
+
+
+def _pieces(word: str) -> List[str]:
+    """`word` cut where a line may break inside it: nowhere in a word of a script
+    with spaces, after every character of one without."""
+    pieces: List[str] = []
+    end = 0
+    for match in _NO_SPACES_RE.finditer(word):
+        if match.start() > end:
+            pieces.append(word[end:match.start()])
+        pieces.append(match.group())
+        end = match.end()
+    if end < len(word):
+        pieces.append(word[end:])
+    return pieces
+
+
+def _fitting(draw, text: str, font, max_width: float) -> int:
+    """How many characters of `text` fit on one line, at least one."""
+    most = 16
+    while most < len(text) and _text_width(draw, text[:most], font) <= max_width:
+        most *= 2
+    counts = range(1, min(most, len(text)) + 1)
+    return max(1, bisect.bisect_right(counts, max_width, key=lambda n: _text_width(draw, text[:n], font)))
+
+
 def _wrap(draw, text: str, font, max_width: float) -> List[str]:
-    """Greedy word-wrap `text` to `max_width` px."""
-    words = text.split()
-    if not words:
-        return []
+    """Greedy wrap `text` to `max_width` px: between words, between the characters
+    of a script without spaces, and inside a word that is wider than a line on its
+    own, such as a web address (KI-064)."""
     lines: List[str] = []
-    current = words[0]
-    for word in words[1:]:
-        trial = f"{current} {word}"
-        if _text_width(draw, trial, font) <= max_width:
-            current = trial
-        else:
-            lines.append(current)
-            current = word
-    lines.append(current)
+    current = ""
+    for word in text.split():
+        glue = " " if current else ""
+        for piece in _pieces(word):
+            if _text_width(draw, current + glue + piece, font) <= max_width:
+                current += glue + piece
+            else:
+                if current:
+                    lines.append(current)
+                while (cut := _fitting(draw, piece, font, max_width)) < len(piece):
+                    lines.append(piece[:cut])
+                    piece = piece[cut:]
+                current = piece
+            glue = ""
+    if current:
+        lines.append(current)
     return lines
+
+
+# The wording shrinks until it fits the card, down to this size for the small print
+# (on a 768 px wide card; about 7 pt on a 5 x 7 inch print). Longer wording is refused.
+_SMALLEST_TEXT_PX = 14
+# Far more than fits at the smallest size: refused without measuring it.
+_MAX_WORDING_CHARS = 4000
+
+
+@dataclass
+class _Layout:
+    """The wording broken into lines that fit the card."""
+
+    blocks: List[Dict[str, Any]]  # each: lines, heights, font, color ("text" | "accent"), gap
+    height: int  # of the whole stack
+
+
+def _layout_at(draw, fields: InvitationFields, width: int, height: int, scale: float) -> _Layout:
+    """The stack of lines, top to bottom, with every font at `scale` of its normal size."""
+    inner_width = width - 2 * int(width * 0.10)
+
+    def font(name: str, smallest: int, share: float):
+        return _load_font(name, int(max(smallest, int(width * share)) * scale))
+
+    names_font = font(config.WEDDING_INVITE_TITLE_FONT, 28, 0.11)
+    head_font = font(config.WEDDING_INVITE_BODY_FONT, 14, 0.035)
+    body_font = font(config.WEDDING_INVITE_BODY_FONT, 14, 0.040)
+    date_time = " · ".join(p for p in (fields.date, fields.time) if p)
+    wording = [
+        (fields.headline, head_font, "text", 0.018),
+        (fields.couple_names, names_font, "text", 0.028),
+        (fields.message, body_font, "text", 0.022),
+        (date_time, body_font, "accent", 0.012),
+        (fields.venue, body_font, "text", 0.012),
+        (fields.rsvp, head_font, "accent", 0.0),
+    ]
+    blocks: List[Dict[str, Any]] = []
+    for text, text_font, color, gap in wording:
+        if text:
+            lines = _wrap(draw, text, text_font, inner_width)
+            blocks.append({"lines": lines, "heights": [_line_height(draw, line, text_font) for line in lines],
+                           "font": text_font, "color": color, "gap": int(height * gap * scale)})
+    total = sum(sum(block["heights"]) for block in blocks) + sum(block["gap"] for block in blocks[:-1])
+    return _Layout(blocks, total)
+
+
+def lay_out_wording(fields: InvitationFields, width: int, height: int) -> _Layout:
+    """The wording at the largest size at which it fits a `width` x `height` card:
+    the normal size unless it is long. Raises `InvitationError`, in words for the
+    page, when it doesn't fit even at the smallest size (KI-064)."""
+    from PIL import Image, ImageDraw
+
+    too_long = InvitationError(
+        "The wording is too long for the card. Please shorten it, for example the message or the venue."
+    )
+    if sum(len(text) for text in (fields.headline, fields.couple_names, fields.message, fields.date,
+                                  fields.time, fields.venue, fields.rsvp)) > _MAX_WORDING_CHARS:
+        raise too_long
+    draw = ImageDraw.Draw(Image.new("RGB", (8, 8)))
+    # What the panel behind the text can hold: the card less its edge and padding.
+    room = height - 2 * (int(width * 0.10) // 2) - 2 * int(height * 0.045)
+    smallest = min(1.0, _SMALLEST_TEXT_PX / max(14, int(width * 0.035)))
+    scale = 1.0
+    while True:
+        layout = _layout_at(draw, fields, width, height, scale)
+        if layout.height <= room:
+            return layout
+        if scale <= smallest:
+            raise too_long
+        # Half the size takes about a quarter of the height: go close to the size that
+        # fits in one step, then on in small ones.
+        scale = max(smallest, scale * min(0.95, 1.05 * math.sqrt(room / layout.height)))
 
 
 def compose_overlay(background_png: bytes, fields: InvitationFields, style: Dict[str, Any]) -> bytes:
@@ -282,45 +396,10 @@ def compose_overlay(background_png: bytes, fields: InvitationFields, style: Dict
     accent_color = _hex_to_rgb(palette.get("accent", "#b08d4c"))
     panel_color = _hex_to_rgb(palette.get("panel", "#fffdf7"))
 
-    draw = ImageDraw.Draw(card)
+    colors = {"text": text_color, "accent": accent_color}
     margin = int(width * 0.10)
-    inner_width = width - 2 * margin
-
-    # Fonts scale with the card size.
-    names_font = _load_font(config.WEDDING_INVITE_TITLE_FONT, max(28, int(width * 0.11)))
-    head_font = _load_font(config.WEDDING_INVITE_BODY_FONT, max(14, int(width * 0.035)))
-    body_font = _load_font(config.WEDDING_INVITE_BODY_FONT, max(14, int(width * 0.040)))
-
-    # Build the stack of lines (label, font, colour) top to bottom.
-    blocks: List[Dict[str, Any]] = []
-    if fields.headline:
-        blocks.append({"lines": _wrap(draw, fields.headline, head_font, inner_width),
-                       "font": head_font, "color": text_color, "gap": int(height * 0.018)})
-    blocks.append({"lines": _wrap(draw, fields.couple_names, names_font, inner_width),
-                   "font": names_font, "color": text_color, "gap": int(height * 0.028)})
-    if fields.message:
-        blocks.append({"lines": _wrap(draw, fields.message, body_font, inner_width),
-                       "font": body_font, "color": text_color, "gap": int(height * 0.022)})
-    date_time = " · ".join(p for p in (fields.date, fields.time) if p)
-    if date_time:
-        blocks.append({"lines": _wrap(draw, date_time, body_font, inner_width),
-                       "font": body_font, "color": accent_color, "gap": int(height * 0.012)})
-    if fields.venue:
-        blocks.append({"lines": _wrap(draw, fields.venue, body_font, inner_width),
-                       "font": body_font, "color": text_color, "gap": int(height * 0.012)})
-    if fields.rsvp:
-        blocks.append({"lines": _wrap(draw, fields.rsvp, head_font, inner_width),
-                       "font": head_font, "color": accent_color, "gap": 0})
-
-    # Measure the total text height.
-    line_heights: List[List[int]] = []
-    total_height = 0
-    for bi, block in enumerate(blocks):
-        heights = [_line_height(draw, line, block["font"]) for line in block["lines"]]
-        line_heights.append(heights)
-        total_height += sum(heights)
-        if bi < len(blocks) - 1:
-            total_height += block["gap"]
+    layout = lay_out_wording(fields, width, height)
+    total_height = layout.height
 
     # A translucent panel behind the text, centred vertically.
     pad = int(height * 0.045)
@@ -340,20 +419,19 @@ def compose_overlay(background_png: bytes, fields: InvitationFields, style: Dict
 
     # Draw the text, centred.
     y = (height - total_height) // 2
-    for bi, block in enumerate(blocks):
-        for line, lh in zip(block["lines"], line_heights[bi]):
+    for block in layout.blocks:
+        for line, line_height in zip(block["lines"], block["heights"]):
             line_w = _text_width(draw, line, block["font"])
             x = (width - line_w) / 2
-            draw.text((x, y), line, font=block["font"], fill=(*block["color"], 255))
-            y += lh
-        if bi < len(blocks) - 1:
-            y += block["gap"]
+            draw.text((x, y), line, font=block["font"], fill=(*colors[block["color"]], 255))
+            y += line_height
+        y += block["gap"]
 
     out = io.BytesIO()
     card.convert("RGB").save(out, format="PNG")
     log.info(
         "wedding: composed invitation overlay for '%s' (%dx%d, style=%s, %d block(s))",
-        fields.couple_names, width, height, style["id"], len(blocks),
+        fields.couple_names, width, height, style["id"], len(layout.blocks),
     )
     return out.getvalue()
 
@@ -411,6 +489,8 @@ def render_invitation(
     couple's wording over it with Pillow. Returns an `InvitationResult`."""
     fields = fields.normalized()
     style = resolve_style(style_id)
+    # Before the background, which takes the graphics card a while.
+    lay_out_wording(fields, config.WEDDING_INVITE_WIDTH, config.WEDDING_INVITE_HEIGHT)
     manager = manager or model_manager.get_manager()
     save_dir = Path(save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)

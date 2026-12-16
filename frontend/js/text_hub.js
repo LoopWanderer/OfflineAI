@@ -57,11 +57,21 @@
       } catch (err) {
         // No JSON body -- keep the statusText.
       }
-      throw new Error(
+      const error = new Error(
         `${(options && options.method) || "GET"} ${path} failed: ${response.status} ${detail}`
       );
+      error.status = response.status;
+      error.detail = detail;
+      throw error;
     }
     return response.json();
+  }
+
+  /** A refusal or failure the server explains in plain words (409: an essay or
+   *  novel is being written, KI-014; 500/503: a revision failed, KI-016) is
+   *  shown as it is, without the request's path and number. */
+  function plainMessage(err) {
+    return [409, 500, 503].includes(err.status) && err.detail ? err.detail : err.message;
   }
 
   function postJSON(path, payload) {
@@ -938,6 +948,7 @@
       document.getElementById("novel-error").hidden = true;
       resultBox.hidden = true;
       bibleEl.hidden = true;
+      const previous = lastResult;
       lastResult = null;
       phaseEl.textContent = "Building the story bible…";
       fillEl.style.width = "6%";
@@ -960,9 +971,12 @@
         }
       } catch (err) {
         console.error("text_hub: novel failed", err);
-        showError("novel", err.message);
+        showError("novel", plainMessage(err));
         progress.hidden = true;
         submit.disabled = false;
+        if (err.status === 409 && previous) {
+          renderResult(previous); // nothing was started: the last novel stays
+        }
       }
     });
 
@@ -1203,6 +1217,7 @@
       document.getElementById("essay-error").hidden = true;
       resultBox.hidden = true;
       reviseError.hidden = true;
+      const previous = lastResult;
       lastResult = null;
       // Reset + show the progress view.
       phaseEl.textContent = "Planning the outline…";
@@ -1227,9 +1242,12 @@
         }
       } catch (err) {
         console.error("text_hub: essay failed", err);
-        showError("essay", err.message);
+        showError("essay", plainMessage(err));
         progress.hidden = true;
         submit.disabled = false;
+        if (err.status === 409 && previous) {
+          renderResult(previous); // nothing was started: the last essay stays
+        }
       }
     });
 
@@ -1303,7 +1321,7 @@
         }
       } catch (err) {
         console.error("text_hub: revise failed", err);
-        reviseError.textContent = err.message;
+        reviseError.textContent = plainMessage(err);
         reviseError.hidden = false;
       } finally {
         reviseBtn.disabled = false;

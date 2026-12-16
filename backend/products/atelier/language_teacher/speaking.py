@@ -24,16 +24,25 @@ the two token sequences with `difflib.SequenceMatcher`. A target token inside
 an "equal" block is a hit (✓); everything else is a miss (✗). The score is the
 hit fraction. This is intentionally simple and transparent -- consistent with
 the honest framing that it is approximate.
+
+The same sounds can be written in more than one way, and whisper picks one
+(KI-067). Chinese: characters that are read the same count as the same, so
+simplified and traditional writing match (国/國), and so do words that only
+differ on paper (他/她); a wrong tone is still a miss. That needs `pypinyin`,
+which the voice engine brings along; without it only equal characters match.
+Japanese: katakana and hiragana match. A word in kanji against the same word in
+kana doesn't: that takes a dictionary of readings, which the app doesn't have.
 """
 
 from __future__ import annotations
 
 import difflib
+import functools
 import logging
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, FrozenSet, List, Optional
 
 from backend import config
 
@@ -69,11 +78,21 @@ def _strip_diacritics(text: str) -> str:
 
 def normalize_text(text: str, language: str = "") -> str:
     """NFC + casefold; for non-CJK also fold diacritics, so accents/case never
-    cause a spurious miss in the (approximate) word-level alignment."""
-    norm = unicodedata.normalize("NFC", text or "").casefold()
+    cause a spurious miss in the (approximate) word-level alignment. For CJK,
+    full-width and half-width forms become the ordinary ones (NFKC), and for
+    Japanese katakana becomes hiragana (the same sounds)."""
     if language not in _CJK_LANGUAGES:
-        norm = unicodedata.normalize("NFC", _strip_diacritics(norm))
+        norm = unicodedata.normalize("NFC", text or "").casefold()
+        return unicodedata.normalize("NFC", _strip_diacritics(norm))
+    norm = unicodedata.normalize("NFKC", text or "").casefold()
+    if language == "ja":
+        norm = norm.translate(_KATAKANA_TO_HIRAGANA)
     return norm
+
+
+# U+30A1..U+30F6 and the two repeat marks have a hiragana twin 0x60 lower; the
+# long-vowel mark (ー) has none and stays.
+_KATAKANA_TO_HIRAGANA = {code: code - 0x60 for code in (*range(0x30A1, 0x30F7), 0x30FD, 0x30FE)}
 
 
 def tokenize(text: str, language: str) -> List[str]:
@@ -95,6 +114,82 @@ def _is_word_char(ch: str) -> bool:
     # but be explicit for safety across Python builds).
     category = unicodedata.category(ch)
     return category.startswith("L") or category.startswith("N")
+
+
+# ---------------------------------------------------------------------------
+# Chinese: which characters sound the same (KI-067)
+# ---------------------------------------------------------------------------
+
+
+@functools.lru_cache(maxsize=None)
+def _pypinyin():
+    """The `pypinyin` module, or None where it isn't installed."""
+    try:
+        import pypinyin
+    except ImportError:
+        log.info("speaking: pypinyin is not installed -- Chinese is compared character by character")
+        return None
+    return pypinyin
+
+
+@functools.lru_cache(maxsize=4096)
+def _all_readings(char: str) -> FrozenSet[str]:
+    """Every way `char` can be read ("chang2", "zhang3"); empty if it isn't Chinese."""
+    lib = _pypinyin()
+    found = lib.pinyin(char, style=lib.Style.TONE3, heteronym=True, errors="ignore") if lib else []
+    return frozenset(found[0]) if found else frozenset()
+
+
+def _readings_here(tokens: List[str]) -> List[str]:
+    """How each character is read in this sentence ("" if it isn't Chinese)."""
+    lib = _pypinyin()
+    if lib is None:
+        return [""] * len(tokens)
+    readings = lib.lazy_pinyin("".join(tokens), style=lib.Style.TONE3, errors=lambda other: [""] * len(other))
+    return readings if len(readings) == len(tokens) else [""] * len(tokens)
+
+
+def _can_be_read(reading: str, readings: FrozenSet[str]) -> bool:
+    """Is `reading` one of `readings`? A light syllable ("fa" in 头发) has no tone
+    of its own, so it agrees with every tone."""
+    if not reading:
+        return False
+    return reading in readings or any(
+        reading.rstrip("1234") == other.rstrip("1234") and not (reading[-1].isdigit() and other[-1].isdigit())
+        for other in readings
+    )
+
+
+def _chinese_hits(target: List[str], transcript: List[str]) -> List[bool]:
+    """Which target characters were said: the longest run of matches in order, where
+    two characters match if they are equal, or if each can be read the way the other
+    is read in its sentence."""
+    read_target, read_transcript = _readings_here(target), _readings_here(transcript)
+
+    def same(i: int, j: int) -> bool:
+        return target[i] == transcript[j] or (
+            _can_be_read(read_target[i], _all_readings(transcript[j]))
+            and _can_be_read(read_transcript[j], _all_readings(target[i]))
+        )
+
+    rows, columns = len(target), len(transcript)
+    matches = [[same(i, j) for j in range(columns)] for i in range(rows)]
+    longest = [[0] * (columns + 1) for _ in range(rows + 1)]  # from (i, j) to the end
+    for i in range(rows - 1, -1, -1):
+        for j in range(columns - 1, -1, -1):
+            longest[i][j] = (longest[i + 1][j + 1] + 1 if matches[i][j]
+                             else max(longest[i + 1][j], longest[i][j + 1]))
+    hits = [False] * rows
+    i = j = 0
+    while i < rows and j < columns:
+        if matches[i][j]:
+            hits[i] = True
+            i, j = i + 1, j + 1
+        elif longest[i + 1][j] >= longest[i][j + 1]:
+            i += 1
+        else:
+            j += 1
+    return hits
 
 
 # ---------------------------------------------------------------------------
@@ -166,12 +261,15 @@ def align(target: str, transcript: str, language: str) -> List[WordFeedback]:
     if len(display_words) != len(target_tokens):
         display_words = target_tokens
 
-    hits = [False] * len(target_tokens)
-    matcher = difflib.SequenceMatcher(a=target_tokens, b=transcript_tokens, autojunk=False)
-    for tag, i1, i2, _j1, _j2 in matcher.get_opcodes():
-        if tag == "equal":
-            for i in range(i1, i2):
-                hits[i] = True
+    if language == "zh":
+        hits = _chinese_hits(target_tokens, transcript_tokens)
+    else:
+        hits = [False] * len(target_tokens)
+        matcher = difflib.SequenceMatcher(a=target_tokens, b=transcript_tokens, autojunk=False)
+        for tag, i1, i2, _j1, _j2 in matcher.get_opcodes():
+            if tag == "equal":
+                for i in range(i1, i2):
+                    hits[i] = True
 
     return [
         WordFeedback(index=i, word=display_words[i] if i < len(display_words) else target_tokens[i], ok=hit)

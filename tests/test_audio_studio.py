@@ -844,3 +844,52 @@ def test_decode_audio_rejects_a_non_data_url():
     with pytest.raises(HTTPException) as exc_info:
         service._decode_audio("https://example.com/clip.wav")
     assert exc_info.value.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# The voice library under two requests at once (KI-055)
+# ---------------------------------------------------------------------------
+
+
+def _meet_in_the_middle(monkeypatch):
+    """Makes two requests read the library before either writes it, unless a lock keeps
+    them apart (then the first one waits half a second and goes on alone)."""
+    import threading
+
+    both_read = threading.Barrier(2)
+    read = service._get_saved_voices
+
+    def slow_read(store):
+        voices = read(store)
+        try:
+            both_read.wait(0.5)
+        except threading.BrokenBarrierError:
+            pass
+        return voices
+
+    monkeypatch.setattr(service, "_get_saved_voices", slow_read)
+
+
+def _at_once(*calls):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(len(calls)) as pool:
+        return [f.result(30) for f in [pool.submit(call) for call in calls]]
+
+
+def test_two_voices_cloned_at_once_are_both_kept(studio_env, monkeypatch):
+    store, wav = session.get_store(), audio_io.write_tone_wav_bytes(1.0, sample_rate=8000)
+    with monkeypatch.context() as patch:
+        _meet_in_the_middle(patch)
+        _at_once(*(lambda n=n: service._store_cloned_voice(store, n, wav, "audio/wav") for n in ("Ann", "Bo")))
+    assert sorted(v["name"] for v in service._get_saved_voices(store)) == ["Ann", "Bo"]
+
+
+def test_a_voice_cloned_during_a_delete_is_kept_and_the_deleted_one_stays_gone(studio_env, monkeypatch):
+    store, wav = session.get_store(), audio_io.write_tone_wav_bytes(1.0, sample_rate=8000)
+    old = service._store_cloned_voice(store, "Old", wav, "audio/wav")
+    with monkeypatch.context() as patch:
+        _meet_in_the_middle(patch)
+        _at_once(lambda: service.delete_voice(old.id),
+                 lambda: service._store_cloned_voice(store, "New", wav, "audio/wav"))
+    assert [v["name"] for v in service._get_saved_voices(store)] == ["New"]

@@ -48,6 +48,7 @@ import base64
 import json
 import logging
 import re
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -296,6 +297,11 @@ def list_voices() -> VoiceListResponse:
     return VoiceListResponse(voices=_builtin_voices() + [VoiceInfo(**v) for v in _get_saved_voices(store)])
 
 
+# The voice library is one list in the session, read, changed and written back as
+# a whole: two requests at once would each write their own copy (KI-055).
+_voices_lock = threading.Lock()
+
+
 def _store_cloned_voice(
     store: session.SessionStore, name: str, data: bytes, mime: str
 ) -> VoiceInfo:
@@ -304,15 +310,6 @@ def _store_cloned_voice(
     from that clip at synthesis time -- so cloning is a lightweight save, no
     model load). Shared by `/clone` (record/upload) and `/voices/import`
     (re-uploading an exported voice file)."""
-    voices = _get_saved_voices(store)
-    if len(voices) >= config.AUDIO_STUDIO_MAX_SAVED_VOICES:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                f"at most {config.AUDIO_STUDIO_MAX_SAVED_VOICES} saved voices per "
-                f"session -- delete one first"
-            ),
-        )
     duration = audio_io.probe_wav_duration_s(data) or config.AUDIO_STUDIO_CLONE_RECOMMENDED_SECONDS
     voice = VoiceInfo(
         id=f"voice-{uuid.uuid4().hex[:10]}",
@@ -321,8 +318,18 @@ def _store_cloned_voice(
         duration_s=round(duration, 2),
         preview_data_url=audio_io.audio_bytes_to_data_url(data, mime),
     )
-    voices.append(voice.model_dump())
-    _set_saved_voices(store, voices)
+    with _voices_lock:
+        voices = _get_saved_voices(store)
+        if len(voices) >= config.AUDIO_STUDIO_MAX_SAVED_VOICES:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"at most {config.AUDIO_STUDIO_MAX_SAVED_VOICES} saved voices per "
+                    f"session -- delete one first"
+                ),
+            )
+        voices.append(voice.model_dump())
+        _set_saved_voices(store, voices)
     log.info("audio_studio: cloned voice '%s' saved (%s, ~%.1fs)", name, voice.id, duration)
     return voice
 
@@ -344,11 +351,12 @@ def clone_voice(payload: CloneRequest) -> VoiceInfo:
 @router.delete("/voices/{voice_id}", response_model=StatusResponse)
 def delete_voice(voice_id: str) -> StatusResponse:
     store = session.get_store()
-    voices = _get_saved_voices(store)
-    remaining = [v for v in voices if v["id"] != voice_id]
-    if len(remaining) == len(voices):
-        raise HTTPException(status_code=404, detail=f"unknown voice '{voice_id}'")
-    _set_saved_voices(store, remaining)
+    with _voices_lock:
+        voices = _get_saved_voices(store)
+        remaining = [v for v in voices if v["id"] != voice_id]
+        if len(remaining) == len(voices):
+            raise HTTPException(status_code=404, detail=f"unknown voice '{voice_id}'")
+        _set_saved_voices(store, remaining)
     log.info("audio_studio: deleted saved voice '%s'", voice_id)
     return StatusResponse(status="ok")
 

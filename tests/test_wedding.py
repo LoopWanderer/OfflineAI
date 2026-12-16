@@ -281,6 +281,82 @@ def test_invitation_font_loads_a_fallback_when_unbundled():
     assert font is not None
 
 
+LONG_CJK = "我們誠摯地邀請您參加我們的婚禮，並與我們一同分享這份喜悅。" * 4
+LONG_ADDRESS = "https://wedding.example/" + "our-very-long-answer-page/" * 6
+
+
+def _measure():
+    from PIL import ImageDraw
+
+    return ImageDraw.Draw(Image.new("RGB", (8, 8)))
+
+
+@pytest.mark.parametrize("text", [LONG_CJK, LONG_ADDRESS, "Ann " + LONG_ADDRESS + " Bo", "A" * 300, "結婚式へようこそ"],
+                         ids=["chinese", "address", "address_in_a_sentence", "one_word", "short_japanese"])
+def test_invitation_lines_never_get_wider_than_the_card(text):
+    """KI-064: only spaces could break a line."""
+    draw, font = _measure(), inv._load_font(config.WEDDING_INVITE_BODY_FONT, 30)
+    lines = inv._wrap(draw, text, font, 600)
+    assert max(inv._text_width(draw, line, font) for line in lines) <= 600
+    assert "".join(lines).replace(" ", "") == text.replace(" ", "")  # nothing lost
+    if text != "結婚式へようこそ":
+        assert len(lines) > 1
+
+
+def test_invitation_words_still_break_at_the_spaces():
+    draw, font = _measure(), inv._load_font(config.WEDDING_INVITE_BODY_FONT, 30)
+    lines = inv._wrap(draw, "request the pleasure of your company at the old mill by the river", font, 300)
+    assert len(lines) > 1
+    assert " ".join(lines) == "request the pleasure of your company at the old mill by the river"
+    assert inv._wrap(draw, "  ", font, 300) == []
+
+
+def test_a_chinese_line_does_not_start_with_a_full_stop():
+    draw, font = _measure(), inv._load_font(config.WEDDING_INVITE_BODY_FONT, 30)
+    for width in range(60, 400, 7):
+        assert not [line for line in inv._wrap(draw, "我們結婚了。請來，好嗎？" * 3, font, width) if line[0] in "。，？"]
+
+
+def _ink_rows(fields):
+    """The rows and columns of the finished card that the wording is drawn on."""
+    import numpy as np
+
+    size = (config.WEDDING_INVITE_WIDTH, config.WEDDING_INVITE_HEIGHT)
+    blank = io.BytesIO()
+    Image.new("RGB", size, "white").save(blank, format="PNG")
+    style = {"id": "test", "overlay": {"text": "#000000", "accent": "#000000", "panel": "#ffffff"}}
+    png = inv.compose_overlay(blank.getvalue(), fields, style)
+    with Image.open(io.BytesIO(png)) as img:
+        dark = np.asarray(img.convert("L")) < 60
+    inside = dark[:, 60:-60]  # without the panel's border at the sides
+    rows = np.flatnonzero(inside.any(axis=1) & (inside.mean(axis=1) < 0.9))  # nor at top and bottom
+    return rows.min(), rows.max(), size[1]
+
+
+def test_long_invitation_wording_shrinks_until_it_fits_the_card():
+    short = inv.InvitationFields(couple_names="Alex & Sam", venue="The Garden")
+    long = inv.InvitationFields(
+        couple_names="Alexandra Montgomery-Fitzgerald & Sebastian von Hohenzollern",
+        message="request the pleasure of your company at the celebration of their marriage, followed by "
+                "dinner, speeches and dancing until late; " * 6,
+        venue="The Old Mill House, 12 Riverside Lane, Little Wittering, near the stone bridge " * 3,
+        rsvp="Please answer before the first of May " * 3)
+    width, height = config.WEDDING_INVITE_WIDTH, config.WEDDING_INVITE_HEIGHT
+    normal, small = inv.lay_out_wording(short, width, height), inv.lay_out_wording(long, width, height)
+    assert normal.blocks[1]["font"].size == int(width * 0.11)  # ordinary wording keeps its size
+    assert small.blocks[1]["font"].size < int(width * 0.11)
+    top, bottom, card = _ink_rows(long)
+    assert top > card * 0.03 and bottom < card * 0.97
+
+
+def test_invitation_wording_that_cannot_fit_is_refused_before_anything_is_drawn(wed_env):
+    for message in ("a really long message " * 180, "x" * 100_000):
+        refused = client.post(f"{BASE}/invitation", json={"couple_names": "A & B", "message": message})
+        assert refused.status_code == 422
+        assert "too long for the card" in refused.json()["detail"]
+    assert model_manager.get_manager().status()["loaded_models"] == []
+
+
 # ===========================================================================
 # photo_tools.py -- reuse of Image Studio recipes
 # ===========================================================================

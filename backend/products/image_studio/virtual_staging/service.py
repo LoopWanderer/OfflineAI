@@ -2,9 +2,9 @@
 
 `01_PROJECT_DESIGN.md` §4.2 "Virtual Staging" + §4.4's staging journey (upload a
 room photo -> structure extracted -> furnish/restyle/exterior / Place My
-Furniture / multi-view -> refine -> upscale; the AB-723 disclosure export, Task
-3.6, is out of scope by the owner's decision). Mounted in `backend/main.py` under
-the staging prefix.
+Furniture / multi-view -> refine -> upscale). There is no AB-723 disclosure
+export (Task 3.6): the owner dropped it, so nothing here makes one (KI-047).
+Mounted in `backend/main.py` under the staging prefix.
 
 Task 3.1 (this file) wires the FIRST step -- **structure extraction**:
 
@@ -19,8 +19,7 @@ Task 3.1 (this file) wires the FIRST step -- **structure extraction**:
         extraction quality is inspectable in a browser tab / the manual test.
 
 Later 3.x tasks add the furnish/restyle/exterior, place-furniture, multi-view,
-and touch-up/upscale endpoints alongside these (no disclosure export: Task 3.6
-is out of scope). On 2026-12-08
+and touch-up/upscale endpoints alongside these. On 2026-12-08
 the look-around tour added `POST /lookaround` (one room's 360 view; see the
 last section of this file and `lookaround.py`).
 

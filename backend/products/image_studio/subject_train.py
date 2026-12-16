@@ -149,6 +149,13 @@ def build_dataset(
     return len(images)
 
 
+def _toml_string(value: str) -> str:
+    """`value` as a quoted TOML string (KI-046): a quote, a backslash or a line
+    break in it must not end the string. JSON's escapes are all valid TOML;
+    TOML also wants DEL escaped, which JSON leaves as it is."""
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
 def write_dataset_toml(
     run_dir: Path, dataset_dir: Path, preset: Dict[str, Any], trigger_word: str
 ) -> Path:
@@ -169,8 +176,8 @@ def write_dataset_toml(
         "keep_tokens = 1\n"
         "\n"
         "  [[datasets.subsets]]\n"
-        f"  image_dir = \"{dataset_dir.resolve().as_posix()}\"\n"
-        f"  class_tokens = \"{trigger_word}\"\n"
+        f"  image_dir = {_toml_string(dataset_dir.resolve().as_posix())}\n"
+        f"  class_tokens = {_toml_string(trigger_word)}\n"
         f"  num_repeats = {int(preset['num_repeats'])}\n"
     )
     path = run_dir / "dataset.toml"

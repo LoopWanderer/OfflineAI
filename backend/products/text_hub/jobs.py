@@ -111,6 +111,20 @@ class Job:
                 self.phase = phase
             self.error = ""
 
+    def reopen(self, *, stage: str = "", phase: str = "") -> bool:
+        """Put a finished job back to running for follow-up work on its result
+        (an essay revision). False, and nothing changes, while it is still at
+        work: one piece of work at a time. The caller must end it with
+        `complete()` on every way out."""
+        with self._lock:
+            if self.status not in TERMINAL_STATUSES:
+                return False
+            self.status = STATUS_RUNNING
+            self.stage = stage
+            self.phase = phase
+            self.error = ""
+            return True
+
     def set_plan(self, sections: List[Dict[str, Any]]) -> None:
         """Record the planned sections (from the outline). Each entry is
         `{index, heading, status}`; status starts PENDING."""

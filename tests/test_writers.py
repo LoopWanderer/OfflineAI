@@ -827,3 +827,187 @@ def test_essay_route_unknown_essay_type_defaults_not_422(essay_env):
                               "target_words": 800})
     assert job["status"] == "complete"
     assert job["meta"]["essay_type"] == "expository"
+
+
+# ---------------------------------------------------------------------------
+# One essay or novel at a time (KI-014)
+# ---------------------------------------------------------------------------
+
+
+class _Waiting(vlm.MockVLMClient):
+    """Holds every model call until `release` is set."""
+
+    def __init__(self):
+        super().__init__(token_delay_s=0)
+        self.reached = threading.Event()
+        self.release = threading.Event()
+
+    async def chat(self, messages, **kw):
+        self.reached.set()
+        await asyncio.to_thread(self.release.wait, 20)
+        return await super().chat(messages, **kw)
+
+
+ESSAY = ("/api/text_hub/essay", {"topic": "remote work", "target_words": 600})
+NOVEL = ("/api/text_hub/novel", {"premise": "a robot learns to paint", "target_chapters": 1,
+                                 "words_per_chapter": 300})
+
+
+def _text_hub_jobs(store) -> list:
+    return [j for j in store.get_or_create("text_hub").results.values() if isinstance(j, jobs.Job)]
+
+
+@pytest.mark.parametrize("second", [ESSAY, NOVEL], ids=["then_essay", "then_novel"])
+@pytest.mark.parametrize("first", [ESSAY, NOVEL], ids=["essay", "novel"])
+def test_a_second_essay_or_novel_is_refused_while_one_is_written(essay_env, monkeypatch, first, second):
+    waiting = _Waiting()
+    monkeypatch.setattr(vlm, "_client", waiting)
+    running = client.post(first[0], json=first[1])
+    assert running.status_code == 200, running.text
+    try:
+        refused = client.post(second[0], json=second[1])
+        assert refused.status_code == 409, refused.text
+        name = "An essay" if first is ESSAY else "A novel"
+        assert refused.json()["detail"].startswith(f"{name} is still being written")
+        assert [j.id for j in _text_hub_jobs(essay_env.store)] == [running.json()["id"]]
+    finally:
+        waiting.release.set()
+        for job in _text_hub_jobs(essay_env.store):
+            assert jobs.join(job.id, timeout=30)
+    # Once it is done, the next one starts.
+    again = client.post(second[0], json=second[1])
+    assert again.status_code == 200, again.text
+    assert jobs.join(again.json()["id"], timeout=30)
+
+
+def test_two_submits_at_once_start_one_job(essay_env, monkeypatch):
+    """Both get past the first check while the model loads; the second check decides."""
+    waiting = _Waiting()
+    monkeypatch.setattr(vlm, "_client", waiting)
+    loading, loaded = threading.Barrier(2), essay_env.manager.acquire
+
+    def slow_acquire(*args, **kwargs):
+        loading.wait(10)
+        return loaded(*args, **kwargs)
+
+    monkeypatch.setattr(essay_env.manager, "acquire", slow_acquire)
+
+    async def both():
+        import httpx
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as browser:
+            return await asyncio.gather(*(browser.post(ESSAY[0], json=ESSAY[1]) for _ in range(2)))
+
+    try:
+        replies = run(both())
+        assert sorted(r.status_code for r in replies) == [200, 409]
+        assert len(_text_hub_jobs(essay_env.store)) == 1
+    finally:
+        waiting.release.set()
+        for job in _text_hub_jobs(essay_env.store):
+            jobs.join(job.id, timeout=30)
+
+
+def test_the_page_shows_a_refusal_as_it_is_and_keeps_the_last_result():
+    js = client.get("/js/text_hub.js").text
+    for name in ("essay", "novel"):
+        assert f'showError("{name}", plainMessage(err));' in js
+    assert js.count("renderResult(previous);") == 2
+
+
+# ---------------------------------------------------------------------------
+# A failed revision leaves a finished, unchanged essay (KI-016)
+# ---------------------------------------------------------------------------
+
+
+class _Failing(vlm.MockVLMClient):
+    def __init__(self, error):
+        super().__init__(token_delay_s=0)
+        self.error = error
+
+    async def chat(self, messages, **kw):
+        raise self.error
+
+
+def _revise(job_id, **body):
+    return client.post(f"/api/text_hub/essay/{job_id}/revise",
+                       json={"section_index": 2, "instruction": "shorten it", **body})
+
+
+@pytest.mark.parametrize("error, status", [
+    (vlm.VLMRequestError("The model stopped answering."), 503),
+    (RuntimeError("list index out of range"), 500),
+], ids=["model", "bug"])
+def test_a_failed_revision_puts_the_essay_back(essay_env, monkeypatch, error, status):
+    job = _submit_and_finish(dict(ESSAY[1]))
+    monkeypatch.setattr(vlm, "_client", _Failing(error))
+    reply = TestClient(app, raise_server_exceptions=False).post(
+        f"/api/text_hub/essay/{job['id']}/revise", json={"section_index": 2, "instruction": "shorten it"})
+    assert reply.status_code == status
+    detail = reply.json()["detail"]
+    assert "the essay is unchanged" in detail
+    assert ("The model stopped answering." in detail) is (status == 503)
+    assert "list index" not in detail
+
+    after = client.get(f"/api/text_hub/job/{job['id']}").json()
+    assert after["status"] == "complete"
+    assert after["result"] == job["result"]
+    assert all(s["status"] == "done" for s in after["sections"])
+
+    # And it can be revised once the model answers again.
+    monkeypatch.setattr(vlm, "_client", _mock_client())
+    assert _revise(job["id"]).json()["status"] == "complete"
+
+
+def test_a_cancelled_revision_request_puts_the_essay_back(essay_env, monkeypatch):
+    from backend.products.text_hub import service
+
+    job = _submit_and_finish(dict(ESSAY[1]))
+    monkeypatch.setattr(vlm, "_client", _Failing(asyncio.CancelledError()))
+    with pytest.raises(asyncio.CancelledError):
+        run(service.revise_essay(job["id"], writers.ReviseRequest(section_index=2, instruction="x")))
+    assert client.get(f"/api/text_hub/job/{job['id']}").json()["status"] == "complete"
+
+
+def test_a_second_revision_of_the_same_essay_waits_for_the_first(essay_env, monkeypatch):
+    job = _submit_and_finish(dict(ESSAY[1]))
+    waiting = _Waiting()
+    monkeypatch.setattr(vlm, "_client", waiting)
+    replies = []
+    first = threading.Thread(target=lambda: replies.append(_revise(job["id"])))
+    first.start()
+    try:
+        assert waiting.reached.wait(10)
+        second = _revise(job["id"], section_index=1)
+        assert second.status_code == 409
+        assert "already being revised" in second.json()["detail"]
+        assert client.post(ESSAY[0], json=ESSAY[1]).status_code == 409  # KI-014 counts it too
+    finally:
+        waiting.release.set()
+        first.join(20)
+    assert replies[0].status_code == 200
+    assert replies[0].json()["status"] == "complete"
+
+
+def test_a_revision_looks_up_the_users_topic_not_the_models_title(essay_env, monkeypatch):
+    queries = []
+    real = kb_client.ground
+
+    def spy(query, *args, **kwargs):
+        queries.append(query)
+        return real(query, *args, **kwargs)
+
+    monkeypatch.setattr(kb_client, "ground", spy)
+    job = _submit_and_finish({"topic": "zeppelin maintenance in 1931", "target_words": 600, "use_kb": True})
+    store_job = _text_hub_jobs(essay_env.store)[0]
+    store_job.get_artifact().title = "Giants Of The Sky"  # a title the model made up
+    queries.clear()
+    essay_env.mock.calls.clear()
+    assert _revise(job["id"], use_kb=True).status_code == 200
+    assert queries and all(q.startswith("zeppelin maintenance in 1931.") for q in queries)
+    assert "zeppelin maintenance in 1931" in str(essay_env.mock.calls[-1]["messages"])
+    # A second revision still knows it.
+    queries.clear()
+    assert _revise(job["id"], use_kb=True).status_code == 200
+    assert all(q.startswith("zeppelin maintenance in 1931.") for q in queries)

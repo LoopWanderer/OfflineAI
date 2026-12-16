@@ -644,3 +644,65 @@ def test_stream_js_supports_an_explicit_body_for_reuse():
     # {message, persona, images} shape reuses the one SSE reader.
     js = client.get("/js/stream.js").text
     assert "opts.body" in js
+
+
+# ---------------------------------------------------------------------------
+# A reply lands only in the chat it belongs to (KI-015)
+# ---------------------------------------------------------------------------
+
+
+class _ChatEndsFirst(vlm.MockVLMClient):
+    """Runs `then()` after the last word of the reply and before the app stores it."""
+
+    def __init__(self, then):
+        super().__init__(token_delay_s=0)
+        self.then = then
+
+    async def chat_stream(self, messages, **kwargs):
+        async for token in super().chat_stream(messages, **kwargs):
+            yield token
+        self.then()
+
+
+def test_a_reply_does_not_land_in_the_chat_of_the_next_persona(chat_env, monkeypatch):
+    def switch():
+        chat_env.store.clear_chat("text_hub")  # what POST /chat/persona does
+        chat_env.store.add_turn("text_hub", "user", "first words to the new persona")
+
+    monkeypatch.setattr(vlm, "_client", _ChatEndsFirst(switch))
+    response = client.post("/api/text_hub/chat", json={"message": "hello"})
+    assert _sse_reply(response.text)
+    turns = [(t.role, t.content) for t in chat_env.store.get_turns("text_hub")]
+    assert turns == [("user", "first words to the new persona")]
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/api/text_hub/chat", {"message": "hello"}),
+    ("/api/atelier/wedding/chat", {"message": "hello"}),
+    ("/api/dev/chat", {"prompt": "hello"}),
+], ids=["text_hub", "wedding", "dev_chat"])
+def test_a_reply_does_not_open_a_session_after_the_wipe(chat_env, monkeypatch, path, body):
+    wiped = []
+
+    def leave():
+        product_id = next(p for p in chat_env.store.product_ids() if chat_env.store.get_turns(p))
+        chat_env.store.wipe(product_id)
+        wiped.append(product_id)
+
+    monkeypatch.setattr(vlm, "_client", _ChatEndsFirst(leave))
+    response = client.post(path, json=body)
+    assert response.status_code == 200, response.text
+    assert wiped
+    assert not chat_env.store.has_session(wiped[0])
+
+
+def test_a_chat_number_is_never_used_twice(chat_env):
+    store = chat_env.store
+    first = store.add_turn("text_hub", "user", "a")
+    assert store.add_reply("text_hub", first, "b").role == "assistant"
+    store.wipe("text_hub")
+    second = store.add_turn("text_hub", "user", "c")
+    assert store.add_reply("text_hub", first, "late") is None
+    store.clear_chat("text_hub")
+    assert store.add_reply("text_hub", second, "late") is None
+    assert store.get_turns("text_hub") == []

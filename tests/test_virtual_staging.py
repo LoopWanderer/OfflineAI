@@ -2351,3 +2351,12 @@ def test_finishing_loop_chains_touch_up_then_upscale_on_a_staged_result(staging_
     # The finishing loop never left the Flux control/Fill base resident once
     # Real-ESRGAN (base-independent) ran -- consistent with "Flux unloaded first".
     assert _loaded() == [UPSCALE_KEY]
+
+
+def test_the_docs_do_not_promise_a_disclosure_export():
+    """KI-047: the owner dropped Task 3.6, and no route exports a disclosure."""
+    from backend.main import app as whole_app
+    from backend.products.image_studio.virtual_staging import service as staging
+
+    assert "There is no AB-723 disclosure" in " ".join(staging.__doc__.split())
+    assert not [path for path in whole_app.openapi()["paths"] if "disclosure" in path]

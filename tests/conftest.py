@@ -60,3 +60,56 @@ def either_order(request, monkeypatch):
         monkeypatch.setattr(jobs, "run_in_thread", start_and_wait)
 
     return apply
+
+
+@pytest.fixture()
+def in_browser(tmp_path):
+    """Runs page JavaScript in a real browser, without a window, the graphics card or the
+    network. `in_browser(script, files=[...])` loads the given frontend/js files, runs
+    `script` as the body of an async function and returns what it returns (as JSON).
+    Skipped where Chrome isn't installed."""
+    import html
+    import json
+    import re
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    # The program itself first: `google-chrome` on the path can be a start script of the
+    # desktop, which touches the user's own profile and may use the graphics card.
+    names = ("/opt/google/chrome/google-chrome", "google-chrome", "chromium", "chromium-browser")
+    chrome = next(filter(None, map(shutil.which, names)), None)
+    if chrome is None:
+        pytest.skip("Chrome is not installed")
+    js_dir = Path(__file__).resolve().parents[1] / "frontend" / "js"
+
+    def run_script(script, *, files=(), body=""):
+        page = tmp_path / "page.html"
+        page.write_text(
+            "<!DOCTYPE html><meta charset='utf-8'><body>" + body + "<pre id='out'></pre>"
+            + "".join(f"<script src='{(js_dir / name).as_uri()}'></script>" for name in files)
+            # "</script" inside a string would end the tag.
+            + "<script>(async () => {" + script.replace("</script", "<\\/script") + "})().then("
+            "(value) => ({ value }), (err) => ({ error: String((err && err.stack) || err) })"
+            ").then((r) => { document.getElementById('out').textContent = JSON.stringify(r); });</script>",
+            encoding="utf-8",
+        )
+        command = [
+            chrome, "--headless", "--disable-gpu", "--no-sandbox", "--no-first-run",
+            "--disable-background-networking", "--proxy-server=127.0.0.1:9",
+            f"--user-data-dir={tmp_path / 'chrome'}", "--virtual-time-budget=20000",
+            "--dump-dom", page.as_uri(),
+        ]
+        # Chrome 108 sometimes dumps before it has opened the page ("Failed to serialize
+        # document"). Only that is tried again, never an answer from the page.
+        for _ in range(8):
+            done = subprocess.run(command, capture_output=True, text=True, timeout=90)
+            if "<html" in done.stdout or "Failed to serialize document" not in done.stderr:
+                break
+        found = re.search(r'<pre id="out">(.*?)</pre>', done.stdout, re.DOTALL)
+        assert found and found.group(1), f"the page gave no answer: {done.stderr[-800:]}"
+        result = json.loads(html.unescape(found.group(1)))
+        assert "error" not in result, result["error"]
+        return result.get("value")
+
+    return run_script

@@ -630,3 +630,19 @@ def test_the_epoch_shows_while_the_trainer_still_runs(train_env, monkeypatch):
     finally:
         assert subject_train.cancel_training(run.job.id) is True
         assert jobs.join(run.job.id, timeout=8)
+
+
+@pytest.mark.parametrize("word", [
+    'my "best" chair', "back\\slash", "two\nlines", "tab\there", "stuhl-größe 椅子", "del\x7f", "", "'''",
+])
+def test_any_trigger_word_survives_the_dataset_toml(tmp_path, word):
+    """KI-046: a quote, a backslash or a line break broke the file kohya reads."""
+    import tomllib
+
+    preset = {"resolution": 512, "num_repeats": 10}
+    dataset = tmp_path / 'a "quoted" folder'
+    path = subject_train.write_dataset_toml(tmp_path, dataset, preset, word)
+    subset = tomllib.loads(path.read_text(encoding="utf-8"))["datasets"][0]["subsets"][0]
+    assert subset["class_tokens"] == word
+    assert subset["image_dir"] == dataset.resolve().as_posix()
+    assert subset["num_repeats"] == 10
