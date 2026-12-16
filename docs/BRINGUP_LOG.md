@@ -3377,9 +3377,11 @@ bug-fix session works in its own worktree meanwhile, so this run records bugs an
 - **KI-183 (medium):** faster-whisper puts invented sentences into transcripts, also from silence. Two of its options
   stop what was seen here.
 - **KI-181 (low):** the dashboard's tile names are black on dark. **KI-184 (low):** the VRAM meter reads 0.42 GB high.
-- **Network:** connected, as this container can't cut its own. `netwatch.py` listed the sockets of the app, its engines
-  and Chrome about 7 times a second over both long runs (105 s and 295 s): no connection outside 127.0.0.1. A
-  connection shorter than that could be missed, so the cable-out half of DV-036 stays open.
+- **Network:** connected, as this container can't cut its own. `netwatch.py` listed sockets about 7 times a second. In
+  `verify_phase0.py` (105 s) it covered the app and its engines: no connection outside 127.0.0.1. A connection shorter
+  than that could be missed, so the cable-out half of DV-036 stays open.
+  *Corrected the same day:* in the page runs it followed the app and Chrome but **not** ComfyUI and llama-server, which
+  the app starts later. Those runs say nothing about the engines, and ComfyUI very likely did connect out (KI-191).
 
 **Inputs** (outside the repo, `~/bringup_inputs/audio/`, with `CREDITS.txt`): seven LibriVox recordings, one per
 language, all public domain, 12 MB; a 60 s clip made from the staging photos and the English reading. The new tools are in
@@ -3457,10 +3459,52 @@ Group 2 ran on commit `d4bf2d0`, on the real page in headless Chrome, except `ve
 - **`verify_phase1.py`:** reading its output showed half of two translations still in English, which P1-05 had passed. In
   real mode it now fails on that, so a new run should give 12/13 until KI-185 is fixed. It also frees the card at the end,
   because the app's shutdown left llama-server running (KI-101, fixed by the bug-fix session since).
-- **Network:** connected; no connection outside 127.0.0.1 in any of the four runs.
+- **Network:** connected. `verify_phase1.py`, which the watcher covered in full: no connection outside 127.0.0.1.
+  *Corrected the same day:* in the three page runs it missed ComfyUI and llama-server (see group 1's note and KI-191).
 
 **Inputs** (outside the repo, `~/bringup_inputs/dv_checks/text_inputs/`): made-up documents, and chapters of Alice's
 Adventures in Wonderland (public domain). The texts to read are in `run_g2_long/texts/` and `run_g2_last/texts/`. New tools:
 `loops.py` and `repeats.py` (repetition in a text), `novel_retrieval.py` (which earlier passages a novel's scenes find).
+
+Nothing of the app, ComfyUI or llama-server was left running; the card is at 2 MiB.
+
+## 2026-12-16 — Machine 3: the pending hardware checks, group 3 (Video Studio)
+
+Group 3 ran on commit `42f13a7`, on the real page in headless Chrome; the last Enhance comparison went through the HTTP API.
+
+**Result: 12 rows: 11 pass, 1 partial, 0 failed.** New issues: KI-191 and KI-192 (high), KI-193 (medium), KI-194 (low).
+
+| Job | Time | Peak VRAM (card) | Peak RAM |
+|---|--:|--:|--:|
+| Four test people with FLUX, the first face swap (`g3_video.py`) | 1,231 s | 14.37 GB (FLUX) | 13.8 GB |
+| The other swap, four upscales and Enhance runs (`g3_video.py`, second part) | 1,729 s | 7.62 GB (the chat model at the start) | 10.6 GB |
+| Enhance on a clip with realistic grain, four ways (`g3_enh.py`) | 441 s | 1.00 GB | 6.7 GB |
+
+| One job | Frames | Time | Its own peak |
+|---|--:|--:|--:|
+| Face swap, 960×544 | 96 | 72 s | 4.07 GB |
+| Face swap, 640×640 | 36 | 39 s | 3.56 GB |
+| Upscale 2x, 540×960 | 90 | 136 s (1.5 s a frame) | 1.26 GB |
+| Upscale 4x, 540×960 | 90 | 538 s (6.0 s a frame) | 4.88 GB |
+| Enhance Light or Strong, then 2x | 90 | 227 s, 234 s | 1.26 GB |
+| Enhance with Restore faces, then 2x | 96 | 367 s | 1.45 GB |
+
+- **The app contacts Microsoft, KI-191 (high, privacy).** onnxruntime, which ComfyUI loads at every start, sends usage
+  reports. Found because the network watcher was extended to follow ComfyUI. No picture or text was seen in the one report
+  that could be read. One environment variable stops it: with `ORT_DISABLE_TELEMETRY=1` set from outside, the two later runs
+  had no connection outside 127.0.0.1, ComfyUI and llama-server included. The app itself doesn't set it yet.
+- **Face swap works well:** the face holds on every frame, follows her across the picture and through four poses, and the
+  sound stays. **A clip without a sound track fails, KI-192 (high).**
+- **Upscale works well:** every frame in its place, sound in sync, the model loaded once per clip. At 4x the result stops at
+  2560 px and the page doesn't say so (KI-194). Both tools use more memory than the 2 GB and 0.5 GB expected, which is harmless.
+- **Enhance:** the noise steps work at a phone's grain. **The colour step changes colours that were right, KI-193 (medium):**
+  white walls turn blue, skin dark red. It is on by default, also for photos.
+- **Groups 1 and 2 corrected:** their network notes said too much (see the corrections there).
+
+**Inputs** (outside the repo, `~/bringup_inputs/dv_checks/video_inputs/`): clips of a woman made with the app's own FLUX; a
+Commons recording of hands embroidering, shrunk, and two dim, noisy versions of it. No real person's face was swapped. To watch:
+`run_g3_video/results/swap_walk_clip0.mp4`, and in `run_g3_video2/results/` `swap_poses_clip0.mp4`, `up2x_clip1.mp4` and
+`enh_face_clip1.mp4` (beside `enh_face_clip0.mp4`, the original). New tools: `g3_measure.py` (frame order, flicker, sound sync),
+`enh_probe.py` (the noise step alone), `netfast.py` (a faster network watcher).
 
 Nothing of the app, ComfyUI or llama-server was left running; the card is at 2 MiB.
