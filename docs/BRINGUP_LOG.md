@@ -3352,3 +3352,37 @@ so they were deleted with the owner's OK after the runs above (`OWNER_DECISIONS.
 **Tests:** 2,052 passed, 0 skipped, 0 failed (6 min 35 s, the app stopped, `CUDA_VISIBLE_DEVICES=""`).
 
 Nothing of the app, ComfyUI or llama-server was left running; the card is at 2 MiB.
+
+## 2026-12-16 — Machine 3: the pending hardware checks, group 1 (basics, Phase 0)
+
+The owner asked for every pending row that this machine can run, in seven groups. Group 1 ran on commit `e8b83d6`. A
+bug-fix session works in its own worktree meanwhile, so this run records bugs and leaves the app's code alone.
+
+**Result: 19 rows: 14 pass, 4 partial, 1 failed.**
+
+| Job | Time | Peak VRAM (card) | Peak RAM |
+|---|--:|--:|--:|
+| `verify_phase0.py`, real mode, **PASS 14/14** | 105 s | 12.05 GB | 9.6 GB |
+| The page checks in headless Chrome (`g1_browser.py`) | 295 s | 12.02 GB | 6.1 GB |
+| Switch, idle window and leaving, with two real pictures (`g1_products.py`) | 440 s | 13.26 GB | 16.5 GB |
+| `test_vlm.py` | 6 s | 7.25 GB | 2.9 GB |
+| Four pictures in one prompt | 37 s | 7.29 GB | 4.2 GB |
+| `test_kb_ingest.py` | 28 s | 10.74 GB | 7.0 GB |
+
+- **`verify_phase0.py` now takes `--video` and `--audio`.** Its stand-ins (an mp4 header with no frames, a tone) can't
+  pass a real decoder. In real mode it also waits longer, wants "Paris" in the answer, and gives its server the CUDA
+  libraries that `start_offline_ai.sh` adds. Mock mode is unchanged (14/14).
+- **DV-016 failed, KI-182 (high).** When a chat gets long, its summary keeps the assistant's advice and drops what the
+  user said; the next answer is then wrong with no doubt shown. It happens with the default settings.
+- **KI-183 (medium):** faster-whisper puts invented sentences into transcripts, also from silence. Two of its options
+  stop what was seen here.
+- **KI-181 (low):** the dashboard's tile names are black on dark. **KI-184 (low):** the VRAM meter reads 0.42 GB high.
+- **Network:** connected, as this container can't cut its own. `netwatch.py` listed the sockets of the app, its engines
+  and Chrome about 7 times a second over both long runs (105 s and 295 s): no connection outside 127.0.0.1. A
+  connection shorter than that could be missed, so the cable-out half of DV-036 stays open.
+
+**Inputs** (outside the repo, `~/bringup_inputs/audio/`, with `CREDITS.txt`): seven LibriVox recordings, one per
+language, all public domain, 12 MB; a 60 s clip made from the staging photos and the English reading. The new tools are in
+`~/bringup_inputs/dv_checks/tools/`: `cdp2.py` (typing, clicks, file pickers and screenshots in headless Chrome),
+`netwatch.py`, `dvset.py` (sets ledger rows and prints the tally).
+

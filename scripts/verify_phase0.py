@@ -8,6 +8,13 @@ item, so the operator runs one command instead of hand-driving every route.
     python scripts/verify_phase0.py                 # boots its own server, checks it, stops it
     python scripts/verify_phase0.py --base-url http://127.0.0.1:8000
     python scripts/verify_phase0.py --port 8123     # boot on a specific port
+    python scripts/verify_phase0.py --video talk.mp4 --audio talk.wav   # real mode
+
+In real mode (`OFFLINE_AI_EXECUTION_MODE=real`, or vlm/embeddings/whisper set
+real in `OFFLINE_AI_COMPONENT_MODES`) give P0-07 a real clip and a real
+recording with `--video` and `--audio`: the generated stand-ins (an mp4 header
+with no frames, a 220 Hz tone) hold nothing for a real decoder or whisper. Real
+mode also allows longer for each request and document, and P0-04 wants "Paris".
 
 By default the script BOOTS THE APP ITSELF -- it spawns `uvicorn
 backend.main:app` exactly the way `start_offline_ai.bat` does (minus the
@@ -58,6 +65,7 @@ from __future__ import annotations
 import argparse
 import io
 import math
+import mimetypes
 import os
 import shutil
 import socket
@@ -79,14 +87,17 @@ sys.path.insert(0, str(_REPO_ROOT))
 
 from backend import config  # noqa: E402  (also sets the offline env switches)
 
+REAL = any(config.component_mode(name) == "real"
+           for name in ("vlm", "embeddings", "whisper"))
+
 # A generous ceiling for any single HTTP call. Model loads (real mode) and
 # background ingestion can be slow on a budget card; streaming keeps the UI
 # alive long before this trips. Override with --http-timeout.
-DEFAULT_HTTP_TIMEOUT_S = 120.0
+DEFAULT_HTTP_TIMEOUT_S = 900.0 if REAL else 120.0
 # How long to wait for a spawned server to answer GET /api/products.
 SERVER_READY_TIMEOUT_S = 90.0
 # How long to wait for one KB document to reach `complete` / `error`.
-INGEST_TIMEOUT_S = 180.0
+INGEST_TIMEOUT_S = 900.0 if REAL else 180.0
 # Peak VRAM budget for the production 16GB card (the whole point of Phase 0).
 VRAM_BUDGET_GB = 16.0
 
@@ -115,6 +126,8 @@ class Context:
 
     baseline_vram_gb: Optional[float] = None
     doc_ids: Dict[str, str] = field(default_factory=dict)  # media_type -> doc_id
+    # Real files for P0-07 (--video / --audio); the generated stand-ins otherwise.
+    media: Dict[str, Path] = field(default_factory=dict)  # media_type -> file
 
 
 # ---------------------------------------------------------------------------
@@ -240,12 +253,19 @@ class ManagedServer:
     def start(self) -> None:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         log_file = open(self.log_path, "ab")
+        env = dict(os.environ)
+        cuda_libs = _REPO_ROOT / "engines" / "llama_cpp" / "lib"
+        if sys.platform.startswith("linux") and cuda_libs.is_dir():
+            # As start_offline_ai.sh does: faster-whisper loads CUDA 12's
+            # libcublas by name, and it ships beside llama-server.
+            env["LD_LIBRARY_PATH"] = os.pathsep.join(
+                [str(cuda_libs)] + [p for p in [env.get("LD_LIBRARY_PATH")] if p])
         # Inherit the environment so OFFLINE_AI_EXECUTION_MODE=real (Phase 8)
         # and the offline switches propagate to the child.
         self._proc = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "backend.main:app",
              "--host", self.host, "--port", str(self.port), "--log-level", "warning"],
-            cwd=str(_REPO_ROOT),
+            cwd=str(_REPO_ROOT), env=env,
             stdout=log_file, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
         )
@@ -462,6 +482,8 @@ def check_vlm_text_streaming(api: Api, ctx: Context) -> CheckResult:
         "In one short sentence: what is the capital of France?"
     )
     passed = len(tokens) >= 2 and saw_done and bool(answer.strip())
+    if config.component_mode("vlm") == "real":
+        passed = passed and "paris" in answer.lower()
     snippet = answer.strip().replace("\n", " ")[:80]
     detail = (f"{len(tokens)} token events + [DONE]; answer: {snippet!r}"
               if passed
@@ -548,6 +570,11 @@ def check_kb_ingest_media(api: Api, ctx: Context) -> CheckResult:
         ("video", "clip.mp4", "video/mp4", make_mp4()),
         ("audio", "tone.wav", "audio/wav", make_wav(seconds=8.0)),
     ]
+    for i, (media, _, _, _) in enumerate(samples):
+        given = ctx.media.get(media)
+        if given is not None:
+            mime = mimetypes.guess_type(given.name)[0] or f"{media}/{given.suffix[1:]}"
+            samples[i] = (media, given.name, mime, given.read_bytes())
     results: List[str] = []
     all_ok = True
     for media, filename, content_type, data in samples:
@@ -818,8 +845,9 @@ HTTP_CHECKS: List[Callable[[Api, Context], CheckResult]] = [
 # ---------------------------------------------------------------------------
 
 
-def run_checks(api: Api, server: Optional[ManagedServer]) -> List[CheckResult]:
-    ctx = Context()
+def run_checks(api: Api, server: Optional[ManagedServer],
+               media: Optional[Dict[str, Path]] = None) -> List[CheckResult]:
+    ctx = Context(media=dict(media or {}))
     results: List[CheckResult] = []
     for check in HTTP_CHECKS:
         results.append(_run_one(check, api, ctx))
@@ -851,14 +879,14 @@ def print_report(results: List[CheckResult], base_url: str) -> bool:
     print()
     print("=" * 72)
     print("  OFFLINE AI -- Phase 0 offline verification (scripts/verify_phase0.py)")
-    print(f"  target: {base_url}   EXECUTION_MODE={config.EXECUTION_MODE}")
+    print(f"  target: {base_url}   engines: {'real' if REAL else 'mock'}")
     print("=" * 72)
     for r in results:
         mark = "PASS" if r.passed else "FAIL"
         print(f"  [{mark}] {r.check_id}  {r.name}")
         if r.detail:
             print(f"         {r.detail}")
-        if r.passed and r.hardware_note:
+        if r.passed and r.hardware_note and not REAL:
             print(f"         (real-hardware follow-up: {r.hardware_note})")
     passed = sum(1 for r in results if r.passed)
     total = len(results)
@@ -866,7 +894,7 @@ def print_report(results: List[CheckResult], base_url: str) -> bool:
     all_ok = passed == total
     verdict = "PASS" if all_ok else "FAIL"
     print(f"  PHASE 0 OFFLINE VERIFY: {verdict}  ({passed}/{total} checks passed)")
-    if config.EXECUTION_MODE != "real":
+    if not REAL:
         print("  NOTE: mock mode -- plumbing verified. Re-run with "
               "OFFLINE_AI_EXECUTION_MODE=real on the 16GB machine (network")
         print("        cable OUT) to confirm the deferred rows "
@@ -892,13 +920,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--http-timeout", type=float, default=DEFAULT_HTTP_TIMEOUT_S,
                         help=f"per-request timeout, seconds (default "
                         f"{DEFAULT_HTTP_TIMEOUT_S:.0f})")
+    parser.add_argument("--video", type=Path, default=None, metavar="FILE",
+                        help="P0-07's video, with speech (needed in real mode)")
+    parser.add_argument("--audio", type=Path, default=None, metavar="FILE",
+                        help="P0-07's recording, with speech (needed in real mode)")
     args = parser.parse_args(argv)
+    media = {k: v for k, v in (("video", args.video), ("audio", args.audio)) if v}
+    for path in media.values():
+        if not path.is_file():
+            parser.error(f"no such file: {path}")
+    if REAL and len(media) < 2:
+        print("[verify_phase0] real mode without both --video and --audio: "
+              "P0-07's generated stand-ins hold no frames and no speech")
 
     if args.base_url:
         api = Api(args.base_url, args.http_timeout)
         print(f"[verify_phase0] verifying already-running server at "
               f"{args.base_url}")
-        results = run_checks(api, server=None)
+        results = run_checks(api, server=None, media=media)
         return 0 if print_report(results, args.base_url) else 1
 
     # Default: spawn our own server (like start_offline_ai.bat, minus the browser).
@@ -914,7 +953,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
     try:
         api = Api(server.base_url, args.http_timeout)
-        results = run_checks(api, server=server)
+        results = run_checks(api, server=server, media=media)
         all_ok = print_report(results, server.base_url)
         return 0 if all_ok else 1
     finally:

@@ -73,16 +73,24 @@ script's 3s sandbox default, export more generous values first (matching
 OFFLINE_AI_CHATBOT_IDLE_UNLOAD_S=30`) -- this script's own wait budget
 (`IDLE_WAIT_TIMEOUT_S`) scales with whatever window ends up configured.
 
+Real mode (the `vlm` component real) gives each job `--timeout` seconds
+(default 1800), compares the meter with the run's starting reading instead of
+0.0 (NVML counts memory the driver reserves), samples the card every half
+second for the peak, and prints no follow-up notes. `--out DIR` saves the
+replies, translations, essay and novel, to read.
+
 Exit code: 0 iff every check passed, else 1.
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
 import io
 import json
 import os
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -106,6 +114,10 @@ from PIL import Image  # noqa: E402
 
 from backend import config, model_manager, resource_monitor, session, vlm  # noqa: E402
 from backend.products.text_hub import personas  # noqa: E402
+from scripts import verify_common as vc  # noqa: E402 -- imports nothing from backend
+
+REAL = config.component_mode("vlm") == "real"
+RUN = vc.RunMode(real=REAL, timeout_s=vc.REAL_DEFAULT_TIMEOUT_S if REAL else 45.0)
 
 # Peak VRAM budget for the production 16GB card (the whole point of Phase 1).
 VRAM_BUDGET_GB = 16.0
@@ -279,8 +291,8 @@ class Api:
         response.raise_for_status()
         return response.json()
 
-    def poll_job(self, job_id: str, *, timeout_s: float = 30.0) -> dict:
-        deadline = time.monotonic() + timeout_s
+    def poll_job(self, job_id: str, *, timeout_s: Optional[float] = None) -> dict:
+        deadline = time.monotonic() + (timeout_s or RUN.timeout_s)
         job: dict = {}
         while time.monotonic() < deadline:
             response = self.client.get(f"/api/text_hub/job/{job_id}")
@@ -298,8 +310,8 @@ class Api:
         response.raise_for_status()
         return response.json()["document"]["doc_id"]
 
-    def kb_wait(self, doc_id: str, timeout_s: float = 30.0) -> dict:
-        deadline = time.monotonic() + timeout_s
+    def kb_wait(self, doc_id: str, timeout_s: Optional[float] = None) -> dict:
+        deadline = time.monotonic() + (timeout_s or RUN.timeout_s)
         status: dict = {}
         while time.monotonic() < deadline:
             status = self.client.get(f"/api/kb/status/{doc_id}").json()
@@ -356,15 +368,26 @@ def _messages_text(messages: List[dict]) -> str:
     return "\n".join(parts)
 
 
+def _save(name: str, text: str) -> None:
+    """With --out, keep what the engines wrote: a job that completes can still
+    be wrong, so someone has to read it."""
+    if RUN.out is not None:
+        RUN.out.mkdir(parents=True, exist_ok=True)
+        (RUN.out / name).write_text(text, encoding="utf-8")
+
+
+def _idle(used_gb: float, ctx: Context) -> bool:
+    return vc.vram_idle(used_gb, ctx.baseline_vram_gb, real=REAL)
+
+
 def _wait_for_unload(api: Api, ctx: Context, timeout_s: float) -> Tuple[bool, float]:
-    """Poll `/api/resources` until the VRAM meter reads 0.0 (nothing
-    resident) or `timeout_s` elapses. Every poll also feeds `ctx.note()`."""
+    """Poll `/api/resources` until the VRAM meter shows nothing resident or `timeout_s` elapses. Every poll also feeds `ctx.note()`."""
     start = time.monotonic()
     deadline = start + timeout_s
     while True:
         used = api.vram_used_gb()
         ctx.note(used)
-        if used == 0.0:
+        if _idle(used, ctx):
             return True, time.monotonic() - start
         if time.monotonic() >= deadline:
             return False, time.monotonic() - start
@@ -423,6 +446,7 @@ def check_personas_and_routing(api: Api, ctx: Context) -> CheckResult:
     mock = _mock_client()
     api.wipe("text_hub")
     mismatches: List[str] = []
+    said: List[str] = []
     for persona_id in [None, *sorted(expected_ids)]:
         selection = api.select_persona(persona_id)
         expected = personas.get_persona(persona_id)
@@ -436,6 +460,7 @@ def check_personas_and_routing(api: Api, ctx: Context) -> CheckResult:
         if not (len(reply.tokens) >= 2 and reply.saw_done and reply.answer.strip()):
             mismatches.append(f"{persona_id or 'general'}: no proper reply")
             continue
+        said.append(f"## {expected.label}\n{reply.answer.strip()}\n")
         if mock is not None:
             sent = _messages_text(mock.calls[-1]["messages"])
             first_line = expected.system_prompt.split("\n")[0]
@@ -444,6 +469,7 @@ def check_personas_and_routing(api: Api, ctx: Context) -> CheckResult:
                     f"{persona_id or 'general'}: its system prompt did not "
                     f"reach the model"
                 )
+    _save("personas.md", "\n".join(said))
     passed = not mismatches
     n = len(expected_ids) + 1
     detail = (
@@ -549,6 +575,7 @@ def check_translation_seven_languages(api: Api, ctx: Context) -> CheckResult:
     exercised. Translation QUALITY across all seven is DV-048."""
     sentence = "The old lighthouse keeper watched the storm roll in from the sea."
     failed: List[str] = []
+    told: List[str] = []
     for lang in _LANGUAGES:
         try:
             body = api.translate(sentence, lang, source_lang="english")
@@ -559,6 +586,7 @@ def check_translation_seven_languages(api: Api, ctx: Context) -> CheckResult:
         if (body.get("target_lang") != lang
                 or not body.get("translated_text", "").strip()):
             failed.append(f"{lang}: malformed response {body}")
+        told.append(f"## {lang}\n{body.get('translated_text', '')}\n")
 
     paragraphs = [
         f"This is paragraph {i} of the spot-check passage, with enough "
@@ -574,6 +602,7 @@ def check_translation_seven_languages(api: Api, ctx: Context) -> CheckResult:
             mock.calls.clear()
         body = api.translate(long_text, lang, source_lang="english")
         chunk_calls = len(mock.calls) if mock is not None else None
+        told.append(f"## {lang}, 60 paragraphs\n{body.get('translated_text', '')}\n")
         ok = bool(body.get("translated_text", "").strip())
         if chunk_calls is not None and chunk_calls < 2:
             ok = False
@@ -583,6 +612,7 @@ def check_translation_seven_languages(api: Api, ctx: Context) -> CheckResult:
             f"{lang}" + (f" ({chunk_calls} chunk calls)" if chunk_calls else "")
         )
 
+    _save("translations.md", "\n".join(told))
     passed = not failed
     detail = (
         f"all seven languages translated; spot-checked with chunking: "
@@ -605,9 +635,10 @@ def check_essay_generates(api: Api, ctx: Context) -> CheckResult:
         topic="the benefits of offline-first software", essay_type="argumentative",
         target_words=600,
     )
-    job = api.poll_job(submit["id"], timeout_s=30.0)
+    job = api.poll_job(submit["id"])
     ctx.note(api.vram_used_gb())
     result = job.get("result") or {}
+    _save("essay.md", result.get("essay_markdown") or str(job.get("error")))
     ok = (
         job.get("status") == "complete"
         and result.get("essay_markdown", "").startswith("# ")
@@ -638,11 +669,12 @@ def check_novel_two_chapters(api: Api, ctx: Context) -> CheckResult:
                 "should not exist.",
         genre="fantasy", target_chapters=2, words_per_chapter=500,
     )
-    job = api.poll_job(submit["id"], timeout_s=45.0)
+    job = api.poll_job(submit["id"])
     ctx.note(api.vram_used_gb())
     result = job.get("result") or {}
     consistency = result.get("consistency") or {}
     token_summary = result.get("token_summary") or {}
+    _save("novel.json", json.dumps(result, indent=1, ensure_ascii=False))
     ok = (
         job.get("status") == "complete"
         and result.get("chapter_count") == 2
@@ -724,7 +756,7 @@ def check_chatbot_idle_unload(api: Api, ctx: Context) -> CheckResult:
     api.wipe("text_hub")
     model_manager.get_manager().release_all()
     api.chat("one last question before going idle")
-    loaded_after_chat = api.vram_used_gb() > 0.0
+    loaded_after_chat = not _idle(api.vram_used_gb(), ctx)
 
     unloaded, waited = _wait_for_unload(api, ctx, IDLE_WAIT_TIMEOUT_S)
 
@@ -752,11 +784,12 @@ def check_service_idle_unload(api: Api, ctx: Context) -> CheckResult:
 
     api.translate("Leaving the product should free this immediately.", "spanish")
     api.wipe("text_hub")
-    freed_on_leave = api.vram_used_gb() == 0.0
+    freed_on_leave = _idle(vc.wait_vram_idle(api.vram_used_gb, ctx.baseline_vram_gb,
+                                             real=REAL), ctx)
     ctx.note(api.vram_used_gb())
 
     api.translate("one more sentence to translate", "spanish")
-    loaded = api.vram_used_gb() > 0.0
+    loaded = not _idle(api.vram_used_gb(), ctx)
     unloaded, waited = _wait_for_unload(api, ctx, IDLE_WAIT_TIMEOUT_S)
 
     passed = freed_on_leave and loaded and unloaded
@@ -906,7 +939,16 @@ def run_checks(api: Api, ctx: Context) -> List[CheckResult]:
     session.get_store().wipe_all()
     ctx.baseline_vram_gb = api.vram_used_gb()
     ctx.note(ctx.baseline_vram_gb)
-    return [_run_one(check, api, ctx) for check in CHECKS]
+    stop = threading.Event()
+    if REAL:  # the peak between the checkpoints, too
+        def sample() -> None:
+            while not stop.wait(0.5):
+                ctx.note(resource_monitor.get_resources()["vram"]["used_gb"])
+        threading.Thread(target=sample, daemon=True).start()
+    try:
+        return [_run_one(check, api, ctx) for check in CHECKS]
+    finally:
+        stop.set()
 
 
 def print_report(results: List[CheckResult], ctx: Context) -> bool:
@@ -921,7 +963,7 @@ def print_report(results: List[CheckResult], ctx: Context) -> bool:
         print(f"  [{mark}] {r.check_id}  {r.name}")
         if r.detail:
             print(f"         {r.detail}")
-        if r.passed and r.hardware_note:
+        if r.passed and r.hardware_note and not REAL:
             print(f"         (real-hardware follow-up: {r.hardware_note})")
     passed = sum(1 for r in results if r.passed)
     total = len(results)
@@ -931,7 +973,7 @@ def print_report(results: List[CheckResult], ctx: Context) -> bool:
     print(f"  PHASE 1 OFFLINE VERIFY: {verdict}  ({passed}/{total} checks passed)")
     print(f"  Peak VRAM observed: {ctx.peak_vram_gb:.2f}GB / "
           f"{VRAM_BUDGET_GB:.0f}GB budget ({ctx.vram_samples} samples)")
-    if config.EXECUTION_MODE != "real":
+    if not REAL:
         print("  NOTE: mock mode -- plumbing verified. Re-run with "
               "OFFLINE_AI_EXECUTION_MODE=real on the 16GB machine (network")
         print("        cable OUT) to confirm the deferred rows DV-040..DV-070 "
@@ -942,14 +984,23 @@ def print_report(results: List[CheckResult], ctx: Context) -> bool:
     return all_ok
 
 
-def main() -> int:
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--timeout", type=float, default=RUN.timeout_s, metavar="S",
+                        help=f"seconds to wait for each job (default {RUN.timeout_s:.0f}; "
+                        f"{vc.REAL_DEFAULT_TIMEOUT_S:.0f} when the VLM is real)")
+    parser.add_argument("--out", type=Path, default=None, metavar="DIR",
+                        help="save the replies, translations, essay and novel there, to read")
+    args = parser.parse_args(argv)
+    RUN.timeout_s, RUN.out = args.timeout, args.out
+
     # Force the fast, deterministic sandbox mock ONLY when the VLM component
     # isn't real (leaves a real per-component override untouched); same for
     # the no-GPU resource-monitor fallback, gated on the overall execution
     # mode. Neither patch applies anything once running for real.
     if config.component_mode("vlm") != "real":
         vlm._client = vlm.MockVLMClient(token_delay_s=0)  # noqa: SLF001
-    if config.EXECUTION_MODE != "real":
+    if config.EXECUTION_MODE != "real" and not REAL:
         resource_monitor._query_gpu_vram_via_pynvml = lambda: None  # noqa: SLF001
 
     from backend.main import app  # imported late, after the mode patches above

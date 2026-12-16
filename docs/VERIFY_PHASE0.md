@@ -72,6 +72,9 @@ start_offline_ai.bat
 python scripts\verify_phase0.py --base-url http://127.0.0.1:8000
 ```
 
+In **real** mode add `--video <an mp4 with speech> --audio <a recording with speech>`: the
+script's own stand-ins hold no frames and no speech, so a real decoder has nothing to read.
+
 - [ ] The script finishes with **`PHASE 0 OFFLINE VERIFY: PASS (14/14 checks
   passed)`** and exit code 0. **DV-036.**
 
