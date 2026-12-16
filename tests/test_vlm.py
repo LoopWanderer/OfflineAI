@@ -14,7 +14,9 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
 import subprocess
+import time
 
 import httpx
 import pytest
@@ -367,7 +369,7 @@ def test_start_is_idempotent_while_running(model_files, tmp_path):
     exe, backbone, mmproj = model_files
     manager = vlm.LlamaServerManager(
         exe=exe, backbone=backbone, mmproj=mmproj,
-        log_path=tmp_path / "log", popen_factory=factory,
+        log_path=tmp_path / "log", popen_factory=factory, port=9999,
         health_check=lambda url: True, sleep=lambda s: None,
     )
     manager.start()
@@ -814,3 +816,21 @@ def test_sse_stream_over_the_real_mock_client_reconstructs_the_reply():
     ]
     assert "".join(tokens) == full
     assert "the French Revolution" in "".join(tokens)
+
+
+def test_a_stuck_ffmpeg_does_not_hold_a_video_question_forever(tmp_path, monkeypatch):
+    # KI-006: neither call had a time limit.
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    for name in ("ffmpeg", "ffprobe"):
+        (folder / name).write_text("#!/bin/sh\nexec sleep 20\n")
+        (folder / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(config, "FFMPEG_FRAME_TIMEOUT_S", 0.3, raising=False)
+    start = time.monotonic()
+    with pytest.raises(vlm.VLMError, match="took too long"):
+        vlm._extract_frames_ffmpeg(tmp_path / "clip.mp4", 4, None)
+    (folder / "ffprobe").write_text("#!/bin/sh\necho 10.0\n")
+    with pytest.raises(vlm.VLMError, match="took too long"):
+        vlm._extract_frames_ffmpeg(tmp_path / "clip.mp4", 4, None)
+    assert time.monotonic() - start < 10

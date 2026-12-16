@@ -48,9 +48,7 @@ import binascii
 import io
 import logging
 import re
-import shutil
-import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -376,26 +374,9 @@ def _ffprobe_clip(path: Path) -> Optional[ClipInfo]:
 
 
 def _read_clip_frames_and_fps(path: Path) -> Tuple[list, float]:
-    """Read an animation the sandbox can decode with Pillow (webp/gif/apng) into
-    RGB frames + the source fps (from the per-frame duration). Returns ([], 0.0)
-    for a single image or a codec Pillow can't open (e.g. a real mp4 -- decoded
-    only on the production ffmpeg path)."""
-    from PIL import Image, ImageSequence, UnidentifiedImageError
-
-    try:
-        with Image.open(path) as opened:
-            n = getattr(opened, "n_frames", 1)
-            if n <= 1:
-                return [], 0.0
-            opened.seek(0)
-            dur = opened.info.get("duration") or 0
-            frames = [f.convert("RGB") for f in ImageSequence.Iterator(opened)]
-    except (UnidentifiedImageError, OSError, ValueError):
-        return [], 0.0
-    if len(frames) <= 1:
-        return [], 0.0
-    fps = (1000.0 / float(dur)) if dur else _MOCK_DEFAULT_FPS
-    return frames, fps
+    """An animated image's frames and frame rate (`render.read_animation`); ([], 0.0)
+    for a still or a real video."""
+    return render.read_animation(path, default_fps=_MOCK_DEFAULT_FPS)
 
 
 def _load_still(path: Path):
@@ -494,32 +475,30 @@ def _restore_params() -> Dict[str, Any]:
     }
 
 
-def mux_audio(
-    video_path: Path, source_with_audio: Path, *, out_path: Path
-) -> Path:  # pragma: no cover - real path, no ffmpeg in the sandbox
-    """Remux the ORIGINAL audio track from `source_with_audio` onto the swapped
-    (silent) video with ffmpeg -- the "preserving the original audio track"
-    requirement, used only if a build's `VHS_VideoCombine` emitted frames instead
-    of a muxed mp4. Raises `render.FfmpegMissingError` if ffmpeg is absent.
-    Reconciled on real hardware in Phase 8 (docs/DEFERRED_VERIFICATION.md)."""
-    ffmpeg = shutil.which("ffmpeg")
-    if ffmpeg is None:
-        raise render.FfmpegMissingError(
-            "ffmpeg is required to remux the source audio onto the swapped clip "
-            "but was not found on PATH (it ships with the ComfyUI portable)."
-        )
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        ffmpeg, "-y", "-i", str(video_path), "-i", str(source_with_audio),
-        "-c:v", "copy", "-map", "0:v:0", "-map", "1:a:0?", "-shortest", str(out_path),
-    ]
-    log.info("remuxing the source audio onto %s via ffmpeg", out_path.name)
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
-    return out_path
-
-
 ProgressFn = Callable[[comfy_driver.ProgressEvent], None]
 PhaseFn = Callable[[str], None]
+
+
+def _clip_for_comfyui(
+    clip: Path, info: ClipInfo, *, frame_cap: int, save_dir: Path
+) -> Tuple[Path, ClipInfo]:
+    """The clip to hand to ComfyUI, and its shape. `VHS_LoadVideo` opens only
+    webm/mp4/mkv/gif/mov, so an animated WebP or APNG becomes an mp4 first
+    (KI-093). It also takes every frame as equally long, so a clip with varying
+    frame times gets a constant rate first (KI-021). Anything else goes as it is."""
+    made = save_dir / "target_clip.mp4"
+    if render.is_animated_image_format(clip):
+        if clip.read_bytes()[:3] == b"GIF":
+            return clip, info
+        width, height = render.animation_to_mp4(clip, made, fps=info.fps, max_frames=frame_cap)
+        return made, replace(info, width=width, height=height)
+    if info.source == "ffprobe" and clip_io.is_uneven(clip, info.fps, max_frames=frame_cap):
+        try:
+            clip_io.constant_rate_copy(clip, made, fps=info.fps, max_frames=frame_cap)
+        except clip_io.ClipError as exc:
+            raise FaceSwapError(str(exc)) from exc
+        return made, info
+    return clip, info
 
 
 def _real_swap(
@@ -534,6 +513,8 @@ def _real_swap(
     tracks the face); the optional `ReActorRestoreFace` restores each frame;
     `VHS_VideoCombine` muxes the SOURCE audio back in. Node names are Phase-8
     reconciliation items (docs/DEFERRED_VERIFICATION.md)."""
+    target_clip_path, info = _clip_for_comfyui(
+        target_clip_path, info, frame_cap=frame_cap, save_dir=save_dir)
     uploaded = comfy_driver.upload_image(target_clip_path)  # VHS reads the input dir
     try:
         return _real_swap_uploaded(
@@ -553,7 +534,7 @@ def _real_swap_uploaded(
     """`_real_swap`'s body once the target clip is in ComfyUI's input/."""
     working = _capped_working_size(info)
     cw, ch = (working if working is not None else (0, 0))
-    fps = int(round(info.fps)) if info.fps > 0 else int(round(_MOCK_DEFAULT_FPS))
+    fps = round(info.fps, 6) if info.fps > 0 else _MOCK_DEFAULT_FPS  # 29.97 stays 29.97
     params: Dict[str, dict] = {
         "title:Load Target Video": {
             "video": uploaded.name,
@@ -590,7 +571,7 @@ def _real_swap_uploaded(
         out = render.assemble_frames_to_mp4(
             frame_paths, fps=fps, out_path=save_dir / "faceswap_clip.mp4")
         if info.has_audio:
-            out = mux_audio(out, target_clip_path, out_path=save_dir / "faceswap_clip_audio.mp4")
+            out = render.mux_audio(out, target_clip_path, out_path=save_dir / "faceswap_clip_audio.mp4")
             audio_preserved = True
         data, filename, mime, path = out.read_bytes(), out.name, "video/mp4", out
         processed = len(frame_paths)

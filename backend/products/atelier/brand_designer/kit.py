@@ -143,6 +143,85 @@ class Colours:
 # ===========================================================================
 
 
+# How the plain background is told from the mark, in colour levels (0-255) and pixels.
+_FLAT = 10.0       # this close to the background colour is background
+_FAINT = 40.0      # a border this different is still a tinted background, not the mark
+_SPECK_PX = 16     # a fainter spot than that, this small, is noise
+_EDGE_PX = 8       # the widest soft edge
+_AROUND = np.ones((3, 3), np.uint8)
+
+
+def _sides(arr: np.ndarray) -> np.ndarray:
+    return np.concatenate([arr[0], arr[-1], arr[:, 0], arr[:, -1]])
+
+
+def _outside(rgb: np.ndarray, bg: np.ndarray, dist: np.ndarray) -> np.ndarray:
+    """The background: pixels of its colour that connect to the image's border. A
+    border with a faint gradient has several such colours; each is filled in turn."""
+    import cv2
+
+    colours, uncovered = _sides(rgb), _sides(dist) <= _FAINT
+    outside = np.zeros(dist.shape, bool)
+    shade = bg
+    while True:
+        near = np.abs(rgb - shade).max(axis=2) <= _FLAT
+        _, label = cv2.connectedComponents(near.astype(np.uint8), connectivity=4)
+        at_border = np.unique(_sides(label))
+        outside |= np.isin(label, at_border[at_border > 0])
+        uncovered &= np.abs(colours - shade).max(axis=1) > 0.8 * _FLAT
+        if not uncovered.any():
+            break
+        rest = colours[uncovered]
+        shade = rest[np.argmin(np.abs(rest - bg).max(axis=1))]
+    count, label, stats, _ = cv2.connectedComponentsWithStats(
+        (~outside).astype(np.uint8), connectivity=8)
+    strongest = np.zeros(count)
+    np.maximum.at(strongest, label.ravel(), dist.ravel())
+    speck = (stats[:, cv2.CC_STAT_AREA] <= _SPECK_PX) & (strongest <= _FAINT)
+    speck[0] = False  # label 0 is the background itself
+    return outside | speck[label]
+
+
+def _cut_out(rgb: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """(alpha 0-1, colours) of a mark on a plain background (KI-097).
+
+    Only background connected to the image's border goes. Everything else is opaque,
+    also a fill nearly as pale as the background, and also background that the mark
+    encloses. The edge between the two is soft: going inward from the background,
+    pixels count as edge while they keep getting stronger, and each one's alpha is
+    how far it has got towards the colour at the end of that climb."""
+    import cv2
+
+    border = _sides(rgb)
+    bg = np.median(border, axis=0)
+    dist = np.abs(rgb - bg).max(axis=2).astype(np.float32)
+    outside = _outside(rgb, bg, dist)
+
+    climbing = cv2.dilate(dist, _AROUND) > dist + np.maximum(3.0, 0.08 * dist)
+    full = dist  # the strength at the end of each pixel's climb
+    for _ in range(_EDGE_PX):
+        full = np.where(climbing, cv2.dilate(full, _AROUND), dist)
+    edge = outside & (cv2.dilate((~outside).astype(np.uint8), _AROUND) > 0)
+    reached = outside.copy()
+    for _ in range(_EDGE_PX):
+        # The weakest neighbour already reached; 999 where there is none.
+        before = cv2.erode(np.where(reached, dist, 999.0).astype(np.float32), _AROUND)
+        new = ~reached & climbing & (dist > before)
+        if not new.any():
+            break
+        edge |= new
+        reached |= new
+
+    noise = float(np.median(np.abs(border - bg).max(axis=1)))
+    alpha = np.where(outside, 0.0, 1.0)
+    part = np.clip((dist - noise) / np.maximum(full - noise, 1.0), 0.0, 1.0)
+    alpha[edge] = part[edge]
+    # Remove the background colour from the soft edge (no light halo).
+    a3 = alpha[..., None]
+    clean = np.clip((rgb - bg * (1.0 - a3)) / np.maximum(a3, 1e-2), 0.0, 255.0)
+    return alpha, np.where(edge[..., None], clean, rgb)
+
+
 def extract_mark(image: Image.Image) -> Image.Image:
     """Cut the mark out of its plain background (or keep an upload's own
     transparency), trim it and pad it. Returns RGBA."""
@@ -153,14 +232,7 @@ def extract_mark(image: Image.Image) -> Image.Image:
         alpha = alpha_in
         rgb = arr[..., :3]
     else:
-        rgb = arr[..., :3]
-        border = np.concatenate([rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]])
-        bg = np.median(border, axis=0)
-        dist = np.abs(rgb - bg).max(axis=2)
-        alpha = np.clip((dist - 10.0) / 50.0, 0.0, 1.0)
-        a3 = alpha[..., None]
-        # Remove the background colour from the soft edge (no light halo).
-        rgb = np.clip((rgb - bg * (1.0 - a3)) / np.maximum(a3, 1e-3), 0.0, 255.0)
+        alpha, rgb = _cut_out(arr[..., :3])
     # Trim to the clearly opaque pixels (+ a margin for their soft edge): a faint
     # gradient in a tinted background stays below the threshold (KI-102).
     ys, xs = np.where(alpha > config.BRAND_MARK_TRIM_ALPHA)

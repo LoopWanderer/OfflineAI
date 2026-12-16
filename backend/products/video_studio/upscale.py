@@ -407,26 +407,9 @@ def _ffprobe_clip(path: Path) -> Optional[ClipInfo]:
 
 
 def _read_clip_frames_and_fps(path: Path) -> Tuple[list, float]:
-    """Read an animation the sandbox can decode with Pillow (webp/gif/apng) into
-    RGB frames + the source fps (from the per-frame duration). Returns ([], 0.0)
-    for a single image or a codec Pillow can't open (e.g. a real mp4 -- decoded
-    only on the production ffmpeg path)."""
-    from PIL import Image, ImageSequence, UnidentifiedImageError
-
-    try:
-        with Image.open(path) as opened:
-            n = getattr(opened, "n_frames", 1)
-            if n <= 1:
-                return [], 0.0
-            opened.seek(0)
-            dur = opened.info.get("duration") or 0
-            frames = [f.convert("RGB") for f in ImageSequence.Iterator(opened)]
-    except (UnidentifiedImageError, OSError, ValueError):
-        return [], 0.0
-    if len(frames) <= 1:
-        return [], 0.0
-    fps = (1000.0 / float(dur)) if dur else _MOCK_DEFAULT_FPS
-    return frames, fps
+    """An animated image's frames and frame rate (`render.read_animation`); ([], 0.0)
+    for a still or a real video."""
+    return render.read_animation(path, default_fps=_MOCK_DEFAULT_FPS)
 
 
 def _load_still(path: Path):
@@ -535,8 +518,11 @@ def _real_upscale(
     src_w, src_h = _capped_source_size(info)
     scale_to = None if (src_w, src_h) == (info.width, info.height) else (src_w, src_h)
     frames_in_dir = save_dir / "frames_in"
+    uneven = info.source == "ffprobe" and clip_io.is_uneven(
+        clip_path, info.fps, max_frames=frame_cap)
     frames = render.extract_frames(
         clip_path, frames_in_dir, max_frames=frame_cap, scale_to=scale_to,
+        constant_fps=info.fps if uneven else None,
     )
     if not frames:
         raise UpscaleError("ffmpeg extracted no frames from the input clip")
@@ -599,7 +585,7 @@ def _real_upscale(
     if on_progress:
         on_progress(comfy_driver.ProgressEvent(type="executed", node="upscale"))
 
-    fps = int(round(info.fps)) if info.fps > 0 else int(round(_MOCK_DEFAULT_FPS))
+    fps = info.fps if info.fps > 0 else _MOCK_DEFAULT_FPS
     assembled = render.assemble_frames_to_mp4(
         upscaled_paths, fps=fps, out_path=save_dir / "video_upscale_silent.mp4",
     )

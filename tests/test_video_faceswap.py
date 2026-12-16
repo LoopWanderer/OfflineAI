@@ -16,12 +16,13 @@ from __future__ import annotations
 import base64
 import io
 import time
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from backend import comfy_driver, config, model_manager, session
+from backend import clip_io, comfy_driver, config, model_manager, session
 from backend.products.video_studio import faceswap
 
 
@@ -409,7 +410,7 @@ def test_unknown_job_404(client):
 
 
 # ---------------------------------------------------------------------------
-# 10. Unit: probe, working-size, and the ffmpeg-absent audio-remux guard
+# 10. Unit: probe, working-size, and the clip handed to ComfyUI
 # ---------------------------------------------------------------------------
 
 
@@ -460,13 +461,6 @@ def test_capped_working_size(monkeypatch):
     assert faceswap._capped_working_size(small) is None  # within the cap -> native
 
 
-def test_mux_audio_requires_ffmpeg_when_absent(tmp_path, monkeypatch):
-    monkeypatch.setattr(faceswap.shutil, "which", lambda name: None)
-    v = tmp_path / "v.mp4"
-    v.write_bytes(b"x")
-    with pytest.raises(faceswap.render.FfmpegMissingError):
-        faceswap.mux_audio(v, v, out_path=tmp_path / "out.mp4")
-
 def test_the_video_swap_lets_go_of_its_clip_upload_even_when_the_run_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SESSION_TMP_DIR", tmp_path / "session_tmp")
     monkeypatch.setattr(comfy_driver, "_app_files", comfy_driver._AppFiles())
@@ -488,3 +482,116 @@ def test_the_video_swap_lets_go_of_its_clip_upload_even_when_the_run_fails(tmp_p
         )
     stand_in_input = comfy_driver.comfy_file_dirs()["input"]
     assert [p.name for p in stand_in_input.iterdir()] == []
+
+
+# ---------------------------------------------------------------------------
+# 11. What ComfyUI gets: a file it can open, at the clip's true frame rate
+# ---------------------------------------------------------------------------
+
+needs_ffmpeg = pytest.mark.skipif(
+    clip_io.ffmpeg_path() is None, reason="no ffmpeg on this machine")
+# VideoHelperSuite's `video_extensions` (load_video_nodes.py).
+_VHS_OPENS = {".webm", ".mp4", ".mkv", ".gif", ".mov"}
+
+
+def _animation(path, fmt, *, durations, size=(101, 67)):
+    frames = [Image.new("RGB", size, (20 + i * 15, 90, 200 - i * 15))
+              for i in range(len(durations))]
+    frames[0].save(path, fmt, save_all=True, append_images=frames[1:], duration=durations, loop=0,
+                   **({"lossless": True} if fmt == "WEBP" else {}))
+    return path
+
+
+@pytest.fixture
+def real_swap(tmp_path, monkeypatch):
+    """Runs the real path up to ComfyUI; returns what ComfyUI was sent."""
+    face = tmp_path / "face.png"
+    Image.new("RGB", (32, 32), "red").save(face)
+    sent = {}
+
+    def upload(path, **kwargs):
+        sent["path"] = path
+        sent["info"] = clip_io.probe_video(path)
+        return SimpleNamespace(name=path.name)
+
+    def run(workflow, params, **kwargs):
+        sent["params"] = params
+        return [comfy_driver.ComfyImage(filename="out.mp4", subfolder="", type="output",
+                                        data=b"mp4", path=None)]
+
+    monkeypatch.setattr(comfy_driver, "upload_image", upload)
+    monkeypatch.setattr(comfy_driver, "release_upload", lambda uploaded: None)
+    monkeypatch.setattr(comfy_driver, "run_workflow", run)
+
+    def swap(clip, *, frame_cap=100):
+        sent["result"] = faceswap._real_swap(
+            source_face_path=face, target_clip_path=clip, info=faceswap.probe_clip(clip),
+            frame_cap=frame_cap, restore=False, save_dir=tmp_path / "out", on_progress=None)
+        return sent
+
+    return swap
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("fmt, suffix", [("WEBP", ".webp"), ("PNG", ".png")])
+def test_an_animated_webp_or_apng_reaches_comfyui_as_an_mp4(real_swap, tmp_path, fmt, suffix):
+    # KI-093: ComfyUI's video loader refuses both.
+    clip = _animation(tmp_path / f"clip{suffix}", fmt, durations=[100] * 10)
+    sent = real_swap(clip)
+    assert sent["path"].suffix in _VHS_OPENS
+    info = sent["info"]
+    assert (info.width, info.height, info.frames) == (100, 66, 10)  # an mp4 has even sides
+    assert info.fps == pytest.approx(10.0) and info.seconds == pytest.approx(1.0, abs=0.05)
+    assert sent["params"]["title:Video Combine"]["frame_rate"] == pytest.approx(10.0)
+    assert (sent["result"].width, sent["result"].height) == (100, 66)
+    with clip_io.ClipReader(sent["path"], (100, 66), max_frames=20) as reader:
+        reds = [float(frame[:, :, 2].mean()) for frame in reader]
+    assert reds == pytest.approx([20 + i * 15 for i in range(10)], abs=4)  # every frame, in order
+
+
+@needs_ffmpeg
+def test_a_single_picture_and_a_long_animation_convert_too(real_swap, tmp_path):
+    still = tmp_path / "still.png"
+    Image.new("RGB", (64, 64), "green").save(still)
+    assert real_swap(still)["info"].frames == 1
+    long_clip = _animation(tmp_path / "long.webp", "WEBP", durations=[40] * 12)
+    assert real_swap(long_clip, frame_cap=5)["info"].frames == 5
+
+
+def test_a_gif_and_a_plain_video_go_as_they_are(real_swap, tmp_path, monkeypatch):
+    gif = _animation(tmp_path / "clip.gif", "GIF", durations=[100] * 4)
+    assert real_swap(gif)["path"] == gif
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+    monkeypatch.setattr(faceswap, "_ffprobe_clip", lambda path: faceswap.ClipInfo(
+        640, 360, 30000 / 1001, 90, True, 3.0, "ffprobe"))
+    sent = real_swap(video)
+    assert sent["path"] == video
+    # KI-021: 29.97 was sent as 30, so the sound drifted away from the picture.
+    assert sent["params"]["title:Video Combine"]["frame_rate"] == pytest.approx(29.97003, abs=1e-5)
+
+
+@needs_ffmpeg
+def test_a_phone_clip_with_uneven_frame_times_is_evened_out_first(real_swap, tmp_path):
+    from tests.test_clip_io import uneven_clip
+
+    clip = uneven_clip(tmp_path / "phone.mp4", sound=True)
+    sent = real_swap(clip)
+    assert sent["path"] != clip and sent["info"].has_audio
+    assert not clip_io.is_uneven(sent["path"], sent["info"].fps, max_frames=300)
+
+
+def test_without_ffmpeg_the_swap_says_what_is_missing(real_swap, tmp_path, monkeypatch):
+    monkeypatch.setattr(clip_io.shutil, "which", lambda name: None)
+    clip = _animation(tmp_path / "clip.webp", "WEBP", durations=[100] * 3)
+    with pytest.raises(faceswap.render.FfmpegMissingError, match="ffmpeg is needed"):
+        real_swap(clip)
+
+
+@pytest.mark.parametrize("fmt", ["WEBP", "GIF", "PNG"])
+def test_an_animations_frame_rate_is_its_average(tmp_path, fmt):
+    # It was the first frame's (and for WebP always the 12 fps default).
+    clip = _animation(tmp_path / "clip.bin", fmt, durations=[50, 50, 200, 200, 500])
+    info = faceswap.probe_clip(clip)
+    assert info.frames == 5 and info.fps == pytest.approx(5.0)
+    assert info.seconds == pytest.approx(1.0)

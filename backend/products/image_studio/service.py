@@ -54,6 +54,7 @@ path-traversal-guard; the job itself lives in the ephemeral `SessionStore`
 
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import random
@@ -67,7 +68,7 @@ from fastapi.responses import FileResponse
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from backend import comfy_driver, config, idle_policy, model_manager, session, vlm
+from backend import comfy_driver, config, idle_policy, model_manager, session, uploads, vlm
 from backend.products.image_studio import caption, enhance, jobs, subject_infer, subject_train, tryon_prep
 
 log = logging.getLogger("offline_ai.image_studio")
@@ -2624,7 +2625,15 @@ def download_lora(lora_id: str) -> FileResponse:
     )
 
 
-@router.post("/subject/lora/upload", response_model=LoraInfo)
+def _lora_upload_cap() -> int:
+    return config.IMAGE_STUDIO_SUBJECT_INFER_MAX_UPLOAD_MB * 1024 * 1024
+
+
+# Its own router: this route refuses a file over the cap while it arrives.
+_lora_upload_router = APIRouter(route_class=uploads.capped_route(_lora_upload_cap))
+
+
+@_lora_upload_router.post("/subject/lora/upload", response_model=LoraInfo)
 async def upload_lora(
     file: UploadFile = File(...),
     label: str = Form(""),
@@ -2637,13 +2646,15 @@ async def upload_lora(
     and published exactly like a Task-2.7 trained LoRA: immediately visible in
     `GET /subject/loras`, the Infer picker (with `trigger_word` pre-filling the
     prompt when supplied), and the download endpoint. Synchronous -- this is a
-    validated file write, no Model Manager / ComfyUI touchpoint and no job."""
-    data = await file.read()
+    validated file write, no Model Manager / ComfyUI touchpoint and no job. The
+    file goes from the request's temp file to the store in a worker thread,
+    never whole into memory (KI-048)."""
     try:
-        entry = subject_infer.publish_uploaded_lora(
-            data,
+        entry = await asyncio.to_thread(
+            subject_infer.publish_uploaded_lora,
+            file.file,
             filename=file.filename or "upload.safetensors",
-            max_bytes=config.IMAGE_STUDIO_SUBJECT_INFER_MAX_UPLOAD_MB * 1024 * 1024,
+            max_bytes=_lora_upload_cap(),
             label=label.strip() or None,
             trigger_word=trigger_word.strip() or None,
             kind=kind.strip() or None,
@@ -2654,6 +2665,9 @@ async def upload_lora(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     log.info("image_studio: uploaded LoRA '%s' published to the shared store", entry["id"])
     return LoraInfo(**entry)
+
+
+router.include_router(_lora_upload_router)
 
 
 # ===========================================================================

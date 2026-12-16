@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import subprocess
+import threading
+import time
 
 import numpy as np
 import pytest
@@ -166,3 +168,110 @@ def test_an_upright_phone_clip_is_not_squashed(tmp_path, mode):
     capped = {"faceswap": lambda: faceswap._capped_working_size(info),
               "upscale": lambda: upscale._capped_source_size(info)}[mode]()
     assert capped[0] / capped[1] == pytest.approx(1080 / 1920, abs=0.01)
+
+
+# ---- a time limit, uneven frame times (KI-006, KI-021) ----------------------
+
+
+@pytest.fixture
+def stuck_ffmpeg(tmp_path, monkeypatch):
+    """An `ffmpeg` that never comes back."""
+    exe = tmp_path / "ffmpeg"
+    exe.write_text("#!/bin/sh\nexec sleep 60\n")
+    exe.chmod(0o755)
+    monkeypatch.setattr(clip_io.shutil, "which", lambda name: str(exe))
+    return exe
+
+
+def test_a_stuck_ffmpeg_is_stopped_and_the_user_is_told(stuck_ffmpeg):
+    start = time.monotonic()
+    with pytest.raises(clip_io.ClipError, match="Reading the clip took longer than 0.5 seconds"):
+        clip_io.run_ffmpeg(["-i", "x"], what="Reading the clip", timeout_s=0.5)
+    assert time.monotonic() - start < 5
+
+
+def test_the_default_limit_is_the_config_value(stuck_ffmpeg, monkeypatch):
+    monkeypatch.setattr(clip_io.config, "FFMPEG_TIMEOUT_S", 0.3)
+    with pytest.raises(clip_io.ClipError, match="took longer"):
+        clip_io.run_ffmpeg(["-i", "x"], what="Reading the clip")
+
+
+def test_a_cancelled_job_does_not_wait_for_ffmpeg(stuck_ffmpeg):
+    ticket = job_context.open_ticket("video_studio")
+    outcome = {}
+
+    def work():
+        with job_context.bound(ticket):
+            try:
+                clip_io.run_ffmpeg(["-i", "x"], what="Reading the clip")
+            except job_context.JobCancelledError:
+                outcome["cancelled"] = True
+
+    worker = threading.Thread(target=work)
+    worker.start()
+    time.sleep(0.4)
+    job_context.cancel_product("video_studio")
+    worker.join(5)
+    assert not worker.is_alive() and outcome == {"cancelled": True}
+
+
+@needs_ffmpeg
+def test_a_failure_carries_what_ffmpeg_said(tmp_path):
+    broken = tmp_path / "broken.mp4"
+    broken.write_bytes(b"not a video")
+    with pytest.raises(clip_io.ClipError, match="^Reading the clip failed: broken.mp4: Invalid data"):
+        clip_io.run_ffmpeg(["-i", str(broken), str(tmp_path / "out.mp4")], what="Reading the clip")
+
+
+def uneven_clip(path, *, sound=False):
+    """A phone-like clip: 20 frames at 20 fps, then 20 at 10 fps. 3 s, 40 frames,
+    so 13.3 fps on average. Frame `i` has brightness 20 + 5 * i."""
+    frames = path.with_suffix(".raw.mp4")
+    with clip_io.Mp4Writer(frames, (160, 96), 20) as out:
+        for i in range(40):
+            out.write(np.full((96, 160, 3), 20 + 5 * i, np.uint8))
+    args = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(frames)]
+    if sound:
+        args += ["-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-c:a", "aac"]
+    args += ["-vf", "setpts=if(lt(N\\,20)\\,N*0.05\\,1+(N-20)*0.1)/TB", "-vsync", "vfr",
+             "-c:v", "libx264", "-crf", "12", str(path)]
+    subprocess.run(args, check=True)
+    return path
+
+
+@needs_ffmpeg
+def test_uneven_frame_times_are_noticed_and_even_ones_are_not(tmp_path, sound):
+    phone = uneven_clip(tmp_path / "phone.mp4")
+    info = clip_io.probe_video(phone)
+    assert info.frames == 40 and info.fps == pytest.approx(13.7, abs=0.5)
+    assert clip_io.is_uneven(phone, info.fps, max_frames=300)
+    assert not clip_io.is_uneven(sound, 24.0, max_frames=300)
+    ntsc = _write(tmp_path / "ntsc.mp4", count=60, fps=30000 / 1001)
+    assert not clip_io.is_uneven(ntsc, clip_io.probe_video(ntsc).fps, max_frames=300)
+
+
+@needs_ffmpeg
+def test_the_reader_can_put_every_frame_back_at_its_own_time(tmp_path):
+    phone = uneven_clip(tmp_path / "phone.mp4")
+    fps = clip_io.probe_video(phone).fps
+
+    def brightness_at(seconds, **kwargs):
+        with clip_io.ClipReader(phone, (160, 96), max_frames=300, **kwargs) as reader:
+            frames = list(reader)
+        return float(frames[min(len(frames) - 1, int(seconds * fps))].mean())
+
+    # One second in, frame 20 is on screen (brightness 120); played back at the
+    # average rate without the correction it is frame 13.
+    assert brightness_at(1.0, constant_fps=fps) == pytest.approx(120, abs=8)
+    assert brightness_at(1.0) < 95
+
+
+@needs_ffmpeg
+def test_a_constant_rate_copy_keeps_the_length_and_the_sound(tmp_path):
+    phone = uneven_clip(tmp_path / "phone.mp4", sound=True)
+    info = clip_io.probe_video(phone)
+    copy = clip_io.constant_rate_copy(phone, tmp_path / "copy.mp4", fps=info.fps, max_frames=300)
+    after = clip_io.probe_video(copy)
+    assert after.has_audio and after.fps == pytest.approx(info.fps, abs=0.05)
+    assert after.seconds == pytest.approx(3.0, abs=0.2)
+    assert not clip_io.is_uneven(copy, after.fps, max_frames=300)

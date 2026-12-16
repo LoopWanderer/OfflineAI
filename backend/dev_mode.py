@@ -104,13 +104,42 @@ class AdoptedProcess:
         return 0
 
 
+def _describe_process(pid: int) -> dict:
+    """What names one process for good (the system hands pids out again)."""
+    import psutil
+
+    proc = psutil.Process(pid)
+    return {"pid": pid, "started": proc.create_time(), "cmd": proc.cmdline()}
+
+
+def _still_running(record: dict) -> bool:
+    """Is the process `_describe_process` recorded still there? A clock change can
+    move a start time, so the same pid with the same command line counts too."""
+    import psutil
+
+    try:
+        if psutil.Process(int(record["pid"])).status() == psutil.STATUS_ZOMBIE:
+            return False
+        now = _describe_process(int(record["pid"]))
+    except psutil.NoSuchProcess:
+        return False
+    return abs(now["started"] - float(record["started"])) < 5.0 or now["cmd"] == record["cmd"]
+
+
 def write_pid_file(path: Path, pid: int, command: Sequence[str]) -> None:
-    """Record a spawned engine's pid and exact command line."""
+    """Record a spawned engine's pid and exact command line, and which app
+    process started it (KI-007)."""
+    record = {"pid": pid, "cmd": list(command)}
+    try:
+        record["app"] = _describe_process(os.getpid())
+        record["started"] = _describe_process(pid)["started"]
+    except Exception:  # noqa: BLE001 -- psutil missing, or it ended at once
+        log.debug("no start time for pid %s", pid, exc_info=True)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"pid": pid, "cmd": list(command)}), encoding="utf-8")
+        path.write_text(json.dumps(record), encoding="utf-8")
     except OSError:
-        log.warning("could not write %s -- the next reload will not adopt pid %s", path, pid)
+        log.warning("could not write %s -- a later start will not know pid %s", path, pid)
 
 
 def remove_pid_file(path: Path, pid: Optional[int] = None) -> None:
@@ -147,6 +176,25 @@ def find_recorded_process(path: Path) -> tuple[Optional[AdoptedProcess], list]:
         remove_pid_file(path)
         return None, []
     return AdoptedProcess(pid), recorded
+
+
+def find_orphan(path: Path) -> Optional[AdoptedProcess]:
+    """The engine a pid file names, if it outlived the app process that started it
+    (KI-007). None unless all of it checks out: the process that runs under that
+    pid has the recorded command line and start time, and the app that started it
+    is gone. While that app still runs, the engine is in use, not an orphan. Any
+    doubt means None."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if _still_running(data["app"]):
+            return None
+        proc, _command = find_recorded_process(path)
+        if proc is None:
+            return None
+        started = _describe_process(proc.pid)["started"]
+        return proc if abs(started - float(data["started"])) < 5.0 else None
+    except Exception:  # noqa: BLE001 -- no file, an old one, no access, or it just ended
+        return None
 
 
 # ---------------------------------------------------------------------------

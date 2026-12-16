@@ -138,6 +138,9 @@
   // State
   // ---------------------------------------------------------------------
 
+  // The server's per-file limit, from GET /api/kb/list (0 = not known yet).
+  let maxUploadBytes = 0;
+
   // doc_id -> the public list record (name/type/size/status/url/openable).
   const docs = new Map();
   // doc_id -> the latest /api/kb/status/{id} object (live stage + progress).
@@ -367,6 +370,7 @@
       showMessage("Could not load the Knowledge Base list.", true);
       return;
     }
+    maxUploadBytes = payload.max_upload_bytes || 0;
     const documents = payload.documents || [];
     const seen = new Set();
 
@@ -448,6 +452,14 @@
   }
 
   async function uploadOne(file) {
+    // Checked here too, so a large file is refused before it is sent (KI-033).
+    if (maxUploadBytes && file.size > maxUploadBytes) {
+      showMessage(
+        `"${file.name}" is too large (${formatBytes(file.size)}): the limit is ` +
+        `${formatBytes(maxUploadBytes)} per file.`, true
+      );
+      return;
+    }
     let result;
     try {
       result = await kbApi.add(file);
@@ -482,7 +494,8 @@
     } catch (err) {
       if (err.status !== 404) {
         console.error("kb: delete failed", doc.doc_id, err);
-        showMessage(`Could not delete "${label}".`, true);
+        showMessage(err.status === 409 ? err.detail : `Could not delete "${label}".`, true);
+        refreshList();
         return;
       }
       // 404 == already gone; fall through to remove the row locally.
@@ -506,7 +519,8 @@
       await kbApi.clear();
     } catch (err) {
       console.error("kb: clear failed", err);
-      showMessage("Could not clear the Knowledge Base.", true);
+      showMessage(err.status === 409 ? err.detail : "Could not clear the Knowledge Base.", true);
+      refreshList();
       clearBtn.disabled = false;
       return;
     }

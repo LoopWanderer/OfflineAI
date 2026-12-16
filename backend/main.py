@@ -40,6 +40,7 @@ from backend import (
     idle_policy,
     job_context,
     model_manager,
+    origin_guard,
     resource_monitor,
     session,
     vlm,
@@ -94,6 +95,8 @@ async def lifespan(app: FastAPI):
     # shutdown wipe leaves nothing behind (01_PROJECT_DESIGN.md §8.2 /
     # Appendix A). backend/knowledge_base/lifecycle.py owns the wipe.
     kb_lifecycle.on_startup()
+    # KI-007: a crash can leave the app's llama-server running with its VRAM.
+    await asyncio.to_thread(vlm.stop_orphan)
     # KI-149: nothing of a session survives a restart (01_PROJECT_DESIGN.md §2,
     # §7.4). A page wipes its product when it is left; a Ctrl+C or a crash with
     # a page open skipped that, so wipe every session's temp files here (the
@@ -122,6 +125,10 @@ async def lifespan(app: FastAPI):
         # runs in a process group of its own) -- stop it and let it delete
         # its photos. Off the event loop: it waits for the trainer.
         await asyncio.to_thread(subject_train.stop_for_app_exit)
+        # KI-034: stop every other job too, the Knowledge Base documents being
+        # indexed or waiting included (a session wipe leaves those alone), so
+        # none writes into the store after its wipe below.
+        await asyncio.to_thread(job_context.cancel_all, job_context.CLOSED, "app stop")
         # KI-149: the session wipe at stop -- it cancels every running job
         # (KI-002) and deletes the whole temp root, before ComfyUI goes.
         session.wipe_on_app_start_or_stop("app stop")
@@ -131,15 +138,21 @@ async def lifespan(app: FastAPI):
             # start takes minutes). Ctrl+C still stops it with the server.
             dev_mode.on_reload_shutdown()
         else:
+            # KI-101: llama-server first. Ctrl+C reaches it too, but a SIGTERM to
+            # the app alone (a service manager, `kill`) used to leave it running
+            # with its VRAM and port. A no-op in mock mode / when never started.
+            await asyncio.to_thread(vlm.shutdown)
             # Task 2.1: full-stop the ComfyUI portable subprocess on shutdown
             # (release_all only frees its VRAM and keeps it warm; a clean exit
             # must kill the process). A no-op in mock mode / when never started.
             comfy_driver.shutdown()
         comfy_driver.sweep_app_files("app stop", force=True)  # KI-003
-        kb_lifecycle.on_shutdown()
+        # Waits for the documents stopped above, then wipes the store (KI-034).
+        await asyncio.to_thread(kb_lifecycle.on_shutdown)
 
 
 app = FastAPI(title="OFFLINE AI", lifespan=lifespan)
+app.add_middleware(origin_guard.OriginGuard)  # KI-004: no requests from other web pages
 
 # KI-003: a session wipe also sweeps the app's leftover files out of ComfyUI's
 # input/ and output/ folders (deferred while a ComfyUI run is in flight).

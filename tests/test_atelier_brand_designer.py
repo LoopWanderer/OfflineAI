@@ -249,6 +249,102 @@ def test_extract_mark_keeps_a_soft_edge_inside_the_trim_margin():
     assert ((alpha > 8) & (alpha < 247)).sum() > 100
 
 
+_GREY = (232, 232, 232)  # about what the logo prompt's light grey comes out as
+
+
+def _made_up_mark(draw, *, bg=_GREY, blur=0.8, noise=0.7, size=256):
+    """A mark drawn at 4x and scaled down, then blurred and roughened a little, as
+    FLUX draws one. `draw(d, s)` draws on a 256 px canvas scaled by `s`."""
+    from PIL import ImageFilter
+
+    img = Image.new("RGB", (size * 4, size * 4), bg)
+    draw(ImageDraw.Draw(img), 4 * size / 256)
+    img = img.resize((size, size), Image.LANCZOS).filter(ImageFilter.GaussianBlur(blur))
+    arr = np.asarray(img, np.float32)
+    arr = arr + np.random.default_rng(1).normal(0, noise, arr.shape)
+    return Image.fromarray(arr.clip(0, 255).round().astype(np.uint8), "RGB")
+
+
+def _box(s, *values):
+    return [v * s for v in values]
+
+
+def _cut(draw, **kwargs):
+    """The mark cut out, back at its place on the canvas: (alpha, rgb)."""
+    img = _made_up_mark(draw, **kwargs)
+    return kit._cut_out(np.asarray(img, np.float32))
+
+
+_PALE_FILLS = {
+    "cream on grey": (250, 240, 214),
+    "mint on grey": (215, 240, 215),
+    "almost the background": (245, 238, 225),
+    "white on grey": (252, 252, 252),
+}
+
+
+@pytest.mark.parametrize("fill", _PALE_FILLS.values(), ids=_PALE_FILLS)
+def test_a_pale_fill_stays_solid(fill):
+    # KI-097: pixels were keyed on their colour alone, so a fill near the
+    # background's colour turned part transparent and dark showed through it.
+    def draw(d, s):
+        d.ellipse(_box(s, 40, 40, 216, 216), fill=fill)
+        d.rectangle(_box(s, 110, 110, 146, 146), fill=(30, 90, 60))
+
+    alpha, rgb = _cut(draw)
+    ys, xs = np.mgrid[0:256, 0:256]
+    radius = np.hypot(xs - 128, ys - 128)
+    assert alpha[radius < 84].min() == 1.0
+    assert alpha[radius > 92].max() < 0.1
+    on_dark = rgb * alpha[..., None] + 20 * (1 - alpha[..., None])
+    assert np.abs(on_dark[(radius < 84) & (ys < 100)] - np.array(fill)).max() < 6
+
+
+def test_a_pale_fill_inside_a_thin_outline_stays_solid():
+    def draw(d, s):
+        d.ellipse(_box(s, 40, 40, 216, 216), fill=(245, 238, 225), outline=(30, 30, 40), width=int(2 * s))
+
+    alpha, _ = _cut(draw, blur=0.5)
+    ys, xs = np.mgrid[0:256, 0:256]
+    assert alpha[np.hypot(xs - 128, ys - 128) < 85].min() == 1.0
+
+
+def test_a_strong_marks_edge_is_soft_and_has_no_light_halo():
+    def draw(d, s):
+        d.ellipse(_box(s, 40, 40, 216, 216), fill=(40, 60, 120))
+
+    alpha, rgb = _cut(draw)
+    edge = (alpha > 0.1) & (alpha < 0.9)
+    assert edge.sum() > 300
+    # On black the edge only ever gets darker than the mark, never lighter.
+    on_black = rgb * alpha[..., None]
+    assert on_black[..., 0].max() < 40 + 20 and on_black[..., 1].max() < 60 + 20
+    # About the right amount of it: the disc's own area.
+    assert alpha.sum() == pytest.approx(np.pi * 88 ** 2, rel=0.01)
+
+
+def test_only_background_that_reaches_the_border_is_removed():
+    # The owner's rule for KI-097: what the mark encloses stays as it was drawn.
+    def draw(d, s):
+        d.ellipse(_box(s, 40, 40, 216, 216), outline=(200, 60, 60), width=int(20 * s))
+
+    alpha, rgb = _cut(draw)
+    assert alpha[128, 128] == 1.0 and np.abs(rgb[128, 128] - 232).max() < 6
+    assert alpha[5, 5] == 0.0
+
+
+def test_a_tinted_border_gradient_goes_but_a_separate_pale_dot_stays():
+    def draw(d, s):
+        d.rectangle(_box(s, 100, 60, 180, 200), fill=(90, 120, 70))
+        d.ellipse(_box(s, 196, 100, 226, 130), fill=(250, 240, 214))
+
+    img = np.asarray(_made_up_mark(draw), np.float32).copy()
+    img -= (np.clip(1.0 - np.arange(256) / 60.0, 0.0, 1.0) * 21.0)[None, :, None]
+    alpha, _ = kit._cut_out(img)
+    assert alpha[:, :90].max() < 0.1
+    assert alpha[115, 211] == 1.0 and alpha[130, 140] == 1.0
+
+
 def test_extract_mark_rejects_an_empty_image():
     with pytest.raises(concept.BrandError):
         kit.extract_mark(Image.new("RGB", (64, 64), (255, 255, 255)))

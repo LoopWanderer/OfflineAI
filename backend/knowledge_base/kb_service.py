@@ -27,23 +27,26 @@ to the KB, so conversation text is never written to it (Appendix A).
 
 from __future__ import annotations
 
+import asyncio
+import errno
+import io
 import json
 import logging
 import os
 import re
-import shutil
 import threading
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Optional, Protocol, Sequence, Tuple
+from typing import BinaryIO, Callable, List, Optional, Protocol, Sequence, Tuple
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel
 
-from backend import config, idle_policy, job_context, job_names
+from backend import config, idle_policy, job_context, job_names, uploads
 from backend.knowledge_base import colqwen_index, file_server, retrieve
+from backend.knowledge_base.lifecycle import remove_tree
 from backend.knowledge_base.retrieve import Chunk
 
 log = logging.getLogger("offline_ai.kb.service")
@@ -68,6 +71,12 @@ class UnsupportedMediaTypeError(KBServiceError):
 
 class DocumentNotFoundError(KBServiceError):
     """No document with the given id exists in the KB."""
+
+
+class FilesInUseError(KBServiceError):
+    """A document's files could not be deleted (on Windows, a program that has one
+    open locks it). The document stays listed, so it can be tried again. The text
+    is for the user."""
 
 
 # ---------------------------------------------------------------------------
@@ -314,6 +323,7 @@ class KnowledgeBase:
         self._siglip_local: Optional[retrieve.SiglipVisualStore] = None
         self._colqwen_local: Optional[colqwen_index.ColqwenPageStore] = None
         self._lock = threading.RLock()
+        self._closed = False  # the app stopped: nothing is kept or written (KI-034)
         self._docs: dict = {}
         self._load_docs()
 
@@ -366,6 +376,8 @@ class KnowledgeBase:
         log.info("KB manifest loaded: %d document(s)", len(self._docs))
 
     def _persist_docs_locked(self) -> None:
+        if self._closed:
+            return
         self.index_dir.mkdir(parents=True, exist_ok=True)
         payload = {"documents": [asdict(rec) for rec in self._docs.values()]}
         tmp = self.docs_path.with_suffix(self.docs_path.suffix + ".tmp")
@@ -375,15 +387,27 @@ class KnowledgeBase:
 
     # -- operations -----------------------------------------------------------
 
+    def close(self) -> None:
+        """The app is stopping and its store is about to be wiped (KI-034): forget
+        every document. One still being indexed then finds it was removed, keeps
+        nothing and writes nothing more."""
+        with self._lock:
+            self._closed = True
+            self._docs.clear()
+
     def stage_upload(
-        self, *, filename: str, content_type: Optional[str], data: bytes
+        self, *, filename: str, content_type: Optional[str],
+        data: Optional[bytes] = None, stream: Optional[BinaryIO] = None,
+        max_bytes: Optional[int] = None,
     ) -> DocRecord:
         """The FAST, synchronous half of ingestion (Task 0.10): validate the
         type, store the original, register a `queued` manifest entry, and
         open a progress record. Heavy work (parsing/captioning/transcribing/
         embedding) is `run_ingest`, run in the background by the route so
-        `POST /api/kb/add` returns immediately. Raises
-        `UnsupportedMediaTypeError` if no ingestor handles the type."""
+        `POST /api/kb/add` returns immediately. The file comes as `data` or as a
+        `stream`, which is copied to disk in pieces (KI-033). Raises
+        `UnsupportedMediaTypeError` if no ingestor handles the type, and
+        `uploads.UploadTooLargeError` past `max_bytes`."""
         ensure_media_ingestors()
         ingestor = find_ingestor(filename=filename, content_type=content_type)
         if ingestor is None:
@@ -396,7 +420,14 @@ class KnowledgeBase:
         safe_name = _safe_stored_name(filename)
         doc_dir = self.originals_dir / doc_id
         doc_dir.mkdir(parents=True, exist_ok=True)
-        (doc_dir / safe_name).write_bytes(data)
+        try:
+            size = uploads.save_stream(
+                stream if stream is not None else io.BytesIO(data or b""),
+                doc_dir / safe_name, limit=max_bytes, name=filename,
+            )
+        except BaseException:
+            remove_tree(doc_dir)  # refused, or the disk is full: leave nothing
+            raise
 
         stored_path = f"{self.originals_dir.name}/{doc_id}/{safe_name}"
         media_type = getattr(ingestor, "media_type", "text")
@@ -408,7 +439,7 @@ class KnowledgeBase:
             media_type=media_type,
             content_type=mime,
             disposition=disposition,
-            size_bytes=len(data),
+            size_bytes=size,
             num_chunks=0,
             added_at=_now_iso(),
             stored_path=stored_path,
@@ -421,7 +452,7 @@ class KnowledgeBase:
 
         ingest.get_progress().start(doc_id, filename=filename, media_type=media_type)
         log.info("KB stage: '%s' -> doc %s (%s, %d bytes) queued for ingestion",
-                 filename, doc_id, media_type, len(data))
+                 filename, doc_id, media_type, size)
         return record
 
     def open_ingest_ticket(self, doc_id: str) -> job_context.JobTicket:
@@ -547,9 +578,10 @@ class KnowledgeBase:
         (keyframes, ColQwen pages). Call with `self._lock` held; returns None,
         run_ingest's result for a document that no longer exists."""
         try:
-            doc_dir = file_server.safe_resolve(self.originals_dir, doc_id)
-            if doc_dir.is_dir():
-                shutil.rmtree(doc_dir, ignore_errors=True)
+            left = remove_tree(file_server.safe_resolve(self.originals_dir, doc_id))
+            if left:
+                log.error("KB ingest: %d file(s) of the deleted doc %s could not be deleted; "
+                          "the wipe at the next start or stop tries again", len(left), doc_id)
         except file_server.PathTraversalError:  # pragma: no cover - doc_id is ours
             pass
         log.info("KB ingest: doc %s was deleted during ingestion -- results "
@@ -670,9 +702,13 @@ class KnowledgeBase:
 
     def delete(self, doc_id: str) -> bool:
         """Remove a document from the index AND delete its original from
-        disk. Returns False if the id is unknown."""
+        disk. Returns False if the id is unknown.
+
+        Its record goes last (KI-036): if the index or the files can't be
+        cleared, the document stays listed and can be deleted again. A file that
+        another program holds open raises `FilesInUseError` (KI-035)."""
         with self._lock:
-            record = self._docs.pop(doc_id, None)
+            record = self._docs.get(doc_id)
             if record is None:
                 return False
             self.retriever.remove_doc(doc_id)
@@ -680,14 +716,25 @@ class KnowledgeBase:
             # (no-op when the pack was never used -- the index is simply absent).
             self.siglip_store.remove_doc(doc_id)
             self.colqwen_store.remove_doc(doc_id)
+            left: List[Path] = []
             try:
-                # Containment check before rmtree (doc_id is ours, but be safe).
-                safe_dir = file_server.safe_resolve(self.originals_dir, doc_id)
-                if safe_dir.is_dir():
-                    shutil.rmtree(safe_dir, ignore_errors=True)
+                # Containment check before deleting (doc_id is ours, but be safe).
+                left = remove_tree(file_server.safe_resolve(self.originals_dir, doc_id))
             except file_server.PathTraversalError:
                 log.warning("KB delete: refused to remove out-of-store dir "
                             "for '%s'", doc_id)
+            # A document still being indexed reads its own file; its worker
+            # deletes the rest when it finds the record gone (KI-030).
+            if left and doc_id not in self._indexing_now():
+                record.num_chunks = 0
+                self._persist_docs_locked()
+                log.error("KB delete: %d file(s) of doc %s could not be deleted", len(left), doc_id)
+                raise FilesInUseError(
+                    f"'{record.original_filename}' can no longer be searched, but its file "
+                    f"couldn't be deleted: another program has it open. Close it and delete "
+                    f"it again."
+                )
+            self._docs.pop(doc_id, None)
             self._persist_docs_locked()
         from backend.knowledge_base import ingest
 
@@ -697,23 +744,42 @@ class KnowledgeBase:
 
     def clear(self) -> int:
         """Empty the entire KB: the index, every original, and the manifest.
-        Returns the number of documents removed."""
+        Returns the number of documents removed. Documents whose files another
+        program holds open stay listed, and `FilesInUseError` names them
+        (KI-035)."""
         with self._lock:
-            count = len(self._docs)
-            self._docs.clear()
             self.retriever.clear()
             # Optional visual packs: empty their indexes too (no-op if unused).
             self.siglip_store.clear()
             self.colqwen_store.clear()
-            if self.originals_dir.exists():
-                shutil.rmtree(self.originals_dir, ignore_errors=True)
+            left = remove_tree(self.originals_dir)
             self.originals_dir.mkdir(parents=True, exist_ok=True)
+            holders = {p.relative_to(self.originals_dir).parts[0]
+                       for p in left if p != self.originals_dir}
+            stuck = {doc_id: rec for doc_id, rec in self._docs.items()
+                     if doc_id in holders - self._indexing_now()}
+            for record in stuck.values():
+                record.num_chunks = 0
+            count = len(self._docs) - len(stuck)
+            self._docs = stuck
             self._persist_docs_locked()
         from backend.knowledge_base import ingest
 
         ingest.get_progress().clear()
         log.info("KB clear: removed %d document(s)", count)
+        if stuck:
+            log.error("KB clear: %d file(s) could not be deleted", len(left))
+            names = ", ".join(f"'{rec.original_filename}'" for rec in stuck.values())
+            raise FilesInUseError(
+                f"Everything else was removed, but another program has {names} open. "
+                f"Close it and clear the Knowledge Base again."
+            )
         return count
+
+    @staticmethod
+    def _indexing_now() -> set:
+        """The ids of the documents being indexed or waiting for their turn."""
+        return {t.job_id for t in job_context.open_tickets(config.KB_INGEST_PRODUCT_ID)}
 
     def query(self, text: str, k: Optional[int] = None) -> List[dict]:
         """Retrieve the top-k chunks for `text`.
@@ -849,6 +915,45 @@ def schedule_ingest(kb: "KnowledgeBase", doc_id: str) -> None:
     future.add_done_callback(_pending_futures.discard)
 
 
+# How long the app's stop waits for the documents it has stopped (KI-034). They
+# end at their next step: a page, a caption, a stretch of audio.
+STOP_WAIT_S = 10.0
+
+
+def stop_ingests(*, wait_s: Optional[float] = None,
+                 when_late_ones_end: Optional[Callable[[], None]] = None) -> int:
+    """The app is stopping (KI-034): cancel the documents being indexed and those
+    waiting, wait for them up to `wait_s`, and close the Knowledge Base so that
+    a late one keeps nothing. Returns how many are still running;
+    `when_late_ones_end` is then called once the last of them ends."""
+    import concurrent.futures
+
+    job_context.cancel_all(job_context.CLOSED, "app stop")
+    with _kb_guard:
+        kb = _kb
+    late = set(_pending_futures.copy())
+    if late:
+        _done, late = concurrent.futures.wait(
+            late, timeout=STOP_WAIT_S if wait_s is None else wait_s)
+    if kb is not None:
+        kb.close()
+    if late and when_late_ones_end is not None:
+        remaining = len(late)
+        guard = threading.Lock()
+
+        def one_ended(_future) -> None:
+            nonlocal remaining
+            with guard:
+                remaining -= 1
+                last = remaining == 0
+            if last:
+                when_late_ones_end()
+
+        for future in late:
+            future.add_done_callback(one_ended)
+    return len(late)
+
+
 # ---------------------------------------------------------------------------
 # Request / response models
 # ---------------------------------------------------------------------------
@@ -883,6 +988,7 @@ class AddResponse(BaseModel):
 class ListResponse(BaseModel):
     documents: List[dict]
     stats: dict
+    max_upload_bytes: int  # the page refuses a larger file before sending it (KI-033)
 
 
 class DeleteResponse(BaseModel):
@@ -913,24 +1019,35 @@ class StatusResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 router = APIRouter(prefix="/api/kb", tags=["knowledge_base"])
+# The upload has a route class of its own, which caps it before its body is read.
+_add_router = APIRouter(
+    route_class=uploads.capped_route(lambda: config.KB_MAX_UPLOAD_MB * 1024 * 1024)
+)
 
 
-@router.post("/add", response_model=AddResponse)
+@_add_router.post("/add", response_model=AddResponse)
 async def kb_add(file: UploadFile = File(...)) -> AddResponse:
-    # Async ingestion (Task 0.10): stage the upload synchronously (validate
-    # type, store the original, register a `queued` record) and return
-    # immediately; the heavy parse/caption/transcribe/embed work runs in the
-    # background pool. The frontend polls GET /api/kb/status/{doc_id} for
-    # progress through captioning/transcription.
+    # Async ingestion (Task 0.10): stage the upload (validate type, store the
+    # original, register a `queued` record) and return; the heavy
+    # parse/caption/transcribe/embed work runs in the background pool. The
+    # frontend polls GET /api/kb/status/{doc_id} for progress through
+    # captioning/transcription. KI-033: the body was spooled to disk as it came
+    # in, and is copied into the store in pieces, off the event loop.
     filename = file.filename or "upload"
-    data = await file.read()
     kb = get_kb()
     try:
-        record = kb.stage_upload(
-            filename=filename, content_type=file.content_type, data=data
+        record = await asyncio.to_thread(
+            kb.stage_upload, filename=filename, content_type=file.content_type,
+            stream=file.file, max_bytes=config.KB_MAX_UPLOAD_MB * 1024 * 1024,
         )
     except UnsupportedMediaTypeError as exc:
         raise HTTPException(status_code=415, detail=str(exc)) from exc
+    except uploads.UploadTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except OSError as exc:
+        if exc.errno == errno.ENOSPC:
+            raise HTTPException(status_code=507, detail=uploads.DISK_FULL) from exc
+        raise
     schedule_ingest(kb, record.doc_id)
     return AddResponse(status="queued", document=record.to_public())
 
@@ -949,6 +1066,7 @@ def kb_list() -> ListResponse:
     return ListResponse(
         documents=[rec.to_public() for rec in kb.list_docs()],
         stats=kb.stats(),
+        max_upload_bytes=config.KB_MAX_UPLOAD_MB * 1024 * 1024,
     )
 
 
@@ -962,16 +1080,24 @@ def kb_query(payload: QueryRequest) -> QueryResponse:
 
 @router.delete("/{doc_id}", response_model=DeleteResponse)
 def kb_delete(doc_id: str) -> DeleteResponse:
-    if not get_kb().delete(doc_id):
+    try:
+        found = get_kb().delete(doc_id)
+    except FilesInUseError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not found:
         raise HTTPException(status_code=404, detail=f"no document with id '{doc_id}'")
     return DeleteResponse(status="ok", doc_id=doc_id)
 
 
 @router.post("/clear", response_model=ClearResponse)
 def kb_clear() -> ClearResponse:
-    removed = get_kb().clear()
+    try:
+        removed = get_kb().clear()
+    except FilesInUseError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return ClearResponse(status="ok", removed=removed)
 
 
+router.include_router(_add_router)
 # Mount the file server (GET /api/kb/file/{doc_id}) under the same prefix.
 router.include_router(file_server.router)

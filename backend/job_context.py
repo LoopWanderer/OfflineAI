@@ -37,7 +37,7 @@ start to its end, nothing else may unload the models it uses
 The Release VRAM button stops jobs the same way (`cancel_all`, the owner's answer O,
 2026-12-15), on every page at once and including the two kinds above: its
 question is "Stop it and free the GPU?". The page stays open there, so a stopped
-job says why (`JobTicket.why`).
+job says why (`JobTicket.why`). The app's own stop uses it too (KI-034).
 
 This module imports nothing from the app, so the session store, the Model
 Manager and the ComfyUI driver can all use it without an import cycle.
@@ -58,6 +58,7 @@ log = logging.getLogger("offline_ai.job_context")
 # What a job says once it was stopped.
 WIPED = "Stopped: the page was left."
 RELEASED = "Stopped: Release VRAM freed the GPU."
+CLOSED = "Stopped: the app was closed."
 
 
 class JobCancelledError(RuntimeError):
@@ -182,10 +183,10 @@ def cancel_product(product_id: Optional[str]) -> List[JobTicket]:
                    WIPED, "session wipe")
 
 
-def cancel_all() -> List[JobTicket]:
+def cancel_all(why: str = RELEASED, by: str = "Release VRAM") -> List[JobTicket]:
     """Cancel every open job of every product, waiting ones included (the Release
-    VRAM button). Returns the tickets it cancelled."""
-    return _cancel(lambda t: True, RELEASED, "Release VRAM")
+    VRAM button, and the app's stop). Returns the tickets it cancelled."""
+    return _cancel(lambda t: True, why, by)
 
 
 def _cancel(chosen: Callable[[JobTicket], bool], why: str, by: str) -> List[JobTicket]:

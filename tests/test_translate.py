@@ -230,6 +230,52 @@ def test_chunk_for_translation_hard_wraps_a_giant_unbroken_word():
     assert chunks == ["x" * 100, "x" * 100, "x" * 50]
 
 
+def _squeeze(text: str) -> str:
+    return "".join(text.split())
+
+
+def test_an_oversized_paragraph_is_never_split_inside_a_number():
+    # KI-013: every period was a sentence end, so `3.14` came back as `3. 14`.
+    paragraph = ("The factor is 3.14159 here. Version 2.0.1 costs $1,234.56 at "
+                 "example.com today! Was it 98.6 degrees? ") * 8
+    for limit in (60, 75, 100, 140):
+        chunks = translate.chunk_for_translation(paragraph, max_chars=limit)
+        assert len(chunks) > 1 and all(len(c) <= limit for c in chunks)
+        joined = " ".join(chunks)
+        for token, per_round in (("3.14159", 1), ("2.0.1", 1), ("$1,234.56", 1),
+                                 ("example.com", 1), ("98.6", 1)):
+            assert joined.count(token) == 8 * per_round, (limit, token)
+        assert _squeeze(joined) == _squeeze(paragraph)  # nothing lost, nothing added
+
+
+def test_the_last_resort_wrap_keeps_numbers_whole_too():
+    # One sentence over the budget, and no space near the limit.
+    sentence = "x" * 95 + "1,234,567.89" + "y" * 40
+    chunks = translate.chunk_for_translation(sentence, max_chars=100)
+    assert "".join(chunks) == sentence
+    assert any("1,234,567.89" in c for c in chunks)
+    # A sentence with spaces is cut between words.
+    words = "word " * 60
+    assert all(set(c.split()) == {"word"}
+               for c in translate.chunk_for_translation(words, max_chars=52))
+
+
+def test_an_oversized_paragraph_keeps_its_single_line_breaks():
+    # KI-013: a poem, an address or a list is one paragraph with line breaks in it.
+    lines = [f"{i}. Line number {i} of the list has no full stop at the end"
+             for i in range(1, 13)]
+    chunks = translate.chunk_for_translation("\n".join(lines), max_chars=180)
+    assert len(chunks) > 1
+    assert [line for c in chunks for line in c.split("\n")] == lines
+
+
+def test_an_unbroken_chinese_paragraph_still_splits_by_sentence():
+    paragraph = "这是第一句话。价格是3.14元！你明白吗？" * 10
+    chunks = translate.chunk_for_translation(paragraph, max_chars=50)
+    assert "".join(chunks) == paragraph
+    assert all(c[-1] in "。！？" for c in chunks)
+
+
 def test_chunk_for_translation_reassembles_losslessly_for_a_5000_word_input():
     # Done-when: "a 5k-word input completes via chunking."
     paragraphs = [
@@ -358,6 +404,48 @@ def test_translate_calls_the_vlm_once_per_chunk_in_order_and_reassembles(kb_env,
     assert len(mock.calls) == 5
     positions = [result.translated_text.index(f"MARK-{i}") for i in range(1, 6)]
     assert positions == sorted(positions)  # reassembled IN ORDER
+
+
+class _EchoClient:
+    """Answers each chunk with the chunk itself, so the pieces show how they are put
+    back together."""
+
+    def __init__(self):
+        self.sent = []
+
+    async def chat(self, messages, **kwargs):
+        # The chunk is the end of the user message.
+        text = _flatten_text(messages[-1:])
+        self.sent.append(text)
+        return text
+
+
+def _echo_translate(text, monkeypatch, target="german", max_tokens=25):
+    """Run `translate` with a model that repeats its input."""
+    monkeypatch.setattr(config, "TRANSLATE_CHUNK_MAX_TOKENS", max_tokens)
+    monkeypatch.setattr(translate, "_build_chunk_messages", lambda chunk, *, system: [
+        {"role": "user", "content": chunk}])
+    client = _EchoClient()
+    return run(translate.translate(text, target_lang=target, client=client)), client
+
+
+def test_the_pieces_of_one_paragraph_are_joined_as_they_were(kb_env, monkeypatch):
+    # KI-013: the pieces of a split paragraph used to get a blank line between them.
+    prose = " ".join(f"Sentence {i} costs {i}.50 euros in all." for i in range(1, 13))
+    poem = "\n".join(f"Line {i} of a poem that has no stop" for i in range(1, 10))
+    text = f"{prose}\n\n{poem}\n\nA short last paragraph."
+    result, client = _echo_translate(text, monkeypatch)
+    assert result.chunk_count == len(client.sent) > 4
+    assert result.translated_text == text
+
+
+def test_the_join_follows_the_target_languages_spacing(kb_env, monkeypatch):
+    chinese = "这是第一句话。这是第二句话！" * 12
+    to_english, _ = _echo_translate(chinese, monkeypatch, target="english")
+    assert to_english.chunk_count > 1 and " " in to_english.translated_text
+    prose = " ".join(f"Sentence number {i} is here." for i in range(1, 13))
+    to_chinese, client = _echo_translate(prose, monkeypatch, target="chinese")
+    assert to_chinese.translated_text == "".join(client.sent)
 
 
 def test_translate_invokes_on_chunk_done_after_every_chunk(kb_env, monkeypatch):

@@ -122,7 +122,8 @@ def test_spawn_records_the_process_and_stop_forgets_it(comfy_files, tmp_path):
     mgr = make_manager(comfy_files, tmp_path / "comfy.pid", spawned)
     mgr.start()
     (cmd, proc), = spawned
-    assert json.loads((tmp_path / "comfy.pid").read_text()) == {"pid": proc.pid, "cmd": cmd}
+    record = json.loads((tmp_path / "comfy.pid").read_text())
+    assert (record["pid"], record["cmd"]) == (proc.pid, cmd)
     mgr.stop(timeout_s=1)
     assert not (tmp_path / "comfy.pid").exists()
 

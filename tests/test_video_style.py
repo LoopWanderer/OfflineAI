@@ -106,6 +106,20 @@ def test_every_look_keeps_the_clips_size_length_rate_and_sound(studio, tmp_path,
 
 
 @needs_ffmpeg
+def test_a_phone_clip_with_uneven_frame_times_stays_in_step_with_its_sound(studio, tmp_path, monkeypatch):
+    # KI-021, in Style too: every frame was played at the average rate.
+    from tests.test_clip_io import uneven_clip
+
+    monkeypatch.setattr(service, "_filtered", lambda job, source, *args: source.read())
+    clip = uneven_clip(tmp_path / "phone.mp4", sound=True)
+    path, info = _result(_finish(_start(clip.read_bytes())), tmp_path)
+    with clip_io.ClipReader(path, (160, 96), max_frames=99) as reader:
+        brightness = [float(frame.mean()) for frame in reader]
+    # One second in, the clip shows its 20th frame (brightness 120).
+    assert brightness[int(1.0 * info.fps) + 1] == pytest.approx(120, abs=10)
+
+
+@needs_ffmpeg
 def test_the_same_request_gives_the_same_clip(studio, tmp_path):
     data = _mp4(tmp_path / "in.mp4").read_bytes()
     first, second = (_finish(_start(data, preset="vector"))["clips"][0] for _ in range(2))

@@ -18,6 +18,7 @@ produce two different injected values -- the plumbing-level proof behind
 
 from __future__ import annotations
 
+import io
 import json
 import struct
 import tempfile
@@ -60,39 +61,39 @@ def _valid_safetensors_bytes(name="x", dim=16) -> bytes:
 
 
 def test_looks_like_safetensors_accepts_the_mock_trainers_own_output():
-    assert si._looks_like_safetensors(_valid_safetensors_bytes()) is True
+    assert si._looks_like_safetensors(io.BytesIO(_valid_safetensors_bytes())) is True
 
 
 def test_looks_like_safetensors_rejects_garbage():
-    assert si._looks_like_safetensors(b"not a safetensors file at all") is False
+    assert si._looks_like_safetensors(io.BytesIO(b"not a safetensors file at all")) is False
 
 
 def test_looks_like_safetensors_rejects_too_short():
-    assert si._looks_like_safetensors(b"\x01\x02\x03") is False
+    assert si._looks_like_safetensors(io.BytesIO(b"\x01\x02\x03")) is False
 
 
 def test_looks_like_safetensors_rejects_an_overrunning_header_length():
     # header_len claims far more bytes than the buffer actually holds.
     bogus = struct.pack("<Q", 10_000) + b"{}"
-    assert si._looks_like_safetensors(bogus) is False
+    assert si._looks_like_safetensors(io.BytesIO(bogus)) is False
 
 
 def test_looks_like_safetensors_rejects_metadata_only_with_no_tensors():
     header = json.dumps({"__metadata__": {"note": "no real tensors here"}}).encode("utf-8")
     data = struct.pack("<Q", len(header)) + header
-    assert si._looks_like_safetensors(data) is False
+    assert si._looks_like_safetensors(io.BytesIO(data)) is False
 
 
 def test_looks_like_safetensors_rejects_a_malformed_tensor_entry():
     header = json.dumps({"some.tensor": {"dtype": "F32"}}).encode("utf-8")  # missing shape/data_offsets
     data = struct.pack("<Q", len(header)) + header
-    assert si._looks_like_safetensors(data) is False
+    assert si._looks_like_safetensors(io.BytesIO(data)) is False
 
 
 def test_looks_like_safetensors_rejects_invalid_json_header():
     bogus_json = b"{not json"
     data = struct.pack("<Q", len(bogus_json)) + bogus_json
-    assert si._looks_like_safetensors(data) is False
+    assert si._looks_like_safetensors(io.BytesIO(data)) is False
 
 
 # ---------------------------------------------------------------------------
@@ -186,6 +187,38 @@ def test_publish_uploaded_lora_stores_and_lists_like_a_trained_one(infer_env):
     ref = si.resolve_lora(entry["id"])
     assert ref.filename == entry["filename"]
     assert ref.trigger_word == "mysubj01"
+
+
+def test_publish_uploaded_lora_copies_a_file_in_pieces(infer_env):
+    # KI-048: from an open file it reads the header and then one piece at a time.
+    data = _valid_safetensors_bytes() + b"\0" * (3 * _ONE_MB)
+
+    class Recorder(io.BytesIO):
+        largest = 0
+
+        def read(self, size=-1):
+            piece = super().read(size)
+            Recorder.largest = max(Recorder.largest, len(piece))
+            return piece
+
+    entry = si.publish_uploaded_lora(
+        Recorder(data), filename="f.safetensors", max_bytes=10 * _ONE_MB)
+    store = si.subject_train.loras_dir()
+    assert (store / entry["filename"]).read_bytes() == data
+    assert Recorder.largest <= _ONE_MB
+    assert not list(store.glob("*.part"))
+
+
+def test_a_failed_copy_leaves_nothing_in_the_store(infer_env, monkeypatch):
+    def full_disk(source, dest, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(si.uploads, "save_stream", full_disk)
+    with pytest.raises(OSError):
+        si.publish_uploaded_lora(_valid_safetensors_bytes(), filename="f.safetensors", max_bytes=_ONE_MB)
+    store = si.subject_train.loras_dir()
+    assert [p for p in store.iterdir() if p.suffix in (".safetensors", ".part")] == []
+    assert si.subject_train.list_loras() == []
 
 
 def test_publish_uploaded_lora_defaults_label_to_the_filename_stem(infer_env):

@@ -32,6 +32,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from backend import config, idle_policy, model_manager, resource_monitor, session
 from backend.main import PRODUCTS, app
@@ -1521,6 +1522,36 @@ def test_upload_lora_rejects_oversize(studio_env, monkeypatch):
         files={"file": ("big.safetensors", data, "application/octet-stream")},
     )
     assert response.status_code == 413
+
+
+def test_an_uploaded_lora_is_never_read_whole_into_memory(studio_env, monkeypatch):
+    # KI-048: the route read all of it before it looked at the cap.
+    async def no_reading(self, size=-1):
+        raise AssertionError("the upload was read into memory")
+
+    monkeypatch.setattr(StarletteUploadFile, "read", no_reading)
+    data = _safetensors_upload_bytes()
+    response = client.post(
+        "/api/image_studio/subject/lora/upload",
+        files={"file": ("subject.safetensors", data, "application/octet-stream")},
+    )
+    assert response.status_code == 200
+    assert response.json()["size_bytes"] == len(data)
+
+
+def test_an_oversize_lora_is_refused_before_it_is_received(studio_env, monkeypatch):
+    # By the size the browser declares: the endpoint is never reached.
+    monkeypatch.setattr(config, "IMAGE_STUDIO_SUBJECT_INFER_MAX_UPLOAD_MB", 1)
+    monkeypatch.setattr(
+        service.subject_infer, "publish_uploaded_lora",
+        lambda *a, **k: pytest.fail("an oversize upload reached the store"),
+    )
+    response = client.post(
+        "/api/image_studio/subject/lora/upload",
+        files={"file": ("big.safetensors", b"x" * (3 * 1024 * 1024), "application/octet-stream")},
+    )
+    assert response.status_code == 413
+    assert "too large: the limit is 1 MB" in response.json()["detail"]
 
 
 def test_upload_lora_does_not_touch_the_model_manager(studio_env):

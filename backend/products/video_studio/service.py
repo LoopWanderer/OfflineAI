@@ -161,7 +161,9 @@ class _Source:
     def read(self) -> Iterator["Any"]:
         """The frames to style, as BGR arrays of `size`."""
         if self.images is None:
-            with clip_io.ClipReader(self.path, self.size, max_frames=self.frames) as reader:
+            uneven = clip_io.is_uneven(self.path, self.fps, max_frames=self.frames)
+            with clip_io.ClipReader(self.path, self.size, max_frames=self.frames,
+                                    constant_fps=self.fps if uneven else None) as reader:
                 yield from reader
             return
         import numpy as np

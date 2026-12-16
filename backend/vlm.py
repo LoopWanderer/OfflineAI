@@ -57,6 +57,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import socket
 import threading
 import time
 from pathlib import Path
@@ -97,6 +98,11 @@ log = logging.getLogger("offline_ai.vlm")
 #    llama-<tag>-bin-win-cuda-cu12.x-x64.zip + cudart zip) per Task 0.12.
 # Sanity check on the machine:  llama-server.exe --version
 LLAMA_CPP_MIN_BUILD = "b5332"
+
+# How long a llama-server gets to end by itself before it is killed: at the app's
+# stop (KI-101), and one a crashed run left behind (KI-007).
+_SHUTDOWN_STOP_S = 10.0
+_ORPHAN_STOP_S = 10.0
 
 # One llama-server flag set, built in LlamaServerManager.build_command():
 #   -m <backbone.gguf> --mmproj <mmproj-f16.gguf>   the two-file VLM
@@ -359,11 +365,17 @@ def _extract_frames_cv2(cv2, video: Path, limit: int, max_long_edge) -> List[str
 
 
 def _extract_frames_ffmpeg(video: Path, limit: int, max_long_edge) -> List[str]:
-    probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-         "-of", "default=noprint_wrappers=1:nokey=1", str(video)],
-        capture_output=True, text=True,
-    )
+    # A stuck ffmpeg must not hold the job forever (KI-006).
+    limit_s = config.FFMPEG_FRAME_TIMEOUT_S
+    stuck = VLMError(f"reading the video '{video.name}' took too long, so it was stopped")
+    try:
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(video)],
+            capture_output=True, text=True, timeout=limit_s,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise stuck from exc
     try:
         duration = float(probe.stdout.strip())
     except ValueError as exc:
@@ -378,11 +390,14 @@ def _extract_frames_ffmpeg(video: Path, limit: int, max_long_edge) -> List[str]:
     with tempfile.TemporaryDirectory(prefix="offline_ai_frames_") as tmp:
         for i, ts in enumerate(timestamps):
             out = Path(tmp) / f"frame_{i:03d}.png"
-            result = subprocess.run(
-                ["ffmpeg", "-v", "error", "-ss", f"{ts:.3f}", "-i", str(video),
-                 "-frames:v", "1", "-y", str(out)],
-                capture_output=True, text=True,
-            )
+            try:
+                result = subprocess.run(
+                    ["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{ts:.3f}", "-i", str(video),
+                     "-frames:v", "1", "-y", str(out)],
+                    capture_output=True, text=True, timeout=limit_s,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise stuck from exc
             if result.returncode != 0 or not out.is_file():
                 continue
             small, mime = downscale_image_bytes(
@@ -445,6 +460,8 @@ class LlamaServerManager:
         log_path: Optional[Path] = None,
         popen_factory: Optional[Callable[..., Any]] = None,
         health_check: Optional[Callable[[str], bool]] = None,
+        port_taken: Optional[Callable[[str, int], bool]] = None,
+        pid_file: Optional[Path] = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -467,9 +484,19 @@ class LlamaServerManager:
         self._health_check = (
             health_check if health_check is not None else _http_health_check
         )
+        self._port_taken = port_taken if port_taken is not None else _port_taken
+        # KI-007: where this start is recorded, so that after a crash the next app
+        # can stop it. Beside the log when only that is given (the tests).
+        if pid_file is not None:
+            self.pid_file = Path(pid_file)
+        elif log_path is not None:
+            self.pid_file = self.log_path.with_suffix(".pid")
+        else:
+            self.pid_file = config.LLAMA_SERVER_PID_FILE
         self._sleep = sleep
         self._clock = clock
         self._lock = threading.RLock()
+        self._closing = threading.Event()  # shutdown() ends a start that is still loading
         self._process: Optional[Any] = None
         self._log_file: Optional[Any] = None
         # Where this start's lines begin in the (appended) log, so a startup
@@ -538,6 +565,15 @@ class LlamaServerManager:
                 log.info("llama-server already running on %s -- reusing", self.base_url)
                 return
             self.ensure_files(spec)
+            self.stop_orphan()
+            if self._port_taken(self.host, self.port):
+                # KI-007: the health check would be answered by whatever is there,
+                # and the app would use a server it doesn't control. Not ours to stop.
+                raise VLMServerStartupError(
+                    f"Another program is already using {self.host}:{self.port}, the port of "
+                    f"the app's text model. This app didn't start it, so it was left alone. "
+                    f"Close it, or start the app with OFFLINE_AI_VLM_PORT set to a free port."
+                )
             command = self.build_command(spec)
             log.info("starting llama-server: %s", " ".join(command))
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -558,6 +594,7 @@ class LlamaServerManager:
                 raise VLMServerStartupError(
                     f"failed to spawn llama-server ({self.exe}): {exc}"
                 ) from exc
+            self._record_process(command)
             try:
                 self._wait_ready()
             except VLMServerStartupError:
@@ -568,6 +605,8 @@ class LlamaServerManager:
     def _wait_ready(self) -> None:
         deadline = self._clock() + self.startup_timeout_s
         while True:
+            if self._closing.is_set():
+                raise VLMServerStartupError("the app is closing")
             exit_code = self._process.poll()
             if exit_code is not None:
                 raise VLMServerStartupError(
@@ -603,8 +642,7 @@ class LlamaServerManager:
                     f"llama-server still alive {timeout_s:.0f}s after "
                     f"terminate()"
                 ) from exc
-            self._process = None
-            self._close_log()
+            self._forget_process()
             log.info("llama-server stopped")
 
     def kill(self) -> None:
@@ -620,8 +658,65 @@ class LlamaServerManager:
                 self._process.wait(timeout=5)
             except Exception:
                 log.exception("llama-server hard kill failed")
-            self._process = None
-            self._close_log()
+            self._forget_process()
+
+    def shutdown(self, timeout_s: float) -> None:
+        """The app is closing (KI-101): stop llama-server, hard-killing it if it
+        doesn't go. A start still loading the model is given up at once instead of
+        waited for."""
+        self._closing.set()
+        try:
+            with self._lock:
+                try:
+                    self.stop(timeout_s)
+                except BackendStopTimeout:
+                    self.kill()
+        finally:
+            self._closing.clear()
+
+    def stop_orphan(self) -> bool:
+        """KI-007: stop the llama-server an earlier run of this app left behind (a
+        crash, a closed window), which would keep its VRAM and port. Only one that
+        `pid_file` proves this app started, and whose app is gone; any other is
+        left alone. True if one was stopped."""
+        from backend import dev_mode
+
+        with self._lock:
+            if self._process is not None:
+                return False
+            orphan = dev_mode.find_orphan(self.pid_file)
+            if orphan is None:
+                return False
+            log.warning("stopping the llama-server (pid %s) that an earlier run of this app "
+                        "left running", orphan.pid)
+            try:
+                orphan.terminate()
+                orphan.wait(timeout=_ORPHAN_STOP_S)
+            except subprocess.TimeoutExpired:
+                orphan.kill()
+                try:
+                    orphan.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    log.error("the old llama-server (pid %s) did not stop", orphan.pid)
+                    return False
+            dev_mode.remove_pid_file(self.pid_file, orphan.pid)
+            return True
+
+    def _record_process(self, command: List[str]) -> None:
+        pid = getattr(self._process, "pid", None)
+        if pid is not None:
+            from backend import dev_mode
+
+            dev_mode.write_pid_file(self.pid_file, pid, command)
+
+    def _forget_process(self) -> None:
+        pid = getattr(self._process, "pid", None)
+        self._process = None
+        self._close_log()
+        if pid is not None:
+            from backend import dev_mode
+
+            dev_mode.remove_pid_file(self.pid_file, pid)
 
     def is_running(self) -> bool:
         with self._lock:
@@ -655,6 +750,15 @@ class LlamaServerManager:
             self._sleep(0.1)
         return ("\n".join(text.splitlines()[-lines:])
                 or "(llama-server wrote nothing to its log)")
+
+
+def _port_taken(host: str, port: int) -> bool:
+    """Does anything accept connections on `host:port`?"""
+    try:
+        with socket.create_connection((host, port), timeout=1.0):
+            return True
+    except OSError:
+        return False
 
 
 def _http_health_check(base_url: str) -> bool:
@@ -1146,6 +1250,31 @@ def get_server_manager() -> LlamaServerManager:
         if _server_manager is None:
             _server_manager = LlamaServerManager()
         return _server_manager
+
+
+def stop_orphan() -> bool:
+    """App start (KI-007): stop the llama-server a crashed run of this app left
+    behind. Mock mode starts none, so there is nothing to look for."""
+    if config.component_mode("vlm") != "real":
+        return False
+    try:
+        return get_server_manager().stop_orphan()
+    except Exception:  # noqa: BLE001 -- the app must start anyway
+        log.exception("could not look for a leftover llama-server")
+        return False
+
+
+def shutdown() -> None:
+    """App stop (KI-101): stop llama-server if this app started it. A no-op in mock
+    mode or when it never started."""
+    with _singleton_guard:
+        manager = _server_manager
+    if manager is None:
+        return
+    try:
+        manager.shutdown(_SHUTDOWN_STOP_S)
+    except Exception:  # noqa: BLE001 -- shutdown must always finish
+        log.exception("could not stop llama-server")
 
 
 def get_client() -> ChatClient:

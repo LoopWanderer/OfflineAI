@@ -44,7 +44,7 @@ import logging
 import math
 import re
 from dataclasses import dataclass, field
-from typing import Callable, Dict, FrozenSet, List, Optional
+from typing import Callable, Dict, FrozenSet, List, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -156,10 +156,21 @@ def list_languages() -> List[Language]:
 # ---------------------------------------------------------------------------
 
 _PARAGRAPH_SPLIT_RE = re.compile(r"\n\s*\n")
-# Sentence boundaries for the oversized-paragraph fallback. Includes CJK
-# terminal punctuation (。！？ full-width) alongside ASCII .?! so a giant
-# unbroken Chinese/Japanese paragraph still splits sensibly.
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?。！？])\s*")
+# Where an oversized paragraph may be split: after a sentence, or at a line
+# break. An ASCII stop ends a sentence only when a space follows, so `3.14`,
+# `1,234.56` and `example.com` stay whole (KI-013); the full-width stops
+# (。！？) need none, so an unbroken Chinese or Japanese paragraph still splits.
+_SENTENCE_END_RE = re.compile(
+    r"[.!?]+[\"'”’»)\]]*(?=\s)"
+    r"|[。！？]+[\"'”’」』）】]*"
+    r"|(?=\s*\n)"
+)
+_GAP_RE = re.compile(r"\s*")
+_LIST_NUMBER_RE = re.compile(r"(?:^|\n)\s*\d+$")  # "1." opening a list item ends nothing
+_NUMBER_TAIL_RE = re.compile(r"\d(?:[\d.,:/]*)$")
+
+# Written without spaces between sentences.
+_UNSPACED = frozenset({"chinese", "japanese"})
 
 
 def split_paragraphs(text: str) -> List[str]:
@@ -175,60 +186,116 @@ def chunk_for_translation(text: str, *, max_chars: Optional[int] = None) -> List
     resort, hard-wrapped) so the pipeline always makes progress even on a
     single giant unbroken block of text. Returns [] for blank input.
     """
+    return [chunk for chunk, _gap in chunks_with_gaps(text, max_chars=max_chars)]
+
+
+def chunks_with_gaps(
+    text: str, *, max_chars: Optional[int] = None
+) -> List[Tuple[str, str]]:
+    """`chunk_for_translation`'s chunks, each with what stood between it and the
+    chunk before: a paragraph break, or, inside a split paragraph, the spaces or
+    the line break of the source ("" where it had none)."""
     if max_chars is None:
         max_chars = config.TRANSLATE_CHUNK_MAX_TOKENS * max(1, config.KB_CHARS_PER_TOKEN)
     max_chars = max(1, int(max_chars))
 
-    paragraphs = split_paragraphs(text)
-    if not paragraphs:
-        return []
-
-    chunks: List[str] = []
-    buffer = ""
-    for para in paragraphs:
+    chunks: List[Tuple[str, str]] = []
+    whole = False
+    for para in split_paragraphs(text):
         if len(para) > max_chars:
-            if buffer:
-                chunks.append(buffer)
-                buffer = ""
-            chunks.extend(_split_oversized_paragraph(para, max_chars))
+            pieces = _split_oversized_paragraph(para, max_chars)
+            chunks.append((pieces[0][0], PARAGRAPH_BREAK))
+            chunks.extend(pieces[1:])
+            whole = False
             continue
-        candidate = f"{buffer}\n\n{para}" if buffer else para
-        if buffer and len(candidate) > max_chars:
-            chunks.append(buffer)
-            buffer = para
+        if chunks and whole and len(chunks[-1][0]) + len(PARAGRAPH_BREAK) + len(para) <= max_chars:
+            chunks[-1] = (f"{chunks[-1][0]}{PARAGRAPH_BREAK}{para}", chunks[-1][1])
         else:
-            buffer = candidate
-    if buffer:
-        chunks.append(buffer)
+            chunks.append((para, PARAGRAPH_BREAK))
+        whole = True  # the last chunk holds whole paragraphs, so another may join it
     return chunks
 
 
-def _split_oversized_paragraph(paragraph: str, max_chars: int) -> List[str]:
-    """A single paragraph longer than the budget: pack whole sentences up to
-    the limit. A single sentence still over budget is hard-wrapped at
-    `max_chars` (last resort -- keeps the pipeline making progress on
-    pathological input, e.g. one giant unbroken line with no punctuation)."""
-    sentences = [s for s in _SENTENCE_SPLIT_RE.split(paragraph.strip()) if s]
-    pieces: List[str] = []
-    buffer = ""
-    for sentence in sentences:
-        if len(sentence) > max_chars:
-            if buffer:
-                pieces.append(buffer)
-                buffer = ""
-            pieces.extend(
-                sentence[i:i + max_chars] for i in range(0, len(sentence), max_chars)
-            )
+PARAGRAPH_BREAK = "\n\n"
+
+
+def _sentences(paragraph: str) -> List[Tuple[str, str]]:
+    """`paragraph` cut after each sentence and at each line break, as (text, the
+    whitespace after it). Joined up again they are the paragraph."""
+    out: List[Tuple[str, str]] = []
+    start = 0
+    for match in _SENTENCE_END_RE.finditer(paragraph):
+        end = match.end()
+        if end <= start:
             continue
-        candidate = f"{buffer} {sentence}" if buffer else sentence
-        if buffer and len(candidate) > max_chars:
-            pieces.append(buffer)
-            buffer = sentence
+        if match.group().startswith(".") and _LIST_NUMBER_RE.search(paragraph[start:match.start()]):
+            continue
+        gap = _GAP_RE.match(paragraph, end).group()
+        out.append((paragraph[start:end], gap))
+        start = end + len(gap)
+    if start < len(paragraph):
+        out.append((paragraph[start:], ""))
+    return out
+
+
+def _wrap(sentence: str, max_chars: int) -> List[Tuple[str, str]]:
+    """Last resort for one sentence over the budget: cut it at a space where there
+    is one, and never inside a number that fits. Same shape as `_sentences`."""
+    out: List[Tuple[str, str]] = []
+    rest = sentence
+    while len(rest) > max_chars:
+        window = rest[:max_chars]
+        cut = max_chars
+        if not rest[cut].isspace():
+            space = max(window.rfind(" "), window.rfind("\t"))
+            number = _NUMBER_TAIL_RE.search(window) if rest[cut] in "0123456789.,:/" else None
+            if space > 0:
+                cut = space
+            elif number is not None and number.start() > 0:
+                cut = number.start()
+        piece = rest[:cut].rstrip()
+        after = rest[len(piece):]
+        gap = _GAP_RE.match(after).group()
+        out.append((piece, gap))
+        rest = after[len(gap):]
+    if rest:
+        out.append((rest, ""))
+    return out
+
+
+def _split_oversized_paragraph(paragraph: str, max_chars: int) -> List[Tuple[str, str]]:
+    """A single paragraph longer than the budget: pack whole sentences up to
+    the limit, keeping what stood between them (single line breaks included,
+    KI-013). A single sentence still over budget is wrapped (`_wrap`). Returns
+    (piece, the gap before it)."""
+    parts: List[Tuple[str, str]] = []
+    for sentence, gap in _sentences(paragraph.strip()):
+        wrapped = _wrap(sentence, max_chars) if len(sentence) > max_chars else [(sentence, "")]
+        parts.extend(wrapped[:-1])
+        parts.append((wrapped[-1][0], gap))
+
+    pieces: List[Tuple[str, str]] = []
+    gap_before = ""
+    for part, gap_after in parts:
+        if pieces and len(pieces[-1][0]) + len(gap_before) + len(part) <= max_chars:
+            pieces[-1] = (f"{pieces[-1][0]}{gap_before}{part}", pieces[-1][1])
         else:
-            buffer = candidate
-    if buffer:
-        pieces.append(buffer)
+            pieces.append((part, gap_before))
+        gap_before = gap_after
     return pieces
+
+
+def _joint(before: str, gap: str, after: str, target: Language) -> str:
+    """What goes between the translations of two chunks: the source's own line or
+    paragraph break, else a space, or nothing in a language that writes none.
+    `before` and `after` are the source chunks: a word cut in two (a very long
+    URL) is put back together."""
+    if "\n" in gap:
+        return gap
+    if not gap and before[-1:].isascii() and after[:1].isascii() \
+            and before[-1:].isalnum() and after[:1].isalnum():
+        return ""
+    return "" if target.code in _UNSPACED else " "
 
 
 # ---------------------------------------------------------------------------
@@ -383,7 +450,8 @@ async def translate(
     chat_client = client if client is not None else vlm.get_client()
     source_code = source.code if source is not None else "auto"
 
-    chunks = chunk_for_translation(text)
+    with_gaps = chunks_with_gaps(text)
+    chunks = [chunk for chunk, _gap in with_gaps]
     if not chunks:
         return TranslationResult(
             translated_text="", source_lang=source_code, target_lang=target.code,
@@ -408,8 +476,12 @@ async def translate(
         if on_chunk_done is not None:
             on_chunk_done(index, total)
 
+    translated = parts[0]
+    for i in range(1, total):
+        translated += _joint(chunks[i - 1], with_gaps[i][1], chunks[i], target) + parts[i]
+
     return TranslationResult(
-        translated_text="\n\n".join(parts),
+        translated_text=translated,
         source_lang=source_code,
         target_lang=target.code,
         chunk_count=total,

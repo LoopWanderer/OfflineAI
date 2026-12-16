@@ -1833,6 +1833,34 @@ def _stalling_manager(portable_files, monkeypatch, *, outside):
     return mgr, procs, calls
 
 
+def _prompts_stopped(calls):
+    """The prompts taken off the queue, and whether the running one was interrupted."""
+    deleted = [json.loads(body)["delete"] for method, path, body in calls
+               if (method, path) == ("POST", "/queue")]
+    return deleted, [c for c in calls if c[:2] == ("POST", "/interrupt")]
+
+
+def test_a_timeout_interrupts_the_prompt_it_gave_up_on():
+    # KI-043: it kept rendering, and the next job waited behind it.
+    clock = _Clock()
+    state, calls = {"running": ["p1"], "pending": []}, []
+    client = _stall_client(state, calls, clock, _TimedWS(clock))
+    with pytest.raises(cd.ComfyTimeoutError):
+        client.execute_workflow(trivial_workflow(), timeout_s=600)
+    deleted, interrupts = _prompts_stopped(calls)
+    assert deleted == [["p1"]] and len(interrupts) == 1
+
+
+def test_a_timeout_in_the_queue_takes_the_prompt_off_it_and_leaves_the_running_one():
+    clock = _Clock()
+    state, calls = {"running": ["other"], "pending": ["p1"]}, []
+    client = _stall_client(state, calls, clock, _TimedWS(clock))
+    with pytest.raises(cd.ComfyTimeoutError):
+        client.execute_workflow(trivial_workflow(), timeout_s=600)
+    deleted, interrupts = _prompts_stopped(calls)
+    assert deleted == [["p1"]] and interrupts == []
+
+
 def test_a_stall_restarts_the_apps_own_comfyui_and_fails_the_job_plainly(portable_files, monkeypatch):
     mgr, procs, calls = _stalling_manager(portable_files, monkeypatch, outside=False)
     first = procs[0]

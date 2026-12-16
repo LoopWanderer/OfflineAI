@@ -8,6 +8,8 @@ a clip in code, one frame at a time. This module is their one way to the disk:
               `audio_from`, the source clip's sound goes into the same file.
   ClipReader  a video's frames (BGR arrays), piped out of ffmpeg one at a time.
   probe_video its size as a viewer sees it, frame rate, length and sound.
+  run_ffmpeg  any other ffmpeg step, with a time limit and ffmpeg's own words
+              when it fails.
   write_webp  the fallback when the machine has no ffmpeg: an animated WebP.
 
 A job that is cancelled (`backend/job_context.py`) stops at the next frame:
@@ -28,11 +30,12 @@ import logging
 import shutil
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Iterator, Optional, Tuple
 
-from backend import job_context
+from backend import config, job_context
 
 if TYPE_CHECKING:  # numpy / PIL are imported lazily, like the other engine modules
     import numpy as np
@@ -93,6 +96,41 @@ class _Ffmpeg:
             self.process.kill()
         self.process.wait()
         self._stderr.close()
+
+
+def run_ffmpeg(args: list, *, what: str, timeout_s: Optional[float] = None) -> None:
+    """Run ffmpeg with `args` to its end. `what` names the step for the user.
+
+    It is stopped, with a `ClipError`, when it takes longer than `timeout_s`
+    (default `config.FFMPEG_TIMEOUT_S`; KI-006: a stuck ffmpeg held its job
+    forever), and right away when the job is cancelled. When it fails the error
+    carries what it said."""
+    limit = config.FFMPEG_TIMEOUT_S if timeout_s is None else float(timeout_s)
+    ffmpeg = _Ffmpeg(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    stop_at = time.monotonic() + limit
+    try:
+        while True:
+            job_context.check_cancelled()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                ffmpeg.process.wait(timeout=0.2)
+                break
+            if time.monotonic() > stop_at:
+                raise ClipError(f"{what} took longer than {_minutes(limit)}, so it was "
+                                "stopped. Try a shorter clip.")
+    except BaseException:
+        ffmpeg.kill()
+        raise
+    code, text = ffmpeg.finish()
+    if code != 0:
+        for arg in args:  # file names, not where this computer keeps them
+            if "/" in arg or "\\" in arg:
+                text = text.replace(arg, Path(arg).name)
+        log.warning("%s failed (ffmpeg exit code %d): %s", what, code, text)
+        raise ClipError(f"{what} failed: {text.splitlines()[-1] if text else f'exit code {code}'}")
+
+
+def _minutes(seconds: float) -> str:
+    return f"{seconds / 60:.0f} minutes" if seconds >= 120 else f"{seconds:g} seconds"
 
 
 class Mp4Writer:
@@ -217,17 +255,63 @@ def probe_video(path: Path) -> Optional[VideoInfo]:
     )
 
 
-class ClipReader:
-    """Iterate a video's frames as BGR arrays of `size`, at most `max_frames`,
-    every decoded frame kept (no frame-rate conversion)."""
+def is_uneven(path: Path, fps: float, *, max_frames: int) -> bool:
+    """Whether the frames come at varying times, as a phone records them: then
+    playing every frame at `fps` puts the picture out of step with the sound by a
+    frame or more somewhere in the first `max_frames` (KI-021). False when ffprobe
+    can't say."""
+    exe = shutil.which("ffprobe")
+    if exe is None or fps <= 0:
+        return False
+    try:
+        out = subprocess.run(
+            [exe, "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time",
+             "-of", "csv=p=0", str(path)],
+            check=True, capture_output=True, text=True, timeout=60,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    times = []
+    for line in out.split():
+        with contextlib.suppress(ValueError):
+            times.append(float(line.rstrip(",")))
+    times = sorted(times)[:max(1, int(max_frames))]
+    return any(abs(at - times[0] - i / fps) > 1.0 / fps for i, at in enumerate(times))
 
-    def __init__(self, path: Path, size: Tuple[int, int], *, max_frames: int) -> None:
+
+def even_rate(fps: float) -> str:
+    """The ffmpeg filter that gives a clip a constant `fps`, repeating or leaving out
+    frames so that each is shown at its own time."""
+    return f"fps=fps={float(fps):.6f}"
+
+
+def constant_rate_copy(src: Path, dest: Path, *, fps: float, max_frames: int) -> Path:
+    """`src` as an mp4 at a constant `fps`, with its sound, cut after `max_frames`."""
+    Path(dest).parent.mkdir(parents=True, exist_ok=True)
+    run_ffmpeg([
+        "-y", "-i", str(src), "-map", "0:v:0", "-map", "0:a:0?",
+        "-vf", f"{even_rate(fps)},crop=trunc(iw/2)*2:trunc(ih/2)*2",
+        "-frames:v", str(max(1, int(max_frames))),
+        "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(dest),
+    ], what="Reading the clip")
+    return dest
+
+
+class ClipReader:
+    """Iterate a video's frames as BGR arrays of `size`, at most `max_frames`.
+    Every decoded frame is kept, unless `constant_fps` asks for a steady frame rate
+    (`is_uneven`)."""
+
+    def __init__(self, path: Path, size: Tuple[int, int], *, max_frames: int,
+                 constant_fps: Optional[float] = None) -> None:
         self.width, self.height = int(size[0]), int(size[1])
         self._ffmpeg = _Ffmpeg(
             [
                 "-i", str(path), "-map", "0:v:0", "-vsync", "0",
                 "-frames:v", str(max(1, int(max_frames))),
-                "-vf", f"scale={self.width}:{self.height}:flags=lanczos+{_ACCURATE}",
+                "-vf", (f"{even_rate(constant_fps)}," if constant_fps else "")
+                + f"scale={self.width}:{self.height}:flags=lanczos+{_ACCURATE}",
                 "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
             ],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

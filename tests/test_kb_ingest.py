@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import io
 import math
+import os
 import struct
 import time
 import wave
@@ -678,3 +679,18 @@ def test_corrupt_pdf_marks_error(tmp_path):
     assert rec.status == "error"
     status = kb.status(rec.doc_id)
     assert status["state"] == "error" and status["error"]
+
+
+def test_a_stuck_ffmpeg_does_not_hold_an_ingest_forever(tmp_path, monkeypatch):
+    # KI-006: no time limit on ffprobe or on any keyframe.
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    (folder / "ffmpeg").write_text("#!/bin/sh\nexec sleep 20\n")
+    (folder / "ffprobe").write_text("#!/bin/sh\nexec sleep 20\n")
+    for exe in folder.iterdir():
+        exe.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(config, "FFMPEG_FRAME_TIMEOUT_S", 0.3, raising=False)
+    start = time.monotonic()
+    assert ingest._extract_keyframes_ffmpeg(tmp_path / "clip.mp4", 1.0, 8, None) is None
+    assert time.monotonic() - start < 10

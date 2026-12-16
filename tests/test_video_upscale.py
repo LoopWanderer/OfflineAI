@@ -17,12 +17,13 @@ from __future__ import annotations
 import base64
 import io
 import time
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from backend import comfy_driver, config, model_manager, session
+from backend import clip_io, comfy_driver, config, model_manager, session
 from backend.products.video_studio import render, upscale
 
 
@@ -402,7 +403,7 @@ def test_extract_frames_decodes_animated_images_without_ffmpeg(tmp_path, monkeyp
     """KI-020: the real upscale path's frame extraction used ffmpeg, which
     can't decode animated WebP. Animated images are now decoded with Pillow
     (frame cap and scale_to applied), so ffmpeg isn't needed for them."""
-    monkeypatch.setattr(render.shutil, "which", lambda name: None)
+    monkeypatch.setattr(clip_io.shutil, "which", lambda name: None)
     p = _save_animation(tmp_path / "clip.bin", fmt)
     frames = render.extract_frames(p, tmp_path / "frames", max_frames=3, scale_to=(40, 20))
     assert [f.name for f in frames] == [f"frame_{i:06d}.png" for i in (1, 2, 3)]
@@ -423,7 +424,7 @@ def test_capped_source_size(monkeypatch):
 
 
 def test_extract_frames_requires_ffmpeg_when_absent(tmp_path, monkeypatch):
-    monkeypatch.setattr(render.shutil, "which", lambda name: None)
+    monkeypatch.setattr(clip_io.shutil, "which", lambda name: None)
     v = tmp_path / "v.mp4"
     v.write_bytes(b"x")
     with pytest.raises(render.FfmpegMissingError):
@@ -431,7 +432,7 @@ def test_extract_frames_requires_ffmpeg_when_absent(tmp_path, monkeypatch):
 
 
 def test_mux_audio_requires_ffmpeg_when_absent(tmp_path, monkeypatch):
-    monkeypatch.setattr(render.shutil, "which", lambda name: None)
+    monkeypatch.setattr(clip_io.shutil, "which", lambda name: None)
     v = tmp_path / "v.mp4"
     v.write_bytes(b"x")
     with pytest.raises(render.FfmpegMissingError):
@@ -616,3 +617,92 @@ def test_page_has_the_enhance_controls():
         assert el in page
     js = (Path(__file__).resolve().parent.parent / "frontend" / "js" / "video_upscale.js").read_text()
     assert "payload.enhance" in js and "enhance_applied" in js
+
+
+# ---- exact frame rates, even sizes, uneven clips (KI-021, KI-022) -----------
+
+needs_ffmpeg = pytest.mark.skipif(
+    clip_io.ffmpeg_path() is None, reason="no ffmpeg on this machine")
+
+
+@pytest.mark.parametrize("size", [(950, 535), (101, 67), (1279, 719), (33, 1921)])
+@pytest.mark.parametrize("scale", [2, 4])
+def test_the_upscaled_size_is_even_both_ways(size, scale):
+    # KI-022: 950x535 at 4x asked for 2560x1441, which an mp4 can't have.
+    width, height = config.video_studio_upscale_output_size(*size, scale)
+    assert width % 2 == 0 and height % 2 == 0
+    ratio = size[1] / size[0]
+    assert abs(height - width * ratio) <= 2 + 2 * ratio  # the shape, to a pixel or two
+
+
+def _pngs(folder, count, size):
+    folder.mkdir()
+    paths = []
+    for i in range(count):
+        paths.append(folder / f"f{i}.png")
+        Image.new("RGB", size, (i * 3 % 255, 80, 120)).save(paths[-1])
+    return paths
+
+
+@needs_ffmpeg
+def test_frames_go_back_together_at_the_exact_rate(tmp_path):
+    # KI-021: 29.97 became 30, and the sound drifted away from the picture.
+    out = render.assemble_frames_to_mp4(
+        _pngs(tmp_path / "f", 60, (100, 60)), fps=30000 / 1001, out_path=tmp_path / "out.mp4")
+    info = clip_io.probe_video(out)
+    assert info.frames == 60 and info.fps == pytest.approx(30000 / 1001, abs=0.001)
+    assert info.seconds == pytest.approx(60 * 1001 / 30000, abs=0.01)
+
+
+@needs_ffmpeg
+def test_odd_sized_frames_still_make_an_mp4(tmp_path):
+    out = render.assemble_frames_to_mp4(
+        _pngs(tmp_path / "f", 4, (101, 67)), fps=24, out_path=tmp_path / "out.mp4")
+    info = clip_io.probe_video(out)
+    assert (info.width, info.height, info.frames) == (100, 66, 4)
+
+
+@needs_ffmpeg
+def test_an_uneven_phone_clip_keeps_its_timing_through_the_real_upscale(tmp_path, monkeypatch):
+    from tests.test_clip_io import uneven_clip
+
+    clip = uneven_clip(tmp_path / "phone.mp4", sound=True)
+    info = upscale.probe_clip(clip)
+
+    def same_frame(workflow, params, *, input_images, **kwargs):
+        data = input_images["title:Input Image"].read_bytes()
+        return [SimpleNamespace(data=data)]
+
+    monkeypatch.setattr(comfy_driver, "run_workflow", same_frame)
+    result = upscale._real_upscale(
+        clip_path=clip, info=info, frame_cap=300, scale=2, save_dir=tmp_path / "out",
+        on_progress=None, on_phase=None)
+    with clip_io.ClipReader(result.path, (160, 96), max_frames=300) as reader:
+        brightness = [float(frame.mean()) for frame in reader]
+    # At 1 s the clip shows its 20th frame (brightness 120), at 2 s its 30th (170).
+    for seconds, level in ((1.0, 120), (2.0, 170)):
+        assert brightness[int(seconds * info.fps) + 1] == pytest.approx(level, abs=10)
+
+
+def test_a_stuck_ffmpeg_fails_the_upscale_with_a_plain_message(tmp_path, monkeypatch):
+    # KI-006: it held the job forever.
+    exe = tmp_path / "ffmpeg"
+    exe.write_text("#!/bin/sh\nexec sleep 60\n")
+    exe.chmod(0o755)
+    monkeypatch.setattr(clip_io.shutil, "which", lambda name: str(exe))
+    monkeypatch.setattr(config, "FFMPEG_TIMEOUT_S", 0.3)
+    for step in (
+        lambda: render.extract_frames(tmp_path / "v.mp4", tmp_path / "frames", max_frames=8),
+        lambda: render.assemble_frames_to_mp4([tmp_path / "f.png"], fps=24, out_path=tmp_path / "o.mp4"),
+        lambda: render.mux_audio(tmp_path / "v.mp4", tmp_path / "v.mp4", out_path=tmp_path / "o.mp4"),
+    ):
+        with pytest.raises(render.RenderError, match="took longer than 0.3 seconds"):
+            step()
+
+
+@needs_ffmpeg
+def test_a_broken_clip_fails_with_a_message_not_a_raw_exception(tmp_path):
+    broken = tmp_path / "v.mp4"
+    broken.write_bytes(b"not a video")
+    with pytest.raises(render.RenderError, match="Reading the clip failed"):
+        render.extract_frames(broken, tmp_path / "frames", max_frames=8)

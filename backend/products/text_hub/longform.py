@@ -27,7 +27,8 @@ novel ENGINE the `POST /api/text_hub/novel` route (in
 3. **Rolling chapter summaries** kept in memory: chapter N's prompt carries the
    summaries of chapters 1..N-1 plus the full text of chapter N-1's *ending*
    (§3.3), so later chapters stay coherent with earlier ones without re-sending
-   the whole draft.
+   the whole draft. In a long book the older chapters shrink to one line each,
+   the oldest of them in the StoryBible's synopsis; none drops out (KI-012).
 
 4. **Draft retrieval**: the draft-so-far is indexed in a **session-local FAISS
    index** -- the KB embedding utilities (`retrieve.Retriever` +
@@ -71,7 +72,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel
 
@@ -321,6 +322,39 @@ def count_words(text: str) -> int:
 
 
 # ===========================================================================
+# Packing lists into a budget
+# ===========================================================================
+
+_MIN_ITEM_CHARS = 24  # shorter than this, a list item says nothing
+
+
+def _clip(text: str, width: int) -> str:
+    return text if len(text) <= width else text[:max(0, width - 1)].rstrip() + "…"
+
+
+def _clip_items(items: Sequence[str], chars: int) -> List[str]:
+    """`items`, one per line, in at most `chars` characters. The longest ones are
+    shortened first, all to the same width, so every item keeps its beginning.
+    When even that is not enough the last ones go, and a line says how many."""
+    def room_for(width: int, count: int) -> bool:
+        return sum(min(len(item), width) + 1 for item in items[:count]) <= chars - note_chars
+
+    for count in range(len(items), 0, -1):
+        left_out = len(items) - count
+        note = [f"  …and {left_out} more"] if left_out else []
+        note_chars = len(note[0]) + 1 if note else 0
+        longest = max(len(item) for item in items[:count])
+        if not room_for(min(longest, _MIN_ITEM_CHARS), count):
+            continue
+        low, high = min(longest, _MIN_ITEM_CHARS), longest
+        while low < high:
+            middle = (low + high + 1) // 2
+            low, high = (middle, high) if room_for(middle, count) else (low, middle - 1)
+        return [_clip(item, low) for item in items[:count]] + note
+    return []
+
+
+# ===========================================================================
 # The StoryBible -- generated from the premise, UPDATED after every chapter
 # ===========================================================================
 
@@ -392,7 +426,7 @@ class StoryBible:
     timeline: List[TimelineEvent] = field(default_factory=list)
     style_rules: List[str] = field(default_factory=list)
     threads: List[PlotThread] = field(default_factory=list)
-    synopsis: str = ""       # a running synopsis, extended each chapter
+    synopsis: str = ""       # what happened, one line per finished chapter
     model_authored: bool = False
     revision: int = 0        # bumped on every update -- proves "updated after every chapter"
 
@@ -409,60 +443,78 @@ class StoryBible:
 
     # -- the injected prompt block (token-budgeted) --------------------------
 
-    def render(self, *, budget_tokens: Optional[int] = None) -> str:
+    def recaps(self) -> List[str]:
+        """The synopsis as one short line per finished chapter, oldest first."""
+        return self.synopsis.splitlines()
+
+    def render(self, *, budget_tokens: Optional[int] = None,
+               recap_chapters: Optional[int] = None) -> str:
         """A compact, human-readable STORY BIBLE block for the prompt, packed to
         at most `budget_tokens` (default `config.NOVEL_BIBLE_BUDGET_TOKENS`).
-        Sections are added in priority order (identity -> cast -> settings ->
-        style -> open threads -> recent timeline) and truncated to the budget so
-        the bible never overflows its slice of the context window."""
+
+        `recap_chapters` is how many chapters, from the first, the synopsis
+        section covers: those the rolling summaries have no room for (default:
+        all of them).
+
+        Each section has a guaranteed share of the budget, and what a section
+        does not need goes to the others. In a long book the long sections are
+        shortened line by line, so the open threads, the synopsis and the cast
+        always survive (KI-012: the block used to be cut off at its end, where
+        the open threads were)."""
         budget = (
             config.NOVEL_BIBLE_BUDGET_TOKENS if budget_tokens is None else int(budget_tokens)
         )
         char_budget = tokens_to_chars(budget)
-        lines: List[str] = ["STORY BIBLE (canon -- keep every detail consistent):"]
-        lines.append(f"Title: {self.title}")
-        lines.append(f"Genre: {self.genre}")
+
+        def character(c: Character) -> str:
+            return (f"  - {c.name}" + (f" ({c.role})" if c.role else "")
+                    + (f": {c.description}" if c.description else "")
+                    + (f" [arc: {c.arc}]" if c.arc else ""))
+
+        def event(ev: TimelineEvent) -> str:
+            return f"  - [{f'ch.{ev.chapter}' if ev.chapter else 'backstory'}] {ev.label}"
+
+        identity = [f"Title: {self.title}", f"Genre: {self.genre}"]
         if self.logline:
-            lines.append(f"Logline: {self.logline}")
-        if self.characters:
-            lines.append("Characters:")
-            for c in self.characters:
-                bits = [f"  - {c.name}"]
-                if c.role:
-                    bits.append(f" ({c.role})")
-                if c.description:
-                    bits.append(f": {c.description}")
-                if c.arc:
-                    bits.append(f" [arc: {c.arc}]")
-                lines.append("".join(bits))
-        if self.settings:
-            lines.append("Settings:")
-            for s in self.settings:
-                lines.append(f"  - {s.name}" + (f": {s.description}" if s.description else ""))
-        if self.style_rules:
-            lines.append("Style rules:")
-            for rule in self.style_rules:
-                lines.append(f"  - {rule}")
-        open_threads = self.open_threads()
-        if open_threads:
-            lines.append("Open plot threads (must be tracked, and resolved by the end):")
-            for t in open_threads:
-                lines.append(f"  - {t.description} (opened ch.{t.opened_chapter})")
-        resolved = self.resolved_threads()
-        if resolved:
-            lines.append("Resolved plot threads (do not reopen):")
-            for t in resolved:
-                lines.append(f"  - {t.description} (resolved ch.{t.resolved_chapter})")
-        if self.timeline:
-            recent = self.timeline[-6:]
-            lines.append("Timeline so far:")
-            for ev in recent:
-                where = f"ch.{ev.chapter}" if ev.chapter else "backstory"
-                lines.append(f"  - [{where}] {ev.label}")
-        block = "\n".join(lines)
-        if len(block) > char_budget:
-            block = block[:char_budget].rstrip() + "\n  …(bible truncated to budget)"
-        return block
+            identity.append(f"Logline: {self.logline}")
+        # (header, items, guaranteed share), in the order they are printed.
+        sections = {
+            "identity": ("STORY BIBLE (canon -- keep every detail consistent):", identity, 0.12),
+            "characters": ("Characters:", [character(c) for c in self.characters], 0.22),
+            "settings": ("Settings:", [
+                f"  - {s.name}" + (f": {s.description}" if s.description else "")
+                for s in self.settings], 0.04),
+            "style": ("Style rules:", [f"  - {rule}" for rule in self.style_rules], 0.04),
+            "open": ("Open plot threads (must be tracked, and resolved by the end):", [
+                f"  - {t.description} (opened ch.{t.opened_chapter})"
+                for t in self.open_threads()], 0.20),
+            "resolved": ("Resolved plot threads (do not reopen):", [
+                f"  - {t.description} (resolved ch.{t.resolved_chapter})"
+                for t in self.resolved_threads()], 0.0),
+            "synopsis": ("What happened in earlier chapters:", [
+                f"  - {line}" for line in self.recaps()[:recap_chapters]], 0.38),
+            "timeline": ("Timeline so far:", [event(ev) for ev in self.timeline[-6:]], 0.0),
+        }
+
+        def size(name: str) -> int:
+            header, items, _ = sections[name]
+            return len(header) + 1 + sum(len(item) + 1 for item in items) if items else 0
+
+        rooms = {name: min(size(name), int(char_budget * share))
+                 for name, (_, _, share) in sections.items()}
+        spare = char_budget - sum(rooms.values())
+        for name in ("identity", "open", "characters", "synopsis", "style",
+                     "settings", "resolved", "timeline"):
+            extra = min(spare, size(name) - rooms[name])
+            rooms[name] += extra
+            spare -= extra
+
+        lines: List[str] = []
+        for name, (header, items, _) in sections.items():
+            packed = _clip_items(items, rooms[name] - len(header) - 1) if items else []
+            if packed or name == "identity":
+                lines += [header, *packed]
+        return "\n".join(lines)[:char_budget]
 
     # -- update after a chapter ---------------------------------------------
 
@@ -477,7 +529,8 @@ class StoryBible:
         established. Deterministic MERGE (the sandbox path -- and the safety net
         under a real model's JSON update): fold in any new named characters /
         settings the chapter introduced, append a timeline event, resolve the
-        threads scheduled for this chapter, and extend the running synopsis.
+        threads scheduled for this chapter, and extend the running synopsis by one
+        line.
         Bumps `revision` so "updated after every chapter" is observable."""
         known = {c.name.lower() for c in self.characters}
         for name in chapter_outline.character_names():
@@ -495,9 +548,9 @@ class StoryBible:
             if not thread.is_resolved and thread.resolve_by_chapter == chapter_index:
                 thread.status = "resolved"
                 thread.resolved_chapter = chapter_index
-        if chapter_summary:
-            self.synopsis = (f"{self.synopsis}\n" if self.synopsis else "") + \
-                f"Ch.{chapter_index}: {chapter_summary}"
+        recap = " ".join((chapter_beats(chapter_outline) or chapter_summary).split())
+        self.synopsis = (f"{self.synopsis}\n" if self.synopsis else "") + \
+            f"Ch.{chapter_index}: {recap}"
         self.revision += 1
 
     # -- public payload ------------------------------------------------------
@@ -1132,9 +1185,8 @@ async def generate_chapter_outline(
         "bible. Only use characters and settings that already exist in the bible."
     )
     directive = (
-        f"{bible.render()}\n\n"
-        + _summaries_block(prior_summaries, budget_tokens=config.NOVEL_SUMMARIES_BUDGET_TOKENS)
-        + f"\n\nChapter {plan.number} of {spec.target_chapters} -- dramatic "
+        f"{_story_blocks(bible, prior_summaries)}"
+        f"\n\nChapter {plan.number} of {spec.target_chapters} -- dramatic "
         f"function: {plan.arc}\nPoint of view: {plan.pov}\n"
         f"Plan {n_scenes} scene(s). Return ONLY a JSON object:\n"
         '{"scenes": [{"beat": "<what happens: goal, conflict, turn>", '
@@ -1174,28 +1226,58 @@ def _messages(system: str, directive: str) -> List[dict]:
     ]
 
 
-def _summaries_block(summaries: Sequence[str], *, budget_tokens: int) -> str:
-    """The rolling-summary block (summaries of chapters 1..N-1), packed to
-    `budget_tokens` -- newest summaries kept first if the budget is tight, so a
-    long book's early chapters gracefully drop out of verbatim context while the
-    bible (which was UPDATED from them) still carries their canon."""
-    kept = [s for s in summaries if s]
-    if not kept:
-        return "Story so far: (this is the first chapter)."
-    char_budget = tokens_to_chars(budget_tokens)
+_RECAP_CHARS = 100  # one line for a chapter that no longer fits in full
+
+
+def _pack_summaries(
+    summaries: Sequence[str], recaps: Sequence[str], *, budget_tokens: int
+) -> Tuple[str, int]:
+    """The rolling-summary block (chapters 1..N-1) in `budget_tokens`, and how many
+    of the oldest chapters it has no room for (the story bible recaps those).
+
+    While everything fits, every chapter is there in full. In a longer book the
+    newest chapters keep their full summary in half of the budget, and the ones
+    before them get one short line each (from `recaps`) in the other half."""
+    if not summaries:
+        return "Story so far: (this is the first chapter).", 0
+    if len(recaps) != len(summaries):
+        recaps = summaries
+    header = "Story so far (chapter summaries):"
+    room = tokens_to_chars(budget_tokens) - len(header) - 1
+    full = [f"- {summary}" for summary in summaries]
+    if sum(len(line) + 1 for line in full) <= room:
+        return "\n".join([header, *full]), 0
+
+    note = "- …(chapters 1-{}: see the story bible above)"
+    room -= len(note) + 4
     lines: List[str] = []
     used = 0
-    # Keep the most RECENT summaries preferentially (they matter most for
-    # local continuity); the bible carries older canon.
-    for summary in reversed(kept):
-        line = f"- {summary}"
-        if lines and used + len(line) > char_budget:
-            lines.append("- …(earlier chapters summarized in the story bible above)")
+    chapter = len(full)  # the next one to add, counted from 1
+    while chapter and (not lines or used + len(full[chapter - 1]) + 1 <= room // 2):
+        lines.append(_clip(full[chapter - 1], max(_MIN_ITEM_CHARS, room - 1)))
+        used += len(lines[-1]) + 1
+        chapter -= 1
+    while chapter:
+        line = _clip(f"- {recaps[chapter - 1]}", _RECAP_CHARS)
+        if used + len(line) + 1 > room:
             break
         lines.append(line)
-        used += len(line)
-    lines.reverse()
-    return "Story so far (chapter summaries):\n" + "\n".join(lines)
+        used += len(line) + 1
+        chapter -= 1
+    if chapter:
+        lines.append(note.format(chapter))
+    return "\n".join([header, *reversed(lines)]), chapter
+
+
+def _story_blocks(bible: StoryBible, prior_summaries: Sequence[str]) -> str:
+    """The story bible and the chapter summaries, each packed to its own budget.
+    Between them they mention every finished chapter, however long the book is."""
+    summaries, left_to_bible = _pack_summaries(
+        prior_summaries, bible.recaps(), budget_tokens=config.NOVEL_SUMMARIES_BUDGET_TOKENS
+    )
+    rendered = bible.render(budget_tokens=config.NOVEL_BIBLE_BUDGET_TOKENS,
+                            recap_chapters=left_to_bible)
+    return f"{rendered}\n\n{summaries}"
 
 
 def _prev_tail_block(prev_chapter_text: str, *, budget_tokens: int) -> str:
@@ -1289,8 +1371,7 @@ def build_scene_directive(
     rolling summaries, the previous chapter's ending, and the retrieved earlier
     passages -- EACH packed to its own token budget so the whole prompt stays
     within the context window (see `TokenAccountant`)."""
-    parts: List[str] = [bible.render(budget_tokens=config.NOVEL_BIBLE_BUDGET_TOKENS)]
-    parts.append(_summaries_block(prior_summaries, budget_tokens=config.NOVEL_SUMMARIES_BUDGET_TOKENS))
+    parts: List[str] = [_story_blocks(bible, prior_summaries)]
     tail = _prev_tail_block(prev_chapter_tail, budget_tokens=config.NOVEL_PREV_TAIL_BUDGET_TOKENS)
     if tail:
         parts.append(tail)
@@ -1368,6 +1449,23 @@ async def generate_scene(
 # ===========================================================================
 
 
+_ABBREVIATIONS = frozenset({"dr", "mr", "mrs", "ms", "st", "prof", "sgt", "capt", "lt"})
+
+
+def _first_sentence(text: str) -> str:
+    """`text` up to its first full stop; the one in "Dr. Vale" does not count."""
+    for match in re.finditer(r"[.!?](?=\s|$)", text):
+        words = text[:match.start()].split()
+        if words and len(words[-1]) > 1 and words[-1].lower() not in _ABBREVIATIONS:
+            return text[:match.start()]
+    return text
+
+
+def chapter_beats(outline: ChapterOutline) -> str:
+    """What happened in a chapter, in a few words: its first scene beats."""
+    return "; ".join(_first_sentence(scene.beat) for scene in outline.scenes[:3])
+
+
 def summarize_chapter(
     plan: ChapterPlan, outline: ChapterOutline, chapter_text: str,
     *, max_words: Optional[int] = None,
@@ -1380,7 +1478,7 @@ def summarize_chapter(
     VLM-authored prose summary is a real-mode QUALITY enhancement (deferred)."""
     limit = config.NOVEL_CHAPTER_SUMMARY_WORDS if max_words is None else int(max_words)
     who = ", ".join(outline.character_names()) or plan.pov
-    beats = "; ".join(s.beat.split(".")[0] for s in outline.scenes[:3])
+    beats = chapter_beats(outline)
     summary = (
         f"Ch.{plan.number} ({plan.arc.split(':')[0]}): featuring {who}. {beats}."
     )

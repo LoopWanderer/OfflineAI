@@ -24,6 +24,8 @@ are deferred to Phase 8 (`docs/DEFERRED_VERIFICATION.md`).
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -214,7 +216,7 @@ def test_bible_render_respects_token_budget():
     bible = longform.build_fallback_bible(_spec())
     # A tiny budget forces truncation; a generous one does not.
     tiny = bible.render(budget_tokens=20)
-    assert len(tiny) <= longform.tokens_to_chars(20) + len("\n  …(bible truncated to budget)")
+    assert len(tiny) <= longform.tokens_to_chars(20)
     assert "STORY BIBLE" in tiny
     big = bible.render(budget_tokens=2000)
     assert "Characters:" in big and "plot threads" in big.lower()
@@ -332,15 +334,139 @@ def test_token_accountant_records_and_flags_overflow():
         acct.account("big", big, max_output_tokens=10)
 
 
-def test_full_run_logs_no_context_overflows(draft_index):
-    result = run(_run(_spec(target_chapters=5), index=draft_index))
-    summary = result.accountant.summary()
-    assert summary["overflows"] == 0
-    assert summary["calls"] >= 5  # bible + book outline + per-chapter calls
-    assert summary["peak_total_tokens"] < config.VLM_CTX_SIZE
-    assert summary["min_headroom"] > 0
-    # Every logged call fits the window with room to spare.
-    assert all(not c.overflow for c in result.accountant.calls)
+class _NoGuardAccountant(longform.TokenAccountant):
+    """Books every call and lets it through, even one over the window. KI-017: the
+    real one raises on an overflow, so a test that only read its log afterwards
+    could never see one."""
+
+    def account(self, label, messages, max_output_tokens):
+        try:
+            return super().account(label, messages, max_output_tokens)
+        except longform.ContextBudgetError:
+            return self.calls[-1]
+
+
+class _LongBookClient:
+    """Answers like a wordy real model: a full story bible, and scene beats that
+    name their chapter. Keeps what it was sent."""
+
+    THREADS = [f"Thread {i}: the matter of the {word} that nobody at the harbour will "
+               f"speak about until the tide has turned for good"
+               for i, word in enumerate(("ledger", "lighthouse", "drowned bell", "forged map",
+                                         "sealed letter", "missing pilot"), start=1)]
+
+    def __init__(self, chapters, *, prose=150):
+        self.chapters = chapters
+        self.prose = prose  # sentences per scene
+        self.sent = []  # (prompt text, max_tokens)
+
+    async def chat(self, messages, *, max_tokens=None, temperature=None, **kwargs):
+        prompt = longform.messages_text(messages)
+        self.sent.append((prompt, max_tokens))
+        if '"characters": [{' in prompt:
+            return json.dumps({
+                "title": "The Flooded City", "genre": "mystery", "logline": "A thief. " * 60,
+                "characters": [
+                    {"name": f"Person{c}", "role": "supporting", "description": "patient " * 30,
+                     "arc": "learns to let go " * 8} for c in "ABCDEFGHIJ"],
+                "settings": [{"name": f"Place {i}", "description": "salt and fog " * 12}
+                             for i in range(8)],
+                "style_rules": ["Keep every sentence short and every storm long " * 3] * 5,
+                "threads": [{"description": t, "resolve_by_chapter": self.chapters}
+                            for t in self.THREADS],
+            })
+        if '{"scenes": [' in prompt:
+            n = re.search(r"Chapter (\d+) of \d+", prompt).group(1)
+            return json.dumps({"scenes": [
+                {"beat": f"Clue{n}x turns up in Dr. Vale's boat and " + "PersonA hides it from PersonB "
+                         * 4 + ". Then they row home.",
+                 "setting": "Place 1", "characters": ["PersonA", "PersonB"]}] * 2})
+        return "The tide came in and nobody spoke of it. " * self.prose
+
+
+def _long_book(draft_index, chapters=60, **kwargs):
+    client, accountant = _LongBookClient(chapters, **kwargs), _NoGuardAccountant()
+    result = run(_run(_spec(target_chapters=chapters, words_per_chapter=1400),
+                      index=draft_index, client=client, accountant=accountant))
+    return result, client
+
+
+def _largest_call(client) -> int:
+    """Measured on what was really sent, not on the accountant's own log."""
+    return max(longform.estimate_tokens(prompt) + max_tokens for prompt, max_tokens in client.sent)
+
+
+_WINDOW_WITH_MARGIN = config.VLM_CTX_SIZE - config.NOVEL_CTX_SAFETY_MARGIN_TOKENS
+
+
+def test_a_60_chapter_novel_never_overflows_the_context(draft_index):
+    result, client = _long_book(draft_index)
+    assert result.complete and len(result.chapters) == 60 and result.bible.model_authored
+    assert _largest_call(client) <= _WINDOW_WITH_MARGIN
+    assert result.accountant.summary()["overflows"] == 0
+    assert len(client.sent) == result.accountant.summary()["calls"] == 2 + 60 * 3
+
+
+def test_the_no_overflow_check_sees_an_overflow(draft_index, monkeypatch):
+    # The control for the test above: without the packing it does fail.
+    monkeypatch.setattr(config, "NOVEL_PREV_TAIL_BUDGET_TOKENS", 100_000)
+    monkeypatch.setattr(config, "NOVEL_PREV_TAIL_WORDS", 100_000)
+    result, client = _long_book(draft_index, chapters=3, prose=700)
+    assert _largest_call(client) > _WINDOW_WITH_MARGIN
+    assert result.accountant.summary()["overflows"] > 0
+
+
+def test_the_real_accountant_stops_a_call_over_the_window(draft_index, monkeypatch):
+    monkeypatch.setattr(config, "NOVEL_PREV_TAIL_BUDGET_TOKENS", 100_000)
+    monkeypatch.setattr(config, "NOVEL_PREV_TAIL_WORDS", 100_000)
+    client = _LongBookClient(3, prose=700)
+    with pytest.raises(longform.ContextBudgetError):
+        run(_run(_spec(target_chapters=3, words_per_chapter=6000), index=draft_index,
+                 client=client, accountant=longform.TokenAccountant()))
+    assert client.sent and _largest_call(client) <= config.VLM_CTX_SIZE
+
+
+def test_every_earlier_chapter_and_open_thread_is_in_a_long_novels_prompts(draft_index):
+    # KI-012: past chapter ~8 the early chapters dropped out, the synopsis was in no
+    # prompt at all, and the open threads were the first thing cut from the bible.
+    _, client = _long_book(draft_index)
+    last_outline, *last_scenes = [prompt for prompt, _ in client.sent][-3:]
+    for prompt in (last_outline, *last_scenes):
+        story, _, _ = prompt.partition("The previous chapter ended:")
+        story, _, _ = story.partition("Relevant earlier passages")
+        missing = [n for n in range(1, 60) if f"Clue{n}x" not in story]
+        assert not missing
+        for i in range(1, 7):
+            assert f"Thread {i}: the matter of the" in story
+        for name in "ABCDEFGHIJ":
+            assert f"- Person{name}" in story
+        assert story.index("Clue1x") < story.index("Clue30x") < story.index("Clue59x")
+
+
+def test_a_short_novel_still_gets_every_summary_in_full(draft_index):
+    result, client = _long_book(draft_index, chapters=5)
+    last_scene = client.sent[-1][0]
+    for chapter in result.chapters[:-1]:
+        assert f"- {chapter.summary}" in last_scene
+    assert "What happened in earlier chapters" not in last_scene  # not said twice
+
+
+@pytest.mark.parametrize("budget", [0, 5, 20, 60, 150, 400, 1200])
+def test_the_bible_and_the_summaries_stay_within_any_budget(draft_index, budget):
+    result, _ = _long_book(draft_index, chapters=20)
+    limit = longform.tokens_to_chars(budget)
+    assert len(result.bible.render(budget_tokens=budget)) <= limit
+    if budget >= 60:
+        summaries = [c.summary for c in result.chapters]
+        block, _ = longform._pack_summaries(
+            summaries, result.bible.recaps(), budget_tokens=budget)
+        assert len(block) <= limit
+
+
+def test_a_summary_does_not_end_at_an_abbreviation():
+    assert longform._first_sentence("Dr. Vale lies to Mr. Hale. Then he runs.") == \
+        "Dr. Vale lies to Mr. Hale"
+    assert longform._first_sentence("J. Bram waits") == "J. Bram waits"
 
 
 # ===========================================================================

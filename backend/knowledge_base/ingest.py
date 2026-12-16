@@ -61,7 +61,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from backend import config, model_manager, vlm
+from backend import config, job_context, model_manager, vlm
 from backend.knowledge_base import file_server
 from backend.knowledge_base.retrieve import Chunk
 
@@ -587,10 +587,10 @@ def probe_duration(path: Path) -> float:
             out = subprocess.run(
                 ["ffprobe", "-v", "error", "-show_entries", "format=duration",
                  "-of", "default=noprint_wrappers=1:nokey=1", str(p)],
-                capture_output=True, text=True,
+                capture_output=True, text=True, timeout=config.FFMPEG_FRAME_TIMEOUT_S,
             )
             return max(0.1, float(out.stdout.strip()))
-        except (ValueError, OSError):
+        except (ValueError, OSError, subprocess.TimeoutExpired):
             pass
     return config.KB_MOCK_MEDIA_DURATION_S
 
@@ -693,11 +693,17 @@ def _extract_keyframes_ffmpeg(
     with tempfile.TemporaryDirectory(prefix="offline_ai_kb_kf_") as tmp:
         for i, t in enumerate(keyframe_timecodes(duration, interval_s, max_frames)):
             out = Path(tmp) / f"kf_{i:03d}.jpg"
-            result = subprocess.run(
-                ["ffmpeg", "-v", "error", "-ss", f"{t:.3f}", "-i", str(path),
-                 "-frames:v", "1", "-y", str(out)],
-                capture_output=True, text=True,
-            )
+            job_context.check_cancelled()
+            try:
+                result = subprocess.run(
+                    ["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{t:.3f}", "-i", str(path),
+                     "-frames:v", "1", "-y", str(out)],
+                    capture_output=True, text=True, timeout=config.FFMPEG_FRAME_TIMEOUT_S,
+                )
+            except subprocess.TimeoutExpired:
+                # Stuck on this one, so it would be on the next: keep what there is.
+                log.warning("ffmpeg got stuck on a keyframe of %s: kept %d", path.name, len(frames))
+                break
             if result.returncode == 0 and out.is_file():
                 frames.append((t, _downscale_jpeg(out.read_bytes(), max_long_edge)))
     return frames or None
@@ -848,6 +854,13 @@ class ImageIngestor:
         return IngestResult(chunks=[chunk], media_type=self.media_type)
 
 
+def _transcribe(path: Path) -> List[TranscriptSegment]:
+    """The whole transcript; a stopped job ends at the next segment (KI-034)."""
+    return get_transcriber().transcribe(
+        path, on_segment=lambda _segment: job_context.check_cancelled()
+    ).segments
+
+
 class VideoIngestor:
     """Video -> keyframes (captioned) + audio transcript (whisper), each
     indexed with its timecode. Keyframe images are stored next to the
@@ -879,6 +892,7 @@ class VideoIngestor:
         chunks: List[Chunk] = []
         n = len(keyframes) or 1
         for i, (timecode, jpeg) in enumerate(keyframes):
+            job_context.check_cancelled()  # stopped: don't caption the rest
             frame_name = f"frame_{i:04d}_{timecode:.2f}s.jpg"
             (frames_dir / frame_name).write_bytes(jpeg)
             frame_rel = f"{originals_name}/{doc_id}/keyframes/{frame_name}"
@@ -899,7 +913,7 @@ class VideoIngestor:
 
         # (2) audio track -> whisper transcript (timestamped segments).
         prog.update(doc_id, stage="transcribing audio", progress=0.65, detail="")
-        for seg in get_transcriber().transcribe(path).segments:
+        for seg in _transcribe(path):
             chunks.append(Chunk(
                 text=seg.text, media_type="audio_segment",
                 metadata={"start": seg.start, "end": seg.end},
@@ -928,7 +942,7 @@ class AudioIngestor:
         acquire_models([config.KB_STT_KEY])
         prog.update(doc_id, stage="transcribing audio", progress=0.3)
         chunks: List[Chunk] = []
-        for seg in get_transcriber().transcribe(path).segments:
+        for seg in _transcribe(path):
             chunks.append(Chunk(
                 text=seg.text, media_type="audio_segment",
                 metadata={"start": seg.start, "end": seg.end},

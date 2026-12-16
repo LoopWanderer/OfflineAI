@@ -124,6 +124,11 @@ KB_CHUNK_OVERLAP_TOKENS: int = int(
 KB_INGEST_PRODUCT_ID: str = os.environ.get(
     "OFFLINE_AI_KB_INGEST_PRODUCT_ID", "knowledge_base"
 )
+# The largest file the Knowledge Base takes (KI-033). 4 GB is about 30 minutes of
+# 1080p phone video (~130 MB a minute) or over an hour of a 1080p download; the
+# upload goes to disk as it arrives, so this bounds disk space, not memory (while
+# it is copied into the store, a file takes twice its size).
+KB_MAX_UPLOAD_MB: int = int(os.environ.get("OFFLINE_AI_KB_MAX_UPLOAD_MB", 4096))
 # The MODEL_TABLE keys the ingest pipeline acquires (VLM for captioning,
 # whisper for transcription).
 KB_VLM_KEY: str = "vlm"
@@ -290,6 +295,13 @@ FRONTEND_DIR: Path = BASE_DIR / "frontend"
 FRONTEND_PAGES_DIR: Path = FRONTEND_DIR / "pages"
 FRONTEND_CSS_DIR: Path = FRONTEND_DIR / "css"
 FRONTEND_JS_DIR: Path = FRONTEND_DIR / "js"
+
+# The names the app may be opened by, besides `localhost` and any plain IP address
+# (KI-004, backend/origin_guard.py): comma-separated, without a port.
+ALLOWED_HOSTS: frozenset = frozenset(
+    name.strip().lower()
+    for name in os.environ.get("OFFLINE_AI_ALLOWED_HOSTS", "").split(",") if name.strip()
+)
 
 # Dev mode (`./start_offline_ai.sh --dev`): uvicorn restarts the backend when a
 # file under backend/ changes, open pages reload themselves when the frontend
@@ -539,9 +551,24 @@ VLM_IMAGE_MAX_LONG_EDGE: int = int(
     os.environ.get("OFFLINE_AI_VLM_IMAGE_MAX_LONG_EDGE", 1024)
 )
 
+# When ffmpeg counts as stuck and is stopped, so that it can't hold a job forever
+# (KI-006): a step over a whole short clip (Video Studio's clips are seconds long),
+# and fetching one frame of a video (the Knowledge Base, video questions).
+FFMPEG_TIMEOUT_S: float = float(os.environ.get("OFFLINE_AI_FFMPEG_TIMEOUT_S", 900))
+FFMPEG_FRAME_TIMEOUT_S: float = float(os.environ.get("OFFLINE_AI_FFMPEG_FRAME_TIMEOUT_S", 60))
+
 # llama-server's stdout/stderr land here (gitignored with engines/) so
 # Phase 8 bring-up failures have a log to paste back.
 LLAMA_SERVER_LOG: Path = LLAMA_CPP_DIR / "llama-server.log"
+# KI-007: which llama-server this app started, and which app process started it.
+# After a crash the next start finds it here and stops it; a llama-server that
+# isn't recorded here is never touched. One file per port, so two apps on one
+# checkout (OFFLINE_AI_VLM_PORT) don't overwrite each other's.
+LLAMA_SERVER_PID_FILE: Path = Path(
+    os.environ.get(
+        "OFFLINE_AI_LLAMA_SERVER_PID_FILE", str(LLAMA_CPP_DIR / f"llama-server-{VLM_PORT}.pid")
+    )
+)
 
 # Mock-mode streaming pace (Task 0.7). MockVLMClient.chat_stream() sleeps
 # this long between tokens so the dev chat page shows a real "typing"
@@ -4872,14 +4899,15 @@ def video_studio_upscale_scale(requested: Optional[int] = None) -> int:
 def video_studio_upscale_output_size(width: int, height: int, scale: int) -> tuple[int, int]:
     """The upscaled frame size: input*scale, clamped to MAX_OUTPUT_EDGE (aspect
     preserved) so a big source at a high scale factor can't ask for an absurd
-    per-frame canvas."""
+    per-frame canvas. Both sides are even: an mp4 (yuv420p) takes nothing else, and
+    950x535 at 4x used to ask for 2560x1441 (KI-022)."""
     target_w, target_h = max(1, int(width) * int(scale)), max(1, int(height) * int(scale))
     longest = max(target_w, target_h)
     if longest > VIDEO_STUDIO_UPSCALE_MAX_OUTPUT_EDGE:
         shrink = VIDEO_STUDIO_UPSCALE_MAX_OUTPUT_EDGE / longest
         target_w = max(1, int(target_w * shrink))
         target_h = max(1, int(target_h * shrink))
-    return target_w, target_h
+    return max(2, target_w // 2 * 2), max(2, target_h // 2 * 2)
 
 
 def video_studio_upscale_est_peak_vram_gb() -> float:

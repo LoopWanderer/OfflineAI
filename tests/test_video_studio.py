@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from backend import config
+from backend import clip_io, config
 from backend.products.video_studio import render
 from scripts import download_comfy_models
 
@@ -58,7 +58,7 @@ def test_wan_is_out_of_the_app():
 
 
 def test_assemble_frames_requires_ffmpeg_when_absent(tmp_path, monkeypatch):
-    monkeypatch.setattr(render.shutil, "which", lambda name: None)
+    monkeypatch.setattr(clip_io.shutil, "which", lambda name: None)
     f = tmp_path / "f0.png"
     Image.new("RGB", (16, 16)).save(f)
     with pytest.raises(render.FfmpegMissingError):

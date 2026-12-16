@@ -1353,8 +1353,13 @@ class ComfyClient:
             stop_interrupting = job_context.on_cancel(lambda: self.interrupt(prompt_id))
             try:
                 outputs = self._track(ws, prompt_id, on_event, timeout)
-            except ComfyStalledError:
-                self.interrupt(prompt_id)  # off the queue, so it can't run later by itself
+            except ComfyExecutionError:
+                raise  # ComfyUI ended this prompt itself
+            except ComfyError:
+                # A timeout (KI-043), a stall (KI-160) or a lost socket: nobody waits
+                # for this prompt any more. Off the queue with it, or interrupt it,
+                # or it keeps the GPU and the next job waits behind it.
+                self.interrupt(prompt_id)
                 raise
         finally:
             stop_interrupting()
@@ -1404,7 +1409,7 @@ class ComfyClient:
         )
 
     def interrupt(self, prompt_id: str) -> None:
-        """Stop one prompt (KI-002): delete it from the queue if it is still
+        """Stop one prompt (KI-002, KI-043): delete it from the queue if it is still
         waiting, or POST `/interrupt` if it is the one running (`/interrupt`
         stops whatever runs, so it is sent only when that is this prompt).
         Best effort: errors are logged, never raised."""
@@ -1416,7 +1421,7 @@ class ComfyClient:
                 if any(isinstance(item, (list, tuple)) and len(item) > 1
                        and item[1] == prompt_id for item in running):
                     client.post("/interrupt")
-                    log.info("ComfyUI: interrupted prompt %s (its job was cancelled)", prompt_id)
+                    log.info("ComfyUI: interrupted prompt %s (its job has ended)", prompt_id)
         except Exception as exc:  # noqa: BLE001 -- best effort; the job ends anyway
             log.warning("ComfyUI: could not interrupt prompt %s: %s", prompt_id, exc)
 

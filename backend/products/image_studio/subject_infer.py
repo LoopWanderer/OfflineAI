@@ -51,16 +51,19 @@ the safetensors sniff is pure struct/json parsing (the exact format
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
 import struct
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, BinaryIO, Dict, Optional, Union
 
+from backend import uploads
 from backend.products.image_studio import subject_train
 
 log = logging.getLogger("offline_ai.image_studio.subject_infer")
@@ -128,7 +131,12 @@ def resolve_lora(lora_id: Optional[str]) -> Optional[LoraRef]:
 # ---------------------------------------------------------------------------
 
 
-def _looks_like_safetensors(data: bytes) -> bool:
+# The format's own limit on its header (what `safetensors` itself refuses above).
+_MAX_HEADER_BYTES = 100_000_000
+_publish_lock = threading.Lock()  # two uploads must not pick the same id
+
+
+def _looks_like_safetensors(stream: BinaryIO) -> bool:
     """Real, engine-independent structural validation: a safetensors file is
     an 8-byte little-endian header LENGTH, then that many bytes of a JSON
     object mapping tensor names -> `{dtype, shape, data_offsets}` (plus an
@@ -136,13 +144,15 @@ def _looks_like_safetensors(data: bytes) -> bool:
     This is the exact shape `scripts/mock_fluxgym.write_minimal_safetensors`
     writes -- no torch/safetensors dependency needed to check it, and no
     mock is needed either: this runs for real in the sandbox."""
-    if len(data) < 8:
+    size = stream.seek(0, io.SEEK_END)
+    if size < 8:
         return False
-    (header_len,) = struct.unpack("<Q", data[:8])
-    if header_len <= 0 or 8 + header_len > len(data):
+    stream.seek(0)
+    (header_len,) = struct.unpack("<Q", stream.read(8))
+    if not 0 < header_len <= min(size - 8, _MAX_HEADER_BYTES):
         return False
     try:
-        header = json.loads(data[8:8 + header_len].decode("utf-8"))
+        header = json.loads(stream.read(header_len).decode("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError):
         return False
     if not isinstance(header, dict) or not header:
@@ -167,7 +177,7 @@ def _unique_lora_id(base: str) -> str:
 
 
 def publish_uploaded_lora(
-    data: bytes,
+    source: Union[bytes, BinaryIO],
     *,
     filename: str,
     max_bytes: int,
@@ -184,22 +194,24 @@ def publish_uploaded_lora(
 
     Raises `InvalidLoraFileError` (bad extension / unparseable header) or
     `LoraTooLargeError` (over `max_bytes`) -- both are the caller's cue to
-    surface a 422/413, never a partial write."""
+    surface a 422/413, never a partial write.
+
+    `source` is the file's bytes or an open, seekable file. A file is checked by
+    its size and its header, then copied in pieces, so it is never whole in memory
+    (KI-048). Blocking: call it in a worker thread."""
+    stream = io.BytesIO(source) if isinstance(source, bytes) else source
+    size = stream.seek(0, io.SEEK_END)
     clean_name = (filename or "").strip() or "upload.safetensors"
     if not clean_name.lower().endswith(".safetensors"):
         raise InvalidLoraFileError(
             f"'{clean_name}' is not a .safetensors file -- Flux LoRAs must be "
             f"in safetensors format"
         )
-    if not data:
+    if not size:
         raise InvalidLoraFileError(f"'{clean_name}' is empty")
-    if len(data) > max_bytes:
-        raise LoraTooLargeError(
-            f"'{clean_name}' is {len(data) / (1024 * 1024):.0f}MB, over the "
-            f"{max_bytes / (1024 * 1024):.0f}MB cap "
-            f"(OFFLINE_AI_IMAGE_STUDIO_SUBJECT_INFER_MAX_UPLOAD_MB)"
-        )
-    if not _looks_like_safetensors(data):
+    if size > max_bytes:
+        raise LoraTooLargeError(uploads.too_large(max_bytes, clean_name))
+    if not _looks_like_safetensors(stream):
         raise InvalidLoraFileError(
             f"'{clean_name}' does not look like a valid safetensors file "
             f"(missing/malformed tensor header)"
@@ -207,12 +219,20 @@ def publish_uploaded_lora(
 
     stem = Path(clean_name).stem
     display_label = (label or "").strip() or stem
-    lora_id = _unique_lora_id(subject_train.slugify(display_label))
+    clean_trigger = (trigger_word or "").strip() or None
     store = subject_train.loras_dir()
     store.mkdir(parents=True, exist_ok=True)
-    target = store / f"{lora_id}.safetensors"
-    target.write_bytes(data)
-    clean_trigger = (trigger_word or "").strip() or None
+    stream.seek(0)
+    # Not a .safetensors until it is complete, so the picker never lists half a file.
+    part = store / f".upload-{uuid.uuid4().hex}.part"
+    uploads.save_stream(stream, part)
+    try:
+        with _publish_lock:
+            lora_id = _unique_lora_id(subject_train.slugify(display_label))
+            target = store / f"{lora_id}.safetensors"
+            part.replace(target)
+    finally:
+        part.unlink(missing_ok=True)
     sidecar = {
         "id": lora_id,
         "label": display_label,
@@ -225,7 +245,7 @@ def publish_uploaded_lora(
     (store / f"{lora_id}.json").write_text(json.dumps(sidecar, indent=2), encoding="utf-8")
     log.info(
         "subject_infer: stored uploaded LoRA '%s' (from '%s', %d bytes)",
-        lora_id, clean_name, len(data),
+        lora_id, clean_name, size,
     )
     return {
         "id": lora_id,
