@@ -3727,3 +3727,40 @@ and 360°, and an old-looking portrait made from a FLUX picture. To look at, in 
 `g6_tour.py`, `tour_sheet.py`, `g6_fallback.py`.
 
 Nothing of the app, ComfyUI or llama-server was left running; the card is at 2 MiB.
+
+## 2026-12-16 — Machine 3: what group 6 found, fixed in mock mode (branch `image-fixes-2026-12-16`)
+
+The seven issues of group 6 (Image Studio), beside the hardware checks, in a worktree without the card and without real engines.
+What runs on the CPU was tried on group 6's saved pictures. The owner's go-ahead for all seven, with the
+recommendations, came through the project-status session.
+
+| Issue | What changed |
+|---|---|
+| KI-226, image to image | starts with "Same as your photo"; another size crops the photo, nothing is squeezed, in both recipes |
+| KI-227, Enhance | measures the noise first: without noise the noise step is left out, and a sharp picture is sharpened less; dim, noisy and old pictures come out bit for bit as before; Video Studio's Enhance had the same fault and follows the same rule |
+| KI-229, look-around tour | a panorama that goes all the way round is recognised and gets no seam pass; otherwise a wider band that fades out, at strength 0.7; the view stops at 60° up and down, also in an exported tour |
+| KI-230, staging a panorama | the choice goes away for a panorama, the page says what to do instead, and the server refuses it |
+| KI-232, replaced background | the clean cut-out goes back over the new scene, in Wedding too |
+| KI-228, progress bar | counts only the steps that draw, "Preparing…" before them; one bar for several angles and for Wedding's "restore" |
+| KI-231, second photo | takes the place of the first in every field for one photo |
+
+**Found on the way.** Fixed: KI-207, a phone photo taken upright came out squeezed into a lying one, in six places (the test
+photos on the card were all PNG files). Open: KI-208, Try-On squeezes the garment's picture.
+
+**The doorway behind the viewer (KI-229) was two faults.** The drawn 360 was read as 350° from its shape, the AI painted the
+missing 10°, and the seam pass painted over the join as well. Its two ends differ by 1 of 255 levels on average, and by
+11 with 20° cut off. The app now looks at the ends of a strip of 330° or more. The ends alone don't tell: with 45° or 60° cut off they
+differ by only 7. All measured on this one panorama.
+
+**What was looked into and not changed:**
+- The greyer invented walls: on the bedroom the colour falls from 21 at the photo's edge to 16 beside it and 10 further out. The
+  text the AI gets for those walls names no colour. DV-373 tries a description that does.
+- The dull new scene: the same recipe with the same settings gave crisp, colourful scenes for Wedding's couple and for a photo
+  without a person. So it comes with the one photo that was tested, a man in flat light on plain grey. DV-374 looks for the cause.
+- At 60° and the normal zoom, the middle of the twisted part still shows at the edge of the view; at 52° it wouldn't.
+
+**Waiting for the card:** DV-371 to DV-375.
+
+**Tests:** 2,751 pass, 4 skipped, 9 min 41 s (2,696 before). Every fix has a test that fails on the old code. One of them, for
+the page, failed now and then under load because it waited a fixed time; the page tests now wait for the picture and the request
+themselves. The changed forms were also worked through in a real browser against the app in mock mode.
