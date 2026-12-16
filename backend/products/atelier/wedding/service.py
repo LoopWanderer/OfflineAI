@@ -193,17 +193,23 @@ def _plans(store: session.SessionStore) -> Dict[str, Any]:
     return existing
 
 
-def _store_plan(store: session.SessionStore, plan: Dict[str, Any]) -> None:
-    plans = _plans(store)
-    if plan["id"] not in plans and len(plans) >= config.WEDDING_MAX_PLANS:
+def _need_room(store: session.SessionStore) -> None:
+    """Refuse another plan when the library is full. Asked before the writing starts too,
+    so that no plan is written and then lost (KI-244)."""
+    if len(_plans(store)) >= config.WEDDING_MAX_PLANS:
         raise HTTPException(
             status_code=422,
             detail=(
-                f"plan library is full ({config.WEDDING_MAX_PLANS} plans) -- delete "
-                f"one before authoring/importing another"
+                f"Your plan library is full ({config.WEDDING_MAX_PLANS} plans). "
+                "Delete a plan you no longer need, then try again."
             ),
         )
-    plans[plan["id"]] = plan
+
+
+def _store_plan(store: session.SessionStore, plan: Dict[str, Any]) -> None:
+    if plan["id"] not in _plans(store):
+        _need_room(store)
+    _plans(store)[plan["id"]] = plan
 
 
 def _get_plan_or_404(store: session.SessionStore, plan_id: str) -> Dict[str, Any]:
@@ -348,6 +354,7 @@ def author_plan(payload: PlanRequest) -> JobResponse:
         ).normalized()
     except pr.PresetError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _need_room(session.get_store())
     _register_idle()
     job = _start_job(
         "plan",

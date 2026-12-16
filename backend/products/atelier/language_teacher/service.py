@@ -76,17 +76,23 @@ def _courses(store: session.SessionStore) -> Dict[str, Any]:
     return existing
 
 
-def _store_course(store: session.SessionStore, course: Dict[str, Any]) -> None:
-    courses = _courses(store)
-    if course["id"] not in courses and len(courses) >= config.LANGUAGE_TEACHER_MAX_COURSES:
+def _need_room(store: session.SessionStore) -> None:
+    """Refuse another course when the library is full. Asked before the writing starts too:
+    a course takes the model up to a minute and a half and was lost afterwards (KI-244)."""
+    if len(_courses(store)) >= config.LANGUAGE_TEACHER_MAX_COURSES:
         raise HTTPException(
             status_code=422,
             detail=(
-                f"course library is full ({config.LANGUAGE_TEACHER_MAX_COURSES} "
-                f"courses) -- delete one before authoring/importing another"
+                f"Your course library is full ({config.LANGUAGE_TEACHER_MAX_COURSES} courses). "
+                "Delete a course you no longer need, then try again."
             ),
         )
-    courses[course["id"]] = course
+
+
+def _store_course(store: session.SessionStore, course: Dict[str, Any]) -> None:
+    if course["id"] not in _courses(store):
+        _need_room(store)
+    _courses(store)[course["id"]] = course
 
 
 def _get_course_or_404(store: session.SessionStore, course_id: str) -> Dict[str, Any]:
@@ -281,6 +287,7 @@ def author(payload: AuthorRequest) -> JobResponse:
         ).normalized()
     except ca.CourseAuthoringError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _need_room(session.get_store())
     _register_idle()
     job = _start_job(
         "author",

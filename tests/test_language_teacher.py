@@ -845,6 +845,22 @@ def test_author_rejects_bad_input(lt_env):
     assert client.post(f"{BASE}/author", json={"language": "es", "level": "A1", "focus": " "}).status_code == 422
 
 
+def test_a_full_library_is_noticed_before_the_writing(lt_env, monkeypatch):
+    """KI-244: the course was written, for up to a minute and a half, and then refused."""
+    monkeypatch.setattr(config, "LANGUAGE_TEACHER_MAX_COURSES", 1)
+    course = _author_course()
+    monkeypatch.setattr(ca, "get_author", lambda *a, **k: pytest.fail("the writing started"))
+    refused = client.post(f"{BASE}/author", json={"language": "de", "level": "A1", "focus": "food"})
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == (
+        "Your course library is full (1 courses). Delete a course you no longer need, then try again.")
+    # The one that filled up meanwhile is still refused at the end, and so is an import.
+    assert client.post(f"{BASE}/import", json={"course": course}).status_code == 422
+    client.delete(f"{BASE}/course/{course['id']}")
+    monkeypatch.undo()
+    _author_course()
+
+
 def test_lesson_media_endpoint_returns_flashcards_and_audio(lt_env):
     course = _author_course()
     resp = client.post(

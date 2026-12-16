@@ -626,6 +626,21 @@ def test_plan_tab_authors_stores_edits_and_exports(wed_env):
     assert client.delete(f"{BASE}/plan/{plan['id']}").json()["deleted"] == plan["id"]
 
 
+def test_a_full_plan_library_is_noticed_before_the_writing(wed_env, monkeypatch):
+    """KI-244: the plan was written and then refused."""
+    monkeypatch.setattr(config, "WEDDING_MAX_PLANS", 2)
+    plans = [_wait(client.post(f"{BASE}/plan", json={"kind": "checklist"}).json()["id"])["result"]["plan"]
+             for _ in range(2)]
+    monkeypatch.setattr(planner, "get_author", lambda *a, **k: pytest.fail("the writing started"))
+    refused = client.post(f"{BASE}/plan", json={"kind": "budget"})
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == (
+        "Your plan library is full (2 plans). Delete a plan you no longer need, then try again.")
+    assert client.post(f"{BASE}/plan/import", json={"plan": plans[0]}).status_code == 422
+    # A plan that is there already can still be saved.
+    assert client.put(f"{BASE}/plan/{plans[0]['id']}", json={"plan": plans[0]}).status_code == 200
+
+
 def test_plan_import_endpoint(wed_env):
     spec = pr.PlanSpec(kind="budget", couple="A & B").normalized()
     plan = pr.normalize_plan(pr.build_mock_plan(spec), spec)
