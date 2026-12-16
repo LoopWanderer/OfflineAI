@@ -152,7 +152,8 @@ listing the LoRA picker shows `loaded_models: []`, `estimated_vram_gb: 0`).
   it never fires in real mode). On the card, start ComfyUI with
   `OFFLINE_AI_COMFY_EXTRA_ARGS=--highvram` so ComfyUI 0.47 runs out of
   memory instead of streaming weights (`PROJECT_STATUS.md` §6, "Practical
-  notes").
+  notes"), and ask for a reference with depth at 1536²: at 1024² fp8 still
+  fits.
 
 *Automated echo:* **P2-03/04/05** (each sub-mode completes with ≥1 image on
 EXACTLY `image_primary`, `meta.base == "fp8"`, and the `"fp8 primary
@@ -190,7 +191,7 @@ FLUX.1-Fill-dev fp8"`), **P2-10** (`image_upscale` alone), **P2-11**
   ControlNet and IP-Adapter together, KI-105) carries the reference's look
   while the layout holds, under 16GB (measured 12.3–13.8GB at 1024²).
 - [ ] **Try-On** — person + garment photos produce the garment plausibly
-  worn; try both the automatic mask and the manual mask-brush fallback.
+  worn. Paint the mask by hand: the automatic mask isn't offered (KI-049).
 
 *Automated echo:* **P2-12** (`image_control`, `meta.base == "Q5_K_S"`, log
 line `"Q5_K_S + mistoline ControlNet"`), **P2-13** (`image_control`,
@@ -285,20 +286,20 @@ alongside this table's assertions if `MODEL_TABLE` estimates ever change.**
 
 | Mode | §4.2b format | Model Manager key(s) | Base-independent | Sandbox est. VRAM | Real peak VRAM (Phase 8) |
 |---|---|---|---|---:|---:|
-| Text-to-image | fp8 | `image_primary` | no | 14.50 GB | ____ GB |
-| Image-to-image | fp8 | `image_primary` | no | 14.50 GB | ____ GB |
-| Reference-guided gen | fp8 (→Q5_K_S on OOM) | `image_primary` | no | 14.50 GB | ____ GB |
-| Inpaint | FLUX.1-Fill-dev fp8 | `image_inpaint` | no | 11.00 GB | ____ GB |
-| Outpaint | FLUX.1-Fill-dev fp8 | `image_inpaint` | no | 11.00 GB | ____ GB |
-| Background removal | BiRefNet | `image_removebg` | **yes** | 1.00 GB | ____ GB |
-| Background replacement | BiRefNet + Fill fp8 | `image_removebg` + `image_inpaint` | no | 12.00 GB | ____ GB |
-| Upscale 2×/4× | Real-ESRGAN | `image_upscale` | **yes** | 0.50 GB | ____ GB |
-| Face restore | GFPGAN | `image_facerestore` | **yes** | 1.00 GB | ____ GB |
-| Sketch-to-image | Flux GGUF **Q5_K_S** | `image_control` | no | 14.00 GB | ____ GB |
-| Style transfer (ControlNet) | Flux GGUF **Q5_K_S** | `image_control` | no | 14.00 GB | ____ GB |
-| Virtual try-on | FLUX.1-Fill-dev fp8 + CatVTON LoRA | `image_inpaint` | no | 11.00 GB | ____ GB |
-| Custom Subject — inference | fp8 + LoRA | `image_primary` | no | 14.50 GB | ____ GB |
-| Face swap | ReActor + InsightFace | `image_faceswap` | **yes** | 2.00 GB | ____ GB |
+| Text-to-image | fp8 | `image_primary` | no | 14.50 GB | 14.44 GB |
+| Image-to-image | fp8 | `image_primary` | no | 14.50 GB | 14.47 GB |
+| Reference-guided gen | fp8 (→Q5_K_S on OOM) | `image_primary` | no | 14.50 GB | 15.36 GB (15.81 with depth) |
+| Inpaint | FLUX.1-Fill-dev fp8 | `image_inpaint` | no | 11.00 GB | 13.80 GB |
+| Outpaint | FLUX.1-Fill-dev fp8 | `image_inpaint` | no | 11.00 GB | 14.09 GB |
+| Background removal | BiRefNet | `image_removebg` | **yes** | 1.00 GB | 4.09 GB |
+| Background replacement | BiRefNet + Fill fp8 | `image_removebg` + `image_inpaint` | no | 12.00 GB | 14.54 GB |
+| Upscale 2×/4× | Real-ESRGAN | `image_upscale` | **yes** | 0.50 GB | 4.35 GB |
+| Face restore | GFPGAN | `image_facerestore` | **yes** | 1.00 GB | 1.21 GB |
+| Sketch-to-image | Flux GGUF **Q5_K_S** | `image_control` | no | 14.00 GB | 13.54 GB |
+| Style transfer (ControlNet) | Flux GGUF **Q5_K_S** | `image_control` | no | 14.00 GB | 13.25 GB (13.73 with a style picture) |
+| Virtual try-on | FLUX.1-Fill-dev fp8 + CatVTON LoRA | `image_inpaint` | no | 11.00 GB | 13.88 GB |
+| Custom Subject — inference | fp8 + LoRA | `image_primary` | no | 14.50 GB | 14.68 GB |
+| Face swap | ReActor + InsightFace | `image_faceswap` | **yes** | 2.00 GB | 3.22 GB |
 
 All fourteen rows sit comfortably under the 16GB budget in the sandbox
 estimate; every row's Model-Manager key(s) exactly match
@@ -308,6 +309,11 @@ literal `offline_ai.image_studio`/`offline_ai.model_manager` log line a
 Phase-8 operator would read). Custom Subject **training** (Task 2.7) is not
 a row here — it always needs the whole 16GB card exclusively and is
 verified by its own overnight run log (DV-103…DV-110), not this table.
+
+Measured on machine 3 (RTX 2000 Ada, 16 GB), 2026-12-16, `nvidia-smi` five times a second, each mode from an empty card at
+the page's default sizes; upscale is 4× from 1024×1024. GB = MiB / 1000, with the part ComfyUI always holds (under 0.5 GB). Every
+mode stays under 16 GB. The Fill modes take about 3 GB more than their estimate, and the four small tools a few GB more than
+theirs; neither matters for the budget, because only one of them is loaded at a time.
 
 > Fill in the "Real peak VRAM (Phase 8)" column from `nvidia-smi -l 1` (or
 > the dashboard bar) while running each mode once in real mode with the

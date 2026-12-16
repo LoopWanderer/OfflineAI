@@ -3683,3 +3683,47 @@ to 20 s, each correction 35 to 55 s (two at most). A course took 13 to 29 s befo
 **Tests:** 2,696 passed, 4 skipped (the worktree has no `engines/`), 0 failed, in 13 min 4 s with `CUDA_VISIBLE_DEVICES=""`. Every fix
 has a test that fails on the old code. The lesson page was also worked through in a real browser against the app in mock mode,
 with the browser's own test microphone: a lesson opened, recorded, prepared, left in three ways.
+
+## 2026-12-16 — Machine 3: the pending hardware checks, group 6 (Image Studio leftovers)
+
+Group 6 ran on commit `6621435`: the modes one by one through the HTTP API, each from an empty card; the hand checklist, the
+tour viewer and the painted masks on the real page in headless Chrome, with real mouse strokes.
+
+**Result: 7 rows: 2 pass, 5 partial.** New issues: KI-226, KI-227, KI-229, KI-230 and KI-232 (medium), KI-228 and KI-231 (low).
+
+| Job | Time | Peak VRAM (card) | Peak RAM |
+|---|--:|--:|--:|
+| All fourteen modes, each from an empty card, and five Enhance runs | 2,879 s | **15.81 GB** | 22.8 GB |
+| The hand checklist on the page, in three runs | 385, 1,543 and 282 s | 14.65 GB | 20.4 GB |
+| Look-around tours: two rooms, four panoramas, the viewer, the export | 2,072 s | 14.83 GB | **23.0 GB** |
+| The trained subject at strength 0, 0.4 and 1 | 283 s | 13.77 GB | 17.5 GB |
+| ComfyUI with `--highvram`, to force the smaller FLUX | 202 s | 14.42 GB | 4.6 GB |
+
+- **What works well:** text to image, reference with and without depth, inpaint (only the painted part changes), outpaint,
+  background removal, upscale, face restore, face swap, style, and the try-on with a painted mask: the sweater sits right, and
+  the face, hands and jeans stay. Opening the page loads nothing.
+- **One set of models at a time:** a small tool right after FLUX drops the card from 11.9 GB to 0.4 GB before it loads its own,
+  for all four tools. Going to Text Hub does the same before the chat model starts; its answer is there after 8 s.
+- **Image to image stretches the photo, KI-226.** The size in the form is a square, and the photo is squeezed into it.
+- **Enhance smooths good photos too much, KI-227.** It suits dim, noisy and old pictures. AI detail changes an old face from
+  about 0.45 on; 0.25 keeps the person.
+- **The look-around tour is good where the photo is, weak where it isn't, KI-229:** a doorway or stripe behind the viewer,
+  twisted or black parts straight up and down. The viewer itself is fine: 60 frames a second without a graphics card, and an
+  export of 6 MB that opens without a network.
+- **"Stage it: Furnish" on a 360 can't be used, KI-230.** Staging a photo first and making the tour from it works (218 s).
+- **A replaced background is dull and smeared, KI-232,** with fuzzy edges around the person, although the cut-out alone is clean.
+- **A second photo is ignored without a message, KI-231,** in every field that holds one photo.
+- **The forced switch to the smaller FLUX** didn't happen at 1024²: the normal one still fits with `--highvram`. The switch
+  itself was seen on the card on 2026-12-08, with a reference and depth at 1536².
+- **KI-045:** reference with depth at 1024² runs at 2.7 s a step against 2.3 s for plain text to image, with no switch to the
+  smaller FLUX. Nothing slow was seen; group 7 looks at it once more.
+- **Network:** no outbound connection in any run. The runs set `ORT_DISABLE_TELEMETRY=1` from outside (KI-191; DV-323 still
+  has to check the app's own switch).
+
+**Inputs** (outside the repo): the staging photos, people and garments made with the app's own FLUX, drawn panoramas of 180°
+and 360°, and an old-looking portrait made from a FLUX picture. To look at, in `~/bringup_inputs/dv_checks/`:
+`run_g6_modes/{sheet_1,sheet_2,sheet_3,sheet_4,sheet_enh1,sheet_enh2,crop_good}.png`, `run_g6_tour/sheet_*.png`,
+`run_g6_page/sheet_c.png`, `run_g6_page3/sheet.png`. New tools: `g6_modes.py`, `g6_page.py`, `g6_page2.py`, `g6_page3.py`,
+`g6_tour.py`, `tour_sheet.py`, `g6_fallback.py`.
+
+Nothing of the app, ComfyUI or llama-server was left running; the card is at 2 MiB.
