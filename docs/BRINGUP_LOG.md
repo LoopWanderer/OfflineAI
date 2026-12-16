@@ -3652,3 +3652,34 @@ Sound was judged by Whisper, not by ear. To look at, in `~/bringup_inputs/dv_che
 `tryon_2.png`. New tools: `g5_atelier.py`, `g5_speak.py`, `g5_concepts.py`, `edge_width.py`, `tryon_measure.py`.
 
 Nothing of the app, ComfyUI or llama-server was left running; the card is at 2 MiB.
+
+## 2026-12-16 — Machine 3: what group 5 found, fixed in mock mode (branch `atelier-fixes-2026-12-16`)
+
+The seven issues of group 5 (Atelier), beside the hardware checks, in a worktree without the card and without real engines.
+Each fault was first reproduced from the saved results of `run_g5_atelier/`; shortened copies of the real answers are now test
+data (`tests/data/atelier_real_answers.json`). Owner's answers: U = light grey, and V = every course explains itself in English
+(the English course in simple English).
+
+| Issue | What changed |
+|---|---|
+| KI-199, flashcards | the picture descriptions are asked for in English and checked; a wrong one is replaced by a description made from the English translation, greetings by a scene with people; imported courses too |
+| KI-220, courses | a prompt for each language; the app checks which language each field is in and asks again for what is wrong; the model solves its own exercises, and those without one clear answer are dropped or replaced; at least two units |
+| KI-221, brand ideas | a concept without a logo prompt gets one from its description instead of failing; a second attempt sees its own reply |
+| KI-222, photo analysis | remarks about the body are taken out; three plain questions, asked on their own, decide whether the photo shows the whole person |
+| KI-223, soft pictures | flashcards and garments on light grey, "the unworn garment alone" |
+| KI-225, Record button | there when a lesson opens; the microphone opens only on Record and closes on every way out |
+| KI-224, voice fails | the lesson and its cards stay, the page says that the sound is missing, and only the sound is tried again |
+
+**Found on the way and fixed:** KI-206 (cards of one lesson appeared in another that was opened meanwhile).
+
+**What remains:** wrong facts in a course aren't noticed (KI-220). Courses made before this keep their old texts; only their
+picture descriptions are put right. Whether questions can tell a half-body photo is open until DV-367.
+
+**Time, estimated from 44 tokens a second, not measured:** solving the exercises adds 3 to 5 s to a course, a missing unit 11
+to 20 s, each correction 35 to 55 s (two at most). A course took 13 to 29 s before. The photo analysis takes about 2 s more.
+
+**Waiting for the card:** DV-364 to DV-370.
+
+**Tests:** 2,696 passed, 4 skipped (the worktree has no `engines/`), 0 failed, in 13 min 4 s with `CUDA_VISIBLE_DEVICES=""`. Every fix
+has a test that fails on the old code. The lesson page was also worked through in a real browser against the app in mock mode,
+with the browser's own test microphone: a lesson opened, recorded, prepared, left in three ways.
