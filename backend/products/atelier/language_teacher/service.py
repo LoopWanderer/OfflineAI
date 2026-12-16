@@ -379,6 +379,12 @@ def lesson_media(payload: LessonMediaRequest) -> JobResponse:
 # ---------------------------------------------------------------------------
 
 
+NO_SPEECH = (
+    "No speech was heard in your recording. Play it back to check the microphone, "
+    "then record yourself again."
+)
+
+
 class SpeakingRequest(BaseModel):
     target: str
     language: str
@@ -444,6 +450,10 @@ def speaking_check(payload: SpeakingRequest) -> SpeakingResponse:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         transcript = result.text
         backend = result.backend
+        if not transcript:
+            # KI-183: silence gives no text now. Say so, instead of marking every word wrong.
+            _touch_idle()
+            raise HTTPException(status_code=422, detail=NO_SPEECH)
 
     feedback = speaking.evaluate(payload.target, transcript, language, backend=backend)
     _touch_idle()

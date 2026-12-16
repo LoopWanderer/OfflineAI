@@ -594,6 +594,7 @@
         return;
       }
       btn.disabled = true;
+      $("lt-speaking-result").hidden = true; // the last attempt's
       api
         .speaking({ target, language: openCourse.language, audio: clip.dataUrl, course_id: openCourse.id })
         .then((res) => {

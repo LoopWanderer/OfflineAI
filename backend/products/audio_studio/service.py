@@ -772,7 +772,8 @@ def _run_transcribe_job(
     )
     job.complete(
         transcript=transcript,
-        phase=f"Done — {len(segments)} segment(s) ({result.language}, {result.backend})",
+        phase=(f"Done — {len(segments)} segment(s) ({result.language}, {result.backend})"
+               if segments else "Done — no speech found"),
     )
     log.info(
         "audio_studio stt job %s: complete (%s/%s, %s, %d segment(s), %.2fs, est VRAM %.2fGB)",

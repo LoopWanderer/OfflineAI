@@ -416,6 +416,19 @@ class MockTranscriber:
         )
 
 
+def has_sound(path: Path) -> bool:
+    """False only for a file that opens and has no sound track, such as a screen
+    recording. A file that can't be opened counts as having one: the transcriber then
+    says what is wrong with it."""
+    try:
+        import av
+
+        with av.open(str(path)) as media:
+            return len(media.streams.audio) > 0
+    except Exception:  # noqa: BLE001 - no PyAV, or not a media file
+        return True
+
+
 class WhisperTranscriber:
     """REAL faster-whisper (Systran/faster-whisper-large-v3). Loaded lazily
     from the shared HF cache offline -- NEVER downloaded at runtime. Decodes
@@ -479,16 +492,23 @@ class WhisperTranscriber:
         *,
         language: Optional[str] = None,
         on_segment: Optional[Callable[[TranscriptSegment], None]] = None,
-    ) -> TranscriptionResult:  # pragma: no cover - Phase 8
+    ) -> TranscriptionResult:
         """`language` (e.g. "es") pins faster-whisper's own language
         detection; omitted/None auto-detects (`info.language` /
         `info.language_probability`, per faster-whisper's documented
         `WhisperModel.transcribe` API). `on_segment` (optional) is called
         once per segment as whisper's segment GENERATOR yields it, so a
         caller can report real incremental progress on a long file."""
+        if not has_sound(path):
+            # KI-204: whisper's decoder fails on these ("tuple index out of range").
+            log.info("'%s' has no sound track -- nothing to transcribe", Path(path).name)
+            return TranscriptionResult(segments=[], language=language or "",
+                                       language_probability=0.0)
         self.load()
         segments, info = self._model.transcribe(
             str(path), language=language, word_timestamps=False,
+            vad_filter=config.KB_WHISPER_SKIP_SILENCE,
+            condition_on_previous_text=config.KB_WHISPER_CARRY_TEXT,
         )
         out: List[TranscriptSegment] = []
         for seg in segments:
@@ -502,7 +522,8 @@ class WhisperTranscriber:
                 out.append(segment)
                 if on_segment is not None:
                     on_segment(segment)
-        detected = language or getattr(info, "language", None) or "en"
+        # Without speech, the language whisper "detects" means nothing.
+        detected = language or (getattr(info, "language", None) or "en" if out else "")
         probability = (
             1.0 if language
             else float(getattr(info, "language_probability", 1.0) or 1.0)
@@ -854,6 +875,11 @@ class ImageIngestor:
         return IngestResult(chunks=[chunk], media_type=self.media_type)
 
 
+# Shown beside a document in the Knowledge Base's list (KI-183).
+NO_SPEECH_AUDIO = "No speech was found in this recording, so it can't be searched."
+NO_SPEECH_VIDEO = "No speech was found in this video. Its pictures can be searched."
+
+
 def _transcribe(path: Path) -> List[TranscriptSegment]:
     """The whole transcript; a stopped job ends at the next segment (KI-034)."""
     return get_transcriber().transcribe(
@@ -913,14 +939,16 @@ class VideoIngestor:
 
         # (2) audio track -> whisper transcript (timestamped segments).
         prog.update(doc_id, stage="transcribing audio", progress=0.65, detail="")
-        for seg in _transcribe(path):
+        spoken = _transcribe(path)
+        for seg in spoken:
             chunks.append(Chunk(
                 text=seg.text, media_type="audio_segment",
                 metadata={"start": seg.start, "end": seg.end},
             ))
         prog.update(doc_id, stage="transcribed", progress=0.92,
                     detail=f"{len(keyframes)} keyframe(s)")
-        return IngestResult(chunks=chunks, media_type=self.media_type)
+        return IngestResult(chunks=chunks, media_type=self.media_type,
+                            note="" if spoken else NO_SPEECH_VIDEO)
 
 
 class AudioIngestor:
@@ -949,7 +977,8 @@ class AudioIngestor:
             ))
         prog.update(doc_id, stage="transcribed", progress=0.9,
                     detail=f"{len(chunks)} segment(s)")
-        return IngestResult(chunks=chunks, media_type=self.media_type)
+        return IngestResult(chunks=chunks, media_type=self.media_type,
+                            note="" if chunks else NO_SPEECH_AUDIO)
 
 
 # The multi-modal ingestors Task 0.10 plugs into kb_service's registry.

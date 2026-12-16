@@ -115,3 +115,53 @@ def in_browser(tmp_path):
         return result.get("value")
 
     return run_script
+
+
+# Stands in for the server while a page runs in `open_page`: `answer(method, path, body)`
+# is the test's own; every request is kept in `window.calls`.
+_PAGE_SERVER = """
+window.calls = [];
+window.later = (ms) => new Promise((done) => setTimeout(done, ms));
+window.byId = (id) => document.getElementById(id);
+window.shown = (el) => Boolean(el && el.checkVisibility());
+window.fetch = async (url, options) => {
+  const method = ((options && options.method) || 'GET').toUpperCase();
+  const path = String(url).replace(/^file:\\/\\//, '');
+  let body = options && options.body;
+  try { body = JSON.parse(body); } catch (err) { /* a form, or nothing */ }
+  window.calls.push(method + ' ' + path);
+  const found = await answer(method, path, body);
+  const [status, data] = Array.isArray(found) && typeof found[0] === 'number' ? found : [200, found];
+  return {
+    ok: status < 400, status, statusText: 'status ' + status, body: null,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    json: async () => (data === undefined ? {} : JSON.parse(JSON.stringify(data))),
+    text: async () => JSON.stringify(data), blob: async () => new Blob([JSON.stringify(data)]),
+  };
+};
+"""
+
+
+@pytest.fixture()
+def open_page(in_browser):
+    """Opens one of the app's own pages, with its own scripts and styles, in `in_browser`.
+    `answers` is JavaScript that defines `answer(method, path, body)`; `script` then works
+    the page and returns what it saw."""
+    import re
+    from pathlib import Path
+
+    frontend = Path(__file__).resolve().parents[1] / "frontend"
+
+    def run_page(name, script, *, answers="const answer = () => ({});"):
+        text = (frontend / name).read_text(encoding="utf-8")
+        style = (frontend / "css" / "style.css").as_uri()
+        files = [f for f in re.findall(r'<script[^>]*src="/js/([^"]+)"', text)
+                 if not f.startswith("vendor/")]
+        body = re.search(r"<body[^>]*>(.*)</body>", text, re.DOTALL).group(1)
+        body = re.sub(r"<script\b.*?</script>", "", body, flags=re.DOTALL)
+        # The server first: a page asks it for things as soon as it is open.
+        head = f"<link rel='stylesheet' href='{style}'><script>{_PAGE_SERVER}{answers}</script>"
+        # The page's own scripts start once the document is complete.
+        return in_browser("await later(100);" + script, files=files, body=head + body)
+
+    return run_page

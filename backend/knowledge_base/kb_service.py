@@ -87,10 +87,12 @@ class FilesInUseError(KBServiceError):
 @dataclass
 class IngestResult:
     """What an ingestor returns: the indexable chunks plus the document-
-    level media type recorded in the manifest."""
+    level media type recorded in the manifest, and a note for the user
+    ("no speech was found")."""
 
     chunks: List[Chunk]
     media_type: str = "text"
+    note: str = ""
 
 
 class Ingestor(Protocol):
@@ -270,6 +272,7 @@ class DocRecord:
     added_at: str
     stored_path: str         # store-relative: "originals/<doc_id>/<file>"
     status: str = "complete"  # queued | processing | complete | error
+    note: str = ""           # shown beside the finished document
 
     def to_public(self) -> dict:
         data = asdict(self)
@@ -545,6 +548,7 @@ class KnowledgeBase:
                     return self._discard_ingest_locked(doc_id)
                 record.num_chunks = len(ids)
                 record.media_type = result.media_type
+                record.note = result.note
                 record.status = "complete"
                 self._persist_docs_locked()
             progress.complete(doc_id, num_chunks=len(ids))

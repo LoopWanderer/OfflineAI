@@ -240,6 +240,13 @@ def _env_flag(name: str, default: bool = False) -> bool:
 KB_SIGLIP_ENABLED: bool = _env_flag("OFFLINE_AI_KB_SIGLIP_ENABLED", False)
 KB_COLQWEN_ENABLED: bool = _env_flag("OFFLINE_AI_KB_COLQWEN_ENABLED", False)
 
+# Transcription (faster-whisper), everywhere it is used. KI-183: with the library's own
+# defaults, silence became "Thank you." and one bad guess was carried into the text after it.
+# Skip the parts without speech (faster-whisper's voice filter; runs on the processor):
+KB_WHISPER_SKIP_SILENCE: bool = _env_flag("OFFLINE_AI_KB_WHISPER_SKIP_SILENCE", True)
+# Give the model the text so far when it goes on to the next 30 seconds:
+KB_WHISPER_CARRY_TEXT: bool = _env_flag("OFFLINE_AI_KB_WHISPER_CARRY_TEXT", False)
+
 # MODEL_TABLE keys for the two packs (see section 6).
 KB_SIGLIP_KEY: str = "siglip"
 KB_COLQWEN_KEY: str = "colqwen"

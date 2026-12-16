@@ -464,11 +464,18 @@
     const segmentsEl = document.getElementById(`${key}-segments`);
     const downloadTxt = document.getElementById(`${key}-download-txt`);
     const downloadSrt = document.getElementById(`${key}-download-srt`);
+    // Silence, music or a video without sound gives no text (KI-183).
+    const spoken = Boolean((transcript.text || "").trim());
     if (textEl) {
-      textEl.textContent = transcript.text;
+      textEl.textContent = spoken ? transcript.text : "No speech was found in this clip.";
     }
+    [downloadTxt, downloadSrt].forEach((link) => {
+      if (link) {
+        link.hidden = !spoken;
+      }
+    });
     if (languageEl) {
-      const code = transcript.language || "";
+      const code = spoken ? transcript.language || "" : "";
       const name = LANGUAGE_NAMES[code];
       languageEl.textContent = code ? `Language: ${name ? `${name} (${code})` : code}` : "";
     }

@@ -610,6 +610,12 @@ a {
   text-overflow: ellipsis;
 }
 
+/* A whole sentence about a finished document: it wraps. */
+.kb-note {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
 .kb-badge {
   display: inline-block;
   padding: 3px 10px;

@@ -243,7 +243,7 @@ def render(
     log.info(
         "[%s %s] transcribed '%s' -> %d segment(s), %.1fs (language=%s%s)",
         backend, transcriber.name, path.name, len(segments), duration,
-        result.language, "" if hint else " auto-detected",
+        result.language or "none", "" if hint else " auto-detected",
     )
     return TranscriptResult(
         text=text,

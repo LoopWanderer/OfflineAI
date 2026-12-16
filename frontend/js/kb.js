@@ -213,6 +213,12 @@
       const chunks = status.num_chunks || doc.num_chunks || 0;
       badge.textContent = chunks ? `Ready · ${chunks} chunk${chunks === 1 ? "" : "s"}` : "Ready";
       cell.appendChild(badge);
+      if (doc.note) {
+        const note = document.createElement("span");
+        note.className = "kb-note";
+        note.textContent = doc.note;
+        cell.appendChild(note);
+      }
     } else if (state === "error") {
       const badge = document.createElement("span");
       badge.className = "kb-badge kb-badge-error";
