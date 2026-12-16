@@ -3946,3 +3946,5 @@ also wait for what other programs are writing, and the slow case was a busy disk
 a suspected ending. Translations need fewer.
 
 **Waiting for the card:** DV-377 to DV-384, with the inputs of group 7.
+
+**Tests:** 3,140 passed, 4 skipped, 0 failed (14 min 42 s, beside the hardware checks).
