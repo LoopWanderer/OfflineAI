@@ -79,6 +79,11 @@ def _valid_course_json(language="es", level="A1"):
 # The right answers to the Spanish mock course's three exercises.
 SOLVED_ES = '{"1": ["hola"], "2": ["agua"], "3": ["libro"]}'
 
+# The English title, description and headings of the mock course, asked for at the end (KI-246).
+HEADINGS_ES = {"title": "First Steps in Spanish", "description": "You learn to say hello.", "units": [
+    {"title": "Saying Hello", "lessons": ["Greetings and Thanks"]},
+    {"title": "Things Around You", "lessons": ["Food and Books"]}]}
+
 # What the real model wrote in the hardware checks of 2026-12-16, shortened.
 REAL = json.loads((Path(__file__).parent / "data" / "atelier_real_answers.json").read_text(encoding="utf-8"))
 REAL_COURSES = REAL["courses"]
@@ -89,6 +94,14 @@ def _write_course(replies, language="es", level="A1", **options):
     stub = StubClient([r if isinstance(r, str) else json.dumps(r, ensure_ascii=False) for r in replies])
     author = ca.VLMCourseAuthor(stub, **options)
     return asyncio.run(author.author(ca.CourseSpec(language, level, "greetings"))), stub
+
+
+def _asked(stub):
+    """What each request of the author's was about."""
+    kinds = {"Write a course": "course", "These parts of": "fields", "Solve these": "solve", "A course teaches": "headings"}
+    return ["units" if "missing unit(s)" in m[-1]["content"] else next(
+        (kind for start, kind in kinds.items() if m[-1]["content"].startswith(start)), "course again")
+        for m in stub.calls]
 
 
 def _all_items(course, kind):
@@ -174,23 +187,19 @@ def test_parse_course_json_handles_fenced_and_chatty_replies():
 
 
 def test_vlm_author_succeeds_on_first_valid_reply():
-    stub = StubClient([_valid_course_json(), SOLVED_ES])
-    author = ca.VLMCourseAuthor(stub)
-    course = asyncio.run(author.author(ca.CourseSpec("es", "A1", "greetings")))
+    course, stub = _write_course([_valid_course_json(), SOLVED_ES, HEADINGS_ES])
     assert ca.validate_course(course) == []
     assert course["id"].startswith("course-")
-    assert len(stub.calls) == 2  # the course, then its exercises solved
+    assert _asked(stub) == ["course", "solve", "headings"]
 
 
 def test_vlm_author_auto_retries_with_the_error_in_the_reprompt():
     # First reply is malformed (empty units); second is valid. The retry must
     # carry the validation error text (the auto-retry contract).
     bad = '{"language":"es","level":"A1","focus":"x","title":"t","description":"","units":[]}'
-    stub = StubClient([bad, _valid_course_json(), SOLVED_ES])
-    author = ca.VLMCourseAuthor(stub, max_retries=2)
-    course = asyncio.run(author.author(ca.CourseSpec("es", "A1", "greetings")))
+    course, stub = _write_course([bad, _valid_course_json(), SOLVED_ES, HEADINGS_ES], max_retries=2)
     assert ca.validate_course(course) == []
-    assert len(stub.calls) == 3  # two tries, then the exercises solved
+    assert _asked(stub) == ["course", "course again", "solve", "headings"]
     # The 2nd prompt's user message must include the previous error.
     retry_user = stub.calls[1][-1]["content"]
     assert "did NOT satisfy the schema" in retry_user
@@ -346,7 +355,7 @@ def test_the_language_of_a_sentence(text, language, wrong):
 
 def test_the_prompt_names_the_language_of_every_field():
     german = ca.build_authoring_messages(ca.CourseSpec("de", "A1", "travel"))[-1]["content"]
-    for field in ("'title'", "'description'", "'explanation'", "'translation'", "'hint'", "'flashcard_prompt'"):
+    for field in ("'title'", "'explanation'", "'translation'", "'hint'", "'flashcard_prompt'"):
         assert field in german[german.index("- In English:"):german.index("- In German:")]
     for field in ("'term'", "'example'", "'text'", "'sentence'", "'answer'"):
         assert field in german[german.index("- In German:"):german.index("PICTURES:")]
@@ -358,23 +367,102 @@ def test_the_prompt_names_the_language_of_every_field():
     assert "its meaning in English" not in english and '"translate"' not in english
 
 
-def test_wrong_languages_go_back_to_the_model_with_its_own_reply():
+def _spanish_where_english_belongs():
+    """The mock course with what the real model gets wrong in every first answer (KI-246)."""
+    course = ca.build_mock_course(ca.CourseSpec("es", "A1", "greetings"))
+    course.update(title="Primeros pasos en español", description="Este curso te ayudará a saludar.")
+    course["units"][0].update(title="Saludos y despedidas")
+    course["units"][0]["lessons"][0].update(title="¡Hola! ¿Cómo estás?")
+    return course
+
+
+def test_the_headings_are_asked_for_on_their_own():
+    """KI-246: the course was written two or three times over for its headings, and kept
+    "Unit 1" when they came back in Spanish once more."""
+    course, stub = _write_course([_spanish_where_english_belongs(), SOLVED_ES, HEADINGS_ES])
+    assert _asked(stub) == ["course", "solve", "headings"]
+    assert (course["title"], course["description"]) == ("First Steps in Spanish", "You learn to say hello.")
+    assert [(u["title"], [l["title"] for l in u["lessons"]]) for u in course["units"]] == [
+        ("Saying Hello", ["Greetings and Thanks"]), ("Things Around You", ["Food and Books"])]
+    # The request tells what the lessons teach by its meaning: no Spanish to carry on in.
+    request = stub.calls[2][-1]["content"]
+    assert "hello; thank you; water" in request and "hola" not in request.lower()
+    assert "Saludos" not in request and "in ENGLISH" in request
+
+
+def test_headings_that_stay_wrong_are_replaced_by_plain_ones():
+    spanish = {"title": "Primeros pasos en español", "description": "You learn to say hello.", "units": [
+        {"title": "Saludos y despedidas", "lessons": ["Greetings and Thanks"]}, {"title": "Unit 2: Around You"}]}
+    course, stub = _write_course([_spanish_where_english_belongs(), SOLVED_ES, spanish, "no"])
+    assert _asked(stub) == ["course", "solve", "headings", "headings"]  # once more, not for ever
+    assert course["title"] == "Spanish A1: greetings"
+    assert course["description"] == "You learn to say hello."  # what was right is kept
+    assert [u["title"] for u in course["units"]] == ["Unit 1", "Around You"]
+    assert course["units"][0]["lessons"][0]["title"] == "Greetings and Thanks"
+    assert ca.validate_course(course) == []
+
+
+def test_a_correction_asks_only_for_the_wrong_fields():
+    """KI-246: one wrong word cost a whole new course, 12 to 40 s."""
+    wrong = _spanish_where_english_belongs()
+    items = wrong["units"][0]["lessons"][0]["items"]
+    word = items[0]
+    grammar = next(i for i in items if i["type"] == "grammar")
+    right = word["translation"]
+    word["translation"] = "un saludo para los amigos y la familia"
+    grammar["explanation"] = "Los sustantivos en español tienen género y número."
+    course, stub = _write_course([
+        wrong, {"1": right, "2": "Los sustantivos tienen género."},  # the second is still Spanish
+        {"1": "Spanish nouns are masculine or feminine."}, SOLVED_ES, HEADINGS_ES])
+    assert _asked(stub) == ["course", "fields", "fields", "solve", "headings"]
+    first, second = (stub.calls[n][-1]["content"] for n in (1, 2))
+    assert "un saludo para los amigos" in first and "Los sustantivos en español" in first
+    assert "gracias" not in first and len(first) < 1500  # the rest of the course isn't sent
+    assert len(stub.calls[1]) == 2
+    assert "un saludo" not in second and "Los sustantivos" in second  # only what is still wrong
+    assert _all_items(course, "vocab")[0]["translation"] == right
+    assert _all_items(course, "grammar")[0]["explanation"] == "Spanish nouns are masculine or feminine."
+
+
+def test_a_wrong_exercise_is_written_again_alone():
     wrong = ca.build_mock_course(ca.CourseSpec("es", "A1", "greetings"))
-    wrong["description"] = "Este curso de español te ayudará a saludar."
-    course, stub = _write_course([wrong, _valid_course_json(), SOLVED_ES])
-    assert course["description"].startswith("A A1 starter course")
-    roles = [m["role"] for m in stub.calls[1]]
-    assert roles == ["system", "user", "assistant", "user"]
-    assert "Este curso" in stub.calls[1][2]["content"]
-    assert "description: must be in English" in stub.calls[1][3]["content"]
+    item = next(i for i in wrong["units"][0]["lessons"][0]["items"] if i.get("exercise_type") == "multiple_choice")
+    item.pop("answer")
+    number = [i for i in _all_items(wrong, "exercise")].index(item)
+    again = {"exercise_type": "multiple_choice", "question": "Which word means 'water'?",
+             "choices": ["agua", "libro", "hola"], "answer": "A"}
+    course, stub = _write_course([wrong, {"1": again}, SOLVED_ES, HEADINGS_ES])
+    assert _asked(stub) == ["course", "fields", "solve", "headings"]
+    assert "'answer' must be a string" in stub.calls[1][-1]["content"]
+    assert _all_items(course, "exercise")[number]["answer"] == "agua"
+
+
+def test_an_incomplete_item_does_not_cost_the_course():
+    """A word without its meaning is asked for, and left out when that doesn't help."""
+    wrong = ca.build_mock_course(ca.CourseSpec("es", "A1", "greetings"))
+    items = wrong["units"][0]["lessons"][0]["items"]
+    items[1].pop("translation")
+    items[2].pop("flashcard_prompt")
+    items.append("a note")
+    course, stub = _write_course([wrong, "no", "no", SOLVED_ES, HEADINGS_ES])
+    assert _asked(stub)[:3] == ["course", "fields", "fields"]
+    assert [i["term"] for i in course["units"][0]["lessons"][0]["items"] if i["type"] == "vocab"] == ["hola", "agua"]
+    assert _all_items(course, "vocab")[1]["flashcard_prompt"] == "a simple, clear picture of water"
+    assert ca.validate_course(course) == []
+
+
+def test_an_english_course_keeps_its_own_headings():
+    """They are in the right language from the start, so nothing is asked for."""
+    _, stub = _write_course([_valid_course_json("en"), "no", "no"], language="en")
+    assert _asked(stub) == ["course", "solve", "solve"]
 
 
 def test_a_wrong_picture_description_alone_costs_no_second_try():
     """It is made from the word's meaning; writing the course again takes up to a minute."""
     wrong = ca.build_mock_course(ca.CourseSpec("es", "A1", "greetings"))
     wrong["units"][0]["lessons"][0]["items"][2]["flashcard_prompt"] = "Un vaso de agua"
-    course, stub = _write_course([wrong, SOLVED_ES])
-    assert len(stub.calls) == 2
+    course, stub = _write_course([wrong, SOLVED_ES, HEADINGS_ES])
+    assert _asked(stub) == ["course", "solve", "headings"]
     assert _all_items(course, "vocab")[2]["flashcard_prompt"] == "a simple, clear picture of water"
 
 
@@ -383,14 +471,14 @@ def test_a_unit_that_lost_everything_is_asked_for_again():
     whole = ca.build_mock_course(ca.CourseSpec("es", "A1", "greetings"))
     broken = copy.deepcopy(whole)
     broken["units"][1]["lessons"][0]["items"] = [{"type": "example", "text": "I am here.", "translation": "Я здесь"}]
-    course, stub = _write_course([broken] * 3 + [{"units": whole["units"][1:]}, SOLVED_ES])
+    course, stub = _write_course([broken, "no", "no", {"units": whole["units"][1:]}, SOLVED_ES, HEADINGS_ES])
     assert len(course["units"]) == 2
-    assert "missing unit(s)" in stub.calls[3][-1]["content"]
+    assert _asked(stub) == ["course", "fields", "fields", "units", "solve", "headings"]
 
 
 def test_what_stays_in_the_wrong_language_is_taken_out():
     """The model keeps at it: the course still comes out, without the wrong parts."""
-    course, _ = _write_course([REAL_COURSES["de_C1"]] * 3, language="de", level="C1")
+    course, _ = _write_course([REAL_COURSES["de_C1"]], language="de", level="C1")
     assert course["title"] == "German C1: greetings"
     assert [u["title"] for u in course["units"]] == ["Unit 1", "Unit 2"]  # "Verkehrsentwicklung" too
     assert [i["term"] for i in _all_items(course, "vocab")] == ["Klimaschutz", "Förderung"]
@@ -400,7 +488,7 @@ def test_what_stays_in_the_wrong_language_is_taken_out():
 
 @pytest.mark.parametrize("replies, language", [
     (["no", '{"units": []}', "no"], "es"),
-    ([REAL_COURSES["en_A1"]] * 3 + ["no", "no"], "en"),  # Russian to the end: no words left
+    ([REAL_COURSES["en_A1"]], "en"),  # Russian to the end: no words left
 ])
 def test_a_failed_course_is_explained_in_plain_words(replies, language):
     with pytest.raises(ca.CourseAuthoringError) as failed:
@@ -418,10 +506,15 @@ def test_the_missing_unit_is_asked_for():
     assert "Now write the 1 missing unit(s)" in stub.calls[1][-1]["content"]
     assert "gracias" in stub.calls[1][-1]["content"]  # what was taught already
 
+    # It sends the first unit along emptied (3 of the 9 such requests on the card).
+    shell = {**whole["units"][0], "lessons": [{"title": "Lesson 1", "items": []}]}
+    course, stub = _write_course([half, {"units": [shell, whole["units"][1]]}, SOLVED_ES, HEADINGS_ES])
+    assert _asked(stub) == ["course", "units", "solve", "headings"] and len(course["units"]) == 2
+
     # Two units that both lost their titles are still two units.
     first, second = REAL_COURSES["de_C1"]["units"]
     plain = {**REAL_COURSES["de_C1"], "units": [first]}
-    course, _ = _write_course([plain] * 3 + [{"units": [second]}], language="de", level="C1")
+    course, _ = _write_course([plain, "no", "no", {"units": [second]}], language="de", level="C1")
     assert [u["title"] for u in course["units"]] == ["Unit 1", "Unit 2"]
 
     # Without an answer to that, the short course is still a course.
@@ -431,9 +524,9 @@ def test_the_missing_unit_is_asked_for():
 
 def test_the_page_is_told_what_the_author_is_doing():
     phases = []
-    stub = StubClient(["no", _valid_course_json(), SOLVED_ES])
+    stub = StubClient(["no", _valid_course_json(), SOLVED_ES, json.dumps(HEADINGS_ES)])
     asyncio.run(ca.VLMCourseAuthor(stub).author(ca.CourseSpec("es", "A1", "x"), on_phase=phases.append))
-    assert phases == ["Correcting the course…", "Checking the exercises…"]
+    assert phases == ["Correcting the course…", "Checking the exercises…", "Writing the headings…"]
 
 
 # ===========================================================================

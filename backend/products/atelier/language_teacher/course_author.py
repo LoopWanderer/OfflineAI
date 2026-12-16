@@ -24,14 +24,16 @@ owns the *authoring* half of Language Teacher:
 
        * ``VLMCourseAuthor`` (the REAL path, also runnable against the sandbox
          VLM in tests): calls the shared VLM ChatClient, parses, validates, and
-         **auto-retries** on a schema violation or a field in the wrong language,
+         **auto-retries** when there are no units, lessons and items to work with,
          with its last reply and the errors in the reprompt -- up to
-         `config.LANGUAGE_TEACHER_AUTHOR_MAX_RETRIES` times -- then takes out what
-         is still in the wrong language, asks for a missing unit, has the model
-         solve the exercises (`exercises.py`), and raises a plain
-         `CourseAuthoringError` if it still cannot get a valid course. This whole loop is pure Python + the frozen ChatClient
-         interface, so it runs FOR REAL under pytest with a stub client (a
-         malformed-then-valid stub exercises the retry path).
+         `config.LANGUAGE_TEACHER_AUTHOR_MAX_RETRIES` times. Single fields that are
+         missing or in the wrong language are asked for on their own, as often
+         (`corrections.py`, KI-246), and what is still wrong then is taken out. It
+         asks for a missing unit, has the model solve the exercises
+         (`exercises.py`), gets the English title, description and headings with
+         one short request, and raises a plain `CourseAuthoringError` if there is
+         no course after all. This whole loop is pure Python + the frozen
+         ChatClient interface, so it runs FOR REAL under pytest with a stub client.
 
        * ``MockCourseAuthor`` (the sandbox default, `component_mode("vlm")=="mock"`):
          deterministically builds a coherent, schema-valid course from the spec
@@ -58,7 +60,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from backend import config, model_json, vlm
-from backend.products.atelier.language_teacher import exercises, wording
+from backend.products.atelier.language_teacher import corrections, exercises, wording
 from backend.products.atelier.language_teacher.exercises import (
     EX_FILL_BLANK,
     EX_MULTIPLE_CHOICE,
@@ -319,11 +321,19 @@ def flashcard_prompt(item: Dict[str, Any], language: str) -> str:
     """The English description a word's flashcard is drawn from. Courses exported
     before 2026-12-16 have descriptions in the language taught, which FLUX doesn't
     understand; those are made anew from the word's meaning."""
-    return wording.picture_prompt(item.get("flashcard_prompt") or "", _picture_meaning(item, language))
+    return wording.picture_prompt(str(item.get("flashcard_prompt") or ""), _picture_meaning(item, language))
 
 
 def _item_faults(item: Dict[str, Any], language: str) -> List[Tuple[str, str]]:
-    """(field, what is wrong with it) for one item of a course that fits the schema."""
+    """(field, what is wrong with it) for one item of the model's: what is missing or
+    misshapen, or else what is in the wrong language."""
+    misfits: List[str] = []
+    _validate_item({**item, "flashcard_prompt": "x"}, "", misfits)  # that one is looked at below
+    if misfits:
+        found = [line.lstrip(".").partition(": ") for line in misfits]
+        if item["type"] == ITEM_EXERCISE:
+            return [("exercise", "; ".join(f"'{key}' {problem}" for key, _, problem in found))]
+        return [(key, problem) for key, _, problem in found]
     name = config.LANGUAGE_TEACHER_LANGUAGES.get(language, language)
     taught, english = f"must be in {name}", "must be in English"
     faults: List[Tuple[str, str]] = []
@@ -338,7 +348,7 @@ def _item_faults(item: Dict[str, Any], language: str) -> List[Tuple[str, str]]:
         if (item.get("example") or "").strip() and wording.is_not_in(
                 item["example"], language, sentence=True):
             faults.append(("example", taught))
-        problem = wording.picture_problem(item["flashcard_prompt"], _picture_meaning(item, language))
+        problem = wording.picture_problem(str(item.get("flashcard_prompt") or ""), _picture_meaning(item, language))
         if problem:
             faults.append(("flashcard_prompt", problem))
     elif item["type"] == ITEM_EXAMPLE:
@@ -363,6 +373,13 @@ def _titles(course: Dict[str, Any]):
             yield f"units[{ui}].lessons[{li}].title", lesson, f"Lesson {li + 1}"
 
 
+def _plain_title(spec_or_course: Any) -> str:
+    """"German A1: travel and greetings", for a course without a usable title."""
+    get = spec_or_course.get if isinstance(spec_or_course, dict) else lambda k: getattr(spec_or_course, k)
+    name = config.LANGUAGE_TEACHER_LANGUAGES.get(get("language"), get("language"))
+    return f"{name} {get('level')}: {get('focus')}"
+
+
 def _wrong_titles(course: Dict[str, Any]) -> List[Tuple[str, Dict[str, Any], str]]:
     """The unit and lesson titles that aren't English. One German word can't be told from
     an English one ("Verkehrspolitik"), so it counts as wrong where another title is."""
@@ -373,9 +390,35 @@ def _wrong_titles(course: Dict[str, Any]) -> List[Tuple[str, Dict[str, Any], str
     return wrong
 
 
+def _plain_description(course: Dict[str, Any]) -> str:
+    name = config.LANGUAGE_TEACHER_LANGUAGES.get(course["language"], course["language"])
+    return f"A {name} course at level {course['level']}. Topic: {course['focus']}."
+
+
+def _has_plain_headings(course: Dict[str, Any]) -> bool:
+    """Whether a title, the description or a heading is one the app put in ("Unit 1")."""
+    return (course["title"] == _plain_title(course)
+            or (course.get("description") or "") in ("", _plain_description(course))
+            or any(holder["title"] == plain for _, holder, plain in _titles(course)))
+
+
+def _wrong_fields(course: Dict[str, Any]) -> List[corrections.WrongField]:
+    """The fields the model has to write again, of the items only: the headings are asked
+    for on their own."""
+    return [corrections.WrongField(item, key, problem)
+            for unit in course["units"] for lesson in unit["lessons"] for item in lesson["items"]
+            for key, problem in _item_faults(item, course["language"])]
+
+
+def _only_pictures(wrong: List[corrections.WrongField]) -> bool:
+    """A picture description alone isn't worth a request: `repair_course` makes one from
+    the word's meaning."""
+    return all(field.key == "flashcard_prompt" for field in wrong)
+
+
 def language_faults(course: Dict[str, Any]) -> List[str]:
-    """Every field of a schema-valid course that is in the wrong language, as
-    path-qualified lines for the model (empty == none found)."""
+    """Every field of a course that is in the wrong language or incomplete, as
+    path-qualified lines for the log (empty == none found)."""
     language = course["language"]
 
     def line(path: str, problem: str, text: Any) -> str:
@@ -395,17 +438,16 @@ def language_faults(course: Dict[str, Any]) -> List[str]:
 
 
 def repair_course(course: Dict[str, Any]) -> None:
-    """Take out of a schema-valid course what is still in the wrong language: a title gets
+    """Take out of a course what is still missing or in the wrong language: a title gets
     a plain English one, a picture description is made from the word's meaning, and an
     item that teaches something wrong goes. May leave lessons without items."""
-    language, level = course["language"], course["level"]
-    name = config.LANGUAGE_TEACHER_LANGUAGES.get(language, language)
+    language = course["language"]
     for _, holder, plain in _wrong_titles(course):
         holder["title"] = plain
     if not _english(course["title"], language):
-        course["title"] = f"{name} {level}: {course['focus']}"
+        course["title"] = _plain_title(course)
     if not _english(course.get("description"), language):
-        course["description"] = f"A {name} course at level {level}. Topic: {course['focus']}."
+        course["description"] = _plain_description(course)
     for unit in course["units"]:
         for lesson in unit["lessons"]:
             kept = []
@@ -413,7 +455,8 @@ def repair_course(course: Dict[str, Any]) -> None:
                 wrong = {key for key, _ in _item_faults(item, language)}
                 if item["type"] == ITEM_VOCAB:
                     item["flashcard_prompt"] = flashcard_prompt(item, language)
-                    wrong.discard("flashcard_prompt")
+                    if item["flashcard_prompt"]:
+                        wrong.discard("flashcard_prompt")
                     if "example" in wrong:
                         item.pop("example")
                         wrong.discard("example")
@@ -519,6 +562,8 @@ def _schema_hint(spec: CourseSpec) -> str:
         example_meaning = "<the same said in other, simpler English words>"
         hint = "<a clue in simple English, without the answer in it>"
         translate = ""
+        about = '  "title": "<course title in English>",\n  "description": "<one paragraph in English>",\n'
+        title = " in English"
         languages = (
             "LANGUAGE: everything is in English, in words a learner at this level knows. Never write a "
             "word of another language anywhere: the learner can come from any country. 'translation' is "
@@ -532,10 +577,13 @@ def _schema_hint(spec: CourseSpec) -> str:
             '        {"type":"exercise","exercise_type":"translate","question":"<a word of this lesson, '
             f'in English>","answer":"<the same word in {taught}>"}},\n'
         )
+        # The course's title and description, and good English headings, are asked for at the
+        # end (KI-246). Units and lessons keep a title here: it gives each a subject.
+        about, title = "", ""
         languages = (
             f"LANGUAGE: the learner reads English and is only beginning to learn {taught}.\n"
-            "- In English: 'title' (of the course, every unit, every lesson and every grammar note), "
-            "'description', 'explanation', 'translation', 'part_of_speech', 'hint' and 'flashcard_prompt'.\n"
+            "- In English: 'explanation', 'translation', 'part_of_speech', 'hint', 'flashcard_prompt' "
+            "and every 'title'.\n"
             f"- In {taught}: 'term', 'example', 'text', 'sentence', 'choices', and the 'answer'.\n"
         )
     row = _STARTER_VOCAB[spec.language][3]
@@ -547,11 +595,10 @@ def _schema_hint(spec: CourseSpec) -> str:
         "{\n"
         f'  "schema_version": {SCHEMA_VERSION}, "language": "{spec.language}", "level": "{spec.level}",\n'
         f'  "focus": {json.dumps(spec.focus, ensure_ascii=False)},\n'
-        '  "title": "<course title in English>",\n'
-        '  "description": "<one paragraph in English>",\n'
+        + about +
         '  "units": [\n'
-        '    { "title": "<unit title in English>", "lessons": [\n'
-        '      { "title": "<lesson title in English>", "items": [\n'
+        f'    {{ "title": "<unit title{title}>", "lessons": [\n'
+        f'      {{ "title": "<lesson title{title}>", "items": [\n'
         f'        {{"type":"vocab","term":"<word or phrase in {taught}>","translation":"{meaning}",'
         f'"part_of_speech":"<optional>","example":"<a sentence in {taught} with this word>",'
         '"flashcard_prompt":"<English description of a picture, see PICTURES>"},\n'
@@ -616,17 +663,14 @@ def build_authoring_messages(
 
 
 def build_more_units_messages(spec: CourseSpec, course: Dict[str, Any], missing: int) -> List[dict]:
-    """Ask for the units a course is short of, with the course so far in view."""
-    so_far = {"title": course["title"], "units": [
-        {"title": u["title"], "lessons": [
-            {"title": lesson["title"], "taught": [i["term"] for i in lesson["items"] if i["type"] == ITEM_VOCAB]}
-            for lesson in u["lessons"]]}
-        for u in course["units"]]}
+    """Ask for the units a course is short of. What is there already is told in a sentence:
+    shown as JSON, the model copied it, with empty lessons (DV-365)."""
+    taught = ", ".join(i["term"] for i in _items(course, ITEM_VOCAB)) or "nothing yet"
     system, user = build_authoring_messages(spec)
     return [system, vlm.make_text_message("user", (
-        f"{user['content']}\n\nThe first part is written. It has only {len(course['units'])} unit(s):\n"
-        + json.dumps(so_far, ensure_ascii=False)
-        + f"\n\nNow write the {missing} missing unit(s): the next step for the same learner, with new "
+        f"{user['content']}\n\nThe first part is written. It has only {len(course['units'])} unit(s) "
+        f"and teaches: {taught}."
+        f"\n\nNow write the {missing} missing unit(s): the next step for the same learner, with new "
         'words and other titles. Return one JSON object {"units": [...]} with ONLY the new unit(s), '
         "in the shape and the languages described above."
     ))]
@@ -676,16 +720,69 @@ def _adopt(raw: Dict[str, Any], spec: CourseSpec) -> Dict[str, Any]:
     """The model's course with what the user chose put in, so that it is judged only on
     what it had to write, and its exercises in the fields the schema asks for."""
     raw.update(schema_version=SCHEMA_VERSION, language=spec.language, level=spec.level, focus=spec.focus)
-    raw.setdefault("description", "")
+
+    def titled(holder: Dict[str, Any], plain: str) -> None:
+        if not isinstance(holder.get("title"), str) or not holder["title"].strip():
+            holder["title"] = plain  # a better one is asked for at the end
+
+    titled(raw, _plain_title(spec))
+    if not isinstance(raw.get("description"), str):
+        raw["description"] = ""
+    units = raw.get("units")
+    for ui, unit in enumerate(units if isinstance(units, list) else []):
+        lessons = unit.get("lessons") if isinstance(unit, dict) else None
+        if isinstance(unit, dict):
+            titled(unit, f"Unit {ui + 1}")
+        for li, lesson in enumerate(lessons if isinstance(lessons, list) else []):
+            if isinstance(lesson, dict):
+                titled(lesson, f"Lesson {li + 1}")
+            items = lesson.get("items") if isinstance(lesson, dict) else None
+            if isinstance(items, list):
+                lesson["items"] = [i for i in items if isinstance(i, dict) and i.get("type") in ITEM_TYPES]
+                for item in lesson["items"]:
+                    if item["type"] == ITEM_EXERCISE:
+                        exercises.settle(item)
+    return raw
+
+
+def _without_shells(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """The reply without units and lessons that hold nothing: asked for the missing units,
+    the model sends the first one along, emptied."""
     units = raw.get("units")
     for unit in units if isinstance(units, list) else []:
-        lessons = unit.get("lessons") if isinstance(unit, dict) else None
-        for lesson in lessons if isinstance(lessons, list) else []:
-            items = lesson.get("items") if isinstance(lesson, dict) else None
-            for item in items if isinstance(items, list) else []:
-                if isinstance(item, dict) and item.get("type") == ITEM_EXERCISE:
-                    exercises.settle(item)
+        if isinstance(unit, dict) and isinstance(unit.get("lessons"), list):
+            unit["lessons"] = [x for x in unit["lessons"] if isinstance(x, dict) and x.get("items")]
+    if isinstance(units, list):
+        raw["units"] = [u for u in units if isinstance(u, dict) and u.get("lessons")]
     return raw
+
+
+def _misshapen(course: Dict[str, Any]) -> List[str]:
+    """What is wrong with the course's frame. An incomplete item isn't: its fields are
+    asked for on their own, like those in the wrong language."""
+    return [problem for problem in validate_course(course) if ".items[" not in problem]
+
+
+def _take_headings(new: Dict[str, Any], course: Dict[str, Any]) -> bool:
+    """Put the new headings that are there and in English into the course. True when all
+    of them were."""
+    language = course["language"]
+    wrong = {id(holder) for _, holder, _ in _wrong_titles(new)}
+    pairs = [(new["units"][u], unit) for u, unit in enumerate(course["units"])]
+    pairs += [(new["units"][u]["lessons"][n], lesson) for u, unit in enumerate(course["units"])
+              for n, lesson in enumerate(unit["lessons"])]
+    good = True
+    for written, holder in pairs:
+        if written["title"] and id(written) not in wrong:
+            holder["title"] = written["title"]
+        else:
+            good = False
+    for key in ("title", "description"):
+        if new[key] and _english(new[key], language):
+            course[key] = new[key]
+        else:
+            good = False
+    return good
 
 
 class VLMCourseAuthor:
@@ -717,6 +814,7 @@ class VLMCourseAuthor:
         spec = spec.normalized()
         client = self._resolve_client()
         course = await self._write(client, spec, on_phase)
+        await self._correct_fields(client, spec, course, on_phase)
         repair_course(course)
         _drop_empty(course)  # before counting: a unit that lost everything isn't there
         missing = config.LANGUAGE_TEACHER_MIN_UNITS - len(course["units"])
@@ -729,16 +827,17 @@ class VLMCourseAuthor:
         if not _items(course, ITEM_VOCAB):
             log.warning("course for %s/%s: no words were left after the checks", spec.language, spec.level)
             raise CourseAuthoringError(NO_COURSE)
+        if spec.language != "en" or _has_plain_headings(course):
+            on_phase("Writing the headings…")
+            await self._write_headings(client, spec, course)
         return normalize_course(course, spec)
 
     async def _write(
         self, client: "vlm.ChatClient", spec: CourseSpec, on_phase: PhaseCb
     ) -> Dict[str, Any]:
-        """The course as the model writes it: 1 attempt and up to `_max_retries`
-        corrections. Returns the attempt with the fewest language faults; raises when
-        none fits the schema."""
-        best: Optional[Dict[str, Any]] = None
-        fewest = 0
+        """The course as the model writes it: the first attempt with units, lessons and
+        items, of one and up to `_max_retries` more. Wrong fields are asked for on their
+        own afterwards, and the headings at the very end (KI-246)."""
         problems: List[str] = []
         last_reply = ""
         for attempt in range(self._max_retries + 1):
@@ -759,27 +858,65 @@ class VLMCourseAuthor:
                     last_reply = ""
                 log.warning("course authoring attempt %d: unparseable reply (%s)", attempt + 1, problems[0])
                 continue
-            problems = validate_course(raw)
+            problems = _misshapen(raw)
             if problems:
                 log.warning("course authoring attempt %d: %d schema error(s): %s",
                             attempt + 1, len(problems), problems[:5])
                 continue
-            problems = language_faults(raw)
-            if best is None or len(problems) < fewest:
-                best, fewest = raw, len(problems)
-            # A picture description alone isn't worth writing the course again for:
-            # `repair_course` makes one from the word's meaning.
-            if all(".flashcard_prompt: " in problem for problem in problems):
-                break
-            log.warning("course authoring attempt %d: %d field(s) in the wrong language: %s",
-                        attempt + 1, len(problems), problems[:5])
-        if best is None:
-            log.warning("course for %s/%s '%s' given up after %d attempt(s): %s",
-                        spec.language, spec.level, spec.focus, self._max_retries + 1, problems[:5])
-            raise CourseAuthoringError(NO_COURSE)
-        log.info("course authored for %s/%s '%s' on attempt %d (%d language fault(s) left to repair)",
-                 spec.language, spec.level, spec.focus, attempt + 1, fewest)
-        return best
+            faults = language_faults(raw)
+            log.info("course authored for %s/%s '%s' on attempt %d; %d field(s) to put right: %s",
+                     spec.language, spec.level, spec.focus, attempt + 1, len(faults), faults[:5])
+            return raw
+        log.warning("course for %s/%s '%s' given up after %d attempt(s): %s",
+                    spec.language, spec.level, spec.focus, self._max_retries + 1, problems[:5])
+        raise CourseAuthoringError(NO_COURSE)
+
+    async def _correct_fields(
+        self, client: "vlm.ChatClient", spec: CourseSpec, course: Dict[str, Any], on_phase: PhaseCb
+    ) -> None:
+        """Ask for the wrong fields, and only for them, until they are right or
+        `_max_retries` requests are used up. `repair_course` deals with the rest."""
+
+        def is_right(item: Dict[str, Any], key: str) -> bool:
+            if key == corrections.EXERCISE:
+                exercises.settle(item)
+            return key not in dict(_item_faults(item, spec.language))
+
+        for attempt in range(self._max_retries):
+            wrong = _wrong_fields(course)
+            if _only_pictures(wrong):
+                return
+            on_phase("Correcting the course…")
+            wrong = wrong[:_MAX_ERRORS_SHOWN]
+            reply = await client.chat(
+                [vlm.make_text_message("system", _SYSTEM_PROMPT),
+                 vlm.make_text_message("user", corrections.fields_prompt(wrong, spec.language_name, spec.level))],
+                max_tokens=min(3000, 200 + 150 * len(wrong)), temperature=0.2 + 0.3 * attempt,
+            )
+            fixed = corrections.apply_fields(reply, wrong, is_right)
+            log.info("course correction %d: %d of %d field(s) put right: %s", attempt + 1, fixed,
+                     len(wrong), [f"{field.key} {field.problem}" for field in wrong[:5]])
+
+    async def _write_headings(
+        self, client: "vlm.ChatClient", spec: CourseSpec, course: Dict[str, Any]
+    ) -> None:
+        """English title, description and headings for the finished course. One that isn't
+        English is asked for once more; then the plain one ("Unit 2") stays."""
+        messages = [
+            vlm.make_text_message("system", (
+                "You write short, clear English headings for language courses. You output only JSON.")),
+            vlm.make_text_message("user", corrections.headings_prompt(course, spec.language_name)),
+        ]
+        for attempt in range(2):
+            reply = await client.chat(messages, max_tokens=700, temperature=0.3 + 0.3 * attempt)
+            new = corrections.read_headings(reply, course)
+            if new is None:
+                log.warning("course headings, attempt %d: unreadable reply", attempt + 1)
+                continue
+            good = _take_headings(new, course)
+            log.info("course headings, attempt %d: %s", attempt + 1, "all taken" if good else "some not in English")
+            if good:
+                return
 
     async def _more_units(
         self, client: "vlm.ChatClient", spec: CourseSpec, course: Dict[str, Any], missing: int
@@ -790,15 +927,16 @@ class VLMCourseAuthor:
             reply = await client.chat(
                 build_more_units_messages(spec, course, missing), max_tokens=3000, temperature=0.4)
             try:
-                raw = _adopt(parse_course_json(reply), spec)
+                raw = _adopt(_without_shells(parse_course_json(reply)), spec)
             except CourseParseError as exc:
                 log.warning("missing unit(s), attempt %d: %s", attempt + 1, exc)
                 continue
             added = {**course, "units": raw.get("units")}
-            problems = validate_course(added)
+            problems = _misshapen(added)
             if problems:
                 log.warning("missing unit(s), attempt %d: %s", attempt + 1, problems[:5])
                 continue
+            await self._correct_fields(client, spec, added, _no_phase)
             repair_course(added)
             _drop_empty(added)
             # The model may send the first unit along again: only one with new words is new.
