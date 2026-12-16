@@ -130,3 +130,37 @@ def test_get_resources_returns_the_documented_shape():
         assert set(reading.keys()) == {"used_gb", "total_gb"}
         assert isinstance(reading["used_gb"], float)
         assert isinstance(reading["total_gb"], float)
+
+
+class _Card:
+    """An idle 16 GB card whose driver keeps 431 MiB for itself, as measured (KI-184)."""
+
+    nvmlMemory_v2 = 2
+    MIB = 1024 * 1024
+
+    def __init__(self, knows_v2=True):
+        self.knows_v2 = knows_v2
+
+    def nvmlInit(self):
+        pass
+
+    nvmlShutdown = nvmlInit
+
+    def nvmlDeviceGetHandleByIndex(self, index):
+        return index
+
+    def nvmlDeviceGetMemoryInfo(self, handle, version=None):
+        if version and not self.knows_v2:
+            raise RuntimeError("Function Not Found")
+        used = 1 if version == 2 else 432
+        return type("Memory", (), {"used": used * self.MIB, "total": 16384 * self.MIB})
+
+
+def test_the_meter_leaves_out_what_the_driver_reserves(monkeypatch):
+    monkeypatch.setattr(resource_monitor, "pynvml", _Card())
+    assert resource_monitor.get_vram() == {"used_gb": 0.0, "total_gb": 16.0}
+
+
+def test_the_meter_still_works_with_an_older_driver(monkeypatch):
+    monkeypatch.setattr(resource_monitor, "pynvml", _Card(knows_v2=False))
+    assert resource_monitor.get_vram() == {"used_gb": 0.42, "total_gb": 16.0}

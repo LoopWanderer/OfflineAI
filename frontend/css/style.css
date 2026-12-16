@@ -204,6 +204,7 @@ a {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 22px;
+  color: inherit; /* a button's own text colour is black (KI-181) */
   cursor: pointer;
   text-align: left;
   transition: background 0.15s ease, transform 0.1s ease, border-color 0.15s ease;

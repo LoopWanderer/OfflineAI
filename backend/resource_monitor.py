@@ -52,6 +52,16 @@ class ResourceReading:
         return {"used_gb": round(self.used_gb, 2), "total_gb": round(self.total_gb, 2)}
 
 
+def _memory_info(handle):
+    """The card's memory as `nvidia-smi` shows it. The first version of this call counts
+    the memory the driver keeps for itself as used: 0.4 GB on an idle card (KI-184). An
+    older driver or pynvml has only that one."""
+    try:
+        return pynvml.nvmlDeviceGetMemoryInfo(handle, version=pynvml.nvmlMemory_v2)
+    except Exception:  # noqa: BLE001 - whatever an older one raises
+        return pynvml.nvmlDeviceGetMemoryInfo(handle)
+
+
 def _query_gpu_vram_via_pynvml() -> Optional[ResourceReading]:
     """Return a real VRAM reading from the first NVIDIA GPU, or None.
 
@@ -69,7 +79,7 @@ def _query_gpu_vram_via_pynvml() -> Optional[ResourceReading]:
         return None
     try:
         handle = pynvml.nvmlDeviceGetHandleByIndex(0)
-        mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
+        mem = _memory_info(handle)
         return ResourceReading(
             used_gb=mem.used / BYTES_PER_GB,
             total_gb=mem.total / BYTES_PER_GB,

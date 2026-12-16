@@ -155,13 +155,13 @@ def open_page(in_browser):
     def run_page(name, script, *, answers="const answer = () => ({});"):
         text = (frontend / name).read_text(encoding="utf-8")
         style = (frontend / "css" / "style.css").as_uri()
-        files = [f for f in re.findall(r'<script[^>]*src="/js/([^"]+)"', text)
-                 if not f.startswith("vendor/")]
-        body = re.search(r"<body[^>]*>(.*)</body>", text, re.DOTALL).group(1)
-        body = re.sub(r"<script\b.*?</script>", "", body, flags=re.DOTALL)
+        before, body = re.search(r"(.*?)<body[^>]*>(.*)</body>", text, re.DOTALL).groups()
+        scripts = re.findall(r"<script\b.*?</script>", before, re.DOTALL)
+        body = "".join(scripts) + body
+        body = body.replace('src="/js/', f'src="{(frontend / "js").as_uri()}/')
         # The server first: a page asks it for things as soon as it is open.
         head = f"<link rel='stylesheet' href='{style}'><script>{_PAGE_SERVER}{answers}</script>"
         # The page's own scripts start once the document is complete.
-        return in_browser("await later(100);" + script, files=files, body=head + body)
+        return in_browser("await later(100);" + script, body=head + body)
 
     return run_page

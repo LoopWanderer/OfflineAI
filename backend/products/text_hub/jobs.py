@@ -139,6 +139,11 @@ class Job:
             ]
             self.total = len(self.sections)
 
+    def set_notes(self, notes: List[str]) -> None:
+        """What the page tells the user about the result (`meta.notes`)."""
+        with self._lock:
+            self.meta = {**self.meta, "notes": list(notes)}
+
     def set_stage(self, stage: str, *, phase: str = "") -> None:
         with self._lock:
             self.stage = stage

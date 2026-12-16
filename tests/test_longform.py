@@ -277,15 +277,134 @@ def test_fallback_outline_has_arc_shape_and_exact_count():
     assert "Resolution" in outline.chapters[-1].arc
 
 
-def test_parse_book_outline_pins_chapter_count():
-    spec = _spec(target_chapters=4)
+class _Planner:
+    """A model that plans the chapters it is asked for. `per_reply`: how many fit in one
+    reply before it is cut off (KI-200: about 30 short ones in 1,400 tokens). `fails`:
+    numbers of the requests it answers with prose. `restarts`: counts from 1 in every part."""
+
+    def __init__(self, per_reply=99, fails=(), restarts=False):
+        self.per_reply, self.fails, self.restarts = per_reply, fails, restarts
+        self.asked = []  # the chapters each request asks for
+        self.prompts = []
+
+    async def chat(self, messages, *, max_tokens=None, temperature=None, **kwargs):
+        prompt = longform.messages_text(messages)
+        if '{"chapters": [' not in prompt:
+            return "The tide came in."
+        self.prompts.append(prompt)
+        part = re.search(r"numbers (\d+) to (\d+)", prompt)
+        whole = re.search(r"Plan EXACTLY (\d+) chapters", prompt)
+        first, last = (int(part[1]), int(part[2])) if part else (1, int(whole[1]))
+        self.asked.append((first, last))
+        if len(self.asked) in self.fails:
+            return "Of course! What a lovely premise."
+        shift = first - 1 if self.restarts else 0
+        reply = json.dumps({"chapters": [
+            {"number": n - shift, "title": f"Title {n}", "arc": f"Arc {{{n}}}", "pov": "Mara"}
+            for n in range(first, last + 1)]})
+        cut = reply.find(f'"title": "Title {first + self.per_reply}"')
+        return reply if cut < 0 else reply[:cut + 5]
+
+
+def _planned(client, chapters):
+    spec = _spec(target_chapters=chapters)
     bible = longform.build_fallback_bible(spec)
-    # Model volunteers only 2 chapters -> padded to the requested 4.
-    reply = '{"chapters": [{"title": "A", "arc": "start"}, {"title": "B", "arc": "mid"}]}'
-    outline = longform.parse_book_outline(reply, spec, bible)
-    assert outline is not None and outline.model_authored
-    assert len(outline.chapters) == 4
-    assert outline.chapters[0].title == "A"
+    parts = []
+    outline = run(longform.generate_book_outline(
+        spec, bible, client=client, accountant=longform.TokenAccountant(),
+        on_part=lambda first, last: parts.append((first, last))))
+    assert [c.number for c in outline.chapters] == list(range(1, chapters + 1))
+    assert parts == client.asked
+    return outline, longform.plan_notes(bible, outline)[1:]  # the first is about the bible
+
+
+def test_a_long_books_plan_is_asked_for_in_parts():
+    """KI-200: 60 chapters don't fit in one reply; the cut-off reply was thrown away and
+    the book silently got the app's standard plan."""
+    client = _Planner(per_reply=30)
+    outline, notes = _planned(client, 60)
+    assert [c.title for c in outline.chapters] == [f"Title {n}" for n in range(1, 61)]
+    assert client.asked == [(1, 12), (13, 24), (25, 36), (37, 48), (49, 60)]
+    assert outline.model_authored and notes == []
+    assert "12. Title 12: Arc {12}" in client.prompts[1]  # it knows what came before
+    assert ["end the book" in p for p in client.prompts] == [False] * 4 + [True]
+
+
+def test_a_short_books_plan_is_still_one_request():
+    client = _Planner()
+    assert _planned(client, 12)[0].model_authored
+    assert client.asked == [(1, 12)] and "in parts" not in client.prompts[0]
+
+
+@pytest.mark.parametrize("client", [_Planner(per_reply=5), _Planner(restarts=True)],
+                         ids=["cut_off", "counts_from_1_again"])
+def test_a_plan_that_comes_back_otherwise_is_completed(client):
+    outline, notes = _planned(client, 24)
+    assert [c.title for c in outline.chapters] == [f"Title {n}" for n in range(1, 25)]
+    assert notes == []
+
+
+def test_one_bad_reply_is_asked_for_again():
+    client = _Planner(fails=(2,))
+    outline, notes = _planned(client, 24)
+    assert client.asked == [(1, 12), (13, 24), (13, 24)]
+    assert outline.model_authored and notes == []
+
+
+def test_the_user_is_told_which_chapters_follow_the_standard_plan():
+    outline, notes = _planned(_Planner(fails=(2, 3)), 36)
+    assert outline.template_chapters == list(range(13, 25))
+    assert outline.chapters[24].title == "Title 25"
+    assert len(notes) == 1 and "chapters 13 to 24." in notes[0]
+
+    outline, notes = _planned(_Planner(fails=range(1, 99)), 5)
+    assert outline.template_chapters == [1, 2, 3, 4, 5] and not outline.model_authored
+    assert len(notes) == 1 and "standard plan" in notes[0]
+
+
+def test_a_model_that_plans_one_chapter_at_a_time_is_not_asked_for_ever():
+    client = _Planner(per_reply=1)
+    outline, notes = _planned(client, 24)
+    assert len(client.asked) == 8
+    assert outline.template_chapters == list(range(9, 25)) and "9 to 24" in notes[0]
+
+
+def test_the_novel_job_carries_the_notes(draft_index, monkeypatch):
+    from backend.products.text_hub import service
+
+    monkeypatch.setattr(service, "_touch_novel_idle", lambda: None)
+    job = jobs.new_job("text_hub", "novel")
+    seen = []
+    report = service._make_novel_reporter(job)
+
+    def on_event(event):
+        report(event)
+        seen.append(job.to_public()["phase"])
+
+    run(_run(_spec(target_chapters=2), index=draft_index, client=_Planner(fails=range(99)),
+             on_event=on_event))
+    assert "Planning the chapters" in seen
+    notes = job.to_public()["meta"]["notes"]
+    assert len(notes) == 2 and "story bible" in notes[0] and "chapter plan" in notes[1]
+
+
+def test_the_novel_page_shows_the_notes(open_page):
+    """At once, not only when the first chapter is done; and gone with the next draft."""
+    assert open_page("pages/text_hub.html", """
+        byId('novel-premise').value = 'A thief.';
+        byId('novel-form').requestSubmit();
+        await later(3000);
+        const seen = [[byId('novel-notes').textContent, byId('novel-notes').hidden]];
+        notes = [];
+        byId('novel-form').requestSubmit();
+        await later(3000);
+        seen.push([byId('novel-notes').textContent, byId('novel-notes').hidden]);
+        return seen;
+    """, answers="""
+        let notes = ['A standard plan was used.'];
+        const answer = (method, path) => /novel|job/.test(path)
+          ? { id: 'n1', status: 'running', phase: 'Writing', sections: [], meta: { notes } } : {};
+    """) == [["A standard plan was used.", False], ["", True]]
 
 
 def test_fallback_chapter_outline_scene_count_and_canon():
@@ -375,6 +494,12 @@ class _LongBookClient:
                 "threads": [{"description": t, "resolve_by_chapter": self.chapters}
                             for t in self.THREADS],
             })
+        if '{"chapters": [' in prompt:
+            part = re.search(r"numbers (\d+) to (\d+)", prompt)
+            first, last = part.groups() if part else (1, self.chapters)
+            return json.dumps({"chapters": [
+                {"number": n, "title": f"The {n}th tide", "arc": "The harbour learns a secret " * 20,
+                 "pov": "PersonA"} for n in range(int(first), int(last) + 1)]})
         if '{"scenes": [' in prompt:
             n = re.search(r"Chapter (\d+) of \d+", prompt).group(1)
             return json.dumps({"scenes": [
@@ -404,7 +529,7 @@ def test_a_60_chapter_novel_never_overflows_the_context(draft_index):
     assert result.complete and len(result.chapters) == 60 and result.bible.model_authored
     assert _largest_call(client) <= _WINDOW_WITH_MARGIN
     assert result.accountant.summary()["overflows"] == 0
-    assert len(client.sent) == result.accountant.summary()["calls"] == 2 + 60 * 3
+    assert len(client.sent) == result.accountant.summary()["calls"] == 1 + 5 + 60 * 3
 
 
 def test_the_no_overflow_check_sees_an_overflow(draft_index, monkeypatch):

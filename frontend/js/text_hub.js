@@ -765,10 +765,18 @@
     const downloadMd = document.getElementById("novel-download-md");
     const downloadTxt = document.getElementById("novel-download-txt");
     const copyBtn = document.getElementById("novel-copy-btn");
+    const notesEl = document.getElementById("novel-notes");
 
     let pollTimer = null;
     let currentJobId = null;
     let lastResult = null;
+
+    // Where the plan isn't the AI's own (KI-200): from the moment it is known.
+    function renderNotes(job) {
+      const notes = (job && job.meta && job.meta.notes) || [];
+      notesEl.textContent = notes.join(" ");
+      notesEl.hidden = notes.length === 0;
+    }
 
     function stopPolling() {
       if (pollTimer) {
@@ -917,6 +925,7 @@
       }
       try {
         const job = await textHubApi.getJob(currentJobId);
+        renderNotes(job);
         if (job.status === "running" || job.status === "pending") {
           renderProgress(job);
           // Checkpointed: show the draft-so-far as chapters complete, without
@@ -950,6 +959,7 @@
       bibleEl.hidden = true;
       const previous = lastResult;
       lastResult = null;
+      renderNotes(null);
       phaseEl.textContent = "Building the story bible…";
       fillEl.style.width = "6%";
       planEl.innerHTML = "";

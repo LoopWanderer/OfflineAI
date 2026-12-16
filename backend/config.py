@@ -1292,6 +1292,11 @@ NOVEL_SCENE_MAX_OUTPUT_TOKENS: int = int(
 # (title + per-chapter arcs), one chapter's scene outline, and the StoryBible
 # (re)generation. These plan/track — never the prose itself.
 NOVEL_OUTLINE_MAX_TOKENS: int = int(os.environ.get("OFFLINE_AI_NOVEL_OUTLINE_MAX_TOKENS", 1400))
+# The chapter plan of a longer book is asked for in parts of this many chapters, so that
+# each part fits in one reply of NOVEL_OUTLINE_MAX_TOKENS (KI-200).
+NOVEL_OUTLINE_PART_CHAPTERS: int = int(
+    os.environ.get("OFFLINE_AI_NOVEL_OUTLINE_PART_CHAPTERS", 12)
+)
 NOVEL_CHAPTER_OUTLINE_MAX_TOKENS: int = int(
     os.environ.get("OFFLINE_AI_NOVEL_CHAPTER_OUTLINE_MAX_TOKENS", 1000)
 )

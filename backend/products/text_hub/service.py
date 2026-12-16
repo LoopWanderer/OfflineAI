@@ -987,7 +987,13 @@ def _make_novel_reporter(job: jobs.Job):
     def on_event(event: longform.NovelEvent) -> None:
         if event.stage == "bible":
             job.set_stage("bible", phase="Building the story bible")
+        elif event.stage == "planning":
+            job.set_stage("outline", phase=(
+                "Planning the chapters" if event.last_chapter - event.chapter + 1 >= event.total_chapters
+                else f"Planning chapters {event.chapter} to {event.last_chapter} of {event.total_chapters}"
+            ))
         elif event.stage == "outline" and event.outline is not None:
+            job.set_notes(event.notes)
             job.set_plan([
                 {"index": p.number, "heading": p.title or f"Chapter {p.number}"}
                 for p in event.outline.chapters

@@ -933,6 +933,7 @@ class ChapterPlan:
     arc: str                # one-line dramatic function of the chapter
     pov: str = ""           # point-of-view character name
     focus_threads: List[str] = field(default_factory=list)
+    from_template: bool = False  # the app's standard plan, not the model's own
 
     def to_public(self) -> dict:
         return {"number": self.number, "title": self.title, "arc": self.arc,
@@ -942,7 +943,14 @@ class ChapterPlan:
 @dataclass
 class BookOutline:
     chapters: List[ChapterPlan]
-    model_authored: bool = False
+
+    @property
+    def template_chapters(self) -> List[int]:
+        return [c.number for c in self.chapters if c.from_template]
+
+    @property
+    def model_authored(self) -> bool:
+        return not self.template_chapters
 
 
 # Standard dramatic beats scaled across N chapters (setup -> climax ->
@@ -978,88 +986,164 @@ def _beat_for(chapter_number: int, n_chapters: int) -> str:
     return span[max(0, min(len(span) - 1, idx))]
 
 
+def _fallback_chapter(n: int, spec: NovelSpec, bible: StoryBible) -> ChapterPlan:
+    """Chapter `n` of the standard plan: a dramatic beat from the standard arc, a
+    rotating POV among the cast, and the threads it should touch -- with the scheduled
+    resolutions surfaced so the finale chapters close them."""
+    cast = bible.character_names() or ["the protagonist"]
+    focus = [t.description for t in bible.threads if t.resolve_by_chapter == n]
+    if not focus:
+        focus = [t.description for t in bible.threads if not t.is_resolved][:1]
+    return ChapterPlan(
+        number=n, title=f"Chapter {n}", arc=_beat_for(n, spec.target_chapters),
+        pov=cast[(n - 1) % len(cast)], focus_threads=focus, from_template=True,
+    )
+
+
 def build_fallback_outline(spec: NovelSpec, bible: StoryBible) -> BookOutline:
-    """A deterministic per-chapter plan (the sandbox path). Each chapter gets a
-    dramatic beat from the standard arc, a rotating POV among the cast, and the
-    threads it should touch -- with the scheduled resolutions surfaced so the
-    finale chapters close them."""
+    """The standard plan for the whole book (the sandbox path)."""
+    return BookOutline([_fallback_chapter(n, spec, bible)
+                        for n in range(1, spec.target_chapters + 1)])
+
+
+def _chapter_entries(reply: str) -> List[dict]:
+    """The chapters in a plan reply, in order. Of a reply that was cut off, every chapter
+    before the cut (KI-200: the whole reply used to be thrown away)."""
+    obj = _extract_json_object(reply)
+    if isinstance(obj, dict) and isinstance(obj.get("chapters"), list):
+        found = obj["chapters"]
+    else:
+        found, decoder = [], json.JSONDecoder()
+        at = reply.find("[", max(0, reply.find('"chapters"'))) + 1
+        while at > 0:
+            at = reply.find("{", at)
+            try:
+                entry, at = decoder.raw_decode(reply, at) if at >= 0 else (None, -1)
+            except ValueError:
+                break
+            found.append(entry)
+    return [e for e in found if isinstance(e, dict)
+            and (_as_str(e.get("title")) or _as_str(e.get("arc")) or _as_str(e.get("summary")))]
+
+
+def _model_chapters(
+    reply: str, first: int, last: int, spec: NovelSpec, bible: StoryBible,
+) -> List[ChapterPlan]:
+    """Chapters `first` to `last` from the model's reply: as many as it gave, in order."""
+    entries = _chapter_entries(reply or "")
+    # Asked for chapters 13 to 24, a model may start again at 1: keep those asked for.
+    numbers = [str(n) for n in range(first, last + 1)]
+    asked_for = [e for e in entries if _as_str(e.get("number")) in numbers]
     cast = bible.character_names() or ["the protagonist"]
-    chapters: List[ChapterPlan] = []
-    for n in range(1, spec.target_chapters + 1):
-        beat = _beat_for(n, spec.target_chapters)
-        pov = cast[(n - 1) % len(cast)]
-        focus = [t.description for t in bible.threads if t.resolve_by_chapter == n]
-        if not focus:
-            focus = [t.description for t in bible.threads if not t.is_resolved][:1]
-        chapters.append(ChapterPlan(
-            number=n,
-            title=f"Chapter {n}",
-            arc=beat,
-            pov=pov,
-            focus_threads=focus,
+    plans = []
+    for n, entry in zip(range(first, last + 1), asked_for or entries):
+        plans.append(ChapterPlan(
+            number=n, title=_as_str(entry.get("title")) or f"Chapter {n}",
+            arc=(_as_str(entry.get("arc")) or _as_str(entry.get("summary"))
+                 or _beat_for(n, spec.target_chapters)),
+            pov=_as_str(entry.get("pov")) or cast[(n - 1) % len(cast)],
+            focus_threads=[t.description for t in bible.threads if t.resolve_by_chapter == n],
         ))
-    return BookOutline(chapters=chapters, model_authored=False)
+    return plans
 
 
-def parse_book_outline(reply: str, spec: NovelSpec, bible: StoryBible) -> Optional[BookOutline]:
-    """Parse a VLM book-outline reply into a `BookOutline`. Returns None on no
-    usable JSON / wrong chapter count so the caller falls back. The chapter
-    count is pinned to `spec.target_chapters` (the user asked for exactly that
-    many); a model list that is short/long is padded/trimmed against the
-    deterministic plan so the count is always honored."""
-    obj = _extract_json_object(reply or "")
-    if not isinstance(obj, dict):
-        return None
-    raw = obj.get("chapters")
-    if not isinstance(raw, list) or not raw:
-        return None
-    cast = bible.character_names() or ["the protagonist"]
-    parsed: List[ChapterPlan] = []
-    for i in range(spec.target_chapters):
-        entry = raw[i] if i < len(raw) else None
-        if isinstance(entry, dict):
-            title = _as_str(entry.get("title")) or f"Chapter {i + 1}"
-            arc = _as_str(entry.get("arc")) or _as_str(entry.get("summary")) or _beat_for(i + 1, spec.target_chapters)
-            pov = _as_str(entry.get("pov")) or cast[i % len(cast)]
-        else:
-            title, arc, pov = f"Chapter {i + 1}", _beat_for(i + 1, spec.target_chapters), cast[i % len(cast)]
-        focus = [t.description for t in bible.threads if t.resolve_by_chapter == (i + 1)]
-        parsed.append(ChapterPlan(number=i + 1, title=title, arc=arc, pov=pov, focus_threads=focus))
-    return BookOutline(chapters=parsed, model_authored=True)
+def outline_parts(target_chapters: int) -> int:
+    """How many replies the chapter plan of a book takes when all goes well."""
+    return math.ceil(target_chapters / max(1, config.NOVEL_OUTLINE_PART_CHAPTERS))
 
 
 async def generate_book_outline(
     spec: NovelSpec, bible: StoryBible, *, client: vlm.ChatClient,
     accountant: TokenAccountant,
+    on_part: Optional[Callable[[int, int], None]] = None,
+    is_cancelled: Optional[Callable[[], bool]] = None,
 ) -> BookOutline:
-    """Draft the per-chapter book outline from the premise + bible."""
+    """Draft the per-chapter book outline from the premise + bible.
+
+    A long book's plan doesn't fit in one reply (KI-200), so it is asked for in parts of
+    `NOVEL_OUTLINE_PART_CHAPTERS`, each with what is planned so far. A part that comes back
+    short goes on from where it stopped. Chapters the model still doesn't plan get the
+    standard plan, marked `from_template`."""
     system = (
         "You are a novelist planning a book. Break the premise into a chapter "
         "outline whose chapters form a complete dramatic arc from setup to "
         "resolution, and by the final chapter every open plot thread is closed."
     )
-    directive = (
-        f"{bible.render()}\n\n"
-        f"Plan EXACTLY {spec.target_chapters} chapters, each about "
-        f"{spec.words_per_chapter} words. Return ONLY a JSON object:\n"
-        '{"chapters": [{"title": "<title>", "arc": "<one-line dramatic '
-        'function of this chapter>", "pov": "<point-of-view character>"}]}'
-    )
-    messages = [
-        vlm.make_text_message("system", system),
-        vlm.make_text_message("user", directive),
-    ]
-    accountant.account("book_outline", messages, config.NOVEL_OUTLINE_MAX_TOKENS)
-    reply = await client.chat(
-        messages, max_tokens=config.NOVEL_OUTLINE_MAX_TOKENS, temperature=0.5
-    )
-    outline = parse_book_outline(reply, spec, bible) or build_fallback_outline(spec, bible)
-    log.info(
-        "novel book outline: %d chapter(s), %s",
-        len(outline.chapters),
-        "model-authored" if outline.model_authored else "fallback template",
-    )
+    total = spec.target_chapters
+    size = max(1, config.NOVEL_OUTLINE_PART_CHAPTERS)
+    calls_left = 2 * outline_parts(total) + 4  # some parts short, or asked for twice
+    chapters: List[ChapterPlan] = []
+    empty_replies = 0
+    while len(chapters) < total:
+        first = len(chapters) + 1
+        last = min(total, first + size - 1)
+        if calls_left <= 0:
+            chapters += [_fallback_chapter(n, spec, bible) for n in range(first, total + 1)]
+            break
+        if is_cancelled is not None and is_cancelled():
+            raise NovelCancelled()
+        if on_part is not None:
+            on_part(first, last)
+        if total <= size and first == 1:
+            ask = f"Plan EXACTLY {total} chapters, each about {spec.words_per_chapter} words."
+        else:
+            so_far = "\n".join(f"{c.number}. {c.title}: {c.arc[:160]}" for c in chapters)
+            ask = (
+                f"The book has {total} chapters of about {spec.words_per_chapter} words each. "
+                "It is planned in parts."
+                + (f"\n\nPlanned so far:\n{so_far}\n\nGo on from there. " if so_far else " ")
+                + f"Now plan EXACTLY {last - first + 1} chapters: numbers {first} to {last}. "
+                + ("They end the book: resolve the conflict and close every open thread."
+                   if last == total else
+                   f"The story goes on until chapter {total}, so don't resolve it yet.")
+            )
+        directive = (
+            f"{bible.render()}\n\n{ask} Return ONLY a JSON object:\n"
+            '{"chapters": [{"number": <chapter number>, "title": "<title>", "arc": "<one-line '
+            'dramatic function of this chapter>", "pov": "<point-of-view character>"}]}'
+        )
+        messages = [
+            vlm.make_text_message("system", system),
+            vlm.make_text_message("user", directive),
+        ]
+        accountant.account(f"book_outline:{first}", messages, config.NOVEL_OUTLINE_MAX_TOKENS)
+        calls_left -= 1
+        reply = await client.chat(
+            messages, max_tokens=config.NOVEL_OUTLINE_MAX_TOKENS, temperature=0.5
+        )
+        planned = _model_chapters(reply, first, last, spec, bible)
+        empty_replies = 0 if planned else empty_replies + 1
+        if empty_replies == 2:  # asked twice: the standard plan for this part
+            planned = [_fallback_chapter(n, spec, bible) for n in range(first, last + 1)]
+            empty_replies = 0
+        chapters += planned
+    outline = BookOutline(chapters=chapters)
+    log.info("novel book outline: %d chapter(s), %d of them from the fallback template",
+             total, len(outline.template_chapters))
     return outline
+
+
+def plan_notes(bible: StoryBible, outline: BookOutline) -> List[str]:
+    """What the user should know about the plan: where it isn't the model's own."""
+    notes = []
+    if not bible.model_authored:
+        notes.append("The AI's story bible couldn't be used, so the characters, places and "
+                     "plot threads are standard ones.")
+    missing = outline.template_chapters
+    if len(missing) == len(outline.chapters):
+        notes.append("The AI's chapter plan couldn't be used, so the book follows a standard "
+                     "plan: setup, complications, climax, resolution.")
+    elif missing:
+        runs = []  # [12, 13, 14, 20] -> "12 to 14, 20"
+        for n in missing:
+            if runs and runs[-1][1] == n - 1:
+                runs[-1][1] = n
+            else:
+                runs.append([n, n])
+        which = ", ".join(str(a) if a == b else f"{a} to {b}" for a, b in runs)
+        notes.append(f"The AI didn't plan every chapter. A standard plan was used for "
+                     f"chapter{'s' if len(missing) > 1 else ''} {which}.")
+    return notes
 
 
 # ===========================================================================
@@ -1479,9 +1563,9 @@ def summarize_chapter(
     limit = config.NOVEL_CHAPTER_SUMMARY_WORDS if max_words is None else int(max_words)
     who = ", ".join(outline.character_names()) or plan.pov
     beats = chapter_beats(outline)
-    summary = (
-        f"Ch.{plan.number} ({plan.arc.split(':')[0]}): featuring {who}. {beats}."
-    )
+    # The plan's line is short here: what happened must fit after it.
+    arc = " ".join(plan.arc.split(":")[0].split()[:20])
+    summary = f"Ch.{plan.number} ({arc}): featuring {who}. {beats}."
     words = summary.split()
     if len(words) > limit:
         summary = " ".join(words[:limit]) + "…"
@@ -1783,10 +1867,11 @@ class FullLengthProjection:
         }
 
 
-# Fixed VLM calls made ONCE per book, before the chapter loop: the StoryBible
-# generation + the book outline. (The per-chapter bible UPDATE is deterministic,
-# not a VLM call, so it is not counted here or per chapter.)
-_NOVEL_SETUP_CALLS = 2
+# VLM calls made ONCE per book, before the chapter loop: the StoryBible generation + the
+# book outline, in parts. (The per-chapter bible UPDATE is deterministic, not a VLM call,
+# so it is not counted here or per chapter.)
+def setup_calls(chapters: int) -> int:
+    return 1 + outline_parts(chapters)
 
 
 def project_full_length(
@@ -1804,7 +1889,7 @@ def project_full_length(
         return max(1, math.ceil(words / max(1, spec.words_per_chapter)))
     ch_low, ch_high = chapters_for(200), chapters_for(300)
     def minutes_for(chapters: int) -> float:
-        return (chapters * calls_per_chapter + _NOVEL_SETUP_CALLS) * seconds_per_call / 60.0
+        return (chapters * calls_per_chapter + setup_calls(chapters)) * seconds_per_call / 60.0
     return FullLengthProjection(
         target_pages_low=200, target_pages_high=300, words_per_page=words_per_page,
         chapters_low=ch_low, chapters_high=ch_high,
@@ -1816,7 +1901,7 @@ def project_full_length(
             f"words/page, a 200-300pp book is ~{ch_low}-{ch_high} chapters. "
             f"Each chapter costs ~{calls_per_chapter:.0f} VLM calls (one chapter "
             f"outline + one per scene; the bible update is deterministic), plus "
-            f"{_NOVEL_SETUP_CALLS} setup calls (bible + book outline). "
+            f"{setup_calls(ch_low)}-{setup_calls(ch_high)} setup calls (bible + book outline). "
             f"Seconds/call is a real-mode measurement (DEFERRED_VERIFICATION). "
             f"See the module README."
         ),
@@ -1833,13 +1918,15 @@ class NovelEvent:
     """One progress tick handed to `run_novel(..., on_event=...)`. The route maps
     these onto the async `Job` (jobs.py) so the poll shows chapter/scene."""
 
-    stage: str  # "bible" | "outline" | "chapter_start" | "scene" | "chapter_done" | "assembling"
+    stage: str  # "bible" | "planning" | "outline" | "chapter_start" | "scene" | "chapter_done" | "assembling"
     chapter: int = 0
     total_chapters: int = 0
     scene: int = 0
     total_scenes: int = 0
     title: str = ""
     outline: Optional[BookOutline] = None
+    last_chapter: int = 0  # "planning": chapters `chapter` to `last_chapter`
+    notes: List[str] = field(default_factory=list)  # "outline": `plan_notes`
 
 
 class NovelCancelled(RuntimeError):
@@ -1904,8 +1991,13 @@ async def run_novel(
     # -- Level 1: the book outline (per-chapter arcs) --------------------------
     if cancelled():
         raise NovelCancelled()
-    outline = await generate_book_outline(spec, bible, client=chat_client, accountant=acct)
-    emit(NovelEvent(stage="outline", total_chapters=len(outline.chapters), outline=outline))
+    outline = await generate_book_outline(
+        spec, bible, client=chat_client, accountant=acct, is_cancelled=cancelled,
+        on_part=lambda first, last: emit(NovelEvent(
+            stage="planning", chapter=first, last_chapter=last, total_chapters=spec.target_chapters)),
+    )
+    emit(NovelEvent(stage="outline", total_chapters=len(outline.chapters), outline=outline,
+                    notes=plan_notes(bible, outline)))
 
     chapters: List[NovelChapter] = []
     prior_summaries: List[str] = []
