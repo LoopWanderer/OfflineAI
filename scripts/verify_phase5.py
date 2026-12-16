@@ -93,10 +93,14 @@ from typing import Callable, List, Optional, Sequence, Tuple
 # Shorten the service idle window + sweep interval BEFORE importing the
 # backend so the config singletons pick them up (same knob
 # scripts/verify_phase1.py uses for its own idle-unload check). setdefault()
-# never clobbers a value the caller already exported.
+# never clobbers a value the caller already exported. A real engine takes 7 to
+# 15 s to load (machine 3), and with a 3 s window the sweep unloads it before
+# its job has started, so any real engine gets a 30 s window.
 import os  # noqa: E402
 
-os.environ.setdefault("OFFLINE_AI_SERVICE_IDLE_UNLOAD_S", "3")
+_ANY_REAL = "real" in (os.environ.get("OFFLINE_AI_EXECUTION_MODE", "")
+                       + os.environ.get("OFFLINE_AI_COMPONENT_MODES", "")).lower()
+os.environ.setdefault("OFFLINE_AI_SERVICE_IDLE_UNLOAD_S", "30" if _ANY_REAL else "3")
 os.environ.setdefault("OFFLINE_AI_IDLE_SWEEP_INTERVAL_S", "1")
 
 # Allow `python scripts/verify_phase5.py` from the repo root without install.
@@ -122,6 +126,8 @@ ENGINES = ("tts", "whisper", "music")
 RUN = verify_common.RunMode(timeout_s=JOB_TIMEOUT_S)
 AUDIO_STUDIO_PRODUCT_ID = config.AUDIO_STUDIO_PRODUCT_ID
 PREFIX = "/api/audio_studio"
+# What P5-05 lets the app say and then transcribe in real mode.
+SPOKEN_SENTENCE = "The ferry leaves at half past seven, and the last tickets are sold at the harbour office."
 
 # How long a check may wait for the idle sweeper to unload an engine, scaled
 # to whatever idle window ends up configured (3x margin, floored at 20s) so
@@ -420,7 +426,14 @@ def check_clone_voice_and_synthesize(api: Api, ctx: Context, log: _LogCapture) -
 def check_transcribe(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     """P5-05 -- Transcribe produces timestamped segments + .txt/.srt export,
     with ONLY whisper (`stt`, ~2.5GB) resident."""
-    job = api.submit(f"{PREFIX}/transcribe", {"audio": _wav_data_url(6.0, freq_hz=180.0)})
+    # A tone is enough for the mock. Real whisper rightly writes nothing for it
+    # (KI-183), so it gets a sentence spoken by the app's own speech engine.
+    audio = _wav_data_url(6.0, freq_hz=180.0)
+    if RUN.real:
+        spoken = api.submit(f"{PREFIX}/tts", {"text": SPOKEN_SENTENCE, "language": "en"})
+        if spoken.get("audio"):
+            audio = spoken["audio"]["data_url"]
+    job = api.submit(f"{PREFIX}/transcribe", {"audio": audio})
     problems: List[str] = []
     if job.get("status") != "complete":
         problems.append(f"status={job.get('status')}")
@@ -592,6 +605,10 @@ def check_idle_unload(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     log.clear()
     unloaded, waited = _wait_for_unload(api, ctx, IDLE_WAIT_TIMEOUT_S)
 
+    # The card is free a moment before the sweeper writes its line (real mode).
+    deadline = time.monotonic() + 5.0
+    while unloaded and not log.has("idle sweep", AUDIO_STUDIO_PRODUCT_ID, "expired") and time.monotonic() < deadline:
+        time.sleep(0.1)
     passed = loaded_after_submit and unloaded and log.has("idle sweep", AUDIO_STUDIO_PRODUCT_ID, "expired")
     detail = (
         f"XTTS resident after submit; auto-unloaded ~{waited:.1f}s later with no activity "
