@@ -252,19 +252,18 @@ and a closing scene come on top. Every call stays far under
 the 16 384-token context window (the validation run peaks at ~2.8k tokens — see
 the token log), so a full book **never** approaches an overflow.
 
-| Book size | Words (~275/pg) | Chapters @1500 w/ch | VLM calls* | Wall-clock @ ~20 s/call† |
-|---|---|---|---|---|
-| 200 pages | ~55,000 | ~37 | ~153 | ~51 min |
-| 250 pages | ~68,750 | ~46 | ~189 | ~63 min |
-| 300 pages | ~82,500 | ~55 | ~226 | ~75 min |
+| Book size | Words (~275/pg) | Chapters @1500 w/ch | VLM calls* | Measured, 12 s/call† | The default, 20 s/call |
+|---|---|---|---|---|---|
+| 200 pages | ~55,000 | ~37 | ~153 | ~31 min | ~51 min |
+| 250 pages | ~68,750 | ~46 | ~189 | ~38 min | ~63 min |
+| 300 pages | ~82,500 | ~55 | ~226 | ~45 min | ~75 min |
 
 \* `1 + chapters/12 + chapters × (scenes/chapter + 2)` calls (setup + per chapter:
-1 chapter-outline + 1/scene + 1 for the notes; 2 scenes/chapter at 1500 words). † **`seconds_per_call`
-is a placeholder for the real ~7B per-call generation time — a Phase-8
-measurement (DV-066).** On the 16 GB card, a scene call generates ~1000–2600
-output tokens; the real per-call seconds (and hence the real wall-clock — which
-is why the job is checkpointed and downloadable mid-run) are measured in Phase
-8. Fewer/longer chapters cut the call count (e.g. 2500 words/chapter → ~22–33
+1 chapter-outline + 1/scene + 1 for the notes; 2 scenes/chapter at 1500 words). † Measured
+on the 16 GB card on 2026-12-16 (DV-066): 12.3 and 11.3 s per call, over all
+calls of two five-chapter books with chapters of 1,300 to 1,600 words.
+`seconds_per_call` in `project_full_length()` still assumes 20 s, on the safe
+side. The job is checkpointed and downloadable mid-run. Fewer/longer chapters cut the call count (e.g. 2500 words/chapter → ~22–33
 chapters for 200–300 pp).
 
 Verified by `pytest tests/test_longform.py` (43 tests: spec/clamping, the

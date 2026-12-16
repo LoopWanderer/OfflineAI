@@ -30,13 +30,13 @@ Each item names its gate:
 Suggested order: the items without the GPU first (9, 6, the hint in 5), then the sheets one GPU job at a
 time (1, 4, 5, 7; 2 and 3 were dropped with their features), showing each sheet to the owner as it is ready.
 
-## Open for the owner (2026-12-13; G–O added 2026-12-15; A–O answered 2026-12-15; D, KI-149's fix, removed 2026-12-15 once it landed; P–V and Y added and answered 2026-12-16)
+## Open for the owner (2026-12-13; G–O added 2026-12-15; A–O answered 2026-12-15; D, KI-149's fix, removed 2026-12-15 once it landed; P–V and Y added and answered 2026-12-16; AA added 2026-12-16)
 
 Nothing here blocks the machine-3 setup or the checks in `PROJECT_STATUS.md` §6; each waits for the owner's word.
 The owner answered A, B, E, G–O and KI-049 on 2026-12-15: the answers are under the table. P, Q, R, S, T and Z1
 were answered on 2026-12-16, in the table. U, V and Y were answered on 2026-12-16 as well. Open: F (Windows),
 and W and X on the look-around tour, which wait for DV-373's pictures: W, should the view stop at 52° up and down instead of 60°
-(at 60° a little of the twisted middle still shows); X, may the app name the walls' colours for the AI itself (KI-229)?
+(at 60° a little of the twisted middle still shows); X, may the app name the walls' colours for the AI itself (KI-229)? And AA, in the table: the example sentence of the transcription.
 
 | # | What | Why it waits | Where |
 |---|---|---|---|
