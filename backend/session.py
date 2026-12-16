@@ -65,6 +65,7 @@ import math
 import os
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
@@ -160,30 +161,67 @@ def estimate_tokens(text: str) -> int:
 # -----------------------------------------------------------------------------
 
 
-def secure_delete_file(path: Path) -> None:
-    """Overwrite a file's bytes with random data (best effort), then unlink
-    it. Errors are swallowed -- teardown must not raise; the wipe's real
-    guarantee is that the file is gone, not that the blocks are unrecoverable
-    on every storage medium (see the module docstring's honest limit). Also
-    used for the app's files in ComfyUI's folders (KI-003)."""
-    try:
-        size = path.stat().st_size
-    except OSError:
+_OVERWRITE_CHUNK = 4 * 1024 * 1024
+# How many files wait for the disk at the same time. It writes what they all wait for
+# in one go, where one file after the other took a second each on a busy disk (KI-235).
+_FLUSHES_AT_ONCE = 16
+
+
+def _overwrite(path: Path) -> None:
+    """Overwrite a file's bytes with random data (best effort), and let the disk start
+    on it. Symlinks are never followed."""
+    if path.is_symlink():
         return
     try:
+        left = path.stat().st_size
         with open(path, "r+b", buffering=0) as handle:
-            if size:
-                handle.seek(0)
-                handle.write(os.urandom(size))
-                handle.flush()
-                os.fsync(handle.fileno())
+            while left > 0:
+                left -= handle.write(os.urandom(min(left, _OVERWRITE_CHUNK)))
+            if hasattr(os, "posix_fadvise"):  # Linux: don't wait with it until `_flush_and_unlink`
+                os.posix_fadvise(handle.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
     except OSError:
         log.debug("secure overwrite skipped for a temp file (unlinking anyway)")
+
+
+def _flush_and_unlink(path: Path) -> None:
+    """Wait until the disk has the overwritten bytes, then delete the file: deleted any
+    earlier, the old bytes would stay where they are."""
+    try:
+        if not path.is_symlink():
+            with open(path, "r+b", buffering=0) as handle:
+                os.fsync(handle.fileno())
+    except OSError:
+        log.debug("secure overwrite not confirmed for a temp file (unlinking anyway)")
     finally:
         try:
             path.unlink()
         except OSError:
             pass
+
+
+def secure_delete_files(paths: Sequence[Path]) -> None:
+    """Overwrite ALL of `paths`, then wait for the disk and delete them. Nothing is
+    deleted before it has been overwritten on the disk, and all of it is overwritten
+    before the first wait. Errors are swallowed -- teardown must not raise; the wipe's
+    real guarantee is that the files are gone, not that the blocks are unrecoverable on
+    every storage medium (see the module docstring's honest limit)."""
+    for path in paths:
+        _overwrite(path)
+    if len(paths) > 1:
+        try:
+            with ThreadPoolExecutor(min(_FLUSHES_AT_ONCE, len(paths)), thread_name_prefix="wipe") as pool:
+                list(pool.map(_flush_and_unlink, paths))
+        except RuntimeError:  # the interpreter is shutting down: no new threads
+            log.debug("no threads left for the wipe; going on one by one")
+    for path in paths:
+        if path.is_symlink() or path.exists():
+            _flush_and_unlink(path)
+
+
+def secure_delete_file(path: Path) -> None:
+    """`secure_delete_files` for one file. Also used for the app's files in ComfyUI's
+    folders (KI-003)."""
+    secure_delete_files([path])
 
 
 def secure_delete_tree(root: Path) -> None:
@@ -195,10 +233,9 @@ def secure_delete_tree(root: Path) -> None:
     if root.is_symlink() or root.is_file():
         secure_delete_file(root)
         return
-    for dirpath, dirnames, filenames in os.walk(root, topdown=False):
+    secure_delete_files([Path(dirpath) / name for dirpath, _, filenames in os.walk(root) for name in filenames])
+    for dirpath, dirnames, _ in os.walk(root, topdown=False):
         base = Path(dirpath)
-        for name in filenames:
-            secure_delete_file(base / name)
         for name in dirnames:
             child = base / name
             try:

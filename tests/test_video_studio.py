@@ -8,14 +8,17 @@ Style is image filters (test_video_style.py).
 
 from __future__ import annotations
 
+import base64
+import io
+import re
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from backend import clip_io, config
-from backend.products.video_studio import render
+from backend import clip_io, config, model_manager
+from backend.products.video_studio import jobs, render
 from scripts import download_comfy_models
 
 REPO = Path(__file__).resolve().parent.parent
@@ -63,3 +66,43 @@ def test_assemble_frames_requires_ffmpeg_when_absent(tmp_path, monkeypatch):
     Image.new("RGB", (16, 16)).save(f)
     with pytest.raises(render.FfmpegMissingError):
         render.assemble_frames_to_mp4([f], fps=24, out_path=tmp_path / "out.mp4")
+
+
+# -- an animated PNG as a clip (KI-242) ----------------------------------------
+
+
+def _png(frames: int) -> str:
+    pictures = [Image.new("RGB", (96, 64), (40 * i, 60, 180)) for i in range(1, frames + 1)]
+    buf = io.BytesIO()
+    pictures[0].save(buf, "PNG", **({"save_all": True, "append_images": pictures[1:], "duration": 100} if frames > 1 else {}))
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+@pytest.mark.parametrize("mime", ["image/png", "image/apng"])
+@pytest.mark.parametrize("mode", ["faceswap", "upscale", "style"])
+def test_an_animated_png_is_a_clip_and_a_still_one_says_why_not(client, mode, mime):
+    """Browsers call every .png `image/png`, and ffmpeg names an animated one so."""
+    extra = {"source_image": f"data:image/png;base64,{_png(1)}"} if mode == "faceswap" else {}
+
+    def start(frames):
+        return client.post(f"/api/video_studio/{mode}", json={"clip": f"data:{mime};base64,{_png(frames)}", **extra})
+
+    refused = start(1)
+    assert refused.status_code == 422 and "isn't animated" in refused.json()["detail"]
+    started = start(6)
+    assert started.status_code == 200, started.text
+    try:
+        assert jobs.join(started.json()["id"], timeout=60)
+        job = client.get(f"/api/video_studio/{mode}/job/{started.json()['id']}")
+        job = job.json() if job.status_code == 200 else client.get(f"/api/video_studio/job/{started.json()['id']}").json()
+        assert job["status"] == "complete", job
+    finally:
+        client.post("/api/session/wipe", json={"product_id": "video_studio"})
+        model_manager.get_manager().release_all()
+
+
+def test_the_pickers_offer_animated_pngs():
+    page = (config.FRONTEND_DIR / "pages" / "video_studio.html").read_text(encoding="utf-8")
+    for picker in ("fs-clip-input", "up-clip-input", "st-clip-input"):
+        tag = re.search(rf'<input[^>]*id="{picker}"[^>]*>', page)[0]
+        assert "image/apng,.apng,.png" in tag

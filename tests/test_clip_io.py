@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import signal
 import subprocess
 import threading
@@ -10,6 +11,8 @@ import time
 
 import numpy as np
 import pytest
+from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 
 from backend import clip_io, config, job_context
 
@@ -127,6 +130,25 @@ def test_a_file_that_is_no_video_is_none_not_a_crash(tmp_path):
     path = tmp_path / "x.mp4"
     path.write_bytes(b"not a video")
     assert clip_io.probe_video(path) is None
+
+
+@pytest.mark.parametrize("mode", ["RGB", "RGBA", "L"])
+def test_an_animated_png_is_told_by_its_content(mode):
+    """KI-242: browsers call every .png `image/png`, animated or not."""
+    pictures = [Image.new("RGB", (40, 30), (i, 60, 90)).convert(mode) for i in (10, 120, 230)]
+
+    def png(**settings):
+        buf = io.BytesIO()
+        pictures[0].save(buf, "PNG", **settings)
+        return buf.getvalue()
+
+    animated, still = png(save_all=True, append_images=pictures[1:], duration=100), png()
+    assert clip_io.is_animated_png(animated) and not clip_io.is_animated_png(still)
+    # The letters "acTL" somewhere in the picture or its notes make no animation; nor does rubbish.
+    notes = PngInfo()
+    notes.add_text("comment", "acTL")
+    for data in (png(pnginfo=notes), animated[:20], b"", b"acTL", b"GIF89a" + animated):
+        assert not clip_io.is_animated_png(data)
 
 
 def test_without_ffmpeg_the_writer_says_so(tmp_path, monkeypatch):

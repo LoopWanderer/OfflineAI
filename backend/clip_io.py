@@ -58,6 +58,23 @@ class FfmpegMissingError(ClipError):
     """There is no ffmpeg on PATH."""
 
 
+STILL_PNG = ("this PNG is a still picture, it isn't animated. Choose a video, or an animated PNG, GIF or WebP")
+
+
+def is_animated_png(data: bytes) -> bool:
+    """Whether a PNG is animated: its `acTL` chunk stands before the picture itself. The
+    name doesn't tell; browsers call every .png `image/png` (KI-242)."""
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return False
+    at = 8
+    while at + 8 <= len(data):
+        length, kind = int.from_bytes(data[at:at + 4], "big"), data[at + 4:at + 8]
+        if kind in (b"acTL", b"IDAT", b"IEND"):
+            return kind == b"acTL"
+        at += length + 12  # its length, its name, the content and the checksum
+    return False
+
+
 def ffmpeg_path() -> Optional[str]:
     return shutil.which("ffmpeg")
 

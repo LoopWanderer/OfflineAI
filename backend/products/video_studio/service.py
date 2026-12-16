@@ -61,7 +61,7 @@ _DATA_URL_RE = re.compile(r"^data:(?P<mime>[\w/.+-]+);base64,(?P<b64>.+)$", re.D
 
 _CLIP_MIME_EXT = {
     "video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov",
-    "image/gif": ".gif", "image/webp": ".webp", "image/apng": ".png",
+    "image/gif": ".gif", "image/webp": ".webp", "image/apng": ".png", "image/png": ".png",
 }
 
 
@@ -142,6 +142,8 @@ def _decode_clip(data_url: str) -> Tuple[bytes, str]:
             status_code=422,
             detail=f"clip: {len(data) // (1024 * 1024)} MB is over the "
                    f"{config.VIDEO_STUDIO_MAX_UPLOAD_MB} MB limit (keep clips short)")
+    if ext == ".png" and not clip_io.is_animated_png(data):
+        raise HTTPException(status_code=422, detail=f"clip: {clip_io.STILL_PNG}")
     return data, ext
 
 

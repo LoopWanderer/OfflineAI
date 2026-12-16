@@ -47,7 +47,7 @@ workflows/    reactor_video_faceswap.json (VHS_LoadVideo → batched ReActorFace
 |--------|------|---------|
 | `GET`  | `/api/video_studio/faceswap/caps` | hard caps + the honest expectation copy + capability |
 | `GET`  | `/api/video_studio/faceswap/capability` | is face swap offered? (button gate) |
-| `POST` | `/api/video_studio/faceswap` | source face + target clip → a pollable job |
+| `POST` | `/api/video_studio/faceswap` | source face + target clip (a video, or an animated GIF, WebP or PNG; `clip_io.is_animated_png` looks inside, KI-242) → a pollable job |
 | `GET`  | `/api/video_studio/faceswap/job/{id}` | poll **per-frame** progress + ETA + the clip |
 | `GET`  | `/api/video_studio/faceswap/result/{id}/{name}` | download the swapped clip (mp4 / animated webp) |
 

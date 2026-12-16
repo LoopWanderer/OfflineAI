@@ -12,11 +12,15 @@ only summary *quality* is deferred to Phase 8.
 
 import asyncio
 import json
+import os
+import threading
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from backend import config, session, vlm
+from backend import session as session_module
 from backend.main import app
 from backend.session import (
     ChatTurn,
@@ -191,6 +195,72 @@ def test_secure_delete_tree_removes_files_and_dirs(tmp_path):
     (root / "sub" / "b.bin").write_bytes(b"more secret")
     secure_delete_tree(root)
     assert not root.exists()
+
+
+def _watched(monkeypatch, root):
+    """Every flush and every delete, in order, and what the files held at the first one."""
+    seen, held, lock, real_fsync, real_unlink = [], {}, threading.Lock(), os.fsync, Path.unlink
+
+    def note(step, name):
+        with lock:  # the others wait here, so nothing is deleted while the first one looks
+            if not seen:
+                held.update({p.name: p.read_bytes() for p in root.rglob("*") if p.is_file()})
+            seen.append((step, name))
+
+    def fsync(fd):
+        note("flush", Path(os.readlink(f"/proc/self/fd/{fd}")).name)
+        real_fsync(fd)
+
+    def unlink(path, *args, **kwargs):
+        note("delete", path.name)
+        real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    return seen, held
+
+
+@pytest.mark.parametrize("threads", [True, False])
+def test_all_files_are_overwritten_before_the_first_wait_and_the_first_delete(tmp_path, monkeypatch, threads):
+    """KI-235: one after the other, 315 files took four and a half minutes."""
+    root = tmp_path / "tree"
+    (root / "sub").mkdir(parents=True)
+    secrets = {f"{n}.wav": bytes([n]) * (1000 + n) for n in range(40)}
+    for n, (name, secret) in enumerate(secrets.items()):
+        (root / ("sub" if n % 2 else "") / name).write_bytes(secret)
+    monkeypatch.setattr(session_module, "_OVERWRITE_CHUNK", 300)  # in pieces, to the last byte
+    if not threads:  # the interpreter is shutting down
+        monkeypatch.setattr(session_module, "ThreadPoolExecutor", lambda *a, **k: (_ for _ in ()).throw(RuntimeError()))
+    seen, at_first_wait = _watched(monkeypatch, root)
+    secure_delete_tree(root)
+    assert not root.exists()
+    assert seen[0][0] == "flush" and set(at_first_wait) == set(secrets)
+    for name, secret in secrets.items():
+        # Same length, and nothing of it left: not a run of eight bytes.
+        assert len(at_first_wait[name]) == len(secret) and secret[:8] not in at_first_wait[name]
+        steps = [step for step, of in seen if of == name]
+        assert steps == ["flush", "delete"]  # each was on the disk before it was deleted
+
+
+def test_a_file_that_cannot_be_overwritten_is_deleted_all_the_same(tmp_path, monkeypatch):
+    root = tmp_path / "tree"
+    root.mkdir()
+    (root / "a.bin").write_bytes(b"secret")
+    monkeypatch.setattr(os, "urandom", lambda n: (_ for _ in ()).throw(OSError("no")))
+    monkeypatch.setattr(os, "fsync", lambda fd: (_ for _ in ()).throw(OSError("no")))
+    secure_delete_tree(root)
+    assert not root.exists()
+
+
+def test_a_link_in_the_temp_folder_is_removed_and_what_it_points_to_stays(tmp_path):
+    outside = tmp_path / "mine.txt"
+    outside.write_bytes(b"mine")
+    root = tmp_path / "tree"
+    root.mkdir()
+    (root / "link.txt").symlink_to(outside)
+    (root / "gone.txt").symlink_to(tmp_path / "nowhere")
+    secure_delete_tree(root)
+    assert not root.exists() and outside.read_bytes() == b"mine"
 
 
 def test_secure_delete_tree_is_a_noop_on_missing_path(tmp_path):
