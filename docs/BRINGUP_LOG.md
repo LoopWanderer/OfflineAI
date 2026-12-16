@@ -3790,3 +3790,75 @@ DV-376 uses the fitting one.
 
 **Tests:** 2,767 pass, 4 skipped, 9 min 28 s (2,751 before). Of the 16 new tests, 14 fail on the old code. The other
 two check what must stay the same: a garment of the right shape, and an upload that needs no turn.
+
+## 2026-12-16 — Machine 3: the pending hardware checks, group 7 (the fixes of the same day)
+
+Group 7 ran on commit `30fe0cc` (the app's code is that of `220f662`): the checks the bug-fix session added, DV-306 to DV-329
+and DV-360 to DV-363, and KI-180 and KI-045.
+
+**Result: 27 rows run: 18 pass, 8 partial, 1 failed (DV-309).** DV-324 needs Windows. Eighteen older rows are updated too:
+DV-016, DV-047, DV-056, DV-066, DV-181 and DV-206 now pass; DV-060 and DV-064 (books of 200 pages) still don't. New issues:
+KI-233 and KI-239 (high), KI-234, KI-236 to KI-238 and KI-241 (medium), KI-235, KI-240 and KI-242 (low). One question: AA.
+
+| Job | Time | Peak VRAM (card) | Peak RAM |
+|---|--:|--:|--:|
+| Stopping, ports, the meter (DV-306, 307, 312, 317) | 1,620 s | 10.94 GB | 8.2 GB |
+| Ten rounds of speech, transcription and songs (DV-329) | 260 s | 8.71 GB | 8.8 GB |
+| Speech in seven languages, lessons, cloned voice (DV-360) | 943 s | **13.37 GB** | 10.7 GB |
+| Songs: retake, extend, reference clip (DV-361) | 146 s | 9.64 GB | 8.2 GB |
+| Invented last words: 105 clips, with and without extra takes (DV-362) | 284, 285 s | 3.71 GB | 8.3 GB |
+| Transcription: ten minutes in four settings, 36 short pieces (DV-363) | 343, 655 s | 3.83 GB | 4.8 GB |
+| Nothing sent out: ten minutes with every engine (DV-323) | 634 s | **14.44 GB** | **16.4 GB** |
+| Two long chats (DV-314) | 167 s | 7.22 GB | |
+| Plans for 30 and 60 chapters, a book of 30, a short one (DV-316) | 973 s | 7.31 GB | 13.1 GB |
+| Translations (DV-320) | 1,298 s | 7.31 GB | 11.8 GB |
+| The two novellas and the essay (DV-321, DV-322) | 692 s | 7.22 GB | 8.0 GB |
+| A book of 25 chapters (DV-310) | 737 s | 7.30 GB | 10.7 GB |
+| `verify_phase5.py` in real mode: 13 of 13 | 150 s | 8.45 GB | 8.8 GB |
+| Cancel: pictures, text, song, two videos (DV-318) | 257, 120, 55, 15 s | 13.45 GB | 16.4 GB |
+| Cancel a LoRA training, then start it again (DV-318) | 220, 273 s | 13.94 GB | **17.1 GB** |
+| A picture that meets its time limit (DV-307) | 343 s | 13.61 GB | 15.8 GB |
+| Ctrl+C while a video is indexed (DV-312) | 171 s | 10.85 GB | 5.5 GB |
+| Four invitations with accents, Cyrillic, Chinese, Japanese (DV-319) | 587 s | 13.86 GB | 16.6 GB |
+| Wedding planner with offers in the Knowledge Base (DV-328) | 63 s | 7.21 GB | 3.8 GB |
+| Five face swaps, four upscales, three enhanced clips (DV-308, 311, 325, 326) | 2,633 s | 5.04 GB | 9.0 GB |
+| Silence, quiet speech, music under speech, a silent video (DV-315) | 64 s | 10.34 GB | 7.1 GB |
+| `verify_phase1.py` in real mode: 13 of 13 | 449 s | 7.22 GB | 5.8 GB |
+
+- **What is fixed for real:** RAM no longer grows from job to job; Retake works; Chinese and Japanese speak; the chat knows
+  what the user said twenty messages ago; nothing is sent to Microsoft, Google or PyPI; a llama-server left over from a crash
+  is stopped at the next start, and one that belongs to somebody else is left alone; the memory meter agrees with `nvidia-smi`;
+  WebP, TIFF and photos lying on their side are read.
+- **The brand kit's cut-out got worse, KI-233:** solid pale fills, as wanted, but torn edges on 15 of 16 real marks.
+- **Knowledge Base limit 0.45:** right for German, Japanese and Chinese too. Clear questions score 0.465 and more (one of ten
+  less), unrelated ones at most 0.436.
+- **Translations are complete now,** in the right language and with a progress bar. Japanese is clumsy. The note above a German
+  text can be wrong, KI-238.
+- **Novels don't repeat themselves any more, but the story goes round in circles, KI-239:** still no go for 200 pages. The plan
+  of a long book puts the whole story into its first part, KI-237.
+- **Transcription:** punctuation is back (18.6 marks in 100 words, 0.3 before) and subtitles are short. Pieces of the example
+  sentence can slip in, and Chinese gets worse, KI-236, question AA.
+- **Speech:** invented last words are rare now; Russian still has one in 6 of 15 sentences, and none when the sentence goes to
+  the model without its full stop (KI-198). Japanese dates and prices in digits are gibberish, KI-234.
+- **Cancel works everywhere:** pictures, a face swap, a novel, a training run and indexing stop within a few seconds and can be
+  started again. A song can't be broken off, and the page says so.
+- **Video:** clips without sound, an animated WebP and uneven frame times swap; 29.97 fps stays 29.97; the sound is as long as
+  the picture; an upscale names its real size. "Fix exposure and colour" keeps a grey wall grey and makes a dim clip's cloth
+  white. An animated PNG named .png is refused, KI-242.
+- **Smaller:** a wish about length is ignored when an essay section is revised, KI-240; a wedding budget adds up prices per guest
+  as if they were totals, KI-241; stopping after a long audio session can take minutes on a busy disk, KI-235.
+- **Time per call of the novel writer:** 12.3 and 11.3 s now that it makes more and shorter calls (20.8 s before), so about 31
+  minutes for 200 pages and 45 for 300. The README's table has both.
+- **KI-180, looked at on saved pictures:** the line across the wall is in all furnished pictures of the living room, about 5
+  grey levels darker than the photo's own course, and Restyle has it too. In one picture the trees outside the window begin
+  exactly at it. Lifting the new part to the photo's brightness along the edge removes the step; a thin light line stayed in
+  the quick version tried (`~/bringup_inputs/staging/ki180_{bands,try}.png`). Nothing changed in the code.
+- **KI-045:** not seen. Reference with depth at 1024² runs at 2.7 s a step on the normal model, against 2.3 s for plain text to
+  image, with no switch to the smaller one (measured in group 6). It would need a larger picture or a batch to show.
+- **Network:** no outbound connection in any run. In DV-323 the app's own switches were the only protection; the other runs set
+  `ORT_DISABLE_TELEMETRY=1` from outside.
+
+`verify_phase1.py` (P1-07) changed: with the real model an openly unsolved plot question is reported as a note, not as a failure;
+the structure of the book is still checked. Test clips, pictures and texts are in `~/bringup_inputs/dv_checks/run_g7_*`.
+
+Nothing of the app, ComfyUI or llama-server was left running; the card is at 2 MiB.

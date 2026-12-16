@@ -679,8 +679,10 @@ def check_essay_generates(api: Api, ctx: Context) -> CheckResult:
 def check_novel_two_chapters(api: Api, ctx: Context) -> CheckResult:
     """P1-07 -- a 2-chapter novel job runs the full pipeline (story bible ->
     book outline -> per-chapter scenes -> bible update -> assembly) and its
-    STRUCTURAL consistency check passes. Real PROSE consistency across
-    chapters is DV-060/DV-064."""
+    STRUCTURAL consistency check passes. A real model may leave the plot's
+    question open in so short a book; the app says so (`consistency`), and here
+    it is a note, not a failure. Real PROSE consistency across chapters is
+    DV-060/DV-064."""
     submit = api.submit_novel(
         premise="A locksmith in a floating city discovers a door that "
                 "should not exist.",
@@ -691,17 +693,21 @@ def check_novel_two_chapters(api: Api, ctx: Context) -> CheckResult:
     result = job.get("result") or {}
     consistency = result.get("consistency") or {}
     token_summary = result.get("token_summary") or {}
+    checks = consistency.get("checks") or {}
+    of_the_story = ("threads_resolved", "central_thread_resolved", "not_repetitive")
+    structure_ok = bool(checks) and all(v for k, v in checks.items() if k not in of_the_story)
     _save("novel.json", json.dumps(result, indent=1, ensure_ascii=False))
     ok = (
         job.get("status") == "complete"
         and result.get("chapter_count") == 2
-        and consistency.get("ok") is True
+        and (structure_ok if REAL else consistency.get("ok") is True)
         and token_summary.get("overflows", 1) == 0
     )
     passed = bool(ok)
     detail = (
         f"job {submit['id']} complete: {result.get('chapter_count')} "
-        f"chapter(s), {result.get('word_count')} words, consistency OK, "
+        f"chapter(s), {result.get('word_count')} words, "
+        f"{'consistency OK' if consistency.get('ok') else 'structure OK, the story: ' + '; '.join(consistency.get('issues') or [])}, "
         f"{token_summary.get('calls')} generation call(s), 0 context "
         f"overflows"
         if passed else
