@@ -3546,3 +3546,36 @@ to, in `~/bringup_inputs/dv_checks/run_g4_audio/`: `results/{long_narration,clon
 `g4_tail.py`, `g4_retake.py`, `g4_last.py`, `ram_swaps.py`, `whisper_style.py`, `music_compare.py`.
 
 Nothing of the app, ComfyUI or llama-server was left running; the card is at 2 MiB.
+
+## 2026-12-16 — Machine 3: what the hardware checks found, fixed in mock mode (branch `bug-fixes-2026-12-16`, part 2)
+
+The second half of the bug-fix work above: the issues that groups 1 to 3 of the hardware checks found, and the owner's
+answers P, R, S and Z1. Same worktree, same rules: mock mode, no card, and tests that fail on the old code. The details are
+in each row of `KNOWN_ISSUES.md`.
+
+**Result: KI-181 to KI-194 fixed (KI-183 partly, see below), and KI-200, KI-203 and KI-204.** What needs a look on the card: DV-314 to DV-328.
+
+| Where | Issues | What changed |
+|---|---|---|
+| Chat | KI-182 | the summary of a long chat keeps the user's own words, up to 600 tokens |
+| Novels | KI-200, KI-186, KI-187, KI-189 | the plan is asked for in parts of 12 chapters; after each chapter the model notes what was written, and the next chapters, the end and the final check go by those notes; text that repeats itself is written again; a text that ran out of room gets its ending; no chapter title with the number twice |
+| Essays | KI-186, KI-187 | the same checks; only the last section sums up |
+| Translation | KI-185, KI-190 | each part is checked for its language, gaps and loops; names stay the same; long texts show their progress |
+| Knowledge Base | KI-183, KI-204, KI-188 | no invented sentences over music or silence; a video without sound can be added; a document is used from a score of 0.45, in chat, essays and the wedding planner |
+| Privacy | KI-191 | the reports of onnxruntime, ultralytics and albumentations are switched off at every start and in both installs |
+| Video | KI-192, KI-194 | a clip without sound can be face-swapped; an upscale shows its real size, and its sound is as long as the picture |
+| Photos and clips | KI-193 | "Fix exposure and colour" leaves right colours and bright rooms alone |
+| Invitations | KI-203 | Great Vibes and EB Garamond are in the repo (1.1 MB); Noto Serif CJK (26 MB) comes with `scripts/download_all.py --phase 6 --only invitation_fonts` |
+| Every page | KI-181, KI-184, answer P | tiles readable in the dark theme; the meter agrees with `nvidia-smi`; every job has a Cancel button that stops that job alone |
+
+**Costs more time:** a novel now takes four calls to the model per chapter instead of three, so 200 pages are estimated at
+about 51 minutes instead of 39, plus whatever is written again (DV-321 measures it).
+
+**onnxruntime on Windows:** its Windows builds don't know the switch. They hand their events to Windows, whose own setting
+for diagnostic data decides what is sent (`INSTALL_OFFLINE.md` §3.6; read from the files of 1.32.0, DV-324).
+
+**Still open:** the rest of KI-067 (answer Q: no Japanese reading dictionary for now); the rest of KI-183 (group 4 measured its
+fix: nothing is invented any more, but longer recordings lose their punctuation and capitals); KI-201 (Style's ffmpeg has no
+time limit) and KI-202 (an unused setting). KI-195 to KI-198 came after this work and aren't in it.
+
+**Tests:** 2,485 passed, 4 skipped (the worktree has no `engines/`), 0 failed, in 9 min 1 s with `CUDA_VISIBLE_DEVICES=""`.
