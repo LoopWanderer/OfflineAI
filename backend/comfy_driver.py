@@ -1005,6 +1005,7 @@ class ComfyClient:
             stall_check_s if stall_check_s is not None else config.COMFY_STALL_CHECK_S
         )
         self._reactor_loaded = False  # KI-174: a ReActor recipe ran since the last /free
+        self.submitted = 0  # how many prompts this client has queued
 
     @property
     def ws_url(self) -> str:
@@ -1068,6 +1069,7 @@ class ComfyClient:
             raise ComfyError(f"ComfyUI /prompt returned no prompt_id: {body}")
         if any(str(node.get("class_type", "")).startswith("ReActor") for node in workflow.values()):
             self._reactor_loaded = True
+        self.submitted += 1
         return str(prompt_id)
 
     # -- WebSocket tracking ---------------------------------------------------
@@ -2174,9 +2176,10 @@ class ComfyUIManager:
         # stopped here.
         self._outside = False
         self._log_file: Optional[Any] = None
-        # KI-157: ComfyUI's VRAM (torch_vram_total, bytes) when /free went out
-        # while a prompt ran; None when nothing is pending. See wait_until_freed().
-        self._free_pending: Optional[int] = None
+        # KI-157, KI-178: what ComfyUI held when /free went out (torch_vram_total,
+        # bytes) and how many prompts it had been sent by then; None when nothing
+        # is pending. See wait_until_freed().
+        self._free_pending: Optional[Tuple[int, int]] = None
 
     @property
     def base_url(self) -> str:
@@ -2262,32 +2265,35 @@ class ComfyUIManager:
         process -- ComfyUI is kept warm; a full stop is `stop()`/`kill()`.
 
         KI-157: ComfyUI only sets a flag on `/free` and applies it once the
-        prompt it is running ends (an interrupted FLUX step can take ~10 s). If
-        a prompt runs or waits when `/free` goes out, its VRAM at that moment is
-        noted, and the next load outside ComfyUI waits for it to drop
-        (`wait_until_freed`)."""
-        held = self._vram_held_by_a_prompt()
+        prompt it is running ends (an interrupted FLUX step can take ~10 s).
+        KI-178: even an idle ComfyUI takes a few seconds to unload FLUX. So what
+        it holds when `/free` goes out is noted, and the next load outside
+        ComfyUI waits for it to drop (`wait_until_freed`)."""
+        held = self._vram_to_free()
         self.client.free_memory()
         if held is not None:
             with self._lock:
-                self._free_pending = held
-            log.info("ComfyUI /free sent while a prompt runs (%.2f GB held): the next "
-                     "load outside ComfyUI waits for it to free the card", held / 1e9)
+                self._free_pending = (held, self.client.submitted)
+            log.info("ComfyUI /free sent with %.2f GB held: the next load outside "
+                     "ComfyUI waits for it to free the card", held / 1e9)
 
     def wait_until_freed(self, *, before: str = "the next load",
                          limit_s: Optional[float] = None) -> float:
         """Before a load outside ComfyUI (the owner's decision G, 2026-12-15):
-        if `/free` went out while a prompt ran, wait until ComfyUI is idle (its
+        if `/free` went out while it held a model, wait until ComfyUI is idle (its
         queue empty, nothing running) and its VRAM has dropped well below what it
         held then, up to `config.COMFY_FREE_WAIT_S` (30 s). Then return, whatever
         happened: the caller loads anyway, and the existing out-of-memory
         handling deals with the rest. No wait when nothing is pending (`/free`
-        found ComfyUI idle, or mock mode) or ComfyUI isn't running. Logs how long
+        found ComfyUI idle and empty, or mock mode) or ComfyUI isn't running. Logs how long
         it waited; returns the seconds waited."""
         with self._lock:
-            held, self._free_pending = self._free_pending, None
-        if held is None:
+            pending, self._free_pending = self._free_pending, None
+        if pending is None:
             return 0.0
+        held, submitted = pending
+        if self.client.submitted != submitted:
+            return 0.0  # a newer job has loaded its own models since: nothing to wait for
         limit = config.COMFY_FREE_WAIT_S if limit_s is None else float(limit_s)
         if limit <= 0 or not self.is_running():
             return 0.0
@@ -2314,18 +2320,17 @@ class ComfyUIManager:
                 return waited
             self._sleep(min(_FREE_WAIT_POLL_S, limit - waited))
 
-    def _vram_held_by_a_prompt(self) -> Optional[int]:
-        """ComfyUI's VRAM (bytes) if a prompt runs or waits right now, else None
-        (also when ComfyUI isn't running or can't say)."""
+    def _vram_to_free(self) -> Optional[int]:
+        """ComfyUI's VRAM (bytes) if a prompt runs or waits, or a model is loaded;
+        else None (also when ComfyUI isn't running or can't say)."""
         if not self.is_running():
             return None
         try:
             running, waiting = self.client.queue_status()
-            if not running and not waiting:
-                return None
-            return self._torch_vram_bytes()
+            vram = self._torch_vram_bytes()
+            return vram if running or waiting or vram > _FREE_WAIT_EMPTY_BYTES else None
         except Exception as exc:  # noqa: BLE001 -- best effort: no wait then
-            log.debug("could not read ComfyUI's queue before /free: %s", exc)
+            log.debug("could not read ComfyUI's state before /free: %s", exc)
             return None
 
     def _torch_vram_bytes(self) -> int:

@@ -127,10 +127,28 @@ def test_the_limit_is_30_seconds_with_an_env_override():
     assert "LIMIT 7.5" in out
 
 
-def test_no_wait_when_comfy_was_idle_at_free(portable_files):
-    comfy = FakeComfyUI([(0, 0, 12 * GB)])
+def test_an_idle_comfyui_still_needs_time_to_unload(portable_files):
+    """KI-178, machine 3: a second Anime clip started right after the first. ComfyUI was
+    idle but still unloading FLUX when the vision model started on a full card."""
+    comfy = FakeComfyUI([(0, 0, 8 * GB), (0, 0, 8 * GB), (0, 0, 8 * GB), (0, 0, 70_000_000)])
+    mgr, _ = make_comfy(portable_files, comfy)
+    mgr.free_memory()
+    assert mgr.wait_until_freed(before="loading 'vlm'") == pytest.approx(0.5)
+
+
+def test_a_newer_comfyui_job_ends_the_wait(portable_files):
+    """What ComfyUI holds then is that job's own, not what `/free` was about."""
+    comfy = FakeComfyUI([(0, 0, 8 * GB)])
     mgr, clock = make_comfy(portable_files, comfy)
-    mgr.free_memory()  # nothing running: ComfyUI applies /free at once
+    mgr.free_memory()
+    mgr.client.submit_prompt({"1": {"class_type": "EmptyImage", "inputs": {}}})
+    assert mgr.wait_until_freed() == 0.0 and clock["sleeps"] == 0
+
+
+def test_no_wait_when_comfy_was_idle_and_empty_at_free(portable_files):
+    comfy = FakeComfyUI([(0, 0, 70_000_000)])
+    mgr, clock = make_comfy(portable_files, comfy)
+    mgr.free_memory()
     assert comfy.frees == 1
     reads = comfy.queue_reads
     assert mgr.wait_until_freed(before="loading 'vlm'") == 0.0
