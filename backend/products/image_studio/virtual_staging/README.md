@@ -253,7 +253,11 @@ The steps, each model loaded alone (`_acquire_edit_models`):
 2. project onto a 1536×768 canvas (CPU, `lookaround.py`);
 3. **Fill** (FLUX.1-Fill fp8, `image_inpaint`, the Edit inpaint recipe) paints
    the unknown area; the mask reaches 1% of the width into the known area so
-   it blends;
+   it blends. Before it, the VLM names the colours of the walls, the floor and the
+   ceiling in the photo for the text (`room_colours.py`, cached per photo): without
+   them the invented walls come out greyer (KI-229, the owner's answer X). Left out
+   when the user described the room; what the VLM isn't sure about is left out too,
+   and if it fails the tour goes on without;
 4. **seam pass**: the canvas is turned 180° and Fill goes over a band where the
    two ends meet, so the view wraps without a line. The band fades out on both
    sides, and a strength below 1 keeps part of what is there

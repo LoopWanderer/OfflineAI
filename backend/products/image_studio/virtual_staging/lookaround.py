@@ -269,11 +269,17 @@ class LookAroundPlan:
     lens_mm: float
     coverage: float
     stage: str                      # "none" | "furnish" | "restyle"
-    prompt: str
     work_size: Tuple[int, int]
     output_size: Tuple[int, int]
     seed: int
     notes: list = field(default_factory=list)
+    description: str = ""           # the user's own words for the invented parts
+    staged_prompt: Optional[str] = None
+    colours: str = ""               # read from the photo (`room_colours.py`)
+
+    @property
+    def prompt(self) -> str:
+        return fill_prompt(self.description, self.staged_prompt, self.colours)
 
     @property
     def needs_seam_pass(self) -> bool:
@@ -296,11 +302,15 @@ class LookAroundPlan:
         }
 
 
-def fill_prompt(description: str, staged_prompt: Optional[str]) -> str:
+def fill_prompt(description: str, staged_prompt: Optional[str], colours: str = "") -> str:
     """What Fill paints in the unseen parts: the user's description, else the
-    staging prompt (style, room, palette), else a neutral room; always framed
-    as one continuous 360 room so the new walls continue the photographed ones."""
-    base = (description or "").strip() or (staged_prompt or "").strip() or config.IMAGE_STUDIO_LOOKAROUND_DEFAULT_PROMPT
+    staging prompt (style, room, palette), else a neutral room, these two with the
+    colours read from the photo; always framed as one continuous 360 room so the
+    new walls continue the photographed ones."""
+    base = (description or "").strip()
+    if not base:
+        base = (staged_prompt or "").strip() or config.IMAGE_STUDIO_LOOKAROUND_DEFAULT_PROMPT
+        base = f"{base}, {colours}" if colours else base
     return f"{base}, {config.IMAGE_STUDIO_LOOKAROUND_PROMPT_SUFFIX}"
 
 
@@ -347,9 +357,10 @@ def build_plan(
         lens_mm=lens,
         coverage=cover,
         stage=stage,
-        prompt=fill_prompt(description, staged_prompt),
         work_size=equirect_size(config.IMAGE_STUDIO_LOOKAROUND_WORK_WIDTH),
         output_size=equirect_size(config.IMAGE_STUDIO_LOOKAROUND_OUTPUT_WIDTH),
         seed=int(seed) if seed is not None else random.randint(0, 2**32 - 1),
         notes=notes,
+        description=(description or "").strip(),
+        staged_prompt=staged_prompt,
     )

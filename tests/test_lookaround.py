@@ -22,7 +22,7 @@ from PIL import Image
 from backend import config, idle_policy, model_manager, resource_monitor, session
 from backend.main import app
 from backend.products.image_studio import jobs
-from backend.products.image_studio.virtual_staging import describe, lookaround
+from backend.products.image_studio.virtual_staging import describe, lookaround, room_colours
 
 client = TestClient(app)
 
@@ -220,7 +220,7 @@ def test_one_photo_becomes_a_360_view_with_the_real_photo_in_front(tour_env):
     assert job["status"] == "complete", job["error"]
     meta = job["meta"]
     assert meta["kind"] == "photo" and meta["invented_walls"] is True
-    assert meta["models_used"] == [FILL, FILL, UPSCALE]  # fill, seam, upscale
+    assert meta["models_used"] == [VLM, FILL, FILL, UPSCALE]  # its colours, fill, seam, upscale
     assert _loaded() == [UPSCALE]                        # never stacked
     assert meta["pasted_back"] is True and meta["seam_pass"] is True
     assert meta["invented_fraction"] > 0.7
@@ -263,7 +263,7 @@ def test_a_panorama_that_goes_all_the_way_round_has_no_seam_pass(tour_env, width
     assert job["status"] == "complete", job["error"]
     meta = job["meta"]
     assert (meta["coverage"], meta["seam_pass"]) == (coverage, seam)
-    assert meta["models_used"] == [FILL, FILL, UPSCALE] if seam else [FILL, UPSCALE]
+    assert meta["models_used"] == ([VLM, FILL, FILL, UPSCALE] if seam else [VLM, FILL, UPSCALE])
     assert any("does not cover" in note for note in meta["notes"]) is (coverage < 360)
 
 
@@ -298,7 +298,7 @@ def test_a_panorama_cant_be_staged(tour_env, size, kind, stage):
 def test_a_photo_is_staged_before_it_is_expanded(tour_env):
     job = _run({"image": _data_url(_split_photo()), "stage": "restyle"})
     assert job["status"] == "complete", job["error"]
-    assert job["meta"]["models_used"] == [STRUCTURE, VLM, PLACE, FILL, FILL, UPSCALE]
+    assert job["meta"]["models_used"] == [STRUCTURE, VLM, PLACE, VLM, FILL, FILL, UPSCALE]
     assert job["meta"]["pasted_back"] is True
 
 
@@ -322,7 +322,7 @@ def test_the_stage_step_builds_its_prompt_like_the_staging_endpoints(tour_env, m
     assert options.floor and options.floor in options.prompt
     assert job["meta"]["describe"]["floor"]
 
-    # The floor is cached per photo: a second tour of the same photo skips the VLM.
+    # The floor is cached per photo, and so are the room's colours: a second tour of the same photo skips the VLM.
     again = _run({"image": _data_url(_split_photo()), "stage": "furnish"})
     # (the structure maps are cached per upload too, so it goes straight to the base)
     assert again["meta"]["models_used"] == [PLACE, FILL, FILL, UPSCALE]
@@ -334,6 +334,113 @@ def test_the_staged_style_feeds_the_invented_walls(tour_env):
     assert "scandinavian" in job["meta"]["prompt"].lower() or "nordic" in job["meta"]["prompt"].lower()
     described = _run({"image": _data_url(_split_photo()), "description": "a red brick attic"})
     assert described["meta"]["prompt"].startswith("a red brick attic")
+
+
+# ---------------------------------------------------------------------------
+# The colours of the invented walls (KI-229, the owner's answer X)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("reply, words", [
+    ('{"walls": "Warm yellow", "floor": "beige carpet", "ceiling": "white"}',
+     "with warm yellow walls, a beige carpet floor and a white ceiling"),
+    ('```json\n{"walls": "white walls.", "floor": "light oak boards", "ceiling": "the off-white ceiling"}\n```',
+     "with white walls, a light oak board floor and an off-white ceiling"),
+    # What it can't see or isn't sure about is left out.
+    ('{"walls": "pale green", "floor": "unknown", "ceiling": "not visible"}', "with pale green walls"),
+    ('{"walls": "unknown", "floor": "grey tiles", "ceiling": "white"}', "with a grey tile floor and a white ceiling"),
+    ('{"walls": "white with a large painting", "floor": "wooden floor", "ceiling": ""}', "with a wooden floor"),
+    ('{"walls": "unknown", "floor": "unknown", "ceiling": "unknown"}', ""),
+    ('{"walls": ["white", "blue"], "floor": null}', ""),
+    ('{"walls": "<their colour and finish>", "floor": "floor", "ceiling": "ceiling"}', ""),
+    ("The walls are white and the floor is oak.", ""),
+    ("", ""),
+])
+def test_the_colours_in_the_readers_answer(reply, words):
+    assert room_colours.phrase(room_colours.from_answer(reply)) == words
+
+
+def _painted(monkeypatch) -> list:
+    """The text of every fill pass."""
+    from backend import comfy_driver
+
+    texts, real_run = [], comfy_driver.run_workflow
+
+    def spy(path, params, **kwargs):
+        if kwargs.get("workflow_name") == "lookaround_fill":
+            texts.append(params["title:Positive Prompt"]["text"])
+        return real_run(path, params, **kwargs)
+
+    monkeypatch.setattr(comfy_driver, "run_workflow", spy)
+    return texts
+
+
+def test_the_invented_walls_get_the_photos_colours(tour_env, monkeypatch):
+    texts, asked = _painted(monkeypatch), []
+    monkeypatch.setattr(room_colours.describe, "_ask", lambda prompt, image: asked.append(prompt) or "")
+    monkeypatch.setattr(room_colours, "_by_pixels", lambda _: {"walls": "warm yellow", "floor": "beige carpet"})
+    job = _run({"image": _data_url(_split_photo())})
+    words = "with warm yellow walls and a beige carpet floor"
+    assert job["status"] == "complete" and job["meta"]["room_colours"] == words
+    # Both passes, and what the job says it drew with.
+    assert texts == [f"{config.IMAGE_STUDIO_LOOKAROUND_DEFAULT_PROMPT}, {words}, "
+                     f"{config.IMAGE_STUDIO_LOOKAROUND_PROMPT_SUFFIX}"] * 2 == [job["meta"]["prompt"]] * 2
+    assert asked == [config.IMAGE_STUDIO_LOOKAROUND_COLOURS_PROMPT]
+    # The same photo again: the answer is kept, so the reader isn't loaded.
+    again = _run({"image": _data_url(_split_photo())})
+    assert again["meta"]["models_used"] == [FILL, FILL, UPSCALE] and again["meta"]["room_colours"] == words
+    assert len(asked) == 1
+
+
+def test_the_users_description_comes_first(tour_env, monkeypatch):
+    texts = _painted(monkeypatch)
+    monkeypatch.setattr(room_colours, "read", lambda _: pytest.fail("the photo was read"))
+    job = _run({"image": _data_url(_split_photo()), "description": "a red brick attic"})
+    assert job["status"] == "complete" and VLM not in job["meta"]["models_used"]
+    assert texts == [f"a red brick attic, {config.IMAGE_STUDIO_LOOKAROUND_PROMPT_SUFFIX}"] * 2
+
+
+@pytest.mark.parametrize("goes_wrong", ["unsure", "no_answer", "does_not_load"])
+def test_without_the_colours_the_tour_runs_as_before(tour_env, monkeypatch, goes_wrong):
+    from backend.products.image_studio.virtual_staging import service
+
+    texts, load = _painted(monkeypatch), service._acquire_edit_models
+
+    def acquire(manager, keys, *args, **kwargs):
+        if goes_wrong == "does_not_load" and VLM in keys:
+            raise RuntimeError("the model file is missing")
+        return load(manager, keys, *args, **kwargs)
+
+    def ask(prompt, image):
+        if goes_wrong == "no_answer":
+            raise TimeoutError("no answer")
+        return '{"walls": "unknown", "floor": "unknown", "ceiling": "unknown"}'
+
+    monkeypatch.setattr(service, "_acquire_edit_models", acquire)
+    monkeypatch.setattr(room_colours.describe, "_ask", ask)
+    monkeypatch.setattr(room_colours, "_by_pixels", lambda _: {})
+    job = _run({"image": _data_url(_split_photo())})
+    assert job["status"] == "complete", job["error"]
+    assert texts == [f"{config.IMAGE_STUDIO_LOOKAROUND_DEFAULT_PROMPT}, "
+                     f"{config.IMAGE_STUDIO_LOOKAROUND_PROMPT_SUFFIX}"] * 2
+    assert job["meta"]["room_colours"] is None and "missing" not in json.dumps(job["meta"])
+
+
+def test_the_colours_come_from_the_staged_room(tour_env, monkeypatch):
+    """Restyling may change them, and the invented walls go on from the staged picture."""
+    seen = []
+    monkeypatch.setattr(room_colours, "read", lambda photo: seen.append(photo.size) or "with white walls")
+    job = _run({"image": _data_url(_split_photo(800, 600)), "stage": "restyle", "style": "modern"})
+    assert job["status"] == "complete", job["error"]
+    assert len(seen) == 1 and "with white walls" in job["meta"]["prompt"]
+    assert job["meta"]["prompt"].index("modern") < job["meta"]["prompt"].index("with white walls")
+
+
+def test_a_second_engine_is_not_fed_made_up_colours(monkeypatch):
+    """The stand-in reader with the real picture engine: no colours, not invented ones."""
+    monkeypatch.setitem(config.COMPONENT_MODE, "comfy", "real")
+    monkeypatch.setitem(config.COMPONENT_MODE, "vlm", "mock")
+    assert room_colours.read(_split_photo()) == ""
 
 
 def test_bad_requests_are_rejected(tour_env):

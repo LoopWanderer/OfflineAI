@@ -3586,6 +3586,18 @@ IMAGE_STUDIO_LOOKAROUND_PROMPT_SUFFIX: str = (
     "one continuous room seen all around, consistent walls, floor and ceiling, "
     "matching light and materials, photorealistic"
 )
+# The photo's own colours for that text, unless the user described the room (KI-229, the
+# owner's answer X): `virtual_staging/room_colours.py`.
+IMAGE_STUDIO_LOOKAROUND_COLOURS_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_LOOKAROUND_COLOURS_PROMPT",
+    "Look at the walls, the floor and the ceiling of this room. Reply with JSON only, no "
+    'other text, in exactly this form: {"walls": "<their colour and finish, one to four '
+    'words, e.g. warm yellow, white tiled>", "floor": "<its colour and material, two to '
+    'five words, e.g. beige carpet, light oak boards>", "ceiling": "<its colour, one to '
+    'three words, e.g. white>"}. Describe only these surfaces, not the furniture, doors, '
+    'windows or pictures. Write "unknown" for a surface that isn\'t in the photo or that '
+    "you aren't sure about.",
+)
 IMAGE_STUDIO_LOOKAROUND_MAX_ROOMS: int = 24   # per tour, in the page
 
 

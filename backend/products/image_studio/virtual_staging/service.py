@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import io
 import logging
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
@@ -83,6 +84,7 @@ from backend.products.image_studio.virtual_staging import (
     multiview,
     panzoom,
     place_furniture,
+    room_colours,
     staging,
     structure,
 )
@@ -1592,6 +1594,29 @@ def _lookaround_stage(
         return opened.convert("RGB")
 
 
+def _with_room_colours(
+    job: jobs.ImageJob, photo: Image.Image, plan: lookaround.LookAroundPlan, used: List[str],
+) -> lookaround.LookAroundPlan:
+    """The plan with the colours of the photo's walls, floor and ceiling in its text
+    (KI-229). Unchanged when the user described the room, or when they can't be read."""
+    if plan.description:
+        return plan
+    try:
+        colours = room_colours.known(photo)
+        if colours is None:
+            job.update(phase="Reading the room's colours…")
+            _acquire_edit_models(model_manager.get_manager(), [config.KB_VLM_KEY])
+            used.append(config.KB_VLM_KEY)
+            colours = room_colours.read(photo)
+    except Exception as exc:  # noqa: BLE001 -- the tour goes ahead without them
+        log.warning("look-around job %s: the room's colours could not be read: %s", job.id, exc)
+        colours = ""
+    _touch_lookaround_idle()
+    plan = replace(plan, colours=colours)
+    job.update_meta(room_colours=colours or None, prompt=plan.prompt)
+    return plan
+
+
 def _lookaround_upscale(
     job: jobs.ImageJob, canvas: Image.Image, target: Tuple[int, int],
     *, band: Tuple[float, float], used: List[str],
@@ -1648,6 +1673,7 @@ def _run_lookaround_job(
                                                fov=plan.fov, coverage=plan.coverage)
             missing = lookaround.unknown_fraction(known)
         if missing > config.IMAGE_STUDIO_LOOKAROUND_MIN_UNKNOWN:
+            plan = _with_room_colours(job, real, plan, used)
             canvas = _lookaround_fill(job, canvas, lookaround.fill_mask(known), plan,
                                       label="Painting the unseen walls", band=band["fill"], used=used)
         if plan.needs_seam_pass:
