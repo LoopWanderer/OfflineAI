@@ -474,6 +474,9 @@
           const slotId = typeof opts.primarySlot === "function" ? opts.primarySlot() : opts.primarySlot;
           if (slotId) {
             useAsInput(slotId, image.data_url);
+            if (opts.onPrimary) {
+              opts.onPrimary(image);
+            }
           }
         });
         actions.appendChild(useButton);
@@ -1043,6 +1046,28 @@
   // clothing mask with a manual mask-brush fallback, before/after result.
   // -------------------------------------------------------------------------
 
+  // The words for the garment (KI-248). The app fills them in for a garment designed here
+  // and for one it has described from its picture; such words go when the garment does.
+  // What the user typed or changed stays.
+  const garmentWords = {
+    written: null, // the app's own words, as long as nobody has changed them
+    field: () => document.getElementById("tryon-description"),
+    write(text) {
+      const field = garmentWords.field();
+      if (field && text) {
+        field.value = text;
+        garmentWords.written = text;
+      }
+    },
+    forget() {
+      const field = garmentWords.field();
+      if (field && garmentWords.written !== null && field.value === garmentWords.written) {
+        field.value = "";
+      }
+      garmentWords.written = null;
+    },
+  };
+
   function wireTryOn() {
     const form = document.getElementById("tryon-form");
     if (!form) {
@@ -1083,14 +1108,43 @@
         maskBrush.setImage(person);
       }
       if (maskHint) {
-        maskHint.hidden = !!person;
+        // What stays visible of the old garment is drawn again (KI-122).
+        maskHint.textContent = person
+          ? "Paint over all of the old garment, up to its edges. If you leave a part of it, the old one may come back."
+          : "Upload a person photo, then paint over the clothes you want to replace.";
       }
     }
+    const descriptionNote = document.getElementById("tryon-description-note");
+    const noteText = descriptionNote ? descriptionNote.textContent : "";
     document.addEventListener("studio-slot-change", (event) => {
-      if (event.detail && event.detail.slotId === "tryon-person") {
+      const slotId = event.detail && event.detail.slotId;
+      if (slotId === "tryon-person") {
         syncPerson();
+      } else if (slotId === "tryon-garment") {
+        garmentWords.forget();
+        if (descriptionNote) {
+          descriptionNote.textContent = noteText;
+        }
       }
     });
+
+    // The words the app found for the picture, once they are there.
+    function showGarmentWords(job, garment) {
+      const meta = job.meta || {};
+      const field = garmentWords.field();
+      if (!field || field.value.trim() || slotImages("tryon-garment")[0] !== garment) {
+        return false;
+      }
+      if (meta.described_by === "photo reader") {
+        garmentWords.write(meta.garment_description);
+        return true;
+      }
+      if (job.status === "complete" && descriptionNote) {
+        descriptionNote.textContent =
+          "The app couldn\u2019t tell what the garment looks like. If it came out wrong, describe it here in a few words and try again.";
+      }
+      return false;
+    }
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -1114,11 +1168,13 @@
 
       submit.disabled = true;
       showJobError("tryon", null);
+      let wordsShown = false;
       try {
         const job = await imageStudioApi.tryon({
           person_image: person,
           garment_image: garment,
           category: categoryEl ? categoryEl.value : "upper",
+          description: garmentWords.field() ? garmentWords.field().value.trim() : "",
           mask: paintedMask,
         });
         pollJob(
@@ -1136,6 +1192,9 @@
           (message) => {
             showJobError("tryon", message);
             submit.disabled = false;
+          },
+          (running) => {
+            wordsShown = wordsShown || showGarmentWords(running, garment);
           }
         );
       } catch (err) {
@@ -1195,6 +1254,7 @@
             renderResultsGrid("tryon-design", finished.images, {
               primarySlot: "tryon-garment",
               primaryLabel: "Use for try-on",
+              onPrimary: () => garmentWords.write(prompt), // its own words say it best
             });
             submit.disabled = false;
           },

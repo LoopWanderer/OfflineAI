@@ -265,6 +265,10 @@ def test_outline_mask_keeps_the_face_clear_and_covers_the_band():
     assert not upper[150, 5]                    # but not across the whole frame
     lower = np.asarray(tryon.outline_mask(person, "lower")) > 0
     assert lower[395, 100] and not lower[100, 100]
+    # KI-248: up over the waistband, which sits at 41 to 45 % of a person's height. A
+    # strip of the old jeans above the mask brought them back, whatever the text said.
+    assert lower[20 + round(0.40 * height), 50:150].all()
+    assert not lower[20 + round(0.36 * height)].any()  # but not the whole top
     overall = np.asarray(tryon.outline_mask(person, "overall")) > 0
     assert overall[100, 100] and overall[395, 100] and not overall[30, 100]
 

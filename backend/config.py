@@ -2172,6 +2172,18 @@ IMAGE_STUDIO_TRYON_PROMPT_TEMPLATE: str = os.environ.get(
     "a photo of a person wearing the {garment}, natural fit, photorealistic",
 )
 
+# What the photo reader is asked when the user hasn't described the garment (KI-248;
+# `garment_words.py`). No example answer in it: a small model copies it (KI-245).
+IMAGE_STUDIO_TRYON_DESCRIBE_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_TRYON_DESCRIBE_PROMPT",
+    "Look at the {part} in this picture and describe it for a clothes catalogue, in English. "
+    "Reply with JSON only, no other text, in exactly this form: "
+    '{"garment": "<ten to twenty-five words: the colour first, then the material, what it is, '
+    'the neckline or waist, the sleeves, the length, and any stripes, pattern or print>"}. '
+    "Leave out what it doesn't have or you can't see. Say nothing about a person, the other "
+    "clothes or the background.",
+)
+
 # Working resolution for the PERSON canvas the try-on runs at: the person image
 # (and its agnostic mask) is resized to fit this max edge — floored to a multiple
 # of 16 (Flux latents are /16). CatVTON concatenates the garment beside the person
@@ -2194,7 +2206,8 @@ IMAGE_STUDIO_TRYON_GARMENT_SHAPE_TOLERANCE: float = float(
 # automasker). Each names which body region the agnostic mask covers, the SCHP
 # human-parsing labels the real masker keeps, and — for the MOCK geometric masker
 # — the vertical band of the person silhouette to white out, as (top, bottom)
-# fractions of image height. `prompt_noun` fills IMAGE_STUDIO_TRYON_PROMPT_TEMPLATE.
+# fractions of image height. `prompt_noun` fills IMAGE_STUDIO_TRYON_PROMPT_TEMPLATE when
+# nobody has described the garment; `reader_noun` is what the photo reader is asked about.
 #   * upper  — tops/shirts/jackets: shoulders → hips.
 #   * lower  — trousers/skirts: hips → ankles.
 #   * overall— dresses/full outfits: shoulders → knees.
@@ -2203,18 +2216,21 @@ IMAGE_STUDIO_TRYON_GARMENT_SHAPE_TOLERANCE: float = float(
 IMAGE_STUDIO_TRYON_CATEGORIES: dict[str, dict] = {
     "upper": {
         "prompt_noun": "upper-body garment",
+        "reader_noun": "top (a shirt, T-shirt, jumper, jacket or coat)",
         "cloth_type": "upper",
         "schp_labels": ("Upper-clothes", "Coat", "Dress"),
         "band": (0.18, 0.55),
     },
     "lower": {
         "prompt_noun": "lower-body garment",
+        "reader_noun": "trousers, skirt or shorts",
         "cloth_type": "lower",
         "schp_labels": ("Pants", "Skirt", "Dress"),
         "band": (0.50, 0.92),
     },
     "overall": {
         "prompt_noun": "outfit",
+        "reader_noun": "dress or whole outfit",
         "cloth_type": "overall",
         "schp_labels": ("Upper-clothes", "Coat", "Dress", "Pants", "Skirt", "Jumpsuits"),
         "band": (0.18, 0.90),
@@ -4591,11 +4607,14 @@ CLOTHES_ANALYSIS_MAX_RETRIES: int = int(os.environ.get("OFFLINE_AI_CLOTHES_ANALY
 # widened by `grow` x person height so a looser garment has room. Works today.
 # "auto": Image Studio's clothing parser (tryon_prep), which needs the CatVTON
 # mask pack (KI-049); if it fails, the outline mask is used instead.
+# "lower" starts at 38 %: it has to reach above the waistband. From 45 % a strip of blue
+# jeans stayed visible over it, and the new trousers came out as jeans again (KI-248,
+# KI-122); on the three people of the checks the waistband is at 41 to 45 %.
 CLOTHES_MASK_MODES: tuple = ("outline", "auto")
 CLOTHES_DEFAULT_MASK_MODE: str = "outline"
 CLOTHES_OUTLINE_BANDS: dict = {
     "upper": {"band": (0.15, 0.58), "grow": 0.03},
-    "lower": {"band": (0.45, 1.00), "grow": 0.04},
+    "lower": {"band": (0.38, 1.00), "grow": 0.04},
     "overall": {"band": (0.15, 1.00), "grow": 0.06},
 }
 CLOTHES_UPSCALE_SCALE: int = 2

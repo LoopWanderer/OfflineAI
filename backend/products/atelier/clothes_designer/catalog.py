@@ -17,6 +17,7 @@ from typing import Any, Dict, List
 
 from backend import config
 from backend.products.atelier.design_jobs import colour_name
+from backend.products.image_studio import tryon_prep
 
 
 class ClothesError(ValueError):
@@ -139,11 +140,7 @@ def garment_prompt(piece: PieceSpec, outfit: OutfitSpec) -> str:
 
 
 def tryon_prompt(description: str, category: str) -> str:
-    description = " ".join((description or "").split())[:300]
-    if not description:
-        noun = config.IMAGE_STUDIO_TRYON_CATEGORIES[category]["prompt_noun"]
-        description = noun
-    return config.IMAGE_STUDIO_TRYON_PROMPT_TEMPLATE.format(garment=description)
+    return tryon_prep.garment_prompt(category, description)
 
 
 def tryon_order(piece_ids: List[str]) -> List[str]:

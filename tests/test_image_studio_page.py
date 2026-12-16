@@ -148,3 +148,94 @@ def test_the_job_and_the_brush_get_the_new_photo(page):
     """)
     assert said == "Upload at least one image for this sub-mode."  # not a job with the old photo
     assert sent == [False] and brush_follows
+
+
+TRYON = """
+for (const id of ['view-tryon', 'tryon-designer']) byId(id).hidden = false;
+byId('tryon-designer').open = true;
+const words = byId('tryon-description');
+const type = (text) => { words.value = text; words.dispatchEvent(new Event('input', { bubbles: true })); };
+const paint = async () => {
+  const stage = byId('tryon-mask-stage');
+  await until(() => stage.querySelector('canvas') && stage.querySelector('canvas').width > 1, 'the canvas to paint on');
+  const canvas = stage.querySelector('canvas'), box = canvas.getBoundingClientRect();
+  const at = (kind, x, y) => canvas.dispatchEvent(new PointerEvent(kind, { bubbles: true, pointerId: 1, button: 0, buttons: 1,
+    clientX: box.left + x * box.width, clientY: box.top + y * box.height }));
+  at('pointerdown', 0.4, 0.4); at('pointermove', 0.6, 0.6); at('pointerup', 0.6, 0.6);
+};
+"""
+
+TRYON_SERVER = """
+const sent = [];
+let meta = {}, status = 'complete';
+const answer = (method, path, body) => {
+  if (method === 'POST' && path.startsWith('/api/image_studio/')) {
+    sent.push([path.split('/image_studio/')[1], body]);
+    return { id: 'j' + sent.length, status: 'running', images: [], meta: {} };
+  }
+  if (path.includes('/image_studio/job/')) {
+    const red = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
+    return { id: 'j', status, progress: 1, phase: 'x', error: '', images: [{ data_url: red, filename: 'a.png' }], meta };
+  }
+  return {};
+};
+"""
+
+
+@pytest.fixture()
+def tryon_page(open_page):
+    return lambda script: open_page("pages/image_studio.html", HELPERS + TRYON + script, answers=TRYON_SERVER)
+
+
+def test_the_words_of_a_designed_garment_go_with_it_to_the_try_on(tryon_page):
+    """KI-248: the page dropped the user's own words and sent "the upper-body garment"."""
+    assert tryon_page("""
+        const seen = [];
+        byId('tryon-design-prompt').value = 'a red striped cotton top';
+        click(byId('tryon-design-submit'));
+        const use = await until(() => [...document.querySelectorAll('#tryon-design-grid button')].find((b) => b.textContent === 'Use for try-on'), 'the design');
+        byId('tryon-design-prompt').value = 'something else';  // typed since, for the next one
+        click(use); seen.push(words.value);
+        await drop('tryon-person', picture('p.png', 'grey', 60, 90)); await paint();
+        await send('tryon-submit');
+        seen.push(sent[sent.length - 1][0], sent[sent.length - 1][1].description);
+        // Another garment: the words of the old one go, and the app reads the new one.
+        await drop('tryon-garment', picture('g.png', 'blue', 30, 30)); seen.push(words.value);
+        meta = { described_by: 'photo reader', garment_description: 'blue wool jumper' };
+        await send('tryon-submit'); seen.push(sent[sent.length - 1][1].description);
+        await until(() => words.value, 'the words of the photo reader'); seen.push(words.value);
+        return seen;
+    """) == ["a red striped cotton top", "tryon", "a red striped cotton top", "", "", "blue wool jumper"]
+
+
+def test_what_the_user_wrote_about_the_garment_stays(tryon_page):
+    assert tryon_page("""
+        const seen = [];
+        type('green silk blouse');
+        await drop('tryon-garment', picture('a.png', 'green', 30, 30));
+        await drop('tryon-garment', picture('b.png', 'green', 30, 40)); seen.push(words.value);
+        await drop('tryon-person', picture('p.png', 'grey', 60, 90)); await paint();
+        meta = { described_by: 'photo reader', garment_description: 'blue wool jumper' };
+        await send('tryon-submit'); await later(900); seen.push(sent[0][1].description, words.value);
+        // The app's own words, changed by the user, are the user's.
+        type(''); await send('tryon-submit');
+        await until(() => words.value === 'blue wool jumper', 'the words'); type('blue wool jumper with a hood');
+        await drop('tryon-garment', picture('c.png', 'blue', 30, 30)); seen.push(words.value);
+        return seen;
+    """) == ["green silk blouse", "green silk blouse", "green silk blouse", "blue wool jumper with a hood"]
+
+
+def test_the_page_says_so_when_the_garment_could_not_be_described(tryon_page):
+    before, after, again, hint = tryon_page("""
+        const note = () => byId('tryon-description-note').textContent.replace(/\\s+/g, ' ').trim();
+        const seen = [note()];
+        await drop('tryon-garment', picture('a.png', 'green', 30, 30));
+        await drop('tryon-person', picture('p.png', 'grey', 60, 90)); await paint();
+        meta = { described_by: 'nobody', garment_description: '' };
+        await send('tryon-submit'); await until(() => note() !== seen[0], 'the note'); seen.push(note());
+        await drop('tryon-garment', picture('b.png', 'red', 30, 30)); seen.push(note());
+        return [...seen, byId('tryon-mask-hint').textContent];
+    """)
+    assert "describes the garment from its picture" in before and before == again
+    assert after.startswith("The app couldn’t tell what the garment looks like.")
+    assert hint.startswith("Paint over all of the old garment")

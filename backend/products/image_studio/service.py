@@ -71,7 +71,9 @@ from pydantic import BaseModel, Field
 from backend import (
     comfy_driver, config, idle_policy, job_context, model_manager, session, uploads, vlm,
 )
-from backend.products.image_studio import caption, enhance, jobs, subject_infer, subject_train, tryon_prep
+from backend.products.image_studio import (
+    caption, enhance, garment_words, jobs, subject_infer, subject_train, tryon_prep,
+)
 
 log = logging.getLogger("offline_ai.image_studio")
 
@@ -1883,6 +1885,8 @@ def style(payload: StyleRequest) -> JobResponse:
 #     garment category (mask/densepose-style prep; real via the SCHP+DensePose
 #     `tryon_mask.json` recipe, mock via a geometric mask -- see tryon_prep.py);
 #   * manual    -- the painted mask from the Task 2.4 canvas, passed as `mask`.
+# The text says what the garment looks like (KI-248, garment_words.py): the user's words,
+# or what the photo reader sees in its picture, which then runs before the Fill base loads.
 # The clothes-designer flow (§4.2) is a frontend orchestration: the "design a
 # garment" sub-pane generates a garment via the Generate T2I recipe (POST
 # /generate) and feeds the result into the garment slot in one click -- no new
@@ -1903,6 +1907,8 @@ class _TryOnPlan:
     width: int
     height: int
     params: Dict[str, dict]
+    # The garment's own picture, when the photo reader still has to say what it shows.
+    to_describe: Optional[Path] = None
 
 
 def _touch_tryon_idle() -> None:
@@ -1971,6 +1977,38 @@ def _build_tryon_plan(
     )
 
 
+def _describe_garment(
+    job: jobs.ImageJob, plan: _TryOnPlan, manager: model_manager.ModelManager
+) -> bool:
+    """Ask the photo reader what the garment looks like, put its words into the text, and
+    load the Fill base in its place. Without an answer the general words stay. False when
+    the base can't be loaded (the job has failed then)."""
+    words = ""
+    try:
+        job.update(phase="Looking at the garment…")
+        if garment_words.known(plan.to_describe, plan.category) is None:
+            _acquire_edit_models(manager, [config.KB_VLM_KEY])
+        words = garment_words.read(plan.to_describe, plan.category)
+    except Exception as exc:  # noqa: BLE001 -- the try-on goes ahead on the general words
+        log.warning("tryon job %s: the photo reader failed (%s) -- going on without a "
+                    "description of the garment", job.id, exc)
+    _touch_tryon_idle()
+    plan.prompt = tryon_prep.garment_prompt(plan.category, words)
+    plan.params["title:Positive Prompt"]["text"] = plan.prompt
+    job.update_meta(prompt=plan.prompt, garment_description=words,
+                    described_by="photo reader" if words else "nobody")
+    try:
+        job.update(phase="Loading the try-on model…")
+        _acquire_edit_models(manager, [config.IMAGE_STUDIO_TRYON_KEY])
+    except (comfy_driver.ComfyError, model_manager.ExclusiveGpuLockError) as exc:
+        log.warning("tryon job %s: the try-on model did not load: %s", job.id, exc)
+        job.fail(str(exc))
+        return False
+    job.update_meta(est_vram_gb=manager.estimated_vram_gb())
+    _touch_tryon_idle()
+    return True
+
+
 def _run_tryon_job(job: jobs.ImageJob, plan: _TryOnPlan) -> None:
     """Background worker: (1) resolve the agnostic mask -- the painted manual mask
     if supplied, else auto-detect the clothing region via `tryon_prep`; (2) run
@@ -1988,6 +2026,9 @@ def _run_tryon_job(job: jobs.ImageJob, plan: _TryOnPlan) -> None:
     def on_progress(event: comfy_driver.ProgressEvent) -> None:
         _apply_comfy_progress(job, event)
         _touch_tryon_idle()
+
+    if plan.to_describe is not None and not _describe_garment(job, plan, manager):
+        return
 
     # -- Step 1: the agnostic mask (clothing region to regenerate) --------------
     try:
@@ -2094,12 +2135,15 @@ class TryOnRequest(BaseModel):
     agnostic mask covers (`upper` / `lower` / `overall`). `mask` (optional) is the
     painted mask-brush PNG from the Task 2.4 canvas -- when present it is used
     directly (the manual fallback); when absent the clothing region is
-    auto-detected. `prompt` (optional) overrides the category's fill caption."""
+    auto-detected. `description` (optional) says what the garment looks like; without it
+    the photo reader describes the picture (KI-248). `prompt` (optional) replaces the
+    whole text."""
 
     person_image: str
     garment_image: str
     category: str = config.IMAGE_STUDIO_TRYON_DEFAULT_CATEGORY
     mask: Optional[str] = None
+    description: Optional[str] = None
     prompt: Optional[str] = None
 
 
@@ -2127,21 +2171,37 @@ def tryon(payload: TryOnRequest) -> JobResponse:
         mask_data, mask_mime, _mask_size = _decode_uploaded_image(payload.mask, field="mask")
         manual_mask_path = _persist_edit_input(mask_data, mask_mime, "tryon_mask")
 
-    prompt = (payload.prompt or "").strip() or tryon_prep.garment_prompt(category)
+    description = garment_words.tidy(payload.description)
+    prompt = (payload.prompt or "").strip() or tryon_prep.garment_prompt(category, description)
     plan = _build_tryon_plan(
         person_path, garment_path, manual_mask_path, category, prompt, person_size
     )
+    if not description and not (payload.prompt or "").strip():
+        plan.to_describe = garment_path
 
     # Service policy: register the Try-On feature, touch its idle window, and
     # lazy-load EXACTLY the Fill base -- unloading any warm fp8/Q5_K_S base from
     # Generate/Edit/Control first, so the meter shows only the try-on footprint.
-    # A real load failure surfaces as a clean 503 before the job starts.
+    # A real load failure surfaces as a clean 503 before the job starts. The photo reader
+    # comes first when it has to describe the garment; without it the try-on goes on.
     policy = idle_policy.get_policy()
     policy.register_feature(PRODUCT_ID, TRYON_FEATURE, idle_policy.STYLE_SERVICE)
     policy.touch(PRODUCT_ID, feature=TRYON_FEATURE)
     manager = model_manager.get_manager()
+    reading = (plan.to_describe is not None
+               and garment_words.known(plan.to_describe, category) is None)
+    if reading:
+        try:
+            _acquire_edit_models(manager, [config.KB_VLM_KEY])
+        except model_manager.ExclusiveGpuLockError:
+            raise  # a running job or LoRA training holds the card: the plain 503 (KI-147)
+        except Exception as exc:  # noqa: BLE001 -- the general words will do
+            log.warning("tryon: the photo reader did not load (%s) -- going on without a "
+                        "description of the garment", exc)
+            plan.to_describe, reading = None, False
     try:
-        _acquire_edit_models(manager, [config.IMAGE_STUDIO_TRYON_KEY])
+        if not reading:
+            _acquire_edit_models(manager, [config.IMAGE_STUDIO_TRYON_KEY])
     except comfy_driver.ComfyError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -2150,11 +2210,13 @@ def tryon(payload: TryOnRequest) -> JobResponse:
         meta={
             "sub_mode": "tryon", "category": category,
             "mask_source": "manual" if manual_mask_path else "auto",
-            "prompt": prompt, "base": "FLUX.1-Fill-dev fp8 + CatVTON LoRA",
+            "prompt": prompt, "garment_description": description,
+            "described_by": "the user" if description else "nobody",
+            "base": "FLUX.1-Fill-dev fp8 + CatVTON LoRA",
             "model_keys": [config.IMAGE_STUDIO_TRYON_KEY],
         },
     )
-    job.mark_running(phase="Loading FLUX.1-Fill + CatVTON LoRA…")
+    job.mark_running(phase="Looking at the garment…" if reading else "Loading the try-on model…")
     session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
     jobs.run_in_thread(job, lambda: _run_tryon_job(job, plan))
     log.info("image_studio: started 'tryon' job %s (category=%s, mask=%s)",

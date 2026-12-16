@@ -910,6 +910,93 @@ def test_tryon_gives_the_recipe_the_garment_in_its_own_shape(studio_env, monkeyp
     assert seen["params"]["title:Combined Zero Mask"] == {"width": 960, "height": 720}
 
 
+def _watch_tryon(monkeypatch):
+    """The text of every try-on, and the models in the order they were loaded."""
+    texts, loaded = [], []
+    real_run, real_acquire = comfy_driver.run_workflow, service._acquire_edit_models
+
+    def run(workflow, params=None, **kwargs):
+        if kwargs.get("workflow_name") == "tryon":
+            texts.append(params["title:Positive Prompt"]["text"])
+        return real_run(workflow, params, **kwargs)
+
+    def acquire(manager, keys):
+        loaded.extend(keys)
+        return real_acquire(manager, keys)
+
+    monkeypatch.setattr(comfy_driver, "run_workflow", run)
+    monkeypatch.setattr(service, "_acquire_edit_models", acquire)
+    return texts, loaded
+
+
+def _tryon(**extra):
+    response = client.post("/api/image_studio/tryon", json={
+        "person_image": _png_data_url(64, 96), "garment_image": _png_data_url(48, 48, "red"), **extra})
+    assert response.status_code == 200, response.text
+    return _poll_to_terminal(response.json()["id"])
+
+
+def test_the_try_on_says_what_the_user_wrote_about_the_garment(studio_env, monkeypatch):
+    """KI-248: the page always sent "the upper-body garment", also for a garment designed
+    there from the user's own words; a red striped top came out as a white T-shirt."""
+    texts, loaded = _watch_tryon(monkeypatch)
+    job = _tryon(description=" A red striped cotton top, long sleeves. ")
+    assert job["status"] == "complete"
+    assert texts == ["a photo of a person wearing the red striped cotton top, long sleeves, natural fit, photorealistic"]
+    assert loaded == ["image_inpaint"]  # nothing to read
+    assert job["meta"]["described_by"] == "the user"
+
+
+def test_without_words_the_photo_reader_describes_the_garment(studio_env, monkeypatch):
+    texts, loaded = _watch_tryon(monkeypatch)
+    job = _tryon()
+    assert job["status"] == "complete"
+    assert loaded == ["vlm", "vlm", "image_inpaint"]  # loaded before the job, asked in it, then swapped
+    assert job["meta"]["described_by"] == "photo reader"
+    assert job["meta"]["garment_description"] == "red upper-body garment"  # the stand-in's
+    assert "wearing the red upper-body garment," in texts[0] and job["meta"]["prompt"] == texts[0]
+    assert _loaded_models() == ["image_inpaint"]
+    # The same garment again: the answer is there already, and the model stays loaded.
+    del loaded[:]
+    assert _tryon()["status"] == "complete"
+    assert "vlm" not in loaded and texts[1] == texts[0]
+
+
+@pytest.mark.parametrize("broken", ["load", "ask", "answer"])
+def test_the_try_on_runs_without_the_photo_reader(studio_env, monkeypatch, broken):
+    from backend.products.image_studio.virtual_staging import describe
+
+    if broken == "load":
+        real = model_manager.ModelManager.acquire
+
+        def acquire(self, product_id, keys, **kwargs):
+            if "vlm" in keys:
+                raise RuntimeError("the reader does not start")
+            return real(self, product_id, keys, **kwargs)
+
+        monkeypatch.setattr(model_manager.ModelManager, "acquire", acquire)
+    else:
+        def ask(prompt, image):
+            if broken == "ask":
+                raise RuntimeError("the reader went away")
+            return "I'm sorry, I can't help with that."
+
+        monkeypatch.setattr(describe, "_ask", ask)
+        monkeypatch.setattr(service.garment_words, "_by_colour", lambda *_a: "")
+    texts, _loaded = _watch_tryon(monkeypatch)
+    job = _tryon(category="lower")
+    assert job["status"] == "complete", job["error"]
+    assert "wearing the lower-body garment," in texts[0]
+    assert job["meta"]["described_by"] == "nobody"
+    assert _loaded_models() == ["image_inpaint"]
+
+
+def test_a_whole_text_of_its_own_still_wins(studio_env, monkeypatch):
+    texts, loaded = _watch_tryon(monkeypatch)
+    assert _tryon(prompt="a person in a blue coat", description="red top")["status"] == "complete"
+    assert texts == ["a person in a blue coat"] and loaded == ["image_inpaint"]
+
+
 def test_tryon_requires_both_images(studio_env):
     response = client.post(
         "/api/image_studio/tryon", json={"person_image": _png_data_url()}
@@ -1015,7 +1102,8 @@ def test_leaving_the_product_unloads_the_tryon_base(studio_env):
 def test_release_vram_frees_the_tryon_base(studio_env):
     client.post(
         "/api/image_studio/tryon",
-        json={"person_image": _png_data_url(64, 96), "garment_image": _png_data_url()},
+        json={"person_image": _png_data_url(64, 96), "garment_image": _png_data_url(),
+              "description": "red shirt"},
     )
     assert _loaded_models() == ["image_inpaint"]
     assert client.post("/api/vram/release").status_code == 200

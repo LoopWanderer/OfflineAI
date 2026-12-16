@@ -64,6 +64,24 @@ def test_garment_prompt_and_cloth_type_track_the_category():
     assert tryon_prep.cloth_type("lower") == "lower"
 
 
+@pytest.mark.parametrize("description, garment", [
+    ("the red cotton shirt with a V-neck, long sleeves", "the red cotton shirt with a V-neck, long sleeves"),
+    ("  A red and white\nstriped T-shirt. ", "the red and white striped T-shirt"),
+    ("“navy jumper”", "the navy jumper"),
+    ("wool coat {with} braces", "the wool coat {with} braces"),
+    ("", "the upper-body garment"), (None, "the upper-body garment"), (" . ", "the upper-body garment"),
+])
+def test_the_description_is_what_the_person_wears(description, garment):
+    """KI-248: the model was always told "the upper-body garment"."""
+    assert tryon_prep.garment_prompt("upper", description) == config.IMAGE_STUDIO_TRYON_PROMPT_TEMPLATE.replace(
+        "the {garment}", garment)
+
+
+def test_a_long_description_ends_at_a_word():
+    text = tryon_prep.garment_prompt("upper", "red " + "striped " * 80)
+    assert len(text) < 400 and "stripe," not in text and "striped, natural fit" in text
+
+
 # ---------------------------------------------------------------------------
 # The MOCK geometric agnostic mask (the sandbox path)
 # ---------------------------------------------------------------------------

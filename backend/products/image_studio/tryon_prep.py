@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 from backend import comfy_driver, config, vlm
+from backend.products.image_studio import garment_words
 
 log = logging.getLogger("offline_ai.image_studio.tryon_prep")
 
@@ -76,11 +77,12 @@ def category_spec(category: str) -> Dict:
     return config.IMAGE_STUDIO_TRYON_CATEGORIES[resolve_category(category)]
 
 
-def garment_prompt(category: str) -> str:
-    """The minimal fill-steering caption for this category (CatVTON conditions
-    mainly on the concatenated garment reference, so the prompt is light)."""
-    noun = category_spec(category)["prompt_noun"]
-    return config.IMAGE_STUDIO_TRYON_PROMPT_TEMPLATE.format(garment=noun)
+def garment_prompt(category: str, description: str = "") -> str:
+    """The text of a try-on: the person wears the garment `description` tells of, or,
+    without one, the category's general words. The garment's picture alone often isn't
+    enough: the model then draws a white T-shirt (KI-248, `garment_words.py`)."""
+    garment = garment_words.tidy(description) or category_spec(category)["prompt_noun"]
+    return config.IMAGE_STUDIO_TRYON_PROMPT_TEMPLATE.replace("{garment}", garment)
 
 
 def cloth_type(category: str) -> str:
