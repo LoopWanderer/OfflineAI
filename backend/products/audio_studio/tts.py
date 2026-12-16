@@ -322,7 +322,7 @@ def check_language(language: str) -> None:
 # Words nobody wrote (KI-198)
 # ---------------------------------------------------------------------------
 # XTTS sometimes goes on talking after a sentence, up to 9 s of made-up words, most
-# often after a very short one. Only the length gives it away. Measured on 60 clips in
+# often after a very short one. Only the length gives it away. Measured on 75 clips in
 # five languages: no right one was longer than `_TOO_LONG` times what `expected_speech_s`
 # says, and 6 of the 11 with made-up words were. The other five had one more word each.
 

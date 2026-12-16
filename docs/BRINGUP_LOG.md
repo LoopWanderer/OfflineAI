@@ -3579,3 +3579,30 @@ fix: nothing is invented any more, but longer recordings lose their punctuation 
 time limit) and KI-202 (an unused setting). KI-195 to KI-198 came after this work and aren't in it.
 
 **Tests:** 2,485 passed, 4 skipped (the worktree has no `engines/`), 0 failed, in 9 min 1 s with `CUDA_VISIBLE_DEVICES=""`.
+
+## 2026-12-16 — Machine 3: what group 4 found, fixed in mock mode (branch `bug-fixes-2026-12-16`, part 3)
+
+Speech, transcription and music, the same way as part 2: no card, and tests that fail on the old code.
+
+**Result: KI-195, KI-196, KI-197 and KI-201 fixed, KI-183 built to the end, KI-198 partly.** What needs a look on the card:
+DV-329 and DV-360 to DV-363.
+
+| Where | Issue | What changed |
+|---|---|---|
+| RAM | KI-195 | after each unload the app hands the freed memory back to the system (Linux with glibc only) |
+| Make Music | KI-196 | Retake works, also after Repaint and Extend; a reference clip is cut or repeated to the length asked for |
+| Speech | KI-197 | Chinese and Japanese; where the packages for Japanese are missing, the page says so |
+| Speech | KI-198 | a sentence that comes out far too long is spoken again, up to twice |
+| Transcription | KI-183 | an example of good punctuation before every 30 seconds; no subtitle over 7 seconds |
+| Style, pan-and-zoom | KI-201 | an ffmpeg that hangs is stopped after 60 seconds on one frame, or at once by Cancel |
+
+**Installed, with the owner's yes (question T):** cutlet 0.5.2, fugashi 1.5.2, jaconv 0.5.0, mojimoji 0.0.13 and unidic-lite
+1.0.8 in `env/`, 252 MB. Nothing else changed there. On Windows unidic-lite needs its wheel built first (`INSTALL_OFFLINE.md` §1.2).
+
+**Checked against group 4's recordings, without the card:** the length limit of KI-198 catches 6 of the 11 clips with invented
+words and none of the 64 good ones. The other 5 are Russian, with one word too many: still open. KI-183's two new settings
+haven't met the real model yet; each can be switched off (DV-363 compares them).
+
+**New and open:** KI-205 (Repaint and Extend differ each time, even with the same seed; low).
+
+**Tests:** 2,554 passed, 4 skipped (the worktree has no `engines/`), 0 failed, in 15 min 0 s with `CUDA_VISIBLE_DEVICES=""`.
