@@ -160,7 +160,7 @@ def _decode_uploaded_image(data_url: str, *, field: str = "image") -> Tuple[byte
     try:
         with Image.open(io.BytesIO(data)) as img:
             img.load()  # decodes pixel data -- catches truncated/corrupt files
-            size = img.size
+            size = vlm.upright_size(img)  # ComfyUI turns the photo the same way
     except (UnidentifiedImageError, OSError, ValueError) as exc:
         raise HTTPException(
             status_code=422, detail=f"{field}: could not decode image data ({exc})"
@@ -273,13 +273,14 @@ class GenerateRequest(BaseModel):
     1-2 reference images -- the frontend's dropzone caps this at 2 and the
     endpoint rejects a 3rd). `images` holds the input/reference image(s) as
     base64 data URLs; for reference the first is the IP-Adapter content/style
-    source and the second (if any) is the ControlNet structure source."""
+    source and the second (if any) is the ControlNet structure source. i2i
+    without a `width` and `height` takes its size from the photo (KI-226)."""
 
     mode: Literal["t2i", "i2i", "reference"] = "t2i"
     prompt: str
     images: Optional[List[str]] = None
-    width: int = config.IMAGE_STUDIO_GEN_DEFAULT_WIDTH
-    height: int = config.IMAGE_STUDIO_GEN_DEFAULT_HEIGHT
+    width: Optional[int] = None
+    height: Optional[int] = None
     steps: int = config.IMAGE_STUDIO_GEN_DEFAULT_STEPS
     guidance: float = config.IMAGE_STUDIO_GEN_DEFAULT_GUIDANCE
     seed: Optional[int] = None
@@ -316,6 +317,18 @@ def _clamp_edge(value: int) -> int:
     )
 
 
+def _i2i_size(photo: Tuple[int, int]) -> Tuple[int, int]:
+    """The photo's own shape, with no more pixels than the default size, which Flux
+    draws well. Never enlarged, except to the smallest edge the mode allows. The recipe
+    crops what rounding and the limits leave over, so nothing is squeezed (KI-226)."""
+    width, height = photo
+    pixels = config.IMAGE_STUDIO_GEN_DEFAULT_WIDTH * config.IMAGE_STUDIO_GEN_DEFAULT_HEIGHT
+    scale = min(1.0, (pixels / (width * height)) ** 0.5, config.IMAGE_STUDIO_GEN_MAX_EDGE / max(width, height))
+    scale = max(scale, config.IMAGE_STUDIO_GEN_MIN_EDGE / min(width, height))
+    # + 0.01: 1216 * (1024 / 1216) may come out as 1023.9999.
+    return _round_down_16(_clamp_edge(width * scale + 0.01)), _round_down_16(_clamp_edge(height * scale + 0.01))
+
+
 def _persist_generate_inputs(
     decoded: List[Tuple[bytes, str, Tuple[int, int]]]
 ) -> List[Path]:
@@ -331,8 +344,14 @@ def _persist_generate_inputs(
     return paths
 
 
-def _build_generate_spec(payload: GenerateRequest, input_paths: List[Path]) -> _GenerateSpec:
+def _build_generate_spec(
+    payload: GenerateRequest, input_paths: List[Path], photo_size: Optional[Tuple[int, int]] = None
+) -> _GenerateSpec:
     mode = payload.mode
+    width = config.IMAGE_STUDIO_GEN_DEFAULT_WIDTH if payload.width is None else payload.width
+    height = config.IMAGE_STUDIO_GEN_DEFAULT_HEIGHT if payload.height is None else payload.height
+    if mode == "i2i" and photo_size and None in (payload.width, payload.height):
+        width, height = _i2i_size(photo_size)
     if mode == "i2i":
         batch = 1  # img2img is one-in-one-out
         denoise = payload.denoise if payload.denoise is not None else config.IMAGE_STUDIO_GEN_DEFAULT_I2I_DENOISE
@@ -345,8 +364,8 @@ def _build_generate_spec(payload: GenerateRequest, input_paths: List[Path]) -> _
     return _GenerateSpec(
         sub_mode=mode,
         prompt=payload.prompt.strip(),
-        width=_clamp_edge(payload.width),
-        height=_clamp_edge(payload.height),
+        width=_clamp_edge(width),
+        height=_clamp_edge(height),
         steps=max(config.IMAGE_STUDIO_GEN_MIN_STEPS, min(config.IMAGE_STUDIO_GEN_MAX_STEPS, int(payload.steps))),
         guidance=max(0.0, min(config.IMAGE_STUDIO_GEN_MAX_GUIDANCE, float(payload.guidance))),
         seed=int(payload.seed) if payload.seed is not None else random.randint(0, 2**32 - 1),
@@ -562,7 +581,7 @@ def generate(payload: GenerateRequest) -> JobResponse:
     )
     decoded = [_decode_uploaded_image(url, field="images") for url in images]
     input_paths = _persist_generate_inputs(decoded)
-    spec = _build_generate_spec(payload, input_paths)
+    spec = _build_generate_spec(payload, input_paths, decoded[0][2] if decoded else None)
 
     # Service policy (backend/idle_policy.py): register the Generate feature,
     # touch its idle window, and lazy-load the fp8 Flux base through the Model
@@ -1204,7 +1223,8 @@ def _run_enhance_job(job: jobs.ImageJob, plan: _EnhancePlan) -> None:
                         "steps": config.IMAGE_STUDIO_ENHANCE_DETAIL_STEPS,
                         "denoise": options.detail_strength,
                     },
-                    "title:Resize Input": {"width": width, "height": height},
+                    # Not cropped: the last step brings back the photo's own size.
+                    "title:Resize Input": {"width": width, "height": height, "crop": "disabled"},
                 },
                 current=current, band=band["detail"], used=used,
             )
@@ -2048,7 +2068,7 @@ def run_tryon_pass(
     `IMAGE_STUDIO_TRYON_KEY`. Used by Atelier's Clothes Designer (2026-12-08),
     which chains one pass per garment piece."""
     with Image.open(person_path) as img:
-        person_size = img.size
+        person_size = vlm.upright_size(img)
     plan = _build_tryon_plan(person_path, garment_path, mask_path, category, prompt, person_size)
     return comfy_driver.run_workflow(
         WORKFLOWS_DIR / "tryon.json",

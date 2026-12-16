@@ -375,6 +375,74 @@ def test_generate_returns_503_when_the_base_fails_to_load(studio_env, monkeypatc
     _assert_nothing_loaded()
 
 
+@pytest.mark.parametrize("photo, expected", [
+    ((1216, 832), (1216, 832)),    # fits: as it is
+    ((1200, 800), (1200, 800)),
+    ((4032, 3024), (1168, 880)),   # a phone photo: the same shape, about a megapixel
+    ((3024, 4032), (880, 1168)),
+    ((640, 480), (640, 480)),      # not enlarged
+    ((200, 150), (336, 256)),      # except to the mode's smallest edge
+    ((6000, 900), (2048, 304)),    # nor beyond its longest one
+    ((6000, 300), (2048, 256)),    # both: what is too much is cropped
+])
+def test_i2i_takes_its_size_from_the_photo(studio_env, photo, expected):
+    """KI-226: the photo was squeezed into a square."""
+    response = client.post("/api/image_studio/generate", json={
+        "mode": "i2i", "prompt": "x", "images": [_png_data_url(*photo)]})
+    job = _poll_to_terminal(response.json()["id"])
+    assert (job["meta"]["width"], job["meta"]["height"]) == expected
+    assert _decode_png_size(job["images"][0]["data_url"]) == expected
+
+
+def test_i2i_crops_to_a_size_the_user_picks(studio_env):
+    response = client.post("/api/image_studio/generate", json={
+        "mode": "i2i", "prompt": "x", "images": [_png_data_url(900, 600)], "width": 832, "height": 1216})
+    job = _poll_to_terminal(response.json()["id"])
+    assert (job["meta"]["width"], job["meta"]["height"]) == (832, 1216)
+    for base in ("fp8", "q5ks"):
+        resize = [n for n in service._load_generate_workflow(_make_spec("i2i"), base).values()
+                  if n["class_type"] == "ImageScale"]
+        assert [n["inputs"]["crop"] for n in resize] == ["center"], base
+
+
+def test_without_a_photo_to_go_by_the_default_size_stays(studio_env):
+    for payload in ({"prompt": "x"}, {"prompt": "x", "mode": "reference", "images": [_png_data_url(900, 600)]}):
+        job = _poll_to_terminal(client.post("/api/image_studio/generate", json=payload).json()["id"])
+        assert (job["meta"]["width"], job["meta"]["height"]) == (1024, 1024)
+
+
+def _phone_photo_data_url(width: int, height: int) -> str:
+    """Shown `width` x `height`, stored lying on its side with a note to turn it."""
+    image = Image.new("RGB", (height, width), "teal")
+    exif = image.getexif()
+    exif[0x0112] = 6
+    buffer = io.BytesIO()
+    image.save(buffer, format="JPEG", exif=exif.tobytes())
+    return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+@pytest.mark.parametrize("path, payload, expected", [
+    ("generate", {"mode": "i2i", "prompt": "x"}, (480, 640)),
+    ("inpaint", {"mask": _png_data_url(480, 640), "prompt": "x"}, (480, 640)),
+    ("removebg", {"replace": True, "prompt": "a beach"}, (480, 640)),
+    ("upscale", {"scale": 2}, (960, 1280)),
+])
+def test_a_phone_photo_taken_upright_stays_upright(studio_env, path, payload, expected):
+    """KI-207: the size was read before the turn that ComfyUI then makes, so an upright
+    photo was squeezed into a lying one."""
+    photo = _phone_photo_data_url(480, 640)
+    payload = {**payload, "images": [photo]} if path == "generate" else {**payload, "image": photo}
+    response = client.post(f"/api/image_studio/{path}", json=payload)
+    assert response.status_code == 200, response.text
+    job = _poll_to_terminal(response.json()["id"])
+    assert _decode_png_size(job["images"][0]["data_url"]) == expected
+
+
+def test_a_try_on_photo_taken_upright_stays_upright(studio_env):
+    _, _, size = service._decode_uploaded_image(_phone_photo_data_url(480, 640))
+    assert service._tryon_working_size(size) == (480, 640)
+
+
 def test_generate_i2i_denoise_zero_is_preserved_not_defaulted(studio_env):
     # denoise=0.0 is a valid identity request; it must NOT be treated as
     # "missing" and replaced with the default (the `is not None` contract).

@@ -386,6 +386,25 @@ def test_replacebg_requires_a_prompt(wed_env):
     assert result.preset_id == "replacebg" and result.base_independent is False
 
 
+def test_an_upright_phone_photo_is_not_squeezed(wed_env):
+    """KI-207: the size was read before the turn that ComfyUI then makes."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    photo = Image.new("RGB", (640, 480), "teal")  # stored on its side
+    exif = photo.getexif()
+    exif[0x0112] = 6
+    buffer = io.BytesIO()
+    photo.save(buffer, format="JPEG", exif=exif.tobytes())
+    url = "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+    assert pt.decode_image(url)[2] == (480, 640)
+    result = pt.run_photo_tool("enhance", url, save_dir=session.get_store().temp_dir(WED_PRODUCT))
+    with Image.open(io.BytesIO(result.image.data)) as img:
+        assert img.size == (960, 1280)
+
+
 def test_wedding_replacebg_softens_the_mask_like_image_studio():
     # KI-121: Wedding runs Image Studio's replacebg.json, so it passes the same
     # grow + feather as Image Studio's replace-background.

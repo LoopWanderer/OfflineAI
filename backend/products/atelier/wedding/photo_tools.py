@@ -131,7 +131,7 @@ def decode_image(data_url: str) -> Tuple[bytes, str, Tuple[int, int]]:
     try:
         with Image.open(io.BytesIO(data)) as img:
             img.load()
-            size = img.size
+            size = vlm.upright_size(img)  # ComfyUI turns the photo the same way
     except (UnidentifiedImageError, OSError, ValueError) as exc:
         raise PhotoToolError(f"image: could not decode ({exc})") from exc
     return data, mime, size

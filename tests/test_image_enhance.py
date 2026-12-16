@@ -15,7 +15,7 @@ import io
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from backend import config, idle_policy, model_manager, resource_monitor, session
 from backend.main import app
@@ -227,6 +227,21 @@ def test_full_chain_loads_one_model_at_a_time(studio_env, monkeypatch):
     assert _decode(job["images"][0]["data_url"]).size == (256, 192)
 
 
+def test_ai_detail_does_not_crop_the_photo(studio_env, monkeypatch):
+    """Its size is rounded for Flux and brought back at the end, so a crop would cut the
+    edges off and stretch the rest."""
+    from backend import comfy_driver
+
+    seen = []
+    real = comfy_driver.run_workflow
+    monkeypatch.setattr(comfy_driver, "run_workflow", lambda path, params, **kw: (
+        seen.append((path.name, params)), real(path, params, **kw))[1])
+    job = _run({"image": _data_url(_dark_photo(90, 60)), "ai_detail": True, "scale": 1})
+    assert job["status"] == "complete", job["error"]
+    params = dict(seen)["generate_i2i.json"]
+    assert params["title:Resize Input"] == {"width": 80, "height": 48, "crop": "disabled"}
+
+
 def test_enhance_rejects_bad_requests(studio_env):
     url = _data_url(_dark_photo())
     off = {"image": url, "auto_fix": False, "denoise": "off", "sharpen": 0, "scale": 1}
@@ -342,3 +357,82 @@ def test_a_clip_is_fixed_like_a_photo():
     fixed, _, _ = enhance.enhance_frames(frames, enhance.FrameOptions.build(auto_fix=True, denoise="off", sharpen=0))
     wall = _at(fixed[1], 100, 60)
     assert wall.max() - wall.min() <= 8 and abs(wall.mean() - 151) < 12
+
+
+# KI-227: the noise step ran on every picture and took the fine texture of clean ones.
+
+
+def _garden(*, noise=0.0, blur=0.0, light=1.0):
+    """A clean wall above grass: fine texture in three quarters of the picture, none above."""
+    rng = np.random.default_rng(5)
+    arr = np.full((240, 320, 3), (0.80, 0.79, 0.77), np.float32)
+    arr[60:] = (0.35, 0.42, 0.22)
+    arr[60:] += rng.normal(0, 0.015, (180, 320, 1))
+    arr[20:120, 150:190] = (0.15, 0.12, 0.10)
+    arr[5:15, 5:60], arr[5:15, 260:310] = 0.02, 0.98
+    arr = arr * light + rng.normal(0, noise, arr.shape)
+    photo = Image.fromarray((np.clip(arr, 0, 1) * 255 + 0.5).astype(np.uint8))
+    return photo.filter(ImageFilter.GaussianBlur(blur)) if blur else photo
+
+
+def _jpeg(photo, quality):
+    buffer = io.BytesIO()
+    photo.save(buffer, format="JPEG", quality=quality)
+    return Image.open(buffer).convert("RGB")
+
+
+def _texture(image):
+    grass = np.asarray(image, np.float32)[130:, :, 1]
+    return float(np.abs(np.diff(grass, axis=1)).mean())
+
+
+def _as_before(photo, level="light", amount=0.35):
+    return enhance.sharpen(enhance.denoise(enhance.auto_fix(photo)[0], level), amount)
+
+
+def test_a_good_photo_keeps_its_texture_and_is_hardly_sharpened():
+    photo = _garden()
+    result = enhance.run_local_steps(photo, enhance.EnhanceOptions.build())
+    assert result.applied == ["exposure and colour", "noise reduction left out (hardly any noise)",
+                              "sharpen a little (it is sharp already)"]
+    fixed, _ = enhance.auto_fix(photo)
+    assert 1.0 <= _texture(result.image) / _texture(fixed) < 1.4
+    assert _texture(_as_before(photo)) / _texture(fixed) < 0.75  # what it did
+    changed = [np.abs(np.asarray(i, np.float32) - np.asarray(fixed, np.float32)).mean()
+               for i in (result.image, _as_before(photo))]
+    assert changed[0] < 0.35 * changed[1]
+
+
+@pytest.mark.parametrize("photo", [
+    _garden(noise=0.03), _garden(noise=0.03, light=0.4), _garden(noise=0.02, blur=0.6),
+    _jpeg(_garden(noise=0.03), 85), _jpeg(_garden(noise=0.03), 70),
+], ids=["noisy", "dim_and_noisy", "old_and_soft", "noisy_jpeg", "noisy_small_jpeg"])
+def test_a_noisy_photo_comes_out_as_before(photo):
+    result = enhance.run_local_steps(photo, enhance.EnhanceOptions.build())
+    assert result.applied == ["exposure and colour", "denoise (light)", "sharpen"]
+    assert np.array_equal(np.asarray(result.image), np.asarray(_as_before(photo)))
+
+
+def test_a_soft_photo_without_noise_is_sharpened_in_full():
+    result = enhance.run_local_steps(_garden(blur=2), enhance.EnhanceOptions.build())
+    assert result.applied[-1] == "sharpen"
+    fixed, _ = enhance.auto_fix(_garden(blur=2))
+    assert np.array_equal(np.asarray(result.image), np.asarray(enhance.sharpen(fixed, 0.35)))
+
+
+def test_strong_noise_reduction_runs_when_it_is_chosen():
+    result = enhance.run_local_steps(_garden(), enhance.EnhanceOptions.build(denoise="strong"))
+    assert "denoise (strong)" in result.applied
+    assert np.array_equal(np.asarray(result.image), np.asarray(_as_before(_garden(), "strong")))
+
+
+def test_a_good_clip_keeps_its_texture_too():
+    """Video Studio's Enhance runs the same steps. What a clip needs is decided once: a
+    frame on the line would otherwise look different from the next."""
+    options = enhance.FrameOptions.build(auto_fix=False)
+    clean, applied, stats = enhance.enhance_frames([_garden()] * 3, options)
+    assert applied == ["noise reduction left out (hardly any noise)", "sharpen a little (it is sharp already)"]
+    assert 1.0 <= _texture(clean[1]) / _texture(_garden()) < 1.4
+    assert stats["noise"] < config.VIDEO_STUDIO_ENHANCE_NOISE_MIN
+    _, applied, _ = enhance.enhance_frames([_garden(noise=0.03)] * 2 + [_garden()], options)
+    assert applied == ["denoise (light, using neighbouring frames)", "sharpen"]

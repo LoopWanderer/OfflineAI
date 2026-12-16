@@ -56,8 +56,11 @@ CPU steps; `service.py` (`POST /enhance`, `_run_enhance_job`) runs the chain:
    to 0.8–1.25), a gamma (limited to 0.7–1.2) that lifts a mean brightness below
    0.46 and darkens only one above 0.8, a gentle S-curve and +6% saturation. Each
    part is limited, so a good photo barely changes (KI-193).
-2. **Denoise** (CPU): OpenCV `fastNlMeansDenoisingColored`, light or strong.
-3. **Sharpen** (CPU): an unsharp mask, 0–1.
+2. **Denoise** (CPU): OpenCV `fastNlMeansDenoisingColored`, light or strong. "Light"
+   is left out when the picture has hardly any noise (`enhance.noise_level`), because it
+   would only take fine texture (KI-227).
+3. **Sharpen** (CPU): an unsharp mask, 0–1; on a clean picture weaker the sharper it is
+   already (`enhance.edge_sharpness`).
 4. **AI detail** (optional): `generate_i2i.json` on the fp8 base
    (`image_primary`, ~11 GB) at a low denoise (0.1–0.45, default 0.25), at the
    Edit working size (≤ 1024 px). Above about 0.35 it can change faces and text.
@@ -82,7 +85,8 @@ Model Manager (service policy) and the ComfyUI driver (`backend/comfy_driver.py`
 
 - **text-to-image** — `generate_t2i.json`
 - **image-to-image** — `generate_i2i.json` (LoadImage → resize → VAEEncode, with
-  a `denoise` strength)
+  a `denoise` strength). Without `width` and `height` the result has the photo's own
+  shape, at most a megapixel; another size crops the photo (KI-226)
 - **reference-guided** — `generate_ref.json` (IP-Adapter with CLIP-vision for
   content/style carry + optional ControlNet Union Pro 2.0 in depth/canny/pose
   mode with the matching `controlnet_aux` preprocessor)

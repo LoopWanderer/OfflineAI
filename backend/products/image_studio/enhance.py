@@ -8,8 +8,10 @@ each step optional:
      grey in the picture, correct a too-dark or too-bright midtone with a
      gamma, and add a touch of saturation. Every correction is limited so a
      photo that is already fine is barely changed.
-  2. **Denoise** (here, CPU): OpenCV non-local means on colour images.
-  3. **Sharpen** (here, CPU): an unsharp mask.
+  2. **Denoise** (here, CPU): OpenCV non-local means on colour images. "Light"
+     leaves out a picture that has hardly any noise.
+  3. **Sharpen** (here, CPU): an unsharp mask, weaker on a clean picture that is
+     sharp already.
   4. **AI detail** (optional, `service.py`): a FLUX.1-dev img2img pass at a
      low denoise, which re-draws fine texture while keeping the content.
   5. **Face restore** (optional, `service.py`): the Edit mode's GFPGAN recipe.
@@ -241,6 +243,69 @@ def auto_fix(image: Image.Image) -> Tuple[Image.Image, dict]:
 # ---------------------------------------------------------------------------
 
 
+def _luma(image: Image.Image) -> np.ndarray:
+    return np.asarray(_split_alpha(image)[0], dtype=np.float32) @ _LUMA
+
+
+def noise_level(image: Image.Image) -> float:
+    """How strong the noise is, 0-255 scale: the fine variation in the calmest tenth of
+    the picture. Noise is everywhere, texture isn't (KI-227). Measured at half size,
+    where JPEG and video compression leave noise that is gone at full size."""
+    luma = _luma(image)
+    height, width = (edge // 2 for edge in luma.shape)
+    if min(height, width) < 10:
+        return 0.0
+    luma = luma[:height * 2, :width * 2].reshape(height, 2, width, 2).mean(axis=(1, 3))
+    # Takes out flat areas, slopes and straight edges; white noise keeps its strength.
+    fine = (4 * luma[1:-1, 1:-1]
+            - 2 * (luma[:-2, 1:-1] + luma[2:, 1:-1] + luma[1:-1, :-2] + luma[1:-1, 2:])
+            + luma[:-2, :-2] + luma[:-2, 2:] + luma[2:, :-2] + luma[2:, 2:]) / 6
+
+    def blocks(values: np.ndarray) -> np.ndarray:
+        down, across = (edge // 8 for edge in values.shape)
+        cut = values[:down * 8, :across * 8].reshape(down, 8, across, 8)
+        return cut.swapaxes(1, 2).reshape(-1, 64)
+
+    strength = np.sqrt((blocks(fine) ** 2).mean(axis=1))
+    # Pure black and white hide the noise.
+    shown = blocks(luma[1:-1, 1:-1])
+    open_ = (shown.min(axis=1) > 6) & (shown.max(axis=1) < 249)
+    if open_.mean() > 0.02:
+        strength = strength[open_]
+    return float(2.0 * np.percentile(strength, 10))
+
+
+def edge_sharpness(image: Image.Image) -> float:
+    """0 to 1: how much of an edge's height is climbed in one pixel, on the sharper
+    quarter of the edges. About 0.6 and more for a sharp picture, 0.3 for a soft one."""
+    import cv2
+
+    luma = _luma(image)
+    step = np.zeros_like(luma)
+    step[:, 1:] = np.abs(np.diff(luma, axis=1))
+    step[1:] = np.maximum(step[1:], np.abs(np.diff(luma, axis=0)))
+    around = np.ones((9, 9), np.uint8)
+    height = cv2.dilate(luma, around) - cv2.erode(luma, around)
+    edges = (height > 24) & (step >= cv2.dilate(step, around))
+    if edges.sum() < 50:
+        return 0.0
+    return float(np.percentile(step[edges] / height[edges], 75))
+
+
+def _what_it_needs(images: Sequence[Image.Image], level: str, noise_min: float) -> Tuple[str, float, dict]:
+    """The denoise level and the share of the sharpening for these pictures, the middle one
+    of several deciding. Noisy ones get all of both, as asked; so does "strong", which
+    nobody has by accident."""
+    noise = float(np.median([noise_level(image) for image in images]))
+    stats = {"noise": round(noise, 2)}
+    if level == "strong" or noise >= noise_min:
+        return level, 1.0, stats
+    sharp = float(np.median([edge_sharpness(image) for image in images]))
+    soft_until, sharp_from = config.IMAGE_STUDIO_ENHANCE_SHARP_EDGES
+    share = float(np.interp(sharp, (soft_until, sharp_from), (1.0, config.IMAGE_STUDIO_ENHANCE_SHARP_EASE)))
+    return "off", share, {**stats, "sharpness": round(sharp, 2)}
+
+
 def denoise(image: Image.Image, level: str) -> Image.Image:
     if level == "off":
         return image
@@ -257,14 +322,22 @@ def denoise(image: Image.Image, level: str) -> Image.Image:
     return _with_alpha(out, alpha)
 
 
-def sharpen(image: Image.Image, amount: float) -> Image.Image:
+def sharpen(image: Image.Image, amount: float, share: float = 1.0) -> Image.Image:
     if amount <= 0:
         return image
     rgb, alpha = _split_alpha(image)
     out = rgb.filter(
-        ImageFilter.UnsharpMask(radius=1.6, percent=int(40 + 160 * amount), threshold=2)
+        ImageFilter.UnsharpMask(radius=1.6, percent=int((40 + 160 * amount) * share), threshold=2)
     )
     return _with_alpha(out, alpha)
+
+
+# The page shows these after "Applied:".
+_NOT_DENOISED = "noise reduction left out (hardly any noise)"
+
+
+def _sharpened(share: float) -> str:
+    return "sharpen" if share > 0.8 else "sharpen a little (it is sharp already)"
 
 
 def run_local_steps(image: Image.Image, options: EnhanceOptions) -> LocalResult:
@@ -286,12 +359,18 @@ def run_local_steps(image: Image.Image, options: EnhanceOptions) -> LocalResult:
     if options.auto_fix:
         current, stats = auto_fix(current)
         applied.append("exposure and colour")
-    if options.denoise != "off":
-        current = denoise(current, options.denoise)
-        applied.append(f"denoise ({options.denoise})")
+    level, share = options.denoise, 1.0
+    if level != "off" or options.sharpen > 0:
+        level, share, seen = _what_it_needs([current], options.denoise, config.IMAGE_STUDIO_ENHANCE_NOISE_MIN)
+        stats = {**stats, **seen}
+    if level != "off":
+        current = denoise(current, level)
+        applied.append(f"denoise ({level})")
+    elif options.denoise != "off":
+        applied.append(_NOT_DENOISED)
     if options.sharpen > 0:
-        current = sharpen(current, options.sharpen)
-        applied.append("sharpen")
+        current = sharpen(current, options.sharpen, share)
+        applied.append(_sharpened(share))
     return LocalResult(image=current, applied=applied, stats=stats)
 
 
@@ -346,13 +425,16 @@ class FrameOptions:
         return self.auto_fix or self.denoise != "off" or self.sharpen > 0
 
 
-def _sample_for_measure(frames: Sequence[Image.Image]) -> List[Image.Image]:
+def _pick_for_measure(frames: Sequence[Image.Image]) -> List[Image.Image]:
     count = max(1, config.VIDEO_STUDIO_ENHANCE_MEASURE_FRAMES)
     step = max(1, len(frames) // count)
-    picked = list(frames[::step])[:count]
+    return list(frames[::step])[:count]
+
+
+def _sample_for_measure(frames: Sequence[Image.Image]) -> List[Image.Image]:
     edge = 480
     small = []
-    for frame in picked:
+    for frame in _pick_for_measure(frames):
         ratio = min(1.0, edge / float(max(frame.size)))
         small.append(frame if ratio >= 1.0 else frame.resize(
             (max(1, int(frame.width * ratio)), max(1, int(frame.height * ratio))), Image.BILINEAR))
@@ -398,7 +480,8 @@ def enhance_frames(
 ) -> Tuple[List[Image.Image], List[str], dict]:
     """Enhance a clip's frames on the CPU: ONE exposure/colour correction
     measured over sample frames and applied to all (no flicker), temporal
-    denoise, then sharpen. Returns (frames, applied steps, stats)."""
+    denoise, then sharpen; what the clip needs of those two is decided once as
+    well. Returns (frames, applied steps, stats)."""
     applied: List[str] = []
     stats: dict = {}
     out = [f.convert("RGB") for f in frames]
@@ -409,11 +492,19 @@ def enhance_frames(
         out = [apply_fix(f, params) for f in out]
         stats = params.to_stats()
         applied.append("exposure and colour (one correction for the whole clip)")
-    if options.denoise != "off":
-        out = _temporal_denoise(out, options.denoise, on_frame)
-        applied.append(f"denoise ({options.denoise}, using neighbouring frames)")
+    level, share = options.denoise, 1.0
+    if level != "off" or options.sharpen > 0:
+        # The frames themselves: shrunk ones hide their noise.
+        level, share, seen = _what_it_needs(
+            _pick_for_measure(out), options.denoise, config.VIDEO_STUDIO_ENHANCE_NOISE_MIN)
+        stats = {**stats, **seen}
+    if level != "off":
+        out = _temporal_denoise(out, level, on_frame)
+        applied.append(f"denoise ({level}, using neighbouring frames)")
+    elif options.denoise != "off":
+        applied.append(_NOT_DENOISED)
     if options.sharpen > 0:
-        out = [sharpen(f, options.sharpen) for f in out]
-        applied.append("sharpen")
+        out = [sharpen(f, options.sharpen, share) for f in out]
+        applied.append(_sharpened(share))
     return out, applied, stats
 

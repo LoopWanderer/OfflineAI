@@ -579,6 +579,25 @@
     const denoiseValue = document.getElementById("generate-denoise-value");
     const controlSelect = document.getElementById("generate-control");
     const pills = document.getElementById("generate-submode-pills");
+    const sizeSelect = document.getElementById("generate-size");
+
+    // Image-to-image offers the photo's own size first; each side keeps its choice (KI-226).
+    const photoSize = new Option("Same as your photo", "photo");
+    let otherSize = photoSize.value;
+    pills.addEventListener("studio-pill-change", (event) => {
+      const fromPhoto = event.detail.value === "i2i";
+      if (fromPhoto === photoSize.isConnected) {
+        return;
+      }
+      const lastSize = sizeSelect.value;
+      if (fromPhoto) {
+        sizeSelect.prepend(photoSize);
+      } else {
+        photoSize.remove();
+      }
+      sizeSelect.value = otherSize;
+      otherSize = lastSize;
+    });
 
     stepsInput.addEventListener("input", () => {
       stepsValue.textContent = stepsInput.value;
@@ -598,7 +617,8 @@
         return;
       }
       const subMode = pills.dataset.value;
-      const [width, height] = document.getElementById("generate-size").value.split("x").map(Number);
+      const size = sizeSelect.value;
+      const [width, height] = size === photoSize.value ? [null, null] : size.split("x").map(Number);
       const images =
         subMode === "reference"
           ? slotImages("generate-ref")

@@ -1880,6 +1880,14 @@ IMAGE_STUDIO_ENHANCE_DEFAULT_SCALE: int = 2            # 1, 2 or 4 x the origina
 IMAGE_STUDIO_ENHANCE_TARGET_LUMA: float = 0.46
 # OpenCV fastNlMeansDenoisingColored filter strength per denoise level.
 IMAGE_STUDIO_ENHANCE_DENOISE_H: dict[str, int] = {"light": 4, "strong": 8}
+# KI-227: a picture with less noise than this (`enhance.noise_level`, 0-255 scale) isn't
+# denoised at "light", which would only take its fine texture. On 28 photos the clean ones
+# measured 0.1 to 1.5, added noise 1.6 and up, also after JPEG.
+IMAGE_STUDIO_ENHANCE_NOISE_MIN: float = 1.6
+# And a clean picture is sharpened less the sharper its edges are (`enhance.edge_sharpness`):
+# fully up to the first value (soft), by the factor in SHARP_EASE from the second on.
+IMAGE_STUDIO_ENHANCE_SHARP_EDGES: tuple[float, float] = (0.35, 0.60)
+IMAGE_STUDIO_ENHANCE_SHARP_EASE: float = 0.3
 # Inputs above this long edge are shrunk before the CPU steps (non-local means
 # is slow on very large photos); the upscale step restores the size.
 IMAGE_STUDIO_ENHANCE_MAX_INPUT_EDGE: int = int(
@@ -4931,6 +4939,9 @@ VIDEO_STUDIO_UPSCALE_MOCK_STEP_DELAY_S: float = float(
 # runs Image Studio's GFPGAN recipe on each frame, with Real-ESRGAN (both
 # small, loaded together, still no diffusion base).
 VIDEO_STUDIO_ENHANCE_MEASURE_FRAMES: int = 12
+# As IMAGE_STUDIO_ENHANCE_NOISE_MIN, for a clip: video compression hides most of the noise.
+# Three clean clips measured 0 to 0.4, a dim phone clip with grain left 0.6 to 1.0 (KI-227).
+VIDEO_STUDIO_ENHANCE_NOISE_MIN: float = 0.5
 VIDEO_STUDIO_ENHANCE_TEMPORAL_WINDOW: int = int(
     os.environ.get("OFFLINE_AI_VIDEO_STUDIO_ENHANCE_TEMPORAL_WINDOW", 3)
 )

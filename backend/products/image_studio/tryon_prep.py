@@ -40,7 +40,7 @@ import logging
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from backend import comfy_driver, config
+from backend import comfy_driver, config, vlm
 
 log = logging.getLogger("offline_ai.image_studio.tryon_prep")
 
@@ -92,7 +92,7 @@ def _person_size(person_path: Path) -> Tuple[int, int]:
     from PIL import Image
 
     with Image.open(person_path) as img:
-        return img.size  # (w, h)
+        return vlm.upright_size(img)
 
 
 # ===========================================================================

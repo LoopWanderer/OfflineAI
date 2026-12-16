@@ -135,7 +135,7 @@ typed exception.
 | `Positive Prompt` | `CLIPTextEncode` | `text` | all |
 | `Flux Guidance` | `FluxGuidance` | `guidance` | all |
 | `Empty Latent` | `EmptySD3LatentImage` | `width`, `height`, `batch_size` | t2i, reference |
-| `Resize Input` | `ImageScale` | `width`, `height` | i2i |
+| `Resize Input` | `ImageScale` (crops from the middle, KI-226) | `width`, `height`; Enhance also `crop: disabled` | i2i |
 | `Sampler` | `KSampler` | `seed`, `steps`, `denoise` | all |
 | `Input Image` | `LoadImage` | `image` (uploaded) | i2i |
 | `Reference Image` | `LoadImage` | `image` (uploaded) | reference |

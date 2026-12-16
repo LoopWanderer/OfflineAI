@@ -204,6 +204,13 @@ def image_file_to_data_url(path: os.PathLike | str) -> str:
 _EXIF_ORIENTATION = 0x0112  # the tag a camera writes when the photo must be turned
 
 
+def upright_size(img: Any) -> Tuple[int, int]:
+    """An opened image's (width, height) as it is shown. A phone held upright stores the
+    photo lying on its side with a note to turn it (KI-207)."""
+    width, height = img.size
+    return (height, width) if img.getexif().get(_EXIF_ORIENTATION) in (5, 6, 7, 8) else (width, height)
+
+
 def downscale_image_bytes(
     data: bytes, max_long_edge: Optional[int] = None
 ) -> Tuple[bytes, str]:

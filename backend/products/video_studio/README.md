@@ -199,7 +199,9 @@ The CPU steps are Image Studio's Enhance code (`image_studio/enhance.py`:
 `measure_fix`, `apply_fix`, `enhance_frames`). With every setting off the
 request is treated as a plain upscale. The job meta records `enhance` (the
 settings), `enhance_applied` (the steps in order, shown under the result) and
-`enhance_stats` (the measured correction).
+`enhance_stats` (the measured correction). Light noise reduction is left out for a
+clip with hardly any noise (`VIDEO_STUDIO_ENHANCE_NOISE_MIN`, decided once for the
+whole clip), and a sharp clip is sharpened less (KI-227).
 
 In the sandbox the CPU steps run for real on the mock path; the face restore is
 listed as "skipped in the sandbox preview". Tests: `tests/test_video_upscale.py`,
