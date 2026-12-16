@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from backend import comfy_driver, config, model_manager, session, vlm
+from backend import comfy_driver, config, job_context, model_manager, session, vlm
 from backend.knowledge_base import ingest as kb_ingest
 from backend.products.atelier.language_teacher import course_author as ca
 from backend.products.atelier.language_teacher.exercises import normalize_answer
@@ -312,7 +312,8 @@ def narrate_strings(
     """Batch-synthesize XTTS audio for every foreign string, returning
     `[{id, item_index, kind, text, data_url, duration_s}]`. Acquires XTTS
     (`tts`) ONCE (swapping out Flux first) unless `acquire=False`. Uses
-    `tts.render` per string against the already-acquired engine."""
+    `tts.render` per string against the already-acquired engine. A string the
+    voice can't speak is left out, and the others are still made (KI-224)."""
     progress = on_progress or _noop_progress
     manager = manager or model_manager.get_manager()
     save_dir = Path(save_dir)
@@ -342,7 +343,9 @@ def narrate_strings(
                 out_path=save_dir / f"{fs.id.replace(':', '_')}.wav",
             )
         except tts_engine.TTSError as exc:
-            raise LessonRenderError(f"narration failed for '{fs.text[:32]}': {exc}") from exc
+            job_context.check_cancelled()  # a cancelled job's engine goes away under it
+            log.warning("Language Teacher: no sound for '%s' (%s): %s", fs.text[:32], language, exc)
+            continue
         wav_bytes = result.wav_path.read_bytes()
         results.append(
             {
@@ -364,6 +367,15 @@ def narrate_strings(
 # ===========================================================================
 
 
+def _sound_missing(missing: int, total: int, reason: str = "") -> str:
+    """What the page says under a lesson whose sound isn't all there, or "" (KI-224)."""
+    if not missing:
+        return ""
+    what = ("This lesson has no sound." if missing == total else
+            f"The sound is missing for {missing} of the {total} words and sentences.")
+    return f"{what} {reason or 'The voice failed. Everything else in the lesson is ready.'}"
+
+
 def render_lesson_media(
     course: Dict[str, Any],
     unit_index: int,
@@ -372,29 +384,29 @@ def render_lesson_media(
     save_dir: Path,
     manager=None,
     on_progress: Optional[ProgressCb] = None,
+    have: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """The lazy, batch-queued lesson-media build (§7.2): draw every flashcard
     (Flux), RELEASE Flux, then narrate every foreign string (XTTS) -- the exact
     VRAM sequence the task pins ("batch the image generation, then release,
-    then narrate"). Returns `{flashcards, audio}`, both lists of in-memory
-    data-URL results the caller caches in the session."""
+    then narrate"). Returns `{flashcards, audio, sound_missing}`: two lists of
+    in-memory data-URL results the caller caches in the session, and what to tell
+    the user when the voice failed, else "" (KI-224: the cards took minutes, so a
+    failed voice doesn't take them away). `have` is an earlier result whose sound
+    was missing: its cards and clips are kept, and only the rest is made."""
     progress = on_progress or _noop_progress
     manager = manager or model_manager.get_manager()
     lesson = get_lesson(course, unit_index, lesson_index)
     language = course.get("language")
-    try:
-        tts_engine.check_language(language)  # before the pictures, which take minutes
-    except tts_engine.TTSError as exc:
-        raise LessonRenderError(str(exc)) from exc
-
-    cards = flashcard_requests(lesson, language)
     strings = foreign_strings(lesson)
+    clips = {clip["id"]: clip for clip in (have or {}).get("audio", [])}
 
     def card_progress(frac: float, phase: str) -> None:
         progress(0.6 * frac, phase)  # flashcards are ~60% of the work
 
-    flashcards = render_flashcards(
-        cards, save_dir=save_dir / "flashcards", manager=manager, on_progress=card_progress
+    flashcards = (have or {}).get("flashcards") or render_flashcards(
+        flashcard_requests(lesson, language), save_dir=save_dir / "flashcards",
+        manager=manager, on_progress=card_progress,
     )
 
     # ---- RELEASE: Flux is unloaded before any voice work (the swap is logged).
@@ -405,11 +417,25 @@ def render_lesson_media(
     def audio_progress(frac: float, phase: str) -> None:
         progress(0.6 + 0.4 * frac, phase)  # narration is the remaining ~40%
 
-    audio = narrate_strings(
-        strings, language, save_dir=save_dir / "audio", manager=manager, on_progress=audio_progress
-    )
+    reason = ""
+    try:
+        tts_engine.check_language(language)  # before the voice is loaded
+        for clip in narrate_strings(
+            [fs for fs in strings if fs.id not in clips], language,
+            save_dir=save_dir / "audio", manager=manager, on_progress=audio_progress,
+        ):
+            clips[clip["id"]] = clip
+    except (tts_engine.SpeechNotInstalledError, model_manager.ExclusiveGpuLockError) as exc:
+        job_context.check_cancelled()
+        reason = str(exc)  # these two say in plain words what to do
+        log.warning("Language Teacher: a lesson without sound: %s", exc)
+    except Exception:  # noqa: BLE001 -- whatever the voice broke on, the cards are there
+        job_context.check_cancelled()
+        log.exception("Language Teacher: the voice failed; showing the lesson without sound")
+    audio = [clips[fs.id] for fs in strings if fs.id in clips]
     progress(1.0, "Lesson media ready")
-    return {"flashcards": flashcards, "audio": audio}
+    return {"flashcards": flashcards, "audio": audio,
+            "sound_missing": _sound_missing(len(strings) - len(audio), len(strings), reason)}
 
 
 # ===========================================================================

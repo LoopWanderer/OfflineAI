@@ -106,7 +106,7 @@
   let cfg = null; // {languages, levels, pronunciation_note}
   let openCourse = null; // the full course dict currently open
   let currentLesson = { unit: 0, lesson: 0 };
-  let lessonMedia = null; // {flashcards:[], audio:[]} for the open lesson
+  let lessonMedia = null; // {flashcards, audio, sound_missing} for the open lesson
   let recorder = null;
   let initialized = false;
 
@@ -354,7 +354,6 @@
     $("lt-course-view").hidden = false;
     $("lt-course-title").textContent = course.title || "Course";
     $("lt-course-description").textContent = course.description || "";
-    lessonMedia = null;
 
     const sel = $("lt-lesson-select");
     sel.innerHTML = "";
@@ -368,14 +367,26 @@
     sel.onchange = () => {
       const opt = sel.options[sel.selectedIndex];
       currentLesson = { unit: Number(opt.dataset.ui), lesson: Number(opt.dataset.li) };
-      lessonMedia = null;
-      renderLesson();
+      openLesson();
     };
     if (sel.options.length) {
       const opt = sel.options[0];
       currentLesson = { unit: Number(opt.dataset.ui), lesson: Number(opt.dataset.li) };
     }
+    openLesson();
+  }
+
+  /** Show the chosen lesson from the start: nothing of the one before stays. The same
+   *  lesson drawn again, once its cards are ready, keeps the sentence and the recording
+   *  (`renderLesson`). */
+  function openLesson() {
+    lessonMedia = null;
+    showError("lt-lesson-error", null);
+    showError("lt-speaking-error", null);
     renderLesson();
+    populateSpeakingTargets(currentLessonObj());
+    resetRecorder();
+    ensureRecorder(); // its Record button; the microphone waits for a click on it
   }
 
   function currentLessonObj() {
@@ -418,21 +429,25 @@
 
     // A "Prepare lesson media" button (lazy flashcards + audio).
     const mediaBar = el("div", "lt-form-actions");
+    const noSound = Boolean(lessonMedia && lessonMedia.sound_missing);
     const prepBtn = el(
       "button",
       "hub-primary",
-      lessonMedia ? "Regenerate flashcards & audio" : "Prepare flashcards & audio"
+      noSound
+        ? "Try the sound again"
+        : lessonMedia
+        ? "Regenerate flashcards & audio"
+        : "Prepare flashcards & audio"
     );
     prepBtn.type = "button";
-    prepBtn.addEventListener("click", () => prepareMedia(Boolean(lessonMedia)));
+    // Without `force`, the server keeps the cards it has and makes only the missing sound.
+    prepBtn.addEventListener("click", () => prepareMedia(Boolean(lessonMedia) && !noSound));
     mediaBar.appendChild(prepBtn);
     body.appendChild(mediaBar);
 
     (lesson.items || []).forEach((item, ii) => {
       body.appendChild(renderItem(item, ii));
     });
-
-    populateSpeakingTargets(lesson);
   }
 
   function renderItem(item, ii) {
@@ -519,6 +534,7 @@
   }
 
   function prepareMedia(force) {
+    const lesson = currentLessonObj();
     showError("lt-lesson-error", null);
     api
       .lessonMedia({
@@ -532,8 +548,11 @@
           job.id,
           { fillId: "lt-media-fill", phaseId: "lt-media-phase", progressId: "lt-media-progress" },
           (done) => {
+            // Another lesson may be open by now; this one's cards aren't for it (KI-206).
+            if (currentLessonObj() !== lesson) return;
             lessonMedia = done.result || { flashcards: [], audio: [] };
             renderLesson();
+            showError("lt-lesson-error", lessonMedia.sound_missing);
           },
           (message) => showError("lt-lesson-error", "Media generation failed: " + message)
         );
@@ -560,7 +579,7 @@
     const sel = $("lt-speaking-target");
     if (!sel) return;
     sel.innerHTML = "";
-    foreignTargets(lesson).forEach((text) => {
+    foreignTargets(lesson || {}).forEach((text) => {
       const opt = el("option", null, text);
       opt.value = text;
       sel.appendChild(opt);
@@ -578,6 +597,11 @@
       hint: "Record yourself saying the target sentence, then check.",
     });
     return recorder;
+  }
+
+  /** Drop the recording and close the microphone, also while one is being made. */
+  function resetRecorder() {
+    if (recorder) recorder.reset();
   }
 
   function wireSpeaking() {
@@ -631,7 +655,7 @@
   function backToCourses() {
     $("lt-course-view").hidden = true;
     $("lt-home").hidden = false;
-    if (recorder) recorder.stopStream();
+    resetRecorder();
     refreshCourses();
   }
 
@@ -659,6 +683,9 @@
     }
   }
 
+  // Leaving: close the microphone at once, not when the server has answered.
+  document.addEventListener("atelier:leaving", resetRecorder);
+
   // React to the sub-module being opened/left (atelier.js dispatches this).
   document.addEventListener("atelier:switch", (event) => {
     const detail = (event && event.detail) || {};
@@ -669,7 +696,6 @@
       // Left Language Teacher -> the server wiped its session; drop local state.
       openCourse = null;
       lessonMedia = null;
-      if (recorder) recorder.stopStream();
       const cv = $("lt-course-view");
       const home = $("lt-home");
       if (cv) cv.hidden = true;

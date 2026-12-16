@@ -130,6 +130,9 @@
     const previous = activeModule;
     activeModule = moduleId;
     setActiveUI(moduleId);
+    // Before the server's answer, which can take seconds while models are unloaded: what
+    // must end with the view, such as an open microphone, ends now.
+    document.dispatchEvent(new CustomEvent("atelier:leaving", { detail: { module: previous } }));
     try {
       await atelierApi.switchModule(moduleId, previous);
     } catch (err) {

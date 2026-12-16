@@ -20,10 +20,11 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from backend import config, idle_policy, model_manager, resource_monitor, session
+from backend import config, idle_policy, job_context, model_manager, resource_monitor, session
 from backend.main import app
 from backend.products.atelier.language_teacher import course_author as ca
 from backend.products.atelier.language_teacher import exercises, jobs, lesson_render, speaking, wording
+from backend.products.audio_studio import tts
 
 client = TestClient(app)
 
@@ -764,6 +765,101 @@ def test_lesson_media_is_cached_on_second_request(lt_env):
     # The cached path returns an already-complete job (meta.cached == True).
     assert second["status"] == "complete"
     assert second["meta"].get("cached") is True
+
+
+# KI-224: the voice fails, the lesson and its cards stay
+
+
+@pytest.fixture()
+def voice(monkeypatch):
+    """`voice.fail(text)` says whether the voice breaks on a text; counts what is made."""
+    class Voice:
+        spoken, drawn = [], 0
+        fail = staticmethod(lambda text: False)
+
+    state, speak, draw = Voice(), tts.render, lesson_render.comfy_driver.run_workflow
+
+    def render(engine, text, *args, **kwargs):
+        if state.fail(text):
+            raise tts.TTSError("The voice engine couldn't speak this text (KeyError: 'zh').")
+        state.spoken.append(text)
+        return speak(engine, text, *args, **kwargs)
+
+    def run_workflow(*args, **kwargs):
+        state.drawn += 1
+        return draw(*args, **kwargs)
+
+    monkeypatch.setattr(tts, "render", render)
+    monkeypatch.setattr(lesson_render.comfy_driver, "run_workflow", run_workflow)
+    return state
+
+
+def _lesson_media(course, **more):
+    sent = client.post(f"{BASE}/lesson_media", json={"course_id": course["id"], **more}).json()
+    assert jobs.join(sent["id"], timeout=60)
+    return client.get(f"{BASE}/job/{sent['id']}").json()
+
+
+def test_a_failed_voice_leaves_the_lesson_and_its_cards(lt_env, voice):
+    course = _author_course("zh")
+    voice.fail = lambda text: True
+    done = _lesson_media(course)
+    assert done["status"] == "complete", done
+    assert done["result"]["flashcards"] and done["result"]["audio"] == []
+    said = done["result"]["sound_missing"]
+    assert said.startswith("This lesson has no sound. The voice failed.") and "KeyError" not in said
+
+
+def test_a_voice_that_does_not_start_leaves_the_lesson_and_its_cards(lt_env, voice, monkeypatch):
+    course, acquire = _author_course(), lesson_render.acquire_engine
+
+    def broken(key, **kwargs):
+        if key == config.LANGUAGE_TEACHER_TTS_KEY:
+            raise RuntimeError("CUDA error: device-side assert triggered")
+        return acquire(key, **kwargs)
+
+    monkeypatch.setattr(lesson_render, "acquire_engine", broken)
+    done = _lesson_media(course)
+    assert done["status"] == "complete" and done["result"]["flashcards"]
+    assert "no sound" in done["result"]["sound_missing"] and "CUDA" not in done["result"]["sound_missing"]
+
+
+def test_only_the_missing_sound_is_made_again(lt_env, voice):
+    course = _author_course()
+    strings = lesson_render.foreign_strings(course["units"][0]["lessons"][0])
+    voice.fail = lambda text: text == strings[0].text
+    first = _lesson_media(course)["result"]
+    assert len(first["audio"]) == len(strings) - 1
+    assert f"missing for 1 of the {len(strings)} words and sentences" in first["sound_missing"]
+
+    drawn, voice.spoken[:], voice.fail = voice.drawn, [], lambda text: False
+    second = _lesson_media(course)["result"]
+    assert (voice.drawn, voice.spoken) == (drawn, [strings[0].text])
+    assert second["flashcards"] == first["flashcards"] and second["sound_missing"] == ""
+    assert [clip["id"] for clip in second["audio"]] == [fs.id for fs in strings]
+    # Now it is whole, so it comes from the session, and "Regenerate" makes it all again.
+    assert _lesson_media(course)["meta"].get("cached") is True
+    _lesson_media(course, force=True)
+    assert voice.drawn == 2 * drawn
+
+
+@pytest.mark.parametrize("broken", [False, True], ids=["voice_works", "voice_taken_away"])
+def test_cancel_still_cancels_a_lesson_while_it_is_spoken(lt_env, voice, broken):
+    """A cancelled job's voice engine goes away under it. That is a cancel, not a lesson
+    without sound."""
+    course = _author_course()
+
+    def cancel(text):
+        for ticket in job_context.open_tickets(LT_PRODUCT):
+            job_context.cancel_job(ticket.job_id)
+        return broken
+
+    voice.fail = cancel
+    done = _lesson_media(course)
+    assert done["status"] == "error" and done["error"].startswith("Stopped"), done
+    assert done["result"] is None and len(voice.spoken) <= 1
+    voice.fail = lambda text: False
+    assert _lesson_media(course)["meta"].get("cached") is None  # nothing of it was kept
 
 
 def test_lesson_media_unknown_course_404(lt_env):

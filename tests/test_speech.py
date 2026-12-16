@@ -125,11 +125,14 @@ def test_japanese_without_its_package_is_refused_before_anything_loads(without_c
         assert "ja" in client.get("/api/audio_studio/tts_engines").json()["missing_languages"]
 
 
-def test_a_japanese_lesson_says_so_before_it_draws_pictures(without_cutlet, monkeypatch, tmp_path):
-    monkeypatch.setattr(lesson_render, "render_flashcards", lambda *_, **__: pytest.fail("no pictures"))
-    monkeypatch.setattr(lesson_render, "get_lesson", lambda *_: {})
-    with pytest.raises(lesson_render.LessonRenderError, match="Japanese speech isn't installed"):
-        lesson_render.render_lesson_media({"language": "ja"}, 0, 0, save_dir=tmp_path)
+def test_a_japanese_lesson_without_its_package_has_cards_and_says_so(without_cutlet, monkeypatch, tmp_path):
+    """It was refused before its pictures. They are of use without the sound (KI-224)."""
+    monkeypatch.setattr(lesson_render, "render_flashcards", lambda *_, **__: ["card"])
+    monkeypatch.setattr(lesson_render, "narrate_strings", lambda *_, **__: pytest.fail("no voice may load"))
+    monkeypatch.setattr(lesson_render, "get_lesson", lambda *_: {"items": [{"type": "vocab", "term": "猫"}]})
+    media = lesson_render.render_lesson_media({"language": "ja"}, 0, 0, save_dir=tmp_path)
+    assert media["flashcards"] == ["card"] and media["audio"] == []
+    assert media["sound_missing"].startswith("This lesson has no sound. Japanese speech isn't installed")
 
 
 def test_mock_mode_needs_no_package(monkeypatch):

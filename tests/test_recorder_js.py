@@ -8,8 +8,8 @@ import pytest
 # A microphone and a MediaRecorder that behave like the browser's: `stop()` returns at
 # once, and the data and the "stop" event follow later. The test page runs on a clock
 # that skips ahead and doesn't wait for a real FileReader, so that is a stand-in too.
-STAND_INS = """
-const later = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+# Where it is used, `later(ms)` has to be there.
+MICROPHONE = """
 const mics = [];
 let askMs = 0;
 Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
@@ -42,6 +42,11 @@ window.FileReader = class {
     setTimeout(() => { this.result = 'data:' + blob.type + ';base64,' + btoa(blob.text); this.onload(); }, 10);
   }
 };
+"""
+
+STAND_INS = """
+const later = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+""" + MICROPHONE + """
 const staged = [];
 const box = document.getElementById('box');
 const rec = OfflineAI.createAudioRecorder({ container: box, onChange: (clip) => staged.push(atob(clip.dataUrl.split(',')[1])) });

@@ -303,7 +303,8 @@ class LessonMediaRequest(BaseModel):
 
 
 def _run_lesson_media_job(
-    job: jobs.LTJob, course: Dict[str, Any], unit_index: int, lesson_index: int, cache_key: str
+    job: jobs.LTJob, course: Dict[str, Any], unit_index: int, lesson_index: int, cache_key: str,
+    have: Optional[Dict[str, Any]] = None,
 ) -> None:
     manager = model_manager.get_manager()
     job.mark_running(phase="Preparing lesson media…")
@@ -320,6 +321,7 @@ def _run_lesson_media_job(
             save_dir=_results_dir(f"media/{job.id}"),
             manager=manager,
             on_progress=on_progress,
+            have=have,
         )
     except lesson_render.LessonRenderError as exc:
         log.warning("language_teacher lesson_media job %s failed: %s", job.id, exc)
@@ -355,7 +357,8 @@ def lesson_media(payload: LessonMediaRequest) -> JobResponse:
 
     cache_key = _media_cache_key(payload.course_id, payload.unit_index, payload.lesson_index)
     cached = store.get_result(PRODUCT_ID, cache_key)
-    if isinstance(cached, dict) and not payload.force:
+    cached = cached if isinstance(cached, dict) and not payload.force else None
+    if cached and not cached.get("sound_missing"):
         # Serve the cached media as an already-complete job (no engines run).
         job = jobs.new_job("lesson_media", meta={"cached": True})
         job.complete(
@@ -369,7 +372,9 @@ def lesson_media(payload: LessonMediaRequest) -> JobResponse:
     job = _start_job(
         "lesson_media",
         {"course_id": payload.course_id, "unit_index": payload.unit_index, "lesson_index": payload.lesson_index},
-        lambda j: _run_lesson_media_job(j, course, payload.unit_index, payload.lesson_index, cache_key),
+        # With the sound missing, only the sound is made again (KI-224).
+        lambda j: _run_lesson_media_job(
+            j, course, payload.unit_index, payload.lesson_index, cache_key, have=cached),
     )
     return _to_response(job)
 

@@ -393,6 +393,8 @@ def check_language_teacher(api: Api, ctx: Context, log: _LogCapture) -> CheckRes
             problems.append(f"expected a flashcard image data_url, got {flashcards[:1]}")
         if not audio or not str(audio[0].get("data_url", "")).startswith("data:audio/"):
             problems.append(f"expected a lesson audio data_url, got {audio[:1]}")
+        if media.get("sound_missing"):
+            problems.append(f"lesson sound: {media['sound_missing']}")
 
     # The mock whisper "hears" `mock_spoken_text`; the real one transcribes a
     # recording, so real mode needs --speech-clip or skips the step (KI-148).
