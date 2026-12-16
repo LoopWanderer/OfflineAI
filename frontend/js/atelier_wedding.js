@@ -266,8 +266,9 @@
     return `${p.kind} · ${s.item_count || 0} items`;
   }
   function money(n) {
+    // Without a sign: the app doesn't know whether the offers are in euros or dollars (KI-211).
     if (n == null) return "—";
-    return "$" + Number(n).toLocaleString();
+    return Number(n).toLocaleString();
   }
 
   async function openPlanById(id) {
@@ -282,7 +283,7 @@
     const s = plan.summary || {};
     $("wed-plan-meta").textContent =
       plan.kind === "budget"
-        ? `Estimated total ${money(s.total_estimate)} · actual ${money(s.total_actual)}`
+        ? totals(s.total_estimate, s.total_actual)
         : `${s.section_count || 0} sections · ${s.item_count || 0} items`;
     const host = $("wed-plan-table");
     host.innerHTML = "";
@@ -291,6 +292,12 @@
     plan.sections.forEach((section, si) => {
       host.appendChild(el("h4", "wed-section-title", section.title));
       const table = el("table", "wed-table");
+      if (plan.kind === "budget") {
+        const head = el("tr");
+        ["Item", "Price", "Number", "", "Estimate", "Actual", "Notes"].forEach((name) =>
+          head.appendChild(el("th", null, name)));
+        table.appendChild(el("thead")).appendChild(head);
+      }
       section.items.forEach((item, ii) => {
         const tr = el("tr");
         tr.dataset.section = si;
@@ -303,39 +310,104 @@
           tr.appendChild(inputCell(item.time, "time", "time"));
           tr.appendChild(inputCell(item.activity, "activity", "activity"));
         } else {
-          tr.appendChild(inputCell(item.category, "category", "line item"));
-          tr.appendChild(el("td", "wed-sum-cell", sumText(item)));
-          tr.appendChild(inputCell(item.estimate, "estimate", "0", "number"));
-          tr.appendChild(inputCell(item.actual != null ? item.actual : "", "actual", "0", "number"));
-          tr.appendChild(inputCell(item.notes || "", "notes", "notes"));
+          budgetRow(tr, item);
         }
         table.appendChild(tr);
       });
       host.appendChild(table);
     });
-  }
-
-  // "58 × 40 guests" beside the estimate it makes; empty for a price for everything.
-  function sumText(item) {
-    if (item.price == null || !item.unit || item.unit === "total") return "";
-    const n = (v) => Number(v).toLocaleString();
-    const many = (count, unit) => `${n(count)} ${unit}${count === 1 ? "" : "s"}`;
-    if (item.unit === "hour") {
-      return item.hours
-        ? `${n(item.price)} × ${n(item.quantity)} × ${many(item.hours, "hour")} =`
-        : `${n(item.price)} × ${many(item.quantity, "hour")} =`;
+    if (plan.kind === "budget") {
+      host.appendChild(el("p", "studio-note",
+        "The app works out the estimate from price and number. An estimate you typed yourself " +
+        "stays as it is. Empty it to have it worked out again."));
     }
-    return `${n(item.price)} × ${many(item.quantity, item.unit)} =`;
   }
 
-  function inputCell(value, field, placeholder, type) {
+  function totals(estimate, actual) {
+    return `Estimated total ${money(estimate)} · actual ${money(actual)}`;
+  }
+  /** The totals above the table, from what its fields say now. */
+  function showTotals() {
+    const sum = (name) => {
+      const values = [...$("wed-plan-table").querySelectorAll(`input[data-field=${name}]`)];
+      return Math.round(values.reduce((all, i) => all + (parseFloat(i.value) || 0), 0) * 100) / 100;
+    };
+    $("wed-plan-meta").textContent = totals(sum("estimate"), sum("actual"));
+  }
+
+  // ---- a budget line: price × number (× hours) = estimate (the owner's answer BA) ----
+  function budgetRow(tr, item) {
+    tr.appendChild(inputCell(item.category, "category", "line item"));
+    tr.appendChild(numberCell(item.price, "price", "Price"));
+    tr.appendChild(numberCell(item.quantity, "quantity", "Number"));
+    const unit = tr.appendChild(el("td", "wed-sum-cell"));
+    const before = unit.appendChild(el("span"));
+    let hours = null;
+    if (item.unit === "hour" && item.hours != null) {
+      hours = unit.appendChild(numberInput(item.hours, "hours", "Hours"));
+    }
+    const after = unit.appendChild(el("span"));
+    const estimate = tr.appendChild(numberCell(item.estimate, "estimate", "Estimate"));
+    const other = estimate.appendChild(el("small", "wed-worked-out"));
+    tr.appendChild(numberCell(item.actual != null ? item.actual : "", "actual", "Actual"));
+    tr.appendChild(inputCell(item.notes || "", "notes", "notes"));
+
+    const field = (name) => tr.querySelector(`input[data-field=${name}]`);
+    const product = () => {
+      const factors = [field("price"), field("quantity"), hours].filter(Boolean).map((i) => parseFloat(i.value));
+      return factors.some((f) => Number.isNaN(f) || f < 0)
+        ? null
+        : Math.round(factors.reduce((a, b) => a * b, 1) * 100) / 100;
+    };
+    const differs = () => product() != null && Math.abs(product() - parseFloat(field("estimate").value || "0")) >= 0.01;
+    // Somebody's own estimate: it isn't price × number, or there is no price it could come from.
+    let own = product() == null ? Number(item.estimate) > 0 : differs();
+
+    function show() {
+      const count = parseFloat((hours || field("quantity")).value);
+      const name = item.unit && item.unit !== "total" ? item.unit + (count === 1 ? "" : "s") : "";
+      const adds = product() != null && !differs();
+      before.textContent = hours ? "× " : name + (adds ? " =" : "");
+      after.textContent = hours ? ` ${name}${adds ? " =" : ""}` : "";
+      other.textContent = own && differs() ? `worked out: ${money(product())}` : "";
+    }
+    function workOut() {
+      if (!own && product() != null) field("estimate").value = product();
+      show();
+    }
+    [field("price"), field("quantity"), hours].filter(Boolean).forEach((i) => i.addEventListener("input", workOut));
+    field("estimate").addEventListener("input", () => {
+      own = field("estimate").value.trim() !== "";
+      show();
+    });
+    field("estimate").addEventListener("change", workOut); // it was emptied: work it out again
+    ["input", "change"].forEach((kind) => tr.addEventListener(kind, showTotals)); // after the ones above
+    show();
+  }
+
+  function inputCell(value, field, placeholder) {
     const td = el("td");
     const input = el("input");
-    input.type = type || "text";
+    input.type = "text";
     input.value = value == null ? "" : value;
     input.dataset.field = field;
     if (placeholder) input.placeholder = placeholder;
     td.appendChild(input);
+    return td;
+  }
+  function numberInput(value, field, label) {
+    const input = el("input");
+    input.type = "number";
+    input.min = "0";
+    input.step = "any";
+    input.value = value == null ? "" : value;
+    input.dataset.field = field;
+    input.setAttribute("aria-label", label);
+    return input;
+  }
+  function numberCell(value, field, label) {
+    const td = el("td", "wed-number-cell");
+    td.appendChild(numberInput(value, field, label));
     return td;
   }
   function checkboxCell(checked, field) {
@@ -352,7 +424,7 @@
     const host = $("wed-plan-table");
     const kind = host.dataset.kind;
     const out = JSON.parse(JSON.stringify(plan));
-    host.querySelectorAll("tr").forEach((tr) => {
+    host.querySelectorAll("tr[data-item]").forEach((tr) => {
       const si = +tr.dataset.section;
       const ii = +tr.dataset.item;
       const item = out.sections[si].items[ii];
@@ -361,7 +433,11 @@
         if (inp.type === "checkbox") item[f] = inp.checked;
         else if (f === "estimate" || f === "actual") {
           const n = parseFloat(inp.value);
-          item[f] = Number.isNaN(n) ? (f === "actual" ? 0 : 0) : n;
+          item[f] = Number.isNaN(n) ? 0 : n;
+        } else if (inp.type === "number") {
+          const n = parseFloat(inp.value);
+          if (Number.isNaN(n)) delete item[f]; // no price, or no number: that isn't 0
+          else item[f] = n;
         } else item[f] = inp.value;
       });
     });

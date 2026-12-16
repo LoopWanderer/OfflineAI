@@ -386,8 +386,28 @@ def test_an_amount_written_by_hand_counts(wed_env):
     dinner["estimate"] = 2000
     plan = client.put(f"{BASE}/plan/{plan['id']}", json={"plan": plan}).json()["plan"]
     dinner, waiters = plan["sections"][0]["items"]
-    assert dinner["estimate"] == 2000 and "price" not in dinner and waiters["quantity"] == 4
-    assert plan["summary"]["total_estimate"] == 3295
+    # Theirs counts, and price and number stay beside it: the page has a field for each (BA).
+    assert dinner["estimate"] == 2000 and (dinner["price"], dinner["quantity"]) == (58, 40)
+    assert waiters["quantity"] == 4 and plan["summary"]["total_estimate"] == 3295
+    assert client.get(f"{BASE}/plan/{plan['id']}/export").json()["filename"].endswith(".oaiwedding.json")
+
+
+@pytest.mark.parametrize("line, kept", [
+    ({"estimate": 813}, {}),  # saved before there were prices
+    ({"estimate": 813, "actual": "", "notes": None}, {}),
+    ({"estimate": 2320, "price": 58, "unit": "guest", "quantity": 40}, {"price": 58, "unit": "guest", "quantity": 40}),
+    ({"estimate": 58, "price": 58}, {"price": 58}),
+    ({"estimate": 5, "price": None, "unit": "guest", "quantity": "many", "hours": 2}, {}),
+    ({"estimate": 0, "quantity": 44}, {"quantity": 44}),  # the number is known, the price not yet
+    ({"estimate": 9, "price": 3, "quantity": 3, "unit": 7}, {"price": 3, "quantity": 3}),
+])
+def test_saved_budgets_still_open(wed_env, line, kept):
+    plan = {"kind": "budget", "title": "Ours", "sections": [{"title": "All", "items": [{"category": "Dinner", **line}]}]}
+    done = client.post(f"{BASE}/plan/import", json={"plan": plan})
+    assert done.status_code == 200, done.text
+    item = client.get(f"{BASE}/plan/{done.json()['summary']['id']}").json()["sections"][0]["items"][0]
+    assert item["estimate"] == line["estimate"]
+    assert {k: item[k] for k in budget.SUM_FIELDS if k in item} == kept
 
 
 def test_the_mock_budget_counts_the_guests():

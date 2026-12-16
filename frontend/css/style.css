@@ -3194,7 +3194,12 @@ a {
 .wed-table input, .wed-table select { width: 100%; box-sizing: border-box; }
 .wed-table input[type="checkbox"] { width: auto; }
 .wed-check-cell { width: 28px; text-align: center; }
-.wed-table td.wed-sum-cell { text-align: right; white-space: nowrap; opacity: 0.8; }
+.wed-table td.wed-sum-cell { white-space: nowrap; }
+.wed-table .wed-sum-cell span { opacity: 0.8; }
+.wed-table .wed-number-cell { width: 86px; }
+.wed-table .wed-sum-cell input { width: 52px; }
+.wed-table .wed-worked-out { display: block; font-size: 0.78em; opacity: 0.75; white-space: nowrap; }
+#wed-plan-table { overflow-x: auto; }
 .wed-section-title { margin: 12px 0 2px; }
 .wed-result-image {
   max-width: 100%;

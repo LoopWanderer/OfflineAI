@@ -10,11 +10,14 @@ line costs per unit and how many are needed; the multiplying happens here:
     for the model, which is asked about them ONE more time (`planner.py`): a
     price per guest counted once, two kinds of the same thing, every menu
     counted for every guest.
-  * `still_adds_up(item)`  -- whether the sum shown beside a line still belongs
-    to its estimate; once somebody writes another amount, theirs counts.
+  * `keep_usable(item)`    -- a saved or imported line without a price or number
+    that can't be one.
 
 A line's `estimate` stays what the total, the table and an exported plan use, so
-plans without a price per unit work as before. Pure Python.
+plans without a price per unit work as before. Nothing here changes a finished
+plan's estimate: on the page the user edits price and number, and the page works
+out the estimate unless the user typed one of their own (the owner's answer BA;
+`frontend/js/atelier_wedding.js`, `budgetRow`). Pure Python.
 """
 
 from __future__ import annotations
@@ -196,14 +199,17 @@ def work_out(plan: Dict[str, Any], *, guests: Optional[int] = None, offers: str 
     return plan
 
 
-def still_adds_up(item: Dict[str, Any]) -> bool:
-    """Whether the sum beside a line belongs to its estimate (it doesn't any more
-    once somebody has written another amount)."""
-    if not _is_number(item.get("price")) or not _is_number(item.get("quantity", 1)):
-        return False
-    if not _is_number(item.get("hours", 1)) or not _is_number(item.get("estimate")):
-        return False
-    return abs(_product(item) - item["estimate"]) < 0.01
+def keep_usable(item: Dict[str, Any]) -> None:
+    """Take the parts of a line's sum out, in place, that can't be used: the page has a
+    field for each. Its estimate stays, also where it isn't price x number."""
+    for field in ("price", "quantity", "hours"):
+        if field in item and not _is_number(item[field]):
+            item.pop(field)
+    if "price" not in item and "quantity" not in item:
+        for field in SUM_FIELDS:
+            item.pop(field, None)
+    elif "unit" in item and not isinstance(item["unit"], str):
+        item.pop("unit")
 
 
 # ---------------------------------------------------------------------------

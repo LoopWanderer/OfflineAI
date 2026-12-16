@@ -350,8 +350,8 @@ def normalize_plan(plan: Dict[str, Any], spec: Optional[PlanSpec] = None) -> Dic
     """Return a copy of `plan` with a `schema_version`, a plan `id`, and stable
     per-section/per-item `index`es baked in, so the frontend + CSV/edit layers
     can address anything. Assumes `plan` already validated. Budget plans also get
-    a computed `summary` (totals) that the table footer shows, and lose the sum
-    beside a line whose estimate somebody has changed by hand."""
+    a computed `summary` (totals) that the table footer shows. An estimate is never
+    changed here, also where it isn't the line's price x number."""
     out = json.loads(json.dumps(plan))  # deep copy, plain JSON only
     out.setdefault("schema_version", SCHEMA_VERSION)
     out["id"] = out.get("id") or f"wplan-{uuid.uuid4().hex[:12]}"
@@ -365,9 +365,8 @@ def normalize_plan(plan: Dict[str, Any], spec: Optional[PlanSpec] = None) -> Dic
             item["index"] = ii
             if kind == KIND_CHECKLIST:
                 item.setdefault("done", False)
-            elif kind == KIND_BUDGET and not budget.still_adds_up(item):
-                for field in budget.SUM_FIELDS:
-                    item.pop(field, None)
+            elif kind == KIND_BUDGET:
+                budget.keep_usable(item)
     out["summary"] = plan_summary_stats(out)
     return out
 
