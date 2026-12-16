@@ -223,14 +223,15 @@ def test_delete_unknown_voice_404s(studio_env):
 # ---------------------------------------------------------------------------
 
 
-def test_tts_round_trips_to_a_decodable_wav(studio_env):
+def test_tts_round_trips_to_a_decodable_wav(studio_env, either_order):
+    either_order(jobs)  # KI-158
     response = client.post(
         "/api/audio_studio/tts", json={"text": "Hello, this is a test.", "language": "en"}
     )
     assert response.status_code == 200
     body = response.json()
     assert body["mode"] == "tts"
-    assert body["status"] in ("pending", "running")
+    assert body["status"] in ("pending", "running", "complete")  # KI-158
     job = _poll_to_terminal(body["id"])
     assert job["status"] == "complete"
     assert job["audio"]["mime"] == "audio/wav"

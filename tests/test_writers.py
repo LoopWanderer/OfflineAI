@@ -622,7 +622,8 @@ def test_essay_route_rejects_empty_topic_before_loading_anything(essay_env):
     assert essay_env.manager.status()["loaded_models"] == []
 
 
-def test_essay_route_lazy_loads_vlm_and_registers_service_style(essay_env):
+def test_essay_route_lazy_loads_vlm_and_registers_service_style(essay_env, either_order):
+    either_order(jobs)  # KI-158
     assert essay_env.manager.status()["loaded_models"] == []
     response = client.post(
         "/api/text_hub/essay",
@@ -631,7 +632,7 @@ def test_essay_route_lazy_loads_vlm_and_registers_service_style(essay_env):
     assert response.status_code == 200
     body = response.json()
     assert body["kind"] == "essay"
-    assert body["status"] in {"pending", "running"}
+    assert body["status"] in ("pending", "running", "complete")  # KI-158
     # Submitting loaded the VLM (service policy) and registered service style.
     assert essay_env.manager.status()["loaded_models"] == ["vlm"]
     assert client.get("/api/resources").json()["vram"]["used_gb"] == 6.05

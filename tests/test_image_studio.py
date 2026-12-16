@@ -195,14 +195,15 @@ def test_opening_the_product_and_listing_loras_loads_nothing(studio_env):
 # ---------------------------------------------------------------------------
 
 
-def test_generate_t2i_round_trips_to_a_decodable_png(studio_env):
+def test_generate_t2i_round_trips_to_a_decodable_png(studio_env, either_order):
+    either_order(jobs)  # KI-158
     response = client.post(
         "/api/image_studio/generate", json={"prompt": "a red fox in a snowy forest"}
     )
     assert response.status_code == 200
     body = response.json()
     assert body["mode"] == "generate"
-    assert body["status"] in ("pending", "running")
+    assert body["status"] in ("pending", "running", "complete")  # KI-158
     job = _poll_to_terminal(body["id"])
     assert job["status"] == "complete"
     assert len(job["images"]) == 1

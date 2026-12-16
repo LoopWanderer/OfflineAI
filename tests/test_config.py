@@ -34,7 +34,6 @@ def test_key_paths_resolve_under_base_dir():
         config.BACKEND_DIR,
         config.PRODUCTS_DIR,
         config.KNOWLEDGE_BASE_DIR,
-        config.KB_STORE_DIR,
         config.FRONTEND_DIR,
         config.SCRIPTS_DIR,
         config.DOCS_DIR,

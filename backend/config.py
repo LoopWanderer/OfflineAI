@@ -68,7 +68,10 @@ KNOWLEDGE_BASE_DIR: Path = BACKEND_DIR / "knowledge_base"
 #   store/index/kb_docs.json  per-document manifest (original file registry)
 #   store/originals/<doc_id>/<file>   the original uploaded files, served
 #                             back strictly from inside store/ (file_server.py)
-KB_STORE_DIR: Path = KNOWLEDGE_BASE_DIR / "store"
+# OFFLINE_AI_KB_STORE_DIR moves the whole store (the test suite uses it, KI-151).
+KB_STORE_DIR: Path = Path(
+    os.environ.get("OFFLINE_AI_KB_STORE_DIR", str(KNOWLEDGE_BASE_DIR / "store"))
+)
 KB_INDEX_DIR: Path = KB_STORE_DIR / "index"
 KB_ORIGINALS_DIR: Path = KB_STORE_DIR / "originals"
 KB_FAISS_PATH: Path = KB_INDEX_DIR / "kb.faiss"
