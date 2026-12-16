@@ -102,14 +102,41 @@ def test_chinese_characters_in_an_english_text_are_written_anew():
     """KI-210: "Her voice was 坚决而坚定." stood in a real English book."""
     ask = [vlm.make_text_message("user", "Write.")]
     model = Model(f"{A} Her voice was 坚决而坚定.", f"{A} Her voice was firm.")
-    assert run(prose.write_anew(model, ask, earlier=set(), clean=str.strip, max_tokens=50, temperature=0.8, one_script=True)) == \
+    assert run(prose.write_anew(model, ask, earlier=set(), clean=str.strip, max_tokens=50, temperature=0.8,
+                                book="A keeper in Wales.")) == \
         f"{A} Her voice was firm."
-    assert "slipped into Chinese" in user(model.asked[1]) and "repeat_penalty" not in model.settings[1]
+    assert "went over into Chinese" in user(model.asked[1]) and "repeat_penalty" not in model.settings[1]
     # Asked for, or in a Chinese text: one call.
-    for request, text in (("Write about the sign 出口.", f"{A} The sign said 出口."), ("写", "灯灭了。她走下堤岸，没有回头。OK。")):
+    for request, book, text in (("Write about the sign 出口.", "An exit.", f"{A} The sign said 出口."),
+                                ("写", "一个守塔人的故事", "灯灭了。她走下堤岸，没有回头。OK。"),
+                                ("写", "Write it in Chinese.", "灯灭了。她走下堤岸，没有回头。OK。")):
         model = Model(text)
         assert run(prose.write_anew(model, [vlm.make_text_message("user", request)], earlier=set(), clean=str.strip,
-                                    max_tokens=50, temperature=0.8, one_script=True)) == text
+                                    max_tokens=50, temperature=0.8, book=book)) == text
+
+
+def test_a_scene_that_goes_over_to_chinese_is_written_anew():
+    """However much of it is Chinese: the book tells the language, not the scene itself."""
+    chinese = "灯灭了。她走下堤岸，没有回头。" * 8
+    for slipped in (f"{A} {chinese}", chinese):
+        model = Model(slipped, f"{A} {C}")
+        assert run(prose.write_anew(model, [vlm.make_text_message("user", "Write.")], earlier=set(), clean=str.strip,
+                                    max_tokens=50, temperature=0.8, book="A keeper in Wales.")) == f"{A} {C}"
+    # Of two tries with Chinese in them the one with less of it is kept.
+    model = Model(f"{A} {chinese}", f"{A} 坚决。")
+    assert run(prose.write_anew(model, [vlm.make_text_message("user", "Write.")], earlier=set(), clean=str.strip,
+                                max_tokens=50, temperature=0.8, book="A keeper in Wales.")) == f"{A} 坚决。"
+
+
+@pytest.mark.parametrize("book, text, strays", [
+    ("Das Dorf am See", "Sie ging 坚决 weiter.", "坚决"),
+    ("Смотритель маяка", "Она шла 坚决 дальше.", "坚决"),
+    ("灯台守の話。主人公はAnna。", "アンナは坂を下りた。Anna。", ""),
+    ("A Chinese merchant in London", "He was 坚决 and left the shop at noon with the last of the silk.", "坚决"),
+    ("A keeper named 安娜 in a small town in Wales", "She was 坚决.", "坚决"),
+])
+def test_which_characters_are_strays(book, text, strays):
+    assert text_checks.stray_characters(text, book=book) == strays
 
 
 # --- what a sentence is about --------------------------------------------------------------

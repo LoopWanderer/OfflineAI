@@ -68,7 +68,7 @@ from pydantic import BaseModel, Field
 
 from backend import config, vlm
 from backend.products.text_hub import attachments as attach
-from backend.products.text_hub import kb_client, prose, text_checks
+from backend.products.text_hub import kb_client, length_wish, prose, text_checks
 
 log = logging.getLogger("offline_ai.text_hub.writers")
 
@@ -438,9 +438,11 @@ def build_section_directive(
     revise_instruction: Optional[str] = None,
     current_text: Optional[str] = None,
     is_last: bool = True,
+    wished: Optional[int] = None,
 ) -> str:
     """The user-turn instruction for one section's generation (or revision).
-    `is_last`: nothing comes after it, so it may sum up the essay."""
+    `is_last`: nothing comes after it, so it may sum up the essay. `wished`: how long
+    a revised section should get, when the user wants it longer or shorter (KI-240)."""
     headings = "; ".join(f"{i}. {h}" for i, h in enumerate(outline_headings, start=1))
     parts = [f"Essay thesis: {thesis}", f"Full outline: {headings}"]
     if prior_summaries:
@@ -457,7 +459,12 @@ def build_section_directive(
             f"consistent with the outline and the rest of the essay: "
             f"{revise_instruction}"
         )
-        parts.append(f"Aim for about {per_section_words} words.")
+        now, unit = length_wish.length_of(current_text)
+        parts.append(
+            _length_request(now, wished, unit) if wished else
+            f"The section has about {now} {unit} now. Keep it about that long, unless the instruction asks for "
+            f"another length."
+        )
     else:
         focus = f" It should cover: {section.focus}." if section.focus else ""
         parts.append(
@@ -468,6 +475,18 @@ def build_section_directive(
                "summing up and without an \"In conclusion\".")
         )
     return "\n\n".join(parts)
+
+
+def _length_request(now: int, wished: int, unit: str) -> str:
+    """A length the model can keep to: a number, and for a long text so many paragraphs."""
+    paragraphs = max(1, round(wished / (120 if unit == "words" else 200)))
+    shape = f", in {paragraphs} paragraphs of about {wished // paragraphs} {unit} each" if paragraphs > 1 else ""
+    how = (
+        "Go further into each point and add new ones, with reasons, details and examples; don't say the same in "
+        "more words." if wished > now else
+        "Keep the most important points and leave the others out."
+    )
+    return f"The section has {now} {unit} now. Write about {wished} {unit}{shape}. {how}"
 
 
 _ATTACHMENT_DIRECTIVE = (
@@ -760,6 +779,21 @@ class GeneratedSection:
     attachments_used: List[str] = field(default_factory=list)
 
 
+async def _nearer_to(
+    wished: int, text: str, client: vlm.ChatClient, messages: List[dict], heading: str, settings: dict,
+) -> str:
+    """`text`, or a second try when it is far from the wished length and the second is nearer."""
+    length, unit = length_wish.length_of(text)
+    if not text or vlm.is_canned(client) or not length_wish.is_far_off(length, wished):
+        return text
+    log.info("%s: %d %s where %d were wished for; asking once more", settings["label"], length, unit, wished)
+    again = [*messages, vlm.make_text_message("assistant", text), vlm.make_text_message("user", (
+        f"That is too {'short' if length < wished else 'long'}. {_length_request(length, wished, unit)} "
+        "Write the whole section again, and only the section."))]
+    second = _clean_section_text(await prose.write(client, again, **settings), heading)
+    return second if second and abs(length_wish.length_of(second)[0] - wished) < abs(length - wished) else text
+
+
 async def generate_section(
     spec: EssaySpec,
     outline: EssayOutline,
@@ -776,9 +810,15 @@ async def generate_section(
     (the KB when the switch is on, and the attached files), build the prompt with the outline + thesis + prior-section summaries, call
     the VLM, and clean the reply. A new section that repeats `known` (the essay's sentences
     so far, `text_checks.known_sentences`) is written once more; a revision may keep
-    what it revises."""
+    what it revises, and is written once more when it misses a length the user asked for."""
     section = outline.sections[index]
     headings = [s.heading for s in outline.sections]
+    wished = None
+    if revise_instruction:
+        now, unit = length_wish.length_of(current_text or "")
+        wished = length_wish.wished_length(revise_instruction, now)
+        # Room for what it has now, or for what it should get.
+        per_section_words = max(per_section_words, wished or now) if unit == "words" else per_section_words
     ground_query = f"{spec.topic}. {section.heading}. {section.focus}".strip()
     if revise_instruction:
         ground_query = f"{ground_query} {revise_instruction}"
@@ -794,6 +834,7 @@ async def generate_section(
         revise_instruction=revise_instruction,
         current_text=current_text,
         is_last=index == len(outline.sections) - 1,
+        wished=wished,
     )
     messages = _grounded_messages(
         system, directive, grounding, excerpt, _attached_images(spec)
@@ -801,7 +842,12 @@ async def generate_section(
     settings = {"max_tokens": section_max_output_tokens(per_section_words), "temperature": 0.7,
                 "label": f"essay section {index + 1}"}
     if revise_instruction:
+        if wished:
+            settings["max_tokens"] = int(math.ceil(
+                max(settings["max_tokens"], 1.2 * wished * config.ESSAY_SECTION_WORDS_TO_TOKENS)))
         text = _clean_section_text(await prose.write(client, messages, **settings), section.heading)
+        if wished:
+            text = await _nearer_to(wished, text, client, messages, section.heading, settings)
     else:
         text = await prose.write_anew(
             client, messages, earlier=known, clean=lambda reply: _clean_section_text(reply, section.heading),

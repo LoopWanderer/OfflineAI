@@ -22,9 +22,15 @@ STUCK = "「ああ！」アリスは自分に言った。「この" + "ような
 STUCK_ON_PARAGRAPHS = "彼女はマウスを見つめた。\n\n" + "「猫が嫌いだとは！」猫は尾の先まで震えていた。「猫が嫌いだとは！」\n\n" * 30
 GERMAN = "Das ist der Absatz mit dem alten Haus, und er ist nicht sehr lang, aber er steht auf Deutsch da."
 ENGLISH = "This is the paragraph with the old house, and it is not very long, but it is written in English."
+VERSE = "Twinkle, twinkle, little bat! How I wonder what you're at!"
+SHORT_LINES = ["It was the end of it.", "And she was not there.", "The door of the house was open."]
 PLAIN = "This is the paragraph with the old house, and it is not very long, but it is all there."  # without a name
 
 JA, ZH, DE, EN = (translate.LANGUAGES[c] for c in ("japanese", "chinese", "german", "english"))
+
+
+def _german(paragraphs):
+    return [f"{GERMAN} Nummer {i}." for i in range(paragraphs)]
 
 
 # --- what the checks see ------------------------------------------------------------------
@@ -35,6 +41,8 @@ JA, ZH, DE, EN = (translate.LANGUAGES[c] for c in ("japanese", "chinese", "germa
     ("El viejo guardián del faro miraba la tormenta que se acercaba desde el mar.", "spanish"),
     ("Le vieux gardien du phare regardait la tempête qui s'approchait de la mer.", "french"),
     ("Старый смотритель маяка смотрел на бурю, идущую с моря.", "russian"),
+    ("'Dann solltest du sagen, was du meinst,' fuhr der Märzhase fort.", "german"),  # KI-238: this was French
+    ("Ich habe dir doch gesagt, dass wir dich mit ihr gesehen haben.", "german"),
     ("早上好，你好吗？", "chinese"), ("おはよう", "japanese"),
     ("東京大学", None), ("Guten Morgen", None), ("https://example.com/a/b/c?d=1", None), ("", None), ("3.14 + 2 = 5.14", None),
 ])
@@ -68,6 +76,11 @@ def test_a_text_that_says_the_same_over_and_over(text, stuck):
     (f"{ENGLISH}\n\n“El viejo guardián del faro miraba la tormenta desde el mar.”",
      f"{GERMAN}\n\n“El viejo guardián del faro miraba la tormenta desde el mar.”", DE, False, ""),
     ("Anna Berg", "Anna Berg", DE, False, ""),
+    # KI-238: a verse left in English is no reason to translate a long part again; a paragraph is.
+    (f"{LETTER}\n\n{VERSE}", "\n\n".join([*_german(14), VERSE]), DE, False, ""),
+    (f"{LETTER}\n\n{ENGLISH}", "\n\n".join([*_german(5), ENGLISH]), DE, False, "was left in English"),
+    # Lines that are too short each to tell, and the whole of them in English.
+    ("\n\n".join(SHORT_LINES), "\n\n".join(SHORT_LINES), DE, False, "was left in English"),
 ])
 def test_what_is_wrong_with_a_translation(chunk, translated, target, cut_off, says):
     assert translate.what_is_wrong(chunk, translated, source=EN, target=target, cut_off=cut_off) == says

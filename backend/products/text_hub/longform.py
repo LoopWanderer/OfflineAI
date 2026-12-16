@@ -1007,11 +1007,8 @@ class Story:
 
 
 def _act_spans(n_acts: int, total: int) -> List[Tuple[int, int]]:
-    """The chapters of each act, (first, last). An act is a part of the chapter plan when
-    there are as many of them; otherwise the book is shared out evenly."""
-    size = max(1, config.NOVEL_OUTLINE_PART_CHAPTERS)
-    if n_acts == outline_parts(total):
-        return [(1 + i * size, min(total, (i + 1) * size)) for i in range(n_acts)]
+    """The chapters of each act, (first, last), shared out evenly: the last act of 25
+    chapters has 8 of them and not the one that is left over after twice 12."""
     ends = [max(i + 1, round((i + 1) * total / n_acts)) for i in range(n_acts)]
     return [(a + 1, b) for a, b in zip([0, *ends], ends)]
 
@@ -1308,8 +1305,8 @@ async def generate_book_outline(
     """Draft the per-chapter book outline from the premise + bible.
 
     A long book's plan doesn't fit in one reply (KI-200), so it is asked for in parts of
-    `NOVEL_OUTLINE_PART_CHAPTERS`, each with what is planned so far and with its own act of
-    the story (KI-237). A part that comes back short goes on from where it stopped; one that
+    up to `NOVEL_OUTLINE_PART_CHAPTERS`, one act of the story each, with what is planned so far
+    (KI-237). A part that comes back short goes on from where it stopped; one that
     tells something a second time is asked for once more, and the better try is kept.
     Chapters the model still doesn't plan get the standard plan, marked `from_template`."""
     system = (
@@ -1319,6 +1316,7 @@ async def generate_book_outline(
     )
     total = spec.target_chapters
     size = max(1, config.NOVEL_OUTLINE_PART_CHAPTERS)
+    acts = _act_spans(outline_parts(total), total)
     calls_left = 2 * outline_parts(total) + 4  # some parts short, or asked for twice
     second_tries = outline_parts(total)  # for parts that tell something twice
     chapters: List[ChapterPlan] = []
@@ -1327,7 +1325,10 @@ async def generate_book_outline(
     first_try: Optional[List[ChapterPlan]] = None  # the part as planned before it was asked for again
     while len(chapters) < total:
         first = len(chapters) + 1
-        last = min(total, first + size - 1)
+        last = next(b for _, b in acts if b >= first)
+        if last < total and last - first + 1 < size // 2:
+            # Only the end of an act is missing: go on into the next one with the same reply.
+            last = min(total, first + size - 1)
         if calls_left <= 0:
             chapters += [_fallback_chapter(n, spec, bible) for n in range(first, total + 1)]
             break
@@ -1972,7 +1973,8 @@ async def generate_scene(
     text = await prose.write_anew(
         client, _messages(system, directive), earlier=known, clean=_clean_scene_text,
         max_tokens=scene_max_output_tokens(per_scene_words), temperature=0.8,
-        label=f"ch{plan.number}/sc{scene.number}:prose", account=accountant.account, one_script=True,
+        label=f"ch{plan.number}/sc{scene.number}:prose", account=accountant.account,
+        book=f"{spec.premise} {spec.style_notes or ''}",
     )
     return GeneratedScene(
         chapter=plan.number, scene=scene.number, beat=scene.beat,

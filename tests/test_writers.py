@@ -30,7 +30,7 @@ from fastapi.testclient import TestClient
 from backend import config, idle_policy, model_manager, resource_monitor, session, vlm
 from backend.knowledge_base import kb_service, retrieve
 from backend.main import app
-from backend.products.text_hub import jobs, kb_client, writers
+from backend.products.text_hub import jobs, kb_client, length_wish, writers
 
 client = TestClient(app)
 
@@ -492,6 +492,71 @@ def test_revise_section_prompt_carries_the_instruction_and_current_text(kb_env):
     prompt = _flatten_text(mock.calls[-1]["messages"])
     assert "ADD-A-STATISTIC" in prompt
     assert "Revise this section" in prompt
+
+
+# --- a wish about the length (KI-240) ---
+
+
+@pytest.mark.parametrize("instruction, words", [
+    ("make it twice as long", 868), ("Add concrete figures, and shorten it to about half.", 217),  # DV-322, DV-057
+    ("double the length", 868), ("three times as long, with examples", 1302), ("half as long again", 651),
+    ("cut this section in half", 217), ("make it 25% shorter", 326), ("expand by a quarter", 542), ("cut it to a third", 145),
+    ("to 300 words", 300), ("a 600-word version", 600), ("at most 250 words", 250), ("add 100 words", 534), ("100 words shorter", 334),
+    ("make it longer", 651), ("a bit longer", 542), ("Make it clearer and shorter", 291), ("shorten it", 291), ("much shorter!", 217),
+    ("mach es doppelt so lang", 868), ("halb so lang", 217), ("plus court", 291), ("el doble de largo", 868), ("вдвое короче", 217),
+    ("两倍长", 868), ("短くして", 291), ("300字", 300),
+    # Nothing about the length of the section, or only that it should stay.
+    ("make it punchier", None), ("Add an example without making it longer", None), ("don't make it longer", None),
+    ("at most 500 words", None), ("quote Dickens in about 20 words", None), ("cut the second example", None),
+    ("Make the second paragraph shorter", None), ("Explain why ships took longer routes", None), ("double-check the figures", None),
+    ("say that half the fleet was lost", None), ("expand the abbreviations", None),
+])
+def test_a_wish_about_the_length(instruction, words):
+    assert length_wish.wished_length(instruction, 434) == words
+
+
+class _Words:
+    """Writes as many words as it is told to by `lengths`, one reply after the other."""
+
+    def __init__(self, *lengths):
+        self.lengths, self.calls = list(lengths), []
+
+    async def chat(self, messages, *, max_tokens=1024, temperature=0.7, **settings):
+        self.calls.append((messages, max_tokens))
+        return vlm.Reply(" ".join(f"word{i}" for i in range(self.lengths.pop(0))), finish_reason="stop")
+
+
+def _revised(instruction, *lengths, now=434):
+    result = run(writers.run_essay(_spec(target_words=1200), client=_mock_client()))
+    result.sections[1].text = " ".join(["tide"] * now)
+    model = _Words(*lengths)
+    revised = run(writers.revise_section(result, 2, instruction, client=model))
+    return writers.count_words(revised.sections[1].text), model.calls
+
+
+def test_a_wish_about_the_length_becomes_a_number():
+    length, calls = _revised("make it twice as long", 850)
+    asked, room = calls[0][0][-1]["content"], calls[0][1]
+    assert length == 850 and len(calls) == 1
+    assert "has 434 words now. Write about 868 words, in 7 paragraphs of about 124 words each" in asked
+    assert asked.count("Write about") == 1 and "Aim for about" not in asked  # it was told the usual length as well
+    assert room >= 868 * 1.7
+
+
+def test_a_length_that_is_missed_is_asked_for_once_more():
+    length, calls = _revised("make it twice as long", 457, 780)
+    again = calls[1][0]
+    assert length == 780 and again[-2]["role"] == "assistant"
+    assert "too short. The section has 457 words now. Write about 868 words" in again[-1]["content"]
+    # Once, and the nearer of the two is kept.
+    length, calls = _revised("shorten to about half", 533, 600)
+    assert length == 533 and len(calls) == 2 and "too long" in calls[1][0][-1]["content"]
+
+
+def test_a_revision_without_such_a_wish_keeps_the_length():
+    length, calls = _revised("make it punchier", 200)
+    assert length == 200 and len(calls) == 1
+    assert "has about 434 words now. Keep it about that long" in calls[0][0][-1]["content"]
 
 
 def test_revise_section_out_of_range_and_empty_instruction(kb_env):

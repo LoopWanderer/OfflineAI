@@ -397,7 +397,7 @@ class _Repeater:
         for n in range(first, last + 1):
             own = "".join(chr(97 + int(d)) for d in str(3 if n == 15 and repeat else n))
             chapters.append({"number": n, "title": f"The {own} tide", "pov": "Mara",
-                             "arc": " ".join(f"{word}{own}" for word in ("boat", "rope", "lamp", "coin", "mast"))})
+                             "arc": " ".join(f"{word}{own}x" for word in ("boat", "rope", "lamp", "coin", "mast"))})
         return json.dumps({"chapters": chapters})
 
 
@@ -406,9 +406,9 @@ def test_each_part_of_a_long_plan_gets_only_its_own_act():
     client = _Repeater()
     _planned_with_story(client, 30)
     first, second, _, third = client.prompts  # the second part was asked for twice
-    assert "chapters 1 to 12: ACT1" in first and "don't tell any of it yet: ACT2" in first and "ACT3" not in first
-    assert "chapters 13 to 24: ACT2" in second and "ACT1" not in second and "don't tell any of it yet: ACT3" in second
-    assert "chapters 25 to 30: ACT3" in third and "ACT2" not in third and "ENDING" in third
+    assert "chapters 1 to 10: ACT1" in first and "don't tell any of it yet: ACT2" in first and "ACT3" not in first
+    assert "chapters 11 to 20: ACT2" in second and "ACT1" not in second and "don't tell any of it yet: ACT3" in second
+    assert "chapters 21 to 30: ACT3" in third and "ACT2" not in third and "ENDING" in third
     assert "ENDING" not in first + second and all("TRUTH" in p for p in client.prompts)
 
 
@@ -423,7 +423,8 @@ def test_a_chapter_that_tells_an_earlier_one_again_is_planned_anew(stubborn):
 
 
 @pytest.mark.parametrize("acts, total, spans", [
-    (5, 60, [(1, 12), (13, 24), (25, 36), (37, 48), (49, 60)]), (3, 30, [(1, 12), (13, 24), (25, 30)]),
+    (5, 60, [(1, 12), (13, 24), (25, 36), (37, 48), (49, 60)]), (3, 25, [(1, 8), (9, 17), (18, 25)]),
+    (2, 13, [(1, 6), (7, 13)]),
     (3, 5, [(1, 2), (3, 3), (4, 5)]), (3, 3, [(1, 1), (2, 2), (3, 3)]), (1, 1, [(1, 1)]), (2, 2, [(1, 1), (2, 2)]),
 ])
 def test_the_acts_share_out_the_chapters(acts, total, spans):
@@ -610,7 +611,7 @@ class _LongBookClient:
     @staticmethod
     def event(n, scene):
         own = "".join(chr(97 + int(digit)) for digit in f"{n}{scene}")  # no two scenes alike
-        return f"Clue{n}x turns up and " + " ".join(f"{word}{own}" for word in ("boat", "rope", "lamp", "coin") * 5)
+        return f"Clue{n}x turns up and " + " ".join(f"{word}{own}x" for word in ("boat", "rope", "lamp", "coin") * 5)
 
     async def chat(self, messages, *, max_tokens=None, temperature=None, **kwargs):
         prompt = longform.messages_text(messages)

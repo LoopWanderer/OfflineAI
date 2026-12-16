@@ -435,6 +435,12 @@ def _build_chunk_messages(chunk: str, *, system: str) -> List[dict]:
     ]
 
 
+# A part is in the wrong language when at least this share of it is. A verse or a
+# motto that stays in the original is less than that, and no reason to translate the
+# part again or to warn anybody (KI-238); a paragraph that was forgotten is more.
+_WRONG_LANGUAGE_SHARE = 0.10
+
+
 def what_is_wrong(chunk: str, translated: str, *, source: Optional[Language], target: Language,
                   cut_off: bool = False) -> str:
     """What can be seen to be wrong with a translation, in words that go on from "this
@@ -444,15 +450,20 @@ def what_is_wrong(chunk: str, translated: str, *, source: Optional[Language], ta
     if text_checks.is_stuck(translated) and not text_checks.is_stuck(chunk):
         return "repeats a phrase over and over"
     came_from = source.code if source is not None else text_checks.language_of(chunk)
-    for passage in [*split_paragraphs(translated), translated]:
+    other: Counter = Counter()  # how much of it is in which other language
+    for passage in split_paragraphs(translated):
         language = text_checks.language_of(passage)
-        if language in (None, target.code):
-            continue
         if passage in chunk and language != came_from:
             continue  # a quotation in a third language, left as it is
-        if language == came_from:
-            return f"was left in {LANGUAGES[language].display}"
-        return f"came back in {LANGUAGES[language].display}"
+        if language not in (None, target.code):
+            other[language] += text_checks.size(passage)
+    whole = text_checks.language_of(translated)
+    if not other and whole not in (None, target.code) and (whole == came_from or translated.strip() not in chunk):
+        other[whole] = text_checks.size(translated)  # many short paragraphs, none of which tells
+    for language, size in other.most_common(1):
+        if size >= _WRONG_LANGUAGE_SHARE * text_checks.size(translated):
+            how = "was left in" if language == came_from else "came back in"
+            return f"{how} {LANGUAGES[language].display}"
     if cut_off:
         return "stops before its end"
     said = text_checks.size(chunk)

@@ -136,7 +136,10 @@ grounded image answer, threshold tuning) are deferred to Phase 8 — see
      Markdown (`.md`) and plain text (`.txt`) for the download button.
   A finished essay supports a **"revise section N: `<instruction>`"** follow-up
   (`revise_section`) that regenerates a SINGLE section against the same outline
-  + the other sections' summaries + the instruction, reusing the resident VLM.
+  + the other sections' summaries + the instruction, reusing the resident VLM. A wish
+  about its length ("twice as long", "to about half", "300 words") is given to the model
+  as a number of words (`length_wish.py`, KI-240); a result that is far off is asked for
+  once more, and the nearer one is kept.
 - **`jobs.py`** — the generic async-job machinery (reused by Novel in Task
   1.6). An essay is drafted section by section — too slow for one HTTP
   response — so `POST /essay` creates a **`Job`**, runs it in a background
@@ -186,7 +189,7 @@ to Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows DV-054…DV-059.
   2. **Hierarchical generation, the whole book planned before its first scene**
      (KI-237, KI-239) — premise → **story** (`generate_story`: what is really behind the
      plot, the answer to each question, the story in as many acts as the chapter plan has
-     parts, or three, and the ending) → **book outline** in parts of 12 chapters, each part
+     parts, or three, and the ending) → **book outline** in even parts of up to 12 chapters, each part
      with **its own act only** → **all scenes of the book** (`generate_scene_plan`, about 12
      a call, each with one event and one thing that changes) → **scene prose**. A part of a
      plan that tells what an earlier part tells (`text_checks.told_before`, or the same
@@ -232,7 +235,7 @@ to Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows DV-054…DV-059.
      scene that ran out of room gets its ending (KI-186); one with more than 5 %
      of its text in sentences used before is written once more, and the better
      one is kept (KI-187). The same for a scene of a novel with Chinese characters in
-     another language's text (KI-210). An unreadable plan is asked for a second time.
+     a book that isn't Chinese or Japanese, which the premise tells (KI-210). An unreadable plan is asked for a second time.
   7. **Token budgeting** (`TokenAccountant`) — every call's estimated
      prompt+output tokens are **computed, logged, and checked against
      `VLM_CTX_SIZE`**; each injected block (bible / summaries / how things stand /

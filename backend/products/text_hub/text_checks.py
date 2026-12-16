@@ -22,7 +22,9 @@ _SMALL_WORDS: Dict[str, FrozenSet[str]] = {
     "french": frozenset("le la les de des et en un une du que qui dans est il elle pas pour sur au ce se ne avec "
                         "plus par sont cette mais ses sa son était vous nous je ou aux".split()),
     "german": frozenset("der die das und in den von zu mit sich ist des im nicht ein eine als auch es an dem war "
-                        "er sie auf für wird sind so dass hat aus bei einen einer nach wie noch um ich".split()),
+                        "er sie auf für wird sind so dass hat aus bei einen einer nach wie noch um ich "
+                        # Without these "Dann solltest du sagen, was du meinst" was French (KI-238).
+                        "du dir dich mir mich ihr wir".split()),
 }
 
 _KANA_RE = re.compile("[ぁ-ゖァ-ヺ]")
@@ -251,8 +253,31 @@ def find_quote(quote: str, text: str) -> Optional[int]:
     return None
 
 
-def stray_characters(text: str, allowed: str = "") -> str:
-    """Chinese or Japanese characters in a text that is otherwise in Latin or Cyrillic
-    letters: a slip of the model (KI-210). Those in `allowed` are meant."""
-    strays = [c for c in text if (_HAN_RE.match(c) or _KANA_RE.match(c)) and c not in allowed]
-    return "".join(strays) if strays and 5 * len(strays) < sum(c.isalpha() for c in text) else ""
+_ASKS_FOR_CHINESE_RE = re.compile(
+    r"\b(?:chinese|mandarin|cantonese|japanese|chinesisch|japanisch|chinois|japonais|chino|japon[eé]s|китайск|японск)",
+    re.IGNORECASE,
+)
+
+
+def _few_of(count: int, text: str) -> bool:
+    return 5 * count < sum(c.isalpha() for c in text)
+
+
+def stray_characters(text: str, allowed: str = "", book: str = "") -> str:
+    """Chinese or Japanese characters in a book that is written in Latin or Cyrillic
+    letters: a slip of the model (KI-210). Those in `allowed` are meant.
+
+    `book`, what the user wrote about it, tells the language: none is a slip in a book
+    that was asked for in Chinese or Japanese. In any other all of them are, also when a
+    scene goes over to Chinese and stays there. Only where those languages are named in
+    words ("write it in Chinese", "a Chinese merchant") the text itself has to tell: there
+    a few characters among other letters are a slip, and a whole text of them isn't."""
+    def cjk(c: str) -> bool:
+        return bool(_HAN_RE.match(c) or _KANA_RE.match(c))
+
+    if not _few_of(sum(map(cjk, book)), book) and any(map(cjk, book)):
+        return ""
+    strays = [c for c in text if cjk(c) and c not in allowed]
+    if _ASKS_FOR_CHINESE_RE.search(book) and not _few_of(len(strays), text):
+        return ""
+    return "".join(strays)
