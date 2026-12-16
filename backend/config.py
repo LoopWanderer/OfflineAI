@@ -966,6 +966,13 @@ SESSION_SUMMARY_MAX_TOKENS: int = int(
     os.environ.get("OFFLINE_AI_SESSION_SUMMARY_MAX_TOKENS", 400)
 )
 
+# What the user said about themselves (names, numbers, dates, choices) is kept word
+# for word beside the summary, up to this many estimated tokens, about 40 sentences
+# (`backend/chat_memory.py`, KI-182). It counts towards SESSION_MAX_TOKENS.
+SESSION_USER_FACTS_MAX_TOKENS: int = int(
+    os.environ.get("OFFLINE_AI_SESSION_USER_FACTS_MAX_TOKENS", 600)
+)
+
 # Rough chars-per-token used by the pure-Python token estimator that feeds
 # the SESSION_MAX_TOKENS trigger (no tokenizer dependency; the estimate
 # only needs to be monotonic, not exact).

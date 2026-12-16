@@ -229,8 +229,10 @@ def test_chat_threads_the_rolling_summary_into_later_turns(chat_env, monkeypatch
     assert chat_env.store.get_summary("text_hub")  # a summary formed
     chat_env.mock.calls.clear()
     client.post("/api/text_hub/chat", json={"message": "recall please"})
-    context = _text_of(chat_env.mock.calls[-1]["messages"])
+    # The first call answers the message; the last one rolls the summary again.
+    context = _text_of(chat_env.mock.calls[0]["messages"])
     assert "Summary of earlier conversation:" in context
+    assert "fact 0: value-0" in context  # the user's own words (KI-182)
 
 
 # ---------------------------------------------------------------------------

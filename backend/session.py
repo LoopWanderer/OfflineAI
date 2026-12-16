@@ -24,7 +24,10 @@ Four pieces:
    estimated-token threshold (`config.SESSION_MAX_TURNS` /
    `SESSION_MAX_TOKENS`), `maybe_roll_summary()` compresses the oldest
    turns into a summary string via the VLM (`backend/vlm.py`), keeping the
-   most recent `config.SESSION_KEEP_RECENT_TURNS` turns verbatim. The VLM
+   most recent `config.SESSION_KEEP_RECENT_TURNS` turns verbatim. What the
+   user said about themselves is not left to the VLM: those sentences are
+   kept word for word beside the summary (`backend/chat_memory.py`, KI-182).
+   The VLM
    is the established mock/real interface -- in the sandbox the mock
    produces a deterministic summary, so the trigger + plumbing are fully
    testable; only summary *quality* is deferred to Phase 8.
@@ -66,7 +69,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from backend import config, job_context, vlm
+from backend import chat_memory, config, job_context, vlm
 
 log = logging.getLogger("offline_ai.session")
 
@@ -239,6 +242,8 @@ class ProductSession:
     product_id: str
     turns: List[ChatTurn] = field(default_factory=list)
     summary: str = ""  # rolling summary of turns already compressed out
+    # What the user said in those turns, word for word (KI-182).
+    user_facts: List[chat_memory.UserFact] = field(default_factory=list)
     results: Dict[str, Any] = field(default_factory=dict)
     temp_dir: Optional[Path] = None  # created lazily on first upload
     # Identifies this chat: no other chat gets the same number, whether it
@@ -247,7 +252,7 @@ class ProductSession:
     chat_epoch: int = field(default_factory=lambda: next(_chat_numbers))
 
     def is_empty(self) -> bool:
-        return not (self.turns or self.summary or self.results or self.temp_dir)
+        return not (self.turns or self.summary or self.user_facts or self.results or self.temp_dir)
 
 
 @dataclass(frozen=True)
@@ -261,6 +266,7 @@ class _SummaryPlan:
     prior_summary: str
     n_old: int
     chat_epoch: int = 0  # the session's chat_epoch when the plan was taken
+    user_facts: Sequence[chat_memory.UserFact] = ()  # kept from the turns before these
 
 
 # -----------------------------------------------------------------------------
@@ -466,8 +472,10 @@ class SessionStore:
             return False  # nothing old enough to compress yet
         if len(session.turns) > self.max_turns:
             return True
-        total = estimate_tokens(session.summary) + sum(
-            estimate_tokens(t.content) for t in session.turns
+        total = (
+            estimate_tokens(session.summary)
+            + estimate_tokens(chat_memory.render(session.user_facts))
+            + sum(estimate_tokens(t.content) for t in session.turns)
         )
         return total > self.max_tokens
 
@@ -489,12 +497,15 @@ class SessionStore:
                 prior_summary=session.summary,
                 n_old=n_old,
                 chat_epoch=session.chat_epoch,
+                user_facts=tuple(session.user_facts),
             )
 
     def apply_summary(
-        self, product_id: str, plan: _SummaryPlan, new_summary: str
+        self, product_id: str, plan: _SummaryPlan, new_summary: str,
+        user_facts: Optional[Sequence[chat_memory.UserFact]] = None,
     ) -> bool:
-        """Replace the oldest `plan.n_old` turns with `new_summary`.
+        """Replace the oldest `plan.n_old` turns with `new_summary` and
+        `user_facts`, what the user said in them (None = leave the list as it is).
 
         Guarded against a wipe (or a new session) that happened while the
         VLM was summarizing: if the live session is no longer the one the
@@ -518,6 +529,8 @@ class SessionStore:
                 return False
             del current.turns[: plan.n_old]
             current.summary = new_summary
+            if user_facts is not None:
+                current.user_facts = list(user_facts)
             kept = len(current.turns)
         log.info(
             "session '%s': rolled %d oldest turn(s) into the summary "
@@ -531,8 +544,9 @@ class SessionStore:
         self, product_id: str, *, system: Optional[str] = None
     ) -> List[dict]:
         """Assemble the OpenAI-format message list a chat feature handler
-        sends to the VLM: an optional system/persona prompt, the rolling
-        summary (as system context) when present, then the verbatim turns.
+        sends to the VLM: an optional system/persona prompt, then (as system
+        context) what the user said earlier and the rolling summary, when
+        present, then the verbatim turns.
         This is what makes the summary useful -- the bot can synthesize
         earlier answers from it without re-sending the whole history."""
         messages: List[dict] = []
@@ -541,13 +555,13 @@ class SessionStore:
         with self._lock:
             session = self._sessions.get(product_id)
             summary = session.summary if session else ""
+            user_facts = list(session.user_facts) if session else []
             turns = list(session.turns) if session else []
+        earlier = [chat_memory.render(user_facts)] if user_facts else []
         if summary:
-            messages.append(
-                vlm.make_text_message(
-                    "system", f"Summary of earlier conversation:\n{summary}"
-                )
-            )
+            earlier.append(f"Summary of earlier conversation:\n{summary}")
+        if earlier:
+            messages.append(vlm.make_text_message("system", "\n\n".join(earlier)))
         for turn in turns:
             messages.append(vlm.make_text_message(turn.role, turn.content))
         return messages
@@ -567,6 +581,7 @@ class SessionStore:
             dropped = len(session.turns)
             session.turns.clear()
             session.summary = ""
+            session.user_facts.clear()
             session.chat_epoch = next(_chat_numbers)
         log.info("session '%s': chat cleared (dropped %d turn(s))", product_id, dropped)
         return dropped
@@ -594,6 +609,7 @@ class SessionStore:
                 # the references (defence in depth; GC frees them anyway).
                 session.turns.clear()
                 session.summary = ""
+                session.user_facts.clear()
                 session.results.clear()
         # Secure-delete outside the lock: file I/O must not stall other
         # products' session access.
@@ -655,22 +671,42 @@ class SessionStore:
 # -----------------------------------------------------------------------------
 
 _SUMMARY_SYSTEM_PROMPT = (
-    "You are a conversation summarizer. Compress the conversation excerpt "
-    "into a compact summary that preserves the important facts, decisions, "
-    "names, numbers, preferences, and any open threads, so an assistant can "
-    "keep answering coherently without the full transcript. Fold in the "
-    "prior summary if one is given. Write a few tight sentences, no preamble."
+    "You keep the notes of a conversation, so that the assistant can go on "
+    "without the full transcript. Compress the new excerpt into a compact "
+    "summary. What the user says about themselves matters most: names, "
+    "numbers, dates, amounts, and what they chose (say what it was, not "
+    "\"the second one\"). Then what the assistant answered or advised, as short "
+    "as you can, and any open questions. If there is a summary so far, start "
+    "from it and keep every fact in it that still holds. Never write that "
+    "something is unknown, and never write a placeholder. Write a few tight "
+    "sentences, no preamble."
 )
+
+# The assistant's answers are long and the user's messages short. At full length
+# the answers are nearly all the model sees, and all it keeps (KI-182).
+_SUMMARY_ANSWER_CHARS = 1200
+# A pasted document must not fill the model's context window either.
+_SUMMARY_MESSAGE_CHARS = 4000
 
 
 def _render_turns(turns: Sequence[ChatTurn]) -> str:
-    return "\n".join(f"{turn.role}: {turn.content}" for turn in turns)
+    return "\n".join(
+        f"{turn.role}: " + chat_memory.clip(
+            turn.content, _SUMMARY_ANSWER_CHARS if turn.role == "assistant" else _SUMMARY_MESSAGE_CHARS)
+        for turn in turns
+    )
 
 
-def _build_summary_prompt(prior_summary: str, old_turns: Sequence[ChatTurn]) -> str:
+def _build_summary_prompt(
+    prior_summary: str, old_turns: Sequence[ChatTurn],
+    facts_without_room: Sequence[chat_memory.UserFact] = (),
+) -> str:
     parts: List[str] = []
     if prior_summary:
         parts.append(f"Summary so far:\n{prior_summary}")
+    if facts_without_room:
+        parts.append("The user also said earlier (keep what matters of it):\n"
+                     + "\n".join(chat_memory.lines(facts_without_room)))
     parts.append(f"New conversation excerpt to fold in:\n{_render_turns(old_turns)}")
     return "\n\n".join(parts)
 
@@ -683,7 +719,8 @@ async def maybe_roll_summary(
 ) -> bool:
     """If `product_id`'s history is over threshold, compress its oldest
     turns into the rolling summary via the VLM. Returns True iff a
-    summarization pass actually ran and was applied.
+    summarization pass actually ran and was applied. What the user said in
+    those turns is kept word for word beside the summary (KI-182).
 
     Call this after appending a chat turn (a chat feature handler does
     `store.add_turn(...)` then `await maybe_roll_summary(...)`). The VLM
@@ -694,21 +731,27 @@ async def maybe_roll_summary(
     if plan is None:
         return False
     client = client or vlm.get_client()
+    user_facts, without_room = chat_memory.remember(plan.user_facts, plan.old_turns)
 
     messages = [
         vlm.make_text_message("system", _SUMMARY_SYSTEM_PROMPT),
         vlm.make_text_message(
-            "user", _build_summary_prompt(plan.prior_summary, plan.old_turns)
+            "user", _build_summary_prompt(plan.prior_summary, plan.old_turns, without_room)
         ),
     ]
     log.info(
         "session '%s': history over threshold -- summarizing %d oldest "
         "turn(s) via the VLM", product_id, plan.n_old,
     )
-    new_summary = await client.chat(
+    new_summary = (await client.chat(
         messages, max_tokens=store.summary_max_tokens, temperature=0.3
-    )
-    return store.apply_summary(product_id, plan, (new_summary or "").strip())
+    ) or "").strip()
+    if not new_summary:
+        # Nothing to put in their place: the turns and the old summary stay, and
+        # the next message tries again.
+        log.warning("session '%s': the summary came back empty, nothing was changed", product_id)
+        return False
+    return store.apply_summary(product_id, plan, new_summary, user_facts)
 
 
 # -----------------------------------------------------------------------------
