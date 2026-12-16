@@ -574,7 +574,7 @@ def test_a_photo_edit_has_one_bar_with_plain_names(wed_env, preset, first, last)
 
 
 def test_wedding_replacebg_softens_the_mask_like_image_studio():
-    # KI-121: Wedding runs Image Studio's replacebg.json, so it passes the same
+    # Question AB: Wedding runs Image Studio's replacebg.json, so it passes the same
     # grow + feather as Image Studio's replace-background.
     from pathlib import Path
 
@@ -583,7 +583,7 @@ def test_wedding_replacebg_softens_the_mask_like_image_studio():
     params = pt._replacebg_pass(Path("input.png"), "a sunlit garden", (800, 600)).params  # noqa: SLF001
     assert params["title:Soften Background Mask"] == \
         image_studio_service.replacebg_mask_params()["title:Soften Background Mask"] == \
-        {"expand": 32, "blur_radius": 16.0}
+        {"expand": 8, "blur_radius": 8.0}
 
 
 # ===========================================================================

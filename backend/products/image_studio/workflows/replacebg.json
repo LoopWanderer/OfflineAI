@@ -57,11 +57,11 @@
     "class_type": "GrowMaskWithBlur",
     "inputs": {
       "mask": ["42", 0],
-      "expand": 32,
+      "expand": 8,
       "incremental_expandrate": 0.0,
       "tapered_corners": true,
       "flip_input": false,
-      "blur_radius": 16.0,
+      "blur_radius": 8.0,
       "lerp_alpha": 1.0,
       "decay_factor": 1.0,
       "fill_holes": false
@@ -91,7 +91,7 @@
       "vae": ["12", 0],
       "pixels": ["16", 0],
       "mask": ["50", 0],
-      "noise_mask": true
+      "noise_mask": false
     },
     "_meta": { "title": "Fill Inpaint Conditioning" }
   },

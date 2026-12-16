@@ -746,16 +746,17 @@ def test_every_edit_recipe_parses_validates_and_is_injectable():
         cd.validate_workflow(injected, strict_models=True)
 
 
-def test_replacebg_grows_and_feathers_the_background_mask():
-    # KI-121, the owner's pick from the 2026-12-12 sheet: KJNodes' GrowMaskWithBlur
-    # between the inverted BiRefNet mask and the Fill conditioning, grown 32 px in
-    # towards the person and feathered 16 (working-size pixels).
+def test_replacebg_has_a_narrow_soft_edge_and_no_noise_mask():
+    # The owner's answer AB (2026-12-16): KJNodes' GrowMaskWithBlur between the inverted
+    # BiRefNet mask and the Fill conditioning, grown 8 px in towards the person and
+    # feathered 8 (working-size pixels; 32 and 16 before, KI-121). The noise mask made
+    # every scene pale (KI-232).
     from pathlib import Path
 
     from backend import comfy_driver as cd
 
-    assert config.IMAGE_STUDIO_EDIT_REPLACEBG_MASK_GROW_PX == 32
-    assert config.IMAGE_STUDIO_EDIT_REPLACEBG_MASK_FEATHER_PX == 16.0
+    assert config.IMAGE_STUDIO_EDIT_REPLACEBG_MASK_GROW_PX == 8
+    assert config.IMAGE_STUDIO_EDIT_REPLACEBG_MASK_FEATHER_PX == 8.0
     workflow = cd.load_workflow(service.WORKFLOWS_DIR / "replacebg.json")
     soften = cd.resolve_node(workflow, "title:Soften Background Mask")
     region = cd.resolve_node(workflow, "title:Background Region")
@@ -764,11 +765,12 @@ def test_replacebg_grows_and_feathers_the_background_mask():
     assert workflow[region]["class_type"] == "InvertMask"
     assert workflow[soften]["inputs"]["mask"] == [region, 0]
     assert workflow[fill]["inputs"]["mask"] == [soften, 0]
-    assert (workflow[soften]["inputs"]["expand"], workflow[soften]["inputs"]["blur_radius"]) == (32, 16.0)
+    assert workflow[fill]["inputs"]["noise_mask"] is False
+    assert (workflow[soften]["inputs"]["expand"], workflow[soften]["inputs"]["blur_radius"]) == (8, 8.0)
     # The plan injects the config values, so the env overrides reach the recipe.
     plan = service._build_replacebg_plan(Path("input.png"), "a beach", (800, 600))
     injected = cd.inject_params(workflow, plan.params)
-    assert (injected[soften]["inputs"]["expand"], injected[soften]["inputs"]["blur_radius"]) == (32, 16.0)
+    assert (injected[soften]["inputs"]["expand"], injected[soften]["inputs"]["blur_radius"]) == (8, 8.0)
 
 
 def test_replacebg_puts_the_clean_cut_out_back_over_the_new_scene():

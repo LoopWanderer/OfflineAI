@@ -226,12 +226,12 @@ Injectable nodes:
 - **`removebg.json`** — `LoadRembgByBiRefNetModel` + `RembgByBiRefNet` → an
   RGBA (transparent-background) image. No Flux.
 - **`replacebg.json`** — the removal pass, then `InvertMask` (the background
-  region) → `GrowMaskWithBlur` (`Soften Background Mask`: grown 32 px in towards
-  the subject and feathered 16, `IMAGE_STUDIO_EDIT_REPLACEBG_MASK_*`, KI-121) →
-  `InpaintModelConditioning` → FLUX.1-Fill regenerates the background from the
+  region) → `GrowMaskWithBlur` (`Soften Background Mask`: grown 8 px in towards
+  the subject and feathered 8, `IMAGE_STUDIO_EDIT_REPLACEBG_MASK_*`) →
+  `InpaintModelConditioning` with `noise_mask` **off** (with it on the new scenes are
+  pale and soft; the owner's answer AB) → FLUX.1-Fill draws the picture from the
   prompt → `ImageCompositeMasked` (`Put The Subject Back`) pastes BiRefNet's
-  cut-out over it, because Fill also repaints the subject's edge inside those
-  32 px (KI-232). The cut-out's own colours are used (`RembgByBiRefNet` takes the
+  cut-out over it, because Fill repaints the subject too (KI-232). The cut-out's own colours are used (`RembgByBiRefNet` takes the
   old background out of the half-transparent edge), so no rim of it is left.
   Loads BiRefNet + Fill.
 - **`upscale.json`** — `UpscaleModelLoader` (`Load Upscaler`, `model_name`

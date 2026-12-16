@@ -834,7 +834,7 @@ def _build_removebg_plan(input_path: Path) -> _EditPlan:
 
 
 def replacebg_mask_params() -> Dict[str, dict]:
-    """The replace-background mask softening (KI-121): `replacebg.json`'s "Soften
+    """The replace-background mask softening (KI-121, KI-232): `replacebg.json`'s "Soften
     Background Mask" grows the background mask in towards the subject by
     `IMAGE_STUDIO_EDIT_REPLACEBG_MASK_GROW_PX` and feathers it by
     `IMAGE_STUDIO_EDIT_REPLACEBG_MASK_FEATHER_PX` (working-size pixels). Shared by

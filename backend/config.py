@@ -1823,18 +1823,19 @@ IMAGE_STUDIO_EDIT_INPAINT_GUIDANCE: float = float(
 IMAGE_STUDIO_EDIT_INPAINT_DENOISE: float = float(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_EDIT_INPAINT_DENOISE", 1.0)
 )
-# Replace-background (KI-121, the owner's pick from the 2026-12-12 sheet): the
-# background mask (BiRefNet's subject mask, inverted) is grown in towards the
-# person by this many pixels at the working size and feathered by this radius
-# (KJNodes GrowMaskWithBlur, "Soften Background Mask" in replacebg.json), so less
-# of the old room stays around them. Unsoftened (0, 0), a short prompt like "a
-# sunlit beach at golden hour" drew another cafe; at 32 / 16 the full prompt gave
-# a beach on both seeds. Wedding's replace-background uses the same recipe.
+# Replace-background: the background mask (BiRefNet's subject mask, inverted) is
+# grown in towards the person by this many pixels at the working size and feathered
+# by this radius (KJNodes GrowMaskWithBlur, "Soften Background Mask" in
+# replacebg.json). Wedding's replace-background uses the same recipe. 32 / 16 until
+# 2026-12-16 (KI-121): room enough for Fill to draw a second jeans edge or coat hem
+# beside the person. The owner chose 8 / 8 with the recipe's noise mask off (question
+# AB, from `sheet_ab.png`): crisp scenes, and no second outline on five of five
+# photos. At 0 / 0 the scenes were less good. About 4 is still to be compared (DV-390).
 IMAGE_STUDIO_EDIT_REPLACEBG_MASK_GROW_PX: int = int(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_EDIT_REPLACEBG_MASK_GROW_PX", 32)
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_EDIT_REPLACEBG_MASK_GROW_PX", 8)
 )
 IMAGE_STUDIO_EDIT_REPLACEBG_MASK_FEATHER_PX: float = float(
-    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_EDIT_REPLACEBG_MASK_FEATHER_PX", 16.0)
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_EDIT_REPLACEBG_MASK_FEATHER_PX", 8.0)
 )
 
 # Working resolution for the Fill-based sub-modes (inpaint/outpaint/replace): the
