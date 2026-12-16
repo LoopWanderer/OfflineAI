@@ -440,7 +440,7 @@ def _vector(c: _Clip) -> _Look:
         return np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2BGR), 0, 1)
 
     palette = _Palette([_to_bytes(shapes(f.astype(np.float32) / 255)) for f in c.samples],
-                       int(round(c.between(22, 12))), 2.0, tone=12.0)
+                       int(round(c.between(22, 12))), 2.0, tone=10.0)
 
     def flatten(img):
         flat = _saturate(palette(shapes(img)), c.between(1.05, 1.25))
