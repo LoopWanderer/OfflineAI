@@ -223,3 +223,69 @@ def test_the_second_take_can_be_switched_off(monkeypatch):
     engine = _xtts([9.0])
     _say(engine, "Bonjour.", "fr")
     assert len(engine._tts.said) == 1
+
+
+def test_a_russian_sentence_goes_to_the_voice_without_its_full_stop():
+    """Measured on the card: with it 6 of 15 ended in a word nobody wrote, without it none."""
+    engine = _xtts()
+    _say(engine, "Доброе утро. Как дела? Всё хорошо! Он ушёл…", "ru")
+    assert [call[0] for call in engine._tts.said] == ["Доброе утро", "Как дела?", "Всё хорошо!", "Он ушёл…"]
+    engine = _xtts()
+    _say(engine, "Good morning.", "en")
+    assert engine._tts.said[0][0] == "Good morning."
+
+
+# -- Japanese numbers (KI-234) ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text, said", [
+    ("2026年12月16日に、Annaさんは3500円で切符を三枚買いました。", "二千二十六年十二月十六日に、Annaさんは三千五百円で切符を三枚買いました。"),
+    ("3,500円", "三千五百円"), ("¥12,800", "一万二千八百円"), ("１２３４５円", "一万二千三百四十五円"), ("$20", "二十ドル"),
+    ("1億2000万人", "一億二千万人"), ("10000人", "一万人"), ("10000000円", "一千万円"), ("1000", "千"), ("0円", "ゼロ円"),
+    ("4月1日", "しがつついたち"), ("1月20日", "一月ハツカ"), ("1日に3回", "一日に三回"), ("2026/12/16", "二千二十六年十二月十六日"),
+    ("午後7時30分", "午後しちじ三じゅっぷん"), ("9:05の電車", "くじ五分の電車"), ("19:00", "十くじ"), ("0時", "零時"),
+    ("3本と6匹", "さんぼんとろっぴき"), ("20歳", "はたち"), ("21歳", "二十いっさい"), ("4人", "よにん"), ("8つ", "やっつ"), ("6か月", "ろっかげつ"),
+    ("50%", "五十パーセント"), ("-5℃", "マイナス五度"), ("3.14", "三点一四"), ("0.5秒", "零点五秒"), ("4分の1", "四分の一"),
+    ("10〜15分", "十から十五分"), ("2〜3回", "二、三回"), ("1990-2000年", "千九百九十から二千年"),
+    ("090-1234-5678", "ゼロ九ゼロの一二三四の五六七八"), ("A4", "A四"), ("12345678901234567890", "一二三四五六七八九ゼロ" * 2),
+    ("七時半に三枚買いました。", "七時半に三枚買いました。"), ("今日は良い天気です。", "今日は良い天気です。"), ("", ""),
+])
+def test_japanese_numbers_are_written_as_words(text, said):
+    assert tts.for_xtts(text, "ja") == said
+
+
+def test_no_digit_is_left_in_a_japanese_text():
+    from backend.products.audio_studio.numbers_ja import _COUNTERS, say_numbers
+
+    for after in ("", "日", "月", "番", "枚", "%", ".5", "の", "人目", *_COUNTERS):
+        for number in (*range(0, 32), 99, 100, 101, 110, 300, 1001, 10400, 123456):
+            said = say_numbers(f"約{number}{after}です。")
+            assert not any(c.isdigit() and c.isascii() for c in said), said
+            assert said.startswith("約") and said.endswith("です。")
+
+
+@pytest.mark.parametrize("text, romaji", [
+    ("2026年12月16日", "nisen nijuu roku nen juu ni gatsu juu roku nichi"), ("3500円", "sanzen gohyaku en"), ("600円", "roppyaku en"),
+    ("4月4日", "shigatsu yokka"), ("9月20日", "kugatsu hatsuka"), ("7時46分です", "shichiji yonjuu roppun desu"), ("10分です", "juppun desu"),
+    ("3本", "sanbon"), ("8個", "hakko"), ("14人", "juu yonin"), ("3階", "sangai"), ("2024年", "nisen nijuu yonen"),
+])
+def test_the_voices_own_reading_step_reads_them_right(text, romaji):
+    """With the package that XTTS itself uses for Japanese."""
+    cutlet = pytest.importorskip("cutlet")
+    pytest.importorskip("unidic_lite")
+    read = cutlet.Cutlet().romaji(tts.for_xtts(text, "ja")).lower()
+    assert read.replace(" ", "") == romaji.replace(" ", "")
+
+
+@pytest.mark.parametrize("language", ["zh", "en", "de", "ru"])
+def test_other_languages_keep_their_digits(language):
+    assert tts.for_xtts("3500", language) == "3500"
+
+
+def test_the_numbers_are_written_out_before_the_text_is_cut(monkeypatch, tmp_path):
+    """Words are longer than digits, and XTTS cuts off what is over its limit."""
+    engine, seen = tts.build_synthesizer("xtts"), []
+    monkeypatch.setattr(engine, "_render_chunk_wav",
+                        lambda text, *_, **__: seen.append(text) or tts._mock_tone_wav(0.1, 200, RATE))
+    engine.synthesize("切符は98765円で、" * 12, "ja", out_path=tmp_path / "x.wav")
+    assert max(map(len, seen)) <= 71 and "九万八千七百六十五円" in seen[0] and not any("9" in part for part in seen)

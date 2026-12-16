@@ -54,12 +54,14 @@ import hashlib
 import io
 import logging
 import math
+import re
 import threading
 import wave
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from backend import config, job_context, model_manager, vlm
 from backend.knowledge_base import file_server
@@ -437,14 +439,14 @@ def has_sound(path: Path) -> bool:
 
 
 # What the model is shown before every 30 seconds (KI-183). It writes on in the same style,
-# with capitals, commas and full stops; nobody is likely to say exactly this.
+# with capitals, commas and full stops; nobody is likely to say exactly this. Not in Chinese:
+# there it brought repeats, invented credits and long parts (KI-236, the owner's answer to AA).
 _STYLE = {
     "en": "On Monday, Anna opened the window. Was it raining? No, the street was dry, and the sun was out.",
     "es": "El lunes, Ana abrió la ventana. ¿Llovía? No, la calle estaba seca, y hacía sol.",
     "fr": "Lundi, Anne a ouvert la fenêtre. Est-ce qu'il pleuvait ? Non, la rue était sèche, et il faisait beau.",
     "de": "Am Montag öffnete Anna das Fenster. Regnete es? Nein, die Straße war trocken, und die Sonne schien.",
     "ru": "В понедельник Анна открыла окно. Шёл дождь? Нет, улица была сухой, и светило солнце.",
-    "zh": "星期一，安娜打开了窗户。下雨了吗？没有，街上是干的，太阳也出来了。",
     "ja": "月曜日、アンナは窓を開けました。雨でしたか？いいえ、道は乾いていて、日が出ていました。",
 }
 
@@ -463,6 +465,68 @@ def _repeats(text: str, shown: str) -> bool:
     said, sentence = _letters(text), _letters(shown)
     return bool(sentence) and (sentence in said and len(said) < 1.3 * len(sentence)
                                or len(said) * 3 >= len(sentence) and said in sentence)
+
+
+_TOKEN_RE = re.compile(r"[぀-ヿ㐀-鿿]|[^\W_぀-ヿ㐀-鿿]+(?:['’][^\W_]+)*")
+
+
+def _tokens(text: str) -> List[Tuple[str, int]]:
+    """The words of `text`, in small letters, each with where it starts; in Chinese and
+    Japanese, which have no spaces, its characters."""
+    return [(m.group().casefold(), m.start()) for m in _TOKEN_RE.finditer(text)]
+
+
+def _blocks(said: Sequence[str], other: Sequence[str]) -> list:
+    """The runs of `said` that also stand in `other`, in order: `a` and `b` are where they
+    begin in the two, `size` is how many words they have."""
+    return SequenceMatcher(None, said, other, autojunk=False).get_matching_blocks()[:-1]
+
+
+def _shown_tail(text: str, shown: str) -> Optional[int]:
+    """Where in `text` an ending begins that seems to be made from the sentence the model was
+    shown, or None (KI-236). Not only an exact piece of it: at the cut-off end of a Japanese
+    reading, "自分たち" was followed by "が窓を開けました", and the sentence has
+    "は窓を開けました". What was really said before it is kept."""
+    body = text.rstrip("".join(_SENTENCE_ENDS) + "\"'”’»」) ")
+    start = max((body.rfind(mark) + 1 for mark in _SENTENCE_ENDS), default=0)
+    said = _tokens(body[start:])
+    words = [word for word, _ in said]
+    blocks = _blocks(words, [word for word, _ in _tokens(shown)])
+    if not blocks or len(words) - (blocks[-1].a + blocks[-1].size) > 1:
+        return None  # the last words are not from it
+    run = blocks[-1]
+    first, same = run.a, words[run.a:run.a + run.size]
+    for before in reversed(blocks[:-1]):  # one other word between them: the same phrase
+        if run.a - (before.a + before.size) > 1 or run.b - (before.b + before.size) > 1:
+            break
+        run, first, same = before, before.a, words[before.a:before.a + before.size] + same
+    if _TOKEN_RE.match(body[-1:]) and len(words[-1]) == 1 and not words[-1].isascii():
+        enough = len(same) >= 5 and any(not "ぁ" <= c <= "ゖ" for c in same)  # more than "ていました"
+    else:
+        enough = len("".join(same)) >= 6 and (len(same) >= 3 or first == 0)
+    if not enough:
+        return None
+    at = start + said[first][1]
+    # With what opens a sentence: "¿", a dash, a quotation mark.
+    return len(text[:at].rstrip("¿¡—–-«“\"'「 ")) if first == 0 else at
+
+
+def _was_said(piece: str, heard: str) -> bool:
+    """Whether at least half of `piece` stands in `heard` too."""
+    words = [word for word, _ in _tokens(piece)]
+    blocks = _blocks(words, [word for word, _ in _tokens(heard)])
+    return 2 * sum(block.size for block in blocks if block.size > 1 or len(words) == 1) >= len(words)
+
+
+def _up_to(words: list, letters: int) -> list:
+    """The first of whisper's `words`, as many as hold `letters` letters."""
+    kept = []
+    for word in words:
+        letters -= len(_letters(word.word))
+        if letters < 0:
+            break
+        kept.append(word)
+    return kept
 
 
 def _short_parts(words: list, limit_s: float) -> List[list]:
@@ -581,14 +645,24 @@ class WhisperTranscriber:
         length_s = float(getattr(info, "duration", 0.0) or 0.0)
         out: List[TranscriptSegment] = []
         whole: List[str] = []
-        for seg in segments:
-            text = (seg.text or "").strip()
-            if not text or _repeats(text, shown):
-                continue
-            if length_s and float(seg.start) >= length_s - 0.1:
-                continue  # after the end of the recording: nobody said that
-            whole.append(text)
+
+        def said() -> Iterator[Tuple[object, str]]:
+            for seg in segments:
+                text = (seg.text or "").strip()
+                if not text or _repeats(text, shown):
+                    continue
+                if length_s and float(seg.start) >= length_s - 0.1:
+                    continue  # after the end of the recording: nobody said that
+                yield seg, text
+
+        for seg, text, last in _with_last(said()):
             words = list(getattr(seg, "words", None) or [])
+            if last and shown:
+                kept = self._without_the_example(path, seg, text, shown, language or info.language)
+                words, text = _up_to(words, len(_letters(kept))), kept
+                if not text:
+                    continue
+            whole.append(text)
             parts = [(seg.start, seg.end, text)]
             if words and limit_s > 0:
                 parts = [(part[0].start, part[-1].end, "".join(w.word for w in part).strip())
@@ -611,6 +685,36 @@ class WhisperTranscriber:
             segments=out, language=detected, language_probability=probability,
             text=" ".join(whole),
         )
+
+    def _without_the_example(self, path: Path, seg, text: str, shown: str, language: str) -> str:
+        """The last part of a recording without what the model added from the sentence it was
+        shown (KI-236). Such an ending is only suspected from its words; whether somebody said
+        it is asked of the recording: that part is read once more, without the sentence."""
+        heard = None
+        while True:
+            at = _shown_tail(text, shown)
+            if at is None:
+                return text
+            if heard is None:
+                log.info("reading the end of '%s' once more, without the example sentence", Path(path).name)
+                again, _ = self._model.transcribe(str(path), language=language, clip_timestamps=[float(seg.start)])
+                heard = " ".join(part.text or "" for part in again)
+            if _was_said(text[at:], heard):
+                return text
+            log.info("the end of '%s' was made up from the example sentence: %d characters left out",
+                     Path(path).name, len(text) - at)
+            text = text[:at].rstrip()
+
+
+def _with_last(items: Iterator[Tuple[object, str]]) -> Iterator[Tuple[object, str, bool]]:
+    """`items`, each with whether it is the last one: one is held back until the next comes."""
+    held = None
+    for item in items:
+        if held is not None:
+            yield *held, False
+        held = item
+    if held is not None:
+        yield *held, True
 
 
 _transcriber = None

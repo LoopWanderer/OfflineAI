@@ -86,6 +86,11 @@ no-upload-endpoint convention every other Audio Studio clip travels through);
 each tab also offers a plain file-upload alternative. It is built to be reused
 again by Atelier (Phase 6, `dev_phases/PHASE_6_ATELIER.md`).
 
+**What XTTS gets to read** (`tts.for_xtts`, `numbers_ja.py`): its own text step writes numbers
+out as words, but not in Japanese, so dates, times, prices and other numbers become Japanese
+words first (KI-234). A Russian sentence goes without its final full stop, after which it often
+said a word nobody wrote (KI-198). The text on the page stays as it was typed.
+
 All four tabs are built. **Task 5.6 (the phase-closing offline verification)
 is also done:** `docs/VERIFY_PHASE5.md` + `scripts/verify_phase5.py` drive
 all 7 TTS languages, Clone Voice from a ~6s reference, Transcribe with

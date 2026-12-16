@@ -72,7 +72,10 @@ pluggable `Ingestor` interface (`01_PROJECT_DESIGN.md` §8.2):
   faster-whisper** (timestamps). Captions + transcript segments are indexed
   with their timecodes; each keyframe image is stored next to the original.
 - **Audio (mp3/wav/…)** — **transcribed with faster-whisper**, timestamped
-  segments indexed.
+  segments indexed. Whisper is shown a short, well-punctuated sentence first (not for
+  Chinese, which it makes worse). If the recording seems to end in a piece of that
+  sentence, its last part is read once more without it, and only what isn't heard
+  again goes (KI-236).
 
 **Async + pollable progress.** `POST /api/kb/add` stages the upload and
 returns a `queued` record immediately; the heavy work runs in a background

@@ -103,15 +103,17 @@ def part(text, **kw):
 
 
 class Speaker(Whisper):
-    """Answers with the given parts, in the given language."""
+    """Answers with the given parts, in the given language. `heard`: what it hears when it
+    reads the last part once more."""
 
-    def __init__(self, language, *parts, duration=600.0):
+    def __init__(self, language, *parts, duration=600.0, heard=""):
         super().__init__()
-        self.parts, self.language, self.duration = parts, language, duration
+        self.parts, self.language, self.duration, self.heard = parts, language, duration, heard
 
     def transcribe(self, path, **options):
         self.asked.append(options)
-        return iter(self.parts), SimpleNamespace(
+        parts = [part(self.heard)] * bool(self.heard) if "clip_timestamps" in options else self.parts
+        return iter(parts), SimpleNamespace(
             language=options.get("language") or self.language, language_probability=0.98,
             duration=self.duration)
 
@@ -125,7 +127,7 @@ def says(whisper, tmp_path):
     return transcribe
 
 
-@pytest.mark.parametrize("language", ["en", "es", "fr", "de", "ru", "zh", "ja"])
+@pytest.mark.parametrize("language", ["en", "es", "fr", "de", "ru", "ja"])
 def test_whisper_sees_good_punctuation_before_every_30_seconds(says, language):
     """KI-183: longer recordings came without capitals and full stops. `initial_prompt`
     only reaches the first 30 seconds; `hotwords` reaches all of them."""
@@ -140,10 +142,68 @@ def test_whisper_sees_good_punctuation_before_every_30_seconds(says, language):
     assert pinned.language == language and pinned.language_probability == 1.0
 
 
-def test_another_language_is_transcribed_without_an_example(says):
-    found, asked = says("pt", part("Bom dia."))
-    assert [s.text for s in found.segments] == ["Bom dia."] and len(asked) == 1
+@pytest.mark.parametrize("language, text", [("pt", "Bom dia."), ("zh", "今天的天气非常好。")])
+def test_another_language_is_transcribed_without_an_example(says, language, text):
+    """Chinese got worse with one (KI-236)."""
+    found, asked = says(language, part(text))
+    assert [s.text for s in found.segments] == [text] and len(asked) == 1
     assert asked[0].get("hotwords") is None
+
+
+def letters(text, each=0.2):
+    return [SimpleNamespace(start=i * each, end=(i + 1) * each, word=c) for i, c in enumerate(text)]
+
+
+@pytest.mark.parametrize("language, before, said, made_up", [
+    ("ja", "なんという寂しい景色だろうと人魚は思いました。", "自分たちが", "窓を開けました。"),  # from the card
+    ("ja", "人魚は思いました。", "", "アンナが窓を開けました。"),
+    ("es", "Viendo el pastor lo que sucedía, cogió al cuero y se fue.", "", "¿Llovía?"),  # from the card
+    ("es", "", "Viendo el pastor lo que sucedía, cogió al cuero y se fue.", "¿Llovía?"),
+    ("en", "The mouse was coming back.", "And then she", "opened the window."),
+    ("en", "", "She went to the far end of the long and quiet room and she had", "opened the window."),
+    ("de", "Es war aber gut und fromm.", "", "Anna öffnete das Fenster. Regnete es?"),
+    ("fr", "", "Tenait en son bec un fromage.", "Est-ce qu’il pleuvait ?"),
+    ("ru", "Ворон сел на дерево.", "", "Шёл ли дождь?"),
+])
+def test_an_ending_made_from_the_example_is_left_out(says, language, before, said, made_up):
+    """KI-236: where a recording stops in mid-sentence, the model went on with the sentence it
+    was shown, or with a variation of it. What was said before that stays."""
+    gap = "" if language == "ja" or not said else " "
+    last = said + gap + made_up
+    parts = [part(text, words=letters(text) if language == "ja" else None) for text in (before, last) if text]
+    found, asked = says(language, *parts, heard=said)
+    assert found.text == " ".join(text for text in (before, said) if text)
+    joined = ("" if language == "ja" else " ").join(s.text for s in found.segments)
+    assert joined == ("" if language == "ja" else " ").join(text for text in (before, said) if text)
+    assert len(asked) == 3 and "hotwords" not in asked[-1]  # the last part, read once more without it
+
+
+@pytest.mark.parametrize("language, text, heard", [
+    ("en", "At last she got up and opened the window.", "at last she got up and opened the window"),
+    ("es", "¿Llovía?", "llovía"),
+    ("ja", "アンナは窓を開けました。", "アンナは窓を開けました"),
+])
+def test_what_the_speaker_really_said_is_never_dropped(says, language, text, heard):
+    found, asked = says(language, part("One."), part(text), heard=heard)
+    assert found.segments[-1].text == text and len(asked) == 3
+
+
+@pytest.mark.parametrize("language, text", [
+    ("en", "Alice kept her eyes anxiously fixed on the window."), ("en", "No."), ("en", "The sun was out, they said, and it was Monday."),
+    ("de", "Es war aber gut und fromm."), ("es", "Hacía frío."), ("ja", "人魚は思いました。"), ("ja", "岩の上で休んでいました。"),
+])
+def test_an_ordinary_ending_is_not_even_suspected(says, language, text):
+    found, asked = says(language, part("One."), part(text))
+    assert found.segments[-1].text == text and len(asked) == 2
+
+
+def test_the_live_text_has_no_made_up_ending_either(whisper, tmp_path):
+    """Whoever watches the text come in mustn't see it and lose it again."""
+    transcriber, seen = ingest.get_transcriber(), []
+    transcriber._model = Speaker("es", part("Se fue."), part("¿Llovía?", start=9.0), heard="")
+    transcriber.transcribe(wav(tmp_path), on_segment=lambda s: seen.append(s.text))
+    assert seen == ["Se fue."]
+    assert transcriber._model.asked[-1]["clip_timestamps"] == [9.0]
 
 
 def test_the_example_sentence_never_ends_up_in_the_transcript(says):

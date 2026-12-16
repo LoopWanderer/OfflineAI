@@ -81,6 +81,7 @@ if TYPE_CHECKING:  # numpy is imported lazily, like the other engine modules
     import numpy as np
 
 from backend import config, job_context, model_manager
+from backend.products.audio_studio import numbers_ja
 
 from . import audio_io
 
@@ -293,6 +294,12 @@ _XTTS_MAX_CHARS = {"es": 239, "ru": 182, "zh": 82, "ja": 71}
 _XTTS_PACKAGES = {"zh": ("pypinyin",), "ja": ("cutlet", "fugashi", "unidic_lite")}
 
 
+def for_xtts(text: str, language: str) -> str:
+    """`text` as XTTS has to get it: Japanese numbers as words (KI-234). In the other
+    languages it writes them out itself."""
+    return numbers_ja.say_numbers(text) if language == "ja" else text
+
+
 def missing_packages(language: str) -> List[str]:
     """What real speech in `language` needs and this computer doesn't have."""
     if config.component_mode("tts") != "real":
@@ -458,7 +465,8 @@ class Synthesizer(ABC):
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
         limit = config.AUDIO_STUDIO_TTS_CHUNK_MAX_CHARS
-        chunks = chunk_text(text, min(limit, _XTTS_MAX_CHARS.get(language, limit)))
+        spoken = for_xtts(text, language) if self.engine == ENGINE_XTTS else text
+        chunks = chunk_text(spoken, min(limit, _XTTS_MAX_CHARS.get(language, limit)))
         if not chunks:
             raise TTSError("no speakable text after sentence chunking")
 
@@ -774,6 +782,10 @@ class RealXTTS(Synthesizer):
         own: it is spoken again, and the shortest take is kept (KI-198)."""
         import numpy as np
 
+        if language == "ru" and re.search(r"[^.]\.$", sentence):
+            # With its full stop, 6 of 15 Russian sentences ended in a word nobody wrote;
+            # without it none, and the pause after it is as long. "!" is fine as it is.
+            sentence = sentence[:-1]
         key = (*voice.values(), language)
         usual = expected_speech_s(sentence, language) * self._pace.get(key, 1.0)
         takes: List[Tuple[float, "np.ndarray"]] = []
