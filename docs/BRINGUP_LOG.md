@@ -3764,3 +3764,29 @@ differ by only 7. All measured on this one panorama.
 **Tests:** 2,751 pass, 4 skipped, 9 min 41 s (2,696 before). Every fix has a test that fails on the old code. One of them, for
 the page, failed now and then under load because it waited a fixed time; the page tests now wait for the picture and the request
 themselves. The changed forms were also worked through in a real browser against the app in mock mode.
+
+## 2026-12-16 — Machine 3: Try-On keeps the garment's shape (KI-208), phone photos in Atelier (KI-209; branch `tryon-garment-2026-12-16`)
+
+The owner's answer to question Y: yes, fix it, with white around the garment. It came through the project-status session. In
+mock mode, in a worktree, beside the hardware checks.
+
+**KI-208.** The recipe resizes the garment's picture to the person's size, whatever its shape. Group 6's square sweater went in a
+third narrower than it is. Now the app puts the garment in the middle of a white picture of that size first, in its own shape, as
+the makers of the try-on model do. The recipe itself, the person, the mask and the crop are unchanged. It holds for Image
+Studio's Try-On and for the Clothes Designer, which use the same recipe.
+- A picture within 3 % of the person's shape goes in untouched. The person's own size is rounded down to a multiple of 16, so
+  without that margin a garment photo of the very same shape would get a thin white strip.
+- See-through parts of a PNG become white; before, the colour stored under them showed, often black.
+
+**KI-209, found on the way and fixed.** A phone photo taken upright went into the Clothes Designer's try-on lying on its side, and
+so did the Brand Designer's product photo. KI-207 had fixed this in Image Studio and Wedding only.
+
+**Why group 6's first try-on kept the T-shirt.** `run_g6_modes/results/12_tryon_0.png` shows the old white shirt. That was its
+mask, which began at the chin and ended halfway down the shirt, not the recipe; the run with a fitting mask shows the sweater.
+DV-376 uses the fitting one.
+
+**Waiting for the card:** DV-376. The Clothes Designer's garments are on light grey (U), so beside a person of another shape than
+3:4 there is an edge between grey and white. Whether that shows in a result is for the sheet, and then for the owner.
+
+**Tests:** 2,767 pass, 4 skipped, 9 min 28 s (2,751 before). Of the 16 new tests, 14 fail on the old code. The other
+two check what must stay the same: a garment of the right shape, and an upload that needs no turn.
