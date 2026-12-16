@@ -137,6 +137,9 @@ Wan's three model files (under N's answer).
   `vae/wan2.2_vae.safetensors` 1.41 GB; 12.85 GB together). Checked 2026-12-16: nothing in the app, its scripts, its
   recipes or ComfyUI's node packs names them, and there were no other copies. **Deleted from machine 3 on 2026-12-16 with
   the owner's OK.**
+- **The look-around tour stays (2026-12-16).** It has FLUX Fill paint the walls the photo doesn't show, so the owner was
+  asked whether M's "no generative AI" rule for the walk-through clip covers it too: it doesn't, the tour is kept. The
+  page already says that the AI invents those walls; the exported HTML file doesn't say it yet.
 - **O (KI-175):** Release VRAM stops every running job, on every page, the way leaving a page stops that page's jobs.
   **Built 2026-12-15:** the button cancels every open job before it frees the card (`job_context.cancel_all`), LoRA
   trainings and Knowledge Base documents included (a page leave spares those two: B4, B10), and documents still waiting
@@ -209,7 +212,7 @@ no better (`KNOWN_ISSUES.md` KI-049).
   two CC BY-SA 4.0 Wikimedia Commons clips). The source face of a swap stays synthetic
   (`scripts/bringup/make_inputs.sh`, `faceswap_source`).
 - A default, recipe or strength changes only after the owner has seen the sheet and chosen. Pure bug fixes
-  (crashes, wrong wiring): fix them, add a regression test, record a KI row (the next free ID is KI-180).
+  (crashes, wrong wiring): fix them, add a regression test, record a KI row (the next free ID is KI-181).
 - Ask the owner before installing system or Python packages, before deleting model files other than those
   in item 9, and before a step that would take more than about 40 GB of disk.
 - Record: flip ledger rows in `DEFERRED_VERIFICATION.md` naming the machine, update the KI rows, add a dated
