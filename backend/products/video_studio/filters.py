@@ -213,7 +213,10 @@ class _Palette:
     from the sample frames; each colour moves to a soft-edged choice of the nearest
     one, so a pixel between two of them does not flip back and forth."""
 
-    def __init__(self, samples: Sequence["np.ndarray"], count: int, softness: float) -> None:
+    def __init__(self, samples: Sequence["np.ndarray"], count: int, softness: float,
+                 tone: float = 0.0) -> None:
+        """`tone`: a colour (not a grey) that stands for a wider range of lightness than
+        this is split into tones, so lit skin isn't painted in the colour of its shade."""
         import cv2
         import numpy as np
 
@@ -230,10 +233,13 @@ class _Palette:
         weigh = np.float32([0.65, 1.7, 1.7])
         lab = cv2.cvtColor(pixels / 255.0, cv2.COLOR_BGR2LAB)[0] * weigh
         cv2.setRNGSeed(_SEED)
-        _, _, centres = cv2.kmeans(
+        _, nearest, centres = cv2.kmeans(
             lab, min(count, len(lab)), None,
             (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 40, 0.2), 3,
             cv2.KMEANS_PP_CENTERS)
+        if tone:
+            centres = np.concatenate([self._tones(lab[nearest[:, 0] == i], tone * weigh[0], 13 * weigh[1])
+                                      for i in range(len(centres))])
         axis = (np.arange(64, dtype=np.float32) + 0.5) / 64.0
         cube = np.stack(np.meshgrid(axis, axis, axis, indexing="ij"), -1).reshape(1, -1, 3)
         cube_lab = cv2.cvtColor(cube.astype(np.float32), cv2.COLOR_BGR2LAB)[0] * weigh
@@ -242,6 +248,21 @@ class _Palette:
         share /= share.sum(1, keepdims=True)
         table = cv2.cvtColor((share @ centres / weigh)[None].astype(np.float32), cv2.COLOR_LAB2BGR)[0]
         self.table = np.clip(table, 0.0, 1.0)
+
+    @staticmethod
+    def _tones(own: "np.ndarray", tone: float, grey: float) -> "np.ndarray":
+        """The colour(s) for the pixels `own` (weighed Lab), darkest first."""
+        import numpy as np
+
+        low, high = np.percentile(own[:, 0], (5, 95))
+        count = int(round((high - low) / tone))
+        if count < 2 or np.hypot(*own[:, 1:].mean(0)) < grey:
+            return own.mean(0)[None]
+        band = np.clip((own[:, 0] - low) / (high - low) * count, 0, count - 1).astype(int)
+        tones = [own[band == b] for b in range(count) if (band == b).any()]
+        colours = np.float32([t.mean(0) for t in tones])
+        colours[-1, 0] = np.percentile(tones[-1][:, 0], 70)  # the lit part, not its edge
+        return colours
 
     def __call__(self, img: "np.ndarray") -> "np.ndarray":
         import numpy as np
@@ -409,15 +430,17 @@ def _vector(c: _Clip) -> _Look:
         shade, not red, mauve and grey patches."""
         img = np.clip(img, 0, 1)
         lab = cv2.cvtColor(_patches(_smooth_regions(img, s, 2, 0.12), broad, fine, s), cv2.COLOR_BGR2LAB)
-        area = cv2.edgePreservingFilter(_to_bytes(img), flags=cv2.RECURS_FILTER, sigma_s=25 * s, sigma_r=0.35)
-        hue = cv2.cvtColor(cv2.medianBlur(area, 2 * near + 1).astype(np.float32) / 255, cv2.COLOR_BGR2LAB)
-        light = cv2.cvtColor(area.astype(np.float32) / 255, cv2.COLOR_BGR2LAB)[..., 0]
+        # An area's hue and light are broad, so half the size is enough for them.
+        half = cv2.resize(_to_bytes(img), (max(1, c.width // 2), max(1, c.height // 2)), interpolation=cv2.INTER_AREA)
+        area = cv2.edgePreservingFilter(half, flags=cv2.RECURS_FILTER, sigma_s=12.5 * s, sigma_r=0.35)
+        hue, light = (cv2.cvtColor(cv2.resize(a, (c.width, c.height)).astype(np.float32) / 255, cv2.COLOR_BGR2LAB)
+                      for a in (cv2.medianBlur(area, near // 2 * 2 + 1), area))
         lab[..., 1:] = smooth_along(lab[..., 0] / 100, hue[..., 1:], near)
-        lab[..., 0] += (light - lab[..., 0]) * 0.3
+        lab[..., 0] += (light[..., 0] - lab[..., 0]) * 0.3
         return np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2BGR), 0, 1)
 
     palette = _Palette([_to_bytes(shapes(f.astype(np.float32) / 255)) for f in c.samples],
-                       int(round(c.between(22, 12))), 2.0)
+                       int(round(c.between(22, 12))), 2.0, tone=12.0)
 
     def flatten(img):
         flat = _saturate(palette(shapes(img)), c.between(1.05, 1.25))

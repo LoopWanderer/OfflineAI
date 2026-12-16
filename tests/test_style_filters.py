@@ -160,6 +160,25 @@ def test_flat_vector_keeps_the_eyes_and_one_skin_colour():
     assert np.ptp(skin[:, 1:], axis=0).max() < 8  # the frame's own: 16
 
 
+def test_flat_vector_keeps_lit_skin_light():
+    """The small palette had one skin colour for a whole face, its shade's: the lit cheek of
+    a fair woman came out 11 (of 100) darker than it is, as dark as her jaw."""
+    lab = np.zeros((368, 640, 3), np.float32)
+    for i in range(16):  # a busy picture, so few colours are left for the face
+        hue = i * np.pi / 8
+        lab[:, i * 40:(i + 1) * 40] = (35 + 30 * (i % 3), 40 * np.cos(hue), 40 * np.sin(hue))
+    y, x = np.mgrid[0:368, 0:640]
+    lit = np.clip((x - 250) / 140, 0, 1)  # light from the right
+    face = ((x - 320) / 80) ** 2 + ((y - 180) / 110) ** 2 < 1
+    lab[face] = np.stack([46 + 22 * lit, 16 + 2 * lit, 17 + 0 * lit], -1)[face]
+    frame = np.rint(cv2.cvtColor(lab, cv2.COLOR_LAB2BGR).clip(0, 1) * 255).astype(np.uint8)
+    out = filters.StyleFilter("vector", 0.5, (640, 368), [frame])(frame)
+    drawn = cv2.cvtColor(out.astype(np.float32) / 255, cv2.COLOR_BGR2LAB)
+    for at in (265, 375):  # the shade, the lit side
+        assert np.abs(drawn[150:210, at - 5:at + 6].mean((0, 1)) - lab[180, at]).max() < 6, at
+    assert len(np.unique(np.rint(drawn[180, 255:386, 0] / 4))) <= 5  # still flat tones, no gradient
+
+
 def test_the_ink_looks_draw_dark_outlines():
     """The edge of a pale disc on a pale wall, where the photo has nothing dark."""
     frame = np.full((SIZE[1], SIZE[0], 3), 215, np.uint8)
