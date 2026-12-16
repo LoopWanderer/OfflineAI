@@ -385,7 +385,9 @@ def test_the_novel_job_carries_the_notes(draft_index, monkeypatch):
              on_event=on_event))
     assert "Planning the chapters" in seen
     notes = job.to_public()["meta"]["notes"]
-    assert len(notes) == 2 and "story bible" in notes[0] and "chapter plan" in notes[1]
+    assert "story bible" in notes[0] and "chapter plan" in notes[1]
+    # And, when the book is finished, what is wrong with it (KI-187).
+    assert "scene plan" in notes[2] and "may still be open" in notes[3] and "couldn't sum up" in notes[4]
 
 
 def test_the_novel_page_shows_the_notes(open_page):
@@ -506,7 +508,16 @@ class _LongBookClient:
                 {"beat": f"Clue{n}x turns up in Dr. Vale's boat and " + "PersonA hides it from PersonB "
                          * 4 + ". Then they row home.",
                  "setting": "Place 1", "characters": ["PersonA", "PersonB"]}] * 2})
-        return "The tide came in and nobody spoke of it. " * self.prose
+        if '"happened": ' in prompt:
+            n = int(re.search(r"^Chapter (\d+)", prompt, re.MULTILINE).group(1))
+            open_questions = len(re.findall(r"^\d+\. Thread ", prompt, re.MULTILINE))
+            return json.dumps({
+                "happened": f"Clue{n}x turns up in Dr. Vale's boat and " + "PersonA hides it from PersonB " * 14,
+                "facts": [f"Fact {n}.{i}: " + "the key is in the boat house " * 3 for i in range(8)],
+                "answered": [{"question": q, "answer": "PersonA did it for the money."}
+                             for q in range(1, open_questions + 1)] if n == self.chapters else []})
+        return " ".join(f"The tide of call {len(self.sent)} came in and line {i} spoke of it."
+                        for i in range(self.prose))
 
 
 def _long_book(draft_index, chapters=60, **kwargs):
@@ -529,7 +540,7 @@ def test_a_60_chapter_novel_never_overflows_the_context(draft_index):
     assert result.complete and len(result.chapters) == 60 and result.bible.model_authored
     assert _largest_call(client) <= _WINDOW_WITH_MARGIN
     assert result.accountant.summary()["overflows"] == 0
-    assert len(client.sent) == result.accountant.summary()["calls"] == 1 + 5 + 60 * 3
+    assert len(client.sent) == result.accountant.summary()["calls"] == 1 + 5 + 60 * 4
 
 
 def test_the_no_overflow_check_sees_an_overflow(draft_index, monkeypatch):
@@ -555,10 +566,10 @@ def test_every_earlier_chapter_and_open_thread_is_in_a_long_novels_prompts(draft
     # KI-012: past chapter ~8 the early chapters dropped out, the synopsis was in no
     # prompt at all, and the open threads were the first thing cut from the bible.
     _, client = _long_book(draft_index)
-    last_outline, *last_scenes = [prompt for prompt, _ in client.sent][-3:]
+    last_outline, *last_scenes, _ = [prompt for prompt, _ in client.sent][-4:]
     for prompt in (last_outline, *last_scenes):
         story, _, _ = prompt.partition("The previous chapter ended:")
-        story, _, _ = story.partition("Relevant earlier passages")
+        story, _, _ = story.partition("From your notes on earlier chapters")
         missing = [n for n in range(1, 60) if f"Clue{n}x" not in story]
         assert not missing
         for i in range(1, 7):
@@ -570,7 +581,7 @@ def test_every_earlier_chapter_and_open_thread_is_in_a_long_novels_prompts(draft
 
 def test_a_short_novel_still_gets_every_summary_in_full(draft_index):
     result, client = _long_book(draft_index, chapters=5)
-    last_scene = client.sent[-1][0]
+    last_scene = client.sent[-2][0]
     for chapter in result.chapters[:-1]:
         assert f"- {chapter.summary}" in last_scene
     assert "What happened in earlier chapters" not in last_scene  # not said twice
@@ -616,7 +627,7 @@ def test_summarize_chapter_is_bounded_and_informative():
 
 def test_draft_index_is_separate_from_shared_kb(kb_env, tmp_path):
     idx = longform.DraftIndex.session_local(tmp_path / "draft")
-    idx.add_scene(1, 1, "Mara crept along the flooded quay counting the lantern lights.")
+    idx.add_notes(1, ["Mara crept along the flooded quay counting the lantern lights."])
     assert idx.chunk_count >= 1
     # The SHARED KB is completely untouched by the draft index.
     assert kb_env.retriever.chunk_count() == 0
@@ -627,18 +638,18 @@ def test_draft_index_is_separate_from_shared_kb(kb_env, tmp_path):
 
 def test_draft_index_retrieves_earlier_passages(tmp_path):
     idx = longform.DraftIndex.session_local(tmp_path / "draft")
-    idx.add_scene(1, 1, "The lighthouse beam swept the black water where the smuggler waited.")
-    idx.add_scene(1, 2, "In the market, Mara bought bread and asked about the jeweller.")
+    idx.add_notes(1, ["The lighthouse beam swept the black water where the smuggler waited.",
+                      "In the market, Mara bought bread and asked about the jeweller."])
     hits = idx.retrieve("lighthouse beam over black water", k=2)
     assert hits
-    # The lexical mock embedder ranks the lighthouse scene first.
+    # The lexical mock embedder ranks the lighthouse note first.
     assert "lighthouse" in hits[0]["chunk_text"].lower()
 
 
 def test_full_run_populates_the_draft_index_without_touching_kb(kb_env, tmp_path):
     idx = longform.DraftIndex.session_local(tmp_path / "draft")
     run(_run(_spec(target_chapters=3), index=idx))
-    assert idx.indexed_scenes >= 3          # at least one scene per chapter
+    assert idx.indexed_chapters == 3
     assert idx.chunk_count >= 3
     assert kb_env.retriever.chunk_count() == 0  # the shared KB never gained a chunk
 
@@ -662,9 +673,9 @@ def test_validation_run_five_chapter_novella_is_consistent(draft_index):
     # Timeline: one event per chapter, in order.
     assert report.checks["timeline_advances"]
     assert report.checks["timeline_in_order"]
-    # Threads: all resolved, central one at the finale.
+    # Threads: all resolved, the central one included.
     assert report.checks["threads_resolved"]
-    assert report.checks["central_thread_resolves_at_finale"]
+    assert report.checks["central_thread_resolved"]
     # The bible was updated once per chapter.
     assert result.bible.revision == 5
     # No context overflows.

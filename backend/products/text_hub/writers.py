@@ -26,7 +26,10 @@ The pipeline, per the task:
    thesis, and short rolling **summaries of the previously written sections**
    in context (the §3.3 rolling-summary idea, applied per section), grounded
    on that section's own subtopic so the retrieved material is relevant to
-   what is being written.
+   what is being written. A section that repeats earlier sentences is written
+   once more, one that ran out of room gets its ending (`prose.py`), and the
+   "In conclusion…" the model likes to put under every section is taken off
+   all but the last (KI-186, KI-187).
 
 3. **Assemble.** The pieces are joined under the title with section headings,
    in Markdown (`# Title` / `## Heading`) and a plain-text rendering, so the
@@ -59,13 +62,13 @@ import logging
 import math
 import re
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Callable, Dict, List, Optional, Sequence, Set
 
 from pydantic import BaseModel, Field
 
 from backend import config, vlm
 from backend.products.text_hub import attachments as attach
-from backend.products.text_hub import kb_client
+from backend.products.text_hub import kb_client, prose, text_checks
 
 log = logging.getLogger("offline_ai.text_hub.writers")
 
@@ -434,8 +437,10 @@ def build_section_directive(
     per_section_words: int,
     revise_instruction: Optional[str] = None,
     current_text: Optional[str] = None,
+    is_last: bool = True,
 ) -> str:
-    """The user-turn instruction for one section's generation (or revision)."""
+    """The user-turn instruction for one section's generation (or revision).
+    `is_last`: nothing comes after it, so it may sum up the essay."""
     headings = "; ".join(f"{i}. {h}" for i, h in enumerate(outline_headings, start=1))
     parts = [f"Essay thesis: {thesis}", f"Full outline: {headings}"]
     if prior_summaries:
@@ -457,7 +462,10 @@ def build_section_directive(
         focus = f" It should cover: {section.focus}." if section.focus else ""
         parts.append(
             f"Now write the section titled \"{section.heading}\".{focus} "
-            f"Aim for about {per_section_words} words."
+            f"Aim for about {per_section_words} words. Write about the topic itself, never about the "
+            f"essay or its sections, and don't say again what earlier sections have said."
+            + ("" if is_last else " The essay goes on after this section: end on its last point, without "
+               "summing up and without an \"In conclusion\".")
         )
     return "\n\n".join(parts)
 
@@ -561,6 +569,18 @@ def _clean_section_text(text: str, heading: str) -> str:
                     cleaned = inner
                 break
     return cleaned.strip()
+
+
+_SUMMING_UP_RE = re.compile(r"(?:in (?:conclusion|summary)|to (?:conclude|sum up|summarize)|all in all)\b", re.IGNORECASE)
+
+
+def _without_summing_up(text: str) -> str:
+    """A section in the middle of the essay without the conclusion of its own that the
+    model likes to end it with (KI-187)."""
+    paragraphs = re.split(r"\n\s*\n", text.strip())
+    if len(paragraphs) >= 3 and _SUMMING_UP_RE.match(paragraphs[-1].lstrip()):
+        return "\n\n".join(paragraphs[:-1])
+    return text
 
 
 def summarize_section(text: str, *, max_words: Optional[int] = None) -> str:
@@ -708,10 +728,10 @@ async def generate_outline(
     messages = _grounded_messages(
         system, directive, grounding, excerpt, _attached_images(spec)
     )
-    reply = await client.chat(
-        messages, max_tokens=config.ESSAY_OUTLINE_MAX_TOKENS, temperature=0.4
-    )
-    outline = parse_outline(reply, spec) or build_fallback_outline(spec)
+    outline = await prose.ask_for_json(
+        client, messages, parse=lambda reply: parse_outline(reply, spec),
+        max_tokens=config.ESSAY_OUTLINE_MAX_TOKENS, temperature=0.4, label="essay outline",
+    ) or build_fallback_outline(spec)
     outline.grounded = grounding.grounded
     outline.sources = list(grounding.sources)
     outline.attachments_used = list(excerpt.used)
@@ -750,10 +770,13 @@ async def generate_section(
     client: vlm.ChatClient,
     revise_instruction: Optional[str] = None,
     current_text: Optional[str] = None,
+    known: Set[str] = frozenset(),
 ) -> GeneratedSection:
     """Write (or revise) one section: ground on the section's own subtopic
     (the KB when the switch is on, and the attached files), build the prompt with the outline + thesis + prior-section summaries, call
-    the VLM, and clean the reply."""
+    the VLM, and clean the reply. A new section that repeats `known` (the essay's sentences
+    so far, `text_checks.known_sentences`) is written once more; a revision may keep
+    what it revises."""
     section = outline.sections[index]
     headings = [s.heading for s in outline.sections]
     ground_query = f"{spec.topic}. {section.heading}. {section.focus}".strip()
@@ -770,16 +793,21 @@ async def generate_section(
         per_section_words=per_section_words,
         revise_instruction=revise_instruction,
         current_text=current_text,
+        is_last=index == len(outline.sections) - 1,
     )
     messages = _grounded_messages(
         system, directive, grounding, excerpt, _attached_images(spec)
     )
-    reply = await client.chat(
-        messages,
-        max_tokens=section_max_output_tokens(per_section_words),
-        temperature=0.7,
-    )
-    text = _clean_section_text(reply, section.heading)
+    settings = {"max_tokens": section_max_output_tokens(per_section_words), "temperature": 0.7,
+                "label": f"essay section {index + 1}"}
+    if revise_instruction:
+        text = _clean_section_text(await prose.write(client, messages, **settings), section.heading)
+    else:
+        text = await prose.write_anew(
+            client, messages, earlier=known, clean=lambda reply: _clean_section_text(reply, section.heading),
+            **settings)
+        if index < len(outline.sections) - 1:
+            text = _without_summing_up(text)
     return GeneratedSection(
         heading=section.heading,
         focus=section.focus,
@@ -963,6 +991,7 @@ async def run_essay(
     used_files: List[str] = list(outline.attachments_used)
     written: List[EssaySection] = []
     prior_summaries: List[str] = []
+    known: Set[str] = set()  # the essay's sentences so far
 
     total = len(outline.sections)
     for index, outline_section in enumerate(outline.sections):
@@ -978,7 +1007,9 @@ async def run_essay(
             prior_summaries=prior_summaries,
             per_section_words=per_section,
             client=chat_client,
+            known=known,
         )
+        known.update(text_checks.known_sentences(generated.text))
         written.append(EssaySection(
             heading=generated.heading, focus=generated.focus,
             text=generated.text, summary=generated.summary,

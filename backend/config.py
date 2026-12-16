@@ -1323,16 +1323,16 @@ NOVEL_CTX_SAFETY_MARGIN_TOKENS: int = int(
     os.environ.get("OFFLINE_AI_NOVEL_CTX_SAFETY_MARGIN_TOKENS", 1024)
 )
 
-# How many earlier draft passages to retrieve per scene from the session-local
-# draft index (continuity), and how much of the PREVIOUS chapter's ending is
-# carried verbatim (§3.3: "full text of N-1's ending").
+# How many earlier facts to retrieve per scene from the session-local index of
+# the notes on finished chapters (continuity), and how much of the ending of the
+# scene before (for a chapter's first scene: of the PREVIOUS chapter) is carried
+# verbatim (§3.3: "full text of N-1's ending").
 NOVEL_RETRIEVAL_K: int = int(os.environ.get("OFFLINE_AI_NOVEL_RETRIEVAL_K", 4))
 NOVEL_PREV_TAIL_WORDS: int = int(os.environ.get("OFFLINE_AI_NOVEL_PREV_TAIL_WORDS", 220))
 
 # Each finished chapter is condensed to at most this many words and kept in the
-# rolling-summary list fed to later chapters. Deterministic structural trim (no
-# extra VLM round-trip); real summary-driven long-range coherence QUALITY is a
-# Phase-8 check.
+# rolling-summary list fed to later chapters. It comes from the notes the model
+# makes on the chapter it has written (one call a chapter, KI-187).
 NOVEL_CHAPTER_SUMMARY_WORDS: int = int(
     os.environ.get("OFFLINE_AI_NOVEL_CHAPTER_SUMMARY_WORDS", 90)
 )

@@ -1,15 +1,15 @@
 """text_checks.py -- what can be seen about a model's text without a model.
 
-The language model sometimes answers in the wrong language, gets stuck on a phrase or
-stops halfway (KI-185, KI-186). Nothing in its reply says so. These checks find the
-plain cases, so that the caller can ask again, or tell the user. They lean towards
-saying nothing: a doubtful text passes.
+The language model sometimes answers in the wrong language, gets stuck on a phrase,
+stops halfway or writes what it has written before (KI-185, KI-186, KI-187). Nothing in
+its reply says so. These checks find the plain cases, so that the caller can ask again,
+or tell the user. They lean towards saying nothing: a doubtful text passes.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Dict, FrozenSet, Optional
+from typing import Dict, FrozenSet, Iterable, List, Optional, Set
 
 # The commonest small words of each language: a text of some length is full of them.
 _SMALL_WORDS: Dict[str, FrozenSet[str]] = {
@@ -91,3 +91,83 @@ def size(text: str) -> float:
     Japanese character counted as two and a half."""
     cjk = len(_KANA_RE.findall(text)) + len(_HAN_RE.findall(text))
     return sum(c.isalnum() for c in text) + 1.5 * cjk
+
+
+# ---------------------------------------------------------------------------
+# Sentences
+# ---------------------------------------------------------------------------
+
+_ABBREVIATIONS = frozenset({"dr", "mr", "mrs", "ms", "st", "prof", "sgt", "capt", "lt"})
+# A stop, with the quotation mark or bracket that closes after it. The full-width ones
+# need no space behind them.
+_STOP_RE = re.compile(r"[.!?…]+[\"'”’»)\]*_]*(?=\s|$)|[。！？]+[”’」』）]*")
+
+
+def sentence_ends(text: str) -> Iterable[int]:
+    """Where the sentences of `text` end. The stop in "Dr. Vale" ends none."""
+    for match in _STOP_RE.finditer(text):
+        words = text[:match.start()].split()[-1:]
+        if match.group() != "." or not words or (
+                len(words[0]) > 1 and words[0].strip("\"'“‘(").lower() not in _ABBREVIATIONS):
+            yield match.end()
+
+
+def to_last_sentence(text: str) -> str:
+    """`text` up to the end of its last whole sentence; all of it when it has none."""
+    ends = list(sentence_ends(text))
+    return text[:ends[-1]] if ends else text
+
+
+def _sentences(text: str) -> List[str]:
+    found, start = [], 0
+    for paragraph in re.split(r"\n\s*\n", text):
+        start = 0
+        for end in [*sentence_ends(paragraph), len(paragraph)]:
+            if paragraph[start:end].strip():
+                found.append(paragraph[start:end].strip())
+            start = end
+    return found
+
+
+def _bare(sentence: str) -> str:
+    """A sentence without its punctuation and capitals; "" for a short one, which may
+    well come back ("She nodded.")."""
+    words = re.sub(r"[\W_]+", " ", re.sub("['’]", "", sentence.lower())).split()
+    long_enough = len(words) >= 6 or len(_HAN_RE.findall(sentence)) + len(_KANA_RE.findall(sentence)) >= 12
+    return " ".join(words) if long_enough else ""
+
+
+def known_sentences(text: str) -> Set[str]:
+    """The sentences of `text` in the form `repeats` compares them in."""
+    return {bare for sentence in _sentences(text) if (bare := _bare(sentence))}
+
+
+class Repeats:
+    """The sentences of a text that were used before, word for word."""
+
+    def __init__(self, text: str, earlier: Set[str]) -> None:
+        self.sentences: List[str] = []
+        seen, used, total = set(earlier), 0.0, 0.0
+        for sentence in _sentences(text):
+            bare, length = _bare(sentence), size(sentence)
+            total += length
+            if bare and bare in seen:
+                used += length
+                self.sentences.append(sentence)
+            elif bare:
+                seen.add(bare)
+        self.share = used / total if total else 0.0
+
+
+def drop_repeated_paragraphs(text: str, earlier: Set[str]) -> str:
+    """`text` without the paragraphs that were all used before, word for word."""
+    seen, kept = set(earlier), []
+    for paragraph in re.split(r"\n\s*\n", text):
+        sentences = _sentences(paragraph)
+        bare = [_bare(sentence) for sentence in sentences]
+        known = sum(size(s) for s, b in zip(sentences, bare) if b and b in seen)
+        if known >= 60 and known >= 0.9 * size(paragraph):
+            continue
+        kept.append(paragraph)
+        seen.update(b for b in bare if b)
+    return "\n\n".join(kept)

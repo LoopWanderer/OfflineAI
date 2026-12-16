@@ -918,7 +918,7 @@
           t.status === "resolved" ? "novel-bible-thread-resolved" : "novel-bible-thread-open";
         li.textContent =
           t.status === "resolved"
-            ? `${t.description} (resolved ch.${t.resolved_chapter})`
+            ? `${t.description} (resolved ch.${t.resolved_chapter}${t.answer ? `: ${t.answer}` : ""})`
             : `${t.description} (open)`;
       });
       bibleEl.hidden = false;
@@ -932,7 +932,7 @@
         const h = document.createElement("h4");
         h.className = "essay-section-heading";
         const label =
-          chapter.title && !/^chapter/i.test(chapter.title)
+          chapter.title && chapter.title !== `Chapter ${chapter.index}`
             ? `Chapter ${chapter.index}: ${chapter.title}`
             : `Chapter ${chapter.index}`;
         h.textContent = label;

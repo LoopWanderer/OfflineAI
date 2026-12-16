@@ -194,7 +194,7 @@ multi-paragraph input that must chunk into several VLM calls).
 *Automated echo:* **P1-06** (the essay job completes, assembled with a
 title + headings, non-zero word count), **P1-07** (the 2-chapter novel job
 completes and its **structural** consistency check — named cast, timeline,
-every thread resolved, the central thread at the finale — passes; the
+every thread resolved, the central one included — passes; the
 token log shows **zero** context-window overflows).
 
 ## 6. A KB-grounded answer works offline

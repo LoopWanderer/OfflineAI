@@ -1046,7 +1046,8 @@ def _make_novel_reporter(job: jobs.Job):
         elif event.stage == "chapter_start":
             job.mark_section(
                 event.chapter, jobs.SECTION_WRITING,
-                phase=f"Writing chapter {event.chapter} of {event.total_chapters}: {event.title}",
+                phase=f"Writing chapter {event.chapter} of {event.total_chapters}"
+                + ("" if event.title == f"Chapter {event.chapter}" else f": {event.title}"),
             )
         elif event.stage == "scene":
             # Re-mark the SAME chapter writing (idempotent) to refresh the phase
@@ -1058,9 +1059,15 @@ def _make_novel_reporter(job: jobs.Job):
                     f"scene {event.scene} of {event.total_scenes}"
                 ),
             )
+        elif event.stage == "reading":
+            job.mark_section(
+                event.chapter, jobs.SECTION_WRITING,
+                phase=f"Chapter {event.chapter} of {event.total_chapters} · noting what happened",
+            )
         elif event.stage == "chapter_done":
             job.mark_section(event.chapter, jobs.SECTION_DONE)
         elif event.stage == "assembling":
+            job.set_notes(event.notes)
             job.set_stage("assembling", phase="Assembling the novel")
         _touch_novel_idle()
 

@@ -24,16 +24,22 @@ novel ENGINE the `POST /api/text_hub/novel` route (in
    consistent (names / timeline / threads resolve). Only the PROSE quality
    needs the real Qwen2.5-VL (Phase 8).
 
-3. **Rolling chapter summaries** kept in memory: chapter N's prompt carries the
-   summaries of chapters 1..N-1 plus the full text of chapter N-1's *ending*
-   (§3.3), so later chapters stay coherent with earlier ones without re-sending
-   the whole draft. In a long book the older chapters shrink to one line each,
+3. **Notes on every finished chapter** (`record_chapter`, KI-187): the model reads
+   the chapter it wrote and notes what happened, the facts later chapters must keep
+   and the plot questions the text answered. The rolling summaries, the StoryBible's
+   update and the consistency check are made from these notes, not from the plan: a
+   question counts as answered only when the text answers it. Chapter N's prompt
+   carries the summaries of chapters 1..N-1, and each scene the end of the scene
+   before it, so later chapters stay coherent without re-sending the whole draft. In a long book the older chapters shrink to one line each,
    the oldest of them in the StoryBible's synopsis; none drops out (KI-012).
 
-4. **Draft retrieval**: the draft-so-far is indexed in a **session-local FAISS
-   index** -- the KB embedding utilities (`retrieve.Retriever` +
-   `build_embedder`), but a SEPARATE index that is NEVER the shared Knowledge
-   Base. Each scene retrieves the most relevant earlier passages for continuity.
+4. **Retrieval of facts**: the facts noted after each chapter are indexed in a
+   **session-local FAISS index** -- the KB embedding utilities
+   (`retrieve.Retriever` + `build_embedder`), but a SEPARATE index that is NEVER
+   the shared Knowledge Base. Each scene gets the earlier facts closest to it.
+   (It used to get earlier passages as they stood, and copied them, KI-187.)
+   A scene that still repeats earlier sentences is written once more
+   (`prose.write_anew`).
 
 5. A **checkpointed async job**: chapters are written incrementally (the job's
    public result is republished after every chapter, so a poll mid-run can read
@@ -72,13 +78,13 @@ import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel
 
 from backend import config, vlm
-from backend.knowledge_base import kb_service
 from backend.knowledge_base.retrieve import Chunk, Retriever, build_embedder
+from backend.products.text_hub import prose, text_checks
 
 log = logging.getLogger("offline_ai.text_hub.longform")
 
@@ -392,6 +398,7 @@ class TimelineEvent:
 @dataclass
 class PlotThread:
     description: str
+    answer: str = ""        # how it turns out: planned, then as the text has it
     status: str = "open"    # "open" | "resolved"
     opened_chapter: int = 0
     resolve_by_chapter: int = 0   # the chapter it is SCHEDULED to resolve in
@@ -404,6 +411,7 @@ class PlotThread:
     def to_public(self) -> dict:
         return {
             "description": self.description,
+            "answer": self.answer,
             "status": self.status,
             "opened_chapter": self.opened_chapter,
             "resolve_by_chapter": self.resolve_by_chapter,
@@ -426,6 +434,7 @@ class StoryBible:
     timeline: List[TimelineEvent] = field(default_factory=list)
     style_rules: List[str] = field(default_factory=list)
     threads: List[PlotThread] = field(default_factory=list)
+    facts: List[Tuple[int, str]] = field(default_factory=list)  # (chapter, fact), as written
     synopsis: str = ""       # what happened, one line per finished chapter
     model_authored: bool = False
     revision: int = 0        # bumped on every update -- proves "updated after every chapter"
@@ -440,6 +449,12 @@ class StoryBible:
 
     def resolved_threads(self) -> List[PlotThread]:
         return [t for t in self.threads if t.is_resolved]
+
+    def due_threads(self, chapter: int, last_chapter: int) -> List[PlotThread]:
+        """The open questions that chapter `chapter` has to answer: those planned for it,
+        those an earlier chapter left open, and at the end of the book all of them."""
+        return [t for t in self.open_threads()
+                if chapter >= last_chapter or 0 < t.resolve_by_chapter <= chapter]
 
     # -- the injected prompt block (token-budgeted) --------------------------
 
@@ -489,8 +504,11 @@ class StoryBible:
                 f"  - {t.description} (opened ch.{t.opened_chapter})"
                 for t in self.open_threads()], 0.20),
             "resolved": ("Resolved plot threads (do not reopen):", [
-                f"  - {t.description} (resolved ch.{t.resolved_chapter})"
+                f"  - {t.description} (resolved ch.{t.resolved_chapter}"
+                + (f": {t.answer})" if t.answer else ")")
                 for t in self.resolved_threads()], 0.0),
+            "facts": ("Facts so far (never contradict them; newest first):", [
+                f"  - {fact} (ch.{chapter})" for chapter, fact in reversed(self.facts)], 0.0),
             "synopsis": ("What happened in earlier chapters:", [
                 f"  - {line}" for line in self.recaps()[:recap_chapters]], 0.38),
             "timeline": ("Timeline so far:", [event(ev) for ev in self.timeline[-6:]], 0.0),
@@ -503,7 +521,7 @@ class StoryBible:
         rooms = {name: min(size(name), int(char_budget * share))
                  for name, (_, _, share) in sections.items()}
         spare = char_budget - sum(rooms.values())
-        for name in ("identity", "open", "characters", "synopsis", "style",
+        for name in ("identity", "open", "characters", "synopsis", "facts", "style",
                      "settings", "resolved", "timeline"):
             extra = min(spare, size(name) - rooms[name])
             rooms[name] += extra
@@ -524,13 +542,16 @@ class StoryBible:
         chapter_plan: "ChapterPlan",
         chapter_outline: "ChapterOutline",
         chapter_summary: str,
+        record: Optional["ChapterRecord"] = None,
     ) -> None:
         """Evolve the bible with what chapter `chapter_index` (1-based)
-        established. Deterministic MERGE (the sandbox path -- and the safety net
-        under a real model's JSON update): fold in any new named characters /
-        settings the chapter introduced, append a timeline event, resolve the
-        threads scheduled for this chapter, and extend the running synopsis by one
-        line.
+        established: fold in any new named characters / settings the chapter
+        introduced, append a timeline event, close the threads that were answered,
+        add the facts, and extend the running synopsis by one line.
+
+        With a `record` all of this is what the text says (KI-187). Without one (the
+        sandbox, whose text says nothing) it is what the plan says, and the threads
+        scheduled for this chapter count as resolved.
         Bumps `revision` so "updated after every chapter" is observable."""
         known = {c.name.lower() for c in self.characters}
         for name in chapter_outline.character_names():
@@ -543,12 +564,21 @@ class StoryBible:
             if name and name.lower() not in known_settings:
                 self.settings.append(Setting(name=name))
                 known_settings.add(name.lower())
-        self.timeline.append(TimelineEvent(chapter=chapter_index, label=chapter_plan.arc))
-        for thread in self.threads:
-            if not thread.is_resolved and thread.resolve_by_chapter == chapter_index:
+        if record is None:
+            event, recap = chapter_plan.arc, chapter_beats(chapter_outline) or chapter_summary
+            answered = {t.description: t.answer for t in self.threads
+                        if t.resolve_by_chapter == chapter_index}
+        else:
+            event, recap = _first_sentence(record.happened), record.happened
+            answered = record.answered
+            self.facts += [(chapter_index, fact) for fact in record.facts]
+        self.timeline.append(TimelineEvent(chapter=chapter_index, label=event))
+        for thread in self.open_threads():
+            if thread.description in answered:
                 thread.status = "resolved"
                 thread.resolved_chapter = chapter_index
-        recap = " ".join((chapter_beats(chapter_outline) or chapter_summary).split())
+                thread.answer = answered[thread.description] or thread.answer
+        recap = " ".join(recap.split())
         self.synopsis = (f"{self.synopsis}\n" if self.synopsis else "") + \
             f"Ch.{chapter_index}: {recap}"
         self.revision += 1
@@ -567,6 +597,7 @@ class StoryBible:
             "timeline": [e.to_public() for e in self.timeline],
             "style_rules": list(self.style_rules),
             "threads": [t.to_public() for t in self.threads],
+            "facts": [{"chapter": chapter, "fact": fact} for chapter, fact in self.facts],
             "open_threads": len(self.open_threads()),
             "resolved_threads": len(self.resolved_threads()),
             "synopsis": self.synopsis,
@@ -839,13 +870,15 @@ def parse_bible(reply: str, spec: NovelSpec) -> Optional[StoryBible]:
         desc = _as_str(t.get("description") if isinstance(t, dict) else t)
         if not desc:
             continue
-        resolve_by = 0
+        resolve_by, answer = 0, ""
         if isinstance(t, dict):
+            answer = _as_str(t.get("answer"))
             try:
                 resolve_by = int(t.get("resolve_by_chapter") or 0)
             except (TypeError, ValueError):
                 resolve_by = 0
-        threads.append(PlotThread(description=desc, opened_chapter=1, resolve_by_chapter=resolve_by))
+        threads.append(PlotThread(description=desc, answer=answer, opened_chapter=1,
+                                  resolve_by_chapter=resolve_by))
     if not threads:
         threads = _derive_threads(spec.premise, spec.target_chapters, characters)
     # Guarantee every thread has a valid resolution schedule within the book,
@@ -905,14 +938,14 @@ async def generate_story_bible(
         'supporting", "description": "<traits>", "arc": "<where they go>"}], '
         '"settings": [{"name": "<place>", "description": "<what it is>"}], '
         '"style_rules": ["<rule>"], "threads": [{"description": "<open '
-        'question/conflict>", "resolve_by_chapter": <int>}]}'
+        'question/conflict>", "answer": "<how it turns out: the concrete solution, with '
+        'names and reasons>", "resolve_by_chapter": <int>}]}'
     )
-    messages = _messages(system, directive)
-    accountant.account("bible:generate", messages, config.NOVEL_BIBLE_MAX_TOKENS)
-    reply = await client.chat(
-        messages, max_tokens=config.NOVEL_BIBLE_MAX_TOKENS, temperature=0.5
-    )
-    bible = parse_bible(reply, spec) or build_fallback_bible(spec)
+    bible = await prose.ask_for_json(
+        client, _messages(system, directive), parse=lambda reply: parse_bible(reply, spec),
+        max_tokens=config.NOVEL_BIBLE_MAX_TOKENS, temperature=0.5,
+        label="bible:generate", account=accountant.account,
+    ) or build_fallback_bible(spec)
     log.info(
         "novel bible: '%s', %d character(s), %d thread(s), %s",
         bible.title, len(bible.characters), len(bible.threads),
@@ -938,6 +971,23 @@ class ChapterPlan:
     def to_public(self) -> dict:
         return {"number": self.number, "title": self.title, "arc": self.arc,
                 "pov": self.pov, "focus_threads": list(self.focus_threads)}
+
+
+# "Chapter 2: The Climb Begins", in the languages of the app: the number is printed anyway.
+# Not "Chapter One Hundred": a colon, a full stop or a dash has to follow, or nothing.
+_NUMBERED_TITLE_RE = re.compile(
+    r"^\s*(?:(?:chapter|kapitel|cap[ií]tulo|chapitre|глава)\s+(?:\d+|[ivxl]+|one|two|three|four|five|six|seven|"
+    r"eight|nine|ten|eleven|twelve)\s*(?:[:.\-–—：]+\s*|$)|第\s*[\d一二三四五六七八九十]+\s*章\s*[:：]?\s*)", re.IGNORECASE)
+
+
+def chapter_title(title: str, number: int) -> str:
+    """A chapter's title without its number (KI-189); "Chapter 3" when that is all."""
+    return _NUMBERED_TITLE_RE.sub("", title).strip() or f"Chapter {number}"
+
+
+def chapter_heading(number: int, title: str) -> str:
+    """What is printed above a chapter."""
+    return f"Chapter {number}" if title in ("", f"Chapter {number}") else f"Chapter {number}: {title}"
 
 
 @dataclass
@@ -1038,7 +1088,7 @@ def _model_chapters(
     plans = []
     for n, entry in zip(range(first, last + 1), asked_for or entries):
         plans.append(ChapterPlan(
-            number=n, title=_as_str(entry.get("title")) or f"Chapter {n}",
+            number=n, title=chapter_title(_as_str(entry.get("title")), n),
             arc=(_as_str(entry.get("arc")) or _as_str(entry.get("summary"))
                  or _beat_for(n, spec.target_chapters)),
             pov=_as_str(entry.get("pov")) or cast[(n - 1) % len(cast)],
@@ -1134,16 +1184,21 @@ def plan_notes(bible: StoryBible, outline: BookOutline) -> List[str]:
         notes.append("The AI's chapter plan couldn't be used, so the book follows a standard "
                      "plan: setup, complications, climax, resolution.")
     elif missing:
-        runs = []  # [12, 13, 14, 20] -> "12 to 14, 20"
-        for n in missing:
-            if runs and runs[-1][1] == n - 1:
-                runs[-1][1] = n
-            else:
-                runs.append([n, n])
-        which = ", ".join(str(a) if a == b else f"{a} to {b}" for a, b in runs)
         notes.append(f"The AI didn't plan every chapter. A standard plan was used for "
-                     f"chapter{'s' if len(missing) > 1 else ''} {which}.")
+                     f"{_chapters(missing)}.")
     return notes
+
+
+def _chapters(numbers: Sequence[int]) -> str:
+    """[12, 13, 14, 20] as "chapters 12 to 14, 20"."""
+    runs: List[List[int]] = []
+    for n in numbers:
+        if runs and runs[-1][1] == n - 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    which = ", ".join(str(a) if a == b else f"{a} to {b}" for a, b in runs)
+    return f"chapter{'s' if len(numbers) > 1 else ''} {which}"
 
 
 # ===========================================================================
@@ -1268,28 +1323,23 @@ async def generate_chapter_outline(
         "the chapter's dramatic function and stays consistent with the story "
         "bible. Only use characters and settings that already exist in the bible."
     )
+    due = bible.due_threads(plan.number, spec.target_chapters)
     directive = (
         f"{_story_blocks(bible, prior_summaries)}"
         f"\n\nChapter {plan.number} of {spec.target_chapters} -- dramatic "
         f"function: {plan.arc}\nPoint of view: {plan.pov}\n"
-        f"Plan {n_scenes} scene(s). Return ONLY a JSON object:\n"
+        + (f"By the end of this chapter the reader must know the answer to:\n{_questions(due)}\n" if due else "")
+        + f"Plan {n_scenes} scene(s). Each brings something new: don't let anyone find out, or do, "
+        f"what they have already found out or done. Return ONLY a JSON object:\n"
         '{"scenes": [{"beat": "<what happens: goal, conflict, turn>", '
         '"setting": "<a bible setting>", "characters": ["<bible names>"]}]}'
     )
-    messages = [
-        vlm.make_text_message("system", system),
-        vlm.make_text_message("user", directive),
-    ]
-    accountant.account(
-        f"ch{plan.number}:outline", messages, config.NOVEL_CHAPTER_OUTLINE_MAX_TOKENS
-    )
-    reply = await client.chat(
-        messages, max_tokens=config.NOVEL_CHAPTER_OUTLINE_MAX_TOKENS, temperature=0.5
-    )
-    outline = (
-        parse_chapter_outline(reply, spec, bible, plan, n_scenes)
-        or build_fallback_chapter_outline(spec, bible, plan, n_scenes)
-    )
+    outline = await prose.ask_for_json(
+        client, _messages(system, directive),
+        parse=lambda reply: parse_chapter_outline(reply, spec, bible, plan, n_scenes),
+        max_tokens=config.NOVEL_CHAPTER_OUTLINE_MAX_TOKENS, temperature=0.5,
+        label=f"ch{plan.number}:outline", account=accountant.account,
+    ) or build_fallback_chapter_outline(spec, bible, plan, n_scenes)
     log.info(
         "novel ch.%d outline: %d scene(s), %s",
         plan.number, len(outline.scenes),
@@ -1308,6 +1358,11 @@ def _messages(system: str, directive: str) -> List[dict]:
         vlm.make_text_message("system", system),
         vlm.make_text_message("user", directive),
     ]
+
+
+def _questions(threads: Sequence[PlotThread]) -> str:
+    """Plot questions with their planned answers, for the one who has to write them."""
+    return "\n".join(f"- {t.description}" + (f" (the answer: {t.answer})" if t.answer else "") for t in threads)
 
 
 _RECAP_CHARS = 100  # one line for a chapter that no longer fits in full
@@ -1364,25 +1419,25 @@ def _story_blocks(bible: StoryBible, prior_summaries: Sequence[str]) -> str:
     return f"{rendered}\n\n{summaries}"
 
 
-def _prev_tail_block(prev_chapter_text: str, *, budget_tokens: int) -> str:
-    """The full text of the PREVIOUS chapter's ENDING (§3.3), capped to both a
-    word count (`config.NOVEL_PREV_TAIL_WORDS`) and `budget_tokens` so the next
-    chapter opens in continuity with how the last one closed."""
-    if not prev_chapter_text:
+def _prev_tail_block(previous_text: str, *, budget_tokens: int, what: str = "previous chapter") -> str:
+    """The full text of the ENDING of what comes just before (§3.3): the scene before
+    in the same chapter, or the previous chapter. Capped to both a word count
+    (`config.NOVEL_PREV_TAIL_WORDS`) and `budget_tokens`."""
+    if not previous_text:
         return ""
-    words = prev_chapter_text.split()
+    words = previous_text.split()
     tail_words = words[-config.NOVEL_PREV_TAIL_WORDS:]
     tail = " ".join(tail_words)
     char_budget = tokens_to_chars(budget_tokens)
     if len(tail) > char_budget:
         tail = "…" + tail[-char_budget:]
-    return f"The previous chapter ended:\n…{tail}"
+    return f"The {what} ended:\n…{tail}"
 
 
 def _retrieval_block(passages: Sequence[dict], *, budget_tokens: int) -> str:
-    """A continuity block of the most relevant EARLIER draft passages retrieved
+    """A continuity block of the EARLIER facts closest to this scene, retrieved
     from the session-local index, packed to `budget_tokens`. Empty string when
-    nothing was retrieved (the opening scene)."""
+    nothing was retrieved (the opening chapter)."""
     if not passages:
         return ""
     char_budget = tokens_to_chars(budget_tokens)
@@ -1403,8 +1458,7 @@ def _retrieval_block(passages: Sequence[dict], *, budget_tokens: int) -> str:
         lines.append(f"- {where + ': ' if where else ''}{text}")
     if not lines:
         return ""
-    return ("Relevant earlier passages (for continuity -- keep names, facts, and "
-            "tone consistent):\n" + "\n".join(lines))
+    return "From your notes on earlier chapters (keep these facts):\n" + "\n".join(lines)
 
 
 # ===========================================================================
@@ -1450,16 +1504,27 @@ def build_scene_directive(
     prev_chapter_tail: str,
     retrieved: Sequence[dict],
     per_scene_words: int,
+    earlier_scenes: Sequence["GeneratedScene"] = (),
+    due: Sequence[PlotThread] = (),
 ) -> str:
     """Assemble one scene's user-turn directive, folding in the bible, the
-    rolling summaries, the previous chapter's ending, and the retrieved earlier
-    passages -- EACH packed to its own token budget so the whole prompt stays
+    rolling summaries, the end of the scene before (`earlier_scenes` are those of
+    this chapter; without one, the previous chapter's ending), and the retrieved
+    earlier facts -- EACH packed to its own token budget so the whole prompt stays
     within the context window (see `TokenAccountant`)."""
-    parts: List[str] = [_story_blocks(bible, prior_summaries)]
-    tail = _prev_tail_block(prev_chapter_tail, budget_tokens=config.NOVEL_PREV_TAIL_BUDGET_TOKENS)
+    story = _story_blocks(bible, prior_summaries)
+    parts: List[str] = [story]
+    if earlier_scenes:
+        done = "\n".join(f"- scene {s.scene}: {_clip(_first_sentence(s.beat), 200)}" for s in earlier_scenes)
+        parts.append(f"This chapter so far:\n{done}")
+    tail = _prev_tail_block(
+        earlier_scenes[-1].text if earlier_scenes else prev_chapter_tail,
+        budget_tokens=config.NOVEL_PREV_TAIL_BUDGET_TOKENS,
+        what="scene before this one" if earlier_scenes else "previous chapter")
     if tail:
         parts.append(tail)
-    retrieval = _retrieval_block(retrieved, budget_tokens=config.NOVEL_RETRIEVAL_BUDGET_TOKENS)
+    retrieval = _retrieval_block([p for p in retrieved if str(p.get("chunk_text", "")).strip() not in story],
+                                 budget_tokens=config.NOVEL_RETRIEVAL_BUDGET_TOKENS)
     if retrieval:
         parts.append(retrieval)
     who = ", ".join(scene.characters) if scene.characters else (plan.pov or "the protagonist")
@@ -1469,8 +1534,13 @@ def build_scene_directive(
         f"Setting: {scene.setting}\n"
         f"Characters present: {who}\n"
         f"What happens in this scene: {scene.beat}\n"
-        f"Aim for about {per_scene_words} words of prose. Keep every name and "
-        f"established fact consistent with the story bible above."
+        + (f"In this scene the reader learns, plainly and on the page, the answer to:\n{_questions(due)}\n"
+           if due else "")
+        + ("Go straight on from the ending above: don't tell again what the reader has just read, and "
+           "don't open with the weather, the light or the time of day.\n" if tail else "")
+        + f"Aim for about {per_scene_words} words of prose. Keep every name and "
+        f"established fact consistent with the story bible above. End on something that is done, "
+        f"said or seen, not on a look back or ahead."
     )
     return "\n\n".join(p for p in parts if p)
 
@@ -1483,7 +1553,7 @@ class GeneratedScene:
     setting: str
     characters: List[str]
     text: str
-    retrieved: int = 0      # how many earlier passages were retrieved for continuity
+    retrieved: int = 0      # how many earlier facts were retrieved for continuity
 
 
 async def generate_scene(
@@ -1499,13 +1569,15 @@ async def generate_scene(
     draft_index: "DraftIndex",
     client: vlm.ChatClient,
     accountant: TokenAccountant,
+    earlier_scenes: Sequence[GeneratedScene] = (),
+    due: Sequence[PlotThread] = (),
+    known: Set[str] = frozenset(),
 ) -> GeneratedScene:
-    """Write one scene: retrieve relevant earlier passages from the draft index,
-    assemble the budgeted prompt, account for
-    its tokens, call the VLM, and clean the reply. The scene is NOT indexed here
-    -- the caller indexes it after (so retrieval for THIS scene never returns
-    itself)."""
-    # 1. Retrieve earlier draft passages for continuity (session-local index).
+    """Write one scene: retrieve the closest earlier facts, assemble the budgeted
+    prompt, account for its tokens, call the VLM, and clean the reply. `due`: the
+    plot questions this scene has to answer. `known`: the book's sentences so far
+    (`text_checks.known_sentences`); a scene that repeats them is written once more."""
+    # 1. Retrieve earlier facts for continuity (session-local index).
     retrieved = draft_index.retrieve(
         f"{scene.beat} {' '.join(scene.characters)} {scene.setting}",
         k=config.NOVEL_RETRIEVAL_K,
@@ -1515,12 +1587,13 @@ async def generate_scene(
         bible=bible, plan=plan, scene=scene, n_scenes=len(outline.scenes),
         prior_summaries=prior_summaries, prev_chapter_tail=prev_chapter_tail,
         retrieved=retrieved, per_scene_words=per_scene_words,
+        earlier_scenes=earlier_scenes, due=due,
     )
-    messages = _messages(system, directive)
-    max_out = scene_max_output_tokens(per_scene_words)
-    accountant.account(f"ch{plan.number}/sc{scene.number}:prose", messages, max_out)
-    reply = await client.chat(messages, max_tokens=max_out, temperature=0.8)
-    text = _clean_scene_text(reply)
+    text = await prose.write_anew(
+        client, _messages(system, directive), earlier=known, clean=_clean_scene_text,
+        max_tokens=scene_max_output_tokens(per_scene_words), temperature=0.8,
+        label=f"ch{plan.number}/sc{scene.number}:prose", account=accountant.account,
+    )
     return GeneratedScene(
         chapter=plan.number, scene=scene.number, beat=scene.beat,
         setting=scene.setting, characters=list(scene.characters), text=text,
@@ -1533,16 +1606,10 @@ async def generate_scene(
 # ===========================================================================
 
 
-_ABBREVIATIONS = frozenset({"dr", "mr", "mrs", "ms", "st", "prof", "sgt", "capt", "lt"})
-
-
 def _first_sentence(text: str) -> str:
     """`text` up to its first full stop; the one in "Dr. Vale" does not count."""
-    for match in re.finditer(r"[.!?](?=\s|$)", text):
-        words = text[:match.start()].split()
-        if words and len(words[-1]) > 1 and words[-1].lower() not in _ABBREVIATIONS:
-            return text[:match.start()]
-    return text
+    end = next(iter(text_checks.sentence_ends(text)), len(text))
+    return text[:end].rstrip(".!?…")
 
 
 def chapter_beats(outline: ChapterOutline) -> str:
@@ -1550,17 +1617,90 @@ def chapter_beats(outline: ChapterOutline) -> str:
     return "; ".join(_first_sentence(scene.beat) for scene in outline.scenes[:3])
 
 
+@dataclass
+class ChapterRecord:
+    """What the model noted on reading a chapter it had written (KI-187)."""
+
+    happened: str                       # in a few sentences, with how it ends
+    facts: List[str] = field(default_factory=list)  # what later chapters must keep
+    answered: Dict[str, str] = field(default_factory=dict)  # plot question -> its answer
+
+
+_MOST_FACTS = 8
+# "Not answered yet" filed under the answered questions.
+_NO_ANSWER_RE = re.compile(
+    r"\b(?:not (?:yet )?(?:answered|revealed|resolved|known|clear|stated|explained)|un(?:known|resolved|clear|answered)|"
+    r"remains? (?:open|a mystery|to be)|still open|no answer)\b", re.IGNORECASE)
+
+
+def parse_record(reply: str, open_threads: Sequence[PlotThread]) -> Optional[ChapterRecord]:
+    """The notes in the model's reply, or None. A question counts as answered only when
+    it is one of `open_threads` and the notes say what the answer is."""
+    obj = _extract_json_object(reply or "")
+    happened = " ".join(_as_str(obj.get("happened")).split()) if isinstance(obj, dict) else ""
+    if not happened:
+        return None
+    facts = [" ".join(_as_str(f).split()) for f in (obj.get("facts") or []) if isinstance(f, str) and f.strip()]
+    answered: Dict[str, str] = {}
+    for entry in obj.get("answered") or []:
+        if not isinstance(entry, dict):
+            continue
+        number, answer = _as_str(entry.get("question")), " ".join(_as_str(entry.get("answer")).split())
+        if number.isdigit() and 1 <= int(number) <= len(open_threads) and answer and not _NO_ANSWER_RE.search(answer):
+            answered[open_threads[int(number) - 1].description] = answer
+    return ChapterRecord(happened=happened, facts=facts[:_MOST_FACTS], answered=answered)
+
+
+async def record_chapter(
+    plan: ChapterPlan, chapter_text: str, open_threads: Sequence[PlotThread],
+    *, client: vlm.ChatClient, accountant: TokenAccountant,
+) -> Optional[ChapterRecord]:
+    """Have the model read a finished chapter and note what it says: one call a chapter,
+    a second one when the first reply can't be read. None when that can't be read
+    either, and in the sandbox, whose chapters say nothing."""
+    if vlm.is_canned(client):
+        return None
+    system = (
+        "You keep the notes on a novel while it is being written. Read the chapter and note only what "
+        "its text says. Don't guess, and don't add what might come later."
+    )
+    questions = "\n".join(f"{n}. {t.description}" for n, t in enumerate(open_threads, start=1))
+    # Counted in bytes: a Chinese character is three of them and nearly a token of its own.
+    raw, room = chapter_text.encode(), tokens_to_chars(accountant.window * 2 // 3)
+    if len(raw) > room:  # a very long chapter: its beginning and its end
+        chapter_text = (f"{raw[:room // 3].decode(errors='ignore')}\n\n[…]\n\n"
+                        f"{raw[-(room * 2 // 3):].decode(errors='ignore')}")
+    directive = (
+        (f"Questions the book still has to answer:\n{questions}\n\n" if questions else "")
+        + f"{chapter_heading(plan.number, plan.title)}\n\n{chapter_text}\n\n---\nReturn ONLY a JSON object:\n"
+        '{"happened": "<what happens in this chapter, in order, in 50 to 80 words, with how it ends>", '
+        '"facts": ["<a fact later chapters must not contradict: who now knows, has, promised or did what>"], '
+        '"answered": [{"question": <number from the list>, "answer": "<the answer as the text gives it>"}]}\n'
+        'Put a question under "answered" only if this chapter\'s text gives its answer clearly. A hint, a '
+        "suspicion or a plan to find out is no answer. An empty list is fine."
+    )
+    record = await prose.ask_for_json(
+        client, _messages(system, directive), parse=lambda reply: parse_record(reply, open_threads),
+        max_tokens=config.NOVEL_CHAPTER_OUTLINE_MAX_TOKENS, temperature=0.2,
+        label=f"ch{plan.number}:notes", account=accountant.account,
+    )
+    if record is None:
+        log.warning("novel ch.%d: no usable notes on it; later chapters get its plan instead", plan.number)
+    return record
+
+
 def summarize_chapter(
     plan: ChapterPlan, outline: ChapterOutline, chapter_text: str,
-    *, max_words: Optional[int] = None,
+    *, max_words: Optional[int] = None, record: Optional[ChapterRecord] = None,
 ) -> str:
-    """A compact, deterministic summary of a finished chapter for the rolling
-    context fed to later chapters. Built from the chapter's OUTLINE (its arc +
-    who appeared + the scene beats) rather than the raw prose, so the summary is
-    reliable and informative even in mock mode (where the prose is a
-    placeholder). Bounded to `config.NOVEL_CHAPTER_SUMMARY_WORDS`. A
-    VLM-authored prose summary is a real-mode QUALITY enhancement (deferred)."""
+    """A compact summary of a finished chapter for the rolling context fed to later
+    chapters: what happened according to the `record`, or, without one, what the
+    chapter's OUTLINE says (its arc + who appeared + the scene beats). Bounded to
+    `config.NOVEL_CHAPTER_SUMMARY_WORDS`."""
     limit = config.NOVEL_CHAPTER_SUMMARY_WORDS if max_words is None else int(max_words)
+    if record is not None:
+        words = f"Ch.{plan.number} ({plan.title}): {record.happened}".split()
+        return " ".join(words) if len(words) <= limit else " ".join(words[:limit]) + "…"
     who = ", ".join(outline.character_names()) or plan.pov
     beats = chapter_beats(outline)
     # The plan's line is short here: what happened must fit after it.
@@ -1578,8 +1718,8 @@ def summarize_chapter(
 
 
 class DraftIndex:
-    """A session-local FAISS index over the draft-so-far, for per-scene
-    continuity retrieval. It REUSES the KB embedding utilities
+    """A session-local FAISS index over the notes on the draft-so-far, for
+    per-scene continuity retrieval. It REUSES the KB embedding utilities
     (`retrieve.Retriever` + `build_embedder`) but is a **completely separate
     index** -- its own directory under the session temp tree -- so it NEVER
     touches the shared Knowledge Base (`kb_service.get_kb()`), and it is
@@ -1591,7 +1731,7 @@ class DraftIndex:
 
     def __init__(self, retriever: Retriever) -> None:
         self._retriever = retriever
-        self._indexed_scenes = 0
+        self._indexed_chapters = 0
 
     @classmethod
     def session_local(cls, index_dir: Path, *, embedder=None) -> "DraftIndex":
@@ -1609,35 +1749,26 @@ class DraftIndex:
         )
         return cls(retriever)
 
-    def add_scene(self, chapter: int, scene: int, text: str) -> int:
-        """Index a finished scene's prose (chunked) under a per-scene doc id, so
-        later scenes can retrieve it. Returns the number of chunks added."""
-        text = (text or "").strip()
-        if not text:
+    def add_notes(self, chapter: int, notes: Sequence[str]) -> int:
+        """Index what is known from a finished chapter, each note on its own, so later
+        chapters can retrieve it. Returns how many were added."""
+        locator = f"Chapter {chapter}"
+        chunks = [Chunk(text=note.strip(), media_type="draft", metadata={"chapter": chapter, "locator": locator})
+                  for note in notes if note.strip()]
+        if not chunks:
             return 0
-        pieces = kb_service.chunk_document_text(text)
-        locator = f"Chapter {chapter}, scene {scene}"
-        chunks = [
-            Chunk(text=p, media_type="draft",
-                  metadata={"chapter": chapter, "scene": scene, "locator": locator})
-            for p in pieces
-        ]
-        ids = self._retriever.add_chunks(
-            f"ch{chapter}_sc{scene}", chunks, source_file=locator, media_type="draft"
-        )
-        if ids:
-            self._indexed_scenes += 1
-        return len(ids)
+        self._indexed_chapters += 1
+        return len(self._retriever.add_chunks(f"ch{chapter}", chunks, source_file=locator, media_type="draft"))
 
     def retrieve(self, query: str, *, k: int) -> List[dict]:
-        """Top-`k` earlier draft passages most relevant to `query`. Everything
-        in the index is EARLIER by construction (a scene is indexed only after
+        """Top-`k` notes on earlier chapters most relevant to `query`. Everything
+        in the index is EARLIER by construction (a chapter is indexed only after
         it is written), so no self-exclusion is needed."""
         return self._retriever.query(query, k)
 
     @property
-    def indexed_scenes(self) -> int:
-        return self._indexed_scenes
+    def indexed_chapters(self) -> int:
+        return self._indexed_chapters
 
     @property
     def chunk_count(self) -> int:
@@ -1673,6 +1804,9 @@ class NovelResult:
     chapters: List[NovelChapter]
     accountant: TokenAccountant
     complete: bool = False
+    sample: bool = False     # written by the mock model, whose text says nothing
+    standard_scenes: List[int] = field(default_factory=list)  # chapters without a scene plan of the model's
+    unread: List[int] = field(default_factory=list)  # chapters the model gave no usable notes on
 
     # -- rendering -----------------------------------------------------------
 
@@ -1685,9 +1819,7 @@ class NovelResult:
         parts = [f"# {self.title}", "", f"*{self.bible.logline}*"]
         for ch in self.chapters:
             parts.append("")
-            parts.append(f"## Chapter {ch.number}: {ch.title}"
-                         if ch.title and not ch.title.lower().startswith("chapter")
-                         else f"## Chapter {ch.number}")
+            parts.append(f"## {chapter_heading(ch.number, ch.title)}")
             parts.append("")
             parts.append(ch.text.rstrip())
         return "\n".join(parts).rstrip() + "\n"
@@ -1697,9 +1829,7 @@ class NovelResult:
         parts = [self.title, "=" * len(self.title), "", self.bible.logline]
         for ch in self.chapters:
             parts.append("")
-            heading = f"Chapter {ch.number}"
-            if ch.title and not ch.title.lower().startswith("chapter"):
-                heading = f"Chapter {ch.number}: {ch.title}"
+            heading = chapter_heading(ch.number, ch.title)
             parts.append(heading)
             parts.append("-" * len(heading))
             parts.append("")
@@ -1709,6 +1839,11 @@ class NovelResult:
     @property
     def word_count(self) -> int:
         return sum(ch.word_count for ch in self.chapters)
+
+    @property
+    def repeated_share(self) -> float:
+        """How much of the book stands in sentences it had used before (KI-187)."""
+        return 0.0 if self.sample else text_checks.Repeats("\n\n".join(ch.text for ch in self.chapters), set()).share
 
     def to_public(self) -> dict:
         return {
@@ -1761,12 +1896,15 @@ class ConsistencyReport:
 
 
 def check_consistency(result: NovelResult) -> ConsistencyReport:
-    """Verify the STRUCTURAL invariants a consistent novel must hold -- what we
-    can honestly check in the sandbox before trusting the long path (prose
-    quality is Phase 8). Checks: a named cast exists; the timeline advanced one
-    event per completed chapter in order; every plot thread is resolved (and the
-    central one resolves at the finale); the bible was updated once per chapter;
-    and no chapter is empty."""
+    """Verify what a consistent novel must hold, as far as a program can. Checks: a
+    named cast exists; the timeline advanced one event per completed chapter in
+    order; every plot thread is resolved, the central one included; the bible was
+    updated once per chapter; no chapter is empty; the model could note down what
+    happens in every chapter; and the text does not repeat itself.
+
+    The threads and the timeline come from the model's notes on the written text
+    (`record_chapter`), so "resolved" means that the text gives the answer (KI-187).
+    In the sandbox they come from the plan."""
     bible = result.bible
     n_done = len(result.chapters)
     checks: Dict[str, bool] = {}
@@ -1801,10 +1939,9 @@ def check_consistency(result: NovelResult) -> ConsistencyReport:
         checks["threads_resolved"] = not unresolved
         if unresolved:
             issues.append(f"{len(unresolved)} plot thread(s) left unresolved")
-        central_ok = bool(bible.threads) and bible.threads[0].resolved_chapter == n_done
-        checks["central_thread_resolves_at_finale"] = central_ok
-        if not central_ok:
-            issues.append("the central plot thread does not resolve in the final chapter")
+        checks["central_thread_resolved"] = bool(bible.threads) and bible.threads[0].is_resolved
+        if not checks["central_thread_resolved"]:
+            issues.append("the book does not resolve its central plot thread")
     bad_resolution = [
         t for t in bible.threads
         if t.is_resolved and not (1 <= t.resolved_chapter <= n_done)
@@ -1826,6 +1963,17 @@ def check_consistency(result: NovelResult) -> ConsistencyReport:
     if empty:
         issues.append(f"chapter(s) with no prose: {empty}")
 
+    # 6. The notes on every chapter could be read: without them, 2 and 3 say nothing.
+    checks["chapters_read"] = not result.unread
+    if result.unread:
+        issues.append(f"no usable notes on chapter(s) {result.unread}: their threads and events are unchecked")
+
+    # 7. It does not tell the same thing in the same words again.
+    repeated = result.repeated_share
+    checks["not_repetitive"] = repeated <= prose.MOST_REPEATED
+    if not checks["not_repetitive"]:
+        issues.append(f"{repeated:.0%} of the text repeats earlier sentences")
+
     ok = all(checks.values())
     detail = {
         "characters": bible.character_names(),
@@ -1833,8 +1981,25 @@ def check_consistency(result: NovelResult) -> ConsistencyReport:
         "threads": [t.to_public() for t in bible.threads],
         "bible_revision": bible.revision,
         "chapters_written": n_done,
+        "repeated_share": round(repeated, 3),
     }
     return ConsistencyReport(ok=ok, checks=checks, issues=issues, detail=detail)
+
+
+def book_notes(result: NovelResult) -> List[str]:
+    """What the user should know about the finished book, besides `plan_notes`."""
+    notes = []
+    if result.standard_scenes:
+        notes.append(f"The AI's scene plan couldn't be used for {_chapters(result.standard_scenes)}, "
+                     "so a standard one was used there.")
+    unanswered = [t.description.rstrip(".?!") for t in result.bible.open_threads()]
+    if unanswered:
+        notes.append("These questions of the plot may still be open: " + "; ".join(unanswered) + ".")
+    if result.unread:
+        notes.append(f"The AI couldn't sum up {_chapters(result.unread)}. Check there that the story holds together.")
+    if result.repeated_share > prose.MOST_REPEATED:
+        notes.append(f"About {result.repeated_share:.0%} of the text repeats earlier sentences.")
+    return notes
 
 
 @dataclass
@@ -1868,8 +2033,8 @@ class FullLengthProjection:
 
 
 # VLM calls made ONCE per book, before the chapter loop: the StoryBible generation + the
-# book outline, in parts. (The per-chapter bible UPDATE is deterministic, not a VLM call,
-# so it is not counted here or per chapter.)
+# book outline, in parts. Second tries (a reply that can't be read, a scene that was cut
+# off or repeats itself) and a closing scene for open questions come on top.
 def setup_calls(chapters: int) -> int:
     return 1 + outline_parts(chapters)
 
@@ -1882,8 +2047,8 @@ def project_full_length(
     profile. `seconds_per_call` is a placeholder for the real ~7B per-call
     generation time (a Phase-8 measurement); the chapter count and the
     calls/chapter come from the real pipeline shape (one chapter-outline call +
-    one call per scene; the bible update is deterministic)."""
-    calls_per_chapter = plan_scene_count(spec.words_per_chapter) + 1  # scenes + chapter outline
+    one call per scene + one for the notes on the finished chapter)."""
+    calls_per_chapter = plan_scene_count(spec.words_per_chapter) + 2  # scenes + outline + notes
     def chapters_for(pages: int) -> int:
         words = pages * words_per_page
         return max(1, math.ceil(words / max(1, spec.words_per_chapter)))
@@ -1900,7 +2065,7 @@ def project_full_length(
             f"At {spec.words_per_chapter} words/chapter and ~{words_per_page} "
             f"words/page, a 200-300pp book is ~{ch_low}-{ch_high} chapters. "
             f"Each chapter costs ~{calls_per_chapter:.0f} VLM calls (one chapter "
-            f"outline + one per scene; the bible update is deterministic), plus "
+            f"outline + one per scene + one for the notes on it), plus "
             f"{setup_calls(ch_low)}-{setup_calls(ch_high)} setup calls (bible + book outline). "
             f"Seconds/call is a real-mode measurement (DEFERRED_VERIFICATION). "
             f"See the module README."
@@ -1918,7 +2083,7 @@ class NovelEvent:
     """One progress tick handed to `run_novel(..., on_event=...)`. The route maps
     these onto the async `Job` (jobs.py) so the poll shows chapter/scene."""
 
-    stage: str  # "bible" | "planning" | "outline" | "chapter_start" | "scene" | "chapter_done" | "assembling"
+    stage: str  # "bible" | "planning" | "outline" | "chapter_start" | "scene" | "reading" | "chapter_done" | "assembling"
     chapter: int = 0
     total_chapters: int = 0
     scene: int = 0
@@ -1926,7 +2091,7 @@ class NovelEvent:
     title: str = ""
     outline: Optional[BookOutline] = None
     last_chapter: int = 0  # "planning": chapters `chapter` to `last_chapter`
-    notes: List[str] = field(default_factory=list)  # "outline": `plan_notes`
+    notes: List[str] = field(default_factory=list)  # "outline" and "assembling": what to tell the user
 
 
 class NovelCancelled(RuntimeError):
@@ -1953,6 +2118,12 @@ async def _pace_mock() -> None:
 # ===========================================================================
 
 
+def _due_in_scene(due: Sequence[PlotThread], scene: int, n_scenes: int) -> List[PlotThread]:
+    """Which of a chapter's due questions scene `scene` answers: one a scene, counted
+    from the end, so the central one (the first) comes last."""
+    return [t for i, t in enumerate(due) if max(1, n_scenes - i) == scene]
+
+
 async def run_novel(
     spec: NovelSpec,
     *,
@@ -1964,8 +2135,9 @@ async def run_novel(
     checkpoint: Optional[Callable[[NovelResult], None]] = None,
 ) -> NovelResult:
     """The Task 1.6 long-book pipeline: bible -> book outline -> per chapter
-    {chapter outline -> per scene [retrieve + write + index] -> summarize ->
-    UPDATE bible} -> assemble.
+    {chapter outline -> per scene [retrieve + write] -> notes on what was written ->
+    summary, index and bible from those notes} -> assemble. When the last chapter
+    leaves a question of the plot open, one closing scene answers it.
 
     `draft_index` is the SESSION-LOCAL FAISS index (never the shared KB). Safe
     to call directly (tests, the demo, the job worker); the route wraps it in
@@ -1996,15 +2168,16 @@ async def run_novel(
         on_part=lambda first, last: emit(NovelEvent(
             stage="planning", chapter=first, last_chapter=last, total_chapters=spec.target_chapters)),
     )
-    emit(NovelEvent(stage="outline", total_chapters=len(outline.chapters), outline=outline,
-                    notes=plan_notes(bible, outline)))
+    notes = plan_notes(bible, outline)
+    emit(NovelEvent(stage="outline", total_chapters=len(outline.chapters), outline=outline, notes=notes))
 
     chapters: List[NovelChapter] = []
     prior_summaries: List[str] = []
     prev_chapter_tail = ""
+    known: Set[str] = set()  # the book's sentences so far
 
     result = NovelResult(spec=spec, bible=bible, chapters=chapters, accountant=acct,
-                         complete=False)
+                         complete=False, sample=vlm.is_canned(chat_client))
 
     total = len(outline.chapters)
     for plan in outline.chapters:
@@ -2017,45 +2190,74 @@ async def run_novel(
         chapter_outline = await generate_chapter_outline(
             spec, bible, plan, prior_summaries, client=chat_client, accountant=acct
         )
-        n_scenes = len(chapter_outline.scenes)
-        per_scene = words_per_scene(spec.words_per_chapter, n_scenes)
+        if not chapter_outline.model_authored:
+            result.standard_scenes.append(plan.number)
+        scenes = chapter_outline.scenes
+        per_scene = words_per_scene(spec.words_per_chapter, len(scenes))
+        written: List[GeneratedScene] = []
 
-        # -- Level 3: write each scene, indexing it for later continuity -------
-        scene_texts: List[str] = []
-        for scene in chapter_outline.scenes:
+        # -- Level 3: write each scene -----------------------------------------
+        async def write(scene: Scene, due: Sequence[PlotThread]) -> None:
             if cancelled():
                 raise NovelCancelled()
             emit(NovelEvent(stage="scene", chapter=plan.number, total_chapters=total,
-                            scene=scene.number, total_scenes=n_scenes, title=plan.title))
-            generated = await generate_scene(
+                            scene=scene.number, total_scenes=len(scenes), title=plan.title))
+            written.append(await generate_scene(
                 spec, bible, plan, chapter_outline, scene,
                 prior_summaries=prior_summaries, prev_chapter_tail=prev_chapter_tail,
                 per_scene_words=per_scene, draft_index=draft_index,
                 client=chat_client, accountant=acct,
-            )
-            scene_texts.append(generated.text)
-            # Index the finished scene so LATER scenes can retrieve it.
-            await asyncio.to_thread(
-                draft_index.add_scene, plan.number, scene.number, generated.text
-            )
+                earlier_scenes=list(written), due=due, known=known,
+            ))
+            known.update(text_checks.known_sentences(written[-1].text))
             await _pace_mock()
 
-        chapter_text = "\n\n".join(t for t in scene_texts if t)
-        summary = summarize_chapter(plan, chapter_outline, chapter_text)
+        async def read() -> Optional[ChapterRecord]:
+            if cancelled():
+                raise NovelCancelled()
+            emit(NovelEvent(stage="reading", chapter=plan.number, total_chapters=total, title=plan.title))
+            return await record_chapter(plan, "\n\n".join(s.text for s in written if s.text),
+                                        bible.open_threads(), client=chat_client, accountant=acct)
+
+        due = bible.due_threads(plan.number, total)
+        for scene in list(scenes):
+            await write(scene, _due_in_scene(due, scene.number, len(scenes)))
+
+        # -- Note what the chapter really says, and go on from that ------------
+        record = await read()
+        unanswered = [t for t in bible.open_threads() if t.description not in record.answered] if record else []
+        if unanswered and plan.number == total:
+            scenes.append(Scene(
+                number=len(scenes) + 1, setting=scenes[-1].setting, characters=scenes[-1].characters,
+                beat="The closing scene of the book. What was still open comes out and is settled."))
+            await write(scenes[-1], unanswered)
+            again = await read()
+            if again is not None:
+                record = ChapterRecord(happened=again.happened, facts=again.facts,
+                                       answered={**record.answered, **again.answered})
+        if record is None and not vlm.is_canned(chat_client):
+            result.unread.append(plan.number)
+            record = ChapterRecord(happened=chapter_beats(chapter_outline) or plan.arc)  # as planned; nothing answered
+
+        chapter_text = "\n\n".join(s.text for s in written if s.text)
+        summary = summarize_chapter(plan, chapter_outline, chapter_text, record=record)
         chapters.append(NovelChapter(
             number=plan.number, title=plan.title, arc=plan.arc,
-            text=chapter_text, summary=summary, scene_count=n_scenes,
+            text=chapter_text, summary=summary, scene_count=len(scenes),
         ))
         prior_summaries.append(summary)
         prev_chapter_tail = chapter_text
+        # For the later chapters' retrieval: the facts, or, without any, what was planned.
+        await asyncio.to_thread(draft_index.add_notes, plan.number,
+                                (record.facts if record else []) or [s.beat for s in scenes])
 
         # -- UPDATE the StoryBible after every chapter -------------------------
-        bible.update_after_chapter(plan.number, plan, chapter_outline, summary)
+        bible.update_after_chapter(plan.number, plan, chapter_outline, summary, record)
 
         log.info(
             "novel ch.%d/%d done: %d scene(s), %d words, bible rev %d, "
             "%d thread(s) open",
-            plan.number, total, n_scenes, count_words(chapter_text),
+            plan.number, total, len(scenes), count_words(chapter_text),
             bible.revision, len(bible.open_threads()),
         )
         emit(NovelEvent(stage="chapter_done", chapter=plan.number, total_chapters=total,
@@ -2064,8 +2266,8 @@ async def run_novel(
         if checkpoint is not None:
             checkpoint(result)
 
-    emit(NovelEvent(stage="assembling", total_chapters=total))
     result.complete = True
+    emit(NovelEvent(stage="assembling", total_chapters=total, notes=[*notes, *book_notes(result)]))
     log.info(
         "novel assembled: '%s', %d chapter(s), %d words, %d call(s), peak "
         "%d/%d tokens, %d overflow(s)",
