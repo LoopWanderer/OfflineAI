@@ -108,7 +108,7 @@ def read(photo: Image.Image) -> str:
     words = phrase(colours)
     if words:
         describe._cache_put(_key(picture), words)  # noqa: SLF001
-        log.info("look-around: the room in the photo: %s", words)
+        log.info("look-around: the room in the photo: %s (the reader said %r)", words, (reply or "")[:200])
     else:
         log.warning("look-around: the photo reader named no colours: %r", (reply or "")[:200])
     return words
