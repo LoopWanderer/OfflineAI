@@ -2673,46 +2673,6 @@ def test_cn_working_size_clamps_and_rounds_to_multiple_of_16():
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture()
-def trail(studio_env, monkeypatch):
-    """Every (progress, phase) a job goes through, with ComfyUI sending what it really
-    sent on the card: a bar of its own for each thing it prepares, then the sampler's."""
-    from backend import comfy_driver as cd
-
-    seen = []
-    real_update, real_start = jobs.ImageJob.update, jobs.ImageJob.mark_running
-    real_run = cd.MockComfyClient.execute_workflow
-
-    def update(self, **values):
-        real_update(self, **values)
-        seen.append((self.progress, self.phase))
-
-    def mark_running(self, **values):
-        real_start(self, **values)
-        seen.append((self.progress, self.phase))
-
-    def execute(self, workflow, *, on_event=None, **kwargs):
-        kinds = {"AIO_Preprocessor": (1,), "LoadFluxIPAdapter": (6, 34), "LoadImage": (1,)}
-        started = [False]
-
-        def relay(event):
-            on_event(event)
-            if event.type == "start" and not started[0]:
-                started[0] = True
-                for node_id, node in workflow.items():
-                    for steps in kinds.get(node["class_type"], ()):
-                        for value in range(1, steps + 1):
-                            on_event(cd.ProgressEvent(type="progress", node=node_id, value=value, max=steps,
-                                                      fraction=value / steps))
-
-        return real_run(self, workflow, on_event=relay, **kwargs)
-
-    monkeypatch.setattr(jobs.ImageJob, "update", update)
-    monkeypatch.setattr(jobs.ImageJob, "mark_running", mark_running)
-    monkeypatch.setattr(cd.MockComfyClient, "execute_workflow", execute)
-    return seen
-
-
 @pytest.mark.parametrize("path, body, doing", [
     ("generate", '{"mode": "reference", "prompt": "x", "images": ["PHOTO"]}', "Sampling"),
     ("generate", '{"mode": "i2i", "prompt": "x", "images": ["PHOTO"]}', "Sampling"),
@@ -2723,7 +2683,7 @@ def trail(studio_env, monkeypatch):
     ("upscale", '{"image": "PHOTO", "scale": 2}', "Upscaling"),
     ("facerestore", '{"image": "PHOTO"}', None),
 ])
-def test_the_bar_counts_only_the_steps_that_draw(trail, path, body, doing):
+def test_the_bar_counts_only_the_steps_that_draw(studio_env, trail, path, body, doing):
     """It ran to 100 % and started again for everything that is prepared first."""
     response = client.post(f"/api/image_studio/{path}", content=body.replace("PHOTO", _png_data_url(256, 256)),
                            headers={"content-type": "application/json"})

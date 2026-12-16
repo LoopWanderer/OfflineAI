@@ -176,3 +176,44 @@ def open_page(in_browser):
         return in_browser("await later(100);" + script, body=head + body)
 
     return run_page
+
+
+@pytest.fixture()
+def trail(monkeypatch):
+    """Every (progress, phase) a job goes through, with ComfyUI sending what it really
+    sent on the card: a bar of its own for each thing it prepares, then the sampler's."""
+    from backend import comfy_driver as cd
+    from backend.products.image_studio import jobs
+
+    seen = []
+    real_update, real_start = jobs.ImageJob.update, jobs.ImageJob.mark_running
+    real_run = cd.MockComfyClient.execute_workflow
+
+    def update(self, **values):
+        real_update(self, **values)
+        seen.append((self.progress, self.phase))
+
+    def mark_running(self, **values):
+        real_start(self, **values)
+        seen.append((self.progress, self.phase))
+
+    def execute(self, workflow, *, on_event=None, **kwargs):
+        kinds = {"AIO_Preprocessor": (1,), "LoadFluxIPAdapter": (6, 34), "LoadImage": (1,)}
+        started = [False]
+
+        def relay(event):
+            on_event(event)
+            if event.type == "start" and not started[0]:
+                started[0] = True
+                for node_id, node in workflow.items():
+                    for steps in kinds.get(node["class_type"], ()):
+                        for value in range(1, steps + 1):
+                            on_event(cd.ProgressEvent(type="progress", node=node_id, value=value, max=steps,
+                                                      fraction=value / steps))
+
+        return real_run(self, workflow, on_event=relay, **kwargs)
+
+    monkeypatch.setattr(jobs.ImageJob, "update", update)
+    monkeypatch.setattr(jobs.ImageJob, "mark_running", mark_running)
+    monkeypatch.setattr(cd.MockComfyClient, "execute_workflow", execute)
+    return seen

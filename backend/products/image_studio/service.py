@@ -465,16 +465,21 @@ def _generate_results_dir(job_id: str) -> Path:
     return directory
 
 
-def _apply_comfy_progress(job: jobs.ImageJob, event: comfy_driver.ProgressEvent) -> None:
+def _apply_comfy_progress(
+    job: jobs.ImageJob, event: comfy_driver.ProgressEvent, *, after: float = 0.0,
+) -> None:
     """Map a ComfyUI execution event onto the pollable ImageJob's progress. Only
     the sampler's steps count (an upscale: its tiles); what comes before them
-    sends bars of its own and reads "Preparing…" (KI-228)."""
+    sends bars of its own and reads "Preparing…" (KI-228). Where an earlier step
+    filled the bar up to `after`, the sampler fills the rest, and a second try after
+    running out of memory doesn't send the bar back (KI-247)."""
     if event.type == "start":
         job.mark_running(phase="Preparing…")
     elif event.type == "progress" and event.max and event.main:
         doing = "Upscaling" if event.node_type in comfy_driver.UPSCALE_NODES else "Sampling"
+        done = event.value / event.max
         job.update(
-            progress=event.value / event.max,
+            progress=max(job.progress, after + (1 - after) * done) if after else done,
             phase=f"{doing}… step {event.value}/{event.max}",
         )
     elif event.type == "executed":

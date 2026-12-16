@@ -103,6 +103,10 @@ STAGING_STRUCTURE_FEATURE = "staging_structure"
 # The mode label the shared job carries (its `mode` field).
 STRUCTURE_MODE = "staging_structure"
 
+# How much of a staging job's bar reading the room's structure fills. The drawing fills
+# the rest; it used to start again from 0 (KI-247).
+_STRUCTURE_BAR = 0.1
+
 
 def _touch_staging_idle() -> None:
     """Re-touch the staging service idle window so a slow real preprocess can't
@@ -474,11 +478,11 @@ def _run_staging_job(
 
     def on_struct_progress(stage: str, fraction: float) -> None:
         # Structure extraction is the first slice of the job's progress bar.
-        job.update(progress=min(0.1, 0.1 * fraction), phase=stage)
+        job.update(progress=_STRUCTURE_BAR * min(1.0, fraction), phase=stage)
         _touch_staging_gen_idle()
 
     def on_progress(event: comfy_driver.ProgressEvent) -> None:
-        _apply_comfy_progress(job, event)
+        _apply_comfy_progress(job, event, after=_STRUCTURE_BAR)
         _touch_staging_gen_idle()
 
     def on_phase(text: str) -> None:
@@ -786,11 +790,11 @@ def _run_place_furniture_job(
     save_dir = _place_results_dir(job.id)
 
     def on_struct_progress(stage: str, fraction: float) -> None:
-        job.update(progress=min(0.08, 0.08 * fraction), phase=stage)
+        job.update(progress=_STRUCTURE_BAR * min(1.0, fraction), phase=stage)
         _touch_staging_place_idle()
 
     def on_progress(event: comfy_driver.ProgressEvent) -> None:
-        _apply_comfy_progress(job, event)
+        _apply_comfy_progress(job, event, after=_STRUCTURE_BAR)
         _touch_staging_place_idle()
 
     def on_phase(text: str) -> None:
@@ -1032,11 +1036,11 @@ def _run_multiview_job(
     save_dir = _multiview_results_dir(job.id)
 
     def on_struct_progress(stage: str, fraction: float) -> None:
-        job.update(progress=min(0.08, 0.08 * fraction), phase=stage)
+        job.update(progress=_STRUCTURE_BAR * min(1.0, fraction), phase=stage)
         _touch_staging_multiview_idle()
 
     def on_progress(event: comfy_driver.ProgressEvent) -> None:
-        _apply_comfy_progress(job, event)
+        _apply_comfy_progress(job, event, after=_STRUCTURE_BAR)
         _touch_staging_multiview_idle()
 
     def on_phase(text: str) -> None:
@@ -1509,7 +1513,7 @@ def _band_progress(job: jobs.ImageJob, label: str, band: Tuple[float, float]):
 
     def on_progress(event: comfy_driver.ProgressEvent) -> None:
         if event.type == "progress" and event.max and event.main:
-            job.update(progress=low + (high - low) * event.value / event.max,
+            job.update(progress=max(job.progress, low + (high - low) * event.value / event.max),
                        phase=f"{label}… step {event.value}/{event.max}")
         _touch_lookaround_idle()
 

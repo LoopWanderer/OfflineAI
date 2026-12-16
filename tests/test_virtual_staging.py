@@ -2049,6 +2049,38 @@ def test_several_angles_share_one_progress_bar(tmp_path):
     assert seen == [(i, 3 * steps) for i in range(1, 3 * steps + 1)]
 
 
+@pytest.mark.parametrize("path, body", [
+    ("furnish", {"style": "modern"}), ("restyle", {"style": "modern"}), ("exterior", {"style": "modern"}),
+    ("multiview", {"angle_count": 3}), ("place_furniture", {"object_label": "armchair"}),
+    ("lookaround", {"stage": "furnish", "style": "modern"}),
+])
+@pytest.mark.parametrize("out_of_memory", [False, True], ids=["", "second_try"])
+def test_the_staging_bar_never_goes_back(staging_env, trail, monkeypatch, path, body, out_of_memory):
+    """KI-247: reading the room filled the bar to 10 %, then the drawing began at 4 %."""
+    monkeypatch.setattr(config, "COMFY_MOCK_STEPS", 28)  # one step is less than the 10 %
+    body = {"image": _room_png(), **body}
+    if path == "place_furniture":
+        body.update(mask=_mask_png(), furniture=_furniture_png())
+    if out_of_memory:
+        real_run, broke = comfy_driver.run_workflow, []
+
+        def runs_out_once(*args, **kwargs):
+            images = real_run(*args, **kwargs)
+            if not broke and any(" step " in phase for _, phase in trail):
+                broke.append(True)  # at the end of the first picture, on the bigger model
+                raise comfy_driver.ComfyOutOfMemoryError("CUDA out of memory")
+            return images
+
+        monkeypatch.setattr(comfy_driver, "run_workflow", runs_out_once)
+    resp = client.post(f"/api/image_studio/staging/{path}", json=body)
+    assert resp.status_code == 200, resp.text
+    job = _poll(resp.json()["id"], timeout=30)
+    assert job["status"] == "complete", job["error"]
+    bars = [bar for bar, _ in trail]
+    assert bars == sorted(bars), trail
+    assert sum("step 1/" in phase for _, phase in trail) >= (2 if out_of_memory else 1)
+
+
 def test_multiview_rejects_bad_selection_with_422(staging_env):
     resp = client.post("/api/image_studio/staging/multiview",
                        json={"image": _staged_png(), "style": "on-the-moon"})
