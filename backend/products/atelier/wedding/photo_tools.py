@@ -259,9 +259,22 @@ def _replacebg_pass(input_path: Path, prompt: str, size: Tuple[int, int]) -> _Pa
     )
 
 
-def _run_pass(pass_: _Pass, *, save_dir: Path, manager, on_progress: ProgressCb) -> comfy_driver.ComfyImage:
+# What the page says while a pass runs.
+_PASS_LABELS = {
+    "facerestore": "Repairing faces",
+    "upscale": "Enlarging",
+    "removebg": "Removing the background",
+    "replacebg": "Painting the new background",
+}
+
+
+def _run_pass(pass_: _Pass, *, save_dir: Path, manager, on_progress: ProgressCb,
+              band: Tuple[float, float] = (0.1, 1.0)) -> comfy_driver.ComfyImage:
     """Acquire exactly this pass's models (swapping out any sibling), run the
-    reused recipe, and return the result image."""
+    reused recipe, and return the result image. `band` is the pass's share of
+    the whole bar; only the sampler's steps (an upscale: its tiles) move it (KI-228)."""
+    label, (low, high) = _PASS_LABELS[pass_.name], band
+    on_progress(low, f"{label}…")
     _acquire_photo_models(pass_.model_keys, manager=manager)
     log.info(
         "Wedding photo: pass '%s' via Image Studio recipe %s (keys=%s, "
@@ -271,8 +284,9 @@ def _run_pass(pass_: _Pass, *, save_dir: Path, manager, on_progress: ProgressCb)
     )
 
     def _cb(event: comfy_driver.ProgressEvent) -> None:
-        if event.type == "progress" and event.max:
-            on_progress(event.value / event.max, f"{pass_.name}… step {event.value}/{event.max}")
+        if event.type == "progress" and event.max and event.main:
+            on_progress(low + (high - low) * event.value / event.max,
+                        f"{label}… step {event.value}/{event.max}")
 
     try:
         images = comfy_driver.run_workflow(
@@ -346,15 +360,13 @@ def run_photo_tool(
         if recipe == "restore":
             # Two passes: repair faces (GFPGAN) THEN enlarge (Real-ESRGAN). The
             # swap between them is the clean within-tab engine hand-off.
-            progress(0.1, "Repairing faces…")
             restored = _run_pass(_facerestore_pass(input_path), save_dir=save_dir,
-                                  manager=manager, on_progress=progress)
+                                  manager=manager, on_progress=progress, band=(0.1, 0.55))
             mid_path = save_dir / "restored.png"
             mid_path.write_bytes(restored.data)
             passes_run.append("facerestore")
-            progress(0.55, "Enlarging…")
             result = _run_pass(_upscale_pass(mid_path, restored_size(restored, size), scale),
-                               save_dir=save_dir, manager=manager, on_progress=progress)
+                               save_dir=save_dir, manager=manager, on_progress=progress, band=(0.55, 1.0))
             passes_run.append("upscale")
         elif recipe == "facerestore":
             result = _run_pass(_facerestore_pass(input_path), save_dir=save_dir,

@@ -2038,6 +2038,17 @@ def test_multiview_default_angle_count(staging_env):
     assert len(job["images"]) == config.IMAGE_STUDIO_MULTIVIEW_DEFAULT_ANGLES
 
 
+def test_several_angles_share_one_progress_bar(tmp_path):
+    """KI-228: the bar ran to 100 % and started again for each angle."""
+    seen = []
+    res = multiview.run_multiview(
+        options=multiview.plan(style="modern", angle_count=3), maps=_fake_maps(tmp_path), save_dir=tmp_path,
+        on_progress=lambda e: seen.append((e.value, e.max)) if e.type == "progress" else None)
+    steps = config.COMFY_MOCK_STEPS
+    assert len(res.images) == 3
+    assert seen == [(i, 3 * steps) for i in range(1, 3 * steps + 1)]
+
+
 def test_multiview_rejects_bad_selection_with_422(staging_env):
     resp = client.post("/api/image_studio/staging/multiview",
                        json={"image": _staged_png(), "style": "on-the-moon"})

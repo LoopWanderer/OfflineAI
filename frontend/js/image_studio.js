@@ -301,17 +301,28 @@
     }
     slotRenderers[slotId] = renderPreview;
 
+    let newest = 0; // the last picture chosen for a one-picture slot
+
     function addFiles(fileList) {
-      Array.from(fileList || []).forEach((file) => {
-        if (!file || !file.type || file.type.indexOf("image/") !== 0) {
-          return;
+      let files = Array.from(fileList || []).filter((file) => file && (file.type || "").startsWith("image/"));
+      if (max === 1 && files.length) {
+        // The new picture takes the old one's place (KI-231). The old one goes at
+        // once, so that a quick click can't start a job with it.
+        files = files.slice(0, 1);
+        newest += 1;
+        if (uploadSlots[slotId].length) {
+          uploadSlots[slotId] = [];
+          renderPreview();
         }
+      }
+      const turn = newest;
+      files.forEach((file) => {
         if (uploadSlots[slotId].length >= max) {
           return;
         }
         const reader = new FileReader();
         reader.onload = () => {
-          if (uploadSlots[slotId].length < max) {
+          if (turn === newest && uploadSlots[slotId].length < max) {
             uploadSlots[slotId].push({ dataUrl: reader.result, name: file.name });
             renderPreview();
           }

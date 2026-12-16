@@ -405,6 +405,21 @@ def test_an_upright_phone_photo_is_not_squeezed(wed_env):
         assert img.size == (960, 1280)
 
 
+@pytest.mark.parametrize("preset, first, last", [
+    ("restore", "Repairing faces…", "Enlarging… step"),
+    ("replacebg", "Painting the new background…", "Painting the new background… step"),
+])
+def test_a_photo_edit_has_one_bar_with_plain_names(wed_env, preset, first, last):
+    """KI-228: the bar started again for the second pass, and said "replacebg… step 5/25"."""
+    trail = []
+    pt.run_photo_tool(preset, _png_data_url(), save_dir=session.get_store().temp_dir(WED_PRODUCT),
+                      prompt="a sunlit garden", on_progress=lambda *step: trail.append(step))
+    bars, phases = zip(*trail)
+    assert list(bars) == sorted(bars) and bars[-1] == 1.0
+    assert phases[0] == first and phases[-1] == "Photo ready" and phases[-2].startswith(last)
+    assert not any(name in phase for phase in phases for name in ("facerestore", "upscale", "replacebg"))
+
+
 def test_wedding_replacebg_softens_the_mask_like_image_studio():
     # KI-121: Wedding runs Image Studio's replacebg.json, so it passes the same
     # grow + feather as Image Studio's replace-background.

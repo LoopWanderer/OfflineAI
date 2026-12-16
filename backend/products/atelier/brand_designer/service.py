@@ -191,7 +191,7 @@ def _run_logos_job(job: design_jobs.DesignJob, prompt: str, count: int, seed: in
         return
 
     def on_progress(event: comfy_driver.ProgressEvent) -> None:
-        if event.type == "progress" and event.max:
+        if event.type == "progress" and event.max and event.main:
             job.update(progress=0.1 + 0.85 * event.value / event.max,
                        phase=f"Drawing {count} logo mark(s)… step {event.value}/{event.max}")
         _touch()

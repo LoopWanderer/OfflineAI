@@ -1508,7 +1508,7 @@ def _band_progress(job: jobs.ImageJob, label: str, band: Tuple[float, float]):
     low, high = band
 
     def on_progress(event: comfy_driver.ProgressEvent) -> None:
-        if event.type == "progress" and event.max:
+        if event.type == "progress" and event.max and event.main:
             job.update(progress=low + (high - low) * event.value / event.max,
                        phase=f"{label}… step {event.value}/{event.max}")
         _touch_lookaround_idle()

@@ -716,6 +716,26 @@ class ProgressEvent:
     fraction: Optional[float] = None
     prompt_id: Optional[str] = None
     message: str = ""
+    # `run_workflow` fills these in for a "progress" event: the type of the node
+    # whose bar it is, and whether that bar is the job itself (KI-228). Loading an
+    # add-on or reading the photo's lines sends bars too, each up to 100 %.
+    node_type: str = ""
+    main: bool = True
+
+
+SAMPLER_NODES = {"KSampler", "KSamplerAdvanced", "SamplerCustom", "SamplerCustomAdvanced", "XlabsSampler"}
+UPSCALE_NODES = {"ImageUpscaleWithModel"}
+
+
+def main_nodes(workflow: Dict[str, dict]) -> set:
+    """The ids of the nodes whose progress bar is the job itself: the sampler, or
+    the upscaler in a recipe without one. Empty for a quick tool with neither."""
+    for types in (SAMPLER_NODES, UPSCALE_NODES):
+        found = {str(i) for i, node in workflow.items()
+                 if isinstance(node, dict) and node.get("class_type") in types}
+        if found:
+            return found
+    return set()
 
 
 def _emit(on_event: Optional[Callable[[ProgressEvent], None]], event: ProgressEvent) -> None:
@@ -1731,10 +1751,8 @@ class MockComfyClient:
         delay = float(config.COMFY_MOCK_STEP_DELAY_S)
         oom = self._wants_oom(workflow)
         node_error = self._wants_node_error(workflow)
-        sampler = self._first_node(
-            workflow,
-            {"KSampler", "KSamplerAdvanced", "SamplerCustom", "SamplerCustomAdvanced", "XlabsSampler"},
-        ) or next(iter(workflow), "1")
+        sampler = (self._first_node(workflow, SAMPLER_NODES)
+                   or self._first_node(workflow, UPSCALE_NODES) or next(iter(workflow), "1"))
 
         for i in range(1, steps + 1):
             if delay > 0:
@@ -2657,8 +2675,13 @@ def run_workflow(
     `ComfyOutOfMemoryError` (use `run_workflow_with_fallback`).
     """
     active_client = client if client is not None else get_client()
+    wf: Dict[str, dict] = {}
+    main: set = set()
 
     def handle(event: ProgressEvent) -> None:
+        if event.type == "progress" and event.node is not None:
+            event.node_type = str(wf.get(str(event.node), {}).get("class_type", ""))
+            event.main = str(event.node) in main
         _apply_event_to_job(job, event)
         if on_progress is not None:
             on_progress(event)
@@ -2680,6 +2703,7 @@ def run_workflow(
                 params = _append_injection(params, selector, {"image": uploaded.name})
         wf = inject_params(wf, params)
         validate_workflow(wf, strict_models=strict_models, extra_known_models=extra_known_models)
+        main = main_nodes(wf)
         save_target = Path(save_dir) if save_dir is not None else _default_results_dir()
         log.info("running ComfyUI workflow '%s' (%d node(s), client=%s)",
                  name, len(wf), type(active_client).__name__)

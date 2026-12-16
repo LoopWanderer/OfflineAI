@@ -106,3 +106,45 @@ def test_a_click_before_the_photo_is_read_gets_a_message(page):
         await reading; await send('generate-submit');
         return [said, shown(byId('generate-error')), sent.length];
     """) == ["Upload at least one image for this sub-mode.", False, 1]
+
+
+def test_a_new_photo_takes_the_place_of_the_old_one(page):
+    """KI-231: a field for one photo ignored the second one, and the job ran on the first."""
+    one, replaced, several = page("""
+        const red = picture('red.png', 'red'), blue = picture('blue.png', 'blue');
+        const single = [...document.querySelectorAll('[data-upload-slot][data-max-images="1"]')].map((z) => z.dataset.uploadSlot);
+        const replaced = {};
+        for (const slot of single) {
+          await drop(slot, red); await drop(slot, blue); const dropped = names(slot).join();
+          await choose(slot, red); replaced[slot] = [dropped, names(slot).join()];
+        }
+        await drop('generate-ref', red); await drop('generate-ref', blue);
+        zone('generate-ref').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: bag([picture('green.png', 'green')]) }));
+        await later(300);
+        return [single.length, replaced, names('generate-ref')];
+    """)
+    assert one == len(replaced) > 10
+    assert set(map(tuple, replaced.values())) == {("blue.png", "red.png")}
+    assert several == ["red.png", "blue.png"]  # a field for several is as it was
+
+
+def test_the_job_and_the_brush_get_the_new_photo(page):
+    said, sent, brush_follows = page("""
+        const preview = () => document.querySelector('[data-preview-slot="edit-image"] img').src;
+        await drop('edit-image', picture('red.png', 'red'));
+        const brush = () => [...document.querySelectorAll('img.mask-brush-img')].map((i) => i.src);
+        await until(() => brush().includes(preview()), 'the brush to show the photo');
+        await drop('edit-image', picture('blue.png', 'blue'));
+        await until(() => brush().includes(preview()), 'the brush to show the new photo');
+
+        byId('generate-prompt').value = 'x'; subMode('i2i');
+        await drop('generate-input', picture('red.png', 'red'));
+        const red = document.querySelector('[data-preview-slot="generate-input"] img').src;
+        const reading = drop('generate-input', picture('blue.png', 'blue'));
+        click(byId('generate-submit')); await later(0);  // before the new one is read
+        const said = byId('generate-error').textContent;
+        await reading; await send('generate-submit');
+        return [said, sent.map(([path, body]) => body.images[0] === red), true];
+    """)
+    assert said == "Upload at least one image for this sub-mode."  # not a job with the old photo
+    assert sent == [False] and brush_follows

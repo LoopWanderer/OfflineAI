@@ -44,7 +44,7 @@ import math
 import os
 import random
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -814,13 +814,20 @@ def run_multiview(
         #    warped depth. Once a prior angle downgraded, this one skips straight
         #    to Q4_K_M.
         force_base = "q4km" if base_used == "Q4_K_M" else None
+
+        def all_angles(event: comfy_driver.ProgressEvent, before: int = index) -> None:
+            # One bar over all angles, not one that starts again for each (KI-228).
+            if event.type == "progress" and event.max:
+                event = replace(event, value=before * event.max + event.value, max=len(plans) * event.max)
+            on_progress(event)
+
         p_images, p_base = _real_render_angle(
             options=options,
             inputs=inputs,
             working=working,
             save_dir=save_dir,
             workflow_name=f"multiview_angle_{index:02d}",
-            on_progress=on_progress,
+            on_progress=all_angles if on_progress else None,
             force_base=force_base,
             force_oom=(force_oom and force_base is None),
         )

@@ -464,13 +464,16 @@ def _generate_results_dir(job_id: str) -> Path:
 
 
 def _apply_comfy_progress(job: jobs.ImageJob, event: comfy_driver.ProgressEvent) -> None:
-    """Map a ComfyUI execution event onto the pollable ImageJob's progress."""
+    """Map a ComfyUI execution event onto the pollable ImageJob's progress. Only
+    the sampler's steps count (an upscale: its tiles); what comes before them
+    sends bars of its own and reads "Preparing…" (KI-228)."""
     if event.type == "start":
-        job.mark_running(phase="Sampling…")
-    elif event.type == "progress" and event.max:
+        job.mark_running(phase="Preparing…")
+    elif event.type == "progress" and event.max and event.main:
+        doing = "Upscaling" if event.node_type in comfy_driver.UPSCALE_NODES else "Sampling"
         job.update(
             progress=event.value / event.max,
-            phase=f"Sampling… step {event.value}/{event.max}",
+            phase=f"{doing}… step {event.value}/{event.max}",
         )
     elif event.type == "executed":
         job.update(phase="Decoding & saving…")
@@ -1143,7 +1146,7 @@ def _enhance_step_progress(job: jobs.ImageJob, label: str, low: float, high: flo
     the [low, high] slice of the whole Enhance job's bar."""
 
     def on_progress(event: comfy_driver.ProgressEvent) -> None:
-        if event.type == "progress" and event.max:
+        if event.type == "progress" and event.max and event.main:
             job.update(
                 progress=low + (high - low) * (event.value / event.max),
                 phase=f"{label}… step {event.value}/{event.max}",
@@ -1995,7 +1998,7 @@ def _run_tryon_job(job: jobs.ImageJob, plan: _TryOnPlan) -> None:
             job.update(phase="Detecting the clothing region…")
             auto_mask = tryon_prep.build_agnostic_mask(
                 plan.person_path, category=plan.category, out_dir=save_dir,
-                on_progress=on_progress,
+                on_progress=lambda event: _touch_tryon_idle(),  # the phase above stays
             )
             # Give the auto mask a UNIQUE upload basename. ComfyUI's input/ dir is
             # flat and keyed on filename (upload_image overwrites by name), so the
