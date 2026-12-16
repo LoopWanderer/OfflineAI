@@ -1532,6 +1532,88 @@ def test_a_clip_reported_as_its_audio_copy_takes_the_video_and_frame_with_it(com
     assert _files(out) == ["offline_ai_video_faceswap_000011.mp4", "offline_ai_video_faceswap_00002.mp4"]
 
 
+def _photo_recipe():
+    return {
+        "1": {"class_type": "LoadImage", "inputs": {"image": ""}, "_meta": {"title": "In"}},
+        "2": {"class_type": "SaveImage",
+              "inputs": {"filename_prefix": "offline_ai_test", "images": ["1", 0]}},
+    }
+
+
+def test_the_mock_answers_a_repeated_request_from_memory_like_comfyui(tmp_path, comfy_dirs, monkeypatch):
+    """What ComfyUI does, and why the second of two identical requests failed
+    (KI-243): it names the file of the first run, which the app has deleted."""
+    monkeypatch.setattr(cd, "give_outputs_their_own_names", lambda wf: "")  # as before the fix
+    client = cd.MockComfyClient()
+    cd.run_workflow(_photo_recipe(), client=client, save_dir=tmp_path / "a")
+    with pytest.raises(cd.ComfyError, match="no longer there"):
+        cd.run_workflow(_photo_recipe(), client=client, save_dir=tmp_path / "b")
+    # Another picture in between, or ComfyUI's memory emptied, and it works again.
+    other = _photo_recipe()
+    other["1"]["inputs"]["image"] = "another.png"
+    cd.run_workflow(other, client=client, save_dir=tmp_path / "c")
+    assert cd.run_workflow(_photo_recipe(), client=client, save_dir=tmp_path / "d")
+    client.free_memory()
+    assert cd.run_workflow(_photo_recipe(), client=client, save_dir=tmp_path / "e")
+
+
+def test_the_same_request_twice_gives_two_pictures(tmp_path, comfy_dirs):
+    """KI-243: every run's files have a name of their own, begin with the app's
+    prefix, and all go from ComfyUI's folder when the run has them."""
+    src = tmp_path / "face.png"
+    src.write_bytes(png_bytes())
+    client = cd.MockComfyClient()
+    names = []
+    for turn in range(3):
+        images = cd.run_workflow(_photo_recipe(), input_images={"title:In": src}, client=client,
+                                 save_dir=tmp_path / f"turn{turn}")
+        assert len(images) == 1 and images[0].path.is_file()
+        names.append(images[0].filename)
+        assert _files(comfy_dirs["output"]) == [] == _files(comfy_dirs["input"])
+    assert len(set(names)) == 3
+    assert all(name.startswith("offline_ai_test_") for name in names)
+    assert {call["action"] for call in client.calls} == {"execute"}
+
+
+def test_every_bundled_recipe_gets_names_of_its_own_that_the_sweep_knows(comfy_dirs):
+    recipes = [p for p in sorted(config.PRODUCTS_DIR.rglob("workflows/*.json"))]
+    checked = 0
+    for path in recipes:
+        wf = cd.load_workflow(path)
+        before = {i: n["inputs"]["filename_prefix"] for i, n in wf.items()
+                  if "filename_prefix" in n.get("inputs", {})}
+        token = cd.give_outputs_their_own_names(wf)
+        assert before, path.name
+        for node_id, prefix in before.items():
+            assert wf[node_id]["inputs"]["filename_prefix"] == f"{prefix}_{token}", path.name
+            (comfy_dirs["output"] / f"{prefix}_{token}_00001_.png").write_bytes(b"x")
+            checked += 1
+    assert checked >= 30
+    cd.sweep_app_files("test")
+    assert _files(comfy_dirs["output"]) == []
+
+
+def test_a_clip_with_a_name_of_its_own_still_takes_its_siblings_with_it(comfy_dirs):
+    """KI-155's rule on KI-243's names: the clip, its first frame and the copy with
+    the sound all go, another run's clip stays."""
+    out = comfy_dirs["output"]
+    mine, theirs = "offline_ai_video_faceswap_3f9a01c2_00001", "offline_ai_video_faceswap_77aa01c2_00001"
+    for name in (f"{mine}.mp4", f"{mine}.png", f"{mine}-audio.mp4", f"{theirs}.mp4"):
+        (out / name).write_bytes(b"x")
+    assert cd._delete_run_outputs([cd.ComfyImage(filename=f"{mine}-audio.mp4", type="output")]) == 3
+    assert _files(out) == [f"{theirs}.mp4"]
+
+
+def test_a_result_comfyui_no_longer_has_is_said_in_plain_words():
+    def handler(request):
+        return httpx.Response(404)
+
+    with pytest.raises(cd.ComfyError) as caught:
+        make_http_client(handler).fetch_image("offline_ai_upscale_00001_.png")
+    assert str(caught.value) == cd.RESULT_GONE_MSG
+    assert "404" not in str(caught.value) and "http" not in str(caught.value)
+
+
 def test_real_mode_cleans_comfyuis_own_folders(tmp_path, monkeypatch):
     monkeypatch.setitem(config.COMPONENT_MODE, "comfy", "real")
     monkeypatch.setattr(config, "COMFY_INPUT_DIR", tmp_path / "ComfyUI" / "input")

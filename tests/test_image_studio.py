@@ -634,6 +634,25 @@ def test_facerestore_runs_base_independent_with_the_flux_base_unloaded(studio_en
     assert _est_vram() < 2  # ~1GB GFPGAN, never the 11GB base
 
 
+@pytest.mark.parametrize("path, payload", [
+    ("generate", {"prompt": "a red barn", "seed": 4242, "aspect": "square"}),
+    ("upscale", {"scale": 2}),
+    ("removebg", {}),
+    ("facerestore", {"strength": 0.6}),
+])
+def test_the_same_picture_can_be_asked_for_twice_in_a_row(studio_env, path, payload):
+    """KI-243 (machine 3, 2026-12-16): the second of two identical requests failed
+    with "404 Not Found", because ComfyUI named a file the app had deleted."""
+    if path != "generate":
+        payload = {**payload, "image": _png_data_url(64, 64)}
+    for _ in range(3):
+        response = client.post(f"/api/image_studio/{path}", json=payload)
+        assert response.status_code == 200, response.text
+        job = _poll_to_terminal(response.json()["id"])
+        assert job["status"] == "complete", job["error"]
+        assert len(job["images"]) == 1
+
+
 # -- cross-sub-mode model management -----------------------------------------
 
 

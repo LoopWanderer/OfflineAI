@@ -621,6 +621,18 @@ def test_flashcards_carry_data_urls(lt_env, tmp_path):
     model_manager.get_manager().release_all()
 
 
+def test_two_words_with_the_same_description_both_get_their_picture(lt_env, tmp_path):
+    """KI-243: "hello" and "goodbye" were both "Two people waving at each other on a
+    street", and the second card failed."""
+    same = "Two people waving at each other on a street"
+    requests = [lesson_render.FlashcardRequest(id=f"v{i}", item_index=i, term=t, prompt=same)
+                for i, t in enumerate(("Hola", "Adiós", "Chao"))]
+    cards = lesson_render.render_flashcards(requests, save_dir=tmp_path)
+    assert [c["term"] for c in cards] == ["Hola", "Adiós", "Chao"]
+    assert all(c["data_url"].startswith("data:image/png;base64,") for c in cards)
+    model_manager.get_manager().release_all()
+
+
 # ===========================================================================
 # speaking: alignment + feedback + honest note
 # ===========================================================================

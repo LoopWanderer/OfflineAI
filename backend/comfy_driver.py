@@ -231,6 +231,11 @@ STALL_MSG_RESTART_FAILED = ("The image engine stopped responding, and restarting
                             "failed. Restart the app, then try again.")
 
 
+# A result ComfyUI names but no longer has (KI-243: its memory of a deleted file).
+RESULT_GONE_MSG = ("The image engine finished, but its picture is no longer there. "
+                   "Please try again.")
+
+
 class ComfyStalledError(ComfyError):
     """KI-160: the prompt sat in ComfyUI's queue with nothing running and no
     progress for `config.COMFY_STALL_S` seconds -- a dead prompt worker or a
@@ -1298,6 +1303,9 @@ class ComfyClient:
         try:
             with self._http() as client:
                 resp = client.get("/view", params=params)
+                if resp.status_code == 404:
+                    log.error("ComfyUI no longer has the result %s", params)
+                    raise ComfyError(RESULT_GONE_MSG)
                 resp.raise_for_status()
                 return resp.content
         except httpx.ConnectError as exc:
@@ -1612,6 +1620,9 @@ class MockComfyClient:
         self.calls: List[dict] = []
         self.uploads: List[dict] = []
         self.freed = 0
+        # Like ComfyUI, which answers a request identical to the one before it from
+        # its memory, with the names of the files it wrote then (KI-243).
+        self._remembered: Tuple[str, List[dict]] = ("", [])
 
     # -- helpers --------------------------------------------------------------
 
@@ -1736,6 +1747,8 @@ class MockComfyClient:
     ) -> List[ComfyImage]:
         prompt_id = self.submit_prompt(workflow)
         summary = self._param_summary(workflow)
+        if self._remembered[0] == prompt_id:
+            return self._answer_from_memory(workflow_name, save_dir)
         self.calls.append(
             {
                 "action": "execute",
@@ -1814,8 +1827,28 @@ class MockComfyClient:
             result.save(save_path)
             _write_sidecar(result, workflow_name, summary, prompt_id)
             images.append(result)
+        self._remembered = (prompt_id, [{"filename": i.filename, "node_id": save_node,
+                                         "meta": i.meta} for i in images])
         _emit(on_event, ProgressEvent(type="executed", node=save_node, prompt_id=prompt_id))
         _emit(on_event, ProgressEvent(type="complete", fraction=1.0, prompt_id=prompt_id))
+        return images
+
+    def _answer_from_memory(
+        self, workflow_name: str, save_dir: Optional[Union[str, os.PathLike]]
+    ) -> List[ComfyImage]:
+        """The files of the identical request before this one: nothing is drawn, and
+        a file that was deleted meanwhile can't be fetched (KI-243)."""
+        save_path = Path(save_dir) if save_dir is not None else _default_results_dir()
+        self.calls.append({"action": "cached", "workflow": workflow_name})
+        images: List[ComfyImage] = []
+        for entry in self._remembered[1]:
+            source = _mock_output_dir() / entry["filename"]
+            if not source.is_file():
+                raise ComfyError(RESULT_GONE_MSG)
+            image = ComfyImage(filename=entry["filename"], type="output", data=source.read_bytes(),
+                               node_id=entry["node_id"], meta=dict(entry["meta"]))
+            image.save(save_path)
+            images.append(image)
         return images
 
     def upload_image(
@@ -1839,6 +1872,8 @@ class MockComfyClient:
 
     def free_memory(self, *, unload_models: bool = True, free_memory: bool = True) -> None:
         self.freed += 1
+        if free_memory:
+            self._remembered = ("", [])  # ComfyUI forgets its results with its memory
         log.info("[mock comfyui] /free called (no real VRAM to free in mock mode)")
 
     def queue_status(self) -> Tuple[int, int]:
@@ -1942,6 +1977,25 @@ def comfy_file_dirs() -> Dict[str, Path]:
     if config.component_mode("comfy") == "real":
         return {"input": Path(config.COMFY_INPUT_DIR), "output": Path(config.COMFY_OUTPUT_DIR)}
     return {"input": _mock_input_dir(), "output": _mock_output_dir()}
+
+
+def give_outputs_their_own_names(workflow: Dict[str, dict]) -> str:
+    """Add a piece of this run's own to every output node's `filename_prefix`
+    ("offline_ai_upscale" -> "offline_ai_upscale_3f9a01c2"), in place. Returns it.
+
+    ComfyUI answers a request it has just answered from its memory: it draws nothing
+    and names the files of the first run, which the app has deleted by then (KI-003),
+    so the second of two identical requests failed (KI-243). With a name of its own
+    the output node has to write its file again. Everything before it still comes from
+    ComfyUI's memory, so the repeat stays quick. The app's prefix stays in front: the
+    sweep and the delete after a run know the files by it."""
+    token = uuid.uuid4().hex[:8]
+    for node in workflow.values():
+        inputs = node.get("inputs") if isinstance(node, dict) else None
+        prefix = inputs.get("filename_prefix") if isinstance(inputs, dict) else None
+        if isinstance(prefix, str) and prefix.strip():
+            inputs["filename_prefix"] = f"{prefix.strip()}_{token}"
+    return token
 
 
 def _app_file(folder_type: str, subfolder: str, filename: str) -> Optional[Path]:
@@ -2704,6 +2758,7 @@ def run_workflow(
         wf = inject_params(wf, params)
         validate_workflow(wf, strict_models=strict_models, extra_known_models=extra_known_models)
         main = main_nodes(wf)
+        give_outputs_their_own_names(wf)  # KI-243: never answered with a deleted file
         save_target = Path(save_dir) if save_dir is not None else _default_results_dir()
         log.info("running ComfyUI workflow '%s' (%d node(s), client=%s)",
                  name, len(wf), type(active_client).__name__)
