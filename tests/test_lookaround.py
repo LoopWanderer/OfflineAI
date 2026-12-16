@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import math
 
 import numpy as np
@@ -334,3 +335,31 @@ def test_the_page_offers_the_tour_and_the_viewer_is_bundled():
     js = client.get("/js/image_studio.js").text
     assert "/api/image_studio/staging/lookaround" in js and "wireTour()" in js
     assert math.isfinite(config.IMAGE_STUDIO_LOOKAROUND_MAX_ROOMS)
+
+
+@pytest.mark.parametrize("width", [320, 1200], ids=["phone", "desktop"])
+def test_an_exported_tour_says_what_ai_invented(in_browser, width):
+    """Whoever gets the exported file never sees the app's page, which says it too."""
+    viewer = json.dumps(client.get("/js/lookaround_viewer.js").text)
+    seen = in_browser("""
+        const pixel = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+        const html = OfflineAI.LookAround.buildExportHtml(
+          { title: 'Home', start: 'a', rooms: [{ id: 'a', name: 'Kitchen', image: pixel, links: [] }] }, '', %s);
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'width:%dpx;height:600px;border:0';
+        frame.srcdoc = html;
+        const loaded = new Promise((resolve) => { frame.onload = resolve; });
+        document.body.appendChild(frame);
+        await loaded;
+        const doc = frame.contentDocument;
+        const box = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };
+        const notice = doc.getElementById('ai-notice');
+        const middle = doc.elementFromPoint((box(notice)[0] + box(notice)[2]) / 2, (box(notice)[1] + box(notice)[3]) / 2);
+        return { text: notice.textContent, onTop: middle === notice, notice: box(notice),
+                 tour: box(doc.getElementById('tour')), rooms: doc.querySelectorAll('#tour nav button').length };
+    """ % (viewer, width), files=["lookaround_viewer.js"])
+    assert seen["text"] == (
+        "Made from photos. AI invented the parts the photos didn't show, such as walls, ceilings and floors.")
+    assert seen["onTop"] and seen["rooms"] == 1
+    assert seen["notice"][1] == 0 and seen["notice"][3] > 20
+    assert seen["tour"][1] == seen["notice"][3] and seen["tour"][3] == 600  # it covers no part of the view

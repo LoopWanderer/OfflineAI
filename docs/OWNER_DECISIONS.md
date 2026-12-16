@@ -30,11 +30,11 @@ Each item names its gate:
 Suggested order: the items without the GPU first (9, 6, the hint in 5), then the sheets one GPU job at a
 time (1, 4, 5, 7; 2 and 3 were dropped with their features), showing each sheet to the owner as it is ready.
 
-## Open for the owner (2026-12-13; G–O added 2026-12-15; A–O answered 2026-12-15; D, KI-149's fix, removed 2026-12-15 once it landed)
+## Open for the owner (2026-12-13; G–O added 2026-12-15; A–O answered 2026-12-15; D, KI-149's fix, removed 2026-12-15 once it landed; P–R added 2026-12-16)
 
 Nothing here blocks the machine-3 setup or the checks in `PROJECT_STATUS.md` §6; each waits for the owner's word.
-The owner answered A, B, E, G–O and KI-049 on 2026-12-15: the answers are under the table. Open: F (Windows), and whether to delete
-Wan's three model files (under N's answer).
+The owner answered A, B, E, G–O and KI-049 on 2026-12-15: the answers are under the table. Open: F (Windows), and P, Q and R,
+added on 2026-12-16.
 
 | # | What | Why it waits | Where |
 |---|---|---|---|
@@ -52,6 +52,9 @@ Wan's three model files (under N's answer).
 | M | **KI-163's rest and KI-170: the sweep prompt for an empty room** (added 2026-12-15, from K's sheet). With "people, person, human figure, walking" in the negative prompt, one sweep of the empty room in three still had a woman standing at the left edge (seed 20261210); and the empty room's sweep barely moves at all (the frame shifts under 10 px in 3.9 s, the zoom within 1 %), with or without the words, while the furnished room's is a clear push-in | Each fix is a further change to the sweep's positive prompt (e.g. "an empty, unoccupied room"; a stronger push-in), or accepting the clip as it is: a recipe choice that would need another sheet. **Answered and built 2026-12-15:** no generative model for the clip; it is now a pan and zoom over the staged photo, made in code, and Wan2.2 is out of the app. KI-163 and KI-170 retired | `KNOWN_ISSUES.md` KI-163, KI-170; DV-302 (retired), DV-303 |
 | N | **Video Studio's Style without Wan** (added 2026-12-15, with M). Style ran on Wan2.2's video-to-video: minutes a clip, the whole card, and faces that changed | Which looks to keep and how to make them. **Answered and built 2026-12-15:** six looks made with classic image filters on the CPU, and a time-boxed test of FLUX keyframes for the three looks filters can't make (Claymation, 3D animation, Anime): Anime passed and is in Style, labelled "Redrawn by AI: faces and details may change" (DV-305); Claymation and 3D animation failed and were dropped | `backend/products/video_studio/README.md`; DV-304, DV-305 |
 | O | **Should Release VRAM stop every running job?** (added 2026-12-15, from KI-175). The page asks "A job is running. Stop it and free the GPU?" (B6), but OK only freed the card: most jobs went on, and one that needed ComfyUI again (e.g. Multi-view's next angle) loaded its model again, unseen by the meter | It changes what the button does on every page. **Answered and built 2026-12-15:** yes, it cancels every running job, the way leaving its page does | `backend/main.py` `release_vram`, `backend/job_context.py` `cancel_all`; KI-175 |
+| P | **Cancel buttons for essays, novels and ComfyUI pictures** (added 2026-12-16, from KI-014 and KI-043). A job that is running can only be stopped by leaving its page or with Release VRAM, which stops every job and unloads the models. Since 2026-12-16 a second essay or novel is refused while one runs, so a long novel started by mistake blocks the next one until then | It adds a control to several pages. The server side is small: a job can already be cancelled, and a cancelled ComfyUI prompt is now taken off the queue. Options: (a) a Cancel button beside the progress bar of every job, (b) only for essays and novels, (c) leave it. Recommended: (a) | `KNOWN_ISSUES.md` KI-014, KI-043 |
+| Q | **A Japanese reading dictionary for speaking practice** (added 2026-12-16, from KI-067). If the lesson says 今日 and the app hears きょう, the word counts as wrong, although it was said right. Chinese and kana are fixed | It needs a package. Options: (a) `pykakasi`, Python only, with its dictionary inside (licence GPL-3.0); (b) `fugashi` with `unidic-lite`, more exact, larger, a compiled package; (c) leave it. Not tried yet. Check size and licence before choosing | `KNOWN_ISSUES.md` KI-067 |
+| R | **A font for invitations in Chinese, Japanese or Korean** (added 2026-12-16, KI-203). These characters print as empty boxes on the card. The two fonts the app names for invitations (Great Vibes, EB Garamond) were never added either, so every card uses a plain built-in font | Fonts are downloads. Options: (a) add the two named fonts, and Noto Serif CJK for the characters they lack (all three under the open SIL licence), (b) only the two named fonts, and refuse other scripts with a plain message, (c) leave it | `KNOWN_ISSUES.md` KI-203; DV-236 |
 
 ### The owner's answers (2026-12-15)
 
@@ -139,7 +142,9 @@ Wan's three model files (under N's answer).
   the owner's OK.**
 - **The look-around tour stays (2026-12-16).** It has FLUX Fill paint the walls the photo doesn't show, so the owner was
   asked whether M's "no generative AI" rule for the walk-through clip covers it too: it doesn't, the tour is kept. The
-  page already says that the AI invents those walls; the exported HTML file doesn't say it yet.
+  page says that the AI invents those walls, and since 2026-12-16 an exported tour says it too, in a line above the view:
+  "Made from photos. AI invented the parts the photos didn't show, such as walls, ceilings and floors." Tours exported
+  before that don't have the line; export them again to add it.
 - **O (KI-175):** Release VRAM stops every running job, on every page, the way leaving a page stops that page's jobs.
   **Built 2026-12-15:** the button cancels every open job before it frees the card (`job_context.cancel_all`), LoRA
   trainings and Knowledge Base documents included (a page leave spares those two: B4, B10), and documents still waiting

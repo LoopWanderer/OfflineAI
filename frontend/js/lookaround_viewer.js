@@ -478,6 +478,10 @@
     return String(source).replace(/<\/script/gi, "<\\/script");
   }
 
+  // Whoever opens an exported tour hasn't seen the app's own note about this.
+  const AI_NOTICE =
+    "Made from photos. AI invented the parts the photos didn't show, such as walls, ceilings and floors.";
+
   function buildExportHtml(tour, threeSource, viewerSource) {
     const clean = {
       title: tour.title || "Look-around tour",
@@ -495,8 +499,12 @@
       "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\" />\n" +
       "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n" +
       "<title>" + escapeHtml(clean.title) + "</title>\n" +
-      "<style>html,body{margin:0;height:100%;background:#0b0d12;}#tour{position:fixed;inset:0;}" +
-      ".la-viewer{border-radius:0;}</style>\n</head>\n<body>\n<div id=\"tour\"></div>\n" +
+      "<style>html,body{margin:0;height:100%;background:#0b0d12;}" +
+      "body{display:flex;flex-direction:column;}#tour{position:relative;flex:1;min-height:0;}" +
+      "#ai-notice{margin:0;padding:8px 12px;background:#11141b;color:#e6e9f0;text-align:center;" +
+      "font:14px/1.4 system-ui,sans-serif;}" +
+      ".la-viewer{border-radius:0;}</style>\n</head>\n<body>\n" +
+      "<p id=\"ai-notice\">" + escapeHtml(AI_NOTICE) + "</p>\n<div id=\"tour\"></div>\n" +
       "<!-- three.js r128, MIT License, Copyright 2010-2021 Three.js Authors -->\n" +
       "<script>\n" + scriptSafe(threeSource) + "\n</script>\n" +
       "<script>\n" + scriptSafe(viewerSource) + "\n</script>\n" +
