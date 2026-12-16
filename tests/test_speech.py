@@ -127,11 +127,11 @@ def test_japanese_without_its_package_is_refused_before_anything_loads(without_c
 
 def test_a_japanese_lesson_without_its_package_has_cards_and_says_so(without_cutlet, monkeypatch, tmp_path):
     """It was refused before its pictures. They are of use without the sound (KI-224)."""
-    monkeypatch.setattr(lesson_render, "render_flashcards", lambda *_, **__: ["card"])
     monkeypatch.setattr(lesson_render, "narrate_strings", lambda *_, **__: pytest.fail("no voice may load"))
-    monkeypatch.setattr(lesson_render, "get_lesson", lambda *_: {"items": [{"type": "vocab", "term": "猫"}]})
+    monkeypatch.setattr(lesson_render, "get_lesson", lambda *_: {"items": [
+        {"type": "vocab", "term": "猫", "translation": "cat", "flashcard_prompt": "A cat on a chair"}]})
     media = lesson_render.render_lesson_media({"language": "ja"}, 0, 0, save_dir=tmp_path)
-    assert media["flashcards"] == ["card"] and media["audio"] == []
+    assert [card["term"] for card in media["flashcards"]] == ["猫"] and media["audio"] == []
     assert media["sound_missing"].startswith("This lesson has no sound. Japanese speech isn't installed")
 
 

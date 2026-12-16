@@ -11,7 +11,7 @@ PIXEL = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAA
 
 # One course with two lessons. `media` is what the media job ends with, after `mediaMs`.
 SERVER = """
-let media = { flashcards: [], audio: [], sound_missing: '' }, mediaMs = 0, doneAt = 0, switchMs = 0;
+let media = { flashcards: [], audio: [], sound_missing: '' }, mediaMs = 0, doneAt = 0, switchMs = 0, ended = '';
 const sent = [];
 const lesson = (title, words) => ({ title, items: words.map((w) => (
   { type: 'vocab', term: w, translation: w, example: w + ' bitte' })) });
@@ -20,7 +20,7 @@ const course = { id: 'c1', title: 'German', language: 'de', level: 'A1', units: 
 const summary = { id: 'c1', title: 'German', language_name: 'German', level: 'A1', lesson_count: 2, focus: 'x' };
 const job = () => Date.now() < doneAt
   ? { id: 'm1', status: 'running', phase: 'Drawing', progress: 0.5 }
-  : { id: 'm1', status: 'complete', phase: 'Ready', progress: 1, result: media };
+  : { id: 'm1', status: ended ? 'error' : 'complete', phase: 'Ready', progress: 1, result: media, error: ended };
 const answer = async (method, path, body) => {
   if (path.endsWith('/switch')) { await later(switchMs); return {}; }
   if (path.endsWith('/language_teacher/config')) return { languages: [{ code: 'de', name: 'German' }], levels: ['A1'] };
@@ -164,3 +164,37 @@ def test_cards_are_not_shown_in_a_lesson_opened_meanwhile(lesson_page):
         const other = document.querySelectorAll('.lt-flashcard').length;
         return [other, Boolean(button('Prepare flashcards & audio')), shown(byId('lt-media-progress'))];
     """ % CARDS) == [0, True, False]
+
+
+# ---------------------------------------------------------------------------
+# KI-249: Cancel isn't a failure, and what was finished stays
+# ---------------------------------------------------------------------------
+
+
+def test_a_cancelled_lesson_keeps_its_cards_and_does_not_say_failed(lesson_page):
+    assert lesson_page("""
+        media = { %s, audio: [], sound_missing: '', unfinished: true };
+        ended = 'Stopped: you cancelled it.';
+        click(button('Prepare flashcards & audio')); await later(3000);
+        const stopped = [document.querySelectorAll('.lt-flashcard').length, byId('lt-lesson-error').textContent];
+        ended = ''; media = { ...media, unfinished: false };
+        click(button('Make the missing flashcards & audio')); await later(3000);
+        return [stopped, sent.map((s) => s.force), shown(byId('lt-lesson-error')),
+                Boolean(button('Regenerate flashcards & audio'))];
+    """ % CARDS) == [[1, "Stopped: you cancelled it."], [False, False], False, True]
+
+
+def test_a_lesson_that_failed_says_so_and_keeps_its_cards(lesson_page):
+    assert lesson_page("""
+        media = { %s, audio: [], sound_missing: '', unfinished: true }; ended = 'the disk is full';
+        click(button('Prepare flashcards & audio')); await later(3000);
+        return [document.querySelectorAll('.lt-flashcard').length, byId('lt-lesson-error').textContent];
+    """ % CARDS) == [1, "Media generation failed: the disk is full"]
+
+
+def test_a_cancelled_lesson_without_cards_stays_as_it_was(lesson_page):
+    assert lesson_page("""
+        media = null; ended = 'Stopped: you cancelled it.';
+        click(button('Prepare flashcards & audio')); await later(3000);
+        return [Boolean(button('Prepare flashcards & audio')), byId('lt-lesson-error').textContent];
+    """) == [True, "Stopped: you cancelled it."]

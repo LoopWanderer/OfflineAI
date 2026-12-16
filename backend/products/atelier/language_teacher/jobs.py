@@ -71,6 +71,15 @@ class LTJob:
         with self._lock:
             self.meta.update(values)
 
+    def keep(self, result: Dict[str, Any]) -> bool:
+        """What is finished so far, for when the job stops or fails before its end (KI-249).
+        False once it has: what comes after a cancel isn't kept."""
+        with self._lock:
+            if self.status in TERMINAL_STATUSES:
+                return False
+            self.result = result
+            return True
+
     def complete(self, result: Dict[str, Any], *, phase: str = "") -> None:
         with self._lock:
             if self.status in TERMINAL_STATUSES:
@@ -110,7 +119,8 @@ class LTJob:
                 "status": self.status,
                 "progress": round(self.progress, 4),
                 "phase": self.phase,
-                "result": self.result,
+                # Not while it runs: each question about its progress would carry all pictures.
+                "result": self.result if self.status in TERMINAL_STATUSES else None,
                 "error": self.error,
                 "meta": dict(self.meta),
             }

@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from backend import config, idle_policy, job_context, model_manager, resource_monitor, session
+from backend import comfy_driver, config, idle_policy, job_context, model_manager, resource_monitor, session
 from backend.main import app
 from backend.products.atelier.language_teacher import course_author as ca
 from backend.products.atelier.language_teacher import exercises, jobs, lesson_render, speaking, wording
@@ -978,9 +978,55 @@ def test_cancel_still_cancels_a_lesson_while_it_is_spoken(lt_env, voice, broken)
     voice.fail = cancel
     done = _lesson_media(course)
     assert done["status"] == "error" and done["error"].startswith("Stopped"), done
-    assert done["result"] is None and len(voice.spoken) <= 1
-    voice.fail = lambda text: False
-    assert _lesson_media(course)["meta"].get("cached") is None  # nothing of it was kept
+    assert len(voice.spoken) <= 1
+    # KI-249: the cards were finished, so they stay, and the next try makes the sound only.
+    assert done["result"]["flashcards"] and done["result"]["unfinished"]
+    assert done["result"]["sound_missing"] == ""  # the voice didn't fail
+    drawn, voice.fail = voice.drawn, lambda text: False
+    again = _lesson_media(course)
+    assert again["meta"].get("cached") is None and voice.drawn == drawn
+    assert again["result"]["flashcards"] == done["result"]["flashcards"] and again["result"]["audio"]
+    assert not again["result"]["unfinished"]
+
+
+@pytest.mark.parametrize("ends", ["cancelled", "failed"])
+def test_the_cards_finished_before_a_cancel_stay(lt_env, voice, monkeypatch, ends):
+    """KI-249: two of three pictures were drawn, and the page showed none of them."""
+    course, draw = _author_course(), lesson_render.comfy_driver.run_workflow
+
+    def stops_at_the_third(*args, **kwargs):
+        if voice.drawn == 2:
+            if ends == "failed":
+                raise comfy_driver.ComfyError("the picture engine stopped")
+            for ticket in job_context.open_tickets(LT_PRODUCT):
+                job_context.cancel_job(ticket.job_id)
+            job_context.check_cancelled()
+        return draw(*args, **kwargs)
+
+    monkeypatch.setattr(lesson_render.comfy_driver, "run_workflow", stops_at_the_third)
+    done = _lesson_media(course)
+    assert done["status"] == "error" and (done["error"] == job_context.CANCELLED) is (ends == "cancelled")
+    kept = done["result"]["flashcards"]
+    assert len(kept) == 2 and done["result"]["audio"] == [] and done["result"]["unfinished"]
+    monkeypatch.setattr(lesson_render.comfy_driver, "run_workflow", draw)
+    rest = _lesson_media(course)["result"]
+    assert voice.drawn == 3 and rest["flashcards"][:2] == kept and len(rest["flashcards"]) == 3
+    assert _lesson_media(course)["meta"].get("cached") is True
+
+    # "Regenerate" that is cancelled at once leaves the lesson as it was.
+    voice.drawn = 2
+    monkeypatch.setattr(lesson_render.comfy_driver, "run_workflow", stops_at_the_third)
+    assert _lesson_media(course, force=True)["result"] is None
+    assert _lesson_media(course)["result"] == rest
+
+
+def test_a_running_lesson_does_not_send_its_pictures_with_every_question():
+    job = jobs.new_job("lesson_media")
+    job.mark_running()
+    assert job.keep({"flashcards": [1]}) and job.to_public()["result"] is None
+    job.stop(job_context.CANCELLED)
+    assert not job.keep({"flashcards": [1, 2]})  # too late
+    assert job.to_public()["result"] == {"flashcards": [1]}
 
 
 def test_lesson_media_unknown_course_404(lt_env):

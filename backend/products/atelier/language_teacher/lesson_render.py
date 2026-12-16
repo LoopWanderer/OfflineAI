@@ -66,9 +66,14 @@ FLASHCARD_WORKFLOW = _IMAGE_STUDIO_WORKFLOWS / "generate_t2i.json"
 
 # A progress callback: (fraction 0..1, phase label) -- mirrors tts/stt.
 ProgressCb = Callable[[float, str], None]
+MadeCb = Callable[[Dict[str, Any]], None]
 
 
 def _noop_progress(_fraction: float, _phase: str) -> None:  # pragma: no cover - trivial
+    pass
+
+
+def _nothing_made(_one: Dict[str, Any]) -> None:
     pass
 
 
@@ -248,6 +253,7 @@ def render_flashcards(
     manager=None,
     on_progress: Optional[ProgressCb] = None,
     acquire: bool = True,
+    on_made: MadeCb = _nothing_made,
 ) -> List[Dict[str, Any]]:
     """Batch-generate a flashcard image per request via the shared Flux T2I
     recipe, returning `[{id, item_index, term, data_url}]`. Acquires Flux
@@ -290,6 +296,7 @@ def render_flashcards(
                 "data_url": vlm.image_bytes_to_data_url(image.data, "image/png"),
             }
         )
+        on_made(results[-1])
     progress(1.0, "Flashcards done")
     log.info("Language Teacher: %d flashcard(s) rendered", len(results))
     return results
@@ -308,6 +315,7 @@ def narrate_strings(
     manager=None,
     on_progress: Optional[ProgressCb] = None,
     acquire: bool = True,
+    on_made: MadeCb = _nothing_made,
 ) -> List[Dict[str, Any]]:
     """Batch-synthesize XTTS audio for every foreign string, returning
     `[{id, item_index, kind, text, data_url, duration_s}]`. Acquires XTTS
@@ -357,6 +365,7 @@ def narrate_strings(
                 "duration_s": round(result.duration_s, 2),
             }
         )
+        on_made(results[-1])
     progress(1.0, "Narration done")
     log.info("Language Teacher: %d narration clip(s) rendered", len(results))
     return results
@@ -385,32 +394,49 @@ def render_lesson_media(
     manager=None,
     on_progress: Optional[ProgressCb] = None,
     have: Optional[Dict[str, Any]] = None,
+    redo: bool = False,
+    keep: MadeCb = _nothing_made,
 ) -> Dict[str, Any]:
     """The lazy, batch-queued lesson-media build (§7.2): draw every flashcard
     (Flux), RELEASE Flux, then narrate every foreign string (XTTS) -- the exact
     VRAM sequence the task pins ("batch the image generation, then release,
-    then narrate"). Returns `{flashcards, audio, sound_missing}`: two lists of
-    in-memory data-URL results the caller caches in the session, and what to tell
-    the user when the voice failed, else "" (KI-224: the cards took minutes, so a
-    failed voice doesn't take them away). `have` is an earlier result whose sound
-    was missing: its cards and clips are kept, and only the rest is made."""
+    then narrate"). Returns `{flashcards, audio, sound_missing, unfinished}`: two
+    lists of in-memory data-URL results the caller caches in the session, and what to
+    tell the user when the voice failed, else "" (KI-224: the cards took minutes, so a
+    failed voice doesn't take them away). `have` is an earlier result: its cards and
+    clips are kept, and only the rest is made; with `redo` everything is made anew and
+    takes the old one's place. After each card and clip `keep` gets the lesson as it
+    is by then, for when the job is cancelled or fails (KI-249)."""
     progress = on_progress or _noop_progress
     manager = manager or model_manager.get_manager()
     lesson = get_lesson(course, unit_index, lesson_index)
     language = course.get("language")
-    strings = foreign_strings(lesson)
+    strings, pictures = foreign_strings(lesson), flashcard_requests(lesson, language)
+    cards = {card["id"]: card for card in (have or {}).get("flashcards", [])}
     clips = {clip["id"]: clip for clip in (have or {}).get("audio", [])}
+    to_draw = [p for p in pictures if redo or p.id not in cards]
+    to_say = [fs for fs in strings if redo or fs.id not in clips]
+
+    def so_far(sound_missing: str = "") -> Dict[str, Any]:
+        flashcards = [cards[p.id] for p in pictures if p.id in cards]
+        audio = [clips[fs.id] for fs in strings if fs.id in clips]
+        return {"flashcards": flashcards, "audio": audio, "sound_missing": sound_missing,
+                "unfinished": len(flashcards) + len(audio) < len(pictures) + len(strings)}
+
+    def made(where: Dict[str, Any]) -> MadeCb:
+        def add(one: Dict[str, Any]) -> None:
+            where[one["id"]] = one
+            keep(so_far())
+        return add
 
     def card_progress(frac: float, phase: str) -> None:
         progress(0.6 * frac, phase)  # flashcards are ~60% of the work
 
-    flashcards = (have or {}).get("flashcards") or render_flashcards(
-        flashcard_requests(lesson, language), save_dir=save_dir / "flashcards",
-        manager=manager, on_progress=card_progress,
-    )
+    render_flashcards(to_draw, save_dir=save_dir / "flashcards", manager=manager,
+                      on_progress=card_progress, on_made=made(cards))
 
     # ---- RELEASE: Flux is unloaded before any voice work (the swap is logged).
-    if flashcards:
+    if cards:
         released = release_engines(manager=manager)
         log.info("Language Teacher: released Flux before narration (unloaded=%s)", released)
 
@@ -420,11 +446,8 @@ def render_lesson_media(
     reason = ""
     try:
         tts_engine.check_language(language)  # before the voice is loaded
-        for clip in narrate_strings(
-            [fs for fs in strings if fs.id not in clips], language,
-            save_dir=save_dir / "audio", manager=manager, on_progress=audio_progress,
-        ):
-            clips[clip["id"]] = clip
+        narrate_strings(to_say, language, save_dir=save_dir / "audio", manager=manager,
+                        on_progress=audio_progress, on_made=made(clips))
     except (tts_engine.SpeechNotInstalledError, model_manager.ExclusiveGpuLockError) as exc:
         job_context.check_cancelled()
         reason = str(exc)  # these two say in plain words what to do
@@ -432,10 +455,9 @@ def render_lesson_media(
     except Exception:  # noqa: BLE001 -- whatever the voice broke on, the cards are there
         job_context.check_cancelled()
         log.exception("Language Teacher: the voice failed; showing the lesson without sound")
-    audio = [clips[fs.id] for fs in strings if fs.id in clips]
     progress(1.0, "Lesson media ready")
-    return {"flashcards": flashcards, "audio": audio,
-            "sound_missing": _sound_missing(len(strings) - len(audio), len(strings), reason)}
+    silent = sum(fs.id not in clips for fs in strings)
+    return {**so_far(_sound_missing(silent, len(strings), reason)), "unfinished": False}
 
 
 # ===========================================================================

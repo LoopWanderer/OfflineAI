@@ -106,7 +106,7 @@
   let cfg = null; // {languages, levels, pronunciation_note}
   let openCourse = null; // the full course dict currently open
   let currentLesson = { unit: 0, lesson: 0 };
-  let lessonMedia = null; // {flashcards, audio, sound_missing} for the open lesson
+  let lessonMedia = null; // {flashcards, audio, sound_missing, unfinished} for the open lesson
   let recorder = null;
   let initialized = false;
 
@@ -159,12 +159,17 @@
           if (phaseEl) phaseEl.textContent = job.phase || "Working…";
           if (fillEl) fillEl.style.width = Math.round((job.progress || 0) * 100) + "%";
           if (job.status === "complete") finish(() => onDone(job));
-          else if (job.status === "error") finish(() => onError(job.error || "the job failed"));
+          else if (job.status === "error") finish(() => onError(job.error || "the job failed", job));
           else setTimeout(tick, POLL_INTERVAL_MS);
         })
         .catch((err) => finish(() => onError(err.message)));
     }
     tick();
+  }
+
+  /** A job someone stopped didn't fail (KI-249): its sentence stands alone. */
+  function endedWith(what, message) {
+    return message.startsWith("Stopped") ? message : `${what} failed: ${message}`;
   }
 
   // =======================================================================
@@ -286,7 +291,7 @@
             },
             (message) => {
               btn.disabled = false;
-              showError("lt-author-error", "Authoring failed: " + message);
+              showError("lt-author-error", endedWith("Authoring", message));
             }
           );
         })
@@ -430,18 +435,21 @@
     // A "Prepare lesson media" button (lazy flashcards + audio).
     const mediaBar = el("div", "lt-form-actions");
     const noSound = Boolean(lessonMedia && lessonMedia.sound_missing);
+    const unfinished = Boolean(lessonMedia && lessonMedia.unfinished); // it was cancelled, or failed
     const prepBtn = el(
       "button",
       "hub-primary",
       noSound
         ? "Try the sound again"
+        : unfinished
+        ? "Make the missing flashcards & audio"
         : lessonMedia
         ? "Regenerate flashcards & audio"
         : "Prepare flashcards & audio"
     );
     prepBtn.type = "button";
-    // Without `force`, the server keeps the cards it has and makes only the missing sound.
-    prepBtn.addEventListener("click", () => prepareMedia(Boolean(lessonMedia) && !noSound));
+    // Without `force`, the server keeps what it has and makes only the rest.
+    prepBtn.addEventListener("click", () => prepareMedia(Boolean(lessonMedia) && !noSound && !unfinished));
     mediaBar.appendChild(prepBtn);
     body.appendChild(mediaBar);
 
@@ -554,7 +562,14 @@
             renderLesson();
             showError("lt-lesson-error", lessonMedia.sound_missing);
           },
-          (message) => showError("lt-lesson-error", "Media generation failed: " + message)
+          (message, job) => {
+            // What was finished by then stays (KI-249).
+            if (job && job.result && currentLessonObj() === lesson) {
+              lessonMedia = job.result;
+              renderLesson();
+            }
+            showError("lt-lesson-error", endedWith("Media generation", message));
+          }
         );
       })
       .catch((err) => showError("lt-lesson-error", err.message));

@@ -311,7 +311,7 @@ class LessonMediaRequest(BaseModel):
 
 def _run_lesson_media_job(
     job: jobs.LTJob, course: Dict[str, Any], unit_index: int, lesson_index: int, cache_key: str,
-    have: Optional[Dict[str, Any]] = None,
+    have: Optional[Dict[str, Any]] = None, redo: bool = False,
 ) -> None:
     manager = model_manager.get_manager()
     job.mark_running(phase="Preparing lesson media…")
@@ -319,6 +319,10 @@ def _run_lesson_media_job(
     def on_progress(fraction: float, phase: str) -> None:
         job.update(progress=fraction, phase=phase)
         _touch_idle()
+
+    def keep(media: Dict[str, Any]) -> None:
+        if job.keep(media):
+            session.get_store().record_result(PRODUCT_ID, cache_key, media)
 
     try:
         media = lesson_render.render_lesson_media(
@@ -329,6 +333,8 @@ def _run_lesson_media_job(
             manager=manager,
             on_progress=on_progress,
             have=have,
+            redo=redo,
+            keep=keep,
         )
     except lesson_render.LessonRenderError as exc:
         log.warning("language_teacher lesson_media job %s failed: %s", job.id, exc)
@@ -364,8 +370,8 @@ def lesson_media(payload: LessonMediaRequest) -> JobResponse:
 
     cache_key = _media_cache_key(payload.course_id, payload.unit_index, payload.lesson_index)
     cached = store.get_result(PRODUCT_ID, cache_key)
-    cached = cached if isinstance(cached, dict) and not payload.force else None
-    if cached and not cached.get("sound_missing"):
+    cached = cached if isinstance(cached, dict) else None
+    if cached and not (payload.force or cached.get("sound_missing") or cached.get("unfinished")):
         # Serve the cached media as an already-complete job (no engines run).
         job = jobs.new_job("lesson_media", meta={"cached": True})
         job.complete(
@@ -379,9 +385,10 @@ def lesson_media(payload: LessonMediaRequest) -> JobResponse:
     job = _start_job(
         "lesson_media",
         {"course_id": payload.course_id, "unit_index": payload.unit_index, "lesson_index": payload.lesson_index},
-        # With the sound missing, only the sound is made again (KI-224).
+        # Only what is missing is made (the sound, KI-224; the rest after a cancel, KI-249).
         lambda j: _run_lesson_media_job(
-            j, course, payload.unit_index, payload.lesson_index, cache_key, have=cached),
+            j, course, payload.unit_index, payload.lesson_index, cache_key, have=cached,
+            redo=payload.force),
     )
     return _to_response(job)
 
