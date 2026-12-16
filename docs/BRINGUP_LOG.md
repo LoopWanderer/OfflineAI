@@ -3903,3 +3903,43 @@ after. KI-097's fix made everything opaque that isn't connected background, and 
   a book stays about the same.
 
 **KI-210, new:** Chinese words in the English glacier book. Such a scene is written once more.
+
+**After the review of these three** (the project-status session read them and ran them again):
+- The parts of a book are even now. 25 chapters were planned as 12, 12 and 1, so the last act had one chapter; now 8, 9 and 8.
+- The premise tells the language of the book, not the scene itself. A scene that goes over to Chinese and stays there used to pass.
+
+**KI-236, the example sentence in transcriptions** (question AA, answered (a)). Chinese gets no example any more. For the other
+six, an ending made of the example's words is checked by reading that last part once more without it; only what isn't heard
+again goes. On 334 saved parts of group 7 only the two invented Japanese endings are suspected. The Spanish one ("¿Llovía?") is
+found too, when it is the example's whole last sentence. **Not cured:** 4 of 36 pieces lose their last 3 to 14 seconds. Reading the rest again without the
+example would bring back the invented endings it prevents, so this part stays open in the row.
+
+**KI-234, Japanese numbers.** They become words before XTTS sees them: dates, times, prices, counters, decimals, ranges, telephone
+numbers. The voice model's own text step (cutlet, on the CPU) could be asked how it reads each spelling, so irregular readings
+such as 一日 or 三本 go in as kana.
+
+**KI-198, Russian sentence ends.** No final full stop for XTTS, as measured in group 7 (0 of 15 with an invented word, against 6
+of 15). The pause after a sentence stays the same.
+
+**KI-241, the wedding budget.** The model gives price, unit and quantity; the code multiplies (`wedding/budget.py`). The number of
+guests and tables stands behind the offers, with "choose, don't copy the list". The code then compares plan and offers, and asks
+once about a price "per guest" that is counted once, two kinds of one thing, or every menu for every guest. Tried on DV-328's two
+saved plans: four lines and the two bouquets are asked about in each. The page shows "58 × 40 guests =" beside the amount.
+Seen on the way: the totals always have a dollar sign (KI-211, question BA).
+
+**KI-238, good German called French.** Seven German words added. A part counts as wrong from a tenth of its text in another
+language on. Repeated on the saved text: no false French, and the two English verses (5 % of their part) don't count.
+
+**KI-240, the length of a revised section.** A second cause turned up: every revision also asked for "about 350 words". Now a wish
+about length becomes a number of words; a result that is far off is asked for once more.
+
+**KI-242, animated PNG.** The app looks into the file. Still PNGs are refused with the reason. The three pickers offer them.
+
+**KI-235, leaving after a long audio session.** All files are overwritten first, then sixteen at a time wait for the disk and are
+deleted. 150 files of 0.4 MB here: 1.0 s one by one, 0.4 s so. One flush of the whole disk (`syncfs`) was as fast, but it would
+also wait for what other programs are writing, and the slow case was a busy disk.
+
+**More model calls:** one for a budget that has to be asked about, one for a revision that misses its length, one short reading for
+a suspected ending. Translations need fewer.
+
+**Waiting for the card:** DV-377 to DV-384, with the inputs of group 7.
