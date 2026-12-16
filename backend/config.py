@@ -1024,14 +1024,14 @@ TEXT_HUB_KB_QUERY_K: int = int(os.environ.get("OFFLINE_AI_TEXT_HUB_KB_QUERY_K", 
 
 # Relevance floor: a hit whose retrieval score is BELOW this is dropped, so a
 # weak/incidental match never grounds an answer — and a KB holding only
-# unrelated content falls back to model-only. Tuned against the sandbox mock
-# embedder's cosine distribution (a genuine lexical/semantic match scores well
-# above this; stopword-only overlap and true noise fall below). The REAL bge-m3
-# score distribution differs, so the exact production cutoff is a Phase-8
-# tuning row (docs/DEFERRED_VERIFICATION.md). Env-overridable — no code edit to
-# retune.
+# unrelated content falls back to model-only. 0.45 is the owner's choice
+# (2026-12-16, KI-188), measured with the real bge-m3: the best score of 9
+# unrelated questions was 0.288 to 0.435, of 14 relevant ones 0.464 to 0.748.
+# Those questions were all in English (DV-327 checks other languages). The mock
+# embedder only counts shared words and can score a fair match lower.
+# Env-overridable — no code edit to retune.
 TEXT_HUB_KB_MIN_SCORE: float = float(
-    os.environ.get("OFFLINE_AI_TEXT_HUB_KB_MIN_SCORE", 0.30)
+    os.environ.get("OFFLINE_AI_TEXT_HUB_KB_MIN_SCORE", 0.45)
 )
 
 # Token budget for the assembled text context block. Bounds how much retrieved
@@ -4090,10 +4090,11 @@ WEDDING_MAX_PLANS: int = int(os.environ.get("OFFLINE_AI_WEDDING_MAX_PLANS", 24))
 WEDDING_MAX_GUESTS: int = int(os.environ.get("OFFLINE_AI_WEDDING_MAX_GUESTS", 1000))
 # KB grounding of the planner chat + plan authoring (§7.2 "grounded on the KB so
 # users can add vendor PDFs/quotes"). Reuses Text Hub's `kb_client.ground()`;
-# Wedding keeps no index of its own.
+# Wedding keeps no index of its own. Its relevance floor is a setting of its own;
+# the owner chose the chat's value for it too (2026-12-16, KI-188).
 WEDDING_KB_QUERY_K: int = int(os.environ.get("OFFLINE_AI_WEDDING_KB_QUERY_K", 6))
 WEDDING_KB_MIN_SCORE: float = float(
-    os.environ.get("OFFLINE_AI_WEDDING_KB_MIN_SCORE", 0.30)
+    os.environ.get("OFFLINE_AI_WEDDING_KB_MIN_SCORE", 0.45)
 )
 WEDDING_KB_BUDGET_TOKENS: int = int(
     os.environ.get("OFFLINE_AI_WEDDING_KB_BUDGET_TOKENS", 1200)

@@ -40,9 +40,14 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import time
 from pathlib import Path
+
+# The mock embedder only counts shared words and scores the picture in step 5 lower
+# than the real bge-m3 would, so this demo uses a lower limit than the app's 0.45.
+os.environ.setdefault("OFFLINE_AI_TEXT_HUB_KB_MIN_SCORE", "0.30")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 

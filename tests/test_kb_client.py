@@ -180,6 +180,36 @@ def test_image_hit_attaches_the_actual_media(tmp_path):
     vlm.apply_memory_guard(grounded)  # would raise if it busted the guard
 
 
+# KI-188: the highest score an unrelated question got from the real bge-m3 was 0.435,
+# the lowest of a relevant one 0.464. The limit lies between them, in both places.
+_UNRELATED = _hit("d1", "Opening hours of the town museum.", 0.435,
+                  source_file="originals/d1/museum.txt")
+_RELATED = _hit("d2", "The boiler is serviced every March.", 0.464,
+                source_file="originals/d2/boiler.txt")
+
+
+def _measured_kb(*hits):
+    return FakeKB(hits=hits, names={"d1": "museum.txt", "d2": "boiler.txt"})
+
+
+def test_chat_and_essays_leave_out_a_document_that_only_scores_like_an_unrelated_one():
+    both = kb_client.ground("when is the boiler serviced?", 2000, kb=_measured_kb(_RELATED, _UNRELATED))
+    assert both.source_names() == ["boiler.txt"]
+    assert "museum" not in both.context_block
+    assert kb_client.ground("a question about neither", 2000, kb=_measured_kb(_UNRELATED)).grounded is False
+
+
+def test_the_wedding_planner_leaves_out_the_same_documents(monkeypatch):
+    from backend.products.atelier.wedding import planner
+
+    monkeypatch.setattr(kb_service, "_kb", _measured_kb(_RELATED, _UNRELATED))
+    context, sources = planner.ground_query("when is the boiler serviced?")
+    assert [s["name"] for s in sources] == ["boiler.txt"]
+    assert "boiler" in context and "museum" not in context
+    monkeypatch.setattr(kb_service, "_kb", _measured_kb(_UNRELATED))
+    assert planner.ground_query("a question about neither") == ("", [])
+
+
 def test_below_threshold_hits_fall_back_to_model_only():
     kb = FakeKB(hits=[_hit("d1", "only weakly related text", 0.12)])
     result = kb_client.ground("unrelated query", 2000, kb=kb, min_score=0.30)
@@ -325,7 +355,8 @@ def test_real_kb_text_grounding_end_to_end(temp_kb):
     assert result.source_names() == ["planets.txt"]  # cooking.txt below threshold
 
 
-def test_real_kb_image_grounding_resolves_the_original_pixels(temp_kb):
+def test_real_kb_image_grounding_resolves_the_original_pixels(temp_kb, monkeypatch):
+    monkeypatch.setattr(config, "TEXT_HUB_KB_MIN_SCORE", 0.30)  # the mock embedder scores lower
     buf = io.BytesIO()
     Image.new("RGB", (64, 64), "red").save(buf, format="PNG")
     temp_kb.add(filename="red.png", content_type="image/png", data=buf.getvalue())
@@ -527,7 +558,8 @@ def test_chat_grounds_and_streams_sources_when_kb_has_relevant_content(grounded_
     assert "grounded on the Knowledge Base" in _sse_reply(body)
 
 
-def test_chat_grounding_attaches_a_kb_image_to_the_vlm_within_the_guard(grounded_chat_env):
+def test_chat_grounding_attaches_a_kb_image_to_the_vlm_within_the_guard(grounded_chat_env, monkeypatch):
+    monkeypatch.setattr(config, "TEXT_HUB_KB_MIN_SCORE", 0.30)  # the mock embedder scores lower
     buf = io.BytesIO()
     Image.new("RGB", (64, 64), "red").save(buf, format="PNG")
     grounded_chat_env.kb.add(

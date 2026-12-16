@@ -290,7 +290,8 @@ def test_parse_outline_rejects_missing_or_thin_sections():
     assert writers.parse_outline('{"sections": [{"heading": "only one"}]}', spec) is None
 
 
-def test_generate_outline_falls_back_on_mock_and_carries_grounding(kb_env):
+def test_generate_outline_falls_back_on_mock_and_carries_grounding(kb_env, monkeypatch):
+    monkeypatch.setattr(config, "TEXT_HUB_KB_MIN_SCORE", 0.30)  # the mock embedder scores lower
     kb_env.add(filename="prod.txt", content_type="text/plain", data=KB_DOC_PRODUCTIVITY)
     spec = _spec(essay_type="argumentative", target_words=1500, use_kb=True)
     outline = run(writers.generate_outline(spec, client=_mock_client()))

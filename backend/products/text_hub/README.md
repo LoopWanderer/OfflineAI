@@ -79,7 +79,7 @@ Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows DV-040…DV-043.
 - **`kb_client.py`** — the one grounding entry point every Text Hub feature
   calls: `ground(query, budget_tokens) -> GroundingResult`. It queries the
   shared Knowledge Base (§8), keeps hits at/above a relevance threshold
-  (`config.TEXT_HUB_KB_MIN_SCORE`), and assembles a **bounded context
+  (`config.TEXT_HUB_KB_MIN_SCORE`, 0.45), and assembles a **bounded context
   block** — retrieved text chunks tagged with their **source names** (+ a
   page/timecode locator), and for image/keyframe/PDF-page hits the **actual
   original files** (via `kb.resolve_media`, read into `data:` URLs) so the

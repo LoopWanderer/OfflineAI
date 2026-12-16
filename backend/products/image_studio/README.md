@@ -49,11 +49,13 @@ on the models already loaded is accepted. Release VRAM stops every running job a
 One-click photo enhancer, added at the owner's request. `enhance.py` holds the
 CPU steps; `service.py` (`POST /enhance`, `_run_enhance_job`) runs the chain:
 
-1. **Fix exposure and colour** (CPU): per-channel levels between the 0.5th and
-   99.5th percentiles (blended 70/30 with the original), grey-world white
-   balance at half strength (gains limited to 0.8–1.25), a gamma toward a mean
-   luminance of 0.46 (limited to 0.7–1.4), a gentle S-curve and +6% saturation.
-   Each part is limited, so a good photo barely changes.
+1. **Fix exposure and colour** (CPU): one levels stretch for all three channels,
+   between the 0.5th and 99.5th percentiles (blended 70/30 with the original; less
+   for a picture that would get too bright, none for a nearly flat one), a white
+   balance measured on the nearly grey parts only, at half strength (gains limited
+   to 0.8–1.25), a gamma (limited to 0.7–1.2) that lifts a mean brightness below
+   0.46 and darkens only one above 0.8, a gentle S-curve and +6% saturation. Each
+   part is limited, so a good photo barely changes (KI-193).
 2. **Denoise** (CPU): OpenCV `fastNlMeansDenoisingColored`, light or strong.
 3. **Sharpen** (CPU): an unsharp mask, 0–1.
 4. **AI detail** (optional): `generate_i2i.json` on the fp8 base
