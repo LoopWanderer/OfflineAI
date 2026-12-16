@@ -30,10 +30,11 @@ Each item names its gate:
 Suggested order: the items without the GPU first (9, 6, the hint in 5), then the sheets one GPU job at a
 time (1, 4, 5, 7; 2 and 3 were dropped with their features), showing each sheet to the owner as it is ready.
 
-## Open for the owner (2026-12-13; G–O added 2026-12-15; A–N answered 2026-12-15; D, KI-149's fix, removed 2026-12-15 once it landed)
+## Open for the owner (2026-12-13; G–O added 2026-12-15; A–O answered 2026-12-15; D, KI-149's fix, removed 2026-12-15 once it landed)
 
 Nothing here blocks the machine-3 setup or the checks in `PROJECT_STATUS.md` §6; each waits for the owner's word.
-The owner answered A, B, E, G–N and KI-049 on 2026-12-15: the answers are under the table. Open: F (Windows) and O (Release VRAM).
+The owner answered A, B, E, G–O and KI-049 on 2026-12-15: the answers are under the table. Open: F (Windows), and whether to delete
+Wan's three model files (under N's answer).
 
 | # | What | Why it waits | Where |
 |---|---|---|---|
@@ -50,7 +51,7 @@ The owner answered A, B, E, G–N and KI-049 on 2026-12-15: the answers are unde
 | L | **KI-165: the audio engines' VRAM estimates** (added 2026-12-15, from the installs). ACE-Step (`music`) is estimated at 3.5 GB but holds ~8.1 GB on the card (peak 8.34 GB for a 30 s song, 10.36 GB for a second as a 60 s song is decoded); XTTS-v2 (`tts`) is estimated at 5.0 GB and peaks at 2.2 GB. Only the VRAM meter and the job details read these numbers, so the meter under-reports a song by ~4.6 GB | Either raise the estimates (`music` ~8.5 GB, `tts` ~2.5 GB), or turn on ACE-Step's CPU offload to keep it near 4 GB (slower, not measured): a default and a speed trade-off. **Answered and built 2026-12-15:** option (a), `music` 8.5 GB and `tts` 2.5 GB, CPU offload stays off; KI-165 fixed (Phase 5's verify budget is now the 16 GB card) | `KNOWN_ISSUES.md` KI-165; DV-205 |
 | M | **KI-163's rest and KI-170: the sweep prompt for an empty room** (added 2026-12-15, from K's sheet). With "people, person, human figure, walking" in the negative prompt, one sweep of the empty room in three still had a woman standing at the left edge (seed 20261210); and the empty room's sweep barely moves at all (the frame shifts under 10 px in 3.9 s, the zoom within 1 %), with or without the words, while the furnished room's is a clear push-in | Each fix is a further change to the sweep's positive prompt (e.g. "an empty, unoccupied room"; a stronger push-in), or accepting the clip as it is: a recipe choice that would need another sheet. **Answered and built 2026-12-15:** no generative model for the clip; it is now a pan and zoom over the staged photo, made in code, and Wan2.2 is out of the app. KI-163 and KI-170 retired | `KNOWN_ISSUES.md` KI-163, KI-170; DV-302 (retired), DV-303 |
 | N | **Video Studio's Style without Wan** (added 2026-12-15, with M). Style ran on Wan2.2's video-to-video: minutes a clip, the whole card, and faces that changed | Which looks to keep and how to make them. **Answered and built 2026-12-15:** six looks made with classic image filters on the CPU, and a time-boxed test of FLUX keyframes for the three looks filters can't make (Claymation, 3D animation, Anime): Anime passed and is in Style, labelled "Redrawn by AI: faces and details may change" (DV-305); Claymation and 3D animation failed and were dropped | `backend/products/video_studio/README.md`; DV-304, DV-305 |
-| O | **Should Release VRAM stop every running job?** (added 2026-12-15, from KI-175). The page asks "A job is running. Stop it and free the GPU?" (B6), but OK only frees the card. A LoRA training and Style's Anime look stop. Other jobs finish what they are drawing, and one that needs ComfyUI again (e.g. Multi-view's next angle) loads its model again, unseen by the meter (read in the code, not tried on the card) | It changes what the button does on every page. **Recommended:** cancel every running job, as leaving its page does, so the button does what its question says. The other way: keep it and change the question to "Free the GPU while a job runs?" | `backend/main.py` `release_vram`, `backend/job_context.py` |
+| O | **Should Release VRAM stop every running job?** (added 2026-12-15, from KI-175). The page asks "A job is running. Stop it and free the GPU?" (B6), but OK only freed the card: most jobs went on, and one that needed ComfyUI again (e.g. Multi-view's next angle) loaded its model again, unseen by the meter | It changes what the button does on every page. **Answered and built 2026-12-15:** yes, it cancels every running job, the way leaving its page does | `backend/main.py` `release_vram`, `backend/job_context.py` `cancel_all`; KI-175 |
 
 ### The owner's answers (2026-12-15)
 
@@ -71,7 +72,8 @@ The owner answered A, B, E, G–N and KI-049 on 2026-12-15: the answers are unde
   - B6: Release VRAM stays the panic button. When any job is running, the page first asks "A job is running.
     Stop it and free the GPU?". Cancel does nothing; OK frees the GPU as before. With no job running, no question.
     **Built 2026-12-15:** the page reads `GET /api/jobs/running` (the running jobs' plain names). If that check
-    itself fails, the button frees the GPU without asking, so the panic button never stops working.
+    itself fails, the button frees the GPU without asking, so the panic button never stops working. Since O, "OK"
+    also stops every running job.
   - B8: the busy (503) message becomes plain, with no internal names, e.g. "Busy: the Video Studio face swap is
     still running. Try again when it finishes." The internal detail (model keys, product ids, what the load would
     unload) goes to the log only. Each job gets a plain, user-facing name. **Built 2026-12-15:** the names are in
@@ -117,8 +119,33 @@ The owner answered A, B, E, G–N and KI-049 on 2026-12-15: the answers are unde
   looks like 3D, but the crowd changes partway through the 2 s clip, the 5.5 s one gets cupboards that aren't there, with edges
   that bend as the man passes, and on the clip with cuts the embroidery turns into a doll's face. **Claymation is dropped:** it
   never looks like clay, only like a photo of another man, whose face doubles. `video_studio/redraw.py`.
-  With A–N done Wan2.2 left the code the same day. Its three model files are still on disk: deleting them is the
-  owner's decision.
+  **After seeing the clips (2026-12-15),** the owner asked for one more round on two looks, each to be dropped if it
+  didn't come right:
+  - Anime, in at most an hour: the lettering that faded in on the bare wall, and the speaker's skin getting lighter. **Both
+    are fixed and Anime stays** (KI-173, KI-177; the 5.5 s interview clip judged over its whole length:
+    `~/bringup_inputs/style_flux_test_2/`). The clip with cuts didn't get worse: less flicker (1.6
+    grey levels, was 2.1), skin as in the footage, fewer invented marks; thin bright rims around some dark stitches are new.
+    What remains: the speaker's shirt gains a collar, his beard and
+    hairline change a little over the clip, and the close-up in the clip with cuts still looks more like a soft
+    illustration than anime.
+  - Flat vector, one round: the face came out blotchy and the eyes nearly vanished. **Fixed, and it stays:** each area gets
+    one hue, and eyes, brows and mouth are drawn on top of it. A second short round on the owner's word (2026-12-16) gave lit
+    skin its own lightness back (KI-179; `~/bringup_inputs/style_filters/round3_*_vector.mp4`).
+
+  With A–N done Wan2.2 left the code the same day. Its three model files are still on disk
+  (`engines/comfyui/ComfyUI/models/`: `clip/umt5-xxl-encoder-Q8_0.gguf` 6.04 GB, `unet/wan2.2-ti2v-5b-Q8_0.gguf` 5.40 GB,
+  `vae/wan2.2_vae.safetensors` 1.41 GB; 12.85 GB together). Checked 2026-12-16: nothing in the app, its scripts, its
+  recipes or ComfyUI's node packs names them, and there are no other copies. Deleting them waits for the owner's word.
+- **O (KI-175):** Release VRAM stops every running job, on every page, the way leaving a page stops that page's jobs.
+  **Built 2026-12-15:** the button cancels every open job before it frees the card (`job_context.cancel_all`), LoRA
+  trainings and Knowledge Base documents included (a page leave spares those two: B4, B10), and documents still waiting
+  their turn. Jobs that run on the CPU alone stop too. The page stays open, so it says "Stopped: Release VRAM freed the GPU.";
+  finished results and uploads stay. On the card (2026-12-16, KI-175): an Anime clip stopped at 11.2 GB left the card at
+  668 MiB after 5.7 s, and Multi-view stopped in its second angle at 444 MiB after 5.8 s; a novel (2.1 s), five pictures
+  going into the Knowledge Base (1.0 s) and a LoRA training (1.1 s) left it at 4 MiB. Nothing was loaded again in the
+  25–40 s watched.
+  A song is the exception: the job stops at once, but ACE-Step's render can't be broken off, so the card empties when
+  the render ends (25 s later for a 60 s song).
 - **E, H and KI-049: approved, for the installs session** (recorded here, not built on this branch):
   - E: ACE-Step, XTTS-v2 and FluxGym are OK to install. The owner accepted the Coqui Public Model License for
     XTTS-v2 on 2026-12-15 (KI-098: set `COQUI_TOS_AGREED=1` in the start scripts or write `tos_agreed.txt`).
@@ -181,7 +208,7 @@ no better (`KNOWN_ISSUES.md` KI-049).
   two CC BY-SA 4.0 Wikimedia Commons clips). The source face of a swap stays synthetic
   (`scripts/bringup/make_inputs.sh`, `faceswap_source`).
 - A default, recipe or strength changes only after the owner has seen the sheet and chosen. Pure bug fixes
-  (crashes, wrong wiring): fix them, add a regression test, record a KI row (the next free ID is KI-177).
+  (crashes, wrong wiring): fix them, add a regression test, record a KI row (the next free ID is KI-180).
 - Ask the owner before installing system or Python packages, before deleting model files other than those
   in item 9, and before a step that would take more than about 40 GB of disk.
 - Record: flip ledger rows in `DEFERRED_VERIFICATION.md` naming the machine, update the KI rows, add a dated

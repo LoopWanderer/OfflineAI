@@ -213,7 +213,9 @@ upload securely deleted, the temp root removed).
   freed (llama-server stopped). **DV-003 / DV-013.**
 - [ ] Start a job (e.g. an Image Studio Generate) and click **Release VRAM** while
   it runs: the page first asks "A job is running. Stop it and free the GPU?".
-  **Cancel** changes nothing (the job goes on); **OK** frees the GPU as above.
+  **Cancel** changes nothing (the job goes on); **OK** stops every running job, on
+  every page, and frees the GPU as above; the job's page says "Stopped: Release
+  VRAM freed the GPU." and the next job starts normally (the owner's answer O).
   With no job running there is no question (the owner's decision B6,
   2026-12-15). **DV-295** case (4).
 

@@ -96,7 +96,7 @@ is leased: while another tab's job is still running, a submit that needs a
 different engine is refused with a 503 "Busy: the Audio Studio music
 generation is still running. Try again when it finishes." instead of
 unloading it; wait, then submit again
-(real check: DV-295). Release VRAM still frees everything (it asks first while a job runs). Leaving Audio
+(real check: DV-295). Release VRAM stops every running job and frees everything (it asks first while a job runs). Leaving Audio
 Studio cancels its running jobs: each ends `cancelled` and nothing it
 produced is kept, but an engine that runs inside the app (XTTS-v2, Higgs,
 faster-whisper, ACE-Step) finishes the call it is in first, so a song render

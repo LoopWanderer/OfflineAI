@@ -183,6 +183,9 @@ the log).
 - [ ] With a tool resident (from a Face Swap), click **Release VRAM** on the
   dashboard. The bar drops to baseline within seconds, and `nvidia-smi` confirms the
   GPU memory is freed.
+- [ ] Start an **Anime** clip and click **Release VRAM** once FLUX is drawing; answer **OK**.
+  The card empties within seconds and stays empty, and the page says "Stopped: Release VRAM
+  freed the GPU." Start a Face Swap: it runs as usual (the owner's answer O).
 
 *Automated echo:* **P7-07** (warm a Face Swap job → `loaded_models` non-empty →
 `POST /api/vram/release` → `loaded_models == []`, `estimated_vram_gb == 0`).

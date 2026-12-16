@@ -39,7 +39,7 @@ itself was removed on 2026-12-12 (owner decision).
   that needs another engine fails with "Busy: the <job> is still running. Try
   again when it finishes." (e.g. "the Wedding song"; the plain job names are in
   `backend/job_names.py`), and a direct request (the speaking check, the planner
-  chat) gets a 503 with that text. Release VRAM still frees everything (it asks
+  chat) gets a 503 with that text. Release VRAM stops every running job and frees everything (it asks
   first while a job runs).
 - `__init__.py` aggregates every sub-module's router under `/api/atelier/<id>/...`,
   so `backend/main.py` mounts one router for the whole suite.

@@ -262,8 +262,8 @@ Manager's estimate; DV-069 is the real `nvidia-smi` confirmation).
   per-session temp-uploads folder (which held the dropped image) is
   gone; a later poll of the job's id 404s. The server log shows
   `session 'text_hub': wipe cancelled 1 running job(s)`, then the job stopping
-  (`essay|novel job … cancelled (session wiped mid-generation)` or `job …
-  stopped: the session wipe cancelled it`) after its current call (KI-002).
+  (`essay|novel job … cancelled mid-generation` or `job … ended: Stopped: the
+  page was left.`) after its current call (KI-002).
   **DV-294.**
 - [ ] Confirm the **shared Knowledge Base is untouched** by any of the
   above — Text Hub's session wipe only ever clears Text Hub's own

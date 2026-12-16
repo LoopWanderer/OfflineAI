@@ -66,8 +66,8 @@ workflows/    reactor_video_faceswap.json (VHS_LoadVideo → batched ReActorFace
    tool (~2GB) **unloads everything else first**, so no diffusion base is resident
    (the Task-7.2 "Done when") — unless a job is still using those models: then the
    request is refused with a 503 "Busy: the Video Studio upscale is still running.
-   Try again when it finishes." (KI-001); Release VRAM still frees everything (it
-   asks first while a job runs).
+   Try again when it finishes." (KI-001); Release VRAM stops every
+   running job and frees everything (it asks first while a job runs).
 5. **Hard caps from config + honest expectation copy** — input length (seconds /
    frame count) + resolution capped server-side; a longer/higher-res upload is
    processed up to the cap with an honest *"only the first N frames were swapped"*
@@ -218,7 +218,7 @@ GPU stays there.
 | `watercolor` | Soft washes that darken at their edges, on a paper texture. |
 | `oil_painting` | A Kuwahara filter: a broad brush, and a finer one where there is detail (faces), on canvas. |
 | `comic_ink` | Ink outlines over a few flat tones. |
-| `vector` | Simple shapes in a small fixed palette. |
+| `vector` | Simple shapes in a small fixed palette, skin as a lit tone and a shade; eyes, brows and lettering drawn on top. |
 | `cartoon` | Bold outlines, smooth skin, colour in flat bands. |
 
 **Strength** runs from subtle (0) to strong (1) for every look.
@@ -239,7 +239,8 @@ Studio's FLUX base (`image_control`, about 14 GB) in three steps:
    Union ControlNet. Four frames share one 2x2 picture, so they come out as the same person in
    the same room; later pictures of a scene keep two finished tiles. The local vision model
    (Qwen2.5-VL) first describes each scene, skin colour included, for the prompt. Each keyframe
-   then gets the broad colours of its frame back (`keep_colours`, KI-173).
+   then gets the colours of its frame back, and no drawn line may be stronger than the detail
+   the frame has there, so a bare wall stays bare (`keep_colours`, KI-173, KI-177).
 3. **Optical flow carries the look** to the frames between: both neighbouring keyframes are
    warped onto the frame, checked forward and backward, lined up with each other and blended by
    distance in time. No model runs here.
@@ -254,7 +255,8 @@ Measured on machine 3: a 2 s clip takes 4 to 6 minutes and a 5.5 s one about 8.5
 
 What to expect: it reads as anime on people seen from the waist up; a close-up face comes out as
 a soft illustration. Small things change: the hairline drifts over a few seconds, lettering turns
-into squiggles, a plain wall can pick up a pattern, and the mouth only roughly follows the speech.
+into squiggles, a shirt can gain a collar, a beard changes shape, and the mouth only roughly
+follows the speech.
 
 Claymation and 3D animation were tried the same way and dropped (`OWNER_DECISIONS.md` N).
 

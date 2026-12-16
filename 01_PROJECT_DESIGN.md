@@ -41,7 +41,7 @@ Four rules shape every decision:
 - **Unload:**
   - *Chatbot-style features:* after **~10 minutes of no activity** (600 s; the idle windows count from the end of the last job, and a running job holds them, KI-128).
   - *Service-style features:* on **leaving the product**, or after a **short idle (≈5 min) with no further submissions** — **not** on every single result. (Many services are iterative — stage a room, then refine or request another angle — so models stay resident while the user keeps working, and unload only when they're clearly done. This still guarantees one product's models in VRAM at a time.)
-  - The **"Release VRAM"** button, in every page's top bar, unloads everything immediately on demand: it stops llama-server, asks ComfyUI to free its memory and ends a running LoRA training (KI-042).
+  - The **"Release VRAM"** button, in every page's top bar, unloads everything immediately on demand: it stops every running job on every page (a LoRA training and queued Knowledge Base documents too; the owner's answer O, 2026-12-15), stops llama-server and asks ComfyUI to free its memory. While a job runs it asks first.
 
 ---
 
@@ -95,7 +95,7 @@ The frontend is a **plain static website (HTML, CSS, JavaScript)** — **no Reac
 What it provides:
 - **The launcher** — a grid of product tiles; clicking one opens that product and hides the rest.
 - **The always-visible resource meter** — on every page, two live bars (VRAM, RAM) updated by a small timer polling `/api/resources`.
-- **The "Release VRAM" button** on the landing page — one `fetch()` to `/api/vram/release` that completely frees GPU memory; the VRAM bar drops to baseline.
+- **The "Release VRAM" button** on the landing page — one `fetch()` to `/api/vram/release` that stops every running job and completely frees GPU memory; the VRAM bar drops to baseline.
 - **One page per product**, each tailored to its task.
 - **Exit = wipe** — leaving a product calls `/api/session/wipe`, which also cancels the product's running jobs and discards what they produced (a LoRA training and a Knowledge Base ingestion go on; KI-002).
 

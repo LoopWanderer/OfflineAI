@@ -3272,3 +3272,82 @@ only a training and Anime, is the owner's question O.
 filter looks, the Anime path and KI-171…KI-176; Wan's tests went with it.
 
 Nothing of the app, ComfyUI or llama-server was left running; the card is at 2 MiB.
+
+## 2026-12-16 — Style's second round; Release VRAM stops every job
+
+After seeing Style's clips the owner asked for one more round on Anime and on Flat vector, each to be dropped if it
+didn't come right, and answered question O: Release VRAM stops every running job. Machine 3, through the night of
+2026-12-15 to 16. Nothing installed.
+
+**Anime (kept).** Two faults: lettering that faded in on the bare wall, and the speaker's skin getting lighter. FLUX
+starts each picture from two tiles of the one before, so a faint mark grew from picture to picture. `keep_colours` now
+allows no drawn line stronger than the detail the frame itself has there (KI-177), and gives back the footage's
+lightness as well as its colour (KI-173).
+
+| Clip | Time | Peak VRAM | Flicker (before → after; source) | Skin lightness, 0–100 (source) |
+|---|--:|--:|---|---|
+| Interview 5.5 s | 525 s | 14.40 GB | 0.96 → 0.75 | 43–44 (44–46) |
+| Interview 2 s | 448 s | 12.67 GB | 1.09 → 0.90 | 44–44.8 (45.5) |
+| With cuts 5.5 s | 593 s | — | 2.09 → 1.55 (0.56) | as in the footage |
+
+No writing on the wall in any frame looked at. The last two times are too long: my tests and a disk copy ran beside
+them (258 s and 519 s the day before). What stays: the shirt gains a collar, the beard and hairline drift, the close-up
+is a soft illustration and not really anime, and some dark stitches get thin bright rims. Clips in
+`~/bringup_inputs/style_flux_test_2/`.
+
+**Flat vector (kept).** The first round gave each area one hue and drew eyes, brows and mouth on top, which brought the
+face back but painted lit skin as dark as its shade (KI-179). The second splits a palette colour that stands for a wide
+range of lightness into tones. Skin lightness, footage → drawn:
+
+| Person | Forehead | Cheek | Other cheek | Jaw | Neck |
+|---|---|---|---|---|---|
+| Woman (clip with cuts) | 69 → 68 | 66 → 67 | 59 → 56 | 54 → 56 | 45 → 45 |
+| Speaker (interview) | 50 → 46 | 55 → 55 | 54 → 51 | — | 44 → 37 |
+
+Through the page: 13.5 s for 2 s, 56.9 s for 5.5 s with cuts, 136.8 s for 6 s at 1280×720; the VRAM stayed at 2 MiB, RAM
+reached 4.4 GB. Flicker in still areas 0.112 (footage 0.072) and 0.398 (0.378). A softly lit wall still shows contour
+lines and the white shirt pale patches, with every palette setting tried. Clips:
+`~/bringup_inputs/style_filters/round2_*` and `round3_*`.
+
+**KI-178, found on the way:** an Anime job started right after another failed with a 503, because ComfyUI still held
+FLUX. With the fix the log shows "waited 7.5 s for ComfyUI to free the card before loading 'vlm' (its VRAM 8.32 -> 0.00
+GB)" and the second clip ran.
+
+**O: Release VRAM stops every running job.** The button cancels every open job (`job_context.cancel_all`), then frees
+the card. Stopped for real, with `comfy`, `structure`, `vlm` and `fluxgym` real; the first two with the real button:
+
+| Job | When | Card before | Card after | Next job |
+|---|---|--:|---|---|
+| Style, Anime | keyframes 6 of 7 | 11,198 MiB | 668 MiB in 5.7 s | a staging furnish, 193 s |
+| Multi-view | second angle | 11,136 MiB | 444 MiB in 5.8 s | Multi-view again, 3 angles, 341 s |
+| Text Hub novel | chapter 1 of 3 | 7,210 MiB | 4 MiB in 2.1 s | an essay, 15 s |
+| Knowledge Base, five pictures | two in work, three queued | 7,252 MiB | 4 MiB in 1.0 s | one picture, 7 s |
+| LoRA training | just before its first step | 1,168 MiB | 4 MiB in 1.1 s; trainer gone, its photos deleted | — |
+| Song, 60 s (`music` real) | 4 s in | 6,934 MiB | 130 MiB, but only after 25 s | a song, 26 s |
+
+Every job says "Stopped: Release VRAM freed the GPU.", and nothing loaded a model again in the 25–60 s watched. The song
+is the one that keeps the card for a while: its job stops at once, but ACE-Step renders in one call that can't be broken
+off, so up to 10.4 GB stay until that call ends.
+
+The server log showed one gap, closed before the push: a request loads its model before its job exists, so a press in
+between would have let the job start. It is refused now.
+
+**The verify scripts again, real mode** (`comfy=real,structure=real,vlm=real`), with all of the above in:
+
+| Script | Result | Time | Peak VRAM (card) | Peak RAM |
+|---|---|--:|--:|--:|
+| `verify_phase7.py` | **PASS 10 of 10** | 558 s | 11.51 GB | 15.3 GB |
+| `verify_phase3.py` | **PASS 16, SKIP 2** (P3-08 mock lever, P3-15 out of scope) | 1,687 s | 14.52 GB | 16.9 GB |
+
+Every picture and clip was looked at (`~/bringup_inputs/verify/phase7_o/`, `…/phase3_o/`).
+
+**My own slips:** a batch of tests run in this folder emptied `session_tmp/` under a running Anime job, which failed and
+was run again; tests now run in a copy while the app is up. The first copy took the models along (31 GB) and was deleted
+at once; nothing else was touched.
+
+**Wan's three model files** (12.85 GB) are still on disk. Nothing in the app, its scripts, its recipes or ComfyUI's node
+packs names them. Whether they go is the owner's decision (`OWNER_DECISIONS.md` N).
+
+**Tests:** 2,052 passed, 0 skipped, 0 failed (6 min 35 s, the app stopped, `CUDA_VISIBLE_DEVICES=""`).
+
+Nothing of the app, ComfyUI or llama-server was left running; the card is at 2 MiB.
