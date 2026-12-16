@@ -14,7 +14,8 @@ a clip in code, one frame at a time. This module is their one way to the disk:
 
 A job that is cancelled (`backend/job_context.py`) stops at the next frame:
 leaving either context manager through an exception kills its ffmpeg and
-deletes the half-written file.
+deletes the half-written file. An ffmpeg that hangs is stopped at once on a
+cancel, and otherwise after `config.FFMPEG_FRAME_TIMEOUT_S` on one frame.
 
 The mp4 is tagged and converted as BT.709, the colours every player assumes
 for HD video. Without that ffmpeg converts as BT.601 and the clip's colours
@@ -30,6 +31,7 @@ import logging
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -73,20 +75,48 @@ def _tail(stream) -> str:
 
 class _Ffmpeg:
     """One ffmpeg process whose stderr goes to a temp file (a pipe nobody reads
-    would fill up and stall it)."""
+    would fill up and stall it). `what` names the step for the user."""
 
-    def __init__(self, args: list, **popen) -> None:
+    def __init__(self, args: list, *, what: str, **popen) -> None:
         exe = ffmpeg_path()
         if exe is None:
             raise FfmpegMissingError("ffmpeg was not found on PATH")
+        self.what = what
         self._stderr = tempfile.TemporaryFile()
         self.process = subprocess.Popen(
             [exe, "-hide_banner", "-loglevel", "error", "-nostdin", *args],
             stderr=self._stderr, **popen,
         )
 
+    @contextlib.contextmanager
+    def waiting(self, limit_s: float) -> Iterator[None]:
+        """Round a wait on this ffmpeg (a frame in or out, or its end). Such a wait can't
+        be broken off itself, so ffmpeg is stopped, which ends it, when it takes longer
+        than `limit_s` or the job is cancelled (KI-201: a hanging ffmpeg held its job
+        forever, and Cancel did nothing)."""
+        too_long = threading.Event()
+
+        def give_up() -> None:
+            too_long.set()
+            self.process.kill()
+
+        timer = threading.Timer(limit_s, give_up)
+        timer.daemon = True
+        timer.start()
+        forget = job_context.on_cancel(self.process.kill)
+        try:
+            yield
+        finally:
+            timer.cancel()
+            forget()
+            job_context.check_cancelled()
+            if too_long.is_set():
+                raise ClipError(f"{self.what} got stuck for {_minutes(limit_s)}, so it was "
+                                "stopped. Try again, or try a shorter clip.")
+
     def finish(self) -> Tuple[int, str]:
-        code = self.process.wait()
+        with self.waiting(config.FFMPEG_TIMEOUT_S):
+            code = self.process.wait()
         text = _tail(self._stderr)
         self._stderr.close()
         return code, text
@@ -106,7 +136,7 @@ def run_ffmpeg(args: list, *, what: str, timeout_s: Optional[float] = None) -> N
     forever), and right away when the job is cancelled. When it fails the error
     carries what it said."""
     limit = config.FFMPEG_TIMEOUT_S if timeout_s is None else float(timeout_s)
-    ffmpeg = _Ffmpeg(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    ffmpeg = _Ffmpeg(args, what=what, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
     stop_at = time.monotonic() + limit
     try:
         while True:
@@ -163,7 +193,8 @@ class Mp4Writer:
             args += ["-af", "apad", "-c:a", "aac", "-b:a", "192k", "-shortest"]
         args += ["-movflags", "+faststart", str(self.path)]
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._ffmpeg = _Ffmpeg(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+        self._ffmpeg = _Ffmpeg(args, what="Writing the clip", stdin=subprocess.PIPE,
+                               stdout=subprocess.DEVNULL)
 
     def write(self, frame: "np.ndarray") -> None:
         job_context.check_cancelled()
@@ -171,7 +202,8 @@ class Mp4Writer:
             raise ClipError(f"frame {self.frames} is {frame.shape}, not "
                             f"{(self.height, self.width, 3)}")
         try:
-            self._ffmpeg.process.stdin.write(frame.tobytes())
+            with self._ffmpeg.waiting(config.FFMPEG_FRAME_TIMEOUT_S):
+                self._ffmpeg.process.stdin.write(frame.tobytes())
         except (BrokenPipeError, OSError) as exc:
             _code, text = self._ffmpeg.finish()
             self.path.unlink(missing_ok=True)
@@ -183,15 +215,21 @@ class Mp4Writer:
 
     def __exit__(self, exc_type, exc, tb) -> None:
         if exc_type is not None:
-            with contextlib.suppress(OSError):
-                self._ffmpeg.process.stdin.close()
             with contextlib.suppress(ValueError):  # finish() may have run already
                 self._ffmpeg.kill()
+            with contextlib.suppress(OSError):  # after the kill: closing can wait on a stuck one
+                self._ffmpeg.process.stdin.close()
             self.path.unlink(missing_ok=True)
             return
-        with contextlib.suppress(BrokenPipeError):
-            self._ffmpeg.process.stdin.close()
-        code, text = self._ffmpeg.finish()
+        try:
+            with contextlib.suppress(BrokenPipeError):
+                with self._ffmpeg.waiting(config.FFMPEG_FRAME_TIMEOUT_S):
+                    self._ffmpeg.process.stdin.close()  # the last frames still go out here
+            code, text = self._ffmpeg.finish()
+        except (ClipError, job_context.JobCancelledError):
+            self._ffmpeg.kill()
+            self.path.unlink(missing_ok=True)
+            raise
         if code != 0 or not self.path.is_file():
             self.path.unlink(missing_ok=True)
             raise ClipError(f"ffmpeg could not write the clip: {text or f'exit code {code}'}")
@@ -314,7 +352,7 @@ class ClipReader:
                 + f"scale={self.width}:{self.height}:flags=lanczos+{_ACCURATE}",
                 "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
             ],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            what="Reading the clip", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
         )
 
     def __iter__(self) -> Iterator["np.ndarray"]:
@@ -323,7 +361,8 @@ class ClipReader:
         count = self.width * self.height * 3
         while True:
             job_context.check_cancelled()
-            data = self._ffmpeg.process.stdout.read(count)
+            with self._ffmpeg.waiting(config.FFMPEG_FRAME_TIMEOUT_S):
+                data = self._ffmpeg.process.stdout.read(count)
             if len(data) < count:
                 return
             yield np.frombuffer(data, np.uint8).reshape(self.height, self.width, 3).copy()

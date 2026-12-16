@@ -61,6 +61,7 @@ identically on the Linux sandbox and the Windows production box.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import io
 import json
 import logging
@@ -74,7 +75,10 @@ import wave
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Tuple, Union
+
+if TYPE_CHECKING:  # numpy is imported lazily, like the other engine modules
+    import numpy as np
 
 from backend import config, job_context, model_manager
 
@@ -124,6 +128,10 @@ class HiggsUnavailableError(TTSError):
 
 class UnsupportedLanguageError(TTSError, ValueError):
     """A language outside the supported set (config.AUDIO_STUDIO_LANGUAGES)."""
+
+
+class SpeechNotInstalledError(TTSError):
+    """XTTS knows the language, but a package it needs for it isn't installed."""
 
 
 class UnknownEngineError(TTSError, ValueError):
@@ -225,8 +233,14 @@ def _hard_wrap(sentence: str, max_chars: int) -> List[str]:
             if current:
                 pieces.append(current)
                 current = ""
-            for k in range(0, len(word), max_chars):
-                pieces.append(word[k : k + max_chars])
+            while len(word) > max_chars:
+                # Chinese and Japanese: rather after a comma than in the middle of a word.
+                comma = max(word.rfind(mark, max_chars // 3, max_chars) for mark in "，、；：")
+                cut = comma + 1 if comma > 0 else max_chars
+                pieces.append(word[:cut])
+                word = word[cut:]
+            if word:
+                pieces.append(word)
             continue
         if not current:
             current = word
@@ -265,6 +279,91 @@ def chunk_text(text: str, max_chars: Optional[int] = None) -> List[str]:
     if current:
         chunks.append(current)
     return chunks
+
+
+# ---------------------------------------------------------------------------
+# What XTTS-v2 needs to know about a language (KI-197)
+# ---------------------------------------------------------------------------
+
+# The app's code -> XTTS's own, where they differ.
+_XTTS_LANGUAGE = {"zh": "zh-cn"}
+# XTTS cuts off longer sentences (its tokenizer's `char_limits`).
+_XTTS_MAX_CHARS = {"es": 239, "ru": 182, "zh": 82, "ja": 71}
+# The packages that turn the text into sounds, beside coqui-tts itself.
+_XTTS_PACKAGES = {"zh": ("pypinyin",), "ja": ("cutlet", "fugashi", "unidic_lite")}
+
+
+def missing_packages(language: str) -> List[str]:
+    """What real speech in `language` needs and this computer doesn't have."""
+    if config.component_mode("tts") != "real":
+        return []
+    return [name for name in _XTTS_PACKAGES.get(language, ())
+            if importlib.util.find_spec(name) is None]
+
+
+def check_language(language: str) -> None:
+    """Raise before any model is loaded when `language` can't be spoken here."""
+    if language not in config.AUDIO_STUDIO_LANGUAGES:
+        raise UnsupportedLanguageError(
+            f"unsupported language '{language}' -- must be one of "
+            f"{sorted(config.AUDIO_STUDIO_LANGUAGES)}"
+        )
+    missing = missing_packages(language)
+    if missing:
+        name = config.AUDIO_STUDIO_LANGUAGES[language]
+        log.warning("%s speech needs: %s (docs/INSTALL_LINUX.md §5a)", name, ", ".join(missing))
+        raise SpeechNotInstalledError(
+            f"{name} speech isn't installed on this computer. The install guide says how to "
+            "add it (docs/INSTALL_LINUX.md, section 5a). The other languages work without it."
+        )
+
+
+# ---------------------------------------------------------------------------
+# Words nobody wrote (KI-198)
+# ---------------------------------------------------------------------------
+# XTTS sometimes goes on talking after a sentence, up to 9 s of made-up words, most
+# often after a very short one. Only the length gives it away. Measured on 60 clips in
+# five languages: no right one was longer than `_TOO_LONG` times what `expected_speech_s`
+# says, and 6 of the 11 with made-up words were. The other five had one more word each.
+
+_TOO_LONG = 1.5
+_SAME_LENGTH = 1.3  # takes that differ by less than this: a slow voice, not made-up words
+
+
+def expected_speech_s(text: str, language: str = "en") -> float:
+    """About how long it takes to say `text`, from its letters, signs and pauses."""
+    seconds = 0.35
+    for word in re.findall(r"\S+", text):
+        letters = [c for c in word if c.isalnum()]
+        spelled = len(letters) > 1 and all(c.isascii() and c.isupper() for c in letters)  # "USA"
+        for char in word:
+            if char.isnumeric() and char.isascii():
+                seconds += 0.5  # "1999" is many more letters when spoken
+            elif "\u3040" <= char <= "\u30ff":
+                seconds += 0.14  # kana
+            elif "\u3400" <= char <= "\u9fff":
+                seconds += 0.28 if language == "ja" else 0.2
+            elif char.isalnum():
+                seconds += 0.35 if spelled else 0.075
+            elif char in "%‰€$£¥°&@#+=":
+                seconds += 0.6
+            elif char in ",;:–—…(，、；：（.!?。！？":
+                seconds += 0.3
+    return seconds - (0.3 if text.rstrip()[-1:] in tuple(".!?…。！？") else 0.0)
+
+
+def speech_length_s(samples: "np.ndarray", sample_rate: int) -> float:
+    """The seconds up to the last sound: XTTS ends each sentence with silence."""
+    import numpy as np
+
+    step = max(1, int(sample_rate * 0.02))
+    frames = np.asarray(samples, dtype=np.float32)
+    frames = frames[: len(frames) // step * step].reshape(-1, step)
+    if not len(frames):
+        return 0.0
+    loud = np.sqrt((frames ** 2).mean(axis=1))
+    heard = np.flatnonzero(loud > max(1e-4, 0.06 * float(np.percentile(loud, 90))))
+    return float((heard[-1] + 1) * step / sample_rate) if len(heard) else 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -358,7 +457,8 @@ class Synthesizer(ABC):
         out_path = Path(out_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
-        chunks = chunk_text(text)
+        limit = config.AUDIO_STUDIO_TTS_CHUNK_MAX_CHARS
+        chunks = chunk_text(text, min(limit, _XTTS_MAX_CHARS.get(language, limit)))
         if not chunks:
             raise TTSError("no speakable text after sentence chunking")
 
@@ -593,6 +693,7 @@ class RealXTTS(Synthesizer):
         super().__init__()
         self._tts = None
         self._sample_rate = config.AUDIO_STUDIO_TTS_SAMPLE_RATE
+        self._pace: Dict[Tuple[str, str], float] = {}  # (voice, language) -> how slow it is
 
     @property
     def sample_rate(self) -> int:
@@ -630,7 +731,7 @@ class RealXTTS(Synthesizer):
         _empty_cuda_cache()
         log.info("XTTS-v2 unloaded")
 
-    def _render_chunk_wav(  # pragma: no cover - real path, Phase 8
+    def _render_chunk_wav(
         self,
         text: str,
         language: str,
@@ -638,28 +739,63 @@ class RealXTTS(Synthesizer):
         speaker_wav: Optional[Path],
         builtin_speaker: Optional[str],
     ) -> bytes:
+        voice = ({"speaker_wav": str(speaker_wav)} if speaker_wav is not None else
+                 {"speaker": builtin_speaker or config.AUDIO_STUDIO_XTTS_DEFAULT_SPEAKER})
+        code = _XTTS_LANGUAGE.get(language, language)
         # Render to a temp WAV then read it back, so concatenation stays on the
         # single uniform-format path (the driver never juggles float arrays).
         handle, tmp_name = tempfile.mkstemp(suffix=".wav")
         os.close(handle)
         tmp_path = Path(tmp_name)
         try:
-            kwargs: Dict[str, object] = {
-                "text": text,
-                "language": language,
-                "file_path": str(tmp_path),
-            }
-            if speaker_wav is not None:
-                kwargs["speaker_wav"] = str(speaker_wav)
-            else:
-                kwargs["speaker"] = builtin_speaker or config.AUDIO_STUDIO_XTTS_DEFAULT_SPEAKER
-            self._tts.tts_to_file(**kwargs)
+            import numpy as np
+
+            # Sentence by sentence, split by XTTS itself as `tts_to_file` would, so
+            # that each can be looked at on its own.
+            sentences = self._tts.synthesizer.split_into_sentences(text, code) or [text]
+            spoken = [self._speak(s, language, code, voice) for s in sentences]
+            self._tts.synthesizer.save_wav(np.concatenate(spoken), str(tmp_path))
             return tmp_path.read_bytes()
+        except (TTSError, job_context.JobCancelledError):
+            raise
+        except Exception as exc:
+            log.exception("XTTS could not speak a text in '%s'", language)
+            raise TTSError(
+                f"The voice engine couldn't speak this text ({type(exc).__name__}: {exc})."
+            ) from exc
         finally:
             try:
                 tmp_path.unlink()
             except OSError:
                 pass
+
+    def _speak(self, sentence: str, language: str, code: str, voice: Dict[str, str]) -> "np.ndarray":
+        """One sentence. When it comes out far too long, XTTS has gone on with words of its
+        own: it is spoken again, and the shortest take is kept (KI-198)."""
+        import numpy as np
+
+        key = (*voice.values(), language)
+        usual = expected_speech_s(sentence, language) * self._pace.get(key, 1.0)
+        takes: List[Tuple[float, "np.ndarray"]] = []
+        for _ in range(1 + max(0, config.AUDIO_STUDIO_XTTS_EXTRA_TAKES)):
+            job_context.check_cancelled()
+            samples = np.asarray(
+                self._tts.tts(text=sentence, language=code, split_sentences=False, **voice),
+                dtype=np.float32,
+            )
+            length = speech_length_s(samples, self._sample_rate)
+            takes.append((length, samples))
+            if length <= _TOO_LONG * usual:
+                break
+            log.info("XTTS: %.1f s for a sentence of about %.1f s (%d characters, %s), "
+                     "probably words of its own", length, usual, len(sentence), language)
+        shortest, samples = min(takes, key=lambda take: take[0])
+        longest = max(length for length, _ in takes)
+        if len(takes) > 1 and shortest > _TOO_LONG * usual and longest <= _SAME_LENGTH * shortest:
+            # Every take took about as long: this voice speaks slowly. Don't ask again.
+            self._pace[key] = self._pace.get(key, 1.0) * shortest / usual
+            log.info("XTTS: this voice takes %.1f times the usual time", self._pace[key])
+        return samples
 
 
 class RealHiggs(Synthesizer):
@@ -885,7 +1021,7 @@ def render(
     """Render `text` with an ALREADY-ACQUIRED engine (the service acquires in
     its request handler for early failure reporting, then calls this from the
     background job). Validates the language and delegates to the synthesizer."""
-    _validate_language(language)
+    check_language(language)
     if engine not in _ENGINE_KEY:
         raise UnknownEngineError(f"unknown TTS engine '{engine}'")
     return get_synthesizer(engine).synthesize(
@@ -941,7 +1077,7 @@ def synthesize(
     Loading is handled here (through the Model Manager, with the one-at-a-time
     engine swap), so callers just get a WAV path back.
     """
-    _validate_language(lang)
+    check_language(lang)
     manager = manager or model_manager.get_manager()
     acquire_engine(manager, engine, product_id)
     speaker_wav, resolved_builtin, label, cloned = _resolve_voice(voice, builtin_speaker)
@@ -958,14 +1094,6 @@ def synthesize(
         cloned=cloned,
     )
     return result.wav_path
-
-
-def _validate_language(lang: str) -> None:
-    if lang not in config.AUDIO_STUDIO_LANGUAGES:
-        raise UnsupportedLanguageError(
-            f"unsupported language '{lang}' -- must be one of "
-            f"{sorted(config.AUDIO_STUDIO_LANGUAGES)}"
-        )
 
 
 def _resolve_voice(

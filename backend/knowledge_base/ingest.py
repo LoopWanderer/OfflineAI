@@ -335,6 +335,9 @@ class TranscriptionResult:
     segments: List[TranscriptSegment]
     language: str
     language_probability: float = 1.0
+    # The running text. Not always the segments joined with spaces: one that was cut in
+    # two for the subtitles gets no space there (Chinese and Japanese have none).
+    text: str = ""
 
 
 # A small, deterministic language cycle the MOCK transcriber "auto-detects"
@@ -433,6 +436,57 @@ def has_sound(path: Path) -> bool:
         return True
 
 
+# What the model is shown before every 30 seconds (KI-183). It writes on in the same style,
+# with capitals, commas and full stops; nobody is likely to say exactly this.
+_STYLE = {
+    "en": "On Monday, Anna opened the window. Was it raining? No, the street was dry, and the sun was out.",
+    "es": "El lunes, Ana abrió la ventana. ¿Llovía? No, la calle estaba seca, y hacía sol.",
+    "fr": "Lundi, Anne a ouvert la fenêtre. Est-ce qu'il pleuvait ? Non, la rue était sèche, et il faisait beau.",
+    "de": "Am Montag öffnete Anna das Fenster. Regnete es? Nein, die Straße war trocken, und die Sonne schien.",
+    "ru": "В понедельник Анна открыла окно. Шёл дождь? Нет, улица была сухой, и светило солнце.",
+    "zh": "星期一，安娜打开了窗户。下雨了吗？没有，街上是干的，太阳也出来了。",
+    "ja": "月曜日、アンナは窓を開けました。雨でしたか？いいえ、道は乾いていて、日が出ていました。",
+}
+
+_SENTENCE_ENDS = tuple(".!?…。！？")
+_CLAUSE_ENDS = tuple(",;:，、；：")
+_PAUSE_S, _LONG_PAUSE_S = 0.3, 1.0
+_SHORTEST_PART_S = 1.0
+
+
+def _letters(text: str) -> str:
+    return "".join(c for c in text.casefold() if c.isalnum())
+
+
+def _repeats(text: str, shown: str) -> bool:
+    """True if `text` is nothing but (a good piece of) the sentence the model was shown."""
+    said, sentence = _letters(text), _letters(shown)
+    return bool(sentence) and (sentence in said and len(said) < 1.3 * len(sentence)
+                               or len(said) * 3 >= len(sentence) and said in sentence)
+
+
+def _short_parts(words: list, limit_s: float) -> List[list]:
+    """`words` in parts of at most `limit_s` seconds, cut where a reader would: after a
+    sentence or at a long pause, else after a comma, else at a pause, and as near to the
+    middle as possible."""
+    length = words[-1].end - words[0].start
+    if length <= limit_s or len(words) < 2:
+        return [words]
+
+    def worth(i: int) -> float:
+        before, after = words[i - 1], words[i]
+        left, right = before.end - words[0].start, words[-1].end - after.start
+        said, pause = before.word.rstrip("\"'”’») "), after.start - before.end
+        kind = (3 if said.endswith(_SENTENCE_ENDS) or pause >= _LONG_PAUSE_S
+                else 2 if said.endswith(_CLAUSE_ENDS) else 1 if pause >= _PAUSE_S else 0)
+        if min(left, right) < _SHORTEST_PART_S:
+            kind = -1
+        return kind - abs(left - right) / length
+
+    cut = max(range(1, len(words)), key=worth)
+    return _short_parts(words[:cut], limit_s) + _short_parts(words[cut:], limit_s)
+
+
 class WhisperTranscriber:
     """REAL faster-whisper (Systran/faster-whisper-large-v3). Loaded lazily
     from the shared HF cache offline -- NEVER downloaded at runtime. Decodes
@@ -509,23 +563,42 @@ class WhisperTranscriber:
             return TranscriptionResult(segments=[], language=language or "",
                                        language_probability=0.0)
         self.load()
-        segments, info = self._model.transcribe(
-            str(path), language=language, word_timestamps=False,
+        limit_s = config.KB_WHISPER_MAX_PART_S
+        options = dict(
+            word_timestamps=limit_s > 0,
             vad_filter=config.KB_WHISPER_SKIP_SILENCE,
             condition_on_previous_text=config.KB_WHISPER_CARRY_TEXT,
         )
+        segments, info = self._model.transcribe(str(path), language=language, **options)
+        shown = ""
+        if config.KB_WHISPER_PUNCTUATION:
+            shown = _STYLE.get(language or getattr(info, "language", None) or "", "")
+        if shown:
+            # The first call has only found the language: the text is made while it is read.
+            # `hotwords` is the one thing faster-whisper shows the model every 30 seconds.
+            segments, _ = self._model.transcribe(
+                str(path), language=language or info.language, hotwords=shown, **options)
+        length_s = float(getattr(info, "duration", 0.0) or 0.0)
         out: List[TranscriptSegment] = []
+        whole: List[str] = []
         for seg in segments:
             text = (seg.text or "").strip()
-            if text:
-                segment = TranscriptSegment(
-                    start=round(float(seg.start), 2),
-                    end=round(float(seg.end), 2),
-                    text=text,
-                )
-                out.append(segment)
-                if on_segment is not None:
-                    on_segment(segment)
+            if not text or _repeats(text, shown):
+                continue
+            if length_s and float(seg.start) >= length_s - 0.1:
+                continue  # after the end of the recording: nobody said that
+            whole.append(text)
+            words = list(getattr(seg, "words", None) or [])
+            parts = [(seg.start, seg.end, text)]
+            if words and limit_s > 0:
+                parts = [(part[0].start, part[-1].end, "".join(w.word for w in part).strip())
+                         for part in _short_parts(words, limit_s)]
+            for start, end, said in parts:
+                if said:
+                    out.append(TranscriptSegment(start=round(float(start), 2),
+                                                 end=round(float(end), 2), text=said))
+                    if on_segment is not None:
+                        on_segment(out[-1])
         # Without speech, the language whisper "detects" means nothing.
         detected = language or (getattr(info, "language", None) or "en" if out else "")
         probability = (
@@ -536,6 +609,7 @@ class WhisperTranscriber:
                  Path(path).name, len(out), detected, "" if language else " auto-detected")
         return TranscriptionResult(
             segments=out, language=detected, language_probability=probability,
+            text=" ".join(whole),
         )
 
 

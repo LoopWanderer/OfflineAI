@@ -28,14 +28,17 @@ Manager:
 | `POST /api/audio_studio/transcribe` | Transcribe | **Task 5.3 LIVE** (faster-whisper large-v3, reusing the Phase-0 KB loader -- `stt.py`) |
 | `GET  /api/audio_studio/music/tags` | Make Music | **Task 5.5 LIVE** (lyrics structure-tag hints, and `mix_max_offset_s`: the vocal mix's latest start, where the "Vocal start" slider stops, KI-139) |
 | `POST /api/audio_studio/music` | Make Music | **Task 5.5 LIVE** (ACE-Step text->music / +lyrics / +reference -- `music.py`) |
-| `POST /api/audio_studio/music/retake` | Make Music | **Task 5.5 LIVE** (a fresh seed) |
+| `POST /api/audio_studio/music/retake` | Make Music | **Task 5.5 LIVE** (the same song, varied by a second seed) |
 | `POST /api/audio_studio/music/repaint` | Make Music | **Task 5.5 LIVE** (regenerate a time range) |
 | `POST /api/audio_studio/music/extend` | Make Music | **Task 5.5 LIVE** (append more music) |
 | `POST /api/audio_studio/music/mix` | Make Music | **Task 5.5 LIVE** (your vocal over a generated backing) |
 | `GET  /api/audio_studio/job/{id}` | Text->Speech, Transcribe, Make Music | shared async-job poll (Clone Voice is synchronous) |
 
 `tts.py` (Task 5.2) is the single voice engine: `synthesize(text, lang,
-voice) -> Path` is the clean internal API Atelier imports in Phase 6.
+voice) -> Path` is the clean internal API Atelier imports in Phase 6. A sentence
+that comes out far too long for its text is spoken again, up to twice (KI-198).
+Japanese needs five extra packages (`docs/INSTALL_LINUX.md` §5a); without them the
+page marks it as not installed.
 `stt.py` (Task 5.3) reuses the whisper integration Task 0.10 built for the
 Knowledge Base (`backend/knowledge_base/ingest.py`) -- the SAME `stt`
 MODEL_TABLE key, transcriber singleton, and Model-Manager registration, not
@@ -44,15 +47,22 @@ id + idle-unload feature), a language hint alongside auto-detection, and
 `.srt`/`.txt` export. `transcribe(path, language=...) -> TranscriptResult`
 is its own clean internal API Atelier imports in Phase 6 (Language Teacher's
 speaking practice; Acting Coach, its other caller, was removed on 2026-12-08).
+Four settings decide what a transcript looks like (`KB_WHISPER_*` in
+`backend/config.py`, KI-183): skip silence, don't carry text over, show the model
+a well-punctuated sentence every 30 seconds, and no subtitle over 7 seconds.
 Transcribe accepts an audio (mp3/wav/m4a) OR video (its audio track --
 faster-whisper decodes any container directly, no separate extraction step)
 upload, or a mic recording.
 
 `music.py` (Task 5.5) wraps ACE-Step offline: (1) generation -- text->music,
 text+lyrics->sung vocals (structure tags like `[verse]`/`[chorus]` shape the
-singing), with an optional reference clip whose style is approximated -- served
+singing), with an optional reference clip whose style is approximated (cut or
+repeated to the song's length first, because ACE-Step takes the length from the
+clip) -- served
 in-process via the Model Manager (`music`, ~8.5GB, service policy); (2) the
-iterative ops on a prior result -- retake (a fresh seed), repaint (regenerate
+iterative ops on a prior result -- retake (the song's first seed with a second
+one mixed in; an extended song is composed anew at its full length, and a song
+made with a reference clip is retaken without it), repaint (regenerate
 only a `[start,end)` range -- also ACE-Step's edit when the range gets new
 lyrics), extend (append more music) -- chained off a session-scoped result
 registry; (3) the "your own singing + generated backing" MIX -- generate an

@@ -49,7 +49,7 @@ import threading
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterable, List, Optional, Protocol
 
-from backend import config, job_context, job_names
+from backend import config, host_memory, job_context, job_names
 from backend.config import ModelSpec
 
 log = logging.getLogger("offline_ai.model_manager")
@@ -544,6 +544,7 @@ class ModelManager:
             log.info("a job that used %s ended after they were unloaded: "
                      "returning their memory to the card", unloaded_meanwhile)
             _clear_cuda_cache()
+            self._give_ram_back(unloaded_meanwhile)
 
     def in_use(self) -> Dict[str, List[str]]:
         """Introspection: each running job's description -> its leased keys."""
@@ -681,6 +682,7 @@ class ModelManager:
             self._clear_cuda_cache()
         except Exception:
             log.exception("CUDA cache clear failed (continuing release)")
+        self._give_ram_back(entry.spec.key for entry in loaded)
 
         if force or had_comfy:
             try:
@@ -697,6 +699,13 @@ class ModelManager:
         if self._exclusive_product is not None:
             log.info("exclusive GPU lock released (was '%s')", self._exclusive_product)
             self._exclusive_product = None
+
+    def _give_ram_back(self, keys: Iterable[str]) -> None:
+        """KI-195: after a real model left this process, return its RAM as well."""
+        left = [self.registry[key].spec for key in keys if key in self.registry]
+        if any(serving_kind(spec) == SERVING_INPROCESS
+               and config.component_mode(spec.engine) == "real" for spec in left):
+            host_memory.give_back()
 
     def _unload_inprocess(self, entry: ManagedModel) -> None:
         if entry.unloader is not None:

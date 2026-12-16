@@ -29,12 +29,13 @@ from __future__ import annotations
 import base64
 import io
 import wave
+from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from backend import config, model_manager, resource_monitor, session
+from backend import clip_io, config, model_manager, resource_monitor, session
 from backend.main import PRODUCTS, app
 from backend.products.audio_studio import audio_io, jobs, service
 from backend.products.audio_studio import music as music_engine
@@ -558,6 +559,94 @@ def test_music_retake_honours_an_explicit_seed(studio_env):
         ).json()["id"]
     )
     assert retake["meta"]["seed"] == 999
+
+
+class FakeAceStep:
+    """`ACEStepPipeline` as far as the app uses it: what it refuses, and how long its song
+    gets (a little shorter than asked for, or as long as the reference clip)."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, **kwargs):
+        self.calls.append(kwargs)
+        assert kwargs.get("src_audio_path") is None or kwargs["task"] in (
+            "repaint", "edit", "extend"), "src_audio_path is required for retake/repaint/extend task"
+        seconds = kwargs["audio_duration"] - 0.05
+        if kwargs.get("ref_audio_input"):
+            data = Path(kwargs["ref_audio_input"]).read_bytes()
+            kwargs["reference"] = data
+            seconds = audio_io.probe_wav_duration_s(data)
+        Path(kwargs["save_path"]).write_bytes(
+            audio_io.write_tone_wav_bytes(seconds, freq_hz=220, sample_rate=8000))
+        return [kwargs["save_path"]]
+
+
+@pytest.fixture()
+def ace(studio_env, monkeypatch):
+    engine = music_engine.RealACEStep()
+    engine._pipeline, engine._loaded = FakeAceStep(), True
+    monkeypatch.setattr(music_engine, "_generator", engine)
+    return engine._pipeline
+
+
+def _music_op(op, **payload):
+    return _poll_to_terminal(client.post(f"/api/audio_studio/music/{op}", json=payload).json()["id"])
+
+
+def test_a_retake_is_the_first_song_with_a_new_seed_mixed_in(ace):
+    """KI-196: every retake failed, because it passed the finished song along."""
+    song = _generate_music("a tune", duration=30, seed=100)
+    take = _music_op("retake", result_id=song["id"], seed=200)
+    assert take["status"] == "complete", take["error"]
+    call = ace.calls[-1]
+    assert (call["task"], call["manual_seeds"], call["retake_seeds"]) == ("retake", [100], [200])
+    assert call["audio_duration"] == 30  # not the 29.95 s of the file: that would be another song
+    assert take["meta"]["seed"] == 200
+
+
+@pytest.mark.parametrize("between", [
+    ("retake", {"seed": 7}), ("repaint", {"start_s": 5, "end_s": 9, "seed": 7})])
+def test_a_retake_goes_back_to_the_first_song_whatever_came_between(ace, between):
+    song = _generate_music("a tune", duration=30, seed=100)
+    op, payload = between
+    changed = _music_op(op, result_id=song["id"], **payload)
+    _music_op("retake", result_id=changed["id"], seed=200)
+    call = ace.calls[-1]
+    assert (call["manual_seeds"], call["retake_seeds"], call["audio_duration"]) == ([100], [200], 30)
+
+
+def test_a_retake_of_a_longer_song_keeps_its_length(ace):
+    song = _generate_music("a tune", duration=30, seed=100)
+    longer = _music_op("extend", result_id=song["id"], extend_s=10)
+    take = _music_op("retake", result_id=longer["id"])
+    assert take["status"] == "complete", take["error"]
+    assert ace.calls[-1]["audio_duration"] == pytest.approx(39.95)
+
+
+@pytest.mark.skipif(clip_io.ffmpeg_path() is None, reason="no ffmpeg on this machine")
+@pytest.mark.parametrize("reference_s", [3.0, 45.0])
+def test_a_reference_clip_does_not_decide_how_long_the_song_gets(ace, reference_s):
+    """KI-196: a 45 s clip made a 45 s song, whatever was asked for."""
+    clip = audio_io.write_tone_wav_bytes(reference_s, freq_hz=440, sample_rate=16000)
+    song = _generate_music("a tune", duration=20,
+                           reference_audio=audio_io.audio_bytes_to_data_url(clip, "audio/wav"))
+    assert song["status"] == "complete", song["error"]
+    assert song["audio"]["duration_s"] == pytest.approx(20, abs=0.1)
+    call = ace.calls[-1]
+    frames, rate = audio_io.read_wav_mono_pcm16(call["reference"])
+    assert len(frames) // 2 == int(20 * 44100 / 512 / 8) * 4096  # ACE-Step's own steps
+    loudness = [audio_io.pcm16_rms_dbfs(frames[i:i + rate]) for i in range(0, len(frames) - rate, rate)]
+    assert max(loudness) - min(loudness) < 4  # repeated without a gap
+    assert not Path(call["ref_audio_input"]).exists()  # nothing of it is left behind
+
+
+@pytest.mark.skipif(clip_io.ffmpeg_path() is None, reason="no ffmpeg on this machine")
+def test_a_reference_clip_that_cannot_be_read_says_so(ace):
+    song = _generate_music("a tune", duration=20, reference_audio=audio_io.audio_bytes_to_data_url(
+        b"not a sound file", "audio/wav"))
+    assert song["status"] == "error"
+    assert "The reference clip couldn't be used" in song["error"]
 
 
 def test_music_repaint_preserves_duration_and_changes_the_audio(studio_env):

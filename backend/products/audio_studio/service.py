@@ -477,6 +477,8 @@ class TTSEngineInfo(BaseModel):
 
 class TTSEnginesResponse(BaseModel):
     engines: List[TTSEngineInfo]
+    # Languages that can't be spoken on this computer until a package is installed (KI-197).
+    missing_languages: List[str] = []
 
 
 @router.get("/tts_engines", response_model=TTSEnginesResponse)
@@ -498,7 +500,9 @@ def list_tts_engines() -> TTSEnginesResponse:
                 available=tts_engine.higgs_available(),
                 default=False,
             ),
-        ]
+        ],
+        missing_languages=[code for code in config.AUDIO_STUDIO_LANGUAGES
+                           if tts_engine.missing_packages(code)],
     )
 
 
@@ -667,6 +671,10 @@ def tts(payload: TTSRequest) -> JobResponse:
                 f"'{config.AUDIO_STUDIO_TTS_ENGINE_HIGGS}'"
             ),
         )
+    try:
+        tts_engine.check_language(payload.language)
+    except tts_engine.SpeechNotInstalledError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     speaker = (payload.speaker or "default").strip() or "default"
 
     # Service policy: register the feature, touch the idle
@@ -970,6 +978,8 @@ def _store_music_record(job_id: str, result: "music_engine.MusicResult", *, gen_
             "lyrics": result.lyrics,
             "duration_s": result.duration_s,
             "seed": result.seed,
+            "first_seed": result.first_seed,
+            "asked_duration_s": result.asked_duration_s,
             "instrumental": result.instrumental,
             "has_lyrics": result.has_lyrics,
             "sample_rate": result.sample_rate,
@@ -1121,11 +1131,10 @@ def music_retake(payload: MusicRetakeRequest) -> JobResponse:
         op=music_engine.OP_RETAKE,
         prompt=record["prompt"],
         lyrics=record["lyrics"],
-        duration_s=music_engine.clamp_duration(record["duration_s"]),
+        duration_s=music_engine.clamp_duration(record["asked_duration_s"]),
         seed=seed,
+        first_seed=record["first_seed"],
         instrumental=bool(record["instrumental"]),
-        src_wav_path=Path(record["gen_wav_path"]),
-        src_duration_s=record["duration_s"],
     )
     job = _start_job(
         "music",
@@ -1161,9 +1170,11 @@ def music_repaint(payload: MusicRepaintRequest) -> JobResponse:
         lyrics=new_lyrics,
         duration_s=music_engine.clamp_duration(src_duration),
         seed=seed,
+        first_seed=record["first_seed"],
         instrumental=bool(record["instrumental"]),
         src_wav_path=Path(record["gen_wav_path"]),
         src_duration_s=src_duration,
+        asked_duration_s=record["asked_duration_s"],
         repaint_start_s=start,
         repaint_end_s=end,
     )
@@ -1192,6 +1203,7 @@ def music_extend(payload: MusicExtendRequest) -> JobResponse:
         lyrics=record["lyrics"],
         duration_s=music_engine.clamp_duration(src_duration),
         seed=seed,
+        first_seed=record["first_seed"],
         instrumental=bool(record["instrumental"]),
         src_wav_path=Path(record["gen_wav_path"]),
         src_duration_s=src_duration,
@@ -1244,6 +1256,8 @@ def _run_music_mix_job(
             "lyrics": "",
             "duration_s": instrumental.duration_s,
             "seed": instrumental.seed,
+            "first_seed": instrumental.first_seed,
+            "asked_duration_s": instrumental.asked_duration_s,
             "sample_rate": instrumental.sample_rate,
         }
     else:
@@ -1255,6 +1269,8 @@ def _run_music_mix_job(
             "lyrics": bed_record["lyrics"],
             "duration_s": bed_record["duration_s"],
             "seed": bed_record["seed"],
+            "first_seed": bed_record["first_seed"],
+            "asked_duration_s": bed_record["asked_duration_s"],
             "sample_rate": bed_record["sample_rate"],
         }
 
@@ -1287,6 +1303,8 @@ def _run_music_mix_job(
             "lyrics": "",
             "duration_s": mix_result.duration_s,
             "seed": gen_meta["seed"],
+            "first_seed": gen_meta["first_seed"],
+            "asked_duration_s": gen_meta["asked_duration_s"],
             "instrumental": True,
             "has_lyrics": False,
             "sample_rate": mix_result.sample_rate,

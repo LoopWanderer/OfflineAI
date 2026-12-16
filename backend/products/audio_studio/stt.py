@@ -236,7 +236,7 @@ def render(
         TranscriptSegment(index=i, start=s.start, end=s.end, text=s.text)
         for i, s in enumerate(result.segments)
     ]
-    text = " ".join(s.text for s in segments).strip()
+    text = (result.text or " ".join(s.text for s in segments)).strip()
     srt = segments_to_srt(segments)
     backend = "real" if config.component_mode("whisper") == "real" else "mock"
 

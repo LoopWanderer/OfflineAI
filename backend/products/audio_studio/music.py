@@ -73,12 +73,13 @@ import random
 import re
 import tempfile
 import threading
+import wave
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
-from backend import config, job_context, model_manager
+from backend import clip_io, config, job_context, model_manager
 
 from . import audio_io
 
@@ -207,6 +208,10 @@ class MusicRequest:
     repaint_start_s: float = 0.0
     repaint_end_s: float = 0.0
     extend_s: float = 0.0
+    # The seed and the length that the song behind this op was first asked for with, for a
+    # later retake (KI-196). None: this request is the first.
+    first_seed: Optional[int] = None
+    asked_duration_s: Optional[float] = None
 
     def effective_lyrics(self) -> str:
         """The lyrics actually sung: none when `instrumental` is set (the mix
@@ -242,6 +247,10 @@ class MusicResult:
     seed: int
     structure_tags: List[str]
     reference: bool
+    # What a retake of this song starts from: the seed it was first made with and the
+    # length it was asked for, which the finished file misses by some milliseconds.
+    first_seed: int = 0
+    asked_duration_s: float = 0.0
     meta: Dict[str, Any] = field(default_factory=dict)
 
     def to_public(self) -> Dict[str, Any]:
@@ -431,6 +440,8 @@ class MusicGenerator(ABC):
             seed=request.seed,
             structure_tags=tags,
             reference=request.reference_audio_path is not None,
+            first_seed=request.seed if request.first_seed is None else request.first_seed,
+            asked_duration_s=request.asked_duration_s or request.target_duration_s(),
         )
 
     # -- helpers --------------------------------------------------------------
@@ -616,6 +627,43 @@ def as_pcm16_wav(data: bytes) -> bytes:
     return buffer.getvalue()
 
 
+_ACE_RATE = 44100
+_ACE_FRAME = 512 * 8  # samples in one step of ACE-Step's song
+
+
+def fit_reference(path: Path, duration_s: float, out_path: Path) -> Path:
+    """Write the reference clip at exactly the length of the song: a longer one is cut, a
+    shorter one repeated, each time faded into itself. ACE-Step makes the song as long as
+    the reference, whatever length was asked for (KI-196)."""
+    import numpy as np
+
+    try:
+        clip_io.run_ffmpeg([
+            "-y", "-i", str(path), "-map", "0:a:0", "-ar", str(_ACE_RATE), "-ac", "2",
+            "-c:a", "pcm_s16le", str(out_path),
+        ], what="Reading the reference clip")
+        with wave.open(str(out_path), "rb") as source:
+            clip = np.frombuffer(source.readframes(source.getnframes()), np.int16)
+    except (clip_io.ClipError, wave.Error, EOFError, OSError) as exc:
+        raise MusicSourceError(f"The reference clip couldn't be used. {exc}") from exc
+    clip = clip.reshape(-1, 2).astype(np.float32)
+    wanted = max(1, int(duration_s * _ACE_RATE / _ACE_FRAME)) * _ACE_FRAME
+    if not len(clip):
+        raise MusicSourceError("The reference clip has no sound in it.")
+    fade = min(_ACE_RATE, len(clip) // 4)
+    up = np.sqrt(np.linspace(0.0, 1.0, fade, dtype=np.float32))[:, None]
+    song = clip
+    while len(song) < wanted:
+        joined = song[len(song) - fade:] * up[::-1] + clip[:fade] * up
+        song = np.concatenate([song[: len(song) - fade], joined, clip[fade:]])
+    with wave.open(str(out_path), "wb") as out:
+        out.setnchannels(2)
+        out.setsampwidth(2)
+        out.setframerate(_ACE_RATE)
+        out.writeframes(song[:wanted].clip(-32768, 32767).astype("<i2").tobytes())
+    return out_path
+
+
 class RealACEStep(MusicGenerator):
     """The real ACE-Step path via the ``acestep`` package's ``ACEStepPipeline``.
     Import-lazy so the sandbox never needs torch/acestep; blind-authored from
@@ -681,7 +729,7 @@ class RealACEStep(MusicGenerator):
             log.debug("torch cache clear on ACE-Step unload skipped", exc_info=True)
         log.info("ACE-Step unloaded")
 
-    def _build_kwargs(self, request: MusicRequest, save_path: str) -> Dict[str, Any]:  # pragma: no cover - real path, Phase 8
+    def _build_kwargs(self, request: MusicRequest, save_path: str) -> Dict[str, Any]:
         """Map a `MusicRequest` to the `ACEStepPipeline.__call__` kwargs for its
         op. Only the fields relevant to the op are set; the pipeline's own
         defaults cover the rest (all keys are in `_ACE_CALL_PARAMS`)."""
@@ -697,13 +745,17 @@ class RealACEStep(MusicGenerator):
         }
         if request.reference_audio_path is not None:
             kwargs["audio2audio_enable"] = True
-            kwargs["ref_audio_input"] = str(request.reference_audio_path)
+            kwargs["ref_audio_input"] = str(request.reference_audio_path)  # `_render` fits its length
             kwargs["ref_audio_strength"] = float(config.AUDIO_STUDIO_ACE_REF_AUDIO_STRENGTH)
         if request.op == OP_GENERATE:
             kwargs["task"] = "text2music"
         elif request.op == OP_RETAKE:
+            # KI-196: ACE-Step makes the song again from its first seed and mixes in the new
+            # one. It refuses the finished audio here, and with one seed in both places (or
+            # another length) it would be a different song.
             kwargs["task"] = "retake"
-            kwargs["src_audio_path"] = str(request.src_wav_path) if request.src_wav_path else None
+            if request.first_seed is not None:
+                kwargs["manual_seeds"] = [int(request.first_seed)]
             kwargs["retake_seeds"] = [int(request.seed)]
             kwargs["retake_variance"] = float(config.AUDIO_STUDIO_ACE_RETAKE_VARIANCE)
         elif request.op == OP_REPAINT:
@@ -720,13 +772,15 @@ class RealACEStep(MusicGenerator):
             kwargs["repaint_end"] = float(request.src_duration_s + max(0.0, request.extend_s))
         return kwargs
 
-    def _render(self, request: MusicRequest) -> Tuple[bytes, int]:  # pragma: no cover - real path, Phase 8
-        import wave
-
+    def _render(self, request: MusicRequest) -> Tuple[bytes, int]:
         handle, tmp_name = tempfile.mkstemp(suffix=".wav")
         os.close(handle)
         tmp_path = Path(tmp_name)
+        fitted = tmp_path.with_suffix(".ref.wav")
         try:
+            if request.reference_audio_path is not None:
+                fit_reference(request.reference_audio_path, request.target_duration_s(), fitted)
+                request = replace(request, reference_audio_path=fitted)
             kwargs = self._build_kwargs(request, str(tmp_path))
             outputs = self._pipeline(**kwargs)
             produced = self._first_output_path(outputs, tmp_path)
@@ -744,10 +798,8 @@ class RealACEStep(MusicGenerator):
                 log.debug("could not read ACE-Step output rate -- keeping %d", self._sample_rate)
             return data, self._sample_rate
         finally:
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
+            for leftover in (tmp_path, fitted):
+                leftover.unlink(missing_ok=True)
 
     @staticmethod
     def _first_output_path(outputs: Any, fallback: Path) -> Optional[str]:  # pragma: no cover - real path, Phase 8
@@ -960,7 +1012,6 @@ def _decode_vocal_to_wav_bytes(data: bytes, mime: str) -> bytes:
 def _is_pcm16_wav(data: bytes) -> bool:
     """True for a WAV the stdlib `wave` reader takes as 16-bit PCM."""
     import io as _io
-    import wave
 
     try:
         with wave.open(_io.BytesIO(data), "rb") as wav_file:

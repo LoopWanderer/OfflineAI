@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import signal
 import subprocess
 import threading
 import time
@@ -9,7 +11,7 @@ import time
 import numpy as np
 import pytest
 
-from backend import clip_io, job_context
+from backend import clip_io, config, job_context
 
 needs_ffmpeg = pytest.mark.skipif(clip_io.ffmpeg_path() is None, reason="no ffmpeg on this machine")
 
@@ -275,3 +277,104 @@ def test_a_constant_rate_copy_keeps_the_length_and_the_sound(tmp_path):
     assert after.has_audio and after.fps == pytest.approx(info.fps, abs=0.05)
     assert after.seconds == pytest.approx(3.0, abs=0.2)
     assert not clip_io.is_uneven(copy, after.fps, max_frames=300)
+
+
+# -- an ffmpeg that hangs (KI-201) -----------------------------------------------------
+
+
+def _in_time(work, process_of, seconds=15):
+    """Run `work` in a thread of its own, so that a wait without an end fails the test
+    instead of holding up the suite."""
+    ended = []
+
+    def run():
+        try:
+            work()
+            ended.append(None)
+        except BaseException as exc:  # noqa: BLE001
+            ended.append(exc)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    with contextlib.suppress(Exception):
+        process_of().kill()
+    assert ended, f"still waiting on ffmpeg after {seconds} s"
+    return ended[0]
+
+
+def _hang(ffmpeg):
+    ffmpeg.process.send_signal(signal.SIGSTOP)
+    return ffmpeg
+
+
+can_hang = pytest.mark.skipif(not hasattr(signal, "SIGSTOP"), reason="needs a POSIX system")
+
+
+def _write_into_a_hanging_ffmpeg(path, seen):
+    with clip_io.Mp4Writer(path, (160, 96), 24) as out:
+        seen.append(_hang(out._ffmpeg))
+        for frame in _frames(50):
+            out.write(frame)
+
+
+def _read_from_a_hanging_ffmpeg(path, seen):
+    with clip_io.ClipReader(path, (160, 96), max_frames=100) as reader:
+        seen.append(_hang(reader._ffmpeg))
+        list(reader)
+
+
+@can_hang
+@needs_ffmpeg
+@pytest.mark.parametrize("step", ["writing", "reading"])
+def test_a_hanging_ffmpeg_ends_the_job_with_a_plain_message(tmp_path, monkeypatch, step):
+    path = tmp_path / "clip.mp4"
+    work = _write_into_a_hanging_ffmpeg
+    if step == "reading":
+        _write(path, count=60)
+        work = _read_from_a_hanging_ffmpeg
+    monkeypatch.setattr(config, "FFMPEG_FRAME_TIMEOUT_S", 0.5)
+    seen = []
+    error = _in_time(lambda: work(path, seen), lambda: seen[0].process)
+    assert isinstance(error, clip_io.ClipError)
+    assert f"{step.capitalize()} the clip got stuck for 0.5 seconds" in str(error)
+    assert seen[0].process.poll() is not None
+    assert path.exists() == (step == "reading")  # no half-written clip
+
+
+@can_hang
+@needs_ffmpeg
+def test_an_ffmpeg_that_hangs_at_the_end_of_a_clip_is_stopped_too(tmp_path, monkeypatch):
+    path, seen = tmp_path / "clip.mp4", []
+    monkeypatch.setattr(config, "FFMPEG_TIMEOUT_S", 0.5)
+
+    def work():
+        with clip_io.Mp4Writer(path, (160, 96), 24) as out:
+            out.write(next(_frames(1)))
+            seen.append(_hang(out._ffmpeg))
+
+    error = _in_time(work, lambda: seen[0].process)
+    assert isinstance(error, clip_io.ClipError) and "got stuck" in str(error)
+    assert not path.exists()
+
+
+@can_hang
+@needs_ffmpeg
+@pytest.mark.parametrize("step", ["writing", "reading"])
+def test_cancel_ends_a_job_whose_ffmpeg_hangs(tmp_path, step):
+    path = tmp_path / "clip.mp4"
+    work = _write_into_a_hanging_ffmpeg
+    if step == "reading":
+        _write(path, count=60)
+        work = _read_from_a_hanging_ffmpeg
+    ticket = job_context.open_ticket("video_studio", job_id="stuck")
+    seen = []
+
+    def job():
+        with job_context.bound(ticket):
+            threading.Timer(0.5, lambda: job_context.cancel_job("stuck")).start()
+            work(path, seen)
+
+    error = _in_time(job, lambda: seen[0].process)  # the limit for a frame is 60 s
+    assert isinstance(error, job_context.JobCancelledError)
+    assert seen[0].process.poll() is not None

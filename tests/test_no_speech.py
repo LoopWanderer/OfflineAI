@@ -88,6 +88,120 @@ def test_both_settings_can_be_switched_back(whisper, tmp_path):
     assert whisper.asked[0]["condition_on_previous_text"] is True
 
 
+def words(text, *, start=0.0, each=0.5, pause_after=()):
+    """faster-whisper's words for `text`, half a second each, with its leading spaces."""
+    out, now = [], start
+    for i, word in enumerate(text.split(" ")):
+        out.append(SimpleNamespace(start=now, end=now + each, word=(" " if i else "") + word))
+        now += each + (2.0 if i in pause_after else 0.0)
+    return out
+
+
+def part(text, **kw):
+    said = kw.pop("words", None) or words(text, **kw)
+    return SimpleNamespace(start=said[0].start, end=said[-1].end, text=" " + text, words=said)
+
+
+class Speaker(Whisper):
+    """Answers with the given parts, in the given language."""
+
+    def __init__(self, language, *parts, duration=600.0):
+        super().__init__()
+        self.parts, self.language, self.duration = parts, language, duration
+
+    def transcribe(self, path, **options):
+        self.asked.append(options)
+        return iter(self.parts), SimpleNamespace(
+            language=options.get("language") or self.language, language_probability=0.98,
+            duration=self.duration)
+
+
+@pytest.fixture()
+def says(whisper, tmp_path):
+    def transcribe(language, *parts, hint=None, **kw):
+        transcriber = ingest.get_transcriber()
+        transcriber._model = Speaker(language, *parts, **kw)
+        return transcriber.transcribe(wav(tmp_path), language=hint), transcriber._model.asked
+    return transcribe
+
+
+@pytest.mark.parametrize("language", ["en", "es", "fr", "de", "ru", "zh", "ja"])
+def test_whisper_sees_good_punctuation_before_every_30_seconds(says, language):
+    """KI-183: longer recordings came without capitals and full stops. `initial_prompt`
+    only reaches the first 30 seconds; `hotwords` reaches all of them."""
+    found, asked = says(language, part("Hello."))
+    assert found.language == language and found.language_probability == 0.98
+    assert asked[0].get("hotwords") is None  # only to find the language
+    shown = asked[-1]["hotwords"]
+    assert len(asked) == 2 and asked[-1]["language"] == language
+    assert all(any(mark in shown for mark in marks) for marks in (",，、", ".。", "?？"))
+    pinned, asked = says("xx", part("Hello."), hint=language)
+    assert asked[-1]["hotwords"] == shown and asked[-1]["language"] == language
+    assert pinned.language == language and pinned.language_probability == 1.0
+
+
+def test_another_language_is_transcribed_without_an_example(says):
+    found, asked = says("pt", part("Bom dia."))
+    assert [s.text for s in found.segments] == ["Bom dia."] and len(asked) == 1
+    assert asked[0].get("hotwords") is None
+
+
+def test_the_example_sentence_never_ends_up_in_the_transcript(says):
+    shown = ingest._STYLE["en"]
+    half = shown[:len(shown) // 2]
+    found, _ = says("en", part(shown), part(half.lower()), part("The window was open."),
+                    part(f"{shown} And then the dog came in, wet from nose to tail, and barked."))
+    assert [s.text for s in found.segments][0] == "The window was open."
+    assert "dog came in" in found.text and found.text.startswith("The window was open. On Monday")
+
+
+def test_nothing_is_kept_from_after_the_end_of_the_recording(says):
+    """Seen on the card: a 30 s clip ended in "Sous-titrage ST' 501" from 29.99 to 59.97 s."""
+    found, _ = says("fr", part("Bonjour.", start=1.0), part("Sous-titrage ST' 501", start=29.99),
+                    duration=30.0)
+    assert [s.text for s in found.segments] == ["Bonjour."] and found.text == "Bonjour."
+
+
+def test_a_long_part_becomes_subtitles_of_at_most_seven_seconds(says):
+    text = ("They were indeed a queer looking party that assembled on the bank. The birds with "
+            "draggled feathers, the animals with their fur clinging close to them, and all "
+            "dripping wet, cross and uncomfortable")
+    found, asked = says("en", part(text))
+    parts = found.segments
+    assert asked[-1]["word_timestamps"] is True
+    assert parts[0].text == "They were indeed a queer looking party that assembled on the bank."
+    assert all(0 < p.end - p.start <= 7.0 for p in parts) and len(parts) >= 3
+    assert all(a.end <= b.start for a, b in zip(parts, parts[1:]))
+    assert " ".join(p.text for p in parts) == found.text == text
+
+
+def test_without_punctuation_a_long_part_is_cut_where_the_speaker_pauses(says):
+    found, _ = says("en", part("one two three four five six seven eight nine ten eleven twelve",
+                               each=0.6, pause_after=(4,)))
+    assert [s.text for s in found.segments] == [
+        "one two three four five", "six seven eight nine ten eleven twelve"]
+
+
+def test_chinese_gets_no_spaces_where_it_is_cut(says):
+    text = "今天的天气非常好，我们一起去公园散步吧。"
+    chars = [SimpleNamespace(start=i * 0.5, end=i * 0.5 + 0.5, word=c) for i, c in enumerate(text)]
+    found, _ = says("zh", part(text, words=chars))
+    assert [s.text for s in found.segments] == ["今天的天气非常好，", "我们一起去公园散步吧。"]
+    assert found.text == text
+    from backend.products.audio_studio import stt
+
+    assert stt.render(__file__, language="zh").text == text
+
+
+def test_the_new_settings_can_be_switched_off(says, monkeypatch):
+    monkeypatch.setattr(config, "KB_WHISPER_PUNCTUATION", False)
+    monkeypatch.setattr(config, "KB_WHISPER_MAX_PART_S", 0.0)
+    text = " ".join(["word"] * 40)
+    found, asked = says("en", part(text))
+    assert len(asked) == 1 and not asked[0].get("hotwords") and asked[0]["word_timestamps"] is False
+    assert [(s.text, s.start, s.end) for s in found.segments] == [(text, 0.0, 20.0)]
+
+
 def test_a_video_without_sound_is_not_handed_to_whisper(whisper, mute_video, tmp_path):
     """KI-204: its decoder fails on one ("tuple index out of range"), and the upload with it."""
     assert ingest.has_sound(wav(tmp_path)) and not ingest.has_sound(mute_video)

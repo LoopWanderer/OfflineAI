@@ -81,6 +81,10 @@ opencv-python-headless~=5.1 # video keyframe extraction (headless: no GUI libs o
 #                      # the maintained XTTS-v2 fork of Coqui TTS (`from TTS.api import TTS`);
 #                      # [codec,cuda] bring torchaudio + torchcodec (torch >= 2.9 needs both)
 #   six==1.17.0        # imported by coqui's text code but not declared
+# Japanese speech only (KI-197; docs/INSTALL_LINUX.md §5a). Without these five the app marks
+# Japanese as not installed. unidic-lite has no wheel: for an offline machine build one first
+# (docs/INSTALL_OFFLINE.md §1.2).
+#   cutlet==0.5.2 fugashi==1.5.2 jaconv==0.5.0 mojimoji==0.0.13 unidic-lite==1.0.8
 #   torch              # CUDA build (shared with the image/video stacks above)
 # Optional "rich emotional narration" pack -- Higgs Audio v2 (~14GB, heavy;
 # load-one-at-a-time, swapped in XTTS's place). OFF by default

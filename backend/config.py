@@ -246,6 +246,12 @@ KB_COLQWEN_ENABLED: bool = _env_flag("OFFLINE_AI_KB_COLQWEN_ENABLED", False)
 KB_WHISPER_SKIP_SILENCE: bool = _env_flag("OFFLINE_AI_KB_WHISPER_SKIP_SILENCE", True)
 # Give the model the text so far when it goes on to the next 30 seconds:
 KB_WHISPER_CARRY_TEXT: bool = _env_flag("OFFLINE_AI_KB_WHISPER_CARRY_TEXT", False)
+# Those two cost punctuation, capitals and short parts in longer recordings. Show the model a
+# well-punctuated sentence in the recording's language before every 30 seconds:
+KB_WHISPER_PUNCTUATION: bool = _env_flag("OFFLINE_AI_KB_WHISPER_PUNCTUATION", True)
+# No part of a transcript (a subtitle) lasts longer than this many seconds. 0 leaves the
+# parts as the model gives them:
+KB_WHISPER_MAX_PART_S: float = float(os.environ.get("OFFLINE_AI_KB_WHISPER_MAX_PART_S", 7.0))
 
 # MODEL_TABLE keys for the two packs (see section 6).
 KB_SIGLIP_KEY: str = "siglip"
@@ -577,7 +583,8 @@ VLM_IMAGE_MAX_LONG_EDGE: int = int(
 
 # When ffmpeg counts as stuck and is stopped, so that it can't hold a job forever
 # (KI-006): a step over a whole short clip (Video Studio's clips are seconds long),
-# and fetching one frame of a video (the Knowledge Base, video questions).
+# and one frame: fetched from a video (the Knowledge Base, video questions), or handed
+# to or from an ffmpeg that writes or reads a clip frame by frame (KI-201).
 FFMPEG_TIMEOUT_S: float = float(os.environ.get("OFFLINE_AI_FFMPEG_TIMEOUT_S", 900))
 FFMPEG_FRAME_TIMEOUT_S: float = float(os.environ.get("OFFLINE_AI_FFMPEG_FRAME_TIMEOUT_S", 60))
 
@@ -3704,6 +3711,11 @@ AUDIO_STUDIO_XTTS_DEVICE: str = os.environ.get(
 # env-overridable so a mismatch is a config change, not a code edit.
 AUDIO_STUDIO_XTTS_DEFAULT_SPEAKER: str = os.environ.get(
     "OFFLINE_AI_AUDIO_STUDIO_XTTS_DEFAULT_SPEAKER", "Claribel Dervla"
+)
+# When a sentence comes out far too long, XTTS has added words of its own (KI-198): it is
+# spoken again up to this many times, and the shortest take is kept. 0 = never.
+AUDIO_STUDIO_XTTS_EXTRA_TAKES: int = int(
+    os.environ.get("OFFLINE_AI_AUDIO_STUDIO_XTTS_EXTRA_TAKES", 2)
 )
 
 # --- Higgs Audio v2 (OPTIONAL rich-emotional narration pack) ----------------

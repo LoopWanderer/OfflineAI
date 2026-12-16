@@ -351,6 +351,20 @@ uv pip install --python env/bin/python -c /tmp/env_pins.txt six==1.17.0 \
   load never stops at coqui's licence prompt (KI-098).
 - Weights: `scripts/download_all.py --phase 7` (coqui/XTTS-v2 into `hf_home/`).
 
+**Japanese speech** needs five more packages (KI-197; the other six languages don't). Installed on
+machine 3 on 2026-12-16: these five were added (252 MB on disk) and nothing else changed.
+
+```bash
+uv pip freeze --python env/bin/python > /tmp/env_pins.txt
+uv pip install --python env/bin/python -c /tmp/env_pins.txt cutlet==0.5.2 fugashi==1.5.2 \
+  jaconv==0.5.0 mojimoji==0.0.13 unidic-lite==1.0.8
+```
+
+- Licences: cutlet, jaconv and unidic-lite MIT; fugashi MIT and BSD-3-Clause; mojimoji Apache-2.0. The
+  dictionary inside unidic-lite is UniDic 2.1.2 (© 2011-2017 The UniDic Consortium), free to use under
+  the BSD licence, or the GPL or LGPL at your choice; its text is `LICENSE.unidic` in the package.
+- Without them the app runs as before and shows "Japanese (not installed)" in the language list.
+
 Run with `OFFLINE_AI_COMPONENT_MODES=...,tts=real`. On the RTX 2000 Ada: first load ~14 s, then about
 4 s of speech per second (11.6 s of speech in ~3 s), peak 2.2 GB on the card.
 
@@ -372,8 +386,8 @@ uv pip install --python env/bin/python --no-deps \
 - This assumes 5a: librosa, soundfile, num2words and torchaudio come from there. Without 5a, add
   `librosa soundfile num2words torchaudio` to the first command.
 - torchvision 0.29.2 is the build that matches torch 2.15.0.
-- On machine 3 this added 26 packages and changed none. Japanese lyrics would also need cutlet and
-  fugashi (imported only for Japanese; not installed, not checked).
+- On machine 3 this added 26 packages and changed none. Japanese lyrics also need cutlet and
+  fugashi, which come with Japanese speech in 5a (singing in Japanese hasn't been tried yet).
 - Weights: `scripts/download_all.py --phase 7` (ACE-Step/ACE-Step-v1-3.5B into `hf_home/`); the
   pipeline finds them in the HF cache offline.
 

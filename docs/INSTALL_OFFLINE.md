@@ -88,6 +88,22 @@ It runs `py -m pip download -r requirements.txt -d wheelhouse` (after a
 `torch`, add the index it prints, e.g.
 `--extra-index-url https://download.pytorch.org/whl/cu124`.
 
+**Japanese speech** (optional, with XTTS-v2; the five packages are listed in
+`requirements.txt`): four of them have ready wheels for Windows with Python 3.12.
+`unidic-lite` comes only as a source archive, which the offline machine can't
+install, so build its wheel here (pure Python, no compiler needed):
+
+```bat
+py -m pip download --only-binary :all: cutlet==0.5.2 fugashi==1.5.2 jaconv==0.5.0 mojimoji==0.0.13 -d wheelhouse
+py -m pip wheel --no-deps unidic-lite==1.0.8 -w wheelhouse
+```
+
+Then, on the production machine, after §3.3:
+
+```bat
+env\Scripts\python -m pip install --no-index --find-links=.\wheelhouse cutlet==0.5.2 fugashi==1.5.2 jaconv==0.5.0 mojimoji==0.0.13 unidic-lite==1.0.8
+```
+
 ### 1.3 Download the model weights
 
 ```bat
@@ -273,6 +289,7 @@ Diagnostics & feedback → Send optional diagnostic data: Off* (Windows 10:
 | Symptom | Likely cause / fix |
 |---|---|
 | `pip install` → "No matching distribution found" | Wheelhouse built for a different Python minor / OS / arch. Rebuild on a machine matching prod (§0). |
+| The language list says "Japanese (not installed)" | The five packages for Japanese speech are missing. See §1.2. |
 | Gated fetch → 401/403 (`GatedRepoError`) | License not accepted or not logged in. See §1.3 (accept on the page **and** `hf auth login`). |
 | `download_all.py` → "none of the candidate filenames exist" | The published `mmproj` filename differs from the candidates. Check the model page and add the real name to the `repo_candidates` list (Phase 8, DV-026). |
 | App tries to reach the network at runtime | An offline switch isn't set. `start_offline_ai.bat` and `install_offline.bat` both set `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `HF_HOME` and the switches against usage reports (`ORT_DISABLE_TELEMETRY=1` and three more, KI-191); `backend/config.py` sets them at import too. On Windows see also §3.6. |

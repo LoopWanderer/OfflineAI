@@ -381,6 +381,10 @@ def render_lesson_media(
     manager = manager or model_manager.get_manager()
     lesson = get_lesson(course, unit_index, lesson_index)
     language = course.get("language")
+    try:
+        tts_engine.check_language(language)  # before the pictures, which take minutes
+    except tts_engine.TTSError as exc:
+        raise LessonRenderError(str(exc)) from exc
 
     cards = flashcard_requests(lesson)
     strings = foreign_strings(lesson)

@@ -546,6 +546,14 @@
       if (fieldEl) {
         fieldEl.hidden = engines.length < 2;
       }
+      // A language that needs a package this computer doesn't have (KI-197).
+      (result.missing_languages || []).forEach((code) => {
+        const option = document.querySelector(`#tts-language option[value="${code}"]`);
+        if (option && !option.disabled) {
+          option.disabled = true;
+          option.textContent += " (not installed)";
+        }
+      });
     });
   }
 
