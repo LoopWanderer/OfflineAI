@@ -681,8 +681,8 @@ def check_novel_two_chapters(api: Api, ctx: Context) -> CheckResult:
     book outline -> per-chapter scenes -> bible update -> assembly) and its
     STRUCTURAL consistency check passes. A real model may leave the plot's
     question open in so short a book; the app says so (`consistency`), and here
-    it is a note, not a failure. Real PROSE consistency across chapters is
-    DV-060/DV-064."""
+    it is a note, not a failure. A book that repeats itself still fails
+    (KI-187). Real PROSE consistency across chapters is DV-060/DV-064."""
     submit = api.submit_novel(
         premise="A locksmith in a floating city discovers a door that "
                 "should not exist.",
@@ -694,7 +694,7 @@ def check_novel_two_chapters(api: Api, ctx: Context) -> CheckResult:
     consistency = result.get("consistency") or {}
     token_summary = result.get("token_summary") or {}
     checks = consistency.get("checks") or {}
-    of_the_story = ("threads_resolved", "central_thread_resolved", "not_repetitive")
+    of_the_story = ("threads_resolved", "central_thread_resolved")
     structure_ok = bool(checks) and all(v for k, v in checks.items() if k not in of_the_story)
     _save("novel.json", json.dumps(result, indent=1, ensure_ascii=False))
     ok = (
