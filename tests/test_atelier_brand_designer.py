@@ -385,6 +385,108 @@ def test_a_tinted_border_gradient_goes_but_a_separate_pale_dot_stays():
     assert alpha[115, 211] == 1.0 and alpha[130, 140] == 1.0
 
 
+# KI-233: an image model leaves a light rim around a strong shape, and specks in it.
+
+
+def _on_dark(alpha, rgb, dark=20.0):
+    return rgb * alpha[..., None] + dark * (1 - alpha[..., None])
+
+
+def _with_rim(draw, *, rim=20.0, start=3.0, stop=7.0, broken=True, size=512):
+    """A mark with a light rim between `start` and `stop` pixels from its edge, torn
+    here and there, as on the real marks."""
+    import cv2
+
+    arr = np.asarray(_made_up_mark(draw, size=size, blur=0.8), np.float32).copy()
+    strong = np.abs(arr - 232).max(axis=2) > 40
+    away = cv2.distanceTransform((~strong).astype(np.uint8), cv2.DIST_L2, 5)
+    ring = (away > start) & (away < stop)
+    if broken:
+        ring &= cv2.resize(np.random.default_rng(3).random((size // 8, size // 8)).astype(np.float32),
+                           (size, size)) > 0.45
+    arr[ring] += rim
+    return arr.clip(0, 255), away
+
+
+@pytest.mark.parametrize("colour", [(40, 60, 120), (240, 180, 60), (200, 60, 60)],
+                         ids=["navy", "yellow", "red"])
+@pytest.mark.parametrize("broken", [True, False], ids=["torn", "whole"])
+def test_the_light_rim_around_a_strong_shape_goes(colour, broken):
+    def draw(d, s):
+        d.ellipse(_box(s, 50, 50, 206, 206), fill=colour)
+
+    arr, away = _with_rim(draw, broken=broken)
+    alpha, rgb = kit._cut_out(arr)
+    on_dark = _on_dark(alpha, rgb)
+    assert alpha[away > 2.5].max() < 0.1
+    # Nothing on the dark ground is lighter than the mark itself.
+    assert (on_dark - np.maximum(np.array(colour), 20)).max() < 20
+    assert alpha[256, 256] == 1.0
+
+
+def test_a_rim_does_not_take_a_pale_fill_beside_a_strong_one_with_it():
+    # The mushroom mark: a white half beside a red one, both on the background.
+    def draw(d, s):
+        d.rectangle(_box(s, 60, 90, 128, 170), fill=(228, 60, 48))
+        d.rectangle(_box(s, 128, 90, 196, 170), fill=(252, 252, 248))
+
+    arr, _ = _with_rim(draw)
+    alpha, rgb = kit._cut_out(arr)
+    assert alpha[190:330, 130:382].min() == 1.0
+    assert np.abs(rgb[200:320, 280:380] - np.array((252, 252, 248))).max() < 6
+
+
+def test_loose_specks_go_but_a_small_strong_dot_stays():
+    def draw(d, s):
+        d.rectangle(_box(s, 60, 60, 160, 200), fill=(30, 90, 60))
+        d.ellipse(_box(s, 190, 100, 200, 110), fill=(220, 40, 30))
+
+    arr = np.asarray(_made_up_mark(draw, size=512), np.float32).copy()
+    arr[60:66, 400:408] = 252        # a light speck away from everything
+    arr[300:303, 420:423] = (150, 150, 150)
+    alpha, _ = kit._cut_out(arr)
+    assert alpha[50:80, 390:420].max() == 0.0 and alpha[290:310, 410:430].max() == 0.0
+    assert alpha[210, 390] == 1.0
+
+
+def test_an_edge_pixel_has_the_marks_own_colour():
+    # The old soft edge kept a bit of the background in it: a thin light line on dark.
+    def draw(d, s):
+        d.ellipse(_box(s, 40, 40, 216, 216), fill=(40, 60, 120))
+
+    alpha, rgb = _cut(draw, size=512)
+    soft = (alpha > 0.05) & (alpha < 0.95)
+    assert soft.sum() > 600
+    assert np.abs(rgb[soft] - np.array((40, 60, 120))).max() < 12
+
+
+def test_a_soft_shadow_stays_a_soft_shadow():
+    def draw(d, s):
+        d.ellipse(_box(s, 70, 40, 186, 156), fill=(250, 180, 50))
+
+    arr = np.asarray(_made_up_mark(draw, size=512), np.float32).copy()
+    ys, xs = np.mgrid[0:512, 0:512]
+    arr -= (60 * np.exp(-((xs - 256) / 90) ** 2 - ((ys - 350) / 14) ** 2))[..., None]
+    alpha, rgb = kit._cut_out(arr.clip(0, 255))
+    shadow = (slice(335, 366), slice(180, 332))
+    assert 0.1 < alpha[350, 256] < 0.4
+    assert (_on_dark(alpha, rgb)[shadow] <= 24).all()                 # no light patch on dark
+    assert np.abs(_on_dark(alpha, rgb, 232.0)[shadow] - arr[shadow]).max() < 12  # as drawn on light
+    assert alpha[100:280, 256].min() == 1.0
+
+
+def test_a_pale_fill_with_a_gradient_is_not_taken_for_a_shadow():
+    def draw(d, s):
+        d.rounded_rectangle(_box(s, 50, 50, 206, 206), radius=20 * s, fill=(250, 240, 214))
+
+    arr = np.asarray(_made_up_mark(draw, size=512), np.float32).copy()
+    ys, _ = np.mgrid[0:512, 0:512]
+    inside = np.abs(arr - 232).max(axis=2) > 9
+    arr[inside] -= ((ys[inside] - 100) * np.float32(0.12))[:, None] * np.array((0.1, 0.4, 1.0), np.float32)
+    alpha, _ = kit._cut_out(arr.clip(0, 255))
+    assert alpha[110:402, 130:382].min() == 1.0
+
+
 def test_extract_mark_rejects_an_empty_image():
     with pytest.raises(concept.BrandError):
         kit.extract_mark(Image.new("RGB", (64, 64), (255, 255, 255)))

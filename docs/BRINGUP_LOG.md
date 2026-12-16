@@ -3862,3 +3862,21 @@ KI-233 and KI-239 (high), KI-234, KI-236 to KI-238 and KI-241 (medium), KI-235, 
 the structure of the book is still checked. Test clips, pictures and texts are in `~/bringup_inputs/dv_checks/run_g7_*`.
 
 Nothing of the app, ComfyUI or llama-server was left running; the card is at 2 MiB.
+
+## 2026-12-16 — Machine 3: what group 7 found, fixed in mock mode (branch `group7-fixes-2026-12-16`)
+
+The owner's yes to eleven fixes, with the project-status session's recommendations, came through that session. In mock mode, in a
+worktree, beside the hardware checks. The two high ones first.
+
+**KI-233, the logo's torn edges.** The cut-out runs on the CPU, so this could be tried on group 5's sixteen real marks, before and
+after. KI-097's fix made everything opaque that isn't connected background, and the last crumbs of a soft edge with it.
+- Now an edge pixel is worked out: how much of it is mark, and which colour the mark has behind it. So a soft edge stays soft on
+  any ground, without the background's grey in it.
+- Pale areas are part of the mark from 0.05 % of the picture on. Smaller loose ones go.
+- The light rim around strong shapes isn't the mark's: the image model draws it. It goes when it is at most 9 px wide, lies beside
+  a strong shape and has no pale fill on its other side.
+- A shadow under a mark stays a see-through shadow. KI-097's fix had made hard grey patches of them.
+- **Loose light pieces on a dark ground,** counted by a program: 15 of 16 marks before, 2 of 16 now (pieces of 1, 2 and 16 pixels).
+  The code before KI-097 has 10 of 16 by this count; the 2 of 16 in DV-309 were counted by eye.
+- Background inside a ring or a loop stays, as decided. The mark of thin loops keeps its pale patches.
+- 0.7 s for a mark of 1024 px, 7.4 s for one of 4096 px (before: 4.9 s).

@@ -33,6 +33,12 @@ keys out whatever plain colour the border has, and trims to the clearly opaque
 pixels (`BRAND_MARK_TRIM_ALPHA`, plus a 2 px margin) so a faint gradient in the
 background can't shrink the mark.
 
+What the cut-out (`kit.extract_mark`) does at the edge (KI-233): only background
+that connects to the picture's border goes, so pale fills stay solid; an edge
+pixel gets the mark's own colour and its share of it; the light rim an image
+model draws around a strong shape goes, and so do loose crumbs; a shadow that
+fades out stays a see-through shadow. Background inside a ring or an O stays.
+
 Kit files: `logo_mark.png` (transparent, background keyed out),
 `logo_horizontal.png` (+ `_light`/`_dark`), `logo_stacked.png`, `app_icon.png`,
 `social_avatar.png`, `palette.png`, `business_card.png`, `brand_sheet.png`,

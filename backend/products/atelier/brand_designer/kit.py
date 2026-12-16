@@ -146,8 +146,12 @@ class Colours:
 # How the plain background is told from the mark, in colour levels (0-255) and pixels.
 _FLAT = 10.0       # this close to the background colour is background
 _FAINT = 40.0      # a border this different is still a tinted background, not the mark
-_SPECK_PX = 16     # a fainter spot than that, this small, is noise
+_SPECK_PX = 16     # a loose piece this small is noise
+_FILL = 0.0005     # a pale area is part of the mark from this share of the picture on
 _EDGE_PX = 8       # the widest soft edge
+_RIM_PX = 9        # the widest light rim an image model leaves around a strong shape
+_SHADOW_PX = 12    # how far a shadow's steep parts reach
+_SLOPE = 20.0      # a shadow changes less than this over two pixels, a drawn edge more
 _AROUND = np.ones((3, 3), np.uint8)
 
 
@@ -155,54 +159,161 @@ def _sides(arr: np.ndarray) -> np.ndarray:
     return np.concatenate([arr[0], arr[-1], arr[:, 0], arr[:, -1]])
 
 
+def _grown(mask: np.ndarray, pixels: int = 1) -> np.ndarray:
+    import cv2
+
+    return cv2.dilate(mask.astype(np.uint8), np.ones((2 * pixels + 1,) * 2, np.uint8)) > 0
+
+
+def _pieces(mask: np.ndarray, connectivity: int = 8):
+    """(label of each pixel, how many pixels each label has, its box: left, top, width,
+    height); label 0 is the rest."""
+    import cv2
+
+    _, label, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=connectivity)
+    return label, stats[:, cv2.CC_STAT_AREA], stats[:, :4]
+
+
 def _outside(rgb: np.ndarray, bg: np.ndarray, dist: np.ndarray) -> np.ndarray:
     """The background: pixels of its colour that connect to the image's border. A
     border with a faint gradient has several such colours; each is filled in turn."""
-    import cv2
-
     colours, uncovered = _sides(rgb), _sides(dist) <= _FAINT
     outside = np.zeros(dist.shape, bool)
     shade = bg
     while True:
-        near = np.abs(rgb - shade).max(axis=2) <= _FLAT
-        _, label = cv2.connectedComponents(near.astype(np.uint8), connectivity=4)
+        label, _, _ = _pieces(np.abs(rgb - shade).max(axis=2) <= _FLAT, connectivity=4)
         at_border = np.unique(_sides(label))
         outside |= np.isin(label, at_border[at_border > 0])
         uncovered &= np.abs(colours - shade).max(axis=1) > 0.8 * _FLAT
         if not uncovered.any():
-            break
+            return outside
         rest = colours[uncovered]
         shade = rest[np.argmin(np.abs(rest - bg).max(axis=1))]
-    count, label, stats, _ = cv2.connectedComponentsWithStats(
-        (~outside).astype(np.uint8), connectivity=8)
-    strongest = np.zeros(count)
-    np.maximum.at(strongest, label.ravel(), dist.ravel())
-    speck = (stats[:, cv2.CC_STAT_AREA] <= _SPECK_PX) & (strongest <= _FAINT)
-    speck[0] = False  # label 0 is the background itself
-    return outside | speck[label]
+
+
+def _shadows(dist: np.ndarray, outside: np.ndarray) -> np.ndarray:
+    """Parts that fade in from the background, such as a soft shadow under the mark.
+    A pale fill is at its full strength a few pixels in; a shadow keeps getting
+    stronger, and is much stronger further in than it is there."""
+    import cv2
+
+    slow = ~outside & (cv2.dilate(dist, _AROUND) - cv2.erode(dist, _AROUND) < _SLOPE)
+    label, area, boxes = _pieces(slow, connectivity=4)
+    start = slow & _grown(outside)
+    found = np.zeros(dist.shape, bool)
+    for i in np.unique(label[start]):
+        if area[i] < 200:
+            continue
+        left, top, width, height = boxes[i]
+        here = (slice(max(0, top - _SHADOW_PX), top + height + _SHADOW_PX),
+                slice(max(0, left - _SHADOW_PX), left + width + _SHADOW_PX))
+        piece = label[here] == i
+        begin = piece & start[here]
+        own = np.where(piece, dist[here], 0.0).astype(np.float32)
+        near = cv2.dilate(own, np.ones((9, 9), np.uint8))[begin]
+        far = cv2.dilate(own, np.ones((21, 21), np.uint8))[begin]
+        strong = np.percentile(own[piece], 90)
+        if (strong < 100 and np.median(near) < 0.8 * strong and np.median(near / far) < 0.8
+                and np.median(near) - np.median(own[begin]) < 28):
+            # Its steepest parts too, up to the mark that throws it.
+            part_of_it = ~outside[here] & (dist[here] <= 1.3 * strong)
+            for _ in range(_SHADOW_PX):
+                piece |= _grown(piece) & part_of_it
+            found[here] |= piece
+    return found
+
+
+def _rim(dist: np.ndarray, outside: np.ndarray, fill_px: float) -> np.ndarray:
+    """The narrow light (or faint) line an image model leaves between a strong shape and
+    the background (KI-233), and the faint outer pixels of the shape's own edge. An area
+    wide enough to be a drawn fill, `fill_px` pixels or more, is never part of it."""
+    import cv2
+
+    pale = ~outside & (dist <= _FAINT)
+    disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (_RIM_PX, _RIM_PX))
+    label, area, _ = _pieces(cv2.morphologyEx(pale.astype(np.uint8), cv2.MORPH_OPEN, disc))
+    fill = area > fill_px
+    fill[0] = False
+    strongest_near = cv2.dilate(dist, np.ones((2 * _RIM_PX + 1,) * 2, np.uint8))
+    may_be = pale & ~_grown(fill[label], 2) & (dist < 0.6 * strongest_near)
+    reached = outside.copy()
+    for _ in range(_RIM_PX):
+        reached |= _grown(reached) & may_be
+    return reached & ~outside
+
+
+def _climb(dist: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """(is there a clearly stronger pixel next to this one, the index of the pixel where
+    the climb from here, always to the strongest neighbour, ends)."""
+    height, width = dist.shape
+    here = np.arange(height * width, dtype=np.int32).reshape(height, width)
+    padded = np.pad(dist, 1, constant_values=-1.0)
+    best, step = dist.copy(), here.copy()
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            other = padded[1 + dy:height + 1 + dy, 1 + dx:width + 1 + dx]
+            stronger = other > best
+            best[stronger] = other[stronger]
+            step[stronger] = (here + dy * width + dx)[stronger]
+    climbing = best > dist + np.maximum(3.0, 0.08 * dist)
+    step = np.where(climbing, step, here).ravel()
+    top = here.ravel()
+    for _ in range(_EDGE_PX):
+        top = step[top]
+    return climbing, top.reshape(height, width)
 
 
 def _cut_out(rgb: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-    """(alpha 0-1, colours) of a mark on a plain background (KI-097).
+    """(alpha 0-1, colours) of a mark on a plain background (KI-097, KI-233).
 
-    Only background connected to the image's border goes. Everything else is opaque,
-    also a fill nearly as pale as the background, and also background that the mark
-    encloses. The edge between the two is soft: going inward from the background,
-    pixels count as edge while they keep getting stronger, and each one's alpha is
-    how far it has got towards the colour at the end of that climb."""
-    import cv2
-
+    Only background connected to the image's border goes, with the light rim around
+    strong shapes and loose specks. Everything else is opaque, also a fill nearly as
+    pale as the background, and also background that the mark encloses. Between the two
+    the edge is soft: an edge pixel is a mix of the background and of the mark's colour
+    just behind it, so it gets that colour and the share it has of it. A soft shadow
+    stays a shadow: a see-through dark colour."""
     border = _sides(rgb)
     bg = np.median(border, axis=0)
     dist = np.abs(rgb - bg).max(axis=2).astype(np.float32)
     outside = _outside(rgb, bg, dist)
+    alpha, colours = np.zeros(dist.shape), rgb.copy()
+    rows, columns = np.flatnonzero((~outside).any(axis=1)), np.flatnonzero((~outside).any(axis=0))
+    if rows.size:
+        # Only the mark's own part of the picture needs the rest of the work.
+        around = (slice(max(0, rows[0] - 2 * _RIM_PX), rows[-1] + 1 + 2 * _RIM_PX),
+                  slice(max(0, columns[0] - 2 * _RIM_PX), columns[-1] + 1 + 2 * _RIM_PX))
+        noise = float(np.median(np.abs(border - bg).max(axis=1)))
+        alpha[around], colours[around] = _cut_edges(
+            rgb[around], bg, dist[around], outside[around], noise, _FILL * dist.size)
+    return alpha, colours
 
-    climbing = cv2.dilate(dist, _AROUND) > dist + np.maximum(3.0, 0.08 * dist)
-    full = dist  # the strength at the end of each pixel's climb
-    for _ in range(_EDGE_PX):
-        full = np.where(climbing, cv2.dilate(full, _AROUND), dist)
-    edge = outside & (cv2.dilate((~outside).astype(np.uint8), _AROUND) > 0)
-    reached = outside.copy()
+
+def _cut_edges(rgb: np.ndarray, bg: np.ndarray, dist: np.ndarray, outside: np.ndarray,
+               noise: float, fill_px: float) -> Tuple[np.ndarray, np.ndarray]:
+    """`_cut_out` for the part of the picture that holds the mark."""
+    import cv2
+
+    shadow = _shadows(dist, outside)
+    gone = outside | shadow
+    rim = _rim(dist, gone, fill_px)
+    gone |= rim
+
+    label, area, _ = _pieces(~gone)
+    strongest = np.zeros(len(area))
+    np.maximum.at(strongest, label.ravel(), dist.ravel())
+    loose = (area <= _SPECK_PX) | ((strongest <= 1.5 * _FAINT) & (area <= fill_px))
+    loose[0] = False  # label 0 is what is gone already
+    loose = loose[label]
+    gone |= loose
+    if gone.all():
+        return np.zeros(dist.shape), rgb
+
+    # The edge: going inward from the background, pixels that keep getting stronger.
+    climbing, top = _climb(dist)
+    away, nearest = cv2.distanceTransformWithLabels(
+        gone.astype(np.uint8), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+    edge = gone & (rim | (away <= 1.5)) & (away <= _EDGE_PX) & ~loose & ~shadow
+    reached = gone.copy()
     for _ in range(_EDGE_PX):
         # The weakest neighbour already reached; 999 where there is none.
         before = cv2.erode(np.where(reached, dist, 999.0).astype(np.float32), _AROUND)
@@ -212,14 +323,37 @@ def _cut_out(rgb: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         edge |= new
         reached |= new
 
-    noise = float(np.median(np.abs(border - bg).max(axis=1)))
-    alpha = np.where(outside, 0.0, 1.0)
-    part = np.clip((dist - noise) / np.maximum(full - noise, 1.0), 0.0, 1.0)
+    # The mark's colour behind each edge pixel, averaged over its neighbours.
+    inside = (~gone & ~edge).astype(np.float32)
+    share = cv2.blur(inside, (5, 5))[..., None]
+    smooth = np.where(share > 0.01, cv2.blur(rgb * inside[..., None], (5, 5)) / np.maximum(share, 0.01), rgb)
+    source = np.zeros(int(nearest.max()) + 1, np.int32)
+    solid = np.flatnonzero(~gone)
+    source[nearest.ravel()[solid]] = solid
+    behind = np.where(gone, source[nearest], np.arange(dist.size, dtype=np.int32).reshape(dist.shape))
+    mark = smooth.reshape(-1, 3)[top.ravel()[behind.ravel()]].reshape(rgb.shape)
+
+    way = mark - bg
+    part = ((rgb - bg) * way).sum(axis=2) / np.maximum((way * way).sum(axis=2), 1.0)
+    reach = np.maximum(np.abs(way).max(axis=2), 1.0)
+    # A pixel off the line between the two colours is another colour of the mark.
+    off = np.abs(rgb - bg - np.clip(part, 0.0, 1.0)[..., None] * way).max(axis=2)
+    edge &= gone | (off <= 12.0 + 0.15 * reach)
+    least = noise / reach
+    part = np.clip((part - least) / np.maximum(1.0 - least, 1e-3), 0.0, 1.0)
+
+    alpha = np.where(gone, 0.0, 1.0)
     alpha[edge] = part[edge]
-    # Remove the background colour from the soft edge (no light halo).
-    a3 = alpha[..., None]
-    clean = np.clip((rgb - bg * (1.0 - a3)) / np.maximum(a3, 1e-2), 0.0, 255.0)
-    return alpha, np.where(edge[..., None], clean, rgb)
+    colours = np.where(edge[..., None], mark, rgb)
+    if shadow.any():
+        # The least cover that explains the pixel, and the colour it then has.
+        room = np.where(rgb > bg, 255.0 - bg, bg)
+        cover = np.clip((np.abs(rgb - bg) / np.maximum(room, 1.0)).max(axis=2), 0.01, 1.0)
+        faint = np.clip((dist - 0.8 * _FLAT) / (1.2 * _FLAT), 0.0, 1.0)  # no step where it begins
+        alpha[shadow] = (cover * faint)[shadow]
+        clean = np.clip((rgb - bg * (1.0 - cover[..., None])) / cover[..., None], 0.0, 255.0)
+        colours = np.where(shadow[..., None], clean, colours)
+    return alpha, colours
 
 
 def extract_mark(image: Image.Image) -> Image.Image:
