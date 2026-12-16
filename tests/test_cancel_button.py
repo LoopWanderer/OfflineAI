@@ -363,6 +363,9 @@ WEDDING_CONFIG = ("""path.endsWith('/wedding/config') ? { plan_kinds: [{ id: 'fu
 PAGES = {
     "text_hub": ("text_hub", "document.querySelector('[data-view=novel]').click(); byId('novel-premise').value = 'A thief.'; byId('novel-form').requestSubmit();",
                  "novel-progress", "novel-error", page_jobs("/\\/novel$/")),
+    "translation": ("text_hub", "document.querySelector('[data-view=translate]').click(); "
+                    "byId('translate-text').value = 'Tea'; byId('translate-form').requestSubmit();",
+                    "translate-progress", "translate-error", page_jobs("/\\/translate\\/start$/")),
     "essay": ("text_hub", "document.querySelector('[data-view=essay]').click(); byId('essay-topic').value = 'Tea'; byId('essay-form').requestSubmit();",
               "essay-progress", "essay-error", page_jobs("/\\/essay$/")),
     "image_studio": ("image_studio", "byId('generate-prompt').value = 'A cat'; "

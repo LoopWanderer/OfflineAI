@@ -787,6 +787,29 @@ def _http_health_check(base_url: str) -> bool:
 # -----------------------------------------------------------------------------
 
 
+class Reply(str):
+    """The model's text, with why it stopped writing: `finish_reason` is "stop" when it
+    was done, "length" when it used up `max_tokens`, usually in mid-sentence (KI-186)."""
+
+    finish_reason: str = ""
+
+    def __new__(cls, text: str, finish_reason: str = "") -> "Reply":
+        reply = super().__new__(cls, text)
+        reply.finish_reason = finish_reason
+        return reply
+
+
+def ran_out_of_room(reply: str) -> bool:
+    """Whether the model was cut off by `max_tokens`."""
+    return getattr(reply, "finish_reason", "") == "length"
+
+
+def is_canned(client: Any) -> bool:
+    """Whether `client` answers with the sandbox's fixed sentences, which say nothing
+    about the text asked for: checking them, or asking again, is pointless."""
+    return getattr(client, "canned", False)
+
+
 class ChatClient(Protocol):
     """What every feature handler codes against; `get_client()` returns
     the mock or the real one. The memory guard runs inside BOTH."""
@@ -798,6 +821,7 @@ class ChatClient(Protocol):
         max_tokens: int = 1024,
         temperature: float = 0.7,
         max_images: Optional[int] = None,
+        repeat_penalty: Optional[float] = None,
     ) -> str: ...
 
     def chat_stream(
@@ -866,6 +890,7 @@ class VLMClient:
         max_tokens: int,
         temperature: float,
         max_images: Optional[int],
+        repeat_penalty: Optional[float] = None,
     ) -> dict:
         guarded = apply_memory_guard(messages, max_images=max_images)
         return {
@@ -875,6 +900,8 @@ class VLMClient:
             "stream": stream,
             "max_tokens": max_tokens,
             "temperature": temperature,
+            # Left to the server (no penalty) unless a caller asks for one.
+            **({} if repeat_penalty is None else {"repeat_penalty": repeat_penalty}),
         }
 
     async def chat(
@@ -884,10 +911,11 @@ class VLMClient:
         max_tokens: int = 1024,
         temperature: float = 0.7,
         max_images: Optional[int] = None,
+        repeat_penalty: Optional[float] = None,
     ) -> str:
         payload = self._payload(
             messages, stream=False, max_tokens=max_tokens,
-            temperature=temperature, max_images=max_images,
+            temperature=temperature, max_images=max_images, repeat_penalty=repeat_penalty,
         )
         try:
             async with _ends_with_its_job(), self._client() as client:
@@ -898,7 +926,8 @@ class VLMClient:
                 body = response.json()
         except httpx.ConnectError as exc:
             raise self._not_running(exc) from exc
-        return body["choices"][0]["message"]["content"]
+        choice = body["choices"][0]
+        return Reply(choice["message"]["content"] or "", choice.get("finish_reason") or "")
 
     async def chat_stream(
         self,
@@ -970,6 +999,8 @@ class MockVLMClient:
     `token_delay_s` (default `config.MOCK_STREAM_TOKEN_DELAY_S`) paces
     `chat_stream()` so the dev chat page shows a real typing effect in
     the sandbox; tests pass 0 to keep runs instant."""
+
+    canned = True  # see `is_canned`
 
     def __init__(self, token_delay_s: Optional[float] = None) -> None:
         self.calls: List[dict] = []
@@ -1065,6 +1096,7 @@ class MockVLMClient:
         max_tokens: int = 1024,
         temperature: float = 0.7,
         max_images: Optional[int] = None,
+        repeat_penalty: Optional[float] = None,
     ) -> str:
         return self._reply(messages, max_images)
 

@@ -19,11 +19,18 @@ Pipeline, per `translate()` call:
    book-length text is never sent to the VLM in one prompt -- a single
    oversized paragraph falls back to sentence-level, then hard-char
    splitting, so the pipeline always makes progress.
-3. **Translate each chunk, IN ORDER** (never concurrently -- llama-server is
+3. **Settle the names** (`_settle_names`, one model call, only for a text of
+   several chunks): the names that come back through the text get one
+   translation, which every chunk is told, so the White Rabbit doesn't turn
+   into a hare halfway (KI-185).
+4. **Translate each chunk, IN ORDER** (never concurrently -- llama-server is
    started with `--parallel 1`, so concurrent requests would only queue
    behind each other with no benefit): build a translation-only prompt,
-   call the VLM, and clean the reply.
-4. **Reassemble** the translated chunks with the same blank-line paragraph
+   call the VLM, clean the reply, and **check it** (`what_is_wrong`): its
+   language, its length, whether it got stuck or was cut off. A bad one is
+   asked for again in firmer words, then in smaller pieces; what is still
+   wrong after that is told to the user (`TranslationResult.notes`).
+5. **Reassemble** the translated chunks with the same blank-line paragraph
    separator they were split on.
 
 Translation does NOT use the Knowledge Base (owner decision, 2026-12-08: only
@@ -43,12 +50,14 @@ from __future__ import annotations
 import logging
 import math
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Callable, Dict, FrozenSet, List, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend import config, vlm
+from backend.products.text_hub import text_checks
 
 log = logging.getLogger("offline_ai.text_hub.translate")
 
@@ -61,23 +70,24 @@ log = logging.getLogger("offline_ai.text_hub.translate")
 @dataclass(frozen=True)
 class Language:
     """One supported language: `code` is the canonical wire id (also what
-    the frontend's `<select>` already sends, e.g. "german"); `display` is
-    the name used in the VLM prompt; `aliases` are additional accepted
-    spellings/ISO codes normalized to `code`."""
+    the frontend's `<select>` already sends, e.g. "german"); `display` and
+    `native` (its own name for itself) are used in the VLM prompt; `aliases`
+    are additional accepted spellings/ISO codes normalized to `code`."""
 
     code: str
     display: str
+    native: str
     aliases: FrozenSet[str] = field(default_factory=frozenset)
 
 
 _LANGUAGES: List[Language] = [
-    Language("english", "English", frozenset({"en", "eng"})),
-    Language("spanish", "Spanish", frozenset({"es", "spa", "castilian"})),
-    Language("french", "French", frozenset({"fr", "fra", "fre"})),
-    Language("german", "German", frozenset({"de", "ger", "deu"})),
-    Language("russian", "Russian", frozenset({"ru", "rus"})),
-    Language("chinese", "Chinese", frozenset({"zh", "chi", "zho", "mandarin"})),
-    Language("japanese", "Japanese", frozenset({"ja", "jpn"})),
+    Language("english", "English", "English", frozenset({"en", "eng"})),
+    Language("spanish", "Spanish", "español", frozenset({"es", "spa", "castilian"})),
+    Language("french", "French", "français", frozenset({"fr", "fra", "fre"})),
+    Language("german", "German", "Deutsch", frozenset({"de", "ger", "deu"})),
+    Language("russian", "Russian", "русский", frozenset({"ru", "rus"})),
+    Language("chinese", "Chinese", "中文", frozenset({"zh", "chi", "zho", "mandarin"})),
+    Language("japanese", "Japanese", "日本語", frozenset({"ja", "jpn"})),
 ]
 
 # code -> Language, in design-doc order.
@@ -196,7 +206,10 @@ def chunks_with_gaps(
     chunk before: a paragraph break, or, inside a split paragraph, the spaces or
     the line break of the source ("" where it had none)."""
     if max_chars is None:
-        max_chars = config.TRANSLATE_CHUNK_MAX_TOKENS * max(1, config.KB_CHARS_PER_TOKEN)
+        # Chinese and Japanese take about a token for each character, not for each
+        # four: sized like English, a part's translation ran into its length limit.
+        chars_per_token = len(text) / max(1, _estimate_tokens(text))
+        max_chars = config.TRANSLATE_CHUNK_MAX_TOKENS * chars_per_token
     max_chars = max(1, int(max_chars))
 
     chunks: List[Tuple[str, str]] = []
@@ -314,33 +327,60 @@ def _register_clause(register: Optional[str]) -> str:
     return ""
 
 
+def _in_words(language: Language) -> str:
+    """"Japanese (日本語)": its own name too, so that it isn't taken for a neighbour."""
+    return language.display if language.native == language.display else f"{language.display} ({language.native})"
+
+
 def build_system_prompt(
-    source: Optional[Language], target: Language, register: Optional[str]
+    source: Optional[Language], target: Language, register: Optional[str],
+    names: Optional[Dict[str, str]] = None,
 ) -> str:
     """The translation instruction. `source=None` means "auto" -- the model
-    detects the source language itself."""
+    detects the source language itself. `names`: how to translate the names in
+    this part."""
     source_clause = (
         f"from {source.display} " if source is not None
         else "(auto-detecting the source language) "
     )
     return (
         "You are a professional, faithful translator.\n"
-        f"Translate the user's text {source_clause}into {target.display}."
+        f"Translate the user's text {source_clause}into {_in_words(target)}."
         f"{_register_clause(register)}\n"
         "Preserve the original meaning, facts, names, numbers, and "
         "formatting (paragraph breaks, lists) exactly -- do not summarize, "
         "add, or omit content.\n"
         "Output ONLY the translated text: no preamble, no explanations, no "
         "quotation marks around it, and no notes about your choices."
+        + _names_clause(names)
     )
 
 
+def _names_clause(names: Optional[Dict[str, str]]) -> str:
+    if not names:
+        return ""
+    listed = "\n".join(f"{name} = {translated}" for name, translated in names.items())
+    return ("\nAlways translate these names like this, with the endings the grammar needs:\n" + listed)
+
+
+# What the model is told, before the text, when its first try was no good. Asked the
+# same way again it makes the same mistake (KI-185: Chinese for Japanese, 4 of 4).
+def _firm_request(chunk: str, target: Language) -> str:
+    script = {"japanese": " Use hiragana and katakana as Japanese does.",
+              "russian": " Use Cyrillic letters."}.get(target.code, "")
+    return (f"Translate the whole text below into {_in_words(target)}, to its last sentence. "
+            f"Write only in {target.display}.{script}\n\n{chunk}")
+
+
+_CJK_RE = re.compile("[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]")
+
+
 def _estimate_tokens(text: str) -> int:
-    """Dependency-free rough token count (same no-tokenizer trick as
-    `session.estimate_tokens` / the KB chunker): ceil(chars / chars-per-token)."""
-    if not text:
-        return 0
-    return int(math.ceil(len(text) / max(1, config.KB_CHARS_PER_TOKEN)))
+    """Dependency-free rough token count: ceil(chars / chars-per-token), as
+    `session.estimate_tokens` does, with a token for each Chinese or Japanese
+    character."""
+    cjk = len(_CJK_RE.findall(text))
+    return int(math.ceil(cjk + (len(text) - cjk) / max(1, config.KB_CHARS_PER_TOKEN)))
 
 
 def _max_output_tokens(chunk: str) -> int:
@@ -383,6 +423,7 @@ def _clean_output(text: str) -> str:
 @dataclass
 class ChunkTranslation:
     translated: str
+    problem: str = ""  # what is still wrong with it, in words for the user
 
 
 def _build_chunk_messages(chunk: str, *, system: str) -> List[dict]:
@@ -394,6 +435,32 @@ def _build_chunk_messages(chunk: str, *, system: str) -> List[dict]:
     ]
 
 
+def what_is_wrong(chunk: str, translated: str, *, source: Optional[Language], target: Language,
+                  cut_off: bool = False) -> str:
+    """What can be seen to be wrong with a translation, in words that go on from "this
+    part ..."; "" when nothing is (KI-185)."""
+    if not translated.strip():
+        return "came back empty"
+    if text_checks.is_stuck(translated) and not text_checks.is_stuck(chunk):
+        return "repeats a phrase over and over"
+    came_from = source.code if source is not None else text_checks.language_of(chunk)
+    for passage in [*split_paragraphs(translated), translated]:
+        language = text_checks.language_of(passage)
+        if language in (None, target.code):
+            continue
+        if passage in chunk and language != came_from:
+            continue  # a quotation in a third language, left as it is
+        if language == came_from:
+            return f"was left in {LANGUAGES[language].display}"
+        return f"came back in {LANGUAGES[language].display}"
+    if cut_off:
+        return "stops before its end"
+    said = text_checks.size(chunk)
+    if said >= 150 and text_checks.size(translated) < 0.45 * said:
+        return "is much shorter than the original"
+    return ""
+
+
 async def translate_chunk(
     chunk: str,
     *,
@@ -401,15 +468,114 @@ async def translate_chunk(
     target: Language,
     register: Optional[str],
     client: vlm.ChatClient,
+    names: Optional[Dict[str, str]] = None,
+    may_split: bool = True,
 ) -> ChunkTranslation:
-    """Translate ONE chunk: build the prompt, call the VLM, and clean the
-    reply."""
-    system = build_system_prompt(source, target, register)
-    messages = _build_chunk_messages(chunk, system=system)
-    reply = await client.chat(
-        messages, max_tokens=_max_output_tokens(chunk), temperature=0.2,
+    """Translate ONE chunk and check it. One call when the first try is good. Otherwise
+    a second, firmer one, and then, for a chunk with more than one sentence, the same in
+    pieces of about a third: up to about ten calls for a chunk that stays bad."""
+    present = {name: translated for name, translated in (names or {}).items() if name in chunk}
+    system = build_system_prompt(source, target, register, present)
+    room = _max_output_tokens(chunk)
+
+    async def attempt(request: str, **settings) -> ChunkTranslation:
+        reply = await client.chat(_build_chunk_messages(request, system=system), **settings)
+        translated = _clean_output(reply)
+        problem = "" if vlm.is_canned(client) else what_is_wrong(
+            chunk, translated, source=source, target=target, cut_off=vlm.ran_out_of_room(reply))
+        if problem:
+            log.info("translate: a part of %d characters %s", len(chunk), problem)
+        return ChunkTranslation(translated, problem)
+
+    first = await attempt(chunk, max_tokens=room, temperature=0.2)
+    if not first.problem:
+        return first
+    stuck = text_checks.is_stuck(first.translated)
+    second = await attempt(
+        _firm_request(chunk, target), temperature=0.4,
+        max_tokens=room if stuck else min(2 * room, config.TRANSLATE_MAX_OUTPUT_TOKENS),
+        **({"repeat_penalty": 1.15} if stuck else {}),
     )
-    return ChunkTranslation(translated=_clean_output(reply))
+    if not second.problem:
+        return second
+    pieces = chunks_with_gaps(chunk, max_chars=max(200, len(chunk) // 3)) if may_split else []
+    if len(pieces) > 1:
+        parts = [await translate_chunk(piece, source=source, target=target, register=register, client=client,
+                                       names=names, may_split=False) for piece, _gap in pieces]
+        return ChunkTranslation(
+            _join(pieces, [part.translated for part in parts], target),
+            next((part.problem for part in parts if part.problem), ""),
+        )
+    kept = second if second.translated.strip() else first
+    return ChunkTranslation(text_checks.unstick(kept.translated), kept.problem)
+
+
+def _join(pieces: List[Tuple[str, str]], translations: List[str], target: Language) -> str:
+    """The translations of `pieces` (from `chunks_with_gaps`), put together again."""
+    joined = translations[0]
+    for i in range(1, len(pieces)):
+        joined += _joint(pieces[i - 1][0], pieces[i][1], pieces[i][0], target) + translations[i]
+    return joined
+
+
+# ---------------------------------------------------------------------------
+# The same name all through the text
+# ---------------------------------------------------------------------------
+
+# One or more words with a capital, after a word without one or a comma: not the first
+# of a sentence, which has a capital anyway.
+_NAME_RE = re.compile(r"(?<=[^\W\d_A-ZÀ-ÞА-Я][ ,])[ ]?((?:[A-ZÀ-ÞА-Я][^\W\d_]+(?:['’-][^\W\d_]+)*)"
+                      r"(?: [A-ZÀ-ÞА-Я][^\W\d_]+(?:['’-][^\W\d_]+)*)*)")
+_MOST_NAMES = 40
+
+
+def find_names(chunks: List[str], source_code: Optional[str]) -> List[str]:
+    """The names that come back in more than one of `chunks`, the commonest first. They
+    are told by their capitals, so there are none to find in Chinese and Japanese, and
+    in German, where every noun has one, only names of two words and more."""
+    if source_code in _UNSPACED:
+        return []
+    words = Counter(re.findall(r"[^\W\d_]+", " ".join(chunks)))
+    found = {re.sub("['’]s$", "", name) for chunk in chunks for name in _NAME_RE.findall(chunk)}
+
+    def is_name(name: str) -> bool:
+        if " " in name:
+            return True
+        # "The" after an opening quote, or a SHOUTED word, is no name.
+        return source_code != "german" and not name.isupper() and words[name] > words[name.lower()]
+
+    counts = {name: sum(name in chunk for chunk in chunks) for name in found if is_name(name)}
+    repeated = [name for name, parts in counts.items() if parts > 1]
+    return sorted(repeated, key=lambda name: (-counts[name], name))[:_MOST_NAMES]
+
+
+async def _settle_names(
+    chunks: List[str], *, source: Optional[Language], target: Language, client: vlm.ChatClient,
+) -> Dict[str, str]:
+    """One translation for each name that comes back through the text: one model call.
+    {} when there are none, or when the answer is no use."""
+    if vlm.is_canned(client) or len(chunks) < 2:
+        return {}
+    code = source.code if source is not None else text_checks.language_of(chunks[0])
+    names = find_names(chunks, code)
+    if not names:
+        return {}
+    reply = await client.chat([
+        vlm.make_text_message("system", (
+            f"You prepare a translation into {_in_words(target)}. For each name in the list, say how it "
+            "is written in the translation: translate it if it is a speaking name or has a usual "
+            f"{target.display} form, else keep it or spell it as {target.display} does. Answer with one "
+            "line for each name, as: name = translation. Nothing else.")),
+        vlm.make_text_message("user", "\n".join(names)),
+    ], max_tokens=min(1024, 60 + 25 * len(names)), temperature=0.1)
+    settled: Dict[str, str] = {}
+    for line in reply.splitlines():
+        name, equals, translated = line.partition("=")
+        name, translated = name.strip(" -*•\t"), translated.strip()
+        if equals and name in names and 0 < len(translated) <= 80:
+            settled.setdefault(name, translated)
+    log.info("translate: %d of %d names settled", len(settled), len(names))
+    return settled
 
 
 # ---------------------------------------------------------------------------
@@ -423,6 +589,16 @@ class TranslationResult:
     source_lang: str  # canonical code, or "auto" if detection was requested
     target_lang: str  # canonical code
     chunk_count: int
+    notes: List[str] = field(default_factory=list)  # parts that may be wrong, for the user
+
+
+def _note(index: int, total: int, chunk: str, problem: str) -> str:
+    begins = " ".join(chunk.split())
+    begins = begins if len(begins) <= 60 else begins[:60].rstrip() + "…"
+    if total == 1:
+        return f"This translation {problem}, also when the AI was asked again. Please check it."
+    return (f"Part {index} of {total} {problem}, also when the AI was asked again. Please check it. "
+            f"It begins: “{begins}”")
 
 
 async def translate(
@@ -433,6 +609,7 @@ async def translate(
     register: Optional[str] = None,
     client: Optional[vlm.ChatClient] = None,
     on_chunk_done: Optional[Callable[[int, int], None]] = None,
+    on_progress: Optional[Callable[["TranslationResult", int, int], None]] = None,
 ) -> TranslationResult:
     """The Task 1.4 pipeline: validate, chunk `text` at paragraph boundaries,
     translate each chunk in order, and reassemble. Safe to call directly (tests, scripts) without the FastAPI
@@ -442,7 +619,9 @@ async def translate(
     `on_chunk_done(done, total)`, when given, is called synchronously after
     EVERY chunk (service.py uses it to re-`touch()` the idle policy so a
     long, many-chunk document -- a book -- can't have its idle window expire
-    out from under an in-flight translation).
+    out from under an in-flight translation). `on_progress(so_far, done,
+    total)` is called before the first chunk and after every one, with the
+    translation as far as it goes.
     """
     target = normalize_language(target_lang)
     source = normalize_source_language(source_lang)
@@ -459,33 +638,38 @@ async def translate(
         )
 
     parts: List[str] = []
+    notes: List[str] = []
     total = len(chunks)
+
+    def so_far() -> TranslationResult:
+        return TranslationResult(
+            translated_text=_join(with_gaps[:len(parts)], parts, target) if parts else "",
+            source_lang=source_code, target_lang=target.code, chunk_count=total, notes=list(notes),
+        )
+
+    if on_progress is not None:
+        on_progress(so_far(), 0, total)
+    names = await _settle_names(chunks, source=source, target=target, client=chat_client)
     # Sequential, NOT concurrent: llama-server runs with --parallel 1 (a
     # single-user app), so parallel chat() calls would only queue behind
     # each other server-side with no speed benefit.
     for index, chunk in enumerate(chunks, start=1):
         piece = await translate_chunk(
             chunk, source=source, target=target, register=normalized_register,
-            client=chat_client,
+            client=chat_client, names=names,
         )
         parts.append(piece.translated)
+        if piece.problem:
+            notes.append(_note(index, total, chunk, piece.problem))
         log.info(
-            "translate: chunk %d/%d done (%d chars -> %d chars)",
-            index, total, len(chunk), len(piece.translated),
+            "translate: chunk %d/%d done (%d chars -> %d chars)%s",
+            index, total, len(chunk), len(piece.translated), f": {piece.problem}" if piece.problem else "",
         )
         if on_chunk_done is not None:
             on_chunk_done(index, total)
-
-    translated = parts[0]
-    for i in range(1, total):
-        translated += _joint(chunks[i - 1], with_gaps[i][1], chunks[i], target) + parts[i]
-
-    return TranslationResult(
-        translated_text=translated,
-        source_lang=source_code,
-        target_lang=target.code,
-        chunk_count=total,
-    )
+        if on_progress is not None:
+            on_progress(so_far(), index, total)
+    return so_far()
 
 
 # ---------------------------------------------------------------------------
@@ -511,6 +695,10 @@ class TranslateRequest(BaseModel):
 
 
 class TranslateResponse(BaseModel):
+    """`notes`: what the user should check, e.g. a part that came back in the
+    wrong language also when the model was asked again (KI-185)."""
+
     translated_text: str
     source_lang: str
     target_lang: str
+    notes: List[str] = Field(default_factory=list)

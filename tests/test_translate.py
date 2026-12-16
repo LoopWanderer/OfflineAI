@@ -410,6 +410,8 @@ class _EchoClient:
     """Answers each chunk with the chunk itself, so the pieces show how they are put
     back together."""
 
+    canned = True  # it doesn't translate, so there is nothing to check
+
     def __init__(self):
         self.sent = []
 
@@ -566,7 +568,7 @@ def test_translate_route_lazy_loads_the_vlm_and_registers_service_style(translat
     )
     assert response.status_code == 200
     body = response.json()
-    assert set(body.keys()) == {"translated_text", "source_lang", "target_lang"}
+    assert set(body.keys()) == {"translated_text", "source_lang", "target_lang", "notes"}
     assert translate_env.manager.status()["loaded_models"] == ["vlm"]
     assert client.get("/api/resources").json()["vram"]["used_gb"] == 6.05
     assert translate_env.policy.snapshot()["text_hub"]["styles"] == ["service"]

@@ -73,6 +73,7 @@ JOB_NAMES: Dict[Tuple[str, str], str] = {
     ("video_studio", "style"): "the Video Studio style filter",
     ("video_studio", "style_redraw"): "the Video Studio AI redraw",
     # Text Hub
+    ("text_hub", "translate"): "the Text Hub translation",
     ("text_hub", "essay"): "the Text Hub essay",
     ("text_hub", "novel"): "the Text Hub novel draft",
     # Knowledge Base (its ingestion of an uploaded document)

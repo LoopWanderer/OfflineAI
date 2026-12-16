@@ -14,8 +14,8 @@
  *   GET/POST /api/text_hub/attachments/{chat|essay}, DELETE .../{id}
  *                                   -- files attached straight to the Chatbot
  *                                   or the Essay Writer (session-only).
- *   POST /api/text_hub/translate   {text, source_lang, target_lang, register}
- *                                   -> {translated_text, source_lang,
+ *   POST /api/text_hub/translate/start   {text, source_lang, target_lang, register}
+ *                                   -> a job; its result: {translated_text, source_lang,
  *                                       target_lang} (no Knowledge Base).
  *   POST /api/text_hub/novel       {premise, genre, target_chapters,
  *                                    words_per_chapter, style_notes} -> a JOB.
@@ -98,11 +98,12 @@
     /** POST /api/text_hub/chat -> SSE token stream (see wireChat / stream.js). */
     // (streamed via OfflineAI.streamChat against "/api/text_hub/chat")
     /**
-     * POST /api/text_hub/translate -> {translated_text, source_lang,
-     * target_lang}. Translation does not use the Knowledge Base.
+     * POST /api/text_hub/translate/start -> a JOB (KI-190): its `result` is
+     * {translated_text, source_lang, target_lang, notes} and grows part by part.
+     * Translation does not use the Knowledge Base.
      */
     translate(payload) {
-      return postJSON("/api/text_hub/translate", payload);
+      return postJSON("/api/text_hub/translate/start", payload);
     },
     /**
      * POST /api/text_hub/novel -> a JOB ({id, status, stage, phase, current,
@@ -705,32 +706,97 @@
     return trimmed || null;
   }
 
+  // -------------------------------------------------------------------------
+  // Translation view (Task 1.4) -- a job (KI-190): submit -> poll GET /job/{id},
+  // showing which part is being translated and the translation so far.
+  // -------------------------------------------------------------------------
+
+  const TRANSLATE_POLL_INTERVAL_MS = 500;
+
   function wireTranslate() {
     const form = document.getElementById("translate-form");
     if (!form) {
       return;
     }
     const submit = document.getElementById("translate-submit");
+    const progress = document.getElementById("translate-progress");
+    const phaseEl = document.getElementById("translate-phase");
+    const fillEl = document.getElementById("translate-progress-fill");
+    const notesEl = document.getElementById("translate-notes");
+    let pollTimer = null;
+
+    // What the AI still got wrong after it was asked again (KI-185).
+    function renderNotes(notes) {
+      notesEl.replaceChildren(...(notes || []).map((note) => {
+        const line = document.createElement("div");
+        line.textContent = note;
+        return line;
+      }));
+      notesEl.hidden = !notesEl.childElementCount;
+    }
+
+    function finish(message) {
+      progress.hidden = true;
+      submit.disabled = false;
+      if (message) {
+        const error = document.getElementById("translate-error");
+        error.textContent = message; // what was translated until then stays
+        error.hidden = false;
+      }
+    }
+
+    function show(job) {
+      phaseEl.textContent = job.phase || "Translating";
+      const done = (job.sections || []).filter((s) => s.status === "done").length;
+      fillEl.style.width = (job.total > 1 ? Math.max(4, Math.round((done / job.total) * 100)) : 6) + "%";
+      if (job.result) {
+        showResult("translate", job.result.translated_text);
+        renderNotes(job.result.notes);
+      }
+      if (job.status === "running" || job.status === "pending") {
+        pollTimer = setTimeout(() => poll(job.id), TRANSLATE_POLL_INTERVAL_MS);
+      } else {
+        finish(job.status === "complete" ? "" : job.error || "The translation stopped.");
+      }
+    }
+
+    async function poll(jobId) {
+      try {
+        show(await textHubApi.getJob(jobId));
+      } catch (err) {
+        console.error("text_hub: translation poll failed", err);
+        finish(plainMessage(err));
+      }
+    }
+
+    global.addEventListener("pagehide", () => clearTimeout(pollTimer));
+
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const text = document.getElementById("translate-text").value.trim();
       if (!text) {
         return;
       }
+      clearTimeout(pollTimer);
       submit.disabled = true;
+      document.getElementById("translate-error").hidden = true;
+      document.getElementById("translate-result").hidden = true;
+      renderNotes([]);
+      phaseEl.textContent = "Starting…";
+      fillEl.style.width = "4%";
+      progress.hidden = false;
       try {
-        const result = await textHubApi.translate({
+        const job = await textHubApi.translate({
           text: text,
           source_lang: document.getElementById("translate-source").value,
           target_lang: document.getElementById("translate-target").value,
           register: textOrNull(document.getElementById("translate-register").value),
         });
-        showResult("translate", result.translated_text);
+        global.OfflineAI.showCancel(progress, job.id);
+        show(job);
       } catch (err) {
         console.error("text_hub: translate failed", err);
-        showError("translate", err.message);
-      } finally {
-        submit.disabled = false;
+        finish(plainMessage(err));
       }
     });
   }

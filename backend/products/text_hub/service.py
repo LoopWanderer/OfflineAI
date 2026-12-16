@@ -30,6 +30,7 @@ Task 1.2 -- the streamed **Chatbot** -- is now real:
 
 Task 1.4 -- service-style **Translation** -- is now real too:
 
+    POST /api/text_hub/translate/start -- the same as a job, for the page (KI-190)
     POST /api/text_hub/translate  -- {text, source_lang (auto ok),
                                       target_lang, register (formal/informal,
                                       optional)} -> the finished translation,
@@ -593,15 +594,9 @@ def clear_attachment_list(scope: str) -> AttachmentList:
 TRANSLATE_FEATURE = "translate"
 
 
-@router.post("/translate", response_model=translate_engine.TranslateResponse)
-async def translate(
-    payload: translate_engine.TranslateRequest,
-) -> translate_engine.TranslateResponse:
-    """Service-style translation: validate, lazy-load the VLM (service
-    policy: load on submit, unload on leaving the product / ~5-min idle --
-    `backend/idle_policy.py`), then run `translate.py`'s pipeline. Returns
-    the finished translation in one response (service-style features do not
-    stream)."""
+async def _ready_to_translate(payload: translate_engine.TranslateRequest) -> None:
+    """Validate the request and lazy-load the VLM (service policy: load on submit,
+    unload on leaving the product / ~5-min idle -- `backend/idle_policy.py`)."""
     if not payload.text.strip():
         raise HTTPException(status_code=422, detail="text must not be empty")
     try:
@@ -617,20 +612,20 @@ async def translate(
     policy = idle_policy.get_policy()
     policy.register_feature(PRODUCT_ID, TRANSLATE_FEATURE, idle_policy.STYLE_SERVICE)
     policy.touch(PRODUCT_ID, feature=TRANSLATE_FEATURE)
-
-    manager = model_manager.get_manager()
     try:
-        await asyncio.to_thread(manager.acquire, PRODUCT_ID, ["vlm"])
+        await asyncio.to_thread(model_manager.get_manager().acquire, PRODUCT_ID, ["vlm"])
     except vlm.VLMError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
+
+async def _translate(payload: translate_engine.TranslateRequest, **callbacks) -> translate_engine.TranslateResponse:
     def _keep_idle_window_alive(done: int, total: int) -> None:
         # A long, many-chunk document (a book) can take longer to translate
         # than the ~5-min service idle window -- re-touch after every chunk
         # so the sweeper never unloads the VLM out from under an in-flight
         # translation (idle_policy.touch() is a cheap, lock-only call; safe
         # to call synchronously from this async loop).
-        policy.touch(PRODUCT_ID, feature=TRANSLATE_FEATURE)
+        idle_policy.get_policy().touch(PRODUCT_ID, feature=TRANSLATE_FEATURE)
 
     result = await translate_engine.translate(
         payload.text,
@@ -638,12 +633,26 @@ async def translate(
         target_lang=payload.target_lang,
         register=payload.formality,
         on_chunk_done=_keep_idle_window_alive,
+        **callbacks,
     )
+    return _translation(result)
+
+
+def _translation(result: translate_engine.TranslationResult) -> translate_engine.TranslateResponse:
     return translate_engine.TranslateResponse(
-        translated_text=result.translated_text,
-        source_lang=result.source_lang,
-        target_lang=result.target_lang,
+        translated_text=result.translated_text, source_lang=result.source_lang,
+        target_lang=result.target_lang, notes=result.notes,
     )
+
+
+@router.post("/translate", response_model=translate_engine.TranslateResponse)
+async def translate(
+    payload: translate_engine.TranslateRequest,
+) -> translate_engine.TranslateResponse:
+    """The finished translation in one response, for scripts. The page uses
+    `/translate/start`, which shows how far it is (KI-190)."""
+    await _ready_to_translate(payload)
+    return await _translate(payload)
 
 
 # Novel Writer (Task 1.6) is the second ASYNC-JOB feature and lands at the
@@ -712,6 +721,41 @@ def _refuse_while_writing(store: session.SessionStore) -> None:
                 detail=f"{name} is still being written, and only one can be written at a time. "
                 "Wait until it is done, or cancel it, then try again.",
             )
+
+
+@router.post("/translate/start", response_model=JobResponse)
+async def start_translation(payload: translate_engine.TranslateRequest) -> JobResponse:
+    """Translate as a job (KI-190): the page polls `GET /job/{id}` for how many parts are
+    done and the translation so far, and can cancel it. A cancelled one keeps what was
+    translated until then."""
+    await _ready_to_translate(payload)
+    job = jobs.new_job(PRODUCT_ID, TRANSLATE_FEATURE, meta={"target_lang": payload.target_lang})
+    job.mark_running(stage="sections", phase="Reading the text")
+    session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
+
+    def on_progress(so_far: translate_engine.TranslationResult, done: int, total: int) -> None:
+        if done == 0:
+            job.set_plan([{"index": i, "heading": f"Part {i}"} for i in range(1, total + 1)])
+        else:
+            job.mark_section(done, jobs.SECTION_DONE)
+            job.set_notes(so_far.notes)
+            job.checkpoint(_translation(so_far).model_dump())
+        if done < total:
+            job.mark_section(done + 1, jobs.SECTION_WRITING, phase=(
+                "Translating" if total == 1 else f"Translating part {done + 1} of {total}"))
+
+    async def run() -> None:
+        try:
+            result = await _translate(payload, on_progress=on_progress)
+        except Exception as exc:  # noqa: BLE001 -- ends this job, not the app
+            log.exception("translation job %s failed", job.id)
+            job.fail(str(exc))
+            return
+        job.complete(result.model_dump())
+
+    jobs.run_in_thread(job, lambda: asyncio.run(run()))
+    log.info("translation job %s started: %d characters into %s", job.id, len(payload.text), payload.target_lang)
+    return JobResponse(**job.to_public())
 
 
 def _touch_essay_idle() -> None:
