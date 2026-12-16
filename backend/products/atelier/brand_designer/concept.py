@@ -39,6 +39,11 @@ class ConceptError(RuntimeError):
     """The VLM did not produce a usable concept."""
 
 
+# What the user reads then. The details are in the log.
+NO_CONCEPT = ("The brand concept could not be written this time. Please try again, "
+              "perhaps with a shorter product description.")
+
+
 # ===========================================================================
 # The brief
 # ===========================================================================
@@ -100,6 +105,22 @@ def parse_concept_json(reply: str) -> Dict[str, Any]:
     if not isinstance(data, dict):
         raise ConceptError("the JSON is not an object")
     return data
+
+
+def fill_logo_prompts(raw: Dict[str, Any]) -> None:
+    """The model often describes a logo idea and leaves out its "prompt", three times in
+    a row (KI-221). The description says what the mark looks like, so that is drawn."""
+    ideas = raw.get("logo_ideas")
+    if not isinstance(ideas, list):
+        return
+    for i, idea in enumerate(ideas):
+        if isinstance(idea, str):
+            idea = ideas[i] = {"description": idea}
+        if not isinstance(idea, dict):
+            continue
+        prompt, description = (idea.get(key) for key in ("prompt", "description"))
+        if not (isinstance(prompt, str) and prompt.strip()) and isinstance(description, str):
+            idea["prompt"] = description.strip().rstrip(".")
 
 
 def validate_concept(raw: Dict[str, Any]) -> List[str]:
@@ -259,7 +280,9 @@ def _schema_hint(brief: BrandBrief) -> str:
     )
 
 
-def build_concept_messages(brief: BrandBrief, previous_errors: Optional[List[str]] = None) -> List[dict]:
+def build_concept_messages(brief: BrandBrief, previous_errors: Optional[List[str]] = None,
+                           previous_reply: str = "") -> List[dict]:
+    """On a retry the model gets its own last reply back, with what was wrong in it."""
     brief = brief.normalized()
     style = config.BRAND_LOGO_STYLES[brief.style]["name"]
     lines = [
@@ -273,9 +296,7 @@ def build_concept_messages(brief: BrandBrief, previous_errors: Optional[List[str
     if brief.tagline:
         lines.append(f"Their tagline idea: {brief.tagline}")
     user = "Design a brand concept for this product.\n" + "\n".join(lines) + "\n\n" + _schema_hint(brief)
-    if previous_errors:
-        user += "\n\nYour last reply had these problems; fix them:\n- " + "\n- ".join(previous_errors[:8])
-    return [
+    messages = [
         vlm.make_text_message(
             "system",
             "You are a senior brand designer. You write short, concrete, original brand "
@@ -283,6 +304,14 @@ def build_concept_messages(brief: BrandBrief, previous_errors: Optional[List[str
         ),
         vlm.make_text_message("user", user),
     ]
+    if previous_errors:
+        if previous_reply:
+            messages.append(vlm.make_text_message("assistant", previous_reply))
+        messages.append(vlm.make_text_message("user", (
+            "Your last reply had these problems:\n- " + "\n- ".join(previous_errors[:8])
+            + "\nFix them, keep the rest, and send the complete corrected JSON object again."
+        )))
+    return messages
 
 
 class VLMConceptAuthor:
@@ -296,27 +325,26 @@ class VLMConceptAuthor:
         brief = brief.normalized()
         client = self._client if self._client is not None else vlm.get_client()
         errors: List[str] = []
+        reply = ""
         for attempt in range(self._max_retries + 1):
             reply = await client.chat(
-                build_concept_messages(brief, errors if attempt else None),
+                build_concept_messages(brief, errors if attempt else None, reply),
                 max_tokens=1500, temperature=0.7,
             )
             try:
                 raw = parse_concept_json(reply)
             except ConceptError as exc:
                 errors = [str(exc)]
-                log.warning("brand concept attempt %d: %s -- retrying", attempt + 1, exc)
+                log.warning("brand concept attempt %d: %s", attempt + 1, exc)
                 continue
             if brief.name:
                 raw["name"] = brief.name
+            fill_logo_prompts(raw)
             errors = validate_concept(raw)
             if not errors:
                 return normalize_concept(raw, brief)
-            log.warning("brand concept attempt %d: %d problem(s) -- retrying", attempt + 1, len(errors))
-        raise ConceptError(
-            f"the VLM did not produce a usable brand concept after {self._max_retries + 1} "
-            f"attempt(s): {errors[:4]}"
-        )
+            log.warning("brand concept attempt %d: %d problem(s): %s", attempt + 1, len(errors), errors[:4])
+        raise ConceptError(NO_CONCEPT)
 
 
 class MockConceptAuthor:

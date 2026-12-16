@@ -1120,6 +1120,12 @@
   // feed it into the try-on garment slot in one click (Task 2.6, §4.2).
   // -------------------------------------------------------------------------
 
+  // A copy of config.IMAGE_STUDIO_TRYON_GARMENT_PROMPT_SUFFIX: a no-build static site
+  // can't read Python config. tests/test_tryon_prep.py compares the two.
+  const GARMENT_PROMPT_SUFFIX =
+    ", the unworn garment alone, isolated on a solid flat light grey background, " +
+    "product photo, full garment visible, flat lay, studio lighting, no person";
+
   function wireTryOnDesigner() {
     const submit = document.getElementById("tryon-design-submit");
     if (!submit) {
@@ -1140,14 +1146,10 @@
       showJobError("tryon-design", null);
       try {
         // The Generate T2I recipe, with a garment-isolating suffix so the output
-        // is a clean garment (the best raw material for the try-on concat). This
-        // string mirrors config.IMAGE_STUDIO_TRYON_GARMENT_PROMPT_SUFFIX (a
-        // no-build static site can't read Python config) -- keep the two in sync.
+        // is a clean garment (the best raw material for the try-on concat).
         const job = await imageStudioApi.generate({
           mode: "t2i",
-          prompt:
-            prompt +
-            ", isolated on a plain white background, product photo, full garment visible, flat lay, studio lighting, no person",
+          prompt: prompt + GARMENT_PROMPT_SUFFIX,
         });
         pollJob(
           "tryon-design",

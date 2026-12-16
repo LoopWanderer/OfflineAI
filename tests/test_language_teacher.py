@@ -239,6 +239,7 @@ def test_a_picture_description_must_show_that_it_is_english(prompt):
 @pytest.mark.parametrize("prompt", [
     "A red fruit with a green stem.", "A bird with white meat and yellow skin.",
     "Two people waving at each other on a street", "A cup of café au lait on a table",
+    "A man reads a newspaper at a table", "A child writing with a red pencil", "A postman delivering letters",
     "An open suitcase full of clothes, no text in the image", "A glass of water, without any words or letters.",
 ])
 def test_good_picture_descriptions_are_left_alone(prompt):
@@ -248,7 +249,7 @@ def test_good_picture_descriptions_are_left_alone(prompt):
 
 @pytest.mark.parametrize("prompt", [
     "A sign at a bus stop saying 'Promotion'", "A poster with the word hello", "A shop with a sign",
-    "A notebook with the letters A, B and C", 'A card with "welcome" on it',
+    "A notebook with the letters A, B and C", "A poster that reads Welcome", "A wall with writing on it", 'A card with "welcome" on it',
 ])
 def test_a_picture_description_must_not_ask_for_lettering(prompt):
     assert "sign, letters or words" in wording.picture_problem(prompt)
@@ -268,6 +269,13 @@ def test_greetings_are_drawn_as_a_scene():
     # A scene of the model's own is kept, and a thing isn't made into a greeting.
     assert wording.picture_prompt("Two friends hugging in a park", "hello") == "Two friends hugging in a park"
     assert "waving" not in wording.picture_prompt("", "highway")
+
+
+def test_flashcards_are_drawn_on_light_grey():
+    """KI-223: on a plain white background many come out soft, as the logo marks did (KI-102)."""
+    prompt = lesson_render._flashcard_params("An open book")["title:Positive Prompt"]["text"]
+    assert prompt.startswith("An open book. ") and "solid flat light grey background" in prompt
+    assert "white" not in prompt and "no letters" in prompt
 
 
 def test_a_lesson_of_an_older_course_gets_english_pictures():
@@ -315,6 +323,9 @@ def test_a_course_in_the_right_languages_has_no_faults(language):
     "Market Basics", "Fruits and Vegetables", "At the café", "Use der, die or das before a noun.",
     "The verb 'быть' is usually left out: 'Я студент'.", "The て-form connects two verbs.",
     "Nouns have one of three genders: 'der', 'die' or 'das'.", "climate protection", "Hotel",
+    # A list of the words it is about doesn't make a note Spanish or German.
+    "Definite Articles (el, la, los, las)", "Articles: der, die, das", "Definite articles der, die, das",
+    "Masculine: el, un. Feminine: la, una.", "Articles el and la", "Definite article: el",
 ])
 def test_english_texts_are_not_mistaken(text):
     assert not wording.is_not_english(text)
@@ -355,6 +366,25 @@ def test_wrong_languages_go_back_to_the_model_with_its_own_reply():
     assert roles == ["system", "user", "assistant", "user"]
     assert "Este curso" in stub.calls[1][2]["content"]
     assert "description: must be in English" in stub.calls[1][3]["content"]
+
+
+def test_a_wrong_picture_description_alone_costs_no_second_try():
+    """It is made from the word's meaning; writing the course again takes up to a minute."""
+    wrong = ca.build_mock_course(ca.CourseSpec("es", "A1", "greetings"))
+    wrong["units"][0]["lessons"][0]["items"][2]["flashcard_prompt"] = "Un vaso de agua"
+    course, stub = _write_course([wrong, SOLVED_ES])
+    assert len(stub.calls) == 2
+    assert _all_items(course, "vocab")[2]["flashcard_prompt"] == "a simple, clear picture of water"
+
+
+def test_a_unit_that_lost_everything_is_asked_for_again():
+    """It counted as present, and the course ended up with one unit."""
+    whole = ca.build_mock_course(ca.CourseSpec("es", "A1", "greetings"))
+    broken = copy.deepcopy(whole)
+    broken["units"][1]["lessons"][0]["items"] = [{"type": "example", "text": "I am here.", "translation": "Я здесь"}]
+    course, stub = _write_course([broken] * 3 + [{"units": whole["units"][1:]}, SOLVED_ES])
+    assert len(course["units"]) == 2
+    assert "missing unit(s)" in stub.calls[3][-1]["content"]
 
 
 def test_what_stays_in_the_wrong_language_is_taken_out():

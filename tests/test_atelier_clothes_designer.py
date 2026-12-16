@@ -166,6 +166,81 @@ def test_vlm_stylist_retries_then_gives_up():
     assert len(stub.calls) == 3
 
 
+# What the real model wrote about six photos in the hardware checks of 2026-12-16.
+REAL_ANALYSES = json.loads((Path(__file__).parent / "data" / "atelier_real_answers.json").read_text(
+    encoding="utf-8"))["photo_analyses"]
+WHOLE = '{"lowest_part": "feet", "feet_visible": "yes", "head_visible": "yes"}'
+
+
+def _analyze(*replies):
+    stub = StubClient([r if isinstance(r, str) else json.dumps(r) for r in replies])
+    return asyncio.run(stylist.VLMStylist(stub).analyze(_photo())), stub
+
+
+def test_the_stylist_asks_about_clothes_and_not_about_the_body():
+    """KI-222: the prompt itself gave "long legs" and "broad shoulders" as examples."""
+    _, stub = _analyze(REAL_ANALYSES["p3"], WHOLE)
+    text = stub.calls[0][-1]["content"][0]["text"]
+    assert "Describe ONLY the clothes" in text and "Say nothing about the body" in text
+    assert "legs" not in text and "shoulders" not in text.replace("off-shoulder", "") and "proportion" not in text
+
+
+@pytest.mark.parametrize("photo, summary, tips", [
+    ("half", "The person is wearing a red checkered shirt.", 2),  # "has a slim build and is wearing"
+    ("p1", REAL_ANALYSES["p1"]["summary"], 1),  # "a belt for a more defined waistline"
+    ("p2", "They are currently wearing a white dress shirt and dark trousers.", 2),
+    ("p3", REAL_ANALYSES["p3"]["summary"], 1),  # "a belt to define the waistline"
+    ("p4", "The person is wearing a green dress with a V-neck and short sleeves.", 1),
+    ("p5", REAL_ANALYSES["p5"]["summary"], 2),
+])
+def test_comments_on_the_body_are_taken_out(photo, summary, tips):
+    analysis, stub = _analyze(REAL_ANALYSES[photo], WHOLE)
+    assert analysis["summary"] == summary and len(analysis["tips"]) == tips
+    assert not any(map(stylist.about_the_body, [analysis["summary"], *analysis["tips"]]))
+    assert len(stub.calls) == 2  # no second try: something about the clothes was left
+
+
+def test_a_summary_is_never_empty():
+    body = {**REAL_ANALYSES["p2"], "summary": "A well-proportioned frame with long legs."}
+    analysis, stub = _analyze(body, REAL_ANALYSES["p5"], WHOLE)
+    assert analysis["summary"] == REAL_ANALYSES["p5"]["summary"]
+    assert "say nothing about the body" in stub.calls[1][-1]["content"][0]["text"]
+    analysis, _ = _analyze(body, body, body, WHOLE)
+    assert analysis["summary"] == stylist.NO_SUMMARY and analysis["suggestions"]
+
+
+def test_words_for_clothes_are_not_taken_for_the_body():
+    for piece, spec in config.CLOTHES_PIECES.items():
+        for values in spec["options"].values():
+            for value in values:
+                assert not stylist.about_the_body(f"Try a {piece}, {value}, with it."), value
+    for text in ("High-waisted trousers with a short top.", "Slim fit trousers and tall boots.",
+                 "A jacket that ends at the waist.", "A bag with a wide shoulder strap.", "The skirt is short.",
+                 "A full-body photo in good light.", "Brown hair and a warm undertone go with olive."):
+        assert not stylist.about_the_body(text), text
+
+
+@pytest.mark.parametrize("seen, whole", [
+    (WHOLE, True),
+    ('{"lowest_part": "shoes", "feet_visible": true, "head_visible": true}', True),
+    ('{"lowest_part": "waist", "feet_visible": "yes", "head_visible": "yes"}', False),  # contradicts itself
+    ('{"lowest_part": "waist", "feet_visible": "no", "head_visible": "yes"}', False),
+    ('{"lowest_part": "feet", "feet_visible": "yes", "head_visible": "not sure"}', False),
+    ('{"head_visible": "yes"}', False),  # no answer is "not sure"
+    ("I can't tell.", False),
+])
+def test_only_a_clear_yes_makes_a_full_body_photo(seen, whole):
+    """KI-222: the half-body photo was called full-body, and a missing answer counted as yes."""
+    assert _analyze(REAL_ANALYSES["half"], seen)[0]["full_body"] is whole
+    assert stylist.normalize_analysis({"summary": "A red shirt."})["full_body"] is False
+
+
+def test_a_failed_analysis_is_explained_in_plain_words():
+    with pytest.raises(stylist.StylistError) as failed:
+        _analyze("no", {"summary": ""}, "no")
+    assert str(failed.value) == stylist.NO_ANALYSIS
+
+
 # ===========================================================================
 # Outline mask
 # ===========================================================================

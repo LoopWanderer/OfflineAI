@@ -736,6 +736,7 @@ class VLMCourseAuthor:
         client = self._resolve_client()
         course = await self._write(client, spec, on_phase)
         repair_course(course)
+        _drop_empty(course)  # before counting: a unit that lost everything isn't there
         missing = config.LANGUAGE_TEACHER_MIN_UNITS - len(course["units"])
         if missing > 0:
             on_phase("Writing the missing part of the course…")
@@ -784,7 +785,9 @@ class VLMCourseAuthor:
             problems = language_faults(raw)
             if best is None or len(problems) < fewest:
                 best, fewest = raw, len(problems)
-            if not problems:
+            # A picture description alone isn't worth writing the course again for:
+            # `repair_course` makes one from the word's meaning.
+            if all(".flashcard_prompt: " in problem for problem in problems):
                 break
             log.warning("course authoring attempt %d: %d field(s) in the wrong language: %s",
                         attempt + 1, len(problems), problems[:5])

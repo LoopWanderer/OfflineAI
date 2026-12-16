@@ -144,6 +144,46 @@ def test_vlm_author_gives_up():
             concept.BrandBrief(product="coffee")))
 
 
+def _real_concept():
+    """A concept of the real model, from the hardware checks of 2026-12-16."""
+    data = json.loads((Path(__file__).parent / "data" / "atelier_real_answers.json").read_text(encoding="utf-8"))
+    return data["brand_concept"]
+
+
+def test_a_logo_idea_without_a_prompt_is_drawn_from_its_description():
+    """KI-221: 6 of 26 concepts failed because the model left the prompt out three times."""
+    real = _real_concept()
+    for idea in real["logo_ideas"]:
+        del idea["prompt"]
+    stub = StubClient([json.dumps(real)])
+    result = asyncio.run(concept.VLMConceptAuthor(stub).author(concept.BrandBrief(product="cold brew coffee")))
+    assert len(stub.calls) == 1
+    assert [i["prompt"] for i in result["logo_ideas"]] == [
+        "A crescent moon with a star above it", "A cup with a shadow of a leaf", "A coffee bean with a dew drop"]
+    # The same for an idea that is only a sentence; one that says nothing is still refused.
+    raw = _good_concept(logo_ideas=["A cup with a rising sun.", {"title": "Sun", "prompt": " ", "description": None}])
+    concept.fill_logo_prompts(raw)
+    assert raw["logo_ideas"][0]["prompt"] == "A cup with a rising sun"
+    assert len(concept.validate_concept(raw)) == 1
+
+
+def test_a_retry_shows_the_model_its_own_last_reply():
+    bad = json.dumps(_good_concept(taglines=[]))
+    stub = StubClient([bad, json.dumps(_good_concept())])
+    asyncio.run(concept.VLMConceptAuthor(stub).author(concept.BrandBrief(product="coffee")))
+    assert [m["role"] for m in stub.calls[1]] == ["system", "user", "assistant", "user"]
+    assert stub.calls[1][2]["content"] == bad
+    assert "taglines" in stub.calls[1][3]["content"]
+
+
+def test_a_failed_concept_is_explained_in_plain_words():
+    bad = json.dumps(_good_concept(logo_ideas=[{"title": "Sun"}]))
+    with pytest.raises(concept.ConceptError) as failed:
+        asyncio.run(concept.VLMConceptAuthor(StubClient([bad] * 3)).author(concept.BrandBrief(product="coffee")))
+    assert str(failed.value) == concept.NO_CONCEPT
+    assert not set("[]{}_'\"") & set(str(failed.value))
+
+
 def test_unknown_font_falls_back_to_the_default():
     result = concept.normalize_concept(_good_concept(font="comic"), concept.BrandBrief(product="c").normalized())
     assert result["font"] == config.BRAND_DEFAULT_FONT

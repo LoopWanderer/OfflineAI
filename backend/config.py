@@ -2207,13 +2207,16 @@ IMAGE_STUDIO_TRYON_MASK_SIDE_INSET: float = float(
 # recipe (reusing POST /generate), then feeds it into try-on in one click. This
 # suffix is appended to the user's garment prompt so the T2I output is a clean,
 # isolated garment (best raw material for the concat reference). It documents the
-# garment-isolating convention: the demo/test scripts read it here, and the static
-# frontend (frontend/js/image_studio.js `wireTryOnDesigner`) hardcodes the SAME
-# string (a no-build static site can't read Python config) -- keep the two in sync.
+# garment-isolating convention: Clothes Designer and the demo/test scripts read it here,
+# and the static frontend (frontend/js/image_studio.js, GARMENT_PROMPT_SUFFIX) hardcodes the
+# SAME string (a no-build static site can't read Python config); a test compares the two.
+# Light grey, not white: on plain white FLUX draws many pictures soft (KI-102, KI-223; the
+# owner's answer U, 2026-12-16). "The unworn garment alone" is there because one of eight
+# pictures showed a person in spite of "no person"; whether it helps, only the card can show.
 IMAGE_STUDIO_TRYON_GARMENT_PROMPT_SUFFIX: str = os.environ.get(
     "OFFLINE_AI_IMAGE_STUDIO_TRYON_GARMENT_PROMPT_SUFFIX",
-    ", isolated on a plain white background, product photo, full garment visible, "
-    "flat lay, studio lighting, no person",
+    ", the unworn garment alone, isolated on a solid flat light grey background, "
+    "product photo, full garment visible, flat lay, studio lighting, no person",
 )
 
 
@@ -4034,10 +4037,11 @@ LANGUAGE_TEACHER_FLASHCARD_GUIDANCE: float = float(
 )
 # Appended to every vocab item's flashcard_prompt so the batch renders as a
 # consistent set of clean, text-free educational cards (the VLM writes the
-# subject; this fixes the look).
+# subject; this fixes the look). Light grey for the reason given at
+# IMAGE_STUDIO_TRYON_GARMENT_PROMPT_SUFFIX (KI-223).
 LANGUAGE_TEACHER_FLASHCARD_STYLE: str = os.environ.get(
     "OFFLINE_AI_LANGUAGE_TEACHER_FLASHCARD_STYLE",
-    "flat vector illustration, simple, bold, centered subject, plain white "
+    "flat vector illustration, simple, bold, centered subject, solid flat light grey "
     "background, educational flashcard, no text, no words, no letters",
 )
 
@@ -4550,8 +4554,8 @@ CLOTHES_UPSCALE_SCALE: int = 2
 CLOTHES_HONEST_NOTE: str = (
     "Each piece is a separate try-on pass, so layers are approximate: outerwear is "
     "painted over the top, and hands or hair inside the garment area may be "
-    "repainted. The photo is read only for styling (colours, proportions, the "
-    "current outfit); nothing is judged."
+    "repainted. The photo is read only for styling (the current outfit and colours); "
+    "the body isn't commented on."
 )
 
 # ---------------------------------------------------------------------------

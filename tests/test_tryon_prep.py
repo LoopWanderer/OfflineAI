@@ -12,6 +12,7 @@ without a GPU (the real recipe first runs in Phase 8).
 from __future__ import annotations
 
 import io
+import re
 from pathlib import Path
 
 import pytest
@@ -139,3 +140,22 @@ def test_real_path_raises_when_the_recipe_returns_no_mask(tmp_path, monkeypatch)
     monkeypatch.setattr(tryon_prep.comfy_driver, "run_workflow", lambda *a, **k: [])
     with pytest.raises(comfy_driver.ComfyError):
         tryon_prep.build_agnostic_mask(person, category="upper", out_dir=tmp_path / "out")
+
+
+# ---------------------------------------------------------------------------
+# The wording every designed garment is drawn with
+# ---------------------------------------------------------------------------
+
+
+def test_garments_are_drawn_on_light_grey_and_the_page_uses_the_same_words():
+    """KI-223: on white many come out soft (KI-102). The Try-On page has its own copy of
+    the wording, because it can't read the Python settings."""
+    suffix = config.IMAGE_STUDIO_TRYON_GARMENT_PROMPT_SUFFIX
+    assert "solid flat light grey background" in suffix and "white" not in suffix
+    assert "no person" in suffix and "unworn garment alone" in suffix
+
+    js = (Path(__file__).resolve().parents[1] / "frontend" / "js" / "image_studio.js").read_text(encoding="utf-8")
+    copy = re.search(r"const GARMENT_PROMPT_SUFFIX =\s*((?:\"[^\"]*\"\s*\+?\s*)+);", js)
+    assert "".join(re.findall(r'"([^"]*)"', copy.group(1))) == suffix
+    assert "prompt: prompt + GARMENT_PROMPT_SUFFIX," in js
+    assert "white background" not in js

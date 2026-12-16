@@ -33,7 +33,8 @@ his their your my our who whose which what when where how why not no one two thr
 five some many several each every other another both more most very as if than then so
 because while before after about like
 use used uses using say says said mean means meaning word words verb verbs noun nouns
-adjective adjectives sentence sentences form forms add show shows describe describes
+adjective adjectives article articles preposition prepositions pronoun pronouns definite
+indefinite masculine feminine neuter singular plural tense sentence sentences form forms add show shows describe describes
 something someone people person learn learners
 """.split())
 
@@ -71,8 +72,15 @@ _QUOTED = re.compile(
 )
 
 
+# A list of such words is what an English grammar note is about: "Articles: der, die, das".
+_LISTED = re.compile(
+    r"(?<![^\W\d_])(?:{0})(?:\s*(?:[,/&]\s*(?:and\s|or\s)?|and\s|or\s)\s*(?:{0}))+(?![^\W\d_])".format(
+        "|".join(sorted(_FOREIGN, key=len, reverse=True))), re.I)
+
+
 def without_quotes(text: str) -> str:
-    return _QUOTED.sub(" ", text or "")
+    """The text without the words it only mentions, in quotes or as a list."""
+    return _LISTED.sub(" ", _QUOTED.sub(" ", text or ""))
 
 
 class Letters(NamedTuple):
@@ -169,8 +177,10 @@ _NEGATED = re.compile(
     r"(?:\s*(?:,|or|and)\s*(?:no\s+)?(?:text|words?|letters?|signs?|writing|labels?|captions?))*"
     r"(?:\s+(?:in|on)\s+(?:the|it)(?:\s+(?:image|picture))?)?", re.I)
 _LETTERING = re.compile(
-    r"\b(?:signs?|signpost|text|words?|letters|lettering|written|writing|label(?:s|led|ed)?|"
-    r"caption(?:s|ed)?|inscription|saying|says|reads|titled|speech bubbles?|alphabet)\b", re.I)
+    r"\b(?:signs?|signpost|text|words?|lettering|written|label(?:s|led|ed)?|caption(?:s|ed)?|"
+    r"inscription|saying|says|titled|speech bubbles?|alphabet|(?:that|which|it) reads|"
+    # A postman has letters and a child is writing; only lettering is ruled out.
+    r"(?:the|big|large|bold|block|colou?rful) letters|writing on)\b", re.I)
 _BEINGS = re.compile(
     r"\b(?:people|persons?|man|men|woman|women|boys?|girls?|child|children|kids?|baby|friends?|"
     r"family|families|couple|mother|father|parents?|grand\w+|brothers?|sisters?|teacher|students?|"
@@ -217,7 +227,7 @@ def picture_problem(prompt: str, meaning: str = "") -> Optional[str]:
         return "must be one sentence in English, starting with 'A', 'An' or 'Two'"
     asked = _NEGATED.sub("", prompt)
     meant = {w.lower().rstrip("s") for w in _WORD.findall(meaning or "")}
-    lettering = [w for w in _LETTERING.findall(asked) if w.lower().rstrip("s") not in meant]
+    lettering = [w for w in _LETTERING.findall(asked) if w.lower().split()[-1].rstrip("s") not in meant]
     if lettering or _QUOTED.search(asked):
         return "must not ask for a sign, letters or words in the picture"
     if _ABSTRACT.search(asked) and not _BEINGS.search(asked):
