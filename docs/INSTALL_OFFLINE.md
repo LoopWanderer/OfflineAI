@@ -255,6 +255,17 @@ reads the GGUFs from `.\models_gguf` — no per-product copies.
 
 If every step passes with the cable out, the offline install is complete.
 
+### 3.6 What Windows itself may report
+
+The app and its engines are told to report nothing (`config.NO_REPORTING_ENV`,
+KI-191). One library can't be told on Windows: onnxruntime, used for face swaps
+and speech recognition. Its Windows builds (checked: 1.32.0) open no connection
+themselves. They hand usage events to Windows, and Windows may pass them on to
+Microsoft with its own diagnostic data. Without a network nothing leaves. On a
+machine that is sometimes online, turn it down: *Settings → Privacy & security →
+Diagnostics & feedback → Send optional diagnostic data: Off* (Windows 10:
+*Settings → Privacy → Diagnostics & feedback → Required diagnostic data*).
+
 ---
 
 ## Troubleshooting
@@ -264,7 +275,7 @@ If every step passes with the cable out, the offline install is complete.
 | `pip install` → "No matching distribution found" | Wheelhouse built for a different Python minor / OS / arch. Rebuild on a machine matching prod (§0). |
 | Gated fetch → 401/403 (`GatedRepoError`) | License not accepted or not logged in. See §1.3 (accept on the page **and** `hf auth login`). |
 | `download_all.py` → "none of the candidate filenames exist" | The published `mmproj` filename differs from the candidates. Check the model page and add the real name to the `repo_candidates` list (Phase 8, DV-026). |
-| App tries to reach the network at runtime | An offline switch isn't set. `start_offline_ai.bat` and `install_offline.bat` both set `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `HF_HOME`; `backend/config.py` sets them at import too. |
+| App tries to reach the network at runtime | An offline switch isn't set. `start_offline_ai.bat` and `install_offline.bat` both set `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `HF_HOME` and the switches against usage reports (`ORT_DISABLE_TELEMETRY=1` and three more, KI-191); `backend/config.py` sets them at import too. On Windows see also §3.6. |
 | VLM won't load / vision errors | `llama-server.exe` too old — use a llama.cpp build **≥ b5332** with Qwen2.5-VL/libmtmd support (DV-009). |
 | `env\` activation fails in `start_offline_ai.bat` | Run `scripts\install_offline.bat` first to create `env\` (DV-001). |
 

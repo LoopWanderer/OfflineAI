@@ -348,8 +348,25 @@ START_SCRIPT: Path = BASE_DIR / "start_offline_ai.bat"
 # should explicitly override HF_HUB_OFFLINE=0 first) — importing this module
 # anywhere else in the app is exactly what should force offline mode.
 
+# Libraries that report to their makers unless they are told not to (KI-191). ComfyUI and
+# the trainer inherit these from the app. The start and install scripts set them too.
+NO_REPORTING_ENV: dict[str, str] = {
+    # onnxruntime (ReActor, faster-whisper's voice filter) sends usage reports to Microsoft.
+    # Its Windows builds don't know this switch: they hand their events to Windows, see
+    # docs/INSTALL_OFFLINE.md, "What Windows itself may report".
+    "ORT_DISABLE_TELEMETRY": "1",
+    # ultralytics (ReActor loads it) looks up two internet addresses when it is loaded,
+    # and would report each use to Google Analytics.
+    "YOLO_OFFLINE": "true",
+    # albumentations (in ComfyUI's venv) asks PyPI for a newer version and reports to Mixpanel.
+    "NO_ALBUMENTATIONS_UPDATE": "1",
+    "ALBUMENTATIONS_NO_TELEMETRY": "1",
+}
+
+
 def set_offline_env() -> None:
     """Force the offline switches into os.environ. Called at import time."""
+    os.environ.update(NO_REPORTING_ENV)
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     os.environ["HF_HOME"] = str(HF_HOME_DIR)

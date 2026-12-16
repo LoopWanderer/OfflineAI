@@ -34,6 +34,11 @@ set "HF_HUB_OFFLINE=1"
 set "TRANSFORMERS_OFFLINE=1"
 set "HF_HOME=%~dp0hf_home"
 set "TOKENIZERS_PARALLELISM=false"
+REM Usage reports of onnxruntime, ultralytics and albumentations, off (KI-191).
+set "ORT_DISABLE_TELEMETRY=1"
+set "YOLO_OFFLINE=true"
+set "NO_ALBUMENTATIONS_UPDATE=1"
+set "ALBUMENTATIONS_NO_TELEMETRY=1"
 REM XTTS-v2's licence (CPML, non-commercial), accepted by the owner on 2026-12-15 (KI-098).
 set "COQUI_TOS_AGREED=1"
 

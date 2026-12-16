@@ -88,6 +88,7 @@ def check_offline_env() -> list[CheckLine]:
     expected = {
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
+        **config.NO_REPORTING_ENV,
     }
     for name, want in expected.items():
         got = os.environ.get(name)

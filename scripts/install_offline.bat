@@ -80,6 +80,11 @@ set "HF_HUB_OFFLINE=1"
 set "TRANSFORMERS_OFFLINE=1"
 set "HF_HOME=%CD%\hf_home"
 set "TOKENIZERS_PARALLELISM=false"
+REM Usage reports of onnxruntime, ultralytics and albumentations, off (KI-191).
+set "ORT_DISABLE_TELEMETRY=1"
+set "YOLO_OFFLINE=true"
+set "NO_ALBUMENTATIONS_UPDATE=1"
+set "ALBUMENTATIONS_NO_TELEMETRY=1"
 
 echo.
 echo [install_offline] Installing packages from %WHEELHOUSE%\ (no index, offline) ...

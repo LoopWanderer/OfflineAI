@@ -44,6 +44,11 @@ export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 export HF_HOME="$PWD/hf_home"
 export TOKENIZERS_PARALLELISM=false
+# Usage reports of onnxruntime, ultralytics and albumentations, off (KI-191).
+export ORT_DISABLE_TELEMETRY=1
+export YOLO_OFFLINE=true
+export NO_ALBUMENTATIONS_UPDATE=1
+export ALBUMENTATIONS_NO_TELEMETRY=1
 
 echo
 echo "[install_offline] Installing packages from $WHEELHOUSE/ (no index, offline) ..."
