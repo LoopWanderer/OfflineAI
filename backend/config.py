@@ -1868,8 +1868,8 @@ IMAGE_STUDIO_EDIT_FACERESTORE_DEFAULT_STRENGTH: float = float(
 # Pillow); the optional AI-detail pass reuses Generate's img2img recipe on the
 # fp8 base, and face restore / upscale reuse the Edit recipes above unchanged.
 IMAGE_STUDIO_ENHANCE_DEFAULT_SCALE: int = 2            # 1, 2 or 4 x the original
-# Mean luminance the exposure step moves a too-dark or too-bright photo toward
-# (the gamma it uses is clamped to 0.7..1.4, so the move is always partial).
+# Mean luminance the exposure step moves a photo toward that is darker than this
+# (the gamma it uses goes down to 0.7 at most, so the move is always partial).
 IMAGE_STUDIO_ENHANCE_TARGET_LUMA: float = 0.46
 # OpenCV fastNlMeansDenoisingColored filter strength per denoise level.
 IMAGE_STUDIO_ENHANCE_DENOISE_H: dict[str, int] = {"light": 4, "strong": 8}

@@ -91,8 +91,8 @@ def test_auto_fix_brightens_a_dark_photo_and_neutralises_a_tint():
     assert _luma(fixed) > _luma(photo) + 0.1
     before = np.asarray(photo, dtype=np.float32).reshape(-1, 3).mean(axis=0)
     after = np.asarray(fixed, dtype=np.float32).reshape(-1, 3).mean(axis=0)
-    # The blue cast is reduced: blue's lead over red shrinks.
-    assert (after[2] - after[0]) < (before[2] - before[0])
+    # The blue cast is reduced: blue leads red by less, measured against the brightness.
+    assert after[2] / after[0] < 0.9 * before[2] / before[0]
     assert stats["gamma"] < 1.0 and len(stats["wb_gains"]) == 3
 
 
@@ -270,3 +270,75 @@ def test_auto_fix_leaves_a_flat_frame_its_brightness_and_hue():
     r, g, b = np.asarray(fixed, dtype=np.float32).reshape(-1, 3).mean(axis=0)
     assert (r + g + b) / 3 >= (32 + 40 + 56) / 3  # not darker
     assert b > r  # still bluish (white balance is limited to +/-25%)
+
+
+# KI-193: "Fix exposure and colour" spoiled pictures that were right.
+
+
+def _room(wall, *, dark=0.02, light=1.0, size=(120, 90)):
+    """A wall in `wall`, a red and a green thing, something dark and something light."""
+    arr = np.empty((size[1], size[0], 3), np.float32)
+    arr[:] = wall
+    arr[50:80, 10:30] = (0.75, 0.25, 0.18)
+    arr[50:80, 40:60] = (0.12, 0.30, 0.20)
+    arr[10:20, 10:30] = dark
+    arr[10:20, 70:90] = light
+    return Image.fromarray((arr * 255 + 0.5).astype(np.uint8))
+
+
+def _at(image, x, y):
+    return np.asarray(image, dtype=np.float32)[y, x]
+
+
+@pytest.mark.parametrize("wall", [(0.60, 0.60, 0.58), (0.80, 0.79, 0.77), (0.88, 0.88, 0.88)])
+@pytest.mark.parametrize("light", [1.0, 0.85])
+def test_a_grey_wall_stays_grey_and_bright(wall, light):
+    """Without pure white in the picture, a grey wall turned light blue; a bright room was
+    darkened toward the same middle brightness as any other picture."""
+    photo = _room(wall, light=(light, light * 0.9, light * 0.88))
+    fixed, stats = enhance.auto_fix(photo)
+    before, after = _at(photo, 100, 60), _at(fixed, 100, 60)
+    assert after.max() - after.min() <= before.max() - before.min() + 3
+    assert after.mean() >= before.mean() - 6
+    assert 0.9 < stats["gamma"] <= 1.2
+    for x in (20, 50):  # the red and the green thing
+        assert np.abs(_at(fixed, x, 60) - _at(photo, x, 60)).max() < 35
+
+
+def test_the_colours_of_the_things_are_not_taken_for_the_light():
+    """Grass and wood tinted everything else in the opposite colour."""
+    photo = np.asarray(_room((0.45, 0.62, 0.25))).copy()
+    photo[:, 90:] = (200, 200, 200)  # a grey path beside the grass
+    fixed, _ = enhance.auto_fix(Image.fromarray(photo))
+    path = _at(fixed, 110, 60)
+    assert path.max() - path.min() <= 4
+
+
+def test_a_dim_clips_white_wall_comes_out_white_and_brighter():
+    """(136, 133, 123) came out as (170, 195, 203)."""
+    photo = Image.fromarray((np.asarray(_room((1.0, 0.978, 0.904)), np.float32) * 0.533).astype(np.uint8))
+    fixed, stats = enhance.auto_fix(photo)
+    before, after = _at(photo, 100, 60), _at(fixed, 100, 60)
+    assert after.mean() > before.mean() + 40
+    assert after[2] <= after[0] + 1  # not blue
+    assert stats["gamma"] <= 1.0
+
+
+@pytest.mark.parametrize("fault", [lambda a: a * 0.4, lambda a: a * 0.5 + 0.3, lambda a: a * np.array([0.85, 1.0, 1.15])],
+                         ids=["dark", "faded", "blue_light"])
+def test_pictures_that_are_wrong_still_come_closer_to_right(fault):
+    right = _room((0.70, 0.69, 0.66))
+    wrong = Image.fromarray((np.clip(fault(np.asarray(right, np.float32) / 255), 0, 1) * 255 + 0.5).astype(np.uint8))
+    fixed, _ = enhance.auto_fix(wrong)
+
+    def distance(image):
+        return float(np.abs(np.asarray(image, np.float32) - np.asarray(right, np.float32)).mean())
+
+    assert distance(fixed) < 0.75 * distance(wrong)
+
+
+def test_a_clip_is_fixed_like_a_photo():
+    frames = [_room((0.60, 0.60, 0.58), light=(0.96, 0.82, 0.82)) for _ in range(3)]
+    fixed, _, _ = enhance.enhance_frames(frames, enhance.FrameOptions.build(auto_fix=True, denoise="off", sharpen=0))
+    wall = _at(fixed[1], 100, 60)
+    assert wall.max() - wall.min() <= 8 and abs(wall.mean() - 151) < 12

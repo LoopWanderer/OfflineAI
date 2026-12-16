@@ -446,13 +446,19 @@ class SwapResult:
     path: Optional[Path] = None
 
 
-def faceswap_recipe(restore: bool) -> Dict[str, dict]:
-    """The graph sent to ComfyUI. With `restore` off, the `ReActorRestoreFace`
+def faceswap_recipe(restore: bool, audio: bool = True) -> Dict[str, dict]:
+    """The graph sent to ComfyUI. Without `audio` the clip is written without
+    sound: asked to pass on a sound track the clip doesn't have, the writer stops
+    the whole job with "VHS failed to extract audio" (KI-192). With `restore` off, the `ReActorRestoreFace`
     node is left out and whatever read its frames reads the swap's instead
     (KI-164): nulled with visibility 0.0, as before, ReActor still ran face
     detection and GFPGAN on every frame (~45 s for 165 frames on the card) and
     then blended none of it in."""
     graph = comfy_driver.load_workflow(FACESWAP_WORKFLOW)
+    if not audio:
+        for node in graph.values():
+            if node.get("class_type") == "VHS_VideoCombine":
+                del node["inputs"]["audio"]
     if restore:
         return graph
     for node_id in [n for n, node in graph.items() if node.get("class_type") == "ReActorRestoreFace"]:
@@ -554,7 +560,7 @@ def _real_swap_uploaded(
     if restore:
         params["title:Restore Face (GFPGAN)"] = _restore_params()
     images = comfy_driver.run_workflow(
-        faceswap_recipe(restore), params,
+        faceswap_recipe(restore, audio=info.has_audio), params,
         input_images={"title:Source Face": source_face_path},
         on_progress=on_progress, save_dir=save_dir,
         workflow_name="reactor_video_faceswap",

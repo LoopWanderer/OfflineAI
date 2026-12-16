@@ -515,7 +515,7 @@ def real_swap(tmp_path, monkeypatch):
         return SimpleNamespace(name=path.name)
 
     def run(workflow, params, **kwargs):
-        sent["params"] = params
+        sent.update(params=params, workflow=workflow)
         return [comfy_driver.ComfyImage(filename="out.mp4", subfolder="", type="output",
                                         data=b"mp4", path=None)]
 
@@ -595,3 +595,21 @@ def test_an_animations_frame_rate_is_its_average(tmp_path, fmt):
     info = faceswap.probe_clip(clip)
     assert info.frames == 5 and info.fps == pytest.approx(5.0)
     assert info.seconds == pytest.approx(1.0)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("sound", [True, False], ids=["with_sound", "without_sound"])
+def test_a_clip_without_sound_is_not_asked_for_its_sound(real_swap, tmp_path, sound):
+    """KI-192: VideoHelperSuite stopped with "VHS failed to extract audio from …"."""
+    clip = tmp_path / "clip.mp4"
+    clip_io.run_ffmpeg([
+        "-y", "-f", "lavfi", "-i", "testsrc=s=64x48:r=10:d=1",
+        *(["-f", "lavfi", "-i", "sine=440:d=1"] if sound else []), "-pix_fmt", "yuv420p", str(clip)], what="A test clip")
+    sent = real_swap(clip)
+    writer = sent["workflow"][comfy_driver.resolve_node(sent["workflow"], "title:Video Combine")]["inputs"]
+    loader = comfy_driver.resolve_node(sent["workflow"], "title:Load Target Video")
+    assert writer.get("audio") == ([loader, 2] if sound else None)
+    assert sent["result"].audio_preserved is sent["result"].source_has_audio is sound
+    assert writer["images"] and not [
+        n for n in sent["workflow"].values() for v in n["inputs"].values()
+        if isinstance(v, list) and v[0] not in sent["workflow"]]

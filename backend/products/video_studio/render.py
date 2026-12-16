@@ -213,12 +213,17 @@ def mux_audio(
 ) -> Path:
     """Remux the ORIGINAL audio track from `source_with_audio` onto the silent
     `video_path` with ffmpeg -- the "original audio muxed back in" step shared
-    by every video_studio flow that reassembles frames outside ComfyUI. Raises
+    by every video_studio flow that reassembles frames outside ComfyUI. The clip
+    stays as long as its pictures: longer sound is cut there. Raises
     `FfmpegMissingError` if ffmpeg is absent."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    # Not `-shortest`: with a copied picture it ends the sound 0.1 s early (KI-194).
+    shape = clip_io.probe_video(video_path)
+    length = ["-t", f"{shape.seconds:.6f}"] if shape is not None else ["-shortest"]
     log.info("remuxing the source audio onto %s via ffmpeg", out_path.name)
     _run_ffmpeg([
         "-y", "-i", str(video_path), "-i", str(source_with_audio),
-        "-c:v", "copy", "-map", "0:v:0", "-map", "1:a:0?", "-shortest", str(out_path),
+        "-c:v", "copy", "-map", "0:v:0", "-map", "1:a:0?",
+        *length, str(out_path),
     ], what="Adding the sound back")
     return out_path

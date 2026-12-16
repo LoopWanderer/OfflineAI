@@ -201,10 +201,12 @@
     renderClip("up-after-player", "up-after-download", after, "upscaled clip");
     var meta = job.meta || {};
     $("up-result-meta").textContent =
-      (meta.processed_frames || after.frames) + " frame(s) at " + (meta.scale || "?") + "x · " +
-      Math.round(after.seconds) + "s · " + after.fps + " fps · " + after.mime;
+      (meta.processed_frames || after.frames) + " frame(s) · " +
+      (meta.clip ? meta.clip.width + "×" + meta.clip.height + " · " : "") +
+      Math.round(after.seconds) + " s · " + after.fps + " fps · " + after.mime;
     var notes = [];
     if (meta.audio_note) { notes.push(meta.audio_note.charAt(0).toUpperCase() + meta.audio_note.slice(1) + "."); }
+    if (meta.size_note) { notes.push(meta.size_note); }
     if (meta.truncate_note) { notes.push(meta.truncate_note); }
     if (meta.enhance_applied && meta.enhance_applied.length) {
       notes.push("Enhanced: " + meta.enhance_applied.join(", ") + ".");

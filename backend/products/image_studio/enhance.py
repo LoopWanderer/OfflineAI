@@ -3,9 +3,9 @@
 Owner request (2026-12-08): an image enhancer. Enhance runs a fixed chain,
 each step optional:
 
-  1. **Fix exposure and colour** (here, CPU): stretch each channel's levels
-     between low/high percentiles, pull the white balance part-way toward
-     neutral (grey world), correct a too-dark or too-bright midtone with a
+  1. **Fix exposure and colour** (here, CPU): stretch the levels, all three
+     channels alike, take back part of a colour cast, judged by what is nearly
+     grey in the picture, correct a too-dark or too-bright midtone with a
      gamma, and add a touch of saturation. Every correction is limited so a
      photo that is already fine is barely changed.
   2. **Denoise** (here, CPU): OpenCV non-local means on colour images.
@@ -141,16 +141,17 @@ class FixParams:
     frames. Measured once and applied to every frame of a clip, the
     correction cannot flicker from frame to frame."""
 
-    low: np.ndarray
-    high: np.ndarray
+    low: float
+    high: float
+    stretch: float  # 0 to 0.7: how much of the stretched picture is mixed in
     gains: np.ndarray
     gamma: float
     mean_luma: float
 
     def to_stats(self) -> dict:
         return {
-            "levels_low": [round(float(v), 3) for v in self.low],
-            "levels_high": [round(float(v), 3) for v in self.high],
+            "levels_low": round(self.low, 3),
+            "levels_high": round(self.high, 3),
             "wb_gains": [round(float(g), 3) for g in self.gains],
             "mean_luma_before": round(self.mean_luma, 3),
             "gamma": round(self.gamma, 3),
@@ -160,43 +161,63 @@ class FixParams:
 _LUMA = np.array([0.299, 0.587, 0.114], dtype=np.float32)
 
 
-def _levels(arr: np.ndarray, low: np.ndarray, high: np.ndarray) -> np.ndarray:
-    # Stretch each channel between its percentiles, blended 70/30 with the
-    # original so an already-full histogram barely moves. A channel with a
-    # very narrow histogram (a flat wall, fog, a solid test frame) is left
-    # alone: stretching it would only amplify noise or, at the old 0.05 floor,
-    # collapse it toward black.
-    span = high - low
-    weight = 0.7 * np.clip((span - 0.05) / 0.10, 0.0, 1.0)
-    stretched = np.clip((arr - low) / np.maximum(span, 1e-3), 0.0, 1.0)
-    return weight * stretched + (1.0 - weight) * arr
+_TOO_BRIGHT = 0.8  # the mean brightness of a picture that is too bright as a whole
+
+
+def _levels(arr: np.ndarray, low: float, high: float, stretch: float) -> np.ndarray:
+    return arr + stretch * (np.clip((arr - low) / max(high - low, 1e-3), 0.0, 1.0) - arr)
 
 
 def measure_fix(images: Sequence[Image.Image]) -> FixParams:
-    """Measure levels, white balance and exposure over `images` together."""
+    """Measure levels, white balance and exposure over `images` together.
+
+    KI-193: each channel used to be stretched on its own, so a picture without pure
+    white got a tint; the white balance took a picture's colours for a cast; and every
+    bright picture was darkened toward one mean brightness, a white kitchen as well."""
     pixels = np.concatenate([
         (np.asarray(_split_alpha(img)[0], dtype=np.float32) / 255.0).reshape(-1, 3)
         for img in images
     ])
-    low = np.percentile(pixels, 0.5, axis=0)
-    high = np.percentile(pixels, 99.5, axis=0)
-    levelled = _levels(pixels, low, high)
-    # White balance (grey world), half strength, gains limited to 0.8..1.25.
-    means = levelled.mean(axis=0)
+    # Levels: one stretch for all channels, mixed 70/30 with the original. A picture with
+    # a very narrow range (a flat wall, fog, a solid test frame) is left alone: stretching
+    # it would only amplify noise.
+    low = float(np.percentile(pixels, 0.5, axis=0).min())
+    high = float(np.percentile(pixels, 99.5, axis=0).max())
+    stretch = 0.7 * float(np.clip((high - low - 0.05) / 0.10, 0.0, 1.0))
+    # A bright picture without black in it isn't faded when it has its white.
+    low = min(low, 0.12 + (1.0 - high))
+    # Black borders and white backgrounds don't count for how bright a picture is.
+    luma = pixels @ _LUMA
+    counts = (luma > 0.02) & (luma < 0.98)
+    if counts.mean() < 0.05:
+        counts[:] = True
+    levelled = _levels(pixels, low, high, stretch)
+    # The stretch may not make a bright picture too bright: the gamma would take that
+    # back and darken the rest with it.
+    before, after = float(luma[counts].mean()), float((levelled[counts] @ _LUMA).mean())
+    if after > max(before, _TOO_BRIGHT):
+        stretch *= (max(before, _TOO_BRIGHT) - before) / (after - before)
+        levelled = _levels(pixels, low, high, stretch)
+    # White balance: what is nearly grey should be grey. Colourful things (wood, grass,
+    # skin) say nothing about the light. Half strength, gains limited to 0.8..1.25, and
+    # less when there is little grey to go by.
+    top, bottom = levelled.max(axis=1), levelled.min(axis=1)
+    greyish = np.clip((0.45 - (top - bottom) / np.maximum(top, 1e-3)) / 0.25, 0.0, 1.0)
+    greyish[(top < 0.15) | (bottom > 0.98)] = 0.0
+    means = (greyish[:, None] * levelled).sum(axis=0) / max(float(greyish.sum()), 1e-3)
     gains = np.clip(float(means.mean()) / np.maximum(means, 1e-3), 0.8, 1.25)
-    gains = 1.0 + 0.5 * (gains - 1.0)
-    balanced = np.clip(levelled * gains, 0.0, 1.0)
-    # Exposure: a gamma that moves the mean luminance toward the target, limited.
-    mean_luma = float(np.clip((balanced @ _LUMA).mean(), 1e-3, 0.999))
-    target = config.IMAGE_STUDIO_ENHANCE_TARGET_LUMA
-    gamma = float(np.clip(np.log(target) / np.log(mean_luma), 0.7, 1.4))
-    return FixParams(low=low, high=high, gains=gains, gamma=gamma, mean_luma=mean_luma)
+    gains = 1.0 + 0.5 * min(1.0, float(greyish.mean()) / 0.1) * (gains - 1.0)
+    # Exposure: a gamma, limited, for a picture that is too dark or too bright as a whole.
+    mean_luma = float(np.clip((np.clip(levelled[counts] * gains, 0.0, 1.0) @ _LUMA).mean(), 1e-3, 0.999))
+    wanted = float(np.clip(mean_luma, config.IMAGE_STUDIO_ENHANCE_TARGET_LUMA, _TOO_BRIGHT))
+    gamma = float(np.clip(np.log(wanted) / np.log(mean_luma), 0.7, 1.2))
+    return FixParams(low=low, high=high, stretch=stretch, gains=gains, gamma=gamma, mean_luma=mean_luma)
 
 
 def apply_fix(image: Image.Image, params: FixParams) -> Image.Image:
     rgb, alpha = _split_alpha(image)
     arr = np.asarray(rgb, dtype=np.float32) / 255.0
-    arr = np.clip(_levels(arr, params.low, params.high) * params.gains, 0.0, 1.0)
+    arr = np.clip(_levels(arr, params.low, params.high, params.stretch) * params.gains, 0.0, 1.0)
     if abs(params.gamma - 1.0) > 0.03:
         arr = np.power(arr, params.gamma)
     # A gentle S-curve for contrast, and +6% saturation.

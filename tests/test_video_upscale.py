@@ -16,7 +16,10 @@ from __future__ import annotations
 
 import base64
 import io
+import json
+import subprocess
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -706,3 +709,65 @@ def test_a_broken_clip_fails_with_a_message_not_a_raw_exception(tmp_path):
     broken.write_bytes(b"not a video")
     with pytest.raises(render.RenderError, match="Reading the clip failed"):
         render.extract_frames(broken, tmp_path / "frames", max_frames=8)
+
+
+@pytest.mark.parametrize("size, scale, made, says", [
+    ((540, 960), 4, "1440×2560", "4x would be 2160×3840, but the result stops at 2560 px on the long side: "
+     "this clip is 1440×2560, 2.7x its size."),
+    ((1920, 1080), 2, "1920×1080", "2x would be 3840×2160, but frames over 960 px are made smaller first: "
+     "this clip is 1920×1080, 1.0x its size."),
+    ((540, 960), 2, "1080×1920", ""),
+    ((640, 360), 4, "2560×1440", ""),
+])
+def test_the_real_size_is_shown_and_the_limit_named(size, scale, made, says):
+    """KI-194: a clip that came back at 2.7x said "90 frame(s) at 4x"."""
+    info = upscale.ClipInfo(*size, 24.0, 90, False, 3.75, "ffprobe")
+    assert upscale._size_note(info, scale) == says
+    phases = []
+    with pytest.raises(upscale.UpscaleError):
+        upscale.upscale_clip(clip_path=Path("no-such-clip.mp4"), info=info, frame_cap=90, scale=scale,
+                             save_dir=Path("unused"), on_progress=None, on_phase=phases.append)
+    assert made in phases[0]
+
+
+def test_the_job_and_the_page_tell_the_size(client, monkeypatch, open_page):
+    monkeypatch.setattr(config, "VIDEO_STUDIO_UPSCALE_MAX_OUTPUT_EDGE", 200)
+    done = _wait(client, _start(client, scale=4).json()["id"])
+    width, height = _decode_size(done["clips"][1]["data_url"])
+    assert max(width, height) == 200
+    assert f"{width}×{height}" in done["phase"] and "4x" not in done["phase"]
+    assert "the result stops at 200 px" in done["meta"]["size_note"]
+    # The page's result line and notes.
+    assert open_page("pages/video_studio.html", """
+        const input = byId('up-clip-input');
+        const files = new DataTransfer();
+        files.items.add(new File(['x'], 'clip.webp', { type: 'image/webp' }));
+        input.files = files.files;
+        input.dispatchEvent(new Event('change'));
+        await later(500);
+        byId('up-upscale').click();
+        await later(2500);
+        return [byId('up-result-meta').textContent.split(' · ').slice(0, 2), byId('up-notes').textContent.includes(size_note)];
+    """, answers=f"""
+        window.FileReader = class {{ readAsDataURL() {{ setTimeout(() => {{ this.result = 'data:image/webp;base64,eA=='; this.onload(); }}, 5); }} }};
+        const size_note = {json.dumps(done["meta"]["size_note"])};
+        const job = {json.dumps({**done, "clips": [{**clip, "data_url": "data:image/webp;base64,eA=="} for clip in done["clips"]]})};
+        const answer = (method, path) => /\\/upscale($|\\/job)/.test(path) ? job : {{}};
+    """) == [[f"{done['meta']['processed_frames']} frame(s)", f"{width}×{height}"], True]
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("sound_seconds, expected", [(3.75, 3.75), (6, 3.75), (2, 2)], ids=["same", "longer", "shorter"])
+def test_the_sound_lasts_as_long_as_the_picture(tmp_path, sound_seconds, expected):
+    """KI-194: `-shortest` ended it at 3.648 of 3.750 s."""
+    picture, source, out = (tmp_path / name for name in ("picture.mp4", "source.mp4", "out.mp4"))
+    clip_io.run_ffmpeg(["-y", "-f", "lavfi", "-i", "testsrc=s=64x48:r=24:d=3.75", "-pix_fmt", "yuv420p", str(picture)],
+                       what="A test clip")
+    clip_io.run_ffmpeg(["-y", "-f", "lavfi", "-i", "testsrc=s=64x48:r=24:d=6", "-f", "lavfi", "-i",
+                        f"sine=440:d={sound_seconds}", "-pix_fmt", "yuv420p", str(source)], what="A test clip")
+    render.mux_audio(picture, source, out_path=out)
+    streams = json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(out)], check=True, capture_output=True).stdout)["streams"]
+    lengths = {s["codec_type"]: float(s["duration"]) for s in streams}
+    assert lengths["video"] == pytest.approx(3.75, abs=0.001)
+    assert lengths["audio"] == pytest.approx(expected, abs=0.03)

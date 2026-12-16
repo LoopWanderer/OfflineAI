@@ -456,6 +456,21 @@ def _capped_source_size(info: ClipInfo) -> Tuple[int, int]:
     return max(16, int(round(info.width * scale))), max(16, int(round(info.height * scale)))
 
 
+def _size_note(info: ClipInfo, scale: int) -> str:
+    """Why a clip comes out smaller than `scale` times its size, or "" (KI-194)."""
+    capped = _capped_source_size(info)
+    width, height = config.video_studio_upscale_output_size(*capped, scale)
+    limits = []
+    if capped != (info.width, info.height):
+        limits.append(f"frames over {config.VIDEO_STUDIO_UPSCALE_MAX_EDGE} px are made smaller first")
+    if max(capped) * scale > config.VIDEO_STUDIO_UPSCALE_MAX_OUTPUT_EDGE:
+        limits.append(f"the result stops at {config.VIDEO_STUDIO_UPSCALE_MAX_OUTPUT_EDGE} px on the long side")
+    if not limits:
+        return ""
+    return (f"{scale}x would be {info.width * scale}×{info.height * scale}, but {' and '.join(limits)}: "
+            f"this clip is {width}×{height}, {width / info.width:.1f}x its size.")
+
+
 # ===========================================================================
 # The upscale result + the engine dispatch (real per-frame ESRGAN vs mock)
 # ===========================================================================
@@ -738,7 +753,8 @@ def upscale_clip(
     save_dir = Path(save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
     if on_phase:
-        on_phase(f"Upscaling up to {frame_cap} frame(s) at {scale}x…")
+        width, height = config.video_studio_upscale_output_size(*_capped_source_size(info), scale)
+        on_phase(f"Upscaling up to {frame_cap} frame(s) to {width}×{height}…")
     if config.component_mode("comfy") == "mock":
         return _mock_upscale(
             clip_path=clip_path, info=info, frame_cap=frame_cap, scale=scale,
@@ -886,6 +902,7 @@ def _run_upscale_job(
               "mime": result.mime, "width": result.width, "height": result.height},
         processed_frames=result.processed_frames, source_frames=result.source_frames,
         truncated=result.truncated, truncate_note=truncate_note, scale=result.scale,
+        size_note=_size_note(info, scale),
         source_has_audio=result.source_has_audio, audio_preserved=result.audio_preserved,
         audio_note=audio_note, render_mode=config.component_mode("comfy"), est_vram_gb=est,
         enhance_applied=result.enhance_applied, enhance_stats=result.enhance_stats,
@@ -893,7 +910,7 @@ def _run_upscale_job(
     job.complete(
         [before, after],
         phase=f"{'Enhanced and upscaled' if enhance else 'Upscaled'} — "
-              f"{result.processed_frames} frame(s) at {result.scale}x"
+              f"{result.processed_frames} frame(s), {result.width}×{result.height}"
               + (" · audio kept" if result.audio_preserved else ""),
     )
     log.info(
