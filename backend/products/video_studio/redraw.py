@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from backend import comfy_driver, config, job_context, vlm
+from backend.products.video_studio import filters
 
 if TYPE_CHECKING:
     import numpy as np
@@ -176,32 +177,37 @@ def denoise(look: str, strength: float) -> float:
     return middle + (high - middle) * (strength - 0.5) * 2
 
 
-def _smooth_along(guide: "np.ndarray", image: "np.ndarray", radius: int) -> "np.ndarray":
-    """`image` smoothed over `radius` pixels, except across `guide`'s edges (a guided
-    filter; `guide` is grey, 0..1)."""
-    import cv2
-
-    def mean(a):
-        return cv2.blur(a, (2 * radius + 1, 2 * radius + 1), borderType=cv2.BORDER_REFLECT)
-
-    g, of_g, of_image = guide[..., None], mean(guide)[..., None], mean(image)
-    spread = mean(guide * guide)[..., None] - of_g * of_g
-    slope = (mean(g * image) - of_g * of_image) / (spread + 0.01)
-    return mean(slope) * g + mean(of_image - slope * of_g)
-
-
-def keep_colours(drawn: "np.ndarray", frame: "np.ndarray") -> "np.ndarray":
-    """`drawn` with the broad colours of the frame it redraws, its own lines and shading
-    kept. The prompt asks for this, but FLUX doesn't always listen: on the strong setting
-    it gave a speaker with dark brown skin a light one, although the description said so."""
+def _local_median(lab: "np.ndarray", size: int) -> "np.ndarray":
+    """The median Lab colour of the `size` x `size` square around each pixel."""
     import cv2
     import numpy as np
 
+    scale, zero = np.float32([2.55, 1, 1]), np.float32([0, 128, 128])
+    return (cv2.medianBlur(np.clip(lab * scale + zero, 0, 255).astype(np.uint8), size) - zero) / scale
+
+
+def keep_colours(drawn: "np.ndarray", frame: "np.ndarray") -> "np.ndarray":
+    """`drawn` in the colours of the frame it redraws, with no line stronger than the
+    detail the frame has there. FLUX doesn't keep to either when only asked: it gave a
+    speaker with dark brown skin a light one, and wrote on a blank wall (KI-173, KI-177).
+    The medians ignore lines, eyes and a beard, so skin is compared with skin."""
+    import cv2
+    import numpy as np
+
+    scale = max(drawn.shape[:2]) / 640
     lab, wanted = (cv2.cvtColor(image.astype(np.float32) / 255, cv2.COLOR_BGR2LAB)
                    for image in (drawn, frame))
-    light, colour = config.VIDEO_STUDIO_REDRAW_KEEP_COLOURS
-    radius = max(4, round(max(drawn.shape[:2]) / 20))
-    lab += _smooth_along(lab[..., 0] / 100, wanted - lab, radius) * np.float32([light, colour, colour])
+    around = 2 * round(20 * scale) + 1
+    own = _local_median(lab, around)
+    shift = filters.smooth_along(lab[..., 0] / 100, _local_median(wanted, around) - own, max(1, round(6 * scale)))
+    # Black ink and hair stay black.
+    shift[..., 0] = np.minimum(shift[..., 0], np.maximum(shift[..., 0], 0) * np.clip((lab[..., 0] - 10) / 25, 0, 1))
+    # The lightest and darkest the frame gets near each pixel, its noise and faint marks aside.
+    near = np.ones((2 * round(8 * scale) + 1,) * 2, np.uint8)
+    soft = cv2.GaussianBlur(wanted, (0, 0), 1.2 * scale)
+    low, high = cv2.erode(soft, near), cv2.dilate(soft, near)
+    most = cv2.GaussianBlur(1.5 * np.maximum(0, (high - low).max(2) - 5), (0, 0), 4 * scale)[..., None]
+    lab = np.clip(own + shift, low - 2, high + 2) + np.clip(lab - own, -most, most)
     return np.rint(np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2BGR), 0, 1) * 255).astype(np.uint8)
 
 

@@ -1400,13 +1400,14 @@ COMFY_HTTP_TIMEOUT_S: float = float(
     os.environ.get("OFFLINE_AI_COMFY_HTTP_TIMEOUT_S", 60)
 )
 # KI-157 (the owner's decision G, 2026-12-15): ComfyUI applies /free only after
-# the prompt it is running ends (an interrupted FLUX step can take ~10 s), so a
+# the prompt it is running ends (an interrupted FLUX step can take ~10 s), and
+# even when idle it needs a few seconds to unload FLUX (KI-178), so a
 # model loaded outside ComfyUI (llama-server, faster-whisper, XTTS, ACE-Step)
 # right after a page leave or an Atelier switch could start on a full card.
 # Before such a load the Model Manager waits until ComfyUI is idle and its VRAM
 # has dropped, up to this many seconds, then loads whatever happened (the
 # existing out-of-memory handling deals with the rest). No wait in mock mode,
-# with ComfyUI not started, or when /free found ComfyUI idle. 0 turns it off.
+# with ComfyUI not started, or when /free found it idle and empty. 0 turns it off.
 COMFY_FREE_WAIT_S: float = float(
     os.environ.get("OFFLINE_AI_COMFY_FREE_WAIT_S", 30)
 )
@@ -4568,8 +4569,6 @@ VIDEO_STUDIO_REDRAW_INTERVAL: int = int(
 VIDEO_STUDIO_REDRAW_EDGE: int = int(os.environ.get("OFFLINE_AI_VIDEO_STUDIO_REDRAW_EDGE", 640))
 VIDEO_STUDIO_REDRAW_STEPS: int = int(os.environ.get("OFFLINE_AI_VIDEO_STUDIO_REDRAW_STEPS", 12))
 VIDEO_STUDIO_REDRAW_SEED: int = int(os.environ.get("OFFLINE_AI_VIDEO_STUDIO_REDRAW_SEED", 7))
-# How much of the frame's own (lightness, colour) a redrawn keyframe gets back, 0..1.
-VIDEO_STUDIO_REDRAW_KEEP_COLOURS: tuple = (0.8, 0.9)
 # How far the colour histogram must jump between two frames (0..1) to count as a cut.
 VIDEO_STUDIO_REDRAW_CUT: float = float(os.environ.get("OFFLINE_AI_VIDEO_STUDIO_REDRAW_CUT", 0.35))
 

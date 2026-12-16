@@ -135,7 +135,29 @@ def test_the_flat_looks_are_flat():
         return len(np.unique((img >> 4).reshape(-1, 3), axis=0))
 
     frame = _scene(noise=3)
-    assert colours(_run("vector", [frame], strength=1.0)[0]) < colours(frame) * 0.6
+    assert colours(_run("vector", [frame], strength=1.0)[0]) < colours(frame) * 0.7
+
+
+def test_flat_vector_keeps_the_eyes_and_one_skin_colour():
+    """On a real face the look lost the eyes, and split dark skin into red, mauve and grey
+    patches: light falls on skin in several hues."""
+    frame = np.full((368, 640, 3), (190, 205, 220), np.uint8)
+    cv2.ellipse(frame, (320, 180), (62, 88), 0, 0, 360, (72, 82, 122), -1, cv2.LINE_AA)
+    cv2.ellipse(frame, (320, 200), (14, 30), 0, 0, 360, (62, 68, 128), -1, cv2.LINE_AA)  # a redder nose
+    cv2.ellipse(frame, (366, 150), (12, 34), 0, 0, 360, (80, 86, 110), -1, cv2.LINE_AA)  # a greyer temple
+    frame = cv2.GaussianBlur(frame, (0, 0), 4)
+    for x in (296, 344):
+        cv2.ellipse(frame, (x, 168), (7, 3), 0, 0, 360, (175, 185, 190), -1, cv2.LINE_AA)
+        cv2.circle(frame, (x, 168), 2, (15, 18, 25), -1, cv2.LINE_AA)
+    frame = cv2.GaussianBlur(frame, (0, 0), 0.7)
+    out = filters.StyleFilter("vector", 0.5, (640, 368), [frame])(frame)
+    grey = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY).astype(int)
+    for x in (296, 344):
+        skin, eye = grey[182:186, x - 6:x + 7].mean(), grey[166:171, x - 7:x + 8]
+        assert eye.max() > skin + 40 and eye.min() < skin - 20
+    lab = cv2.cvtColor(out.astype(np.float32) / 255, cv2.COLOR_BGR2LAB)
+    skin = np.array([lab[y - 2:y + 3, x - 2:x + 3].mean((0, 1)) for x, y in ((320, 205), (364, 150), (290, 215), (320, 115))])
+    assert np.ptp(skin[:, 1:], axis=0).max() < 8  # the frame's own: 16
 
 
 def test_the_ink_looks_draw_dark_outlines():

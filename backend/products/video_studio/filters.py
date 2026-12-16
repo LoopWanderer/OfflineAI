@@ -74,6 +74,20 @@ def _noise(shape: Tuple[int, int], sigma: float, seed: int) -> "np.ndarray":
     return (field - field.mean()) / (field.std() + 1e-6)
 
 
+def smooth_along(guide: "np.ndarray", image: "np.ndarray", radius: int) -> "np.ndarray":
+    """`image` smoothed over `radius` pixels, except across `guide`'s edges (a guided
+    filter; `guide` is grey, 0..1)."""
+    import cv2
+
+    def mean(a):
+        return cv2.blur(a, (2 * radius + 1, 2 * radius + 1), borderType=cv2.BORDER_REFLECT)
+
+    g, of_g, of_image = guide[..., None], mean(guide)[..., None], mean(image)
+    spread = mean(guide * guide)[..., None] - of_g * of_g
+    slope = (mean(g * image) - of_g * of_image) / (spread + 0.01)
+    return mean(slope) * g + mean(of_image - slope * of_g)
+
+
 class _Steady:
     """Averages over time where the picture barely changes."""
 
@@ -386,21 +400,37 @@ def _vector(c: _Clip) -> _Look:
     import numpy as np
 
     s = c.scale
-    palette = _Palette([_to_bytes(_smooth_regions(f.astype(np.float32) / 255, s, 2, 0.12))
-                        for f in c.samples], int(round(c.between(26, 16))), 2.0)
     broad, fine = c.between(2.5, 5.0), c.between(1.0, 1.5)
-    tidy = max(3, int(round(c.between(0.7, 1.3) * s)) * 2 + 1)
+    near, around = round(12 * s), 2 * round(9 * s) + 1
+    tidy = max(3, int(round(c.between(0.9, 1.6) * s)) * 2 + 1)
+
+    def shapes(img):
+        """Smooth patches with one hue to an area: a face is one skin colour with a
+        shade, not red, mauve and grey patches."""
+        img = np.clip(img, 0, 1)
+        lab = cv2.cvtColor(_patches(_smooth_regions(img, s, 2, 0.12), broad, fine, s), cv2.COLOR_BGR2LAB)
+        area = cv2.edgePreservingFilter(_to_bytes(img), flags=cv2.RECURS_FILTER, sigma_s=25 * s, sigma_r=0.35)
+        hue = cv2.cvtColor(cv2.medianBlur(area, 2 * near + 1).astype(np.float32) / 255, cv2.COLOR_BGR2LAB)
+        light = cv2.cvtColor(area.astype(np.float32) / 255, cv2.COLOR_BGR2LAB)[..., 0]
+        lab[..., 1:] = smooth_along(lab[..., 0] / 100, hue[..., 1:], near)
+        lab[..., 0] += (light - lab[..., 0]) * 0.3
+        return np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2BGR), 0, 1)
+
+    palette = _Palette([_to_bytes(shapes(f.astype(np.float32) / 255)) for f in c.samples],
+                       int(round(c.between(22, 12))), 2.0)
 
     def flatten(img):
-        flat = _smooth_regions(np.clip(img, 0, 1), s, 2, 0.12)
-        flat = _patches(flat, broad, fine, s)
-        flat = _saturate(palette(flat), c.between(1.1, 1.3))
-        # Eyes, brows and lips survive as small dark shapes.
-        shape = _lines(_luma(np.clip(img, 0, 1)), 1.8 * s, level=0.030, soft=0.012)
-        flat = flat * (0.35 + 0.65 * shape)[..., None]
+        flat = _saturate(palette(shapes(img)), c.between(1.05, 1.25))
         # Round off the shapes: no specks, no jagged outlines.
-        shapes = cv2.medianBlur(_to_bytes(flat), min(tidy, 31)).astype(np.float32) / 255
-        return _blur(shapes, 0.5 * s)
+        flat = _blur(cv2.medianBlur(_to_bytes(flat), min(tidy, 31)).astype(np.float32) / 255, 0.5 * s)
+        # Then what is small and darker or lighter than its surroundings, as shapes of
+        # their own: eyes, brows, lips, teeth, lettering. Rounding off would lose them.
+        img = np.clip(img, 0, 1)
+        own, grey = _blur(img, 0.6 * s), _luma(img)
+        stands_out = _luma(own) - cv2.medianBlur(_to_bytes(grey), around).astype(np.float32) / 255
+        dark, light = (_ramp(sign * stands_out, 0.07, 0.12)[..., None] for sign in (-1, 1))
+        flat = flat + (0.85 * own ** 1.4 - flat) * dark
+        return flat + (np.minimum(own * 1.3, 1) - flat) * light
 
     return flatten, lambda img: img
 

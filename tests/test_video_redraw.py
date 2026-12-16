@@ -166,16 +166,31 @@ def test_a_person_keeps_their_own_skin_colour():
     man, whatever the prompt said."""
     dark, light = (45, 60, 95), (175, 205, 240)
     frame = _face(dark, (190, 205, 220), (245, 240, 240), (20, 20, 20))
+    cv2.line(frame, (300, 190), (340, 190), (25, 35, 55), 3)  # the mouth
     drawn = _face(light, (150, 200, 220), (250, 250, 250), (15, 15, 15))
     cv2.ellipse(drawn, (320, 150), (62, 88), 0, 0, 360, (10, 10, 10), 2)  # the ink outline
-    cv2.line(drawn, (300, 190), (340, 190), (10, 10, 10), 2)  # the mouth
+    cv2.line(drawn, (300, 190), (340, 190), (10, 10, 10), 2)  # the drawn mouth
     kept = redraw.keep_colours(drawn, frame)
     skin, wall = kept[160:180, 300:340].mean((0, 1)), kept[40:80, 40:120].mean((0, 1))
-    assert np.abs(skin - dark).max() < 45 < np.abs(np.subtract(light, dark)).min()
+    assert np.abs(skin - dark).max() < 8
     assert np.abs(wall - (190, 205, 220)).max() < 12
     # The drawing is still there: the mouth's line stands out, and the outline is dark.
-    assert kept[190, 320].mean() < skin.mean() - 25
+    assert kept[190, 320].mean() < skin.mean() - 15
     assert kept[150, 382].mean() < kept[150, 400:420].mean() - 100
+
+
+def test_a_blank_wall_stays_blank():
+    """KI-177: FLUX wrote on the speaker's bare wall, fainter than a line and stronger in
+    each picture, because the next one starts from the tiles before it."""
+    frame = _face((45, 60, 95), (190, 205, 220), (245, 240, 240), (20, 20, 20))
+    cv2.line(frame, (30, 300), (180, 290), (120, 130, 140), 2)  # the foot of the wall
+    drawn = frame.copy()
+    for text, y in (("ANIME", 110), ("2026", 170)):
+        cv2.putText(drawn, text, (30, y), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (215, 235, 235), 5, cv2.LINE_AA)
+    kept = redraw.keep_colours(drawn, frame)
+    assert drawn[60:180, 20:200].std((0, 1)).max() > 8
+    assert kept[60:180, 20:200].std((0, 1)).max() < 1
+    assert kept[295, 105].mean() < 170  # what is in the frame may be drawn
 
 
 def test_strength_decides_how_much_is_redrawn():
