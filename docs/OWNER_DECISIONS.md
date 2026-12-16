@@ -30,13 +30,16 @@ Each item names its gate:
 Suggested order: the items without the GPU first (9, 6, the hint in 5), then the sheets one GPU job at a
 time (1, 4, 5, 7; 2 and 3 were dropped with their features), showing each sheet to the owner as it is ready.
 
-## Open for the owner (2026-12-13; G–O added 2026-12-15; A–O answered 2026-12-15; D, KI-149's fix, removed 2026-12-15 once it landed; P–V and Y added and answered 2026-12-16; AA added and answered 2026-12-16; BA added 2026-12-16)
+## Open for the owner (2026-12-13; G–O added 2026-12-15; A–O answered 2026-12-15; D, KI-149's fix, removed 2026-12-15 once it landed; P–V and Y added and answered 2026-12-16; AA added and answered 2026-12-16; BA and AB added 2026-12-16)
 
 Nothing here blocks the machine-3 setup or the checks in `PROJECT_STATUS.md` §6; each waits for the owner's word.
 The owner answered A, B, E, G–O and KI-049 on 2026-12-15: the answers are under the table. P, Q, R, S, T and Z1
 were answered on 2026-12-16, in the table. U, V and Y were answered on 2026-12-16 as well. Open: F (Windows),
-and W and X on the look-around tour, which wait for DV-373's pictures: W, should the view stop at 52° up and down instead of 60°
-(at 60° a little of the twisted middle still shows); X, may the app name the walls' colours for the AI itself (KI-229)? And BA, in the table: the wedding budget's fields and its dollar sign.
+and W and X on the look-around tour, with DV-373's pictures: W, should the view stop at 52° up and down instead of 60°? At 60° the
+tip of the twisted middle shows in three of four rooms, at 52° in none (`run_g9_tour/v_2.jpg`, `v_pano.jpg`); recommended: yes. X, may
+the app name the walls' colours for the AI itself (KI-229)? With the colours named the invented walls keep the photo's warmth,
+without them they turn greyer (the two bedrooms in `v_2.jpg`); recommended: yes. And in the table: BA, the wedding budget's
+fields and its dollar sign, and AB, the replaced background.
 AA was answered on 2026-12-16.
 
 | # | What | Why it waits | Where |
@@ -66,6 +69,7 @@ AA was answered on 2026-12-16.
 | Z1 | ~~Transcription: skip silent stretches, and don't carry earlier text along~~ **Answered and built 2026-12-16** (from KI-183): yes, both are the new default | It changed a default: music and silence came back as invented sentences. Each has its own switch: `OFFLINE_AI_KB_WHISPER_SKIP_SILENCE` and `OFFLINE_AI_KB_WHISPER_CARRY_TEXT` | `KNOWN_ISSUES.md` KI-183; DV-315 |
 | AA | **Transcription: the example sentence that brings punctuation back** (added 2026-12-16, from KI-183's second fix, KI-236). Whisper gets a short, well-punctuated sentence before each recording. Measured on ten minutes of reading and 36 short pieces in seven languages: punctuation, capitals and short subtitles are back, and invented endings fall from 14 to 6 of 36. But a piece of the sentence itself can appear at the end of a recording that stops in mid-sentence, and Chinese gets worse: repeats and invented credits | It is a default. Options: (a) keep it for six languages and leave it out for Chinese; (b) leave it out for all: no slips, but no punctuation in long recordings; (c) as it is. Recommended: (a), and a last part that is only a piece of the sentence is dropped, which changes no default. **Answered and built 2026-12-16** (through the project-status session): (a), with that. A suspected ending is first listened to again, so nothing that was really said goes | `KNOWN_ISSUES.md` KI-236; DV-363 |
 | BA | **The wedding budget: fields for price and number, and the dollar sign** (added 2026-12-16, from KI-241). The table now shows "58 × 40 guests =" beside the amount, as text. If 44 guests come instead, you change the amount yourself. The totals always have a dollar sign, also when the offers are in euros (KI-211) | It adds fields to the page, or changes what it shows. Options: (1) make price and number fields that can be changed, and the app works out the amount: yes or no; (2) the sign: (a) none; (b) the one of the offers, chosen by the AI; (c) as it is. Recommended: (1) yes, (2) (a) | `KNOWN_ISSUES.md` KI-211, KI-241; DV-381 |
+| AB | **A replaced background: crisp scenes instead of pale ones** (added 2026-12-16, from KI-232 and DV-374). "Replace the background" draws pale, soft scenes, and beside the person a strip of the AI's own version can show, such as a second jeans edge between the legs. The cause is clear: the noise mask makes the scene dull, the soft edge of 32 and 16 px leaves room for a second person. Tried on the card with the same seeds, on five photos: without the mask and with a soft edge of 8 px the trees, the snow and the vines are crisp, the colours stronger, the scene much the same as before, and the second jeans and the second coat hem are gone. Without any soft edge the person is just as clean, but the scenes are less good | It changes a recipe, for Image Studio and Wedding. Options: (a) leave the noise mask out and make the edge 8 px; (b) as it is. Recommended: (a) | `KNOWN_ISSUES.md` KI-232; sheet `run_g9_direct/sheet_ab.png` |
 
 ### The owner's answers (2026-12-15)
 

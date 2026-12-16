@@ -3948,3 +3948,61 @@ a suspected ending. Translations need fewer.
 **Waiting for the card:** DV-377 to DV-384, with the inputs of group 7.
 
 **Tests:** 3,140 passed, 4 skipped, 0 failed (14 min 42 s, beside the hardware checks).
+
+## 2026-12-16 — Machine 3: the pending hardware checks, group 8 (the fixes of Atelier and Image Studio)
+
+Group 8 ran on commit `f0e3bba` (the app's code is that of `e791021`): DV-364 to DV-376, the checks of what groups 5 and 6 had
+found.
+
+**Result: 13 rows run: 4 pass, 9 partial, none failed.** Thirteen older rows are updated too: DV-213 (failed before), DV-279,
+DV-288, DV-308 and DV-326 now pass. New issues: KI-243 (high), KI-245, KI-246 and KI-248 (medium), KI-244, KI-247 and KI-249
+(low). One new question, AB; W and X can be answered now.
+
+| Job | Time | Peak VRAM (card) | Peak RAM |
+|---|--:|--:|--:|
+| 18 courses, the first lesson of seven; what was left of it (DV-364, 365) | 2,856, 1,184 s | 13.53 GB | 18.9 GB |
+| Eleven old flashcards drawn again with the same seeds (DV-368) | 779 s | 13.22 GB | 19.4 GB |
+| Six briefs three times; six concepts with their marks; 20 more (DV-366) | 161, 1,183, 394 s | **15.94 GB** | 18.1 GB |
+| 30 photo analyses, 14 garments, three try-ons (DV-367, 368) | 2,138 s | 15.91 GB | 21.0 GB |
+| Speaking practice; the microphone when leaving (DV-369) | 48, 56 s | 3.35 GB | 7.1 GB |
+| A lesson without a voice, with it, cancelled (DV-370) | 261, 490, 285 s | 13.53 GB | 18.5 GB |
+| `verify_phase6.py` in real mode: 9 of 9, then 8 of 9 | 1,468, 1,329 s | **15.94 GB** | 16.2 GB |
+| The same picture asked for twice (KI-243) | 167 s | 11.88 GB | 16.5 GB |
+| Image to image and five phone photos, through the API (DV-371) | 1,459 s | 14.43 GB | 8.8 GB |
+| Enhance: five photos; a face swap and two clips (DV-372, 308) | 318, 394 s | 12.28 GB | 8.1 GB |
+| Try-ons with a measured print; what makes them fail (DV-376) | 634, 1,034 s | 13.42 GB | 18.3 GB |
+| Replaced backgrounds; the same without the noise mask (DV-374) | 720, 919 s | 15.55 GB | 17.9 GB |
+| Every progress bar on the page (DV-375), phone photos in Atelier | 2,700 s | 15.76 GB | **21.2 GB** |
+| Eleven look-around rooms in four settings, the page, the export (DV-373) | 2,951 s | 14.83 GB | 17.3 GB |
+
+- **The same picture twice in a row fails, KI-243 (high):** Upscale, Remove background, Face restore and Generate with a fixed
+  seed work once and then end with an internal error after 0.3 s, until another picture job has run in between. ComfyUI answers
+  from its memory with the name of a file the app has already deleted. It also takes the pictures out of a lesson in which two
+  words have the same description, and is the reason why `verify_phase6.py` failed in one of two runs.
+- **Flashcards show their word now,** 26 of 26, and nearly all are sharp. Garments too, without people in them.
+- **Courses explain themselves in English,** but they aren't good enough to learn from: wrong facts, thin lessons, 85 % of the
+  exercises with one right answer. The English part always takes a second attempt, and sometimes never comes, KI-246.
+- **Brand concepts and photo analyses fail less,** 4 of 44 and 2 of 30. What is left are small slips of form, like "#333" for a
+  colour, and the retry sends the same text again, letter for letter, KI-245.
+- **The stylist says nothing about bodies any more,** and every cut photo gets its warning.
+- **Photos keep their shape and stay upright:** image to image, inpaint, upscale, the replaced background, Wedding, the Clothes
+  Designer and the brand kit, all seen with phone photos.
+- **Enhance leaves a good photo alone,** and a dim one comes out bit for bit as before.
+- **Try-On keeps a garment's shape:** a round print is 0.93 and 0.94 times as wide as high (0.80 and 0.62 before). But without a
+  description of the garment the model often draws a white T-shirt instead: 4 of 12 tries were right, KI-248. The light grey
+  background isn't the cause.
+- **A replaced background leaves the person exactly as in the photo.** Beside them a strip of the AI's own version can show, and
+  the scenes are pale. Both come from two settings, the noise mask and the soft edge; without the mask and with a soft
+  edge of 8 px the scene is crisp and the second outline is gone, on all five photos. Nothing changed, question AB.
+- **The look-around tour** has no stripe behind the viewer any more, in none of five rooms, and strength 0.7 joins best. Naming
+  the walls' colours in the description cures most of the grey (question X). At 60° up and down the tip of the twisted middle
+  still shows, at 52° it doesn't (question W).
+- **Bars only go forward now,** except once in Virtual Staging, KI-247.
+- **Smaller:** a full course library is noticed only after the writing, KI-244; a cancelled lesson says "failed", KI-249.
+- **Network:** no outbound connection in any run (`ORT_DISABLE_TELEMETRY=1` set from outside).
+
+`verify_phase1.py` (P1-07): a book that repeats itself counts as a failure again, now that KI-187 is fixed; only an openly
+unsolved plot question stays a note. The change hasn't run on the card yet; DV-378 will. Pictures, courses and raw answers are in
+`~/bringup_inputs/dv_checks/run_g8_*` and `run_g9_*`.
+
+Nothing of the app, ComfyUI or llama-server was left running; the card is at 2 MiB.
