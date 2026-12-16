@@ -283,13 +283,13 @@ Staging furnish is still running. Try again when it finishes." (KI-001). On a st
 the structure preprocessors (`image_structure`) before the VLM.
 
 **Viewer** (`frontend/js/lookaround_viewer.js`): drag to look, scroll or `+`/`-` to
-zoom (30–100°), arrow keys, pitch limited to ±60° (KI-229), a fade between rooms (no touch
+zoom (30–100°), arrow keys, pitch limited to ±52° (KI-229; in an exported tour too), a fade between rooms (no touch
 pinch handler). Without
 WebGL it shows the flat 360 image with buttons for the arrows.
 
 **Limits:** the invented walls, ceiling and floor are guesses; straight up and
 straight down (the poles of the 360 image) look twisted, because Fill does not
-know about the 360 projection. At ±60° and the normal zoom the very middle of it
-still shows at the edge of the view. Settings:
+know about the 360 projection. The view stops at ±52°, where the twisted middle stays
+out of sight at the normal zoom; zoomed far out, it can still come into view. Settings:
 `config.IMAGE_STUDIO_LOOKAROUND_*` (§15l-2). Real-hardware checks: DV-280…DV-282.
 

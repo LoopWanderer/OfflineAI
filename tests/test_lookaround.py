@@ -431,8 +431,8 @@ VIEWER_HELPERS = """
 """
 
 
-def test_the_view_stops_at_60_degrees_up_and_down_also_in_an_exported_tour(in_browser):
-    """KI-229: straight up and down the invented picture is twisted."""
+def test_the_view_stops_at_52_degrees_up_and_down_also_in_an_exported_tour(in_browser):
+    """KI-229: straight up and down the invented picture is twisted; at 60 its tip showed (answer W)."""
     viewer = json.dumps(client.get("/js/lookaround_viewer.js").text)
     seen = in_browser(VIEWER_HELPERS + """
         const frame = document.createElement('iframe');
@@ -442,4 +442,4 @@ def test_the_view_stops_at_60_degrees_up_and_down_also_in_an_exported_tour(in_br
         await loaded;
         return [look(window), look(frame.contentWindow)];
     """ % viewer, files=["lookaround_viewer.js"])
-    assert seen == [[60, -60, 60, -60, 60, 20]] * 2
+    assert seen == [[52, -52, 52, -52, 52, 20]] * 2

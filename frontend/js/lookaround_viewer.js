@@ -30,7 +30,9 @@
   const MIN_FOV = 30;
   const MAX_FOV = 100;
   // What the AI paints straight up and down is twisted, so the view stops before it (KI-229).
-  const MAX_PITCH = 60;
+  // At 60° its tip still showed in three of four rooms (the owner's answer W). Exported
+  // tours carry this file, so they stop here too.
+  const MAX_PITCH = 52;
 
   const STYLE = `
 .la-viewer { position: relative; width: 100%; height: 100%; min-height: 260px; overflow: hidden;
