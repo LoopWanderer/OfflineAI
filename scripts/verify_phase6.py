@@ -72,8 +72,7 @@ and confirmed by re-running this exact script with
 `OFFLINE_AI_EXECUTION_MODE=real` on the production machine with the network
 unplugged.
 
-**Real mode** (KI-148; not yet run on the card: XTTS-v2 and ACE-Step aren't
-installed). With an engine real (`OFFLINE_AI_COMPONENT_MODES=vlm=real,...`):
+**Real mode** (KI-148; first run on the card 2026-12-16). With an engine real (`OFFLINE_AI_COMPONENT_MODES=vlm=real,...`):
 
   * each job waits up to `--timeout S` (default 1800 s; 60 s in mock mode), and
     ComfyUI's per-prompt limit is raised to match;
@@ -85,6 +84,10 @@ installed). With an engine real (`OFFLINE_AI_COMPONENT_MODES=vlm=real,...`):
     saying "Hola, ¿cómo estás?") when whisper is real: `mock_spoken_text` is
     honoured only by the mock whisper. Without a clip the speaking step isn't
     run and P6-03 is a SKIP (the course and the lesson media still checked);
+  * P6-10's try-on needs a person to dress: with ComfyUI real it uses
+    `--person-photo` (a full-body photo, head to feet). Without one the photo is
+    a plain coloured picture, in which the real BiRefNet finds nobody, so the
+    try-on isn't run and P6-10 is a SKIP (the rest of it still checked);
   * `--out DIR` is accepted for symmetry with the other verify scripts.
 
 Exit code: 0 iff nothing FAILED (a SKIP is not a failure), else 1.
@@ -548,7 +551,8 @@ def check_release_vram(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     return ok(
         "P6-06", "Release VRAM returns to baseline",
         f"authored a wedding checklist with {loaded_before} loaded -> POST /api/vram/release -> nothing "
-        f"resident, meter back to {vram_after:.2f}GB (baseline {baseline_before:.2f}GB)",
+        f"resident, meter back to {vram_after:.2f}GB (baseline "
+        f"{ctx.baseline_vram_gb if RUN.real else baseline_before:.2f}GB)",
         hardware_note="Release VRAM dropping the REAL VLM/Flux/XTTS/whisper footprint to "
         "baseline for each sub-module is part of DV-211..DV-237.",
     )
@@ -719,7 +723,14 @@ def check_clothes_designer(api: Api, ctx: Context, log: _LogCapture) -> CheckRes
     if ctx.brand_job_id and api.client.get(f"{BRAND_BASE}/job/{ctx.brand_job_id}").status_code != 404:
         problems.append("Brand Designer session not wiped on switch-out (its concept job is still there)")
 
-    photo = _png_data_url(240, 480, (150, 110, 90))
+    # The mock engines accept any picture as the person; the real BiRefNet needs
+    # somebody in it, so real mode needs --person-photo or skips the try-on.
+    person = RUN.inputs.get("person_photo")
+    photo = (verify_common.file_data_url(person) if person is not None
+             else _png_data_url(240, 480, (150, 110, 90)))
+    tryon_skipped = ("" if person is not None or config.component_mode("comfy") != "real" else
+                     "try-on not run: real engines need a person in the photo (--person-photo, "
+                     "a full-body photo)")
     peak = api.vram_used_gb()
     analyze_job = api.submit(design_jobs, CLOTHES_BASE, "/analyze", {"photo": photo})
     peak = max(peak, api.vram_used_gb())
@@ -747,7 +758,7 @@ def check_clothes_designer(api: Api, ctx: Context, log: _LogCapture) -> CheckRes
 
     steps: List[dict] = []
     tryon_meta: dict = {}
-    if len(pieces) == 2:
+    if len(pieces) == 2 and not tryon_skipped:
         tryon_job = api.submit(design_jobs, CLOTHES_BASE, "/tryon", {
             "photo": photo, "mask_mode": "outline", "upscale": True,
             "garments": [{"piece": p["piece"], "image": p["variants"][0]["data_url"],
@@ -790,6 +801,11 @@ def check_clothes_designer(api: Api, ctx: Context, log: _LogCapture) -> CheckRes
 
     if problems:
         return bad("P6-10", "Switch -> Clothes Designer: design + try-on", "; ".join(problems))
+    if tryon_skipped:
+        return skip(
+            "P6-10", "Switch -> Clothes Designer: design + try-on",
+            f"photo analysis and two designed pieces checked, the session wiped on leaving; "
+            f"{tryon_skipped}; peak VRAM {peak:.2f}GB")
     return ok(
         "P6-10", "Switch -> Clothes Designer: design + try-on", (
             "switch log confirms Brand Designer's unload + session wipe; the photo read by the VLM "
@@ -917,6 +933,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--speech-clip", type=Path, default=None, metavar="P",
                         help="P6-03 with whisper real: a recording of someone saying "
                         "'Hola, ¿cómo estás?' (wav, mp3, ...)")
+    parser.add_argument("--person-photo", type=Path, default=None, metavar="P",
+                        help="P6-10 with ComfyUI real: a full-body photo of one person, head to feet")
     return parser.parse_args(argv)
 
 
@@ -924,7 +942,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     global RUN
     args = parse_args(argv)
     RUN = verify_common.run_mode(args, engines=ENGINES, mock_timeout_s=JOB_TIMEOUT_S,
-                                 inputs={"speech_clip": args.speech_clip})
+                                 inputs={"speech_clip": args.speech_clip,
+                                         "person_photo": args.person_photo})
     verify_common.raise_comfy_execution_timeout(config, RUN.timeout_s)
     # The no-GPU meter (the Model Manager's estimate) only when every engine
     # here is a mock; with one real, the meter reads the card (KI-148).

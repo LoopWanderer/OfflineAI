@@ -136,10 +136,12 @@ python scripts\verify_phase6.py
   KI-148's fix, 2026-12-15: set the Atelier's engines real, give each job
   `--timeout S` (1800 s by default with an engine real, 60 s in mock mode) and
   P6-03 a recorded answer with `--speech-clip FILE` (with a real whisper and no
-  clip, P6-03 is a SKIP: `mock_spoken_text` is honoured only by a mock whisper).
+  clip, P6-03 is a SKIP: `mock_spoken_text` is honoured only by a mock whisper), and P6-10 a photo of
+  one person from head to feet with `--person-photo FILE` (without one the
+  try-on isn't run and P6-10 is a SKIP).
   P6-02, P6-06, P6-07 and P6-10 compare the meter with the run's starting reading
-  plus 1 GB, after waiting for the card to drop. Not run on the card yet: XTTS-v2
-  and ACE-Step aren't installed.)
+  plus 1 GB, after waiting for the card to drop. First run on the card: machine 3,
+  2026-12-16, 8 of 9 in each of two runs; P6-09 fails now and then, KI-221.)
 
 The 9 automated checks, in the order the script runs them (P6-08 reads
 every scenario's peak, so it runs last) and the manual/UI item each backs.
@@ -341,7 +343,7 @@ the overall run's peak also ≤ 16GB; a peak recorded for every scenario).
 
 - [ ] `scripts\verify_phase6.py` → **PASS (9 passed, 0 failed)** in
   **real** mode with the network out (**DV-249**; real-mode options since KI-148's
-  fix, 2026-12-15: `--timeout`, `--speech-clip`, `--out`).
+  fix, 2026-12-15: `--timeout`, `--speech-clip`, `--person-photo`, `--out`).
 - [ ] Every manual box above ticked (the live per-task rows they cite among
   DV-211…DV-238, DV-249…DV-250 from this task, DV-284…DV-289 for
   Brand Designer and Clothes Designer, and the fix rows DV-291, DV-294 (item 5)

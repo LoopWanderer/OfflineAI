@@ -3542,7 +3542,7 @@ was measured too (DV-315, partial): it works, with a side effect.
 **Inputs** (outside the repo, `~/bringup_inputs/audio/`, sources in its `CREDITS`): LibriVox readings (public domain) in seven
 languages. Only a synthetic voice was cloned. Sound was judged by Whisper, levels, pitch and comparison, not by ear. To listen
 to, in `~/bringup_inputs/dv_checks/run_g4_audio/`: `results/{long_narration,clone_es,tts_de,song,repaint,extend,ch_extend2,ref_song,mix_webm}.wav`,
-`tail/{fr_0_0,de_0_0}.wav` and `results/rt_retake_var05.wav` (Retake as it would sound once fixed). New tools: `g4_audio.py`,
+`tail/{fr_0_0,de_0_2}.wav` (invented words) and `results/rt_retake_var05.wav` (Retake as it would sound once fixed). New tools: `g4_audio.py`,
 `g4_tail.py`, `g4_retake.py`, `g4_last.py`, `ram_swaps.py`, `whisper_style.py`, `music_compare.py`.
 
 Nothing of the app, ComfyUI or llama-server was left running; the card is at 2 MiB.
@@ -3606,3 +3606,49 @@ haven't met the real model yet; each can be switched off (DV-363 compares them).
 **New and open:** KI-205 (Repaint and Extend differ each time, even with the same seed; low).
 
 **Tests:** 2,554 passed, 4 skipped (the worktree has no `engines/`), 0 failed, in 15 min 0 s with `CUDA_VISIBLE_DEVICES=""`.
+
+## 2026-12-16 — Machine 3: the pending hardware checks, group 5 (Atelier)
+
+Group 5 ran on commit `492091d`, mostly through the HTTP API; the photo analysis's "Apply" and speaking practice ran on the
+real page in headless Chrome.
+
+**Result: 16 rows: 8 pass, 6 partial, 2 failed.** New issues: KI-199 and KI-220 (high), KI-221, KI-222, KI-223 and KI-225
+(medium), KI-224 (low); question U. KI-200 to KI-219 belong to the bug-fix session.
+
+| Job | Time | Peak VRAM (card) | Peak RAM |
+|---|--:|--:|--:|
+| Five test people with FLUX, one cut to a half-body photo | 824 s | 13.74 GB | 17.9 GB |
+| Language Teacher: nine courses, seven lessons, speaking | 2,650 s | 13.68 GB | **28.9 GB** |
+| Wedding: four invitations, five photo tools, four plans | 852 s | 14.91 GB | 16.9 GB |
+| Brand Designer: six concepts, 16 marks, four kits | 1,243 s | **15.94 GB** | 16.0 GB |
+| Clothes Designer: six analyses, five pieces, four try-ons | 1,937 s | 15.88 GB | 15.4 GB |
+| Speaking practice on the page | 47 s | 3.47 GB | 5.1 GB |
+| Brand concepts, 18 more | 256 s | 7.21 GB | 3.4 GB |
+| `verify_phase6.py`, real mode, twice | 1,208 and 1,155 s | 15.94 GB | 20.3 GB |
+
+- **Half of the flashcards show the wrong thing, KI-199 (high).** The picture descriptions are written in the language being
+  taught, and FLUX only understands English well.
+- **Courses have language faults, KI-220 (high).** The English course assumes a Russian reader, the others explain themselves
+  in the language being learned, and some exercises have two right answers.
+- **The photo analysis comments on people's bodies, KI-222,** in four of six answers. It must not; the row fails for it.
+- **Nearly one brand concept in four fails, KI-221:** 6 of 26. The concepts that arrive are usable.
+- **Many pictures drawn on white are soft, KI-223,** flashcards and garments alike. Light grey fixed it for the logo marks;
+  question U asks whether to use it here too.
+- **Speaking practice has no Record button until "Check pronunciation" is clicked, KI-225.** The scoring itself is right.
+- **What works:** invitations, all five photo tools, plans with a vendor's real prices, logo marks without lettering, brand
+  kits, and the try-on in layers: the face and the background stay and the clothes follow the body. Smaller flaws there:
+  shoes and a watch change, long hair is cut at the collar, and a small face gets uneven eyes from the upscale.
+- **One engine at a time works** in all four modules, and every module stays under 16 GB; Brand Designer comes
+  within 0.06 GB of it.
+- **`verify_phase6.py`** passes 8 of 9 in each of two runs, each check at least once. P6-10 first failed because the script tried
+  clothes on a blank picture; it now takes `--person-photo`. In the second run P6-09 failed on KI-221, which is a fault of
+  the app, so a green run depends on luck until that is fixed.
+- **Network:** no outbound connection in any run, ComfyUI and llama-server included. The runs set
+  `ORT_DISABLE_TELEMETRY=1` from outside as well as in the app (KI-191), so DV-323 still has to check the app's own switch.
+
+**Inputs** (outside the repo): five people made with the app's own FLUX; a made-up vendor quote; clips spoken by the app.
+Sound was judged by Whisper, not by ear. To look at, in `~/bringup_inputs/dv_checks/run_g5_atelier/`: `cards_1.png`,
+`cards_2.png`, `invitations.png`, `photos.png`, `marks.png`, `kits.png`, `garments.png`, `tryon_0.png`, `tryon_1.png`,
+`tryon_2.png`. New tools: `g5_atelier.py`, `g5_speak.py`, `g5_concepts.py`, `edge_width.py`, `tryon_measure.py`.
+
+Nothing of the app, ComfyUI or llama-server was left running; the card is at 2 MiB.
