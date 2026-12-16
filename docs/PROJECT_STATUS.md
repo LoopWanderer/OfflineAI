@@ -1,6 +1,6 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-16 (the pending hardware checks are being worked through on machine 3, group by group: §6 item 0. Before that the same day: the owner's answers after Wan2.2 left: Style's Anime and Flat vector each got another round and stay (DV-304, DV-305; KI-173, KI-177, KI-179), Release VRAM stops every running job on every page (O, KI-175), KI-178 found and fixed; the Phase 3 and Phase 7 verify scripts pass again on the card; 2,052 tests pass; `BRINGUP_LOG.md` 2026-12-16 "Style's second round; Release VRAM stops every job". Before that, on 2026-12-15: Wan2.2 is out of the app, the owner's answers M and N, on machine 3: Virtual Staging's camera sweep is a pan-and-zoom clip (DV-303), Video Studio's Style is six filter looks (DV-304), both on the CPU with no model; of the three looks tried with FLUX keyframes, Anime is in Style (DV-305), Claymation and 3D animation were dropped; Wan's recipes, settings, downloads and code removed; KI-171…KI-176 found and fixed, KI-124, KI-126, KI-127, KI-162, KI-163 and KI-170 retired; 2,035 tests pass; `BRINGUP_LOG.md` 2026-12-15 "Wan2.2 out of the app". Before that the same day: the owner's answers J, K and L and KI-049 option (c): L built (KI-165 fixed: `music` 8.5 GB, `tts` 2.5 GB); J built and checked on the card (KI-160 fixed: a prompt stuck in ComfyUI's queue fails its job after 120 s and the app restarts its own ComfyUI; DV-301 pass); K's sheet of six sweeps made and its words adopted (KI-163 partly fixed: people in 1 sweep of 3 instead of 3 of 3; DV-302 partial; KI-170 recorded; both then went with Wan); KI-049 option (c) tried and closed as won't fix (detectron2 can't be built with gcc 9.4 against torch 2.15; Try-On offers only the painted mask, DV-098 retired); 1,952 tests passed; `BRINGUP_LOG.md` 2026-12-15 "the owner's answers J, K, L". Before that the same day: the approved installs (H: ReActor on the GPU, KI-153; E: XTTS-v2, ACE-Step and FluxGym, `tts`, `music` and `fluxgym` verified, §3, a real person LoRA trained in 21 min); DV-103…DV-111, DV-291, DV-294, DV-295, DV-297 and DV-299 run; KI-053, KI-098, KI-153, KI-164 and KI-166…KI-169 fixed; `BRINGUP_LOG.md` 2026-12-15 "the approved installs". Before that the same day: the owner's 2026-12-15 answers (§6 item 6) built in mock mode on branch `owner-decisions-2026-12-15` and merged: A closed (KI-011), B1–B5, B7, B9 and B10 kept, B6 (Release VRAM asks first while a job runs), B8 (a plain busy message), G (KI-157, a load waits up to 30 s for ComfyUI to free the card) and I (KI-154, one named bar per pass) built; E, H and KI-049 option (c) approved, pending install; §6 item 3 done on machine 3: KI-149 fixed, so `session_tmp/` is wiped at every server start and stop; KI-147 was already fixed; KI-148 fixed, and the Phase 2, 3 and 7 verify scripts passed on the card in real mode (20/20, 16 + 2 SKIP, 9/9; DV-124, DV-159, DV-274, DV-275 partial). Found on the way: KI-159 (ComfyUI's prompt worker died after an IP-Adapter job; fixed with a local ComfyUI patch) and KI-162 (Style made a real video square; fixed); recorded KI-160, KI-161 and KI-163 (J and K in `OWNER_DECISIONS.md`); 1,926 tests pass after the merge; `BRINGUP_LOG.md` 2026-12-15 "KI-149 fixed; the verify scripts run on the card". Earlier the same day machine 3 was set up and the 2026-12-12 fixes were checked on its card. Every earlier update is in `BRINGUP_LOG.md`, newest last, and summarised in §6b) · **Branch:** `main` (the Linux bring-up work, plus the owner's scope update,
+**Last updated:** 2026-12-16 (30 open issues fixed in mock mode, nine of them waiting for a look on the card: §6 item 0a; 2,244 tests pass. The pending hardware checks are being worked through on machine 3, group by group: §6 item 0. Before that the same day: the owner's answers after Wan2.2 left: Style's Anime and Flat vector each got another round and stay (DV-304, DV-305; KI-173, KI-177, KI-179), Release VRAM stops every running job on every page (O, KI-175), KI-178 found and fixed; the Phase 3 and Phase 7 verify scripts pass again on the card; 2,052 tests pass; `BRINGUP_LOG.md` 2026-12-16 "Style's second round; Release VRAM stops every job". Before that, on 2026-12-15: Wan2.2 is out of the app, the owner's answers M and N, on machine 3: Virtual Staging's camera sweep is a pan-and-zoom clip (DV-303), Video Studio's Style is six filter looks (DV-304), both on the CPU with no model; of the three looks tried with FLUX keyframes, Anime is in Style (DV-305), Claymation and 3D animation were dropped; Wan's recipes, settings, downloads and code removed; KI-171…KI-176 found and fixed, KI-124, KI-126, KI-127, KI-162, KI-163 and KI-170 retired; 2,035 tests pass; `BRINGUP_LOG.md` 2026-12-15 "Wan2.2 out of the app". Before that the same day: the owner's answers J, K and L and KI-049 option (c): L built (KI-165 fixed: `music` 8.5 GB, `tts` 2.5 GB); J built and checked on the card (KI-160 fixed: a prompt stuck in ComfyUI's queue fails its job after 120 s and the app restarts its own ComfyUI; DV-301 pass); K's sheet of six sweeps made and its words adopted (KI-163 partly fixed: people in 1 sweep of 3 instead of 3 of 3; DV-302 partial; KI-170 recorded; both then went with Wan); KI-049 option (c) tried and closed as won't fix (detectron2 can't be built with gcc 9.4 against torch 2.15; Try-On offers only the painted mask, DV-098 retired); 1,952 tests passed; `BRINGUP_LOG.md` 2026-12-15 "the owner's answers J, K, L". Before that the same day: the approved installs (H: ReActor on the GPU, KI-153; E: XTTS-v2, ACE-Step and FluxGym, `tts`, `music` and `fluxgym` verified, §3, a real person LoRA trained in 21 min); DV-103…DV-111, DV-291, DV-294, DV-295, DV-297 and DV-299 run; KI-053, KI-098, KI-153, KI-164 and KI-166…KI-169 fixed; `BRINGUP_LOG.md` 2026-12-15 "the approved installs". Before that the same day: the owner's 2026-12-15 answers (§6 item 6) built in mock mode on branch `owner-decisions-2026-12-15` and merged: A closed (KI-011), B1–B5, B7, B9 and B10 kept, B6 (Release VRAM asks first while a job runs), B8 (a plain busy message), G (KI-157, a load waits up to 30 s for ComfyUI to free the card) and I (KI-154, one named bar per pass) built; E, H and KI-049 option (c) approved, pending install; §6 item 3 done on machine 3: KI-149 fixed, so `session_tmp/` is wiped at every server start and stop; KI-147 was already fixed; KI-148 fixed, and the Phase 2, 3 and 7 verify scripts passed on the card in real mode (20/20, 16 + 2 SKIP, 9/9; DV-124, DV-159, DV-274, DV-275 partial). Found on the way: KI-159 (ComfyUI's prompt worker died after an IP-Adapter job; fixed with a local ComfyUI patch) and KI-162 (Style made a real video square; fixed); recorded KI-160, KI-161 and KI-163 (J and K in `OWNER_DECISIONS.md`); 1,926 tests pass after the merge; `BRINGUP_LOG.md` 2026-12-15 "KI-149 fixed; the verify scripts run on the card". Earlier the same day machine 3 was set up and the 2026-12-12 fixes were checked on its card. Every earlier update is in `BRINGUP_LOG.md`, newest last, and summarised in §6b) · **Branch:** `main` (the Linux bring-up work, plus the owner's scope update,
 §6a, merged from `scope-update-2026-12` on 2026-12-09 via PR #1; that branch is deleted) ·
 **Repo:** <https://github.com/LoopWanderer/OfflineAI> (**public**: never commit tokens; `hf_home/`,
 where the Hugging Face login token lives, is gitignored)
@@ -32,7 +32,7 @@ in `02_DEVELOPMENT_PLAN.md`.
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0–7 | Foundation, Text Hub, Image Studio, Virtual Staging, Audio, Atelier, Video (Phase 4's two modes were removed) | **Built in mock mode** (sandbox, no GPU). Every feature runs end to end with placeholder engines; 2,052 pytest tests (2026-12-16). Several built features were removed on 2026-12-08 (§6a), and four more on 2026-12-12 (§6b). |
+| 0–7 | Foundation, Text Hub, Image Studio, Virtual Staging, Audio, Atelier, Video (Phase 4's two modes were removed) | **Built in mock mode** (sandbox, no GPU). Every feature runs end to end with placeholder engines; 2,244 pytest tests (2026-12-16). Several built features were removed on 2026-12-08 (§6a), and four more on 2026-12-12 (§6b). |
 | 8 | Hardware bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`) | **In progress**, on Linux (see §4). Windows bring-up not started. |
 | 9 | Final acceptance | Not started. |
 
@@ -228,7 +228,7 @@ and uv workarounds are in `BRINGUP_LOG.md`.)
 env/bin/python -m pytest -q
 ```
 
-The suite runs in mock mode, but the resource meter reads the real card through NVML, and P0-13 once
+The suite runs in mock mode and in its own temporary folders, so it can run while the app is up (KI-151; the verify and demo scripts can't). But the resource meter reads the real card through NVML, and P0-13 once
 failed while another job held the GPU (`KNOWN_ISSUES.md` header). Run it with the GPU idle. The last
 runs set `CUDA_VISIBLE_DEVICES=""` and `OFFLINE_AI_COMFY_PORT=18188`, so that no test saw the card
 or a ComfyUI already answering on 8188:
@@ -238,7 +238,7 @@ CUDA_VISIBLE_DEVICES="" OFFLINE_AI_COMFY_PORT=18188 env/bin/python -m pytest -q
 ```
 
 Expected: everything passes (`pytest-timeout` is not installed: don't pass `--timeout`). Last run:
-**1,891 passed, 0 failed** on `main` (2026-12-15, on machine 3, after the KI-149, KI-148, KI-159 and KI-162 fixes, 7 min 48 s;
+**2,244 passed, 4 skipped, 0 failed** (2026-12-16, on machine 3, in a worktree without `engines/`, after the 30 fixes of §6 item 0a, 7 min 20 s; 1,891 on 2026-12-15, on machine 3, after the KI-149, KI-148, KI-159 and KI-162 fixes, 7 min 48 s;
 1,861 earlier that day after the KI-152, KI-155 and KI-156 fixes, 5 min 26 s, the run before it with one failure, KI-158's racy test, which then passed; 1,857 earlier that day after the setup, 5 min 33 s; 2026-12-13, on machine 2, after the KI-146, KI-147 and KI-150 fixes, 7 min 5 s; 1,851 on 2026-12-12, run in place, after the core fixes KI-003, KI-002, KI-001, KI-041, KI-042 and KI-011, 7 min 5 s; 1,782 after the Image-to-3D removal, 6 min 44 s; 1,811 after the Storyforge Studio removal, 7 min 12 s, and again in the doc audit the same day, 7 min 15 s; 1,865 in 7 min 37 s with the owner's picks built; 1,857 after the KI-127 and KI-130…KI-133 fixes the same day, 1,847 after the child-face and Convert Voice removal; 1,900 on 2026-12-11 after the KI-128 fix `c228394`). On the pod it takes 12 min with a copy of the venv on
 local disk and up to ~45 min with the venv on `/workspace` (give it at least an hour of timeout).
 Per-commit results are in `BRINGUP_LOG.md`; the running count is in the `KNOWN_ISSUES.md` header.
@@ -276,6 +276,9 @@ All 34 demo scripts (`scripts/README.md`) also pass in mock mode (2026-12-12; `d
    | 6. Image Studio leftovers | DV-126…DV-128, DV-279…DV-282 | |
    | 7. The bug-fix session's new rows | DV-306…DV-329, KI-180, KI-045 | |
 
+0a. ~~**Fix 30 open issues**~~ **Done 2026-12-16** in mock mode (`BRINGUP_LOG.md` 2026-12-16 "30 open issues fixed beside
+   the hardware checks"). Left: the card checks DV-306 to DV-313 (group 7 above); the rest of KI-067; the new issues
+   KI-200 to KI-203; and the owner's questions P, Q and R (`OWNER_DECISIONS.md`).
 1. ~~**Set up machine 3**~~ **Done 2026-12-15** (§4, `BRINGUP_LOG.md` 2026-12-15): every model downloaded, every
    §4a step 5 check passed, the staging photos made again. Measure each GPU job with `scripts/bringup/measure.sh`.
 2. ~~**Check the 2026-12-12 fixes on the card**~~ **Done 2026-12-15** on machine 3 (`BRINGUP_LOG.md` 2026-12-15
@@ -285,8 +288,8 @@ All 34 demo scripts (`scripts/README.md`) also pass in mock mode (2026-12-12; `d
    Music) waits for ACE-Step and DV-297 (KI-042, the trainer) for FluxGym. Also fixed: KI-156 (a Novel left
    mid-chapter logged as failed). Recorded: KI-157 (a load right after leaving a FLUX job can run out of memory;
    the owner's choice, `OWNER_DECISIONS.md` G), KI-153 (ReActor runs on the CPU; needs a package, H), KI-154
-   (the face swap's progress bar and ETA; I), KI-151 (the suite works in the real `session_tmp/`: run it with
-   the app stopped) and KI-158 (two tests race their own mock job; re-run one that fails). The video targets for face swap and upscale come from `scripts/bringup/fetch_video_inputs.sh`
+   (the face swap's progress bar and ETA; I), KI-151 (the suite worked in the real `session_tmp/`)
+   and KI-158 (tests that raced their own mock job), both fixed 2026-12-16. The video targets for face swap and upscale come from `scripts/bringup/fetch_video_inputs.sh`
    (§4a step 4).
 3. ~~**Fix the issues recorded on 2026-12-13**~~ **Done 2026-12-15** on machine 3 (`BRINGUP_LOG.md` 2026-12-15
    "KI-149 fixed; the verify scripts run on the card"):
@@ -323,8 +326,8 @@ All 34 demo scripts (`scripts/README.md`) also pass in mock mode (2026-12-12; `d
      answer L: `music` 8.5 GB, `tts` 2.5 GB).
    - Video Studio (Phase 7): face swap and upscale (with Enhance, DV-283) through `comfy`, and Style's filter
      looks on the CPU (DV-304 pass). All three ran in the real `verify_phase7.py` run of 2026-12-15; Enhance's
-     quality (DV-283) is still to be judged. KI-093: animated WebP/APNG can't reach
-     `VHS_LoadVideo` yet. Face swap: ReActor on the GPU since 2026-12-15 (KI-153 fixed, H: 165 frames in 111 s) and the
+     quality (DV-283) is still to be judged. Animated WebP and APNG
+     are turned into an mp4 first since 2026-12-16 (KI-093; DV-308 pending). Face swap: ReActor on the GPU since 2026-12-15 (KI-153 fixed, H: 165 frames in 111 s) and the
      per-pass progress bar checked on the card (DV-300 pass).
    - Atelier (Phase 6): Language Teacher, Wedding, Brand Designer, Clothes Designer (`VERIFY_PHASE6.md`).
    - The optional Knowledge Base packs (SigLIP-2, ColQwen2.5; off by default).
@@ -391,7 +394,7 @@ no longer applies to Style), Union sketch runs at 0.5 / 0.6 (KI-107), and Brand 
 marks on light grey with a tighter kit trim (KI-102). MistoLine loads through core ComfyUI (KI-070).
 Follow-ups in `KNOWN_ISSUES.md`: KI-089 (Place and Staging still load v1 at 0.9: try v2 when those
 features get their real runs), KI-107 (a Union strength sweep; MistoLine renders still read as
-illustrations, DV-090), KI-097 (pale fills in the logo cut-out: the flood-fill fix), KI-104 (Staging
+illustrations, DV-090), KI-104 (Staging
 and Place still reload every model between passes) and KI-091 (the fallback rarely fires in normal
 use).
 

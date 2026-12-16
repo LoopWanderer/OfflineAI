@@ -3386,3 +3386,44 @@ language, all public domain, 12 MB; a 60 s clip made from the staging photos and
 `~/bringup_inputs/dv_checks/tools/`: `cdp2.py` (typing, clicks, file pickers and screenshots in headless Chrome),
 `netwatch.py`, `dvset.py` (sets ledger rows and prints the tally).
 
+## 2026-12-16 — Machine 3: 30 open issues fixed beside the hardware checks (mock mode, branch `bug-fixes-2026-12-16`)
+
+The owner's list: two test issues, nine medium ones, eighteen low ones and the exported tour's notice. The work ran in its
+own git worktree, in mock mode and without the card, while the card-check session used this folder. Every row was checked
+against the current code first. Every fix has tests that fail on the old code. The details are in each row of
+`KNOWN_ISSUES.md`.
+
+**Result: 29 of the 30 rows are done, KI-067 partly.** Nine of them also need a look on the card: DV-306 to DV-313.
+
+| Group | Issues | What changed |
+|---|---|---|
+| Tests | KI-151, KI-158 | the suite works in its own temporary folders; the two racing tests run in both orders |
+| Stopping the app | KI-034, KI-145, KI-101, KI-007, KI-035, KI-036 | the stop cancels and waits for running documents, then wipes, then stops llama-server; the next start stops a llama-server this app left behind after a crash, never another program's |
+| Uploads | KI-033, KI-048 | a limit of 4 GB a file in the Knowledge Base; files go to disk in pieces |
+| Other web pages | KI-004 | their requests are refused (`backend/origin_guard.py`) |
+| Long texts | KI-012, KI-013, KI-017 | a long novel keeps every chapter, the synopsis and the open threads in its prompts; translation keeps numbers and line breaks whole |
+| Essays and chat | KI-014, KI-015, KI-016 | one essay or novel at a time; a reply stays in its own chat; a failed revision leaves the essay as it was |
+| Video and ComfyUI | KI-043, KI-093, KI-021, KI-022, KI-006 | a timeout stops its prompt; animated WebP and APNG can be face-swapped; exact frame rates, even sizes, time limits for ffmpeg |
+| Pictures | KI-097, KI-005, KI-046, KI-047 | the logo cut-out removes only background that reaches the border; WebP and sideways photos are converted for the vision model; any trigger word can be trained |
+| Audio, Wedding, Language Teacher | KI-054, KI-055, KI-064, KI-067 | a recording thrown away stays away; two voices cloned at once are both kept; long invitation wording fits the card; Chinese is compared by sound |
+| The look-around tour | `OWNER_DECISIONS.md` | an exported tour says that AI invented what the photos didn't show |
+
+**New limits:** 4 GB for a Knowledge Base upload (`OFFLINE_AI_KB_MAX_UPLOAD_MB`); 15 minutes for one ffmpeg step over a clip
+and 60 s for one frame (`OFFLINE_AI_FFMPEG_TIMEOUT_S`, `OFFLINE_AI_FFMPEG_FRAME_TIMEOUT_S`); when the app stops, 10 s for
+running jobs and 10 s for llama-server (fixed in the code).
+The app answers only to localhost, to plain IP addresses and to names listed in `OFFLINE_AI_ALLOWED_HOSTS`.
+
+**Found on the way, recorded and not fixed:** KI-200 (a long novel's chapter plan probably never fits its reply), KI-201
+(Style's ffmpeg has no time limit), KI-202 (an unused setting), KI-203 (accented letters and
+other scripts print as boxes on an invitation).
+
+**For the owner** (`OWNER_DECISIONS.md`): P (Cancel buttons), Q (a Japanese reading dictionary), R (fonts for invitations).
+
+**Browser tests:** `tests/conftest.py` has a fixture, `in_browser`, that runs a page's JavaScript in headless Chrome, with no
+window, no card and no network. It is skipped where Chrome isn't installed. It starts Chrome itself, not this desktop's
+`google-chrome` script, which edits the user's own Chrome profile at each start (the first runs here still used that script).
+
+**Not covered:** `scripts/verify_phase*.py` and the demo scripts still use the folders of the checkout they run in, so don't
+run them beside a running app.
+
+**Tests:** 2,244 passed, 4 skipped (the worktree has no `engines/`), 0 failed, in 7 min 20 s with `CUDA_VISIBLE_DEVICES=""`.
