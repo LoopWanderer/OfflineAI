@@ -13,6 +13,7 @@ REAL_FOLDERS = (
     config.KNOWLEDGE_BASE_DIR / "store",
     config.BASE_DIR / "training_runs",
     config.PRODUCTS_DIR / "image_studio" / "loras",
+    config.BASE_DIR / "engines",
 )
 
 
@@ -31,6 +32,7 @@ def test_every_runtime_folder_is_a_throwaway_one():
         config.KB_SIGLIP_FAISS_PATH,
         config.IMAGE_STUDIO_TRAIN_RUNS_DIR,
         config.IMAGE_STUDIO_LORAS_DIR,
+        config.COMFY_LOG,
     ):
         assert not _inside_a_real_folder(path), path
 

@@ -35,6 +35,8 @@ os.environ.pop("OFFLINE_AI_COMFY_RESULTS_DIR", None)
 os.environ["OFFLINE_AI_KB_STORE_DIR"] = str(RUNTIME_ROOT / "kb_store")
 os.environ["OFFLINE_AI_IMAGE_STUDIO_TRAIN_RUNS_DIR"] = str(RUNTIME_ROOT / "training_runs")
 os.environ["OFFLINE_AI_IMAGE_STUDIO_LORAS_DIR"] = str(RUNTIME_ROOT / "loras")
+# The ComfyUI tests start stand-in processes, and each opens this log.
+os.environ["OFFLINE_AI_COMFY_LOG"] = str(RUNTIME_ROOT / "comfyui.log")
 
 
 def pytest_unconfigure(config):

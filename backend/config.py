@@ -1458,7 +1458,7 @@ COMFY_STALL_CHECK_S: float = 5.0
 
 # ComfyUI stdout/stderr land here (gitignored with engines/) so a Phase 8
 # bring-up failure has a log to paste back.
-COMFY_LOG: Path = COMFYUI_DIR / "comfyui.log"
+COMFY_LOG: Path = Path(os.environ.get("OFFLINE_AI_COMFY_LOG", str(COMFYUI_DIR / "comfyui.log")))
 # Dev mode only (DEV_RELOAD): the spawned ComfyUI's pid + command line, so the
 # next backend after a reload adopts the running process instead of a cold start.
 COMFY_PID_FILE: Path = Path(
