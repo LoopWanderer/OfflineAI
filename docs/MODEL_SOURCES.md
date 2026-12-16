@@ -119,7 +119,7 @@ only when picked or set in a preset.
 
 Wan2.2 TI2V-5B (`unet/wan2.2-ti2v-5b-Q8_0.gguf`, `clip/umt5-xxl-encoder-Q8_0.gguf`,
 `vae/wan2.2_vae.safetensors`; 12.9 GB, the group `video`) left the manifest on 2026-12-15, when the
-owner took Wan out of the app. ACE-Step's own `umt5-base` is a different file and stays.
+owner took Wan out of the app; machine 3's copies were deleted on 2026-12-16 with the owner's OK. ACE-Step's own `umt5-base` is a different file and stays.
 
 Entries with a direct URL (GitHub releases, the ReActor zip) are fetched with `urllib` instead of the HF hub; the zip is extracted in place.
 

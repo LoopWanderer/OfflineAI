@@ -3345,8 +3345,9 @@ Every picture and clip was looked at (`~/bringup_inputs/verify/phase7_o/`, `…/
 was run again; tests now run in a copy while the app is up. The first copy took the models along (31 GB) and was deleted
 at once; nothing else was touched.
 
-**Wan's three model files** (12.85 GB) are still on disk. Nothing in the app, its scripts, its recipes or ComfyUI's node
-packs names them. Whether they go is the owner's decision (`OWNER_DECISIONS.md` N).
+**Wan's three model files** (12.85 GB): nothing in the app, its scripts, its recipes or ComfyUI's node packs names them,
+so they were deleted with the owner's OK after the runs above (`OWNER_DECISIONS.md` N). 48 GB of the disk are free now,
+36 GB before.
 
 **Tests:** 2,052 passed, 0 skipped, 0 failed (6 min 35 s, the app stopped, `CUDA_VISIBLE_DEVICES=""`).
 

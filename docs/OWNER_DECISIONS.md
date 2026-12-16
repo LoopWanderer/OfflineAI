@@ -132,10 +132,11 @@ Wan's three model files (under N's answer).
     one hue, and eyes, brows and mouth are drawn on top of it. A second short round on the owner's word (2026-12-16) gave lit
     skin its own lightness back (KI-179; `~/bringup_inputs/style_filters/round3_*_vector.mp4`).
 
-  With A–N done Wan2.2 left the code the same day. Its three model files are still on disk
+  With A–N done Wan2.2 left the code the same day. Its three model files
   (`engines/comfyui/ComfyUI/models/`: `clip/umt5-xxl-encoder-Q8_0.gguf` 6.04 GB, `unet/wan2.2-ti2v-5b-Q8_0.gguf` 5.40 GB,
   `vae/wan2.2_vae.safetensors` 1.41 GB; 12.85 GB together). Checked 2026-12-16: nothing in the app, its scripts, its
-  recipes or ComfyUI's node packs names them, and there are no other copies. Deleting them waits for the owner's word.
+  recipes or ComfyUI's node packs names them, and there were no other copies. **Deleted from machine 3 on 2026-12-16 with
+  the owner's OK.**
 - **O (KI-175):** Release VRAM stops every running job, on every page, the way leaving a page stops that page's jobs.
   **Built 2026-12-15:** the button cancels every open job before it frees the card (`job_context.cancel_all`), LoRA
   trainings and Knowledge Base documents included (a page leave spares those two: B4, B10), and documents still waiting

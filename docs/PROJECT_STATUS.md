@@ -327,7 +327,8 @@ All 34 demo scripts (`scripts/README.md`) also pass in mock mode (2026-12-12; `d
    answered and built the same day (`BRINGUP_LOG.md` 2026-12-15 "the owner's answers J, K, L"). M (no AI
    video for the walk-through: a pan-and-zoom clip) and N (Style as filter looks) were answered and built the same day
    too, and Wan2.2 left the app (`BRINGUP_LOG.md` 2026-12-15 "Wan2.2 out of the app"). Still open there: F
-   (item 8, KI-116, waits for the Windows machine), and whether to delete Wan's three model files (12.85 GB).
+   (item 8, KI-116, waits for the Windows machine). Wan's three model files (12.85 GB) were deleted from machine 3 on
+   2026-12-16 with the owner's OK.
 7. **Windows and Phase 9:** Phase 8 proper on the production PC (`docs/INSTALL_OFFLINE.md`,
    `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`; every live ledger row still owes its ✅ Windows pass), then final
    acceptance (`dev_phases/PHASE_9_FINAL_ACCEPTANCE.md`).
@@ -553,7 +554,8 @@ Then on 2026-12-16 (`BRINGUP_LOG.md` "Style's second round; Release VRAM stops e
 Anime no longer writes on bare walls or lightens skin, Flat vector keeps the eyes and lit skin light, and both stay
 (KI-173, KI-177, KI-179); O built: Release VRAM stops every running job on every page (`job_context.cancel_all`,
 KI-175); KI-178 found and fixed; `verify_phase7.py` and `verify_phase3.py` pass again on the card; the test suite
-(2,052) passes. Open for the owner: whether Wan's three model files (12.85 GB) are deleted.
+(2,052) passes. Wan's three model files (12.85 GB) were then deleted from machine 3
+with the owner's OK.
 
 ## 6a. Done: the owner's scope update (merged into `main`, PR #1)
 
