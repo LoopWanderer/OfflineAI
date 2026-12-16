@@ -1379,7 +1379,7 @@
             </div>
 
             <div class="hub-field-row">
-              <div class="hub-field">
+              <div class="hub-field" id="tour-stage-field">
                 <label for="tour-stage">Stage it</label>
                 <select id="tour-stage" class="hub-select">
                   <option value="none" selected>No</option>
@@ -1393,8 +1393,12 @@
                        placeholder="e.g. a bright loft with oak floors" />
               </div>
             </div>
-            <p class="studio-note">
+            <p class="studio-note" id="tour-stage-note">
               Staging uses the style, room type and palette chosen above.
+            </p>
+            <p class="studio-note" id="tour-panorama-note" hidden>
+              A panorama can&rsquo;t be staged. Stage a normal photo of the room
+              first, then make the tour from it.
             </p>
 
             <button type="submit" class="hub-submit" id="tour-submit">Build 360&deg; view</button>

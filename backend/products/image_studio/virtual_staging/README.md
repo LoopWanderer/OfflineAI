@@ -238,9 +238,11 @@ on the shared poll). The source is either:
   phone's main camera). FLUX.1-Fill paints everything the camera did not see.
   **Those walls are invented**: they follow the style, not the real room.
 - **a phone panorama** — a cylindrical strip. How far it goes round is given or
-  guessed from its shape (an upright phone sees ~65° vertically). Fill adds the
-  ceiling, the floor and any missing angle. A 2:1 image (a 360 camera) is used
-  as it is.
+  guessed from its shape (an upright phone sees ~65° vertically); a guess of
+  330° or more whose two ends show the same spot counts as all the way round
+  (KI-229). Fill adds the ceiling, the floor and any missing angle. A 2:1 image
+  (a 360 camera) is used as it is. A panorama can't be staged (KI-230): the page
+  takes "Stage it" away, and the server answers 422 with the same sentence.
 
 The steps, each model loaded alone (`_acquire_edit_models`):
 
@@ -252,17 +254,17 @@ The steps, each model loaded alone (`_acquire_edit_models`):
 3. **Fill** (FLUX.1-Fill fp8, `image_inpaint`, the Edit inpaint recipe) paints
    the unknown area; the mask reaches 1% of the width into the known area so
    it blends;
-4. **seam pass**: the canvas is turned 180° and a band where the two ends meet
-   is repainted, so the view wraps without a line;
-5. *(panorama + "Stage it")* stage the whole 360 canvas — less reliable than
-   staging a photo, because Flux draws furniture in perspective, not in the
-   360 projection;
-6. **Real-ESRGAN** up to 4096×2048;
-7. **paste back**: the real (or staged) photo is re-projected at 4096×2048 and
+4. **seam pass**: the canvas is turned 180° and Fill goes over a band where the
+   two ends meet, so the view wraps without a line. The band fades out on both
+   sides, and a strength below 1 keeps part of what is there
+   (`IMAGE_STUDIO_LOOKAROUND_SEAM_*`; first guesses, DV-373). Left out for a
+   panorama that goes all the way round: its ends are real and meet (KI-229);
+5. **Real-ESRGAN** up to 4096×2048;
+6. **paste back**: the real (or staged) photo is re-projected at 4096×2048 and
    blended in with a soft edge, so the part that was photographed stays sharp.
 
 Painted results are composited back through their mask, so unpainted pixels
-skip the VAE round trip. With a 2:1 360 image and no staging, nothing is
+skip the VAE round trip. With a 2:1 360 image, nothing is
 painted and no model loads unless it needs enlarging.
 
 **The tour** lives in the page (`image_studio.js`, `wireTour`): rooms with
@@ -281,12 +283,13 @@ Staging furnish is still running. Try again when it finishes." (KI-001). On a st
 the structure preprocessors (`image_structure`) before the VLM.
 
 **Viewer** (`frontend/js/lookaround_viewer.js`): drag to look, scroll or `+`/`-` to
-zoom (30–100°), arrow keys, pitch limited to ±85°, a fade between rooms (no touch
+zoom (30–100°), arrow keys, pitch limited to ±60° (KI-229), a fade between rooms (no touch
 pinch handler). Without
 WebGL it shows the flat 360 image with buttons for the arrows.
 
 **Limits:** the invented walls, ceiling and floor are guesses; straight up and
-straight down (the poles of the 360 image) are likely to look stretched,
-because Fill does not know about the 360 projection. Settings:
+straight down (the poles of the 360 image) look twisted, because Fill does not
+know about the 360 projection. At ±60° and the normal zoom the very middle of it
+still shows at the edge of the view. Settings:
 `config.IMAGE_STUDIO_LOOKAROUND_*` (§15l-2). Real-hardware checks: DV-280…DV-282.
 

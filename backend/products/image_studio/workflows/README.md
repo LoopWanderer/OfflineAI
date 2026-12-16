@@ -228,8 +228,12 @@ Injectable nodes:
 - **`replacebg.json`** — the removal pass, then `InvertMask` (the background
   region) → `GrowMaskWithBlur` (`Soften Background Mask`: grown 32 px in towards
   the subject and feathered 16, `IMAGE_STUDIO_EDIT_REPLACEBG_MASK_*`, KI-121) →
-  `InpaintModelConditioning` → FLUX.1-Fill regenerates ONLY the background from
-  the prompt, preserving the subject. Loads BiRefNet + Fill.
+  `InpaintModelConditioning` → FLUX.1-Fill regenerates the background from the
+  prompt → `ImageCompositeMasked` (`Put The Subject Back`) pastes BiRefNet's
+  cut-out over it, because Fill also repaints the subject's edge inside those
+  32 px (KI-232). The cut-out's own colours are used (`RembgByBiRefNet` takes the
+  old background out of the half-transparent edge), so no rim of it is left.
+  Loads BiRefNet + Fill.
 - **`upscale.json`** — `UpscaleModelLoader` (`Load Upscaler`, `model_name`
   injected: `RealESRGAN_x2plus.pth` for 2×, `RealESRGAN_x4plus.pth` for 4×) →
   `ImageUpscaleWithModel` → `ImageScale` (`Resize To Target`, `width`/`height` =

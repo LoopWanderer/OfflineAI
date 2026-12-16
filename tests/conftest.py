@@ -122,6 +122,17 @@ def in_browser(tmp_path):
 _PAGE_SERVER = """
 window.calls = [];
 window.later = (ms) => new Promise((done) => setTimeout(done, ms));
+// Chrome's clock runs ahead here while a file is read or a picture decoded, so a fixed
+// wait can be over before they are done. This waits for the thing itself.
+window.until = async (ready, what) => {
+  for (let i = 0; i < 1500; i++) {
+    const found = await ready();
+    if (found) return found;
+    for (let burn = 0, x = 0; burn < 300000; burn++) x += Math.sqrt(burn);
+    await later(10);
+  }
+  throw new Error('waited too long for ' + (what || ready));
+};
 window.byId = (id) => document.getElementById(id);
 window.shown = (el) => Boolean(el && el.checkVisibility());
 window.fetch = async (url, options) => {

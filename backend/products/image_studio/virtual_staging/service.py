@@ -1454,11 +1454,12 @@ def staging_upscale(payload: StagingUpscaleRequest) -> JobResponse:
 # loaded alone through `_acquire_edit_models`:
 #
 #   [photo + stage]   stage the photo first (the Phase-3 staging pipeline);
+#                     a panorama is refused, it can't be staged (KI-230);
 #   project           place the photo / strip on the 2:1 canvas (CPU);
 #   fill              FLUX.1-Fill fp8 paints what the camera did not see;
-#   seam              turn the canvas round 180 degrees and repaint the band
-#                     where the two ends meet, so the view wraps cleanly;
-#   [panorama + stage] stage the whole 360 canvas;
+#   seam              turn the canvas round 180 degrees and go over the band
+#                     where the two ends meet, so the view wraps cleanly; not
+#                     for a panorama that goes all the way round (KI-229);
 #   upscale           Real-ESRGAN to the output width;
 #   paste back        the real pixels, re-projected at full size (CPU).
 #
@@ -1517,11 +1518,11 @@ def _band_progress(job: jobs.ImageJob, label: str, band: Tuple[float, float]):
 
 def _lookaround_fill(
     job: jobs.ImageJob, canvas: Image.Image, mask: Image.Image, plan: lookaround.LookAroundPlan,
-    *, label: str, band: Tuple[float, float], used: List[str],
+    *, label: str, band: Tuple[float, float], used: List[str], strength: float = 1.0,
 ) -> Image.Image:
     """One FLUX.1-Fill pass over `mask` (white = paint), composited back
     through the (softened) mask so the rest of the canvas skips the VAE round
-    trip unchanged."""
+    trip unchanged. Below 1.0, `strength` keeps part of what is there."""
     store = session.get_store()
     width, height = canvas.size
     job.update(progress=band[0], phase=f"Loading FLUX.1-Fill for {label.lower()}…")
@@ -1535,7 +1536,7 @@ def _lookaround_fill(
             "title:Positive Prompt": {"text": plan.prompt},
             "title:Flux Guidance": {"guidance": config.IMAGE_STUDIO_EDIT_INPAINT_GUIDANCE},
             "title:Sampler": {"seed": plan.seed, "steps": config.IMAGE_STUDIO_EDIT_INPAINT_STEPS,
-                              "denoise": 1.0},
+                              "denoise": strength},
             "title:Resize Input": {"width": width, "height": height},
             "title:Resize Mask": {"width": width, "height": height},
         },
@@ -1556,8 +1557,7 @@ def _lookaround_stage(
     job: jobs.ImageJob, image: Image.Image, options: staging.StagingOptions, line_key: str,
     *, band: Tuple[float, float], used: List[str],
 ) -> Image.Image:
-    """Run the Phase-3 staging pipeline on `image` (a photo, or the whole 360
-    canvas) and return the staged render."""
+    """Run the Phase-3 staging pipeline on the photo and return the staged render."""
     manager = model_manager.get_manager()
     store = session.get_store()
     data = _image_bytes(image)
@@ -1623,12 +1623,10 @@ def _run_lookaround_job(
     options: Optional[staging.StagingOptions], line_key: str,
 ) -> None:
     used: List[str] = []
-    stage_photo = plan.stage != "none" and plan.kind == "photo"
-    stage_canvas = plan.stage != "none" and plan.kind != "photo"
+    stage_photo = plan.stage != "none"
     # Progress bands, in the order the steps run.
     names = [n for n, on in (("stage_photo", stage_photo), ("fill", plan.kind != "equirect"),
-                             ("seam", plan.needs_seam_pass), ("stage_canvas", stage_canvas),
-                             ("upscale", True)) if on]
+                             ("seam", plan.needs_seam_pass), ("upscale", True)) if on]
     edges = [0.05 + 0.9 * i / len(names) for i in range(len(names) + 1)]
     band = dict(zip(names, zip(edges, edges[1:])))
     missing = 0.0
@@ -1637,7 +1635,7 @@ def _run_lookaround_job(
         if stage_photo:
             real = _lookaround_stage(job, source, options, line_key, band=band["stage_photo"], used=used)
         job.update(phase="Placing the photo on the 360° canvas…")
-        if plan.kind == "equirect" and not stage_canvas:
+        if plan.kind == "equirect":
             # Already a full 360 and nothing to paint: keep every pixel and go
             # straight to the output size.
             canvas, known = real.convert("RGB"), None
@@ -1651,12 +1649,11 @@ def _run_lookaround_job(
         if plan.needs_seam_pass:
             rolled = _lookaround_fill(job, lookaround.roll_half(canvas),
                                       lookaround.seam_mask(plan.work_size), plan,
-                                      label="Joining the seam", band=band["seam"], used=used)
+                                      label="Joining the two ends", band=band["seam"], used=used,
+                                      strength=config.IMAGE_STUDIO_LOOKAROUND_SEAM_STRENGTH)
             canvas = lookaround.roll_half(rolled)
-        if stage_canvas:
-            canvas = _lookaround_stage(job, canvas, options, line_key, band=band["stage_canvas"], used=used)
         canvas = _lookaround_upscale(job, canvas, plan.output_size, band=band["upscale"], used=used)
-        pasted = plan.kind != "equirect" and not stage_canvas
+        pasted = plan.kind != "equirect"
         if pasted:
             job.update(progress=0.97, phase="Putting the real pixels back…")
             full, full_known = lookaround.project(real, plan.kind, plan.output_size,
@@ -1703,7 +1700,8 @@ def lookaround_room(payload: LookAroundRequest) -> JobResponse:
             )
         plan = lookaround.build_plan(
             size=source.size, kind=payload.kind, lens_mm=payload.lens_mm, exif_lens=exif_lens,
-            coverage=payload.coverage, stage=payload.stage, description=payload.description,
+            coverage=payload.coverage, ends_match=lookaround.ends_meet(source),
+            stage=payload.stage, description=payload.description,
             staged_prompt=options.prompt if options else None, seed=payload.seed,
         )
     except (lookaround.LookAroundError, staging.StagingError, structure.StructureError) as exc:

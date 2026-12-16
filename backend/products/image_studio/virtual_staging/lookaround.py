@@ -43,6 +43,10 @@ from backend import config
 KINDS = ("photo", "panorama", "equirect")
 
 
+# The page says the same (KI-230).
+STAGE_A_PHOTO = "A panorama can't be staged. Stage a normal photo of the room first, then make the tour from it."
+
+
 class LookAroundError(ValueError):
     """A request the look-around cannot build from (bad numbers, a tiny image)."""
 
@@ -105,6 +109,16 @@ def guess_coverage(size: Tuple[int, int]) -> float:
     vfov = math.radians(config.IMAGE_STUDIO_LOOKAROUND_PANO_VFOV_DEG)
     coverage = math.degrees((width / float(max(1, height))) * 2.0 * math.tan(vfov / 2.0))
     return float(max(90.0, min(360.0, round(coverage / 10.0) * 10.0)))
+
+
+def ends_meet(pano: Image.Image) -> bool:
+    """Whether the left and the right end of a strip show the same spot, so that
+    it goes all the way round. `guess_coverage` is too coarse to tell: it read
+    350 degrees for a full circle, and the missing 10 became a dark doorway
+    (KI-229)."""
+    small = pano.convert("RGB").resize((max(64, round(64 * pano.width / pano.height)), 64), Image.BOX)
+    arr = np.asarray(small, dtype=np.float32)
+    return float(np.abs(arr[:, 0] - arr[:, -1]).mean()) <= config.IMAGE_STUDIO_LOOKAROUND_ENDS_MEET_MAX_DIFF
 
 
 # ---------------------------------------------------------------------------
@@ -217,13 +231,15 @@ def roll_half(image: Image.Image) -> Image.Image:
 
 
 def seam_mask(size: Tuple[int, int]) -> Image.Image:
-    """White vertical band in the middle of a rolled panorama."""
+    """Vertical band in the middle of a rolled panorama: white at the seam,
+    fading to black on both sides, so the new part has no edge (KI-229)."""
     width, height = size
-    band = max(16, int(width * config.IMAGE_STUDIO_LOOKAROUND_SEAM_BAND_FRACTION))
-    mask = np.zeros((height, width), dtype=np.uint8)
-    left = width // 2 - band // 2
-    mask[:, left:left + band] = 255
-    return Image.fromarray(mask, "L")
+    half = max(8.0, width * config.IMAGE_STUDIO_LOOKAROUND_SEAM_BAND_FRACTION / 2.0)
+    fade = max(1.0, width * config.IMAGE_STUDIO_LOOKAROUND_SEAM_FEATHER_FRACTION)
+    from_seam = np.abs(np.arange(width) + 0.5 - width / 2.0)
+    level = np.clip((half - from_seam) / fade, 0.0, 1.0)
+    level = level * level * (3.0 - 2.0 * level)
+    return Image.fromarray(np.tile((level * 255.0).round().astype(np.uint8), (height, 1)), "L")
 
 
 def paste_back(base: Image.Image, real: Image.Image, known: np.ndarray) -> Image.Image:
@@ -261,9 +277,9 @@ class LookAroundPlan:
 
     @property
     def needs_seam_pass(self) -> bool:
-        # A 360 camera image has no seam; a photo or a strip does (painted or
-        # stitched where the two ends meet).
-        return self.kind != "equirect"
+        # A 360 camera image has no seam, and the ends of a strip that goes all
+        # the way round are real and meet (KI-229). Anything else was painted there.
+        return self.kind == "photo" or (self.kind == "panorama" and self.coverage < 360)
 
     def to_meta(self) -> dict:
         return {
@@ -295,6 +311,7 @@ def build_plan(
     lens_mm: Optional[float] = None,
     exif_lens: Optional[float] = None,
     coverage: Optional[float] = None,
+    ends_match: bool = False,
     stage: str = "none",
     description: str = "",
     staged_prompt: Optional[str] = None,
@@ -311,7 +328,11 @@ def build_plan(
     notes = []
     lens = float(lens_mm or exif_lens or config.IMAGE_STUDIO_LOOKAROUND_DEFAULT_LENS_MM)
     hfov = photo_hfov(size, lens)
+    if stage != "none" and resolved != "photo":
+        raise LookAroundError(STAGE_A_PHOTO)
     cover = float(coverage) if coverage else guess_coverage(size)
+    if not coverage and ends_match and cover >= config.IMAGE_STUDIO_LOOKAROUND_FULL_CIRCLE_MIN_DEG:
+        cover = 360.0
     if resolved == "panorama" and not 30.0 <= cover <= 360.0:
         raise LookAroundError("panorama coverage must be between 30 and 360 degrees")
     if resolved == "photo":
@@ -320,8 +341,6 @@ def build_plan(
         notes.append(f"the {int(360 - cover)} degrees the panorama does not cover are invented by the AI")
     if resolved != "equirect":
         notes.append("the ceiling and floor outside the photo are invented by the AI")
-    if stage != "none" and resolved != "photo":
-        notes.append("staging a whole 360 view is less reliable than staging a normal photo")
     return LookAroundPlan(
         kind=resolved,
         fov=hfov,

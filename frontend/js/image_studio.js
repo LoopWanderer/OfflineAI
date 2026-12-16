@@ -2904,6 +2904,36 @@
       kind.value = "photo";
       const stage = document.getElementById("tour-stage");
       stage.value = "none"; // already staged
+      syncTourStage();
+    });
+
+    // A panorama can't be staged (KI-230; the server refuses it too). "Auto" goes
+    // by the shape, with the limits of lookaround.py's detect_kind.
+    const tourKind = document.getElementById("tour-kind");
+    let tourIsPanorama = false;
+    async function syncTourStage() {
+      const image = slotImages("tour-image")[0];
+      let panorama = tourKind.value === "panorama";
+      if (tourKind.value === "auto" && image) {
+        const img = new Image();
+        img.src = image;
+        await img.decode().catch(() => {});
+        if (image !== slotImages("tour-image")[0] || tourKind.value !== "auto") {
+          return; // another photo or choice since; its own call handles it
+        }
+        const aspect = img.naturalWidth / (img.naturalHeight || 1);
+        panorama = Math.abs(aspect - 2) <= 0.03 || aspect >= 2.4;
+      }
+      tourIsPanorama = panorama;
+      document.getElementById("tour-stage-field").hidden = panorama;
+      document.getElementById("tour-stage-note").hidden = panorama;
+      document.getElementById("tour-panorama-note").hidden = !panorama;
+    }
+    tourKind.addEventListener("change", syncTourStage);
+    document.addEventListener("studio-slot-change", (event) => {
+      if (event.detail && event.detail.slotId === "tour-image") {
+        syncTourStage();
+      }
     });
 
     form.addEventListener("submit", async (event) => {
@@ -2927,7 +2957,7 @@
         kind: document.getElementById("tour-kind").value,
         lens_mm: lens ? Number(lens) : null,
         coverage: coverage ? Number(coverage) : null,
-        stage: document.getElementById("tour-stage").value,
+        stage: tourIsPanorama ? "none" : document.getElementById("tour-stage").value,
         style: (document.getElementById("staging-style") || {}).value || null,
         room: (document.getElementById("staging-room") || {}).value || null,
         palette: (document.getElementById("staging-palette") || {}).value || null,

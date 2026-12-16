@@ -838,8 +838,8 @@ def replacebg_mask_params() -> Dict[str, dict]:
 def _build_replacebg_plan(input_path: Path, prompt: str, size: Tuple[int, int]) -> _EditPlan:
     """Background REPLACEMENT: chain BiRefNet removal -> FLUX.1-Fill re-composition
     from `prompt`. The subject mask is inverted, grown in towards the subject and
-    feathered (`replacebg_mask_params`, KI-121), and Fill regenerates only the
-    background region, so the subject is preserved. Loads BiRefNet + Fill."""
+    feathered (`replacebg_mask_params`, KI-121), Fill regenerates the background,
+    and the clean cut-out goes back over it (KI-232). Loads BiRefNet + Fill."""
     width, height = _edit_working_size(size)
     params = {
         **replacebg_mask_params(),

@@ -750,6 +750,25 @@ def test_replacebg_grows_and_feathers_the_background_mask():
     assert (injected[soften]["inputs"]["expand"], injected[soften]["inputs"]["blur_radius"]) == (32, 16.0)
 
 
+def test_replacebg_puts_the_clean_cut_out_back_over_the_new_scene():
+    """KI-232: Fill repaints the person's edge too, and left white haze and ragged jeans.
+    Wedding's replace-background runs the same file."""
+    from backend import comfy_driver as cd
+    from backend.products.atelier.wedding import photo_tools
+
+    path = service.WORKFLOWS_DIR / "replacebg.json"
+    workflow = cd.load_workflow(path)
+    node = lambda title: cd.resolve_node(workflow, f"title:{title}")  # noqa: E731
+    paste = workflow[node("Put The Subject Back")]
+    assert paste["class_type"] == "ImageCompositeMasked"
+    cut_out = node("Remove Background")
+    # The cut-out and its own mask, not the one grown and softened for Fill.
+    assert paste["inputs"] == {"destination": [node("VAE Decode"), 0], "source": [cut_out, 0],
+                               "mask": [cut_out, 1], "x": 0, "y": 0, "resize_source": False}
+    assert workflow[node("Save")]["inputs"]["images"] == [node("Put The Subject Back"), 0]
+    assert photo_tools._replacebg_pass(path, "a beach", (800, 600)).workflow == path  # noqa: SLF001
+
+
 def test_replacebg_mask_softening_follows_config(monkeypatch):
     from pathlib import Path
 

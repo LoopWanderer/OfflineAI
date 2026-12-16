@@ -29,7 +29,8 @@
   const DEG = Math.PI / 180;
   const MIN_FOV = 30;
   const MAX_FOV = 100;
-  const MAX_PITCH = 85;
+  // What the AI paints straight up and down is twisted, so the view stops before it (KI-229).
+  const MAX_PITCH = 60;
 
   const STYLE = `
 .la-viewer { position: relative; width: 100%; height: 100%; min-height: 260px; overflow: hidden;

@@ -116,9 +116,21 @@
     "inputs": { "samples": ["3", 0], "vae": ["12", 0] },
     "_meta": { "title": "VAE Decode" }
   },
+  "51": {
+    "class_type": "ImageCompositeMasked",
+    "inputs": {
+      "destination": ["8", 0],
+      "source": ["41", 0],
+      "x": 0,
+      "y": 0,
+      "resize_source": false,
+      "mask": ["41", 1]
+    },
+    "_meta": { "title": "Put The Subject Back" }
+  },
   "9": {
     "class_type": "SaveImage",
-    "inputs": { "filename_prefix": "offline_ai_replacebg", "images": ["8", 0] },
+    "inputs": { "filename_prefix": "offline_ai_replacebg", "images": ["51", 0] },
     "_meta": { "title": "Save" }
   }
 }

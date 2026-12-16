@@ -3521,10 +3521,25 @@ IMAGE_STUDIO_LOOKAROUND_PANORAMA_MIN_ASPECT: float = 2.4
 IMAGE_STUDIO_LOOKAROUND_PANO_VFOV_DEG: float = 65.0
 # Skip the Fill pass when less than this fraction of the canvas is missing.
 IMAGE_STUDIO_LOOKAROUND_MIN_UNKNOWN: float = 0.002
-# Fill mask grows this fraction of the width into the known area (blending);
-# the seam pass repaints a band this fraction of the width wide.
+# Fill mask grows this fraction of the width into the known area (blending).
 IMAGE_STUDIO_LOOKAROUND_MASK_GROW_FRACTION: float = 0.01
-IMAGE_STUDIO_LOOKAROUND_SEAM_BAND_FRACTION: float = 0.08
+# The seam pass (KI-229): how wide a band it repaints, how much of each side
+# fades out (both as a fraction of the width), and how strongly it repaints.
+# At 1.0 it painted something new there instead of joining the two ends. First
+# guesses, DV-373 compares them on the card.
+IMAGE_STUDIO_LOOKAROUND_SEAM_BAND_FRACTION: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_LOOKAROUND_SEAM_BAND_FRACTION", 0.20)
+)
+IMAGE_STUDIO_LOOKAROUND_SEAM_FEATHER_FRACTION: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_LOOKAROUND_SEAM_FEATHER_FRACTION", 0.06)
+)
+IMAGE_STUDIO_LOOKAROUND_SEAM_STRENGTH: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_LOOKAROUND_SEAM_STRENGTH", 0.7)
+)
+# A strip guessed at this many degrees or more, whose two ends look the same
+# (mean difference of at most this, 0-255), goes all the way round (KI-229).
+IMAGE_STUDIO_LOOKAROUND_FULL_CIRCLE_MIN_DEG: float = 330.0
+IMAGE_STUDIO_LOOKAROUND_ENDS_MEET_MAX_DIFF: float = 8.0
 # Paste-back of the real pixels: pulled in, then feathered, by these fractions.
 IMAGE_STUDIO_LOOKAROUND_PASTE_SHRINK_FRACTION: float = 0.004
 IMAGE_STUDIO_LOOKAROUND_PASTE_FEATHER_FRACTION: float = 0.004

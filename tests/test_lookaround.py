@@ -29,7 +29,6 @@ client = TestClient(app)
 FILL = config.IMAGE_STUDIO_LOOKAROUND_FILL_KEY
 UPSCALE = config.IMAGE_STUDIO_EDIT_UPSCALE_KEY
 STRUCTURE = config.IMAGE_STUDIO_STRUCTURE_KEY
-CONTROL = config.IMAGE_STUDIO_STAGING_KEY
 PLACE = config.IMAGE_STUDIO_PLACE_KEY  # the Fill base furnish/restyle render on
 VLM = config.KB_VLM_KEY
 
@@ -146,8 +145,10 @@ def test_masks_roll_and_paste_back():
     assert mask[50, 50] == 255  # grown a little into the known area
     image = _split_photo(200, 100)
     assert np.array_equal(np.asarray(lookaround.roll_half(lookaround.roll_half(image))), np.asarray(image))
-    seam = np.asarray(lookaround.seam_mask((200, 100)))
-    assert seam[:, 100].all() and not seam[:, 0].any()
+    # KI-229: white at the seam, no edge where the band ends.
+    seam = np.asarray(lookaround.seam_mask((1536, 768))).astype(int)
+    assert (seam[:, 768] == 255).all() and not seam[:, :500].any() and (seam == seam[0]).all()
+    assert np.abs(np.diff(seam[0])).max() < 10 and (seam[0] > 0).sum() > 250
     base = Image.new("RGB", (200, 100), (0, 0, 0))
     real = Image.new("RGB", (200, 100), (255, 255, 255))
     out = np.asarray(lookaround.paste_back(base, real, known))
@@ -167,6 +168,8 @@ def test_build_plan_validates_and_explains_what_is_invented():
     assert pano.kind == "panorama" and pano.coverage == 290.0
     assert pano.prompt.startswith("a sunny loft")
     assert not lookaround.build_plan(size=(4096, 2048)).needs_seam_pass
+    assert plan.needs_seam_pass and pano.needs_seam_pass
+    assert not lookaround.build_plan(size=(8000, 2000), coverage=360).needs_seam_pass
     with pytest.raises(lookaround.LookAroundError):
         lookaround.build_plan(size=(100, 80))
     with pytest.raises(lookaround.LookAroundError):
@@ -237,19 +240,59 @@ def test_a_360_image_needs_no_fill_and_no_seam(tour_env):
     assert _decode(job["images"][0]["data_url"]).size == (512, 256)
 
 
-def test_a_panorama_staged_as_a_whole_loads_each_model_alone(tour_env):
-    pano = Image.new("RGB", (1400, 300), (150, 140, 120))
-    job = _run({"image": _data_url(pano), "stage": "furnish", "style": None})
+def _strip(width: int, meets: bool = True) -> Image.Image:
+    """A drawn strip, 300 px high, whose ends show the same wall or two different ones."""
+    arr = np.zeros((300, width, 3), dtype=np.uint8)
+    arr[:] = (150, 140, 120)
+    arr[:, width // 3: width // 2] = (60, 90, 160)
+    if not meets:
+        arr[:, -width // 8:] = (230, 225, 215)
+    return Image.fromarray(arr, "RGB")
+
+
+# 350 degrees by its shape, like group 6's full circle; 350 whose ends differ; 250.
+@pytest.mark.parametrize("width, meets, body, coverage, seam", [
+    (1451, True, {}, 360.0, False),
+    (1451, False, {}, 350.0, True),
+    (1028, True, {}, 250.0, True),
+    (1451, False, {"coverage": 360}, 360.0, False),
+])
+def test_a_panorama_that_goes_all_the_way_round_has_no_seam_pass(tour_env, width, meets, body, coverage, seam):
+    """KI-229: the seam pass painted a dark doorway where the two real ends met."""
+    job = _run({"image": _data_url(_strip(width, meets)), **body})
     assert job["status"] == "complete", job["error"]
     meta = job["meta"]
-    assert meta["kind"] == "panorama" and meta["stage"] == "furnish"
-    # KI-134: the staging step reads the floor (VLM), then renders on the
-    # mode's own base -- the Fill base for furnish, not the control base.
-    assert meta["models_used"] == [FILL, FILL, STRUCTURE, VLM, PLACE, UPSCALE]
-    assert CONTROL not in meta["models_used"]
-    assert _loaded() == [UPSCALE]
-    assert meta["pasted_back"] is False  # the staged canvas replaced the real pixels
-    assert any("less reliable" in note for note in meta["notes"])
+    assert (meta["coverage"], meta["seam_pass"]) == (coverage, seam)
+    assert meta["models_used"] == [FILL, FILL, UPSCALE] if seam else [FILL, UPSCALE]
+    assert any("does not cover" in note for note in meta["notes"]) is (coverage < 360)
+
+
+def test_the_seam_pass_keeps_part_of_what_is_there(tour_env, monkeypatch):
+    from backend import comfy_driver
+
+    strengths, real_run = [], comfy_driver.run_workflow
+
+    def spy(path, params, **kwargs):
+        if kwargs.get("workflow_name") == "lookaround_fill":
+            strengths.append(params["title:Sampler"]["denoise"])
+        return real_run(path, params, **kwargs)
+
+    monkeypatch.setattr(comfy_driver, "run_workflow", spy)
+    assert _run({"image": _data_url(_split_photo())})["status"] == "complete"
+    assert strengths == [1.0, config.IMAGE_STUDIO_LOOKAROUND_SEAM_STRENGTH]
+    assert 0 < config.IMAGE_STUDIO_LOOKAROUND_SEAM_STRENGTH < 1
+
+
+@pytest.mark.parametrize("size, kind", [((1400, 300), "auto"), ((512, 256), "auto"), ((400, 300), "panorama")])
+@pytest.mark.parametrize("stage", ["furnish", "restyle"])
+def test_a_panorama_cant_be_staged(tour_env, size, kind, stage):
+    """KI-230: on a 360 view the furniture never came, and the room fell apart."""
+    response = client.post("/api/image_studio/staging/lookaround", json={
+        "image": _data_url(Image.new("RGB", size, (150, 140, 120))), "kind": kind, "stage": stage})
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "A panorama can't be staged. Stage a normal photo of the room first, then make the tour from it.")
+    assert _loaded() == []
 
 
 def test_a_photo_is_staged_before_it_is_expanded(tour_env):
@@ -363,3 +406,40 @@ def test_an_exported_tour_says_what_ai_invented(in_browser, width):
     assert seen["onTop"] and seen["rooms"] == 1
     assert seen["notice"][1] == 0 and seen["notice"][3] > 20
     assert seen["tour"][1] == seen["notice"][3] and seen["tour"][3] == 600  # it covers no part of the view
+
+
+VIEWER_HELPERS = """
+    const pixel = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+    const tour = { title: 'Home', start: 'a', rooms: [{ id: 'a', name: 'Kitchen', image: pixel, links: [] }] };
+    const look = (win) => {
+      const host = win.document.createElement('div'); win.document.body.appendChild(host);
+      const viewer = win.OfflineAI.LookAround.createViewer(host, {}), seen = [];
+      viewer.setTour(tour); viewer.showRoom('a');
+      const press = (key) => { for (let i = 0; i < 30; i++) host.dispatchEvent(new win.KeyboardEvent('keydown', { key })); };
+      const drag = (dy) => {
+        const at = (type, y) => host.dispatchEvent(new win.PointerEvent(type, { pointerId: 1, clientX: 50, clientY: y }));
+        at('pointerdown', 0); at('pointermove', dy); at('pointerup', dy);
+      };
+      press('ArrowUp'); seen.push(viewer.getView().pitch);
+      press('ArrowDown'); seen.push(viewer.getView().pitch);
+      drag(5000); seen.push(viewer.getView().pitch);
+      drag(-5000); seen.push(viewer.getView().pitch);
+      viewer.setView(0, 85); seen.push(viewer.getView().pitch);
+      viewer.setView(0, 20); seen.push(viewer.getView().pitch);
+      return seen;
+    };
+"""
+
+
+def test_the_view_stops_at_60_degrees_up_and_down_also_in_an_exported_tour(in_browser):
+    """KI-229: straight up and down the invented picture is twisted."""
+    viewer = json.dumps(client.get("/js/lookaround_viewer.js").text)
+    seen = in_browser(VIEWER_HELPERS + """
+        const frame = document.createElement('iframe');
+        frame.srcdoc = OfflineAI.LookAround.buildExportHtml(tour, '', %s);
+        const loaded = new Promise((resolve) => { frame.onload = resolve; });
+        document.body.appendChild(frame);
+        await loaded;
+        return [look(window), look(frame.contentWindow)];
+    """ % viewer, files=["lookaround_viewer.js"])
+    assert seen == [[60, -60, 60, -60, 60, 20]] * 2
