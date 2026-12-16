@@ -393,6 +393,67 @@ def test_tryon_chain_order_masks_and_models(env, monkeypatch):
     assert (done["result"]["width"], done["result"]["height"]) == (last.width * 2, last.height * 2)
 
 
+def test_tryon_keeps_each_garments_shape(env, monkeypatch):
+    """KI-208, through the recipe that Image Studio's Try-On uses too."""
+    garments = []
+    real = comfy_driver.run_workflow
+
+    def spy(workflow, params=None, **kwargs):
+        if kwargs.get("workflow_name") == "clothes_tryon":
+            with Image.open(kwargs["input_images"]["title:Garment Image"]) as image:
+                garments.append(np.asarray(image.convert("RGB")).astype(int))
+        return real(workflow, params, **kwargs)
+
+    monkeypatch.setattr(comfy_driver, "run_workflow", spy)
+    done = _wait(client.post(f"{BASE}/tryon", json={
+        "photo": _photo(240, 480), "mask_mode": "outline", "upscale": False,
+        "garments": [{"piece": "top", "image": _photo(300, 300, (200, 200, 200))},
+                     {"piece": "bottom", "image": _photo(200, 400, (200, 200, 200))}],
+    }).json()["id"])
+    assert done["status"] == "complete", done
+    bottom, top = garments
+    assert (bottom == 200).all()  # the person's shape already: no white
+    rows = (top[:, 0] == 255).all(1)
+    assert rows[:120].all() and rows[-120:].all() and not rows[121:-121].any()
+
+
+def _phone_photo(w, h) -> str:
+    """Shown `w` x `h` with a red upper half; stored on its side with a note to turn it."""
+    image = Image.new("RGB", (h, w), "blue")
+    image.paste("red", (0, 0, h // 2, w))
+    exif = image.getexif()
+    exif[0x0112] = 6
+    buf = io.BytesIO()
+    image.save(buf, "JPEG", exif=exif.tobytes())
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def test_a_phone_photo_taken_upright_is_tried_on_upright(env, monkeypatch):
+    """KI-209: the person went into the recipe lying on their side."""
+    people = []
+    real = image_service.run_tryon_pass
+
+    def spy(person, garment, mask, **kwargs):
+        with Image.open(person) as image:
+            people.append(image.convert("RGB"))
+        return real(person, garment, mask, **kwargs)
+
+    monkeypatch.setattr(image_service, "run_tryon_pass", spy)
+    done = _wait(client.post(f"{BASE}/tryon", json={
+        "photo": _phone_photo(240, 480), "garments": [{"piece": "top", "image": _garment()}],
+        "mask_mode": "outline", "upscale": False,
+    }).json()["id"])
+    assert done["status"] == "complete", done
+    assert people[0].size == (240, 480)
+    assert people[0].getpixel((120, 60))[0] > 200 and people[0].getpixel((120, 420))[2] > 200
+    assert (done["result"]["width"], done["result"]["height"]) == (240, 480)
+
+
+def test_an_upload_that_needs_no_turn_is_not_encoded_again():
+    data, size = design_jobs.decode_image(_photo(30, 60))
+    assert size == (30, 60) and data == base64.b64decode(_photo(30, 60).split(",", 1)[1])
+
+
 def test_tryon_auto_mask_falls_back_to_the_outline(env, monkeypatch):
     def broken(*args, **kwargs):
         raise comfy_driver.ComfyExecutionError("node type CatVTONAutoMasker not found")

@@ -151,7 +151,8 @@ CatVTON over IDM-VTON on 16GB — a small LoRA on a base already in the bundle v
   (upper/lower/overall) + optional `mask` (the painted manual fallback). CatVTON
   is an inpainting try-on: it regenerates the person's clothing region
   conditioned on the garment concatenated beside them (`tryon.json`), then crops
-  back to the person.
+  back to the person. The garment keeps its shape, with white around it
+  (`tryon_prep.fit_garment`).
 - **`POST /tryon/mask`** — auto-detect the clothing region and return the agnostic
   mask so the UI can preview it ("automatic first"). Loads **no Fill base**.
 

@@ -2169,6 +2169,14 @@ IMAGE_STUDIO_TRYON_MAX_EDGE: int = int(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_TRYON_MAX_EDGE", 768)
 )
 
+# The garment keeps its shape beside the person and the rest is white, as the makers
+# of CatVTON-Flux do it (KI-208). A garment picture whose shape differs from the
+# person's by no more than this fills the whole half, without a thin white strip: the
+# person is stretched as much when its size is floored to a multiple of 16.
+IMAGE_STUDIO_TRYON_GARMENT_SHAPE_TOLERANCE: float = float(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_TRYON_GARMENT_SHAPE_TOLERANCE", 0.03)
+)
+
 # Garment categories (`cloth_type` in CatVTON / the original SCHP+DensePose
 # automasker). Each names which body region the agnostic mask covers, the SCHP
 # human-parsing labels the real masker keeps, and — for the MOCK geometric masker

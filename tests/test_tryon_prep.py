@@ -15,8 +15,9 @@ import io
 import re
 from pathlib import Path
 
+import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from backend import comfy_driver, config
 from backend.products.image_studio import tryon_prep
@@ -159,3 +160,83 @@ def test_garments_are_drawn_on_light_grey_and_the_page_uses_the_same_words():
     assert "".join(re.findall(r'"([^"]*)"', copy.group(1))) == suffix
     assert "prompt: prompt + GARMENT_PROMPT_SUFFIX," in js
     assert "white background" not in js
+
+
+# ---------------------------------------------------------------------------
+# The garment's half of the picture (KI-208)
+# ---------------------------------------------------------------------------
+
+
+def _garment_file(folder, size, name="garment.png", mode="RGB", **save):
+    """A dark green picture with a red disc as wide as a third of its short side."""
+    image = Image.new(mode, size, (10, 60, 40) if mode == "RGB" else (0, 0, 0, 0))
+    r = min(size) // 6
+    cx, cy = size[0] // 2, size[1] // 2
+    ImageDraw.Draw(image).ellipse([cx - r, cy - r, cx + r, cy + r], fill=(220, 20, 20))
+    path = folder / name
+    image.save(path, **save)
+    return path
+
+
+def _extent(mask):
+    """(left, top, width, height) of the True part."""
+    ys, xs = np.where(mask)
+    return int(xs.min()), int(ys.min()), int(np.ptp(xs)) + 1, int(np.ptp(ys)) + 1
+
+
+@pytest.mark.parametrize("size, inner", [
+    ((900, 900), (512, 512)),    # square: white above and below
+    ((1600, 800), (512, 256)),   # wide: more of it
+    ((400, 1600), (192, 768)),   # tall: white at the sides
+    ((90, 90), (512, 512)),      # small: it still fills the width
+])
+def test_a_garment_keeps_its_shape_on_white(tmp_path, size, inner):
+    fitted = tryon_prep.fit_garment(_garment_file(tmp_path, size), (512, 768))
+    with Image.open(fitted) as image:
+        assert image.size == (512, 768) and image.mode == "RGB"
+        pixels = np.asarray(image).astype(int)
+    left, top, width, height = _extent(np.abs(pixels - 255).max(2) > 60)
+    assert (width, height) == inner
+    assert abs(left - (512 - width) / 2) <= 1 and abs(top - (768 - height) / 2) <= 1  # in the middle
+    outside = np.ones(pixels.shape[:2], bool)
+    outside[top:top + height, left:left + width] = False
+    assert (pixels[outside] == 255).all()
+    _, _, disc_w, disc_h = _extent((pixels[..., 0] > 150) & (pixels[..., 1] < 100))
+    assert abs(disc_w - disc_h) <= max(2, 0.03 * disc_w)  # what was round is round
+
+
+@pytest.mark.parametrize("size", [(1024, 1536), (832, 1216)])
+def test_a_garment_that_has_the_shape_already_is_left_alone(tmp_path, size):
+    path = _garment_file(tmp_path, size)
+    before = path.read_bytes()
+    assert tryon_prep.fit_garment(path, (512, 768)) == path
+    assert path.read_bytes() == before and list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("size", [(600, 600), (512, 768)])  # with and without white around it
+def test_a_see_through_garment_sits_on_white(tmp_path, size):
+    path = _garment_file(tmp_path, size, mode="RGBA")  # black where it is see-through
+    with Image.open(tryon_prep.fit_garment(path, (512, 768))) as image:
+        pixels = np.asarray(image.convert("RGB")).astype(int)
+    assert (pixels[0, 0] == 255).all()
+    assert pixels.max(2).min() > 150  # no black, also not at the garment's edge
+
+
+def test_a_garment_photo_taken_upright_stays_upright(tmp_path):
+    stored = Image.new("RGB", (1200, 600), "blue")
+    stored.paste("red", (0, 0, 600, 600))  # shown: 600x1200, red at the top
+    exif = stored.getexif()
+    exif[0x0112] = 6
+    path = tmp_path / "phone.jpg"
+    stored.save(path, exif=exif.tobytes())
+    with Image.open(tryon_prep.fit_garment(path, (768, 768))) as image:
+        assert image.size == (768, 768) and not image.getexif().get(0x0112)
+        pixels = np.asarray(image.convert("RGB")).astype(int)
+    assert _extent(pixels.min(2) < 120) == (192, 0, 384, 768)
+    assert pixels[100, 384, 0] > 200 and pixels[700, 384, 2] > 200
+
+
+def test_two_garments_of_the_same_name_do_not_overwrite_each_other(tmp_path):
+    first = tryon_prep.fit_garment(_garment_file(tmp_path, (300, 300), "garment.png"), (512, 768))
+    second = tryon_prep.fit_garment(_garment_file(tmp_path, (300, 300), "garment.jpg"), (512, 768))
+    assert first != second

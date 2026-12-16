@@ -96,6 +96,52 @@ def _person_size(person_path: Path) -> Tuple[int, int]:
 
 
 # ===========================================================================
+# The garment's half of the picture
+# ===========================================================================
+
+_WHITE = (255, 255, 255)
+
+
+def fit_garment(garment_path: Path, size: Tuple[int, int]) -> Path:
+    """The garment picture for a person canvas of `size`: in its own shape, in the
+    middle, with white around it (KI-208; the recipe alone would stretch it).
+    Transparent parts become white too. An opaque picture that already has the
+    person's shape is returned as it is."""
+    from PIL import Image, ImageOps
+
+    width, height = size
+    with Image.open(garment_path) as opened:
+        picture = ImageOps.exif_transpose(opened)
+        if picture.mode.startswith("I;16"):  # 16-bit grey: convert() alone would clip it to white
+            picture = picture.convert("I").point(lambda value: value / 256).convert("L")
+        see_through = False
+        if picture.has_transparency_data:
+            picture = picture.convert("RGBA")
+            see_through = picture.getchannel("A").getextrema()[0] < 255
+            if see_through:
+                picture = Image.alpha_composite(Image.new("RGBA", picture.size, _WHITE + (255,)), picture)
+        picture = picture.convert("RGB")
+
+    stretch = (picture.width * height) / (picture.height * width)
+    if max(stretch, 1 / stretch) - 1 <= config.IMAGE_STUDIO_TRYON_GARMENT_SHAPE_TOLERANCE:
+        if not see_through:
+            return garment_path
+        fitted = picture
+    else:
+        scale = min(width / picture.width, height / picture.height)
+        inner = (max(1, min(width, round(picture.width * scale))),
+                 max(1, min(height, round(picture.height * scale))))
+        fitted = Image.new("RGB", (width, height), _WHITE)
+        fitted.paste(picture.resize(inner, Image.LANCZOS),
+                     ((width - inner[0]) // 2, (height - inner[1]) // 2))
+    # Beside the upload, so that it goes when the session does. The whole file name
+    # is in it: a .png and a .jpg of the same name are two garments.
+    out = garment_path.with_name(f"{garment_path.name}_fitted.png")
+    fitted.save(out, format="PNG")
+    return out
+
+
+# ===========================================================================
 # The contract: automatic agnostic-mask build (real via ComfyUI / mock via Pillow)
 # ===========================================================================
 

@@ -1935,8 +1935,9 @@ def _build_tryon_plan(
     person_size: Tuple[int, int],
 ) -> _TryOnPlan:
     """Map a try-on request onto the CatVTON-Flux recipe's injection targets.
-    Person, garment, and mask are all resized to the same working resolution so
-    they stay pixel-aligned in the concat; the combined zero-mask canvas is twice
+    Person and mask are resized to the same working resolution so they stay
+    pixel-aligned; the garment gets that size too, in its own shape with white
+    around it (`tryon_prep.fit_garment`). The combined zero-mask canvas is twice
     the working width (person half + garment half), and the terminal crop pulls
     the person half back out at the working resolution."""
     width, height = _tryon_working_size(person_size)
@@ -1962,7 +1963,7 @@ def _build_tryon_plan(
         category=category,
         prompt=prompt,
         person_path=person_path,
-        garment_path=garment_path,
+        garment_path=tryon_prep.fit_garment(garment_path, (width, height)),
         manual_mask_path=manual_mask_path,
         width=width,
         height=height,
@@ -2077,8 +2078,8 @@ def run_tryon_pass(
         WORKFLOWS_DIR / "tryon.json",
         plan.params,
         input_images={
-            "title:Person Image": person_path,
-            "title:Garment Image": garment_path,
+            "title:Person Image": plan.person_path,
+            "title:Garment Image": plan.garment_path,
             "title:Mask Image": mask_path,
         },
         on_progress=on_progress,

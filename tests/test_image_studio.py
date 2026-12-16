@@ -27,14 +27,16 @@ from __future__ import annotations
 
 import base64
 import io
+from pathlib import Path
 
+import numpy as np
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
-from backend import config, idle_policy, model_manager, resource_monitor, session
+from backend import comfy_driver, config, idle_policy, model_manager, resource_monitor, session
 from backend.main import PRODUCTS, app
 from backend.products.image_studio import jobs, service, subject_train
 
@@ -855,6 +857,40 @@ def test_tryon_round_trips_and_loads_the_fill_base(studio_env):
     assert job["meta"]["est_vram_gb"] < 16
 
 
+@pytest.mark.parametrize("garment, kept", [((600, 600), False), ((480, 720), True)])
+def test_tryon_gives_the_recipe_the_garment_in_its_own_shape(studio_env, monkeypatch, garment, kept):
+    """KI-208: the recipe stretches the garment's picture to the person's size, so it
+    must have that shape before. Nothing else changes."""
+    seen = {}
+    real = comfy_driver.run_workflow
+
+    def spy(workflow, params=None, **kwargs):
+        if Path(workflow).name == "tryon.json":
+            seen.update(params=params, images={
+                title: np.asarray(Image.open(path).convert("RGB")).astype(int)
+                for title, path in kwargs["input_images"].items()})
+        return real(workflow, params, **kwargs)
+
+    monkeypatch.setattr(comfy_driver, "run_workflow", spy)
+    response = client.post("/api/image_studio/tryon", json={
+        "person_image": _png_data_url(480, 720), "garment_image": _png_data_url(*garment),
+        "mask": _png_data_url(480, 720, "white"),
+    })
+    assert _poll_to_terminal(response.json()["id"])["status"] == "complete"
+    picture = seen["images"]["title:Garment Image"]
+    assert picture.shape[:2] == (720, 480)
+    white = (picture == 255).all(2)
+    if kept:
+        assert not white.any()
+    else:  # 480x480 in the middle of 480x720
+        assert white[:120].all() and white[600:].all() and not white[120:600].any()
+    assert seen["images"]["title:Person Image"].shape[:2] == (720, 480)
+    assert seen["images"]["title:Mask Image"].shape[:2] == (720, 480)
+    for title in ("Resize Person", "Resize Garment", "Resize Mask", "Crop Person"):
+        assert seen["params"][f"title:{title}"] == {"width": 480, "height": 720}
+    assert seen["params"]["title:Combined Zero Mask"] == {"width": 960, "height": 720}
+
+
 def test_tryon_requires_both_images(studio_env):
     response = client.post(
         "/api/image_studio/tryon", json={"person_image": _png_data_url()}
@@ -1069,13 +1105,13 @@ def test_tryon_mask_recipe_parses_validates_and_loads_no_flux_base():
     cd.resolve_node(workflow, "title:Person Image")
 
 
-def test_tryon_plan_injects_into_real_nodes():
-    from pathlib import Path
-
+def test_tryon_plan_injects_into_real_nodes(tmp_path):
     from backend import comfy_driver as cd
 
-    fake = Path("person.png")
-    plan = service._build_tryon_plan(fake, fake, None, "upper", "a person wearing it", (600, 900))
+    garment = tmp_path / "garment.png"
+    Image.new("RGB", (64, 64), "teal").save(garment)
+    plan = service._build_tryon_plan(
+        Path("person.png"), garment, None, "upper", "a person wearing it", (600, 900))
     workflow = cd.load_workflow(service.WORKFLOWS_DIR / "tryon.json")
     injected = cd.inject_params(workflow, plan.params)
     for selector in ("title:Person Image", "title:Garment Image", "title:Mask Image"):

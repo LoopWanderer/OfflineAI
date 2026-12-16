@@ -30,11 +30,13 @@ Each item names its gate:
 Suggested order: the items without the GPU first (9, 6, the hint in 5), then the sheets one GPU job at a
 time (1, 4, 5, 7; 2 and 3 were dropped with their features), showing each sheet to the owner as it is ready.
 
-## Open for the owner (2026-12-13; G–O added 2026-12-15; A–O answered 2026-12-15; D, KI-149's fix, removed 2026-12-15 once it landed; P–V added and answered 2026-12-16)
+## Open for the owner (2026-12-13; G–O added 2026-12-15; A–O answered 2026-12-15; D, KI-149's fix, removed 2026-12-15 once it landed; P–V and Y added and answered 2026-12-16)
 
 Nothing here blocks the machine-3 setup or the checks in `PROJECT_STATUS.md` §6; each waits for the owner's word.
 The owner answered A, B, E, G–O and KI-049 on 2026-12-15: the answers are under the table. P, Q, R, S, T and Z1
-were answered on 2026-12-16, in the table. U and V were answered on 2026-12-16 as well. Open: F (Windows).
+were answered on 2026-12-16, in the table. U, V and Y were answered on 2026-12-16 as well. Open: F (Windows),
+and W and X on the look-around tour, which wait for DV-373's pictures: W, should the view stop at 52° up and down instead of 60°
+(at 60° a little of the twisted middle still shows); X, may the app name the walls' colours for the AI itself (KI-229)?
 
 | # | What | Why it waits | Where |
 |---|---|---|---|
@@ -59,6 +61,7 @@ were answered on 2026-12-16, in the table. U and V were answered on 2026-12-16 a
 | T | ~~Japanese speech needs a package (KI-197)~~ **Answered and done 2026-12-16:** (a), install it. On machine 3: cutlet 0.5.2, fugashi 1.5.2, jaconv 0.5.0, mojimoji 0.0.13 and unidic-lite 1.0.8, 252 MB; nothing else in `env/` changed | It was an install. Licences: MIT, BSD-3-Clause and Apache-2.0; the dictionary inside (UniDic 2.1.2) BSD, or GPL or LGPL at choice. Where they are missing, the page says that Japanese isn't installed. Question Q (a reading dictionary for speaking practice) stays "not now", although the same dictionary is now there | `KNOWN_ISSUES.md` KI-197; `INSTALL_LINUX.md` §5a, `INSTALL_OFFLINE.md` §1.2; DV-360 |
 | U | **Flashcards and garment pictures on light grey instead of white** (added 2026-12-16, KI-223). On white many come out soft, as if out of focus (11 to 49 px edges). Logo marks had the same fault and have been sharp (2 to 3 px) since they are drawn on light grey, your choice of 2026-12-10 | It changes two recipes. Options: (a) light grey for both, checked with the same seeds before and after; the cards then show a light grey square on the page; (b) only the garments, which are the input of the try-on; (c) leave both. Recommended: (a). **Answered and built 2026-12-16:** (a), light grey for both, and for the garments designed on Image Studio's Try-On page, which use the same wording | `KNOWN_ISSUES.md` KI-223, KI-102; DV-213, DV-288, DV-368 |
 | V | **Which language a Language Teacher course explains itself in** (added and answered 2026-12-16, from KI-220). The courses explained themselves in the language being learned, and the English one in Russian | **Answered and built 2026-12-16:** every course explains itself in English: titles, description, grammar notes, translations and what to do in an exercise. The English course uses simple English, with no other language in it; where other courses have a translation, it has a short explanation | `KNOWN_ISSUES.md` KI-220; DV-365 |
+| Y | **Try-On: the garment keeps its shape, with white around it** (added and answered 2026-12-16, KI-208). The recipe squeezed the garment's picture to the shape of the person's photo | It changes what the try-on model gets. **Answered and built 2026-12-16** (through the project-status session): yes, as the model's makers do it, in Image Studio's Try-On and in the Clothes Designer. If the edge between a light grey garment picture (U) and the white shows in a result, that is a new question | `KNOWN_ISSUES.md` KI-208; DV-376 |
 | Z1 | ~~Transcription: skip silent stretches, and don't carry earlier text along~~ **Answered and built 2026-12-16** (from KI-183): yes, both are the new default | It changed a default: music and silence came back as invented sentences. Each has its own switch: `OFFLINE_AI_KB_WHISPER_SKIP_SILENCE` and `OFFLINE_AI_KB_WHISPER_CARRY_TEXT` | `KNOWN_ISSUES.md` KI-183; DV-315 |
 
 ### The owner's answers (2026-12-15)

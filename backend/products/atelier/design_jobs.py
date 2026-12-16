@@ -194,9 +194,11 @@ class ImageInputError(ValueError):
 
 
 def decode_image(data_url: str, *, field: str = "image") -> Tuple[bytes, Tuple[int, int]]:
-    """Decode a base64 `data:image/...` URL; returns (bytes, (w, h)). Raises
+    """Decode a base64 `data:image/...` URL; returns (bytes, (w, h)). A phone photo
+    that is stored on its side comes back upright, as a PNG: the callers open the
+    bytes themselves and would take it lying down (KI-209). Raises
     ImageInputError for anything that is not a readable image."""
-    from PIL import Image, UnidentifiedImageError
+    from PIL import Image, ImageOps, UnidentifiedImageError
 
     from backend import vlm
 
@@ -212,6 +214,12 @@ def decode_image(data_url: str, *, field: str = "image") -> Tuple[bytes, Tuple[i
         with Image.open(io.BytesIO(data)) as img:
             img.load()
             size = img.size
+            if vlm.is_turned(img):
+                upright = ImageOps.exif_transpose(img)
+                size = upright.size
+                buffer = io.BytesIO()
+                (upright.convert("RGB") if upright.mode == "CMYK" else upright).save(buffer, format="PNG")
+                data = buffer.getvalue()
     except (UnidentifiedImageError, OSError, ValueError) as exc:
         raise ImageInputError(f"{field}: could not decode the image ({exc})") from exc
     return data, size

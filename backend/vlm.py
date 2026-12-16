@@ -211,6 +211,11 @@ def upright_size(img: Any) -> Tuple[int, int]:
     return (height, width) if img.getexif().get(_EXIF_ORIENTATION) in (5, 6, 7, 8) else (width, height)
 
 
+def is_turned(img: Any) -> bool:
+    """Whether an opened image is stored another way round than it is shown."""
+    return img.getexif().get(_EXIF_ORIENTATION, 1) != 1
+
+
 def downscale_image_bytes(
     data: bytes, max_long_edge: Optional[int] = None
 ) -> Tuple[bytes, str]:
@@ -230,7 +235,7 @@ def downscale_image_bytes(
     with Image.open(io.BytesIO(data)) as img:
         width, height = img.size
         too_large = max(width, height) > limit
-        turned = img.getexif().get(_EXIF_ORIENTATION, 1) != 1
+        turned = is_turned(img)
         if not too_large and not turned and img.mode != "CMYK" and img.format in ("JPEG", "PNG"):
             return data, f"image/{img.format.lower()}"
         if img.mode.startswith("I;16"):  # 16-bit grey (a scan): convert() alone would clip it to white

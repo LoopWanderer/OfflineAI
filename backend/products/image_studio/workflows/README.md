@@ -370,7 +370,10 @@ conditioned on the garment. The garment is **concatenated beside the person**
 (`ImageConcanate`, direction `right`) so the model can copy its texture; the
 agnostic mask (person's clothes) sits on the **left half** of a double-wide
 zero-mask canvas (`SolidMask` at 2× the working width + `MaskComposite` at x=0),
-so the garment half is never repainted. `InpaintModelConditioning` (the FLUX.1-Fill
+so the garment half is never repainted. The garment keeps its own shape: it reaches
+the recipe already in the middle of a white picture of the person's size
+(`tryon_prep.fit_garment`, KI-208), because `Resize Garment` alone would stretch it.
+`InpaintModelConditioning` (the FLUX.1-Fill
 conditioning) + `KSampler` on the CatVTON-LoRA'd model regenerate the masked
 region; the result is cropped back to the **person half** (`ImageCrop`). The
 CatVTON LoRA attaches with `LoraLoaderModelOnly` (`catvton-flux-lora.safetensors`)

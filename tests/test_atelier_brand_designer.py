@@ -535,6 +535,23 @@ def test_kit_endpoint_returns_files_and_zip_without_loading_a_model(env):
     assert env.status()["loaded_models"] == []
 
 
+def test_the_product_photo_of_a_phone_held_upright_stays_upright(env):
+    """KI-209: the mockup showed the product lying on its side."""
+    stored = Image.new("RGB", (800, 400), "blue")  # shown 400x800
+    exif = stored.getexif()
+    exif[0x0112] = 6
+    buf = io.BytesIO()
+    stored.save(buf, "JPEG", exif=exif.tobytes())
+    r = client.post(f"{BASE}/kit", json={
+        "logo": _data_url(_logo_png()), "name": "Brewly", "palette": [{"hex": h} for h in PALETTE],
+        "product_photo": _data_url(buf.getvalue(), "image/jpeg"),
+    })
+    assert r.status_code == 200, r.text
+    mockup = next(f for f in r.json()["files"] if f["filename"] == "product_mockup.jpg")
+    with Image.open(io.BytesIO(base64.b64decode(mockup["data_url"].split(",", 1)[1]))) as image:
+        assert image.height == 2 * image.width
+
+
 def test_kit_endpoint_rejects_bad_input(env):
     good = {"logo": _data_url(_logo_png()), "name": "Brewly", "palette": [{"hex": h} for h in PALETTE]}
     assert client.post(f"{BASE}/kit", json={**good, "logo": "data:image/png;base64,AAAA"}).status_code == 422
