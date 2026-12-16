@@ -3932,6 +3932,9 @@ language on. Repeated on the saved text: no false French, and the two English ve
 
 **KI-240, the length of a revised section.** A second cause turned up: every revision also asked for "about 350 words". Now a wish
 about length becomes a number of words; a result that is far off is asked for once more.
+The first version of the finder took sentences such as "Add that the city cut its emissions by half" for a wish; the project-status
+session found that in its review. Now the instruction is taken apart into clauses, and one counts only when all of it is a wish
+about the section. 100 sentences that are none and 91 that are one stand in the test.
 
 **KI-242, animated PNG.** The app looks into the file. Still PNGs are refused with the reason. The three pickers offer them.
 
