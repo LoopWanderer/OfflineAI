@@ -15,18 +15,18 @@ it is asked on its own; the try-on needs both, and the page warns otherwise.
 Unknown pieces, options and choices are dropped, so a suggestion can always
 be applied to the form as it is. The MOCK author derives a deterministic
 answer from the photo's shape and colours; the REAL one asks the VLM with the
-photo attached and re-asks on a bad reply.
+photo attached and re-asks on a bad reply; small slips in its JSON are mended
+(`model_json.py`), and the last attempt starts afresh (KI-245).
 """
 
 from __future__ import annotations
 
 import io
-import json
 import logging
 import re
 from typing import Any, Dict, List, Optional
 
-from backend import config, model_manager, vlm
+from backend import config, model_json, model_manager, vlm
 from backend.products.atelier import design_jobs
 from backend.products.atelier.clothes_designer.catalog import _match
 
@@ -92,17 +92,10 @@ def only_clothes(text: str) -> str:
 
 
 def parse_analysis_json(reply: str) -> Dict[str, Any]:
-    text = (reply or "").strip()
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        raise StylistError("the reply holds no JSON object")
     try:
-        data = json.loads(text[start:end + 1])
-    except json.JSONDecodeError as exc:
-        raise StylistError(f"the JSON does not parse: {exc.msg}") from exc
-    if not isinstance(data, dict):
-        raise StylistError("the JSON is not an object")
-    return data
+        return model_json.read_object(reply)
+    except model_json.NoJsonError as exc:
+        raise StylistError(str(exc)) from exc
 
 
 def _strings(values: Any, limit: int, length: int) -> List[str]:
@@ -189,7 +182,9 @@ def build_analysis_messages(photo_data_url: str, previous_errors: Optional[List[
         "Reply with ONE JSON object and nothing else:\n"
         '{"summary": "2-3 sentences about the clothes in the photo", '
         '"colours": ["4-6 colour names that would go with them"], "outfit": "separates" or "dress", '
-        '"suggestions": {"top": {"neckline": "...", "sleeve": "..."}, "bottom": {...}} '
+        # Every piece written out: the model copied a "{...}" into its answer (KI-245).
+        '"suggestions": {"top": {"neckline": "...", "sleeve": "..."}, '
+        '"bottom": {"type": "...", "cut": "...", "length": "..."}} '
         '(pieces for the outfit; a dress excludes top and bottom), '
         '"occasion": "...", "style": "...", "tips": ["2-3 short tips on combining clothes and colours"]}'
     )
@@ -235,7 +230,9 @@ class VLMStylist:
         errors: List[str] = []
         raw: Optional[Dict[str, Any]] = None
         for attempt in range(self._max_retries + 1):
-            reply = await client.chat(build_analysis_messages(photo_data_url, errors if attempt else None),
+            if attempt == self._max_retries:
+                errors = []  # the last attempt: a fresh one
+            reply = await client.chat(build_analysis_messages(photo_data_url, errors),
                                       max_tokens=1200, temperature=0.4)
             try:
                 answer = parse_analysis_json(reply)

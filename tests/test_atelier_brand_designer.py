@@ -15,6 +15,7 @@ import asyncio
 import base64
 import io
 import json
+import re
 import zipfile
 from pathlib import Path
 
@@ -131,17 +132,49 @@ def test_vlm_author_parses_a_fenced_reply_and_pins_the_name():
 
 def test_vlm_author_retries_with_the_errors_then_succeeds():
     bad = json.dumps(_good_concept(palette=[{"hex": "blue"}] + [{"hex": h} for h in PALETTE[1:]]))
-    stub = StubClient(["no json here", bad, json.dumps(_good_concept())])
+    stub = StubClient([bad, "no json here", json.dumps(_good_concept())])
     result = asyncio.run(concept.VLMConceptAuthor(stub, max_retries=2).author(concept.BrandBrief(product="coffee")))
     assert result["name"] == "Brewly"
     assert len(stub.calls) == 3
-    assert "palette[0]" in stub.calls[2][-1]["content"]
+    assert "palette[0]" in stub.calls[1][-1]["content"]
+
+
+def test_the_last_attempt_is_a_fresh_one():
+    """KI-245: shown its own reply, the model sent the same text three times."""
+    bad = json.dumps(_good_concept(taglines=[]))
+    stub = StubClient([bad, bad, json.dumps(_good_concept())])
+    asyncio.run(concept.VLMConceptAuthor(stub, max_retries=2).author(concept.BrandBrief(product="coffee")))
+    assert [len(call) for call in stub.calls] == [2, 4, 2]
+    assert stub.calls[2] == stub.calls[0]
+
+
+@pytest.mark.parametrize("written, colour", [
+    ("#333", "#333333"), ("#1f6f5c", "#1F6F5C"), (" #ABC ", "#AABBCC"), ("1F6F5C", "#1F6F5C"),
+    ("#1F6F5CFF", "#1F6F5C"), ("#12345", ""), ("charcoal", ""), ("", ""), (None, ""), (333, ""),
+])
+def test_a_colour_is_read_in_its_short_form_too(written, colour):
+    assert concept.clean_hex(written) == colour
+
+
+@pytest.mark.parametrize("name", ["brand_missing_comma", "brand_short_colour"])
+def test_the_small_slips_of_the_real_model_end_no_concept(name):
+    """KI-245: these two answers failed, three times each, in the hardware checks."""
+    stub = StubClient([BROKEN[name]])
+    result = asyncio.run(concept.VLMConceptAuthor(stub).author(concept.BrandBrief(product="data checks", name="Plumbline")))
+    assert len(stub.calls) == 1
+    assert len(result["palette"]) == 5 and all(re.fullmatch("#[0-9A-F]{6}", c["hex"]) for c in result["palette"])
+    assert len(result["logo_ideas"]) == 3 and all(i["prompt"] for i in result["logo_ideas"])
+    if name == "brand_short_colour":
+        assert result["palette"][3]["hex"] == "#333333"
 
 
 def test_vlm_author_gives_up():
     with pytest.raises(concept.ConceptError):
         asyncio.run(concept.VLMConceptAuthor(StubClient(["x", "y"]), max_retries=1).author(
             concept.BrandBrief(product="coffee")))
+
+
+BROKEN = json.loads((Path(__file__).parent / "data" / "broken_model_answers.json").read_text(encoding="utf-8"))
 
 
 def _real_concept():

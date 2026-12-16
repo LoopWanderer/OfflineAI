@@ -166,6 +166,39 @@ def test_vlm_stylist_retries_then_gives_up():
     assert len(stub.calls) == 3
 
 
+BROKEN = json.loads((Path(__file__).parent / "data" / "broken_model_answers.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("name, suggestions", [
+    ("photo_example_copied", {"top": {"neckline": "V-neck", "sleeve": "short sleeves"}}),
+    ("photo_bracket_missing_p1", {"top": {"neckline": "crew neck", "sleeve": "short sleeves"},
+                                  "bottom": {"cut": "straight", "length": "ankle length"}}),
+    ("photo_bracket_missing_p2", {"top": {"neckline": "collared", "sleeve": "long sleeves"},
+                                  "bottom": {"rise": "mid-rise", "cut": "slim", "length": "ankle length"}}),
+])
+def test_the_small_slips_of_the_real_model_end_no_analysis(name, suggestions):
+    """KI-245: for someone in a dress the model copied `"bottom": {...}` from the app's own
+    example (17 of 27 answers); others left out the last bracket."""
+    stub = StubClient([BROKEN[name], WHOLE])
+    analysis = asyncio.run(stylist.VLMStylist(stub).analyze(_photo()))
+    assert len(stub.calls) == 2  # one answer, and the question about the feet
+    assert analysis["suggestions"] == suggestions
+    assert analysis["full_body"] and analysis["summary"].startswith("The person is wearing")
+
+
+def test_the_example_shows_every_piece_written_out():
+    text = stylist.build_analysis_messages(_photo())[1]["content"][0]["text"]
+    assert "{...}" not in text and '"bottom": {"type": "..."' in text
+
+
+def test_the_last_analysis_is_a_fresh_one():
+    stub = StubClient(["nope"] * 3)
+    with pytest.raises(stylist.StylistError):
+        asyncio.run(stylist.VLMStylist(stub, max_retries=2).analyze(_photo()))
+    said = [call[1]["content"][0]["text"] for call in stub.calls]
+    assert "these problems" in said[1] and said[2] == said[0]
+
+
 # What the real model wrote about six photos in the hardware checks of 2026-12-16.
 REAL_ANALYSES = json.loads((Path(__file__).parent / "data" / "atelier_real_answers.json").read_text(
     encoding="utf-8"))["photo_analyses"]

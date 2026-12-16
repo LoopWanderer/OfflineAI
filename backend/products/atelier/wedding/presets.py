@@ -32,12 +32,11 @@ import csv
 import io
 import json
 import logging
-import re
 import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
-from backend import config
+from backend import config, model_json
 from backend.products.atelier.wedding import budget
 
 log = logging.getLogger("offline_ai.atelier.wedding.presets")
@@ -440,34 +439,16 @@ def plan_from_json(text: str) -> Dict[str, Any]:
 # Reply parsing (tolerant JSON extraction from a VLM reply)
 # ===========================================================================
 
-_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.S | re.I)
-
-
 def parse_plan_json(text: str) -> Dict[str, Any]:
-    """Extract a JSON object from a (possibly fenced or chatty) VLM reply. Tries,
-    in order: the whole string, a ```json fenced block, and the span from the
-    first '{' to the last '}'. Raises `PlanParseError`."""
-    candidates: List[str] = []
-    stripped = (text or "").strip()
-    if stripped:
-        candidates.append(stripped)
-    fence = _FENCE_RE.search(text or "")
-    if fence:
-        candidates.append(fence.group(1).strip())
-    start, end = (text or "").find("{"), (text or "").rfind("}")
-    if start != -1 and end != -1 and end > start:
-        candidates.append(text[start : end + 1])
-    for candidate in candidates:
-        try:
-            parsed = json.loads(candidate)
-        except (json.JSONDecodeError, TypeError):
-            continue
-        if isinstance(parsed, dict):
-            return parsed
-    raise PlanParseError(
-        "could not find a JSON object in the model reply (the model must return "
-        "strict JSON, not prose)"
-    )
+    """The JSON object in a (possibly fenced or chatty) VLM reply, small slips mended
+    (`model_json.py`). Raises `PlanParseError`."""
+    try:
+        return model_json.read_object(text)
+    except model_json.NoJsonError as exc:
+        raise PlanParseError(
+            f"could not find a JSON object in the model reply ({exc}; the model must "
+            "return strict JSON, not prose)"
+        ) from exc
 
 
 # ===========================================================================

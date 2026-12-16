@@ -6,8 +6,10 @@ A concept is the raw material for the logo and the kit:
      "palette": [{"role", "hex", "name"}], "font": <BRAND_FONTS id>,
      "logo_ideas": [{"title", "description", "prompt"}], "voice": str}
 
-The REAL author prompts the VLM, parses the JSON, validates it, and re-asks
-with the errors (up to `BRAND_CONCEPT_MAX_RETRIES`), like Wedding's planner.
+The REAL author prompts the VLM, parses the JSON (small slips mended, `model_json.py`),
+validates it, and re-asks with the errors (up to `BRAND_CONCEPT_MAX_RETRIES`), like
+Wedding's planner. The last attempt starts afresh: shown its own reply, the model tends to
+send it again letter for letter (KI-245).
 The MOCK author (`component_mode("vlm") == "mock"`) builds a coherent concept
 deterministically from the brief, so the whole flow runs in the sandbox.
 """
@@ -15,20 +17,19 @@ deterministically from the brief, so the whole flow runs in the sandbox.
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional
 
-from backend import config, model_manager, vlm
+from backend import config, model_json, model_manager, vlm
 from backend.products.atelier import design_jobs
 from backend.products.atelier.design_jobs import colour_name
 
 log = logging.getLogger("offline_ai.atelier.brand_designer.concept")
 
 PRODUCT_ID = config.BRAND_PRODUCT_ID
-_HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
+_HEX = re.compile(r"^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
 
 
 class BrandError(ValueError):
@@ -93,18 +94,21 @@ class BrandBrief:
 
 
 def parse_concept_json(reply: str) -> Dict[str, Any]:
-    """The first JSON object in the reply (code fences and prose tolerated)."""
-    text = (reply or "").strip()
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        raise ConceptError("the reply holds no JSON object")
+    """The JSON object in the reply (code fences, prose and small slips tolerated)."""
     try:
-        data = json.loads(text[start:end + 1])
-    except json.JSONDecodeError as exc:
-        raise ConceptError(f"the JSON does not parse: {exc.msg} at char {exc.pos}") from exc
-    if not isinstance(data, dict):
-        raise ConceptError("the JSON is not an object")
-    return data
+        return model_json.read_object(reply)
+    except model_json.NoJsonError as exc:
+        raise ConceptError(str(exc)) from exc
+
+
+def clean_hex(value: Any) -> str:
+    """A colour as "#1F6F5C": also from "#333", "1F6F5C" and one with a transparency at
+    its end. "" for anything else (KI-245: "#333" failed three attempts in a row)."""
+    match = _HEX.match(value.strip()) if isinstance(value, str) else None
+    if not match:
+        return ""
+    digits = match.group(1).upper()
+    return "#" + (digits[:6] if len(digits) > 3 else "".join(d * 2 for d in digits))
 
 
 def fill_logo_prompts(raw: Dict[str, Any]) -> None:
@@ -136,7 +140,7 @@ def validate_concept(raw: Dict[str, Any]) -> List[str]:
     else:
         for i, colour in enumerate(palette):
             hex_value = colour.get("hex") if isinstance(colour, dict) else colour
-            if not isinstance(hex_value, str) or not _HEX.match(hex_value.strip()):
+            if not clean_hex(hex_value):
                 errors.append(f"palette[{i}] needs a 'hex' like '#1F6F5C'")
     ideas = raw.get("logo_ideas")
     if not isinstance(ideas, list) or not ideas:
@@ -163,7 +167,7 @@ def normalize_concept(raw: Dict[str, Any], brief: BrandBrief) -> Dict[str, Any]:
     for i, colour in enumerate(raw.get("palette", [])[:6]):
         if isinstance(colour, str):
             colour = {"hex": colour}
-        hex_value = str(colour.get("hex", "")).strip().upper()
+        hex_value = clean_hex(colour.get("hex"))
         role = config.BRAND_PALETTE_ROLES[i] if i < len(config.BRAND_PALETTE_ROLES) else f"extra {i - 4}"
         palette.append({
             "role": role,
@@ -327,10 +331,10 @@ class VLMConceptAuthor:
         errors: List[str] = []
         reply = ""
         for attempt in range(self._max_retries + 1):
-            reply = await client.chat(
-                build_concept_messages(brief, errors if attempt else None, reply),
-                max_tokens=1500, temperature=0.7,
-            )
+            if 0 < attempt == self._max_retries:
+                errors, reply = [], ""  # the last attempt: a fresh one
+            reply = await client.chat(build_concept_messages(brief, errors, reply),
+                                      max_tokens=1500, temperature=0.7)
             try:
                 raw = parse_concept_json(reply)
             except ConceptError as exc:

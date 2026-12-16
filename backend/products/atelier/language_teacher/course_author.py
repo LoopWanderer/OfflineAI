@@ -57,7 +57,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from backend import config, vlm
+from backend import config, model_json, vlm
 from backend.products.atelier.language_teacher import exercises, wording
 from backend.products.atelier.language_teacher.exercises import (
     EX_FILL_BLANK,
@@ -632,34 +632,16 @@ def build_more_units_messages(spec: CourseSpec, course: Dict[str, Any], missing:
     ))]
 
 
-_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.S | re.I)
-
-
 def parse_course_json(text: str) -> Dict[str, Any]:
-    """Extract a JSON object from a (possibly fenced or chatty) VLM reply.
-    Tries, in order: the whole string, a ```json fenced block, and the span
-    from the first '{' to the last '}'. Raises `CourseParseError`."""
-    candidates: List[str] = []
-    stripped = (text or "").strip()
-    if stripped:
-        candidates.append(stripped)
-    fence = _FENCE_RE.search(text or "")
-    if fence:
-        candidates.append(fence.group(1).strip())
-    start, end = (text or "").find("{"), (text or "").rfind("}")
-    if start != -1 and end != -1 and end > start:
-        candidates.append(text[start : end + 1])
-    for candidate in candidates:
-        try:
-            parsed = json.loads(candidate)
-        except (json.JSONDecodeError, TypeError):
-            continue
-        if isinstance(parsed, dict):
-            return parsed
-    raise CourseParseError(
-        "could not find a JSON object in the model reply (the model must "
-        "return strict JSON, not prose)"
-    )
+    """The JSON object in a (possibly fenced or chatty) VLM reply, small slips mended
+    (`model_json.py`). Raises `CourseParseError`."""
+    try:
+        return model_json.read_object(text)
+    except model_json.NoJsonError as exc:
+        raise CourseParseError(
+            f"could not find a JSON object in the model reply ({exc}; the model must "
+            "return strict JSON, not prose)"
+        ) from exc
 
 
 # ===========================================================================
