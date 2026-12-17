@@ -288,3 +288,17 @@ def test_the_page_says_when_the_sides_of_the_angles_were_not_painted_ahead(open_
     """, answers=server)
     note = "The sides could not be painted ahead this time, so a view may show a strip along its edge."
     assert note not in said[0] and note in said[1]
+
+
+def test_furnishing_says_what_helps_against_glassy_furniture(page):
+    """KI-262, the owner's answer AC: a sentence at the slider, only where rooms are furnished; the default stays."""
+    assert page("""
+        for (let el = byId('staging-fidelity'); el; el = el.parentElement) el.hidden = false;
+        const hint = [...document.querySelectorAll('.studio-hint')].find((p) => p.textContent.startsWith('Furniture looks like glass?'));
+        const seen = ['furnish', 'restyle', 'exterior', 'furnish'].map((mode) => {
+          click(document.querySelector(`#staging-mode-pills [data-value=${mode}]`));
+          return [shown(hint), shown(byId('staging-fidelity'))];
+        });
+        return [hint.textContent, seen, byId('staging-fidelity').value];
+    """) == ["Furniture looks like glass? Move this down, or stage the room again.",
+             [[True, True], [False, True], [False, True], [True, True]], "0.85"]
