@@ -1,19 +1,54 @@
-# Owner decisions: approved work
+# Owner decisions
 
-The owner's decisions on the open quality and housekeeping calls from machine 2's Stage 2 checks
-(`BRINGUP_LOG.md` 2026-12-11, the four "Machine 2: ..." entries). The owner approved every recommendation
-on 2026-12-11 and asked that the work wait for a later session; on 2026-12-12 they said to start it. Work
-through it from here, and keep the status column current. The sheets, inputs and harness named below
-were outside the repo on machine 2 (sheets in `~/bringup_inputs/stage2/sheets/`, inputs in
-`~/bringup_inputs/stage2/inputs/` and `~/bringup_inputs/staging/inputs/`, the harness in `~/bringup_inputs/stage2/tools/`)
-and were lost with it on 2026-12-15. The decisions below stand; their sheets can no longer be opened.
+What the owner has decided, what is still open for them, and their standing rules for the work. Every row says what was
+asked, the options, the answer, and where it was built. The letters A to Z, then AA and on, are the questions' names in the
+other documents.
 
-Each item names its gate:
+## Open now
 
-- **Do**: approved as described. Build it with tests, record it, commit.
-- **Sheet → owner**: build the side-by-side sheet described, show it to the owner, and wait for their
-  choice before changing a default, a recipe or a strength.
-- **Ask first**: needs a separate OK that hasn't been given.
+| # | Question | Context | Options and recommendation | Blocks |
+|---|---|---|---|---|
+| F | KI-116: does ComfyUI read the prompt anew on Windows too? | On Linux ComfyUI drops its cache when RAM is short, which costs time. The Windows PC is planned with 64 GB | Nothing to choose yet. Keep ComfyUI's default cache; look at it on the Windows PC (item 8 below) | nothing |
+| AC | What should "Structure fidelity" be when a room is furnished? | The sentence at the slider is being built (a). Values in between are being tested on the card (b); the row is in the table below | Wait for the test's pictures, then one value, or leave it | KI-262, KI-266 |
+| CA | Do the optional packs belong to release 1.0? | SigLIP-2 and ColQwen2.5 (pictures and page images in the Knowledge Base) and Higgs Audio v2 (emotional speech) are built but off. They have never run for real. Six ledger rows wait for them (DV-031 to DV-035, DV-185) | (a) leave them out of 1.0: they stay off and the six rows are no condition for the sign-off; (b) install and test them on machine 3 first; (c) remove them from the app. Recommended: (a) | Task 9.4 |
+| CB | Is release 1.0 good enough with its two known limits? | Novels repeat events and can't be 200 to 300 pages (DV-060 and DV-064 fail, DV-065 hasn't run; KI-239). Language courses can contain wrong facts (KI-220). Both come from the 7B language model, and both pages say so. Phase 8 ends only when every row has passed | (a) accept both as known limits, and note it in the three rows; (b) look for a better language model that fits 16 GB and test it, which would mean running every text check again; (c) take long novels out: up to 25 chapters only. Recommended: (a) now, (b) after 1.0 if wanted | Task 8.5, 9.4 |
+| CC | Does the app still need an encrypted, obfuscated bundle? | Task 9.3 asks for a 7-Zip AES-256 archive and, if wanted, PyArmor, to protect the code. But the repository is public, so the code can be read anyway, and the app is for the owner alone | (a) no: a plain copy of the installed folder and the guide are enough; (b) yes, as planned, and make the repository private first. Recommended: (a) | Task 9.3 |
+
+## How to work (the owner's standing rules)
+
+- One GPU job at a time; only one ComfyUI can run (port 8188). Before each job check that the card is idle
+  (`nvidia-smi` about 2 MiB) and that ports 8000, 8188 and 8080 are free. Stop only processes you started.
+- Staging needs `OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real`. Give the smoke scripts a
+  generous `--timeout`. Record wall time, peak VRAM (`nvidia-smi` every 2 s; 0.2 s for short peaks) and peak
+  RAM (the cgroup's `total_rss`) for each job. `scripts/bringup/measure.sh <label> <command...>` does this
+  (machine 2's harness in `~/bringup_inputs/stage2/tools/` was lost with the machine); starting ComfyUI by hand:
+  `INSTALL_LINUX.md` §4a.
+- Look at every output image: a job that completes can still be wrong.
+- Seeds 20261210 and 4242; 1024×768 for staging.
+- Pictures of people: synthetic only, made with the app's FLUX Generate, kept in `~/bringup_inputs`, never
+  in the repo. Sheets go beside the results in `~/bringup_inputs/`. *Exception (the owner, 2026-12-15):* the
+  video targets (the clips a face is swapped onto, or upscaled) may be openly licensed real footage, kept
+  outside the repo in `~/bringup_inputs/video/` with its credits (`scripts/bringup/fetch_video_inputs.sh`:
+  two CC BY-SA 4.0 Wikimedia Commons clips). The source face of a swap stays synthetic
+  (`scripts/bringup/make_inputs.sh`, `faceswap_source`).
+- A default, recipe or strength changes only after the owner has seen the sheet and chosen. Pure bug fixes
+  (crashes, wrong wiring): fix them, add a regression test, record a KI row (take the highest number in
+  `KNOWN_ISSUES.md` plus one; with two sessions at work, agree on a range for each first).
+- Ask the owner before installing system or Python packages, before deleting model files, and before a step that
+  would take more than about 40 GB of disk.
+- Record: flip ledger rows in `DEFERRED_VERIFICATION.md` naming the machine, update the KI rows, add a dated
+  `BRINGUP_LOG.md` entry per piece of work, correct `PROJECT_STATUS.md` §2, §3, §6 and its date in place (no history
+  there), and keep the tables of this page current.
+- Before committing code, run the affected tests or the full suite
+  (`CUDA_VISIBLE_DEVICES="" OFFLINE_AI_COMFY_PORT=18188 env/bin/python -m pytest -q`, 8 to 15 min).
+  Scan the diff for tokens, emails and hostnames: the repo is public. Commit each step on `main` with its docs, then push.
+
+## The first nine decisions (2026-12-11, machine 2)
+
+The owner approved every recommendation on 2026-12-11 and said on 2026-12-12 to start. All are done or dropped but item 8,
+which waits for Windows. The sheets, inputs and harness named below were outside the repo on machine 2 and were lost with it
+on 2026-12-15; the decisions stand. Gates: **Do**: approved as described. **Sheet → owner**: show a side-by-side sheet and wait for
+the choice. **Ask first**: needs a separate OK.
 
 | # | Issue | Decision | Gate | Status |
 |---|---|---|---|---|
@@ -27,14 +62,9 @@ Each item names its gate:
 | 8 | KI-116: ComfyUI re-encodes under RAM pressure on Linux | Keep ComfyUI's default cache; check on the Windows machine | Do (record only) | approved, waits for Windows |
 | 9 | KI-120 / KI-119 leftovers | Delete the two "Hero" stub LoRAs and facexlib's three unused weight copies | Do | done 2026-12-12 (deleted; face swap and face restore ran with no download line) |
 
-Suggested order: the items without the GPU first (9, 6, the hint in 5), then the sheets one GPU job at a
-time (1, 4, 5, 7; 2 and 3 were dropped with their features), showing each sheet to the owner as it is ready.
+## The questions since 2026-12-13, with their answers
 
-## Open for the owner (2026-12-13; G–O added 2026-12-15; A–O answered 2026-12-15; D, KI-149's fix, removed 2026-12-15 once it landed; P–V and Y added and answered 2026-12-16; AA, BA, AB, W and X added and answered 2026-12-16)
-
-Nothing here blocks the machine-3 setup or the checks in `PROJECT_STATUS.md` §6; each waits for the owner's word.
-The owner answered A, B, E, G–O and KI-049 on 2026-12-15: the answers are under the table. P, Q, R, S, T and Z1
-were answered on 2026-12-16, in the table. U, V, Y and AA were answered on 2026-12-16 as well, and later that day W, X, BA and AB. Open: F (Windows), AC and AD (added 2026-12-17).
+Everything here is answered and built, except F and AC's second half (above). The answers of 2026-12-15 are under the table.
 W and X are about the look-around tour, with DV-373's pictures. **W, yes:** the view stops at 52° up and down instead of 60°. At 60°
 the tip of the twisted middle showed in three of four rooms, at 52° in none (`run_g9_tour/v_2.jpg`, `v_pano.jpg`). **X, yes:** the
 app names the colours of the walls, the floor and the ceiling for the AI itself (KI-229); the photo reader finds them, and a
@@ -223,36 +253,6 @@ approval, so the fallback applied: the Try-On page no longer offers the Automati
 mask works as before), KI-049 is closed as won't fix, DV-098 is retired, and the 19 packages were removed again.
 The DensePose and SCHP model files (`--group tryon`) are now unused: deleting them is yours to decide. Windows looks
 no better (`KNOWN_ISSUES.md` KI-049).
-
-## How to work (the owner's standing rules)
-
-- One GPU job at a time; only one ComfyUI can run (port 8188). Before each job check that the card is idle
-  (`nvidia-smi` about 2 MiB) and that ports 8000, 8188 and 8080 are free. Stop only processes you started.
-- Staging needs `OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real`. Give the smoke scripts a
-  generous `--timeout`. Record wall time, peak VRAM (`nvidia-smi` every 2 s; 0.2 s for short peaks) and peak
-  RAM (the cgroup's `total_rss`) for each job. `scripts/bringup/measure.sh <label> <command...>` does this
-  (machine 2's harness in `~/bringup_inputs/stage2/tools/` was lost with the machine); starting ComfyUI by hand:
-  `INSTALL_LINUX.md` §4a.
-- Look at every output image: a job that completes can still be wrong.
-- Seeds 20261210 and 4242; 1024×768 for staging.
-- Pictures of people: synthetic only, made with the app's FLUX Generate, kept in `~/bringup_inputs`, never
-  in the repo. Sheets go in `~/bringup_inputs/stage2/sheets/`. *Exception (the owner, 2026-12-15):* the
-  video targets (the clips a face is swapped onto, or upscaled) may be openly licensed real footage, kept
-  outside the repo in `~/bringup_inputs/video/` with its credits (`scripts/bringup/fetch_video_inputs.sh`:
-  two CC BY-SA 4.0 Wikimedia Commons clips). The source face of a swap stays synthetic
-  (`scripts/bringup/make_inputs.sh`, `faceswap_source`).
-- A default, recipe or strength changes only after the owner has seen the sheet and chosen. Pure bug fixes
-  (crashes, wrong wiring): fix them, add a regression test, record a KI row (take the highest number in
-  `KNOWN_ISSUES.md` plus one; with two sessions at work, agree on a range for each first).
-- Ask the owner before installing system or Python packages, before deleting model files other than those
-  in item 9, and before a step that would take more than about 40 GB of disk.
-- Record: flip ledger rows in `DEFERRED_VERIFICATION.md` naming the machine, update the KI rows, add a dated
-  `BRINGUP_LOG.md` entry per piece of work, keep `PROJECT_STATUS.md` §2, §3, §6 and "Last updated" current,
-  and this table.
-- Before committing code, run the affected tests or the full suite
-  (`CUDA_VISIBLE_DEVICES="" OFFLINE_AI_COMFY_PORT=18188 env/bin/python -m pytest -q`, about 7.5 min, with
-  nothing on the GPU). Scan the diff for tokens, emails and hostnames: the repo is public. Commit each step
-  on `main` with its docs, then push.
 
 ## 1. KI-125: Place My Furniture in a small box
 

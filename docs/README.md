@@ -4,10 +4,10 @@ Start with **`PROJECT_STATUS.md`**. It says where the project stands and what to
 
 | Doc | What |
 |---|---|
-| `PROJECT_STATUS.md` | current state per phase, stage and engine; how to resume; next tasks |
+| `PROJECT_STATUS.md` | the roadmap with every task, its status and who it waits for; state per product and engine; how to resume; next tasks |
 | `BRINGUP_LOG.md` | dated log of real-hardware work: what was run, found and fixed |
 | `KNOWN_ISSUES.md` | register of every known defect (KI-xxx): severity, location, status |
-| `OWNER_DECISIONS.md` | the owner's standing rules for the work, the decisions made and built, and what is open for the owner |
+| `OWNER_DECISIONS.md` | what is open for the owner, the standing rules for the work, and the decisions made and built |
 | `DEFERRED_VERIFICATION.md` | the Phase-8 hardware-check ledger (DV-xxx); every sandbox task appended rows; 🐧 marks checks passed on Linux |
 | `INSTALL_LINUX.md` | running on Linux: launchers, llama.cpp CUDA build, ComfyUI setup, mock/real switches, verified results |
 | `INSTALL_OFFLINE.md` | Windows: dev machine → encrypted bundle → offline install (Task 0.12) |

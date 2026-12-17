@@ -21,13 +21,9 @@ A Model Manager loads one product's models at a time so the 16 GB VRAM budget ho
 
 ## Status
 
-Phases 0–7 are built and tested in **mock mode**: placeholder engines and no GPU needed. Phase 8,
-bringing up the real engines, is in progress on Linux. Text Hub and the Knowledge Base run for
-real; Image Studio is being brought up (Generate, Edit, sketch, style, try-on with a painted mask,
-Custom Subject with a trained LoRA, face swap and Virtual Staging have run for real). Audio Studio's
-engines and Video Studio have run for real too (2026-12-15); parts of Atelier are still to come. The
-bring-up runs on a third Ubuntu GPU machine: `docs/PROJECT_STATUS.md` §4a is the checklist for a move,
-`docs/INSTALL_LINUX.md` the install guide.
+Everything planned is built, and every engine but the optional packs has run for real on Linux with a 16 GB card (RTX 2000 Ada). Still to come:
+the installation on the Windows PC (Phase 8) and the final acceptance with the network cable out (Phase 9), which make
+release 1.0. Known limits: novels repeat events, and language courses can contain wrong facts; both pages say so.
 
 **For the current state and the next task, read [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md).**
 
@@ -39,24 +35,24 @@ Linux ([`docs/INSTALL_LINUX.md`](docs/INSTALL_LINUX.md)):
 uv venv -p 3.12 env && source env/bin/activate
 uv pip install -r requirements.txt huggingface_hub
 ./start_offline_ai.sh                      # everything mock; open http://127.0.0.1:8000
-OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real ./start_offline_ai.sh   # real engines
+OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real ./start_offline_ai.sh   # real engines (all of them: docs/PROJECT_STATUS.md §5)
 ```
 
 Windows (the design target; [`docs/INSTALL_OFFLINE.md`](docs/INSTALL_OFFLINE.md)):
 `scripts\install_offline.bat`, then `start_offline_ai.bat`.
 
-Tests: `env/bin/python -m pytest -q` (install `pytest` into `env/` first). Everything passes (1,857
-tests on 2026-12-13); the run takes about 7.5 minutes with the venv on a local disk, up to ~45 minutes on
-network storage.
+Tests: `CUDA_VISIBLE_DEVICES="" OFFLINE_AI_COMFY_PORT=18188 env/bin/python -m pytest -q` (install `pytest` into `env/`
+first). About 3,800 tests in 8 to 15 minutes with the venv on a local disk; the last result is in
+[`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) §5.
 
 ## Documentation map
 
 | Read | For |
 |---|---|
-| [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) | where things stand, how to resume, next tasks |
+| [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) | the roadmap, where things stand, how to resume, next tasks |
 | [`docs/BRINGUP_LOG.md`](docs/BRINGUP_LOG.md) | dated history of real-hardware work |
 | [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) | every known defect, with severity and status |
-| [`docs/OWNER_DECISIONS.md`](docs/OWNER_DECISIONS.md) | the owner's standing rules for the work, and what waits for the owner |
+| [`docs/OWNER_DECISIONS.md`](docs/OWNER_DECISIONS.md) | what waits for the owner, the standing rules for the work, every decision so far |
 | [`docs/DEFERRED_VERIFICATION.md`](docs/DEFERRED_VERIFICATION.md) | the checks that need real hardware, and which have passed |
 | [`docs/INSTALL_LINUX.md`](docs/INSTALL_LINUX.md) / [`docs/INSTALL_OFFLINE.md`](docs/INSTALL_OFFLINE.md) | installing on Linux / Windows |
 | [`docs/MODEL_SOURCES.md`](docs/MODEL_SOURCES.md) | every model file: where it comes from, its size, its license |
