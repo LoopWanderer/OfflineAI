@@ -522,13 +522,13 @@ def test_the_novel_page_shows_what_a_stopped_book_had_planned_and_where_an_answe
         return [items, byId('novel-result').hidden, byId('novel-error').textContent];
     """, answers="""
         const result = { title: 'T', complete: false, chapter_count: 1, word_count: 2,
-          chapters: [{ index: 1, title: 'Fog', text: 'It rained.' }],
+          chapters: [{ index: 1, title: 'Fog', heading: 'Chapter 1: Fog', text: 'It rained.' }],
           story_bible: { threads: [{ description: 'Who rings?', status: 'resolved', resolved_chapter: 1, answer: 'Tom',
                                      evidence: '"It was Tom."' }] },
-          plan: { chapters: [{ number: 1, title: 'Fog', arc: 'A' }, { number: 2, title: 'Ice', arc: 'They skate.' }] } };
+          plan: { chapters: [{ number: 1, heading: 'Chapter 1: Fog', arc: 'A' }, { number: 2, heading: 'Kapitel 2: Eis', arc: 'They skate.' }] } };
         const answer = (method, path) => /novel|job/.test(path)
           ? { id: 'n1', status: 'cancelled', error: 'Stopped.', sections: [], meta: {}, result } : {};
-    """) == [["Who rings? (resolved ch.1: Tom) — in the text: “It was Tom.”", "Chapter 2: Ice — They skate."],
+    """) == [["Who rings? (resolved ch.1: Tom) — in the text: “It was Tom.”", "Kapitel 2: Eis — They skate."],
              False, "Stopped."]
 
 

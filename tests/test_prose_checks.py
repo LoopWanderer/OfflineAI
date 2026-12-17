@@ -377,7 +377,7 @@ class Novelist:
             true = ANSWERS[THREADS.index(question)]
             return json.dumps({"answer": f"ANSWER: {true}", "sentence": true, "answered": self.gullible or true in passage})
         if '"happened": ' in prompt:
-            n = int(re.search(r"^Chapter (\d+)", prompt, re.MULTILINE).group(1))
+            n = int(re.search(r"^(?:Chapter|Kapitel|Capítulo) (\d+)", prompt, re.MULTILINE).group(1))
             if n in self.unreadable:
                 return "What a lovely chapter!"
             closed = "closing scene text" in prompt
@@ -407,8 +407,8 @@ class Novelist:
         return cut(text + " And then") if self.scenes == self.cut_off else text
 
 
-def _novel(tmp_path, model, **kwargs):
-    spec = longform.NovelSpec.build(premise="A bell rings in a drowned village.", target_chapters=3, words_per_chapter=1400)
+def _novel(tmp_path, model, premise="A bell rings in a drowned village.", **kwargs):
+    spec = longform.NovelSpec.build(premise=premise, target_chapters=3, words_per_chapter=1400)
     return run(longform.run_novel(spec, client=model, draft_index=longform.DraftIndex.session_local(tmp_path / "draft"), **kwargs))
 
 
@@ -681,6 +681,71 @@ def test_a_scene_that_was_cut_off_is_finished(tmp_path):
 def test_a_chapter_number_is_printed_once(title, number, printed):
     """KI-189: "Chapter 2: The Climb" was printed as a bare "Chapter 2"."""
     assert longform.chapter_heading(number, longform.chapter_title(title, number)) == printed
+
+
+UHR = ("Die Uhrmacherin Greta Albers findet in der Standuhr ihres verstorbenen Vaters einen Brief an eine Frau, deren Namen sie nie "
+       "gehört hat. Sie will die Frau finden, bevor die Werkstatt verkauft wird.")
+FARO = ("Inés Roldán llega a un faro abandonado de la costa gallega para catalogar los libros de su tío. En el último diario alguien ha "
+        "arrancado una página, y cada noche la lámpara se enciende sola.")
+
+
+class Listener(Novelist):
+    """Keeps the system prompts too, and what each request is for."""
+
+    def __init__(self):
+        super().__init__(no_scenes=(2,))
+        self.asked = []
+
+    async def chat(self, messages, **settings):
+        self.asked.append((messages[0]["content"], user(messages)))
+        return await super().chat(messages, **settings)
+
+
+@pytest.mark.parametrize("premise, language, heading", [(UHR, "German", "Kapitel"), (FARO, "Spanish", "Capítulo")])
+def test_the_books_language_is_named_from_the_first_request_on(tmp_path, premise, language, heading):
+    """KI-259: 9 of 13 scenes came in English first, because nothing had said which language the book is in."""
+    model = Listener()
+    book = _novel(tmp_path, model, premise)
+    plans = [prompt for system, prompt in model.asked if "Now write Chapter" not in prompt]
+    for wanted in ('"characters": [{', '{"chapters": [', '"answers": [', '"event": ', '{"scenes": [{"beat"', '"happened": "<'):
+        assert any(wanted in prompt for prompt in plans), wanted
+        assert all(f"Write every text in {language}, also the titles." in prompt for prompt in plans if wanted in prompt), wanted
+    scenes = [system for system, prompt in model.asked if "Now write Chapter" in prompt]
+    assert len(scenes) >= 6 and all(system.endswith(f" Write in {language}.") for system in scenes)
+    for text in (book.draft_markdown, book.draft_text):
+        assert f"{heading} 1: The First Toll\n" in text and f"{heading} 3\n" in text and "Chapter" not in text
+    public = book.to_public()
+    assert [c["heading"] for c in public["chapters"]] == [c["heading"] for c in public["plan"]["chapters"]]
+
+
+@pytest.mark.parametrize("premise", [SISTERS, "A bell.", "Ein Leuchtturm.", f"{SISTERS} One is a Spanish captain."])
+def test_an_english_book_is_asked_for_as_before(tmp_path, premise):
+    model = Listener()
+    book = _novel(tmp_path, model, premise)
+    assert not any("Write every text in" in prompt or " Write in " in system for system, prompt in model.asked)
+    assert "\n## Chapter 1: The First Toll\n" in book.draft_markdown
+
+
+def test_headings_in_the_seven_languages():
+    said = [longform.chapter_heading(2, "X", language) for language in ("", "german", "spanish", "french", "russian", "chinese", "japanese")]
+    assert said == ["Chapter 2: X", "Kapitel 2: X", "Capítulo 2: X", "Chapitre 2: X", "Глава 2: X", "第2章：X", "第2章：X"]
+    # What the model puts before its own title goes in each of them.
+    assert [longform.chapter_title(heading, 2) for heading in said] == ["X"] * 7
+    assert longform.chapter_heading(2, "Chapter 2", "german") == "Kapitel 2"
+
+
+@pytest.mark.parametrize("question, answer, says_nothing", [
+    ("Wem gehört der Brief?", "Es ist ein altes Geheimnis der Vergangenheit", True), ("Wem gehört der Brief?", "Seiner Schwester Klara", False),
+    ("¿Quién enciende la lámpara?", "Un secreto misterioso del pasado", True), ("¿Quién enciende la lámpara?", "Su tío Brais, que sigue vivo", False)])
+def test_an_answer_that_says_nothing_in_the_books_language(question, answer, says_nothing):
+    assert longform._says_nothing(question, answer) == says_nothing
+
+
+@pytest.mark.parametrize("answer, kept", [("noch nicht bekannt", False), ("Das bleibt offen", False), ("aún no se sabe", False), ("ещё не раскрыто", False),
+                                          ("Der Unbekannte ist ihr Bruder", True), ("El desconocido es su tío", True), ("Неизвестный — её брат", True)])
+def test_no_answer_is_filed_as_one_in_the_books_language(answer, kept):
+    reply = json.dumps({"happened": "x", "answered": [{"question": 1, "answer": answer, "sentence": "y"}]})
+    assert bool(longform.parse_record(reply, [longform.PlotThread("Wer?", 1, 1)]).answered) == kept
 
 
 def test_chapter_titles_are_in_the_files_and_on_the_page(tmp_path, open_page):

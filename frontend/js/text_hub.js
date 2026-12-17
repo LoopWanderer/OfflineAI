@@ -925,8 +925,7 @@
       // A book that isn't finished, or was stopped: what was planned for the rest (KI-237).
       const planned = result.complete || !result.plan ? [] : result.plan.chapters || [];
       section("Planned, not written yet", planned.slice((result.chapters || []).length), (li, c) => {
-        li.textContent =
-          `Chapter ${c.number}${c.title && c.title !== `Chapter ${c.number}` ? `: ${c.title}` : ""} — ${c.arc}`;
+        li.textContent = `${c.heading} — ${c.arc}`;
       });
       bibleEl.hidden = false;
     }
@@ -938,11 +937,7 @@
       (result.chapters || []).forEach((chapter) => {
         const h = document.createElement("h4");
         h.className = "essay-section-heading";
-        const label =
-          chapter.title && chapter.title !== `Chapter ${chapter.index}`
-            ? `Chapter ${chapter.index}: ${chapter.title}`
-            : `Chapter ${chapter.index}`;
-        h.textContent = label;
+        h.textContent = chapter.heading;
         bodyEl.appendChild(h);
         String(chapter.text || "")
           .split(/\n{2,}/)

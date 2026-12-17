@@ -84,7 +84,7 @@ import math
 import re
 from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel
 
@@ -303,6 +303,30 @@ class NovelSpec:
     @property
     def target_words(self) -> int:
         return self.target_chapters * self.words_per_chapter
+
+    @property
+    def said(self) -> str:
+        """What the user wrote about the book."""
+        return f"{self.premise} {self.style_notes or ''}"
+
+    def language(self, plan: str = "") -> str:
+        """The language the book is to be in, "" for English and where it can't be told.
+        `plan`, made from the premise, helps where that is too short to tell."""
+        return _named(text_checks.book_languages(self.said, plan))
+
+
+def _named(languages: Iterable[str]) -> str:
+    """The one language of a set (`text_checks.book_languages`) that a request has to name:
+    "" for English, which the model writes by itself (KI-259), and for none or several."""
+    found = list(languages)
+    return found[0] if len(found) == 1 and found[0] != "english" else ""
+
+
+def _in_language(language: str) -> str:
+    """What a request for a part of the plan says about its language. In English ones the
+    scenes of a German book were first written in English too (KI-259)."""
+    return (f"\n\nWrite every text in {language.capitalize()}, also the titles. The names of the JSON fields stay "
+            "as they are.") if language else ""
 
 
 def plan_scene_count(words_per_chapter: int) -> int:
@@ -964,7 +988,7 @@ async def generate_story_bible(
         '"answer": "<how it turns out: the concrete solution, with names and reasons>", '
         '"resolve_by_chapter": <int>}]}\n'
         f"Two to {min(6, 3 + spec.target_chapters // 12)} threads, the most important first. Each is one "
-        "question that one sentence can answer."
+        f"question that one sentence can answer.{_in_language(spec.language())}"
     )
     bible = await prose.ask_for_json(
         client, _messages(system, directive), parse=lambda reply: parse_bible(reply, spec),
@@ -988,7 +1012,18 @@ _VAGUE_WORDS = text_checks.content_words(
     "secret secrets mystery mysterious truth power powerful legacy purpose meaning destiny fate past future "
     "something someone somehow important crucial key hidden unknown ancient dark real true great strange "
     "reveal reveals revealed uncover uncovered discover discovered change changes changed forever everything "
-    "story world life lives connection connected force forces answer answers")
+    "story world life lives connection connected force forces answer answers "
+    # The plan of a German book is in German (KI-259).
+    "geheimnis geheimnisse rätsel wahrheit macht kraft vermächtnis schicksal vergangenheit zukunft etwas jemand schlüssel "
+    + " ".join(word + ending for ending in ("", "e", "es", "en", "er", "em") for word in (
+        "alt", "dunkl", "echt", "wahr", "groß", "mächtig", "wichtig", "seltsam", "geheimnisvoll", "verborgen", "unbekannt")) +
+    " enthüllt entdeckt ändert verändert alles geschichte welt leben "
+    "secreto secretos misterio misterioso verdad poder poderoso legado destino pasado futuro algo alguien importante clave oculto "
+    "desconocido antiguo oscuro real verdadero grande extraño revela descubre cambia todo historia mundo vida "
+    "secret secrets mystère mystérieux vérité pouvoir puissant héritage destin passé avenir quelque quelqu'un caché inconnu ancien "
+    "sombre réel vrai étrange révèle découvre change tout histoire monde vie "
+    "тайна секрет загадка загадочный правда истина сила власть могущество наследие судьба прошлое будущее что-то кто-то важный ключ "
+    "скрытый неизвестный древний тёмный настоящий великий странный раскрывает меняет всё история мир жизнь")
 
 
 def _says_nothing(question: str, answer: str) -> bool:
@@ -1072,7 +1107,7 @@ async def generate_story(
         f"part{'s' if n_acts > 1 else ''}. Every part tells other events than the parts before it and goes on from "
         "where they stopped: nothing is found out, decided or fought over twice. An answer names the person, "
         'the thing, the place or the reason. "A secret", "the truth" or "a great power" is no answer: say '
-        "which, and what it is."
+        f"which, and what it is.{_in_language(spec.language(bible.logline))}"
     )
 
     def empty(story: Story) -> List[int]:
@@ -1159,9 +1194,15 @@ def chapter_title(title: str, number: int) -> str:
     return _NUMBERED_TITLE_RE.sub("", title).strip() or f"Chapter {number}"
 
 
-def chapter_heading(number: int, title: str) -> str:
-    """What is printed above a chapter."""
-    return f"Chapter {number}" if title in ("", f"Chapter {number}") else f"Chapter {number}: {title}"
+_CHAPTER = {"german": "Kapitel {}", "spanish": "Capítulo {}", "french": "Chapitre {}", "russian": "Глава {}",
+            "chinese": "第{}章", "japanese": "第{}章"}
+
+
+def chapter_heading(number: int, title: str, language: str = "") -> str:
+    """What is printed above a chapter, in the book's language (KI-259)."""
+    heading = _CHAPTER.get(language, "Chapter {}").format(number)
+    return heading if title in ("", f"Chapter {number}") else \
+        f"{heading}{'：' if language in ('chinese', 'japanese') else ': '}{title}"
 
 
 @dataclass
@@ -1356,7 +1397,8 @@ async def generate_book_outline(
             f"{ask} Return ONLY a JSON object:\n"
             '{"chapters": [{"number": <chapter number>, "title": "<title>", "arc": "<what happens in this '
             'chapter and what is different after it, in one or two sentences>", "pov": "<point-of-view character>"}]}\n'
-            "Every chapter has its own event and its own title. Nothing happens twice in the book.",
+            "Every chapter has its own event and its own title. Nothing happens twice in the book."
+            + _in_language(spec.language(bible.logline)),
             "Your last try told some things twice. Let something else happen there:\n" + "\n".join(repeats)
             if repeats else "") if part)
         messages = [
@@ -1413,7 +1455,7 @@ async def put_plan_right(
     that is cut out."""
     if vlm.is_canned(client):
         return
-    said = f"{spec.premise} {spec.style_notes or ''}"
+    said = spec.said
 
     def read(place) -> str:
         holder, at = place
@@ -1683,7 +1725,7 @@ async def generate_scene_plan(
             '"change": "<the one thing that is different afterwards: what someone now knows, has, has lost, has '
             'decided or has done>", "setting": "<the place>", "characters": ["<bible names>"]}]}\n'
             "Each scene follows from the one before it. What is found, learned, said or settled in one scene stays "
-            "so: no later scene finds, learns or settles it again.",
+            "so: no later scene finds, learns or settles it again." + _in_language(spec.language(bible.logline)),
             wish) if block)
         messages = _messages(system, directive)
         accountant.account(label, messages, config.NOVEL_OUTLINE_MAX_TOKENS)
@@ -1740,6 +1782,7 @@ async def generate_chapter_outline(
         f"what they have already found out or done. Return ONLY a JSON object:\n"
         '{"scenes": [{"beat": "<what happens: goal, conflict, turn>", '
         '"setting": "<a bible setting>", "characters": ["<bible names>"]}]}'
+        + _in_language(spec.language(bible.logline))
     )
     outline = await prose.ask_for_json(
         client, _messages(system, directive),
@@ -1920,12 +1963,13 @@ def _clean_scene_text(text: str) -> str:
     return cleaned.strip()
 
 
-def build_scene_system_prompt(spec: NovelSpec, bible: StoryBible) -> str:
+def build_scene_system_prompt(spec: NovelSpec, bible: StoryBible, language: str = "") -> str:
     return (
         f"You are writing a {bible.genre} novel titled \"{bible.title}\". Write "
         f"vivid, immersive scene prose consistent with the story bible. Do NOT "
         f"restate the chapter or scene heading, do NOT add notes about your "
         f"process, and do NOT mention being an AI. Output only the scene's prose."
+        + (f" Write in {language.capitalize()}." if language else "")
     )
 
 
@@ -2028,20 +2072,20 @@ async def generate_scene(
         f"{scene.beat} {' '.join(scene.characters)} {scene.setting}",
         k=config.NOVEL_RETRIEVAL_K,
     )
-    system = build_scene_system_prompt(spec, bible)
+    so_far = "\n\n".join([prev_chapter_tail, *(s.text for s in earlier_scenes)])
+    languages = text_checks.book_languages(spec.said, f"{bible.logline} {plan.arc} {scene.beat}", so_far)
+    system = build_scene_system_prompt(spec, bible, _named(languages))
     directive = build_scene_directive(
         bible=bible, plan=plan, scene=scene, n_scenes=len(outline.scenes),
         prior_summaries=prior_summaries, prev_chapter_tail=prev_chapter_tail,
         retrieved=retrieved, per_scene_words=per_scene_words,
         earlier_scenes=earlier_scenes, due=due, later=later, ending=ending,
     )
-    said = f"{spec.premise} {spec.style_notes or ''}"
-    so_far = "\n\n".join([prev_chapter_tail, *(s.text for s in earlier_scenes)])
     text = await prose.write_anew(
         client, _messages(system, directive), earlier=known, clean=_clean_scene_text,
         max_tokens=scene_max_output_tokens(per_scene_words), temperature=0.8,
-        label=f"ch{plan.number}/sc{scene.number}:prose", account=accountant.account, book=said,
-        languages=text_checks.book_languages(said, f"{bible.logline} {plan.arc} {scene.beat}", so_far),
+        label=f"ch{plan.number}/sc{scene.number}:prose", account=accountant.account, book=spec.said,
+        languages=languages,
     )
     return GeneratedScene(
         chapter=plan.number, scene=scene.number, beat=scene.beat,
@@ -2081,7 +2125,11 @@ _MOST_FACTS = 8
 # "Not answered yet" filed under the answered questions.
 _NO_ANSWER_RE = re.compile(
     r"\b(?:not (?:yet )?(?:answered|revealed|resolved|known|clear|stated|explained)|un(?:known|resolved|clear|answered)|"
-    r"remains? (?:open|a mystery|to be)|still open|no answer)\b", re.IGNORECASE)
+    r"remains? (?:open|a mystery|to be)|still open|no answer|"
+    r"(?:noch )?(?:nicht|un)\s?(?:beantwortet|bekannt|geklärt|enthüllt|klar)|bleibt offen|keine antwort|"
+    r"(?:aún |todavía )?(?:no se (?:sabe|revela|responde)|sin (?:respuesta|resolver))|"
+    r"(?:pas encore|n'est pas) (?:révélé|résolu|connu|répondu)e?|sans réponse|"
+    r"(?:ещё |пока )?(?:не (?:раскрыт|известн|решен|ясн)\w*|неизвестно)|нет ответа)\b|尚未|没有答案|未知|不明|まだ(?:わから|明かされ)", re.IGNORECASE)
 
 
 # In {"name": "Ella", "where": "in the hut"} the keys say what the texts are; in
@@ -2234,7 +2282,7 @@ async def _ends_as_planned(
 
 async def record_chapter(
     plan: ChapterPlan, chapter_text: str, open_threads: Sequence[PlotThread],
-    *, client: vlm.ChatClient, accountant: TokenAccountant, due: Sequence[PlotThread] = (),
+    *, client: vlm.ChatClient, accountant: TokenAccountant, due: Sequence[PlotThread] = (), language: str = "",
 ) -> Optional[ChapterRecord]:
     """Have the model read a finished chapter and note what it says: one call a chapter,
     a second one when the first reply can't be read. None when that can't be read
@@ -2260,14 +2308,14 @@ async def record_chapter(
                         f"{raw[-(room * 2 // 3):].decode(errors='ignore')}")
     directive = (
         (f"Questions the book still has to answer:\n{questions}\n\n" if questions else "")
-        + f"{chapter_heading(plan.number, plan.title)}\n\n{chapter_text}\n\n---\nReturn ONLY a JSON object:\n"
+        + f"{chapter_heading(plan.number, plan.title, language)}\n\n{chapter_text}\n\n---\nReturn ONLY a JSON object:\n"
         '{"happened": "<what happens in this chapter, in order, in 50 to 80 words, with how it ends>", '
         '"now": {"<name of a person or an important thing>": "<where they are and how things stand with them at the end>"}, '
         '"facts": ["<something that is now done and stays so: who found, learned, got, lost, decided or did what>"], '
         '"answered": [{"question": <number from the list>, "answer": "<the answer as the text gives it>", '
         '"sentence": "<the sentence of the chapter that gives it, copied word for word>"}]}\n'
         'Put a question under "answered" only if this chapter\'s text gives its answer clearly. A hint, a '
-        "suspicion or a plan to find out is no answer. An empty list is fine."
+        f"suspicion or a plan to find out is no answer. An empty list is fine.{_in_language(language)}"
     )
     record = await prose.ask_for_json(
         client, _messages(system, directive), parse=lambda reply: parse_record(reply, open_threads),
@@ -2426,11 +2474,19 @@ class NovelResult:
         return self.bible.title
 
     @property
+    def language(self) -> str:
+        """The book's language, "" for English (`NovelSpec.language`)."""
+        return self.spec.language(self.bible.logline)
+
+    def heading(self, number: int, title: str) -> str:
+        return chapter_heading(number, title, self.language)
+
+    @property
     def draft_markdown(self) -> str:
         parts = [f"# {self.title}", "", f"*{self.bible.logline}*"]
         for ch in self.chapters:
             parts.append("")
-            parts.append(f"## {chapter_heading(ch.number, ch.title)}")
+            parts.append(f"## {self.heading(ch.number, ch.title)}")
             parts.append("")
             parts.append(ch.text.rstrip())
         rest = self._unwritten()
@@ -2445,7 +2501,7 @@ class NovelResult:
         parts = [self.title, "=" * len(self.title), "", self.bible.logline]
         for ch in self.chapters:
             parts.append("")
-            heading = chapter_heading(ch.number, ch.title)
+            heading = self.heading(ch.number, ch.title)
             parts.append(heading)
             parts.append("-" * len(heading))
             parts.append("")
@@ -2462,7 +2518,7 @@ class NovelResult:
         ending: what a book that was stopped early still has (KI-237)."""
         if self.complete or self.outline is None:
             return []
-        rest = [(chapter_heading(plan.number, plan.title),
+        rest = [(self.heading(plan.number, plan.title),
                  [" ".join(plan.arc.split()), *(["", *(
                      f"- {s.beat}" + (f" ({s.change})" if s.change else "") for s in plan.scenes)] if plan.scenes else [])])
                 for plan in self.outline.chapters[len(self.chapters):]]
@@ -2490,7 +2546,7 @@ class NovelResult:
             "draft_markdown": self.draft_markdown,
             "draft_text": self.draft_text,
             "chapters": [
-                {"index": ch.number, "title": ch.title, "arc": ch.arc,
+                {"index": ch.number, "title": ch.title, "heading": self.heading(ch.number, ch.title), "arc": ch.arc,
                  "text": ch.text, "word_count": ch.word_count,
                  "scene_count": ch.scene_count}
                 for ch in self.chapters
@@ -2498,7 +2554,8 @@ class NovelResult:
             "story_bible": self.bible.to_public(),
             "plan": {
                 "truth": self.bible.truth, "parts": list(self.bible.acts), "ending": self.bible.ending,
-                "chapters": [plan.to_public() for plan in self.outline.chapters] if self.outline else [],
+                "chapters": [{**plan.to_public(), "heading": self.heading(plan.number, plan.title)}
+                             for plan in self.outline.chapters] if self.outline else [],
             },
             "token_log": [c.to_public() for c in self.accountant.calls],
             "token_summary": self.accountant.summary(),
@@ -2901,7 +2958,7 @@ async def run_novel(
             emit(NovelEvent(stage="reading", chapter=plan.number, total_chapters=total, title=plan.title))
             return await record_chapter(plan, "\n\n".join(s.text for s in written if s.text), open_threads,
                                         client=chat_client, accountant=acct,
-                                        due=bible.due_threads(plan.number, total))
+                                        due=bible.due_threads(plan.number, total), language=result.language)
 
         due = bible.due_threads(plan.number, total)
         for scene in list(scenes):
