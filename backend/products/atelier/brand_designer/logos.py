@@ -7,9 +7,10 @@ later in a real font by `kit.py`. Up to four candidates come from one batched
 run of Image Studio's `generate_t2i.json` recipe, on the fp8 Flux base
 (`BRAND_IMAGE_KEY`), loaded alone under the Brand Designer's product scope.
 
-A glow, light rays or a soft shadow fade out into the background, and no cut-out can
-tell where they end (KI-253). So the prompt asks for a mark without them, and an idea
-that names one ("a small glowing lamp") is drawn without it ("a small lamp").
+A glow or a soft shadow fades out into the background, and no cut-out can tell where it
+ends (KI-253). So the prompt asks for a mark without them, and an idea that names one
+("a small glowing lamp") is drawn without it ("a small lamp"). Rays and beams stay: a sun
+or a lighthouse lives from them, and as solid shapes they can be cut out.
 """
 
 from __future__ import annotations
@@ -44,8 +45,12 @@ _HOW = (r"(?:(?:very|soft|softly|warm|warmly|gentle|gently|bright|brightly|faint
         r"golden|yellow|orange|long|deep|dark|small|slight|slightly|delicate|diffuse|blurred|inner|outer|radiant|"
         r"luminous|glowing|drop|cast|contact|neon|ambient|smooth),?\s+)*")
 _LIT = r"(?:glowing|glowy|luminous|illuminated|radiant|shining|gleaming|shimmering|backlit)"
-_LIGHT = (r"(?:glow|aura|shimmer|halo\s+of\s+light|(?:light\s+(?:rays?|beams?)|(?:rays?|beams?)\s+of\s+(?:\w+\s+)?light)"
-          r"|sunbeams?|god\s*rays?)")
+_LIGHT = r"(?:glow|aura|shimmer|halo\s+of\s+light)"
+# What only sounds like one: rays and beams, "shining its light over the waves", the glow-worm.
+_NO_EFFECT = re.compile(
+    r"\b(?:(?:rays?|beams?|shafts?)\s+of\s+(?:\w+\s+)?light|glow[-\s]?worms?"
+    r"|(?:shining|shines?|casting|casts?|throwing|throws?)\s+(?:(?:its|the|an?|their|his|her)\s+)?(?:\w+\s+)?(?:light|rays?|beams?))\b",
+    re.IGNORECASE)
 # What such a phrase goes on with: "… around the flame", "… on the ground beneath".
 _WHERE = (r"(?:\s+(?:around|behind|above|below|beneath|under|underneath|on|onto|over|across|at|from|inside|within|about)\b"
           r"(?:(?!\s+(?:and|with|that|which|while|holding|standing|sitting)\b)[^,.;])*)?")
@@ -60,7 +65,7 @@ _EFFECTS = [re.compile(pattern, re.IGNORECASE) for pattern in (
     rf"{_BEFORE}\b(?:an?\s+|the\s+)?{_HOW}gradient\s+(?:background|backdrop|sky)\b",
     # "a glowing lamp", "a small, illuminated dot"
     rf",?\s*\b(?:(?:softly|warmly|gently|brightly|faintly|very)\s+)?{_LIT},?"
-    rf"(?=\s+(?!\w+ly\b|(?:in|at|on|and|from|with|over)\b)\w)",
+    rf"(?=\s+(?!\w+ly\b|(?:in|at|on|and|from|with|over|its|the|an?|their|his|her|down|out|through)\b)\w)",
     # "that glows softly in the dark", "glowing softly" after its noun
     rf"\s*,?\s*\b(?:that|which)\s+(?:softly\s+|warmly\s+|gently\s+)?(?:glows?|shines?|gleams?)\b(?:\s+\w+ly\b)?"
     rf"(?:\s+(?:in\s+the\s+dark(?:ness)?|at\s+night))?",
@@ -69,13 +74,20 @@ _EFFECTS = [re.compile(pattern, re.IGNORECASE) for pattern in (
 
 
 def without_light_effects(idea: str) -> str:
-    """`idea` without a glow, light rays, a shadow or a gradient background. Everything else
-    in it stays; an idea that is nothing but such an effect stays as it is."""
-    flat = idea
+    """`idea` without a glow, a shadow or a gradient background. Everything else in it
+    stays; an idea that is nothing but such an effect stays as it is."""
+    kept: List[str] = []
+
+    def keep(match: "re.Match[str]") -> str:
+        kept.append(match.group(0))
+        return f"KEPT{len(kept) - 1}X"
+
+    marked = flat = _NO_EFFECT.sub(keep, idea)
     for effect in _EFFECTS:
         flat = effect.sub(" ", flat)
-    if flat == idea:
+    if flat == marked:
         return idea
+    flat = re.sub(r"KEPT(\d+)X", lambda m: kept[int(m.group(1))], flat)
     flat = re.sub(r"\s+(?=[,.;])", "", " ".join(flat.split()))
     flat = re.sub(r"([,;])(?:\s*[,;])+", r"\1", flat)
     flat = re.sub(r"(?:[\s,;]+|\b(?:and|with|in|on|a|an|the)\b)+$", "", flat.strip(" ,;"))

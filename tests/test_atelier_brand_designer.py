@@ -243,7 +243,8 @@ def test_logo_prompt_asks_for_a_light_grey_background_not_white():
     prompt = logos.build_logo_prompt("a leaf and a sun", style="symbol", moods=["calm"], palette=PALETTE)
     assert "solid flat light grey background" in prompt
     # KI-253: in the request itself, since the negative one has no effect at CFG 1.0.
-    assert "no glow, no light rays, no shadow, no gradient background" in prompt
+    assert "no glow, no shadow, no gradient background" in prompt
+    assert "no light rays" not in prompt  # a sun and a lighthouse live from theirs
     assert "white background" not in prompt
 
 
@@ -255,8 +256,11 @@ def test_logo_prompt_asks_for_a_light_grey_background_not_white():
     ("a star above a glowing, warm window", "a star above a warm window"), ("a glowing orb", "an orb"),
     ("A lantern with a soft golden glow around the flame and a red ribbon", "A lantern and a red ribbon"),
     ("the warm glow of a lantern", "a lantern"), ("a firefly that glows softly in the dark", "a firefly"),
-    ("a lighthouse with light rays, two waves below", "a lighthouse, two waves below"),
-    ("a lighthouse casting a beam of light over the sea", "a lighthouse"), ("a lamp glowing softly", "a lamp"),
+    ("a glowing lighthouse casting a beam of light over the sea", "a lighthouse casting a beam of light over the sea"),
+    ("a sun with golden light rays and a soft glow", "a sun with golden light rays"), ("a lamp glowing softly", "a lamp"),
+    ("a lamp glowing like a moon", "a lamp like a moon"),
+    ("a glow-worm on a glowing leaf", "a glow-worm on a leaf"),
+    ("a lighthouse shining its light over waves, with a soft shadow", "a lighthouse shining its light over waves"),
     ("a candle on a gradient background", "a candle"), ("a cup with a drop shadow", "a cup"),
 ])
 def test_a_mark_is_drawn_without_light_effects(idea, drawn):
@@ -267,7 +271,9 @@ def test_a_mark_is_drawn_without_light_effects(idea, drawn):
 
 
 @pytest.mark.parametrize("idea", [
-    "a glow-worm on a leaf", "a shadow puppet of a fox", "the shadow of a bird on a wall", "a light bulb with a leaf inside",
+    "a glow-worm on a leaf", "a glow worm", "two glowworms", "a lighthouse casting a beam of light over the sea",
+    "a lighthouse shining its light over waves", "a lighthouse shining light from a tower", "a star shining the way",
+    "a beam of golden light from a lighthouse", "a sun with golden light rays and a wheat ear", "a sunbeam", "a shadow puppet of a fox", "the shadow of a bird on a wall", "a light bulb with a leaf inside",
     "a bottle of sparkling water", "a rising sun with rays", "a flame in a soft gradient", "a glow", "a mountain, a lake",
     "Northern lights over a pine", "a balance beam", "ein leuchtender Stern",
 ])

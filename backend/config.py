@@ -4436,9 +4436,9 @@ BRAND_MOODS: tuple = (
 # fills melt into the white so the kit's cut-out turns blotchy (KI-097). The same
 # brief and seed on light grey gave ~2.4 px edges and a clean cut-out. The kit
 # keys out whatever plain colour the border has, so grey costs nothing there.
-# `{flat}`: light that fades out into the background can't be cut out of it (KI-253, the
-# owner's yes 2026-12-17). `logos.without_light_effects` takes it out of the idea too.
-# It has to stand here: at CFG 1.0 FLUX never sees the negative prompt below.
+# `{flat}`: a glow or a shadow that fades out into the background can't be cut out of it
+# (KI-253, the owner's yes 2026-12-17). `logos.without_light_effects` takes them out of the
+# idea too; rays stay, as solid shapes. It has to stand here: at CFG 1.0 FLUX never sees the negative prompt below.
 BRAND_LOGO_PROMPT_TEMPLATE: str = (
     "{style}, representing {subject}, {moods} feel, using {colours}, flat vector "
     "graphic{flat}, centered, solid flat light grey background, high contrast, clean edges, "
@@ -4446,7 +4446,7 @@ BRAND_LOGO_PROMPT_TEMPLATE: str = (
 )
 BRAND_LOGO_FLAT: str = os.environ.get(
     "OFFLINE_AI_BRAND_LOGO_FLAT",
-    " in solid opaque shapes with hard edges, no glow, no light rays, no shadow, no gradient background",
+    " in solid opaque shapes with hard edges, no glow, no shadow, no gradient background",
 )
 BRAND_LOGO_NO_TEXT: str = ", no text, no letters, no words"
 BRAND_LOGO_NEGATIVE_PROMPT: str = (
