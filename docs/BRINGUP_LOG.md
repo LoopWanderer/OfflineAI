@@ -4209,3 +4209,26 @@ issues: KI-254 and KI-258 (medium), KI-255, KI-256 and KI-257 (low). KI-229 stay
 - **Network:** no outbound connection in any run (`ORT_DISABLE_TELEMETRY=1` set from outside).
 
 Pictures and texts are in `~/bringup_inputs/dv_checks/run_g11_*`.
+
+## 2026-12-17 — Machine 3: the fixes of what group 10 found, long coats, hours in a budget (branch `bugfix-g11`)
+
+KI-254 to KI-258, KI-213 and the new KI-214, approved by the owner through the project-status session (`OWNER_DECISIONS.md` BD to BF).
+In mock mode, in a worktree, beside the hardware checks of group 11. The card checks are DV-399 to DV-405.
+
+- **Extra angles (KI-258).** FLUX Fill paints the still wider once, on the sides the angles uncover, and every angle is cut from that
+  picture. If it fails, the angles are made as before and the page says so. One environment variable switches it off, to compare.
+- **Courses (KI-254, KI-255).** Empty lessons are dropped and the good ones kept. Numbered answers to a correction are read by their
+  numbers, and the app's own question is never taken for an answer.
+- **Try-On (KI-256).** Another garment picture clears the words of the one before. The question to the photo reader no longer offers
+  "stripes, pattern or print".
+- **Trousers (KI-257).** The area ends where the shoes begin. The hems of the three people end at about 92, 96.5 and 94 % of their
+  height, so the app looks for the hem in the photo.
+- **Long coats (KI-214).** The area follows "thigh length" and "knee length" and covers the gap between the legs.
+- **Hours in a budget (KI-213).** A line says so when its note names other hours than its sum. Notes in seven languages are in the tests.
+
+**Seen on the way, not changed:** dresses redraw the shoes too (KI-257), and "tunic length" tops end at the hips (KI-214).
+
+**Not solved:** whether the pictures are right. The areas were laid over the real photos, but no model has run.
+
+**Tests:** 3,633 passed, 4 skipped (9 min 38 s, beside the hardware checks): 3,630 in one run with the card hidden from the tests, and three
+that check the card's library, which can't pass that way, in a second run without it.
