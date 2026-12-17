@@ -30,6 +30,12 @@ VLM that is still warm before ACE-Step loads, KI-135, fixed 2026-12-12).
   model is asked one more time. On the page price and number are fields, and the
   estimate follows them; one typed by hand stays, with the worked-out one below it. No currency sign: the app doesn't
   know the couple's currency (KI-211).
+- `choices.py` — what there is to choose from in a new budget (KI-241, `OWNER_DECISIONS.md` BC). Every guest eats one
+  menu, so the special ones (vegetarian, children …) are taken off the main one: 40 − 6 − 3 = 31. A special menu for
+  everybody that the couple's notes don't mention counts for nobody. Where it isn't clear, no number changes and the line
+  is marked. Two lines for the same thing are marked too; on the page "Keep only this one" leaves the other out of the
+  total, "Count it too" takes it back. It happens once, when the plan is made: what somebody typed and saved plans
+  stay as they are.
 - `planner.py` — VLM plan author (mock/real, KB-grounded, auto-retry) + chat helper.
 - `invitations.py` — Flux background + Pillow overlay.
 - `photo_tools.py` — dispatch to reused Image Studio Edit recipes.

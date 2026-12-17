@@ -13,6 +13,8 @@ line costs per unit and how many are needed; the multiplying happens here:
   * `keep_usable(item)`    -- a saved or imported line without a price or number
     that can't be one.
 
+How many take the main menu, and two offers for the same thing: `choices.py`.
+
 A line's `estimate` stays what the total, the table and an exported plan use, so
 plans without a price per unit work as before. Nothing here changes a finished
 plan's estimate: on the page the user edits price and number, and the page works
@@ -146,7 +148,7 @@ def _as_number(value: Any) -> Any:
     return value
 
 
-def _is_number(value: Any) -> bool:
+def is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0
 
 
@@ -155,14 +157,14 @@ def _tidy(value: float) -> float:
     return int(value) if value == int(value) else value
 
 
-def _items(plan: Any) -> Iterator[Dict[str, Any]]:
+def lines_of(plan: Any) -> Iterator[Dict[str, Any]]:
     sections = plan.get("sections") if isinstance(plan, dict) else None
     for section in sections if isinstance(sections, list) else []:
         items = section.get("items") if isinstance(section, dict) else None
         yield from (i for i in (items if isinstance(items, list) else []) if isinstance(i, dict))
 
 
-def _product(item: Dict[str, Any]) -> float:
+def product(item: Dict[str, Any]) -> float:
     return _tidy(item["price"] * item.get("quantity", 1) * item.get("hours", 1))
 
 
@@ -170,12 +172,12 @@ def work_out(plan: Dict[str, Any], *, guests: Optional[int] = None, offers: str 
     """Give every line with a `price` its `estimate`, in place. What can't be
     used (a price that is no number) is left for `validate_plan` to report."""
     offered = {p.value for p in prices_in(offers)}
-    for item in _items(plan):
+    for item in lines_of(plan):
         for field in ("price", "quantity", "hours", "estimate", "actual"):
             if field in item:
                 item[field] = _as_number(item[field])
         item.setdefault("actual", 0)
-        if not _is_number(item.get("price")):
+        if not is_number(item.get("price")):
             if item.get("price") is None:
                 for field in SUM_FIELDS:
                     item.pop(field, None)
@@ -185,17 +187,17 @@ def work_out(plan: Dict[str, Any], *, guests: Optional[int] = None, offers: str 
         quantity, hours = item.get("quantity"), item.get("hours")
         if unit == UNIT_TOTAL:
             quantity = 1
-        elif not _is_number(quantity):  # a 0 stays: nobody takes this menu
+        elif not is_number(quantity):  # a 0 stays: nobody takes this menu
             quantity = {UNIT_GUEST: guests, UNIT_TABLE: tables_for(guests) if guests else None}.get(unit) or 1
         # The model multiplied by itself: 2,320 "per guest" where the offer says 58.
         if quantity > 1 and item["price"] not in offered and item["price"] / quantity in offered:
             item["price"] = item["price"] / quantity
         item.update(price=_tidy(item["price"]), unit=unit, quantity=_tidy(quantity))
-        if unit == UNIT_HOUR and _is_number(hours) and hours:
+        if unit == UNIT_HOUR and is_number(hours) and hours:
             item["hours"] = _tidy(hours)
         else:
             item.pop("hours", None)
-        item["estimate"] = _product(item)
+        item["estimate"] = product(item)
     return plan
 
 
@@ -203,7 +205,7 @@ def keep_usable(item: Dict[str, Any]) -> None:
     """Take the parts of a line's sum out, in place, that can't be used: the page has a
     field for each. Its estimate stays, also where it isn't price x number."""
     for field in ("price", "quantity", "hours"):
-        if field in item and not _is_number(item[field]):
+        if field in item and not is_number(item[field]):
             item.pop(field)
     if "price" not in item and "quantity" not in item:
         for field in SUM_FIELDS:
@@ -219,13 +221,13 @@ def keep_usable(item: Dict[str, Any]) -> None:
 # "Bridal bouquet WITH peonies": what stands before such a word is the thing,
 # what comes after it only says which kind. Not "of": chairs and tables to hire
 # are "hire of chairs" and "hire of tables", and both are needed.
-_KIND_WORDS = frozenset("with mit avec con с со".split())
+KIND_WORDS = frozenset("with mit avec con с со".split())
 
 
 def _thing(category: str) -> str:
     words = re.findall(r"\w+", (category or "").lower())
     for i, word in enumerate(words):
-        if i and word in _KIND_WORDS:
+        if i and word in KIND_WORDS:
             return " ".join(words[:i])
     return ""
 
@@ -242,7 +244,7 @@ def doubts(plan: Dict[str, Any], *, guests: Optional[int] = None, offers: str = 
     offered = {p.value for p in prices}
     found: List[str] = []
 
-    for item in _items(plan):
+    for item in lines_of(plan):
         price = item.get("price", item.get("estimate"))
         if price in per_unit and item.get("estimate") == price:
             found.append(

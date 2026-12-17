@@ -313,10 +313,13 @@
           budgetRow(tr, item);
         }
         table.appendChild(tr);
+        if (plan.kind === "budget" && (item.menu || item.ask || item.double)) choiceRow(table, tr, item);
       });
       host.appendChild(table);
     });
     if (plan.kind === "budget") {
+      host.dataset.guests = plan.guest_count || "";
+      showChoices();
       host.appendChild(el("p", "studio-note",
         "The app works out the estimate from price and number. An estimate you typed yourself " +
         "stays as it is. Empty it to have it worked out again."));
@@ -326,13 +329,103 @@
   function totals(estimate, actual) {
     return `Estimated total ${money(estimate)} · actual ${money(actual)}`;
   }
-  /** The totals above the table, from what its fields say now. */
+  /** The totals above the table, from what its fields say now. An offer the couple left out
+      isn't in the estimate; what was really paid always counts. */
   function showTotals() {
-    const sum = (name) => {
-      const values = [...$("wed-plan-table").querySelectorAll(`input[data-field=${name}]`)];
-      return Math.round(values.reduce((all, i) => all + (parseFloat(i.value) || 0), 0) * 100) / 100;
-    };
-    $("wed-plan-meta").textContent = totals(sum("estimate"), sum("actual"));
+    const sum = (name, rows) =>
+      Math.round(rows.reduce((all, tr) => all + numberIn(tr, name), 0) * 100) / 100;
+    const lines = budgetLines();
+    $("wed-plan-meta").textContent = totals(
+      sum("estimate", lines.filter((tr) => !tr.dataset.leftOut)), sum("actual", lines));
+  }
+  const budgetLines = () => [...$("wed-plan-table").querySelectorAll("tr[data-item]")];
+  const numberIn = (tr, name) => parseFloat(tr.querySelector(`input[data-field=${name}]`).value) || 0;
+
+  // ---- what there is to choose from: the guests' menus, and two offers for one thing (KI-241,
+  //      the owner's answer BC). Marked when the plan is made (`wedding/choices.py`); here the
+  //      sentences follow what the fields say. No number is changed here. ----
+  function choiceRow(table, tr, item) {
+    if (item.menu) tr.dataset.menu = item.menu;
+    if (item.ask) tr.dataset.ask = item.ask;
+    if (item.double) tr.dataset.double = item.double;
+    if (item.left_out) tr.dataset.leftOut = "1";
+    const row = el("tr", "wed-choice-row");
+    const cell = row.appendChild(el("td"));
+    cell.colSpan = 7;
+    cell.appendChild(el("span", "wed-choice-text"));
+    if (item.double) {
+      const button = cell.appendChild(el("button", "hub-secondary wed-choice-btn"));
+      button.type = "button";
+      button.addEventListener("click", () => {
+        if (tr.dataset.leftOut) delete tr.dataset.leftOut;
+        else sameThing(tr).forEach((other) => { other.dataset.leftOut = "1"; });
+        showChoices();
+        showTotals();
+      });
+    }
+    table.appendChild(row);
+    // Their own number now: nothing is left to ask about it.
+    tr.querySelector("input[data-field=quantity]").addEventListener("input", () => delete tr.dataset.ask);
+    tr.addEventListener("input", showChoices);
+    tr.addEventListener("change", showChoices);
+  }
+  const sameThing = (tr) =>
+    budgetLines().filter((other) => other !== tr && tr.dataset.double && other.dataset.double === tr.dataset.double);
+
+  function showChoices() {
+    const name = (tr) => tr.querySelector("input[data-field=category]").value.trim();
+    const quoted = (tr) => `“${name(tr)}” (${money(numberIn(tr, "estimate"))})`;
+    const listed = (texts) => texts.length < 2 ? texts.join("") : `${texts.slice(0, -1).join(", ")} and ${texts[texts.length - 1]}`;
+    const lines = budgetLines();
+    const guests = parseFloat($("wed-plan-table").dataset.guests) || 0;
+    const menus = lines.filter((tr) => tr.dataset.menu && !tr.dataset.leftOut);
+    const mains = menus.filter((tr) => tr.dataset.menu === "main");
+    const specials = menus.filter((tr) => tr.dataset.menu === "special" && numberIn(tr, "quantity") > 0);
+    const together = menus.reduce((all, tr) => all + numberIn(tr, "quantity"), 0);
+
+    function aboutMenus(tr) {
+      const said = [];
+      if (tr === mains[0] && guests) {
+        if (together !== guests) {
+          said.push(`All menus together are ${money(together)}, but ${money(guests)} guests come. Please check the numbers.`);
+        } else if (mains.length === 1 && specials.length) {
+          said.push(`${money(guests)} guests, less ${listed(specials.map((s) => `${money(numberIn(s, "quantity"))} (${name(s)})`))}.`);
+        }
+      }
+      if (tr.dataset.ask === "number") {
+        said.push(numberIn(tr, "quantity") > 0
+          ? "Your notes don't say how many guests need this menu. Please check the number."
+          : "Nobody said how many guests need this menu, so it isn't in the total. If some do, put in how many, and take them off the main menu.");
+      } else if (tr.dataset.ask === "guests") {
+        said.push("Nobody said how many guests come, so the special menus weren't taken off this number. Please check it.");
+      } else if (tr.dataset.ask === "twice") {
+        said.push("The app can't tell which line these guests are to be taken off. Please check that nobody is counted twice.");
+      }
+      return said;
+    }
+    function aboutDoubles(tr) {
+      const others = sameThing(tr);
+      if (tr.dataset.leftOut) return ["Left out of the total."];
+      const counted = others.filter((other) => !other.dataset.leftOut);
+      if (!counted.length) return [];
+      return [`Is this the same thing as ${listed(counted.map(quoted))}? ${counted.length > 1 ? "All of them" : "Both"} are in the total.`];
+    }
+
+    lines.forEach((tr) => {
+      tr.classList.toggle("wed-left-out", !!tr.dataset.leftOut);
+      const row = tr.nextElementSibling;
+      if (!row || !row.classList.contains("wed-choice-row")) return;
+      const doubles = aboutDoubles(tr);
+      const said = [...aboutMenus(tr), ...doubles].join(" ");
+      row.querySelector(".wed-choice-text").textContent = said;
+      const button = row.querySelector(".wed-choice-btn");
+      if (button) {
+        button.hidden = !doubles.length;
+        button.textContent = tr.dataset.leftOut ? "Count it too" : "Keep only this one";
+        button.setAttribute("aria-label", `${button.textContent}: ${name(tr)}`);
+      }
+      row.hidden = !said;
+    });
   }
 
   // ---- a budget line: price × number (× hours) = estimate (the owner's answer BA) ----
@@ -440,6 +533,11 @@
           else item[f] = n;
         } else item[f] = inp.value;
       });
+      if (kind === "budget") {
+        if (item.ask && !tr.dataset.ask) delete item.ask;
+        if (tr.dataset.leftOut) item.left_out = true;
+        else delete item.left_out;
+      }
     });
     return out;
   }

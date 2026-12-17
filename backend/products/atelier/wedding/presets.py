@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
 from backend import config, model_json
-from backend.products.atelier.wedding import budget
+from backend.products.atelier.wedding import budget, choices
 
 log = logging.getLogger("offline_ai.atelier.wedding.presets")
 
@@ -367,6 +367,7 @@ def normalize_plan(plan: Dict[str, Any], spec: Optional[PlanSpec] = None) -> Dic
                 item.setdefault("done", False)
             elif kind == KIND_BUDGET:
                 budget.keep_usable(item)
+                choices.keep_usable(item)
     out["summary"] = plan_summary_stats(out)
     return out
 
@@ -383,7 +384,8 @@ def plan_summary_stats(plan: Dict[str, Any]) -> Dict[str, Any]:
         actual = 0.0
         for section in sections:
             for item in section.get("items", []):
-                est += float(item.get("estimate") or 0)
+                if item.get("left_out") is not True:  # the couple chose another offer (`choices.py`)
+                    est += float(item.get("estimate") or 0)
                 actual += float(item.get("actual") or 0)
         stats["total_estimate"] = round(est, 2)
         stats["total_actual"] = round(actual, 2)

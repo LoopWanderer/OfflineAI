@@ -114,6 +114,66 @@ def test_a_budget_saved_before_there_were_prices_keeps_its_estimates(budget_page
     assert seen["items"][0]["estimate"] == 813 and not {"price", "quantity"} & set(seen["items"][0])
 
 
+CHOICES = """
+  plan = { ...plan, guest_count: 40, sections: [
+    { title: 'Dinner', items: [
+      line('Three-course dinner', 1798, { price: 58, unit: 'guest', quantity: 31, menu: 'main' }),
+      line('Vegetarian menu', 312, { price: 52, unit: 'guest', quantity: 6, menu: 'special' }),
+      line('Children under ten', 63, { price: 21, unit: 'guest', quantity: 3, menu: 'special' }),
+      line('Vegan menu', 0, { price: 55, unit: 'guest', quantity: 0, menu: 'special', ask: 'number' }) ] },
+    { title: 'Flowers', items: [
+      line('Bridal bouquet', 145, { price: 145, unit: 'piece', quantity: 1, double: 1 }),
+      line('Bridal bouquet', 85, { price: 85, unit: 'piece', quantity: 1, double: 1 }),
+      line('Flower arch', 390, { price: 390, unit: 'total', quantity: 1 }) ] }] };
+  byId('wed-plan-back').click();
+  document.querySelector('#wed-plan-list .lt-course-open').click(); await later(200);
+  const note = (n) => { const next = row(n).nextElementSibling;
+    return next && next.classList.contains('wed-choice-row') && !next.hidden ? next.querySelector('.wed-choice-text').textContent : null; };
+  const button = (n) => row(n).nextElementSibling.querySelector('.wed-choice-btn');
+  const total = () => byId('wed-plan-meta').textContent;
+"""
+
+
+def test_a_line_says_how_its_number_of_menus_came_about(budget_page):
+    """KI-241, the owner's answer BC. What it says follows the fields; no number is changed."""
+    seen = budget_page(CHOICES + """
+        const first = [0, 1, 2, 3].map(note);
+        type(3, 'quantity', '2');
+        const more = [note(0), note(3), line4(0)];
+        type(0, 'quantity', '29');
+        const right = note(0);
+        byId('wed-plan-save').click(); await until(() => saved.length, 'the saved plan');
+        return { first, more, right, items: saved[0].sections[0].items };
+    """)
+    assert seen["first"][:3] == ["40 guests, less 6 (Vegetarian menu) and 3 (Children under ten).", None, None]
+    assert seen["first"][3].startswith("Nobody said how many guests need this menu, so it isn't in the total.")
+    assert seen["more"] == ["All menus together are 42, but 40 guests come. Please check the numbers.", None,
+                            ["58", "31", None, "1798"]]
+    assert seen["right"] == "40 guests, less 6 (Vegetarian menu), 3 (Children under ten) and 2 (Vegan menu)."
+    assert [i["quantity"] for i in seen["items"]] == [29, 6, 3, 2] and "ask" not in seen["items"][3]
+    assert seen["items"][0]["menu"] == "main"
+
+
+def test_one_of_two_offers_is_kept_with_one_click(budget_page):
+    seen = budget_page(CHOICES + """
+        const before = [note(4), note(5), button(4).textContent, total()];
+        button(5).click();
+        const kept = [note(4), note(5), button(4).textContent, total(), line4(4)[3]];
+        byId('wed-plan-save').click(); await until(() => saved.length, 'the saved plan'); await later(200);
+        const opened = [note(4), note(5), total()];
+        button(4).click();
+        return { before, kept, opened, back: [note(4), total()], items: saved[0].sections[1].items, plain: note(6) };
+    """)
+    assert seen["before"] == ["Is this the same thing as “Bridal bouquet” (85)? Both are in the total.",
+                              "Is this the same thing as “Bridal bouquet” (145)? Both are in the total.", "Keep only this one",
+                              "Estimated total 3,530 · actual 0"]  # the saved summary, as for every plan
+    assert seen["kept"] == ["Left out of the total.", None, "Count it too", "Estimated total 2,648 · actual 0", "145"]
+    assert seen["opened"][:2] == ["Left out of the total.", None]
+    assert seen["back"] == ["Is this the same thing as “Bridal bouquet” (85)? Both are in the total.", "Estimated total 2,793 · actual 0"]
+    assert [i.get("left_out") for i in seen["items"]] == [True, None, None]
+    assert [i["estimate"] for i in seen["items"]] == [145, 85, 390] and seen["plain"] is None
+
+
 def test_there_is_no_currency_sign(budget_page):
     """KI-211: "$3,615" for offers in euros."""
     seen = budget_page("return [byId('wed-plan-meta').textContent, byId('wed-plan-list').textContent];")

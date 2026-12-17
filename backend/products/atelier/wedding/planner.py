@@ -42,7 +42,7 @@ import logging
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from backend import config, model_manager, vlm
-from backend.products.atelier.wedding import budget
+from backend.products.atelier.wedding import budget, choices
 from backend.products.atelier.wedding import presets as pr
 
 log = logging.getLogger("offline_ai.atelier.wedding.planner")
@@ -309,6 +309,7 @@ class VLMPlanAuthor:
                 )
                 if spec.kind == pr.KIND_BUDGET:
                     raw = await self._look_again(client, raw, spec, grounding_context)
+                    choices.look_over(raw, brief=spec.notes, **_about(spec, grounding_context))
                 return pr.normalize_plan(raw, spec)
             last_reason = f"{len(errors)} schema error(s)"
             log.warning(
@@ -330,10 +331,7 @@ class VLMPlanAuthor:
         raw.setdefault("kind", spec.kind)
         raw.setdefault("title", spec.title())
         if raw["kind"] == pr.KIND_BUDGET:
-            budget.work_out(
-                raw, guests=budget.guests_of(spec.guest_count, spec.notes),
-                offers=f"{spec.notes}\n{grounding_context}",
-            )
+            budget.work_out(raw, **_about(spec, grounding_context))
         return raw
 
     async def _look_again(
@@ -342,10 +340,7 @@ class VLMPlanAuthor:
         """Ask ONCE about lines of a budget that are probably counted wrong. The
         first plan stays when there is nothing to ask, or when the second reply
         can't be used or raises more questions than it answers."""
-        about = dict(
-            guests=budget.guests_of(spec.guest_count, spec.notes),
-            offers=f"{spec.notes}\n{grounding_context}",
-        )
+        about = _about(spec, grounding_context)
         doubts = budget.doubts(plan, **about)
         if not doubts:
             return plan
@@ -364,6 +359,14 @@ class VLMPlanAuthor:
             log.warning("wedding budget: the second look is no better -- the first plan stays")
             return plan
         return second
+
+
+def _about(spec: pr.PlanSpec, grounding_context: str) -> Dict[str, Any]:
+    """What a budget is checked against: how many guests come, and the texts with prices."""
+    return dict(
+        guests=budget.guests_of(spec.guest_count, spec.notes),
+        offers=f"{spec.notes}\n{grounding_context}",
+    )
 
 
 def _as_asked(plan: Dict[str, Any]) -> Dict[str, Any]:
