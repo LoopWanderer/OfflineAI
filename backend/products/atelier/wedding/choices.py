@@ -95,7 +95,7 @@ _SPECIAL_SAID = {**_SPECIAL, "children": _words(
 _FOOD = _words(
     r"\b(?:\w*-)?menus?\b", r"\w*men[üú]s?\b", r"\bdinners?\b", r"\blunch(?:es|eon)?\b", r"\bbrunch\b", r"\bsuppers?\b",
     r"\bmeals?\b", r"\w*buff?ets?\b", r"\bbanquets?\b", r"\bcatering\b", r"\bbarbecue\b", r"\bbbq\b", r"\bwedding\s+breakfast\b",
-    r"\bfood\b", r"\w*(?:abend|mittag|hochzeits|fest|kinder)essen\b", r"\bessen\b", r"\bspeisen\b", r"\bverpflegung\b",
+    r"\bfood\b", r"\bhog\s+roast\b", r"\bpaella\b", r"\w*(?:abend|mittag|hochzeits|fest|kinder)essen\b", r"\bessen\b", r"\bspeisen\b", r"\bverpflegung\b",
     r"\bd[iî]ners?\b", r"\bd[ée]jeuners?\b", r"\brepas\b", r"\btraiteur\b", r"\bcenas?\b", r"\bcomidas?\b", r"\balmuerzos?\b",
     r"\bbanquetes?\b", r"\bужин\w*", r"\bобед\w*", r"\bбанкет\w*", r"\bменю\b", r"\bкейтеринг\w*", r"\bфуршет\w*", r"\bпитани[ея]\b",
     r"\bшведск\w+\s+стол\b", "晚宴", "婚宴", "喜宴", "宴席", "酒席", "套餐", "菜单(?!卡)", "菜單", "自助餐", "晚餐", "午餐", "餐饮",
@@ -117,9 +117,11 @@ _NOT_A_MENU = _words(
     r"\bband\b", r"\bdj\b", r"\bstaff\b", r"\bcrew\b", r"\bvendors?\b", r"\bsuppliers?\b", r"\bphotograph\w*", r"\bwaiters?\b", r"\bservers?\b",
     r"\btastings?\b", r"\bfees?\b", r"\bcharges?\b", r"\btips?\b", r"\bgratuity\b", r"\bhire\b", r"\brentals?\b", r"\bdecor\w*", r"\bflowers?\b",
     r"\bbags?\b", r"\bentertain\w*", r"\bactivit\w*", r"\bbabysit\w*", r"\bcare\b", r"\brooms?\b", r"\bseats?\b", r"\bcorner\b",
-    "getränk", r"\w*wein\b", r"\w*bier\b", r"\bsekt\b", "kaffee", "torte", "kuchen", "stuhl", "stühl", "tisch", "geschirr", "besteck", "serviett",
+    r"\binvitations?\b", r"\binvitaci[óo]n", r"\bdesign\b", r"\bprint", r"\bstyl", r"\btents?\b", r"\bmarquees?\b", r"\bjackets?\b", r"\bsuits?\b", r"\bdress(?:es)?\b", r"\bgowns?\b",
+    "einladung", "druck", "zelt", r"\btentes?\b", r"\bcarpas?\b", "приглаш", "шат[её]р", "帐篷", "请柬", "请帖", "招待状", "テント",
+    "getränk", r"\w*wein\b", r"\w*bier\b", r"\bsekt\b", "kaffee", r"torten?\b", "kuchen", "stuhl", "stühl", "tisch", "geschirr", "besteck", "serviett",
     r"karten?\b", "geschenk", "musik", "personal", "kellner", "betreuung", "blumen", "probeessen", "dienstleister", "animation", r"\w*ecke\b",
-    r"\bboissons?\b", r"\bvins?\b", r"\bbi[èe]res?\b", r"\bcaf[ée]\b", r"\bth[ée]\b", r"\bg[âa]teaux?\b", r"\bpi[èe]ces?\s+mont", r"\bchaises?\b",
+    r"\bboissons?\b", r"\bvins?\b", r"\bbi[èe]res?\b", r"\bcaf[ée]\b", r"\bthé\b", r"\bg[âa]teaux?\b", r"\bpi[èe]ces?\s+mont", r"\bchaises?\b",
     "vaisselle", r"\bnapp", r"\bcartes?\b", "cadeau", "musique", r"\bserveu", r"\blocation\b", r"\bfleurs?\b", "prestataire", "d[ée]gustation", r"\bgarde\b",
     r"\bbebidas?\b", r"\bvinos?\b", r"\bcervezas?\b", r"\bcava\b", r"\btartas?\b", r"\bpastel", r"\bsillas?\b", r"\bmesas?\b", "vajilla", "mantel",
     r"\bcubiertos\b", "servilleta", r"\btarjetas?\b", r"\bregalos?\b", r"\bm[úu]sica\b", r"\bcamarer", r"\balquiler\b", r"\bflores\b", r"\bbarra\b",
@@ -141,10 +143,22 @@ _NEUTRAL = re.compile(
     r"|[岁歲以下名位人份的の用未満才歳までからお様内選项项方フリー対応]", re.IGNORECASE)
 # "Adults: 58 euros. Children under ten: 21 euros."
 _ADULTS = _words(r"\badults?\b", r"\bgrown-?ups?\b", r"\berwachsene\b", r"\badultes?\b", r"\badult[oa]s?\b", r"\bвзросл(?:ые|ый|ых)\b", "成人", "大人")
-# The thing a line is about ends here: "Dinner WITH wine" is a dinner.
-_GOES_ON = re.compile(
-    r"\s(?:with|incl\w*|plus|and|mit|inkl\w*|und|samt|avec|et|y\s+compris|con|incluid[oa]s?|y|с|со|и|включая)(?=\s)|\s?[&+]\s?|(?<=.)(?:含|付き|込み)",
-    re.IGNORECASE)
+# The thing a line is about ends here: "Dinner WITH wine", "Menü (INKL. Getränke)".
+_WITH = re.compile(
+    r"[\s(（\[,，/、・]+(?:with|w/|incl\w*|inkl\w*|einschl\w*|mit|samt|avec|y\s+compris|con|incluid[oa]s?|с|со|включая|вкл\w*)"
+    r"(?:\.|(?=[\s)）])|$)|(?<=.)(?:含|付き|込み)", re.IGNORECASE)
+_AND = re.compile(r"\s(?:and|plus|und|et|y|и)\s|\s?[&+]\s?", re.IGNORECASE)
+# What comes after such a sign is something more about a meal ("Dinner, table service",
+# "Dinner at the hotel") ...
+_MORE = re.compile(r"\s*[,，、;；/・]\s*|\s(?:served|at|in|on|im|am|auf|à|au|aux|dans|en|в|на|за)\s", re.IGNORECASE)
+# ... and after one of these it can also be what the line really is: "Catering: drinks".
+_NAMELY = re.compile(r"\s*[(（\[:：–—]\s*|\s-\s")
+_INCLUDED = _words(r"\bincl", r"\binkl", r"\beinschl", r"\bcompris", r"\bincluid", r"\bвкл", "含", "付", "込", r"\bexcl", r"\bexkl", r"\bextra\b",
+                   "另计", "另算", "別")
+_DRINKS = _words(r"\bdrinks?\b", r"\bbeverages?\b", r"\bwines?\b", "getränk", r"\bwein\b", r"\bboissons?\b", r"\bvins?\b", r"\bbebidas?\b",
+                 r"\bvinos?\b", r"\bнапит", r"\bвин[оа]\b", "酒水", "饮料", "ドリンク", "飲み物", "ワイン")
+# "Dinner (children under five free)" is no children's menu.
+_FOR_LESS = _words(r"\bfree\b", r"\bhalf\b", r"\bkostenlos", r"\bfrei\b", r"\bgratuit", r"\bgratis\b", r"\bбесплатн", "免费", "無料")
 # Two of these are two meals, not two menus for one.
 _MEALS = {
     "extra": _words(r"\bmidnight\b", r"\blate[-\s]night\b", "mitternacht", r"\bminuit\b", r"\bmedianoche\b", r"\brecena\b", r"\bполноч\w*", "夜宵",
@@ -167,10 +181,41 @@ class _Line(NamedTuple):
 def _what(name: str) -> Tuple[str, List[str]]:
     """What a line of this name is, and which special kinds it names. ("", []) for
     anything that isn't eaten as a menu."""
-    cut = _GOES_ON.search(name)
-    head = name[:cut.start()] if cut and cut.start() > 0 else name
-    kinds = [kind for kind, words in _SPECIAL.items() if words.search(head)]
-    rest = head
+    cut = _WITH.search(name)
+    first, *others = _AND.split(name[:cut.start()] if cut and cut.start() > 0 else name)
+    included = bool(_INCLUDED.search(name))
+    found = _what_part(first, included)
+    if not found[0] and any(_what_part(other, included)[0] == MAIN for other in others):
+        return MAIN, []  # "Cocktails and dinner"
+    return found
+
+
+def _what_part(name: str, included: bool) -> Tuple[str, List[str]]:
+    """`_what` for a name without "with ..." and "and ...". When what stands before the first
+    comma, bracket or "at" is a meal by itself, the line is that meal, whatever comes after
+    it, and what comes after it can still say for whom: "Menu (vegetarian)"."""
+    more, namely = _MORE.search(name), _NAMELY.search(name)
+    sign = min((m for m in (more, namely) if m and m.start() > 0), key=lambda m: m.start(), default=None)
+    if sign is not None:
+        before, after = name[:sign.start()], name[sign.end():]
+        what, kinds = _what_alone(before)
+        other = (_NOT_A_MENU.search(after) or len(_COURSE.findall(after)) == 1) and not _FOOD.search(after)
+        if what in (MAIN, SPECIAL) and (included or not other or (sign is more and _FOOD.search(before))):
+            for piece in re.split(f"{_MORE.pattern}|{_NAMELY.pattern}", after, flags=re.IGNORECASE):
+                if not _NOT_A_MENU.search(piece):
+                    kinds += [kind for kind, words in _SPECIAL.items() if kind not in kinds and words.search(piece)
+                              and not (kind == "children" and _FOR_LESS.search(piece))]
+            return (SPECIAL if kinds else MAIN), kinds
+    elif included:  # "Menu boissons comprises"
+        food, drinks = _FOOD.search(name), _DRINKS.search(name)
+        if food and drinks and food.end() <= drinks.start():
+            name = name[:drinks.start()]
+    return _what_alone(name)
+
+
+def _what_alone(name: str) -> Tuple[str, List[str]]:
+    kinds = [kind for kind, words in _SPECIAL.items() if words.search(name)]
+    rest = name
     for kind in kinds:
         rest = _SPECIAL[kind].sub(" ", rest)
     food = _FOOD.search(rest)
@@ -230,21 +275,22 @@ def share_menus(plan: Dict[str, Any], *, guests: Optional[int] = None, brief: st
     def nobody_said(line: _Line) -> bool:
         return not asked_for.intersection(line.kinds)
 
-    if mains or for_all:
-        for line in specials:
-            if nobody_said(line):
-                line.item["ask"] = ASK_NUMBER
-                if everyone and line.item["quantity"] >= everyone:
-                    log.info("wedding budget: nobody asked for %r: counted for nobody", line.item["category"])
-                    _count(line.item, 0)
+    for line in specials:
+        if nobody_said(line):
+            line.item["ask"] = ASK_NUMBER
+            if (mains or for_all) and everyone and line.item["quantity"] >= everyone:
+                log.info("wedding budget: nobody asked for %r: counted for nobody", line.item["category"])
+                _count(line.item, 0)
     counted = [line for line in specials if line.item["quantity"] > 0]
 
     meals = [line.meal for line in mains]
     if len(mains) > 1 and all(meals) and len(set(meals)) == len(meals):
         for_all, mains = for_all + mains, []  # lunch and dinner: which of them do the six vegetarians eat?
     if not mains:
-        for line in counted if for_all else []:
-            line.item["ask"] = ASK_TWICE
+        # Also when no line looks like a main menu: it may have a name that isn't known here.
+        if for_all or sum(line.item["quantity"] for line in counted) != guests:
+            for line in counted:
+                line.item["ask"] = ASK_TWICE
     elif not guests:
         if counted:
             mains[0].item["ask"] = ASK_GUESTS

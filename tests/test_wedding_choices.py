@@ -116,6 +116,49 @@ def test_other_things_for_every_guest_are_no_menus():
     assert numbers(items) == [34] + [40] * 7 + [3, 5, 6]
 
 
+@pytest.mark.parametrize("names", [
+    ("Dinner incl. drinks", "Dinner, incl. drinks", "Dinner (incl. drinks)", "Dinner (drinks included)", "Dinner, drinks included",
+     "Dinner with drinks", "Dinner & drinks", "Dinner/drinks", "Dinner and drinks", "Dinner w/ wine", "Three-course dinner (wine included)",
+     "Catering - food, drinks and service", "Catering: three-course dinner, drinks", "Catering (food and drinks)", "Dinner, table service",
+     "Dinner at the hotel", "Dinner in the main hall", "Dinner served at the table", "Dinner (tables and chairs included)", "Menu with wine pairing",
+     "Dinner (children under five free)", "Menu (starter, main, dessert)", "Hog roast", "Paella", "Finger food"),
+    ("Menü inkl. Getränke", "Menü (inkl. Getränke)", "Drei-Gang-Menü inkl. Getränken", "Buffet inkl. Getränkepauschale",
+     "Hochzeitsmenü, Getränke inklusive", "Essen und Getränke"),
+    ("Menu boissons comprises", "Repas (boissons comprises)", "Menu, vin compris", "Menu avec vin", "Dîner et boissons", "Menu invités"),
+    ("Menú (bebidas incluidas)", "Cena, bebidas incluidas", "Menú con bebidas", "Cóctel y cena", "Menú para invitados"),
+    ("Ужин (напитки включены)", "Банкет, вкл. напитки", "Ужин с напитками"),
+    ("婚宴套餐（酒水另计）", "晚宴（含酒水）", "晚宴含酒水"), ("ディナー（ドリンク付き）", "ディナー・ドリンク込み", "コース料理（飲み放題付き）"),
+])
+def test_a_menu_that_says_more_after_its_name_is_still_a_menu(names):
+    """"Dinner incl. drinks" was no menu, and the special ones came on top: 49 for 40 guests."""
+    for name in names:
+        assert numbers(looked_over([line(name, 70, 40), VEG, KIDS])[1]) == [31, 6, 3], name
+
+
+def test_what_only_goes_with_a_meal_is_no_menu():
+    for name in ("Drinks package", "Drinks with dinner", "Wine for dinner", "Dinner drinks", "Dinner wine", "Menu cards", "Dinner plates",
+                 "Dinner music", "Music (dinner)", "Music, dinner", "Chairs (dinner)", "Cake (with dinner)", "Service staff for dinner",
+                 "Getränke zum Essen", "Musik zum Abendessen", "Catering: drinks", "Catering - wine", "Dinner invitations", "Menu design",
+                 "Catering tent", "Dinner jacket", "Dress for the rehearsal dinner", "Table menus printed", "Food styling"):
+        plan, items = looked_over([line(name, 9, 40), DINNER, VEG])
+        assert numbers(items) == [40, 34, 6] and "menu" not in items[0], name
+
+
+@pytest.mark.parametrize("name, quantity", [
+    ("Menu (vegetarian)", 6), ("Dinner: vegetarian", 6), ("Vegetarian menu incl. drinks", 6), ("Menu (vegetarian, drinks included)", 6),
+    ("Kindermenü inkl. Getränke", 3), ("Children's menu (drinks included)", 3), ("Menu enfant, boissons comprises", 3)])
+def test_a_special_menu_that_says_more_after_its_name(name, quantity):
+    assert numbers(looked_over([DINNER, line(name, 30, quantity)])[1]) == [40 - quantity, quantity]
+
+
+@pytest.mark.parametrize("name", ["Saltmarsh signature evening", "Asado", "Sonstiges"])
+def test_special_menus_beside_a_main_one_nobody_recognises_are_never_silent(name):
+    _, items = looked_over([line(name, 58, 40), VEG, KIDS])
+    assert numbers(items) == [40, 6, 3] and asks(items) == [None, "twice", "twice"]
+    # All in all as many as the guests: nothing to ask.
+    assert asks(looked_over([line("Vegetarian menu", 52, 37), KIDS])[1]) == [None, None]
+
+
 def test_the_courses_of_one_dinner_are_no_alternatives():
     courses = [line("Starter", 12, 40), line("Main course", 30, 40), line("Dessert", 9, 40)]
     _, items = looked_over(courses)
