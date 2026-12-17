@@ -44,8 +44,8 @@ novel ENGINE the `POST /api/text_hub/novel` route (in
    (`retrieve.Retriever` + `build_embedder`), but a SEPARATE index that is NEVER
    the shared Knowledge Base. Each scene gets the earlier facts closest to it.
    (It used to get earlier passages as they stood, and copied them, KI-187.)
-   A scene that still repeats earlier sentences is written once more
-   (`prose.write_anew`).
+   A scene that still repeats earlier sentences, or isn't in the book's language
+   (KI-251), is written once more (`prose.write_anew`).
 
 5. A **checkpointed async job**: chapters are written incrementally (the job's
    public result is republished after every chapter, so a poll mid-run can read
@@ -82,7 +82,7 @@ import json
 import logging
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -1389,6 +1389,71 @@ async def generate_book_outline(
     return outline
 
 
+def _texts_in(*parts) -> List[Tuple[object, object]]:
+    """Where the texts in these parts of a plan stand: (an object, its field) or (a list, a place)."""
+    found: List[Tuple[object, object]] = []
+    for part in parts:
+        inside = ([(f.name, getattr(part, f.name)) for f in fields(part)] if is_dataclass(part)
+                  else list(enumerate(part)) if isinstance(part, list) else [])
+        for at, value in inside:
+            found += [(part, at)] if isinstance(value, str) else _texts_in(value)
+    return found
+
+
+_LINES_A_CALL = 12
+
+
+async def put_plan_right(
+    spec: NovelSpec, *parts, client: vlm.ChatClient, accountant: TokenAccountant, label: str,
+) -> None:
+    """Chinese that slipped into a part of the plan, put into the book's language (KI-251): one
+    scene to write was "Ella discovers the list of names in the cracked bell,震惊并开始调查钟的
+    历史". The scenes take it up from the plan, and a stopped book shows it. One call for up
+    to `_LINES_A_CALL` such lines and none for a plan without any; what is left of it after
+    that is cut out."""
+    if vlm.is_canned(client):
+        return
+    said = f"{spec.premise} {spec.style_notes or ''}"
+
+    def read(place) -> str:
+        holder, at = place
+        return holder[at] if isinstance(holder, list) else getattr(holder, at)
+
+    def write(place, text: str) -> None:
+        holder, at = place
+        if isinstance(holder, list):
+            holder[at] = text
+        else:
+            setattr(holder, at, text)
+
+    slipped = [place for place in _texts_in(*parts) if text_checks.stray_characters(read(place), said, said)]
+    languages = text_checks.book_languages(said)
+    wanted = next(iter(languages)).capitalize() if len(languages) == 1 else "the language of the other lines"
+    for start in range(0, len(slipped), _LINES_A_CALL):
+        places = slipped[start:start + _LINES_A_CALL]
+        lines = "\n".join(f"{n}. {read(place)}" for n, place in enumerate(places, start=1))
+        directive = (
+            f"These lines are from the plan of a novel. Parts of them went over into Chinese:\n{lines}\n\n"
+            f"Write each line again with every word in {wanted}. Keep what it says and every name. Return ONLY a "
+            f'JSON object:\n{{"lines": ["<line 1>", "<line 2>"]}}\nGive exactly {len(places)}, in the same order.'
+        )
+
+        def parse(reply: str) -> Optional[List[str]]:
+            found = (_extract_json_object(reply or "") or {}).get("lines")
+            return [" ".join(_as_str(line).split()) for line in found] if (
+                isinstance(found, list) and len(found) == len(places)) else None
+
+        new = await prose.ask_for_json(
+            client, _messages("You correct the plan of a novel.", directive), parse=parse,
+            max_tokens=config.NOVEL_OUTLINE_MAX_TOKENS, temperature=0.2, label=f"{label}:language",
+            account=accountant.account) or [""] * len(places)
+        for place, line in zip(places, new):
+            line = re.sub(r"^\d+[.)]\s+", "", line)
+            write(place, text_checks.without_strays(line or read(place), said))
+        log.info("novel %s: %d line(s) had gone over into Chinese, %d of them written again",
+                 label, len(places), sum(map(bool, new)))
+
+
 def plan_notes(bible: StoryBible, outline: BookOutline) -> List[str]:
     """What the user should know about the plan: where it isn't the model's own."""
     notes = []
@@ -1970,11 +2035,13 @@ async def generate_scene(
         retrieved=retrieved, per_scene_words=per_scene_words,
         earlier_scenes=earlier_scenes, due=due, later=later, ending=ending,
     )
+    said = f"{spec.premise} {spec.style_notes or ''}"
+    so_far = "\n\n".join([prev_chapter_tail, *(s.text for s in earlier_scenes)])
     text = await prose.write_anew(
         client, _messages(system, directive), earlier=known, clean=_clean_scene_text,
         max_tokens=scene_max_output_tokens(per_scene_words), temperature=0.8,
-        label=f"ch{plan.number}/sc{scene.number}:prose", account=accountant.account,
-        book=f"{spec.premise} {spec.style_notes or ''}",
+        label=f"ch{plan.number}/sc{scene.number}:prose", account=accountant.account, book=said,
+        languages=text_checks.book_languages(said, f"{bible.logline} {plan.arc} {scene.beat}", so_far),
     )
     return GeneratedScene(
         chapter=plan.number, scene=scene.number, beat=scene.beat,
@@ -2755,6 +2822,7 @@ async def run_novel(
         raise NovelCancelled()
     emit(NovelEvent(stage="story", total_chapters=spec.target_chapters))
     await generate_story(spec, bible, client=chat_client, accountant=acct)
+    await put_plan_right(spec, bible, client=chat_client, accountant=acct, label="bible")
 
     # -- Level 1: the book outline (per-chapter arcs) --------------------------
     if cancelled():
@@ -2764,6 +2832,7 @@ async def run_novel(
         on_part=lambda first, last: emit(NovelEvent(
             stage="planning", chapter=first, last_chapter=last, total_chapters=spec.target_chapters)),
     )
+    await put_plan_right(spec, outline.chapters, client=chat_client, accountant=acct, label="book_outline")
     notes = plan_notes(bible, outline)
     emit(NovelEvent(stage="outline", total_chapters=len(outline.chapters), outline=outline, notes=notes))
 
@@ -2773,6 +2842,7 @@ async def run_novel(
         on_part=lambda first, last: emit(NovelEvent(
             stage="scene_plan", chapter=first, last_chapter=last, total_chapters=spec.target_chapters)),
     )
+    await put_plan_right(spec, outline.chapters, client=chat_client, accountant=acct, label="scene_plan")
 
     chapters: List[NovelChapter] = []
     prior_summaries: List[str] = []
@@ -2797,6 +2867,8 @@ async def run_novel(
             chapter_outline = await generate_chapter_outline(
                 spec, bible, plan, prior_summaries, client=chat_client, accountant=acct
             )
+            await put_plan_right(spec, chapter_outline.scenes, client=chat_client, accountant=acct,
+                                 label=f"ch{plan.number}:outline")
         if not chapter_outline.model_authored:
             result.standard_scenes.append(plan.number)
         scenes = chapter_outline.scenes

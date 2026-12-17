@@ -235,7 +235,10 @@ to Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows DV-054…DV-059.
      scene that ran out of room gets its ending (KI-186); one with more than 5 %
      of its text in sentences used before is written once more, and the better
      one is kept (KI-187). The same for a scene of a novel with Chinese characters in
-     a book that isn't Chinese or Japanese, which the premise tells (KI-210). An unreadable plan is asked for a second time.
+     a book that isn't Chinese or Japanese, which the premise tells (KI-210), and for a scene in another language than the
+     premise's (`text_checks.foreign_language`, KI-251): the request then names the language, and a try in the wrong one is
+     never kept over a better one. Chinese in the plan is put right before the scenes take it up (`put_plan_right`). An
+     unreadable plan is asked for a second time; with the notes on a chapter the request says what was wrong (KI-250).
   7. **Token budgeting** (`TokenAccountant`) — every call's estimated
      prompt+output tokens are **computed, logged, and checked against
      `VLM_CTX_SIZE`**; each injected block (bible / summaries / how things stand /

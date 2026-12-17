@@ -1,14 +1,15 @@
 """prose.py -- asking the model for text and getting all of it (KI-186, KI-187).
 
 The essay and the novel writer ask through these: a reply that ran out of room gets its
-ending, one that repeats earlier text or slips into Chinese characters is asked for once
-more, and a plan in JSON that can't be read is asked for a second time.
+ending, one that repeats earlier text, slips into Chinese characters or is in the wrong
+language is asked for once more, and a plan in JSON that can't be read is asked for a
+second time.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Callable, List, Optional, Sequence, Set, TypeVar
+from typing import Callable, FrozenSet, List, NamedTuple, Optional, Sequence, Set, TypeVar
 
 from backend import vlm
 from backend.products.text_hub import text_checks
@@ -56,50 +57,65 @@ async def write(
     return f"{text}{chr(10) * 2 if paragraph_over else ' '}{ending}".rstrip()
 
 
+class _Faults(NamedTuple):
+    """What is wrong with a text. Of two texts the one with the smaller faults is better:
+    one in the wrong language is worse than anything else (KI-251)."""
+
+    foreign: str    # the wrong language it is in, or ""
+    others: int     # how many of the next two are too much
+    strays: int     # Chinese characters that slipped in
+    repeated: float  # how much of it was used before
+
+
 async def write_anew(
     client: vlm.ChatClient, messages: List[dict], *, earlier: Set[str], clean: Callable[[str], str],
     max_tokens: int, temperature: float, label: str = "", account: Account = _no_account,
-    book: Optional[str] = None,
+    book: Optional[str] = None, languages: FrozenSet[str] = frozenset(),
 ) -> str:
     """Like `write`, for a text that mustn't repeat `earlier` (from `known_sentences`).
     When it does, it is written once more, with those sentences forbidden, and the better
     of the two is kept, without the paragraphs that are repeated whole. With `book`, what
     the user wrote about the book, likewise when Chinese characters slipped in (KI-210);
-    an essay may well quote some."""
-    asked = "".join(_text_of(message) for message in messages)
-
-    def faults(text: str) -> tuple:
-        strays = text_checks.stray_characters(text, asked, book) if book is not None else ""
+    an essay may well quote some. Likewise when it is in none of `languages`, the ones it
+    may be in (KI-251). A second try in the wrong language gets a third."""
+    def faults(text: str) -> _Faults:
+        # Only what the user wrote can ask for Chinese: the request also holds the text so
+        # far, where a word that slipped in once would be allowed from then on.
+        strays = text_checks.stray_characters(text, book, book) if book is not None else ""
         share = text_checks.Repeats(text, earlier).share
-        return bool(strays) + (share > MOST_REPEATED), len(strays), share
+        return _Faults(text_checks.foreign_language(text, languages) or "",
+                       bool(strays) + (share > MOST_REPEATED), len(strays), share)
 
     text = clean(await write(client, messages, max_tokens=max_tokens, temperature=temperature,
                              label=label, account=account))
-    found, strays, share = faults(text)
-    if found and not vlm.is_canned(client):
+    kept = latest = faults(text)
+    last_try = text
+    wanted = f"in {next(iter(languages)).capitalize()}" if len(languages) == 1 else "in the language of the rest of the book"
+    for attempt in ("again", "again2"):
+        if vlm.is_canned(client) or not (latest.foreign or latest.others) or (attempt == "again2" and not latest.foreign):
+            break
         wishes, settings = [], {}
-        if share > MOST_REPEATED:
-            log.info("%s: %.0f%% of it was used before; writing it again", label or "a text", 100 * share)
-            used = "\n".join(f"- {sentence[:200]}" for sentence in text_checks.Repeats(text, earlier).sentences[:8])
+        if latest.repeated > MOST_REPEATED:
+            log.info("%s: %.0f%% of it was used before; writing it again", label or "a text", 100 * latest.repeated)
+            used = "\n".join(f"- {sentence[:200]}"
+                             for sentence in text_checks.Repeats(last_try, earlier).sentences[:8])
             settings["repeat_penalty"] = 1.1
             wishes.append("Your last try repeated sentences that the reader has already read. Write it in new words, "
                           f"and with something new happening or being said. Don't use these again:\n{used}")
-        if strays:
-            log.info("%s: %d Chinese character(s) slipped in; writing it again", label or "a text", strays)
-            wishes.append("Your last try went over into Chinese. Write every word of it in the language of the "
-                          "rest of the book.")
+        if latest.foreign or latest.strays:
+            went_over = latest.foreign.capitalize() or "Chinese"
+            log.info("%s: %s; writing it again", label or "a text", f"it is in {went_over}" if latest.foreign else
+                     f"{latest.strays} Chinese character(s) slipped in")
+            wishes.append(f"Your last try went over into {went_over}. Write every word of it {wanted}.")
         again = [*messages[:-1], _with_more_text(messages[-1], "\n\n".join(wishes))]
-        second = clean(await write(client, again, max_tokens=max_tokens, temperature=temperature,
-                                   label=f"{label}:again", account=account, **settings))
-        if second and faults(second) < (found, strays, share):
-            text = second
+        last_try = clean(await write(client, again, max_tokens=max_tokens, temperature=temperature,
+                                     label=f"{label}:{attempt}", account=account, **settings))
+        latest = faults(last_try)
+        if last_try and latest < kept:
+            text, kept = last_try, latest
+    if kept.foreign:
+        log.warning("%s: still in %s after being asked for again", label or "a text", kept.foreign.capitalize())
     return text_checks.drop_repeated_paragraphs(text, earlier) or text
-
-
-def _text_of(message: dict) -> str:
-    content = message["content"]
-    return content if isinstance(content, str) else " ".join(
-        part.get("text", "") for part in content if isinstance(part, dict))
 
 
 def _with_more_text(message: dict, more: str) -> dict:

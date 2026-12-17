@@ -107,7 +107,7 @@ def test_chinese_characters_in_an_english_text_are_written_anew():
         f"{A} Her voice was firm."
     assert "went over into Chinese" in user(model.asked[1]) and "repeat_penalty" not in model.settings[1]
     # Asked for, or in a Chinese text: one call.
-    for request, book, text in (("Write about the sign 出口.", "An exit.", f"{A} The sign said 出口."),
+    for request, book, text in (("Write.", "An exit with the sign 出口.", f"{A} The sign said 出口."),
                                 ("写", "一个守塔人的故事", "灯灭了。她走下堤岸，没有回头。OK。"),
                                 ("写", "Write it in Chinese.", "灯灭了。她走下堤岸，没有回头。OK。")):
         model = Model(text)
@@ -137,6 +137,103 @@ def test_a_scene_that_goes_over_to_chinese_is_written_anew():
 ])
 def test_which_characters_are_strays(book, text, strays):
     assert text_checks.stray_characters(text, book=book) == strays
+
+
+def test_a_word_that_slipped_in_once_isnt_allowed_from_then_on():
+    """KI-251: "back to 文明" stood three times in a book, since the request for a scene holds
+    the end of the one before it."""
+    ask = [vlm.make_text_message("user", "The scene before ended: They went back to 文明. Write the next one.")]
+    model = Model(f"{A} They spoke of 文明.", f"{A} They spoke of home.")
+    assert run(prose.write_anew(model, ask, earlier=set(), clean=str.strip, max_tokens=50, temperature=0.8,
+                                book="A keeper in Wales.")) == f"{A} They spoke of home."
+
+
+# --- the language of a book -----------------------------------------------------------------
+
+SPANISH = ("La hermana Lila se encontraba sentada frente al fuego en la cabaña, las paredes de madera y la chimenea en "
+           "llamas.\n\nElla se volvió hacia Lila con una expresión pensativa.\n\n—Pero lo más importante es que él nos dejó un "
+           "legado que debemos proteger —respondió Ella.")
+ENGLISH = ("Lila sat by the fire in the hut and looked at the walls that her father had built with his own hands.\n\n"
+           "Ella turned to her and said that it was the most important thing he had ever given to them.\n\n"
+           "The wind was in the chimney, and they did not speak of it again before the morning came.")
+SISTERS = "Two sisters who haven't spoken for ten years inherit a mountain hut from their father."
+EN = frozenset({"english"})
+
+
+@pytest.mark.parametrize("book, plan, so_far, languages", [
+    (SISTERS, "", "", {"english"}), (SISTERS, "", SPANISH, {"english"}),  # what was written doesn't tell
+    ("Dos hermanas que no se hablan desde hace diez años heredan una cabaña en la montaña de su padre.", "", "", {"spanish"}),
+    ("Две сестры наследуют горную хижину своего отца.", "", "", {"russian"}),
+    ("一对十年没有说过话的姐妹继承了父亲的山间小屋。", "", "", {"chinese"}),
+    # Too short to tell: then the plan does.
+    ("A bell in Wales.", "", "", set()), ("A bell in Wales.", "The keeper of the bell finds that it was cast for her father.", "", {"english"}),
+    # Another language is named: either will do, until the first scene is there.
+    (f"{SISTERS} Write it in Spanish.", "", "", {"english", "spanish"}), (f"{SISTERS} Write it in Spanish.", "", SPANISH, {"spanish"}),
+    (f"{SISTERS} One is a Spanish captain.", "", ENGLISH, {"english"}), (f"{SISTERS} Schreib es auf Deutsch.", "", "", {"english", "german"}),
+    # Languages the app doesn't know: nothing is checked.
+    (f"{SISTERS} Write it in Italian.", "", "", set()), (f"{SISTERS} They have an Italian father.", "", ENGLISH, {"english"}),
+    ("Due sorelle che non si parlano da dieci anni ereditano dal padre un rifugio in montagna e la chiave.", "", "", set()),
+    ("Duas irmãs que não se falam há dez anos herdam do pai uma cabana na montanha e a chave.", "", "", set()),
+    ("Twee zussen die elkaar al tien jaar niet hebben gesproken erven een berghut van hun vader.", "", "", set()),
+    ("Дві сестри, які не розмовляли десять років, успадковують гірську хатину свого батька.", "", "", set()),
+])
+def test_the_language_of_a_book(book, plan, so_far, languages):
+    assert text_checks.book_languages(book, plan, so_far) == languages
+
+
+@pytest.mark.parametrize("text, meant, language", [
+    (SPANISH, EN, "spanish"), (ENGLISH, EN, None), (ENGLISH, frozenset({"spanish"}), "english"),
+    (f"{ENGLISH}\n\n{SPANISH}", EN, "spanish"), (SPANISH, EN | {"spanish"}, None), (SPANISH, frozenset(), None),
+    # A letter, a verse or a sentence in another language is a part of the story.
+    (f"{ENGLISH}\n\n—Pero lo más importante es que él nos dejó un legado que debemos proteger.\n\n{ENGLISH}", EN, None),
+    (ENGLISH.replace("again", 'again: "La cabaña es de los dos y no se vende", it said,'), EN, None),
+    ("Sí.\n\nNo.", EN, None),
+])
+def test_which_text_is_in_the_wrong_language(text, meant, language):
+    assert text_checks.foreign_language(text, meant) == language
+
+
+def _scene(*replies, languages=EN, book=SISTERS, earlier=frozenset()):
+    model = Model(*replies)
+    text = run(prose.write_anew(model, [vlm.make_text_message("user", "Write.")], earlier=set(earlier), clean=str.strip,
+                                max_tokens=50, temperature=0.8, book=book, languages=languages))
+    return text, [user(asked) for asked in model.asked]
+
+
+def test_a_scene_in_the_wrong_language_is_written_anew():
+    """KI-251: a scene of an English book came out in Spanish from beginning to end."""
+    text, asked = _scene(SPANISH, ENGLISH)
+    assert text == ENGLISH
+    assert "went over into Spanish. Write every word of it in English." in asked[1]
+
+
+def test_a_second_try_in_the_wrong_language_isnt_kept_over_a_better_first_one():
+    """As it happened: six Chinese characters, and then no Chinese and no English either."""
+    slipped = f"{ENGLISH} Her voice was 坚决而坚定."
+    text, asked = _scene(slipped, SPANISH, ENGLISH)
+    assert text == ENGLISH and "went over into Chinese. Write every word of it in English." in asked[1]
+    assert "went over into Spanish" in asked[2] and "Chinese" not in asked[2]
+    text, asked = _scene(slipped, SPANISH, SPANISH)  # never more than three
+    assert text == slipped and len(asked) == 3
+    known = text_checks.known_sentences(ENGLISH)
+    text, asked = _scene(f"{ENGLISH}\n\n{A} {B}", SPANISH, SPANISH, earlier=known)
+    assert A in text and "Spanish" not in text and len(asked) == 3
+    # One that only repeats is asked for twice in all, as before.
+    text, asked = _scene(f"{ENGLISH}\n\n{A}", f"{ENGLISH}\n\n{A} {B}", earlier=known)
+    assert len(asked) == 2
+
+
+def test_where_the_language_isnt_known_the_request_names_none():
+    _, asked = _scene(f"{ENGLISH} 坚决.", ENGLISH, languages=frozenset())
+    assert "in the language of the rest of the book" in asked[1]
+
+
+def test_chinese_is_cut_out_of_a_line():
+    line = "Ella discovers the list of names in the cracked bell,震惊并开始调查钟的历史。"
+    assert text_checks.without_strays(line, SISTERS) == "Ella discovers the list of names in the cracked bell"
+    assert text_checks.without_strays("She goes 坚决 back, 3 times.", SISTERS) == "She goes back, 3 times."
+    assert text_checks.without_strays("钟的历史", SISTERS) == "钟的历史"  # nothing else is left
+    assert text_checks.without_strays("安娜 goes 坚决 home.", "A keeper named 安娜 in a small town in Wales") == "安娜 goes home."
 
 
 # --- what a sentence is about --------------------------------------------------------------
@@ -313,6 +410,37 @@ class Novelist:
 def _novel(tmp_path, model, **kwargs):
     spec = longform.NovelSpec.build(premise="A bell rings in a drowned village.", target_chapters=3, words_per_chapter=1400)
     return run(longform.run_novel(spec, client=model, draft_index=longform.DraftIndex.session_local(tmp_path / "draft"), **kwargs))
+
+
+@pytest.mark.parametrize("reply, beat, title", [
+    ({"lines": ["1. Mara finds the rope and is shocked.", "The Bell's Story"]}, "Mara finds the rope and is shocked.", "The Bell's Story"),
+    ({"lines": ["Mara finds the rope,震惊。", ""]}, "Mara finds the rope", "The Bell"),  # what is left of it goes
+    ({"lines": ["only one"]}, "Mara finds the rope", "The Bell"),
+])
+def test_chinese_in_the_plan_is_written_again(tmp_path, reply, beat, title):
+    """KI-251: the scenes took it up from the plan, and a stopped book showed it."""
+    class Slips(Novelist):
+        async def chat(self, messages, **settings):
+            if "went over into Chinese" in user(messages):
+                self.prompts.append(user(messages))
+                return json.dumps(reply)
+            return (await super().chat(messages, **settings)).replace(
+                "PLAN1.1 Mara looks for the ringer.", "Mara finds the rope,震惊并开始调查。").replace(
+                "CHANGE1.1 she has a rope", "The Bell 钟的历史")
+
+    model, plans = Slips(), []
+    _novel(tmp_path, model, checkpoint=lambda book: plans.append(json.dumps(book.to_public(), ensure_ascii=False)))
+    asked = model.of("went over into Chinese")
+    assert asked and "1. Mara finds the rope,震惊并开始调查。\n2. The Bell 钟的历史" in asked[0]
+    scene = model.of("Now write Chapter 1, scene 1")[0]
+    assert f"What happens in this scene: {beat}\n" in scene and f"By its end this is different: {title}\n" in scene
+    assert "震惊" not in scene and "钟" not in plans[0]
+
+
+def test_a_plan_without_chinese_costs_no_call(tmp_path):
+    model = Novelist()
+    _novel(tmp_path, model)
+    assert not model.of("went over into Chinese")
 
 
 def test_a_scene_goes_on_from_the_scene_before(tmp_path):

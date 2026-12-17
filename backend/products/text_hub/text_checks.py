@@ -253,6 +253,84 @@ def find_quote(quote: str, text: str) -> Optional[int]:
     return None
 
 
+# ---------------------------------------------------------------------------
+# The language of a book (KI-251)
+# ---------------------------------------------------------------------------
+
+# How the app's languages are called in each other. "A Spanish captain" names one too.
+_LANGUAGE_NAMES: Dict[str, re.Pattern] = {code: re.compile(names, re.IGNORECASE) for code, names in {
+    "english": r"\b(?:english|englisch|anglais|ingl[eé]s|английск)|英语|英文|英語",
+    "spanish": r"\b(?:spanish|spanisch|espagnol|espa[nñ]ol|castellano|испанск)|西班牙|スペイン",
+    "french": r"\b(?:french|franz[oö]sisch|fran[cç]ais|franc[eé]s|французск)|法语|法文|フランス",
+    "german": r"\b(?:german|deutsch|allemand|alem[aá]n|немецк)|德语|德文|ドイツ",
+    "russian": r"\b(?:russian|russisch|russe|ruso|русск)|俄语|俄文|ロシア",
+    "chinese": r"\b(?:chinese|mandarin|cantonese|chinesisch|chinois|chino|китайск)|中文|汉语|中国",
+    "japanese": r"\b(?:japanese|japanisch|japonais|japon[eé]s|японск)|日语|日文|日本",
+}.items()}
+_OTHER_LANGUAGE_RE = re.compile(
+    r"\b(?:italian|italienisch|italien|italiano|portugu|portugiesisch|brazilian|dutch|niederl[aä]ndisch|n[eé]erlandais|"
+    r"nederlands|polish|polnisch|polonais|polski|swedish|schwedisch|danish|d[aä]nisch|norwegian|norwegisch|finnish|"
+    r"finnisch|greek|griechisch|turkish|t[uü]rkisch|arabic|arabisch|hebrew|hebr[aä]isch|hindi|korean|koreanisch|"
+    r"czech|tschechisch|hungarian|ungarisch|romanian|rum[aä]nisch|ukrainian|ukrainisch|latin|lateinisch|catalan|"
+    r"vietnamese|thai|indonesian)", re.IGNORECASE)
+# Small words of three more languages, which `language_of` takes for Spanish, French or German.
+_OTHER_SMALL_WORDS = [frozenset(words.split()) for words in (
+    "il che di è della gli sono nel alla non con ma anche dei delle suo più si lo da la le un una e i a per al del "
+    "nella in",                                                                                 # Italian
+    "não uma do da dos das os em com seu sua ao mais ele ela um por é na no foi o a e de que se para como",  # Portuguese
+    "het een van zijn dat niet met voor ook maar naar haar hij zij op te aan bij de en is")]     # Dutch
+_OTHER_LETTERS_RE = re.compile("[іїєґўћђљњѓќ]", re.IGNORECASE)  # Cyrillic, not Russian
+
+
+def _in_another_language(text: str) -> bool:
+    """Whether `text` seems to be in a language the app doesn't know."""
+    words = _WORD_RE.findall(text.lower())
+    if not words or _OTHER_LETTERS_RE.search(text):
+        return bool(words)
+    known = max(sum(w in small for w in words) for small in _SMALL_WORDS.values())
+    return max(sum(w in small for w in words) for small in _OTHER_SMALL_WORDS) > known
+
+
+def book_languages(book: str, plan: str = "", so_far: str = "") -> FrozenSet[str]:
+    """The languages the next scene of a book may be in. Nobody is asked for it, so `book`,
+    what the user wrote about it, tells: its own language (or that of the `plan` made from
+    it, when it is too short to tell), unless it names another one ("write it in Spanish",
+    "a Spanish captain"); then `so_far`, the text before the scene, decides between them.
+    Empty when it can't be told: then nothing is checked."""
+    text = book if language_of(book) else f"{book} {plan}"
+    own = language_of(text)
+    if own is None or _in_another_language(text):
+        return frozenset()
+    meant = {own} | {code for code, name in _LANGUAGE_NAMES.items() if name.search(book)}
+    if meant == {own} and not _OTHER_LANGUAGE_RE.search(book):
+        return frozenset(meant)
+    written = language_of(so_far)
+    if written in meant and not _in_another_language(so_far):
+        return frozenset({written})
+    return frozenset() if _OTHER_LANGUAGE_RE.search(book) else frozenset(meant)
+
+
+# From this share of a scene on, it is in the other language. Below it, it is a letter, a
+# verse or a few sentences somebody says in it.
+_MOST_FOREIGN = 0.3
+
+
+def foreign_language(text: str, meant: FrozenSet[str]) -> Optional[str]:
+    """The language `text` is in, or goes over into, when that is none of `meant`."""
+    if not meant:
+        return None
+    whole = language_of(text)
+    if whole is not None and whole not in meant:
+        return whole
+    foreign: Dict[str, float] = {}
+    for paragraph in re.split(r"\n\s*\n", text):
+        language = language_of(paragraph)
+        if language is not None and language not in meant:
+            foreign[language] = foreign.get(language, 0.0) + size(paragraph)
+    most = max(foreign, key=foreign.get, default=None)
+    return most if most is not None and foreign[most] >= _MOST_FOREIGN * size(text) else None
+
+
 _ASKS_FOR_CHINESE_RE = re.compile(
     r"\b(?:chinese|mandarin|cantonese|japanese|chinesisch|japanisch|chinois|japonais|chino|japon[eé]s|китайск|японск)",
     re.IGNORECASE,
@@ -281,3 +359,14 @@ def stray_characters(text: str, allowed: str = "", book: str = "") -> str:
     if _ASKS_FOR_CHINESE_RE.search(book) and not _few_of(len(strays), text):
         return ""
     return "".join(strays)
+
+
+_CHINESE_RUN_RE = re.compile("[ぁ-ゖァ-ヺー㐀-䶿一-鿿][ぁ-ゖァ-ヺー㐀-䶿一-鿿　-〿＀-￯\\s\\d]*")
+
+
+def without_strays(text: str, book: str) -> str:
+    """`text` without the `stray_characters` in it, or as it is when nothing else is left."""
+    strays = set(stray_characters(text, book, book))
+    cut = _CHINESE_RUN_RE.sub(lambda run: " " if strays & set(run.group()) else run.group(), text)
+    cut = re.sub(r"\s+(?=[.,;:!?])", "", re.sub(r"\s+", " ", cut)).strip(" ,;:")
+    return cut if any(c.isalpha() for c in cut) else text
