@@ -57,9 +57,9 @@ columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase the
 | 5 Audio Studio | 5.1 page · 5.2 speech and voice cloning · 5.3 transcription · ~~5.4 voice conversion~~ (removed) · 5.5 music · 5.6 offline verification | 18 / 3 | 2: a real microphone, other browsers |
 | 6 Atelier | 6.1 page · 6.2 Language Teacher · 6.5 Wedding · Brand Designer and Clothes Designer (added 2026-12-08) · 6.8 offline verification · ~~6.3, 6.4, 6.6, 6.7~~ (removed) | 8 / 3 | 2: a look at the invitation fonts, no network |
 | 7 Video Studio | ~~7.1 video generation~~ (removed) · 7.2 face swap · 7.3 upscale · 7.4 style · 7.5 offline verification | 11 / 2 | 0 |
-| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 67 / 35 | 6: the brand kit's fonts and print size, and the latest fixes (DV-411 to DV-415) |
+| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 67 / 36 | 6: the brand kit's fonts and print size, and the latest fixes (DV-411 to DV-415) |
 
-In all: 385 rows; 213 pass, 73 partly pass, 2 failed (accepted as known limits), 17 pending, 9 not in 1.0, 71 retired. A pass on Linux is final; the words
+In all: 386 rows; 213 pass, 74 partly pass, 2 failed (accepted as known limits), 17 pending, 9 not in 1.0, 71 retired. A pass on Linux is final; the words
 "Windows pending" at the end of older rows are out of date.
 
 ### Phase 8: bring-up on real hardware — done on machine 3, except the runs without a network
@@ -72,7 +72,7 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 | 8.2 | Switch each engine from mock to real, one at a time | done, but for the optional packs, which are not in 1.0 (§3) | Claude | – |
 | 8.3 | Run every ComfyUI recipe for real and repair it | done: all but `tryon_mask.json`, dropped (KI-049) | Claude | – |
 | 8.4 | Keep everything under 16 GB; try every fallback | done: the highest peak is 15.95 GB, and the fallbacks to smaller models have been forced. `docs/VRAM_MEASURED.md` isn't written yet | Claude | nothing (the numbers are in `BRINGUP_LOG.md`) |
-| 8.5 | The checklists `VERIFY_PHASE0` to `7` without a network; go through the 73 partly passed rows (pass, accept or fix); make real mode the default | the scripts pass with the network connected, and the runs sent nothing out. The rest isn't started | Claude; the owner for eyes and ears, and for the cable | nothing for the partly passed rows; 8.1 on the PC for the rest |
+| 8.5 | The checklists `VERIFY_PHASE0` to `7` without a network; go through the 74 partly passed rows (pass, accept or fix); make real mode the default | the scripts pass with the network connected, and the runs sent nothing out. The rest isn't started | Claude; the owner for eyes and ears, and for the cable | nothing for the partly passed rows; 8.1 on the PC for the rest |
 
 ### Phase 9: final acceptance — not started
 
@@ -91,7 +91,7 @@ The owner's open questions are in `OWNER_DECISIONS.md` (F, AC, BO).
 |---|---|---|
 | Text Hub | chat, attached files, essays, translation, image questions, Knowledge Base answers with sources; novels up to about 25 chapters as drafts | novels repeat events (KI-239), plans of long books repeat themselves (KI-237); some stray Chinese characters (KI-210) |
 | Image Studio | every mode, highest peak 15.81 GB | a thin edge around a person on a new background (KI-232); sketches with MistoLine look like illustrations (DV-090) |
-| Virtual Staging | furnish, restyle, place a piece, extra angles, pan-and-zoom clip, look-around tour; lawn and sky choices stay hidden (KI-109) | furniture can be see-through (KI-262; the page says what helps), the floor line can move (KI-266), the tour's invented half (KI-229), a dark edge now and then and 9 to 14 minutes for the first set of extra angles (KI-258, KI-263) |
+| Virtual Staging | furnish, restyle, place a piece, extra angles, pan-and-zoom clip, look-around tour; lawn and sky choices stay hidden (KI-109) | furniture can be see-through (KI-262; the page says what helps), the floor line can move (KI-266), a kitchen's fitted units are drawn anew (KI-270), the tour's invented half (KI-229), a dark edge now and then and 9 to 14 minutes for the first set of extra angles (KI-258, KI-263) |
 | Audio Studio | seven languages, voice clones, transcription, songs, repaint, extend, retake, mix | a few transcriptions lose their last seconds (KI-236) |
 | Video Studio | face swap on the GPU, upscale with Enhance, six filter looks, the Anime look | Anime is weak on close-ups (DV-305); a clip filmed with a real phone hasn't been tried (DV-283) |
 | Language Teacher | courses in seven languages, flashcards, speaking practice | wrong facts (KI-220; the page says so); Japanese kanji against kana counts as a miss (KI-067) |
@@ -99,8 +99,8 @@ The owner's open questions are in `OWNER_DECISIONS.md` (F, AC, BO).
 | Brand Designer | concept, logo marks, brand kit | an invented name in a mark (KI-269); dark parts of a mark sink into a dark product photo (KI-215) |
 | Clothes Designer | design, try-on in layers; shoes stay under trousers and dresses, long coats and tunics are long | a "maxi" dress draws the shoes anew, and so can boots under a dress (KI-257) |
 
-**Open issues:** 23 (2 high, 7 medium, 14 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
-KI-237, KI-258, KI-262, KI-266. Low: KI-045, KI-067, KI-100, KI-116, KI-161, KI-180, KI-202, KI-205, KI-210, KI-216, KI-219,
+**Open issues:** 24 (2 high, 8 medium, 14 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
+KI-237, KI-258, KI-262, KI-266, KI-270. Low: KI-045, KI-067, KI-100, KI-116, KI-161, KI-180, KI-202, KI-205, KI-210, KI-216, KI-219,
 KI-263, KI-264, KI-269.
 
 ## 3. Engine (component) status
@@ -287,9 +287,9 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
 1. **The checks of the eight fixes** (hardware session, about three hours on the card): DV-411 a second set of extra angles, and why
    the model is put out (KI-263); DV-412 dresses and tunics (KI-257, KI-214); DV-413 the brand kit's tile and the name on a
    product photo (KI-253, KI-215); DV-414 budgets (KI-265, KI-267); DV-415 plans of 25 chapters (KI-237, KI-268).
-2. **The furniture slider, in progress** (hardware session): "Structure fidelity" at values in between, three rooms and three
-   seeds. Then the owner decides about the default (KI-262, KI-266; question AC). It runs before the checks of 1.
-3. **What can be done now, without waiting for anything:** `docs/VRAM_MEASURED.md` (rest of 8.4), the 73 partly passed rows (part of
+2. **The furniture slider, tested** (DV-420): 0.6 gives fewer broken pieces than today's setting, in the same room. The owner decides
+   (question AC); then one number changes, `depth` 0.65 for Furnish. How to keep a kitchen's fitted units is open (KI-270).
+3. **What can be done now, without waiting for anything:** `docs/VRAM_MEASURED.md` (rest of 8.4), the 74 partly passed rows (part of
    8.5), the acceptance suite (9.1), the size audit (9.2), `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3).
 4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC
    (§4a), then the checks without a network. 17 rows have never run:

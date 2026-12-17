@@ -4441,3 +4441,35 @@ on Windows; git has them up to `8f2b4c7`. Every script, comment, test and guide 
 and the Phase 0 plan stay as they were written. From the guide, `INSTALL_LINUX.md` §1 took over what a machine without a network needs (the wheel for
 `unidic-lite`, links copied as links, no Hugging Face login in the copy), and `FLUXGYM_SETUP.md` §2 says why its install has three steps. No behaviour of
 the app changed; its Windows branches in the Python code stay. The two tests that read the `.bat` files read only the `.sh` files now.
+
+## 2026-12-17 — Machine 3: "Structure fidelity" at values in between (the owner's question AC, DV-420)
+
+Ran on commit `5778d57`, before the eight fixes were pulled. 58 furnished rooms in three runs, all with the app in real mode.
+
+| Job | Time | Peak VRAM (card) | Peak RAM |
+|---|--:|--:|--:|
+| Three rooms, three seeds, the slider at 0, 0.3, 0.6 and 0.85 (36 pictures) | 4,219 s | 12.57 GB | 18.6 GB |
+| Two more seeds at 0.85 and 0.6, and three pictures at 0.6 (15) | 2,151 s | 12.51 GB | 18.0 GB |
+| The difficult photos of group 12 at lower values (7) | 949 s | 12.38 GB | 15.8 GB |
+
+The same 15 rooms (three photos, five seeds) at both values:
+
+| | 0.85 (the default) | 0.6 |
+|---|--:|--:|
+| Furniture clearly broken: see-through, tangled, a side missing | 4 | 1 |
+| Small faults: uneven legs, a wobbly table frame | 2 | 6 |
+| Floor line of the living room (567 px is right) | 547, 530, 482, 498, 530 | 547, 524, 482, 498, 523 |
+| Radiator in view, of five | 1 | 1 |
+
+- **The first 36 pictures looked clearer than it is:** at 0.6 none of nine was broken. With two more seeds and the difficult photos of group 12, one of
+  15 is, and two of the three difficult ones. So 0.6 is better, not safe.
+- **0.3 and 0** hide or lose the radiator in every living room and move the floor line further. As advice for one picture, moving the
+  slider down is right.
+- **Where the number has to change:** the strength is scaled to the slider's default, so a lower default alone changes nothing. `depth` of "furnish" in
+  `IMAGE_STUDIO_STAGING_MODE_SAMPLER` is the place (0.75 today; 0.65 is what 0.6 gives). Nothing is changed; the owner decides (AC).
+- **New: KI-270.** In 26 of 26 pictures of the kitchen its lower units are different from the photo: worktop, tap, fronts, once a new row of
+  units. The area from 45 % down is painted from nothing, the depth map keeps only shapes, and the prompt asks for "clean counters".
+- 15 pictures of group 12 were drawn again and came out identical, so pictures from different runs can be compared.
+- **Network:** no outbound connection in the three runs (`ORT_DISABLE_TELEMETRY=1` set from outside).
+
+Pictures and sheets are in `~/bringup_inputs/dv_checks/run_g15_slider*`.
