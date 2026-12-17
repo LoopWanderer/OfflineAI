@@ -532,6 +532,30 @@ def test_the_novel_page_shows_what_a_stopped_book_had_planned_and_where_an_answe
              False, "Stopped."]
 
 
+@pytest.mark.parametrize("status", ["complete", "cancelled"])
+def test_the_novel_page_always_says_that_a_book_is_a_draft(open_page, status):
+    """KI-237, KI-239: events still come twice, and no check finds them all."""
+    before, after, copied = open_page("pages/text_hub.html", """
+        document.querySelector('.hub-card[data-view=novel]').click();
+        const said = () => ['novel-form-note', 'novel-draft-note']
+          .filter((id) => !byId(id).closest('[hidden]')).map((id) => byId(id).textContent);
+        const before = said();
+        byId('novel-premise').value = 'A thief.';
+        byId('novel-form').requestSubmit();
+        await until(() => !byId('novel-result').hidden, 'the book');
+        return [before, said(), byId('novel-output').textContent];
+    """, answers="""
+        const result = { title: 'T', complete: %s, chapter_count: 1, word_count: 2, draft_markdown: '# T',
+          chapters: [{ index: 1, title: 'Fog', text: 'It rained.' }], story_bible: {} };
+        const answer = (method, path) => /novel|job/.test(path)
+          ? { id: 'n1', status: '%s', phase: 'Done', error: '', sections: [], meta: {}, result } : {};
+    """ % (("true" if status == "complete" else "false"), status))
+    assert len(before) == 1 and len(after) == 2
+    for text in before + after:
+        assert "draft" in text and "vents can repeat" in text
+    assert "draft" not in copied  # what is read and copied is the book alone
+
+
 def test_fallback_chapter_outline_scene_count_and_canon():
     spec = _spec(words_per_chapter=1400)  # -> 2 scenes
     bible = longform.build_fallback_bible(spec)
