@@ -13,7 +13,8 @@ new plan's lines are named first:
   * Where a price of the offer says more than the line's name, the offer's words are added in
     brackets: a second "Dinner Menu" at 54 is "Dinner Menu (Vegetarisches Menü)".
 
-A price says what a line is only when the offers have it once. A line nobody can tell anything
+"Dinner: per person 58 euros" is the dinner: what a price is for, before it or after it, is no
+part of the name. A price says what a line is only when the offers have it once. A line nobody can tell anything
 about keeps its name. Only for a plan that is being made; what is saved stays. Pure Python.
 """
 
@@ -21,7 +22,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Dict, List, NamedTuple, Optional, Set
+from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from backend.products.atelier.wedding import budget, choices
 
@@ -39,7 +40,24 @@ _PIECES = re.compile(r"\s*[(（\[)）\]:：|–—;；]\s*|\s+-\s+")
 _COSTS = re.compile(
     r"(?:\s+(?:costs?|is|are|at|for|from|price[ds]?|kostet|kosten|beträgt|ab|zu|für|coûte(?:nt)?|est|à|pour|cuestan?|es|son|a|por|стоит|стоят|по|за|от)"
     r"|[是为為はが])\s*$", re.IGNORECASE)
-_ARTICLE = re.compile(r"^(?:the|an?|der|die|das|ein|eine|les?|la|une?|el|los|las|una?)\s+", re.IGNORECASE)
+# "Dinner: per person 58 euros": what the price is for is no part of the name either.
+_UNIT = re.compile(
+    r"(?:\b(?:per|pro)\s+\w+|\b(?:each|every)(?:\s+(?:guest|person|head|adult|child|table|hour|piece|item|chair|setting))?|\bapiece|\bp\.?\s?p\.?"
+    r"|\b(?:je|jede[rnms]?)\s+(?:gast|person|kopf|kind|erwachsene[rnm]?|tisch|stunde|st[üu]ck|flasche|portion)|\bjeweils"
+    r"|\b(?:par|chaque)\s+(?:personne|invité|convive|tête|adulte|enfant|table|heure|pièce|unité|bouteille|portion)|\bchacune?"
+    r"|\b(?:por|cada)\s+(?:persona|invitad[oa]|comensal|cabeza|adult[oa]|niñ[oa]|mesa|hora|unidad|pieza|botella|porción)|\bcada\s+un[oa]"
+    r"|\b(?:за|с|на|кажд\w+)\s+(?:человек\w*|гост\w*|персон\w*|взросл\w*|реб[её]н\w*|час\w*|штук\w*|порци\w*|бутылк\w*)|\bза\s+стол|\bв\s+час"
+    r"|[每一](?:人|位|名|桌|小时|小時|束|个|個|份|瓶|张|張|件|套)(?:客人|宾客|賓客|来宾|嘉宾)?|各"
+    r"|(?:お?一人|お?ひとり|[1１]\s?(?:人|名|卓|台|席|時間|個|本|枚|つ))様?(?:あたり|当たり|につき)?)$", re.IGNORECASE)
+# These are often part of the name ("flowers for a table", "fleurs de la table", "композиция на
+# стол"), so they count only behind a sign: "Centre de table : la pièce 26 euros".
+_UNIT_BY_ITSELF = re.compile(
+    r"(?:^|[:：,，;；(（–—-])\s*(?:an?\s+(?:guest|person|head|adult|child|table|hour|piece|item)|(?:la|le|l['’])\s*(?:personne|invité|convive|tête|"
+    r"table|heure|pièce|unité|bouteille)|на\s+стол\w*)$", re.IGNORECASE)
+_FOR_WHOM = re.compile(r"\b(?:for|to|on|of|für|auf|an|pour|sur|de|para|en|для)\s*$", re.IGNORECASE)  # "a gift for each guest"
+_UNIT_FIRST = re.compile(r"^(?:(?:per|pro|je|par|por)\s+\w+\s+|每(?:人|位|桌|个|個)(?:客人|宾客)?)(?=\w)", re.IGNORECASE)  # "每桌鲜花"
+_SIGNS = " ,，、:：;；-–—=*•\t)）"
+_ARTICLE = re.compile(r"^(?:(?:and|und|et|y|и|plus|sowie)\s+)?(?:(?:the|an?|der|die|das|ein|eine|les?|la|une?|el|los|las|una?)\s+)?", re.IGNORECASE)
 _NO_NAME = re.compile(
     r"\b(?:we|i|you|it|that|this|our|your|wir|ich|sie|es|unser\w*|nous|vous|notre|votre|nosotros|nuestr\w*|мы|вы|наш\w*|price|total|preis|summe|prix|"
     r"precio|цена|итого|всего)\b|我们|您|弊社|当社|价格|總|总|合計|料金|^(?:and|or|plus|und|oder|et|ou|y|o|и|или)$", re.IGNORECASE)
@@ -61,7 +79,7 @@ _ON_REQUEST = re.compile(
 class Label(NamedTuple):
     """What an offer says about a price."""
     name: str      # "Vegetarisches Menü"
-    per_unit: str  # the offer's words from the price on when it is one per guest, piece ...
+    per_unit: str  # the offer's words for it when it is a price per guest, piece ..., or ""
     before: str    # everything in that sentence before the price
 
 
@@ -74,9 +92,20 @@ def _tidy(text: str) -> str:
     text = _BRACKETS.sub(" ", text)
     text = [piece for piece in _PIECES.split(text) if re.search(r"\w", piece)][-1:]
     text = re.split(r"[,，、;；]\s*", text[0].strip(" ,，、-–—=*•\t"))[-1] if text else ""
+    text = _UNIT_FIRST.sub("", text)
     text = _MONEY_BEFORE.sub("", text).strip()
     text = _ARTICLE.sub("", _COSTS.sub("", text)).strip(" .*•-–—\t\"“”„'")
     return text if re.search(r"[^\W\d_]", text) and len(text) <= _LONGEST and not _NO_NAME.search(text) else ""
+
+
+def _without_unit(before: str) -> Tuple[str, str]:
+    """The words before a price without the ones that say what it is for, and those:
+    ("Dinner", "per person")."""
+    text = _COSTS.sub("", _MONEY_BEFORE.sub("", before.rstrip(_SIGNS)).rstrip(_SIGNS)).rstrip(_SIGNS)
+    unit = _UNIT.search(text) or _UNIT_BY_ITSELF.search(text)
+    if not unit or _FOR_WHOM.search(text[:unit.start()]):
+        return before, ""
+    return text[:unit.start()], unit.group(0).strip(f"{_SIGNS}(（")
 
 
 def labels(offers: str) -> Dict[float, Label]:
@@ -87,12 +116,13 @@ def labels(offers: str) -> Dict[float, Label]:
         start = 0
         for number in budget.numbers_of(sentence):
             after = sentence[number.end():]
-            money, per_unit = _MONEY_AFTER.match(after), budget.per_unit_after(after)
+            name, unit = _without_unit(" ".join(sentence[start:number.start()].split()))
+            money, per_unit = _MONEY_AFTER.match(after), "" if unit else budget.per_unit_after(after)
             if not (money or per_unit or _MONEY_BEFORE.search(sentence[:number.start()])):
                 continue
             before = " ".join(sentence[start:number.start()].split())
             start = number.end() + (after.index(per_unit) + len(per_unit) if per_unit else money.end() if money else 0)
-            value, name = budget.value_of(number), _tidy(before)
+            value, name, per_unit = budget.value_of(number), _tidy(name), per_unit or unit
             known = found.get(value)
             if value not in found:
                 found[value] = Label(name, per_unit, before) if name else None

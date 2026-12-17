@@ -86,8 +86,9 @@ def tables_for(guests: int) -> int:
 # ---------------------------------------------------------------------------
 
 _NUMBER_RE = re.compile(r"\d{1,3}(?:[.,' \u00a0\u202f]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d{1,2})?(?!\d)")
-# A sentence or line of an offer ends here; not at the point inside "58.50".
-_OFFER_END_RE = re.compile(r"[.;](?=\s|$)|[\n。；|]")
+# A sentence or line of an offer ends here; not at the point inside "58.50", nor at the one of
+# "58 руб. с человека" and "Getränke p.P. 18 Euro".
+_OFFER_END_RE = re.compile(r"(?<!руб)(?<!\bp\.[Pp])[.;](?=\s|$)|(?<=руб)\.(?=\s+[^а-яё\s]|\s*$)|(?<=\bp\.[Pp])\.(?=\s*$)|[\n。；|]")
 # "per guest", "a head", "each", "an hour" in the seven languages of the app.
 _PER_UNIT_RE = re.compile(
     r"\b(?:per|a|an|each|every)\s+(?:guest|person|head|adult|child|table|hour|piece|item|chair|setting)\b"
@@ -134,11 +135,22 @@ def value_of(number: "re.Match[str]") -> float:
     return _number(number.group(0))
 
 
+# Between a price and the words for its unit: here the next thing begins.
+_NEXT = r"(?:[,，、;；]\s*|\s(?:and|und|et|y|и)\s+)"
+_NEXT_THING_RE = re.compile(rf"{_NEXT}[^\W\d_]", re.IGNORECASE)
+_NEXT_PRICE_RE = re.compile(r"[\s:：€$£¥]*(?:(?:eur|usd|gbp|chf)\s*)?", re.IGNORECASE)
+
+
 def per_unit_after(text: str) -> str:
-    """The words that say what a price is for, up to the next number: "euros per guest"."""
+    """The words that say what a price is for, up to the next number: "euros per guest". Not
+    the ones of the next price: "58 euros, drinks per guest 17 euros", "58 euros, per child 21"."""
     following = _NUMBER_RE.search(text)
     per = _PER_UNIT_RE.search(text)
-    return text[: per.end()].strip() if per and not (following and following.start() < per.start()) else ""
+    if not per or (following and following.start() < per.start()) or _NEXT_THING_RE.search(text[: per.start()]):
+        return ""
+    if following and re.search(rf"{_NEXT}$", text[: per.start()], re.IGNORECASE) and _NEXT_PRICE_RE.fullmatch(text[per.end(): following.start()]):
+        return ""
+    return text[: per.end()].strip()
 
 
 def prices_in(text: str) -> List[OfferPrice]:

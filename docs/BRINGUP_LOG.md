@@ -4298,3 +4298,5 @@ machine is busy (KI-216).
 **Not solved:** whether the model finds something new for a doubled chapter. That is the last try; see DV-410.
 
 **Tests:** 3,827 passed, 4 skipped, 1 failed (14 min 46 s): a page test whose browser gave its answer too early beside the hardware checks, KI-216; alone it passes 5 of 5, and so does its file.
+After that run, from the review: "per person" before a price in a price list is no name (KI-260). The 428 wedding tests pass, and the 48
+saved plans come out as before; the full suite wasn't run again.

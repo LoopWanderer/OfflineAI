@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 
 import pytest
 
@@ -179,6 +180,62 @@ def test_what_an_offer_says_about_its_prices():
         assert names.labels(text)[21].name == name, text
     for text in ("21 guests come on 21 May", "We charge 21 euros", "Dinner: 21 euros. Lunch: 21 euros", "Price per person: 21 euros", "21 euros"):
         assert 21 not in names.labels(text), text
+
+
+# One list in the seven languages of the app, with what the price is for before it and after it.
+PER = {
+    "english": ("Three-course dinner: {}. Vegetarian menu: {}. Table arrangement: {}.", "per person", "each", "{} euros"),
+    "german": ("Drei-Gänge-Menü: {}. Vegetarisches Menü: {}. Tischgesteck: {}.", "pro Person", "pro Stück", "{} Euro"),
+    "french": ("Menu trois plats : {}. Menu végétarien : {}. Centre de table : {}.", "par personne", "la pièce", "{} euros"),
+    "spanish": ("Cena de tres platos: {}. Menú vegetariano: {}. Centro de mesa: {}.", "por persona", "cada uno", "{} euros"),
+    "russian": ("Ужин: {}. Вегетарианское меню: {}. Композиция на стол: {}.", "с человека", "за штуку", "{} руб."),
+    "chinese": ("三道菜晚宴：{}。素食菜单：{}。桌花：{}。", "每人", "每个", "{}元"),
+    "japanese": ("ディナーコース：{}。ベジタリアンメニュー：{}。装花：{}。", "お一人様", "1個", "{}円"),
+}
+
+
+@pytest.mark.parametrize("first", [True, False], ids=["before", "after"])
+@pytest.mark.parametrize("language", PER)
+def test_what_a_price_is_for_is_no_name(language, first):
+    text, guest, piece, money = PER[language]
+    gap = "" if language in ("chinese", "japanese") else " "
+    said = [f"{unit}{gap}{money.format(n)}" if first else f"{money.format(n)}{gap}{unit}"
+            for n, unit in ((58, guest), (52, guest), (26, piece))]
+    things = [part.split("：")[0].split(":")[0].strip() for part in re.split(r"[.。]", text) if part.strip()]
+    found = names.labels(text.format(*said))
+    assert {price: label.name for price, label in found.items()} == dict(zip((58, 52, 26), things))
+    assert all(label.per_unit for label in found.values())
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("三道菜晚宴 每位400元，素食菜单 每位350元，酒水每位120元", {400: "三道菜晚宴", 350: "素食菜单", 120: "酒水"}),
+    ("Getränke pro Kopf 18 Euro, Kindermenü pro Kind 24 Euro", {18: "Getränke", 24: "Kindermenü"}),
+    ("Dinner (per person): 58 euros, drinks, per head: 17 euros", {58: "Dinner", 17: "drinks"}),
+    ("Dinner per person costs 58 euros", {58: "Dinner"}), ("Table flowers per table 26 euros", {26: "Table flowers"}),
+    ("晚宴每位客人400元，每桌鲜花180元", {400: "晚宴", 180: "鲜花"}),
+    ("Getränke p.P. 18 Euro. Menü 58 Euro p.P. Torte 6 Euro p.P.", {18: "Getränke", 58: "Menü", 6: "Torte"}),
+    ("Ужин 58 руб. с человека. Торт 6 руб. Вино 7 руб.", {58: "Ужин", 6: "Торт", 7: "Вино"}),
+    ("Bartender per hour: $45 and servers per hour: $30", {45: "Bartender", 30: "servers"}),
+    # Nothing is left, so the note has to say it.
+    ("Per person: 58 euros. 每人：400元", {}), ("Dinner: 58 euros, per child 21 euros", {58: "Dinner"}),
+    # Part of the name, not what the price is for.
+    ("Flowers: a bouquet 85 euros", {85: "bouquet"}), ("Flowers for each table 26 euros", {26: "Flowers for each table"}),
+    ("Fleurs de la table 26 euros", {26: "Fleurs de la table"}), ("Композиция на стол 900 руб.", {900: "Композиция на стол"})])
+def test_the_name_stands_before_what_the_price_is_for(text, expected):
+    assert {price: label.name for price, label in names.labels(text).items()} == expected
+
+
+@pytest.mark.parametrize("offers", ["三道菜晚宴：每位400元。素食菜单：每位350元。酒水：每位120元。", "每位400元。每位350元。每位120元。"], ids=["list", "prices only"])
+def test_a_chinese_supplier_with_a_list(offers):
+    items = [line("海边餐饮", price, count, notes=note) for price, count, note in ((400, 40, "三道菜晚宴"), (350, 6, "素食菜单"), (120, 40, "酒水"))]
+    _, lines = planned(items, brief="40位客人，六位素食，海边餐饮负责晚宴", offers=offers)
+    assert [(item["category"], item["quantity"], item["notes"], item.get("double")) for item in lines] == [
+        ("三道菜晚宴", 34, "海边餐饮", None), ("素食菜单", 6, "海边餐饮", None), ("酒水", 40, "海边餐饮", None)]
+
+
+def test_a_table_piece_priced_per_guest_before_its_price_stays():
+    assert counted("Table arrangement", offers="Table arrangement: per guest 26 euros") == 40
+    assert counted("Table arrangement", offers="Table arrangement: per piece 26 euros") == "5 tables"
 
 
 def test_the_model_is_told_where_the_suppliers_name_goes():
