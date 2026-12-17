@@ -556,6 +556,110 @@ def test_a_pale_fill_with_a_gradient_is_not_taken_for_a_shadow():
     assert alpha[110:402, 130:382].min() == 1.0
 
 
+# -- a light tile for a mark with a glow (KI-253) -----------------------------
+
+
+def _lamp(glow=0.0, shadow=0.0, size=512):
+    """A dark lamp with a flame: `glow` levels of yellow light around the flame and a
+    `shadow` below it, both fading out with no edge."""
+    def draw(d, s):
+        d.rounded_rectangle(_box(s, 92, 120, 164, 190), radius=12 * s, fill=(60, 66, 50))
+        d.ellipse(_box(s, 112, 78, 144, 122), fill=(245, 170, 40))
+
+    arr = np.asarray(_made_up_mark(draw, size=size), np.float32).copy()
+    ys, xs = np.mgrid[0:size, 0:size] * (256 / size)
+    plain = np.abs(arr - 232).max(axis=2) < 6
+    light = glow * np.exp(-(((xs - 128) ** 2 + (ys - 100) ** 2) / 45 ** 2))
+    dark = shadow * np.exp(-((xs - 128) / 70) ** 2 - ((ys - 194) / 11) ** 2)
+    arr += np.where(plain, light - dark, 0.0)[..., None] * np.array((0.3, 0.2, -1.0) if glow else (1, 1, 1), np.float32)
+    return Image.fromarray(arr.clip(0, 255).round().astype(np.uint8), "RGB")
+
+
+def _kit_files(logo, photo=None, **spec):
+    buf = io.BytesIO()
+    logo.save(buf, "PNG")
+    fields = {"name": "Brewly", "palette": [{"hex": h} for h in ("#1F3A34", "#8A6F45", "#F2C14E", "#1B1F2A", "#F7F4EC")]}
+    result = kit.build_kit(buf.getvalue(), kit.KitSpec(**{**fields, **spec}), photo)
+    return {f.name: Image.open(io.BytesIO(f.data)) for f in result.files if not f.name.endswith("json")}, result
+
+
+def test_a_mark_with_a_glow_gets_a_tile_and_the_same_mark_without_does_not():
+    assert kit.take_mark(_lamp(glow=40)).drawing is not None
+    assert kit.take_mark(_lamp()).drawing is None
+
+
+@pytest.mark.parametrize("fill", _PALE_FILLS.values(), ids=_PALE_FILLS)
+def test_a_pale_fill_gets_no_tile(fill):
+    def draw(d, s):
+        d.ellipse(_box(s, 40, 40, 216, 216), fill=fill)
+        d.ellipse(_box(s, 100, 100, 156, 156), fill=(40, 60, 120))
+
+    assert kit.take_mark(_made_up_mark(draw, size=512)).drawing is None
+
+
+def test_a_shadow_that_is_cut_out_well_gets_no_tile():
+    # What `_shadows` makes see-through leaves nothing light on dark.
+    def draw(d, s):
+        d.ellipse(_box(s, 70, 40, 186, 156), fill=(250, 180, 50))
+
+    arr = np.asarray(_made_up_mark(draw, size=512), np.float32).copy()
+    ys, xs = np.mgrid[0:512, 0:512]
+    arr -= (60 * np.exp(-((xs - 256) / 90) ** 2 - ((ys - 350) / 14) ** 2))[..., None]
+    assert kit.take_mark(Image.fromarray(arr.clip(0, 255).astype(np.uint8), "RGB")).drawing is None
+
+
+def test_an_upload_with_its_own_transparency_gets_no_tile():
+    logo = _lamp(glow=40).convert("RGBA")
+    logo.putalpha(Image.radial_gradient("L").resize(logo.size).point(lambda v: 255 - v))
+    assert kit.take_mark(logo).drawing is None
+
+
+def test_on_dark_the_glowing_mark_stands_on_a_light_tile_with_a_clean_edge():
+    files, result = _kit_files(_lamp(glow=40))
+    light = np.array((232, 232, 232))
+
+    icon = np.asarray(files["app_icon.png"].convert("RGBA"), np.float32)
+    assert np.abs(icon[60:100, 300:700, :3] - light).max() < 12                 # the drawing's own background
+    assert icon[0, 0, 3] == 0 and icon[512, 4, 3] == 255                         # round corners, up to the edge
+    assert np.abs(np.diff(icon[512, 20:, :3], axis=0)[:250]).max() < 12          # the glow fades, no ragged step
+    avatar = np.asarray(files["social_avatar.png"].convert("RGBA"), np.float32)
+    assert avatar[5, 5, 3] == 0 and np.abs(avatar[60:90, 380:420, :3] - light).max() < 12
+
+    # One light tile on the dark lockup: whatever row it is cut at, light begins and ends once.
+    dark = np.asarray(files["logo_horizontal_dark.png"].convert("L"), np.float32)
+    height = dark.shape[0]
+    pad = int(dark.shape[1] / 1.36 * 0.18)
+    for row in (height // 2 - 100, height // 2, height // 2 + 100):
+        line = dark[row, pad - 20:pad + 60] > 120
+        assert np.count_nonzero(np.diff(line.astype(int))) == 1
+    assert any("light tile" in note for note in result.notes)
+
+
+def test_on_light_the_glowing_mark_stays_as_it_was(monkeypatch):
+    with_tile, _ = _kit_files(_lamp(glow=40))
+    monkeypatch.setattr(kit, "_frays", lambda rgb, alpha: False)
+    without, result = _kit_files(_lamp(glow=40))
+    changed = {name for name in without if with_tile[name].tobytes() != without[name].tobytes()}
+    assert changed == {"logo_horizontal_dark.png", "app_icon.png", "social_avatar.png", "brand_sheet.png"}
+    assert not any("tile" in note for note in result.notes)
+
+
+def test_the_icon_keeps_a_light_brand_colour():
+    palette = [{"hex": h} for h in ("#F4E7C5", "#33475B", "#D1495B", "#14213D", "#FAFAF5")]
+    icon = np.asarray(_kit_files(_lamp(glow=40), palette=palette)[0]["app_icon.png"].convert("RGBA"))
+    assert tuple(icon[60, 512, :3]) == (0xF4, 0xE7, 0xC5)
+
+
+@pytest.mark.parametrize("ground,tiled", [((40, 44, 52), True), ((226, 222, 214), False)], ids=["dark", "light"])
+def test_on_a_dark_product_the_glowing_mark_stands_on_its_tile(ground, tiled):
+    photo = io.BytesIO()
+    Image.new("RGB", (1200, 900), ground).save(photo, "PNG")
+    mock = np.asarray(_kit_files(_lamp(glow=40), photo.getvalue(), placement="top-left", logo_scale=0.6)[0]
+                      ["product_mockup.jpg"].convert("RGB"), np.float32)
+    corner = mock[900 // 20 + 40, 1200 // 20 + 6]  # on the tile's left edge, beside the mark
+    assert (np.abs(corner - 232).max() < 14) == tiled
+
+
 def test_extract_mark_rejects_an_empty_image():
     with pytest.raises(concept.BrandError):
         kit.extract_mark(Image.new("RGB", (64, 64), (255, 255, 255)))

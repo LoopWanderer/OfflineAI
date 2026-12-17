@@ -18,6 +18,10 @@ real font (`fonts.py`), and the pieces are laid out:
     brand_sheet.png           a one-page guide
     brand.json                name, tagline, voice, palette, fonts
     brand_kit_<name>.zip      all of the above
+
+A glow or a soft shadow has no edge to cut along. Where the picture shows one that the
+cut-out would end raggedly, the mark stands on a light tile on dark colours: a piece of
+its own drawing, so the glow fades as it was drawn (`Mark`, KI-253).
 """
 
 from __future__ import annotations
@@ -27,7 +31,7 @@ import json
 import logging
 import zipfile
 from dataclasses import dataclass, field, replace
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -152,6 +156,9 @@ _EDGE_PX = 8       # the widest soft edge
 _RIM_PX = 9        # the widest light rim an image model leaves around a strong shape
 _SHADOW_PX = 12    # how far a shadow's steep parts reach
 _SLOPE = 20.0      # a shadow changes less than this over two pixels, a drawn edge more
+# Where a cut has no edge to follow (`_frays`), as shares of the mark's size (its diagonal):
+_GLOW_CUT = 0.10   # cut through a glow: 0.20 or more in all 11 such marks, 0.03 at most in the others
+_SHADOW_CUT = 0.30  # cut through a steeper soft shadow: 0.5 or more in such marks, 0.17 at most in the others
 _AROUND = np.ones((3, 3), np.uint8)
 
 
@@ -356,17 +363,106 @@ def _cut_edges(rgb: np.ndarray, bg: np.ndarray, dist: np.ndarray, outside: np.nd
     return alpha, colours
 
 
+def _mean_at(values: np.ndarray, where: np.ndarray, nearest: float, farthest: float) -> np.ndarray:
+    """For each pixel, the mean of `values` nearby in the part of `where` that is this many
+    pixels away from its border; NaN where there is nothing of it nearby."""
+    import cv2
+
+    depth = cv2.distanceTransform(where.astype(np.uint8), cv2.DIST_L2, 5)
+    band = ((depth >= nearest) & (depth <= farthest)).astype(np.float32)
+    window = (2 * int(farthest) + 5,) * 2
+    count = cv2.boxFilter(band, -1, window, normalize=False)
+    total = cv2.boxFilter(values.astype(np.float32) * band, -1, window, normalize=False)
+    return np.where(count >= 5, total / np.maximum(count, 1.0), np.nan)
+
+
+def _frays(rgb: np.ndarray, alpha: np.ndarray) -> bool:
+    """Whether the cut-out runs through a glow or a soft shadow (KI-253): along a good part
+    of the cut the picture has no edge, it only fades, so the cut is ragged there and leaves
+    a light patch on a dark colour. A pale fill has an edge, however faint it is: the
+    background is plain just outside it, and the fill no stronger further in."""
+    import cv2
+
+    rows, columns = np.flatnonzero((alpha > 0.2).any(axis=1)), np.flatnonzero((alpha > 0.2).any(axis=0))
+    if not rows.size:
+        return False
+    bg = np.median(_sides(rgb), axis=0)
+    around = (slice(max(0, rows[0] - 40), rows[-1] + 41), slice(max(0, columns[0] - 40), columns[-1] + 41))
+    smooth = cv2.GaussianBlur(rgb[around].astype(np.float32), (0, 0), 1.5)
+    dist = np.abs(smooth - bg).max(axis=2).astype(np.float32)
+    kept = alpha[around] > 0.5
+    cut = kept & _grown(~kept)
+
+    def change(pixels: int) -> np.ndarray:
+        window = np.ones((pixels, pixels), np.uint8)
+        return (cv2.dilate(smooth, window) - cv2.erode(smooth, window)).max(axis=2)
+
+    wide = change(9)
+    with np.errstate(invalid="ignore"):  # NaN: nothing to compare with, so no
+        # It is still fading outside the cut.
+        glow = cut & (change(5) < 8.0) & (_mean_at(dist, ~kept, 5, 12) > 0.6 * _FLAT)
+        # It keeps getting stronger inside, and nothing else of the mark is near.
+        stronger = _mean_at(dist, kept, 10, 14) > 1.3 * _mean_at(dist, kept, 3.5, 6)
+        alone = cv2.dilate(np.where(kept, wide, 0.0).astype(np.float32), np.ones((21, 21), np.uint8)) < 40.0
+        shadow = cut & (wide < 24.0) & stronger & alone
+    size = float(np.hypot(rows[-1] - rows[0], columns[-1] - columns[0]))
+    return bool(glow.sum() > _GLOW_CUT * size or shadow.sum() > _SHADOW_CUT * size)
+
+
+@dataclass
+class Mark:
+    """The mark cut out (`art`, RGBA). When the cut-out frays, also the drawing it came
+    from: on a dark colour the mark then stands on a piece of that (KI-253)."""
+
+    art: Image.Image
+    drawing: Optional[np.ndarray] = None
+    centre: Tuple[int, int] = (0, 0)      # of the art, in the drawing
+    ground: RGB = (255, 255, 255)         # the drawing's background
+
+    def needs_tile(self, bg: Sequence[float]) -> bool:
+        return (self.drawing is not None and luminance(bg) < luminance(self.ground)
+                and contrast(bg, self.ground) >= 1.5)
+
+    def piece(self, width: int, height: int) -> Image.Image:
+        """The drawing around the mark. Past the drawing's own border it goes on as it ends."""
+        left, top = self.centre[0] - width // 2, self.centre[1] - height // 2
+        rows = np.clip(np.arange(top, top + height), 0, self.drawing.shape[0] - 1)
+        columns = np.clip(np.arange(left, left + width), 0, self.drawing.shape[1] - 1)
+        return Image.fromarray(self.drawing[rows[:, None], columns[None, :]], "RGB")
+
+    def square(self, share: float) -> Image.Image:
+        """The drawing as a square in which the mark takes up `share`."""
+        side = round(max(self.art.size) / share)
+        return self.piece(side, side)
+
+    def tile(self) -> Image.Image:
+        pad = int(max(self.art.size) * 0.12)
+        out = self.piece(self.art.width + 2 * pad, self.art.height + 2 * pad).convert("RGBA")
+        corners = Image.new("L", (out.width * 4, out.height * 4), 0)
+        ImageDraw.Draw(corners).rounded_rectangle([0, 0, corners.width - 1, corners.height - 1],
+                                                  radius=int(min(corners.size) * 0.18), fill=255)
+        out.putalpha(corners.resize(out.size, Image.LANCZOS))
+        return out
+
+
 def extract_mark(image: Image.Image) -> Image.Image:
     """Cut the mark out of its plain background (or keep an upload's own
     transparency), trim it and pad it. Returns RGBA."""
+    return take_mark(image).art
+
+
+def take_mark(image: Image.Image) -> Mark:
+    """`extract_mark`, and what a mark that can't be cut out cleanly needs for a tile."""
     rgba = image.convert("RGBA")
     arr = np.asarray(rgba, dtype=np.float32)
     alpha_in = arr[..., 3] / 255.0
     if alpha_in.min() < 0.98:  # the upload already has transparency
         alpha = alpha_in
         rgb = arr[..., :3]
+        frays = False
     else:
         alpha, rgb = _cut_out(arr[..., :3])
+        frays = _frays(arr[..., :3], alpha)
     # Trim to the clearly opaque pixels (+ a margin for their soft edge): a faint
     # gradient in a tinted background stays below the threshold (KI-102).
     ys, xs = np.where(alpha > config.BRAND_MARK_TRIM_ALPHA)
@@ -375,14 +471,17 @@ def extract_mark(image: Image.Image) -> Image.Image:
     out = np.dstack([rgb, alpha * 255.0]).astype(np.uint8)
     margin = int(config.BRAND_MARK_TRIM_MARGIN_PX)
     height, width = alpha.shape
-    mark = Image.fromarray(out, "RGBA").crop((
-        max(0, int(xs.min()) - margin), max(0, int(ys.min()) - margin),
-        min(width, int(xs.max()) + 1 + margin), min(height, int(ys.max()) + 1 + margin),
-    ))
+    box = (max(0, int(xs.min()) - margin), max(0, int(ys.min()) - margin),
+           min(width, int(xs.max()) + 1 + margin), min(height, int(ys.max()) + 1 + margin))
+    mark = Image.fromarray(out, "RGBA").crop(box)
     pad = max(2, int(0.04 * max(mark.size)))
     canvas = Image.new("RGBA", (mark.width + 2 * pad, mark.height + 2 * pad), (0, 0, 0, 0))
     canvas.paste(mark, (pad, pad), mark)
-    return canvas
+    if not frays:
+        return Mark(canvas)
+    drawing = np.asarray(rgba.convert("RGB"))
+    return Mark(canvas, drawing, ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2),
+                tuple(int(v) for v in np.median(_sides(drawing), axis=0)))
 
 
 def mark_colour(mark: Image.Image) -> RGB:
@@ -523,6 +622,19 @@ def chip_if_needed(mark: Image.Image, bg: RGB, light: RGB) -> Image.Image:
     return tile
 
 
+def mark_on(mark: Mark, bg: RGB, light: RGB) -> Image.Image:
+    """The mark for the colour `bg`: by itself, or on a light tile where it needs one."""
+    return mark.tile() if mark.needs_tile(bg) else chip_if_needed(mark.art, bg, light)
+
+
+def _cut_to_shape(picture: Image.Image, size: int, shape: str, **how) -> Image.Image:
+    mask = Image.new("L", (size * 4, size * 4), 0)
+    getattr(ImageDraw.Draw(mask), shape)([0, 0, size * 4 - 1, size * 4 - 1], fill=255, **how)
+    out = picture.resize((size, size), Image.LANCZOS).convert("RGBA")
+    out.putalpha(mask.resize((size, size), Image.LANCZOS))
+    return out
+
+
 def app_icon(mark: Image.Image, bg: RGB, size: int = 1024) -> Image.Image:
     out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     ImageDraw.Draw(out).rounded_rectangle([0, 0, size - 1, size - 1], radius=int(size * 0.22), fill=bg + (255,))
@@ -558,12 +670,12 @@ def palette_sheet(spec: KitSpec, fu: FontUse, width: int = 1600, height: int = 5
     return out
 
 
-def business_card(mark: Image.Image, spec: KitSpec, colours: Colours, fu: FontUse) -> Image.Image:
+def business_card(mark: Mark, spec: KitSpec, colours: Colours, fu: FontUse) -> Image.Image:
     w, h = 1050, 600  # 3.5 x 2 in at 300 dpi
     out = Image.new("RGB", (w, h), colours.light)
     draw = ImageDraw.Draw(out)
     draw.rectangle([0, h - 36, w, h], fill=colours.primary)
-    icon = fit_box(chip_if_needed(mark, colours.light, (255, 255, 255)), (300, 300))
+    icon = fit_box(mark_on(mark, colours.light, (255, 255, 255)), (300, 300))
     out.paste(icon, (80, (h - 36 - icon.height) // 2), icon)
     ink = readable_on(colours.light, [colours.dark, (20, 20, 20)])
     block = text_block(fu, spec.name, spec.tagline, ink, ink, 92, max_width=w - icon.width - 220)
@@ -571,10 +683,26 @@ def business_card(mark: Image.Image, spec: KitSpec, colours: Colours, fu: FontUs
     return out
 
 
-def product_mockup(photo: Image.Image, art: Image.Image, placement: str, scale: float) -> Image.Image:
+def product_mockup(photo: Image.Image, art: Image.Image, placement: str, scale: float,
+                   needs_tile: Callable[[Sequence[float]], bool] = lambda bg: False,
+                   on_tile: Optional[Image.Image] = None) -> Image.Image:
+    """The logo on the photo; `on_tile` instead where `needs_tile` says so of the place's colour."""
     photo = photo.convert("RGB")
     if max(photo.size) > 2048:
         photo = fit_box(photo, (2048, 2048))
+    placed, at = _placed(photo, art, placement, scale)
+    if on_tile is not None:
+        here = photo.crop((*at, at[0] + placed.width, at[1] + placed.height))
+        if needs_tile(np.asarray(here).mean(axis=(0, 1))):
+            placed, at = _placed(photo, on_tile, placement, scale)
+    out = photo.copy()
+    out.paste(placed, at, placed)
+    return out
+
+
+def _placed(photo: Image.Image, art: Image.Image, placement: str,
+            scale: float) -> Tuple[Image.Image, Tuple[int, int]]:
+    """(the art in its size on the photo, its top left corner)."""
     art = scale_to(art, width=max(8, int(photo.width * scale)))
     if art.height > photo.height * 0.9:
         art = scale_to(art, height=int(photo.height * 0.9))
@@ -586,9 +714,7 @@ def product_mockup(photo: Image.Image, art: Image.Image, placement: str, scale: 
         vertical, horizontal = placement, "center"
     elif placement == "center":
         vertical, horizontal = "center", "center"
-    out = photo.copy()
-    out.paste(art, (xs[horizontal], ys[vertical]), art)
-    return out
+    return art, (xs[horizontal], ys[vertical])
 
 
 def brand_sheet(spec: KitSpec, colours: Colours, fu: FontUse, light_lockup: Image.Image,
@@ -680,7 +806,8 @@ def _jpeg(image: Image.Image) -> bytes:
 def build_kit(logo_png: bytes, spec: KitSpec, product_photo: Optional[bytes] = None) -> KitResult:
     spec = spec.normalized()
     with Image.open(io.BytesIO(logo_png)) as opened:
-        mark = extract_mark(opened)
+        taken = take_mark(opened)
+    mark = taken.art
     colours = Colours.from_palette(spec.palette)
     fu = FontUse(spec.font)
     dark_ink = readable_on((255, 255, 255), [colours.dark, (20, 20, 20)])
@@ -693,10 +820,15 @@ def build_kit(logo_png: bytes, spec: KitSpec, product_photo: Optional[bytes] = N
     light_bg = colours.light
     light_lockup = on_background(horizontal, light_bg)
     rev_ink = readable_on(colours.dark, [colours.light, (250, 250, 250)])
-    dark_mark = chip_if_needed(mark, colours.dark, colours.light)
+    dark_mark = mark_on(taken, colours.dark, colours.light)
     dark_lockup = on_background(lockup_horizontal(dark_mark, spec, fu, rev_ink, rev_ink), colours.dark)
     icon_bg = colours.primary if contrast(mark_colour(mark), colours.primary) >= 2.0 else colours.light
-    icon = app_icon(mark, icon_bg)
+    if taken.needs_tile(icon_bg):
+        # The icon is the tile: a tile inside a coloured icon would be a frame around a frame.
+        icon = _cut_to_shape(taken.square(0.66), 1024, "rounded_rectangle", radius=int(4096 * 0.22))
+        round_icon = _cut_to_shape(taken.square(0.6), 800, "ellipse")
+    else:
+        icon, round_icon = app_icon(mark, icon_bg), avatar(mark, icon_bg)
 
     files = [
         KitFile("logo_mark.png", "Logo mark (transparent)", _png(mark), "image/png"),
@@ -705,16 +837,22 @@ def build_kit(logo_png: bytes, spec: KitSpec, product_photo: Optional[bytes] = N
         KitFile("logo_horizontal_dark.png", "Horizontal logo on dark", _png(dark_lockup), "image/png"),
         KitFile("logo_stacked.png", "Stacked logo (transparent)", _png(stacked), "image/png"),
         KitFile("app_icon.png", "App icon", _png(icon), "image/png"),
-        KitFile("social_avatar.png", "Social avatar", _png(avatar(mark, icon_bg)), "image/png"),
+        KitFile("social_avatar.png", "Social avatar", _png(round_icon), "image/png"),
         KitFile("palette.png", "Colour palette", _png(palette_sheet(spec, fu)), "image/png"),
-        KitFile("business_card.png", "Business card (3.5 x 2 in)", _png(business_card(mark, spec, colours, fu)),
+        KitFile("business_card.png", "Business card (3.5 x 2 in)", _png(business_card(taken, spec, colours, fu)),
                 "image/png"),
     ]
     notes: List[str] = []
+    if taken.drawing is not None:
+        notes.append("This mark has a soft glow or shadow that can't be cut out cleanly, so it stands on a "
+                     "light tile on dark colours. Use its transparent files on light backgrounds only.")
     if product_photo:
+        lockup = lockup_stacked if spec.placement == "center" else lockup_horizontal
         with Image.open(io.BytesIO(product_photo)) as photo:
-            mock = product_mockup(photo, stacked if spec.placement == "center" else horizontal,
-                                  spec.placement, spec.logo_scale)
+            mock = product_mockup(
+                photo, stacked if spec.placement == "center" else horizontal, spec.placement, spec.logo_scale,
+                needs_tile=taken.needs_tile,
+                on_tile=lockup(taken.tile(), spec, fu, dark_ink, muted_ink) if taken.drawing is not None else None)
         files.append(KitFile("product_mockup.jpg", "On your product", _jpeg(mock), "image/jpeg"))
         notes.append("The product mockup is a flat overlay: it does not follow curves or perspective.")
     files.append(KitFile("brand_sheet.png", "Brand sheet",

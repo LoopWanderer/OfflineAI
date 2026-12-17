@@ -45,6 +45,13 @@ pixel gets the mark's own colour and its share of it; the light rim an image
 model draws around a strong shape goes, and so do loose crumbs; a shadow that
 fades out stays a see-through shadow. Background inside a ring or an O stays.
 
+A glow has no edge to cut along. Where the cut would run through one, or through a soft
+shadow, the mark stands on a light tile on dark colours (`kit.Mark`, KI-253): a piece of
+its own drawing with round corners, or the whole app icon and avatar. `kit._frays`
+decides from the picture: along the cut there is no edge, and it goes on fading outside
+or getting stronger inside. Its limits come from the 88 marks of the hardware checks, all
+1024 px. Nothing changes on light colours, and nothing for a mark that is cut out cleanly.
+
 Kit files: `logo_mark.png` (transparent, background keyed out),
 `logo_horizontal.png` (+ `_light`/`_dark`), `logo_stacked.png`, `app_icon.png`,
 `social_avatar.png`, `palette.png`, `business_card.png`, `brand_sheet.png`,
