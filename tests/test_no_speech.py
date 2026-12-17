@@ -215,6 +215,36 @@ def test_the_example_sentence_never_ends_up_in_the_transcript(says):
     assert "dog came in" in found.text and found.text.startswith("The window was open. On Monday")
 
 
+REALLY_SAID = [("en", "No, the street was dry, and the sun was out."), ("ja", "いいえ、道は乾いていて、日が出ていました。")]  # from the card
+
+
+@pytest.mark.parametrize("language, text", REALLY_SAID)
+@pytest.mark.parametrize("last", [True, False])
+def test_a_sentence_like_the_example_is_kept_when_it_was_said(says, language, text, last):
+    """KI-252: every part made of the example's words was thrown away without asking."""
+    parts = [part("One."), part(text, start=10.0), *([] if last else [part("Two.", start=20.0)])]
+    heard = text.lower().replace(",", "")  # it hears the words, not always the same marks
+    found, asked = says(language, *parts, heard=heard)
+    assert [s.text for s in found.segments] == ["One.", text, *([] if last else ["Two."])]
+    again = asked[2:]
+    assert len(again) == 1 and "hotwords" not in again[0] and again[0]["language"] == language
+    start, end = again[0]["clip_timestamps"]
+    assert start == 9.7 and end > 10.0  # only that part, and a little around it
+
+
+@pytest.mark.parametrize("language, text", REALLY_SAID)
+@pytest.mark.parametrize("heard", ["", "Thank you.", "And then the dog came in and barked."])
+def test_a_sentence_like_the_example_goes_when_nobody_said_it(says, language, text, heard):
+    """KI-236 stays fixed: silence, or other words where the model put its example."""
+    found, asked = says(language, part("One."), part(text, start=10.0), heard=heard)
+    assert found.text == "One." and len(asked) == 3
+
+
+def test_nothing_is_read_again_after_the_end_of_the_recording(says):
+    found, asked = says("en", part("One."), part(ingest._STYLE["en"], start=29.95), duration=30.0)
+    assert found.text == "One." and len(asked) == 2
+
+
 def test_nothing_is_kept_from_after_the_end_of_the_recording(says):
     """Seen on the card: a 30 s clip ended in "Sous-titrage ST' 501" from 29.99 to 59.97 s."""
     found, _ = says("fr", part("Bonjour.", start=1.0), part("Sous-titrage ST' 501", start=29.99),

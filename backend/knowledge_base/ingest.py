@@ -454,6 +454,7 @@ _SENTENCE_ENDS = tuple(".!?…。！？")
 _CLAUSE_ENDS = tuple(",;:，、；：")
 _PAUSE_S, _LONG_PAUSE_S = 0.3, 1.0
 _SHORTEST_PART_S = 1.0
+_AROUND_S = 0.3  # read again with a part, so that no word of it is cut
 
 
 def _letters(text: str) -> str:
@@ -645,19 +646,24 @@ class WhisperTranscriber:
         length_s = float(getattr(info, "duration", 0.0) or 0.0)
         out: List[TranscriptSegment] = []
         whole: List[str] = []
+        really_said: List[object] = []  # parts that are words of the example and were heard again
 
         def said() -> Iterator[Tuple[object, str]]:
             for seg in segments:
                 text = (seg.text or "").strip()
-                if not text or _repeats(text, shown):
+                if not text:
                     continue
                 if length_s and float(seg.start) >= length_s - 0.1:
                     continue  # after the end of the recording: nobody said that
+                if _repeats(text, shown):
+                    if not self._was_spoken(path, seg, text, language or info.language):
+                        continue
+                    really_said.append(seg)
                 yield seg, text
 
         for seg, text, last in _with_last(said()):
             words = list(getattr(seg, "words", None) or [])
-            if last and shown:
+            if last and shown and seg not in really_said:
                 kept = self._without_the_example(path, seg, text, shown, language or info.language)
                 words, text = _up_to(words, len(_letters(kept))), kept
                 if not text:
@@ -686,6 +692,23 @@ class WhisperTranscriber:
             text=" ".join(whole),
         )
 
+    def _heard_again(self, path: Path, language: str, *clip: float) -> str:
+        """What the model hears from `clip` (start, end) on, without the example sentence."""
+        again, _ = self._model.transcribe(str(path), language=language, clip_timestamps=list(clip))
+        return " ".join(part.text or "" for part in again)
+
+    def _was_spoken(self, path: Path, seg, text: str, language: str) -> bool:
+        """Whether somebody said this part, which is nothing but words of the example sentence.
+        Nearly always the model took it from there; but "the street was dry, and the sun was
+        out" is also a thing people say (KI-252). So the recording is asked, as for an ending."""
+        log.info("reading %.1f to %.1f s of '%s' once more, without the example sentence",
+                 float(seg.start), float(seg.end), Path(path).name)
+        heard = self._heard_again(path, language, max(0.0, float(seg.start) - _AROUND_S), float(seg.end) + _AROUND_S)
+        spoken = _was_said(text, heard)
+        log.info("that part of '%s' was %s", Path(path).name,
+                 "really said" if spoken else "the example sentence: left out")
+        return spoken
+
     def _without_the_example(self, path: Path, seg, text: str, shown: str, language: str) -> str:
         """The last part of a recording without what the model added from the sentence it was
         shown (KI-236). Such an ending is only suspected from its words; whether somebody said
@@ -697,8 +720,7 @@ class WhisperTranscriber:
                 return text
             if heard is None:
                 log.info("reading the end of '%s' once more, without the example sentence", Path(path).name)
-                again, _ = self._model.transcribe(str(path), language=language, clip_timestamps=[float(seg.start)])
-                heard = " ".join(part.text or "" for part in again)
+                heard = self._heard_again(path, language, float(seg.start))
             if _was_said(text[at:], heard):
                 return text
             log.info("the end of '%s' was made up from the example sentence: %d characters left out",
