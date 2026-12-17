@@ -175,7 +175,9 @@ def wants_vlm(mode: str, *, has_reference: bool) -> bool:
 
 
 def _clean(text: object) -> str:
-    return " ".join(str(text or "").split()).strip().strip(".,;:").strip().lower()
+    """One line in lower case; "" for a piece of the question's own form ("<the style>")."""
+    line = " ".join(str(text or "").split()).strip().strip(".,;:").strip().lower()
+    return "" if line.startswith("<") else line
 
 
 def parse_json(reply: str) -> Optional[dict]:

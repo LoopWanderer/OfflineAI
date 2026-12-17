@@ -72,7 +72,8 @@ Before furnish/restyle, the VLM (Qwen2.5-VL, `describe.py`) names the floor —
 floor"), so a concrete floor is not turned into wood. With a **style reference**
 the VLM also describes the reference's style, colours and materials, and that
 description replaces the palette in the prompt (there is no IP-Adapter pass: on
-the card it never carried the reference's look — KI-111). The descriptions are
+the card it never carried the reference's look — KI-111). The questions give no
+examples, since the model copies them into its answer (KI-212). The descriptions are
 cached by image, so **refine again** does not reload the VLM. The cache goes with
 the Image Studio session: leaving Image Studio drops it (KI-137).
 

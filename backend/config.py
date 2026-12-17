@@ -3046,15 +3046,17 @@ IMAGE_STUDIO_STAGING_NEGATIVE_PROMPT: str = os.environ.get(
 # did nothing, the specific "on the existing polished grey concrete floor" kept
 # it on both (BRINGUP_LOG 2026-12-11, round 16). So the VLM names the floor and
 # the phrase goes into {floor}. A reply that does not parse gives no phrase.
+# None of these three questions gives an example: the model copies them (KI-212:
+# an art-deco room without any walnut had "walnut finishes", as the question did).
 IMAGE_STUDIO_STAGING_FLOOR_MODES: tuple[str, ...] = tuple(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_STAGING_FLOOR_MODES", "furnish restyle").split()
 )
 IMAGE_STUDIO_STAGING_FLOOR_PROMPT: str = os.environ.get(
     "OFFLINE_AI_IMAGE_STUDIO_STAGING_FLOOR_PROMPT",
     "Look at the floor of this room. Reply with JSON only, no other text, in exactly "
-    'this form: {"floor": "<the floor\'s finish, colour and material, two to five '
-    'words, e.g. polished grey concrete, light oak boards, beige carpet>"}. '
-    "Describe only the floor surface itself, not any rug or furniture on it.",
+    'this form: {"floor": "<two to five words: the floor\'s finish, its shade and colour, '
+    'then its material>"}. Describe only the floor surface itself, not any rug or '
+    "furniture on it.",
 )
 IMAGE_STUDIO_STAGING_FLOOR_PHRASE: str = os.environ.get(
     "OFFLINE_AI_IMAGE_STUDIO_STAGING_FLOOR_PHRASE", "on the existing {floor} floor"
@@ -3070,8 +3072,8 @@ IMAGE_STUDIO_STAGING_REFERENCE_PROMPT: str = os.environ.get(
     "Look at the interior design of this room. Reply with JSON only, no other text, "
     'in exactly this form: {"style": "<the design style or era, two to four words>", '
     '"colours": ["<four to six colour names>"], '
-    '"materials": ["<three to five materials or finishes, e.g. velvet, brass, walnut, '
-    'marble>"], "light": "<the mood of the light, two to four words>"}. '
+    '"materials": ["<three to five materials or finishes that you can see in the photo>"], '
+    '"light": "<the mood of the light, two to four words>"}. '
     "Use adjectives and materials only: never name a piece of furniture, a fixture "
     "or a room.",
 )
@@ -3081,7 +3083,7 @@ IMAGE_STUDIO_STAGING_REFERENCE_PROMPT_EXTERIOR: str = os.environ.get(
     "Look at the exterior of this house and its garden. Reply with JSON only, no other "
     'text, in exactly this form: {"style": "<the architectural style, two to four '
     'words>", "colours": ["<four to six colour names>"], "materials": ["<three to five '
-    'materials or finishes, e.g. white render, red brick, cedar cladding, slate>"], '
+    'materials or finishes that you can see in the photo>"], '
     '"light": "<the mood of the light, two to four words>"}. Use adjectives and '
     "materials only: never name a building, a plant or an object.",
 )

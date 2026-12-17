@@ -26,6 +26,7 @@ from __future__ import annotations
 import base64
 import io
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -735,6 +736,24 @@ def test_describe_builds_the_phrases_from_the_vlm_json():
     for nothing in ("", "not visible", "unknown"):
         assert describe.floor_phrase(nothing) == ""
     assert describe.parse_json("no json here") is None
+
+
+@pytest.mark.parametrize("question", ["FLOOR_PROMPT", "REFERENCE_PROMPT", "REFERENCE_PROMPT_EXTERIOR"])
+def test_the_questions_about_a_photo_give_no_example(question):
+    """KI-212: the art-deco reference came back with "walnut", the question's own example."""
+    asked = getattr(config, f"IMAGE_STUDIO_STAGING_{question}")
+    words = set(re.findall(r"[a-z]+", asked.lower()))
+    assert "e.g" not in asked and "for example" not in asked and "such as" not in asked
+    assert not words & {"velvet", "brass", "walnut", "marble", "render", "brick", "cedar", "cladding", "slate", "oak",
+                        "concrete", "carpet", "boards", "polished", "grey", "beige", "white", "red"}
+    # The form itself, sent back as it is, is no answer.
+    form = describe.parse_json(re.search(r"\{.*\}", asked).group(0))
+    assert form is not None
+    if question == "FLOOR_PROMPT":
+        assert describe.clean_floor(form["floor"]) == ""
+    else:
+        assert set(form) == {"style", "colours", "materials", "light"}
+        assert describe.reference_phrase(describe.reference_fields(form)) == ""
 
 
 def test_describe_real_mode_bad_reply_gives_no_phrase_and_good_reply_is_cached(
