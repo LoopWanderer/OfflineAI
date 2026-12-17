@@ -7,7 +7,9 @@ new plan's lines are named first:
 
   * Several lines that carry a supplier's name (or their section's) get the name of the thing:
     what the offer calls it at that price, or else what the line's note says. The supplier goes
-    into the note.
+    into the note. So do names that are as general: "Catering" four times, with "Three-course
+    menu", "Vegetarian", "Drinks" and "Service" in the notes. "Dinner" twice, with "beef" and
+    "fish", stays two offers for one thing.
   * Where a price of the offer says more than the line's name, the offer's words are added in
     brackets: a second "Dinner Menu" at 54 is "Dinner Menu (Vegetarisches Menü)".
 
@@ -47,6 +49,13 @@ _IN_KINDS = re.compile(
     r"bouquets?\b|\bposy\b|strau(?:ß|ss)\b|sträuße?\b|\bramos?\b|букет|捧花|花束|ブーケ|cakes?\b|torten?\b|kuchen\b|g[âa]teaux?\b|\btartas?\b|\bторт|蛋糕|ケーキ|"
     r"\bdress(?:es)?\b|\bgowns?\b|kleid(?:er)?\b|\brobes?\b|\bvestidos?\b|плать|婚纱|ドレス|\brings?\b|(?:ehe|trau|verlobungs)ringe?\b|\balliances?\b|\banillos?\b|кольц|戒指|指輪|"
     r"\binvitations?\b|einladung(?:en)?\b|\binvitaci[óo]n(?:es)?\b|приглаш|请柬|招待状", re.IGNORECASE)
+
+# Somebody who serves, as a line of its own.
+_SERVICE = re.compile(r"\bservices?\b|\bservicekr[äa]ft\w*|\bbedienung\b|\bservicio\b|\bобслуживан\w*|服务|サービス", re.IGNORECASE)
+# "Three-course menu, vegetarian options available": who wants can have it, the line isn't it.
+_ON_REQUEST = re.compile(
+    r"\b(?:options?|available|on\s+request|possible|optional\w*|möglich|verfügbar|auf\s+wunsch|disponibles?|sur\s+demande|opci[óo]n|opciones|"
+    r"bajo\s+petici[óo]n|по\s+запросу|по\s+желанию|возможн\w*|доступн\w*)\b|可选|可提供|対応|ご希望", re.IGNORECASE)
 
 
 class Label(NamedTuple):
@@ -124,8 +133,37 @@ def _suppliers(lines: List[Dict[str, Any]], headings: Dict[int, str], known: Dic
     return found
 
 
+def _general(lines: List[Dict[str, Any]], known: Dict[float, Label]) -> Set[str]:
+    """Names that several lines share in full, where their prices or notes name things of
+    different kinds: the menu, the vegetarian one, drinks, the cake, the service. Not where the
+    offer's words in brackets are enough: "Dinner Menu" and "Dinner Menu (Vegetarisches Menü)"."""
+    users: Dict[str, List[Dict[str, Any]]] = {}
+    for item in lines:
+        users.setdefault(plain(item.get("category")), []).append(item)
+    found = set()
+    for name, items in users.items():
+        if not name or len(items) < 2 or _IN_KINDS.search(name):
+            continue
+        kinds = [(_kind(_thing(item, {name}, known)), item) for item in items]
+        different = {kind for kind, _ in kinds} - {""}
+        in_brackets = different <= {choices.MAIN, choices.SPECIAL} and choices.reads_as(name)[0] == choices.MAIN and all(
+            item.get("price") in known for kind, item in kinds if kind == choices.SPECIAL)
+        if len(different) > 1 and not in_brackets:
+            found.add(name)
+    return found
+
+
+def _kind(thing: str) -> str:
+    if choices.starts_with_extra(thing):
+        return ""
+    kind = choices.kind_of(thing)
+    if kind in ("", "other") and _IN_KINDS.search(thing):
+        return "choice"  # "Flowers" twice: the bridal bouquet, and what stands on the tables
+    return kind or ("other" if _SERVICE.search(thing) else "")
+
+
 def _known(thing: str) -> bool:
-    return choices.known_thing(thing) or bool(_IN_KINDS.search(thing))
+    return choices.known_thing(thing) or bool(_IN_KINDS.search(thing) or _SERVICE.search(thing))
 
 
 def _thing(item: Dict[str, Any], suppliers: Set[str], known: Dict[float, Label]) -> str:
@@ -138,7 +176,8 @@ def _thing(item: Dict[str, Any], suppliers: Set[str], known: Dict[float, Label])
 
 def _first(note: str) -> str:
     """The beginning of a note, as a name."""
-    note = " ".join(note.split())
+    first, *more = re.split(r"[,，;；]\s*|\.\s", " ".join(note.split()))
+    note = first if any(_ON_REQUEST.search(part) for part in more) else " ".join(note.split())
     if len(note) <= _LONGEST:
         return note.rstrip(" .")
     return _tidy(re.split(r"[.;:,](?=\s)|[。；，：]", _BRACKETS.sub(" ", note), maxsplit=1)[0])
@@ -152,12 +191,14 @@ def name_the_lines(plan: Dict[str, Any], *, brief: str = "", offers: str = "") -
     known = labels(offers)
     suppliers = _suppliers(lines, headings, known, f"{brief}\n{offers}")
     names = [plain(item.get("category")) for item in lines]
+    general = _general(lines, known)
     for item, plain_name in zip(lines, names):
         name, note = (" ".join(str(item.get(field) or "").split()) for field in ("category", "notes"))
-        supplier = next((p for p in _PIECES.split(name) if plain(p) in suppliers), "")
+        supplier = name if plain_name in general else next((p for p in _PIECES.split(name) if plain(p) in suppliers), "")
         label = known.get(item.get("price"))
         if supplier:
-            thing = _thing(item, suppliers, known)
+            thing = _thing(item, {plain_name} if plain_name in general else suppliers, known)
+            thing = thing[:1].upper() + thing[1:]
             # "Saltmarsh Catering" is at least known as a meal; "Beef and fish" isn't.
             if thing and (_known(thing) or choices.reads_as(name)[0] != choices.MAIN):
                 log.info("wedding budget: a line called %r is %r", name, thing)

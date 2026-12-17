@@ -132,6 +132,36 @@ def test_names_that_say_what_the_line_is_stay(items):
     assert [(i["category"], i["notes"]) for i in items] == before
 
 
+@pytest.mark.parametrize("name,brief,notes,menus", [
+    ("Catering", "40 Gäste, sechs essen vegetarisch", ("Drei-Gänge-Menü", "Vegetarisch", "Getränke", "Service"), (34, 6)),
+    ("海边餐饮", "40位客人，六位素食", ("三道菜晚宴", "素食菜单", "酒水", "服务"), (34, 6)),
+    ("Saltmarsh", "40 guests, six vegetarians", ("three-course dinner", "vegetarian", "drinks", "service"), (34, 6)),
+], ids=["general", "chinese", "unknown"])
+def test_one_general_name_for_different_things(name, brief, notes, menus):
+    # Nothing in the offers says it: only the notes do.
+    items = [line(name, price, count, notes=note) for price, count, note in zip((58, 54, 22, 8), (40, 6, 40, 40), notes)]
+    _, lines = planned(items, brief=brief, offers="")
+    assert [item["category"] for item in lines] == [note[:1].upper() + note[1:] for note in notes]
+    assert {item["notes"] for item in lines} == {name}
+    assert tuple(item["quantity"] for item in lines[:2]) == menus
+    assert not any("double" in item for item in lines)
+
+
+@pytest.mark.parametrize("notes", [
+    ("beef", "fish"), ("Beef with potatoes", "Fish with drinks included"), ("Including drinks", "Three-course meal"),
+    ("Three-course menu, vegetarian options available", "Buffet"), ("inkl. Getränke", "Drei-Gänge-Menü")])
+def test_two_dinners_stay_two_offers(notes):
+    _, lines = planned([line("Dinner", 58, 40, notes=notes[0]), line("Dinner", 54, 40, notes=notes[1])], brief="40 guests", offers="")
+    assert [(item["category"], item["notes"], item.get("double")) for item in lines] == [("Dinner", note, 1) for note in notes]
+
+
+def test_flowers_twice_are_the_bouquet_and_the_tables():
+    _, lines = planned([line("Flowers", 145, 1, "piece", "Bridal bouquet"), line("Flowers", 26, 40, "piece", "Table arrangement")],
+                       brief="40 guests", offers="")
+    assert [(item["category"], item["quantity"], item.get("double")) for item in lines] == [
+        ("Bridal bouquet", 1, None), ("Table arrangement", 5, None)]
+
+
 def test_a_line_nobody_can_tell_anything_about_stays():
     items = [line(COOK, 10, 40), line(COOK, 11, 40, notes="estimate")]
     names.name_the_lines({"sections": [{"title": "Food", "items": items}]}, brief=BRIEF, offers="")
@@ -197,13 +227,19 @@ def test_what_everybody_gets_stays(name):
 @pytest.mark.parametrize("brief, offers", [
     ("40 guests, 40 table arrangements", ""), ("40 guests; table arrangements for every guest", ""), ("40 Gäste; Tischgestecke, eins für jeden Gast", ""),
     ("40 guests", "Table arrangement: 26 euros each, centrepieces from 40 pieces"), ("40 guests", "Table arrangement: 26 euros per guest"),
-    ("40 guests", "Table arrangement (40 pieces): 26 euros each")])
+    ("40 guests", "Table arrangement (40 pieces): 26 euros each"),
+    ("We are 40. We want 40 table arrangements as gifts.", ""), ("40 Gäste. Ein Tischgesteck pro Gast als Geschenk.", ""),
+    ("40 invitados. Cada invitado recibe un centro de mesa de regalo.", ""), ("40 invités. Chaque invité reçoit un centre de table en cadeau.", ""),
+    ("40 guests. The favours are table arrangements, one for each guest.", ""), ("40 гостей. Каждому гостю настольная композиция в подарок.", ""),
+    ("40位客人。每位客人一份桌花作为伴手礼。", "")])
 def test_so_many_are_wanted(brief, offers):
     assert counted("Table arrangement", brief=brief, offers=offers) == 40
 
 
 @pytest.mark.parametrize("brief, offers", [
     ("40 guests, dinner and table arrangements", ""), ("40 guests, table arrangements, 40 place cards", ""), ("dinner for 40 guests with table flowers", ""),
+    ("40 guests, 40 favours and table flowers", ""), ("40 gifts for the guests, flowers on the tables", ""),
+    ("Place cards as a gift for 40 guests and table flowers", ""), ("Table flowers in white. Gifts for all 40 guests.", ""),
     ("40 guests", "Table arrangement: 26 euros each"), ("40 guests", "Place cards: 2 euros per guest. Table arrangement: 26 euros each"),
     ("40 Gäste, sechs davon essen vegetarisch. Abendessen, Getränke, Torte, Brautstrauß und Tischgestecke", LIST)])
 def test_so_many_are_not_wanted(brief, offers):

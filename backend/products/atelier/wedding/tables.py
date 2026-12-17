@@ -57,6 +57,13 @@ _EACH_GUEST = _words(
     r"\b(?:pro|je|für|jede[rnm]?)\s+(?:(?:jede[rnm]?|alle)\s+)?(?:gast|gäste|person|kopf|platz)\b", r"\bjede[rnm]?\s+(?:bekommt|hat)\b",
     r"\b(?:par|pour|chaque)\s+(?:chaque\s+)?(?:invité|personne|convive|couvert)\w*", r"\b(?:por|para|cada)\s+(?:cada\s+)?(?:invitad[oa]|persona|comensal)\w*",
     r"\b(?:на|за|с|для|каждому|каждый)\s+(?:кажд\w+\s+)?(?:гост|человек|персон)\w*", r"\bкаждому\b", "每[个個]?(?:人|位|宾客|客人)", "/[人位]", "[一1]人", "ゲスト全員")
+# "40 table arrangements as gifts", "the favours are table arrangements": gifts, and still these.
+_GIFT = (r"(?:(?:\w+\s+)?(?:gifts?|favou?rs?|presents?)\b|\w*geschenke?\b|\w*mitgebsel\b|cadeaux?(?:\s+(?:d['’]\s?)?invités?)?\b|regalos?\b|"
+         r"detalles?\b|recuerdos?\b|подар\w*)")
+_AS_A_GIFT = _words(
+    rf"\b(?:as|als|comme|en|como|de|в\s+качестве|в)\s+(?:(?:an?|the|our|ein|kleine[sn]?|un|el|los|nuestro)\s+)?{_GIFT}",
+    rf"\b{_GIFT}\s+(?:is|are|will\s+be|ist|sind|est|sont|es|son|será\w*)\b", r"(?:作为|当作?|做)\s*(?:礼物|礼品|伴手礼|回礼)",
+    r"(?:ギフト|プレゼント|引き?出物|贈り物)(?:として|に|は)")
 _ONE_OF_THEM = re.compile(r"\s*(?:one|1|a|eins?|eine[rns]?|je|jeweils|une?|uno|una|по\s+одно\w*|одн\w*)\b", re.IGNORECASE)
 _CLAUSE = re.compile(r"[,，、!?！？]\s*")
 _N = hours.NUMBER
@@ -87,11 +94,11 @@ def _for_a_table(name: str) -> bool:
 
 def _asked_for(text: str, number: int) -> bool:
     """Whether a text wants so many of them: "40 table arrangements", "a posy on the table
-    for every guest". The 40 of "40 guests" and of "40 euros" isn't meant."""
+    for every guest", also as a gift. The 40 of "40 guests" and of "40 euros" isn't meant."""
     for sentence in budget.sentences(text):
         clauses = _CLAUSE.split(budget.without_guests(sentence))
         for clause, after in zip(clauses, clauses[1:] + [""]):
-            if not _for_a_table(clause):
+            if not _for_a_table(_AS_A_GIFT.sub(" ", clause)):
                 continue
             about = f"{clause} {after}" if _ONE_OF_THEM.match(after) else clause
             if _EACH_GUEST.search(about) or number in names.counts_in(about):

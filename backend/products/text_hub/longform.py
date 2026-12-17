@@ -1184,9 +1184,22 @@ class ChapterPlan:
 
 # "Chapter 2: The Climb Begins", in the languages of the app: the number is printed anyway.
 # Not "Chapter One Hundred": a colon, a full stop or a dash has to follow, or nothing.
+_EN, _DE = "one|two|three|four|five|six|seven|eight|nine", "zwei|drei|vier|fünf|sechs|sieben|acht|neun"
+_ES, _FR = "uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve", "un|deux|trois|quatre|cinq|six|sept|huit|neuf"
+_NUMBER_WORD = "|".join((
+    _EN, r"ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen", rf"(?:twen|thir|for|fif|six)ty(?:[-\s](?:{_EN}))?",
+    "eins", _DE, r"zehn|elf|zwölf|(?:drei|vier|fünf|sech|sieb|acht|neun)zehn",
+    rf"(?:(?:ein|{_DE})und)?(?:zwanzig|drei(?:ß|ss)ig|vierzig|fünfzig|sechzig)",
+    _ES, r"primero|diez|once|doce|trece|catorce|quince|dieci(?:s[ée]is|siete|ocho|nueve)|veinte|veinti(?:uno|d[óo]s|tr[ée]s|cuatro|cinco|s[ée]is|siete|ocho|nueve)",
+    rf"(?:treinta|cuarenta|cincuenta|sesenta)(?:\s+y\s+(?:{_ES}))?",
+    _FR, r"premier|dix(?:[-\s](?:sept|huit|neuf))?|onze|douze|treize|quatorze|quinze|seize",
+    rf"(?:vingt|trente|quarante|cinquante|soixante)(?:[-\s](?:et[-\s])?(?:{_FR}))?",
+    r"(?:(?:двадцать|тридцать|сорок|пятьдесят)\s+)?(?:перв|втор|трет|четв[её]рт|пят|шест|седьм|восьм|девят)(?:ая|ый|ой|ий|ья)",
+    r"(?:десят|\w+надцат|двадцат|тридцат|сороков|пятидесят|шестидесят)(?:ая|ый)",
+    r"один|два|три|четыре|(?:пят|шест|сем|восем|девят|десят|\w+надцат|двадцат|тридцат)ь"))
 _NUMBERED_TITLE_RE = re.compile(
-    r"^\s*(?:(?:chapter|kapitel|cap[ií]tulo|chapitre|глава)\s+(?:\d+|[ivxl]+|one|two|three|four|five|six|seven|"
-    r"eight|nine|ten|eleven|twelve)\s*(?:[:.\-–—：]+\s*|$)|第\s*[\d一二三四五六七八九十]+\s*章\s*[:：]?\s*)", re.IGNORECASE)
+    rf"^\s*(?:(?:chapter|kapitel|cap[ií]tulo|chapitre|глава)\s+(?:\d+|[ivxl]+|{_NUMBER_WORD})\s*(?:[:.\-–—：]+\s*|$)"
+    r"|第\s*[\d一二三四五六七八九十]+\s*章\s*[:：]?\s*)", re.IGNORECASE)
 
 
 def chapter_title(title: str, number: int) -> str:

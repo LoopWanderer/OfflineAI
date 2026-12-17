@@ -734,6 +734,18 @@ def test_headings_in_the_seven_languages():
     assert longform.chapter_heading(2, "Chapter 2", "german") == "Kapitel 2"
 
 
+@pytest.mark.parametrize("title, left", [
+    ("Kapitel Eins: Der Brief", "Der Brief"), ("Kapitel Einundzwanzig – Das Ende", "Das Ende"), ("Capítulo uno: La carta", "La carta"),
+    ("Capítulo treinta y dos: Fin", "Fin"), ("Chapitre premier : La lettre", "La lettre"), ("Chapitre vingt et un : La fin", "La fin"),
+    ("Глава первая: Письмо", "Письмо"), ("Глава двадцать вторая. Конец", "Конец"), ("Chapter Thirteen: The Key", "The Key"),
+    ("Kapitel Drei", "Chapter 3"),
+    # No number of a chapter: these are titles.
+    ("Chapter One Hundred", "Chapter One Hundred"), ("Chapitre Un amour: fin", "Chapitre Un amour: fin"),
+    ("Kapitel Acht Leben: Ende", "Kapitel Acht Leben: Ende"), ("Глава семьи: тайна", "Глава семьи: тайна")])
+def test_a_number_in_words_goes_from_a_title_too(title, left):
+    assert longform.chapter_title(title, 3) == left
+
+
 @pytest.mark.parametrize("question, answer, says_nothing", [
     ("Wem gehört der Brief?", "Es ist ein altes Geheimnis der Vergangenheit", True), ("Wem gehört der Brief?", "Seiner Schwester Klara", False),
     ("¿Quién enciende la lámpara?", "Un secreto misterioso del pasado", True), ("¿Quién enciende la lámpara?", "Su tío Brais, que sigue vivo", False)])

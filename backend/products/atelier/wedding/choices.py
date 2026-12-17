@@ -172,6 +172,8 @@ _INCLUDED = _words(r"\bincl", r"\binkl", r"\beinschl", r"\bcompris", r"\bincluid
                    "另计", "另算", "別")
 _DRINKS = _words(r"\bdrinks?\b", r"\bbeverages?\b", r"\bwines?\b", "getränk", r"\bwein\b", r"\bboissons?\b", r"\bvins?\b", r"\bbebidas?\b",
                  r"\bvinos?\b", r"\bнапит", r"\bвин[оа]\b", "酒水", "饮料", "ドリンク", "飲み物", "ワイン")
+_CAKE = _words(r"\bcakes?\b", r"torten?\b", "kuchen", r"\bg[âa]teaux?\b", r"\bpi[èe]ces?\s+mont", r"\btartas?\b", r"\bpastel", r"\bторт",
+               "蛋糕", "ケーキ")
 # "Dinner (children under five free)" is no children's menu.
 _FOR_LESS = _words(r"\bfree\b", r"\bhalf\b", r"\bkostenlos", r"\bfrei\b", r"\bgratuit", r"\bgratis\b", r"\bбесплатн", "免费", "無料")
 # Two of these are two meals, not two menus for one.
@@ -208,6 +210,20 @@ def _what(name: str) -> Tuple[str, List[str]]:
 def reads_as(name: str) -> Tuple[str, List[str]]:
     """`_what`, for the module that names the lines (`names.py`)."""
     return _what(name)
+
+
+def kind_of(name: str) -> str:
+    """Which sort of thing a name is: "main", "special", "drinks", "cake", "other"; "" when the
+    word lists here don't know it. A course of a meal is the meal."""
+    what = _what(name)[0]
+    if what:
+        return SPECIAL if what in (SPECIAL, "unsure") else MAIN
+    return next((kind for kind, words in (("drinks", _DRINKS), ("cake", _CAKE), ("other", _NOT_A_MENU)) if words.search(name)), "")
+
+
+def starts_with_extra(note: str) -> bool:
+    """"Including drinks", "with wine": something that comes with the thing, not the thing."""
+    return bool(_WITH.match(f" {note}") or _INCLUDED.match(note.strip()))
 
 
 def known_thing(name: str) -> bool:
