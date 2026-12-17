@@ -13,7 +13,7 @@ request.)
 `APIRouter` (mounted in `backend/main.py`) behind
 `frontend/pages/audio_studio.html` (+ `frontend/js/audio_studio.js` and the
 shared `frontend/js/recorder.js` microphone component). Every tab drives a real
-engine (mock backend in the sandbox, real in Phase 8) through the Model
+engine (mock backend in the sandbox, real on the GPU machine) through the Model
 Manager:
 
 | Route | Tab | Real logic lands in |
@@ -34,6 +34,14 @@ Manager:
 | `POST /api/audio_studio/music/mix` | Make Music | **Task 5.5 LIVE** (your vocal over a generated backing) |
 | `GET  /api/audio_studio/job/{id}` | Text->Speech, Transcribe, Make Music | shared async-job poll (Clone Voice is synchronous) |
 
+Files: `service.py` (the routes), `tts.py`, `numbers_ja.py`, `stt.py` and `music.py` (below),
+`audio_io.py` (sound as `data:` URLs, reading and writing WAV, the vocal mix) and `jobs.py` (the
+background job the page polls).
+
+Limits (`AUDIO_STUDIO_*` in `backend/config.py`): 20,000 characters for one speech (read in parts of
+at most 250), 64 MB for an uploaded file, songs of 5 to 180 seconds (30 unless told otherwise),
+4,000 characters of lyrics, and a vocal that starts at most 60 seconds into the song.
+
 `tts.py` (Task 5.2) is the single voice engine: `synthesize(text, lang,
 voice) -> Path` is the clean internal API Atelier imports in Phase 6. A sentence
 that comes out far too long for its text is spoken again, up to twice (KI-198).
@@ -49,7 +57,8 @@ is its own clean internal API Atelier imports in Phase 6 (Language Teacher's
 speaking practice; Acting Coach, its other caller, was removed on 2026-12-08).
 Four settings decide what a transcript looks like (`KB_WHISPER_*` in
 `backend/config.py`, KI-183): skip silence, don't carry text over, show the model
-a well-punctuated sentence every 30 seconds, and no subtitle over 7 seconds.
+a well-punctuated sentence every 30 seconds, and no subtitle over 7 seconds. Whisper sometimes
+writes a piece of that sentence down as if it had been said; it is taken out (KI-236, KI-252).
 Transcribe accepts an audio (mp3/wav/m4a) OR video (its audio track --
 faster-whisper decodes any container directly, no separate extraction step)
 upload, or a mic recording.
@@ -65,14 +74,16 @@ one mixed in; an extended song is composed anew at its full length, and a song
 made with a reference clip is retaken without it), repaint (regenerate
 only a `[start,end)` range -- also ACE-Step's edit when the range gets new
 lyrics), extend (append more music) -- chained off a session-scoped result
-registry; (3) the "your own singing + generated backing" MIX -- generate an
+registry (repaint and extend come out differently each time, even with the same
+seed: KI-205, open); (3) the "your own singing + generated backing" MIX -- generate an
 instrumental, then loudness-normalize + sum the user's vocal over it at a
 chosen offset (`audio_io.mix_wav_over_bed`, real pure-stdlib DSP: decode,
 resample, normalize, duck, mix). Behind `component_mode("music")`: the mock
 writes a keyed placeholder WAV and does REAL byte-level splicing for
 repaint/extend (so the ops are observable in the sandbox); real ACE-Step +
-audio quality (and decoding a compressed recorded vocal via ffmpeg) are Phase-8
-ledger rows (`docs/DEFERRED_VERIFICATION.md` DV-202…DV-208). `music.generate(
+audio quality (and decoding a compressed recorded vocal via ffmpeg) are in
+`docs/DEFERRED_VERIFICATION.md` (DV-202…DV-208), passed on Linux by 2026-12-16
+(the reference clip's length since KI-196, DV-361). `music.generate(
 prompt, lyrics=..., duration=..., ...) -> MusicResult` is the clean internal API
 Atelier imports in Phase 6 (Wedding custom songs; Dance Coach, its other caller,
 was removed on 2026-12-08).
@@ -111,7 +122,7 @@ is leased: while another tab's job is still running, a submit that needs a
 different engine is refused with a 503 "Busy: the Audio Studio music
 generation is still running. Try again when it finishes." instead of
 unloading it; wait, then submit again
-(real check: DV-295). Release VRAM stops every running job and frees everything (it asks first while a job runs). Leaving Audio
+(real check: DV-295). Release VRAM stops every running job and frees everything (it asks first while a job runs); the Cancel button beside a progress bar stops that job alone. Leaving Audio
 Studio cancels its running jobs: each ends `cancelled` and nothing it
 produced is kept, but an engine that runs inside the app (XTTS-v2, Higgs,
 faster-whisper, ACE-Step) finishes the call it is in first, so a song render

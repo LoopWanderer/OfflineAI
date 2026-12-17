@@ -63,10 +63,18 @@ they travel in the bundle so the offline machine can install them too:
 - **Python 3.11/3.12 (Windows x64)**: https://www.python.org/downloads/windows/
 - **7-Zip** (the encrypted transit archive): https://www.7-zip.org/download.html
 - **llama.cpp release** (serves the VLM; GGUF + mmproj vision — build **≥ b5332**
-  for Qwen2.5-VL/libmtmd): https://github.com/ggml-org/llama.cpp/releases
+  for Qwen2.5-VL/libmtmd): https://github.com/ggml-org/llama.cpp/releases. Take two archives of the
+  same release: `llama-b<NNNN>-bin-win-cuda-12.4-x64.zip` (the program) and
+  `cudart-llama-bin-win-cuda-12.4-x64.zip` (the CUDA DLLs it needs), and unpack both into
+  `engines\llama_cpp\`
 - **ComfyUI portable** (image/video engine; installed now, first used Phase 2):
-  https://github.com/comfyanonymous/ComfyUI/releases
-- *(optional)* Git for Windows, CUDA Toolkit (only to compile native extensions).
+  https://github.com/comfyanonymous/ComfyUI/releases (tested on Linux: ComfyUI 0.47.0)
+- **ffmpeg** (a Windows build from https://ffmpeg.org/download.html): `ffmpeg.exe` and `ffprobe.exe`
+  must be on `PATH`, on the production machine too. Video upscale and face swap, MP3 export and
+  decoding a recorded vocal need them.
+- **Git for Windows** (https://git-scm.com/download/win), on the dev machine only: it clones this repo
+  and ComfyUI's node packs and applies the two patches.
+- *(optional)* CUDA Toolkit (only to compile native extensions).
 
 Unpack the engines into the repo so `backend/config.py` finds them:
 
@@ -74,6 +82,9 @@ Unpack the engines into the repo so `backend/config.py` finds them:
 engines\llama_cpp\llama-server.exe      (+ its DLLs)
 engines\comfyui\                        (the portable tree)
 ```
+
+ComfyUI also needs nine custom-node packs, two patches and the file `extra_model_paths.yaml`. Set them up
+here, while there is a network: `docs/COMFYUI_CUSTOM_NODES.md`.
 
 ### 1.2 Build the wheelhouse
 
@@ -84,9 +95,23 @@ scripts\build_wheelhouse.bat
 ```
 
 It runs `py -m pip download -r requirements.txt -d wheelhouse` (after a
-`pip/wheel` upgrade) and prints the file count. For the later-phase CUDA
-`torch`, add the index it prints, e.g.
-`--extra-index-url https://download.pytorch.org/whl/cu124`.
+`pip/wheel` upgrade) and prints the file count. This way `torch` is PyPI's CPU build. That is
+enough for the Text Hub and the Knowledge Base (bge-m3 runs on the CPU); XTTS-v2 and ACE-Step need the
+CUDA build. To get it, run this instead of the script, with an empty `wheelhouse\` (pip would
+prefer a newer CPU `torch` left there):
+
+```bat
+py -m pip download -r requirements.txt torch==2.15.0 -d wheelhouse --extra-index-url https://download.pytorch.org/whl/cu132
+```
+
+2.15.0 is the version tested on Linux; the driver must support CUDA 13.2. Don't use the `cu124` index
+that the script's error text names: it stops at torch 2.6.0, so pip takes the CPU build again. Not tried on
+Windows yet.
+
+**Speech (XTTS-v2), music (ACE-Step) and LoRA training (FluxGym)** are not in `requirements.txt`, and
+no one has installed them on Windows yet. The packages and versions that work on Linux are in
+`docs/INSTALL_LINUX.md` §5a–5c (FluxGym also in `docs/FLUXGYM_SETUP.md` §2). For an offline machine
+their wheels must be built here too. Until then, leave `tts`, `music` and `fluxgym` in mock mode.
 
 **Japanese speech** (optional, with XTTS-v2; the five packages are listed in
 `requirements.txt`): four of them have ready wheels for Windows with Python 3.12.
@@ -106,6 +131,8 @@ env\Scripts\python -m pip install --no-index --find-links=.\wheelhouse cutlet==0
 
 ### 1.3 Download the model weights
 
+The download scripts need one package: `py -m pip install huggingface_hub`.
+
 ```bat
 REM preview first — no network, lists exactly what will be fetched:
 python scripts\download_all.py --phase 1 --dry-run
@@ -123,7 +150,7 @@ Through **Phase 1** this fetches three models (Master Download List):
 | Transcription (STT) | `Systran/faster-whisper-large-v3` | `hf_home\` |
 
 `--phase N` fetches the cumulative set through phase *N* (`--phase 7 --packs`
-is everything this script fetches: FluxGym's T5, XTTS-v2, ACE-Step, the
+is everything this script fetches: FluxGym's T5 and two tokenizers, XTTS-v2, ACE-Step, the
 font for Chinese, Japanese and Korean invitations (26 MB, into
 `backend\products\atelier\wedding\fonts\`) and the optional packs). The FLUX image stack is **not** fetched here (its
 `--phase 2` entries are placeholders the script skips): the ComfyUI model files,
@@ -137,9 +164,11 @@ is required before they can be fetched — the script prints these steps and
 
 1. Create a free account + a **read token**: https://huggingface.co/settings/tokens
 2. Open each gated model page and click **"Agree and access repository"** to
-   accept its license.
-3. Log in once so the token is cached: `hf auth login` (or
-   `huggingface-cli login`), or set `HF_TOKEN` / `HUGGING_FACE_HUB_TOKEN`.
+   accept its license. Do the same on `boricuapab/flux1-fill-dev-fp8`: the fp8
+   Fill file comes from there, and it has its own gate.
+3. Log in once so the token is cached. The scripts look for it in the project's
+   `hf_home\`, so from the repo root: `set HF_HOME=%CD%\hf_home`, then
+   `hf auth login`. Or set `HF_TOKEN` / `HUGGING_FACE_HUB_TOKEN`.
 
 Without **both** the accepted license and a valid token, a gated fetch fails
 with 401/403. *(The three Phase-1 models above are **not** gated.)*
@@ -164,7 +193,7 @@ offline_ai\
 ├─ hf_home\              (from 1.3 — the shared model cache)
 ├─ models_gguf\          (from 1.3 — the VLM GGUFs)
 ├─ engines\              (from 1.1 — llama.cpp + ComfyUI portable)
-└─ installers\           (from 1.1 — NVIDIA driver .exe, python-*.exe, 7-Zip)
+└─ installers\           (from 1.1 — NVIDIA driver .exe, python-*.exe, 7-Zip, ffmpeg)
 ```
 
 Do **not** include `env\` (rebuilt on prod), `session_tmp\`, `training_runs\`, ComfyUI's
@@ -208,6 +237,7 @@ From `installers\` (keep the machine offline for the whole procedure):
    PATH"**, and match the minor version the wheelhouse was built with (§0).
    Confirm with `py --version`.
 3. **7-Zip** — install it to unpack the archive.
+4. **ffmpeg** — copy it over and add its `bin` folder to `PATH` (§1.1).
 
 ### 3.2 Decrypt and unpack
 
@@ -268,6 +298,8 @@ reads the GGUFs from `.\models_gguf` — no per-product copies.
    (or `set OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real`)
    in the same `cmd` window before `start_offline_ai.bat`. *(Full functional checklist:
    `docs/VERIFY_PHASE0.md`, Task 0.14.)*
+   For pictures, also run `set OFFLINE_AI_COMFY_STARTUP_TIMEOUT_S=900` there: ComfyUI's first start can
+   take minutes (KI-086), and the `.bat`, unlike the Linux script, keeps the default of 180 s.
 
 If every step passes with the cable out, the offline install is complete.
 
@@ -294,6 +326,8 @@ Diagnostics & feedback → Send optional diagnostic data: Off* (Windows 10:
 | `download_all.py` → "none of the candidate filenames exist" | The published `mmproj` filename differs from the candidates. Check the model page and add the real name to the `repo_candidates` list (Phase 8, DV-026). |
 | App tries to reach the network at runtime | An offline switch isn't set. `start_offline_ai.bat` and `install_offline.bat` both set `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `HF_HOME` and the switches against usage reports (`ORT_DISABLE_TELEMETRY=1` and three more, KI-191); `backend/config.py` sets them at import too. On Windows see also §3.6. |
 | VLM won't load / vision errors | `llama-server.exe` too old — use a llama.cpp build **≥ b5332** with Qwen2.5-VL/libmtmd support (DV-009). |
+| Transcription fails with a CUDA or cuBLAS error | faster-whisper needs CUDA 12's cuBLAS DLL, which torch's CUDA 13 wheels don't bring. Run it on the CPU: `set OFFLINE_AI_KB_WHISPER_DEVICE=cpu` before `start_offline_ai.bat` (not tried on Windows yet). |
+| "ComfyUI did not become ready within 180s" | ComfyUI's first start is slow: `set OFFLINE_AI_COMFY_STARTUP_TIMEOUT_S=900` (§3.5). |
 | `env\` activation fails in `start_offline_ai.bat` | Run `scripts\install_offline.bat` first to create `env\` (DV-001). |
 
 ---

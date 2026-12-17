@@ -74,7 +74,7 @@ every live row still owes its Windows pass.
 | Task | What | Status | Who | Waits for |
 |---|---|---|---|---|
 | 9.1 | One acceptance run over all products: `scripts/acceptance.py` and `docs/ACCEPTANCE.md` | not started; can be written and tried on Linux now | Claude | nothing |
-| 9.2 | Size audit and pruning: `scripts/size_audit.py`, `docs/SIZE_REPORT.md` | not started; can be done on Linux now (the install is 147 GB on machine 3) | Claude | nothing; the owner's OK before anything is deleted |
+| 9.2 | Size audit and pruning: `scripts/size_audit.py`, `docs/SIZE_REPORT.md` | not started; can be done on Linux now (the install is 147 GiB on machine 3) | Claude | nothing; the owner's OK before anything is deleted |
 | 9.3 | Ship bundle and handover docs: `make_bundle.bat`, `export_product.py`, `TROUBLESHOOTING.md`, `LICENSES.md` | not started; the two documents can be written now | Claude | the bundle: Windows, and question CC |
 | 9.4 | Sign-off: fresh start, cable out, everything once more, then the tag | not started | Owner | 8.5, 9.1 to 9.3, questions CA and CB |
 
@@ -189,7 +189,7 @@ time; pictures of people stay synthetic and outside the repo; never commit the H
      `session_tmp/`. Machine 2 has no `model_store.local`; write one on machine 3
      only if its project disk is short of room (`INSTALL_LINUX.md` §3b).
    - *Check either way:* `download_comfy_models.py --check` (all 40 entries OK, exit 0) and
-     `download_all.py --phase 7 --packs --check-only` (13 PASS, 2 SKIP for the two FLUX placeholders;
+     `download_all.py --phase 7 --packs --check-only` (16 PASS, 2 SKIP for the two FLUX placeholders;
      without `--phase` it checks only the Phase 1 set).
 4. **Bring-up inputs** (not in git, in `~/bringup_inputs/`). **Copy them off before a machine goes away:** machine 2's
    (446 MB: the photos, people, masks, harnesses and the owner's sheets) were lost with it on 2026-12-15, and the
@@ -205,7 +205,7 @@ time; pictures of people stay synthetic and outside the repo; never commit the H
 5. **Check the install**, in this order (the expected results are machine 2's; machine 3's, on the new photos, are in
    `BRINGUP_LOG.md` 2026-12-15 and its §4 row):
    - `env/bin/python scripts/verify_offline_install.py --require-models --phase 1` → "VERIFY: PASS";
-   - the test suite (§5) → 1,857 passed, ~7.5 min;
+   - the test suite (§5) → all pass (3,827 on 2026-12-17);
    - `scripts/check_workflows.py -q` against a ComfyUI started by hand (`INSTALL_LINUX.md` §4a, which
      also shows how to stop it) → "36/37 workflows pass against 1602 node types" (39/40 before Wan's four recipes went); only
      `tryon_mask.json` fails (KI-049). ComfyUI's log should show the nine packs importing with no failure;
@@ -276,7 +276,7 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
 | `scripts/localize_comfyui_venv.sh` | copy ComfyUI's venv to local disk for fast starts (slow network storage only) |
 | `scripts/patches/` | local fixes for upstream node packs and (`core/`, KI-159) ComfyUI itself, applied by `setup_comfyui_linux.sh` |
 | `scripts/test_comfy_driver.py`, `test_generate.py`, `test_edit.py`, `test_sketch_style.py`, `test_tryon.py`, `test_subject_infer.py`, `test_faceswap.py` | per-feature smoke matrices (set `OFFLINE_AI_COMPONENT_MODES=comfy=real`; options in `scripts/README.md`). There are none yet for Audio Studio, Video Studio or Atelier |
-| `scripts/verify_phase0.py` … `verify_phase7.py` | the per-phase API checks, in-process. Phases 2, 3, 5, 6 and 7 take `--timeout S`, `--out DIR` and real inputs, and run in real mode with `OFFLINE_AI_COMPONENT_MODES` (KI-148; options in `scripts/README.md`); 0, 1, 2, 3 and 7 have run on the card |
+| `scripts/verify_phase0.py` … `verify_phase7.py` | the per-phase API checks, in-process. Phases 1, 2, 3, 5, 6 and 7 take `--timeout S` and `--out DIR`, most take real inputs, and they run in real mode with `OFFLINE_AI_COMPONENT_MODES` (KI-148; options in `scripts/README.md`); all seven have passed on the card (Linux) |
 | `scripts/test_staging.py` | Virtual Staging (furnish / restyle / exterior / place / multiview) through the real endpoints; needs `OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real` (KI-108; the VLM for furnish/restyle); `--expect-q4km` asserts the OOM fallback |
 
 ## 6. Next tasks, in order

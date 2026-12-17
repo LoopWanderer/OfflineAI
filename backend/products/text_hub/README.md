@@ -24,11 +24,35 @@ personas (see "2026-12-08 additions" below). `service.py` is an `APIRouter` (mou
 | `POST /api/text_hub/chat` | Chatbot | **Task 1.2** streaming + **Task 1.3** KB grounding (`use_kb`) + attached files |
 | `GET/POST /api/text_hub/attachments/{chat\|essay}` | Chatbot + Essay | **2026-12-08** — list / attach files (session-only) |
 | `DELETE /api/text_hub/attachments/{chat\|essay}[/{id}]` | Chatbot + Essay | **2026-12-08** — remove one / all attached files |
-| `POST /api/text_hub/translate` | Translation | **Task 1.4** — chunk → translate → reassemble (no KB) |
+| `POST /api/text_hub/translate/start` | Translation | start a translation job; the page uses this one (KI-190) |
+| `POST /api/text_hub/translate` | Translation | **Task 1.4** — the same in one response, for scripts (no KB) |
 | `POST /api/text_hub/essay` | Essay Writer | **Task 1.5** — start an async essay job |
-| `GET  /api/text_hub/job/{id}` | Essay + Novel | **Task 1.5/1.6** — poll live progress + result (shared) |
+| `GET  /api/text_hub/job/{id}` | Translation + Essay + Novel | **Task 1.5/1.6** — poll live progress + result (shared) |
 | `POST /api/text_hub/essay/{id}/revise` | Essay Writer | **Task 1.5** — regenerate a single section |
 | `POST /api/text_hub/novel` | Novel Writer | **Task 1.6** — start a checkpointed async novel job |
+
+Only one essay or novel is written at a time: while one is being written or revised, another one
+gets a 409 with a plain message (KI-014). Each job has a Cancel button
+(`POST /api/jobs/{id}/cancel`, `backend/main.py`), which stops that job alone.
+
+### Files
+
+| File | What it does |
+|---|---|
+| `service.py` | the router: the routes above, loading the VLM, idle unload |
+| `personas.py` | the persona prompts |
+| `kb_client.py` | grounding on the Knowledge Base |
+| `attachments.py` | files attached to the chat or an essay |
+| `translate.py` | the translation engine |
+| `writers.py` | the essay engine |
+| `length_wish.py` | reads "twice as long" in a revision as a number of words |
+| `longform.py` | the novel engine |
+| `prose.py` | asks the model for text and gets all of it: endings, second tries, JSON plans |
+| `text_checks.py` | what can be seen about a text without a model: its language, repeats, Chinese characters that slipped in, whether a quote stands in it |
+| `jobs.py` | the background job that the page polls |
+
+Shared with other products: `backend/chat_memory.py` (what the user said in a long chat),
+`backend/model_json.py` (reads JSON with small slips in it) and `backend/vlm.py` (the model).
 
 ### Chatbot (Task 1.2)
 
@@ -44,7 +68,8 @@ personas (see "2026-12-08 additions" below). `service.py` is an `APIRouter` (mou
   (the Phase-0 `vlm.sse_token_stream` plumbing). The **first message
   lazy-loads the VLM** through the Model Manager (chatbot policy, ~10-min
   idle unload); the answer is **session-aware** (Phase-0 SessionStore:
-  verbatim history + rolling summary). A user may **drop image(s)** into a
+  verbatim history + rolling summary; what the user said about themselves is kept
+  word for word above the summary, `backend/chat_memory.py`, KI-182). A user may **drop image(s)** into a
   message — they pass through the **VLM memory guard** (Qwen2.5-VL is a
   vision model) and are stored in the securely-wiped session temp folder.
 - **Persona rules** (`01_PROJECT_DESIGN.md` §3.2): **one persona at a
@@ -71,8 +96,9 @@ a chat message does. Verified by `pytest tests/test_personas.py` +
 `tests/test_text_hub.py` and the runnable demo
 `scripts/demo_text_hub_chat.py` (multi-turn recall, clear-on-switch, image
 guard, and a shortened-window idle unload). Real-weight checks (persona
-behaviour, real vision, real recall, real VRAM idle-unload) are deferred to
-Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows DV-040…DV-043.
+behaviour, real vision, real recall, real VRAM idle-unload): DV-040…DV-043 in
+`docs/DEFERRED_VERIFICATION.md`, passed on Linux on 2026-12-16. What DV-041 found (facts
+lost in a long chat) is fixed and checked (KI-182, DV-314).
 
 ### KB grounding with automatic fallback (Task 1.3)
 
@@ -111,8 +137,29 @@ exists only on Chat + Essay and starts off) and the runnable demo
 `scripts/demo_kb_grounding.py` (both paths on the same question, then the
 switch off). Real-weight
 checks (semantic retrieval, the wrong→right grounded answer, the real
-grounded image answer, threshold tuning) are deferred to Phase 8 — see
-`docs/DEFERRED_VERIFICATION.md` rows DV-044…DV-047.
+grounded image answer, threshold tuning): DV-044…DV-047 in
+`docs/DEFERRED_VERIFICATION.md`, passed on Linux on 2026-12-16. What DV-044 found (chips
+from unrelated documents) is fixed by the score of 0.45 (KI-188, DV-327, DV-328).
+
+### Translation (Task 1.4)
+
+- **`translate.py`** translates between the seven languages of the app (English, Spanish,
+  French, German, Russian, Chinese, Japanese). The source can be "auto"; the tone can be
+  formal or informal. It never uses the Knowledge Base.
+- **In parts:** the text is cut at paragraphs into parts of about 700 tokens
+  (`TRANSLATE_CHUNK_MAX_TOKENS`), which are translated one after the other and joined again
+  with the same gaps.
+- **Names:** for a text of several parts, one call first settles how the names that come back
+  are translated, and every part is told (KI-185).
+- **Checks** (`what_is_wrong`, KI-185): a part in the wrong language, stuck on a phrase, cut
+  off, empty or much too short is asked for again in firmer words, then in smaller pieces. What is still
+  wrong is told on the page (`notes`). A passage in another language counts from a tenth of
+  the part on (KI-238).
+- **As a job** (KI-190): the page shows "part 3 of 8" and the translation so far. A cancelled
+  one keeps what was translated until then.
+
+Tests: `tests/test_translate.py`, `tests/test_translation_checks.py`; demo:
+`scripts/demo_translate.py`.
 
 ### Essay Writer (Task 1.5)
 
@@ -158,7 +205,7 @@ grounded image answer, threshold tuning) are deferred to Phase 8 — see
   still running. Try again when it finishes.", and a Knowledge Base image, video or audio added
   meanwhile fails with that text. Text Hub's own chat and translation still work.
 
-Verified by `pytest tests/test_writers.py` (63 tests: essay-type
+Verified by `pytest tests/test_writers.py` (essay-type
 normalization, budgeting, outline JSON-parse + fallback, per-section
 generation with rolling summaries, assembly, revision, the `jobs.py`
 lifecycle, and the routes — including a gated-mock test that deterministically
@@ -169,8 +216,10 @@ single-section revision, and idle unload).
 The frontend was drive-tested in a real browser (progress → result → grounded
 chips → `.md`/`.txt` download → revise, no console errors). Real-weight checks
 (real essay quality + length, the model's JSON outline, cross-section
-coherence, a real revision rewrite, grounding steering, real VRAM) are deferred
-to Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows DV-054…DV-059.
+coherence, a real revision rewrite, grounding steering, real VRAM): DV-054…DV-059
+in `docs/DEFERRED_VERIFICATION.md`, passed on Linux on 2026-12-16. What DV-057 found
+(a revision ignored wishes about length) is fixed (KI-240, DV-383); a wish about
+something else still makes the section about half as long again.
 
 ### Novel Writer + long-book pipeline (Task 1.6)
 
@@ -290,12 +339,12 @@ approaches an overflow.
 
 \* `3 + chapters/12 + chapters/6 + chapters × (scenes/chapter + 1)` calls, at 2
 scenes/chapter; expect 5 to 15 more. Before KI-239's fix it was one call more per chapter (its own
-scene outline), so a book of five chapters now takes about as many calls as before (20, and 3 to 6
-for checked answers; it was 22) and a long one fewer. † Measured on the 16 GB card on
+scene outline), so a book of five chapters now takes about as many calls as before (20, and 7 to 10
+for checked answers and second tries; it was 22) and a long one fewer. † Measured on the 16 GB card on
 2026-12-16 (DV-066), **before** that change: 12.3 and 11.3 s per call, over all
-calls of two five-chapter books with chapters of 1,300 to 1,600 words. The outline calls that
-are gone were the quick ones (about 2 s), so the average will rise, and the time for a book should
-stay about what it was: 31 minutes for 200 pages, 45 for 300. DV-378 measures it.
+calls of two five-chapter books with chapters of 1,300 to 1,600 words. Measured since (DV-378): a
+five-chapter novella takes 27 to 30 calls and 288 to 405 s (before: 249 and 308 s), so still about
+12 s per call; the plan of a 60-chapter book takes 7.8 minutes.
 `seconds_per_call` in `project_full_length()` still assumes 20 s, on the safe
 side. The job is checkpointed and downloadable mid-run. Fewer/longer chapters cut the call count (e.g. 2500 words/chapter → ~22–33
 chapters for 200–300 pp).
@@ -314,8 +363,10 @@ bible, draft-index isolation, the full-length projection, a `.md`/`.txt`
 download, and the session wipe). Real-weight checks (real prose quality +
 reading-level consistency, the model's JSON bible/outline path, real semantic
 draft retrieval, real per-chapter wall-clock + the full 200–300 pp run, real
-VRAM) are deferred to Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows
-DV-060…DV-066.
+VRAM): DV-060…DV-066 in `docs/DEFERRED_VERIFICATION.md`. **A book of 200 to 300
+pages isn't good enough yet** (DV-064, checked a fourth time on 2026-12-17: the plan
+gives some chapters twice, and later chapters forget big events); a five-chapter
+story has open points too (DV-060).
 
 ### 2026-12-08 additions (owner request)
 

@@ -40,12 +40,15 @@ itself was removed on 2026-12-12 (owner decision).
   again when it finishes." (e.g. "the Wedding song"; the plain job names are in
   `backend/job_names.py`), and a direct request (the speaking check, the planner
   chat) gets a 503 with that text. Release VRAM stops every running job and frees everything (it asks
-  first while a job runs).
+  first while a job runs). The Cancel button beside a progress bar stops that job alone
+  (`POST /api/jobs/{id}/cancel`).
 - `__init__.py` aggregates every sub-module's router under `/api/atelier/<id>/...`,
   so `backend/main.py` mounts one router for the whole suite.
 - `design_jobs.py` is the small job/upload/download helper Brand Designer and
   Clothes Designer share (background jobs kept in the session store, data-URL
-  decoding with a size cap, "one engine at a time" within a sub-module).
+  decoding with a size cap of 30 MB, "one engine at a time" within a sub-module).
+- `backend/model_json.py` reads the JSON the language model writes and mends small slips in it
+  (KI-245); every sub-module that asks for JSON uses it.
 - The frontend is `frontend/pages/atelier.html` plus one `frontend/js/atelier_<id>.js`
   per sub-module.
 

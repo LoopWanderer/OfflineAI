@@ -37,29 +37,17 @@ just matches the already-fitted long edge.
 
 ## Sandbox status (dev_phases/01_SANDBOX_WORKFLOW.md §1, §5)
 
-These recipes are **blind-authored** from the ComfyUI / `comfyui_controlnet_aux`
-docs and are **never executed in the sandbox** — `component_mode("structure") ==
+The sandbox **never executes** these recipes — `component_mode("structure") ==
 "mock"` builds representative maps with Pillow instead (`structure.py`), and the
 pytest suite only asserts that each recipe **parses, validates, and injects**
-(`tests/test_virtual_staging.py`). They run for real for the first time in
-**Phase 8 — Hardware Bring-Up**.
+(`tests/test_virtual_staging.py`). Both have run on the real ComfyUI 0.47 on Linux
+(2026-12-11, DV-129…DV-132): the node and preprocessor names are right and the maps
+are good. Still owed: a run with the network cable out (DV-131).
 
-### Phase-8 reconciliation checklist (see `docs/DEFERRED_VERIFICATION.md`)
-
-- Confirm the node class name `AIO_Preprocessor` and the preprocessor **strings**
-  (`M-LSDPreprocessor`, `LineArtPreprocessor`, `DepthAnythingV2Preprocessor`)
-  against the installed `comfyui_controlnet_aux` build; rename here + in
-  `config.IMAGE_STUDIO_STRUCTURE_*` if they differ (these names are shared with
-  the Task-2.5 sketch/style recipes, so reconcile once).
-- Ensure the preprocessor weights
-  (`config.IMAGE_STUDIO_STRUCTURE_PREPROCESSOR_MODELS`: `mlsd_large_512_fp32.pth`,
-  `depth_anything_v2_vitl.pth`, …) are present in the controlnet_aux model cache
-  offline — the `AIO_Preprocessor` node loads them **by string, not by a loader
-  widget**, so they are intentionally **not** in `config.COMFY_AUX_MODEL_FILES`
-  and the driver does not validate them (there is no loader node to validate).
-- Verify the line map is clean straight lines on typical interiors and the depth
-  map is plausible (near/far), then eyeball an overlay on a staged output
-  (Task 3.2's geometry-fidelity check).
+The preprocessors' weights (`mlsd_large_512_fp32.pth`, `depth_anything_v2_vitl.pth`,
+`sk_model.pth`, `sk_model2.pth`) lie in the `ckpts/` folder of the `comfyui_controlnet_aux`
+pack. `AIO_Preprocessor` loads them **by string, not by a loader widget**, so they are
+**not** in `config.COMFY_AUX_MODEL_FILES` and the driver can't check for them.
 
 ## Task 3.2 — furnish / restyle / exterior staging (the core generation)
 
@@ -96,7 +84,7 @@ furniture (KI-109).
 | `fill_band_lora.json` | + interior style LoRA | — | `fill_band.json` + a `Style LoRA` `LoraLoaderModelOnly` between `Load Fill Model` and the sampler |
 | `exterior.json` | exterior | img2img (`Room Image` → `VAEEncode`) | MistoLine + Union depth, lawn/facade/sky prompt |
 | `furnish.json` / `restyle.json` | (old recipes, by config only) | empty / img2img | MistoLine + Union depth |
-| `{furnish,restyle,exterior}_lora.json` | + interior style LoRA | — | adds a `Style LoRA` `LoraLoaderModelOnly` (the subject_infer.json precedent — a placeholder filename that fails strict validation unless a real store LoRA is injected + passed via `extra_known_models`) |
+| `furnish_lora.json`, `restyle_lora.json`, `exterior_lora.json` | + interior style LoRA | — | adds a `Style LoRA` `LoraLoaderModelOnly` (the subject_infer.json precedent — a placeholder filename that fails strict validation unless a real store LoRA is injected + passed via `extra_known_models`) |
 
 `staging_ref.json` (the IP-Adapter reference pass 2) was removed on 2026-12-11:
 on the card it never carried the reference's look (v1 or v2, any weight,

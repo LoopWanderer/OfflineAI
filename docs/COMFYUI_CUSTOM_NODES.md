@@ -21,12 +21,12 @@ ComfyUI **0.47.0** (commit `237920d`), torch 2.15.0+cu132, Python 3.12. Run
 `scripts/setup_comfyui_linux.sh` to reproduce it: it checks out ComfyUI and every pack at the commits
 below (full hashes in the script; `LATEST=1` takes upstream master instead, untested). torch comes from
 PyPI at install time, so a later install may get a newer torch than the one tested. All nine packs import with no errors, and the real
-`/object_info` lists 1,602 node types (machine 2, 2026-12-12, after the PuLID-Flux pack was deleted; 1,606 with it). Every node type the recipes use exists **except
+`/object_info` lists 1,602 node types (machine 2, 2026-12-12, after the PuLID-Flux pack was deleted; 1,606 with it). Machine 3 has the same commits since 2026-12-15. Every node type the recipes use exists **except
 `CatVTONAutoMasker`** (KI-049, closed as won't fix on 2026-12-15: the page no longer offers the automatic try-on mask).
 
 | Pack (folder under `custom_nodes/`) | Repo | Commit tested | Node types the recipes use |
 |---|---|---|---|
-| `ComfyUI-GGUF` | city96/ComfyUI-GGUF | `6ea2651` | `UnetLoaderGGUF`, `CLIPLoaderGGUF` |
+| `ComfyUI-GGUF` | city96/ComfyUI-GGUF | `6ea2651` | `UnetLoaderGGUF`; the MultiGPU T5 loader below also needs this pack |
 | `ComfyUI-MultiGPU` | pollockjj/ComfyUI-MultiGPU | `37a73fe` | `DualCLIPLoaderGGUFMultiGPU` (T5 on `cpu` = system RAM) |
 | `ComfyUI-KJNodes` | kijai/ComfyUI-KJNodes | `a0fc6e4` | `ImageConcanate` (**not in the original list**); `GrowMaskWithBlur` in `replacebg.json` since 2026-12-12 (KI-121) |
 | `comfyui_controlnet_aux` | Fannovel16/comfyui_controlnet_aux | `c2655d2` | `AIO_Preprocessor` |
@@ -139,10 +139,20 @@ Extra flags go in `OFFLINE_AI_COMFY_EXTRA_ARGS` (no code edit).
 
   (or set *Manager → network mode → offline* once in the UI on the dev box,
   then copy the config over). Offline mode stops update checks and the
-  "install missing nodes" fetch.
+  "install missing nodes" fetch. ComfyUI 0.47's built-in manager starts only with
+  `--enable-manager`, which the app doesn't pass; this setting is for a ComfyUI-Manager folder
+  in `custom_nodes/`.
 - The process also inherits `HF_HUB_OFFLINE=1` / `TRANSFORMERS_OFFLINE=1`
   (set by `backend/config.set_offline_env()`), so any node that would pull a
   Hugging Face model at runtime fails fast instead of downloading.
+- The app also passes ComfyUI four switches against usage reports (KI-191,
+  `config.NO_REPORTING_ENV`): `ORT_DISABLE_TELEMETRY=1`, `YOLO_OFFLINE=true`,
+  `NO_ALBUMENTATIONS_UPDATE=1`, `ALBUMENTATIONS_NO_TELEMETRY=1`. When you start ComfyUI by hand, set
+  them yourself.
+- **ReActor downloads by itself** when `models/facerestore_models/` is empty: four restore models
+  (1.36 GB) as soon as its nodes are listed or used, and `HF_HUB_OFFLINE=1` doesn't stop it. The app
+  needs only `GFPGANv1.4.pth`, so run `download_comfy_models.py --group tools` before ComfyUI's
+  first start.
 - Do **not** pass `--fast` node auto-install flags. Never run
   `ComfyUI-Manager`'s "update all".
 
@@ -161,7 +171,7 @@ offline copy is reproducible.
 | 2 | **controlnet_aux** — `Fannovel16/comfyui_controlnet_aux` | `comfyui_controlnet_aux` | Preprocessors (MLSD / lineart / depth / canny / pose) that feed the ControlNet — sketch-to-image, style transfer, Virtual Staging. |
 | 3 | **x-flux-comfyui** — `XLabs-AI/x-flux-comfyui` | `x-flux-comfyui` | Flux **IP-Adapter** (reference / style carry) + XLabs samplers — reference-guided generation, staging. |
 | 4 | *(not installed, not needed)* MistoControlNet-Flux-dev — `TheMistoAI/MistoControlNet-Flux-dev` | — | MistoLine, the lineart / straight-line ControlNet for sketch-to-image and the exterior staging, loads with core ComfyUI's `ControlNetLoader` (KI-070, 2026-12-10). The number is kept because other docs cite #5 and #7. The packs actually installed are in the table at the top. |
-| 5 | **ReActor** — `Gourieff/ComfyUI-ReActor` (+ the `Gourieff/ReActor` core, needs InsightFace) | `ComfyUI-ReActor` | **Face swap** (base-independent — no Flux checkpoint loaded); also provides the **`ReActorRestoreFace`** node used for GFPGAN **face restore** (Edit, Task 2.4). |
+| 5 | **ReActor** — `Gourieff/ComfyUI-ReActor` (its own core; the tested commit doesn't need the `insightface` package) | `ComfyUI-ReActor` | **Face swap** (base-independent — no Flux checkpoint loaded); also provides the **`ReActorRestoreFace`** node used for GFPGAN **face restore** (Edit, Task 2.4). |
 | 6 | *(removed 2026-12-12)* PuLID-Flux — `balazik/ComfyUI-PuLID-Flux` | — | Was the child-face novelty's identity blend; removed with it (owner decision). The number is kept because other docs and code cite #5 and #7. |
 | 7 | **BiRefNet** — `lldacing/ComfyUI_BiRefNet_ll` (or `1038lab/ComfyUI-BiRefNet`) | `ComfyUI_BiRefNet_ll` | **Background removal** (base-independent — no Flux checkpoint). Provides `LoadRembgByBiRefNetModel` + `RembgByBiRefNet` → transparent PNG; Edit removebg / replacebg (Task 2.4). |
 
@@ -203,9 +213,11 @@ for %%N in (ComfyUI-GGUF ComfyUI-MultiGPU ComfyUI-KJNodes comfyui_controlnet_aux
 )
 ```
 
-`ReActor` needs **InsightFace**; install the matching `insightface` wheel into
-`python_embeded`. ReActor's swap model (`inswapper_128.onnx`) goes in
-`ComfyUI/models/insightface/`.
+`ReActor` at the tested commit doesn't need the `insightface` package (it isn't installed on Linux
+either): it reads the models with its own code and onnxruntime, which comes with
+`comfyui_controlnet_aux`'s requirements. Its swap model (`inswapper_128.onnx`) goes in
+`ComfyUI/models/insightface/`, the `buffalo_l` files in `models/insightface/models/buffalo_l/`
+(`--group faces` puts both there).
 
 ReActor runs on the GPU only if onnxruntime's CUDA provider loads (KI-153). On Linux that needed
 CUDA 13's curand wheel (`nvidia-curand==10.4.5.76`, installed by `setup_comfyui_linux.sh`) and the
@@ -222,6 +234,10 @@ to the offline box (part of the `docs/INSTALL_OFFLINE.md` transfer). Verify
 with the network cable **out**:
 
 ```bat
+set ORT_DISABLE_TELEMETRY=1
+set YOLO_OFFLINE=true
+set NO_ALBUMENTATIONS_UPDATE=1
+set ALBUMENTATIONS_NO_TELEMETRY=1
 engines\comfyui\python_embeded\python.exe -s engines\comfyui\ComfyUI\main.py --listen 127.0.0.1 --port 8188 --disable-auto-launch
 ```
 
@@ -236,7 +252,7 @@ against `config.COMFY_AUX_MODEL_FILES` (see `backend/comfy_driver.py
 known_model_files()`), and they are fetched by `scripts/download_comfy_models.py`
 on the dev machine (`--list` shows every file, its group and its folder):
 
-| File (expected name — confirm in Phase 8) | ComfyUI folder |
+| File (names confirmed on Linux) | ComfyUI folder |
 |--------------------------------------------|----------------|
 | `flux1-dev-fp8.safetensors` | `models/unet/` (or `checkpoints/`) |
 | `flux1-dev-Q5_K_S.gguf` | `models/unet/` |

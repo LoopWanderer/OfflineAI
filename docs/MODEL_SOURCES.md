@@ -5,7 +5,7 @@ the source of truth; this page explains them.
 
 | Script | What it fetches | Where it goes |
 |---|---|---|
-| `scripts/download_all.py --phase N [--packs] [--only KEY]` | VLM (Qwen2.5-VL GGUF + mmproj), bge-m3, faster-whisper; FluxGym's T5; XTTS-v2, ACE-Step; with `--packs` the optional SigLIP-2, ColQwen2.5 and Higgs Audio v2 | `models_gguf/`, `hf_home/`, `engines/fluxgym/models/` |
+| `scripts/download_all.py --phase N [--packs] [--only KEY]` | VLM (Qwen2.5-VL GGUF + mmproj), bge-m3, faster-whisper; FluxGym's T5 and two tokenizers; XTTS-v2, ACE-Step; the invitations' CJK font; with `--packs` the optional SigLIP-2, ColQwen2.5 and Higgs Audio v2 | `models_gguf/`, `hf_home/`, `engines/fluxgym/models/`, `backend/products/atelier/wedding/fonts/` |
 | `scripts/download_comfy_models.py --group G` | every file the ComfyUI recipes load by name | `engines/comfyui/ComfyUI/models/<folder>/` (a few into `hf_home/` or the app's LoRA store) |
 
 All of these folders are gitignored. `download_all.py --list` / `--dry-run` / `--check-only` and `download_comfy_models.py --list` / `--check` print on-disk status at any time.
@@ -20,7 +20,7 @@ disk in `model_store.local` at the repo root (gitignored) or in `OFFLINE_AI_MODE
 downloaders then write new files under that folder (same relative path) and leave a symlink at the
 usual path, so the app and engines see the same layout (`scripts/model_store.py`). Without it,
 everything downloads in place: this is the default, and what the production PC uses. The RunPod
-pod (retired) used one because its `/workspace` was nearly full; machine 2 keeps every model in place.
+pod (retired) used one because its `/workspace` was nearly full; machines 2 and 3 keep every model in place.
 A dangling link reads as missing, and re-running the downloader fetches the file again.
 
 ## Licensing (read before shipping anything)
@@ -41,12 +41,14 @@ A dangling link reads as missing, and re-running the downloader fetches the file
 - The fp8 Fill file comes from the third-party repo `boricuapab/flux1-fill-dev-fp8`, which has its
   own license gate: accept it as well as the two Black Forest Labs pages.
 - **Also non-commercial or restricted (added 2026-12-09):** XTTS-v2 (Coqui Public Model License,
-  non-commercial; coqui-tts asks to accept it, KI-098), CatVTON's DensePose/SCHP masker files
+  non-commercial; the owner accepted it on 2026-12-15 and the app sets `COQUI_TOS_AGREED=1`, KI-098), CatVTON's DensePose/SCHP masker files
   (CC BY-NC-SA 4.0), Higgs Audio v2 (Boson community license), and the interior style LoRA
   (`SedatAl/Interior-Flux-Lora`), whose model card states **no license**: personal use only.
 - Qwen2.5-VL-7B: Apache-2.0. bge-m3, faster-whisper, BiRefNet, Real-ESRGAN, GFPGAN, T5,
-  CLIP, ACE-Step, SigLIP-2,
-  ColQwen2.5: permissive (MIT / Apache-2.0 / BSD).
+  CLIP, ACE-Step, SigLIP-2: permissive (MIT / Apache-2.0 / BSD).
+- ColQwen2.5 (optional pack): the adapter is MIT, but its model card puts the Qwen2.5-VL 3B model it is
+  built on under the Qwen Research License (non-commercial). The base repo's own card says
+  Apache-2.0. Treat it as non-commercial.
 
 ## Text, retrieval and speech (`download_all.py`)
 
@@ -63,7 +65,9 @@ The previously listed repo `bartowski/Qwen2.5-VL-7B-Instruct-GGUF` doesn't exist
 | Key (phase) | Repo | What lands where | Size |
 |---|---|---|---|
 | fluxgym_t5 (2) | `comfyanonymous/flux_text_encoders` | `t5xxl_fp16.safetensors` → `engines/fluxgym/models/clip/` (`config.FLUXGYM_T5XXL`; the ComfyUI bundle only has the Q5_K_M GGUF) | 9.8 GB |
-| xtts (5) | `tts-hub/XTTS-v2` | snapshot without `samples/` and `dvae.pth` → HF cache, the repo and ignore list coqui-tts 0.28 uses for `xtts_v2` | 2.1 GB |
+| fluxgym_clip_tokenizer (2) | `openai/clip-vit-large-patch14` | the tokenizer files only → HF cache; the trainer loads them by repo name (KI-166) | 3.7 MB |
+| fluxgym_t5_tokenizer (2) | `google/t5-v1_1-xxl` | the tokenizer files only → HF cache (KI-166) | 0.8 MB |
+| xtts (5) | `tts-hub/XTTS-v2` | snapshot without `samples/` and `dvae.pth` → HF cache, the repo and ignore list coqui-tts 0.28 uses for `xtts_v2` | 1.9 GB |
 | music (5) | `ACE-Step/ACE-Step-v1-3.5B` (now redirects to `ACE-Music/ACE-Step-v1-3.5B`; the cache keeps the old id the code asks for) | full snapshot → HF cache (`ACEStepPipeline(checkpoint_dir=hf_home/hub)`) | 8.3 GB |
 | invitation_fonts (6) | [`notofonts/noto-cjk`](https://github.com/notofonts/noto-cjk) on GitHub, release Serif2.003, checked by sha256 | `NotoSerifCJK-Regular.ttc` → `backend/products/atelier/wedding/fonts/` (SIL Open Font License) | 26 MB |
 | siglip (pack) | `google/siglip2-base-patch16-224` | snapshot → HF cache | 1.5 GB |
@@ -108,7 +112,7 @@ Real runs skip the two Flux scaffold entries of phase 2, and the integrity check
 | faces | `nsfw_detector/vit-base-nsfw-detector/` (`model.safetensors`, `config.json`, `preprocessor_config.json`: ReActor's NSFW check, Apache-2.0; added 2026-12-13, KI-150) | `AdamCodd/vit-base-nsfw-detector` | 0.34 GB | no |
 | preproc | `depth_anything_v2_vitl.pth` → `custom_nodes/comfyui_controlnet_aux/ckpts/depth-anything/Depth-Anything-V2-Large/` (Depth-Anything-V2 preprocessor) | `depth-anything/Depth-Anything-V2-Large` | 1.34 GB | no |
 | preproc | `ControlNetHED.pth`, `mlsd_large_512_fp32.pth`, `sk_model.pth`, `sk_model2.pth`, `body_pose_model.pth`, `hand_pose_model.pth`, `facenet.pth` → `custom_nodes/comfyui_controlnet_aux/ckpts/lllyasviel/Annotators/` (HED, M-LSD, LineArt, OpenPose preprocessors) | `lllyasviel/Annotators` | 0.58 GB total | no |
-| tryon | DensePose R50-FPN (`DensePose/model_final_162be9.pkl` + its two `.yaml` configs) and SCHP ATR + LIP (`SCHP/exp-schp-201908301523-atr.pth`, `SCHP/exp-schp-201908261155-lip.pth`) → the **HF cache**, where the CatVTON node pack's `LoadAutoMasker` reads them (`snapshot_download("zhengchong/CatVTON")`; a partial snapshot is enough offline) | `zhengchong/CatVTON` | 0.79 GB | no |
+| tryon | DensePose R50-FPN (`DensePose/model_final_162be9.pkl` + its two `.yaml` configs) and SCHP ATR + LIP (`SCHP/exp-schp-201908301523-atr.pth`, `SCHP/exp-schp-201908261155-lip.pth`) → the **HF cache**, where the CatVTON node pack's `LoadAutoMasker` reads them (`snapshot_download("zhengchong/CatVTON")`; a partial snapshot is enough offline). Nothing uses them since KI-049 was closed as won't fix (2026-12-15) | `zhengchong/CatVTON` | 0.79 GB | no |
 | styles | `interior_style.safetensors` → the **app's LoRA store** `backend/products/image_studio/loras/` (+ an `interior_style.json` sidecar, trigger `interior`): the multiview recipe's default, and selectable as a staging style LoRA; ComfyUI sees the store through `extra_model_paths.yaml` (KI-099) | `SedatAl/Interior-Flux-Lora` (`interior-lora.safetensors`) | 0.08 GB | no |
 
 The `preproc` files land in the controlnet_aux pack's own `ckpts/` folder, which is where it looks before trying to download (KI-087). Canny and Scribble need no model.
@@ -125,7 +129,9 @@ owner took Wan out of the app; machine 3's copies were deleted on 2026-12-16 wit
 Entries with a direct URL (GitHub releases, the ReActor zip) are fetched with `urllib` instead of the HF hub; the zip is extracted in place.
 
 **Not in any downloader:** nothing the recipes or engines load (KI-085 fixed 2026-12-09; ReActor's
-NSFW-check model, which it fetched itself on first use, was added on 2026-12-13, KI-150). The
+NSFW-check model, which it fetched itself on first use, was added on 2026-12-13, KI-150). If ComfyUI
+starts while `facerestore_models/` is still empty, ReActor also fetches GFPGANv1.3, CodeFormer and
+GPEN-BFR-512 (1.0 GB) by itself; no recipe uses them. Fetch group `tools` first to avoid that. The
 CatVTON node pack is code, not a model: see `docs/COMFYUI_CUSTOM_NODES.md`. (MediaPipe, MuseTalk,
 MimicMotion and the SER/FER classifiers are no longer needed: their features were removed on 2026-12-08.)
 

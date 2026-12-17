@@ -74,6 +74,8 @@ python scripts\verify_phase0.py --base-url http://127.0.0.1:8000
 
 In **real** mode add `--video <an mp4 with speech> --audio <a recording with speech>`: the
 script's own stand-ins hold no frames and no speech, so a real decoder has nothing to read.
+With Option B, set the engine mode (§0) in the script's window too: it can't see the mode of the
+app that is already running.
 
 - [ ] The script finishes with **`PHASE 0 OFFLINE VERIFY: PASS (14/14 checks
   passed)`** and exit code 0. **DV-036.**
@@ -176,11 +178,14 @@ holds the budget).
   speech), an **audio** file (mp3/wav). Each item's progress bar advances
   through its real stages (parsing / captioning keyframes / transcribing) to
   **Ready · N chunks**. **DV-019 / DV-021 / DV-022 / DV-024.**
-- [ ] Ask a question whose answer lives in the uploaded **image** — the answer
+- [ ] In **Text Hub → Chatbot**, tick **Use Knowledge Base** (off by default) and ask
+  a question whose answer lives in the uploaded **image** — the answer
   is **grounded on the actual image** (names the red circle), not just its
   caption. **DV-020.**
 - [ ] Each item's **Open** button opens a browser-renderable original in a new
   tab (PDF/image/mp4/mp3/wav); a DOCX is offered as **Download**.
+- [ ] Add a video and click **Cancel** beside its bar: it reads **Stopped**, nothing of it
+  is found, and its file can still be opened and deleted. **DV-318.**
 
 *Automated echo:* **P0-07** (all four media types reach `complete` with ≥1
 indexed chunk), **P0-08** (a grounded query returns hits and the original image
@@ -232,6 +237,10 @@ captured in §4).
   (`Ctrl-C` in the `cmd` window), then **relaunch** `start_offline_ai.bat`.
   Open the Knowledge Base page — it is **empty**. Nothing survives a restart
   (the store is wiped on both server stop and start).
+- [ ] Stop the server while a product page with an upload or a result is still open: the
+  `session_tmp\` folder holds no files afterwards, and the log has a line
+  `session: app stop wipe -- …`. The same happens at every start, so a crash leaves
+  nothing behind either (KI-149).
 
 *Automated echo:* **P0-14** (add a doc → bounce the uvicorn process → the fresh
 server's `GET /api/kb/list` is empty).
@@ -244,6 +253,10 @@ server's `GET /api/kb/list` is empty).
   the VRAM meter **rise** (lazy-load), then **Release VRAM** and watch it drop
   to baseline. The full round-trip — open → load → task → unload → wipe —
   completes offline. **DV-036 / DV-037.**
+- [ ] Windows only, once, with the network **on** (before or after this checklist): make one
+  picture and one transcription and watch the connections of `python.exe` (Resource Monitor →
+  Network). None goes outside. What onnxruntime may hand to Windows itself:
+  `docs/INSTALL_OFFLINE.md` §3.6. **DV-324.**
 
 ---
 

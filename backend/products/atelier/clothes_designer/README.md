@@ -17,10 +17,11 @@ idle-policy / session product scope (`config.CLOTHES_PRODUCT_ID`).
 | Step | Endpoint | Engine | What it does |
 |------|----------|--------|--------------|
 | 1. Photo (optional suggestions) | `POST /analyze` (job) | VLM | reads the photo for clothes and colours only (current outfit, colours that suit) and suggests options; "Use these suggestions" fills the form |
-| 2. Design | `POST /design` (job) | Flux (shared `generate_t2i.json`) | one prompt per piece from its options (top: type, neckline, sleeve, fit, length, fabric, pattern; bottom: type, rise, cut, length…; dress; outerwear), 1–3 variants each, garment on a plain background |
+| 2. Design | `POST /design` (job) | Flux (shared `generate_t2i.json`) | one prompt per piece from its options (top: type, neckline, sleeve, fit, length, fabric, pattern; bottom: type, rise, cut, length…; dress; outerwear), 1–3 variants each (2 unless told otherwise), garment on plain light grey (KI-223) |
 | 3. Try on | `POST /tryon` (job) | BiRefNet → CatVTON on FLUX.1-Fill → Real-ESRGAN | puts the chosen variants on the photo one after another: bottom or dress first, then the top, then outerwear; each output becomes the next pass's person; a garment keeps its shape, with white around it where the photo has another shape; optional 2× upscale |
 
 A dress replaces the top and bottom; the API refuses both together.
+Also `GET /config` (the form's choices) and `GET /job/{id}` (the poll).
 
 ## Masks
 
@@ -29,14 +30,17 @@ A dress replaces the top and bottom; the API refuses both together.
   grown a little so a looser garment fits, and never above the band's top
   (the head and face stay untouched). A piece for the lower body ends where
   the shoes begin, so that they stay (KI-257): `tryon.shoe_top` looks for the
-  hem in the photo, and a fixed height takes over where it can't be told.
+  hem in the photo, between 90 and 97 % of the person's height, and a fixed
+  height (96 %) takes over where it can't be told (`config.CLOTHES_SHOE_TOP_*`).
+  Its area begins at 38 % of the height, above the old waistband, or a strip
+  of the old trousers would stay (KI-248).
   A dress still reaches to the ground, so shoes can change under one.
   Outerwear that is "thigh length" or "knee length" gets a longer area
   (`config.CLOTHES_OUTLINE_LENGTHS`, KI-214), and below the hips that area also
   covers the gap between the legs, as a coat hangs across it.
 - **auto**: Image Studio's automatic try-on mask (`tryon_mask.json`). No
-  installed node pack provides its `CatVTONAutoMasker` node (KI-049), so on
-  real hardware it fails and the chain falls back to the outline for that
+  installed node pack provides its `CatVTONAutoMasker` node (KI-049, won't
+  fix), so on real hardware it fails and the chain falls back to the outline for that
   piece, with a note in the result.
 
 ## Honest limits
@@ -45,14 +49,18 @@ A dress replaces the top and bottom; the API refuses both together.
   is painted over the top, and hands, hair or shoes inside the garment area
   may be repainted.
 - The photo is read only for styling. The analysis prompt forbids comments
-  on weight, attractiveness, age, ethnicity or gender.
+  on weight, attractiveness, age, ethnicity or gender, and a sentence about
+  the body that comes anyway is taken out (`stylist.only_clothes`, KI-222).
+- The try-on needs the whole person. The page warns when the model doesn't
+  see the head and the feet (`full_body`).
 - Flux designs a garment that matches the options; it is not a sewing pattern.
 
 ## Files
 
 - `catalog.py` — piece/option validation (from `config.CLOTHES_PIECES`), garment
   and try-on prompts, the try-on order.
-- `stylist.py` — the VLM photo analysis (schema-checked, retried) and the sandbox mock.
+- `stylist.py` — the VLM photo analysis (schema-checked, retried up to
+  2 times, the last time from scratch, KI-245) and the sandbox mock.
 - `tryon.py` — body outline masks and the layered try-on chain.
 - `service.py` — the API router.
 
@@ -65,5 +73,6 @@ Runs end to end in mock mode: the VLM returns a deterministic analysis,
 ComfyUI returns labelled placeholder PNGs, the mock background removal is
 opaque (so the outline is a full-width band), and the chain, order and engine
 swaps run for real. Tests: `tests/test_atelier_clothes_designer.py`; offline
-check P6-10 in `scripts/verify_phase6.py`. Real quality is in the Phase-8
-ledger (`docs/DEFERRED_VERIFICATION.md`, DV-287..DV-289).
+check P6-10 in `scripts/verify_phase6.py`. Real quality
+(`docs/DEFERRED_VERIFICATION.md`), seen on Linux: the photo analysis (DV-287; 30 of
+30 arrive, DV-388), the designs (DV-288) and the try-on (DV-289, DV-387, DV-403).

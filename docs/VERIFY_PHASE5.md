@@ -83,8 +83,9 @@ done.
 
 - [ ] **Phases 0–3 are green** on this machine (Phase 4 has no checklist: its features were removed).
 - [ ] **Real mode is selected**, with the Phase-5 model files present:
-  `OFFLINE_AI_EXECUTION_MODE=real` (or the `COMPONENT_MODE` overrides for
-  `tts` + `whisper` + `music`) so real XTTS-v2 / faster-whisper /
+  `OFFLINE_AI_EXECUTION_MODE=real` (or
+  `OFFLINE_AI_COMPONENT_MODES=tts=real,whisper=real,music=real`)
+  so real XTTS-v2 / faster-whisper /
   ACE-Step are used. *(In the sandbox this stays `mock`; the checklist
   still runs, proving plumbing + orchestration + VRAM accounting.)*
 - [ ] **The network is physically disconnected.** Pull the Ethernet cable and
@@ -103,6 +104,15 @@ Make Music flows**, the **full engine-swap chain**, an **idle unload**,
 ```bat
 python scripts\verify_phase5.py
 ```
+
+Stop the app first: the script boots its own copy in-process, whose start and
+stop wipe the app's session files and Knowledge Base.
+
+In real mode each job waits up to `--timeout S` (1800 s by default, 30 s in mock
+mode), P5-05 transcribes a sentence the app has spoken itself, the idle window is
+30 s instead of 3, and "nothing loaded" (P5-02, P5-10, P5-11) is the run's starting
+reading plus 1 GB. On machine 3 it passes 13 of 13 (2026-12-16, with the network
+connected).
 
 - [ ] The script finishes with **`PHASE 5 OFFLINE VERIFY: PASS (13 passed, 0
   failed / 13 checks)`** and exit code 0. **DV-209.**
@@ -123,7 +133,7 @@ The 13 automated checks and the manual/UI item each backs:
 | P5-10 | Idle unload frees a resident engine with no activity | §9 | DV-191 |
 | P5-11 | Release VRAM → baseline | §10 | DV-184, DV-191, DV-205 |
 | P5-12 | Session wipe clears the voice library + every job + temp uploads/results | §11 | DV-209 |
-| P5-13 | Peak VRAM stayed within the Phase-5 budget (~2–8GB, never stacked) | §12 | DV-184, DV-191, DV-205 |
+| P5-13 | Peak VRAM stayed within the 16GB card (one engine at a time, never stacked) | §12 | DV-184, DV-191, DV-205 |
 
 (The Convert Voice checks, formerly P5-06/P5-07, were removed with the tab on 2026-12-12; see §6.)
 
@@ -148,7 +158,8 @@ plus the exact per-item expectations. Tick each after you observe it.
 - [ ] On Text→Speech, synthesize one sentence in each of the 7 languages
   (en/es/fr/de/ru/zh/ja). Each produces a natural, intelligible clip in that
   language, with the VRAM meter rising to ~2.5GB (only XTTS resident) and
-  back to baseline once released. **DV-181, DV-184.**
+  back to baseline once released. **DV-181, DV-184.** (A language that reads
+  "(not installed)" lacks its extra packages: `docs/INSTALL_OFFLINE.md` §1.2.)
 - [ ] On Clone Voice, **record or upload a ~6s clean reference clip**, click
   **Save voice**, then synthesize on Text→Speech with that saved voice. The
   result is recognizably the reference speaker's timbre (optionally try it
@@ -214,7 +225,11 @@ section number is kept so the references below stay valid.
   compressed webm/opus clip) rather than uploading a `.wav`. **DV-208.**
 - [ ] On a prior result, try **Retake** (a fresh seed), **Repaint** (a time
   range), and **Extend** — each chains correctly off the prior track.
-  **DV-206.**
+  **DV-206, DV-361.**
+- [ ] Start a 60 s song and click **Cancel** beside its bar: the page says "Stopped:
+  you cancelled it. A song can't be broken off halfway, so the GPU stays busy until
+  this one is finished: …". Start another song at once: it runs when the first one
+  is over. **DV-318.**
 - [ ] The VRAM meter reads ~8.5GB throughout (only ACE-Step resident; the card
   ~8.1–8.3GB, ~10.4GB for a second as a 60 s song decodes) and is back to
   baseline after. **DV-205.**
@@ -280,7 +295,8 @@ returning to 0 with no further activity AND the literal idle-sweep log line.
 
 ## 10. Release VRAM returns to baseline
 
-- [ ] With any engine resident, click **Release VRAM** on the dashboard. The
+- [ ] With any engine resident, click **Release VRAM** in the page's top bar (not on
+  the dashboard: leaving Audio Studio already unloads its engine, KI-130). The
   bar drops to baseline within seconds and `nvidia-smi` confirms the GPU
   memory is freed. **DV-184 (TTS), DV-191 (whisper), DV-205
   (ACE-Step).**
@@ -318,7 +334,7 @@ Manager, this task's fix). The estimates below are machine 3's measurements sinc
 |---|---|--:|--:|
 | XTTS-v2 (Text→Speech / Clone Voice) | `tts` | 2.5 GB (5.0 before KI-165) | 2.2 GB (machine 3) |
 | Higgs Audio v2 (optional pack) | `tts_emotional` | 14.0 GB | ____ GB |
-| faster-whisper large-v3 (Transcribe) | `stt` | 2.5 GB | ____ GB |
+| faster-whisper large-v3 (Transcribe) | `stt` | 2.5 GB | 3.5–3.8 GB (machine 3) |
 | ACE-Step (Make Music) | `music` | 8.5 GB (3.5 before KI-165) | 8.34 GB, 30 s song; 10.36 GB, 60 s (machine 3) |
 
 - [ ] `scripts\verify_phase5.py`'s own printed peak (mock: **8.50GB / 16GB
@@ -337,7 +353,8 @@ budget was 8GB).
 - [ ] `scripts\verify_phase5.py` → **PASS (13 passed, 0 failed)** in **real**
   mode with the network out (**DV-209**).
 - [ ] Every manual box above ticked (the per-task rows they cite —
-  DV-180…DV-208, plus DV-209…DV-210 from this task).
+  the live ones among DV-180…DV-208, plus DV-209…DV-210 from this task, DV-294,
+  DV-295, DV-318 and DV-361).
 - [ ] The committed VRAM table (§12) has its "Real peak VRAM" column filled
   in from the production machine.
 - [ ] The engine-swap log excerpt (§8) is reproduced on the real machine with
@@ -347,7 +364,7 @@ budget was 8GB).
 
 > **In the sandbox now:** `python scripts/verify_phase5.py` (mock mode)
 > prints `PHASE 5 OFFLINE VERIFY: PASS (13 passed, 0 failed / 13 checks)` and
-> reports **peak VRAM 5.00GB / 8GB budget** — proving all 7 TTS languages,
+> reports **peak VRAM 8.50GB / 16GB budget** — proving all 7 TTS languages,
 > Clone Voice, Transcribe with timestamps + srt, all three Make Music flows, the full one-engine-at-a-time
 > swap chain (log-verified), idle unload, Release VRAM, and the session
 > wipe, end to end, offline. The real-engine / real-audio-quality / real-

@@ -3,6 +3,8 @@
 > **What this document is.** The companion to the per-phase documents in this folder. It explains **which Claude model and which effort level to use for each kind of task**, how the phase documents are structured, and how to work with Claude effectively on this project. The phase documents (`PHASE_0_...` → `PHASE_9_...`) each break one phase of `02_DEVELOPMENT_PLAN.md` into small, individually promptable tasks.
 >
 > **⚠️ Read `01_SANDBOX_WORKFLOW.md` next — it is mandatory.** All of Phases 0–7 are developed in **Claude Code on web**, with no GPU, no model weights, and no dev machine to test on until the end. That document defines the mock-first workflow, the two-tier "Done when" criteria, the Deferred Verification Ledger, and a Prompt Addendum you paste alongside **every** task prompt in the phase docs. Real-hardware verification is consolidated into Phase 8 (`PHASE_8_HARDWARE_BRINGUP.md`); final acceptance is Phase 9.
+>
+> **Today (2026-12-17):** Phases 0–7 are finished; this guide and their documents are kept as the record of how they were built. To pick up work, start at `docs/PROJECT_STATUS.md` (what is next) and `docs/OWNER_DECISIONS.md` "How to work" (the owner's rules). Since the hardware bring-up, Claude runs the commands on the Linux machine itself and commits straight on `main`, without pull requests. Still to do from this folder: Phase 8 on the Windows PC, and Phase 9.
 
 ---
 
@@ -16,6 +18,8 @@ All development is done with Claude (Claude Code or the claude.ai coding surface
 | **Claude Sonnet 5** | `claude-sonnet-5` | $3 / $15 (intro $2 / $10 through Aug 2026) | **The boilerplate model.** Near-Opus coding quality at lower cost. Use for well-specified, self-contained tasks: static frontend pages, simple service wrappers, scripts, README/docs, test checklists. |
 | **Claude Haiku 4.5** | `claude-haiku-4-5` | $1 / $5 | Trivial mechanical edits only (renames, config value changes). Rarely worth switching to — staying on Sonnet is fine. |
 | **Claude Fable 5** | `claude-fable-5` | $10 / $50 | **Optional escalation model** for the 3–4 genuinely hardest tasks (marked in the phase docs). Anthropic's most capable model; best at long autonomous runs and gnarly debugging. Use only if Opus 4.8 gets stuck or if you want a first-shot architecture done right. Note: it has extra safety classifiers and requires 30-day data retention on the API. |
+
+*(2026-12-17: newer models are out. For the tasks still to do, read "Opus 4.8" as Claude Opus 5.5 (`claude-opus-5-5`), "Sonnet 5" as Claude Sonnet 5.5 (`claude-sonnet-5-5`), "Haiku 4.5" as Claude Haiku 5.5 (`claude-haiku-5-5`) and "Fable 5" as Claude Fable 5.2 (`claude-fable-5-2`). The prices below are the older models'.)*
 
 **Rule of thumb:** *Opus 4.8 by default. Sonnet 5 when the task is fully specified and self-contained. Fable 5 only where a phase doc explicitly marks "escalation candidate" and Opus struggled.*
 

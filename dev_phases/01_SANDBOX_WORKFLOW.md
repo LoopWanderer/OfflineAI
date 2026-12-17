@@ -3,6 +3,8 @@
 > **Why this document exists.** All development for Phases 0–7 happens in **Claude Code on web**. The cloud sandbox where Claude writes and runs code is a Linux container with **no GPU, no room for multi-GB model weights, and no llama.cpp/ComfyUI runtimes** — and there is no separate dev machine to test on until the project is nearly done. The production target is a Windows machine with a 16GB NVIDIA card that only enters the picture at the end.
 >
 > This document defines how every task in `PHASE_0` … `PHASE_7` is executed under that constraint. **It amends every prompt in those documents.** Read it once, then paste the Prompt Addendum (§6) together with every task prompt.
+>
+> **Today (2026-12-17):** Phases 0–7 are finished, so nobody needs the Addendum (§6) or the loop (§7) for them any more. Work goes on at a real Linux machine with the target card, and is committed straight on `main`: `docs/OWNER_DECISIONS.md` "How to work" and `docs/PROJECT_STATUS.md` §5 say how. What still holds for every change: both a real path and a mock, a green test suite, and a ledger row (§4) for each check that needs the hardware.
 
 ---
 
@@ -52,7 +54,7 @@ What each mock must do (minimum bar — the mocks are behavior mocks, not `retur
 
 ## 3. What runs REAL in the sandbox (test it properly, no excuses)
 
-FastAPI + routing, the entire static frontend, sessions/wipes/rolling-summary logic (VLM-summarization mocked), KB chunking/parsing (pypdf, python-docx), FAISS, the file server + path-traversal guard, SSE streaming plumbing (mock token source), job/progress framework, Pillow/reportlab rendering, pydub/ffmpeg assembly, size-audit and export scripts (against fixture trees). (The pose math, python-pptx and the disclosure labeling once listed here left with Dance Coach, PPT Maker and Task 3.6.) **The pytest suite must be green in the sandbox at all times** — that is the project's only continuously-running safety net until Phase 8.
+FastAPI + routing, the entire static frontend, sessions/wipes/rolling-summary logic (VLM-summarization mocked), KB chunking/parsing (pypdf, python-docx), FAISS, the file server + path-traversal guard, SSE streaming plumbing (mock token source), job/progress framework, Pillow rendering, pydub/ffmpeg assembly, size-audit and export scripts (against fixture trees; Phase 9, not written yet). (The pose math, python-pptx, the PDF books and the disclosure labeling once listed here left with Dance Coach, PPT Maker, Storyforge and Task 3.6.) **The pytest suite must be green in the sandbox at all times** — that is the project's only continuously-running safety net until Phase 8.
 
 **Windows caveat:** the sandbox is Linux; production is Windows. All Python must be OS-agnostic (`pathlib`, no hardcoded separators, subprocess handling that works on both). `.bat` files are authored but never executed in the sandbox — keep them thin (activate venv → call a Python entry point) so almost all logic is testable.
 
@@ -66,12 +68,12 @@ FastAPI + routing, the entire static frontend, sessions/wipes/rolling-summary lo
 | DV-012 | 0.6 | VLM answers an image prompt <16GB | scripts/test_vlm.py | correct answer; peak VRAM logged | ⬜ pending |
 ```
 
-Rules: every "Deferred (hardware)" item gets a row **in the same commit** that closes the task's sandbox tier; the per-phase `verify_phaseN` scripts/checklists are still **written** in their phase (they're just not run); Phase 8 walks the ledger top to bottom and flips ⬜ → ✅/❌.
+Rules: every "Deferred (hardware)" item gets a row **in the same commit** that closes the task's sandbox tier; the per-phase `verify_phaseN` scripts/checklists are still **written** in their phase (they're just not run); Phase 8 walks the ledger top to bottom and flips ⬜ → ✅/❌. *(As built: ✅/❌ are for the Windows PC only. 🐧 pass, partial or fail is a result on Linux, which still owes the Windows run; ➖ retired is a removed feature.)*
 
 ## 5. Impact on the phase documents
 
 - **Every task in Phases 0–7:** the prompt is executed as written **plus the Addendum below**. Where a prompt says *"I'll run it on the GPU machine and paste output"* or *"demonstrate on the GPU machine"*, read: **write the script/test-matrix now, register the ledger rows, demo the mock path instead.** Where "Done when" names VRAM, output quality, or real engines, those items move to the ledger.
-- **Per-phase offline-verification tasks** (0.14, 1.7, 2.10, 3.7, 4.3, 5.6, 6.8): still done in-phase — they *produce* the doc + script; execution defers to Phase 8.
+- **Per-phase offline-verification tasks** (0.14, 1.7, 2.10, 3.7, 4.3, 5.6, 6.8, 7.5): still done in-phase — they *produce* the doc + script; execution defers to Phase 8.
 - **Training tasks** (2.7 FluxGym; 5.4 RVC train until its removal on 2026-12-12): orchestration + progress parsing + UI are sandbox-testable against a mock trainer process (a script that emits FluxGym/RVC-shaped log lines); real training is ledger work.
 - **Download/packaging tasks** (0.12): scripts are authored and dry-run-tested (`--dry-run` flag that lists what it *would* fetch and verifies URLs/repo ids syntactically); real downloads happen at the start of Phase 8.
 - **Model & effort recommendations are unchanged**, with one nuance: because Claude cannot see real outputs while authoring workflow JSONs and engine configs, do **not** drop below the recommended effort on ⭐ tasks — careful blind authorship is what keeps Phase 8 short. Phase 8 debugging works by you running scripts on the production machine and pasting logs/errors back into the Claude Code session.

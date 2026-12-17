@@ -24,7 +24,7 @@ Four rules shape every decision:
 1. **Fully offline in production.** No network access; everything installed without the internet; nothing "phones home."
 2. **16GB of GPU memory (VRAM) is the ceiling.** Every model fits and runs within 16GB.
 3. **One product at a time.** Using a product loads only its models (opening its page loads nothing; the first action does); switching unloads the old ones first. This makes a large suite possible on a fixed, modest amount of GPU memory.
-4. **Nothing is remembered across server restarts.** Live chat/session text and temporary uploads are wiped when the user leaves a product. The shared **Knowledge Base** lives on disk only **while the server is running** so the text features that use it can ground on it during a session — but it is **wiped both when the server stops and when it starts** (start-time wipe is a safety net after a crash). Nothing survives a restart, except on purpose the Custom Subject LoRA store (a trained or uploaded LoRA is a durable artifact). ComfyUI's own `input/` and `output/` folders keep none of the app's files either: each job's uploads and results are deleted right after the job, and the app's leftovers on start, stop and session wipe (KI-003); any other file there is left alone. *(Today, KI-149: a product's session folder under `session_tmp/` is wiped only when its page is left, not when the server starts or stops.)*
+4. **Nothing is remembered across server restarts.** Live chat/session text and temporary uploads are wiped when the user leaves a product. The shared **Knowledge Base** lives on disk only **while the server is running** so the text features that use it can ground on it during a session — but it is **wiped both when the server stops and when it starts** (start-time wipe is a safety net after a crash). Nothing survives a restart, except on purpose the Custom Subject LoRA store (a trained or uploaded LoRA is a durable artifact). ComfyUI's own `input/` and `output/` folders keep none of the app's files either: each job's uploads and results are deleted right after the job, and the app's leftovers on start, stop and session wipe (KI-003); any other file there is left alone. The session folders under `session_tmp/` are wiped when their product is left, and all of them when the server starts and when it stops (KI-149).
 
 ### The six dashboard tiles at a glance
 - **Text Hub** — all text work: chatbot-style features (general chat + expert personas) and service-style features (translation, novel writer, essay writer). The Chatbot and the Essay Writer can ground on the shared Knowledge Base when the user switches it on.
@@ -41,7 +41,7 @@ Four rules shape every decision:
 - **Unload:**
   - *Chatbot-style features:* after **~10 minutes of no activity** (600 s; the idle windows count from the end of the last job, and a running job holds them, KI-128).
   - *Service-style features:* on **leaving the product**, or after a **short idle (≈5 min) with no further submissions** — **not** on every single result. (Many services are iterative — stage a room, then refine or request another angle — so models stay resident while the user keeps working, and unload only when they're clearly done. This still guarantees one product's models in VRAM at a time.)
-  - The **"Release VRAM"** button, in every page's top bar, unloads everything immediately on demand: it stops every running job on every page (a LoRA training and queued Knowledge Base documents too; the owner's answer O, 2026-12-15), stops llama-server and asks ComfyUI to free its memory. While a job runs it asks first.
+  - The **"Release VRAM"** button, in every page's top bar, unloads everything immediately on demand: it stops every running job on every page (a LoRA training and queued Knowledge Base documents too; the owner's answer O, 2026-12-15), stops llama-server and asks ComfyUI to free its memory. While a job runs it asks first. To stop one job only, use the **Cancel** button beside its progress bar; the loaded models stay (the owner's answer P, 2026-12-16).
 
 ---
 
@@ -54,12 +54,12 @@ The whole suite deliberately uses **one model per job, in one fixed format.** Si
 | **All text AND all image/video understanding** (every chatbot persona, translation, writers, RAG answering, image/video captioning, document/image/video Q&A) | **Qwen2.5-VL-7B-Instruct** | **GGUF Q4_K_M + mmproj-f16** (two files) | ~4.7GB model + ~1.35GB mmproj (more with images/video) |
 | RAG text retrieval (embeddings) | bge-m3 | as published (runs on CPU) | ~0 |
 | **Most image tasks** (text-to-image, image-to-image, reference-guided, background fill, custom-subject inference) + **LoRA training** | **Flux.1-dev** | **fp8 safetensors (~11GB)** — primary base (also the file training requires); T5 offloaded to system RAM | ~13.5–15.5GB base-only; fits |
-| **Control-heavy image tasks** (Virtual Staging, sketch-to-image, style-via-ControlNet, multi-view) | **Flux.1-dev** | **GGUF Q5_K_S (~8.3GB)** — used only where fp8 + control models bust 16GB | ~13–15GB with ControlNet+IP-Adapter |
-| **Inpaint / outpaint / try-on / masked placement** | **FLUX.1-Fill-dev** | **fp8** (or GGUF Q5_K_S for the stacked place-furniture case) | fits |
-| **All speech: text-to-speech + voice cloning**, all 7 languages | XTTS-v2 | as published | ~4–6GB |
+| **Control-heavy image tasks** (staging an exterior, sketch-to-image, style-via-ControlNet, multi-view, Video Studio's Anime look) | **Flux.1-dev** | **GGUF Q5_K_S (~8.3GB)** — used only where fp8 + control models bust 16GB | ~13–15GB with ControlNet+IP-Adapter |
+| **Inpaint / outpaint / try-on / masked placement** | **FLUX.1-Fill-dev** | **fp8**; **GGUF Q5_K_S** for furnish, restyle, touch-up, Place My Furniture, and painting a photo wider for the extra angles | fits |
+| **All speech: text-to-speech + voice cloning**, all 7 languages | XTTS-v2 | as published | ~2–2.5GB |
 | Optional rich-emotional narration | Higgs Audio v2 | as published | heavy (optional pack) |
-| Transcription (speech-to-text; also used for video/audio RAG) | faster-whisper large-v3 | as published | ~2–3GB |
-| Music generation | ACE-Step | as published | <4GB |
+| Transcription (speech-to-text; also used for video/audio RAG) | faster-whisper large-v3 | as published | ~3.5–3.8GB |
+| Music generation | ACE-Step | as published | ~8–8.5GB, 10.4GB for a moment |
 
 ### Why a vision LLM (VLM) is the single text brain
 A single **vision-language model (Qwen2.5-VL-7B-Instruct in GGUF)** handles **all text tasks AND all image/video understanding** — chat, every persona, translation, writing, **captioning images for LoRA training**, and **answering questions over uploaded documents, images, and videos** (multi-modal RAG). It is a **two-file** model: a text-backbone GGUF (Q4_K_M) plus an **mmproj** vision-encoder file (kept at F16) that gives it sight; both live in the same folder. Using one multimodal brain is what makes the "everything is a RAG chatbot, over any media" design clean. (Trade-off acknowledged: a 7B brain is below a 14B at the deepest pure-text reasoning — most relevant to the 200–300 page book feature — which is the accepted cost of gaining native image/video understanding.)
@@ -95,7 +95,8 @@ The frontend is a **plain static website (HTML, CSS, JavaScript)** — **no Reac
 What it provides:
 - **The launcher** — a grid of product tiles; clicking one opens that product and hides the rest.
 - **The always-visible resource meter** — on every page, two live bars (VRAM, RAM) updated by a small timer polling `/api/resources`.
-- **The "Release VRAM" button** on the landing page — one `fetch()` to `/api/vram/release` that stops every running job and completely frees GPU memory; the VRAM bar drops to baseline.
+- **The "Release VRAM" button** in every page's top bar — one `fetch()` to `/api/vram/release` that stops every running job and completely frees GPU memory; the VRAM bar drops to baseline. It asks first while a job runs.
+- **A "Cancel" button** beside every job's progress bar — stops that job alone.
 - **One page per product**, each tailored to its task.
 - **Exit = wipe** — leaving a product calls `/api/session/wipe`, which also cancels the product's running jobs and discards what they produced (a LoRA training and a Knowledge Base ingestion go on; KI-002).
 
@@ -178,7 +179,7 @@ Copy the encrypted archive to the production machine. If a courier carries it, s
 6. **Verify offline:** disconnect the network and confirm each product opens, loads, runs once, and unloads.
 
 ### Running it day to day
-Double-click **`start_offline_ai.bat`** → it launches the FastAPI backend (which serves the static frontend), the VLM via **llama.cpp** on demand, and ComfyUI as needed, then opens the browser to `http://127.0.0.1:8000`.
+Double-click **`start_offline_ai.bat`** → it launches the FastAPI backend (which serves the static frontend), the VLM via **llama.cpp** on demand, and ComfyUI as needed, then opens the browser to `http://127.0.0.1:8000`. Until Phase 8 changes the default, every engine starts as a stand-in (mock mode) unless `OFFLINE_AI_EXECUTION_MODE=real` is set first (`docs/INSTALL_OFFLINE.md`).
 
 ### Reducing total size (a stated priority)
 - **One model per job** (the table) — never duplicated. Small **LoRAs** (10–220MB) add styles, not full checkpoints.
@@ -199,12 +200,12 @@ Double-click **`start_offline_ai.bat`** → it launches the FastAPI backend (whi
 5. **Use the product.** For chatbots, replies **stream token-by-token** (see Backend → streaming). For services, the result returns when the job finishes; models stay resident so the user can refine.
 6. **Unload.** Chatbots unload after ~10 min idle; services unload on leaving the product or after ~5 min idle. **Only one product's models are ever in memory.**
 7. **Privacy.** Leaving a product **wipes** its live session (chat text, in-memory results, temp uploads). The **Knowledge Base** holds only documents the user explicitly added, exists only while the server runs, and is **wiped on server stop and on server start** — nothing survives a restart. Conversations are never written to the Knowledge Base.
-8. **Shut down.** Closing the app stops the backend; no conversation data is left behind (only the Knowledge Base the user chose to build). *(Today, KI-149: the Knowledge Base is wiped at start and stop, but a product's session folder under `session_tmp/` is wiped only when the page is left, so stopping the server with a page open leaves that product's uploads and results until it is next opened and left.)*
+8. **Shut down.** Closing the app stops the backend; no conversation data is left behind (only the Knowledge Base the user chose to build). The Knowledge Base and every session folder under `session_tmp/` are wiped at stop, and again at the next start in case of a crash (KI-149).
 
 ---
 
 ## Project Folder Structure
-Each product lives in its own self-contained folder, so handing over "the code for Virtual Staging" means zipping `backend/products/image_studio/virtual_staging/` plus its frontend view. The tree below is the layout as built (2026-12-13).
+Each product lives in its own self-contained folder, so handing over "the code for Virtual Staging" means zipping `backend/products/image_studio/virtual_staging/` plus its frontend view. The tree below is the layout as built (2026-12-17).
 
 ```
 offline_ai/
@@ -221,7 +222,7 @@ offline_ai/
 │  ├─ llama_cpp/                   # llama-server(.exe) — serves the VLM (GGUF + mmproj)
 │  └─ fluxgym/                     # the LoRA trainer (its own venv) + its T5 in models/
 ├─ training_runs/                  # one folder per LoRA training run (runtime, gitignored)
-├─ session_tmp/                    # each product's session files (runtime, wiped when the product is left)
+├─ session_tmp/                    # each product's session files (runtime; wiped when the product is left, and at server start and stop)
 │
 ├─ backend/
 │  ├─ main.py                      # FastAPI app; API routes + serves the static frontend
@@ -229,10 +230,17 @@ offline_ai/
 │  ├─ idle_policy.py               # the idle windows (chatbot 600 s, service 300 s) and the sweeper
 │  ├─ job_context.py               # job tickets: a wipe cancels the product's running jobs (KI-002)
 │  ├─ comfy_driver.py              # starts/stops ComfyUI, runs a workflow, fetches results, OOM fallback
-│  ├─ dev_mode.py                  # --dev: backend auto-restart + page reloads (Linux)
+│  ├─ dev_mode.py                  # --dev: backend auto-restart + page reloads (Linux); dev_mode_client.js is its page half
+│  ├─ origin_guard.py              # answers only the app's own pages (KI-004)
+│  ├─ uploads.py                   # uploads with a size limit, written straight to disk
+│  ├─ clip_io.py                   # short clips in and out with ffmpeg
+│  ├─ host_memory.py               # gives a model's RAM back to the system after an unload
+│  ├─ job_names.py                 # the plain job names in the "Busy" messages
+│  ├─ model_json.py                # reads the JSON in a model's reply, small slips mended
 │  ├─ vlm.py                       # Qwen2.5-VL load/serve via llama.cpp (GGUF+mmproj); memory guard; SSE streaming
 │  ├─ resource_monitor.py          # feeds the live VRAM/RAM meters
-│  ├─ session.py                   # ephemeral in-memory sessions; rolling summary; wipe-on-exit
+│  ├─ session.py                   # ephemeral in-memory sessions; rolling summary; wipe-on-exit, at start and at stop
+│  ├─ chat_memory.py               # what the user said in a long chat, kept word for word (KI-182)
 │  ├─ knowledge_base/              # shared RAG store (wiped on server start/stop), used by the text features that switch it on
 │  │  ├─ kb_service.py             # add/list/open/download/delete/clear; ingest; query
 │  │  ├─ ingest.py                 # parse+chunk docs, VLM-caption images, transcribe video+audio
@@ -246,7 +254,7 @@ offline_ai/
 │     ├─ text_hub/                 # chatbot personas + service-style: translation, novel, essay
 │     ├─ image_studio/             # generate/edit/sketch/style/try-on/custom-subject/face swap/enhance
 │     │  ├─ loras/                 # the LoRA store (interior style, trained and uploaded LoRAs; survives restarts)
-│     │  └─ virtual_staging/       # staging + place-my-furniture + multi-view + touch-up + look-around (a mode)
+│     │  └─ virtual_staging/       # staging + place-my-furniture + multi-view + pan-and-zoom clip + touch-up + look-around (a mode)
 │     ├─ audio_studio/             # TTS + cloning / STT / music
 │     ├─ video_studio/             # face swap, upscale, style
 │     └─ atelier/                  # umbrella; each sub-module loads only its own models
@@ -261,6 +269,7 @@ offline_ai/
 │  ├─ js/
 │  │  ├─ resource_meter.js         # always-visible VRAM/RAM bars
 │  │  ├─ release_vram.js           # the Release VRAM button in every top bar
+│  │  ├─ job_cancel.js             # the Cancel button beside every job's progress bar
 │  │  ├─ session_wipe.js           # wipes the product's session when its page is left
 │  │  ├─ stream.js                 # reads SSE token stream into chat bubbles
 │  │  ├─ api.js                    # fetch() helpers to /api
@@ -354,15 +363,17 @@ offline_ai/
 - **Streams chatbot replies (Server-Sent Events).** For chatbot-style features the reply is streamed token-by-token so the user sees a live "typing" effect. llama.cpp produces tokens one at a time; FastAPI wraps that generator in a **`StreamingResponse`** with media type `text/event-stream`, emitting each token as a `data:` event; the browser reads the stream incrementally (`fetch()` + `ReadableStream`) and appends each chunk to the chat bubble. This needs no extra library and works fully offline. (Service-style features don't stream: they start a background job and the page polls it until the result is ready.)
 - **Hosts the shared Knowledge Base.** `knowledge_base/` is a shared RAG store that Text Hub's Chatbot and Essay Writer query when their **Use Knowledge Base** switch is on, and Atelier's Wedding planner always does (each falls back to model-only answers when empty). Documents, images, videos, and **audio (mp3/wav)** the user adds are parsed/captioned/transcribed once and indexed into a FAISS store on disk (`knowledge_base/store/`) alongside the original files. The store lives **only while the server runs** and is **wiped on server start and stop** (see Appendix A). Items can be opened in a new tab or downloaded, deleted individually, or cleared entirely from the frontend.
 - **Releases all VRAM on demand** — one command (the button in every page's top bar) unloads everything, even models a running job holds: it stops llama-server, asks ComfyUI to free its memory, ends a running LoRA training and clears PyTorch's GPU cache.
+- **Cancels one job on demand** — the button beside a job's progress bar stops that job alone; its models stay loaded.
 - **Stays offline** — sets `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `HF_HOME` at startup.
-- **Keeps everything ephemeral across restarts.** Live chat text, in-memory results, and temporary uploads live only in memory / a temp folder (`session_tmp/`) and are wiped when the product is left (`session.py`; today not yet on server start or stop, KI-149); a chat **rolling summary** is kept in memory during a session so the bot can synthesize earlier answers, then wiped. The **Knowledge Base** is stored on disk only **while the server runs** and is **wiped on server startup and shutdown** (startup wipe covers a prior crash). Only user-added source documents ever go into it; conversation text never does.
+- **Answers only its own pages** — there is no login, so `origin_guard.py` refuses requests that come from other web pages (KI-004). To open the app under another name, list that name in `OFFLINE_AI_ALLOWED_HOSTS`.
+- **Keeps everything ephemeral across restarts.** Live chat text, in-memory results, and temporary uploads live only in memory / a temp folder (`session_tmp/`) and are wiped when the product is left, and all of them when the server starts and stops (`session.py`, KI-149); a chat **rolling summary** is kept in memory during a session so the bot can synthesize earlier answers, then wiped. The **Knowledge Base** is stored on disk only **while the server runs** and is **wiped on server startup and shutdown** (startup wipe covers a prior crash). Only user-added source documents ever go into it; conversation text never does.
 - **Feeds the meters** — `resource_monitor.py` reports live VRAM (via `pynvml`) and RAM.
 
 ### Key backend endpoints
 - `GET /api/products`; `POST /api/products/{id}/activate` (opens page; load is deferred to first action).
-- Product actions live under one prefix per product: `/api/text_hub/...` (`/chat` [SSE stream], `/translate`, `/essay`, `/novel`), `/api/image_studio/...` (`/generate`, `/staging/multiview`, ...), `/api/audio_studio/...`, `/api/video_studio/...`, `/api/atelier/<module>/...`. Only `activate` sits under `/api/products/{id}`.
+- Product actions live under one prefix per product: `/api/text_hub/...` (`/chat` [SSE stream], `/translate/start` [the page's translation job], `/translate` [the same in one call, for scripts], `/essay`, `/novel`), `/api/image_studio/...` (`/generate`, `/staging/multiview`, ...), `/api/audio_studio/...`, `/api/video_studio/...`, `/api/atelier/<module>/...`. Only `activate` sits under `/api/products/{id}`.
 - **Knowledge Base:** `POST /api/kb/add` (ingest a document), `GET /api/kb/status/{doc_id}`, `GET /api/kb/list`, `GET /api/kb/file/{doc_id}`, `DELETE /api/kb/{doc_id}`, `POST /api/kb/clear`, `POST /api/kb/query` (text features query the KB in-process, not through this route).
-- `GET /api/resources`; `POST /api/vram/release`; `POST /api/session/wipe`; `GET /api/models/status` (what is loaded, by the Model Manager's estimates); `GET /api/jobs/running` (the plain names of the jobs running now: the Release VRAM button asks "A job is running. Stop it and free the GPU?" while there are any).
+- `GET /api/resources`; `POST /api/vram/release`; `POST /api/session/wipe`; `GET /api/models/status` (what is loaded, by the Model Manager's estimates); `GET /api/jobs/running` (the plain names of the jobs running now: the Release VRAM button asks "A job is running. Stop it and free the GPU?" while there are any); `POST /api/jobs/{job_id}/cancel` (the Cancel button).
 - ComfyUI jobs: `GET /api/comfy/jobs`, `GET /api/comfy/job/{job_id}`. Dev only: `POST /api/dev/submit`, `POST /api/dev/chat`, `GET /api/dev/state` (dev-mode reloads).
 - `GET /` and static routes — serve the frontend.
 
@@ -377,6 +388,7 @@ The **VLM** via llama.cpp (`llama-server.exe`), using the GGUF backbone + mmproj
 - **The launcher** (`index.html`) — a grid of product tiles.
 - **The always-visible resource meter** (`resource_meter.js`) — two live bars (VRAM, RAM) on every page, polling `/api/resources`.
 - **The "Release VRAM" button** (`release_vram.js`) — one `fetch()` to `/api/vram/release`.
+- **The "Cancel" button** (`job_cancel.js`) — beside every job's progress bar; one `fetch()` to `/api/jobs/{job_id}/cancel`.
 - **One page per product** under `pages/`.
 - **Exit = wipe** — leaving a product calls `/api/session/wipe`, which also cancels the product's running jobs and discards what they produced (a LoRA training and a Knowledge Base ingestion go on; KI-002).
 - **No build:** the files in `frontend/` are the final site; FastAPI serves them directly; pages use plain `fetch()` (helpers in `api.js`).
@@ -397,11 +409,11 @@ Text Hub's page shows **four choices: Chatbot, Translation, Novel Writer, Essay 
 - Opens as a **general chatbot** with a **persona selector**. The user can select **one persona at a time**; with **none selected it stays general**; **unselecting a persona returns to general.** **Switching persona clears the session** (each persona has its own system prompt; mixing histories would confuse the model).
 - **Personas:** software engineer, architectural consultant, history, cooking, movie, politics, sports, finance, economy, health, MathGPT, virtual CEO assistant, idea-generator, HR expert, **artist** (teaches drawing, painting, colour, composition, art history; critiques a dropped image of the user's work), **musician** (teaches theory, instruments, songwriting, music history; gives song lyrics). A 7B model's recall of song lyrics is unreliable, so the Musician says so every time and quotes lyrics the user pasted or attached exactly; pasting or attaching the lyrics is the reliable path.
 - **Attached files:** the user can attach documents (PDF, DOCX, TXT, Markdown, CSV, HTML, subtitles/lyrics files, ...) straight into the chat. They are read on every message (the passages that best match it when they are long), kept for the session only, and wiped on exit. Images are dropped per message as before.
-- **Session-aware answers** within a session (in-context history + rolling summary; wiped on exit or persona switch).
+- **Session-aware answers** within a session (in-context history + rolling summary; the facts the user gave stay in their own words, KI-182; wiped on exit or persona switch).
 
 **Service-style** (submit → result; load on submit; unload on exit/idle):
 - **Translation** across the supported languages.
-- **Novel Writer** and **Essay Writer**, incl. **200–300 page books** (outline → chapters with a story bible + rolling summaries + retrieval over the draft).
+- **Novel Writer** and **Essay Writer**, incl. **200–300 page books** (story → chapters and scenes planned for the whole book → prose, with a story bible, rolling summaries and the facts noted from earlier chapters). What comes out is a draft: events can repeat, above all in a long book, and the page says so (KI-239).
 - The **Essay Writer** also takes **attached files** (documents and images) that the outline and every section draw on.
 
 **Knowledge-Base grounding with fallback (Chatbot and Essay Writer only, behind a switch):** a **"Use Knowledge Base"** switch, **off by default**, on the Chatbot and the Essay Writer. With it on, the task retrieves relevant material when the KB has content, and **when the KB is empty or has nothing relevant it answers from the model's own knowledge.** **Translation and the Novel Writer never use the Knowledge Base** (owner decision, 2026-12-08). Attached files are separate from the KB and are used whether the switch is on or off.
@@ -409,12 +421,12 @@ Text Hub's page shows **four choices: Chatbot, Translation, Novel Writer, Essay 
 ### 3.3 Technical Stack
 - **Brain:** Qwen2.5-VL-7B-Instruct (GGUF + mmproj), served by llama.cpp; chatbot replies streamed over SSE.
 - **Grounding:** the shared **Knowledge Base** (see §8), Chatbot and Essay Writer only, when switched on — Text Hub keeps no index of its own; it queries the project-wide KB, which returns nothing when empty (→ model-only answer). Attached files are parsed once with the KB's parsers and held in the session; each prompt gets an excerpt that fits a token budget.
-- **Long-book method:** premise → outline → chapter outlines → scene beats → prose, with a **story bible** injected each call, **rolling chapter summaries**, and **retrieval over the draft so far** for consistency.
+- **Long-book method:** premise → the story in acts, with its ending → chapter outline → all scenes of the book → prose. The whole book is planned before its first scene is written. After each chapter the model notes what happened; those notes feed the **story bible** injected each call, the **rolling chapter summaries**, and the **facts** each scene looks up, for consistency.
 
 ### 3.4 UX / User Journey
 Dashboard → **Text Hub** → four cards: **Chatbot / Translation / Novel Writer / Essay Writer** (no model loaded yet).
 - **Chatbot:** opens in general mode with a persona selector. Selecting a persona (one at a time) re-frames the assistant and **clears the chat**; unselecting returns to general (also clearing). Typing the first message lazy-loads the VLM and the reply **streams in live**; with **Use Knowledge Base** on, answers are grounded in the KB when it has something relevant, otherwise from the model alone. **Attach files** adds documents the chat reads on every message; a "read:" chip shows which files a reply used.
-- **Translation / Novel / Essay:** fill the form and press **Translate** / **Start draft** / **Write essay** → loads the model and runs it (translation returns the finished text; the essay and the book run as jobs with a progress view, a book building chapter by chapter). The Essay Writer can take attached files and, with its switch on, ground on the KB.
+- **Translation / Novel / Essay:** fill the form and press **Translate** / **Start draft** / **Write essay** → loads the model and runs it (all three run as jobs with a progress view and a Cancel button; a book builds chapter by chapter, and only one essay or book runs at a time). The Essay Writer can take attached files and, with its switch on, ground on the KB.
 Live text is wiped on exit; essays and novels are kept by downloading them (.md / .txt), a translation with its Copy button, and documents worth grounding on are added to the Knowledge Base explicitly.
 
 ### 3.5 Product Folder Structure
@@ -424,8 +436,11 @@ backend/products/text_hub/
 ├─ personas.py           # all persona system prompts
 ├─ translate.py          # service-style translation
 ├─ writers.py            # essay writer (outline → sections → assemble; revise one section)
-├─ longform.py           # novel writer (story bible + rolling summaries + draft retrieval)
-├─ jobs.py               # async essay / novel jobs
+├─ longform.py           # novel writer (whole-book plan + story bible + rolling summaries + facts from earlier chapters)
+├─ prose.py              # asks the model for text and gets all of it (cut-off, repeated or wrong-language replies asked again)
+├─ text_checks.py        # finds those replies without a model
+├─ length_wish.py        # "make it twice as long" as a number of words
+├─ jobs.py               # async essay / novel / translation jobs
 ├─ kb_client.py          # queries the shared Knowledge Base (backend/knowledge_base)
 ├─ attachments.py        # files attached to the Chatbot / Essay Writer (session-only)
 └─ README.md
@@ -461,7 +476,7 @@ The base is always paired with the shared T5 (offloaded to RAM) + CLIP-L + VAE (
 | Reference-guided gen | Flux.1-dev **fp8** *(→ Q5_K_S if OOM at 1024px)* | XLabs IP-Adapter v2 at 0.7 (+ CLIP-vision); optional ControlNet Union Pro 2.0 (depth/canny/pose) |
 | Inpaint / outpaint | FLUX.1-Fill-dev **fp8** | — |
 | Background replacement | FLUX.1-Fill-dev **fp8** | BiRefNet (removal) |
-| Virtual try-on | FLUX.1-Fill-dev **fp8** | CatVTON-Flux LoRA; mask/densepose prep |
+| Virtual try-on | FLUX.1-Fill-dev **fp8** | CatVTON-Flux LoRA; the user paints the clothing mask (the automatic mask was dropped, KI-049) |
 | Custom Subject — **training** | Flux.1-dev **fp8** (required) | FluxGym; VLM captioning |
 | Custom Subject — inference | Flux.1-dev **fp8** | trained `.safetensors` LoRA |
 | Sketch-to-image | Flux.1-dev **GGUF Q5_K_S** | ControlNet Union Pro 2.0 / MistoLine + MLSD prep |
@@ -469,9 +484,9 @@ The base is always paired with the shared T5 (offloaded to RAM) + CLIP-L + VAE (
 | **Virtual Staging** — furnish / restyle | FLUX.1-Fill-dev **GGUF Q5_K_S** (Fill-inpaints a band over the floor) | Union depth; the VLM names the floor and describes a style reference (no IP-Adapter) |
 | **Virtual Staging** — exterior | Flux.1-dev **GGUF Q5_K_S** (img2img) | MistoLine (lineart/MLSD) + Union depth |
 | Place My Furniture (masked) | FLUX.1-Fill-dev **GGUF Q5_K_S** | BiRefNet cutout pasted into the mask, then one Fill + IP-Adapter v2 pass (denoise 0.65; 0.45 under 10 % of the picture) |
-| Multi-view staging | Flux.1-dev **GGUF Q5_K_S** | depth ControlNet (seed/style locked) |
+| Multi-view staging | Flux.1-dev **GGUF Q5_K_S** | first FLUX.1-Fill-dev Q5_K_S paints the photo wider once, and every angle is cut from that (KI-258); then depth ControlNet (seed/style locked) |
 | Pan-and-zoom clip | none: made in code, on the CPU | a crop of the staged photo moves across it (push in, pan left to right, pan right to left); 5 s at 30 fps, up to 1920 px; every frame is the photo |
-| Look-around 360 (per room) | FLUX.1-Fill-dev **fp8** (paint the unseen parts, 1536×768) | optional staging pass (the furnish/restyle Fill recipe above, with the VLM's floor phrase); Real-ESRGAN to 4096×2048 |
+| Look-around 360 (per room) | FLUX.1-Fill-dev **fp8** (paint the unseen parts, 1536×768) | the VLM first names the room's colours from the photo (KI-229); optional staging pass (the furnish/restyle Fill recipe above, with the VLM's floor phrase); Real-ESRGAN to 4096×2048 |
 | Enhance — AI detail (optional) | Flux.1-dev **fp8** (img2img, low denoise, ≤1024px) | then GFPGAN / Real-ESRGAN, each loaded alone |
 
 Base-independent (no Flux base loaded): **upscale** Real-ESRGAN, **face restore** GFPGAN, **face swap** ReActor (+ InsightFace), **bg removal** BiRefNet.
@@ -495,11 +510,12 @@ backend/products/image_studio/
 ├─ enhance.py            # the Enhance mode's CPU steps
 ├─ tryon_prep.py         # try-on canvas + mask prep
 ├─ jobs.py               # pollable jobs
+├─ garment_words.py      # what a garment looks like, in words for the try-on
 ├─ caption.py            # VLM auto-captioning for training
 ├─ subject_train.py      # person/object LoRA training; emits downloadable .safetensors
 ├─ subject_infer.py      # loads uploaded LoRA, generates
 ├─ loras/                # shared LoRA store (referenced, not duplicated)
-├─ virtual_staging/      # structure.py, staging.py, describe.py, place_furniture.py, multiview.py, finishing.py, lookaround.py, service.py, workflows/
+├─ virtual_staging/      # structure.py, staging.py, describe.py, place_furniture.py, multiview.py, panzoom.py, finishing.py, lookaround.py, room_colours.py, service.py, workflows/
 └─ README.md
 frontend/pages/image_studio.html (+ js)  # with a mode switcher
 ```
@@ -527,6 +543,7 @@ Dashboard → **Audio Studio** → tabs **Text→Speech / Transcribe / Clone Voi
 backend/products/audio_studio/
 ├─ service.py
 ├─ tts.py                # XTTS (TTS + cloning); Higgs optional
+├─ numbers_ja.py         # Japanese numbers as words, for the voice
 ├─ audio_io.py           # decode/encode clips, data URLs
 ├─ jobs.py               # pollable jobs
 ├─ stt.py                # faster-whisper
@@ -574,8 +591,8 @@ frontend/pages/video_studio.html (+ js)
 Atelier is an **umbrella** grouping distinct creative workflows. It is *not* one always-loaded product: each sub-module loads **only its own models** on submit and unloads on exit/idle, so Atelier never exceeds 16GB. All text inside Atelier uses the VLM brain; Wedding's planner grounds on the shared **Knowledge Base**.
 
 ### 7.2 Sub-modules
-1. **Language Teacher** — self-authoring courses + multi-modal lessons for **English, Spanish, French, German, Russian, Chinese, Japanese**. VLM writes a course (JSON) → lessons render with text, flashcard images (Flux), and **XTTS** audio → speaking practice via **faster-whisper** with word-level feedback. *Honest note:* offline pronunciation scoring is approximate.
-2. **Wedding** — full-lifecycle helper that **orchestrates existing engines** (no new heavy models): planning/checklists (VLM), invitations/photo retouch/restore (Image Studio + Flux toolkit), custom song/background music (ACE-Step).
+1. **Language Teacher** — self-authoring courses + multi-modal lessons for **English, Spanish, French, German, Russian, Chinese, Japanese**. VLM writes a course (JSON) → lessons render with text, flashcard images (Flux), and **XTTS** audio → speaking practice via **faster-whisper** with word-level feedback. The courses explain themselves in English. *Honest notes:* offline pronunciation scoring is approximate, and the model wrote the course, so it can contain wrong facts (KI-220); the page says both.
+2. **Wedding** — full-lifecycle helper that **orchestrates existing engines** (no new heavy models): planning/checklists and a budget (the VLM writes the lines, code does the sums; KI-241), invitations/photo retouch/restore (Image Studio + Flux toolkit), custom song/background music (ACE-Step).
 3. *(Storyforge Studio — illustrated, narrated storybooks with a recurring character — was removed on 2026-12-12.)*
 4. **Brand Designer** — a logo and brand kit for a product (no new model). VLM brand concept from a short brief (name ideas, taglines, a 5-colour palette with roles, a font pairing, a voice, logo ideas) → Flux draws **text-free** logo marks (symbol, emblem, mascot, line, or a one-letter monogram) → Pillow builds the kit: transparent mark, horizontal/stacked lockups with the name set in a **real font**, app icon, social avatar, palette sheet, business card, brand sheet, optional product mockup, `brand.json`, and a zip. *Honest notes:* Flux can't spell, so lettering is never drawn by the model; the mockup is a flat overlay; nothing checks trademarks offline.
 5. **Clothes Designer** — designs clothes for the person in an uploaded **full-body photo**, then tries them on (no new model). Optional VLM read of the photo for **neutral** styling suggestions (never comments on weight, looks, age, ethnicity or gender) → the owner picks per-piece options (top: type, neckline, sleeve, fit, length, fabric, pattern; bottom: type, rise, cut, length…; dress; outerwear) plus cut/occasion/style → Flux designs each piece (1–3 variants) → the chosen variants are tried on the photo **one piece at a time** (bottom or dress, then top, then outerwear): BiRefNet body-outline mask → CatVTON on FLUX.1-Fill → optional Real-ESRGAN 2×. *Honest note:* layering is approximate (outerwear is painted over the top).
@@ -589,8 +606,8 @@ Dashboard → **Atelier** → a **sub-module picker** (Language Teacher / Weddin
 ### 7.5 Folder Structure
 ```
 backend/products/atelier/
-├─ language_teacher/     # course_author.py, lesson_render.py, speaking.py
-├─ wedding/              # service.py (orchestrates other products), presets.py
+├─ language_teacher/     # course_author.py, lesson_render.py, speaking.py; exercises.py, corrections.py, wording.py (checks on what the model wrote)
+├─ wedding/              # service.py (orchestrates other products), planner.py, presets.py; budget.py, choices.py, hours.py, names.py, tables.py (the budget's sums); invitations.py, lettering.py, photo_tools.py
 ├─ brand_designer/       # concept.py (VLM), logos.py (Flux), kit.py + fonts.py (Pillow)
 ├─ clothes_designer/     # catalog.py (piece options), stylist.py (VLM), tryon.py (outline mask + CatVTON chain)
 ├─ design_jobs.py        # the job / upload helpers the two designers share
@@ -606,13 +623,13 @@ frontend/pages/atelier.html (+ per-sub-module views)
 A **built-in background service** (not a heavy product) providing **one shared RAG store** used by text tasks across the project — Text Hub's Chatbot and Essay Writer (when the user switches it on) and Atelier's Wedding planner. Translation, the Novel Writer and the Language Teacher don't use it. It appears as the **last dashboard tile** so the user can add and manage content. When it's empty, text tasks simply answer from the model's own knowledge (no grounding needed).
 
 ### 8.2 What it does
-- **Add content:** the user adds **documents (PDF/DOCX/TXT), images, videos, and audio (mp3, wav, etc.)**. Each is ingested once:
+- **Add content:** the user adds **documents (PDF/DOCX/TXT), images, videos, and audio (mp3, wav, etc.)**, up to 4 GB a file. Each is ingested once:
   - *Documents* → parsed + chunked.
   - *Images* → **VLM-captioned.**
   - *Videos* → **keyframes captioned + audio transcribed (faster-whisper).**
   - *Audio (mp3/wav)* → **transcribed with faster-whisper** (with timestamps) — treated like a video's audio track.
   All become text embeddings (bge-m3) in a FAISS index, with the original files kept for answer-time viewing. Optionally, images/keyframes are also given **SigLIP-2 visual embeddings**, and, with that pack switched on, the first 50 pages of every PDF can be indexed page-as-image with **ColQwen2.5** (see §8.3).
-- **Query (used by the Chatbot and Essay Writer when switched on, and the Wedding planner):** retrieve the most relevant chunks/captions/segments; the backend feeds the **original retrieved images/keyframes** (not just captions) to the VLM so answers are grounded in the actual pixels.
+- **Query (used by the Chatbot and Essay Writer when switched on, and the Wedding planner):** retrieve the most relevant chunks/captions/segments (only those that score 0.45 or more are used, KI-188); the backend feeds the **original retrieved images/keyframes** (not just captions) to the VLM so answers are grounded in the actual pixels.
 - **Open / download content:** each item in the list can be **opened in a new browser tab** when the browser can render it (PDF, images, plain text, mp4, **mp3/wav**); **unsupported types (e.g. docx) download to the local machine instead.** The backend serves these files only from **inside the KB store** (never arbitrary disk paths) so a malformed request can't read other files.
 - **Lifetime = the server's lifetime (fully ephemeral across restarts).** The KB is kept on disk **only while the server runs** (disk, not RAM, so large libraries don't exhaust memory). It is **wiped when the server stops and again when it starts** (the start-time wipe is a safety net after a crash). Nothing in the KB survives a restart. Conversation text is never written to it.
 - **Manage from the frontend:** a **"Clear Knowledge Base"** button empties everything, and each item has its own **Delete** control (removing it from the index and disk).
@@ -648,9 +665,9 @@ frontend/pages/knowledge_base.html (+ js)   # list, open/download, per-item dele
 ---
 
 ## Appendix A — Privacy & Ephemeral Sessions (all products)
-Live session/chat state lives **only in memory / a temp folder**, never written to disk or logs; a chat **rolling summary** is kept in memory during a session and wiped with the rest. Temporary uploads used by a product (images, audio, video, documents dropped into a chat) are **securely deleted** on exit. Leaving the product (another page, a tab close, a reload) triggers the wipe, which also cancels the product's running jobs (a LoRA training, designed to run on overnight, and a Knowledge Base ingestion excepted); there is no idle-timeout wipe (an idle timeout unloads models only). The **"Release VRAM"** button frees all GPU memory on demand. *(Today, KI-149: stopping the server with a page open, or a crash, leaves that product's `session_tmp/` folder until the product is next opened and left.)*
+Live session/chat state lives **only in memory / a temp folder**, never written to disk or logs; a chat **rolling summary** is kept in memory during a session and wiped with the rest. Temporary uploads used by a product (images, audio, video, documents dropped into a chat) are **securely deleted** on exit. Leaving the product (another page, a tab close, a reload) triggers the wipe, which also cancels the product's running jobs (a LoRA training, designed to run on overnight, and a Knowledge Base ingestion excepted); there is no idle-timeout wipe (an idle timeout unloads models only). The **"Release VRAM"** button frees all GPU memory on demand. The server also wipes all of `session_tmp/` when it starts and when it stops, which covers a stop with a page open and a crash (KI-149).
 
-**The Knowledge Base is also ephemeral across restarts.** It holds only source files the user *explicitly adds*, exists on disk **only while the server runs**, and is **wiped both when the server stops and when it starts** (start-time wipe covers a crash that skipped clean shutdown). Conversation text is never written to it, and the user can delete individual items or clear it entirely from the frontend at any time. Nothing in the project survives a server restart, except on purpose the Custom Subject LoRA store (a trained or uploaded LoRA is a durable artifact) and, until KI-149 is fixed, a product's session folder left by a stop with its page open.
+**The Knowledge Base is also ephemeral across restarts.** It holds only source files the user *explicitly adds*, exists on disk **only while the server runs**, and is **wiped both when the server stops and when it starts** (start-time wipe covers a crash that skipped clean shutdown). Conversation text is never written to it, and the user can delete individual items or clear it entirely from the frontend at any time. Nothing in the project survives a server restart, except on purpose the Custom Subject LoRA store (a trained or uploaded LoRA is a durable artifact).
 
 ## Appendix B — Code Protection (transit + at rest)
 **Transit:** pack the whole project into one **7-Zip AES-256** archive with **filename encryption on** (`-mhe=on`); send the **password by a separate channel**. **At rest:** optionally **PyArmor**-obfuscate the shipped Python. **Honest limit:** local Python must be decryptable to run, so this defeats casual inspection only — the stated goal.

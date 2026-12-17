@@ -9,9 +9,10 @@ LoRA.
 > Reference: `01_PROJECT_DESIGN.md` §4.2 "Custom Subject" + §4.2b row
 > "Custom Subject — training" (Flux.1-dev **fp8 required — GGUF cannot
 > train**); `02_DEVELOPMENT_PLAN.md` research note "LoRA training" + risk row
-> "Flux LoRA training (GGUF can't train)". Everything here is blind-authored
-> per `dev_phases/01_SANDBOX_WORKFLOW.md` §5 and reconciled in Phase 8
-> (ledger rows DV-103…DV-110).
+> "Flux LoRA training (GGUF can't train)". Installed and run
+> for real on Linux (machine 3, 2026-12-15; ledger rows DV-103…DV-111 and DV-297).
+> The Windows commands and the install from a wheelhouse below have not been run yet
+> (Phase 8).
 
 ---
 
@@ -62,11 +63,17 @@ Following the offline "venv + wheelhouse" pattern (`01_PROJECT_DESIGN.md`):
 ```bat
 cd engines\fluxgym
 python -m venv env
-env\Scripts\pip download -r sd-scripts\requirements.txt -d ..\..\wheelhouse\fluxgym
-env\Scripts\pip download -r requirements.txt -d ..\..\wheelhouse\fluxgym
+:: sd-scripts' list ends with "-e .", so pip must run inside that folder
+cd sd-scripts
+..\env\Scripts\pip wheel -r requirements.txt -w ..\..\..\wheelhouse\fluxgym
+cd ..
+env\Scripts\pip wheel -r requirements.txt -w ..\..\wheelhouse\fluxgym
 :: torch with CUDA: 2.6.0 (cu124), the build sd-scripts documents
 env\Scripts\pip download torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cu124 -d ..\..\wheelhouse\fluxgym
 ```
+
+`pip wheel`, not `pip download`: five packages (controlnet-aux, lycoris-lora, schedulefree,
+antlr4-python3-runtime, docopt) come only as source archives, and the offline machine can't build them.
 
 Not the cu121 index FluxGym's README names: it stops at torch 2.5.1, and FluxGym's
 own requirements (bitsandbytes 0.51, open-clip-torch, optimum-quanto) need torch
@@ -75,12 +82,16 @@ later step overrides the one before (FluxGym's diffusers 0.38.0 and transformers
 4.49.0 replace sd-scripts'), as in FluxGym's README. Then `pip check` should find
 nothing.
 
-On the production machine (no internet):
+On the production machine (no internet). First change the `gradio_logsview@https://…` line in
+FluxGym's `requirements.txt` to `gradio_logsview==0.0.17`: pip would go to that web address even
+with `--no-index`.
 
 ```bat
 cd engines\fluxgym
 python -m venv env
-env\Scripts\pip install --no-index --find-links ..\..\wheelhouse\fluxgym -r sd-scripts\requirements.txt
+cd sd-scripts
+..\env\Scripts\pip install --no-index --find-links ..\..\..\wheelhouse\fluxgym -r requirements.txt
+cd ..
 env\Scripts\pip install --no-index --find-links ..\..\wheelhouse\fluxgym -r requirements.txt
 env\Scripts\pip install --no-index --find-links ..\..\wheelhouse\fluxgym torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0
 ```
@@ -100,7 +111,7 @@ kohya needs four files. FluxGym's stock layout:
 
 | File | FluxGym default path | Config override |
 |---|---|---|
-| Flux.1-dev **fp8** base (~11GB, GATED) | `engines/fluxgym/models/unet/flux1-dev-fp8.safetensors` | `OFFLINE_AI_FLUXGYM_BASE_MODEL` |
+| Flux.1-dev **fp8** base (11.9 GB, from `Kijai/flux-fp8`, not gated) | `engines/fluxgym/models/unet/flux1-dev-fp8.safetensors` | `OFFLINE_AI_FLUXGYM_BASE_MODEL` |
 | CLIP-L text encoder | `engines/fluxgym/models/clip/clip_l.safetensors` | `OFFLINE_AI_FLUXGYM_CLIP_L` |
 | T5-XXL fp16 text encoder (~9.8GB, loads to RAM for the one-off caching pass) | `engines/fluxgym/models/clip/t5xxl_fp16.safetensors` | `OFFLINE_AI_FLUXGYM_T5XXL` |
 | Flux VAE | `engines/fluxgym/models/vae/ae.safetensors` | `OFFLINE_AI_FLUXGYM_VAE` |
@@ -155,7 +166,8 @@ check from the ledger.
 **If 16GB still OOMs on the real card** (DV-105), drop to FluxGym's 12G
 profile by adding two flags to `build_train_command()`:
 `--split_mode --network_args train_blocks=single` (slower, same output
-format). That is the documented Phase-8 fallback.
+format). That is the documented Phase-8 fallback. The RTX 2000 Ada (16 GB) didn't need it: 13.9 GB
+on the card while stepping.
 
 ### Person vs Object presets (`config.IMAGE_STUDIO_TRAIN_PRESETS`)
 
@@ -170,7 +182,8 @@ at roughly half the VRAM/time of 1024):
 
 Rationale: facial identity needs more LoRA capacity than FluxGym's dim-4
 default (community consensus for Flux faces is 16–32; 16 keeps the file
-~150MB and a 20-image set finishes overnight at the profile's ~2–4s/it).
+~150MB; a 20-image set, 3,200 steps, takes about 4.5 hours at the 5.1 s a step
+measured on the RTX 2000 Ada).
 Objects carry less fine detail — rank 8 halves the file and resists
 overfitting, and fewer epochs×repeats avoids "burning" the concept. lr 8e-4
 is FluxGym's proven adafactor default for both. Override any of it without a

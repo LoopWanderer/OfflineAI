@@ -5,6 +5,25 @@ Furnish/restyle/exterior staging, Place My Furniture (masked placement), and mul
 - **Design spec:** `01_PROJECT_DESIGN.md §4.2` / §4.3
 - **Built in:** `dev_phases/PHASE_3_VIRTUAL_STAGING.md`
 
+## Files
+
+| File | What it does |
+|------|--------------|
+| `service.py` | the routes, and which model each step loads |
+| `structure.py` | the line and depth maps of a photo, cached per upload |
+| `staging.py` | furnish, restyle, exterior |
+| `describe.py` | what the VLM reads from a photo (the floor, a style reference), and the cache of its answers |
+| `place_furniture.py` | Place My Furniture: cut out, paste, blend |
+| `multiview.py` | extra angles |
+| `panzoom.py` | the pan-and-zoom clip |
+| `finishing.py` | touch-up |
+| `lookaround.py` | the look-around tour's 360° picture: projection, masks, seam |
+| `room_colours.py` | the colours of the walls, floor and ceiling, for the parts of the tour that AI invents |
+| `workflows/` | the ComfyUI recipes (its own README) |
+
+A job's bar never goes back (KI-247): its first tenth is reading the room (for extra angles the
+first quarter is painting the still wider), the rest is the drawing.
+
 ## Status
 
 | Task | Piece | State |
@@ -44,9 +63,9 @@ reuses them without re-preprocessing. Base-independent: it loads only the small
   structure maps** → a collapsible **Structure preview** shows the line + depth
   maps (a staging job doesn't fill the preview).
 - **Manual test:** `python scripts/staging_structure_demo.py` (3 sample rooms).
-- **Deferred to Phase 8** (`docs/DEFERRED_VERIFICATION.md` DV-129…DV-132): real
-  MLSD/depth quality, the controlnet_aux node/preprocessor-name reconciliation,
-  offline preprocessor weights, and the base-independent VRAM measurement.
+- **Real checks** (`docs/DEFERRED_VERIFICATION.md` DV-129…DV-132): the maps, the node
+  names and the VRAM are fine on Linux (2026-12-11); running with the network cable out
+  is still owed (DV-131).
 
 ### Task 3.2 ⭐ — furnish / restyle / exterior staging
 
@@ -104,12 +123,12 @@ Q4_K_M OOM fallback**. Peak estimates: furnish/restyle 13.5 GB, exterior 15.5 GB
   2 styles → furnish, 2 furnished × 2 → restyle, 2 exteriors × 2 → exterior; plus
   a run with a style reference, refine-again cache reuse, and the Q4_K_M
   fallback). One real job: `scripts/test_staging.py` (see its docstring).
-- **Deferred to Phase 8** (`docs/DEFERRED_VERIFICATION.md` DV-133…DV-140): the
-  geometry-lock overlay check (the #1 quality bar), furniture coherence + style
-  fidelity, the recipe-node reconciliation, the measured peak VRAM (<16GB at
-  1024px), the real OOM fallback, refine without reloads, real interior-LoRA
-  steering, and exterior realism — most now measured on the card (see the
-  ledger rows).
+- **Real checks** (`docs/DEFERRED_VERIFICATION.md` DV-133…DV-140, on Linux): the nodes,
+  the VRAM and the OOM fallback passed (DV-135…137). In part: the geometry holds above
+  the band, but with some seeds the line between wall and floor moves (DV-133, KI-266);
+  styles (DV-134); a refine loads the models again, 202–220 s (DV-138, KI-116); the
+  interior LoRA shows no style of its own (DV-139); exterior changes the facade only
+  (DV-140, KI-109).
 
 ### Task 3.3 ⭐ — Place My Furniture (masked placement)
 
@@ -154,12 +173,10 @@ Furniture (masked)"; a named Phase-3 risk, "furniture placement realism").
 - **Manual test:** `python scripts/place_furniture_demo.py` (the 3-furniture × 2-room
   matrix; proves the paste + blend pass, cache reuse, the untouched-outside-mask
   composite byte-for-byte, and the Q4_K_M fallback).
-- **Deferred to Phase 8** (`docs/DEFERRED_VERIFICATION.md` DV-141…DV-147): the
-  placed item recognisably being THE uploaded piece (IP-Adapter identity), plausible
-  perspective/shadowing, the real BiRefNet cutout, the Fill-GGUF + IP-Adapter +
-  inpaint recipe reconciliation, the measured peak VRAM (<16GB), the real OOM
-  fallback, and the blend denoise tuning — most now measured on the card (see
-  the ledger rows).
+- **Real checks** (`docs/DEFERRED_VERIFICATION.md` DV-141…DV-147, on Linux): the VRAM,
+  the nodes, the OOM fallback and the cutout passed (DV-143…146). In part: the piece is
+  recognisable but small details drift (DV-141), its shadows are faint (DV-142), and its
+  size follows the mask while its proportions stay its own (DV-147).
 
 ### Task 3.4 — Multi-view angles and the pan-and-zoom clip
 
@@ -171,14 +188,18 @@ walkthrough from one photo"; the risk row "say so in UI"):
 1. **Angles.** From the staged result, generate N alternate viewpoints (1–6,
    default 3: pan left, pan right, step closer; also step back, raise view,
    lower view) for a **modest** camera shift (the plausible range is
-   `pan ±8% · tilt ±5% · yaw ±6° · zoom ±6%`, clamped in code). Since
-   2026-12-11 (KI-115, option C) the **staged still and its depth map are warped
-   together** over the full frame; the strip the warp uncovers is filled
-   (OpenCV Telea) and a DifferentialDiffusion mask re-renders that strip fully
-   and the rest lightly (about denoise 0.45), through Union depth only, with the
-   **SAME seed, style prompt and LoRA LOCKED** so the furnishing stays consistent
-   across angles. Runs on the shared Flux.1-dev **GGUF Q5_K_S** control base
-   (`image_control`); Q4_K_M on OOM (once one angle falls back, the rest stay on
+   `pan ±8% · tilt ±5% · yaw ±6° · zoom ±6%`, clamped in code). Where the chosen
+   angles look past the photo, FLUX.1-Fill first paints the staged still **wider**, once,
+   on those sides (`widen_still`, the touch-up recipe on `image_place`; KI-258), and the depth
+   map is read from the wider picture. The **still and its depth map are then warped
+   together** for each angle (KI-115) and re-rendered lightly (about denoise 0.45), through
+   Union depth only, with the **SAME seed, style prompt and LoRA LOCKED** so the furnishing
+   stays consistent across angles. "Step closer" alone needs no widening. If the widening
+   fails, the page says so and the strip an angle uncovers is filled (OpenCV Telea) and
+   re-rendered fully by a DifferentialDiffusion mask, as before;
+   `OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_WIDEN=0` does the same on purpose. Three angles take 9 to
+   14 minutes with the widening, about 6.5 without (measured 2026-12-17, DV-399, KI-263). The
+   angles run on the shared Flux.1-dev **GGUF Q5_K_S** control base (`image_control`); Q4_K_M on OOM (once one angle falls back, the rest stay on
    Q4_K_M). Renders run one after another on the resident base (no reload). Real via
    `multiview{,_lora}.json` / mock a **representative warp of the actual staged
    still** (same room, modest shift — `config.component_mode("comfy")`).
@@ -192,8 +213,9 @@ walkthrough from one photo"; the risk row "say so in UI"):
    is the photo, nothing is invented. Config: `IMAGE_STUDIO_PANZOOM_*`.
 
 - **Endpoints** (`service.py`, under `/api/image_studio/staging`):
-  - `POST /multiview` — a pollable job: staged still → N angle stills (reuses the
-    Task-3.1 structure cache for the depth map; keeps the control base resident).
+  - `POST /multiview` — a pollable job: staged still → N angle stills. Fill, the depth
+    preprocessor and the control base load one after the other; without the widening the
+    depth map comes from the Task-3.1 structure cache. The control base stays resident.
   - `POST /sweep` — `{image, preset}` → a pollable job that makes the pan-and-zoom
     clip (the route kept its old name).
   - `GET /presets` now also returns `multiview` (angle presets, count defaults, the
@@ -205,11 +227,10 @@ walkthrough from one photo"; the risk row "say so in UI"):
   camera moves (→ a clip player and a download).
 - **Manual test:** `python scripts/multiview_demo.py` (mock mode: 2 staged rooms →
   3 angles each + a clip per camera move).
-- **Deferred to Phase 8** (`docs/DEFERRED_VERIFICATION.md` DV-148…DV-154): the 3
-  angles reading as the same staged room on real Flux depth-locked re-renders, the
-  plausible-range tuning before the warp tears, the measured per-angle peak VRAM
-  (<16GB), the real Q4_K_M fallback and the blind-authored `multiview.json`
-  reconciliation. The clip's real check is DV-303.
+- **Real checks** (`docs/DEFERRED_VERIFICATION.md`, all on Linux): DV-148…DV-152 (the same
+  room in each angle, how far a view can move, the VRAM, the Q4_K_M fallback, the nodes),
+  DV-399 (with the widening: one side view in 12 still shows a strip, before all of them),
+  DV-303 (the clip).
 
 ### Task 3.5 — touch-up, upscale and undo
 

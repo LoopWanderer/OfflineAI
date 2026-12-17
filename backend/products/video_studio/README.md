@@ -18,6 +18,7 @@ render.py     the shared ffmpeg helpers: extract frames, build the mp4, put the 
 faceswap.py   Face Swap          upscale.py   Upscale (+ Enhance)
 service.py    Style's routes     filters.py   Style's six filter looks
 redraw.py     Style's Anime: FLUX keyframes carried over the clip with optical flow
+backend/clip_io.py   clips in and out of plain frames with ffmpeg; probes a clip; looks inside a PNG
 workflows/    reactor_video_faceswap.json, flux_keyframe.json (+ README)
 ```
 
@@ -26,10 +27,19 @@ workflows/    reactor_video_faceswap.json, flux_keyframe.json (+ README)
 - **A pollable job.** The request returns a job id; the page polls for a named bar and an
   ETA, and shows the finished clip with a download button.
 - **Caps from config**, checked on the server. A longer clip is cut and the page says so.
+
+  | Tool | Length | Long edge | Upload |
+  |---|---|---|---|
+  | Face Swap | 6 s, 180 frames | 1280 px | 128 MB |
+  | Upscale | 4 s, 96 frames | 960 px in, 2560 px out | 96 MB |
+  | Style | 6 s, 180 frames | 1280 px | 64 MB |
+
+- **An animated GIF, WebP or PNG is a clip too**, in every tool (KI-242).
 - **The clip stays in the session.** The result lives in the session's temp folder; the
   copies ComfyUI wrote are deleted after each run (KI-003).
 - **Leaving Video Studio** (KI-002) cancels its running jobs: a queued ComfyUI prompt
   comes off the queue, a running one is interrupted, a Style job stops at the next frame.
+  The Cancel button beside the bar stops that job alone.
 
 ## Task 7.2 — video face swap (per-frame ReActor, base-independent)
 
@@ -56,12 +66,14 @@ workflows/    reactor_video_faceswap.json (VHS_LoadVideo → batched ReActorFace
 1. **Per-frame swap + reassembly, audio preserved** — the ReActor video path
    (`reactor_video_faceswap.json`): `VHS_LoadVideo` → batched `ReActorFaceSwap`
    (every frame) → optional `ReActorRestoreFace` → `VHS_VideoCombine`, which muxes
-   the **source clip's audio** back in. Frame→mp4 + audio remux via ffmpeg is the
+   the **source clip's audio** back in. A clip without sound gets the recipe without
+   that audio input, which would stop the job (KI-192). Frame→mp4 + audio remux via ffmpeg is the
    fallback if a build emits frames.
 2. **Face tracking** — InsightFace (retinaface) re-detects the face on every frame,
    so the swap follows the subject across the clip.
 3. **Optional GFPGAN restore pass per frame** — the chained `ReActorRestoreFace`
-   node (default on; `restore=false` nulls it with visibility 0.0).
+   node (default on; `restore=false` leaves the node out of the graph,
+   `faceswap_recipe`, KI-164).
 4. **Base-independent — no Flux loaded** — acquiring the small `video_faceswap`
    tool (~2GB) **unloads everything else first**, so no diffusion base is resident
    (the Task-7.2 "Done when") — unless a job is still using those models: then the
@@ -99,10 +111,9 @@ honestly and record that the real path preserves the source track.
 `scripts/demo_video_faceswap.py` runs the whole flow, proving base-independence
 (a warm Flux base is freed) and restore on/off.
 
-Deferred to Phase 8 (real GPU / ReActor weights): DV-259…263 in
-`docs/DEFERRED_VERIFICATION.md` — real per-frame swap quality (holds without
-flicker), face tracking across the clip, audio preserved in the real mux,
-base-independence in real VRAM/logs, and the blind-authored ReActor/VHS node names.
+Real checks: DV-259…263 in `docs/DEFERRED_VERIFICATION.md` (swap quality, face
+tracking, audio, no Flux base loaded, the node names), all passed on Linux on
+2026-12-16: a 4 s clip of 960×544 takes 72 s.
 
 ## Task 7.3 — video upscale (per-frame Real-ESRGAN, base-independent)
 
@@ -159,7 +170,7 @@ verbatim** — and submits it once per extracted frame (see
 `image_upscale` ≈ **0.5GB** (Real-ESRGAN) — the **same** `MODEL_TABLE["image_upscale"]`
 row Image Studio's Edit "Upscale" (Task 2.4) already registered. **No Flux
 base**, so the est peak is ~0.5GB and the margin under 16GB ≈ 15.5GB
-(`meta.vram_margin_gb`).
+(`meta.vram_margin_gb`). Measured on the card: 1.3 GB at 2x and 4.9 GB at 4x (DV-267).
 
 ### Sandbox behaviour (`01_SANDBOX_WORKFLOW.md`)
 
@@ -175,11 +186,11 @@ output edge is clamped to 2560 px). `scripts/demo_video_upscale.py`
 runs the whole flow at 2x and 4x, proving base-independence (a warm
 Flux base is freed) and the before/after pairing.
 
-Deferred to Phase 8 (real GPU / Real-ESRGAN weights / ffmpeg): DV-264…269 in
-`docs/DEFERRED_VERIFICATION.md` — real per-frame upscale quality, the real
-ffmpeg extract→upscale→reassemble round trip, audio preserved in the real mux,
-base-independence in real VRAM/logs, per-frame submission throughput/caching on
-the real ComfyUI build, and the blind-authored per-frame recipe submission.
+Real checks: DV-264…269 in `docs/DEFERRED_VERIFICATION.md` (quality, every frame in
+its place, audio, no Flux base loaded, the model loaded once for all frames), all passed
+on Linux on 2026-12-16: 1.5 s a frame at 2x and 6 s at 4x. With `face_restore` the model is loaded
+again for every frame, because GFPGAN runs in between. When a cap changed the size, the
+job and the page name the real size, not just "4x" (KI-194).
 
 ### Enhance option (added 2026-12-08)
 
@@ -276,8 +287,8 @@ Claymation and 3D animation were tried the same way and dropped (`OWNER_DECISION
 
 A clip keeps its size, frame rate and audio, up to 6 s, 180 frames and 1280 px
 (`VIDEO_STUDIO_STYLE_MAX_*`, the face swap's caps). The filter looks, measured on machine 3: a 2 s 640×368
-clip takes 2–8 s; 6 s at 1280×720 takes 20 s (cinematic) to about 2 min (oil painting,
-flat vector), with up to 3.7 GB of RAM. Without ffmpeg the result is an animated WebP with
+clip takes 2–8 s (flat vector about 14 s); 6 s at 1280×720 takes 20 s (cinematic) to 2 min or
+a little more (oil painting, flat vector), with up to 4.4 GB of RAM. Without ffmpeg the result is an animated WebP with
 no sound, and the job says so.
 
 Tests: `tests/test_style_filters.py` (the filter looks), `tests/test_video_redraw.py` (Anime),

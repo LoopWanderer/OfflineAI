@@ -41,8 +41,9 @@ Phase 7 is done.
 
 - [ ] **Phases 0–6 are green** on this machine (Phase 4 has no checklist).
 - [ ] **Real mode is selected**, with the Phase-7 model files present:
-  `OFFLINE_AI_EXECUTION_MODE=real` (or the `COMPONENT_MODE` override for
-  `comfy`) so the real ReActor and Real-ESRGAN are used.
+  `OFFLINE_AI_EXECUTION_MODE=real` (or
+  `OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real`) so the real ReActor,
+  Real-ESRGAN, FLUX and vision model are used.
 - [ ] **The network is physically disconnected.** Pull the Ethernet cable
   and disable Wi-Fi **before** running the checklist. **DV-274.**
 
@@ -60,17 +61,21 @@ and prints **PASS / FAIL** per item.
 python scripts\verify_phase7.py
 ```
 
+Stop the app first: the script boots its own copy in-process, whose start and
+stop wipe the app's session files and Knowledge Base.
+
 - [ ] The script finishes with **`PHASE 7 OFFLINE VERIFY: PASS (10 passed,
   0 failed / 10 checks)`** and exit code 0. **DV-274.**
 
 > **Real mode** (KI-148, 2026-12-15). Set the engines real for the run
 > (`OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real`) and give the
-> script real inputs: `--clip` (an mp4/webm/mov: an animated WebP can't reach
-> `VHS_LoadVideo`, KI-093), `--face-source` (a photo with one clear face) and
+> script real inputs: `--clip` (a short clip of one person, with sound: the script's own
+> stand-in is a few plain colours), `--face-source` (a photo with one clear face) and
 > `--staged-image` (a staged room for the pan-and-zoom clip), plus `--out DIR` to save
 > every clip, to look at. Each job waits up to `--timeout S` (1800 s by default
 > with an engine real, 60 s in mock mode). "Nothing loaded" (P7-07, P7-08) is the
-> run's starting reading plus 1 GB. Results on machine 3: `BRINGUP_LOG.md` 2026-12-15.
+> run's starting reading plus 1 GB. Results on machine 3: `BRINGUP_LOG.md` 2026-12-15
+> and 2026-12-16 (10 of 10).
 
 The 10 automated checks and the manual/UI item each backs:
 
@@ -104,6 +109,9 @@ after you observe it.
 - [ ] Upload a source face + a short target clip, run the swap. The face is
   swapped on every frame; the job shows per-frame progress. **DV-259,
   DV-260.**
+- [ ] Swap once on a clip without sound and once on an animated PNG or WebP: both work, at
+  the clip's own speed, and the page says "This clip has no audio track." **DV-308,
+  DV-325, DV-384.**
 - [ ] Confirm (server log / VRAM meter) that **no Flux base** is
   loaded during the swap — only the small ReActor tool. **DV-262.**
 
@@ -116,7 +124,8 @@ resident; `job.meta.base_independent == true`).
 - [ ] Open **Upscale**. The expectation line says per-frame upscaling is
   **slow** (visible before any job runs).
 - [ ] Upload a short clip, upscale 2x. A before/after preview shows genuinely
-  larger/sharper frames; progress is accurate. **DV-264.**
+  larger/sharper frames; progress is accurate. The result's long side stops at 2560 px;
+  where that cuts the size asked for, the page says so. **DV-264, DV-325.**
 - [ ] Confirm **no Flux base** is loaded — only Real-ESRGAN.
   **DV-267.**
 - [ ] Tick **Enhance too** on a dim, noisy phone clip (Light noise reduction,
@@ -141,7 +150,7 @@ job and an Enhance job, `model_manager.status().loaded_models ==
   colours. The audio is kept, and the clip's size and length are the original's.
   **DV-304.**
 - [ ] Run one look at the slider's subtle end and its strong end: the difference is
-  plain. Tick **Letterbox** with Cinematic: black bars, top and bottom.
+  plain. Tick **Add cinema bars (2.39:1)** with Cinematic: black bars, top and bottom.
 - [ ] For these six the bars are named ("Choosing the colours", "Applying the look 40/165"), and the
   VRAM meter doesn't move.
 
@@ -180,12 +189,15 @@ the log).
 
 ## 7. Release VRAM returns to baseline
 
-- [ ] With a tool resident (from a Face Swap), click **Release VRAM** on the
-  dashboard. The bar drops to baseline within seconds, and `nvidia-smi` confirms the
+- [ ] With a tool resident (from a Face Swap), click **Release VRAM** in the page's top
+  bar (not on the dashboard: leaving Video Studio already unloads it, KI-130). The bar
+  drops to baseline within seconds, and `nvidia-smi` confirms the
   GPU memory is freed.
 - [ ] Start an **Anime** clip and click **Release VRAM** once FLUX is drawing; answer **OK**.
   The card empties within seconds and stays empty, and the page says "Stopped: Release VRAM
   freed the GPU." Start a Face Swap: it runs as usual (the owner's answer O).
+- [ ] Start a Face Swap and click **Cancel** beside its bar: within seconds the GPU is
+  quiet and the page says "Stopped: you cancelled it." **DV-318.**
 
 *Automated echo:* **P7-07** (warm a Face Swap job → `loaded_models` non-empty →
 `POST /api/vram/release` → `loaded_models == []`, `estimated_vram_gb == 0`).
@@ -244,7 +256,7 @@ job).
 - [ ] `scripts\verify_phase7.py` → **PASS (10 passed, 0 failed)** in **real**
   mode with the network out (**DV-274**).
 - [ ] Every manual box above ticked (the rows they cite: the live ones among
-  DV-259…DV-275, DV-283, DV-303…DV-305).
+  DV-259…DV-275, DV-283, DV-303…DV-305, DV-308, DV-318, DV-325, DV-384).
 - [ ] The peak-VRAM table (§9) has its "Real peak" column filled in from the
   production machine.
 - [ ] Committed and tagged **`phase-7-complete`**

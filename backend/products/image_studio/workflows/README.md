@@ -155,17 +155,12 @@ service injects ControlNet `strength=0` so the structure pass is inert — but
 because the graph is static, the ControlNet Union model + the preprocessor node
 still **load and run** on real hardware, just with nulled influence. Skipping
 that VRAM/compute for the IP-Adapter-only case (a separate ControlNet-free
-reference recipe, or runtime node-pruning) is a **Phase-8 optimisation**, not
-wired here — the sandbox validates the single-recipe path.
+reference recipe, or runtime node-pruning) isn't wired here.
 
-> **Blind-authored, reconciled in Phase 8** (`dev_phases/01_SANDBOX_WORKFLOW.md`
-> §5). The XLabs IP-Adapter apply node (`ApplyFluxIPAdapter`), the ControlNet
-> Union `type` node, the `controlnet_aux` preprocessor names, and the
-> MultiGPU/DisTorch T5-offload loader are the expected values to confirm on real
-> hardware — see `docs/DEFERRED_VERIFICATION.md` (DV-077…) and
-> `docs/COMFYUI_CUSTOM_NODES.md`. The sandbox validates that every referenced
-> model **filename** is in the offline-bundle manifest and that every injection
-> target resolves; node *behaviour* is Phase-8 work.
+> All of these nodes and files have run on the real ComfyUI 0.47
+> (`docs/DEFERRED_VERIFICATION.md`, DV-077…DV-081, passed on Linux in December 2026;
+> `docs/COMFYUI_CUSTOM_NODES.md`). The tests check that every referenced model
+> **filename** is in the offline-bundle manifest and that every injection target resolves.
 
 ## Edit recipes (Task 2.4)
 
@@ -241,14 +236,9 @@ Injectable nodes:
 - **`facerestore.json`** — `ReActorRestoreFace` (`Restore Face (GFPGAN)`,
   `model="GFPGANv1.4.pth"`, `visibility` = the strength control injected). No Flux.
 
-> **Blind-authored, reconciled in Phase 8** (§5). The BiRefNet loader/apply
-> classes (`LoadRembgByBiRefNetModel`/`RembgByBiRefNet`), the ReActor
-> `ReActorRestoreFace` face-restore node + its `facedetection`/`visibility`
-> widgets, the `InpaintModelConditioning`/`ImagePadForOutpaint` core-node
-> behaviour, and the model filenames (`flux1-fill-dev-fp8.safetensors`,
-> `RealESRGAN_x{2,4}plus.pth`, `GFPGANv1.4.pth`, `BiRefNet.safetensors`) are the
-> expected values to confirm on real hardware — see `docs/DEFERRED_VERIFICATION.md`
-> (DV-082…DV-089) and `docs/COMFYUI_CUSTOM_NODES.md`.
+> All six recipes have run on the real ComfyUI 0.47 (`docs/DEFERRED_VERIFICATION.md`,
+> DV-082…DV-089, on Linux). Since then `replacebg.json` was changed (KI-232, the owner's answer
+> AB) and checked again (DV-374, DV-390).
 
 ## Control-heavy recipes (Task 2.5): sketch-to-image + style transfer
 
@@ -344,9 +334,9 @@ Input **images** via `run_workflow(input_images={selector: path})`: the sketch �
 > node, and the filenames (`flux1-dev-Q5_K_S.gguf`, `flux1-dev-Q4_K_M.gguf`,
 > `mistoline_flux.dev_v1.safetensors`,
 > `FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors`,
-> `flux-ip-adapter-v2.safetensors`, `clip_vision_l.safetensors`) are the expected
-> values to confirm on real hardware — see `docs/DEFERRED_VERIFICATION.md`
-> (DV-090…DV-096) and `docs/COMFYUI_CUSTOM_NODES.md`.
+> `flux-ip-adapter-v2.safetensors`, `clip_vision_l.safetensors`) all work on the card
+> (`docs/DEFERRED_VERIFICATION.md`, DV-090…DV-096, on Linux 2026-12-10). `ScribblePreprocessor`
+> has only been checked by name.
 
 ## Try-On recipes (Task 2.6): CatVTON-Flux on FLUX.1-Fill-dev
 
@@ -381,7 +371,12 @@ CatVTON LoRA attaches with `LoraLoaderModelOnly` (`catvton-flux-lora.safetensors
 only load (< 16GB throughout). Working resolution is kept conservative
 (`IMAGE_STUDIO_TRYON_MAX_EDGE`, 768) because the concat doubles the canvas width.
 
-### The agnostic mask: automatic first, manual fallback (`tryon_mask.json`)
+### The agnostic mask (`tryon_mask.json`): painted on the page
+
+**The page asks the user to paint the mask.** The automatic one isn't offered: no installed
+node pack provides `CatVTONAutoMasker` (KI-049, won't fix, 2026-12-15), so `tryon_mask.json`
+has never run on the card and `scripts/check_workflows.py` lists it as failing, as expected.
+The code for it stays:
 
 The clothing region to repaint is built the way the CatVTON automasker does it —
 **SCHP human-parsing + DensePose**, parameterised by garment `cloth_type`
@@ -394,8 +389,8 @@ with two implementations (`config.component_mode("tryon_mask")`):
   category's body band, so the whole flow (auto-mask preview, manual fallback,
   Fill inpaint) runs end to end in the sandbox and is assertable in tests.
 
-The **manual fallback** reuses the Task 2.4 mask-brush canvas: a painted mask,
-passed as `mask`, is used directly instead of auto-detecting.
+The painted mask comes from the Task 2.4 mask-brush canvas; passed as `mask`, it is used
+directly instead of auto-detecting.
 
 ### Injectable nodes (titles)
 
@@ -421,15 +416,8 @@ garment via the Generate **T2I** recipe (`generate_t2i.json`, `POST /generate`
 with a garment-isolating prompt suffix) and feeds the result into the garment
 slot in one click — a frontend orchestration reusing the proven Generate plumbing.
 
-> **Blind-authored, reconciled in Phase 8** (§5). The image-concat node
-> (`ImageConcanate`, KJNodes) and the mask-composite chain (`SolidMask` /
-> `MaskComposite` / `ImageCrop`, core), and especially the CatVTON automasker node
-> (`CatVTONAutoMasker` + its `cloth_type` widget and the SCHP/DensePose model
-> filenames `exp-schp-201908301523-atr.pth`, `densepose_rcnn_R_50_FPN_s1x.pkl`)
-> are the expected values to confirm against the installed CatVTON-Flux nodes —
-> see `docs/DEFERRED_VERIFICATION.md` (DV-097…) and `docs/COMFYUI_CUSTOM_NODES.md`.
-> The exact CatVTON-Flux ComfyUI graph may fold the concat/crop/mask into a
-> dedicated node pair; reconcile `tryon.json` against it in Phase 8.
+> `tryon.json` has run on the real ComfyUI 0.47 without a node error, with painted masks
+> (`docs/DEFERRED_VERIFICATION.md`, DV-097, DV-099…DV-102, on Linux 2026-12-11).
 
 ## Custom Subject inference (Task 2.8)
 
@@ -493,13 +481,11 @@ shape. It immediately lists in `GET /subject/loras`, downloads, and selects
 in the Infer picker exactly like a trained LoRA; the dev-machine manual-import
 path (`docs/FLUXGYM_SETUP.md` §4) is now also reachable from the UI.
 
-> **Blind-authored, reconciled in Phase 8** (§5). `LoraLoaderModelOnly` is a
-> **core** ComfyUI node (no new custom node — already used by Try-On's
-> CatVTON LoRA above), so this recipe needs no new install step. What's
-> unverified until real hardware: the trigger token actually steering the
-> fp8 base toward the trained subject, and the strength slider's perceptual
-> effect on a real render — see `docs/DEFERRED_VERIFICATION.md`
-> (DV-111…DV-116).
+> `LoraLoaderModelOnly` is a **core** ComfyUI node (no new custom node — already used by
+> Try-On's CatVTON LoRA above), so this recipe needs no new install step. On the card a
+> trained LoRA renders its subject and the strength slider works
+> (`docs/DEFERRED_VERIFICATION.md`, DV-111…DV-115, passed on Linux); switching to and
+> from Edit's models in one session is only partly checked (DV-116).
 
 ## Face swap (Task 2.9)
 
@@ -530,8 +516,7 @@ The **optional GFPGAN restore pass** (§4.2 "optional GFPGAN restore pass") is a
 chained `ReActorRestoreFace` node. The `ReActorFaceSwap` node's own
 `face_restore_model` stays `"none"` so the restore is an explicit, injectable
 second node; `restore=false` nulls it with `visibility=0.0` (the node stays in
-the static graph, inert — truly pruning it is a Phase-8 optimisation, mirroring
-Generate's strength-0 ControlNet).
+the static graph, inert, like Generate's strength-0 ControlNet).
 
 ### Injectable nodes (titles)
 
@@ -543,9 +528,6 @@ Generate's strength-0 ControlNet).
 Input **images** via `run_workflow(input_images={selector: path})`: the swap's
 source face → `Source Face` and target → `Target Image`.
 
-> **Blind-authored, reconciled in Phase 8** (§5). The ReActor `ReActorFaceSwap`
-> node + its `swap_model`/`facedetection`/`face_restore_model` widgets and the
-> filenames (`inswapper_128.onnx`, `GFPGANv1.4.pth`) are the expected values
-> to confirm on real hardware — see `docs/DEFERRED_VERIFICATION.md`
-> (DV-117…DV-119, DV-123) and `docs/COMFYUI_CUSTOM_NODES.md`. Swap *quality*
-> on real frontal photos is Phase-8 work.
+> `faceswap.json` has run on the real ComfyUI 0.47 without a node error, and the swapped
+> face looks right (`docs/DEFERRED_VERIFICATION.md`, DV-117…DV-119, DV-123, passed on
+> Linux 2026-12-11 with made-up faces; `docs/COMFYUI_CUSTOM_NODES.md`).

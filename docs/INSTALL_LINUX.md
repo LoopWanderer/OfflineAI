@@ -6,18 +6,18 @@ The design rules don't change: 16 GB VRAM ceiling, one product at a time, nothin
 across restarts.
 
 Tested on Ubuntu 20.04 (x86_64) with an NVIDIA RTX 2000 Ada 16 GB, driver 595 / CUDA 13.2 and
-Python 3.12, on two machines: the RunPod pod (retired) and machine 2, a Kasm container
-(`docs/PROJECT_STATUS.md` §4). Setting up another machine: follow this guide top to bottom, after the
-checklist in `docs/PROJECT_STATUS.md` §4a.
+Python 3.12, on three machines: the RunPod pod (retired), machine 2 (gone) and machine 3, the
+current one since 2026-12-15, both Kasm containers (`docs/PROJECT_STATUS.md` §4). Setting up another
+machine: follow this guide top to bottom, after the checklist in `docs/PROJECT_STATUS.md` §4a.
 
 ## 0. Before you start
 
 | Need | Why / how to check |
 |---|---|
-| NVIDIA driver that supports **CUDA 13.2** (595 series; both bring-up machines ran 595.112.07) | `nvidia-smi` must show `CUDA Version: 13.2` or higher. Both venvs get torch from PyPI, whose Linux build is CUDA 13.2 (`torch 2.15.0+cu132` on the bring-up machine). On an older driver, either upgrade it or install torch into each venv from the newest PyTorch index the driver supports (e.g. `uv pip install --python env/bin/python torch --index-url https://download.pytorch.org/whl/cu128`; the same for `engines/comfyui/venv/bin/python` with `torchvision`), then check `torch.cuda.is_available()`. |
+| NVIDIA driver that supports **CUDA 13.2** (595 series; machine 3 runs 595.112.13) | `nvidia-smi` must show `CUDA Version: 13.2` or higher. Both venvs get torch from PyPI, whose Linux build is CUDA 13.2 (`torch 2.15.0+cu132` on the bring-up machine). On an older driver, either upgrade it or install torch into each venv from the newest PyTorch index the driver supports (e.g. `uv pip install --python env/bin/python torch --index-url https://download.pytorch.org/whl/cu128`; the same for `engines/comfyui/venv/bin/python` with `torchvision`), then check `torch.cuda.is_available()`. |
 | `git`, `curl`, `wget`, `ffmpeg`, `build-essential` | `sudo apt-get install git curl wget ffmpeg build-essential` (Ubuntu 24.04: also `python3.12-venv`, because `setup_comfyui_linux.sh` builds ComfyUI's venv with the system python3.12 when there is one; on 20.04/22.04 it uses uv's Python). ffmpeg and ffprobe must be on `PATH`: Video Studio's upscale and face swap extract and reassemble frames with them, MP3 export (music) and decoding a recorded vocal need them, and video frame reading falls back to them when OpenCV can't. |
 | [uv](https://docs.astral.sh/uv/) | `curl -LsSf https://astral.sh/uv/install.sh \| sh`. It fetches Python 3.12 if the distro's is older (Ubuntu 20.04 has 3.8), and it works where `pip install` is blocked (Ubuntu 23.04+ marks the system Python "externally managed"). |
-| ~165 GB free disk (~145 GB without the optional packs) | models ~130 GB (133 GiB measured on machine 2 on 2026-12-13 with Wan2.2's 12 GiB, no longer downloaded: ComfyUI `models/` 78, the preprocessor checkpoints 1.8, `hf_home/` 38 of which the optional packs are ~21, FluxGym's T5 9.2, `models_gguf/` 5.7), `env/` ~7 GB, ComfyUI's venv ~9 GB, llama.cpp ~2 GB, plus the CUDA 12.8 packages of §3a. Short of room on the project disk: `model_store.local` (§3b). |
+| ~165 GB free disk (~145 GB without the optional packs) | models ~130 GB (122 GiB measured on machine 3 on 2026-12-17: ComfyUI `models/` 67, the preprocessor checkpoints 1.8, `hf_home/` 38 of which the optional packs are ~21, FluxGym's T5 9.2, `models_gguf/` 5.7), `env/` ~7 GB, ComfyUI's venv ~9 GB, FluxGym's venv ~8 GB, llama.cpp ~2 GB, plus the CUDA 12.8 packages of §3a (~2.4 GB). uv also keeps what it downloaded in `~/.cache/uv` (20 GB on machine 3, not counted here); `uv cache clean` empties it. Short of room on the project disk: `model_store.local` (§3b). |
 | RAM | the design assumes 64 GB. The bring-up machine was capped at 29.5 GB and peaked at 19–21 GB on FLUX jobs. |
 | A Hugging Face account that accepted the FLUX licences | §4b. Log in on the new machine before the first ComfyUI download. |
 
@@ -38,9 +38,13 @@ You need Python 3.11 or 3.12. uv (§0) fetches 3.12 if the distro ships an older
 git clone https://github.com/LoopWanderer/OfflineAI && cd OfflineAI
 uv venv -p 3.12 env
 source env/bin/activate
-uv pip install -r requirements.txt huggingface_hub pytest   # pytest: only for the test suite
+uv pip install -r requirements.txt torch==2.15.0 huggingface_hub pytest   # pytest: only for the test suite
 ./start_offline_ai.sh            # then open http://127.0.0.1:8000
 ```
+
+`torch==2.15.0` is the version everything was tested with. `requirements.txt` doesn't pin torch, so
+without it you get the newest one (2.16.0 in December 2026, untested), and the torchvision of §5b no
+longer fits.
 
 Every product opens and runs end to end with placeholder outputs. The resource meter shows real RAM
 and real VRAM (via NVML).
@@ -99,7 +103,7 @@ compatible. The full toolkit isn't needed.
 `OFFLINE_AI_MODEL_STORE`. Both downloaders then write new model files there and leave a symlink at
 the usual path, so nothing else changes (`scripts/model_store.py`). Files already in place stay put.
 Leave it unset on the production PC and on machines with room. The RunPod pod (retired) used one
-because its `/workspace` was nearly full; machine 2 keeps every model in place. The download commands
+because its `/workspace` was nearly full; machines 2 and 3 keep every model in place. The download commands
 fetch only what is missing, so re-running them is safe.
 
 ```bash
@@ -128,7 +132,7 @@ run it on CPU with `OFFLINE_AI_KB_WHISPER_DEVICE=cpu`.
 | Image understanding (mmproj vision file) | shapes, colours and text in an uploaded image read correctly |
 | Knowledge Base text ingest (real bge-m3, CPU) + grounded chat | answer drawn only from the uploaded document (relevance 0.77); first ingest ~4 min while bge-m3 loads from network storage |
 | Knowledge Base audio ingest (real faster-whisper large-v3, GPU) | accurate timestamped transcript; ~3.8 GB VRAM |
-| Ctrl+C shutdown | `llama-server` stopped, VRAM back to baseline (Ctrl+C signals the whole process group; a SIGTERM to uvicorn alone leaves `llama-server` running, KI-101) |
+| Ctrl+C shutdown | `llama-server` stopped, VRAM back to baseline (Ctrl+C signals the whole process group; since 2026-12-16 a SIGTERM to uvicorn alone stops it too, KI-101) |
 
 Bring-up fixes found while running for real: the VLM download repo is
 `ggml-org/Qwen2.5-VL-7B-Instruct-GGUF` (the previous `bartowski/...` id doesn't exist), and PyAV is
@@ -181,17 +185,22 @@ as the bring-up does for `--highvram` runs), the app uses that one, says so in i
 it running when the app exits (KI-114).
 
 To check every recipe against the installed nodes, start ComfyUI by hand the way the app does, run
-the checker, then stop only that process:
+the checker, then stop only that process. Download the models first (§4b): with an empty
+`models/facerestore_models/`, ReActor fetches four restore models (1.36 GB) by itself as soon as its
+nodes are listed or used, and the app needs only one of them (GFPGANv1.4, group `tools`). The
+`ORT_DISABLE_TELEMETRY` line turns off usage reports; the app does the same when it starts ComfyUI
+itself (KI-191):
 
 ```bash
 R=$PWD; cd engines/comfyui/ComfyUI
 CUDA_LIBS=$(ls -d "$R"/engines/comfyui/venv/lib/python3.12/site-packages/nvidia/*/lib | paste -sd:)  # KI-153
+ORT_DISABLE_TELEMETRY=1 YOLO_OFFLINE=true NO_ALBUMENTATIONS_UPDATE=1 ALBUMENTATIONS_NO_TELEMETRY=1 \
 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HOME=$R/hf_home LD_LIBRARY_PATH=$CUDA_LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
   ../venv/bin/python -s main.py --listen 127.0.0.1 --port 8188 --disable-auto-launch --dont-print-server \
   >> ../comfyui.log 2>&1 &
 echo $! > ../comfyui.hand.pid; cd "$R"
 until curl -sf http://127.0.0.1:8188/system_stats >/dev/null; do sleep 2; done   # ~10 s on a local disk
-env/bin/python scripts/check_workflows.py -q   # all but one pass (below)
+env/bin/python scripts/check_workflows.py -q   # 36 of the 37 recipes pass (below)
 kill "$(cat engines/comfyui/comfyui.hand.pid)"
 ```
 
@@ -273,7 +282,8 @@ OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real env/bin/python scr
 - **A load right after leaving a FLUX job waits for ComfyUI** (KI-157): ComfyUI frees the card only
   when the interrupted step ends, so a llama-server, whisper, XTTS or ACE-Step load waits until
   ComfyUI is idle and its VRAM has dropped, up to 30 s (`OFFLINE_AI_COMFY_FREE_WAIT_S`; `0` turns
-  the wait off). The server log says how long it waited ("waited N s for ComfyUI to free the card").
+  the wait off). The same wait applies after a finished job, while ComfyUI still holds FLUX (KI-178).
+  The server log says how long it waited ("waited N s for ComfyUI to free the card").
 - **A stuck ComfyUI is restarted** (KI-160): a prompt that waits in ComfyUI's queue with nothing
   running and no progress for 120 s (`OFFLINE_AI_COMFY_STALL_S`; `0` turns the check off) fails its
   job with "The image engine stopped responding. It has been restarted; please try again.", and the
@@ -304,14 +314,15 @@ The rest is the Phase 8 bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`). Lin
 - **FluxGym**: the trainer runs in FluxGym's own venv, `engines/fluxgym/env/bin/python` on Linux
   (`OFFLINE_AI_FLUXGYM_PYTHON_EXE`), not the app's `env/` (`docs/FLUXGYM_SETUP.md`).
 - **Subprocesses**: on Windows, engines start without a console window. On Linux they are ordinary
-  child processes. Stop the app with Ctrl+C: the signal reaches the whole process group, which
-  stops llama-server; the shutdown path stops ComfyUI and wipes the Knowledge Base. (The shutdown
-  path itself never stops llama-server, so a SIGTERM to uvicorn alone leaves it running, KI-101.)
-- **Models** for every later stage (on the pod since 2026-12-09; on machine 2 since 2026-12-12):
+  child processes. Stop the app with Ctrl+C: the signal reaches the whole process group. The shutdown
+  path stops llama-server, then ComfyUI, and wipes the Knowledge Base; a SIGTERM to uvicorn alone does
+  the same (KI-101, fixed 2026-12-16). After a crash, the next start stops the llama-server that was
+  left running (KI-007).
+- **Models** for every later stage (on machine 3 since 2026-12-15):
 
   ```bash
   env/bin/python scripts/download_all.py --phase 7 --dry-run   # plan + on-disk status
-  env/bin/python scripts/download_all.py --phase 7             # FluxGym T5, XTTS-v2, ACE-Step, the invitations' CJK font
+  env/bin/python scripts/download_all.py --phase 7             # FluxGym T5 + 2 tokenizers, XTTS-v2, ACE-Step, the invitations' CJK font
   env/bin/python scripts/download_all.py --phase 7 --packs     # + SigLIP-2, ColQwen2.5, Higgs Audio v2 (optional)
   ```
 
@@ -319,7 +330,8 @@ The rest is the Phase 8 bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`). Lin
   FluxGym's checkout goes into a folder that already holds its downloaded files
   (`docs/FLUXGYM_SETUP.md` §2.1).
 - **Video Studio**: Face Swap needs the VideoHelperSuite and ReActor packs, which
-  `setup_comfyui_linux.sh` already installs; Style's filter looks need nothing (OpenCV on the CPU), and its Anime look
+  `setup_comfyui_linux.sh` already installs; Style's filter looks need no model (OpenCV on the CPU;
+  without ffmpeg the clip is an animated WebP, not an mp4), and its Anime look
   uses Image Studio's FLUX and ControlNet files and the chatbot's vision model. Wan2.2
   is no longer used or downloaded (2026-12-15); on a machine that has them, its three files
   (`unet/wan2.2-ti2v-5b-Q8_0.gguf`, `clip/umt5-xxl-encoder-Q8_0.gguf`, `vae/wan2.2_vae.safetensors`,
@@ -349,9 +361,11 @@ uv pip install --python env/bin/python -c /tmp/env_pins.txt six==1.17.0 \
 - The licence (CPML, non-commercial) was accepted by the owner on 2026-12-15. The app sets
   `COQUI_TOS_AGREED=1` itself (`start_offline_ai.sh`/`.bat` and `backend/config.py`), so the first
   load never stops at coqui's licence prompt (KI-098).
-- Weights: `scripts/download_all.py --phase 7` (coqui/XTTS-v2 into `hf_home/`).
+- Weights: `scripts/download_all.py --phase 7` (tts-hub/XTTS-v2 into `hf_home/`).
+- **Chinese speech** needs `pypinyin`, which comes with 5b. Without 5b, add `pypinyin==0.53.0` to the
+  command above; until then the language list shows "Chinese (not installed)".
 
-**Japanese speech** needs five more packages (KI-197; the other six languages don't). Installed on
+**Japanese speech** needs five more packages (KI-197; no other language needs them). Installed on
 machine 3 on 2026-12-16: these five were added (252 MB on disk) and nothing else changed.
 
 ```bash

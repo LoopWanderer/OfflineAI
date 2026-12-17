@@ -83,7 +83,9 @@ python scripts\verify_phase1.py
 
 Stop the app first: the script boots its own copy in-process, whose start and
 stop wipe the Knowledge Base store, and in real mode it starts its own
-llama-server on port 8080.
+llama-server on port 8080. In real mode each job waits up to `--timeout S`
+(1800 s by default), and `--out DIR` saves the replies, translations, essay and
+novel, to read.
 
 - [ ] The script finishes with **`PHASE 1 OFFLINE VERIFY: PASS (13/13
   checks passed)`** and exit code 0. **DV-067.**
@@ -169,7 +171,10 @@ to the model; a switch with nothing to clear correctly reports
   with no commentary/preamble in the output.
 - [ ] **Spot-check at least three** (e.g. one you can read, plus two
   others) for fluency and faithfulness, or via back-translation. **DV-048.**
-- [ ] Submit a 5,000+ word document and confirm it completes via chunking.
+- [ ] Submit a 5,000+ word document and confirm it completes via chunking: the bar
+  counts the parts ("Translating part 3 of 12"), the translation so far grows
+  below it, and the whole text comes back in the target language. Where the AI
+  still got a part wrong, a note says so. **DV-320.**
   (Translation no longer uses the Knowledge Base, so the old glossary check,
   DV-049, is retired.)
 
@@ -188,14 +193,20 @@ multi-paragraph input that must chunk into several VLM calls).
   voice, and the timeline hold across the two chapters. This is a quick
   smoke test, distinct from Task 1.6's own 5-chapter validation novella
   (**DV-060**) which is the risk-register gate (**DV-064**) for the full
-  200–300pp path.
+  200–300pp path. The page calls the book a draft in which events can repeat,
+  beside the form and above the finished book (the owner's answer BB).
+- [ ] While the novel is being written, start an essay: it is refused with "A novel
+  is still being written, and only one can be written at a time. …" (KI-014). Then
+  click **Cancel** beside the novel's bar: it ends with "Stopped: you cancelled it."
+  within seconds, the VLM stays loaded, and the essay can be started. **DV-318.**
 - [ ] Download both as `.md`/`.txt`.
 
 *Automated echo:* **P1-06** (the essay job completes, assembled with a
 title + headings, non-zero word count), **P1-07** (the 2-chapter novel job
 completes and its **structural** consistency check — named cast, timeline,
-every thread resolved, the central one included — passes; the
-token log shows **zero** context-window overflows).
+every thread resolved, the central one included — passes (in real mode a
+question of the plot left open is only a note; a book that repeats itself still
+fails, KI-187); the token log shows **zero** context-window overflows).
 
 ## 6. A KB-grounded answer works offline
 
@@ -290,12 +301,12 @@ same run is still there).
 ## Exit criteria
 
 - [ ] `scripts\verify_phase1.py` → **PASS (13/13)** in **real** mode with
-  the network out (**DV-067**; passed 13/13 in real mode on machine 3 on
-  2026-12-16 with the network connected. Since then P1-05 also fails when parts
-  of a translation come back in English, so expect 12/13 until KI-185 is fixed).
+  the network out (**DV-067**; passed 13/13 in real mode on machine 3, last on
+  2026-12-17, with the network connected. P1-05 also fails when parts of a
+  translation come back in English, KI-185).
 - [ ] Every manual box above ticked (**DV-068 / DV-070** and the
   per-feature DV rows they cite — DV-040 … DV-066, DV-276 … DV-278, DV-294,
-  DV-295 and DV-298).
+  DV-295, DV-298, DV-318 and DV-320).
 - [ ] Peak VRAM observed during the run recorded below. (Linux, machine 3,
   2026-12-16: 7.22 GB, 405 s.)
 - [ ] Committed and tagged **`phase-1-complete`**

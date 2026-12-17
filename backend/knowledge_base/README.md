@@ -39,7 +39,8 @@ and everything else run for real):
 - **`lifecycle.py`** — `wipe_store()` empties the store on server startup
   AND shutdown (both hooks registered in `backend/main.py`'s lifespan).
 
-Store layout (all runtime-only, wiped on every start/stop):
+Store layout (all runtime-only, wiped on every start/stop; `OFFLINE_AI_KB_STORE_DIR` moves
+the whole folder, as the tests do, KI-151):
 
 ```
 store/
@@ -67,8 +68,9 @@ pluggable `Ingestor` interface (`01_PROJECT_DESIGN.md` §8.2):
   **~500 tokens with overlap** (`kb_service.chunk_document_text`).
 - **Images** — **VLM-captioned** (memory-guarded, via `backend/vlm.py`);
   the caption is indexed and the original stored.
-- **Video** — **keyframes** extracted (OpenCV/ffmpeg, one every N seconds,
-  capped) and **VLM-captioned**, plus the **audio track transcribed with
+- **Video** — **keyframes** extracted (OpenCV/ffmpeg, one every 5
+  seconds, at most 12: `KB_VIDEO_KEYFRAME_INTERVAL_S`, `KB_VIDEO_MAX_KEYFRAMES`)
+  and **VLM-captioned**, plus the **audio track transcribed with
   faster-whisper** (timestamps). Captions + transcript segments are indexed
   with their timecodes; each keyframe image is stored next to the original.
 - **Audio (mp3/wav/…)** — **transcribed with faster-whisper**, timestamped
@@ -76,6 +78,8 @@ pluggable `Ingestor` interface (`01_PROJECT_DESIGN.md` §8.2):
   Chinese, which it makes worse). If the recording seems to end in a piece of that
   sentence, its last part is read once more without it, and only what isn't heard
   again goes (KI-236); the same for any part that is nothing but its words (KI-252).
+  The four `KB_WHISPER_*` settings behind this (skip silence, carry no text over, show the
+  sentence, no part over 7 seconds; KI-183) are in `backend/config.py`.
 
 **Async + pollable progress.** `POST /api/kb/add` stages the upload and
 returns a `queued` record immediately; the heavy work runs in a background
@@ -101,7 +105,9 @@ again when it finishes." (the model keys go to the log only, B8 2026-12-15). A T
 way round, an image, video or audio added while another product's job holds the
 GPU (e.g. a Text Hub essay or novel) fails at once with that job's busy message:
 the row shows Failed, and hovering it gives the reason. The KB's own processing
-is not cancelled by a page wipe (it is a background service).
+is not cancelled by a page wipe (it is a background service), but the Cancel button in a
+document's row stops that one, and Release VRAM stops them all. When the app stops, it ends
+the documents still being processed first and then wipes the store (KI-034).
 
 **Answer-time pixels.** `KnowledgeBase.resolve_media(hits)` /
 `ingest.resolve_media(hits)` attach the **original file path** to image /
@@ -113,8 +119,8 @@ pixels — not just the caption — to the VLM.
 timestamped segments), and keyframe decode (synthetic frames when no
 OpenCV/ffmpeg) are mocked; parsing/chunking/indexing/progress/resolve_media
 run for real. Real caption grounding, real whisper output, and real
-keyframe decode are deferred to Phase 8 (docs/DEFERRED_VERIFICATION.md
-DV-019..DV-023).
+keyframe decode: DV-019..DV-023 in docs/DEFERRED_VERIFICATION.md, passed on
+Linux by 2026-12-16 (DV-022, a whole video, in part).
 
 Run `python scripts/test_kb_ingest.py` for the mock-mode acceptance
 walkthrough (one of each media type ingested with visible progress + a
@@ -124,7 +130,8 @@ picker upload of several files, per-item progress, Open in a new tab or
 Download, Delete and "Clear Knowledge Base" behind confirm dialogs). Accepted
 types: documents .txt .pdf .docx; images .png .jpg .jpeg .gif .webp .bmp;
 video .mp4 .webm .mov .mkv .avi .m4v; audio .mp3 .wav .m4a .ogg .oga .flac
-(anything else gets a 415). There is no upload size limit.
+(anything else gets a 415). A file may have up to 4 GB (`KB_MAX_UPLOAD_MB`, KI-033); a bigger one
+gets a 413, and a full disk a 507. Uploads go straight to disk (`backend/uploads.py`).
 
 ## Task 0.13 status — optional visual packs (built, both default OFF)
 
@@ -157,5 +164,5 @@ Weights are fetched by **`python scripts/download_all.py --packs`**. Run
 `python scripts/demo_visual_packs.py` for the mock-mode walkthrough — flags
 off (nothing changes) → SigLIP on (image found by look) → ColQwen on (the
 printed VLM-unload → swap → reload-nothing Model-Manager sequence). Real
-model quality and the real GPU swap are deferred to Phase 8
-(`docs/DEFERRED_VERIFICATION.md` DV-031..DV-035).
+model quality and the real GPU swap have not been checked yet
+(`docs/DEFERRED_VERIFICATION.md` DV-031..DV-035, pending).

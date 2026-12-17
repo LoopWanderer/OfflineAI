@@ -70,8 +70,7 @@ is done.
 > `docs/DEFERRED_VERIFICATION.md` (the live Phase-6 rows among **DV-211…DV-238**
 > from Tasks 6.1–6.5, plus this task's **DV-249…DV-250**) and confirmed by re-running
 > this checklist in **real mode** in Phase 8 (the script has real-mode checks since
-> KI-148's fix, 2026-12-15, but has not run on the card yet: XTTS-v2 and ACE-Step
-> aren't installed).
+> KI-148's fix, 2026-12-15, and passes on machine 3's card, see §1).
 >
 > **A finding this task's peak-VRAM check surfaced.** A naive "poll
 > `/api/resources` right after each job completes" approach *understates*
@@ -110,8 +109,9 @@ is done.
 
 - [ ] **Phases 0–5 are green** on this machine.
 - [ ] **Real mode is selected**, with the Phase-6 model files present:
-  `OFFLINE_AI_EXECUTION_MODE=real` (or the `COMPONENT_MODE` overrides for
-  `vlm`/`comfy`/`tts`/`whisper`/`music`) so real Qwen2.5-VL / Flux / XTTS /
+  `OFFLINE_AI_EXECUTION_MODE=real` (or
+  `OFFLINE_AI_COMPONENT_MODES=vlm=real,comfy=real,tts=real,whisper=real,music=real`)
+  so real Qwen2.5-VL / Flux / XTTS /
   faster-whisper / ACE-Step are used. *(In the
   sandbox this stays `mock`; the checklist still runs, proving plumbing +
   orchestration + VRAM accounting.)*
@@ -131,6 +131,9 @@ FAIL per item**.
 python scripts\verify_phase6.py
 ```
 
+Stop the app first: the script boots its own copy in-process, whose start and
+stop wipe the app's session files and Knowledge Base.
+
 - [ ] The script finishes with **`PHASE 6 OFFLINE VERIFY: PASS (9 passed,
   0 failed / 9 checks)`** and exit code 0. **DV-249.** (In real mode, since
   KI-148's fix, 2026-12-15: set the Atelier's engines real, give each job
@@ -140,8 +143,8 @@ python scripts\verify_phase6.py
   one person from head to feet with `--person-photo FILE` (without one the
   try-on isn't run and P6-10 is a SKIP).
   P6-02, P6-06, P6-07 and P6-10 compare the meter with the run's starting reading
-  plus 1 GB, after waiting for the card to drop. First run on the card: machine 3,
-  2026-12-16, 8 of 9 in each of two runs; P6-09 fails now and then, KI-221.)
+  plus 1 GB, after waiting for the card to drop. On machine 3 it passes 9 of 9,
+  2026-12-17, twice, DV-385; P6-09's failures, KI-221, are fixed.)
 
 The 9 automated checks, in the order the script runs them (P6-08 reads
 every scenario's peak, so it runs last) and the manual/UI item each backs.
@@ -185,11 +188,15 @@ scenario runs).
 - [ ] Author a Spanish (A1) course focused on "travel and greetings". The
   VLM-authored course is coherent (units → lessons → vocab/exercises).
   **DV-211, DV-212** (schema-retry path).
+- [ ] The course page says that the course is written by AI and should be checked
+  (KI-220). Its titles, notes and instructions are in English, whatever language it
+  teaches (the owner's answer V). **DV-365.**
 - [ ] Open a lesson and click **Prepare flashcards & audio** (opening it shows
   only the text): flashcard images render (Flux, batched) and every
   foreign-language string has a working play button (XTTS audio).
   **DV-213, DV-214.**
-- [ ] Complete one speaking-practice exercise: record the target sentence,
+- [ ] Complete one speaking-practice exercise (**Record** is there as soon as the lesson
+  opens, **DV-369**): record the target sentence,
   get per-word ✓/✗ feedback, and see the honest note **exactly**:
   *"Offline pronunciation scoring is approximate — feedback is word-level,
   not phoneme-level."* **DV-215.**
@@ -224,6 +231,15 @@ number is kept so the references below stay valid.
 - [ ] Generate one invitation (couple names, date, venue, a preset style)
   — a clean Flux background with the wording composited via Pillow.
   **DV-235, DV-236.**
+- [ ] Make one more with names or a venue in another script (accents, Russian, Chinese or
+  Japanese; the last two need the font named in `wedding/fonts/README.md`): every letter is
+  printed. A sign the fonts don't have, such as an emoji, is
+  refused before anything is drawn. **DV-319.**
+- [ ] On **Plan**, make a **budget** for 40 guests whose notes name vegetarians and two
+  bridal bouquets at different prices. Each line is price × number (× hours) without a
+  currency sign; change a number and the estimate and the total follow, also after
+  **Save edits**. All menus together are 40, and the two bouquets are marked: **Keep only
+  this one** takes the other out of the total. **DV-381, DV-398, DV-405…DV-407.**
 - [ ] Generate one ~60s first-dance song via `music.generate()`
   (shared with the Audio Studio ACE-Step rows).
 
@@ -256,6 +272,9 @@ stays resident, so `loaded_models` is non-empty → `POST /api/vram/release` →
   it finishes.", and
   a direct request (speaking check, planner chat) gets a 503 with that text
   (KI-001, **DV-295**).
+- [ ] Start an invitation and click **Cancel** beside its bar: within seconds the GPU is
+  quiet and the page says "Stopped: you cancelled it."; the next one runs as usual.
+  **DV-318.**
 
 *Automated echo:* **P6-07** — the LAST sub-module (Wedding) is wiped on
 its own switch-out to the bare picker (`atelier: left 'wedding' ->
@@ -302,6 +321,8 @@ of the lockups only `logo_horizontal.png`).
 - [ ] Try the chosen variants on. The bottom goes on first, then the top;
   the face, hands and background are kept; the garments follow the body.
   Layered outerwear is approximate. **DV-289.**
+- [ ] With new trousers the person's own shoes stay, and a coat ends where its **length**
+  says (hip, thigh or knee). **DV-403, DV-404.**
 
 *Automated echo:* **P6-10** (`atelier: left 'brand_designer' ->
 'clothes_designer' -- unload hook fired ...`; the Brand Designer job polls
@@ -323,15 +344,17 @@ matters.
 
 | Scenario | Dominant engine | Sandbox peak (log-derived estimate) | Real peak (Phase 8) |
 |---|---|--:|--:|
-| Language Teacher (course + lesson + speaking) | Flux flashcards (`image_primary`, fp8) | 14.50 GB | ____ GB |
-| Wedding (invitation + song) | Flux invitation background (`image_primary`, fp8) | 14.50 GB | ____ GB |
-| Brand Designer (concept + logo marks + kit) | Flux logo marks (`image_primary`, fp8) | 14.50 GB | ____ GB |
-| Clothes Designer (analysis + design + try-on) | Flux garment design (`image_primary`, fp8); try-on on FLUX.1-Fill (11 GB) | 14.50 GB | ____ GB |
-| **Overall run peak** | — | **14.50 GB** | ____ GB |
+| Language Teacher (course + lesson + speaking) | Flux flashcards (`image_primary`, fp8) | 14.50 GB | 13.68 GB ¹ |
+| Wedding (invitation + song) | Flux invitation background (`image_primary`, fp8) | 14.50 GB | 14.91 GB ¹ |
+| Brand Designer (concept + logo marks + kit) | Flux logo marks (`image_primary`, fp8) | 14.50 GB | 15.94 GB ¹ |
+| Clothes Designer (analysis + design + try-on) | Flux garment design (`image_primary`, fp8); try-on on FLUX.1-Fill (11 GB) | 14.50 GB | 15.88 GB ¹ |
+| **Overall run peak** | — | **14.50 GB** | 15.94 GB ¹ |
+
+¹ Machine 3 (RTX 2000 Ada 16 GB), 2026-12-16, the whole card, the highest reading of each module (DV-250).
 
 - [ ] `scripts\verify_phase6.py`'s own printed table (mock: reproduced
   above, overall peak **14.50GB / 16GB budget**) is reproduced, and the
-  "Real peak VRAM" column above is filled in from `nvidia-smi -l 1` while
+  "Real peak VRAM" column above is confirmed from `nvidia-smi -l 1` while
   running §3–§5 and §7a–§7b once each in real mode, network out. **DV-250.**
 
 *Automated echo:* **P6-08** (every scenario's own peak ≤ the 16GB budget;
@@ -346,10 +369,11 @@ the overall run's peak also ≤ 16GB; a peak recorded for every scenario).
   fix, 2026-12-15: `--timeout`, `--speech-clip`, `--person-photo`, `--out`).
 - [ ] Every manual box above ticked (the live per-task rows they cite among
   DV-211…DV-238, DV-249…DV-250 from this task, DV-284…DV-289 for
-  Brand Designer and Clothes Designer, and the fix rows DV-291, DV-294 (item 5)
-  and DV-298 (the Wedding planner part)).
+  Brand Designer and Clothes Designer, and the fix rows DV-291, DV-294 (item 5),
+  DV-295, DV-298 (the Wedding planner part), DV-318, DV-319, DV-365, DV-369, DV-381,
+  DV-398 and DV-403…DV-407).
 - [ ] The committed peak-VRAM table (§8) has its "Real peak VRAM" column
-  filled in from the production machine.
+  confirmed on the production machine.
 - [ ] The pronunciation honest-limit-notice screenshot (§3) is reproduced on
   the real machine with the real engines, showing the same verbatim wording.
 - [ ] Committed and tagged **`phase-6-complete`**

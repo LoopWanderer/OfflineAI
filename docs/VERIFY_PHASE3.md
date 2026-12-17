@@ -16,7 +16,8 @@ cable physically out**, after `docs/VERIFY_PHASE0.md`, `VERIFY_PHASE1.md`, and
 > Since 2026-12-11 (KI-109, KI-111, KI-113, KI-115): furnish and restyle run
 > FLUX.1-**Fill** on a band over the floor + Union depth, after the VLM names the
 > floor (and describes a style reference); exterior runs the Flux control base +
-> MistoLine + Union depth, multi-view the control base + Union depth; Place My
+> MistoLine + Union depth, multi-view the control base + Union depth (since
+> 2026-12-17 after one Fill pass that widens the still, KI-258); Place My
 > Furniture pastes the cutout and
 > blends it with one Fill + IP-Adapter pass. Source: `02_DEVELOPMENT_PLAN.md` → "Phase 3 — Image Studio → Virtual
 > Staging mode" (Offline verify + VRAM budget) and "Definition of Done";
@@ -64,8 +65,9 @@ cable physically out**, after `docs/VERIFY_PHASE0.md`, `VERIFY_PHASE1.md`, and
 
 - [ ] **Phases 0, 1, and 2 are green** on this machine.
 - [ ] **Real mode is selected**, with the Phase-3 model files present:
-  `OFFLINE_AI_EXECUTION_MODE=real` (or the `COMPONENT_MODE` overrides for
-  `comfy` + `structure`) so the real ComfyUI + Flux GGUF Q5_K_S/Q4_K_M weights,
+  `OFFLINE_AI_EXECUTION_MODE=real` (or
+  `OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real`)
+  so the real ComfyUI + Flux GGUF Q5_K_S/Q4_K_M weights,
   the MistoLine / Union-depth ControlNets, the IP-Adapter and BiRefNet
   are used. *(In the sandbox this stays `mock`; the
   checklist still runs, proving plumbing + orchestration + VRAM accounting.)*
@@ -87,9 +89,13 @@ furnish/restyle, the control base for exterior), and prints
 python scripts\verify_phase3.py
 ```
 
+Stop the app first: the script boots its own copy in-process, whose start and
+stop wipe the app's session files and Knowledge Base.
+
 - [ ] The script finishes with **`PHASE 3 OFFLINE VERIFY: PASS (17 passed, 1
   skipped, 0 failed / 18 checks)`** and exit code 0. **DV-159.**
-  *(The 1 skip is P3-15 — the intentionally out-of-scope Task-3.6 export.)*
+  *(The 1 skip is P3-15 — the intentionally out-of-scope Task-3.6 export. In real
+  mode P3-08 is skipped too: 16 passed, 2 skipped, see below.)*
 
 > **Real mode** (KI-148, 2026-12-15). Set the staging engines real for the run
 > (`OFFLINE_AI_COMPONENT_MODES=comfy=real,structure=real,vlm=real`) and give the
@@ -137,8 +143,8 @@ plus the exact per-item expectations. Tick each after you observe it. **DV-162.*
 - [ ] Open `http://127.0.0.1:8000/pages/image_studio.html`, choose **Virtual
   Staging**. The staging pane renders with the style / room / palette / aspect
   pickers, the structure-fidelity vs creativity sliders (defaults biased toward
-  fidelity), and the multi-view **honest-limit** notice ("consistent stills and
-  a short clip — not a 3D walkthrough"). The VRAM meter stays at baseline until
+  fidelity), and the multi-view **honest-limit** notice ("consistent stills — not
+  a 3D walkthrough"). The VRAM meter stays at baseline until
   a photo is submitted.
 
 *Automated echo:* **P3-02** (`GET /api/image_studio/staging/presets` after
@@ -216,15 +222,22 @@ completes on Q4_K_M, downgraded, the `Q5_K_S OOM … retrying on Q4_K_M` log lin
   room** (same furniture, palette, style) from a modest shifted viewpoint, not a
   re-imagined room. The SAME **seed / style / LoRA / ControlNet** are locked
   across every angle. The default angles are pan left, pan right and step
-  closer; each is re-rendered from the warped still, the uncovered strip drawn
-  fresh (KI-115). **DV-148/DV-149.**
-- [ ] The **honest-limit** notice is visible: consistent stills and a clip that pans and
-  zooms over the photo, not a 3D walkthrough.
+  closer. FLUX Fill first paints the still wider, once, and every angle is cut
+  from that picture (KI-258): the new part at the side joins the room, without a
+  dark strip or a hard edge. If the widening fails, the page says that a view may
+  show a strip. **DV-148/DV-149/DV-399.**
+- [ ] The two **honest-limit** notices are visible: the angles are consistent stills, the
+  clip pans and zooms over the photo, and neither is a 3D walkthrough.
 - [ ] Make a **pan-and-zoom clip** with each camera move: **Push in** (the default),
   **Pan left to right**, **Pan right to left**. Each is 5 s, the photo's own size (long
   edge up to 1920 px), smooth from start to stop, with no border at any edge and nothing
   in it that isn't in the photo. The VRAM meter doesn't move and the Flux base staging
   had loaded stays loaded: no model runs. **DV-303.**
+- [ ] **Look-around tour** (not driven by the script): build a 360° view from one photo, then
+  from a panorama, and drag around. The photographed part is sharp, the rest goes on in its
+  colours, the view stops at 52° up and down, and a panorama can't be staged. Link two
+  rooms with an arrow and **Export tour**: the file opens offline, on a phone too.
+  **DV-280…DV-282, DV-373, DV-392.**
 
 *Automated echo:* **P3-10** (3 angles, seed locked, `image_control`, honest-limit
 in meta), **P3-11** (all three moves: an mp4 of the set length and size, the loaded
@@ -284,9 +297,13 @@ real geometry-DRIFT judgement is the human check above (**DV-133**).
 
 ## 10. Release VRAM returns to baseline
 
-- [ ] With a staging model resident (the ~13–15GB control base), click **Release
-  VRAM** on the dashboard. The bar drops to baseline within seconds and
+- [ ] With a staging model resident (the ~13–15GB Fill or control base), click **Release
+  VRAM** in the page's top bar (not on the dashboard: leaving Image Studio already
+  unloads its models, KI-130). The bar drops to baseline within seconds and
   `nvidia-smi` confirms the GPU memory is freed. **DV-163.**
+- [ ] Furnish a room and click **Cancel** beside its bar: within seconds the GPU is
+  quiet and the page says "Stopped: you cancelled it."; the next job runs as
+  usual. **DV-318.**
 
 *Automated echo:* **P3-16** (stage → `POST /api/vram/release` → `loaded_models ==
 []`, `estimated_vram_gb == 0`, meter back to baseline).
@@ -332,7 +349,7 @@ Manager's estimate and the exterior-fallback row the module's
 | Furnish/restyle — **Q4_K_M OOM fallback** | FLUX.1-Fill **Q4_K_M** + Union depth | `image_place` | no | 13.5 GB | 12.1 GB | — | ~9.73 GB ⁴ |
 | Exterior — **Q4_K_M OOM fallback** | Flux GGUF **Q4_K_M** + ControlNets | `image_control` | no | 14.0 GB | 14.1 GB | — | ~13.0 GB ² |
 | Place My Furniture (paste + blend) | FLUX.1-Fill **Q5_K_S** + IP-Adapter v2 | `image_place` | no | 13.5 GB | **12.6 GB** | 12.6 GB | 10.17–10.88 GB ³ |
-| Multi-view (per angle) | Flux GGUF **Q5_K_S** + depth ControlNet | `image_control` | no | 14.0 GB | 13.0 GB | — | 11.26–12.41 GB ¹ ³ |
+| Multi-view (per angle) | Flux GGUF **Q5_K_S** + depth ControlNet | `image_control` | no | 14.0 GB | 13.0 GB | — | 11.26–12.41 GB ¹ ³ ⁷ |
 | Pan-and-zoom clip | none (CPU) | — | **yes** | unchanged | +0 GB | — | +0 GB ⁶ |
 | Touch-up | FLUX.1-Fill **Q5_K_S** (plain inpaint) | `image_place` | no | 13.5 GB | 11.0 GB | — | 9.2–10.4 GB ⁵ |
 | Upscale | Real-ESRGAN | `image_upscale` | **yes** | 0.5 GB | 0.5 GB | — | 0.80 GB ⁵ |
@@ -356,6 +373,8 @@ sampling (DV-137). It is the same `Load Fill Model` / file as Place's fallback (
 ⁵ Measured on machine 2 (the same card model, 2026-12-11, `BRINGUP_LOG.md`), ComfyUI on its default flags, `nvidia-smi` every 2 s. Touch-up on the Fill Q5_K_S base, two boxes; with `--highvram` 9.2 GB, and its forced Q4_K_M fallback ran (DV-157). Upscale 2× from the warm Fill base, which was unloaded first. Place's one-pass blend on Q5_K_S read 10.1–12.1 GB there, and its forced Q4_K_M fallback ran too (DV-145).
 ⁶ Measured on machine 3 (2026-12-15): 10,302 MiB before, during and after each clip, 1.7–8.8 s a clip.
 It replaced the Wan2.2 camera sweep (14.38 GB) the same day.
+⁷ Since 2026-12-17 FLUX Fill (`image_place`) first paints the still wider, before the angles and never beside them: up to
+11.3 GB, the angles up to 12.5 GB (machine 3, DV-399).
 
 Every row's **Pass peak** sits under the 16GB budget in the sandbox estimate;
 the **peak of the whole journey is the exterior geometry pass at ~15.5GB** (the
@@ -419,7 +438,8 @@ the estimates above): `IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB` (10.5),
   lazy-load and correctly **swap (never stack)** between steps (structure
   preprocessors → VLM (floor / reference description) → Fill Q5_K_S base
   (furnish) → [structure preprocessors, for a new image] → BiRefNet → Fill Q5_K_S
-  (Place) → [structure preprocessors, for a new image] → Q5_K_S control base (multi-view)
+  (Place) → [the same Fill base, widening the still] → structure preprocessors → Q5_K_S
+  control base (multi-view)
   → (the clip loads nothing) → Fill Q5_K_S
   (touch-up) → Real-ESRGAN), then **Release VRAM** and watch it drop to baseline, then leave
   the product and confirm the session is wiped. The full round-trip — open → load
@@ -429,10 +449,11 @@ the estimates above): `IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB` (10.5),
 
 ## Exit criteria
 
-- [ ] `scripts\verify_phase3.py` → **PASS (17 passed, 1 skipped, 0 failed)** in
-  **real** mode with the network out (**DV-159**).
+- [ ] `scripts\verify_phase3.py` → **PASS (16 passed, 2 skipped, 0 failed)** in
+  **real** mode with the network out (**DV-159**; P3-08 is the second skip, §1).
 - [ ] Every manual box above ticked (**DV-162** and the per-task rows they cite —
-  DV-129…DV-158).
+  the live ones among DV-129…DV-158 (DV-153 and DV-154, the old camera sweep, are
+  retired), plus DV-280…DV-282, DV-303, DV-318, DV-373, DV-392 and DV-399).
 - [ ] The committed VRAM table (§12) has its "Real peak VRAM" column filled in
   from the production machine, and any over-budget step tuned with the §12 levers
   and re-documented (**DV-161/DV-164**).

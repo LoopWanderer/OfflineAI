@@ -31,8 +31,8 @@ is done.
 > gigabytes. Everything that needs the real Flux/ComfyUI weights, the
 > 16 GB card, or `nvidia-smi` is registered in
 > `docs/DEFERRED_VERIFICATION.md` (rows **DV-124…DV-128**, plus the
-> per-task rows **DV-078…DV-123** from Tasks 2.3–2.9; DV-120…DV-122, the
-> child face, are retired) and confirmed by
+> per-task rows **DV-078…DV-123** from Tasks 2.3–2.9; DV-098, the
+> automatic try-on mask, and DV-120…DV-122, the child face, are retired) and confirmed by
 > re-running this exact checklist in **real mode** in Phase 8.
 >
 > **Training (Task 2.7) is out of scope here on purpose** — per the task's
@@ -55,8 +55,11 @@ is done.
 - [ ] **Phase 0 and Phase 1 are green.** `docs/VERIFY_PHASE0.md` and
   `docs/VERIFY_PHASE1.md` both passed on this machine.
 - [ ] **Real mode is selected**, with the Phase-2 model files present:
-  `OFFLINE_AI_EXECUTION_MODE=real` (or the `COMPONENT_MODE["comfy"]`
-  override) so the real ComfyUI + Flux fp8/GGUF weights are used.
+  `OFFLINE_AI_EXECUTION_MODE=real` (or
+  `OFFLINE_AI_COMPONENT_MODES=comfy=real,vlm=real`) so the real ComfyUI + Flux
+  fp8/GGUF weights are used.
+  With the first one, also set `OFFLINE_AI_COMPONENT_MODES=tryon_mask=mock`: the automatic
+  try-on mask can't run (KI-049), and the script's try-on check sends no painted one.
   *(In the sandbox this stays `mock`; the checklist still runs, proving
   plumbing + selection logic.)*
 - [ ] **The network is physically disconnected.** Pull the Ethernet cable
@@ -75,6 +78,9 @@ and prints **PASS/FAIL per item**.
 python scripts\verify_phase2.py
 ```
 
+Stop the app first: the script boots its own copy in-process, whose start and
+stop wipe the app's session files and Knowledge Base.
+
 - [ ] The script finishes with **`PHASE 2 OFFLINE VERIFY: PASS (20/20
   checks passed)`** and exit code 0. **DV-124.**
 
@@ -89,8 +95,8 @@ python scripts\verify_phase2.py
 > With ComfyUI real, P2-16 uses a LoRA already in the app's store (`--lora-id`,
 > else the first; SKIP if the store is empty), because ComfyUI sees only that
 > store. The meter then reads the card, so "nothing loaded" (P2-02, P2-18) is the
-> run's starting reading plus 1 GB (the driver's reserved memory and the ComfyUI
-> kept warm after `/free`). Results on machine 3: `BRINGUP_LOG.md` 2026-12-15.
+> run's starting reading plus 1 GB (the ComfyUI kept warm after `/free`). Results on
+> machine 3: `BRINGUP_LOG.md` 2026-12-15.
 
 The 20 automated checks and the manual/UI item each backs:
 
@@ -142,7 +148,9 @@ listing the LoRA picker shows `loaded_models: []`, `estimated_vram_gb: 0`).
 - [ ] **T2I** — a text prompt alone produces a matching image on the
   **fp8** base (`image_primary`).
 - [ ] **img2img** — an uploaded photo + a prompt + `denoise` produces a
-  recognisable variation of the input, still on fp8.
+  recognisable variation of the input, still on fp8. With **Size** left at
+  "Same as your photo" (already chosen) the result has the photo's shape, and
+  nothing is stretched. **DV-371.**
 - [ ] **Reference-guided** — one reference image via IP-Adapter (content/
   style carry), optionally with ControlNet depth/canny/pose, produces an
   image that visibly carries the reference's content/style/structure.
@@ -172,6 +180,10 @@ EXACTLY `image_primary`, `meta.base == "fp8"`, and the `"fp8 primary
   capped at 4096 px) with real added detail (not a naive resize).
 - [ ] **Face restore** — the strength slider visibly changes how much the
   face is restored.
+- [ ] **Enhance** (a mode of its own, not driven by the script) — with **Fix exposure
+  and colour** ticked, a dim, noisy photo comes back brighter and cleaner; a good
+  photo stays nearly as it was. Both run without a Flux base; only **AI detail**
+  loads one. **DV-279, DV-372.**
 
 *Automated echo:* **P2-06/07** (`image_inpaint`, `meta.base ==
 "FLUX.1-Fill-dev fp8"`), **P2-08** (`image_removebg` alone, `meta.base ==
@@ -192,6 +204,8 @@ FLUX.1-Fill-dev fp8"`), **P2-10** (`image_upscale` alone), **P2-11**
   while the layout holds, under 16GB (measured 12.3–13.8GB at 1024²).
 - [ ] **Try-On** — person + garment photos produce the garment plausibly
   worn. Paint the mask by hand: the automatic mask isn't offered (KI-049).
+  Leave **Describe the garment** empty once: the app fills it with its own words from
+  the garment's picture; correct them and try again. **DV-386, DV-402.**
 
 *Automated echo:* **P2-12** (`image_control`, `meta.base == "Q5_K_S"`, log
 line `"Q5_K_S + mistoline ControlNet"`), **P2-13** (`image_control`,
@@ -253,9 +267,13 @@ unloading 'image_studio' ... first"` log line captured as proof.
 
 ## 9. Release VRAM returns to baseline
 
-- [ ] With any Image Studio model resident, click **Release VRAM** on the
-  dashboard. The bar drops back to baseline within seconds and `nvidia-smi`
+- [ ] With any Image Studio model resident, click **Release VRAM** in the page's
+  top bar (not on the dashboard: leaving Image Studio already unloads its models,
+  KI-130). The bar drops back to baseline within seconds and `nvidia-smi`
   confirms the GPU memory is freed.
+- [ ] Start a Generate of 4 images and click **Cancel** beside its bar: within
+  seconds the GPU is quiet and the page says "Stopped: you cancelled it."; the
+  next Generate runs as usual. **DV-318.**
 
 *Automated echo:* **P2-18** (`POST /api/vram/release` → `loaded_models ==
 []`, `estimated_vram_gb == 0`, meter back to the pre-load baseline).
@@ -339,7 +357,7 @@ theirs; neither matters for the budget, because only one of them is loaded at a 
 - [ ] `scripts\verify_phase2.py` → **PASS (20/20)** in **real** mode with
   the network out (**DV-124**).
 - [ ] Every manual box above ticked (**DV-125/DV-127** and the per-task DV
-  rows they cite — DV-078…DV-123).
+  rows they cite — DV-078…DV-123, DV-279, DV-318, DV-371, DV-372, DV-386, DV-402).
 - [ ] The committed VRAM table (§11) has its "Real peak VRAM" column filled
   in from the production machine (**DV-126**).
 - [ ] The Image-Studio → Text-Hub product-switch re-confirmed with both

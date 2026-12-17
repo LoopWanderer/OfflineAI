@@ -71,8 +71,9 @@ Kit files: `logo_mark.png` (transparent, background keyed out),
 
 ## Files
 
-- `concept.py` — the brief, the VLM concept author (schema-checked, retried)
-  and the sandbox mock.
+- `concept.py` — the brief, the VLM concept author (schema-checked, retried up to
+  2 times, the last time from scratch; small slips in its JSON are mended by
+  `backend/model_json.py`, KI-245) and the sandbox mock.
 - `logos.py` — the logo prompt (style + moods + named colours) and the Flux call.
 - `kit.py` — mark extraction, colour contrast helpers, every kit layout, the zip.
 - `fonts.py` — font lookup across the bundled folder and system folders.
@@ -83,5 +84,6 @@ Kit files: `logo_mark.png` (transparent, background keyed out),
 Runs end to end in mock mode: the VLM returns a deterministic concept per
 mood, ComfyUI returns labelled placeholder PNGs, and the kit is built for
 real. Tests: `tests/test_atelier_brand_designer.py`; offline check P6-09 in
-`scripts/verify_phase6.py`. Real quality is in the Phase-8 ledger
-(`docs/DEFERRED_VERIFICATION.md`, DV-284..DV-286).
+`scripts/verify_phase6.py`. Real quality (`docs/DEFERRED_VERIFICATION.md`), seen on
+Linux: the marks (DV-285; an idea that glows still gives a glow or a shadow in half of
+them, DV-396) and the concepts (DV-284; 20 of 20 arrive, DV-388). DV-286 is pending.

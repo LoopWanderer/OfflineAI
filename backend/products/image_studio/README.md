@@ -24,7 +24,24 @@ mock mode). What has been proven on real hardware is in `docs/PROJECT_STATUS.md`
 | Custom Subject — infer | `subject/infer` (+ `subject/lora/upload`, a ready-made LoRA, answered directly) | **Real** (Task 2.8) |
 | Face Swap | `faceswap` | **Real** (Task 2.9) |
 | Virtual Staging | `staging/...` (see `virtual_staging/README.md`) | **Real** (Phase 3) |
-| **Enhance** (exposure/colour, denoise, sharpen, upscale; optional face restore and AI detail) | `POST /api/image_studio/enhance` | **Real** (2026-12-08; CPU steps run for real, model steps are mock-verified only) |
+| **Enhance** (exposure/colour, denoise, sharpen, upscale; optional face restore and AI detail) | `POST /api/image_studio/enhance` | **Real** (2026-12-08; seen on the card 2026-12-16, DV-279) |
+
+| File | What it does |
+|------|--------------|
+| `service.py` | the routes and the job behind each mode; which models a mode loads (`_acquire_edit_models`) |
+| `jobs.py` | the background job the page polls |
+| `enhance.py` | Enhance's CPU steps (also used by Video Studio's Upscale) |
+| `tryon_prep.py` | Try-On: the clothing mask, the garment's picture at the person's size, the text |
+| `garment_words.py` | Try-On: what the garment looks like, in words (KI-248) |
+| `caption.py` | Custom Subject: the captions and the trigger word |
+| `subject_train.py` | Custom Subject: the dataset, the FluxGym run, the LoRA store |
+| `subject_infer.py` | Custom Subject: picture from a prompt with a LoRA; checks an uploaded LoRA |
+| `virtual_staging/` | Virtual Staging (its own README) |
+| `workflows/`, `loras/` | the ComfyUI recipes; the LoRA store (a README in each) |
+
+Limits (`IMAGE_STUDIO_*` in `backend/config.py`): Generate makes pictures of 256 to 2048 px a side
+in 1 to 60 steps, at most 4 at a time, from at most 4 uploaded ones; Sketch and Style work at 512
+to 1536 px.
 
 Every mode except `tryon/mask` and `subject/lora/upload` (answered directly)
 submits a background job the frontend polls at the shared
@@ -42,7 +59,8 @@ then gets 409. Enhance loads its models inside the job, and Virtual Staging all
 but its first one (a busy first load, the VLM included, is the 503 since
 2026-12-13, KI-147), so there the same conflict can fail the job with that message
 instead. A second job
-on the models already loaded is accepted. Release VRAM stops every running job and frees everything (it asks first while a job runs).
+on the models already loaded is accepted. Release VRAM stops every running job and frees everything (it asks first while a job runs);
+the Cancel button beside the progress bar stops that job alone.
 
 ## Enhance (2026-12-08)
 
@@ -97,12 +115,26 @@ Model Manager (service policy) and the ComfyUI driver (`backend/comfy_driver.py`
 the downgrade. The Model Manager is swapped fp8 → Q5_K_S (the OOM'd fp8 is freed
 first) so peak VRAM never stacks the two bases. See `workflows/README.md` for
 the recipe/injection details and `scripts/test_generate.py` for the per-sub-mode
-manual test matrix (run on the GPU machine, Phase 8).
+manual test matrix (run on the GPU machine).
 
 The recipes, T5→RAM offload node, and every model filename were authored blind in
 the sandbox, then checked against a real ComfyUI 0.47.0 (`scripts/check_workflows.py`)
 and run on the card in Phase 8, 2026-12-08…11 (`docs/PROJECT_STATUS.md` §2;
 `docs/DEFERRED_VERIFICATION.md` rows DV-077…).
+
+## Edit (Task 2.4)
+
+| Endpoint | What it does | Models |
+|----------|--------------|--------|
+| `POST /inpaint` | repaints the brushed part (a mask is required, else 422); with `outpaint: true` extends the picture by 40 % to one side, or 20 % to each | FLUX.1-Fill fp8 (`image_inpaint`) |
+| `POST /removebg` | cuts the subject out; with `replace: true` and a prompt draws a new background behind it | BiRefNet; with `replace` also FLUX.1-Fill |
+| `POST /upscale` | 2x or 4x, at most 4096 px on the long edge | Real-ESRGAN |
+| `POST /facerestore` | repairs faces, `strength` 0–1 (default 0.7) | GFPGAN |
+
+The FLUX.1-Fill modes work at 1024 px on the long edge, and the result has that size. For a
+replaced background the cut-out goes back over the new picture, so the subject stays the photo's
+own (KI-232); the edge between them is soft over 8 px (`IMAGE_STUDIO_EDIT_REPLACEBG_MASK_*`).
+The three small tools load no Flux base.
 
 ## Control-heavy: sketch-to-image + style transfer (Task 2.5)
 
@@ -152,15 +184,23 @@ CatVTON over IDM-VTON on 16GB — a small LoRA on a base already in the bundle v
   is an inpainting try-on: it regenerates the person's clothing region
   conditioned on the garment concatenated beside them (`tryon.json`), then crops
   back to the person. The garment keeps its shape, with white around it
-  (`tryon_prep.fit_garment`).
+  (`tryon_prep.fit_garment`). The person is worked on at 768 px at most.
+  The text always says what the garment looks like, because its picture alone is often
+  not enough (KI-248): the user's own words (`description`), else what the VLM reads from the
+  garment's picture before the Fill base loads (`garment_words.py`, kept for the session),
+  else the category's general words. Words the VLM copied from the app's own question are
+  taken out (KI-256).
 - **`POST /tryon/mask`** — auto-detect the clothing region and return the agnostic
-  mask so the UI can preview it ("automatic first"). Loads **no Fill base**.
+  mask. Loads **no Fill base**. The page doesn't use it: no installed node pack provides
+  the automatic mask (KI-049, won't fix, 2026-12-15), so **the page asks the user to paint
+  the mask**. `POST /tryon` without a `mask` still tries the automatic one, which works in
+  mock mode only.
 
 **Mask/densepose prep** (`tryon_prep.build_agnostic_mask`) is one contract with
 two implementations (`config.component_mode("tryon_mask")`): **real** runs the
 SCHP+DensePose `tryon_mask.json` recipe via the driver; **mock** builds a
 deterministic geometric clothing mask (pure Pillow) so the whole flow runs in the
-sandbox. The **manual fallback** reuses the Task 2.4 mask-brush canvas. The
+sandbox. The painted mask comes from the Task 2.4 mask-brush canvas. The
 **clothes-designer** flow generates a garment via the Generate **T2I** recipe
 (`POST /generate`) and feeds it into the garment slot in one click (a frontend
 orchestration, no new recipe).
@@ -169,9 +209,8 @@ See `workflows/README.md` for the recipe/injection tables and
 `scripts/test_tryon.py` for the **2 people × 2 garments** manual test matrix
 (mock-runnable here, real on the GPU box); `python scripts/demo_tryon.py` narrates
 the flow. Recipes/node names were authored blind; `tryon.json` (painted masks) has
-run on the card (2026-12-11), while `tryon_mask.json`'s `CatVTONAutoMasker` still
-has no installed node pack (KI-049; `docs/DEFERRED_VERIFICATION.md` rows
-DV-097…DV-102).
+run on the card (2026-12-11; `docs/DEFERRED_VERIFICATION.md` rows DV-097…DV-102),
+while `tryon_mask.json` never has (KI-049).
 
 ## Custom Subject trainer (Task 2.7)
 
@@ -217,8 +256,23 @@ the next app start if the app died first; `training_runs/<job-id>/` keeps
 The sandbox seam is `config.component_mode("fluxgym")`: **mock** launches
 `scripts/mock_fluxgym.py` — a real subprocess emitting kohya-shaped log lines
 and writing a valid minimal `.safetensors` — so orchestration/parsing/lock/
-store all run for real here; **real** (Phase 8) launches the actual FluxGym
+store all run for real here; **real** launches the actual FluxGym
 venv per `docs/FLUXGYM_SETUP.md` (which also documents the offline install
 and the dev-machine train-and-import alternate path). `python
-scripts/demo_subject_train.py` narrates the whole flow; ledger rows
-DV-103…DV-110.
+scripts/demo_subject_train.py` narrates the whole flow. Real training works on
+Linux since 2026-12-15 (DV-103…DV-110; peak 14 GB); installing FluxGym without a
+network hasn't been tried (DV-103).
+
+Between 3 and 30 photos are accepted; 10 or more are better.
+
+## Custom Subject: pictures with a LoRA (Task 2.8)
+
+`POST /subject/infer` draws a picture on Generate's fp8 base (`image_primary`), with a LoRA from
+the store when one is picked (`subject_infer.json`, strength 0–1.5, default 0.8), or without
+(`generate_t2i.json`). `POST /subject/lora/upload` adds a ready-made `.safetensors` of up to
+512 MB to the store after a look at its header. See `loras/README.md`.
+
+## Face Swap (Task 2.9)
+
+`POST /faceswap` puts the face of `source_image` onto `target_image` with ReActor
+(`faceswap.json`, about 2 GB, no Flux base), then GFPGAN over the face unless `restore` is false.

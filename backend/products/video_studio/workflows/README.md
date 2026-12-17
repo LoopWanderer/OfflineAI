@@ -23,8 +23,8 @@ so **no Flux base loads**.
 | `Source Face` | `LoadImage` | the face to swap FROM (uploaded via `run_workflow(input_images=…)`) |
 | `Load Target Video` | `VHS_LoadVideo` | the short target clip → an IMAGE **frame batch** + the source **audio** (output index 2); `frame_load_cap` caps the length, `custom_width/height` downscale to the resolution cap |
 | `Face Swap` | `ReActorFaceSwap` | swaps the source face onto the **whole frame batch** — InSwapper ONNX + InsightFace (retinaface) re-detect the face on every frame, so the swap **tracks** the subject |
-| `Restore Face (GFPGAN)` | `ReActorRestoreFace` | the OPTIONAL per-frame GFPGAN restore pass (`GFPGANv1.4.pth`); `visibility=0.0` nulls it when restore is off |
-| `Video Combine` | `VHS_VideoCombine` | muxes the swapped frames back into an **mp4** at the source fps **with the `Load Target Video` audio input wired in** — that is what preserves the original audio track |
+| `Restore Face (GFPGAN)` | `ReActorRestoreFace` | the OPTIONAL per-frame GFPGAN restore pass (`GFPGANv1.4.pth`); with restore off `faceswap.py` takes the node out of the graph (`faceswap_recipe`, KI-164) |
+| `Video Combine` | `VHS_VideoCombine` | muxes the swapped frames back into an **mp4** at the source fps **with the `Load Target Video` audio input wired in** — that is what preserves the original audio track. For a clip without sound the input is left out (KI-192) |
 
 ## Face tracking, temporal consistency, audio
 
@@ -32,8 +32,8 @@ so **no Flux base loads**.
   each frame independently, re-locating the face, so it follows the subject across
   the clip. No separate tracker node is needed.
 - **No flicker** comes from a fixed swap identity (one source embedding) applied
-  uniformly frame-to-frame; the recipe adds no per-frame randomness. Real temporal
-  smoothness is a Phase-8 quality check (`DV-259`).
+  uniformly frame-to-frame; the recipe adds no per-frame randomness. On the card
+  a 4 s clip has no flicker (`DV-259`).
 - **Audio** rides through `VHS_LoadVideo` output 2 → `VHS_VideoCombine`'s `audio`
   input. If a build's `VHS_VideoCombine` emits frames instead of an mp4,
   `render.assemble_frames_to_mp4()` reassembles them and `faceswap.mux_audio()`
@@ -44,23 +44,23 @@ so **no Flux base loads**.
 - `title:Load Target Video` → `video` (uploaded name), `frame_load_cap`,
   `custom_width`, `custom_height`, `force_rate`, `select_every_nth`
 - `title:Face Swap` → `enabled`, `swap_model`, `facedetection`
-- `title:Restore Face (GFPGAN)` → `visibility`, `model`, `codeformer_weight`,
-  `facedetection`
+- `title:Restore Face (GFPGAN)` (only with restore on) → `visibility`, `model`,
+  `codeformer_weight`, `facedetection`
 - `title:Video Combine` → `frame_rate`
 - the source face uploads into `title:Source Face` via `run_workflow(input_images=…)`
 
-**Phase-8 reconciliation** (`docs/DEFERRED_VERIFICATION.md`, `DV-259…DV-263`): the
-exact ReActor/VHS class + widget names, batched per-frame swap behaviour, the
-`VHS_LoadVideo` audio output index, and the audio-preserving mux are the items most
-likely to need real-build tweaks. Blind-authored here from the ComfyUI-ReActor +
-VideoHelperSuite docs; validated (parse + injection + manifest) by the mock driver.
+Written without a ComfyUI at hand, then run on the real one: every node, input and the
+sound track work (`docs/DEFERRED_VERIFICATION.md`, `DV-259…DV-263`, passed on Linux on
+2026-12-16). `VHS_LoadVideo` can't open an animated WebP or PNG, so `faceswap.py` makes an
+mp4 of it first (KI-093).
 
 ---
 
 # Video Studio — Style's Anime keyframes (`flux_keyframe.json`)
 
-Image Studio's `style_cn.json` (FLUX.1-dev Q5_K_S + ControlNet Union Pro 2.0, HED soft edges,
-img2img) with three nodes more, so part of the picture can be kept. `redraw.py` submits it once
+Image Studio's `style_cn.json` (FLUX.1-dev Q5_K_S + ControlNet Union Pro 2.0, HED soft edges),
+but it starts from a picture (img2img) instead of an empty latent, and has a mask, so part of the
+picture can be kept. `redraw.py` submits it once
 per 2x2 picture of four keyframes.
 
 | Node (title) | Role |
@@ -104,9 +104,6 @@ The pipeline around that per-frame call is ffmpeg, not ComfyUI:
 Edit "Upscale" endpoint already registered — acquiring it for Video Studio loads
 no Flux base, and unloads Video Studio's own warm siblings first, exactly like the face-swap tool above.
 
-**Phase-8 reconciliation** (`docs/DEFERRED_VERIFICATION.md`, `DV-264…`): the
-per-frame submission cadence (whether a real ComfyUI build keeps
-`UpscaleModelLoader` warm across sequential submissions of the same model file,
-or whether an explicit batch-loader node is worth adding), the exact ffmpeg
-scale-filter interaction with odd source dimensions, and real audio-mux timing
-are the items most likely to need real-build tweaks.
+Checked on the real ComfyUI (`docs/DEFERRED_VERIFICATION.md`, `DV-264…DV-269`, passed on
+Linux on 2026-12-16): the model is loaded once for all frames of a clip, so no batch node is
+needed. Only with Enhance's face restore is it loaded again for every frame (DV-268).
