@@ -37,11 +37,10 @@ def test_a_value_set_outside_does_not_switch_them_on_again(monkeypatch):
     assert os.environ["ORT_DISABLE_TELEMETRY"] == "1"
 
 
-@pytest.mark.parametrize("script", ["start_offline_ai.sh", "start_offline_ai.bat", "scripts/install_offline.sh",
-                                    "scripts/install_offline.bat"])
+@pytest.mark.parametrize("script", ["start_offline_ai.sh", "scripts/install_offline.sh"])
 def test_the_start_and_install_scripts_set_them_before_they_run_python(script):
     text = (ROOT / script).read_text(encoding="utf-8")
-    found = dict(re.findall(r"^(?:export |set \")(\w+)=([^\"\n]*)\"?$", text, re.MULTILINE))
+    found = dict(re.findall(r"^export (\w+)=([^\"\n]*)$", text, re.MULTILINE))
     assert {name: found.get(name) for name in SWITCHES} == SWITCHES
     first_use = re.search(r"^(?:uvicorn|exec uvicorn|python -m pip|if ! python -m pip|.*\$\(python -).*$", text, re.MULTILINE)
     assert first_use and text.index("ORT_DISABLE_TELEMETRY") < first_use.start()

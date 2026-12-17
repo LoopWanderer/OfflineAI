@@ -1,7 +1,7 @@
 # scripts/
 
 Packaging, download, smoke-test and per-phase verification scripts: plain Python plus `.sh`
-launchers. The `.bat` files are for Windows, which was dropped on 2026-12-17; they have never run. No Docker, no Node.
+launchers. No Docker, no Node.
 
 The table below lists the Phase 0–1 scripts and, in one row, the demos of the later phases. Later phases added one `demo_<feature>.py` (mock-mode
 demo) and one `verify_phaseN.py` per phase (none for Phase 4 since its features were removed); Virtual Staging's demos are named `<feature>_demo.py`
@@ -23,9 +23,9 @@ after the KI-095 and KI-138 fixes). The Phase 8 hardware bring-up scripts are li
 | `test_vlm.py` | acceptance: text + image prompt through the VLM (mock here, real on GPU). `--image PATH` asks about a local photo instead of the generated red circle; `--stream` uses the streaming API | Task 0.6 |
 | `test_kb_ingest.py` | acceptance: ingest one of each media type (doc/image/video/audio) with visible progress + a query per type + grounded image answer. `--keep` keeps the temp KB store | Task 0.10 |
 | `download_all.py` | fetch models into `hf_home/`, `models_gguf/` and `engines/fluxgym/models/`, and the invitations' CJK font into `backend/products/atelier/wedding/fonts/` (`--phase N`, `--packs`, `--only KEY`, `--dry-run`/`--list`, `--check-only`, `--models-dir`, `--hf-home`) | Task 0.12 / 0.13 |
-| `build_wheelhouse.bat` | `pip download -r requirements.txt -d wheelhouse` (dev machine) | Task 0.12 |
-| `install_offline.bat` | venv + `pip install --no-index` from the wheelhouse (prod machine) | Task 0.12 |
-| `verify_offline_install.py` | offline import/app-boot + model-file check (called by `install_offline.bat`; `--phase N`, `--require-models`, `--strict`) | Task 0.12 |
+| `build_wheelhouse.sh` | `pip download -r requirements.txt -d wheelhouse` (dev machine) | Task 0.12 |
+| `install_offline.sh` | venv + `pip install --no-index` from the wheelhouse (prod machine) | Task 0.12 |
+| `verify_offline_install.py` | offline import/app-boot + model-file check (called by `install_offline.sh`; `--phase N`, `--require-models`, `--strict`) | Task 0.12 |
 | `demo_packaging.py` | mock-mode demo: download plan + gated notes + integrity check (fail/green) + verifier | Task 0.12 |
 | `verify_phase0.py` | Phase-0 offline verification: boots the app + prints PASS/FAIL for 14 API-level checks (dashboard, meters, VLM text+streaming, memory guard, KB ingest/query/delete/clear, session wipe, Release VRAM, restart empties KB); in real mode give P0-07 a clip and a recording with speech (`--video`, `--audio`); also `--base-url URL` (check an app that already runs), `--host`, `--port`, `--http-timeout S` — pairs with `docs/VERIFY_PHASE0.md` | Task 0.14 |
 | `plan_novels.py` | plans novels without writing them and counts the chapters that tell an earlier one again, before and after they are planned anew (KI-237); needs the real language model, with the app stopped. `--chapters N ...` (default 25), `--books ilse map` (default `ilse`), `--times N` (plans of each, default 3), `--out DIR` (the plans as JSON). `--saved FILE ...` only counts, without a model | KI-237 |

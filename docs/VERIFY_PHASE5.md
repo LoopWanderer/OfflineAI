@@ -159,7 +159,7 @@ plus the exact per-item expectations. Tick each after you observe it.
   (en/es/fr/de/ru/zh/ja). Each produces a natural, intelligible clip in that
   language, with the VRAM meter rising to ~2.5GB (only XTTS resident) and
   back to baseline once released. **DV-181, DV-184.** (A language that reads
-  "(not installed)" lacks its extra packages: `docs/INSTALL_OFFLINE.md` §1.2.)
+  "(not installed)" lacks its extra packages: `docs/INSTALL_LINUX.md` §5a.)
 - [ ] On Clone Voice, **record or upload a ~6s clean reference clip**, click
   **Save voice**, then synthesize on Text→Speech with that saved voice. The
   result is recognizably the reference speaker's timbre (optionally try it

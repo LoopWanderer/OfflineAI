@@ -368,7 +368,6 @@ Of the rows that failed at first, only DV-060 and DV-064 (novels) still do.
 | `docs/OWNER_DECISIONS.md` | the owner's approved decisions still to build, with their gates and steps |
 | `docs/DEFERRED_VERIFICATION.md` | the ledger of checks that need real hardware (DV-xxx); 🐧 marks Linux passes |
 | `docs/INSTALL_LINUX.md` | **the install guide**, stage by stage (a new machine: §0 first, and §4a of this page) |
-| `docs/INSTALL_OFFLINE.md` | the old Windows guide; it is deleted once the eight fixes are merged |
 | `docs/MODEL_SOURCES.md` | every model file: source repo, folder, size, license |
 | `docs/COMFYUI_CUSTOM_NODES.md` | ComfyUI node packs and model layout |
 | `docs/VERIFY_PHASE0..7.md` | per-phase acceptance checklists |

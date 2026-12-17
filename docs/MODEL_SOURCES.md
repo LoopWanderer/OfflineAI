@@ -31,8 +31,7 @@ A dangling link reads as missing, and re-running the downloader fetches the file
   The design (`01_PROJECT_DESIGN.md`) accepts this for a personal, single-user install.
 - The official Black Forest Labs repos are **gated**. Accept the license on the model page with a
   Hugging Face account, then log in so the scripts can use your token:
-  `HF_HOME=$PWD/hf_home env/bin/hf auth login` (Windows: `set HF_HOME=%CD%\hf_home` then
-  `env\Scripts\hf auth login`).
+  `HF_HOME=$PWD/hf_home env/bin/hf auth login`.
 - **InSwapper (`inswapper_128.onnx`)** and the InsightFace **`buffalo_l`** pack are released by InsightFace for non-commercial research only.
 - **Also non-commercial:** Depth-Anything-V2-Large (CC-BY-NC-4.0; the Small model is Apache-2.0),
   the CMU OpenPose weights (`body_pose_model.pth`, `hand_pose_model.pth`, `facenet.pth`),

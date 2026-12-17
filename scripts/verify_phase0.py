@@ -17,12 +17,12 @@ with no frames, a 220 Hz tone) hold nothing for a real decoder or whisper. Real
 mode also allows longer for each request and document, and P0-04 wants "Paris".
 
 By default the script BOOTS THE APP ITSELF -- it spawns `uvicorn
-backend.main:app` exactly the way `start_offline_ai.bat` does (minus the
+backend.main:app` exactly the way `start_offline_ai.sh` does (minus the
 browser), waits for readiness, runs every check against the live HTTP
 surface, and stops it again. That makes it fully self-contained: on the
 production machine you just run it after the offline install; in the Claude
 Code on web sandbox it is the mock-mode demo. Point `--base-url` at an
-already-running instance (e.g. one launched by `start_offline_ai.bat`) to
+already-running instance (e.g. one launched by `start_offline_ai.sh`) to
 verify that exact process instead of spawning a new one.
 
 What it checks (each prints PASS / FAIL), mapping to the Phase-0 "Offline
@@ -216,13 +216,13 @@ def make_mp4() -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# The managed server (spawns uvicorn like start_offline_ai.bat does)
+# The managed server (spawns uvicorn like start_offline_ai.sh does)
 # ---------------------------------------------------------------------------
 
 
 def _free_port(preferred: int, host: str = "127.0.0.1") -> int:
     """Return `preferred` if bindable, else an OS-chosen free port. Keeps the
-    script from colliding with a `start_offline_ai.bat` already on :8000."""
+    script from colliding with a `start_offline_ai.sh` already on :8000."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -414,7 +414,7 @@ def check_offline_environment(api: Api, ctx: Context) -> CheckResult:
     return CheckResult(
         "P0-01", "Offline environment + app imports", passed, detail,
         hardware_note="The full offline install from the wheelhouse is "
-        "DV-029/DV-030 (run scripts/install_offline.bat + "
+        "DV-029/DV-030 (run scripts/install_offline.sh + "
         "verify_offline_install.py with the cable out).",
     )
 
@@ -447,8 +447,8 @@ def check_dashboard(api: Api, ctx: Context) -> CheckResult:
               if passed else "failed: " + ", ".join(failed))
     return CheckResult(
         "P0-02", "Dashboard renders (six tiles, no CDN)", passed, detail,
-        hardware_note="start_offline_ai.bat launching + auto-opening the "
-        "browser on Windows is DV-001.",
+        hardware_note="start_offline_ai.sh --open opens the dashboard in a "
+        "browser.",
     )
 
 
@@ -910,7 +910,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--base-url", default=None,
         help="verify an ALREADY-RUNNING server (e.g. http://127.0.0.1:8000 "
-        "from start_offline_ai.bat) instead of spawning one",
+        "from start_offline_ai.sh) instead of spawning one",
     )
     parser.add_argument("--host", default="127.0.0.1",
                         help="host for the spawned server (default 127.0.0.1)")
@@ -940,7 +940,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         results = run_checks(api, server=None, media=media)
         return 0 if print_report(results, args.base_url) else 1
 
-    # Default: spawn our own server (like start_offline_ai.bat, minus the browser).
+    # Default: spawn our own server (like start_offline_ai.sh, minus the browser).
     port = _free_port(args.port, args.host)
     log_path = Path(tempfile.gettempdir()) / f"offline_ai_verify_phase0_{port}.log"
     server = ManagedServer(args.host, port, log_path)

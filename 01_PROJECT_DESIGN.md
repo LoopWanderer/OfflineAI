@@ -137,7 +137,7 @@ A Core i5 laptop with 16GB RAM cannot run this even with add-ons: desktop GPUs i
 
 ## How to Install and Run the Project on the Production Computer
 
-`docs/INSTALL_LINUX.md` is the guide; this is the idea behind it. There is no Node/npm step (static frontend), and the VLM is served by llama.cpp (GGUF + mmproj). *(Until 2026-12-17 this section described a Windows PC that gets everything as an encrypted bundle; that is `docs/INSTALL_OFFLINE.md`.)*
+`docs/INSTALL_LINUX.md` is the guide; this is the idea behind it. There is no Node/npm step (static frontend), and the VLM is served by llama.cpp (GGUF + mmproj). *(Until 2026-12-17 this section described a Windows PC that gets everything as an encrypted bundle. Its scripts and guide were never run and are deleted; git has them up to commit `8f2b4c7`.)*
 
 ### The principle
 Separate three things: **Python packages** (one environment for the app, one for ComfyUI, one for FluxGym), **AI model weights** (downloaded once into one shared cache, never duplicated per product), and **code + static frontend** (from git, or copied).
@@ -271,7 +271,7 @@ offline_ai/
    ├─ PROJECT_STATUS.md            # read first: where things stand and what's next
    ├─ DEFERRED_VERIFICATION.md     # the Phase-8 hardware-check ledger
    ├─ KNOWN_ISSUES.md · BRINGUP_LOG.md · OWNER_DECISIONS.md
-   ├─ INSTALL_OFFLINE.md · INSTALL_LINUX.md · MODEL_SOURCES.md · COMFYUI_CUSTOM_NODES.md · FLUXGYM_SETUP.md
+   ├─ INSTALL_LINUX.md · MODEL_SOURCES.md · COMFYUI_CUSTOM_NODES.md · FLUXGYM_SETUP.md
    ├─ VERIFY_PHASE0.md … PHASE7.md # per-phase offline checklists (Phase 4's is a retired note)
    └─ planned for Phase 9, not written yet: TROUBLESHOOTING.md · LICENSES.md · SIZE_REPORT.md · VRAM_MEASURED.md · ACCEPTANCE.md
 ```

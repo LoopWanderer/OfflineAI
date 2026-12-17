@@ -11,8 +11,7 @@ LoRA.
 > train**); `02_DEVELOPMENT_PLAN.md` research note "LoRA training" + risk row
 > "Flux LoRA training (GGUF can't train)". Installed and run
 > for real on Linux (machine 3, 2026-12-15; ledger rows DV-103…DV-111 and DV-297).
-> **The commands that work are in `docs/INSTALL_LINUX.md` §5c.** §2 below was written for Windows, which was dropped on
-> 2026-12-17: its commands and its install from a wheelhouse have never been run.
+> **The commands are in `docs/INSTALL_LINUX.md` §5c.** §2 below says why they are the way they are.
 
 ---
 
@@ -20,7 +19,7 @@ LoRA.
 
 FluxGym is a thin Gradio UI over **kohya-ss/sd-scripts** (the `sd3` branch's
 `flux_train_network.py`) with proven 12/16/20GB VRAM profiles. The UI's only
-real output is a generated `train.bat`/`train.sh` that runs
+real output is a generated `train.sh` that runs
 `accelerate launch sd-scripts/flux_train_network.py <flags>`.
 
 **We never start the Gradio UI in production.** `subject_train.py` generates
@@ -30,80 +29,37 @@ directly as a subprocess (FluxGym's own venv), parsing kohya's stdout
 The exact command used for any run is written to
 `training_runs/<job-id>/train_command.txt` for debugging/manual re-runs.
 
-## 2. Offline bundle install (written for Windows, never run)
+## 2. Install
 
-All paths are the defaults from `backend/config.py` §15f — every one is
-env-overridable (`OFFLINE_AI_FLUXGYM_*`) so nothing below requires a code
-edit.
+The commands are in `docs/INSTALL_LINUX.md` §5c (run on machine 3, 2026-12-15). All paths are the defaults
+from `backend/config.py` §15f; each can be changed with an `OFFLINE_AI_FLUXGYM_*` variable.
 
-### 2.1 Get the two checkouts (on the dev machine, with internet)
+### 2.1 The two checkouts
 
-```bat
-cd engines
-git clone https://github.com/cocktailpeanut/fluxgym
-cd fluxgym
-git clone -b sd3 https://github.com/kohya-ss/sd-scripts
-```
+fluxgym `0667073462fc226f2bf09c7d20b9eb99401de188`, and in it sd-scripts (branch `sd3`)
+`b8d1eb067eba32bb105984678b97f05b11452940`. `scripts/download_all.py` has already put
+`t5xxl_fp16.safetensors` into `engines/fluxgym/models/clip/`, and `git clone` refuses a folder that isn't
+empty: so `git init`, `git remote add`, `git fetch --depth 1`, `git checkout FETCH_HEAD` in place.
 
-If `scripts/download_all.py` already put `t5xxl_fp16.safetensors` in `engines/fluxgym/models/clip/`
-(§2.3), `git clone` refuses the non-empty folder: clone into it in place with `git init`,
-`git remote add origin <url>`, `git fetch --depth 1 origin <commit>`, `git checkout FETCH_HEAD`.
+### 2.2 FluxGym's own venv
 
-Pin both (record the exact commits in the bundle manifest) — FluxGym's
-README pairs its requirements with the sd-scripts `sd3` branch. Verified on
-Linux (machine 3, 2026-12-15): fluxgym `0667073462fc226f2bf09c7d20b9eb99401de188`
-and sd-scripts `b8d1eb067eba32bb105984678b97f05b11452940`. The Linux commands are
-in `docs/INSTALL_LINUX.md` §5c.
+FluxGym pins its own torch and transformers: don't use the app's `env/`.
 
-### 2.2 Build FluxGym's own venv (dev machine, then ship the wheelhouse)
-
-FluxGym pins its own torch/transformers — do NOT reuse the app's `env/`.
-Following the offline "venv + wheelhouse" pattern (`01_PROJECT_DESIGN.md`):
-
-```bat
-cd engines\fluxgym
-python -m venv env
-:: sd-scripts' list ends with "-e .", so pip must run inside that folder
-cd sd-scripts
-..\env\Scripts\pip wheel -r requirements.txt -w ..\..\..\wheelhouse\fluxgym
-cd ..
-env\Scripts\pip wheel -r requirements.txt -w ..\..\wheelhouse\fluxgym
-:: torch with CUDA: 2.6.0 (cu124), the build sd-scripts documents
-env\Scripts\pip download torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cu124 -d ..\..\wheelhouse\fluxgym
-```
-
-`pip wheel`, not `pip download`: five packages (controlnet-aux, lycoris-lora, schedulefree,
-antlr4-python3-runtime, docopt) come only as source archives, and the offline machine can't build them.
-
-Not the cu121 index FluxGym's README names: it stops at torch 2.5.1, and FluxGym's
-own requirements (bitsandbytes 0.51, open-clip-torch, optimum-quanto) need torch
-≥ 2.6. Install the three files in this order (sd-scripts', FluxGym's, torch): each
-later step overrides the one before (FluxGym's diffusers 0.38.0 and transformers
-4.49.0 replace sd-scripts'), as in FluxGym's README. Then `pip check` should find
-nothing.
-
-On the production machine (no internet). First change the `gradio_logsview@https://…` line in
-FluxGym's `requirements.txt` to `gradio_logsview==0.0.17`: pip would go to that web address even
-with `--no-index`.
-
-```bat
-cd engines\fluxgym
-python -m venv env
-cd sd-scripts
-..\env\Scripts\pip install --no-index --find-links ..\..\..\wheelhouse\fluxgym -r requirements.txt
-cd ..
-env\Scripts\pip install --no-index --find-links ..\..\wheelhouse\fluxgym -r requirements.txt
-env\Scripts\pip install --no-index --find-links ..\..\wheelhouse\fluxgym torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0
-```
-
-> The Gradio-serving deps in `requirements.txt` are unused headless but keep
-> the install identical to a stock FluxGym, which is what its profiles were
-> tuned on. `HF_HUB_OFFLINE=1` is already set app-wide (`backend/config.py`).
-> kohya loads the models from the four local files below, but it loads the
-> CLIP-L and T5 **tokenizers** by hub id (`openai/clip-vit-large-patch14`,
-> `google/t5-v1_1-xxl`) from the shared HF cache the trainer inherits:
-> `scripts/download_all.py --phase 2` fetches their files (~4 MB). Without
-> them every run fails at start with "Can't load tokenizer" (KI-166).
+- Three steps, in this order: sd-scripts' requirements, FluxGym's, torch. Each overrides the one before
+  (FluxGym's diffusers 0.38.0 and transformers 4.49.0 replace sd-scripts'), as in FluxGym's README. Then
+  `pip check` finds nothing.
+- torch 2.6.0 (cu124) is the build sd-scripts documents. The cu121 index that FluxGym's README names stops
+  at 2.5.1, and FluxGym's own requirements (bitsandbytes 0.51, open-clip-torch, optimum-quanto) need 2.6.
+- The packages for the Gradio page stay in, though nothing here starts it: the profiles were tuned on a
+  stock FluxGym.
+- kohya loads the models from the four files below, but the CLIP-L and T5 **tokenizers** by hub id
+  (`openai/clip-vit-large-patch14`, `google/t5-v1_1-xxl`) from the shared `hf_home/`:
+  `scripts/download_all.py --phase 2` fetches them (~4 MB). Without them every run fails at the start with
+  "Can't load tokenizer" (KI-166).
+- On a machine without a network (not tried): build the wheels with `pip wheel`, not `pip download`, because
+  controlnet-aux, lycoris-lora, schedulefree, antlr4-python3-runtime and docopt come only as source. Change
+  the `gradio_logsview@https://…` line in FluxGym's `requirements.txt` to `gradio_logsview==0.0.17`, or pip
+  goes to that address even with `--no-index`.
 
 ### 2.3 Model files (reference the bundle's copies — don't duplicate 11GB)
 
@@ -119,21 +75,14 @@ kohya needs four files. FluxGym's stock layout:
 The ComfyUI bundle already ships `flux1-dev-fp8.safetensors`, `clip_l` and `ae`.
 It does **not** ship `t5xxl_fp16` (ComfyUI runs the Q5_K_M GGUF of T5): fetch it with
 `python scripts/download_all.py --phase 2 --only fluxgym_t5`, which puts it at the default path
-above (done on the Linux bring-up machine 2026-12-09). **Don't copy the other three** — either set
-the env vars to the ComfyUI paths, or link them (`ln -s` on Linux; NTFS hardlink on Windows):
+above (done on the Linux bring-up machine 2026-12-09). **Don't copy the other three**: link
+them to ComfyUI's files (`ln -s`, the last three lines in `docs/INSTALL_LINUX.md` §5c), or set the variables.
 
-```bat
-mklink /H engines\fluxgym\models\unet\flux1-dev-fp8.safetensors engines\comfyui\ComfyUI\models\unet\flux1-dev-fp8.safetensors
-```
+### 2.4 Smoke test
 
-(Repeat for clip_l / ae. Hardlinks need same-volume; otherwise
-use the env vars.)
-
-### 2.4 Smoke test (Phase 8)
-
-```bat
-engines\fluxgym\env\Scripts\python -m accelerate.commands.launch --help
-engines\fluxgym\env\Scripts\python engines\fluxgym\sd-scripts\flux_train_network.py --help
+```bash
+engines/fluxgym/env/bin/python -m accelerate.commands.launch --help
+cd engines/fluxgym/sd-scripts && ../env/bin/python flux_train_network.py --help
 ```
 
 Then set `OFFLINE_AI_COMPONENT_MODES=fluxgym=real` (or

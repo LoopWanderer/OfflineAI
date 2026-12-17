@@ -21,7 +21,7 @@ release 1.0, so it is no condition for the sign-off.
 **Reading older rows:** where a row says to set `COMPONENT_MODE["x"] = "real"`, that has no effect (the table is built
 from the environment at start). Start the app with `OFFLINE_AI_COMPONENT_MODES=x=real,...`, or with
 `OFFLINE_AI_EXECUTION_MODE=real` for all engines. Where a row speaks of six Atelier sub-modules, there are four now.
-Where it names Windows things: `.bat` is the `.sh` of the same name, `python scripts\x.py` is `env/bin/python scripts/x.py`, `set X=Y` is
+Where it names Windows things: the `.bat` files and `docs/INSTALL_OFFLINE.md` were deleted on 2026-12-17; `.bat` is the `.sh` of the same name, the guide is `docs/INSTALL_LINUX.md`, `python scripts\x.py` is `env/bin/python scripts/x.py`, `set X=Y` is
 `export X=Y`, and Task Manager is `ps` and `nvidia-smi`.
 
 | ID | Phase.Task | Check | How to run | Expected | Status |

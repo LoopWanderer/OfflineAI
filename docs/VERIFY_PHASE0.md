@@ -38,7 +38,7 @@ cable physically out**. When every box below is ticked, Phase 0 is done.
   `scripts/install_offline.sh` ran to completion, then
   `env/bin/python scripts/verify_offline_install.py --require-models --phase 1`
   printed **`VERIFY: PASS`** — the wheelhouse install + Phase-1 model files are
-  in place. (Full walkthrough: `docs/INSTALL_OFFLINE.md`.)
+  in place. (The guide: `docs/INSTALL_LINUX.md`.)
 - [ ] **Real mode is selected.** On the production machine,
   `export OFFLINE_AI_EXECUTION_MODE=real` (or
   `export OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real`) in the

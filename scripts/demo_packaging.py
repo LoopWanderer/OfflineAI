@@ -16,8 +16,8 @@ no weights, no network — dev_phases/01_SANDBOX_WORKFLOW.md §5). It shows:
    (proving the check works — the sandbox can't download the real GB files);
 5. the offline-install verifier's core tier passing (`import backend.main`).
 
-The `.bat` scripts (build_wheelhouse / install_offline) are authored but not
-executed here — they are Windows-only; Phase 8 runs them for real.
+The shell scripts (build_wheelhouse.sh / install_offline.sh) are not run here:
+they need the network and a fresh venv.
 """
 
 from __future__ import annotations

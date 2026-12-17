@@ -46,7 +46,7 @@ Only a bare run (no ``--dry-run``) touches the network and imports
 
 GATED repos (Phase 2+: FLUX.1-dev, FLUX.1-Fill-dev) require a **one-time**
 Hugging Face login *and* license acceptance on the model page before they
-can be fetched — see ``print_gated_help()`` and docs/INSTALL_OFFLINE.md.
+can be fetched — see ``print_gated_help()`` and docs/INSTALL_LINUX.md §4b.
 """
 
 from __future__ import annotations
@@ -1109,8 +1109,8 @@ def main(argv: list[str] | None = None) -> int:
         print("\nSome files are missing or incomplete. Re-run to resume "
               "(completed files are skipped), and check gated-repo access.")
         return 1
-    print("\nDone. Copy models_gguf/ and hf_home/ into the offline bundle "
-          "(see docs/INSTALL_OFFLINE.md).")
+    print("\nDone. For a machine without a network, copy models_gguf/ and hf_home/ "
+          "there (docs/INSTALL_LINUX.md §1).")
     return 0
 
 

@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # start_offline_ai.sh -- one-command launcher for OFFLINE AI on Linux.
 #
-# The Linux counterpart of start_offline_ai.bat: activates the local virtual
-# environment, sets the offline runtime environment variables (mirroring
+# Activates the local virtual environment, sets the offline runtime environment variables (mirroring
 # backend/config.py's set_offline_env() so the app never reaches the
 # network), makes the CUDA libraries that ship inside the pip wheels
 # visible to faster-whisper/CTranslate2, starts uvicorn serving

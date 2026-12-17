@@ -281,11 +281,10 @@ def test_idle_policy_timeouts_match_the_design_doc():
 
 def test_xtts_licence_is_accepted_without_a_prompt():
     # KI-098: coqui-tts asks on stdin at every XTTS-v2 load unless this is set;
-    # the owner accepted the CPML on 2026-12-15. Both launchers set it as well.
+    # the owner accepted the CPML on 2026-12-15. The launcher sets it as well.
     assert os.environ["COQUI_TOS_AGREED"] == "1"
     root = Path(__file__).resolve().parent.parent
     assert "export COQUI_TOS_AGREED=1" in (root / "start_offline_ai.sh").read_text(encoding="utf-8")
-    assert 'set "COQUI_TOS_AGREED=1"' in (root / "start_offline_ai.bat").read_text(encoding="utf-8")
 
 
 def test_the_audio_estimates_match_the_card():

@@ -1,9 +1,8 @@
 # OFFLINE AI -- Python package requirements.
 #
-# Installed offline on the production machine via:
-#   pip install --no-index --find-links=.\wheelhouse -r requirements.txt
-# (see 01_PROJECT_DESIGN.md "How to Install and Run the Project" and
-# scripts/build_wheelhouse.bat / scripts/install_offline.bat, Task 0.12.)
+# How to install them: docs/INSTALL_LINUX.md §1. On a machine without a network:
+#   pip install --no-index --find-links=./wheelhouse -r requirements.txt
+# (scripts/build_wheelhouse.sh and scripts/install_offline.sh, Task 0.12.)
 #
 # This is the Task 0.1 starting set (Phase 0 foundation only). Later
 # phases append what they need (torch CUDA build, diffusers,
@@ -52,8 +51,7 @@ python-docx~=1.2        # DOCX paragraph/table text extraction
 opencv-python-headless~=5.1 # video keyframe extraction (headless: no GUI libs on the server)
 # ffmpeg (the system binary, not a pip package) is the fallback keyframe
 # extractor and is also what faster-whisper uses to decode audio; install it
-# on the production machine (bundled with the ComfyUI portable, or a static
-# build on PATH) -- see docs/INSTALL_OFFLINE.md (Task 0.12).
+# on the production machine with apt -- see docs/INSTALL_LINUX.md §0.
 
 # --- Optional Knowledge-Base visual packs (Task 0.13, §8.3) ------------
 # BOTH feature-flagged OFF by default; the KB works fully without them and
@@ -85,7 +83,7 @@ opencv-python-headless~=5.1 # video keyframe extraction (headless: no GUI libs o
 #   six==1.17.0        # imported by coqui's text code but not declared
 # Japanese speech only (KI-197; docs/INSTALL_LINUX.md §5a). Without these five the app marks
 # Japanese as not installed. unidic-lite has no wheel: for an offline machine build one first
-# (docs/INSTALL_OFFLINE.md §1.2).
+# (docs/INSTALL_LINUX.md §1).
 #   cutlet==0.5.2 fugashi==1.5.2 jaconv==0.5.0 mojimoji==0.0.13 unidic-lite==1.0.8
 #   torch==2.15.0      # CUDA build (shared with the image/video stacks above)
 # Optional "rich emotional narration" pack -- Higgs Audio v2 (~14GB, heavy;

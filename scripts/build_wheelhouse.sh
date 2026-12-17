@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # build_wheelhouse.sh -- download every package in requirements.txt (and all
-# transitive dependencies) into wheelhouse/ on a NETWORKED Linux dev machine
-# (the Linux counterpart of build_wheelhouse.bat).
+# transitive dependencies) into wheelhouse/ on a NETWORKED Linux dev machine.
 #
 # Run it with the SAME Python minor version (3.11 or 3.12) and architecture as
 # the offline target, then copy wheelhouse/ over and run

@@ -557,7 +557,7 @@ class LlamaServerManager:
                 f"No download will be attempted (this machine may be "
                 f"offline). Run scripts/download_all.py on the DEV machine "
                 f"(Task 0.12) and copy models_gguf/ + engines/llama_cpp/ "
-                f"over per docs/INSTALL_OFFLINE.md. The llama.cpp release "
+                f"over per docs/INSTALL_LINUX.md. The llama.cpp release "
                 f"must be >= {LLAMA_CPP_MIN_BUILD} (Qwen2.5-VL vision via "
                 f"mmproj/libmtmd)."
             )

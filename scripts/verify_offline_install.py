@@ -1,8 +1,8 @@
 """Offline-install verifier (Task 0.12).
 
-The "verify imports" step of ``scripts/install_offline.bat`` — kept in Python
+The "verify imports" step of ``scripts/install_offline.sh`` — kept in Python
 so the logic is testable in the sandbox (``dev_phases/01_SANDBOX_WORKFLOW.md``
-§3: keep ``.bat`` thin, put logic in a Python entry point). Run after the
+§3: keep the shell script thin, put logic in a Python entry point). Run after the
 offline ``pip install`` on the production machine::
 
     python scripts/verify_offline_install.py           # core checks
@@ -184,21 +184,16 @@ def main(argv: list[str] | None = None) -> int:
 
     print("\n" + "=" * 60)
     if required_ok:
-        launcher = "start_offline_ai.bat" if os.name == "nt" else "./start_offline_ai.sh"
         print("VERIFY: PASS — the offline install is ready. "
-              f"Run {launcher}.")
+              "Run ./start_offline_ai.sh.")
         if not kb_ok and not args.strict:
             print("  (note: some KB/heavy imports failed — fine if those "
                   "phases aren't installed yet; re-run with --strict to enforce.)")
         return 0
     print("VERIFY: FAIL — see the FAIL lines above.")
     if not core_ok:
-        if os.name == "nt":
-            print("  Core imports failed: re-run scripts\\install_offline.bat "
-                  "(pip install --no-index --find-links=.\\wheelhouse -r requirements.txt).")
-        else:
-            print("  Core imports failed: re-run scripts/install_offline.sh "
-                  "(pip install --no-index --find-links=./wheelhouse -r requirements.txt).")
+        print("  Core imports failed: re-run scripts/install_offline.sh "
+              "(pip install --no-index --find-links=./wheelhouse -r requirements.txt).")
     return 1
 
 

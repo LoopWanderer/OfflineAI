@@ -4433,3 +4433,11 @@ worktree, beside the slider test on the card. The card checks are DV-411 to DV-4
 **Tests:** 4,006 passed, 4 skipped, none failed (`28a0356` with these documents, the card hidden, beside the slider test). A run before it
 found 11 failures of my own making: `verify_phase2.py` and `verify_phase3.py` took more than 3 GB as a FLUX model loaded by mistake, and the
 upscaler now counts with its measured 4.9. The limit is 6 GB; the smallest FLUX model counts as 11.
+
+## 2026-12-17 — The Windows files are gone (the owner's answer CF)
+
+Deleted: `start_offline_ai.bat`, `scripts/install_offline.bat`, `scripts/build_wheelhouse.bat` and `docs/INSTALL_OFFLINE.md`. None of them was ever run
+on Windows; git has them up to `8f2b4c7`. Every script, comment, test and guide that pointed to them now names the Linux one. Older entries of this log
+and the Phase 0 plan stay as they were written. From the guide, `INSTALL_LINUX.md` §1 took over what a machine without a network needs (the wheel for
+`unidic-lite`, links copied as links, no Hugging Face login in the copy), and `FLUXGYM_SETUP.md` §2 says why its install has three steps. No behaviour of
+the app changed; its Windows branches in the Python code stay. The two tests that read the `.bat` files read only the `.sh` files now.

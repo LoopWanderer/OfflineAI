@@ -225,28 +225,14 @@ either): it reads the models with its own code and onnxruntime, which comes with
 ReActor runs on the GPU only if onnxruntime's CUDA provider loads (KI-153). On Linux that needed
 CUDA 13's curand wheel (`nvidia-curand==10.4.5.76`, installed by `setup_comfyui_linux.sh`) and the
 venv's `nvidia/*/lib` folders on `LD_LIBRARY_PATH` (the app adds them when it starts ComfyUI).
-On Windows, not checked yet: if ComfyUI's console says `Failed to create CUDAExecutionProvider`,
-install the same wheel into `python_embeded` and make its `nvidia\cu13\bin` folder findable (on
-`PATH`, or `onnxruntime.preload_dlls()`); otherwise the swap runs on the CPU, about 13× slower.
+If ComfyUI's log says `Failed to create CUDAExecutionProvider`, the swap runs on the CPU, about 13× slower.
 
-### Transfer to the offline production machine
+### On a machine without a network
 
-`custom_nodes/` is self-contained once its deps are installed into
-`python_embeded`, so the **whole `engines/comfyui/` folder copies verbatim**
-to the offline box (part of the `docs/INSTALL_OFFLINE.md` transfer). Verify
-with the network cable **out**:
-
-```bat
-set ORT_DISABLE_TELEMETRY=1
-set YOLO_OFFLINE=true
-set NO_ALBUMENTATIONS_UPDATE=1
-set ALBUMENTATIONS_NO_TELEMETRY=1
-engines\comfyui\python_embeded\python.exe -s engines\comfyui\ComfyUI\main.py --listen 127.0.0.1 --port 8188 --disable-auto-launch
-```
-
-then `curl http://127.0.0.1:8188/system_stats` (200 = ready) and confirm the
-custom nodes loaded with **no download attempts** in `comfyui.log`. This is
-recorded as a Phase-8 deferred-verification row.
+Set ComfyUI up where there is a network and copy the whole `engines/comfyui/` folder to the same path
+(a venv holds absolute paths). Then start ComfyUI by hand with the network off, as in
+`docs/INSTALL_LINUX.md` §4a, and look at its output: `curl http://127.0.0.1:8188/system_stats` answers,
+every node pack loads, and nothing tries to download. Not tried yet: copying the folder to another machine.
 
 ## Where the models live (recipe filenames → folders)
 

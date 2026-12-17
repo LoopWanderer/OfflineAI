@@ -1,9 +1,9 @@
 """Tests for scripts/verify_offline_install.py (Task 0.12).
 
-The verifier is the "verify imports" step of install_offline.bat, kept in
+The verifier is the "verify imports" step of install_offline.sh, kept in
 Python so it's testable in the sandbox (01_SANDBOX_WORKFLOW.md §3). The core
 import tier (ending in `import backend.main`) runs for real here — the whole
-app import graph is exercised; only the real Windows venv/pip-install and the
+app import graph is exercised; only the real venv/pip-install and the
 model weights are deferred (ledger DV-029, DV-030).
 """
 

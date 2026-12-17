@@ -1,7 +1,7 @@
 # Installing and running OFFLINE AI (Linux)
 
 This is the install guide: Linux is the target (the owner, 2026-12-17). OFFLINE AI was first designed for
-Windows, so some older documents name `.bat` files; the table in §0 says what replaces them.
+Windows, so some older documents name `.bat` files, which are gone; the table in §0 says what replaces them.
 The design rules don't change: 16 GB VRAM ceiling, one product at a time, nothing remembered
 across restarts.
 
@@ -23,7 +23,7 @@ machine: follow this guide top to bottom, after the checklist in `docs/PROJECT_S
 
 | In older documents (Windows) | Here |
 |---|---|
-| `start_offline_ai.bat` | `./start_offline_ai.sh [--open] [--dev]` (`--dev` is Linux only, §6) |
+| `start_offline_ai.bat` | `./start_offline_ai.sh [--open] [--dev]` (§6) |
 | `scripts\install_offline.bat` | `scripts/install_offline.sh` |
 | `scripts\build_wheelhouse.bat` | `scripts/build_wheelhouse.sh` |
 | prebuilt `engines\llama_cpp\llama-server.exe` | `scripts/build_llama_cpp_linux.sh` → `engines/llama_cpp/llama-server` |
@@ -51,7 +51,15 @@ and real VRAM (via NVML).
 
 For an offline machine, build the wheelhouse on a networked Linux machine with the same Python minor
 version (`PYTHON=python3.12 scripts/build_wheelhouse.sh`, with a Python that has pip), copy it over,
-and run `scripts/install_offline.sh`.
+and run `scripts/install_offline.sh`. If pip then finds "no matching distribution", the wheelhouse was built
+for another Python version. Also:
+
+- Build one wheel by hand for Japanese speech (§5a): `unidic-lite` comes only as source, and the script
+  doesn't fetch it. With a Python that has pip: `python -m pip wheel --no-deps unidic-lite==1.0.8 -w wheelhouse`.
+- Copy `hf_home/`, `models_gguf/` and `engines/comfyui/ComfyUI/models/` as they are, links included
+  (`rsync -a` or `tar`, not a copy that follows links: `hf_home/` would be twice as large). Delete
+  `hf_home/token` and `hf_home/stored_tokens` from the copy: that machine needs no login.
+- Not tried yet, because the owner's PC has a network (`OWNER_DECISIONS.md` CE).
 
 ## 2. Mock vs real engines
 
@@ -359,7 +367,7 @@ uv pip install --python env/bin/python -c /tmp/env_pins.txt six==1.17.0 \
 - On machine 3 this added 51 packages (coqui-tts, coqui-tts-trainer, torchaudio 2.11.1, torchcodec
   1.0.0, six, librosa, numba, matplotlib, tensorboard …) and changed none.
 - The licence (CPML, non-commercial) was accepted by the owner on 2026-12-15. The app sets
-  `COQUI_TOS_AGREED=1` itself (`start_offline_ai.sh`/`.bat` and `backend/config.py`), so the first
+  `COQUI_TOS_AGREED=1` itself (`start_offline_ai.sh` and `backend/config.py`), so the first
   load never stops at coqui's licence prompt (KI-098).
 - Weights: `scripts/download_all.py --phase 7` (tts-hub/XTTS-v2 into `hf_home/`).
 - **Chinese speech** needs `pypinyin`, which comes with 5b. Without 5b, add `pypinyin==0.53.0` to the
@@ -482,7 +490,7 @@ the full person preset (16 epochs × 10 repeats, 1,920 steps) would take about 2
 - With an editor that saves as you type (VS Code's auto save), each save restarts the backend.
   Saving by hand avoids restarts in the middle of an edit.
 - Without `--dev` nothing changes: no file watching, no extra script in the pages, ComfyUI stopped on
-  exit. `start_offline_ai.bat` has no `--dev`.
+  exit.
 
 ## Security
 

@@ -337,7 +337,7 @@ PROJECT_DESIGN_DOC: Path = BASE_DIR / "01_PROJECT_DESIGN.md"
 DEVELOPMENT_PLAN_DOC: Path = BASE_DIR / "02_DEVELOPMENT_PLAN.md"
 
 # Launcher.
-START_SCRIPT: Path = BASE_DIR / "start_offline_ai.bat"
+START_SCRIPT: Path = BASE_DIR / "start_offline_ai.sh"
 
 
 # ---------------------------------------------------------------------------
@@ -358,8 +358,6 @@ START_SCRIPT: Path = BASE_DIR / "start_offline_ai.bat"
 # the trainer inherit these from the app. The start and install scripts set them too.
 NO_REPORTING_ENV: dict[str, str] = {
     # onnxruntime (ReActor, faster-whisper's voice filter) sends usage reports to Microsoft.
-    # Its Windows builds don't know this switch: they hand their events to Windows, see
-    # docs/INSTALL_OFFLINE.md, "What Windows itself may report".
     "ORT_DISABLE_TELEMETRY": "1",
     # ultralytics (ReActor loads it) looks up two internet addresses when it is loaded,
     # and would report each use to Google Analytics.

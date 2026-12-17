@@ -10,7 +10,6 @@ Start with **`PROJECT_STATUS.md`**. It says where the project stands and what to
 | `OWNER_DECISIONS.md` | what is open for the owner, the standing rules for the work, and the decisions made and built |
 | `DEFERRED_VERIFICATION.md` | the Phase-8 hardware-check ledger (DV-xxx); every sandbox task appended rows; 🐧 marks checks passed on Linux |
 | `INSTALL_LINUX.md` | **the install guide**: launchers, llama.cpp CUDA build, ComfyUI setup, mock/real switches, verified results |
-| `INSTALL_OFFLINE.md` | the old Windows guide (Task 0.12); Windows was dropped on 2026-12-17 and none of it was ever run |
 | `MODEL_SOURCES.md` | every model file: source repo, destination, size, license |
 | `COMFYUI_CUSTOM_NODES.md` | ComfyUI node packs (with the versions tested), model folders, offline rules |
 | `FLUXGYM_SETUP.md` | trainer install (LoRA training) |

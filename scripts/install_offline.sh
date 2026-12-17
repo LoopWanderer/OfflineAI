@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # install_offline.sh -- create env/ and install every package from the local
-# wheelhouse with NO network (the Linux counterpart of install_offline.bat).
+# wheelhouse with NO network.
 #
 # Prerequisites: Python 3.11 or 3.12 (x86_64) on PATH, and a wheelhouse/ built
 # on a networked Linux machine with the SAME Python minor version

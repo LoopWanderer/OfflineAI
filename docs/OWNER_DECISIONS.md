@@ -21,7 +21,7 @@ other documents.
 | CC | Is an encrypted, obfuscated bundle needed (Task 9.3)? | No, a plain copy | No 7-Zip archive, no PyArmor |
 | CD | Windows or Linux? | **Linux.** No hardware tests on Windows | A pass on Linux is final. DV-001 and DV-324 are retired; DV-005, DV-027 to DV-030, DV-236 and DV-286 got a Linux version. Where older text says "the Windows machine", read "the final machine" |
 | CE | Which Linux machine is the final one? | **The owner's own Ubuntu PC** | Install there by `INSTALL_LINUX.md` (Task 8.1), with a network for the downloads, then pull the cable for Task 8.5. DV-028 and DV-029 (an install that never has a network) are not needed. Machine 3 stays the test machine until then; copy its `~/bringup_inputs/` before it goes |
-| CF | Delete the Windows files? | Yes: the three `.bat` files and `INSTALL_OFFLINE.md` | Done right after the eight fixes are merged. The few Windows lines in the Python code stay |
+| CF | Delete the Windows files? | Yes: the three `.bat` files and `INSTALL_OFFLINE.md` | Done 2026-12-17, with every line that pointed to them. What was worth keeping is in `INSTALL_LINUX.md` §1. The few Windows branches in the Python code stay |
 | – | The e-mail address in commits (the repository is public) | Hide it from now on | `user.email` of this repository is GitHub's no-reply address; set it on every new machine. Old commits keep the old address |
 | – | Clean up machine 3 | Yes, by the list of 2026-12-17 | After the eight fixes are checked |
 
