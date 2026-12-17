@@ -360,6 +360,48 @@ def test_where_the_shoes_cannot_be_told_the_old_hem_is_covered():
     assert mask[-1, 80:110].all()
 
 
+def _dress_mask(person, photo, length):
+    dress = tryon.Garment("dress", b"", length=length)
+    return np.asarray(tryon.outline_mask(person, dress.category, photo, dress.outline_end, dress.keeps_shoes)) > 0
+
+
+def test_a_dress_up_to_midi_leaves_the_shoes():
+    """The rest of KI-257: shoes were drawn anew under every dress. A maxi may cover them."""
+    photo, person, at, ground = _dressed((60, 90, 140), (245, 250, 255), 0.94)
+    to_the_ground = np.asarray(tryon.outline_mask(person, "overall", photo)) > 0
+    assert to_the_ground[ground - 2, 80]
+    for length in ("maxi", ""):  # "" comes from a request that doesn't name it
+        assert (_dress_mask(person, photo, length) == to_the_ground).all(), length
+    margin = round(config.CLOTHES_SHOE_TOP_MARGIN * 480)
+    for length in ("mini", "knee length", "midi"):
+        mask = _dress_mask(person, photo, length)
+        last = int(np.where(mask.any(axis=1))[0].max())
+        assert at <= last <= at + margin + 2, (length, last, at)
+        assert mask[at - 1, 75:115].all()                                      # the old trousers are covered
+        assert (mask[:last + 1] == to_the_ground[:last + 1]).all(), length  # and above it nothing changes
+
+
+def test_a_gown_that_hides_the_shoes_is_covered_to_its_hem():
+    from PIL import ImageDraw
+
+    photo = Image.new("RGB", (300, 520), (235, 235, 230))
+    draw = ImageDraw.Draw(photo)
+    draw.ellipse([125, 20, 175, 80], fill=(190, 140, 110))
+    draw.polygon([(110, 80), (190, 80), (230, 499), (70, 499)], fill=(120, 20, 60))
+    person = np.abs(np.asarray(photo).astype(int) - (235, 235, 230)).sum(axis=2) > 12
+    assert tryon.shoe_top(photo, person) is None
+    assert _dress_mask(person, photo, "knee length")[498, 80:220].all()
+    # Trousers keep their rule: what is at the ground there may be dark shoes.
+    last = int(np.where(np.asarray(tryon.outline_mask(person, "lower", photo)).any(axis=1))[0].max())
+    assert last == 20 + round(config.CLOTHES_SHOE_TOP_DEFAULT * 480)
+
+
+def test_a_dress_over_bare_feet_ends_above_the_toes():
+    photo, person, _, _ = _dressed((190, 140, 110), (192, 143, 112))
+    last = int(np.where(_dress_mask(person, photo, "midi").any(axis=1))[0].max())
+    assert last == 20 + round(config.CLOTHES_SHOE_TOP_DEFAULT * 480)
+
+
 def test_only_the_lower_body_ends_at_the_shoes():
     photo, person, at, ground = _dressed((60, 90, 140), (245, 250, 255))
     for category in ("upper", "overall"):
@@ -378,12 +420,13 @@ def _standing(gap=60):
     return person, lambda fraction: 20 + round(fraction * 400)
 
 
-@pytest.mark.parametrize("length, end", [("thigh length", 0.64), ("knee length", 0.73)])
-def test_a_long_coats_outline_follows_its_length(length, end):
+@pytest.mark.parametrize("piece, length, end", [
+    ("outerwear", "thigh length", 0.64), ("outerwear", "knee length", 0.73), ("top", "tunic length", 0.64)])
+def test_a_long_pieces_outline_follows_its_length(piece, length, end):
     """KI-214: the outline always ended at 0.58, so a knee-length coat came out as a
-    jacket. A coat hangs across the gap between the legs."""
+    jacket. A coat or a tunic hangs across the gap between the legs."""
     person, row = _standing()
-    coat = tryon.Garment("outerwear", b"", length=length)
+    coat = tryon.Garment(piece, b"", length=length)
     mask = np.asarray(tryon.outline_mask(person, "upper", None, coat.outline_end)) > 0
     grow = round(config.CLOTHES_OUTLINE_BANDS["upper"]["grow"] * 400)
     assert mask[row(0.60):row(end) + 1, 80:180].all()           # no hole between the legs
@@ -397,11 +440,13 @@ def test_a_long_coats_outline_follows_its_length(length, end):
 
 def test_every_other_length_keeps_its_outline():
     assert {p: set(lengths) for p, lengths in config.CLOTHES_OUTLINE_LENGTHS.items()} == {
-        "outerwear": {"thigh length", "knee length"}}
+        "outerwear": {"thigh length", "knee length"}, "top": {"tunic length"}}
     for piece, spec in config.CLOTHES_PIECES.items():
         for length in ("", *spec["options"]["length"]):
             if length not in config.CLOTHES_OUTLINE_LENGTHS.get(piece, {}):
                 assert tryon.Garment(piece, b"", length=length).outline_end is None, (piece, length)
+            assert tryon.Garment(piece, b"", length=length).keeps_shoes is (
+                piece == "bottom" or (piece, length) in {("dress", "mini"), ("dress", "knee length"), ("dress", "midi")})
 
 
 def test_the_note_says_that_shoes_may_change():

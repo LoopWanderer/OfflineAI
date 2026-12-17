@@ -250,7 +250,7 @@ class GarmentIn(BaseModel):
     piece: str
     image: str
     description: str = ""
-    length: str = ""  # the design's length; a long coat gets a longer area (KI-214)
+    length: str = ""  # the design's length: where the area ends (KI-214, KI-257)
 
 
 class TryOnRequest(BaseModel):

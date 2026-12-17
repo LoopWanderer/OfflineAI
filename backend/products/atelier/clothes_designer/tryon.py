@@ -9,7 +9,8 @@ Masks (white = repaint):
   * "outline" (default) -- BiRefNet cuts the person out once; the mask is the
     silhouette inside the piece's body band (`CLOTHES_OUTLINE_BANDS`, measured
     from the top of the head), widened a little so a looser garment fits. For
-    the lower body it ends at the top of the shoes (`shoe_top`).
+    the lower body and for dresses up to "midi" it ends at the top of the shoes
+    (`shoe_top`).
     Uses only models that run today.
   * "auto" -- Image Studio's clothing parser (`tryon_prep`), which needs the
     CatVTON mask pack (KI-049). Any piece whose auto mask fails falls back to
@@ -105,8 +106,14 @@ def shoe_top(photo: Image.Image, person: np.ndarray) -> Optional[int]:
     return None
 
 
-def _end_of_trousers(photo: Optional[Image.Image], person: np.ndarray) -> int:
-    """The last row to paint for a piece of the lower body."""
+def _widest_piece(row: np.ndarray) -> int:
+    """The length of the longest unbroken stretch of the person in a row, in px."""
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], row.astype(np.int8), [0]])))
+    return int((edges[1::2] - edges[::2]).max(initial=0))
+
+
+def _end_at_shoes(photo: Optional[Image.Image], person: np.ndarray, *, dress: bool = False) -> int:
+    """The last row to paint for a piece that leaves the shoes alone."""
     top, height = _extent(person)
     margin = int(round(config.CLOTHES_SHOE_TOP_MARGIN * height))
     found = shoe_top(photo, person) if photo is not None else None
@@ -114,24 +121,31 @@ def _end_of_trousers(photo: Optional[Image.Image], person: np.ndarray) -> int:
         return found + margin
     if top + height >= person.shape[0] - margin:
         return person.shape[0] - 1  # no feet in the photo: what is at its edge are the trousers
-    return top + int(round(config.CLOTHES_SHOE_TOP_DEFAULT * height))
+    end = top + int(round(config.CLOTHES_SHOE_TOP_DEFAULT * height))
+    if dress:
+        hips = top + int(round(config.CLOTHES_OUTLINE_HIPS * height))
+        if _widest_piece(person[end]) >= 0.85 * person[hips].sum():
+            # One piece, about as wide at the ground as the hips: an old gown that hides
+            # the shoes. It has to go, down to its hem.
+            return top + height - 1
+    return end
 
 
 def outline_mask(person: np.ndarray, category: str, photo: Optional[Image.Image] = None,
-                 end: Optional[float] = None) -> Image.Image:
-    """The piece's body band of the silhouette, widened by the band's `grow`. With the
-    `photo`, a piece of the lower body ends where its shoes begin. `end` is for a piece
-    that is longer than its band (a long coat): it ends there, and below the hips it
-    hangs across the gap between the legs."""
+                 end: Optional[float] = None, keep_shoes: bool = False) -> Image.Image:
+    """The piece's body band of the silhouette, widened by the band's `grow`. A piece of
+    the lower body ends where the shoes begin, which the `photo` tells; so does a dress
+    with `keep_shoes`. `end` is for a piece that is longer than its band (a long coat, a
+    tunic): it ends there, and below the hips it hangs across the gap between the legs."""
     import cv2
 
     spec = config.CLOTHES_OUTLINE_BANDS[category]
     top, height = _extent(person)
     y0 = top + int(round(spec["band"][0] * height))
     y1 = top + int(round((end or spec["band"][1]) * height))
-    shoes = category == "lower"
+    shoes = category == "lower" or keep_shoes
     if shoes:
-        y1 = min(y1, _end_of_trousers(photo, person))
+        y1 = min(y1, _end_at_shoes(photo, person, dress=category == "overall"))
     band = person.copy()
     band[:y0] = False
     band[y1 + 1:] = False
@@ -171,6 +185,11 @@ class Garment:
     def outline_end(self) -> Optional[float]:
         """Where the outline ends when the piece is longer than its category's band."""
         return config.CLOTHES_OUTLINE_LENGTHS.get(self.piece, {}).get(self.length)
+
+    @property
+    def keeps_shoes(self) -> bool:
+        return self.category == "lower" or (
+            self.piece == "dress" and self.length in config.CLOTHES_DRESS_KEEPS_SHOES)
 
 
 @dataclass
@@ -258,7 +277,7 @@ def run_chain(
             silhouette = silhouette_from_cutout(cutout.resize(person.size, Image.NEAREST))
         for piece in missing:
             masks[piece] = outline_mask(silhouette, by_piece[piece].category, person,
-                                        by_piece[piece].outline_end)
+                                        by_piece[piece].outline_end, by_piece[piece].keeps_shoes)
             sources[piece] = "outline"
 
     # -- 2. One CatVTON pass per piece ---------------------------------------

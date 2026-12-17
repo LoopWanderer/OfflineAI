@@ -4674,16 +4674,21 @@ CLOTHES_OUTLINE_BANDS: dict = {
 # at least CONTRAST (distance in CIELAB); MARGIN is added so that the hem is covered.
 # Where nothing is found (bare feet, boots, shoes in the trousers' colour) it ends at
 # DEFAULT, or at the bottom of a photo that cuts the person off.
+# A dress of these lengths ends there too (the owner, 2026-12-17); a "maxi" reaches to the
+# ground, and so does one whose length isn't known.
+CLOTHES_DRESS_KEEPS_SHOES: tuple = ("mini", "knee length", "midi")
 CLOTHES_SHOE_TOP_RANGE: tuple = (0.90, 0.97)
 CLOTHES_SHOE_TOP_DEFAULT: float = 0.96
 CLOTHES_SHOE_TOP_MARGIN: float = 0.01
 CLOTHES_SHOE_TOP_CONTRAST: float = 15.0
 # A long coat needs a longer area: "upper" ends at the hips, so "thigh length" and "knee
-# length" could only come out as a jacket (KI-214). Where the band ends instead, per
-# piece and length (`grow` still comes on top); a length that isn't named here keeps its
-# category's band. Below HIPS such a piece hangs across the gap between the legs.
+# length" could only come out as a jacket (KI-214), and a tunic as a T-shirt. Where the
+# band ends instead, per piece and length (`grow` still comes on top); a length that isn't
+# named here keeps its category's band. Below HIPS such a piece hangs across the gap
+# between the legs.
 CLOTHES_OUTLINE_LENGTHS: dict = {
     "outerwear": {"thigh length": 0.64, "knee length": 0.73},
+    "top": {"tunic length": 0.64},
 }
 CLOTHES_OUTLINE_HIPS: float = 0.50
 CLOTHES_UPSCALE_SCALE: int = 2

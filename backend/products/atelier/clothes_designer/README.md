@@ -34,8 +34,10 @@ Also `GET /config` (the form's choices) and `GET /job/{id}` (the poll).
   height (96 %) takes over where it can't be told (`config.CLOTHES_SHOE_TOP_*`).
   Its area begins at 38 % of the height, above the old waistband, or a strip
   of the old trousers would stay (KI-248).
-  A dress still reaches to the ground, so shoes can change under one.
-  Outerwear that is "thigh length" or "knee length" gets a longer area
+  A dress up to "midi" ends where the shoes begin too; a "maxi" reaches to the
+  ground, so shoes can change under one.
+  Outerwear that is "thigh length" or "knee length" and a top of "tunic
+  length" get a longer area
   (`config.CLOTHES_OUTLINE_LENGTHS`, KI-214), and below the hips that area also
   covers the gap between the legs, as a coat hangs across it.
 - **auto**: Image Studio's automatic try-on mask (`tryon_mask.json`). No
