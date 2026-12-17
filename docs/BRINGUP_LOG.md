@@ -4051,3 +4051,56 @@ DV-392.
 **Tests:** 3,297 passed, 4 skipped, 1 failed (9 min 31 s, beside the hardware checks). The one is P0-13
 (`test_full_verify_all_checks_pass_in_mock_mode`), as on 2026-12-10 and 2026-12-15: it reads the real card's memory, which the
 hardware checks were using. With the card hidden from it its file passes, three times out of three (8 passed).
+
+## 2026-12-17 — Machine 3: the pending hardware checks, group 9 (the fixes of what group 7 found)
+
+Group 9 ran on commit `44ed643` (the app's code is that of `d5cebb8`), before the fixes for group 8 were pulled: DV-377 to
+DV-384. It began on 2026-12-16 at 22:26 and ended after midnight.
+
+**Result: 3 rows pass, 5 partly, none failed.** Ten older rows are updated too; DV-309 (failed before) is partial now, DV-060 and
+DV-064 still fail. New issues: KI-250 (high), KI-251 and KI-253 (medium), KI-252 (low). KI-237, KI-239 and KI-241 are only partly fixed
+and stay open. No new question for the owner.
+
+| Job | Time | Peak VRAM (card) | Peak RAM |
+|---|--:|--:|--:|
+| Two novellas of five chapters, twice (DV-378) | 731, 701 s | 7.31 GB | 9.0 GB |
+| A book of 25 chapters, twice (DV-378) | 857, 871 s | 7.31 GB | 10.8 GB |
+| Plans for 30 and 60 chapters, stopped after a few (DV-378) | 691 s | 7.30 GB | 6.8 GB |
+| The notes on ten chapters read four times each | 418 s | 7.21 GB | 6.8 GB |
+| An essay and ten revisions (DV-383) | 261 s | 7.21 GB | 3.6 GB |
+| Alice, chapters 3 to 8, into German (DV-382) | 576 s | 7.30 GB | 7.1 GB |
+| 43 clips of speech, two recordings on the page (DV-380, DV-379) | 530 s | 3.76 GB | 12.0 GB |
+| Transcription: ten minutes, seven whole files, 36 pieces (DV-379) | 583 s | 4.47 GB | 4.9 GB |
+| Ten wedding budgets (DV-381) | 192 s | 7.21 GB | 4.2 GB |
+| Twelve logo marks and six kits (DV-377) | 909 s | **15.94 GB** | **14.3 GB** |
+| Animated and still PNGs in the three video tabs (DV-384) | 116 s | 3.43 GB | 5.4 GB |
+| 310 clips of speech in one session, then away; the same again with a busy disk (DV-384) | 637 s | 2.28 GB | 9.8 GB |
+| `verify_phase1.py` in real mode | 463 s | 7.22 GB | 6.1 GB |
+
+- **Novels still go round in circles (KI-239), and now we know one reason, KI-250 (high).** The app writes notes on every
+  finished chapter: who is where, what has happened for good. For 29 of 70 chapters it couldn't read the model's answer, so
+  the next chapters don't know. Nearly always it is the same slip, a list written as `["Ella": "in the hut"]`, and the example in
+  the app's own request invites it. Six books read in full: the mayor is won over four times, a curse stopped three times, a
+  treasure found five times. Better than before: nothing is repeated word for word, and four of five books end as planned.
+- **The plan for 60 chapters got worse (KI-237):** 20 titles come twice, and chapters 49 to 60 tell 38 to 48 again. It takes
+  7.8 minutes instead of 72 seconds. Still no go for a book of 200 to 300 pages.
+- **One scene of an English book is in Spanish (KI-251):** the app asked for it again because of six Chinese characters, and
+  took the second try because it had none.
+- **Wishes about the length of an essay's section are kept,** eight of eight.
+- **A good German translation is left alone now:** no part was translated again, no wrong warning.
+- **Japanese dates, prices and times are spoken right,** and the invented word after Russian sentences is gone.
+- **The example sentence no longer ends up in a transcription.** But a sentence that somebody really says, and that is like the
+  example, is thrown away (KI-252, rare). Four of 36 short pieces still lose their last 3 to 14 seconds, as expected.
+- **Wedding budgets multiply now:** dinner for 40 guests is 2,320 euros in all six plans. They don't choose well yet: two bouquets
+  in half of the plans, and more menus than guests (KI-241).
+- **Flat logo marks are cut out cleanly.** A mark with a glow or a soft shadow isn't: a frayed light disc stays on dark (KI-253).
+- **An animated PNG goes through the file picker** of all three video tabs, and a still one is refused with a clear sentence.
+- **Leaving after a long audio session is quick now:** 620 temporary files were overwritten and deleted in 1.1 s, and in 1.2 s while a
+  file of 4.7 GB was being copied (before: up to 4 min 32 s).
+- **`verify_phase1.py` passes 12 of 13.** P1-07 fails for the reason in KI-250: the notes on chapter 1 of its two-chapter novel couldn't be
+  read, so the main question of the story counts as open. Nothing is repeated any more (KI-187). A first run, with the script's
+  own idle time of 3 s instead of the 30 s its header asks for on a real card, failed 8 of 13 because the model was unloaded in
+  the middle of answers; that was a mistake in how I started it.
+- **Network:** no outbound connection in any run (`ORT_DISABLE_TELEMETRY=1` set from outside).
+
+Texts, sounds and pictures are in `~/bringup_inputs/dv_checks/run_g10_*`.
