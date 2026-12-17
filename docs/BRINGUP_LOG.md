@@ -4142,3 +4142,29 @@ its notes can be read (KI-239) is worth reading for in DV-393. No new question f
 **Tests:** 3,406 passed, 4 skipped, 1 failed (11 min 43 s, beside the hardware checks). The one is P0-13
 (`test_full_verify_all_checks_pass_in_mock_mode`), as before: it reads the real card's memory, which the hardware checks were
 using. With the card hidden from it its file passes.
+
+## 2026-12-17 — Machine 3: the draft note for novels, menus and double offers in a budget (branch `group9b-fixes-2026-12-17`)
+
+The owner's yes to both came through the project-status session (`OWNER_DECISIONS.md` BB and BC). In mock mode, in a worktree, beside
+the hardware checks of group 10.
+
+**The Novel page says that a book is a draft (KI-237, KI-239),** beside the form and above the finished or stopped book. The downloaded
+file stays as it is. More work on the repeats waits for DV-393.
+
+**The wedding budget (KI-241), when a plan is made and never afterwards:**
+- **As many menus as guests.** The special menus are taken off the main one: 31 + 6 + 3 for 40 guests, where group 9 had 49 menus. The
+  line says "40 guests, less 6 (Vegetarian menu) and 3 (Children under ten)", and the sentence follows what is typed. A vegetarian
+  menu for all 40 that the couple's notes don't mention stays in the table with 0.
+- **What isn't clear isn't guessed.** More special menus than guests, two main menus, a dinner sold in courses or at one price for
+  everybody, no number of guests, no line that looks like the main menu: the numbers stay, and the line says what to check. The
+  review found that "Dinner incl. drinks" wasn't taken for a menu and the special ones came on top without a word. Both are fixed.
+- **Double offers are marked,** such as both bridal bouquets. "Keep only this one" leaves the other out of the total, "Count it too"
+  takes it back. No number is changed by it.
+- Tried on the ten saved budgets of group 9: the four with special menus and the four with two bouquets come out as asked, the other
+  plans are unchanged. Line names in seven languages are in the tests.
+
+**Seen on the way, not changed:** waiters counted with one hour, while the note on the same line says four (KI-213, low).
+
+**Not solved:** what the real model calls its lines is different each time; that is DV-398.
+
+**Tests:** 3,495 passed, 4 skipped (14 min 9 s, beside the hardware checks).
