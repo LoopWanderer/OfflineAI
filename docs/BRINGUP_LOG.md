@@ -4473,3 +4473,29 @@ The same 15 rooms (three photos, five seeds) at both values:
 - **Network:** no outbound connection in the three runs (`ORT_DISABLE_TELEMETRY=1` set from outside).
 
 Pictures and sheets are in `~/bringup_inputs/dv_checks/run_g15_slider*`.
+
+## 2026-12-17 — Machine 3: the checks of the eight fixes, part 1: budgets, chapter plans, brand kits (DV-413 to DV-415)
+
+Ran on commit `ec032f4`, which has the eight fixes of `8f2b4c7`.
+
+| Job | Time | Peak VRAM (card) | Peak RAM |
+|---|--:|--:|--:|
+| 17 wedding budgets, and one of them on the page | 400 s | 7.30 GB | 5.2 GB |
+| Six plans of 25 chapters | 589 s | 7.22 GB | 5.9 GB |
+| One plan of 40 chapters | 140 s | 7.30 GB | 3.5 GB |
+| Eight logo marks with a kit each, two kits with a product photo on the page | 790 s | 15.94 GB | 17.0 GB |
+
+- **Budgets (DV-414): pass.** Six of 17 leave something out, and the sentence above the table names all of it, with the offer's own
+  price. No wrong entry. The bridal bouquet counted once per guest came up again in one German plan and is counted once. Renaming a
+  line, saving and changing the number do on the page what they should.
+- **Chapter plans (DV-415): partly.** No title holds a sentence, the last chapter stays as it was in all seven plans, and the plan of 40
+  gets no second look. Of the doubled chapters the app counts 20 before and 6 after; read by hand it is about 22 and 14. The chapters
+  planned anew find much the same thing each time (in one plan a hidden note in the key, three times), and the app compares words, not
+  events.
+- **Brand kit (DV-413): pass.** One of eight marks has a glow. On its tile it is clean in every file, on light and on dark. The name on
+  the product photo is light on the dark mug and dark on the light one.
+- **New, both low:** a budget line can carry another thing's price, and without a number of guests the app plans for 100 (KI-271); a
+  pale mark gets a white square on the business card only (KI-272).
+- **Network:** no outbound connection in the four runs (`ORT_DISABLE_TELEMETRY=1` set from outside).
+
+Files: `~/bringup_inputs/dv_checks/run_g16_budget`, `run_g16_novels`, `run_g16_novels40`, `run_g16_kits`.
