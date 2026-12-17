@@ -4104,3 +4104,41 @@ and stay open. No new question for the owner.
 - **Network:** no outbound connection in any run (`ORT_DISABLE_TELEMETRY=1` set from outside).
 
 Texts, sounds and pictures are in `~/bringup_inputs/dv_checks/run_g10_*`.
+
+## 2026-12-17 — Machine 3: what group 9 found, fixed in mock mode (branch `group9-fixes-2026-12-17`)
+
+The owner's yes to five fixes came through the project-status session: KI-250 to KI-253 and KI-212. In mock mode, in a worktree,
+beside the hardware checks of group 10. The high one first. KI-237, KI-239, KI-240 and KI-241, which group 9 found only partly
+fixed, are not part of this round.
+
+**KI-250, the notes on a novel's chapter can be read.** The request asks for "who is where" as an object now, so its own example no
+longer invites the slip. If it comes all the same, `["Ella": "in the hut"]` is read as what it means, for these notes only; the
+four other places that share the reader are unchanged. A second try is told what was wrong with the first.
+
+**KI-251, a book stays in its language.**
+- Each scene's language is compared with the book's. One in another language is written again, with the language named in the
+  request, and a second try in the wrong language is never kept over a better first one. Then there is a third.
+- Why "文明" came three times: a Chinese word that had slipped into the text so far counted as wanted from then on. Only what the
+  user typed counts now.
+- The plan is looked at too. Lines with Chinese in them are written again in one call, and what is left is cut out.
+- Tried on the six saved books: of 106 pieces exactly the Spanish scene is found.
+
+**KI-253, logo marks without glow or shadow.** The request asks for solid shapes without glow, shadow or a gradient background, and a
+glow or a shadow is taken out of the idea: "a small glowing lamp, a soft shadow on the ground" becomes "a small lamp". Of 127 real
+ideas one is changed. Rays and beams stay: the first version took them out too, which the owner hadn't asked for (found in the
+review), and a lighthouse was only a tower then. This model takes no negative prompt, and naming a thing can also draw it, so DV-396 tries the sentence without those words too.
+The cut-out is the same as before: a soft edge worked out from the distance to the background, or a light tile behind such a
+mark, is written down in KI-253 and not built.
+
+**KI-252, a sentence like the example stays when it was said.** That stretch of the recording is read once more without the
+example before the sentence is dropped. Invented endings (KI-236) still go.
+
+**KI-212, the Virtual Staging questions have no examples.** Floor, style reference and exterior reference are asked for by the kind of
+words only. Their old answers were good, so DV-397 compares old and new on the same pictures.
+
+**Not solved:** whether the changes hold with the real models; that is DV-393 to DV-397. Whether a novel still goes round in circles once
+its notes can be read (KI-239) is worth reading for in DV-393. No new question for the owner.
+
+**Tests:** 3,406 passed, 4 skipped, 1 failed (11 min 43 s, beside the hardware checks). The one is P0-13
+(`test_full_verify_all_checks_pass_in_mock_mode`), as before: it reads the real card's memory, which the hardware checks were
+using. With the card hidden from it its file passes.
