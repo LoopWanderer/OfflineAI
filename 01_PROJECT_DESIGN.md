@@ -84,7 +84,7 @@ The Flux toolkit — **ControlNet Union Pro 2.0** (depth/canny/pose/soft-edge; u
 ### Backend (the engine room)
 - **Python with FastAPI** exposes the project's features as a local API **and serves the static frontend pages**.
 - **The Model Manager** — the most important component. It knows which models each product needs (the table above), loads them when the product's first action needs them, **unloads** the previous product's models first, reports live VRAM/RAM, enforces **one-product-at-a-time**, and exposes a **"release all VRAM"** command for the button in every page's top bar. While a job runs, the models it uses are leased: a request that would unload them is refused at once with a plain message naming the running job ("Busy: the Video Studio face swap is still running. Try again when it finishes."); only "release all VRAM" overrides that, and it asks first while a job runs (KI-001; the owner's decisions B6 and B8, 2026-12-15).
-- **Text + vision brain (the VLM):** Qwen2.5-VL-7B-Instruct in **GGUF** — a text-backbone GGUF (Q4_K_M) plus its **mmproj-f16** vision-encoder file. Served locally by **llama.cpp** (`llama-server.exe`, which supports vision via libmtmd/mtmd), exposed to the frontend through FastAPI. This keeps serving simple and fully Windows-native (no vLLM/AutoAWQ needed).
+- **Text + vision brain (the VLM):** Qwen2.5-VL-7B-Instruct in **GGUF** — a text-backbone GGUF (Q4_K_M) plus its **mmproj-f16** vision-encoder file. Served locally by **llama.cpp** (`llama-server`, which supports vision via libmtmd/mtmd), exposed to the frontend through FastAPI. This keeps serving simple (no vLLM/AutoAWQ needed).
 - **Image / video engine:** ComfyUI in API mode — driven by saved workflow recipes; told to free GPU memory between products.
 - **Other models** (faster-whisper, bge-m3, XTTS-v2, ACE-Step, the optional SigLIP-2 / ColQwen2.5 packs) load directly in Python and unload when the product is left or idles out. LoRA training runs FluxGym as a subprocess.
 - **VLM memory guard:** the backend caps images-per-prompt, image resolution, and video-frame count so the VLM stays within 16GB during image/video understanding.
@@ -119,7 +119,7 @@ For a single offline user, Docker and a JS framework add packaging weight with n
 | **Motherboard** | Board with a **PCIe x16 slot** (B650 / B760) | The GPU plugs in here. |
 | **Storage** | **1–2 TB NVMe SSD** | Model cache is 40–200GB depending on products installed. |
 | **Power supply** | **650–750W 80+ Gold** | Comfortably powers a 16GB card. |
-| **OS** | **Windows 10 or 11 (64-bit)** | As specified. |
+| **OS** | **Linux (Ubuntu, 64-bit)** | The owner's choice since 2026-12-17; it was Windows before. Tested on Ubuntu 20.04. |
 
 **Approximate total (with a 16GB GPU): ~$1,000–1,300.**
 
@@ -127,59 +127,33 @@ For a single offline user, Docker and a JS framework add packaging weight with n
 A Core i5 laptop with 16GB RAM cannot run this even with add-ons: desktop GPUs install into an internal **PCIe x16 slot** laptops don't have, and external-GPU-over-cable is bandwidth-limited and often unsupported. **A small desktop tower is the realistic minimum.** The GPU and RAM install *inside* the case — **never via USB**.
 
 ### Driver and runtime environment
-- **NVIDIA GPU driver** — Game Ready or Studio `.exe` installer.
-- **CUDA Toolkit** — usually **not needed** (PyTorch and ComfyUI bundle the CUDA runtime); install only to compile native extensions.
+- **NVIDIA GPU driver** — one that supports CUDA 13.2 (595 series).
+- **CUDA Toolkit** — a few of its packages, to build llama.cpp once (`docs/INSTALL_LINUX.md` §3a); PyTorch and ComfyUI bring their own CUDA runtime.
 - **Python 3.11 or 3.12.**
 - **The prepared project** — code + Python virtual environment + offline wheelhouse + shared model cache + the static frontend folder.
-- **No Node.js / npm.** The VLM is served by **llama.cpp (`llama-server.exe`)**, which supports GGUF vision models via the mmproj file.
+- **No Node.js / npm.** The VLM is served by **llama.cpp (`llama-server`)**, which supports GGUF vision models via the mmproj file.
 
 ---
 
 ## How to Install and Run the Project on the Production Computer
 
-The method is **"venv + offline wheelhouse"**: build everything on a networked dev machine, then copy a prepared bundle to the offline machine. No Node/npm step (static frontend); the VLM is served by llama.cpp (GGUF + mmproj).
+`docs/INSTALL_LINUX.md` is the guide; this is the idea behind it. There is no Node/npm step (static frontend), and the VLM is served by llama.cpp (GGUF + mmproj). *(Until 2026-12-17 this section described a Windows PC that gets everything as an encrypted bundle; that is `docs/INSTALL_OFFLINE.md`.)*
 
 ### The principle
-Separate three things: **Python packages** (downloaded once as installer files, re-installed offline), **AI model weights** (downloaded once into one shared cache, copied as-is, never duplicated per product), and **code + static frontend** (copied directly).
+Separate three things: **Python packages** (one environment for the app, one for ComfyUI, one for FluxGym), **AI model weights** (downloaded once into one shared cache, never duplicated per product), and **code + static frontend** (from git, or copied).
 
-### On the dev machine (HAS internet)
-1. Install the matching Python (3.11/3.12, 64-bit) — same as production.
-2. Use the repo's `requirements.txt` (FastAPI, faster-whisper, sentence-transformers, which brings `torch` and `transformers`, FAISS, the document readers, …). There is no `diffusers` or `llama-cpp-python`: images and video run in ComfyUI's own environment, and the VLM in llama.cpp's `llama-server`.
-3. Download all packages as installer files:
-   ```
-   py -m pip download -r requirements.txt -d wheelhouse
-   ```
-4. Download every model with the two scripts, which write into one shared cache (`hf_home\`), `models_gguf\` and ComfyUI's `models\` (exact files, repos, folders and sizes: `docs/MODEL_SOURCES.md`):
-   ```
-   python scripts\download_all.py --phase 7 --packs
-   python scripts\download_comfy_models.py --group core --group tools ...   (every group; docs/INSTALL_OFFLINE.md)
-   ```
-5. Download the runtime tools (driver `.exe`, Python installer, **llama.cpp release**, ComfyUI portable).
-6. **Encrypt the whole bundle for transit** (Appendix B) into one password-protected archive.
+### With a network for the installation (tested)
+1. Install the NVIDIA driver, git, ffmpeg and uv.
+2. Clone the repo, create `env/` and install `requirements.txt` (FastAPI, faster-whisper, sentence-transformers, which brings `torch` and `transformers`, FAISS, the document readers, …). There is no `diffusers` or `llama-cpp-python`: images and video run in ComfyUI's own environment, and the VLM in llama.cpp's `llama-server`.
+3. Build `llama-server` and set up ComfyUI with the two scripts (`build_llama_cpp_linux.sh`, `setup_comfyui_linux.sh`).
+4. Download every model with the two download scripts (`download_all.py`, `download_comfy_models.py`), which write into one shared cache (`hf_home/`), `models_gguf/` and ComfyUI's `models/` (exact files, repos, folders and sizes: `docs/MODEL_SOURCES.md`).
+5. **Verify offline:** disconnect the network and confirm each product opens, loads, runs once, and unloads. From then on the app needs no network.
 
-### Transfer
-Copy the encrypted archive to the production machine. If a courier carries it, send the password **separately** (Appendix B).
-
-### On the production machine (NO internet)
-1. Install the NVIDIA driver and Python.
-2. Decrypt and unpack the bundle.
-3. Create a fresh venv and install all packages from the wheelhouse, no internet:
-   ```
-   py -m venv env
-   env\Scripts\activate
-   pip install --no-index --find-links=.\wheelhouse -r requirements.txt
-   ```
-4. Place the shared model cache and set the offline switches:
-   ```
-   set HF_HUB_OFFLINE=1
-   set TRANSFORMERS_OFFLINE=1
-   set HF_HOME=D:\offline_ai\hf_home
-   ```
-5. Unpack ComfyUI portable; copy in its `custom_nodes` and `models`.
-6. **Verify offline:** disconnect the network and confirm each product opens, loads, runs once, and unloads.
+### Without a network at any time (scripts exist, never run)
+Collect the packages on another Linux machine with the same Python version (`scripts/build_wheelhouse.sh`), copy them over with the models and `engines/`, and run `scripts/install_offline.sh`. Whether the copy is encrypted for the way (Appendix B) is the owner's question CC.
 
 ### Running it day to day
-Double-click **`start_offline_ai.bat`** → it launches the FastAPI backend (which serves the static frontend), the VLM via **llama.cpp** on demand, and ComfyUI as needed, then opens the browser to `http://127.0.0.1:8000`. Until Phase 8 changes the default, every engine starts as a stand-in (mock mode) unless `OFFLINE_AI_EXECUTION_MODE=real` is set first (`docs/INSTALL_OFFLINE.md`).
+Run **`./start_offline_ai.sh --open`** → it launches the FastAPI backend (which serves the static frontend), the VLM via **llama.cpp** on demand, and ComfyUI as needed, then opens the browser at `http://127.0.0.1:8000`. Until Task 8.5 changes the default, every engine starts as a stand-in (mock mode) unless the real ones are switched on (`docs/INSTALL_LINUX.md` §2).
 
 ### Reducing total size (a stated priority)
 - **One model per job** (the table) — never duplicated. Small **LoRAs** (10–220MB) add styles, not full checkpoints.
@@ -193,7 +167,7 @@ Double-click **`start_offline_ai.bat`** → it launches the FastAPI backend (whi
 ---
 
 ## UX / User Journey Across the Project
-1. **Start.** Run `start_offline_ai.bat`; the backend starts and serves the dashboard; the browser opens.
+1. **Start.** Run `./start_offline_ai.sh`; the backend starts and serves the dashboard; the browser opens.
 2. **Dashboard.** Six tiles: **Text Hub, Image Studio, Audio Studio, Video Studio, Atelier, Knowledge Base.** At the top, the **VRAM and RAM meters** are always visible. A **"Release VRAM"** button frees GPU memory on demand.
 3. **Open a product.** Click a tile. **No model loads yet** — the product page opens first.
 4. **Act → lazy load.** Models load only when the user acts: a chatbot-style feature loads on the **first message**; a service-style feature loads on **input submission**. The Model Manager unloads any previously-loaded product's models first (VRAM meter rises).
@@ -209,8 +183,7 @@ Each product lives in its own self-contained folder, so handing over "the code f
 
 ```
 offline_ai/
-├─ start_offline_ai.bat            # one click: starts backend (serves frontend) + opens browser
-├─ start_offline_ai.sh             # the Linux launcher (--open, --dev)
+├─ start_offline_ai.sh             # the launcher: backend (serves the frontend); --open opens the browser, --dev restarts on edits
 ├─ requirements.txt                # the app's Python packages (FastAPI, faster-whisper, sentence-transformers, FAISS, ...)
 ├─ wheelhouse/                     # offline package installers (gitignored)
 ├─ env/                            # Python virtual environment (gitignored)
@@ -218,8 +191,8 @@ offline_ai/
 ├─ models_gguf/                    # the VLM's GGUF backbone + mmproj
 │
 ├─ engines/
-│  ├─ comfyui/                     # ComfyUI (portable on Windows; checkout + venv on Linux) — shared image/video engine
-│  ├─ llama_cpp/                   # llama-server(.exe) — serves the VLM (GGUF + mmproj)
+│  ├─ comfyui/                     # ComfyUI (checkout + venv) — shared image/video engine
+│  ├─ llama_cpp/                   # llama-server — serves the VLM (GGUF + mmproj)
 │  └─ fluxgym/                     # the LoRA trainer (its own venv) + its T5 in models/
 ├─ training_runs/                  # one folder per LoRA training run (runtime, gitignored)
 ├─ session_tmp/                    # each product's session files (runtime; wiped when the product is left, and at server start and stop)
@@ -280,8 +253,8 @@ offline_ai/
 ├─ scripts/                        # packaging + per-phase verify + acceptance scripts
 │  ├─ download_all.py              # fetch models into hf_home/ + models_gguf/ (--phase N, --packs)
 │  ├─ download_comfy_models.py     # every ComfyUI model file, by group
-│  ├─ build_wheelhouse.bat/.sh     # pip download -r requirements.txt -d wheelhouse
-│  ├─ install_offline.bat/.sh      # venv + pip install --no-index from wheelhouse
+│  ├─ build_wheelhouse.sh          # pip download -r requirements.txt -d wheelhouse
+│  ├─ install_offline.sh           # venv + pip install --no-index from wheelhouse
 │  ├─ setup_comfyui_linux.sh, build_llama_cpp_linux.sh  # the Linux engine installs
 │  ├─ test_*.py, check_workflows.py # real-hardware smoke tests (Phase 8)
 │  ├─ demo_*.py                    # mock-mode demos (scripts/README.md)
@@ -316,11 +289,11 @@ offline_ai/
 **Toolchain (official):**
 - NVIDIA GPU driver: https://www.nvidia.com/en-us/drivers/
 - CUDA Toolkit (only if compiling native extensions): https://developer.nvidia.com/cuda-downloads
-- Python (Windows): https://www.python.org/downloads/windows/
-- Git for Windows (optional): https://git-scm.com/download/win
+- uv (brings Python 3.12): https://docs.astral.sh/uv/
+- git, curl, wget, ffmpeg, build-essential: from the distribution
 - 7-Zip (encrypted transit archive): https://www.7-zip.org/download.html
-- llama.cpp releases (serves the VLM, GGUF + mmproj vision): https://github.com/ggml-org/llama.cpp/releases
-- ComfyUI portable: https://github.com/comfyanonymous/ComfyUI/releases
+- llama.cpp (serves the VLM, GGUF + mmproj vision; built from source by `scripts/build_llama_cpp_linux.sh`): https://github.com/ggml-org/llama.cpp
+- ComfyUI (cloned by `scripts/setup_comfyui_linux.sh`): https://github.com/comfyanonymous/ComfyUI
 - ComfyUI-Manager (optional; the Linux setup doesn't install it): https://github.com/ltdrdata/ComfyUI-Manager
 
 **AI models:**
@@ -359,7 +332,7 @@ offline_ai/
 ### What it does
 - **Serves the API and the static frontend.** API routes under `/api/...`; the `frontend/` folder is served as the website.
 - **Manages models and memory (the Model Manager).** Knows each product's required models and VRAM cost; the first action in a product unloads the previous product's models and loads its own; enforces one-product-at-a-time. A running job's models are never unloaded under it: a request that needs them gone is refused with a busy message instead (KI-001).
-- **Serves the VLM brain.** `vlm.py` loads Qwen2.5-VL-7B-Instruct (GGUF backbone + mmproj-f16) via **llama.cpp (`llama-server.exe`)** and answers text + image/video prompts. It applies a **memory guard** (cap images-per-prompt, image resolution, video-frame count) so vision work stays within 16GB. It **lazy-loads** the model only on the first chat/first submit, and unloads it on the idle timeouts above.
+- **Serves the VLM brain.** `vlm.py` loads Qwen2.5-VL-7B-Instruct (GGUF backbone + mmproj-f16) via **llama.cpp (`llama-server`)** and answers text + image/video prompts. It applies a **memory guard** (cap images-per-prompt, image resolution, video-frame count) so vision work stays within 16GB. It **lazy-loads** the model only on the first chat/first submit, and unloads it on the idle timeouts above.
 - **Streams chatbot replies (Server-Sent Events).** For chatbot-style features the reply is streamed token-by-token so the user sees a live "typing" effect. llama.cpp produces tokens one at a time; FastAPI wraps that generator in a **`StreamingResponse`** with media type `text/event-stream`, emitting each token as a `data:` event; the browser reads the stream incrementally (`fetch()` + `ReadableStream`) and appends each chunk to the chat bubble. This needs no extra library and works fully offline. (Service-style features don't stream: they start a background job and the page polls it until the result is ready.)
 - **Hosts the shared Knowledge Base.** `knowledge_base/` is a shared RAG store that Text Hub's Chatbot and Essay Writer query when their **Use Knowledge Base** switch is on, and Atelier's Wedding planner always does (each falls back to model-only answers when empty). Documents, images, videos, and **audio (mp3/wav)** the user adds are parsed/captioned/transcribed once and indexed into a FAISS store on disk (`knowledge_base/store/`) alongside the original files. The store lives **only while the server runs** and is **wiped on server start and stop** (see Appendix A). Items can be opened in a new tab or downloaded, deleted individually, or cleared entirely from the frontend.
 - **Releases all VRAM on demand** — one command (the button in every page's top bar) unloads everything, even models a running job holds: it stops llama-server, asks ComfyUI to free its memory, ends a running LoRA training and clears PyTorch's GPU cache.
@@ -378,7 +351,7 @@ offline_ai/
 - `GET /` and static routes — serve the frontend.
 
 ### How models are served
-The **VLM** via llama.cpp (`llama-server.exe`), using the GGUF backbone + mmproj, streamed over SSE for chat; **image/video** via ComfyUI (with its free-memory call between products); **audio and retrieval models** (faster-whisper, bge-m3, XTTS-v2, ACE-Step, the optional visual packs) loaded directly in Python and unloaded when the product is left or idles out.
+The **VLM** via llama.cpp (`llama-server`), using the GGUF backbone + mmproj, streamed over SSE for chat; **image/video** via ComfyUI (with its free-memory call between products); **audio and retrieval models** (faster-whisper, bge-m3, XTTS-v2, ACE-Step, the optional visual packs) loaded directly in Python and unloaded when the product is left or idles out.
 
 ---
 

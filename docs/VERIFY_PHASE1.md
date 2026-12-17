@@ -1,7 +1,7 @@
 # Verify Phase 1 — Text Hub offline checklist
 
 The phase-closing acceptance test for **Phase 1 — Text Hub**. Run it on the
-**production-spec machine** (Windows, 16 GB NVIDIA card) with the **network
+**production-spec machine** (Linux, 16 GB NVIDIA card) with the **network
 cable physically out**, after `docs/VERIFY_PHASE0.md` is green. When every
 box below is ticked, Phase 1 is done.
 
@@ -61,10 +61,10 @@ box below is ticked, Phase 1 is done.
 - [ ] **(Real mode only) generous idle windows are exported first**, since a
   single real generation call can itself take longer than the sandbox's 3s
   default:
-  ```bat
-  set OFFLINE_AI_CHATBOT_IDLE_UNLOAD_S=30
-  set OFFLINE_AI_SERVICE_IDLE_UNLOAD_S=30
-  set OFFLINE_AI_IDLE_SWEEP_INTERVAL_S=5
+  ```bash
+  export OFFLINE_AI_CHATBOT_IDLE_UNLOAD_S=30
+  export OFFLINE_AI_SERVICE_IDLE_UNLOAD_S=30
+  export OFFLINE_AI_IDLE_SWEEP_INTERVAL_S=5
   ```
   (matches `docs/DEFERRED_VERIFICATION.md` row DV-043's own guidance; the
   script's wait budget scales automatically with whatever you export.)
@@ -77,8 +77,8 @@ Most of this checklist is automated by `scripts/verify_phase1.py`. It boots
 the Text Hub app in-process, drives every API-level check end to end, and
 prints **PASS/FAIL per item**.
 
-```bat
-python scripts\verify_phase1.py
+```bash
+env/bin/python scripts/verify_phase1.py
 ```
 
 Stop the app first: the script boots its own copy in-process, whose start and
@@ -300,7 +300,7 @@ same run is still there).
 
 ## Exit criteria
 
-- [ ] `scripts\verify_phase1.py` → **PASS (13/13)** in **real** mode with
+- [ ] `scripts/verify_phase1.py` → **PASS (13/13)** in **real** mode with
   the network out (**DV-067**; passed 13/13 in real mode on machine 3, last on
   2026-12-17, with the network connected. P1-05 also fails when parts of a
   translation come back in English, KI-185).

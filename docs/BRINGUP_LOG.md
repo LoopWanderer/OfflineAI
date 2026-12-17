@@ -4390,3 +4390,16 @@ DV-398. New issues: KI-267 and KI-268 (medium), KI-269 (low). One new question f
 - **Network:** no outbound connection in any run (`ORT_DISABLE_TELEMETRY=1` set from outside).
 
 Pictures and texts are in `~/bringup_inputs/dv_checks/run_g14_*`.
+
+## 2026-12-17 — The target is Linux, not Windows; all documents checked
+
+- **The owner's decision:** the target machine is Linux, and there will be no hardware tests on Windows. A pass on Linux is final. Of the
+  23 rows that had never run, DV-001 and DV-324 exist only on Windows and are retired; DV-005, DV-027 to DV-030, DV-236 and DV-286 were rewritten
+  for Linux. New questions for the owner: which Linux machine is the final one (CE), and whether the `.bat` files and the Windows guide are
+  deleted (CF).
+- **Machine 3 is a container on a rented machine** (RunPod): its network can't be cut from inside (`unshare` is not permitted), so the checks
+  "without a network" need another machine, or are done there by watching the connections.
+- **All documents were compared with the code and the results:** the status page was shortened and got the whole roadmap, the owner's open
+  questions come first in `OWNER_DECISIONS.md`, and the design, the plan, the install guides, the checklists and the module READMEs were corrected.
+  Found on the way and given to the bug-fix session: with every engine real, a try-on without a painted mask fails (`tryon_mask`, KI-049); the
+  Language Teacher's page marks an answer that ends in "。" as wrong; the Clothes Designer still offers the dropped mask.

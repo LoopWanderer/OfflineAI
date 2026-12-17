@@ -2,7 +2,7 @@
 
 The phase-closing acceptance test for **Phase 5 — Audio Studio** (Text→Speech
 / Transcribe / Clone Voice / Make Music). Run it on the
-**production-spec machine** (Windows, 16 GB NVIDIA card) with the **network
+**production-spec machine** (Linux, 16 GB NVIDIA card) with the **network
 cable physically out**, after `docs/VERIFY_PHASE0.md` through
 `VERIFY_PHASE3.md` are green (Phase 4's features were removed, so it has no
 checklist). When every box below is ticked, Phase 5 is
@@ -101,8 +101,8 @@ Audio Studio in-process, drives **all 7 TTS languages**, **Clone Voice from a
 Make Music flows**, the **full engine-swap chain**, an **idle unload**,
 **Release VRAM**, and a **session wipe**, and prints **PASS / FAIL per item**.
 
-```bat
-python scripts\verify_phase5.py
+```bash
+env/bin/python scripts/verify_phase5.py
 ```
 
 Stop the app first: the script boots its own copy in-process, whose start and
@@ -337,7 +337,7 @@ Manager, this task's fix). The estimates below are machine 3's measurements sinc
 | faster-whisper large-v3 (Transcribe) | `stt` | 2.5 GB | 3.5–3.8 GB (machine 3) |
 | ACE-Step (Make Music) | `music` | 8.5 GB (3.5 before KI-165) | 8.34 GB, 30 s song; 10.36 GB, 60 s (machine 3) |
 
-- [ ] `scripts\verify_phase5.py`'s own printed peak (mock: **8.50GB / 16GB
+- [ ] `scripts/verify_phase5.py`'s own printed peak (mock: **8.50GB / 16GB
   budget**, the ACE-Step row — the highest of the three non-optional engines) is
   reproduced, and the "Real peak VRAM" column above is filled in from
   `nvidia-smi -l 1` while running §3–§7 once each in real mode, network out.
@@ -350,7 +350,7 @@ budget was 8GB).
 
 ## Exit criteria
 
-- [ ] `scripts\verify_phase5.py` → **PASS (13 passed, 0 failed)** in **real**
+- [ ] `scripts/verify_phase5.py` → **PASS (13 passed, 0 failed)** in **real**
   mode with the network out (**DV-209**).
 - [ ] Every manual box above ticked (the per-task rows they cite —
   the live ones among DV-180…DV-208, plus DV-209…DV-210 from this task, DV-294,

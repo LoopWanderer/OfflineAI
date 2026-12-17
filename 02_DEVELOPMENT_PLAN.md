@@ -10,7 +10,9 @@
 >
 > **Scope change, 2026-12-15 (owner decision).** Wan2.2 is out, so the app has no video-generation model. Virtual Staging's camera sweep is now a pan-and-zoom clip made in code from the staged photo (Phase 3), and Video Studio's Style is six classic image filters plus an Anime look that FLUX redraws (Phase 7).
 >
-> **Where it stands (2026-12-17):** Phases 0–7 are built, Phase 8 is done on Linux and not started on the Windows PC, and Phase 9 is not started. The tables with every task are in `docs/PROJECT_STATUS.md` §2.
+> **Scope change, 2026-12-17 (owner decision).** The target machine is Linux, not Windows, and nothing is tested on Windows. Where this plan says Windows, `.bat` or `llama-server.exe`, read the Linux way in `docs/INSTALL_LINUX.md`.
+>
+> **Where it stands (2026-12-17):** Phases 0–7 are built, Phase 8 is done except for the runs without a network, and Phase 9 is not started. The tables with every task are in `docs/PROJECT_STATUS.md` §2.
 >
 > **The non-negotiable rule:** the **final production mode runs completely offline.** Every phase defines an **offline verification** — disconnect the network and confirm the product still works. Under the sandbox workflow that verification is *written* in its phase and *run for real* in Phase 8.
 
@@ -19,7 +21,7 @@
 ## Guiding Principles
 1. **Build the foundation before any product** — the offline-packaging pipeline and the Model Manager (load/unload, VRAM tracking, release-all-VRAM, the VLM serving + memory guard) de-risk everything.
 2. **One model per job, one fixed format** — the master table. Similar features share the same model.
-3. **One multimodal brain** — Qwen2.5-VL-7B-Instruct in **GGUF** (Q4_K_M backbone + mmproj-f16 vision file) handles all text + image/video understanding, served via **llama.cpp** (fully Windows-native, no vLLM/AutoAWQ).
+3. **One multimodal brain** — Qwen2.5-VL-7B-Instruct in **GGUF** (Q4_K_M backbone + mmproj-f16 vision file) handles all text + image/video understanding, served via **llama.cpp** (one program, no vLLM/AutoAWQ).
 4. **One image model, two formats** — Flux.1-dev **fp8** as the primary base (training + all tasks that fit 16GB) and **GGUF Q5_K_S** only for control-heavy tasks (staging, sketch, style-CN, multi-view) where fp8 + control models bust 16GB; SDXL is not used. (Child face, the other Q5_K_S user, was removed on 2026-12-12.)
 5. **Static frontend** — plain HTML/CSS/JS served by FastAPI; no React/Node/build step.
 6. **Simplest, highest-value first** — the shared Knowledge Base + Text Hub first; Atelier and video last.

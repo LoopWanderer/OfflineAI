@@ -1,7 +1,7 @@
 # Verify Phase 2 — Image Studio core offline checklist
 
 The phase-closing acceptance test for **Phase 2 — Image Studio (core)**. Run
-it on the **production-spec machine** (Windows, 16 GB NVIDIA card) with the
+it on the **production-spec machine** (Linux, 16 GB NVIDIA card) with the
 **network cable physically out**, after `docs/VERIFY_PHASE0.md` and
 `docs/VERIFY_PHASE1.md` are green. When every box below is ticked, Phase 2
 is done.
@@ -74,8 +74,8 @@ Image Studio in-process, drives every mode except Enhance and Virtual Staging
 (Phase 3 has its own checklist) through the real API surface,
 and prints **PASS/FAIL per item**.
 
-```bat
-python scripts\verify_phase2.py
+```bash
+env/bin/python scripts/verify_phase2.py
 ```
 
 Stop the app first: the script boots its own copy in-process, whose start and
@@ -354,7 +354,7 @@ theirs; neither matters for the budget, because only one of them is loaded at a 
 
 ## Exit criteria
 
-- [ ] `scripts\verify_phase2.py` → **PASS (20/20)** in **real** mode with
+- [ ] `scripts/verify_phase2.py` → **PASS (20/20)** in **real** mode with
   the network out (**DV-124**).
 - [ ] Every manual box above ticked (**DV-125/DV-127** and the per-task DV
   rows they cite — DV-078…DV-123, DV-279, DV-318, DV-371, DV-372, DV-386, DV-402).

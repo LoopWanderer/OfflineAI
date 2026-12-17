@@ -1,7 +1,7 @@
 # scripts/
 
-Packaging, download, smoke-test and per-phase verification scripts: plain Python plus `.bat`
-(Windows, the design target) and `.sh` (Linux bring-up) launchers. No Docker, no Node.
+Packaging, download, smoke-test and per-phase verification scripts: plain Python plus `.sh`
+launchers. The `.bat` files are for Windows, which was dropped on 2026-12-17; they have never run. No Docker, no Node.
 
 The table below lists the Phase 0–1 scripts and, in one row, the demos of the later phases. Later phases added one `demo_<feature>.py` (mock-mode
 demo) and one `verify_phaseN.py` per phase (none for Phase 4 since its features were removed); Virtual Staging's demos are named `<feature>_demo.py`
@@ -40,7 +40,7 @@ How to use these, stage by stage: `docs/INSTALL_LINUX.md`. Results: `docs/BRINGU
 
 | Script | Purpose |
 |---|---|
-| `install_offline.sh`, `build_wheelhouse.sh` | Linux mirrors of the `.bat` files |
+| `install_offline.sh`, `build_wheelhouse.sh` | install the app's packages without a network, and collect them for that on another machine (never run yet, DV-028, DV-029) |
 | `build_llama_cpp_linux.sh` | build `llama-server` with CUDA from source and bundle the CUDA runtime into `engines/llama_cpp/lib/`. Takes a tag or commit as its argument (or `LLAMA_CPP_REF`; default: upstream master); settings: `CUDA_HOME`, `CUDA_ARCHITECTURES` (default `native`), `JOBS` |
 | `setup_comfyui_linux.sh` | clone ComfyUI, create its venv, install the nine custom-node packs at the tested commits (`LATEST=1`: upstream master), apply `patches/`, add the curand wheel for ReActor (KI-153) and write `extra_model_paths.yaml`. More settings: `UPDATE=1`, `COMFY_REF`, `NODES`, `PYTHON` |
 | `patches/<pack>-*.patch`, `patches/core/ComfyUI-*.patch` | local fixes to upstream node packs, `x-flux-comfyui-attn-mask.patch` (KI-088), and to ComfyUI itself, `core/ComfyUI-dynamic-unpatch-order.patch` (KI-159); `setup_comfyui_linux.sh` applies both. (PuLID-Flux's patch left with the pack on 2026-12-12.) |

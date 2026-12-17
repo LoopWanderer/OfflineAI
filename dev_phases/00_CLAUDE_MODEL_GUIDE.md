@@ -4,7 +4,7 @@
 >
 > **⚠️ Read `01_SANDBOX_WORKFLOW.md` next — it is mandatory.** All of Phases 0–7 are developed in **Claude Code on web**, with no GPU, no model weights, and no dev machine to test on until the end. That document defines the mock-first workflow, the two-tier "Done when" criteria, the Deferred Verification Ledger, and a Prompt Addendum you paste alongside **every** task prompt in the phase docs. Real-hardware verification is consolidated into Phase 8 (`PHASE_8_HARDWARE_BRINGUP.md`); final acceptance is Phase 9.
 >
-> **Today (2026-12-17):** Phases 0–7 are finished; this guide and their documents are kept as the record of how they were built. To pick up work, start at `docs/PROJECT_STATUS.md` (what is next) and `docs/OWNER_DECISIONS.md` "How to work" (the owner's rules). Since the hardware bring-up, Claude runs the commands on the Linux machine itself and commits straight on `main`, without pull requests. Still to do from this folder: Phase 8 on the Windows PC, and Phase 9.
+> **Today (2026-12-17):** Phases 0–7 are finished; this guide and their documents are kept as the record of how they were built. To pick up work, start at `docs/PROJECT_STATUS.md` (what is next) and `docs/OWNER_DECISIONS.md` "How to work" (the owner's rules). Since the hardware bring-up, Claude runs the commands on the Linux machine itself and commits straight on `main`, without pull requests. The target is Linux since 2026-12-17, not Windows. Still to do from this folder: the runs without a network (Phase 8), and Phase 9.
 
 ---
 

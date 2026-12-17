@@ -1,5 +1,8 @@
 # ComfyUI — custom nodes & install-into-portable (offline bundle)
 
+> **On Linux, the target since 2026-12-17, `scripts/setup_comfyui_linux.sh` does all of this** (`docs/INSTALL_LINUX.md` §4a). Read this page for
+> what each pack is for, the tested versions, the patches and the folders. Its portable-ComfyUI steps are for Windows and have never been run.
+
 The module reference for `backend/comfy_driver.py` (Task 2.1). It lists the
 **custom nodes** every Phase-2/3/6/7 image & video recipe needs and how to
 install them (and their models) into the **portable ComfyUI** so the whole

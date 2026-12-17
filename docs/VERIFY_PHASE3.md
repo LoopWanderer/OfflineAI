@@ -2,7 +2,7 @@
 
 The phase-closing acceptance test for **Phase 3 — Image Studio → Virtual
 Staging mode** (the owner's #1-priority workflow). Run it on the
-**production-spec machine** (Windows, 16 GB NVIDIA card) with the **network
+**production-spec machine** (Linux, 16 GB NVIDIA card) with the **network
 cable physically out**, after `docs/VERIFY_PHASE0.md`, `VERIFY_PHASE1.md`, and
 `VERIFY_PHASE2.md` are green. When every box below is ticked, Phase 3 is done.
 
@@ -85,8 +85,8 @@ reused and the mode's base stays resident for "refine again": the Fill base for
 furnish/restyle, the control base for exterior), and prints
 **PASS / FAIL / SKIP per item**.
 
-```bat
-python scripts\verify_phase3.py
+```bash
+env/bin/python scripts/verify_phase3.py
 ```
 
 Stop the app first: the script boots its own copy in-process, whose start and
@@ -263,8 +263,8 @@ models and the VRAM the same before and after, no ComfyUI workflow in the log).
 ## 8. Geometry-fidelity spot check (lineart overlay)
 
 - [ ] Overlay each photo's **line map** at ~50% opacity on its **staged result**
-  (`scripts\test_staging.py furnish --image ROOM.jpg --out staged`, then
-  composite `staged\*_line.png` on `staged\*_after.png` in an image editor;
+  (`scripts/test_staging.py furnish --image ROOM.jpg --out staged`, then
+  composite `staged/*_line.png` on `staged/*_after.png` in an image editor;
   `staging_demo.py` renders synthetic rooms, not your photos). The staged
   render's walls, window frames, and door frames sit **ON** the line-map edges —
   no warped/extra/moved openings. Furnish and restyle keep everything above the
@@ -449,7 +449,7 @@ the estimates above): `IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB` (10.5),
 
 ## Exit criteria
 
-- [ ] `scripts\verify_phase3.py` → **PASS (16 passed, 2 skipped, 0 failed)** in
+- [ ] `scripts/verify_phase3.py` → **PASS (16 passed, 2 skipped, 0 failed)** in
   **real** mode with the network out (**DV-159**; P3-08 is the second skip, §1).
 - [ ] Every manual box above ticked (**DV-162** and the per-task rows they cite —
   the live ones among DV-129…DV-158 (DV-153 and DV-154, the old camera sweep, are

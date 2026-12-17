@@ -1,10 +1,10 @@
 # Verify Phase 0 — offline foundation checklist
 
 The phase-closing acceptance test for **Phase 0 — Foundation**. Run it on the
-**production-spec machine** (Windows, 16 GB NVIDIA card) with the **network
+**production-spec machine** (Linux, 16 GB NVIDIA card) with the **network
 cable physically out**. When every box below is ticked, Phase 0 is done.
 
-> **What Phase 0 delivers (the thing under test):** `start_offline_ai.bat`
+> **What Phase 0 delivers (the thing under test):** `start_offline_ai.sh`
 > launches a FastAPI backend that serves the six-tile dashboard, shows live
 > VRAM/RAM meters, answers text **and image** prompts through the VLM with
 > token streaming, ingests documents/images/video/audio into the shared
@@ -35,13 +35,13 @@ cable physically out**. When every box below is ticked, Phase 0 is done.
 > (KI-136, fixed 2026-12-12). The automated script captures them in-process as before.
 
 - [ ] **Offline install is complete.** The bundle was unpacked and
-  `scripts\install_offline.bat` ran to completion, then
-  `python scripts\verify_offline_install.py --require-models --phase 1`
+  `scripts/install_offline.sh` ran to completion, then
+  `env/bin/python scripts/verify_offline_install.py --require-models --phase 1`
   printed **`VERIFY: PASS`** — the wheelhouse install + Phase-1 model files are
   in place. (Full walkthrough: `docs/INSTALL_OFFLINE.md`.)
 - [ ] **Real mode is selected.** On the production machine,
-  `set OFFLINE_AI_EXECUTION_MODE=real` (or
-  `set OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real`) in the
+  `export OFFLINE_AI_EXECUTION_MODE=real` (or
+  `export OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real`) in the
   shell before launching. Editing `COMPONENT_MODE` in `backend/config.py` has no
   effect: `EXECUTION_MODE` overwrites it at import. That way the
   real llama.cpp / faster-whisper / bge-m3 engines are used. *(In the sandbox
@@ -49,27 +49,27 @@ cable physically out**. When every box below is ticked, Phase 0 is done.
 - [ ] **The network is physically disconnected.** Pull the Ethernet cable and
   disable Wi-Fi **before** launching. Everything below must work with **zero**
   network access (`HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1` are set by
-  `start_offline_ai.bat` and `backend/config.py`). **DV-037.**
+  `start_offline_ai.sh` and `backend/config.py`). **DV-037.**
 
 ---
 
 ## 1. One-command automated verification
 
 Most of this checklist is automated by `scripts/verify_phase0.py`. It boots the
-app the same way `start_offline_ai.bat` does (minus the browser), drives every
+app the same way `start_offline_ai.sh` does (minus the browser), drives every
 API-level check, and prints **PASS/FAIL per item**.
 
 **Option A — let the script boot the app (simplest):**
 
-```bat
-python scripts\verify_phase0.py
+```bash
+env/bin/python scripts/verify_phase0.py
 ```
 
-**Option B — verify the instance `start_offline_ai.bat` already launched:**
+**Option B — verify the instance `start_offline_ai.sh` already launched:**
 
-```bat
-start_offline_ai.bat
-python scripts\verify_phase0.py --base-url http://127.0.0.1:8000
+```bash
+./start_offline_ai.sh
+env/bin/python scripts/verify_phase0.py --base-url http://127.0.0.1:8000
 ```
 
 In **real** mode add `--video <an mp4 with speech> --audio <a recording with speech>`: the
@@ -107,20 +107,20 @@ per-item expectations. Tick each after you observe it. **DV-039.**
 
 ## 2. Fresh offline install from the wheelhouse
 
-- [ ] `scripts\install_offline.bat` created `env\` and installed every
-  requirement with `pip install --no-index --find-links=.\wheelhouse` — **no
+- [ ] `scripts/install_offline.sh` created `env/` and installed every
+  requirement with `pip install --no-index --find-links=./wheelhouse` — **no
   network**. (DV-029.)
-- [ ] `python scripts\verify_offline_install.py --require-models --phase 1`
+- [ ] `env/bin/python scripts/verify_offline_install.py --require-models --phase 1`
   prints **`VERIFY: PASS`** (offline env + core imports through
   `import backend.main` + the four Phase-1 model files present). (DV-030.)
 
 *Automated echo:* **P0-01** re-confirms the offline switches and that the whole
 app import graph loads.
 
-## 3. `start_offline_ai.bat` boots and the dashboard renders
+## 3. `start_offline_ai.sh` boots and the dashboard renders
 
-- [ ] Double-click / run **`start_offline_ai.bat`**. A **browser window opens**
-  at `http://127.0.0.1:8000/` within a few seconds; the `cmd` window shows no
+- [ ] Run **`./start_offline_ai.sh --open`**. A **browser window opens**
+  at `http://127.0.0.1:8000/` within a few seconds; the terminal shows no
   errors. (DV-001.)
 - [ ] The **six tiles** render: **Text Hub, Image Studio, Audio Studio, Video
   Studio, Atelier, Knowledge Base**.
@@ -145,7 +145,7 @@ locally, no `http(s)://`/`cdn.` in the page).
 - [ ] Open `http://127.0.0.1:8000/pages/dev_chat.html`, type a message, press
   Enter. The reply fills the bubble **token-by-token** (a visible typing
   effect), not in one lump. **DV-014.**
-- [ ] Closing the tab mid-reply **stops** generation server-side (the `cmd`
+- [ ] Closing the tab mid-reply **stops** generation server-side (the terminal's
   log shows `client disconnected mid-stream … stopping VLM generation`, or,
   when uvicorn cancels the response first, `stream cancelled after N token(s)
   -- stopping VLM generation`).
@@ -156,7 +156,7 @@ then `data: [DONE]`).
 
 ## 6. VLM answers a text prompt AND an image prompt within 16 GB
 
-- [ ] **Text:** `python scripts\test_vlm.py` — the TEXT PROMPT answer names
+- [ ] **Text:** `env/bin/python scripts/test_vlm.py` — the TEXT PROMPT answer names
   **Paris**. **DV-010.**
 - [ ] **Image:** the same run's IMAGE PROMPT answer describes **a red circle**
   (shape + colour) — the mmproj vision wiring works end-to-end. **DV-011.**
@@ -203,7 +203,7 @@ is served back for pixel-grounding via `/api/kb/file/{id}`).
 ## 9. Session wipe on exit
 
 - [ ] On the dev chat page (§5), hold a short conversation, then **leave the
-  page** (close the tab / navigate away). The `cmd` log shows the session
+  page** (close the tab / navigate away). The terminal's log shows the session
   wiped (`session 'text_hub': WIPED …`) — the browser's `pagehide` beacon hit
   `POST /api/session/wipe`.
 - [ ] Nothing session-related remains on disk: the per-session temp-uploads
@@ -234,11 +234,11 @@ captured in §4).
 ## 11. Server restart empties the KB
 
 - [ ] Add a document to the KB (§7), confirm it's listed. **Stop the server**
-  (`Ctrl-C` in the `cmd` window), then **relaunch** `start_offline_ai.bat`.
+  (`Ctrl-C` in the terminal), then **relaunch** `start_offline_ai.sh`.
   Open the Knowledge Base page — it is **empty**. Nothing survives a restart
   (the store is wiped on both server stop and start).
 - [ ] Stop the server while a product page with an upload or a result is still open: the
-  `session_tmp\` folder holds no files afterwards, and the log has a line
+  `session_tmp/` folder holds no files afterwards, and the log has a line
   `session: app stop wipe -- …`. The same happens at every start, so a crash leaves
   nothing behind either (KI-149).
 
@@ -253,16 +253,12 @@ server's `GET /api/kb/list` is empty).
   the VRAM meter **rise** (lazy-load), then **Release VRAM** and watch it drop
   to baseline. The full round-trip — open → load → task → unload → wipe —
   completes offline. **DV-036 / DV-037.**
-- [ ] Windows only, once, with the network **on** (before or after this checklist): make one
-  picture and one transcription and watch the connections of `python.exe` (Resource Monitor →
-  Network). None goes outside. What onnxruntime may hand to Windows itself:
-  `docs/INSTALL_OFFLINE.md` §3.6. **DV-324.**
 
 ---
 
 ## Exit criteria
 
-- [ ] `scripts\verify_phase0.py` → **PASS (14/14)** in **real** mode with the
+- [ ] `scripts/verify_phase0.py` → **PASS (14/14)** in **real** mode with the
   network out (**DV-036**).
 - [ ] Every manual box above ticked (**DV-037 / DV-039** and the per-feature DV
   rows they cite).

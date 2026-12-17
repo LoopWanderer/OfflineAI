@@ -1,7 +1,7 @@
-# Running OFFLINE AI on Linux
+# Installing and running OFFLINE AI (Linux)
 
-OFFLINE AI was designed for Windows (`docs/INSTALL_OFFLINE.md`), but the backend and frontend are
-plain Python and HTML, so the suite also runs on Linux. This guide covers the Linux-specific parts.
+This is the install guide: Linux is the target (the owner, 2026-12-17). OFFLINE AI was first designed for
+Windows, so some older documents name `.bat` files; the table in §0 says what replaces them.
 The design rules don't change: 16 GB VRAM ceiling, one product at a time, nothing remembered
 across restarts.
 
@@ -21,7 +21,7 @@ machine: follow this guide top to bottom, after the checklist in `docs/PROJECT_S
 | RAM | the design assumes 64 GB. The bring-up machine was capped at 29.5 GB and peaked at 19–21 GB on FLUX jobs. |
 | A Hugging Face account that accepted the FLUX licences | §4b. Log in on the new machine before the first ComfyUI download. |
 
-| Windows | Linux |
+| In older documents (Windows) | Here |
 |---|---|
 | `start_offline_ai.bat` | `./start_offline_ai.sh [--open] [--dev]` (`--dev` is Linux only, §6) |
 | `scripts\install_offline.bat` | `scripts/install_offline.sh` |
@@ -59,14 +59,14 @@ Every engine starts in **mock** mode. Switch with environment variables; no code
 
 ```bash
 # everything real (only once every engine and model is installed)
-OFFLINE_AI_EXECUTION_MODE=real ./start_offline_ai.sh
+OFFLINE_AI_EXECUTION_MODE=real OFFLINE_AI_COMPONENT_MODES=tryon_mask=mock ./start_offline_ai.sh   # tryon_mask can't run, KI-049
 
 # just the engines that are installed, e.g. Text Hub + Knowledge Base
 OFFLINE_AI_COMPONENT_MODES=vlm=real,embeddings=real,whisper=real ./start_offline_ai.sh
 ```
 
 Component names are the keys of `COMPONENT_MODE` in `backend/config.py`. A typo stops the app at
-startup instead of quietly staying in mock mode. These variables work the same way on Windows.
+startup instead of quietly staying in mock mode.
 
 ## 3. Stage 1: real Text Hub + Knowledge Base
 
@@ -102,7 +102,7 @@ compatible. The full toolkit isn't needed.
 `model_store.local` at the repo root (one line; the file is gitignored), or export
 `OFFLINE_AI_MODEL_STORE`. Both downloaders then write new model files there and leave a symlink at
 the usual path, so nothing else changes (`scripts/model_store.py`). Files already in place stay put.
-Leave it unset on the production PC and on machines with room. The RunPod pod (retired) used one
+Leave it unset on machines with room. The RunPod pod (retired) used one
 because its `/workspace` was nearly full; machines 2 and 3 keep every model in place. The download commands
 fetch only what is missing, so re-running them is safe.
 

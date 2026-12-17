@@ -11,8 +11,8 @@ LoRA.
 > train**); `02_DEVELOPMENT_PLAN.md` research note "LoRA training" + risk row
 > "Flux LoRA training (GGUF can't train)". Installed and run
 > for real on Linux (machine 3, 2026-12-15; ledger rows DV-103…DV-111 and DV-297).
-> The Windows commands and the install from a wheelhouse below have not been run yet
-> (Phase 8).
+> **The commands that work are in `docs/INSTALL_LINUX.md` §5c.** §2 below was written for Windows, which was dropped on
+> 2026-12-17: its commands and its install from a wheelhouse have never been run.
 
 ---
 
@@ -30,7 +30,7 @@ directly as a subprocess (FluxGym's own venv), parsing kohya's stdout
 The exact command used for any run is written to
 `training_runs/<job-id>/train_command.txt` for debugging/manual re-runs.
 
-## 2. Offline bundle install (production machine, Windows)
+## 2. Offline bundle install (written for Windows, never run)
 
 All paths are the defaults from `backend/config.py` §15f — every one is
 env-overridable (`OFFLINE_AI_FLUXGYM_*`) so nothing below requires a code

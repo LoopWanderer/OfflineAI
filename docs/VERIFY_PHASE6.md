@@ -9,7 +9,7 @@ removed on 2026-12-08 (owner decision), with their checks and their ledger
 rows (DV-218…DV-222, DV-232…DV-234, DV-239…DV-248, now `➖ retired`).
 Storyforge Studio was removed on 2026-12-12 (owner decision), with its
 check P6-04 (§4 is now a stub) and its rows DV-223…DV-231 (now
-`➖ retired`); the other check ids keep their meaning. Run it on the **production-spec machine** (Windows, 16 GB NVIDIA
+`➖ retired`); the other check ids keep their meaning. Run it on the **production-spec machine** (Linux, 16 GB NVIDIA
 card) with the **network cable physically out**, after `docs/VERIFY_PHASE0.md`
 through `VERIFY_PHASE5.md` are green. When every box below is ticked, Phase 6
 is done.
@@ -127,8 +127,8 @@ Atelier in-process, drives **every sub-module scenario in sequence**
 (switching between them the way a real user would), and prints **PASS /
 FAIL per item**.
 
-```bat
-python scripts\verify_phase6.py
+```bash
+env/bin/python scripts/verify_phase6.py
 ```
 
 Stop the app first: the script boots its own copy in-process, whose start and
@@ -352,7 +352,7 @@ matters.
 
 ¹ Machine 3 (RTX 2000 Ada 16 GB), 2026-12-16, the whole card, the highest reading of each module (DV-250).
 
-- [ ] `scripts\verify_phase6.py`'s own printed table (mock: reproduced
+- [ ] `scripts/verify_phase6.py`'s own printed table (mock: reproduced
   above, overall peak **14.50GB / 16GB budget**) is reproduced, and the
   "Real peak VRAM" column above is confirmed from `nvidia-smi -l 1` while
   running §3–§5 and §7a–§7b once each in real mode, network out. **DV-250.**
@@ -364,7 +364,7 @@ the overall run's peak also ≤ 16GB; a peak recorded for every scenario).
 
 ## Exit criteria
 
-- [ ] `scripts\verify_phase6.py` → **PASS (9 passed, 0 failed)** in
+- [ ] `scripts/verify_phase6.py` → **PASS (9 passed, 0 failed)** in
   **real** mode with the network out (**DV-249**; real-mode options since KI-148's
   fix, 2026-12-15: `--timeout`, `--speech-clip`, `--person-photo`, `--out`).
 - [ ] Every manual box above ticked (the live per-task rows they cite among

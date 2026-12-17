@@ -2,7 +2,7 @@
 
 The phase-closing acceptance test for **Phase 7 — Video Studio** (Face Swap,
 Upscale, Style), plus Virtual Staging's clip. Run it on the **production-spec
-machine** (Windows, 16 GB NVIDIA card) with the **network cable physically
+machine** (Linux, 16 GB NVIDIA card) with the **network cable physically
 out**, after `docs/VERIFY_PHASE0.md` through `VERIFY_PHASE6.md` are green (Phase 4
 has no checklist: its features were removed). When every box below is ticked,
 Phase 7 is done.
@@ -57,8 +57,8 @@ Upscale → Style's six filter looks → Style beside a loaded model → Style's
 the staging clip),
 and prints **PASS / FAIL** per item.
 
-```bat
-python scripts\verify_phase7.py
+```bash
+env/bin/python scripts/verify_phase7.py
 ```
 
 Stop the app first: the script boots its own copy in-process, whose start and
@@ -240,7 +240,7 @@ finding on why a post-hoc poll can understate a burst-load engine).
 overall peak is higher (14.50 GB in mock mode) because P7-05 and P7-06 load a Flux base to
 show that Style and the clip leave it alone.
 
-- [ ] `scripts\verify_phase7.py`'s own printed table (mock: worst case **14.00GB / 16GB
+- [ ] `scripts/verify_phase7.py`'s own printed table (mock: worst case **14.00GB / 16GB
   budget**, margin **2.00GB**) is reproduced, and the "Real peak" column is confirmed
   from `nvidia-smi -l 1` while running §2–§6 once each in real mode, network out.
   **DV-275.**
@@ -253,7 +253,7 @@ job).
 
 ## Exit criteria
 
-- [ ] `scripts\verify_phase7.py` → **PASS (10 passed, 0 failed)** in **real**
+- [ ] `scripts/verify_phase7.py` → **PASS (10 passed, 0 failed)** in **real**
   mode with the network out (**DV-274**).
 - [ ] Every manual box above ticked (the rows they cite: the live ones among
   DV-259…DV-275, DV-283, DV-303…DV-305, DV-308, DV-318, DV-325, DV-384).

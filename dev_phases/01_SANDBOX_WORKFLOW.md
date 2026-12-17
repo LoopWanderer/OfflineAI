@@ -56,7 +56,7 @@ What each mock must do (minimum bar — the mocks are behavior mocks, not `retur
 
 FastAPI + routing, the entire static frontend, sessions/wipes/rolling-summary logic (VLM-summarization mocked), KB chunking/parsing (pypdf, python-docx), FAISS, the file server + path-traversal guard, SSE streaming plumbing (mock token source), job/progress framework, Pillow rendering, pydub/ffmpeg assembly, size-audit and export scripts (against fixture trees; Phase 9, not written yet). (The pose math, python-pptx, the PDF books and the disclosure labeling once listed here left with Dance Coach, PPT Maker, Storyforge and Task 3.6.) **The pytest suite must be green in the sandbox at all times** — that is the project's only continuously-running safety net until Phase 8.
 
-**Windows caveat:** the sandbox is Linux; production is Windows. All Python must be OS-agnostic (`pathlib`, no hardcoded separators, subprocess handling that works on both). `.bat` files are authored but never executed in the sandbox — keep them thin (activate venv → call a Python entry point) so almost all logic is testable.
+**Windows caveat** *(out of date: the target is Linux since 2026-12-17)***:** the sandbox is Linux; production is Windows. All Python must be OS-agnostic (`pathlib`, no hardcoded separators, subprocess handling that works on both). `.bat` files are authored but never executed in the sandbox — keep them thin (activate venv → call a Python entry point) so almost all logic is testable.
 
 ## 4. The Deferred Verification Ledger
 
@@ -68,7 +68,7 @@ FastAPI + routing, the entire static frontend, sessions/wipes/rolling-summary lo
 | DV-012 | 0.6 | VLM answers an image prompt <16GB | scripts/test_vlm.py | correct answer; peak VRAM logged | ⬜ pending |
 ```
 
-Rules: every "Deferred (hardware)" item gets a row **in the same commit** that closes the task's sandbox tier; the per-phase `verify_phaseN` scripts/checklists are still **written** in their phase (they're just not run); Phase 8 walks the ledger top to bottom and flips ⬜ → ✅/❌. *(As built: ✅/❌ are for the Windows PC only. 🐧 pass, partial or fail is a result on Linux, which still owes the Windows run; ➖ retired is a removed feature.)*
+Rules: every "Deferred (hardware)" item gets a row **in the same commit** that closes the task's sandbox tier; the per-phase `verify_phaseN` scripts/checklists are still **written** in their phase (they're just not run); Phase 8 walks the ledger top to bottom and flips ⬜ → ✅/❌. *(As built: 🐧 pass, partial or fail is a result on Linux, the target since 2026-12-17, and final; ➖ retired is a removed feature or a Windows-only check.)*
 
 ## 5. Impact on the phase documents
 

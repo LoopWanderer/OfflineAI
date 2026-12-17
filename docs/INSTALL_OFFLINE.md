@@ -1,4 +1,9 @@
-# Offline Install — dev machine → encrypted bundle → production machine
+# Offline Install — dev machine → encrypted bundle → production machine (Windows, dropped)
+
+> **Not the guide to follow.** On 2026-12-17 the owner chose Linux as the target, and nothing will be tested on Windows. Install
+> with [`INSTALL_LINUX.md`](INSTALL_LINUX.md); its §1 also says how to install without a network. This page was written for
+> Windows and none of its Windows steps has ever been run. Whether it and the `.bat` files are deleted is the owner's question CF
+> (`OWNER_DECISIONS.md`). Its notes on languages (§1.2) and on reports to the makers (§3.6) also hold on Linux.
 
 How to package **OFFLINE AI** on a networked dev machine and install it on a
 production machine that **never touches the internet**. Windows-first (`.bat`

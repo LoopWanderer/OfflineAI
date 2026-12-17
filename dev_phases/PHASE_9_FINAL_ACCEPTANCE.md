@@ -1,11 +1,11 @@
 # Phase 9 — Final Offline Acceptance
 
-> **Status (2026-12-17):** not started. Phase 8 is done on Linux and not started on the Windows PC (`docs/PROJECT_STATUS.md` §2 and §6). None of the scripts and documents named below exist yet. These can be written and tried on Linux now: `scripts/acceptance.py` and `docs/ACCEPTANCE.md` (9.1), `scripts/size_audit.py` and `docs/SIZE_REPORT.md` (9.2), `docs/TROUBLESHOOTING.md`, `docs/LICENSES.md` and `scripts/export_product.py` (9.3). The bundle and the sign-off need the Windows PC. Since this was written:
+> **Status (2026-12-17):** not started. The target is Linux since 2026-12-17 (the owner's decision), so read `.bat` as `.sh` below. Phase 8 is done except for the runs without a network (`docs/PROJECT_STATUS.md` §2 and §6). None of the scripts and documents named below exist yet. These can be written and tried now: `scripts/acceptance.py` and `docs/ACCEPTANCE.md` (9.1), `scripts/size_audit.py` and `docs/SIZE_REPORT.md` (9.2), `docs/TROUBLESHOOTING.md`, `docs/LICENSES.md` and `scripts/export_product.py` (9.3). The final copy and the sign-off need the final machine (question CE). Since this was written:
 > - The staging disclosure export (Task 3.6) is out of scope, so the checklist has no disclosure label to check.
 > - The server wipes `session_tmp/` when it starts and stops (KI-149, fixed 2026-12-15). On purpose, only the LoRA store survives a restart.
 > - The `verify_phase*.py` scripts run in real mode (KI-148, fixed 2026-12-15; their options are in the note at the top of `PHASE_8_HARDWARE_BRINGUP.md`), so `acceptance.py` can build on them and on `scripts/verify_common.py`.
 > - Phase 4 has no features left, so there is nothing to accept there.
-> - Three answers of the owner are open and change this phase (`docs/OWNER_DECISIONS.md`): CA (do the optional packs belong to 1.0?), CB (is 1.0 good enough with novels that repeat and courses that can be wrong?) and CC (is the encrypted, obfuscated bundle still needed, as the repository is public?).
+> - Four answers of the owner are open and change this phase (`docs/OWNER_DECISIONS.md`): CE (which Linux machine is the final one?), CA (do the optional packs belong to 1.0?), CB (is 1.0 good enough with novels that repeat and courses that can be wrong?) and CC (is the encrypted, obfuscated bundle still needed, as the repository is public?).
 
 > The closing gate from `02_DEVELOPMENT_PLAN.md`: **physically disconnect the network and run every product end-to-end** — every product opens → loads models → runs one task → unloads → wipes the session; Release VRAM frees all GPU memory; nothing survives a restart (except the LoRA store, on purpose). Plus final packaging of the shippable bundle.
 
