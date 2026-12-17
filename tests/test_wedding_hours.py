@@ -18,6 +18,7 @@ def waiters(note, hours=1, quantity=4, **more):
 @pytest.mark.parametrize("note", [
     "At least four waiters for 4 hours each", "4 waiters for 4 hours", "Waiters for four hours", "a 4-hour shift", "4 h each",
     "From 4 pm, 5 hours", "at least 4 hours", "between 4 and 6 hours", "4+ hours", "34 euros an hour for 4 hours",
+    "4 hours at 34 = 136 each",
     "Mindestens vier Kellner für je 4 Stunden", "4 Kellner, 4 Std. vor Ort", "Vier Kellner, vier Stunden", "4-stündiger Einsatz",
     "Quatre serveurs pendant 4 heures chacun", "4 serveurs, 4 h chacun", "service de quatre heures",
     "Al menos cuatro camareros durante 4 horas", "cuatro horas cada uno", "por 4 horas",

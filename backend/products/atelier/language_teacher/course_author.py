@@ -914,6 +914,8 @@ class VLMCourseAuthor:
             fixed = corrections.apply_fields(reply, wrong, is_right, spec.language_name)
             log.info("course correction %d: %d of %d field(s) put right: %s", attempt + 1, fixed,
                      len(wrong), [f"{field.key} {field.problem}" for field in wrong[:5]])
+            if fixed < len(wrong):  # what the model sent instead is the only way to learn why
+                log.info("course correction %d: the reply was %r", attempt + 1, str(reply)[:1500])
 
     async def _write_headings(
         self, client: "vlm.ChatClient", spec: CourseSpec, course: Dict[str, Any]

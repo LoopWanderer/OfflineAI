@@ -73,7 +73,7 @@ _NOT_AFTER = re.compile(r"['’]?\s*" + _any(
     r"im\s+voraus|später|pause|avant|après|à\s+l['’]avance|plus\s+t[ôa]rd|de\s+(?:pause|route|préavis)|antes|después|de\s+(?:antelación|pausa|"
     r"descanso)|до|после|перед|заранее|перерыв\w*)\b", "之前", "之后", "[前后後]"), re.IGNORECASE)
 _IN_TOTAL = re.compile(_any(r"\b(?:total\w*|altogether|overall|combined|in\s+all|insgesamt|gesamt\w*|zusammen|en\s+tout|всего|итого|в\s+сумме|общ\w+)\b",
-                            "[总總共]", "合計", "全部で", "="), re.IGNORECASE)
+                            "[总總共]", "合計", "全部で"), re.IGNORECASE)
 _CLAUSE = re.compile(r"[.;](?=\s|$)|[,\n()，、。；（）]")
 # Nobody serves longer than this at one wedding: "24 hours' notice", "16 h" on a clock.
 _LONGEST = 16
@@ -100,7 +100,8 @@ def named_in(note: str, price: Optional[float] = None) -> List[Named]:
         before, after = note[:hours.start()], note[hours.end():]
         start = max((m.end() for m in _CLAUSE.finditer(before)), default=0)
         end = _CLAUSE.search(after)
-        total = bool(_IN_TOTAL.search(before[start:]) or _IN_TOTAL.search(after[:end.start()] if end else after))
+        clause = before[start:] + " | " + (after[:end.start()] if end else after)
+        total = before.endswith(("=", "= ")) or bool(_IN_TOTAL.search(clause))
         low = high = _value(hours["low"])
         if hours["high"]:
             high = _value(hours["high"])

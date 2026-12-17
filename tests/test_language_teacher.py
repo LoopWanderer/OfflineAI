@@ -549,6 +549,19 @@ def test_answers_in_numbered_lines_are_read_by_their_numbers():
     assert _put_right(f'{{\n  "1": {one},\n  "2": {two}\n}}', items) == 2
 
 
+def test_numbered_lines_without_quotes_are_read_when_they_are_just_the_answers():
+    def put(reply):
+        words = [{"type": "vocab", "term": "海", "translation": "海"}, {"type": "vocab", "term": "空", "translation": "空"}]
+        return _put_right(reply, words, "translation"), [w["translation"] for w in words]
+
+    for reply in ("1. sea\n2. sky", "```\n2) sky\n\n1) sea\n```", '1. "sea"\n2. sky',
+                  '1. {"translation": "sea"}\n2. {"translation": "sky"}', '{"1": {"translation": "sea"}, "2": "sky"}'):
+        assert put(reply) == (2, ["sea", "sky"]), reply
+    for reply in ("Here they are:\n1. sea\n2. sky", "1. sea\n2. sky\n3. cloud", "1. sea", "1. sea\n1. sky",
+                  "1. sea\n2. sky\nBoth are in English now.", '1. {"example": "sea"}\n2. {"translation": "sky", "note": "x"}'):
+        assert put(reply) == (0, ["海", "空"]), reply
+
+
 def test_an_answer_without_a_number_is_not_guessed_into_a_field():
     alone = NUMBERED_LINES.splitlines()[1].split(". ", 1)[1]
     items = _ja_exercises()
@@ -580,6 +593,16 @@ def test_the_apps_own_question_is_not_an_answer():
     echo = "The explanation of the grammar note 'Adjectives', in English."
     assert _put_right(json.dumps({"1": echo}), [note], "explanation", language="fr") == 0
     assert _put_right(json.dumps({"1": "Adjectives follow the noun."}), [note], "explanation", language="fr") == 1
+
+
+def test_a_correction_that_helps_nothing_leaves_its_answer_in_the_log(caplog):
+    """Eight of 24 did in DV-389, and nobody knows what most of them looked like."""
+    wrong = ca.build_mock_course(ca.CourseSpec("es", "A1", "greetings"))
+    wrong["units"][0]["lessons"][0]["items"][1]["translation"] = "una fórmula de cortesía para saludar"
+    with caplog.at_level(logging.INFO):
+        _write_course([wrong, "Sorry,\nI can't." + "!" * 3000, '{"1": "a greeting"}', SOLVED_ES, HEADINGS_ES])
+    said = [r.getMessage() for r in caplog.records if "the reply was" in r.getMessage()]
+    assert len(said) == 1 and r"Sorry,\nI can't.!!" in said[0] and len(said[0]) < 1700
 
 
 def test_a_question_sent_back_is_asked_again_and_then_left_out():

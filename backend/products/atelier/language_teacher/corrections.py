@@ -97,6 +97,16 @@ _LINE_NUMBER = re.compile(r"^[ \t]*(\d{1,3})[ \t]*[.):][ \t]*(?:an exercise:[ \t
 _ENOUGH_WORDS = 3  # of the app's own, in a row: then an answer is its question
 
 
+def _plain_lines(text: str, count: int) -> Dict[int, Any]:
+    """`1. hello`, `2. goodbye`: texts without quotes. Only when every line has a number and
+    the numbers are just the ones asked for; otherwise a line may be anything."""
+    lines = [line for line in text.splitlines() if line.strip() and not line.strip().startswith("```")]
+    found = [re.match(r"\s*(\d{1,3})\s*[.):]\s*(\S.*)", line) for line in lines]
+    if "{" in text or not all(found) or sorted(int(m[1]) for m in found) != list(range(1, count + 1)):
+        return {}
+    return {int(m[1]): m[2].strip() for m in found}
+
+
 def _read_answers(reply: str, wrong: Sequence[WrongField]) -> Dict[int, Any]:
     """The answers by their numbers: one object with the numbers as keys, as asked for, or
     one line for each, `1. {...}`, in the shape of the question (KI-255). An object
@@ -113,11 +123,11 @@ def _read_answers(reply: str, wrong: Sequence[WrongField]) -> Dict[int, Any]:
                                    if piece.startswith('"') else model_json.read_object(piece))
             except ValueError:  # NoJsonError is one too: this line can't be read, the others can
                 continue
-        return answers
+        return {**_plain_lines(text, len(wrong)), **answers}
     try:
         data = model_json.read_object(reply)
     except model_json.NoJsonError:
-        return {}
+        return _plain_lines(text, len(wrong))
     answers = {int(number.group()): value for key, value in data.items()
                if (number := re.search(r"\d+", str(key)))}
     if not answers and len(wrong) == 1 and wrong[0].key == EXERCISE:
@@ -159,6 +169,8 @@ def apply_fields(reply: str, wrong: Sequence[WrongField],
             trial = {"type": field.item["type"], "exercise_type": field.item.get("exercise_type"),
                      **{k: value[k] for k in _EXERCISE_FIELDS if value.get(k)}}
         else:
+            if isinstance(value, dict) and set(value) == {field.key}:  # {"translation": "hello"}
+                value = value[field.key]
             text = _clean(value, 1500)
             if not text or _is_the_question(text, field, name):
                 continue
