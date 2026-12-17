@@ -198,7 +198,9 @@ walkthrough from one photo"; the risk row "say so in UI"):
    fails, the page says so and the strip an angle uncovers is filled (OpenCV Telea) and
    re-rendered fully by a DifferentialDiffusion mask, as before;
    `OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_WIDEN=0` does the same on purpose. Three angles take 9 to
-   14 minutes with the widening, about 6.5 without (measured 2026-12-17, DV-399, KI-263). The
+   14 minutes with the widening, about 6.5 without (measured 2026-12-17, DV-399, KI-263).
+   The wider still is kept for the session: the next angles of the same still and seed that
+   need the same sides start from it, and Fill isn't loaded (`multiview.wide_key`). The
    angles run on the shared Flux.1-dev **GGUF Q5_K_S** control base (`image_control`); Q4_K_M on OOM (once one angle falls back, the rest stay on
    Q4_K_M). Renders run one after another on the resident base (no reload). Real via
    `multiview{,_lora}.json` / mock a **representative warp of the actual staged
@@ -214,7 +216,8 @@ walkthrough from one photo"; the risk row "say so in UI"):
 
 - **Endpoints** (`service.py`, under `/api/image_studio/staging`):
   - `POST /multiview` — a pollable job: staged still → N angle stills. Fill, the depth
-    preprocessor and the control base load one after the other; without the widening the
+    preprocessor and the control base load one after the other; with the wider still of an
+    earlier set only the last of them; without the widening the
     depth map comes from the Task-3.1 structure cache. The control base stays resident.
   - `POST /sweep` — `{image, preset}` → a pollable job that makes the pan-and-zoom
     clip (the route kept its old name).

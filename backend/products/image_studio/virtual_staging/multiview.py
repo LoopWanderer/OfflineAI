@@ -23,7 +23,8 @@ angles uncover anything, FLUX.1-Fill first paints the staged still wider, once, 
 those sides (`widen_still`); the depth map is read from the wider picture and every
 angle is cut from it. Then nothing is uncovered, all angles show the same invented
 part, and the light touch is all that is left to do. The strip is only filled as
-above when that step fails.
+above when that step fails. The wider picture stays for the next set of the same
+still, seed and margins (`wide_key`, KI-263), so Fill isn't loaded again for it.
 
 The short clip that used to live here (a Wan2.2 camera sweep) is now a plain
 pan and zoom of the photo, with no model: `panzoom.py` (the owner, 2026-12-15).
@@ -45,6 +46,7 @@ OS-agnostic (`pathlib`); no model file is ever downloaded here.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 import math
@@ -665,14 +667,30 @@ class WideStill:
     pads: Pads
     working_width: int
     working_height: int
+    base: str = "Q5_K_S"
     from_cache: bool = False
+
+    def files_exist(self) -> bool:
+        return self.source_path.is_file() and self.depth_path.is_file()
 
     def to_public(self) -> Dict[str, object]:
         return {"working_width": self.working_width, "working_height": self.working_height,
                 "widened_px": list(self.pads), "from_cache": self.from_cache}
 
 
-def wide_still(source_path: Path, depth_path: Path, pads: Pads) -> WideStill:
+# The session keeps a still's wider picture under this and `wide_key`, until Image
+# Studio is left (KI-263: loading Fill and painting it took three to four minutes a set).
+WIDE_KEY_PREFIX = "multiview_wide:"
+
+
+def wide_key(image_bytes: bytes, pads: Pads, options: MultiviewOptions) -> str:
+    """Names the wider picture of a still: all that `widen_still` makes it from."""
+    parts = [structure.compute_upload_key(image_bytes), "/".join(map(str, pads)),
+             str(options.seed), widen_prompt(options)]
+    return WIDE_KEY_PREFIX + hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:24]
+
+
+def wide_still(source_path: Path, depth_path: Path, pads: Pads, *, base: str = "Q5_K_S") -> WideStill:
     """The two files as one `WideStill`: the preprocessor returns the depth map in a
     size of its own, so it is brought to the picture's, where `pads` are measured."""
     from PIL import Image
@@ -682,7 +700,7 @@ def wide_still(source_path: Path, depth_path: Path, pads: Pads) -> WideStill:
     if depth.size != size:
         _save_atomic(depth.resize(size, Image.BICUBIC), depth_path)
     left, top, right, bottom = pads
-    return WideStill(source_path=source_path, depth_path=depth_path, pads=pads,
+    return WideStill(source_path=source_path, depth_path=depth_path, pads=pads, base=base,
                      working_width=size[0] - left - right, working_height=size[1] - top - bottom)
 
 

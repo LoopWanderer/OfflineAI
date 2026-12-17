@@ -2179,6 +2179,52 @@ def test_the_depth_map_is_read_from_the_wider_picture(staging_env, monkeypatch, 
     assert seen == [("wide.png", [STRUCTURE_KEY])]
 
 
+def test_the_wider_picture_stays_for_the_next_set(staging_env, engine_calls, monkeypatch):
+    """KI-263: the same still, seed and margins need no Fill; anything else that the
+    wider picture is made from does."""
+    depths, real = [], structure.depth_map_of
+    monkeypatch.setattr(structure, "depth_map_of", lambda *a: (depths.append(1), real(*a))[1])
+    image = _staged_png(1024, 768)
+
+    def painted(**kwargs):
+        engine_calls.clear()
+        job = _mv(**{"image": image, "angles": 3, "seed": 5, "style": "modern", **kwargs})
+        assert job["status"] == "complete", job["error"]
+        assert job["meta"]["widened"] is True and job["meta"]["widened_base"] == "Q5_K_S"
+        wider = [name for name, *_ in engine_calls].count("multiview_widen")
+        assert job["meta"]["from_cache"] is not bool(wider)
+        return wider, [im["data_url"] for im in job["images"]]
+
+    first = painted()
+    assert first[0] == 1 and len(depths) == 1
+    again = painted()
+    assert again[0] == 0 and len(depths) == 1
+    assert [loaded for _, loaded, *_ in engine_calls] == 3 * [[MULTIVIEW_KEY]]  # Fill never came in
+    assert again[1] == first[1]                       # cut from the same picture
+    assert painted(seed=6)[0] == 1                    # another seed paints something else there
+    assert painted(style="luxury")[0] == 1            # the style is in Fill's words
+    assert painted(angles=6)[0] == 1                  # six angles look further up and down
+    assert painted(image=_staged_png(768, 1024))[0] == 1
+    assert painted()[0] == 0                          # the first one is still there
+    for kept in (session.get_store().temp_dir("image_studio") / "multiview").rglob("wide.png"):
+        kept.unlink()
+    assert painted()[0] == 1                          # its file is gone: painted again
+
+
+def test_a_failed_wider_picture_is_tried_again_next_time(staging_env, engine_calls, monkeypatch):
+    image, real = _staged_png(), structure.depth_map_of
+
+    def no_depth(*_a):
+        raise comfy_driver.ComfyExecutionError("boom")
+
+    monkeypatch.setattr(structure, "depth_map_of", no_depth)
+    assert _mv(image=image, seed=5)["meta"]["widened"] is False
+    monkeypatch.setattr(structure, "depth_map_of", real)
+    engine_calls.clear()
+    assert _mv(image=image, seed=5)["meta"]["widened"] is True
+    assert engine_calls[0][0] == "multiview_widen"
+
+
 def test_a_step_closer_is_not_widened(staging_env, engine_calls, monkeypatch):
     monkeypatch.setattr(config, "IMAGE_STUDIO_MULTIVIEW_ANGLES", (STEP_IN,))
     job = _mv(angles=1, seed=1)
