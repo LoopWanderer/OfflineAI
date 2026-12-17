@@ -8,12 +8,14 @@ repeating them. **Keep it current and short:** when you start or finish a piece 
 place, and write the story as a dated entry in `BRINGUP_LOG.md`. Don't add history here. (The long version of this page,
 with every step up to 2026-12-17, is `git show 5778d57:docs/PROJECT_STATUS.md`.)
 
-**In one paragraph:** everything planned is built, and every engine but the optional packs has run for real on a Linux machine
-with the target graphics card. All 13 groups of hardware checks that Linux allows are done. Being worked on now: eight fixes from the last
-two groups, and a test of the furniture slider (§6, 1 and 2). **The target is Linux:** on 2026-12-17 the owner dropped the Windows PC,
-so a check that passes on Linux has passed for good. The final machine is their own Ubuntu PC. Left for release 1.0: the
-install there, the checks without a network, and the final acceptance (§2). Two weak points come from the language model itself and won't be fixed by more work on the
-app: novels repeat events (KI-239), and language courses can contain wrong facts (KI-220). Both pages say so.
+**In one paragraph:** everything planned is built, and every engine but the optional packs has run for real on a Linux
+machine with the target graphics card. All 13 groups of hardware checks that Linux allows are done. The eight fixes
+from the last two groups are built and wait for their checks on the card; a test of the furniture slider is running
+(§6, 1 and 2). **The target is Linux:** on 2026-12-17 the owner dropped the Windows PC, so a check that passes on
+Linux has passed for good. The final machine is their own Ubuntu PC. Left for release 1.0: the install there, the
+checks without a network, and the final acceptance (§2). Two weak points come from the language model itself and won't
+be fixed by more work on the app: novels repeat events (KI-239), and language courses can contain wrong facts
+(KI-220). Both pages say so.
 
 ## 1. What OFFLINE AI is (one paragraph)
 
@@ -42,7 +44,7 @@ Code session; "Owner" means something only the owner can do or decide.
 
 ### Phases 0 to 7: build the app — done
 
-Every task is built and tested in mock mode (3,827 tests, 2026-12-17) and has run on the card under Linux. The last two
+Every task is built and tested in mock mode (4,006 tests, 2026-12-17) and has run on the card under Linux. The last two
 columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase they belong to (retired rows left out).
 
 | Phase | Tasks | Passed / in part on Linux | Still pending |
@@ -55,9 +57,9 @@ columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase the
 | 5 Audio Studio | 5.1 page · 5.2 speech and voice cloning · 5.3 transcription · ~~5.4 voice conversion~~ (removed) · 5.5 music · 5.6 offline verification | 18 / 3 | 2: a real microphone, other browsers |
 | 6 Atelier | 6.1 page · 6.2 Language Teacher · 6.5 Wedding · Brand Designer and Clothes Designer (added 2026-12-08) · 6.8 offline verification · ~~6.3, 6.4, 6.6, 6.7~~ (removed) | 8 / 3 | 2: a look at the invitation fonts, no network |
 | 7 Video Studio | ~~7.1 video generation~~ (removed) · 7.2 face swap · 7.3 upscale · 7.4 style · 7.5 offline verification | 11 / 2 | 0 |
-| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 67 / 35 | 1: the brand kit's fonts and print size |
+| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 67 / 35 | 6: the brand kit's fonts and print size, and the latest fixes (DV-411 to DV-415) |
 
-In all: 380 rows; 213 pass, 73 partly pass, 2 failed (accepted as known limits), 12 pending, 9 not in 1.0, 71 retired. A pass on Linux is final; the words
+In all: 385 rows; 213 pass, 73 partly pass, 2 failed (accepted as known limits), 17 pending, 9 not in 1.0, 71 retired. A pass on Linux is final; the words
 "Windows pending" at the end of older rows are out of date.
 
 ### Phase 8: bring-up on real hardware — done on machine 3, except the runs without a network
@@ -81,25 +83,25 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 | 9.3 | The handover docs: `TROUBLESHOOTING.md`, `LICENSES.md`, `export_product.py`. No encrypted bundle (the owner's answer CC): the PC gets the code from GitHub | not started; can be done now | Claude | nothing |
 | 9.4 | Sign-off: fresh start, no network, everything once more, then the tag | not started | Owner | 8.5, 9.1 to 9.3 |
 
-The owner's open questions are in `OWNER_DECISIONS.md` (F, AC).
+The owner's open questions are in `OWNER_DECISIONS.md` (F, AC, BO).
 
 ### What works, product by product (on the card, Linux)
 
 | Product | Works | Weak or open |
 |---|---|---|
-| Text Hub | chat, attached files, essays, translation, image questions, Knowledge Base answers with sources; novels up to about 25 chapters as drafts | novels repeat events (KI-239), plans of long books repeat themselves (KI-237, KI-268); some stray Chinese characters (KI-210) |
+| Text Hub | chat, attached files, essays, translation, image questions, Knowledge Base answers with sources; novels up to about 25 chapters as drafts | novels repeat events (KI-239), plans of long books repeat themselves (KI-237); some stray Chinese characters (KI-210) |
 | Image Studio | every mode, highest peak 15.81 GB | a thin edge around a person on a new background (KI-232); sketches with MistoLine look like illustrations (DV-090) |
-| Virtual Staging | furnish, restyle, place a piece, extra angles, pan-and-zoom clip, look-around tour; lawn and sky choices stay hidden (KI-109) | furniture can be see-through (KI-262), the floor line can move (KI-266), the tour's invented half (KI-229), a dark edge and 9 to 14 minutes for extra angles (KI-258, KI-263) |
+| Virtual Staging | furnish, restyle, place a piece, extra angles, pan-and-zoom clip, look-around tour; lawn and sky choices stay hidden (KI-109) | furniture can be see-through (KI-262; the page says what helps), the floor line can move (KI-266), the tour's invented half (KI-229), a dark edge now and then and 9 to 14 minutes for the first set of extra angles (KI-258, KI-263) |
 | Audio Studio | seven languages, voice clones, transcription, songs, repaint, extend, retake, mix | a few transcriptions lose their last seconds (KI-236) |
 | Video Studio | face swap on the GPU, upscale with Enhance, six filter looks, the Anime look | Anime is weak on close-ups (DV-305); a clip filmed with a real phone hasn't been tried (DV-283) |
 | Language Teacher | courses in seven languages, flashcards, speaking practice | wrong facts (KI-220; the page says so); Japanese kanji against kana counts as a miss (KI-067) |
-| Wedding | checklist, timeline, budget, invitations, photos, music | a budget can leave things out (KI-265) or count one bouquet per guest (KI-267) |
-| Brand Designer | concept, logo marks, brand kit | a glow is frayed on light colours (KI-253), the name on a dark product photo (KI-215), an invented name in a mark (KI-269) |
-| Clothes Designer | design, try-on in layers; shoes stay under trousers, long coats are long | dresses draw the shoes anew, "tunic length" tops end at the hips (rest of KI-257, KI-214) |
+| Wedding | checklist, timeline, budget, invitations, photos, music | a budget can leave things out (the page names them, KI-265), and it can't get a new line there (KI-219) |
+| Brand Designer | concept, logo marks, brand kit | an invented name in a mark (KI-269); dark parts of a mark sink into a dark product photo (KI-215) |
+| Clothes Designer | design, try-on in layers; shoes stay under trousers and dresses, long coats and tunics are long | a "maxi" dress draws the shoes anew, and so can boots under a dress (KI-257) |
 
-**Open issues:** 28 (2 high, 11 medium, 15 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
-KI-237, KI-241, KI-253, KI-258, KI-262, KI-266, KI-267, KI-268. Low: KI-045, KI-067, KI-100, KI-116, KI-161, KI-180, KI-202, KI-205,
-KI-210, KI-215, KI-216, KI-263, KI-264, KI-265, KI-269.
+**Open issues:** 23 (2 high, 7 medium, 14 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
+KI-237, KI-258, KI-262, KI-266. Low: KI-045, KI-067, KI-100, KI-116, KI-161, KI-180, KI-202, KI-205, KI-210, KI-216, KI-219,
+KI-263, KI-264, KI-269.
 
 ## 3. Engine (component) status
 
@@ -114,7 +116,7 @@ Switch engines with `OFFLINE_AI_COMPONENT_MODES=name=real,...` or set everything
 | `whisper` | faster-whisper large-v3 | ✅ | 3.5 to 3.8 GB | seven languages, 3 % word errors over ten minutes |
 | `comfy` | ComfyUI 0.47.0 (one local patch, KI-159) + 9 node packs (x-flux patched, KI-088) | ✅ | up to 15.95 GB | every recipe but `tryon_mask.json`; Q5_K_S falls back to Q4_K_M when memory runs out; a stuck queue fails its job after 120 s and the app restarts its own ComfyUI (KI-160); reports to Microsoft are switched off (KI-191) |
 | `structure` | controlnet_aux preprocessors in ComfyUI | ✅ | 2.3 GB | stays mock even with `comfy=real`: add `structure=real` (KI-108) |
-| `tryon_mask` | ComfyUI recipe `tryon_mask.json` | ➖ won't fix (KI-049) | – | the Try-On page offers only the painted mask; the mock's mask stays for the tests |
+| `tryon_mask` | ComfyUI recipe `tryon_mask.json` | ➖ won't fix (KI-049) | – | the Try-On page offers only the painted mask; the mock's plain mask stays, also when everything else is real (KI-217) |
 | `fluxgym` | FluxGym `0667073` + sd-scripts `b8d1eb0`, own venv | ✅ | 13.97 GB | a LoRA from 12 photos in 21 min; `docs/FLUXGYM_SETUP.md` |
 | `tts` | XTTS-v2 (coqui-tts from idiap's `7d547ee`, in `env/`) | ✅ | 2.2 GB | Japanese needs cutlet and its dictionary (`INSTALL_LINUX.md` §5a); the optional Higgs Audio v2 isn't installed |
 | `music` | ACE-Step v1 3.5B (`2571b81`, in `env/`) | ✅ | 8.1 GB, 10.4 GB for a second | a 30 s song in 27 s |
@@ -207,7 +209,7 @@ time; pictures of people stay synthetic and outside the repo; never commit the H
 5. **Check the install**, in this order (the expected results are machine 2's; machine 3's, on the new photos, are in
    `BRINGUP_LOG.md` 2026-12-15 and its §4 row):
    - `env/bin/python scripts/verify_offline_install.py --require-models --phase 1` → "VERIFY: PASS";
-   - the test suite (§5) → all pass (3,827 on 2026-12-17);
+   - the test suite (§5) → all pass (4,006 on 2026-12-17);
    - `scripts/check_workflows.py -q` against a ComfyUI started by hand (`INSTALL_LINUX.md` §4a, which
      also shows how to stop it) → "36/37 workflows pass against 1602 node types" (39/40 before Wan's four recipes went); only
      `tryon_mask.json` fails (KI-049). ComfyUI's log should show the nine packs importing with no failure;
@@ -254,10 +256,9 @@ its own temporary folders. Hide the card and move the port, so that no test sees
 CUDA_VISIBLE_DEVICES="" OFFLINE_AI_COMFY_PORT=18188 env/bin/python -m pytest -q
 ```
 
-Expected: everything passes, in 8 to 15 minutes (`pytest-timeout` is not installed: don't pass `--timeout`). The verify and
-demo scripts can't run beside the app. Last full run (2026-12-17, `1a4f1f5`): **3,827 passed, 4 skipped, 1 failed**; the one is
-a page test whose browser answers too early on a busy computer (KI-216), and it passes on its own. P0-13 reads the real card
-and can fail while another job uses it.
+Expected: everything passes, in 8 to 15 minutes (`pytest-timeout` is not installed: don't pass `--timeout`). The
+verify and demo scripts can't run beside the app. Last full run (2026-12-17, `28a0356`): **4,006 passed, 4 skipped,
+none failed**. P0-13 reads the real card and can fail while another job uses it.
 
 **How the work is shared:** one session uses the card, works in the main folder and changes no app code; another fixes bugs
 in a worktree (`~/Documents/OfflineAI-bugfix`) in mock mode on other ports. Both push to `main`, and remove the worktree
@@ -283,21 +284,19 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
 
 ## 6. Next tasks, in order
 
-1. **Eight fixes, in progress** (bug-fix session, approved 2026-12-17): extra angles faster (KI-263); dresses keep the shoes and
-   tunic tops are long enough (rest of KI-257, KI-214); light letters on dark product photos (KI-215); a sentence at
-   "Structure fidelity" (KI-262); a budget names what the offers price but it leaves out (KI-265); the light tile on
-   light colours too (KI-253); planning chapters anew only up to 30 chapters, and no whole paragraph as a title (KI-237,
-   KI-268); one bouquet is one bouquet (KI-267).
+1. **The checks of the eight fixes** (hardware session, about three hours on the card): DV-411 a second set of extra angles, and why
+   the model is put out (KI-263); DV-412 dresses and tunics (KI-257, KI-214); DV-413 the brand kit's tile and the name on a
+   product photo (KI-253, KI-215); DV-414 budgets (KI-265, KI-267); DV-415 plans of 25 chapters (KI-237, KI-268).
 2. **The furniture slider, in progress** (hardware session): "Structure fidelity" at values in between, three rooms and three
-   seeds. Then the owner decides about the default (KI-262, KI-266; question AC). After it, the checks of the eight fixes
-   (DV-411 and up).
+   seeds. Then the owner decides about the default (KI-262, KI-266; question AC). It runs before the checks of 1.
 3. **What can be done now, without waiting for anything:** `docs/VRAM_MEASURED.md` (rest of 8.4), the 73 partly passed rows (part of
    8.5), the acceptance suite (9.1), the size audit (9.2), `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3).
 4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC
-   (§4a), then the checks without a network. 12 rows have never run:
+   (§4a), then the checks without a network. 17 rows have never run:
 
    | What they need | Rows |
    |---|---|
+   | The card, for the latest fixes (1) | DV-411 to DV-415 |
    | Nothing, on machine 3 after the checks of the fixes | DV-005, DV-027, DV-236, DV-286 (but for its print) |
    | No network | DV-037, DV-068, DV-125, DV-162, DV-249 |
    | The app installed on the owner's PC, then no network | DV-030 |

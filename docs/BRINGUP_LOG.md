@@ -4406,3 +4406,30 @@ Pictures and texts are in `~/bringup_inputs/dv_checks/run_g14_*`.
 - **Answered the same day** (`OWNER_DECISIONS.md` CA to CF): the final machine is the owner's own Ubuntu PC; the optional packs are not in 1.0; novels
   that repeat and wrong facts in courses are accepted as known limits; no encrypted bundle; the Windows files are deleted once the eight fixes are
   merged. Nine ledger rows are no condition for 1.0 any more; 12 have never run. Commits use GitHub's no-reply address from now on.
+
+## 2026-12-17 — Machine 3: the fixes of what groups 12 and 13 found, and what the check of the documents found (branch `bugfix-g15`)
+
+The owner's yes to eight fixes came through the project-status session (`OWNER_DECISIONS.md` BK to BN, AC part (a), AD). In mock mode, in a
+worktree, beside the slider test on the card. The card checks are DV-411 to DV-415.
+
+- **Extra angles** (KI-263): the wider picture stays for the next set of the same still, seed and sides. ComfyUI puts the model out in some sets
+  because of its own cache when the RAM is short (KI-116), not because of the card's memory. Read from ComfyUI's log and code, not measured: DV-411.
+- **Clothes Designer** (KI-257, KI-214): a dress up to "midi" ends where the shoes begin, and a tunic reaches the thigh. Laid over five people:
+  20 of 110 areas change, the ones meant; the others are the same byte for byte.
+- **Brand kit** (KI-253, KI-215): the tile is in every file but the transparent ones, and the name on a product photo is light where dark letters
+  can't be read. Made for all 100 saved marks with two palettes and three photos: 14 have the tile. The other 86 are the same byte for byte,
+  but for the name on a dark photo.
+- **Furnish** (KI-262): a sentence at "Structure fidelity". The default stays.
+- **Budgets** (KI-265, KI-267), replayed on the 70 saved real budgets of groups 10 to 14: one line changes (40 bridal bouquets are one,
+  3,358 instead of 6,478), and 13 budgets now say what they leave out; 39 name only other choices, 18 say nothing.
+- **Novels** (KI-237, KI-268): planning doubled chapters anew stays for books of up to 30 chapters and leaves the last one alone. A title ends at
+  its colon when a whole sentence follows. On the saved plans the app now counts what was counted by hand: 23 doubled before, 11 after.
+- **KI-241 is closed:** DV-406 found the menus right in 12 of 12 plans.
+- **Small things found while the documents were checked:** a Chinese or Japanese full stop made an answer wrong (KI-218), a try-on without a painted
+  mask failed in full real mode (KI-217), the Clothes Designer offered a mask that can't run, the upscaler's memory was given as 0.5 GB (measured
+  1.3 and 4.9 GB, DV-267), three texts on the pages described an older way of working, and about 20 comments were out of date.
+- **New:** a budget can't get a new line on the page (KI-219, the owner's question BO).
+
+**Tests:** 4,006 passed, 4 skipped, none failed (`28a0356` with these documents, the card hidden, beside the slider test). A run before it
+found 11 failures of my own making: `verify_phase2.py` and `verify_phase3.py` took more than 3 GB as a FLUX model loaded by mistake, and the
+upscaler now counts with its measured 4.9. The limit is 6 GB; the smallest FLUX model counts as 11.
