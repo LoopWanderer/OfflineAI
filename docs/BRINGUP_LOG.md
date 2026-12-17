@@ -4006,3 +4006,48 @@ unsolved plot question stays a note. The change hasn't run on the card yet; DV-3
 `~/bringup_inputs/dv_checks/run_g8_*` and `run_g9_*`.
 
 Nothing of the app, ComfyUI or llama-server was left running; the card is at 2 MiB.
+
+## 2026-12-16 — Machine 3: what group 8 found, fixed in mock mode (branch `group8-fixes-2026-12-16`)
+
+The owner's yes to seven fixes and the answers AB, W, X and BA came through the project-status session. In mock mode, in a
+worktree, beside the hardware checks of group 9. The high one first.
+
+**KI-243, the same picture twice in a row.** ComfyUI answers an identical request from its memory and names the first run's file,
+which the app has deleted. Each run now writes under a file name of its own, so the saving step always runs again and what comes
+before it stays in the memory. The mock now remembers its last request too; without the fix six of the new tests fail.
+
+**KI-248, Try-On puts on the garment that is meant.**
+- The text for the model always says what the garment is: the user's own words for one designed there, the new field "Describe the
+  garment" for an uploaded one. Left empty, the photo reader writes it before the try-on model loads.
+- Trousers in the Clothes Designer: with the masks laid over group 5's three people, the waistband of the old jeans (41 to 45 % of
+  the height) stayed in view above a mask that began at 45 %. It begins at 38 % now. Not tried on the card yet.
+
+**KI-245, small slips in the model's answer.** One reader for concepts, photo analyses, wedding plans and courses: a missing comma
+or bracket is mended, `{...}` counts as empty, "#333" is a colour, and the last attempt starts afresh. Tried on the 97 saved
+answers of group 8: all 22 broken ones can be read, the other 75 read as before.
+
+**KI-246, the course is written once.** What is wrong or missing is asked for field by field afterwards, and the headings and the
+description last, in one short request. Group 8's log also showed why a unit was often missing in the end: the model sent the
+first one along, emptied, and the whole answer was thrown away. Only the emptied one goes now.
+
+**KI-244:** a full library is noticed before the writing, for courses and for wedding plans.
+**KI-249:** Cancel says "Stopped: you cancelled it." and keeps what is finished; the next try makes only what is missing.
+**KI-247:** reading the room is the first tenth of Virtual Staging's bar, and the drawing goes on from there.
+**KI-220** stays open; the course page now always says that AI wrote the course and that its facts should be checked.
+
+**The owner's answers.**
+- **AB:** the replaced background has no noise mask and a soft edge of 8 px, in Image Studio and Wedding. DV-390 compares 8 with 4 px.
+- **W:** the tour's view stops at 52° up and down, in an exported tour too.
+- **X:** the photo reader names the colours of walls, floor and ceiling for the invented parts. A description the user typed comes
+  first, and then the photo isn't read. The first version of the question had example colours in it; the review pointed out that
+  this model copies examples, so they are gone, and two answers for one surface count as unsure. Three older questions have
+  examples too, and one word of them was copied (KI-212, low, not changed).
+- **BA:** price and number in the wedding budget are fields; the app works out the estimate, and one typed by hand stays. No
+  currency sign (KI-211).
+
+**Not solved:** whether a course can be learned from (KI-220). Whether the other changes hold with the real models is DV-385 to
+DV-392.
+
+**Tests:** 3,297 passed, 4 skipped, 1 failed (9 min 31 s, beside the hardware checks). The one is P0-13
+(`test_full_verify_all_checks_pass_in_mock_mode`), as on 2026-12-10 and 2026-12-15: it reads the real card's memory, which the
+hardware checks were using. With the card hidden from it its file passes, three times out of three (8 passed).

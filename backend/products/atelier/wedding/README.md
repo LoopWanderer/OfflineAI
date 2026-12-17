@@ -27,7 +27,9 @@ VLM that is still warm before ACE-Step loads, KI-135, fixed 2026-12-12).
 - `budget.py` — the sums of a budget (KI-241): the model gives a price, a unit (guest, table, hour, piece,
   total) and a quantity for each line, the code multiplies, and compares the plan with the couple's offers. Where a
   price "per guest" is counted once, two kinds of the same thing are in the plan or every menu is for every guest, the
-  model is asked one more time. An amount changed by hand counts, and its sum goes.
+  model is asked one more time. On the page price and number are fields, and the
+  estimate follows them; one typed by hand stays, with the worked-out one below it. No currency sign: the app doesn't
+  know the couple's currency (KI-211).
 - `planner.py` — VLM plan author (mock/real, KB-grounded, auto-retry) + chat helper.
 - `invitations.py` — Flux background + Pillow overlay.
 - `photo_tools.py` — dispatch to reused Image Studio Edit recipes.
