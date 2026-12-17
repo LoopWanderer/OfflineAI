@@ -4168,3 +4168,44 @@ file stays as it is. More work on the repeats waits for DV-393.
 **Not solved:** what the real model calls its lines is different each time; that is DV-398.
 
 **Tests:** 3,495 passed, 4 skipped (14 min 9 s, beside the hardware checks).
+
+## 2026-12-17 — Machine 3: the pending hardware checks, group 10 (the fixes of what group 8 found)
+
+Group 10 ran on commit `2bd4bdd` (the app's code is that of `e815869`), before the fixes for group 9 were pulled: DV-385 to
+DV-392.
+
+**Result: 5 pass (DV-385, DV-387, DV-388, DV-390, DV-391), 3 partial (DV-386, DV-389, DV-392), none failed.** Ten older rows are
+updated too: DV-366, DV-367, DV-370, DV-374, DV-375 and DV-376 pass now; DV-211, DV-289, DV-365 and DV-373 stay partial. New
+issues: KI-254 and KI-258 (medium), KI-255, KI-256 and KI-257 (low). KI-229 stays partly open. No new question for the owner.
+
+| Job | Time | Peak VRAM (card) | Peak RAM |
+|---|--:|--:|--:|
+| The same picture jobs three times over, a lesson with two equal pictures (DV-385) | 417 s | 13.45 GB | **18.6 GB** |
+| 22 try-ons of tops with and without words (DV-386) | 2,118 s | 13.79 GB | **18.6 GB** |
+| 16 try-ons of trousers, two looks (DV-387) | 3,728 s | 14.05 GB | 14.8 GB |
+| 20 brand concepts, 30 photo analyses, plans, courses (DV-388) | 475 s | 7.37 GB | 6.7 GB |
+| 18 courses (DV-389) | 800 s | 7.21 GB | 5.0 GB |
+| Replaced backgrounds, 8 pictures at 8 px and 8 at 4 px (DV-390) | 558, 560 s | **15.55 GB** | 14.3 GB |
+| Virtual Staging's bars, the page's backgrounds (DV-391, DV-390) | 1,652 s | 14.82 GB | 17.8 GB |
+| Look-around tours of seven rooms (DV-392) | 2,400 s | 14.82 GB | 13.2 GB |
+| A staged look-around tour (DV-391) | 494 s | 14.83 GB | 17.6 GB |
+| Six courses with the raw corrections kept | 253 s | 7.21 GB | 3.9 GB |
+| A lesson cancelled twice, then finished (DV-391) | 497 s | 13.18 GB | 12.7 GB |
+| `verify_phase6.py`, twice | 1,460, 1,478 s | **15.95 GB** | **19.5 GB** |
+
+- **The same picture can be asked for again** (KI-243, the high one): it comes back in about a second, the same pixel for pixel.
+- **A garment is put on now.** Tops come out right with the user's words or with the app's own, and the trousers in 12 of 12 tries.
+  Beside the trousers the shoes change too, which the page doesn't say (KI-257).
+- **No slip in the model's answers ended a job** in 20 brand concepts and 30 photo analyses.
+- **Courses come at the first attempt, but they aren't better:** the same 85 % of the exercises have one right answer, and the same kind
+  of wrong facts. One course of 27 failed altogether because the model left lessons empty (KI-254), and a third of the requests
+  for corrections put nothing right (KI-255).
+- **Replaced backgrounds are crisp,** with no second outline. A soft edge of 4 px is no better than the 8 px, so 8 stays.
+- **Progress bars only go forward,** and a cancelled lesson keeps what is finished.
+- **The look-around tour names a room's colours right,** in all seven rooms, but a word or two from the user still gives a warmer
+  wall. The invented half behind the viewer stays the weak part (KI-229).
+- **Two of the three extra angles of a furnished room have a dark strip** at the side the move uncovers (KI-258).
+- **`verify_phase6.py` passes 9 of 9, twice.** In group 8 the lesson (P6-03) failed in one of two runs.
+- **Network:** no outbound connection in any run (`ORT_DISABLE_TELEMETRY=1` set from outside).
+
+Pictures and texts are in `~/bringup_inputs/dv_checks/run_g11_*`.
