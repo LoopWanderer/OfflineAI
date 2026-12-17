@@ -4232,3 +4232,45 @@ In mock mode, in a worktree, beside the hardware checks of group 11. The card ch
 
 **Tests:** 3,633 passed, 4 skipped (9 min 38 s, beside the hardware checks): 3,630 in one run with the card hidden from the tests, and three
 that check the card's library, which can't pass that way, in a second run without it.
+
+## 2026-12-17 — Machine 3: the pending hardware checks, group 11 (the fixes of what group 9 found, and the wedding budget's menus)
+
+Group 11 ran on commit `acf276b` (the app's code is that of `40a20c8`), before the fixes for group 10 were pulled: DV-393 to
+DV-398.
+
+**Result: 2 pass (DV-393, DV-395), 4 partial (DV-394, DV-396, DV-397, DV-398), none failed.** Nine older rows are updated
+too, none of them changes its status: DV-060 and DV-064 still fail, DV-309, DV-310, DV-363, DV-377 to DV-379 and DV-381 stay partial.
+New issues: KI-260 and KI-261 (medium, budgets with a German price list), KI-259 and KI-262 (low). KI-237, KI-239, KI-241 and KI-253
+stay partly open. No new question for the owner.
+
+| Job | Time | Peak VRAM (card) | Peak RAM |
+|---|--:|--:|--:|
+| The notes on 70 saved chapters read again, ten of them four times (DV-393) | 261, 354 s | 7.30 GB | 8.8 GB |
+| Two novellas of five chapters (DV-393) | 706 s | 7.31 GB | 9.2 GB |
+| A book of 25 chapters (DV-393) | 770 s | 7.31 GB | **12.0 GB** |
+| `verify_phase1.py`, 13 of 13 | 491 s | 7.31 GB | 7.5 GB |
+| A German and a Spanish book, then both again with and without the language named (DV-394) | 477, 783 s | 7.30 GB | 9.3 GB |
+| Six clips, the Transcribe tab, all recordings of DV-379 (DV-395) | 24, 37, 586 s | 4.50 GB | 6.2 GB |
+| 12 logo marks and six kits (DV-396) | 886 s | **15.94 GB** | **17.3 GB** |
+| 12 more lamp marks, 8 of the other brands, 12 ideas with light (DV-396) | 320 to 907 s a part | **15.94 GB** | 17.0 GB |
+| Virtual Staging's three questions, old and new, 54 answers (DV-397) | 77 s | 7.27 GB | 6.1 GB |
+| A kitchen furnished and a bedroom restyled, new and old questions (DV-397) | 444, 442 s | 12.44 GB | 12.9 GB |
+| 22 wedding budgets, and the page (DV-398) | 359, 101, 97 s | 7.21 GB | 5.0 GB |
+
+- **The app can read its notes on every chapter of a novel now** (KI-250, the high one): none of 105 chapters is without, before it was four
+  in ten. The stories still turn in circles, so that wasn't the main cause. In the book of 25 chapters the plan itself has five
+  chapters twice (KI-237). Still no go for books of 200 to 300 pages.
+- **Books stay in their language,** and no Chinese is left. German and Spanish scenes are drafted in English first and written again,
+  because the plan says in English what happens in them (KI-259).
+- **A spoken sentence that sounds like the example sentence stays in the transcription** (KI-252), and nothing is invented instead.
+- **Logo marks with a glow are better, not solved:** half of the lamp marks are clean. The shorter wording is no better. With
+  the first seed it had looked so, the second one evened it out. Beams, rays and flames as the subject work in 11 of 12. The
+  next step is a light tile behind such a mark (KI-253).
+- **Virtual Staging no longer copies the examples of its questions.** The floor is as right as before; the style of the reference is
+  named wrongly the first time after the model has loaded. The pictures are equally good.
+- **A budget counts as many menus as guests** in most plans, and the choice between two bouquets works on the page, also after
+  saving, export and import. With a German price list it can go wrong: lines named after the caterer (KI-260), and flowers for
+  five tables counted 40 times (KI-261).
+- **Network:** no outbound connection in any run (`ORT_DISABLE_TELEMETRY=1` set from outside).
+
+Pictures and texts are in `~/bringup_inputs/dv_checks/run_g12_*`.
