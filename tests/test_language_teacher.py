@@ -451,6 +451,53 @@ def test_an_incomplete_item_does_not_cost_the_course():
     assert ca.validate_course(course) == []
 
 
+def _with_empty_lessons(course, count=4, items=()):
+    """The same course, each unit with `count` more lessons that hold nothing."""
+    course = copy.deepcopy(course)
+    for unit in course["units"]:
+        unit["lessons"] += [{"title": f"Lección {n}", "items": list(items)} for n in range(count)]
+    return course
+
+
+def test_empty_lessons_do_not_cost_the_course():
+    """KI-254: two good lessons and four with `"items": []`, three times the same, and
+    the page said that the course could not be written. Each reply comes once here: a
+    second request for the whole course would find none."""
+    whole = ca.build_mock_course(ca.CourseSpec("es", "A1", "greetings"))
+    lessons = [len(unit["lessons"]) for unit in whole["units"]]
+    for empty in (_with_empty_lessons(whole), _with_empty_lessons(whole, 1, ["a note"]),
+                  _with_empty_lessons(whole, 2, [{"type": "song", "text": "La la"}])):
+        course, stub = _write_course([empty, SOLVED_ES, HEADINGS_ES])
+        assert _asked(stub) == ["course", "solve", "headings"]
+        assert [len(unit["lessons"]) for unit in course["units"]] == lessons
+        assert ca.validate_course(course) == []
+
+    # As on the card: one unit only. What is missing is asked for, and nothing else.
+    half = _with_empty_lessons({**whole, "units": whole["units"][:1]})
+    course, stub = _write_course([half, _with_empty_lessons({"units": whole["units"][1:]}), SOLVED_ES, HEADINGS_ES])
+    assert _asked(stub) == ["course", "units", "solve", "headings"]
+    assert [len(unit["lessons"]) for unit in course["units"]] == lessons
+    assert "gracias" in stub.calls[1][-1]["content"]  # the good lessons were kept
+
+    # A unit that holds nothing goes with its lessons, and is asked for too.
+    gone = copy.deepcopy(whole)
+    gone["units"][1]["lessons"] = [{"title": "x", "items": []}, {"title": "y"}]
+    course, stub = _write_course([gone, {"units": whole["units"][1:]}, SOLVED_ES, HEADINGS_ES])
+    assert _asked(stub) == ["course", "units", "solve", "headings"] and len(course["units"]) == 2
+
+
+def test_a_course_of_empty_lessons_only_is_asked_for_again():
+    whole = ca.build_mock_course(ca.CourseSpec("es", "A1", "greetings"))
+    hollow = copy.deepcopy(whole)
+    for unit in hollow["units"]:
+        unit["lessons"] = [{"title": "Lesson 1", "items": []}]
+    course, stub = _write_course([hollow, whole, SOLVED_ES, HEADINGS_ES])
+    assert _asked(stub) == ["course", "course again", "solve", "headings"] and len(course["units"]) == 2
+    assert "items list is empty" in str(stub.calls[1])  # it is told what was wrong
+    with pytest.raises(ca.CourseAuthoringError):
+        _write_course([hollow, hollow, hollow])
+
+
 def test_an_english_course_keeps_its_own_headings():
     """They are in the right language from the start, so nothing is asked for."""
     _, stub = _write_course([_valid_course_json("en"), "no", "no"], language="en")

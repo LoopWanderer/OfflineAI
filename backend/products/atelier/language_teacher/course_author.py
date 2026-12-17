@@ -745,16 +745,35 @@ def _adopt(raw: Dict[str, Any], spec: CourseSpec) -> Dict[str, Any]:
     return raw
 
 
+NO_CONTENT = "every lesson's items list is empty: write fewer lessons, each with its items"
+
+
 def _without_shells(raw: Dict[str, Any]) -> Dict[str, Any]:
-    """The reply without units and lessons that hold nothing: asked for the missing units,
-    the model sends the first one along, emptied."""
+    """The reply without units and lessons that hold nothing. Asked for the missing units,
+    the model sends the first one along, emptied; and after two good lessons it wrote
+    four more with `"items": []`, the same each time it was asked again (KI-254)."""
     units = raw.get("units")
-    for unit in units if isinstance(units, list) else []:
-        if isinstance(unit, dict) and isinstance(unit.get("lessons"), list):
-            unit["lessons"] = [x for x in unit["lessons"] if isinstance(x, dict) and x.get("items")]
+    for unit in _dicts(units):
+        unit["lessons"] = [x for x in _dicts(unit.get("lessons")) if isinstance(x.get("items"), list) and x["items"]]
     if isinstance(units, list):
-        raw["units"] = [u for u in units if isinstance(u, dict) and u.get("lessons")]
+        raw["units"] = [u for u in _dicts(units) if u["lessons"]]
     return raw
+
+
+def _usable(reply: str, spec: CourseSpec) -> Tuple[Dict[str, Any], List[str]]:
+    """What the model's reply holds of a course, and what is wrong with its frame: only
+    when nothing at all is left is the rest not enough to go on with."""
+    raw = parse_course_json(reply)
+    written = sum(len(_dicts(u.get("lessons"))) for u in _dicts(raw.get("units")))
+    raw = _without_shells(_adopt(_without_shells(raw), spec))  # an item of no known kind is none
+    kept = sum(len(u["lessons"]) for u in _dicts(raw.get("units")))
+    if written > kept:
+        log.info("course reply: %d of %d lesson(s) hold nothing and are left out", written - kept, written)
+    return raw, [NO_CONTENT] if written and not kept else _misshapen(raw)
+
+
+def _dicts(values: Any) -> List[Dict[str, Any]]:
+    return [v for v in values if isinstance(v, dict)] if isinstance(values, list) else []
 
 
 def _misshapen(course: Dict[str, Any]) -> List[str]:
@@ -835,8 +854,8 @@ class VLMCourseAuthor:
     async def _write(
         self, client: "vlm.ChatClient", spec: CourseSpec, on_phase: PhaseCb
     ) -> Dict[str, Any]:
-        """The course as the model writes it: the first attempt with units, lessons and
-        items, of one and up to `_max_retries` more. Wrong fields are asked for on their
+        """The course as the model writes it: the first attempt with at least one lesson
+        that has items, of one and up to `_max_retries` more. Wrong fields are asked for on their
         own afterwards, and the headings at the very end (KI-246)."""
         problems: List[str] = []
         last_reply = ""
@@ -850,7 +869,7 @@ class VLMCourseAuthor:
             )
             last_reply = str(reply)
             try:
-                raw = _adopt(parse_course_json(reply), spec)
+                raw, problems = _usable(reply, spec)
             except CourseParseError as exc:
                 problems = [str(exc)]
                 if vlm.ran_out_of_room(reply):
@@ -858,7 +877,6 @@ class VLMCourseAuthor:
                     last_reply = ""
                 log.warning("course authoring attempt %d: unparseable reply (%s)", attempt + 1, problems[0])
                 continue
-            problems = _misshapen(raw)
             if problems:
                 log.warning("course authoring attempt %d: %d schema error(s): %s",
                             attempt + 1, len(problems), problems[:5])
@@ -927,12 +945,11 @@ class VLMCourseAuthor:
             reply = await client.chat(
                 build_more_units_messages(spec, course, missing), max_tokens=3000, temperature=0.4)
             try:
-                raw = _adopt(_without_shells(parse_course_json(reply)), spec)
+                raw, problems = _usable(reply, spec)
             except CourseParseError as exc:
                 log.warning("missing unit(s), attempt %d: %s", attempt + 1, exc)
                 continue
             added = {**course, "units": raw.get("units")}
-            problems = _misshapen(added)
             if problems:
                 log.warning("missing unit(s), attempt %d: %s", attempt + 1, problems[:5])
                 continue
