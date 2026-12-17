@@ -504,6 +504,98 @@ def test_an_english_course_keeps_its_own_headings():
     assert _asked(stub) == ["course", "solve", "solve"]
 
 
+def _ja_exercises():
+    """Two exercises a Japanese course was asked to write again (the card, DV-389)."""
+    return [{"type": "exercise", "exercise_type": "translate", "question": "行きましょう。", "answer": "Let's go."},
+            {"type": "exercise", "exercise_type": "translate", "question": "飛行機", "answer": "plane"}]
+
+
+def _put_right(reply, items, key="exercise", problem="must be in English", language="ja"):
+    """How many of the items' fields the reply put right."""
+    wrong = [ca.corrections.WrongField(item, key, problem) for item in items]
+
+    def is_right(item, key):
+        if key == "exercise":
+            exercises.settle(item)
+        return key not in dict(ca._item_faults(item, language))
+
+    return ca.corrections.apply_fields(reply, wrong, is_right, config.LANGUAGE_TEACHER_LANGUAGES[language])
+
+
+NUMBERED_LINES = """1. {"exercise_type": "translate", "question": "Let's go.", "answer": "お行きましょう。", "hint": "The sentence means 'Let's go.'"}
+2. {"exercise_type": "translate", "question": "plane", "answer": "飛行機", "hint": "The word means 'plane.'"}"""
+
+
+def test_answers_in_numbered_lines_are_read_by_their_numbers():
+    """KI-255: only the first object was read, it has no number, and both were lost."""
+    for reply in (NUMBERED_LINES, f"```json\n{NUMBERED_LINES}\n```",
+                  NUMBERED_LINES.replace("1. {", "1) an exercise: {\n  ").replace("\n2.", "\n\n 2:")):
+        items = _ja_exercises()
+        assert _put_right(reply, items) == 2, reply
+        assert [i["answer"] for i in items] == ["お行きましょう。", "飛行機"]
+    # Each goes where its number says, and one that can't be read takes no other along.
+    first, second = NUMBERED_LINES.splitlines()
+    items = _ja_exercises()
+    assert _put_right(second, items) == 1 and [i["answer"] for i in items] == ["Let's go.", "飛行機"]
+    items = _ja_exercises()
+    assert _put_right(first.replace('"question": ', '"question" ') + "\n" + second, items) == 1
+    assert items[1]["answer"] == "飛行機"
+    words = [{"type": "vocab", "term": "海", "translation": "海"}, {"type": "vocab", "term": "空", "translation": "空"}]
+    assert _put_right('1. "sea"\n2. "sky"', words, "translation") == 2
+    assert [w["translation"] for w in words] == ["sea", "sky"]
+    # The shape that was asked for, over several lines, as before.
+    items = _ja_exercises()
+    one, two = (line.split(". ", 1)[1] for line in (first, second))
+    assert _put_right(f'{{\n  "1": {one},\n  "2": {two}\n}}', items) == 2
+
+
+def test_an_answer_without_a_number_is_not_guessed_into_a_field():
+    alone = NUMBERED_LINES.splitlines()[1].split(". ", 1)[1]
+    items = _ja_exercises()
+    assert _put_right(alone, items) == 0 and items == _ja_exercises()
+    assert _put_right(alone, items[1:]) == 1 and items[1]["answer"] == "飛行機"  # only one was asked for
+
+
+def test_the_apps_own_question_is_not_an_answer():
+    """KI-255: "the meaning of 'café au lait', in English. It must be in English." became
+    the translation, because it is English."""
+    def answer(text, term="café au lait", key="translation", **more):
+        item = {"type": "vocab", "term": term, "translation": "café avec du lait", **more}
+        fixed = _put_right(json.dumps({"1": text}), [item], key, language="fr")
+        assert fixed == (item.get(key) == text)
+        return fixed
+
+    for echo in ("the meaning of 'café au lait', in English. It must be in English.",
+                 "The meaning of “café au lait” in English", "the meaning of café au lait",
+                 "It must be in English.", "must be in English"):
+        assert answer(echo) == 0, echo
+    for good in ("coffee with milk", "milk coffee", "a coffee with milk in it"):
+        assert answer(good) == 1, good
+    # Words of the question can be the right answer to it.
+    assert answer("restaurant", term="restaurant") == 1
+    assert answer("in English", term="en anglais") == 1
+    assert answer("the meaning", term="la signification") == 1
+    assert answer("English", term="anglais") == 1
+    note = {"type": "grammar", "title": "Adjectives", "explanation": "Les adjectifs suivent le nom."}
+    echo = "The explanation of the grammar note 'Adjectives', in English."
+    assert _put_right(json.dumps({"1": echo}), [note], "explanation", language="fr") == 0
+    assert _put_right(json.dumps({"1": "Adjectives follow the noun."}), [note], "explanation", language="fr") == 1
+
+
+def test_a_question_sent_back_is_asked_again_and_then_left_out():
+    """The word goes in the end, rather than with the app's own words as its meaning."""
+    wrong = ca.build_mock_course(ca.CourseSpec("es", "A1", "greetings"))
+    wrong["units"][0]["lessons"][0]["items"][1]["translation"] = "una fórmula de cortesía para saludar"
+    echo = '{"1": "the meaning of \'hola\', in English. It must be in English."}'
+    term = wrong["units"][0]["lessons"][0]["items"][1]["term"]
+    course, stub = _write_course([wrong, echo.replace("hola", term), echo.replace("hola", term), SOLVED_ES, HEADINGS_ES])
+    assert _asked(stub)[:3] == ["course", "fields", "fields"]
+    assert "must be in English" not in json.dumps(course)
+    assert term not in [i["term"] for i in _all_items(course, "vocab")]
+    course, stub = _write_course([wrong, echo.replace("hola", term), '{"1": "a greeting"}', SOLVED_ES, HEADINGS_ES])
+    assert "a greeting" in [i["translation"] for i in _all_items(course, "vocab")]
+
+
 def test_a_wrong_picture_description_alone_costs_no_second_try():
     """It is made from the word's meaning; writing the course again takes up to a minute."""
     wrong = ca.build_mock_course(ca.CourseSpec("es", "A1", "greetings"))

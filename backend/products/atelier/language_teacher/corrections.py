@@ -63,6 +63,12 @@ def _what(field: WrongField, name: str) -> str:
     return f'the explanation of the grammar note "{_line(item.get("title"))}", in English'
 
 
+def _question(field: WrongField, name: str) -> str:
+    """What is sent about one field that isn't an exercise."""
+    return (f"{_what(field, name)}. It {field.problem}.\n"
+            f"   Now it says: {_line(field.item.get(field.key), _SHOWN.get(field.key, 200))}")
+
+
 def fields_prompt(wrong: Sequence[WrongField], name: str, level: str) -> str:
     lines = []
     for number, field in enumerate(wrong, 1):
@@ -71,8 +77,7 @@ def fields_prompt(wrong: Sequence[WrongField], name: str, level: str) -> str:
             lines.append(f"{number}. an exercise: {json.dumps(shown, ensure_ascii=False)}\n"
                          f"   Wrong: {field.problem}.")
         else:
-            lines.append(f"{number}. {_what(field, name)}. It {field.problem}.\n"
-                         f"   Now it says: {_line(field.item.get(field.key), _SHOWN.get(field.key, 200))}")
+            lines.append(f"{number}. {_question(field, name)}")
     text = (f"These parts of a course that teaches {name} at level {level} are wrong. Write each of them again, "
             "correctly, and nothing else of the course.\n\n" + "\n".join(lines)
             + "\n\nReply with ONE JSON object and nothing else. Its keys are the numbers above, as "
@@ -88,19 +93,63 @@ def _clean(value: Any, limit: int) -> str:
     return text if any(ch.isalpha() for ch in text) and "<" not in text and len(text) <= limit else ""
 
 
-def apply_fields(reply: str, wrong: Sequence[WrongField],
-                 is_right: Callable[[Dict[str, Any], str], bool]) -> int:
-    """Put the answers that are right into their items, and say how many were. `is_right`
-    gets a copy of the item with the new text in it, and the field."""
+_LINE_NUMBER = re.compile(r"^[ \t]*(\d{1,3})[ \t]*[.):][ \t]*(?:an exercise:[ \t]*)?(?=[{\"])", re.M)
+_ENOUGH_WORDS = 3  # of the app's own, in a row: then an answer is its question
+
+
+def _read_answers(reply: str, wrong: Sequence[WrongField]) -> Dict[int, Any]:
+    """The answers by their numbers: one object with the numbers as keys, as asked for, or
+    one line for each, `1. {...}`, in the shape of the question (KI-255). An object
+    without any number is an answer only if there was one exercise to write: with more
+    it isn't clear which one it is."""
+    text = str(reply or "")
+    marks = list(_LINE_NUMBER.finditer(text))
+    if marks and "{" not in text[:marks[0].start()]:
+        answers = {}
+        for mark, after in zip(marks, marks[1:] + [None]):
+            piece = text[mark.end():after.start() if after else len(text)].strip().strip("`").strip().rstrip(",")
+            try:
+                answers.setdefault(int(mark.group(1)), json.loads(piece, strict=False)
+                                   if piece.startswith('"') else model_json.read_object(piece))
+            except ValueError:  # NoJsonError is one too: this line can't be read, the others can
+                continue
+        return answers
     try:
         data = model_json.read_object(reply)
     except model_json.NoJsonError:
-        return 0
-    answers = {}
-    for key, value in data.items():
-        number = re.search(r"\d+", str(key))
-        if number:
-            answers[int(number.group())] = value
+        return {}
+    answers = {int(number.group()): value for key, value in data.items()
+               if (number := re.search(r"\d+", str(key)))}
+    if not answers and len(wrong) == 1 and wrong[0].key == EXERCISE:
+        return {1: data}
+    return answers
+
+
+def _words(text: Any) -> List[str]:
+    return re.findall(r"\w+", str(text or "").casefold())
+
+
+def _is_the_question(answer: str, field: WrongField, name: str) -> bool:
+    """Whether the answer is a piece of what the app sent about the field, such as 'the
+    meaning of "café au lait", in English. It must be in English.' (KI-255). The words of
+    the course in it don't count as the app's: "restaurant" can be the right answer."""
+    said, asked = _words(answer), _words(_question(field, name))
+    own = [True] * len(asked)
+    for value in (field.item.get(k) for k in ("term", "translation", "text", "title", field.key)):
+        words = _words(_line(value, _SHOWN.get(field.key, 200)))
+        for at in range(len(asked) - len(words) + 1 if words else 0):
+            if asked[at:at + len(words)] == words:
+                own[at:at + len(words)] = [False] * len(words)
+    return any(asked[at:at + len(said)] == said and sum(own[at:at + len(said)]) >= _ENOUGH_WORDS
+               for at in range(len(asked) - len(said) + 1 if said else 0))
+
+
+def apply_fields(reply: str, wrong: Sequence[WrongField],
+                 is_right: Callable[[Dict[str, Any], str], bool], name: str) -> int:
+    """Put the answers that are right into their items, and say how many were. `is_right`
+    gets a copy of the item with the new text in it, and the field. `name`: the language
+    taught, as in the request."""
+    answers = _read_answers(reply, wrong)
     fixed = 0
     for number, field in enumerate(wrong, 1):
         value = answers.get(number)
@@ -111,7 +160,7 @@ def apply_fields(reply: str, wrong: Sequence[WrongField],
                      **{k: value[k] for k in _EXERCISE_FIELDS if value.get(k)}}
         else:
             text = _clean(value, 1500)
-            if not text:
+            if not text or _is_the_question(text, field, name):
                 continue
             trial = {**field.item, field.key: text}
         if is_right(trial, field.key):

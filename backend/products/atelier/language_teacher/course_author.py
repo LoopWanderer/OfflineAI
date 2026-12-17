@@ -911,7 +911,7 @@ class VLMCourseAuthor:
                  vlm.make_text_message("user", corrections.fields_prompt(wrong, spec.language_name, spec.level))],
                 max_tokens=min(3000, 200 + 150 * len(wrong)), temperature=0.2 + 0.3 * attempt,
             )
-            fixed = corrections.apply_fields(reply, wrong, is_right)
+            fixed = corrections.apply_fields(reply, wrong, is_right, spec.language_name)
             log.info("course correction %d: %d of %d field(s) put right: %s", attempt + 1, fixed,
                      len(wrong), [f"{field.key} {field.problem}" for field in wrong[:5]])
 
