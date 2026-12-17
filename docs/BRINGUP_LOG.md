@@ -4274,3 +4274,26 @@ stay partly open. No new question for the owner.
 - **Network:** no outbound connection in any run (`ORT_DISABLE_TELEMETRY=1` set from outside).
 
 Pictures and texts are in `~/bringup_inputs/dv_checks/run_g12_*`.
+
+## 2026-12-17 — Machine 3: the fixes of what group 11 found (branch `bugfix-g12`)
+
+KI-259, KI-260, KI-261, the light tile of KI-253 and a last try at KI-237, approved by the owner through the project-status session
+(`OWNER_DECISIONS.md` BG to BJ). In mock mode, in a worktree, beside the hardware checks of group 12. The card checks are DV-406 to DV-410,
+about an hour together.
+
+- **Budget lines say what they are (KI-260).** A line with the caterer's name gets the offer's name for its price, or what its note says.
+  Replayed on all 44 saved plans, only the ones with the fault change.
+- **One piece for each table (KI-261).** Ten of the 44 saved plans had 40 table arrangements for 40 guests and have five now. The line says
+  so, and the number can be changed.
+- **Novels in other languages (KI-259).** The language is named from the first request on, and the headings are in it. The requests for
+  English books are the same to the letter.
+- **Logos with a glow (KI-253).** On dark colours such a mark stands on a light tile, a piece of its own drawing. Counted on all 88 saved
+  marks: 12 frayed by eye, 12 with a tile, none missed and none too many. The kits of the 76 others are the same byte for byte.
+- **Doubled chapters (KI-237).** The check did find the doubles; asking for the whole part again didn't cure them. Each one is now planned
+  anew by itself. `scripts/plan_novels.py` counts them before and after without writing a book.
+
+**Seen on the way, not changed:** on a dark product photo the brand name can't be read (KI-215).
+
+**Not solved:** whether the model finds something new for a doubled chapter. That is the last try; see DV-410.
+
+**Tests:** @@TESTS@@
