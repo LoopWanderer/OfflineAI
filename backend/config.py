@@ -3451,6 +3451,27 @@ IMAGE_STUDIO_MULTIVIEW_EDGE_DENOISE: float = float(
     os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_EDGE_DENOISE", 1.0)
 )
 
+# --- The wider picture the angles are cut from (KI-258, OWNER_DECISIONS.md BD) ---
+# The strip above, drawn for each angle from pure noise, came out as a dark pane with
+# a hard edge. So FLUX.1-Fill first paints once what the chosen angles uncover, on the
+# sides they uncover, and every angle is warped from that wider picture and gets the
+# light touch all over. The filled strip above is what is left when that fails, or is
+# switched off here (to compare the two).
+IMAGE_STUDIO_MULTIVIEW_WIDEN: bool = _env_flag("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_WIDEN", True)
+IMAGE_STUDIO_MULTIVIEW_WIDEN_KEY: str = "image_place"  # FLUX.1-Fill-dev GGUF Q5_K_S (shared w/ Place)
+# Style and palette of the staged room are added to it, as to the prompt above. It names
+# no room, since a staged house front can have angles too.
+IMAGE_STUDIO_MULTIVIEW_WIDEN_PROMPT: str = os.environ.get(
+    "OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_WIDEN_PROMPT",
+    "a wider view of the same photorealistic real-estate photograph, everything in it "
+    "continues to the edges of the picture, consistent lighting, sharp focus, high detail",
+)
+# How far Fill also paints into the photo, px at a 1024 px long edge; the photo is
+# blended back over it there, so that the two meet softly.
+IMAGE_STUDIO_MULTIVIEW_WIDEN_OVERLAP_PX: int = int(
+    os.environ.get("OFFLINE_AI_IMAGE_STUDIO_MULTIVIEW_WIDEN_OVERLAP_PX", 16)
+)
+
 # -- The pan-and-zoom clip ---------------------------------------------------
 # The owner's decision M (2026-12-15): no generative model for a room's clip. A
 # crop of the real staged photo moves across it in code (`virtual_staging/

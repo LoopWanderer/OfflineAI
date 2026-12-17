@@ -44,7 +44,7 @@ import io
 import logging
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
@@ -977,8 +977,10 @@ def place_furniture_endpoint(payload: PlaceFurnitureRequest) -> JobResponse:
 # lock, the per-angle Q4_K_M fallback, the representative mock); this is the thin
 # HTTP layer:
 #
-#   1. ensure the STAGED still's structure maps (depth) -- the per-upload cache,
-#      extracted on a miss (base-independent preprocessors);
+#   1. where the angles look past the photo's edges, paint it wider once with
+#      FLUX.1-Fill and read the depth map from the wider picture (KI-258);
+#      otherwise, or when that fails, ensure the STAGED still's structure maps
+#      (depth) -- the per-upload cache, extracted on a miss;
 #   2. swap to the shared Flux Q5_K_S control base (`image_control`) -- reuses the
 #      warm staging base with NO reload (service policy);
 #   3. run the N depth-locked re-renders via `multiview.run_multiview`.
@@ -1022,39 +1024,89 @@ class MultiviewRequest(BaseModel):
     line_preprocessor: Literal["mlsd", "lineart"] = config.IMAGE_STUDIO_STRUCTURE_DEFAULT_LINE
 
 
+# The share of the bar for painting the still wider, and the depth map after it.
+_WIDEN_BAR = 0.25
+
+
+def _widen_for_angles(
+    job: jobs.ImageJob, *, options: multiview.MultiviewOptions, image_bytes: bytes,
+    pads: multiview.Pads, save_dir: Path,
+) -> Optional[multiview.WideStill]:
+    """The staged still painted wider on the sides the angles uncover, with its depth
+    map: Fill first, then the preprocessors, one model at a time. None when a step
+    fails: the angles are then made from the photo alone, as before KI-258."""
+    manager = model_manager.get_manager()
+
+    def on_progress(event: comfy_driver.ProgressEvent) -> None:
+        if event.type == "progress" and event.max and event.main:
+            job.update(progress=max(job.progress, _WIDEN_BAR * event.value / event.max),
+                       phase=f"Painting what the new views uncover… step {event.value}/{event.max}")
+        _touch_staging_multiview_idle()
+
+    try:
+        still = structure.room_at_working_size(image_bytes)
+        job.update(phase="Painting what the new views uncover…")
+        _acquire_edit_models(manager, [config.IMAGE_STUDIO_MULTIVIEW_WIDEN_KEY])
+        wide_path, base = multiview.widen_still(
+            still, pads, options=options, save_dir=save_dir, on_progress=on_progress)
+        job.update(progress=max(job.progress, _WIDEN_BAR), phase="Reading the depth of the wider picture…")
+        _touch_staging_multiview_idle()
+        _acquire_edit_models(manager, [config.IMAGE_STUDIO_STRUCTURE_KEY])
+        depth_path = structure.depth_map_of(wide_path, save_dir / "wide_depth.png")
+        wide = multiview.wide_still(wide_path, depth_path, pads)
+    except structure.StructureError:
+        raise  # the photo itself can't be read
+    except Exception as exc:  # noqa: BLE001 -- the angles are made without it
+        log.warning("multiview job %s: the still could not be painted wider, the angles are made "
+                    "without it: %s", job.id, exc, exc_info=not isinstance(exc, comfy_driver.ComfyError))
+        job.update_meta(widened=False)
+        return None
+    job.update_meta(widened=True, widened_px=list(pads), widened_base=base)
+    return wide
+
+
 def _run_multiview_job(
     job: jobs.ImageJob,
     *,
     options: multiview.MultiviewOptions,
     image_bytes: bytes,
     line_preprocessor: str,
+    pads: multiview.Pads = multiview.NO_PADS,
 ) -> None:
-    """Background worker: ensure the staged still's structure maps (depth), swap
-    to the Q5_K_S control base, and run the N depth-locked re-renders with the
-    seed/style/LoRA/ControlNet LOCKED. Peak VRAM (estimate) is logged for the
-    Task-3.4 "<16GB" evidence."""
+    """Background worker: paint the staged still wider by `pads` (KI-258), or ensure
+    its structure maps (depth), swap to the Q5_K_S control base, and run the N
+    depth-locked re-renders with the seed/style/LoRA/ControlNet LOCKED. Peak VRAM
+    (estimate) is logged for the Task-3.4 "<16GB" evidence."""
     manager = model_manager.get_manager()
     store = session.get_store()
     save_dir = _multiview_results_dir(job.id)
 
     def on_struct_progress(stage: str, fraction: float) -> None:
-        job.update(progress=_STRUCTURE_BAR * min(1.0, fraction), phase=stage)
+        job.update(progress=max(job.progress, _STRUCTURE_BAR * min(1.0, fraction)), phase=stage)
         _touch_staging_multiview_idle()
 
     def on_progress(event: comfy_driver.ProgressEvent) -> None:
-        _apply_comfy_progress(job, event, after=_STRUCTURE_BAR)
+        _apply_comfy_progress(job, event, after=before_the_angles)
         _touch_staging_multiview_idle()
 
     def on_phase(text: str) -> None:
         job.update(phase=text)
         _touch_staging_multiview_idle()
 
-    # -- 1. ensure the staged still's structure maps (depth; Task-3.1 cache) -----
+    # -- 1. the wider picture and its depth map, or the still's own structure maps
+    #       (depth; Task-3.1 cache) ---------------------------------------------
+    maps: Union[structure.StructureMaps, multiview.WideStill, None] = None
     try:
-        maps = structure.extract_structure(
-            image_bytes, line_preprocessor=line_preprocessor, store=store,
-            on_progress=on_struct_progress,
-        )
+        if any(pads):
+            maps = _widen_for_angles(job, options=options, image_bytes=image_bytes,
+                                     pads=pads, save_dir=save_dir)
+        if maps is None:
+            if structure.peek_cache(image_bytes, line_preprocessor=line_preprocessor, store=store) is None:
+                _acquire_edit_models(manager, [config.IMAGE_STUDIO_STRUCTURE_KEY])
+            maps = structure.extract_structure(
+                image_bytes, line_preprocessor=line_preprocessor, store=store,
+                on_progress=on_struct_progress,
+            )
     except structure.StructureError as exc:
         log.warning("multiview job %s: bad staged still: %s", job.id, exc)
         job.fail(str(exc))
@@ -1072,6 +1124,7 @@ def _run_multiview_job(
         job.fail(str(exc))
         return
 
+    before_the_angles = max(_STRUCTURE_BAR, job.progress)
     est = manager.estimated_vram_gb()
     job.update_meta(
         multiview=options.to_public(), structure=maps.to_public(),
@@ -1130,16 +1183,22 @@ def multiview_endpoint(payload: MultiviewRequest) -> JobResponse:
             style=payload.style, room=payload.room, palette=payload.palette,
             lora_filename=payload.lora, angle_count=payload.angles, seed=payload.seed,
         )
+        pads = multiview.NO_PADS
+        if config.IMAGE_STUDIO_MULTIVIEW_WIDEN:
+            pads = multiview.pads_for(multiview.plan_angles(options.angle_count),
+                                      structure.room_at_working_size(data).size)
     except (structure.StructureError, multiview.MultiviewError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    # First-load decision (mirrors staging): reuse the Task-3.1 cache if it already
-    # holds this staged still's maps (-> load the control base straight away), else
-    # load the small base-independent preprocessors first (the worker extracts,
-    # then swaps to the control base). Exactly ONE set is resident at a time.
+    # First-load decision (mirrors staging): FLUX.1-Fill where the angles look past the
+    # photo (KI-258), else reuse the Task-3.1 cache if it already holds this staged
+    # still's maps (-> load the control base straight away), else load the small
+    # base-independent preprocessors first (the worker extracts, then swaps to the
+    # control base). Exactly ONE set is resident at a time.
     cached = structure.peek_cache(data, line_preprocessor=line_key)
     first_key = (
-        config.IMAGE_STUDIO_MULTIVIEW_KEY if cached is not None
+        config.IMAGE_STUDIO_MULTIVIEW_WIDEN_KEY if any(pads)
+        else config.IMAGE_STUDIO_MULTIVIEW_KEY if cached is not None
         else config.IMAGE_STUDIO_STRUCTURE_KEY
     )
     policy = idle_policy.get_policy()
@@ -1155,16 +1214,17 @@ def multiview_endpoint(payload: MultiviewRequest) -> JobResponse:
         "sub_mode": "multiview", "multiview": options.to_public(), "base": "Q5_K_S",
         "model_keys": [config.IMAGE_STUDIO_MULTIVIEW_KEY],
         "honest_limit": config.IMAGE_STUDIO_MULTIVIEW_HONEST_LIMIT,
-        "from_cache": cached is not None,
+        "from_cache": cached is not None and not any(pads),
     })
-    job.mark_running(phase="Loading Flux (GGUF Q5_K_S)…" if cached is not None
+    job.mark_running(phase="Painting what the new views uncover…" if any(pads)
+                     else "Loading Flux (GGUF Q5_K_S)…" if cached is not None
                      else "Preparing structure…")
     session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
     jobs.run_in_thread(job, lambda: _run_multiview_job(
-        job, options=options, image_bytes=data, line_preprocessor=line_key,
+        job, options=options, image_bytes=data, line_preprocessor=line_key, pads=pads,
     ))
-    log.info("multiview: started job %s (%d angle(s), structure %s, seed=%d)",
-             job.id, options.angle_count, "cached" if cached is not None else "extract",
+    log.info("multiview: started job %s (%d angle(s), wider by %s px, structure %s, seed=%d)",
+             job.id, options.angle_count, list(pads), "cached" if cached is not None else "extract",
              options.seed)
     return _to_response(job)
 

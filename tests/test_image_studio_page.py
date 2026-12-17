@@ -239,3 +239,33 @@ def test_the_page_says_so_when_the_garment_could_not_be_described(tryon_page):
     assert "describes the garment from its picture" in before and before == again
     assert after.startswith("The app couldn’t tell what the garment looks like.")
     assert hint.startswith("Paint over all of the old garment")
+
+
+def test_the_page_says_when_the_sides_of_the_angles_were_not_painted_ahead(open_page):
+    """KI-258: the angles are still made then, each with the strip it fills by itself."""
+    server = """
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    let widened = true;
+    const done = (id, meta) => ({ id, status: 'complete', progress: 1, phase: 'x', meta,
+      images: [{ index: 0, filename: 'a.png', mime: 'image/png', data_url: png }] });
+    const answer = (method, path) => {
+      if (method === 'POST') return { id: path.split('/').pop(), status: 'running', images: [], meta: {} };
+      if (path.endsWith('/job/furnish')) return done('furnish', { staging: { seed: 1 } });
+      if (path.endsWith('/job/multiview')) return done('multiview', { angles: [{ label: 'Pan left' }], widened });
+      return {};
+    };
+    """
+    said = open_page("pages/image_studio.html", HELPERS + """
+        await drop('staging-image', picture('room.png', 'red', 400, 300));
+        byId('staging-submit').disabled = false; click(byId('staging-submit'));
+        await until(() => !byId('staging-multiview').hidden, 'the staged room');
+        const angles = async () => {
+          byId('staging-angles').hidden = true; click(byId('staging-angles-btn'));
+          await until(() => !byId('staging-angles').hidden, 'the angles');
+          return byId('staging-angles-caption').textContent;
+        };
+        const before = await angles(); widened = false;
+        return [before, await angles()];
+    """, answers=server)
+    note = "The sides could not be painted ahead this time, so a view may show a strip along its edge."
+    assert note not in said[0] and note in said[1]

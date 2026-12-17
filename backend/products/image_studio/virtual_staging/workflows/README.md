@@ -213,8 +213,8 @@ region regenerates.
 
 | Recipe | Base | What it does |
 |---|---|---|
-| `multiview.json` / `multiview_lora.json` | Flux.1-dev GGUF Q5_K_S (`image_control`; Q4_K_M on OOM) | One angle: inputs `Staged Image` (the warped still), `Depth Map` (the warped depth) and `Denoise Mask`; DifferentialDiffusion re-renders the uncovered strip fully and the rest lightly, sampler denoise 1.0, Union depth only (no MistoLine). The `_lora` variant adds a `Style LoRA` node (`LoraLoaderModelOnly`, `interior_style.safetensors`); the plain one has no LoRA node. |
-| `touch_up.json` | FLUX.1-Fill GGUF Q5_K_S (`image_place`; Q4_K_M on OOM) | A plain masked inpaint on the current result with Edit's settings: 25 steps, guidance 30, denoise 1.0, long edge ≤ 1024. |
+| `multiview.json` / `multiview_lora.json` | Flux.1-dev GGUF Q5_K_S (`image_control`; Q4_K_M on OOM) | One angle: inputs `Staged Image` (the warped still), `Depth Map` (the warped depth) and `Denoise Mask`; DifferentialDiffusion re-renders the picture lightly, and a strip the move uncovers fully (none is left when the still was painted wider first), sampler denoise 1.0, Union depth only (no MistoLine). The `_lora` variant adds a `Style LoRA` node (`LoraLoaderModelOnly`, `interior_style.safetensors`); the plain one has no LoRA node. |
+| `touch_up.json` | FLUX.1-Fill GGUF Q5_K_S (`image_place`; Q4_K_M on OOM) | A plain masked inpaint on the current result with Edit's settings: 25 steps, guidance 30, denoise 1.0, long edge ≤ 1024. The extra angles use it too (KI-258): where they look past the photo, it paints the still wider once, up to 160 px a side at a 1024 px long edge, and all of them are cut from that picture (`multiview.py`, `widen_still`). |
 
 The injectable titles of each are in the recipe JSON (`_meta.title`) and the code
 that fills them: `multiview.py` (`_render_params` / `_real_render_angle`) and

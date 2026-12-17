@@ -2031,7 +2031,9 @@ def test_multiview_round_trips_three_consistent_angles(staging_env):
     assert len({im["data_url"] for im in job["images"]}) == 3
 
 
-def test_multiview_reuses_structure_cache_and_keeps_base_resident(staging_env):
+def test_multiview_reuses_structure_cache_and_keeps_base_resident(staging_env, monkeypatch):
+    # An angle that uncovers nothing is made from the photo's own maps (KI-258).
+    monkeypatch.setattr(config, "IMAGE_STUDIO_MULTIVIEW_ANGLES", (STEP_IN,))
     image = _staged_png()
     first = _mv(image=image, seed=1)
     assert first["meta"]["from_cache"] is False
@@ -2041,6 +2043,196 @@ def test_multiview_reuses_structure_cache_and_keeps_base_resident(staging_env):
     second = _mv(image=image, seed=2)
     assert second["meta"]["from_cache"] is True
     assert _loaded() == [MULTIVIEW_KEY]
+
+
+# -- The wider picture the angles are cut from (KI-258) ---------------------
+
+STEP_IN = next(a for a in config.IMAGE_STUDIO_MULTIVIEW_ANGLES if a["key"] == "step_in")
+WIDEN_KEY = config.IMAGE_STUDIO_MULTIVIEW_WIDEN_KEY
+
+
+@pytest.fixture
+def engine_calls(monkeypatch):
+    """Each recipe run of a job with the model resident for it, and the pictures it got."""
+    calls, real_run = [], comfy_driver.run_workflow
+
+    def spy(workflow, params, **kwargs):
+        calls.append((kwargs.get("workflow_name"), _loaded(), dict(kwargs.get("input_images") or {}), params))
+        return real_run(workflow, params, **kwargs)
+
+    monkeypatch.setattr(comfy_driver, "run_workflow", spy)
+    return calls
+
+
+def test_only_the_sides_the_angles_uncover_are_widened():
+    angles = {a.key: a for a in multiview.plan_angles(6)}
+    three = multiview.pads_for(multiview.plan_angles(3), (1024, 768))
+    assert three == (160, 32, 160, 32)  # a turn also looks a little past the top and the bottom
+    left, top, right, bottom = multiview.pads_for([angles["pan_left"]], (1024, 768))
+    assert left == 160 and right == 0
+    assert multiview.pads_for([angles["high"]], (1024, 768)) == (0, 48, 0, 0)
+    assert multiview.pads_for([angles["step_in"]], (1024, 768)) == multiview.NO_PADS
+    # as far as every angle looks, never less, and in steps of 16
+    for size in ((1024, 768), (768, 1024), (1024, 1024), (512, 384)):
+        pads = multiview.pads_for(multiview.plan_angles(6), size)
+        assert all(p % 16 == 0 for p in pads)
+        from PIL import Image
+
+        wide = Image.new("L", (size[0] + pads[0] + pads[2], size[1] + pads[1] + pads[3]))
+        for angle in angles.values():
+            warped, valid = multiview.warp_full_frame(wide, angle, pads=pads)
+            assert warped.size == size and valid.all(), (size, angle.key)
+
+
+def test_the_still_is_painted_wider_once_and_every_angle_is_cut_from_it(staging_env, engine_calls):
+    import numpy as np
+    from PIL import Image
+
+    job = _mv(angles=4, style="modern", palette="warm", seed=4242)
+    assert job["status"] == "complete", job["error"]
+    assert len(job["images"]) == 4
+    names = [name for name, *_ in engine_calls]
+    assert names == ["multiview_widen"] + [f"multiview_angle_{i:02d}" for i in range(4)]
+    # one model at a time: Fill, then (after the preprocessors) the control base
+    assert [loaded for _, loaded, *_ in engine_calls] == [[WIDEN_KEY]] + 4 * [[MULTIVIEW_KEY]]
+    assert _loaded() == [MULTIVIEW_KEY]
+
+    _, _, images, params = engine_calls[0]
+    assert params["title:Sampler"]["seed"] == 4242
+    width, height = params["title:Resize Input"]["width"], params["title:Resize Input"]["height"]
+    prompt = params["title:Positive Prompt"]["text"].lower()
+    assert "wider view" in prompt and "modern" in prompt and "warm" in prompt
+    mask = np.asarray(Image.open(images["title:Mask Image"]).convert("L"))
+    assert mask.shape == (height, width) and width > height > 600
+    assert mask[:, 0].min() == 255 and mask[height // 2, width // 2] == 0
+
+    meta = job["meta"]
+    assert meta["widened"] is True and meta["widened_base"] == "Q5_K_S"
+    assert meta["from_cache"] is False
+    light = round(255 * multiview.denoise_mask_value(config.IMAGE_STUDIO_MULTIVIEW_DENOISE))
+    for _, _, images, _ in engine_calls[1:]:
+        # the light touch all over: no angle paints a strip of its own any more
+        angle_mask = np.asarray(Image.open(images["title:Denoise Mask"]).convert("L"))
+        assert abs(int(angle_mask.max()) - light) <= 1 and angle_mask.min() == angle_mask.max()
+    assert all(p["widened"] for p in meta["passes"])
+    assert meta["passes"][0]["uncovered_pct"] > 10  # what the photo itself doesn't show
+
+
+def _green_painter(monkeypatch):
+    """A Fill that paints everything green, as the real engine's answer."""
+    import io as _io
+
+    from PIL import Image
+
+    def paint(_workflow, params, **_kwargs):
+        size = (params["title:Resize Input"]["width"], params["title:Resize Input"]["height"])
+        buffer = _io.BytesIO()
+        Image.new("RGB", size, (0, 200, 0)).save(buffer, format="PNG")
+        return [comfy_driver.ComfyImage(filename="wide.png", data=buffer.getvalue())]
+
+    monkeypatch.setattr(comfy_driver, "run_workflow", paint)
+    monkeypatch.setattr(config, "component_mode", lambda name: "real")
+
+
+def test_all_angles_show_the_same_invented_part_and_the_photo_stays(tmp_path, monkeypatch):
+    import numpy as np
+    from PIL import Image
+
+    still = Image.new("RGB", (512, 384), (180, 60, 60))
+    angles = multiview.plan_angles(4)
+    pads = multiview.pads_for(angles, still.size)
+    _green_painter(monkeypatch)
+    path, base = multiview.widen_still(still, pads, save_dir=tmp_path,
+                                       options=multiview.plan(style="modern", angle_count=4, seed=3))
+    assert base == "Q5_K_S"
+    wide = np.asarray(Image.open(path).convert("RGB")).astype(int)
+    left, top, right, bottom = pads
+    inner = wide[top + 12:top + 384 - 12, left + 12:left + 512 - 12]
+    assert (inner == (180, 60, 60)).all()                       # the photo, pixel for pixel
+    assert (wide[:, :left] == (0, 200, 0)).all()                # what Fill painted
+    edge = wide[top + 200, left:left + 8]
+    assert (np.diff(edge[:, 0]) >= 0).all() and 0 < edge[3, 0] < 180  # and no hard edge between
+
+    # A depth map comes back in a size of its own (the preprocessor's short edge).
+    Image.new("L", (wide.shape[1] * 2, wide.shape[0] * 2), 90).save(tmp_path / "d.png")
+    source = multiview.wide_still(path, tmp_path / "d.png", pads)
+    assert Image.open(source.depth_path).size == (wide.shape[1], wide.shape[0])
+    assert (source.working_width, source.working_height) == still.size
+    for i, angle in enumerate(angles):
+        inputs = multiview.warp_angle_inputs(source.source_path, source.depth_path, angle, denoise=0.45,
+                                             save_dir=tmp_path, index=i, pads=pads)
+        start = np.asarray(Image.open(inputs.start_path).convert("RGB")).astype(int)
+        side = {"pan_left": start[190, 2], "pan_right": start[190, -3], "step_back": start[190, 2]}
+        if angle.key in side:
+            assert side[angle.key][1] > 150 and side[angle.key][0] < 60, angle.key
+        else:
+            assert (start[:, :, 1] < 100).all()  # a step closer shows the photo alone
+        assert Image.open(inputs.depth_path).size == still.size
+
+
+def test_the_depth_map_is_read_from_the_wider_picture(staging_env, monkeypatch, tmp_path):
+    seen = []
+    real = structure.depth_map_of
+    monkeypatch.setattr(structure, "depth_map_of",
+                        lambda path, out: (seen.append((path.name, _loaded())), real(path, out))[1])
+    assert _mv(seed=1)["meta"]["widened"] is True
+    assert seen == [("wide.png", [STRUCTURE_KEY])]
+
+
+def test_a_step_closer_is_not_widened(staging_env, engine_calls, monkeypatch):
+    monkeypatch.setattr(config, "IMAGE_STUDIO_MULTIVIEW_ANGLES", (STEP_IN,))
+    job = _mv(angles=1, seed=1)
+    assert job["status"] == "complete"
+    assert [name for name, *_ in engine_calls] == ["multiview_angle_00"]
+    assert "widened" not in job["meta"]
+
+
+@pytest.mark.parametrize("error", [
+    comfy_driver.ComfyExecutionError("boom"), comfy_driver.ComfyOutOfMemoryError("CUDA out of memory"),
+    comfy_driver.ComfyWorkflowError("flux1-fill-dev-Q5_K_S.gguf is missing"), RuntimeError("boom"),
+], ids=["engine", "memory", "no_model", "other"])
+def test_when_widening_fails_the_angles_are_made_as_before(staging_env, monkeypatch, error):
+    import numpy as np
+    from PIL import Image
+
+    masks, real_run = [], comfy_driver.run_workflow
+
+    def no_fill(workflow, params, **kwargs):
+        if kwargs.get("workflow_name") == "multiview_widen":
+            raise error
+        masks.append(np.asarray(Image.open(kwargs["input_images"]["title:Denoise Mask"]).convert("L")))
+        return real_run(workflow, params, **kwargs)
+
+    monkeypatch.setattr(comfy_driver, "run_workflow", no_fill)
+    job = _mv(angles=3, seed=7)
+    assert job["status"] == "complete", job["error"]
+    assert len({im["data_url"] for im in job["images"]}) == 3
+    assert job["meta"]["widened"] is False
+    assert masks[0][:, 0].min() == 255 and masks[1][:, -1].min() == 255  # each fills its own strip
+    assert not any(p["widened"] for p in job["meta"]["passes"])
+
+
+def test_widening_uses_the_smaller_model_when_memory_runs_out(staging_env, monkeypatch):
+    unets, real_run = [], comfy_driver.run_workflow
+
+    def once(workflow, params, **kwargs):
+        if kwargs.get("workflow_name") == "multiview_widen":
+            unets.append(workflow["10"]["inputs"]["unet_name"])
+            if len(unets) == 1:
+                raise comfy_driver.ComfyOutOfMemoryError("CUDA out of memory")
+        return real_run(workflow, params, **kwargs)
+
+    monkeypatch.setattr(comfy_driver, "run_workflow", once)
+    meta = _mv(angles=3, seed=7)["meta"]
+    assert unets == [config.IMAGE_STUDIO_PLACE_Q5KS_UNET, config.IMAGE_STUDIO_PLACE_Q4KM_UNET]
+    assert meta["widened"] is True and meta["widened_base"] == "Q4_K_M"
+    assert meta["base"] == "Q5_K_S"  # the angles start on their own usual model
+
+
+def test_widening_can_be_switched_off_to_compare(staging_env, engine_calls, monkeypatch):
+    monkeypatch.setattr(config, "IMAGE_STUDIO_MULTIVIEW_WIDEN", False)
+    _mv(angles=3, seed=7)
+    assert [name for name, *_ in engine_calls] == [f"multiview_angle_{i:02d}" for i in range(3)]
 
 
 def test_multiview_seed_is_fresh_unless_pinned(staging_env):

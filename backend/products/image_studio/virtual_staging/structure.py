@@ -521,6 +521,26 @@ def _real_extract_map(
     return out_path
 
 
+def depth_map_of(image_path: Path, out_path: Path) -> Path:
+    """The depth map alone, of a picture that is made during a job (the wider still of
+    the extra angles, KI-258). Not cached, and in the preprocessor's own size."""
+    from PIL import Image
+
+    if config.component_mode("structure") != "real":
+        with Image.open(image_path) as img:
+            return _mock_depth_map(img.convert("RGB"), out_path)
+    with Image.open(image_path) as img:
+        size = img.size
+    return _real_extract_map(
+        image_path, preprocessor=config.IMAGE_STUDIO_STRUCTURE_DEPTH_PREPROCESSOR,
+        workflow_name=config.IMAGE_STUDIO_STRUCTURE_DEPTH_WORKFLOW, out_path=out_path, working=size)
+
+
+def room_at_working_size(image_bytes: bytes) -> "PILImage":
+    """The photo as the maps are read from it: upright and at the working size."""
+    return _decode_and_downscale(image_bytes)[0]
+
+
 # ===========================================================================
 # The MOCK path -- representative maps from the real photo (pure Pillow)
 # ===========================================================================

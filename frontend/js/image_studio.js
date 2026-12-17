@@ -2770,6 +2770,11 @@
         bits.push(`~${meta.est_peak_vram_gb.toFixed(1)}GB peak (< 16GB)`);
       }
       caption.textContent = bits.join(" · ") + ".";
+      if (meta.widened === false) {
+        // KI-258: painting the photo wider first failed, so each view filled its own edge.
+        caption.textContent += " The sides could not be painted ahead this time, so a view may show "
+          + "a strip along its edge. Try it again for a cleaner one.";
+      }
     }
     wrap.hidden = images.length === 0;
   }

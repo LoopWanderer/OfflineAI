@@ -110,9 +110,11 @@ def test_multiview_out_of_memory_on_both_models_reads_plainly(staging_env, monke
     calls: list = []
     monkeypatch.setattr(comfy_driver, "run_workflow", _always_oom(calls))
     job = _mv()
+    # Painting the picture wider runs out on both models, which the job survives (KI-258).
+    assert calls[:2] == [[config.IMAGE_STUDIO_PLACE_Q5KS_UNET], [config.IMAGE_STUDIO_PLACE_Q4KM_UNET]]
     # Angle 1 runs out on both models; the job stops there.
     _assert_retried_then_plain_message(
-        job, calls, config.IMAGE_STUDIO_CN_Q5KS_UNET, config.IMAGE_STUDIO_CN_Q4KM_UNET
+        job, calls[2:], config.IMAGE_STUDIO_CN_Q5KS_UNET, config.IMAGE_STUDIO_CN_Q4KM_UNET
     )
 
 

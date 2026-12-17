@@ -18,6 +18,13 @@ the rest gets a light touch (a per-pixel DifferentialDiffusion mask); Q4_K_M on
 OOM (exactly like Task-3.2 staging). The per-angle re-render is a full ControlNet
 render, so multiple angles run one after another on the resident base (no reload).
 
+That strip came out as a dark pane with a hard edge (KI-258). So where the chosen
+angles uncover anything, FLUX.1-Fill first paints the staged still wider, once, on
+those sides (`widen_still`); the depth map is read from the wider picture and every
+angle is cut from it. Then nothing is uncovered, all angles show the same invented
+part, and the light touch is all that is left to do. The strip is only filled as
+above when that step fails.
+
 The short clip that used to live here (a Wan2.2 camera sweep) is now a plain
 pan and zoom of the photo, with no model: `panzoom.py` (the owner, 2026-12-15).
 
@@ -46,7 +53,7 @@ import random
 import threading
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from backend import comfy_driver, config
 from backend.products.image_studio.virtual_staging import staging, structure
@@ -84,6 +91,11 @@ _DEPTH_SLOPE_BAND_PX = 24
 _DEPTH_EDGE_SMOOTH_PX = 24.0
 _DEPTH_SLOPE_CAP = 1.5
 _DEPTH_EASE_PX = 64.0
+
+
+# How far a wider picture goes past the photo: left, top, right, bottom, in px.
+Pads = Tuple[int, int, int, int]
+NO_PADS: Pads = (0, 0, 0, 0)
 
 
 class MultiviewError(ValueError):
@@ -286,19 +298,39 @@ def _full_view_quad(width: int, height: int, angle: AnglePlan) -> Tuple[float, .
     return (ul[0], ul[1], ll[0], ll[1], lr[0], lr[1], ur[0], ur[1])
 
 
-def warp_full_frame(image: "PILImage", angle: AnglePlan) -> Tuple["PILImage", "np.ndarray"]:
+def warp_full_frame(
+    image: "PILImage", angle: AnglePlan, *, pads: Pads = NO_PADS,
+) -> Tuple["PILImage", "np.ndarray"]:
     """Warp `image` to `angle`'s viewpoint over the whole frame (bicubic).
     Returns `(warped, valid)`: `valid` is a bool HxW array, False over the strip
-    the move uncovered (black in `warped` until `_fill_uncovered` fills it)."""
+    the move uncovered (black in `warped` until `_fill_uncovered` fills it). A
+    wider picture (`widen_still`) comes with its `pads`: the frame is the photo
+    inside them, and the move looks into what was painted around it."""
     import numpy as np
     from PIL import Image
 
-    quad = _full_view_quad(image.width, image.height, angle)
-    warped = image.transform(image.size, Image.QUAD, quad, resample=Image.BICUBIC)
+    left, top, right, bottom = pads
+    frame = (image.width - left - right, image.height - top - bottom)
+    quad = tuple(v + (left if i % 2 == 0 else top)
+                 for i, v in enumerate(_full_view_quad(*frame, angle)))
+    warped = image.transform(frame, Image.QUAD, quad, resample=Image.BICUBIC)
     coverage = Image.new("L", image.size, 255).transform(
-        image.size, Image.QUAD, quad, resample=Image.BILINEAR, fillcolor=0
+        frame, Image.QUAD, quad, resample=Image.BILINEAR, fillcolor=0
     )
     return warped, np.asarray(coverage) >= 250
+
+
+def pads_for(angles: Sequence[AnglePlan], size: Tuple[int, int]) -> Pads:
+    """How far past a photo of `size` the angles look, per side in px: rounded up to
+    16 (Flux latents are /16) with 2 px to spare, and 0 where none of them does."""
+    quads = [_full_view_quad(*size, angle) for angle in angles]
+    xs = [x for quad in quads for x in quad[0::2]] or [0.0]
+    ys = [y for quad in quads for y in quad[1::2]] or [0.0]
+
+    def _pad(over: float) -> int:
+        return int(math.ceil((over + 2.0) / 16.0)) * 16 if over > 0.5 else 0
+
+    return _pad(-min(xs)), _pad(-min(ys)), _pad(max(xs) - size[0]), _pad(max(ys) - size[1])
 
 
 def _fill_uncovered(image: "PILImage", valid: "np.ndarray") -> "PILImage":
@@ -434,7 +466,9 @@ def _extend_slope(values: "np.ndarray", pad: int, axis: int, scale: float) -> "n
     return np.moveaxis(np.concatenate([lo, a, hi], axis=-1), -1, axis)
 
 
-def warp_depth_map(depth_path: Path, angle: AnglePlan, *, out_path: Path) -> Path:
+def warp_depth_map(
+    depth_path: Path, angle: AnglePlan, *, out_path: Path, pads: Pads = NO_PADS,
+) -> Path:
     """Warp the room's depth map to `angle`'s viewpoint (the full-frame camera
     move), then save it. This is the geometry the depth ControlNet re-renders
     from -- shifting the depth (not inventing new depth) is what keeps the
@@ -447,17 +481,20 @@ def warp_depth_map(depth_path: Path, angle: AnglePlan, *, out_path: Path) -> Pat
     runs). Instead the map is first grown past its edges by carrying each edge's
     slope on and easing it off (`_extend_slope`) -- a wall, floor or ceiling is
     a plane, whose depth map is close to linear in the image -- and the grown
-    map is warped, so the strip continues the planes it borders."""
+    map is warped, so the strip continues the planes it borders. The map of a wider
+    picture (`pads`, in the map's own px) reaches as far as the move does."""
     import numpy as np
     from PIL import Image
 
     depth = _open_rgb(depth_path, "depth map").convert("L")
-    width, height = depth.size
+    left, top, right, bottom = pads
+    width, height = depth.width - left - right, depth.height - top - bottom
     scale = max(width, height) / 1024.0
-    quad = _full_view_quad(width, height, angle)
+    quad = tuple(v + (left if i % 2 == 0 else top)
+                 for i, v in enumerate(_full_view_quad(width, height, angle)))
     xs, ys = quad[0::2], quad[1::2]
-    pad_x = int(math.ceil(max(0.0, -min(xs), max(xs) - width))) + 2
-    pad_y = int(math.ceil(max(0.0, -min(ys), max(ys) - height))) + 2
+    pad_x = int(math.ceil(max(0.0, -min(xs), max(xs) - depth.width))) + 2
+    pad_y = int(math.ceil(max(0.0, -min(ys), max(ys) - depth.height))) + 2
     grown = _extend_slope(np.asarray(depth, dtype=np.float32), pad_x, axis=1, scale=scale)
     grown = _extend_slope(grown, pad_y, axis=0, scale=scale)
     shifted = tuple(v + (pad_x if i % 2 == 0 else pad_y) for i, v in enumerate(quad))
@@ -475,24 +512,30 @@ class AngleInputs:
     start_path: Path      # the staged still warped to the angle, uncovered strip filled
     depth_path: Path      # the depth map warped the same way
     mask_path: Path       # the per-pixel denoise mask (white = re-render fully)
-    uncovered: float      # the fraction of the frame the move uncovered
+    uncovered: float      # the fraction of the frame the photo doesn't show
 
 
 def warp_angle_inputs(
     staged_still_path: Path, depth_path: Path, angle: AnglePlan, *,
-    denoise: float, save_dir: Path, index: int,
+    denoise: float, save_dir: Path, index: int, pads: Pads = NO_PADS,
 ) -> AngleInputs:
     """Make one angle's inputs (KI-115 option C): the staged still and its depth
     map warped as the camera move, the uncovered strip filled, and the denoise
     mask that re-renders that strip fully and the rest at `denoise`. The real
-    path starts its render from `start_path`; the mock returns it as the angle."""
+    path starts its render from `start_path`; the mock returns it as the angle.
+    With the wider picture and its `pads` there is no such strip left (KI-258)."""
+    from PIL import Image
+
     still = _open_rgb(staged_still_path, "staged still")
-    warped, valid = warp_full_frame(still, angle)
+    warped, valid = warp_full_frame(still, angle, pads=pads)
     start_path = save_dir / f"angle_{index:02d}_start.png"
     _save_atomic(_fill_uncovered(warped, valid), start_path)
     mask_path = save_dir / f"angle_{index:02d}_mask.png"
     _save_atomic(denoise_mask(valid, denoise_mask_value(denoise)), mask_path)
-    depth_out = warp_depth_map(depth_path, angle, out_path=save_dir / f"angle_{index:02d}_depth.png")
+    depth_out = warp_depth_map(depth_path, angle, pads=pads,
+                               out_path=save_dir / f"angle_{index:02d}_depth.png")
+    if any(pads):
+        valid = warp_full_frame(Image.new("L", warped.size), angle)[1]
     return AngleInputs(start_path=start_path, depth_path=depth_out, mask_path=mask_path,
                        uncovered=float(1.0 - valid.mean()))
 
@@ -558,7 +601,7 @@ class MultiviewOptions:
         }
 
 
-def build_prompt(style: str, palette: str) -> str:
+def build_prompt(style: str, palette: str, *, base: Optional[str] = None) -> str:
     """The re-render prompt: the consistency-focused base
     (`IMAGE_STUDIO_MULTIVIEW_PROMPT`) + the SAME style + palette fragments that
     produced the staged still, so the LOCKED style carries across angles. The
@@ -566,7 +609,7 @@ def build_prompt(style: str, palette: str) -> str:
     prompt names no viewpoint (it must be identical for every angle)."""
     style_fragment = staging._fragment(config.IMAGE_STUDIO_STAGING_STYLE_PRESETS, style)
     palette_fragment = staging._fragment(config.IMAGE_STUDIO_STAGING_PALETTES, palette)
-    text = f"{config.IMAGE_STUDIO_MULTIVIEW_PROMPT}, {style_fragment}, {palette_fragment}"
+    text = f"{base or config.IMAGE_STUDIO_MULTIVIEW_PROMPT}, {style_fragment}, {palette_fragment}"
     return staging._clean_prompt(text)
 
 
@@ -604,6 +647,107 @@ def plan(
         angle_count=count,
         lora=staging.resolve_style_lora(style_key, override_filename=lora_filename),
     )
+
+
+# ===========================================================================
+# The wider picture -- FLUX.1-Fill paints once what the angles uncover (KI-258)
+# ===========================================================================
+
+
+@dataclass(frozen=True)
+class WideStill:
+    """The staged still painted wider, with the depth map read from it. It stands in
+    for the still's `StructureMaps` in `run_multiview`: the working size is the photo's
+    own, which lies inside `pads`."""
+
+    source_path: Path
+    depth_path: Path
+    pads: Pads
+    working_width: int
+    working_height: int
+    from_cache: bool = False
+
+    def to_public(self) -> Dict[str, object]:
+        return {"working_width": self.working_width, "working_height": self.working_height,
+                "widened_px": list(self.pads), "from_cache": self.from_cache}
+
+
+def wide_still(source_path: Path, depth_path: Path, pads: Pads) -> WideStill:
+    """The two files as one `WideStill`: the preprocessor returns the depth map in a
+    size of its own, so it is brought to the picture's, where `pads` are measured."""
+    from PIL import Image
+
+    size = _open_rgb(source_path, "wider still").size
+    depth = _open_rgb(depth_path, "depth map")
+    if depth.size != size:
+        _save_atomic(depth.resize(size, Image.BICUBIC), depth_path)
+    left, top, right, bottom = pads
+    return WideStill(source_path=source_path, depth_path=depth_path, pads=pads,
+                     working_width=size[0] - left - right, working_height=size[1] - top - bottom)
+
+
+def widen_prompt(options: MultiviewOptions) -> str:
+    return build_prompt(options.style, options.palette, base=config.IMAGE_STUDIO_MULTIVIEW_WIDEN_PROMPT)
+
+
+def widen_still(
+    still: "PILImage", pads: Pads, *, options: MultiviewOptions, save_dir: Path,
+    on_progress: Optional[ProgressFn] = None,
+) -> Tuple[Path, str]:
+    """Paint `still` (at the working size) wider by `pads` with FLUX.1-Fill, the
+    touch-up recipe with its Q4_K_M fallback and the angles' own seed. The photo
+    itself stays as it is, up to a soft edge. Returns the picture and the model used.
+    The mock continues the photo's colours (`_fill_uncovered`)."""
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    left, top, right, bottom = pads
+    size = (still.width + left + right, still.height + top + bottom)
+    canvas = Image.new("RGB", size)
+    canvas.paste(still.convert("RGB"), (left, top))
+    inside = np.zeros((size[1], size[0]), dtype=np.uint8)
+    inside[top:top + still.height, left:left + still.width] = 1
+    canvas = _fill_uncovered(canvas, inside.astype(bool))
+
+    # White = paint: what is new, and a little of the photo beside it.
+    reach = max(1, _scaled_px(config.IMAGE_STUDIO_MULTIVIEW_WIDEN_OVERLAP_PX, still.size))
+    paint = cv2.dilate(1 - inside, np.ones((2 * reach + 1, 2 * reach + 1), np.uint8))
+    canvas_path, mask_path = save_dir / "wide_canvas.png", save_dir / "wide_mask.png"
+    _save_atomic(canvas, canvas_path)
+    _save_atomic(Image.fromarray(paint * 255).convert("RGB"), mask_path)
+
+    box = {"width": size[0], "height": size[1]}
+    log.info("multiview: painting the still wider, %s -> %dx%d (left/top/right/bottom %s px), seed %d",
+             "x".join(map(str, still.size)), *size, "/".join(map(str, pads)), options.seed)
+    images, base = staging._run_pass(
+        workflow_path=WORKFLOWS_DIR / f"{config.IMAGE_STUDIO_TOUCHUP_WORKFLOW}.json",
+        params={
+            "title:Positive Prompt": {"text": widen_prompt(options)},
+            "title:Flux Guidance": {"guidance": config.IMAGE_STUDIO_EDIT_INPAINT_GUIDANCE},
+            "title:Sampler": {"seed": options.seed, "steps": config.IMAGE_STUDIO_EDIT_INPAINT_STEPS,
+                              "denoise": 1.0},
+            "title:Resize Input": box, "title:Resize Mask": box,
+        },
+        input_images={"title:Input Image": canvas_path, "title:Mask Image": mask_path},
+        extra_known_models=[], on_progress=on_progress, save_dir=save_dir,
+        workflow_name="multiview_widen", loader=staging._loader_for("fill_band"),
+        force_oom=_should_force_mock_oom(*size),
+    )
+    if not images:
+        raise comfy_driver.ComfyExecutionError("painting the still wider produced no image")
+
+    wide = canvas
+    if config.component_mode("comfy") != "mock":
+        with Image.open(io.BytesIO(images[0].data)) as opened:
+            painted = opened.convert("RGB").resize(size, Image.LANCZOS)
+        # The photo over it, fading out towards what is new, across the part Fill
+        # painted too.
+        alpha = np.clip(cv2.distanceTransform(inside, cv2.DIST_L2, 5) / reach, 0.0, 1.0)
+        wide = Image.composite(canvas, painted, Image.fromarray((alpha * 255).round().astype(np.uint8)))
+    wide_path = save_dir / "wide.png"
+    _save_atomic(wide, wide_path)
+    return wide_path, base
 
 
 # ===========================================================================
@@ -756,7 +900,7 @@ class MultiviewResult:
 def run_multiview(
     *,
     options: MultiviewOptions,
-    maps: structure.StructureMaps,
+    maps: Union[structure.StructureMaps, WideStill],
     save_dir: Path,
     angles: Optional[Sequence[AnglePlan]] = None,
     on_progress: Optional[ProgressFn] = None,
@@ -775,18 +919,21 @@ def run_multiview(
     warped start image itself.
 
     `maps` (from Task-3.1 structure extraction on the STAGED still) supplies the
-    depth map + the working size + the staged still (its cached `source.png`)."""
+    depth map + the working size + the staged still (its cached `source.png`). A
+    `WideStill` in their place holds the still painted wider (KI-258)."""
+    pads = maps.pads if isinstance(maps, WideStill) else NO_PADS
     working = (maps.working_width, maps.working_height)
     width, height = working
     force_oom = _should_force_mock_oom(width, height)
     plans = list(angles) if angles is not None else plan_angles(options.angle_count)
     mode = config.component_mode("comfy")
     log.info(
-        "multiview: %d angle(s) at %dx%d, seed LOCKED %d, style='%s', lora=%s, "
+        "multiview: %d angle(s) at %dx%d from %s, seed LOCKED %d, style='%s', lora=%s, "
         "light-touch denoise=%.2f (mask %.3f; the uncovered strip 1.0), depth strength=%.2f; "
         "each re-render est %.2fGB (base + depth "
         "CN) < %.0fGB; mode=%s",
-        len(plans), width, height, options.seed, options.style,
+        len(plans), width, height, "the wider picture" if any(pads) else "the photo",
+        options.seed, options.style,
         options.lora.filename if options.lora else None, options.denoise,
         denoise_mask_value(options.denoise), options.depth_strength, angle_pass_vram_gb("Q5_K_S"),
         config.IMAGE_STUDIO_CN_VRAM_LIMIT_GB, mode,
@@ -803,7 +950,7 @@ def run_multiview(
         # 1. Warp the still + depth map to this viewpoint, fill the uncovered
         #    strip and make the denoise mask (Pillow + OpenCV, both modes).
         inputs = warp_angle_inputs(maps.source_path, maps.depth_path, angle,
-                                   denoise=options.denoise, save_dir=save_dir, index=index)
+                                   denoise=options.denoise, save_dir=save_dir, index=index, pads=pads)
         warped_depths.append(comfy_driver.ComfyImage(
             filename=inputs.depth_path.name,
             data=inputs.depth_path.read_bytes(),
@@ -862,7 +1009,7 @@ def run_multiview(
         images.append(render)
         passes.append({"angle": angle.key, "base": p_base,
                        "est_vram_gb": angle_pass_vram_gb(p_base),
-                       "uncovered_pct": round(100.0 * inputs.uncovered, 1)})
+                       "uncovered_pct": round(100.0 * inputs.uncovered, 1), "widened": any(pads)})
 
     est_peak = max((p["est_vram_gb"] for p in passes), default=angle_pass_vram_gb("Q5_K_S"))
     log.info(
