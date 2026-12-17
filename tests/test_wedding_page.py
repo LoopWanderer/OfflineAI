@@ -174,6 +174,31 @@ def test_one_of_two_offers_is_kept_with_one_click(budget_page):
     assert [i["estimate"] for i in seen["items"]] == [145, 85, 390] and seen["plain"] is None
 
 
+def test_a_line_says_that_its_note_names_other_hours(budget_page):
+    """KI-213: gone once somebody changes the hours (or the note), and no number changes by itself."""
+    seen = budget_page("""
+        const waiters = (more) => line('Waiters', 136, { price: 34, unit: 'hour', quantity: 4, hours: 1,
+          notes: 'At least four waiters for 4 hours each', ...more });
+        plan = { ...plan, sections: [{ title: 'All', items: [waiters({ ask: 'hours' }), waiters({ ask: 'hours' }), waiters({}),
+          line('DJ', 100, { price: 100, unit: 'hour', quantity: 1, notes: '5 hours', ask: 'hours' })] }] };
+        byId('wed-plan-back').click();
+        document.querySelector('#wed-plan-list .lt-course-open').click(); await later(200);
+        const note = (n) => { const next = row(n).nextElementSibling;
+          return next && next.classList.contains('wed-choice-row') && !next.hidden ? next.querySelector('.wed-choice-text').textContent : null; };
+        const first = [0, 1, 2, 3].map(note), numbers = [0, 3].map(line4);
+        type(0, 'quantity', '5'); const people = note(0);
+        type(0, 'quantity', '4'); type(0, 'hours', '4'); type(1, 'notes', 'one hour each'); type(3, 'quantity', '5');
+        return { first, numbers, people, after: [0, 1, 2, 3].map(note), items: await save() };
+    """)
+    said = "The note names a different number of hours than this sum uses. Please check which is right."
+    assert seen["first"] == [said, said, None, said]
+    assert seen["numbers"] == [["34", "4", "1", "136"], ["100", "1", None, "100"]]
+    assert seen["people"] == said  # how many waiters is another question
+    assert seen["after"] == [None] * 4
+    assert [i["estimate"] for i in seen["items"]] == [544, 136, 136, 500]
+    assert not any("ask" in i for i in seen["items"])
+
+
 def test_there_is_no_currency_sign(budget_page):
     """KI-211: "$3,615" for offers in euros."""
     seen = budget_page("return [byId('wed-plan-meta').textContent, byId('wed-plan-list').textContent];")

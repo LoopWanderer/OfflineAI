@@ -2,12 +2,14 @@
 
 The language model takes over a price list line by line: a dinner for all 40 guests,
 six vegetarian menus and three for children on top, and both bridal bouquets. Two things
-are done about it when a plan is made (the owner's answer BC), and never afterwards:
+are done about it when a plan is made (the owner's answer BC), and never afterwards. A third
+one is about people paid by the hour (KI-213):
 
   * The app works out how many take the main menu: every guest eats one menu, so the special
     ones (vegetarian, children ...) are taken off it, 40 - 6 - 3 = 31. A special menu for
     everybody that nobody asked for is counted for nobody.
   * Two lines for the same thing are marked. The couple chooses on the page; the app doesn't.
+  * A line whose note names other hours than its sum uses is marked (`hours.py`).
 
 Where it isn't clear what a line is, or which line the special menus belong to, the numbers
 stay as they are and the line is marked instead. What is written into the plan:
@@ -16,6 +18,7 @@ stay as they are and the line is marked instead. What is written into the plan:
     item["menu"]          "main" | "special": all of these together are the guests' menus
     item["ask"]           "number" (nobody said how many) | "guests" (nobody said how many
                           guests come) | "twice" (the app can't tell what these come off)
+                          | "hours" (the note names other hours)
     item["double"]        1, 2 ...: the lines with the same number are the same thing
     item["left_out"]      True: the couple chose another one (set by the page)
 
@@ -30,31 +33,40 @@ import logging
 import re
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
-from backend.products.atelier.wedding import budget
+from backend.products.atelier.wedding import budget, hours
 
 log = logging.getLogger("offline_ai.atelier.wedding.choices")
 
 MAIN, SPECIAL = "main", "special"
-ASK_NUMBER, ASK_GUESTS, ASK_TWICE = "number", "guests", "twice"
+ASK_NUMBER, ASK_GUESTS, ASK_TWICE, ASK_HOURS = "number", "guests", "twice", "hours"
 # The fields of a line that this module writes.
 CHOICE_FIELDS = ("menu", "ask", "double", "left_out")
 
 
 def look_over(plan: Dict[str, Any], *, guests: Optional[int] = None, brief: str = "", offers: str = "") -> None:
-    """Work out the menus of a new plan and mark its double offers, in place. `brief` is
-    what the couple wrote, `offers` that and the documents the prices come from."""
+    """Work out the menus of a new plan and mark its double offers and doubtful hours, in
+    place. `brief` is what the couple wrote, `offers` that and the documents the prices come from."""
     for item in budget.lines_of(plan):
         for field in CHOICE_FIELDS:
             item.pop(field, None)
     share_menus(plan, guests=guests, brief=brief)
     mark_doubles(plan, guests=guests, offers=offers)
+    mark_hours(plan)
+
+
+def mark_hours(plan: Dict[str, Any]) -> None:
+    """Mark the lines whose note names another number of hours than their sum uses, in place."""
+    for item in budget.lines_of(plan):
+        if "ask" not in item and hours.differ(item):
+            item["ask"] = ASK_HOURS
 
 
 def keep_usable(item: Dict[str, Any]) -> None:
     """Take out, in place, what a saved or imported line can't mean."""
     double = item.get("double")
     for field, usable in (
-        ("menu", item.get("menu") in (MAIN, SPECIAL)), ("ask", item.get("ask") in (ASK_NUMBER, ASK_GUESTS, ASK_TWICE)),
+        ("menu", item.get("menu") in (MAIN, SPECIAL)),
+        ("ask", item.get("ask") in (ASK_NUMBER, ASK_GUESTS, ASK_TWICE, ASK_HOURS)),
         ("double", isinstance(double, int) and not isinstance(double, bool) and double > 0),
         ("left_out", item.get("left_out") is True),
     ):

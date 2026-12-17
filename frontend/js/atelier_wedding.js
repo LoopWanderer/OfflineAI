@@ -365,7 +365,9 @@
     }
     table.appendChild(row);
     // Their own number now: nothing is left to ask about it.
-    tr.querySelector("input[data-field=quantity]").addEventListener("input", () => delete tr.dataset.ask);
+    const asked = item.ask !== "hours" ? ["quantity"] : ["notes", item.hours != null ? "hours" : "quantity"];
+    asked.forEach((name) =>
+      tr.querySelector(`input[data-field=${name}]`).addEventListener("input", () => delete tr.dataset.ask));
     tr.addEventListener("input", showChoices);
     tr.addEventListener("change", showChoices);
   }
@@ -383,7 +385,7 @@
     const specials = menus.filter((tr) => tr.dataset.menu === "special" && numberIn(tr, "quantity") > 0);
     const together = menus.reduce((all, tr) => all + numberIn(tr, "quantity"), 0);
 
-    function aboutMenus(tr) {
+    function aboutNumbers(tr) {
       const said = [];
       if (tr === mains[0] && guests) {
         if (together !== guests) {
@@ -400,6 +402,8 @@
         said.push("Nobody said how many guests come, so the special menus weren't taken off this number. Please check it.");
       } else if (tr.dataset.ask === "twice") {
         said.push("The app can't tell which line these guests are to be taken off. Please check that nobody is counted twice.");
+      } else if (tr.dataset.ask === "hours") {
+        said.push("The note names a different number of hours than this sum uses. Please check which is right.");
       }
       return said;
     }
@@ -416,7 +420,7 @@
       const row = tr.nextElementSibling;
       if (!row || !row.classList.contains("wed-choice-row")) return;
       const doubles = aboutDoubles(tr);
-      const said = [...aboutMenus(tr), ...doubles].join(" ");
+      const said = [...aboutNumbers(tr), ...doubles].join(" ");
       row.querySelector(".wed-choice-text").textContent = said;
       const button = row.querySelector(".wed-choice-btn");
       if (button) {

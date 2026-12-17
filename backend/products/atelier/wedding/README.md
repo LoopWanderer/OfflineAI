@@ -36,6 +36,8 @@ VLM that is still warm before ACE-Step loads, KI-135, fixed 2026-12-12).
   is marked. Two lines for the same thing are marked too; on the page "Keep only this one" leaves the other out of the
   total, "Count it too" takes it back. It happens once, when the plan is made: what somebody typed and saved plans
   stay as they are.
+- `hours.py` — people paid by the hour (KI-213): whether a line's note names other hours than its sum uses ("4 waiters
+  for 4 hours each", counted with one). Such a line is marked by `choices.py`; no number changes.
 - `planner.py` — VLM plan author (mock/real, KB-grounded, auto-retry) + chat helper.
 - `invitations.py` — Flux background + Pillow overlay.
 - `photo_tools.py` — dispatch to reused Image Studio Edit recipes.
