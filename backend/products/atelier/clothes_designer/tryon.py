@@ -8,7 +8,8 @@ the person for the next pass.
 Masks (white = repaint):
   * "outline" (default) -- BiRefNet cuts the person out once; the mask is the
     silhouette inside the piece's body band (`CLOTHES_OUTLINE_BANDS`, measured
-    from the top of the head), widened a little so a looser garment fits.
+    from the top of the head), widened a little so a looser garment fits. For
+    the lower body it ends at the top of the shoes (`shoe_top`).
     Uses only models that run today.
   * "auto" -- Image Studio's clothing parser (`tryon_prep`), which needs the
     CatVTON mask pack (KI-049). Any piece whose auto mask fails falls back to
@@ -63,26 +64,82 @@ def silhouette_from_cutout(cutout: Image.Image) -> np.ndarray:
     return alpha > 128
 
 
-def outline_mask(person: np.ndarray, category: str) -> Image.Image:
-    """The piece's body band of the silhouette, widened by the band's `grow`."""
-    import cv2
-
-    spec = config.CLOTHES_OUTLINE_BANDS[category]
+def _extent(person: np.ndarray) -> tuple:
+    """(the row of the top of the head, the height of the person) in px."""
     rows = np.where(person.any(axis=1))[0]
     if rows.size == 0:
         raise TryOnError("no person was found in the photo (the cut-out is empty)")
-    top, bottom = int(rows.min()), int(rows.max())
-    height = bottom - top + 1
+    return int(rows.min()), int(rows.max()) - int(rows.min()) + 1
+
+
+def shoe_top(photo: Image.Image, person: np.ndarray) -> Optional[int]:
+    """The row where the old trousers end and the shoes begin, or None: the lowest clear
+    change of colour on the person just above the ground, to a colour that isn't the
+    one on the calves. The lowest, so that a lighter turn-up is still trousers."""
+    import cv2
+
+    top, height = _extent(person)
+    lab = cv2.cvtColor(np.asarray(photo.convert("RGB")).astype(np.float32) / 255.0, cv2.COLOR_RGB2LAB)
+    window = max(2, int(round(0.025 * height)))
+
+    def colour(y0: int, y1: int, of=np.median) -> Optional[np.ndarray]:
+        pixels = lab[max(0, y0):y1][person[max(0, y0):y1]]
+        return of(pixels, axis=0) if len(pixels) >= window else None
+
+    def change(y: int, of=np.median) -> float:
+        above, below = colour(y - window, y, of), colour(y, y + window, of)
+        return float(np.linalg.norm(above - below)) if above is not None and below is not None else 0.0
+
+    calves = colour(top + int(0.80 * height), top + int(0.88 * height))
+    if calves is None:
+        return None
+    low, high = (top + int(round(f * height)) for f in config.CLOTHES_SHOE_TOP_RANGE)
+    changes = {y: change(y) for y in range(low - 1, high + 2)}
+    enough = max(config.CLOTHES_SHOE_TOP_CONTRAST, 0.5 * max(changes.values()))
+    for y in range(high, low - 1, -1):
+        if changes[y] >= enough and changes[y] >= max(changes[y - 1], changes[y + 1]):
+            below = colour(y, y + window)
+            if np.linalg.norm(below - calves) >= config.CLOTHES_SHOE_TOP_CONTRAST:
+                # The median is sure of the change, but not of its row; the mean is.
+                return max(range(y - window, y + 1), key=lambda row: change(row, np.mean))
+    return None
+
+
+def _end_of_trousers(photo: Optional[Image.Image], person: np.ndarray) -> int:
+    """The last row to paint for a piece of the lower body."""
+    top, height = _extent(person)
+    margin = int(round(config.CLOTHES_SHOE_TOP_MARGIN * height))
+    found = shoe_top(photo, person) if photo is not None else None
+    if found is not None:
+        return found + margin
+    if top + height >= person.shape[0] - margin:
+        return person.shape[0] - 1  # no feet in the photo: what is at its edge are the trousers
+    return top + int(round(config.CLOTHES_SHOE_TOP_DEFAULT * height))
+
+
+def outline_mask(person: np.ndarray, category: str, photo: Optional[Image.Image] = None) -> Image.Image:
+    """The piece's body band of the silhouette, widened by the band's `grow`. With the
+    `photo`, a piece of the lower body ends where its shoes begin."""
+    import cv2
+
+    spec = config.CLOTHES_OUTLINE_BANDS[category]
+    top, height = _extent(person)
     y0 = top + int(round(spec["band"][0] * height))
     y1 = top + int(round(spec["band"][1] * height))
+    shoes = category == "lower"
+    if shoes:
+        y1 = min(y1, _end_of_trousers(photo, person))
     band = person.copy()
     band[:y0] = False
     band[y1 + 1:] = False
     grow = max(1, int(round(spec["grow"] * height)))
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * grow + 1, 2 * grow + 1))
     widened = cv2.dilate(band.astype(np.uint8) * 255, kernel)
-    # Never grow up into the face; the lower edge may grow (a longer hem).
+    # Never grow up into the face; the lower edge may grow (a longer hem), but not over
+    # the shoes.
     widened[:y0] = 0
+    if shoes:
+        widened[y1 + 1:] = 0
     return Image.fromarray(widened, "L")
 
 
@@ -186,7 +243,7 @@ def run_chain(
         with Image.open(io.BytesIO(cut[0].data)) as cutout:
             silhouette = silhouette_from_cutout(cutout.resize(person.size, Image.NEAREST))
         for piece in missing:
-            masks[piece] = outline_mask(silhouette, by_piece[piece].category)
+            masks[piece] = outline_mask(silhouette, by_piece[piece].category, person)
             sources[piece] = "outline"
 
     # -- 2. One CatVTON pass per piece ---------------------------------------

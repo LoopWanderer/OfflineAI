@@ -4664,10 +4664,21 @@ CLOTHES_OUTLINE_BANDS: dict = {
     "lower": {"band": (0.38, 1.00), "grow": 0.04},
     "overall": {"band": (0.15, 1.00), "grow": 0.06},
 }
+# "lower" ends where the shoes begin, so that they stay (KI-257). Where that is, the
+# photo tells (`tryon.shoe_top`): on the three people of the checks the hems end at 92,
+# 94 and 96.5 % of the height, so one number either leaves a strip of the old trousers
+# (KI-248) or takes half a shoe along. Looked for within RANGE, by a change of colour of
+# at least CONTRAST (distance in CIELAB); MARGIN is added so that the hem is covered.
+# Where nothing is found (bare feet, boots, shoes in the trousers' colour) it ends at
+# DEFAULT, or at the bottom of a photo that cuts the person off.
+CLOTHES_SHOE_TOP_RANGE: tuple = (0.90, 0.97)
+CLOTHES_SHOE_TOP_DEFAULT: float = 0.96
+CLOTHES_SHOE_TOP_MARGIN: float = 0.01
+CLOTHES_SHOE_TOP_CONTRAST: float = 15.0
 CLOTHES_UPSCALE_SCALE: int = 2
 CLOTHES_HONEST_NOTE: str = (
     "Each piece is a separate try-on pass, so layers are approximate: outerwear is "
-    "painted over the top, and hands or hair inside the garment area may be "
+    "painted over the top, and hands, hair or shoes inside the garment area may be "
     "repainted. The photo is read only for styling (the current outfit and colours); "
     "the body isn't commented on."
 )

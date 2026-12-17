@@ -306,6 +306,72 @@ def test_outline_mask_keeps_the_face_clear_and_covers_the_band():
     assert overall[100, 100] and overall[395, 100] and not overall[30, 100]
 
 
+GREY = (200, 200, 205)
+
+
+def _dressed(trousers, shoes, hem=0.94, *, turn_up=None, ground=500, size=(240, 520)):
+    """(photo, cut-out) of a person of 480 px, in trousers that end at `hem` of their
+    height, and the rows of that hem and of the soles."""
+    from PIL import ImageDraw
+
+    photo = Image.new("RGB", size, (235, 235, 230))
+    draw, top = ImageDraw.Draw(photo), ground - 480
+    at = top + round(hem * 480)
+    draw.ellipse([95, top, 145, top + 60], fill=(190, 140, 110))           # head
+    draw.rectangle([70, top + 60, 170, top + 210], fill=GREY)               # top
+    for x in (75, 125):
+        draw.rectangle([x, top + 211, x + 40, at - 1], fill=trousers)
+        if turn_up:
+            draw.rectangle([x - 2, at - 14, x + 42, at - 1], fill=turn_up)
+        draw.rectangle([x - 4, at, x + 44, ground - 1], fill=shoes)
+    person = np.asarray(photo).astype(int)
+    return photo, np.abs(person - (235, 235, 230)).sum(axis=2) > 12, at, ground
+
+
+@pytest.mark.parametrize("trousers, shoes, hem, turn_up", [
+    ((60, 90, 140), (245, 250, 255), 0.92, (150, 175, 205)),  # jeans with a pale turn-up over white sneakers
+    ((25, 25, 28), (130, 75, 40), 0.96, None),                # black trousers over brown shoes
+    ((215, 195, 170), (140, 130, 125), 0.94, None),           # beige over grey loafers
+    ((60, 90, 140), (30, 30, 30), 0.94, None),
+])
+def test_the_outline_for_trousers_ends_at_the_shoes(trousers, shoes, hem, turn_up):
+    """KI-257: white sneakers became sandals in two of four tries. One height for all
+    won't do: the hems of the three people of the check are at 92, 94 and 96.5 %."""
+    photo, person, at, ground = _dressed(trousers, shoes, hem, turn_up=turn_up)
+    mask = np.asarray(tryon.outline_mask(person, "lower", photo)) > 0
+    margin = round(config.CLOTHES_SHOE_TOP_MARGIN * 480)
+    assert mask[at - 1, 75:115].all() and mask[at - 1, 125:165].all()  # the old hem is covered (KI-248)
+    last = int(np.where(mask.any(axis=1))[0].max())
+    assert at <= last <= at + margin + 2, (last, at)                   # and the widening stops there too
+    assert last < ground - 8
+
+
+def test_where_the_shoes_cannot_be_told_the_old_hem_is_covered():
+    # Shoes in the trousers' colour: a fixed height, below the hems of all three people.
+    photo, person, _, _ = _dressed((25, 25, 28), (28, 27, 30))
+    assert tryon.shoe_top(photo, person) is None
+    last = int(np.where(np.asarray(tryon.outline_mask(person, "lower", photo)).any(axis=1))[0].max())
+    assert last == 20 + round(config.CLOTHES_SHOE_TOP_DEFAULT * 480)
+    # A photo that ends at the knees: the trousers go to its edge, and so does the area.
+    photo, person, _, _ = _dressed((60, 90, 140), (60, 90, 140))
+    photo, person = photo.crop((0, 0, 240, 380)), person[:380]
+    assert tryon.shoe_top(photo, person) is None
+    mask = np.asarray(tryon.outline_mask(person, "lower", photo)) > 0
+    assert mask[-1, 80:110].all()
+
+
+def test_only_the_lower_body_ends_at_the_shoes():
+    photo, person, at, ground = _dressed((60, 90, 140), (245, 250, 255))
+    for category in ("upper", "overall"):
+        with_photo = np.asarray(tryon.outline_mask(person, category, photo))
+        assert (with_photo == np.asarray(tryon.outline_mask(person, category))).all()
+    assert np.asarray(tryon.outline_mask(person, "overall", photo))[ground - 2, 80] > 0
+
+
+def test_the_note_says_that_shoes_may_change():
+    assert "hands, hair or shoes" in config.CLOTHES_HONEST_NOTE
+
+
 def test_silhouette_without_transparency_is_the_whole_frame():
     assert tryon.silhouette_from_cutout(Image.new("RGB", (10, 10))).all()
     rgba = Image.new("RGBA", (10, 10), (0, 0, 0, 0))

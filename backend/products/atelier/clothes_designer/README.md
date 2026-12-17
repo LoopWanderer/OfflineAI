@@ -27,7 +27,10 @@ A dress replaces the top and bottom; the API refuses both together.
 - **outline** (default): BiRefNet cuts the person out once; each piece's mask
   is the silhouette inside that piece's body band (`config.CLOTHES_OUTLINE_BANDS`),
   grown a little so a looser garment fits, and never above the band's top
-  (the head and face stay untouched).
+  (the head and face stay untouched). A piece for the lower body ends where
+  the shoes begin, so that they stay (KI-257): `tryon.shoe_top` looks for the
+  hem in the photo, and a fixed height takes over where it can't be told.
+  A dress still reaches to the ground, so shoes can change under one.
 - **auto**: Image Studio's automatic try-on mask (`tryon_mask.json`). No
   installed node pack provides its `CatVTONAutoMasker` node (KI-049), so on
   real hardware it fails and the chain falls back to the outline for that
@@ -36,8 +39,8 @@ A dress replaces the top and bottom; the API refuses both together.
 ## Honest limits
 
 - Each piece is a separate try-on pass, so layers are approximate: outerwear
-  is painted over the top, and hands or hair inside the garment area may be
-  repainted.
+  is painted over the top, and hands, hair or shoes inside the garment area
+  may be repainted.
 - The photo is read only for styling. The analysis prompt forbids comments
   on weight, attractiveness, age, ethnicity or gender.
 - Flux designs a garment that matches the options; it is not a sewing pattern.
