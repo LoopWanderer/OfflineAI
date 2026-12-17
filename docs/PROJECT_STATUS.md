@@ -10,8 +10,8 @@ with every step up to 2026-12-17, is `git show 5778d57:docs/PROJECT_STATUS.md`.)
 
 **In one paragraph:** everything planned is built, and every engine but the optional packs has run for real on a Linux
 machine with the target graphics card. All 13 groups of hardware checks that Linux allows are done. The eight fixes
-from the last two groups are built; most are checked on the card, two checks are running (§6, 1). The furniture slider
-is tested and waits for the owner's answer (§6, 2). **The target is Linux:** on 2026-12-17 the owner dropped the Windows PC, so a check that passes on
+from the last two groups are built and checked on the card (§6, 1). The furniture slider is tested and waits for
+the owner's answer (§6, 2). **The target is Linux:** on 2026-12-17 the owner dropped the Windows PC, so a check that passes on
 Linux has passed for good. The final machine is their own Ubuntu PC. Left for release 1.0: the install there, the
 checks without a network, and the final acceptance (§2). Two weak points come from the language model itself and won't
 be fixed by more work on the app: novels repeat events (KI-239), and language courses can contain wrong facts
@@ -49,17 +49,17 @@ columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase the
 
 | Phase | Tasks | Passed / in part on Linux | Still pending |
 |---|---|---|---|
-| 0 Foundation | 0.1 skeleton and settings · 0.2 app and dashboard · 0.3 meters and Release VRAM · 0.4 Model Manager · 0.5 load on demand, unload when idle · 0.6 language model on llama.cpp · 0.7 streaming · 0.8 sessions and their wipe · 0.9 Knowledge Base store · 0.10 its ingestion · 0.11 its page · 0.12 offline packaging · 0.13 optional visual packs · 0.14 offline verification | 23 / 4 | 4: a stuck llama-server (DV-005), the gated downloads (DV-027), no network (DV-030, DV-037) |
+| 0 Foundation | 0.1 skeleton and settings · 0.2 app and dashboard · 0.3 meters and Release VRAM · 0.4 Model Manager · 0.5 load on demand, unload when idle · 0.6 language model on llama.cpp · 0.7 streaming · 0.8 sessions and their wipe · 0.9 Knowledge Base store · 0.10 its ingestion · 0.11 its page · 0.12 offline packaging · 0.13 optional visual packs · 0.14 offline verification | 25 / 4 | 2: the app installed on the owner's PC (DV-030), no network |
 | 1 Text Hub | 1.1 page · 1.2 chatbot with personas · 1.3 Knowledge Base grounding · 1.4 translation · 1.5 essays · 1.6 novels · 1.7 offline verification | 18 / 7, and **2 failed** (DV-060, DV-064: novels) | 1: no network |
 | 2 Image Studio | 2.1 ComfyUI driver · 2.2 page · 2.3 generate · 2.4 edit · 2.5 sketch and style · 2.6 try-on · 2.7 train a LoRA · 2.8 use a LoRA · 2.9 face swap · 2.10 offline verification | 45 / 8 | 1: no network |
 | 3 Virtual Staging | 3.1 structure maps · 3.2 furnish, restyle, exterior · 3.3 Place My Furniture · 3.4 extra angles and pan-and-zoom clip · 3.5 touch-up and upscale · ~~3.6 disclosure export~~ (out of scope) · 3.7 offline verification | 23 / 11 | 1: no network |
 | ~~4 Image-to-3D, heart rate~~ | both removed by the owner (2026-12-08, 2026-12-12) | – | – |
 | 5 Audio Studio | 5.1 page · 5.2 speech and voice cloning · 5.3 transcription · ~~5.4 voice conversion~~ (removed) · 5.5 music · 5.6 offline verification | 18 / 3 | 2: a real microphone, other browsers |
-| 6 Atelier | 6.1 page · 6.2 Language Teacher · 6.5 Wedding · Brand Designer and Clothes Designer (added 2026-12-08) · 6.8 offline verification · ~~6.3, 6.4, 6.6, 6.7~~ (removed) | 8 / 3 | 2: a look at the invitation fonts, no network |
+| 6 Atelier | 6.1 page · 6.2 Language Teacher · 6.5 Wedding · Brand Designer and Clothes Designer (added 2026-12-08) · 6.8 offline verification · ~~6.3, 6.4, 6.6, 6.7~~ (removed) | 9 / 3 | 1: no network |
 | 7 Video Studio | ~~7.1 video generation~~ (removed) · 7.2 face swap · 7.3 upscale · 7.4 style · 7.5 offline verification | 11 / 2 | 0 |
-| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 69 / 37 | 3: the brand kit's fonts and print size, and two of the latest fixes (DV-411, DV-412) |
+| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 71 / 38 | 0 |
 
-In all: 386 rows; 215 pass, 75 partly pass, 2 failed (accepted as known limits), 14 pending, 9 not in 1.0, 71 retired. A pass on Linux is final; the words
+In all: 386 rows; 220 pass, 76 partly pass, 2 failed (accepted as known limits), 8 pending, 9 not in 1.0, 71 retired. A pass on Linux is final; the words
 "Windows pending" at the end of older rows are out of date.
 
 ### Phase 8: bring-up on real hardware — done on machine 3, except the runs without a network
@@ -91,17 +91,17 @@ The owner's open questions are in `OWNER_DECISIONS.md` (F, AC, BO).
 |---|---|---|
 | Text Hub | chat, attached files, essays, translation, image questions, Knowledge Base answers with sources; novels up to about 25 chapters as drafts | novels repeat events (KI-239), plans of long books repeat themselves (KI-237); some stray Chinese characters (KI-210) |
 | Image Studio | every mode, highest peak 15.81 GB | a thin edge around a person on a new background (KI-232); sketches with MistoLine look like illustrations (DV-090) |
-| Virtual Staging | furnish, restyle, place a piece, extra angles, pan-and-zoom clip, look-around tour; lawn and sky choices stay hidden (KI-109) | furniture can be see-through (KI-262; the page says what helps), the floor line can move (KI-266), a kitchen's fitted units are drawn anew (KI-270), the tour's invented half (KI-229), a dark edge now and then and 9 to 14 minutes for the first set of extra angles (KI-258, KI-263) |
+| Virtual Staging | furnish, restyle, place a piece, extra angles, pan-and-zoom clip, look-around tour; lawn and sky choices stay hidden (KI-109) | furniture can be see-through (KI-262; the page says what helps), the floor line can move (KI-266), a kitchen's fitted units are drawn anew (KI-270), the tour's invented half (KI-229), a dark edge now and then and 9 to 14 minutes for the first set of extra angles, under 5 for the next of the same picture (KI-258, KI-263) |
 | Audio Studio | seven languages, voice clones, transcription, songs, repaint, extend, retake, mix | a few transcriptions lose their last seconds (KI-236) |
 | Video Studio | face swap on the GPU, upscale with Enhance, six filter looks, the Anime look | Anime is weak on close-ups (DV-305); a clip filmed with a real phone hasn't been tried (DV-283) |
 | Language Teacher | courses in seven languages, flashcards, speaking practice | wrong facts (KI-220; the page says so); Japanese kanji against kana counts as a miss (KI-067) |
 | Wedding | checklist, timeline, budget, invitations, photos, music | a budget can leave things out (the page names them, KI-265), and it can't get a new line there (KI-219); without a number of guests it plans for 100 (KI-271) |
-| Brand Designer | concept, logo marks, brand kit | an invented name in a mark (KI-269); dark parts of a mark sink into a dark product photo (KI-215) |
-| Clothes Designer | design, try-on in layers; shoes stay under trousers and dresses, long coats and tunics are long | a "maxi" dress draws the shoes anew, and so can boots under a dress (KI-257) |
+| Brand Designer | concept, logo marks, brand kit | an invented name in a mark (KI-269); dark parts of a mark sink into a dark product photo (KI-215); the business card's file has no print size (KI-273) |
+| Clothes Designer | design, try-on in layers; shoes stay under trousers and dresses, long coats and tunics are long | a "maxi" dress draws the shoes anew, and so can boots under a dress (KI-257); "mini" and "maxi" come out much like "midi" (KI-275) |
 
-**Open issues:** 26 (2 high, 8 medium, 16 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
+**Open issues:** 29 (2 high, 8 medium, 19 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
 KI-237, KI-258, KI-262, KI-266, KI-270. Low: KI-045, KI-067, KI-100, KI-116, KI-161, KI-180, KI-202, KI-205, KI-210, KI-216, KI-219,
-KI-263, KI-264, KI-269, KI-271, KI-272.
+KI-263, KI-264, KI-269, KI-271 to KI-275.
 
 ## 3. Engine (component) status
 
@@ -284,23 +284,23 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
 
 ## 6. Next tasks, in order
 
-1. **The checks of the eight fixes** (hardware session). Done: budgets (DV-414) and the brand kit (DV-413) pass; plans of 25 chapters
-   (DV-415) partly: titles and endings are right, repeated chapters are a third fewer, not half. Left, running on 2026-12-17: DV-411 a
-   second set of extra angles, and why the model is put out (KI-263); DV-412 dresses and tunics (KI-257, KI-214).
+1. **The checks of the eight fixes are done** (2026-12-17): extra angles (DV-411), dresses and tunics (DV-412), the brand kit (DV-413) and
+   budgets (DV-414) pass; plans of 25 chapters (DV-415) partly: titles and endings are right, repeated chapters are a third fewer, not
+   half. With DV-005, DV-027, DV-236 (pass) and DV-286 (partly) everything that machine 3 allows has run. Five small new issues, all low,
+   can be fixed without the card: KI-271 to KI-275 (KI-273 first: the card's print size is one argument in one line).
 2. **The furniture slider, tested** (DV-420): 0.6 gives fewer broken pieces than today's setting, in the same room. The owner decides
    (question AC); then one number changes, `depth` 0.65 for Furnish. How to keep a kitchen's fitted units is open (KI-270).
-3. **What can be done now, without waiting for anything:** `docs/VRAM_MEASURED.md` (rest of 8.4), the 75 partly passed rows (part of
+3. **What can be done now, without waiting for anything:** `docs/VRAM_MEASURED.md` (rest of 8.4), the 76 partly passed rows (part of
    8.5), the acceptance suite (9.1), the size audit (9.2), `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3).
 4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC
-   (§4a), then the checks without a network. 14 rows have never run:
+   (§4a), then the checks without a network. 8 rows have never run:
 
    | What they need | Rows |
    |---|---|
-   | The card, for the latest fixes (1) | DV-411, DV-412 |
-   | Nothing, on machine 3 after the checks of the fixes | DV-005, DV-027, DV-236, DV-286 (but for its print) |
    | No network | DV-037, DV-068, DV-125, DV-162, DV-249 |
    | The app installed on the owner's PC, then no network | DV-030 |
    | A microphone, and other browsers | DV-179, DV-180 |
+   | A printer (the rest of a partly passed row, after KI-273) | DV-286 |
 
 5. **Final acceptance** (Phase 9, `dev_phases/PHASE_9_FINAL_ACCEPTANCE.md`), then the tag `v1.0-offline-accepted`.
 

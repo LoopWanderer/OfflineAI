@@ -4499,3 +4499,47 @@ Ran on commit `ec032f4`, which has the eight fixes of `8f2b4c7`.
 - **Network:** no outbound connection in the four runs (`ORT_DISABLE_TELEMETRY=1` set from outside).
 
 Files: `~/bringup_inputs/dv_checks/run_g16_budget`, `run_g16_novels`, `run_g16_novels40`, `run_g16_kits`.
+
+## 2026-12-17 — Machine 3: the checks of the eight fixes, part 2, and the last four checks that this machine can do (DV-411, DV-412, DV-005, DV-027, DV-236, DV-286)
+
+Ran on commit `ec032f4` (the code of the eight fixes).
+
+| Job | Time | Peak VRAM (card) | Peak RAM |
+|---|--:|--:|--:|
+| Three sets of extra angles, default cache | 1,629 s | 12.38 GB | 16.0 GB |
+| The same with `--cache-ram 1` | 1,418 s | 12.38 GB | 17.7 GB |
+| 19 try-ons of dresses and tunics | 3,109 s | 14.15 GB | 18.1 GB |
+| One look on the page | 416 s | 12.32 GB | 12.9 GB |
+| A stuck llama-server, six invitations, 15 brand kits and one on the page | 792 s | 13.76 GB | 11.5 GB |
+| Eight brand kits with added fonts | 32 s | – | 2.9 GB |
+
+**Extra angles (DV-411): pass.**
+
+| Set | Default | `--cache-ram 1` | What was loaded |
+|---|--:|--:|---|
+| First, seed 20261216 | 618 s | 570 s | FLUX Fill and the model for the angles |
+| The same again | 280 s | 279 s | nothing |
+| Seed 4242 | 717 s | 556 s | default: the model for the angles three times; `--cache-ram 1`: once |
+
+Why a model is loaded again is clear now. ComfyUI drops its cache below 10 % of the container's limit, 3.1 GB. Between two angles 3.3 to
+3.4 GB were free in the sets that kept the model, 2.4 and 3.0 GB in the one that lost it. Most of the memory in use is the file cache of
+models just read (18 to 19 GB); the programs need 8 to 9 GB. In the run with `--cache-ram 1` there was never less than 6.9 GB free between
+the angles, so that run fits the explanation but doesn't prove it. All pictures are the same, pixel by pixel, in both runs.
+
+**Dresses and tunics (DV-412): pass.** The person's own shoes in 9 of 9 with a mini or midi dress, no strip of the old trousers, the tunic at
+the thigh in 5 of 6. Boots lose their shafts. "Mini" and "maxi" come out much like "midi" (KI-275).
+
+**The last four:** a llama-server that doesn't react is killed after 10 s and the card is free (DV-005). Two gated files are refused clearly
+within a second without a login, and came with the login on 2026-12-15 (DV-027; the login wasn't used for this). The invitations are right
+in Latin, accented, Russian, Chinese and Japanese letters (DV-236). The brand kit finds and uses all four font pairings, but the business
+card's file has no print size (DV-286, partial, KI-273).
+
+- **New, all low:** KI-273 the card's print size, KI-274 two traps with fonts, KI-275 the lengths of dresses.
+- The first try of the look on the page stopped with an error in the check's own script (an element that the page doesn't have); corrected
+  and run again.
+- For DV-286 eight font files (SIL Open Font License, from Google Fonts) were put into `brand_designer/fonts/` for one run and taken out
+  again. They are kept in `~/bringup_inputs/fonts/`.
+- **Network:** no outbound connection in any run (`ORT_DISABLE_TELEMETRY=1` set from outside).
+
+With this every check that machine 3 allows has run. Eight rows are pending: five need a computer without a network, one the owner's PC, two a
+microphone or other browsers. Files: `~/bringup_inputs/dv_checks/run_g16_angles`, `run_g16_dresses`, `run_g16_look`, `run_g16_last`.
