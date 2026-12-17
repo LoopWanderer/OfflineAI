@@ -4543,3 +4543,32 @@ card's file has no print size (DV-286, partial, KI-273).
 
 With this every check that machine 3 allows has run. Eight rows are pending: five need a computer without a network, one the owner's PC, two a
 microphone or other browsers. Files: `~/bringup_inputs/dv_checks/run_g16_angles`, `run_g16_dresses`, `run_g16_look`, `run_g16_last`.
+
+## 2026-12-17 — Machine 3 cleaned up (the owner's list)
+
+After the checks of the eight fixes, 49.8 GB freed; 87 GB of 219 are free now. Nothing else was touched.
+
+| Deleted | Size |
+|---|---|
+| The optional packs: Higgs Audio v2 (two repos), ColQwen2.5 (two), SigLIP-2 (CA) | 21.7 GB |
+| uv's download cache, `~/.cache/uv` | 20.7 GB |
+| Leftovers in `/tmp`: pytest, the demo and verify scripts, browser profiles; the scratch folders of eight closed sessions | about 3.4 GB |
+| Three face-repair models that ReActor had fetched by itself (GFPGANv1.3, CodeFormer, GPEN-BFR-512) | 1.0 GB |
+| The first XLabs IP-Adapter (KI-089) | 1.0 GB |
+| The try-on mask's DensePose and SCHP files (KI-049) | 0.8 GB |
+| A VS Code installer in `~/Downloads` | 0.3 GB |
+| 38 run folders in `~/bringup_inputs/dv_checks/` that no document names, and the logs and `samples.csv` of the runs before `run_g15` | 0.2 GB |
+| The test LoRA `grey-2dfd1a` | 0.2 GB |
+
+Kept on purpose: `GFPGANv1.4.pth` (with an empty folder ReActor fetches all four again), the test inputs, every result a document names, `run_g9_api`,
+`run_xtts` and the clips in `run_g7_video/made` (tools read them), and the logs in `training_runs/` (324 KB).
+
+**Two things to know for next time.** The files of a Hugging Face model are links into `hf_home/hub/blobs/`: deleting only its `models--…` folder frees
+nothing, `hf cache rm model/<id>` (with `HF_HOME=$PWD/hf_home`, and `--dry-run` first) takes both. And the two unused model sets had to leave
+`download_comfy_models.py` first, or its `--check` would call them missing; it lists 34 files now instead of 40.
+
+**Checked afterwards:** `download_comfy_models.py --check` and `download_all.py --phase 7 --check-only` pass, no link in `hf_home/` is broken, all three venvs
+import torch, 36 of 37 recipes pass in a fresh ComfyUI (as before, KI-049), a face was repaired and a picture with a reference made on the card
+(218 s), and ReActor fetched nothing again.
+
+**Tests:** 4,004 passed, 4 skipped, none failed in 11 minutes, the card hidden (4,006 before: two cases read the deleted `.bat` files).

@@ -36,10 +36,11 @@ def test_interior_style_lands_in_the_app_lora_store():
     assert json.loads(entry.sidecar)["trigger_word"] == "interior"
 
 
-def test_catvton_masker_files_go_to_the_hf_cache():
-    keys = [k for k in BY_KEY if k.startswith("catvton_") and k != "catvton_lora"]
-    assert len(keys) == 5
-    assert all(BY_KEY[k].hf_cache and BY_KEY[k].repo == "zhengchong/CatVTON" for k in keys)
+def test_files_nothing_uses_are_not_downloaded():
+    """The automatic try-on mask isn't built (KI-049) and the first IP-Adapter was replaced (KI-089);
+    the owner had both deleted on 2026-12-17."""
+    assert [m.key for m in dcm.MANIFEST if m.group == "tryon"] == ["catvton_lora"]
+    assert [m.name for m in dcm.MANIFEST if "ip-adapter" in m.name] == [config.IMAGE_STUDIO_GEN_IP_ADAPTER]
 
 
 def test_every_gguf_base_the_control_jobs_load_is_downloadable():
@@ -159,5 +160,5 @@ def test_reactors_nsfw_check_model_is_downloaded():
     entries = [m for m in dcm.MANIFEST if m.repo == "AdamCodd/vit-base-nsfw-detector"]
     assert sorted(m.name for m in entries) == sorted(reactor_files)
     for m in entries:
-        assert m.group == "faces" and not (m.hf_cache or m.app_loras or m.url)
+        assert m.group == "faces" and not (m.app_loras or m.url)
         assert m.dest == dcm.MODELS_DIR / "nsfw_detector" / "vit-base-nsfw-detector" / m.name

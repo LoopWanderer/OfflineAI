@@ -16,14 +16,14 @@ other documents.
 
 | # | Question | The owner's answer | What follows |
 |---|---|---|---|
-| CA | Do the optional packs (SigLIP-2, ColQwen2.5, Higgs Audio v2) belong to 1.0? | No | They stay in the code, switched off. DV-031 to DV-035 and DV-185 are no condition for the sign-off. Their model files (21.7 GB) are deleted from machine 3 once the eight fixes are checked; `download_all.py --packs` brings them back |
+| CA | Do the optional packs (SigLIP-2, ColQwen2.5, Higgs Audio v2) belong to 1.0? | No | They stay in the code, switched off. DV-031 to DV-035 and DV-185 are no condition for the sign-off. Their model files (21.7 GB) were deleted from machine 3 on 2026-12-17; `download_all.py --packs` brings them back |
 | CB | Is 1.0 good enough although novels repeat events (KI-239) and courses can contain wrong facts (KI-220)? | Yes, both are accepted as known limits; the pages say so | DV-060, DV-064 and DV-065 are no condition for the sign-off. A better language model is a possibility after 1.0, not planned |
 | CC | Is an encrypted, obfuscated bundle needed (Task 9.3)? | No, a plain copy | No 7-Zip archive, no PyArmor |
 | CD | Windows or Linux? | **Linux.** No hardware tests on Windows | A pass on Linux is final. DV-001 and DV-324 are retired; DV-005, DV-027 to DV-030, DV-236 and DV-286 got a Linux version. Where older text says "the Windows machine", read "the final machine" |
 | CE | Which Linux machine is the final one? | **The owner's own Ubuntu PC** | Install there by `INSTALL_LINUX.md` (Task 8.1), with a network for the downloads, then pull the cable for Task 8.5. DV-028 and DV-029 (an install that never has a network) are not needed. Machine 3 stays the test machine until then; copy its `~/bringup_inputs/` before it goes |
 | CF | Delete the Windows files? | Yes: the three `.bat` files and `INSTALL_OFFLINE.md` | Done 2026-12-17, with every line that pointed to them. What was worth keeping is in `INSTALL_LINUX.md` §1. The few Windows branches in the Python code stay |
 | – | The e-mail address in commits (the repository is public) | Hide it from now on | `user.email` of this repository is GitHub's no-reply address; set it on every new machine. Old commits keep the old address |
-| – | Clean up machine 3 | Yes, by the list of 2026-12-17 | After the eight fixes are checked |
+| – | Clean up machine 3 | Yes, by the list of 2026-12-17 | Done 2026-12-17: 49.8 GB freed (`BRINGUP_LOG.md`) |
 
 ## How to work (the owner's standing rules)
 
@@ -266,7 +266,7 @@ version moved. detectron2 (main at `120de07`, from source, CPU build) then faile
 extensions as C++20, and Ubuntu 20.04's gcc 9.4 can't (`<compare>` is missing). A newer compiler was outside the
 approval, so the fallback applied: the Try-On page no longer offers the Automatic mask or its preview (the painted
 mask works as before), KI-049 is closed as won't fix, DV-098 is retired, and the 19 packages were removed again.
-The DensePose and SCHP model files (`--group tryon`) are now unused: deleting them is yours to decide. Windows looks
+The DensePose and SCHP model files were unused from then on, and were deleted on 2026-12-17. Windows looks
 no better (`KNOWN_ISSUES.md` KI-049).
 
 ## 1. KI-125: Place My Furniture in a small box

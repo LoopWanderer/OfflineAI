@@ -76,42 +76,20 @@ class ComfyModel:
     url: str = ""       # direct download (e.g. an official GitHub release) instead of the HF repo
     unzip: bool = False # url is a .zip extracted into dest.parent; `name` is one file it contains
     unzip_root: str = ""  # with unzip: extract into models/<unzip_root> instead (zips with their own top folder)
-    hf_cache: bool = False  # fetch into the shared HF cache (HF_HOME), for node packs that call
-                            # hf_hub_download themselves and, offline, read it from there
     app_loras: bool = False  # lands in the app's shared LoRA store (APP_LORAS_DIR), not models/
     sidecar: str = ""   # with app_loras: JSON written beside it as <stem>.json (label, trigger word)
 
     @property
     def dest(self) -> Path:
-        if self.hf_cache:
-            return _hf_cached_path(self.repo, self.filename)
         if self.app_loras:
             return APP_LORAS_DIR / self.name
         return MODELS_DIR / self.folder / self.name
 
     @property
     def where(self) -> str:
-        if self.hf_cache:
-            return f"HF cache {self.repo}/{self.filename}"
         if self.app_loras:
             return f"app LoRA store/{self.name}"
         return f"models/{self.folder}/{self.name}"
-
-
-def _hf_cached_path(repo: str, filename: str) -> Path:
-    """Where the HF cache holds repo/filename (huggingface_hub reads HF_HOME when
-    first imported, so main() sets it before anything calls this)."""
-    from huggingface_hub import try_to_load_from_cache
-
-    hit = try_to_load_from_cache(repo, filename)
-    if isinstance(hit, str):
-        return Path(hit)
-    return _hf_repo_dir(repo) / "not-downloaded" / filename
-
-
-def _hf_repo_dir(repo: str) -> Path:
-    """The repo's models--org--name folder in the HF cache."""
-    return Path(os.environ.get("HF_HOME", REPO_ROOT / "hf_home")) / "hub" / ("models--" + repo.replace("/", "--"))
 
 
 # comfyui_controlnet_aux's default checkpoint folder, relative to MODELS_DIR.
@@ -165,21 +143,6 @@ MANIFEST: tuple[ComfyModel, ...] = (
     ComfyModel("catvton_lora", "tryon", "loras", "catvton-flux-lora.safetensors",
                "xiaozaa/catvton-flux-lora-alpha", "pytorch_lora_weights.safetensors", 0.72,
                "CC BY-NC-SA 2.0 (non-commercial)", note="CatVTON-Flux LoRA for FLUX.1-Fill-dev"),
-    # The automatic try-on mask's human parsing (tryon_mask.json, KI-049): the
-    # DensePose R50-FPN checkpoint + its two configs and the two SCHP parsers
-    # (ATR, LIP) that CatVTON's AutoMasker combines. The CatVTON node pack
-    # (pzc163/Comfyui-CatVTON, docs/COMFYUI_CUSTOM_NODES.md) reads them with
-    # snapshot_download("zhengchong/CatVTON"), so they go into the shared HF cache;
-    # offline, a partial snapshot of just these folders is enough.
-    *(ComfyModel(key, "tryon", "", Path(filename).name, "zhengchong/CatVTON", filename, gb,
-                 "CC BY-NC-SA 4.0 (non-commercial)", hf_cache=True)
-      for key, filename, gb in (
-          ("catvton_densepose", "DensePose/model_final_162be9.pkl", 0.256),
-          ("catvton_densepose_cfg", "DensePose/densepose_rcnn_R_50_FPN_s1x.yaml", 1.8e-7),
-          ("catvton_densepose_base_cfg", "DensePose/Base-DensePose-RCNN-FPN.yaml", 1.5e-6),
-          ("catvton_schp_atr", "SCHP/exp-schp-201908301523-atr.pth", 0.267),
-          ("catvton_schp_lip", "SCHP/exp-schp-201908261155-lip.pth", 0.267),
-      )),
     # --- styles: the interior style LoRA Virtual Staging's style presets /
     # multiview can attach (a FLUX.1-dev LoRA). Storyforge's five illustration
     # style LoRAs left with Storyforge Studio on 2026-12-12.
@@ -200,10 +163,7 @@ MANIFEST: tuple[ComfyModel, ...] = (
     ComfyModel("mistoline", "control", "controlnet", "mistoline_flux.dev_v1.safetensors",
                "TheMistoAI/MistoLine_Flux.dev", "mistoline_flux.dev_v1.safetensors", 2.79,
                "FLUX.1-dev Non-Commercial"),
-    # --- reference: IP-Adapter ---
-    ComfyModel("flux_ip_adapter", "reference", "xlabs/ipadapters", "flux-ip-adapter.safetensors",
-               "XLabs-AI/flux-ip-adapter", "ip_adapter.safetensors", 1.0,
-               "FLUX.1-dev Non-Commercial"),
+    # --- reference: IP-Adapter (v1, "XLabs-AI/flux-ip-adapter", isn't used any more, KI-089) ---
     ComfyModel("flux_ip_adapter_v2", "reference", "xlabs/ipadapters", "flux-ip-adapter-v2.safetensors",
                "XLabs-AI/flux-ip-adapter-v2", "ip_adapter.safetensors", 1.1,
                "FLUX.1-dev Non-Commercial",
@@ -307,15 +267,6 @@ def download(m: ComfyModel) -> None:
     from huggingface_hub import hf_hub_download
     from huggingface_hub.errors import GatedRepoError, RepositoryNotFoundError
 
-    if m.hf_cache:
-        # The whole models--org--name folder moves to the store as one unit, so
-        # the cache's own relative snapshot -> blob links keep working.
-        model_store.place(_hf_repo_dir(m.repo), is_dir=True)
-        try:
-            hf_hub_download(m.repo, m.filename)
-        except (GatedRepoError, RepositoryNotFoundError) as exc:
-            raise SystemExit(f"[{m.key}] {m.repo} refused the download ({type(exc).__name__}).") from exc
-        return
     staging = model_store.staging_dir(MODELS_DIR / ".download" / m.key)
     if m.url:
         path = _download_url(m, staging)

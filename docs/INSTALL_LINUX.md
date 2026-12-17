@@ -17,7 +17,7 @@ machine: follow this guide top to bottom, after the checklist in `docs/PROJECT_S
 | NVIDIA driver that supports **CUDA 13.2** (595 series; machine 3 runs 595.112.13) | `nvidia-smi` must show `CUDA Version: 13.2` or higher. Both venvs get torch from PyPI, whose Linux build is CUDA 13.2 (`torch 2.15.0+cu132` on the bring-up machine). On an older driver, either upgrade it or install torch into each venv from the newest PyTorch index the driver supports (e.g. `uv pip install --python env/bin/python torch --index-url https://download.pytorch.org/whl/cu128`; the same for `engines/comfyui/venv/bin/python` with `torchvision`), then check `torch.cuda.is_available()`. |
 | `git`, `curl`, `wget`, `ffmpeg`, `build-essential` | `sudo apt-get install git curl wget ffmpeg build-essential` (Ubuntu 24.04: also `python3.12-venv`, because `setup_comfyui_linux.sh` builds ComfyUI's venv with the system python3.12 when there is one; on 20.04/22.04 it uses uv's Python). ffmpeg and ffprobe must be on `PATH`: Video Studio's upscale and face swap extract and reassemble frames with them, MP3 export (music) and decoding a recorded vocal need them, and video frame reading falls back to them when OpenCV can't. |
 | [uv](https://docs.astral.sh/uv/) | `curl -LsSf https://astral.sh/uv/install.sh \| sh`. It fetches Python 3.12 if the distro's is older (Ubuntu 20.04 has 3.8), and it works where `pip install` is blocked (Ubuntu 23.04+ marks the system Python "externally managed"). |
-| ~165 GB free disk (~145 GB without the optional packs) | models ~130 GB (122 GiB measured on machine 3 on 2026-12-17: ComfyUI `models/` 67, the preprocessor checkpoints 1.8, `hf_home/` 38 of which the optional packs are ~21, FluxGym's T5 9.2, `models_gguf/` 5.7), `env/` ~7 GB, ComfyUI's venv ~9 GB, FluxGym's venv ~8 GB, llama.cpp ~2 GB, plus the CUDA 12.8 packages of §3a (~2.4 GB). uv also keeps what it downloaded in `~/.cache/uv` (20 GB on machine 3, not counted here); `uv cache clean` empties it. Short of room on the project disk: `model_store.local` (§3b). |
+| ~145 GB free disk (~167 GB with the optional packs, which are not in 1.0) | models ~107 GB (100 GiB measured on machine 3 on 2026-12-17: ComfyUI `models/` 64, the preprocessor checkpoints 1.8, `hf_home/` 17, FluxGym's T5 9.1, `models_gguf/` 5.6), `env/` ~7 GB, ComfyUI's venv ~9 GB, FluxGym's venv ~8 GB, llama.cpp ~2 GB, plus the CUDA 12.8 packages of §3a (~2.4 GB). uv also keeps what it downloaded in `~/.cache/uv` (20 GB, not counted here); `uv cache clean` empties it, and the venvs keep working. Short of room on the project disk: `model_store.local` (§3b). |
 | RAM | the design assumes 64 GB. The bring-up machine was capped at 29.5 GB and peaked at 19–21 GB on FLUX jobs. |
 | A Hugging Face account that accepted the FLUX licences | §4b. Log in on the new machine before the first ComfyUI download. |
 
@@ -224,26 +224,25 @@ compiles extensions with `-std=c++20`, and gcc 9.4 (Ubuntu 20.04's) has no C++20
 need gcc ≥ 10 (a system package) or an older torch for ComfyUI; the packages were removed again, so the
 venv matches what `setup_comfyui_linux.sh` builds.
 
-### 4b. Models (~71 GB; ~73 GB with try-on and styles)
+### 4b. Models (~71 GB)
 
 Log in to Hugging Face first (below): `core` and `fill` include gated files.
 
 ```bash
 env/bin/python scripts/download_comfy_models.py --list          # what's needed, what's on disk
 env/bin/python scripts/download_comfy_models.py --group core --group tools        # 32.2 GB
-env/bin/python scripts/download_comfy_models.py --group control --group reference --group faces  # 9.9 GB
+env/bin/python scripts/download_comfy_models.py --group control --group reference --group faces  # 8.9 GB
 env/bin/python scripts/download_comfy_models.py --group fill --group preproc      # 29.1 GB
-env/bin/python scripts/download_comfy_models.py --group styles --group tryon      # 1.6 GB
-env/bin/python scripts/download_comfy_models.py --check     # all 40 entries "OK", exit 0
+env/bin/python scripts/download_comfy_models.py --group styles --group tryon      # 0.8 GB
+env/bin/python scripts/download_comfy_models.py --check     # all 34 entries "OK", exit 0
 ```
 
 `core` and `fill` each hold three FLUX bases: fp8, Q5_K_S and the Q4_K_M out-of-memory fallback
-(KI-106). `reference` has both XLabs IP-Adapters (v2 is the one in use, KI-089). `preproc` is the
+(KI-106). `reference` is the XLabs IP-Adapter v2 and its vision model. `preproc` is the
 controlnet_aux preprocessor checkpoints (depth, HED, M-LSD, LineArt, OpenPose). Without them every
 ControlNet recipe fails offline (KI-087). `faces` is the InSwapper model, InsightFace's buffalo_l
 and ReActor's NSFW-check model: without that last one, offline, every face swap returns a black image
-(KI-150). `tryon` is the CatVTON LoRA + the auto-mask's
-DensePose/SCHP files (the latter unused since KI-049 was closed as won't fix); `styles` is the interior style LoRA (Storyforge's five style LoRAs left with it on
+(KI-150). `tryon` is the CatVTON LoRA; `styles` is the interior style LoRA (Storyforge's five style LoRAs left with it on
 2026-12-12), which lands in the app's LoRA store (`backend/products/image_studio/loras/`), where Virtual Staging's `_lora`
 recipes and multi-view look for it.
 

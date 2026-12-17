@@ -40,8 +40,7 @@ A dangling link reads as missing, and re-running the downloader fetches the file
 - The fp8 Fill file comes from the third-party repo `boricuapab/flux1-fill-dev-fp8`, which has its
   own license gate: accept it as well as the two Black Forest Labs pages.
 - **Also non-commercial or restricted (added 2026-12-09):** XTTS-v2 (Coqui Public Model License,
-  non-commercial; the owner accepted it on 2026-12-15 and the app sets `COQUI_TOS_AGREED=1`, KI-098), CatVTON's DensePose/SCHP masker files
-  (CC BY-NC-SA 4.0), Higgs Audio v2 (Boson community license), and the interior style LoRA
+  non-commercial; the owner accepted it on 2026-12-15 and the app sets `COQUI_TOS_AGREED=1`, KI-098), Higgs Audio v2 (Boson community license), and the interior style LoRA
   (`SedatAl/Interior-Flux-Lora`), whose model card states **no license**: personal use only.
 - Qwen2.5-VL-7B: Apache-2.0. bge-m3, faster-whisper, BiRefNet, Real-ESRGAN, GFPGAN, T5,
   CLIP, ACE-Step, SigLIP-2: permissive (MIT / Apache-2.0 / BSD).
@@ -97,8 +96,7 @@ Real runs skip the two Flux scaffold entries of phase 2, and the integrity check
 | tryon | `pytorch_lora_weights.safetensors` → `loras/catvton-flux-lora.safetensors` (CatVTON-Flux LoRA for the Fill base; Image Studio Try-on and Atelier's Clothes Designer) | `xiaozaa/catvton-flux-lora-alpha` | 0.72 GB | no |
 | control | `controlnet/FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors` | `ABDALLALSWAITI/FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8` (`diffusion_pytorch_model.safetensors`) | 2.14 GB | no |
 | control | `controlnet/mistoline_flux.dev_v1.safetensors` | `TheMistoAI/MistoLine_Flux.dev` | 2.79 GB | no |
-| reference | `xlabs/ipadapters/flux-ip-adapter.safetensors` | `XLabs-AI/flux-ip-adapter` (`ip_adapter.safetensors`) | 0.98 GB | no |
-| reference | `xlabs/ipadapters/flux-ip-adapter-v2.safetensors` (v2, 16 image tokens; Generate's reference mode since 2026-12-09, `config.IMAGE_STUDIO_GEN_IP_ADAPTER`; Style transfer (and Storyforge, removed 2026-12-12) since 2026-12-10, `config.IMAGE_STUDIO_STYLE_IP_ADAPTER`; KI-089; Place My Furniture's blend too, `config.IMAGE_STUDIO_PLACE_IP_ADAPTER`. Furnish and restyle use no IP-Adapter since KI-111, so no recipe uses v1 above by default; it stays downloadable for comparison and can be picked through those settings) | `XLabs-AI/flux-ip-adapter-v2` (`ip_adapter.safetensors`) | 1.06 GB | no |
+| reference | `xlabs/ipadapters/flux-ip-adapter-v2.safetensors` (v2, 16 image tokens; Generate's reference mode since 2026-12-09, `config.IMAGE_STUDIO_GEN_IP_ADAPTER`; Style transfer (and Storyforge, removed 2026-12-12) since 2026-12-10, `config.IMAGE_STUDIO_STYLE_IP_ADAPTER`; KI-089; Place My Furniture's blend too, `config.IMAGE_STUDIO_PLACE_IP_ADAPTER`. Furnish and restyle use no IP-Adapter since KI-111, so nothing uses the first version, `XLabs-AI/flux-ip-adapter`, any more: it left the list on 2026-12-17) | `XLabs-AI/flux-ip-adapter-v2` (`ip_adapter.safetensors`) | 1.06 GB | no |
 | reference | `clip_vision/clip_vision_l.safetensors` | `openai/clip-vit-large-patch14` (`model.safetensors`) | 1.71 GB | no |
 | tools | `upscale_models/RealESRGAN_x4plus.pth` | `lllyasviel/Annotators` | 0.07 GB | no |
 | tools | `facerestore_models/GFPGANv1.4.pth` | `gmk123/GFPGAN` | 0.35 GB | no |
@@ -111,7 +109,6 @@ Real runs skip the two Flux scaffold entries of phase 2, and the integrity check
 | faces | `nsfw_detector/vit-base-nsfw-detector/` (`model.safetensors`, `config.json`, `preprocessor_config.json`: ReActor's NSFW check, Apache-2.0; added 2026-12-13, KI-150) | `AdamCodd/vit-base-nsfw-detector` | 0.34 GB | no |
 | preproc | `depth_anything_v2_vitl.pth` → `custom_nodes/comfyui_controlnet_aux/ckpts/depth-anything/Depth-Anything-V2-Large/` (Depth-Anything-V2 preprocessor) | `depth-anything/Depth-Anything-V2-Large` | 1.34 GB | no |
 | preproc | `ControlNetHED.pth`, `mlsd_large_512_fp32.pth`, `sk_model.pth`, `sk_model2.pth`, `body_pose_model.pth`, `hand_pose_model.pth`, `facenet.pth` → `custom_nodes/comfyui_controlnet_aux/ckpts/lllyasviel/Annotators/` (HED, M-LSD, LineArt, OpenPose preprocessors) | `lllyasviel/Annotators` | 0.58 GB total | no |
-| tryon | DensePose R50-FPN (`DensePose/model_final_162be9.pkl` + its two `.yaml` configs) and SCHP ATR + LIP (`SCHP/exp-schp-201908301523-atr.pth`, `SCHP/exp-schp-201908261155-lip.pth`) → the **HF cache**, where the CatVTON node pack's `LoadAutoMasker` reads them (`snapshot_download("zhengchong/CatVTON")`; a partial snapshot is enough offline). Nothing uses them since KI-049 was closed as won't fix (2026-12-15) | `zhengchong/CatVTON` | 0.79 GB | no |
 | styles | `interior_style.safetensors` → the **app's LoRA store** `backend/products/image_studio/loras/` (+ an `interior_style.json` sidecar, trigger `interior`): the multiview recipe's default, and selectable as a staging style LoRA; ComfyUI sees the store through `extra_model_paths.yaml` (KI-099) | `SedatAl/Interior-Flux-Lora` (`interior-lora.safetensors`) | 0.08 GB | no |
 
 The `preproc` files land in the controlnet_aux pack's own `ckpts/` folder, which is where it looks before trying to download (KI-087). Canny and Scribble need no model.
@@ -124,6 +121,12 @@ only when picked or set in a preset.
 Wan2.2 TI2V-5B (`unet/wan2.2-ti2v-5b-Q8_0.gguf`, `clip/umt5-xxl-encoder-Q8_0.gguf`,
 `vae/wan2.2_vae.safetensors`; 12.9 GB, the group `video`) left the manifest on 2026-12-15, when the
 owner took Wan out of the app; machine 3's copies were deleted on 2026-12-16 with the owner's OK. ACE-Step's own `umt5-base` is a different file and stays.
+
+Two more left it on 2026-12-17, deleted from machine 3 with the owner's OK: the first XLabs IP-Adapter
+(`xlabs/ipadapters/flux-ip-adapter.safetensors`, 0.98 GB; version 2 took its place, KI-089) and the files of the automatic
+try-on mask, which isn't built (`zhengchong/CatVTON`: DensePose and SCHP, 0.79 GB in the HF cache, KI-049).
+The optional packs (Higgs Audio v2, ColQwen2.5, SigLIP-2; 21.7 GB) stay in `download_all.py --packs` but are on no machine:
+they are not in 1.0 (`OWNER_DECISIONS.md` CA).
 
 Entries with a direct URL (GitHub releases, the ReActor zip) are fetched with `urllib` instead of the HF hub; the zip is extracted in place.
 

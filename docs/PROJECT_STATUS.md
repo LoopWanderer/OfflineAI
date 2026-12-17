@@ -44,7 +44,7 @@ Code session; "Owner" means something only the owner can do or decide.
 
 ### Phases 0 to 7: build the app — done
 
-Every task is built and tested in mock mode (4,006 tests, 2026-12-17) and has run on the card under Linux. The last two
+Every task is built and tested in mock mode (4,004 tests, 2026-12-17) and has run on the card under Linux. The last two
 columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase they belong to (retired rows left out).
 
 | Phase | Tasks | Passed / in part on Linux | Still pending |
@@ -59,8 +59,7 @@ columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase the
 | 7 Video Studio | ~~7.1 video generation~~ (removed) · 7.2 face swap · 7.3 upscale · 7.4 style · 7.5 offline verification | 11 / 2 | 0 |
 | Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 71 / 38 | 0 |
 
-In all: 386 rows; 220 pass, 76 partly pass, 2 failed (accepted as known limits), 8 pending, 9 not in 1.0, 71 retired. A pass on Linux is final; the words
-"Windows pending" at the end of older rows are out of date.
+In all: 386 rows; 220 pass, 76 partly pass, 2 failed (accepted as known limits), 8 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
 
 ### Phase 8: bring-up on real hardware — done on machine 3, except the runs without a network
 
@@ -129,7 +128,7 @@ staging pan-and-zoom clip are plain image code on the CPU, the same in mock and 
 
 | Machine | GPU / driver | RAM limit | Disk | Status |
 |---|---|---|---|---|
-| **Machine 3** (Kasm container) | RTX 2000 Ada 16 GB, 595.112.13 / CUDA 13.2; Ubuntu 20.04 | 31.0 GB (cgroup v1) | 219 GB local disk, repo at `~/Documents/OfflineAI`; 41 GB free on 2026-12-17 | **current**, since 2026-12-15. Everything is installed, every model is downloaded |
+| **Machine 3** (Kasm container) | RTX 2000 Ada 16 GB, 595.112.13 / CUDA 13.2; Ubuntu 20.04 | 31.0 GB (cgroup v1) | 219 GB local disk, repo at `~/Documents/OfflineAI`; 87 GB free after the clean-up of 2026-12-17 | **current**, since 2026-12-15. Everything is installed, every model but the optional packs is there |
 | Machine 2 (Kasm container) | the same card, 595.112.07 | 31.0 GB | 251 GB local | gone (2026-12-11 to 2026-12-13), and its `~/bringup_inputs/` with it |
 | RunPod pod | the same card | 29.5 GB | a slow network volume | no longer used; every Linux result up to 2026-12-11. Its oddities are in `BRINGUP_LOG.md` |
 | **The final machine** (Linux) | a 16 GB NVIDIA card with a driver for CUDA 13.2; 64 GB RAM planned | – | about 145 GB needed | **the owner's own Ubuntu PC** (2026-12-17). Not looked at yet; the install is the next step (§4a, `INSTALL_LINUX.md`) |
@@ -187,12 +186,12 @@ time; pictures of people stay synthetic and outside the repo; never commit the H
    - *Copy from machine 3,* only after `setup_comfyui_linux.sh` has run (its `git clone` refuses a
      non-empty `engines/comfyui/ComfyUI/`). Use `rsync -a`, not `-L`: `hf_home/hub/` keeps its files
      behind relative symlinks, and `-L` would store each file up to three times. Copy `models_gguf/`
-     (5.7 GiB), `hf_home/hub/` (38, 17 without the packs), `engines/comfyui/ComfyUI/models/` (67),
+     (5.7 GiB), `hf_home/hub/` (17), `engines/comfyui/ComfyUI/models/` (64),
      `engines/comfyui/ComfyUI/custom_nodes/comfyui_controlnet_aux/ckpts/` (1.8), `engines/fluxgym/models/`
      (9.2) and `backend/products/image_studio/loras/interior_style.{safetensors,json}` (the app's own LoRA). Leave behind ComfyUI's `input/` and `output/`, `training_runs/` and
      `session_tmp/`. Machine 3 has no `model_store.local`; write one
      only if the project disk is short of room (`INSTALL_LINUX.md` §3b).
-   - *Check either way:* `download_comfy_models.py --check` (all 40 entries OK, exit 0) and
+   - *Check either way:* `download_comfy_models.py --check` (all 34 entries OK, exit 0) and
      `download_all.py --phase 7 --check-only` (all PASS, 2 SKIP for the two FLUX placeholders;
      without `--phase` it checks only the Phase 1 set).
 4. **Bring-up inputs** (not in git, in `~/bringup_inputs/`). **Copy them off before a machine goes away:** machine 2's
@@ -209,7 +208,7 @@ time; pictures of people stay synthetic and outside the repo; never commit the H
 5. **Check the install**, in this order (the expected results are machine 2's; machine 3's, on the new photos, are in
    `BRINGUP_LOG.md` 2026-12-15 and its §4 row):
    - `env/bin/python scripts/verify_offline_install.py --require-models --phase 1` → "VERIFY: PASS";
-   - the test suite (§5) → all pass (4,006 on 2026-12-17);
+   - the test suite (§5) → all pass (4,004 on 2026-12-17);
    - `scripts/check_workflows.py -q` against a ComfyUI started by hand (`INSTALL_LINUX.md` §4a, which
      also shows how to stop it) → "36/37 workflows pass against 1602 node types" (39/40 before Wan's four recipes went); only
      `tryon_mask.json` fails (KI-049). ComfyUI's log should show the nine packs importing with no failure;
@@ -257,7 +256,7 @@ CUDA_VISIBLE_DEVICES="" OFFLINE_AI_COMFY_PORT=18188 env/bin/python -m pytest -q
 ```
 
 Expected: everything passes, in 8 to 15 minutes (`pytest-timeout` is not installed: don't pass `--timeout`). The
-verify and demo scripts can't run beside the app. Last full run (2026-12-17, `28a0356`): **4,006 passed, 4 skipped,
+verify and demo scripts can't run beside the app. Last full run (2026-12-17, after the clean-up of machine 3): **4,004 passed, 4 skipped,
 none failed**. P0-13 reads the real card and can fail while another job uses it.
 
 **How the work is shared:** one session uses the card, works in the main folder and changes no app code; another fixes bugs
@@ -379,6 +378,5 @@ Of the rows that failed at first, only DV-060 and DV-064 (novels) still do.
 FLUX.1-dev and everything built on it (fp8/GGUF conversions, Fill, the ControlNets, the
 IP-Adapter) is under the **FLUX.1-dev Non-Commercial license**. InSwapper/`buffalo_l` are research-only;
 Depth-Anything-V2-Large, the OpenPose weights, `parsing_parsenet.pth` and the CatVTON-Flux LoRA are non-commercial too,
-and so are XTTS-v2 (CPML) and CatVTON's DensePose/SCHP files (Storyforge's style LoRAs left with it on
-2026-12-12); the interior style LoRA states no license at all. Fine for a personal install; not for a commercial
+and so is XTTS-v2 (CPML); the interior style LoRA states no license at all. Fine for a personal install; not for a commercial
 product. Details: `docs/MODEL_SOURCES.md`.

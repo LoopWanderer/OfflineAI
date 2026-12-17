@@ -250,11 +250,9 @@ on the dev machine (`--list` shows every file, its group and its folder):
 | `ae.safetensors` (Flux VAE) | `models/vae/` |
 | `FLUX.1-dev-ControlNet-Union-Pro-2.0-fp8.safetensors` | `models/controlnet/` |
 | `mistoline_flux.dev_v1.safetensors` | `models/controlnet/` |
-| `flux-ip-adapter.safetensors` (+ `clip_vision_l.safetensors`) | `models/xlabs/ipadapters/` (XLabs loader; verified), `models/clip_vision/` |
-| `flux-ip-adapter-v2.safetensors` (XLabs v2; the same loader reads its 16 image tokens; Generate and Style use it) | `models/xlabs/ipadapters/` (`download_comfy_models.py --only flux_ip_adapter_v2`) |
+| `flux-ip-adapter-v2.safetensors` (+ `clip_vision_l.safetensors`, in `models/clip_vision/`) (XLabs v2; the same loader reads its 16 image tokens; Generate and Style use it) | `models/xlabs/ipadapters/` (`download_comfy_models.py --only flux_ip_adapter_v2`) |
 | `catvton-flux-lora.safetensors` | `models/loras/` (`download_comfy_models.py --only catvton_lora`, from `xiaozaa/catvton-flux-lora-alpha`, renamed) |
 | `interior_style.safetensors` | the app's LoRA store `backend/products/image_studio/loras/` (`--only interior_style`), read through `extra_model_paths.yaml` |
-| CatVTON masker: `DensePose/model_final_162be9.pkl` (+ 2 yaml), `SCHP/exp-schp-*-{atr,lip}.pth` | the HF cache, `hf_home/hub/models--zhengchong--CatVTON/` (`--group tryon`) |
 | `RealESRGAN_x4plus.pth`, `GFPGANv1.4.pth`, `BiRefNet.safetensors` | `models/upscale_models/`, `models/facerestore_models/`, `models/BiRefNet/` (capital; case matters on Linux) |
 | `inswapper_128.onnx` | `models/insightface/` |
 | ReActor's NSFW check: `model.safetensors`, `config.json`, `preprocessor_config.json` (not a loader widget; ReActor reads them by path) | `models/nsfw_detector/vit-base-nsfw-detector/` (`--group faces`, KI-150) |

@@ -1724,7 +1724,7 @@ IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT: float = float(
 # at runtime takes effect on the next job). v2 = flux-ip-adapter-v2.safetensors
 # (16 image tokens), the default since 2026-12-09: unlike v1 it carries the
 # reference's actual scene and stays clean (KI-089). v1 =
-# flux-ip-adapter.safetensors (4 tokens), the same nodes. Style and Place use v2
+# flux-ip-adapter.safetensors (4 tokens), the same nodes, not downloaded any more. Style and Place use v2
 # too; Staging has no IP-Adapter (KI-111). Must be in COMFY_AUX_MODEL_FILES.
 IMAGE_STUDIO_GEN_IP_ADAPTER: str = os.environ.get(
     "OFFLINE_AI_IMAGE_STUDIO_GEN_IP_ADAPTER", "flux-ip-adapter-v2.safetensors"

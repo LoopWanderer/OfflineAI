@@ -284,7 +284,7 @@ offline_ai/
 
 > **GATED** items require a one-time Hugging Face login + license acceptance on the dev machine. **No Node.js/npm.** The VLM is served by **llama.cpp**.
 >
-> This table names the jobs. The exact files, repos, folders, sizes and licences, including the Q4_K_M out-of-memory fallbacks, the preprocessor checkpoints, CatVTON's masker files, the interior LoRA and the face tools, are in `docs/MODEL_SOURCES.md` and the two downloaders (`scripts/download_all.py`, `scripts/download_comfy_models.py --list`). Rows corrected to the code on 2026-12-13.
+> This table names the jobs. The exact files, repos, folders, sizes and licences, including the Q4_K_M out-of-memory fallbacks, the preprocessor checkpoints, the interior LoRA and the face tools, are in `docs/MODEL_SOURCES.md` and the two downloaders (`scripts/download_all.py`, `scripts/download_comfy_models.py --list`). Rows corrected to the code on 2026-12-13.
 
 **Toolchain (official):**
 - NVIDIA GPU driver: https://www.nvidia.com/en-us/drivers/
