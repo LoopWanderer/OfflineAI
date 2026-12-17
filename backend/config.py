@@ -2174,13 +2174,15 @@ IMAGE_STUDIO_TRYON_PROMPT_TEMPLATE: str = os.environ.get(
 )
 
 # What the photo reader is asked when the user hasn't described the garment (KI-248;
-# `garment_words.py`). No example answer in it: a small model copies it (KI-245).
+# `garment_words.py`). No example answer in it, and no "pattern or print" to choose from:
+# a small model copies both, and a plain green sweater had a "pattern or print" (KI-256).
+# Asked where each colour is, it still tells stripes and patterns.
 IMAGE_STUDIO_TRYON_DESCRIBE_PROMPT: str = os.environ.get(
     "OFFLINE_AI_IMAGE_STUDIO_TRYON_DESCRIBE_PROMPT",
     "Look at the {part} in this picture and describe it for a clothes catalogue, in English. "
     "Reply with JSON only, no other text, in exactly this form: "
-    '{"garment": "<ten to twenty-five words: the colour first, then the material, what it is, '
-    'the neckline or waist, the sleeves, the length, and any stripes, pattern or print>"}. '
+    '{"garment": "<ten to twenty-five words: the colour first, or each colour and where it is, '
+    'then the material, what it is, the neckline or waist, the sleeves, the length>"}. '
     "Leave out what it doesn't have or you can't see. Say nothing about a person, the other "
     "clothes or the background.",
 )

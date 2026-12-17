@@ -208,11 +208,30 @@ def test_the_words_of_a_designed_garment_go_with_it_to_the_try_on(tryon_page):
     """) == ["a red striped cotton top", "tryon", "a red striped cotton top", "", "", "blue wool jumper"]
 
 
+def test_words_about_one_garment_do_not_stay_for_the_next(tryon_page):
+    """KI-256: "my red and white striped sailor shirt" still stood above the camel coat."""
+    assert tryon_page("""
+        const seen = [], look = () => seen.push(words.value);
+        const takeAway = async () => {
+          click(document.querySelector('[data-preview-slot="tryon-garment"] button'));
+          await until(() => names('tryon-garment').length === 0, 'the empty slot');
+        };
+        type('my striped shirt');
+        await drop('tryon-garment', picture('a.png', 'red', 30, 30)); look();      // the first picture
+        await drop('tryon-garment', picture('a.png', 'red', 30, 30)); look();      // the same one again
+        await drop('tryon-garment', picture('b.png', 'tan', 30, 40)); look();      // another one
+        type('my camel coat'); await takeAway(); look();
+        await drop('tryon-garment', picture('c.png', 'blue', 30, 30)); look();     // another one, in two steps
+        await takeAway(); type('a blue jumper');                                   // typed for the next one
+        await drop('tryon-garment', picture('d.png', 'blue', 40, 30)); look();
+        return seen;
+    """) == ["my striped shirt", "my striped shirt", "", "my camel coat", "", "a blue jumper"]
+
+
 def test_what_the_user_wrote_about_the_garment_stays(tryon_page):
     assert tryon_page("""
         const seen = [];
         type('green silk blouse');
-        await drop('tryon-garment', picture('a.png', 'green', 30, 30));
         await drop('tryon-garment', picture('b.png', 'green', 30, 40)); seen.push(words.value);
         await drop('tryon-person', picture('p.png', 'grey', 60, 90)); await paint();
         meta = { described_by: 'photo reader', garment_description: 'blue wool jumper' };
@@ -220,7 +239,7 @@ def test_what_the_user_wrote_about_the_garment_stays(tryon_page):
         // The app's own words, changed by the user, are the user's.
         type(''); await send('tryon-submit');
         await until(() => words.value === 'blue wool jumper', 'the words'); type('blue wool jumper with a hood');
-        await drop('tryon-garment', picture('c.png', 'blue', 30, 30)); seen.push(words.value);
+        await send('tryon-submit'); await later(900); seen.push(words.value);
         return seen;
     """) == ["green silk blouse", "green silk blouse", "green silk blouse", "blue wool jumper with a hood"]
 

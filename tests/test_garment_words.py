@@ -68,6 +68,39 @@ def test_the_garment_in_the_readers_answer(reply, words):
     assert garment_words.from_answer(reply) == words
 
 
+@pytest.mark.parametrize("answer, words", [
+    # The four garments of the card check (DV-386); only the plain one had the app's words.
+    ("Dark green, fleece, sweatshirt, crew neck, long sleeves, mid-length, pattern or print",
+     "Dark green, fleece, sweatshirt, crew neck, long sleeves, mid-length"),
+    ("Bright orange sweater with white and pink zigzag pattern on the chest, crew neckline, long sleeves, and "
+     "ribbed cuffs and hem",) * 2,
+    ("Red, cotton, long-sleeved shirt with white stripes, button-down, V-neck, long length",) * 2,
+    ("Camel woolen coat with double-breasted front, notched lapels, and two patch pockets with flaps and buttons",) * 2,
+    # Other ways to copy it
+    ("Green wool sweater with a pattern or print", "Green wool sweater"),
+    ("Green wool sweater, any stripes, pattern or print", "Green wool sweater"),
+    ("Green wool sweater, pattern", "Green wool sweater"),
+    ("Dark green, the material, sweatshirt, the neckline or waist, the sleeves, the length",
+     "Dark green, sweatshirt"),
+    ("Green wool sweater, each colour and where it is", "Green wool sweater"),
+    # What is really on it stays, also in few words
+    ("Blue cotton shirt, stripes", "Blue cotton shirt, stripes"),
+    ("White T-shirt, floral print", "White T-shirt, floral print"),
+    ("Grey jacket, checked pattern, shirt collar", "Grey jacket, checked pattern, shirt collar"),
+    ("Navy, trousers, waist with pleats", "Navy, trousers, waist with pleats"),
+])
+def test_only_what_the_reader_says_itself_is_taken(answer, words):
+    """KI-256: a plain green sweater had a "pattern or print"."""
+    assert garment_words.from_answer('{"garment": "%s"}' % answer) == words
+
+
+def test_the_question_offers_no_pattern_to_copy():
+    for category in config.IMAGE_STUDIO_TRYON_CATEGORIES:
+        question = garment_words._question(category).lower()
+        assert not any(word in question for word in ("pattern", "print", "stripe")), category
+        assert "each colour and where it is" in question  # that is how stripes are told
+
+
 def test_one_picture_is_read_once_for_each_kind_of_garment(tmp_path, reader):
     fake = reader('{"garment": "red cotton shirt"}', '{"garment": "red linen trousers"}')
     path = _picture(tmp_path)
@@ -94,6 +127,7 @@ def test_the_words_go_when_the_session_does(tmp_path, reader):
     path = _picture(tmp_path)
     garment_words.read(path, "upper")
     from backend import session
+    from backend.products.image_studio.virtual_staging import service  # noqa: F401 -- it empties the store
 
     session.get_store().wipe("image_studio")
     assert garment_words.known(path, "upper") is None

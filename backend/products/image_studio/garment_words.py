@@ -21,7 +21,7 @@ import io
 import logging
 import re
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 from backend import config
 from backend.products.image_studio.virtual_staging import describe
@@ -51,6 +51,35 @@ def tidy(text: object, *, limit: int = MAX_CHARS) -> str:
     return line.rstrip(".,;: ")
 
 
+# The choice itself, when the reader doesn't choose: it says nothing about this garment.
+_NOT_CHOSEN = re.compile(
+    r"(?:\s*\b(?:and|with|has|in))?\s*\b(?:any\s+|an?\s+|some\s+)?(?:stripes,\s*)?(?:an?\s+)?"
+    r"(?:pattern\s+(?:or|and)\s+(?:an?\s+)?print|print\s+(?:or|and)\s+(?:an?\s+)?pattern)\b", re.I)
+_BARE = re.compile(r"(?:any |an? |some )?(?:pattern|print)s?", re.I)
+
+
+def _words(text: str) -> List[str]:
+    return re.findall(r"\w+", text.casefold())
+
+
+def _is_copied(part: str) -> bool:
+    """Whether a piece of the answer is a piece of the app's own question: "the sleeves",
+    "where it is" (KI-256). The names of the garment don't count, they can be right."""
+    said = _words(part)
+    for asked in map(_words, config.IMAGE_STUDIO_TRYON_DESCRIBE_PROMPT.split("{part}")):
+        if any(asked[at:at + len(said)] == said for at in range(len(asked) - len(said) + 1)):
+            return True
+    return False
+
+
+def _of_the_garment(text: str) -> List[str]:
+    """The pieces of the answer that tell something about this garment."""
+    parts = [part.strip().rstrip(".") for part in _NOT_CHOSEN.sub("", text).split(",")]
+    # "no sleeves" in a picture's text draws sleeves: what isn't there is left out.
+    return [part for part in parts
+            if part and not _MISSING.match(part) and not _BARE.fullmatch(part) and not _is_copied(part)]
+
+
 def from_answer(reply: str) -> str:
     """The garment in the photo reader's answer, or "" when it names none."""
     data = describe.parse_json(reply)
@@ -62,9 +91,7 @@ def from_answer(reply: str) -> str:
         if "{" in text or "<" in text or len(text) > 2 * MAX_CHARS:
             return ""  # broken JSON or an essay, not a description
     text = _LEAD_IN.sub("", " ".join(text.split()).strip("\"'“” "))
-    # "no sleeves" in a picture's text draws sleeves: what isn't there is left out.
-    words = tidy(", ".join(part.strip() for part in text.split(",")
-                           if not _MISSING.match(part.strip())))
+    words = tidy(", ".join(_of_the_garment(text)))
     if len(words.split()) < 2 or "<" in words or _NO_ANSWER.search(words):
         return ""
     return words

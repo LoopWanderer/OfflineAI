@@ -1048,9 +1048,12 @@
 
   // The words for the garment (KI-248). The app fills them in for a garment designed here
   // and for one it has described from its picture; such words go when the garment does.
-  // What the user typed or changed stays.
+  // What the user typed or changed goes when another picture takes the garment's place:
+  // words about a striped shirt don't belong to a coat (KI-256).
   const garmentWords = {
     written: null, // the app's own words, as long as nobody has changed them
+    garment: null, // the picture they are about: the last one in the slot
+    left: null, // what the field said when that one was taken away
     field: () => document.getElementById("tryon-description"),
     write(text) {
       const field = garmentWords.field();
@@ -1065,6 +1068,28 @@
         field.value = "";
       }
       garmentWords.written = null;
+    },
+    // The garment's slot shows `picture` now, or nothing.
+    follow(picture) {
+      const field = garmentWords.field();
+      const { garment, left } = garmentWords;
+      if (!field) {
+        return;
+      }
+      if (!picture) {
+        if (left === null) {
+          garmentWords.forget();
+          garmentWords.left = field.value;
+        }
+        return;
+      }
+      // Words typed while there was no picture are about the one that comes.
+      if (garment && garment !== picture && (left === null || left === field.value)) {
+        field.value = "";
+        garmentWords.written = null;
+      }
+      garmentWords.garment = picture;
+      garmentWords.left = null;
     },
   };
 
@@ -1121,7 +1146,7 @@
       if (slotId === "tryon-person") {
         syncPerson();
       } else if (slotId === "tryon-garment") {
-        garmentWords.forget();
+        garmentWords.follow(slotImages("tryon-garment")[0] || null);
         if (descriptionNote) {
           descriptionNote.textContent = noteText;
         }
