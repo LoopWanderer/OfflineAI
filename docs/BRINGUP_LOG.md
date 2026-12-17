@@ -4292,8 +4292,9 @@ about an hour together.
 - **Doubled chapters (KI-237).** The check did find the doubles; asking for the whole part again didn't cure them. Each one is now planned
   anew by itself. `scripts/plan_novels.py` counts them before and after without writing a book.
 
-**Seen on the way, not changed:** on a dark product photo the brand name can't be read (KI-215).
+**Seen on the way, not changed:** on a dark product photo the brand name can't be read (KI-215); a page test can fail when the
+machine is busy (KI-216).
 
 **Not solved:** whether the model finds something new for a doubled chapter. That is the last try; see DV-410.
 
-**Tests:** @@TESTS@@
+**Tests:** 3,827 passed, 4 skipped, 1 failed (14 min 46 s): a page test whose browser gave its answer too early beside the hardware checks, KI-216; alone it passes 5 of 5, and so does its file.
