@@ -127,8 +127,8 @@
     node.hidden = !message;
   }
 
-  // Mirror of backend lesson_render.normalize_answer (client-side check).
-  const _PUNCT = " \t\r\n.,!?;:¿¡\"'()[]{}«».！？、";
+  // The same comparison as `exercises.normalize_answer` in the backend.
+  const _PUNCT = " \t\r\n.,!?;:¿¡\"'()[]{}«»。！？、";
   function normalizeAnswer(text) {
     if (!text) return "";
     let n = text.normalize("NFC").trim().toLowerCase();

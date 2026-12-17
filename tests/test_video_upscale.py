@@ -5,7 +5,7 @@ Real-ESRGAN recipe (reused verbatim from Task 2.4 / Image Studio) validates,
 the hard caps clamp input length/resolution, the pollable job upscales every
 frame of a short clip with PER-FRAME progress + ETA, every frame is GENUINELY
 resized larger (not a labelled placeholder), the job is BASE-INDEPENDENT (only
-the ~0.5GB `image_upscale` tool resident -- NO Flux base, even when one was
+the small `image_upscale` tool resident -- NO Flux base, even when one was
 warm), the audio-preservation plumbing + the ffmpeg-absent
 guards behave, the before/after clip pair + guarded download work, and the
 scale factor (2x/4x) clamps. The real per-frame Real-ESRGAN pass + real ffmpeg
@@ -127,8 +127,8 @@ def test_caps_endpoint_exposes_hard_caps_and_expectation(client):
     assert caps["base_independent"] is True
     assert caps["audio_preserved"] is True
     assert caps["scales"] == [2, 4]
-    # ~0.5GB, base-independent -> a big margin under 16GB.
-    assert caps["est_peak_vram_gb"] <= 2.0
+    # 4.9GB at 4x (DV-267), base-independent -> a big margin under 16GB.
+    assert caps["est_peak_vram_gb"] == 4.9
     assert caps["vram_margin_gb"] == round(16.0 - caps["est_peak_vram_gb"], 2)
     assert body["capability"]["available"] is True  # mock mode
 
@@ -260,7 +260,7 @@ def test_upscale_is_base_independent_only_realesrgan_resident(client):
     assert loaded == [config.VIDEO_STUDIO_UPSCALE_KEY]
     assert "image_primary" not in loaded  # no Flux
     assert done["meta"]["base_independent"] is True
-    assert done["meta"]["est_peak_vram_gb"] <= 2.0
+    assert done["meta"]["est_peak_vram_gb"] == 4.9
 
 
 def test_upscale_unloads_video_studios_own_warm_tool(client):

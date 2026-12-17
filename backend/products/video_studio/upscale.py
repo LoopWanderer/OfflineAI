@@ -32,7 +32,7 @@ What Task 7.3 asks for, all here:
     to the cap (with an honest "only the first Ns were upscaled" note), NOT
     silently mangled. The expectation copy says per-frame upscaling is slow.
  4. **VRAM small (ESRGAN only)** -- **base-independent**: acquiring the SAME
-    `image_upscale` MODEL_TABLE row Task 2.4 already registered (~0.3-0.5GB)
+    `image_upscale` MODEL_TABLE row Task 2.4 already registered (1.3GB at 2x, 4.9GB at 4x)
     loads no Flux base; acquiring it unloads Video Studio's own warm
     siblings first.
 

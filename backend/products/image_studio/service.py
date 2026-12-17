@@ -876,7 +876,7 @@ def _build_replacebg_plan(input_path: Path, prompt: str, size: Tuple[int, int]) 
 
 
 def _build_upscale_plan(input_path: Path, scale: int, size: Tuple[int, int]) -> _EditPlan:
-    """Real-ESRGAN 2x/4x. **Base-independent**: only `image_upscale` (~0.5GB)
+    """Real-ESRGAN 2x/4x. **Base-independent**: only `image_upscale` (1-5GB)
     loads, NO Flux base. The scale picks the native Real-ESRGAN model, and the
     terminal ImageScale normalizes to exactly input*scale (clamped to a max
     edge so a big photo at 4x can't ask for an absurd canvas)."""

@@ -13,7 +13,7 @@ diffusion base loaded. It drives the exact `/api/video_studio/upscale/*` calls
 
   1. GET  /upscale/caps               print the HARD caps + the expectation line.
   2. Prove BASE-INDEPENDENCE: load an ~11GB Flux base first, then start an
-     upscale -- it unloads the Flux base first and runs with ONLY the ~0.5GB
+     upscale -- it unloads the Flux base first and runs with ONLY the small
      Real-ESRGAN tool resident (no diffusion base).
   3. POST /upscale                     start the pollable per-frame job.
      poll /upscale/job/{id}            watch per-frame progress + the ETA.

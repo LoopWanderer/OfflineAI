@@ -39,6 +39,8 @@ websocket-client~=1.9   # ComfyUI /ws progress tracking (run_workflow)
 # --- Shared Knowledge Base (Task 0.9 / 0.10) ---------------------------
 faiss-cpu~=1.16         # on-disk vector index (runs for real in the sandbox)
 numpy~=2.5              # embedding arrays for FAISS (also a faiss-cpu dep)
+# sentence-transformers brings torch. It isn't pinned here: the install command names it
+# (docs/INSTALL_LINUX.md §1), torch==2.15.0, the version everything was tested with.
 sentence-transformers~=6.3 # bge-m3 embeddings on CPU (FlagEmbedding is the alternative)
 faster-whisper~=1.2     # video/audio transcription (Task 0.10; loaded via the Model Manager)
 av<19                   # faster-whisper's audio decoder; PyAV 19 dropped av.open(metadata_errors=...) which faster-whisper 1.2.x passes (found in real-mode bring-up)
@@ -60,7 +62,7 @@ opencv-python-headless~=5.1 # video keyframe extraction (headless: no GUI libs o
 # wheelhouse when enabling a pack on the production machine, and fetch the
 # weights with `python scripts/download_all.py --packs`.
 #   transformers       # SigLIP-2 dual encoder (google/siglip2-*), CPU
-#   torch              # backs transformers / colpali-engine (CUDA build)
+#   torch==2.15.0      # backs transformers / colpali-engine (CUDA build)
 #   colpali-engine     # ColQwen2.5 (vidore/colqwen2.5-v0.2) page embeddings
 #   PyMuPDF            # real PDF page rasterisation for ColQwen (else synthetic)
 
@@ -73,7 +75,7 @@ opencv-python-headless~=5.1 # video keyframe extraction (headless: no GUI libs o
 # in the sandbox. The sentence chunker + WAV concatenation are pure stdlib (no
 # deps here). Left COMMENTED so the base install stays lean; uncomment + add to
 # the wheelhouse when enabling on the production machine, and fetch the weights
-# (coqui/XTTS-v2) into the shared HF cache with scripts/download_all.py.
+# (tts-hub/XTTS-v2) into the shared HF cache with scripts/download_all.py.
 # Verified on Linux (machine 3, 2026-12-15; docs/INSTALL_LINUX.md §5): the
 # release 0.28.0 breaks on transformers >= 5.24 (the KV cache is passed as
 # `cache`), so install the upstream commit with that fix until 0.29 is out:
@@ -85,7 +87,7 @@ opencv-python-headless~=5.1 # video keyframe extraction (headless: no GUI libs o
 # Japanese as not installed. unidic-lite has no wheel: for an offline machine build one first
 # (docs/INSTALL_OFFLINE.md §1.2).
 #   cutlet==0.5.2 fugashi==1.5.2 jaconv==0.5.0 mojimoji==0.0.13 unidic-lite==1.0.8
-#   torch              # CUDA build (shared with the image/video stacks above)
+#   torch==2.15.0      # CUDA build (shared with the image/video stacks above)
 # Optional "rich emotional narration" pack -- Higgs Audio v2 (~14GB, heavy;
 # load-one-at-a-time, swapped in XTTS's place). OFF by default
 # (AUDIO_STUDIO_HIGGS_ENABLED); only needed when the pack is enabled + present.

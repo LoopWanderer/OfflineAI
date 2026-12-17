@@ -978,11 +978,10 @@
           <p class="studio-view-intro">
             Upload a room or exterior photo, then <strong>furnish</strong> an
             empty room, <strong>restyle</strong> a furnished one, or dress a home's
-            <strong>exterior</strong>. Geometry stays locked &mdash; MistoLine
-            lineart + ControlNet Union depth hold the walls, windows and doors
-            &mdash; while Flux (GGUF Q5_K_S) restyles the contents to your chosen
-            look. The structure maps are cached per photo, so &ldquo;refine
-            again&rdquo; reuses them with no reload.
+            <strong>exterior</strong>. The app measures the shape of the room first
+            and holds the walls, windows and doors to it while the contents
+            change to your chosen look. It keeps that measurement for each photo,
+            so trying again is quicker.
           </p>
           <form class="studio-form" id="staging-form">
             <div class="studio-upload-field">

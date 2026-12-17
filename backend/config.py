@@ -350,8 +350,8 @@ START_SCRIPT: Path = BASE_DIR / "start_offline_ai.bat"
 #
 # NOTE for scripts/download_all.py (Task 0.12): that script runs on the
 # *dev* machine and needs real internet access to fetch model weights. It
-# must NOT import backend.config before it has finished downloading (or it
-# should explicitly override HF_HUB_OFFLINE=0 first) — importing this module
+# imports this module for its paths, and sets HF_HUB_OFFLINE=0 itself just
+# before a download (`enable_network`) — importing this module
 # anywhere else in the app is exactly what should force offline mode.
 
 # Libraries that report to their makers unless they are told not to (KI-191). ComfyUI and
@@ -413,13 +413,11 @@ COMPONENT_MODE: dict[str, str] = {
     # embedding; ColQwen2.5 indexes visually-dense PDF pages as images.
     "siglip": "mock",
     "colqwen": "mock",
-    # Try-On mask/densepose prep (Task 2.6, backend/products/image_studio/
-    # tryon_prep.py). The automatic clothing-region agnostic mask the CatVTON-Flux
-    # workflow expects: the REAL path runs the SCHP human-parsing + DensePose
-    # agnostic-mask recipe (tryon_mask.json) via the ComfyUI driver; the MOCK path
-    # builds a deterministic geometric mask (pure Pillow) so the masking, the
-    # manual-brush fallback, and the whole try-on flow run end to end in the
-    # sandbox. Flipped to 'real' with the rest of the image stack in Phase 8.
+    # Try-On's automatic mask (Task 2.6, backend/products/image_studio/
+    # tryon_prep.py), for a try-on without a painted one; the page always sends the
+    # painted one. The real recipe (tryon_mask.json) needs a ComfyUI node that no pack
+    # has (KI-049, won't fix), so this one stays on the plain geometric mask (pure
+    # Pillow) in real mode too, unless OFFLINE_AI_COMPONENT_MODES names it (KI-217).
     "tryon_mask": "mock",
     # Custom-Subject LoRA training (Task 2.7, backend/products/image_studio/
     # subject_train.py). The REAL path launches FluxGym's kohya sd-scripts
@@ -448,7 +446,8 @@ COMPONENT_MODE: dict[str, str] = {
 # The literal values above document every switchable component; the
 # EFFECTIVE mode is resolved from the environment so flipping mock -> real
 # never needs a code edit (and works the same on Windows and Linux):
-#   OFFLINE_AI_EXECUTION_MODE=real            every component real
+#   OFFLINE_AI_EXECUTION_MODE=real            every component real but
+#                                             tryon_mask, which can't run (KI-049)
 #   OFFLINE_AI_COMPONENT_MODES=vlm=real,...   per-component overrides,
 #                                             applied on top of the default
 # e.g. Text Hub + Knowledge Base only:
@@ -464,7 +463,7 @@ def _resolve_component_modes() -> None:
             f"{_VALID_MODES}"
         )
     for name in COMPONENT_MODE:
-        COMPONENT_MODE[name] = EXECUTION_MODE
+        COMPONENT_MODE[name] = EXECUTION_MODE if name != "tryon_mask" else "mock"
     raw = os.environ.get("OFFLINE_AI_COMPONENT_MODES", "")
     for item in filter(None, (part.strip() for part in raw.split(","))):
         name, sep, mode = (s.strip() for s in item.partition("="))
@@ -742,7 +741,7 @@ MODEL_TABLE: dict[str, ModelSpec] = {
     # `01_PROJECT_DESIGN.md` §4.2b "Base-independent (no Flux base loaded)":
     # upscale (Real-ESRGAN), face restore (GFPGAN), bg removal (BiRefNet). These
     # are SEPARATE, small MODEL_TABLE rows so the Model Manager accounts for their
-    # footprints on their own -- acquiring `image_upscale` loads ~0.5GB, NOT the
+    # footprints on their own -- acquiring `image_upscale` loads 1-5GB, NOT the
     # ~11GB Flux base ("plain upscale never pulls 11GB of fp8 into VRAM"). They
     # are served through ComfyUI (engine="comfy") but their recipes load NO Flux
     # checkpoint (backend/products/image_studio/workflows/{removebg,upscale,
@@ -763,8 +762,8 @@ MODEL_TABLE: dict[str, ModelSpec] = {
         model_id="xinntao/Real-ESRGAN",
         format="as published; base-independent",
         engine="comfy",
-        vram_gb=0.5,
-        vram_note="~0.3-0.5GB; base-independent -- runs with NO Flux checkpoint loaded",
+        vram_gb=4.9,
+        vram_note="measured 1.3GB at 2x, 4.9GB at 4x (DV-267); base-independent -- runs with NO Flux checkpoint loaded",
         files=("RealESRGAN_x4plus.pth", "RealESRGAN_x2plus.pth"),
     ),
     "image_facerestore": ModelSpec(
@@ -831,22 +830,20 @@ MODEL_TABLE: dict[str, ModelSpec] = {
     ),
     # Virtual Staging -- Place My Furniture (Task 3.3, the differentiator). The
     # design's ONE format-rule exception in the Fill family: masked placement of
-    # a specific furniture piece stacks Fill inpaint + depth ControlNet +
-    # IP-Adapter, which busts 16GB in fp8, so the Fill base drops to GGUF Q5_K_S
+    # a specific furniture piece runs Fill inpaint + IP-Adapter, furnish Fill +
+    # depth ControlNet, which bust 16GB in fp8, so the Fill base drops to GGUF Q5_K_S
     # (§4.2b row "Place My Furniture (masked)", §4.3 "or GGUF Q5_K_S for the
     # stacked place-furniture case"). This is a SEPARATE base from image_control
     # (that is Flux.1-DEV Q5_K_S; this is Flux.1-FILL-dev Q5_K_S -- a different
     # file that takes the masked-latent + mask channels for inpainting) and from
-    # image_inpaint (the fp8 Fill base). Like staging it runs the depth-ControlNet
-    # placement pass and the IP-Adapter identity pass as SEQUENTIAL passes at
-    # 1024px so the stacked ~13-15GB never co-resides; Q4_K_M is the OOM fallback
+    # image_inpaint (the fp8 Fill base). Each job is ONE pass (KI-113); Q4_K_M is the OOM fallback
     # (a `unet_name` swap on the same recipe). The per-pass VRAM breakdown reuses
     # the shared IMAGE_STUDIO_CN_* control estimates (see §15h).
     "image_place": ModelSpec(
         key="image_place",
         job=(
             "Virtual Staging -- Place My Furniture (masked placement of a specific "
-            "furniture image): Fill inpaint + depth ControlNet + IP-Adapter, sequential; "
+            "furniture image): one Fill + IP-Adapter pass; furnish and restyle; "
             "also the Task-3.5 finishing-loop 'touch up' (a plain single-pass Fill "
             "inpaint, no ControlNet/IP-Adapter, staying in this control-heavy format)"
         ),
@@ -854,7 +851,7 @@ MODEL_TABLE: dict[str, ModelSpec] = {
         format="GGUF Q5_K_S -- the stacked place-furniture case (fp8 Fill + control busts 16GB)",
         engine="comfy",
         vram_gb=13.5,
-        vram_note="~13-15GB stacked (Fill + depth ControlNet + IP-Adapter); sequential passes; Q4_K_M fallback",
+        vram_note="~13-15GB (Fill with the IP-Adapter or the depth ControlNet); Q4_K_M fallback",
         gated=True,
         files=("flux1-fill-dev-Q5_K_S.gguf",),
     ),
@@ -886,7 +883,7 @@ MODEL_TABLE: dict[str, ModelSpec] = {
     "tts": ModelSpec(
         key="tts",
         job="All speech: text-to-speech + voice cloning, all 7 languages",
-        model_id="coqui/XTTS-v2",
+        model_id="tts-hub/XTTS-v2",
         format="as published",
         engine="tts",
         # Measured on the RTX 2000 Ada (KI-165, the owner's answer L,
@@ -1017,14 +1014,14 @@ SESSION_CHARS_PER_TOKEN: int = int(
 # ---------------------------------------------------------------------------
 # `01_PROJECT_DESIGN.md` §3.2 "Knowledge-Base grounding with fallback" and
 # §8.2 "Query". Consumed by `backend/products/text_hub/kb_client.py`, which
-# grounds EVERY Text Hub query on the shared Knowledge Base: it retrieves the
+# grounds a chat message or an essay on the shared Knowledge Base when the user has
+# switched that on (TEXT_HUB_KB_DEFAULT_ON below; off by default): it retrieves the
 # top hits, keeps those at/above a relevance threshold, and assembles a bounded
 # context block (retrieved text chunks with their source names, plus the actual
 # image/keyframe files via `resolve_media` attached to the VLM prompt) with
 # source metadata for the UI's small "grounded on: X" chips. When the KB is
 # empty, or nothing clears the threshold, it returns an EMPTY grounding and the
-# caller answers model-only with zero user-visible difference. There is NO user
-# toggle — grounding is always attempted; an empty KB is simply a no-op.
+# caller answers model-only with zero user-visible difference.
 
 # How many hits to pull from the KB before threshold + budget filtering.
 TEXT_HUB_KB_QUERY_K: int = int(os.environ.get("OFFLINE_AI_TEXT_HUB_KB_QUERY_K", 6))
@@ -1257,8 +1254,8 @@ ESSAY_MOCK_SECTION_DELAY_S: float = float(
 # (validate the 200–300pp pipeline on a short book first). Consumed by
 # `backend/products/text_hub/longform.py`: a StoryBible (characters, settings,
 # timeline, style rules, open plot threads) generated from the premise and
-# UPDATED after every chapter; hierarchical generation premise → book outline →
-# per-chapter outlines → scene beats → scene prose; rolling chapter summaries
+# UPDATED after every chapter; hierarchical generation premise → story → book outline
+# → all scenes of the book → scene prose (KI-237, KI-239); rolling chapter summaries
 # (chapter N sees summaries of 1..N-1 plus the full text of N-1's ending); and
 # retrieval over the draft-so-far via a SESSION-LOCAL FAISS index (the KB
 # embedding utilities, but a SEPARATE index — never the shared KB). It runs as a
@@ -1729,8 +1726,8 @@ IMAGE_STUDIO_GEN_DEFAULT_IP_WEIGHT: float = float(
 # at runtime takes effect on the next job). v2 = flux-ip-adapter-v2.safetensors
 # (16 image tokens), the default since 2026-12-09: unlike v1 it carries the
 # reference's actual scene and stays clean (KI-089). v1 =
-# flux-ip-adapter.safetensors (4 tokens), the same nodes; Style uses v2 too,
-# Place and Staging still use v1. Must be in COMFY_AUX_MODEL_FILES.
+# flux-ip-adapter.safetensors (4 tokens), the same nodes. Style and Place use v2
+# too; Staging has no IP-Adapter (KI-111). Must be in COMFY_AUX_MODEL_FILES.
 IMAGE_STUDIO_GEN_IP_ADAPTER: str = os.environ.get(
     "OFFLINE_AI_IMAGE_STUDIO_GEN_IP_ADAPTER", "flux-ip-adapter-v2.safetensors"
 )
@@ -3111,13 +3108,12 @@ IMAGE_STUDIO_STAGING_DESCRIBE_TEMPERATURE: float = float(
 
 # --- 15h. Virtual Staging -- Place My Furniture (Task 3.3, the differentiator) --
 # `01_PROJECT_DESIGN.md` §4.2b row "Place My Furniture (masked)": FLUX.1-Fill-dev
-# **GGUF Q5_K_S** + IP-Adapter + depth ControlNet + Fill inpaint -- the stacked
+# **GGUF Q5_K_S** + IP-Adapter + Fill inpaint -- the stacked
 # case the format rule (§4.3 "base + stacked ControlNet/IP-Adapter -> GGUF
 # Q5_K_S") exists for. The user brushes a placement MASK on the (staged or
 # original) room image and uploads a specific furniture product image; the object
-# is placed into the masked region realistically, keeping perspective/floor plane
-# honest (depth ControlNet from the Task-3.1 cache) and carrying the object's
-# identity (IP-Adapter conditioned on the background-removed furniture cutout).
+# is placed into the masked region realistically, carrying the object's identity
+# (IP-Adapter conditioned on the background-removed furniture cutout).
 #
 # PASTE AND BLEND (since 2026-12-11, KI-113): the cutout itself is pasted into
 # the mask (scaled to fit, standing on the mask's bottom edge), then ONE Fill +
@@ -3310,8 +3306,9 @@ IMAGE_STUDIO_PLACE_CUTOUT_KEY_THRESHOLD: int = int(
 #
 # Two features, one honest promise -- consistent extra STILLS + a short CLIP, NOT
 # a 3D walkthrough:
-#   1. ANGLES -- from the staged still, generate N alternate viewpoints by warping
-#      the room's depth map to simulate a MODEST camera shift (small translations/
+#   1. ANGLES -- from the staged still, painted wider first on the sides the angles
+#      uncover (KI-258), generate N alternate viewpoints by warping the still and its
+#      depth map together (KI-115) to simulate a MODEST camera shift (small translations/
 #      rotations only -- the plausible range below), then re-rendering with the
 #      SAME seed + style prompt + LoRAs + ControlNet stack LOCKED so the furnishing
 #      stays consistent across angles (the risk-register mitigation). Runs on the
@@ -4654,16 +4651,12 @@ CLOTHES_MAX_VARIANTS: int = 3
 CLOTHES_DEFAULT_VARIANTS: int = 2
 CLOTHES_ANALYSIS_MAX_RETRIES: int = int(os.environ.get("OFFLINE_AI_CLOTHES_ANALYSIS_MAX_RETRIES", 2))
 
-# Try-on masks. "outline" (default): BiRefNet's person cut-out intersected with
-# the piece's body band (fractions of the PERSON's height, top of head = 0),
-# widened by `grow` x person height so a looser garment has room. Works today.
-# "auto": Image Studio's clothing parser (tryon_prep), which needs the CatVTON
-# mask pack (KI-049); if it fails, the outline mask is used instead.
+# Try-on masks: BiRefNet's person cut-out intersected with the piece's body band
+# (fractions of the PERSON's height, top of head = 0), widened by `grow` x person
+# height so a looser garment has room.
 # "lower" starts at 38 %: it has to reach above the waistband. From 45 % a strip of blue
 # jeans stayed visible over it, and the new trousers came out as jeans again (KI-248,
 # KI-122); on the three people of the checks the waistband is at 41 to 45 %.
-CLOTHES_MASK_MODES: tuple = ("outline", "auto")
-CLOTHES_DEFAULT_MASK_MODE: str = "outline"
 CLOTHES_OUTLINE_BANDS: dict = {
     "upper": {"band": (0.15, 0.58), "grow": 0.03},
     "lower": {"band": (0.38, 1.00), "grow": 0.04},
@@ -4992,7 +4985,7 @@ def video_studio_faceswap_working_edge(edge: int) -> int:
 # -> ffmpeg reassembles the upscaled frames into an mp4 at the SOURCE fps with
 # the ORIGINAL audio muxed back in. **Base-independent**: acquiring
 # `image_upscale` for Video Studio loads no Flux base
-# (~0.3-0.5GB only) -- the Task-7.3 "Done when": "VRAM small (ESRGAN only)".
+# (1.3GB at 2x, 4.9GB at 4x) -- the Task-7.3 "Done when": "VRAM small (ESRGAN only)".
 # Per-frame upscaling is SLOW (one ComfyUI submission per frame), so the caps
 # are tight and the expectation copy says so up front.
 
@@ -5122,7 +5115,7 @@ def video_studio_upscale_output_size(width: int, height: int, scale: int) -> tup
 
 def video_studio_upscale_est_peak_vram_gb() -> float:
     """Estimated peak VRAM while a per-frame upscale runs -- the small, SHARED
-    `image_upscale` row (~0.3-0.5GB). Base-independent: NO Flux base. ONE
+    `image_upscale` row (4.9GB, at 4x). Base-independent: NO Flux base. ONE
     source of truth for the meter + job meta (Phase 8 reconciles the measured
     peak by editing that one MODEL_TABLE row)."""
     spec = MODEL_TABLE.get(VIDEO_STUDIO_UPSCALE_KEY)
@@ -5315,8 +5308,7 @@ def _print_summary() -> None:
     print(f"[backend.config] Atelier Clothes   = product '{CLOTHES_PRODUCT_ID}', engines 1 at a "
           f"time {list(CLOTHES_ENGINE_KEYS)}; pieces {list(CLOTHES_PIECES)}; garments "
           f"{CLOTHES_GARMENT_WIDTH}x{CLOTHES_GARMENT_HEIGHT} via Flux T2I (<= "
-          f"{CLOTHES_MAX_VARIANTS} variants); try-on via CatVTON, masks {list(CLOTHES_MASK_MODES)} "
-          f"(default '{CLOTHES_DEFAULT_MASK_MODE}')")
+          f"{CLOTHES_MAX_VARIANTS} variants); try-on via CatVTON")
     print(f"[backend.config] Video Studio       = product '{VIDEO_STUDIO_PRODUCT_ID}', "
           f"style looks {list(VIDEO_STUDIO_STYLE_PRESETS)} (image filters on the CPU, "
           f"<={VIDEO_STUDIO_STYLE_MAX_SECONDS:.0f}s, long edge <={VIDEO_STUDIO_STYLE_MAX_EDGE}px)")

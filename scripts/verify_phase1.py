@@ -1038,8 +1038,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         ctx = Context()
         results = run_checks(api, ctx)
         all_ok = print_report(results, ctx)
-    # The app's shutdown doesn't stop llama-server (KI-101): don't leave it
-    # behind with the card's memory.
+    # The app's shutdown stops llama-server too (KI-101); this makes sure that
+    # nothing is left on the card.
     model_manager.get_manager().release_all()
     return 0 if all_ok else 1
 

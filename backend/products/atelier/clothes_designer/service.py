@@ -98,8 +98,6 @@ def get_job(job_id: str) -> JobResponse:
 def get_config() -> Dict[str, Any]:
     payload = catalog.catalog_payload()
     payload.update({
-        "mask_modes": list(config.CLOTHES_MASK_MODES),
-        "default_mask_mode": config.CLOTHES_DEFAULT_MASK_MODE,
         "max_variants": config.CLOTHES_MAX_VARIANTS,
         "default_variants": config.CLOTHES_DEFAULT_VARIANTS,
         "garment_size": {"width": config.CLOTHES_GARMENT_WIDTH, "height": config.CLOTHES_GARMENT_HEIGHT},
@@ -256,12 +254,11 @@ class GarmentIn(BaseModel):
 class TryOnRequest(BaseModel):
     photo: str
     garments: List[GarmentIn]
-    mask_mode: str = config.CLOTHES_DEFAULT_MASK_MODE
     upscale: bool = True
 
 
 def _run_tryon_job(job: design_jobs.DesignJob, person: bytes, garments: List[tryon.Garment],
-                   mask_mode: str, upscale: bool) -> None:
+                   upscale: bool) -> None:
     manager = model_manager.get_manager()
     job.mark_running(phase="Preparing the try-on…")
 
@@ -270,33 +267,28 @@ def _run_tryon_job(job: design_jobs.DesignJob, person: bytes, garments: List[try
         _touch()
 
     try:
-        result = tryon.run_chain(person, garments, mask_mode=mask_mode, upscale=upscale,
+        result = tryon.run_chain(person, garments, upscale=upscale,
                                  save_dir=_results_dir(f"tryon/{job.id}"), on_phase=on_phase, manager=manager)
     except (tryon.TryOnError, comfy_driver.ComfyError) as exc:
         log.warning("clothes try-on job %s failed: %s", job.id, exc)
         job.fail(f"the try-on failed: {exc}")
         return
     job.update_meta(model_order=result.model_order, loaded_models=list(manager.status()["loaded_models"]),
-                    mask_sources={s.piece: s.mask_source for s in result.steps},
                     render_mode=config.component_mode("comfy"))
     job.complete({
         "image": design_jobs.download(result.final_png, "try_on.png", "image/png"),
         "width": result.width, "height": result.height,
         "steps": [
-            {"piece": s.piece, "category": s.category, "mask_source": s.mask_source,
+            {"piece": s.piece, "category": s.category,
              "mask": design_jobs.download(s.mask_png, f"mask_{s.piece}.png", "image/png"),
              "image": design_jobs.download(s.image_png, f"after_{s.piece}.png", "image/png")}
             for s in result.steps
         ],
-        "notes": result.notes,
     }, phase=f"Tried on {len(result.steps)} piece(s)")
 
 
 @router.post("/tryon", response_model=JobResponse)
 def try_on(payload: TryOnRequest) -> JobResponse:
-    mask_mode = (payload.mask_mode or "").strip() or config.CLOTHES_DEFAULT_MASK_MODE
-    if mask_mode not in config.CLOTHES_MASK_MODES:
-        raise HTTPException(status_code=422, detail=f"mask_mode must be one of {list(config.CLOTHES_MASK_MODES)}")
     if not payload.garments or len(payload.garments) > len(config.CLOTHES_PIECES):
         raise HTTPException(status_code=422, detail="choose 1 to 4 garments to try on")
     pieces = [g.piece.strip().lower() for g in payload.garments]
@@ -321,7 +313,6 @@ def try_on(payload: TryOnRequest) -> JobResponse:
     except design_jobs.ImageInputError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _register_idle()
-    job = _start_job("tryon", {"pieces": catalog.tryon_order(pieces), "mask_mode": mask_mode,
-                               "upscale": bool(payload.upscale)},
-                     lambda j: _run_tryon_job(j, person, garments, mask_mode, bool(payload.upscale)))
+    job = _start_job("tryon", {"pieces": catalog.tryon_order(pieces), "upscale": bool(payload.upscale)},
+                     lambda j: _run_tryon_job(j, person, garments, bool(payload.upscale)))
     return _to_response(job)

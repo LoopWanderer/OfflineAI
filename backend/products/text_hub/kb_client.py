@@ -21,8 +21,8 @@ which:
    clears the threshold, `ground()` returns an EMPTY grounding
    (`grounded=False`, no context, no sources) so the caller proceeds
    **model-only with zero user-visible difference** -- the automatic fallback
-   the design doc asks for. There is deliberately no toggle: grounding is
-   always attempted; an empty/irrelevant KB is simply a no-op.
+   the design doc asks for. Chat and essays call it only when the user has
+   switched the Knowledge Base on (`config.TEXT_HUB_KB_DEFAULT_ON`, off).
 3. **Assembles a bounded context block** from the surviving hits -- retrieved
    text chunks tagged with their **source names** (and a page/timecode
    locator when present), and for image / video-keyframe / PDF-page hits the

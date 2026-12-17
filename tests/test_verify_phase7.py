@@ -103,7 +103,7 @@ def test_peak_vram_within_phase7_budget_and_worst_case_recorded():
     # P7-05 loads Image Studio's Flux base, the biggest model in this run.
     assert "Peak VRAM observed: 14.50GB / 16GB budget" in output, output
     for job in (
-        "Face Swap: 2.00GB", "Upscale: 0.50GB", "Style (Anime): 14.00GB",
+        "Face Swap: 2.00GB", "Upscale: 4.90GB", "Style (Anime): 14.00GB",
     ):
         assert job in output, output
     assert "WORST CASE: Style (Anime) at 14.00GB" in output, output

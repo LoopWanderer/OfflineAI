@@ -20,7 +20,7 @@
  *     and the FastAPI route parses it as the `{product_id}` body.
  *
  * `productId` may also be a function returning the id at exit time (Task
- * 6.1's Atelier shell: the page hosts SIX sub-module product-scopes, and
+ * 6.1's Atelier shell: the page hosts FOUR sub-module product-scopes, and
  * which one is active changes as the user switches cards, so a fixed
  * string cannot name it). When the resolved id is falsy (e.g. the user
  * left from the bare picker with no sub-module open), no beacon is sent

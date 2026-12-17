@@ -18,8 +18,8 @@ out before the render (16 GB cannot hold both):
     bedroom).
 
 A reply that does not parse gives no phrase (a warning is logged and the job
-runs on the presets alone). Results are cached per image + prompt for the
-process, so a re-roll of the same photo does not start the VLM again.
+runs on the presets alone). Results are cached per image + prompt until the
+session is wiped (KI-137), so a re-roll of the same photo does not start the VLM again.
 
 Mock mode (`config.component_mode("vlm") == "mock"`): the mock client is still
 called (the memory guard and the call path run), but its canned reply is not

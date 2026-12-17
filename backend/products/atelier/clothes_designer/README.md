@@ -25,7 +25,7 @@ Also `GET /config` (the form's choices) and `GET /job/{id}` (the poll).
 
 ## Masks
 
-- **outline** (default): BiRefNet cuts the person out once; each piece's mask
+- BiRefNet cuts the person out once; each piece's mask
   is the silhouette inside that piece's body band (`config.CLOTHES_OUTLINE_BANDS`),
   grown a little so a looser garment fits, and never above the band's top
   (the head and face stay untouched). A piece for the lower body ends where
@@ -40,10 +40,8 @@ Also `GET /config` (the form's choices) and `GET /job/{id}` (the poll).
   length" get a longer area
   (`config.CLOTHES_OUTLINE_LENGTHS`, KI-214), and below the hips that area also
   covers the gap between the legs, as a coat hangs across it.
-- **auto**: Image Studio's automatic try-on mask (`tryon_mask.json`). No
-  installed node pack provides its `CatVTONAutoMasker` node (KI-049, won't
-  fix), so on real hardware it fails and the chain falls back to the outline for that
-  piece, with a note in the result.
+- Image Studio's automatic try-on mask isn't used: no installed node pack
+  provides its `CatVTONAutoMasker` node (KI-049, won't fix).
 
 ## Honest limits
 

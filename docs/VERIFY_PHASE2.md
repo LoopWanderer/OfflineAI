@@ -218,7 +218,7 @@ LoRA"`).
 ## 6. Base-independent tools run with NO Flux base loaded
 
 - [ ] With a Flux base warm (e.g. right after a Generate T2I), submit an
-  **upscale** — the VRAM bar visibly **drops** from ~14.5GB to ~0.5GB
+  **upscale** — the VRAM bar visibly **drops** from ~14.5GB to about 1 to 5GB
   before rising again (the base is unloaded, never stacked). Repeat for
   **face restore**, **background removal**, and **face swap**. Wait for each
   job to finish first: while one runs, a mode that would unload its models is
@@ -311,7 +311,7 @@ alongside this table's assertions if `MODEL_TABLE` estimates ever change.**
 | Outpaint | FLUX.1-Fill-dev fp8 | `image_inpaint` | no | 11.00 GB | 14.09 GB |
 | Background removal | BiRefNet | `image_removebg` | **yes** | 1.00 GB | 4.09 GB |
 | Background replacement | BiRefNet + Fill fp8 | `image_removebg` + `image_inpaint` | no | 12.00 GB | 14.54 GB |
-| Upscale 2×/4× | Real-ESRGAN | `image_upscale` | **yes** | 0.50 GB | 4.35 GB |
+| Upscale 2×/4× | Real-ESRGAN | `image_upscale` | **yes** | 4.90 GB | 4.35 GB |
 | Face restore | GFPGAN | `image_facerestore` | **yes** | 1.00 GB | 1.21 GB |
 | Sketch-to-image | Flux GGUF **Q5_K_S** | `image_control` | no | 14.00 GB | 13.54 GB |
 | Style transfer (ControlNet) | Flux GGUF **Q5_K_S** | `image_control` | no | 14.00 GB | 13.25 GB (13.73 with a style picture) |
@@ -330,8 +330,8 @@ verified by its own overnight run log (DV-103…DV-110), not this table.
 
 Measured on machine 3 (RTX 2000 Ada, 16 GB), 2026-12-16, `nvidia-smi` five times a second, each mode from an empty card at
 the page's default sizes; upscale is 4× from 1024×1024. GB = MiB / 1000, with the part ComfyUI always holds (under 0.5 GB). Every
-mode stays under 16 GB. The Fill modes take about 3 GB more than their estimate, and the four small tools a few GB more than
-theirs; neither matters for the budget, because only one of them is loaded at a time.
+mode stays under 16 GB. The Fill modes take about 3 GB more than their estimate, and three of the four small tools up to 3 GB
+more than theirs; neither matters for the budget, because only one of them is loaded at a time.
 
 > Fill in the "Real peak VRAM (Phase 8)" column from `nvidia-smi -l 1` (or
 > the dashboard bar) while running each mode once in real mode with the

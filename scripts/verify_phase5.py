@@ -65,8 +65,7 @@ DV-180..DV-208 from Tasks 5.1-5.5, plus this task's DV-209+) and confirmed
 by re-running this exact script with `OFFLINE_AI_EXECUTION_MODE=real` on the
 production machine with the network unplugged.
 
-**Real mode** (KI-148; not yet run on the card: XTTS-v2 and ACE-Step aren't
-installed). With an engine real (`OFFLINE_AI_COMPONENT_MODES=tts=real,...`) each
+**Real mode** (KI-148; passed on the card under Linux). With an engine real (`OFFLINE_AI_COMPONENT_MODES=tts=real,...`) each
 job waits up to `--timeout S` (default 1800 s; 30 s in mock mode), and the VRAM
 meter reads the card (NVML), so "nothing loaded" (P5-02, P5-10, P5-11) is the
 run's starting reading plus `verify_common.IDLE_SLACK_GB` instead of exactly

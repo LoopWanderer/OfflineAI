@@ -251,13 +251,13 @@ models and the VRAM the same before and after, no ComfyUI workflow in the log).
   a single plain pass ~11GB, no ControlNet/IP-Adapter). **DV-155/DV-157.**
 - [ ] **Upscale** 2×/4× — output dimensions are exactly input×scale with real
   added detail. The VRAM bar visibly **drops** (the Flux/Fill base is unloaded
-  **first**) before Real-ESRGAN's ~0.5GB footprint rises — **no Flux base
+  **first**) before Real-ESRGAN's small footprint (1 to 5 GB) rises — **no Flux base
   loaded** during upscale. **DV-158.**
 - [ ] Every touch-up/upscale output becomes the pane's new "current result"; the
   **undo** stack steps back through the chain (session-held, wiped on exit).
 
 *Automated echo:* **P3-12** (touch-up → `image_place`, `base == "Q5_K_S"`), **P3-13**
-(upscale → `image_upscale` alone, `base_independent == true`, est ~0.5GB — no
+(upscale → `image_upscale` alone, `base_independent == true`, est 4.9GB — no
 ~11–14GB base resident).
 
 ## 8. Geometry-fidelity spot check (lineart overlay)
@@ -352,7 +352,7 @@ Manager's estimate and the exterior-fallback row the module's
 | Multi-view (per angle) | Flux GGUF **Q5_K_S** + depth ControlNet | `image_control` | no | 14.0 GB | 13.0 GB | — | 11.26–12.41 GB ¹ ³ ⁷ |
 | Pan-and-zoom clip | none (CPU) | — | **yes** | unchanged | +0 GB | — | +0 GB ⁶ |
 | Touch-up | FLUX.1-Fill **Q5_K_S** (plain inpaint) | `image_place` | no | 13.5 GB | 11.0 GB | — | 9.2–10.4 GB ⁵ |
-| Upscale | Real-ESRGAN | `image_upscale` | **yes** | 0.5 GB | 0.5 GB | — | 0.80 GB ⁵ |
+| Upscale | Real-ESRGAN | `image_upscale` | **yes** | 4.9 GB | 4.9 GB | — | 0.80 GB ⁵ |
 
 ¹ Measured on the Linux bring-up pod (RTX 2000 Ada 16 GB, 2026-12-10): `nvidia-smi` every 2 s, the
 whole card, a 1024×768 room or house photo (the 1024 working long edge), ComfyUI started with `--highvram`
@@ -418,7 +418,7 @@ the final settings"). All are `backend/config.py` knobs / env overrides.
    lighter on the card); multi-view's later angles stay on Q4_K_M once one
    downgrades.
 5. **Base-independent finishing.** Upscale unloads the Flux/Fill base first and
-   runs Real-ESRGAN alone (~0.5GB).
+   runs Real-ESRGAN alone (1 to 5 GB).
 
 **VRAM-estimate knobs** (tune in Phase 8 only if the measured peaks diverge from
 the estimates above): `IMAGE_STUDIO_CN_Q5KS_BASE_VRAM_GB` (10.5),

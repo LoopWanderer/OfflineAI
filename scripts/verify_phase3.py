@@ -487,7 +487,7 @@ def _assess_job(
         problems.append(f"loaded_models={list(keys)} expected={list(sorted(expect_keys))}")
     if not (0.0 <= est <= VRAM_BUDGET_GB):
         problems.append(f"estimated_vram_gb={est} outside [0, {VRAM_BUDGET_GB}] budget")
-    if expect_base_independent and est > 3.0:
+    if expect_base_independent and est > 6.0:  # the upscaler takes up to 4.9 GB, the smallest FLUX base 11
         problems.append(f"expected a base-independent footprint, got {est:.2f}GB "
                         f"(a Flux base looks like it leaked in)")
     # The finer per-pass estimates the module recorded (0.0 when n/a).
@@ -937,7 +937,7 @@ def check_upscale(api: Api, ctx: Context, log: _LogCapture) -> CheckResult:
     """P3-13 -- upscale: Task 2.4's base-independent Real-ESRGAN recipe, composed
     verbatim. The Model Manager's pre-unload drops the resident Fill/Flux base
     FIRST, so upscale runs with NO Flux base loaded (verifiable on the meter -- the
-    footprint is the ~0.5GB tool alone, never an ~11-14GB base)."""
+    footprint is the 4.9GB tool alone, never an ~11-14GB base)."""
     image = ctx.touched or ctx.staged
     if not image:
         return bad("P3-13", "Upscale", "no image carried from P3-12")

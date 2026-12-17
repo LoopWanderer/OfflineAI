@@ -5,16 +5,11 @@ last (`catalog.tryon_order`). Each pass is Image Studio's CatVTON-Flux try-on
 (`image_studio.service.run_tryon_pass`) on FLUX.1-Fill fp8, and its output is
 the person for the next pass.
 
-Masks (white = repaint):
-  * "outline" (default) -- BiRefNet cuts the person out once; the mask is the
-    silhouette inside the piece's body band (`CLOTHES_OUTLINE_BANDS`, measured
-    from the top of the head), widened a little so a looser garment fits. For
-    the lower body and for dresses up to "midi" it ends at the top of the shoes
-    (`shoe_top`).
-    Uses only models that run today.
-  * "auto" -- Image Studio's clothing parser (`tryon_prep`), which needs the
-    CatVTON mask pack (KI-049). Any piece whose auto mask fails falls back to
-    the outline mask; the job says so.
+Masks (white = repaint): BiRefNet cuts the person out once; a piece's mask is the
+silhouette inside the piece's body band (`CLOTHES_OUTLINE_BANDS`, measured from
+the top of the head), widened a little so a looser garment fits. For the lower
+body and for dresses up to "midi" it ends at the top of the shoes (`shoe_top`).
+Image Studio's automatic mask isn't used: it can't run (KI-049).
 
 All masks are made from the ORIGINAL photo before the Fill base loads, so the
 models load in order, one at a time: [BiRefNet] -> FLUX.1-Fill + CatVTON ->
@@ -36,7 +31,6 @@ from backend import comfy_driver, config, model_manager, session
 from backend.products.atelier import design_jobs
 from backend.products.atelier.clothes_designer import catalog
 from backend.products.image_studio import service as image_service
-from backend.products.image_studio import tryon_prep
 
 log = logging.getLogger("offline_ai.atelier.clothes_designer.tryon")
 
@@ -196,7 +190,6 @@ class Garment:
 class TryOnStep:
     piece: str
     category: str
-    mask_source: str
     mask_png: bytes
     image_png: bytes
 
@@ -208,7 +201,6 @@ class TryOnResult:
     height: int
     steps: List[TryOnStep] = field(default_factory=list)
     model_order: List[str] = field(default_factory=list)
-    notes: List[str] = field(default_factory=list)
 
 
 def _png(image: Image.Image) -> bytes:
@@ -224,7 +216,6 @@ def run_chain(
     person_png: bytes,
     garments: List[Garment],
     *,
-    mask_mode: str,
     upscale: bool,
     save_dir: Path,
     on_phase: Optional[PhaseFn] = None,
@@ -236,7 +227,6 @@ def run_chain(
     order = catalog.tryon_order([g.piece for g in garments])
     by_piece = {g.piece: g for g in garments}
     keys_used: List[str] = []
-    notes: List[str] = []
 
     def use(key: str) -> None:
         design_jobs.acquire_only(manager, PRODUCT_ID, [key], config.CLOTHES_ENGINE_KEYS)
@@ -248,37 +238,18 @@ def run_chain(
     person_path = store.save_upload(PRODUCT_ID, "clothes_person.png", _png(person))
 
     # -- 1. Masks, from the original photo -----------------------------------
-    masks: Dict[str, Image.Image] = {}
-    sources: Dict[str, str] = {}
-    if mask_mode == "auto":
-        on_phase(0.05, "Finding the clothing areas…")
-        for piece in order:
-            category = by_piece[piece].category
-            try:
-                path = tryon_prep.build_agnostic_mask(person_path, category=category,
-                                                      out_dir=save_dir / f"auto_{piece}")
-                with Image.open(path) as m:
-                    masks[piece] = m.convert("L").resize(person.size, Image.NEAREST)
-                sources[piece] = "auto"
-            except comfy_driver.ComfyError as exc:
-                log.warning("clothes try-on: auto mask for %s failed (%s) -- using the outline", piece, exc)
-                notes.append(f"The automatic mask failed for the {piece} ({exc}); the body outline was used.")
-    missing = [p for p in order if p not in masks]
-    if missing:
-        on_phase(0.1, "Cutting the person out (body outline)…")
-        use(config.CLOTHES_OUTLINE_KEY)
-        cut = comfy_driver.run_workflow(
-            REMOVEBG_WORKFLOW, {}, input_images={"title:Input Image": person_path},
-            save_dir=save_dir / "outline", workflow_name="clothes_outline",
-        )
-        if not cut:
-            raise TryOnError("the person cut-out returned no image")
-        with Image.open(io.BytesIO(cut[0].data)) as cutout:
-            silhouette = silhouette_from_cutout(cutout.resize(person.size, Image.NEAREST))
-        for piece in missing:
-            masks[piece] = outline_mask(silhouette, by_piece[piece].category, person,
-                                        by_piece[piece].outline_end, by_piece[piece].keeps_shoes)
-            sources[piece] = "outline"
+    on_phase(0.1, "Cutting the person out (body outline)…")
+    use(config.CLOTHES_OUTLINE_KEY)
+    cut = comfy_driver.run_workflow(
+        REMOVEBG_WORKFLOW, {}, input_images={"title:Input Image": person_path},
+        save_dir=save_dir / "outline", workflow_name="clothes_outline",
+    )
+    if not cut:
+        raise TryOnError("the person cut-out returned no image")
+    with Image.open(io.BytesIO(cut[0].data)) as cutout:
+        silhouette = silhouette_from_cutout(cutout.resize(person.size, Image.NEAREST))
+    masks = {g.piece: outline_mask(silhouette, g.category, person, g.outline_end, g.keeps_shoes)
+             for g in garments}
 
     # -- 2. One CatVTON pass per piece ---------------------------------------
     use(config.CLOTHES_TRYON_KEY)
@@ -303,7 +274,7 @@ def run_chain(
         with Image.open(io.BytesIO(images[0].data)) as out:
             current = out.convert("RGB")
         current_path = store.save_upload(PRODUCT_ID, f"clothes_after_{piece}.png", _png(current))
-        steps.append(TryOnStep(piece=piece, category=garment.category, mask_source=sources[piece],
+        steps.append(TryOnStep(piece=piece, category=garment.category,
                                mask_png=_png(mask), image_png=_png(current)))
 
     # -- 3. Optional 2x ------------------------------------------------------
@@ -327,4 +298,4 @@ def run_chain(
                 current = current.resize((width, height), Image.LANCZOS)
 
     return TryOnResult(final_png=_png(current), width=current.width, height=current.height,
-                       steps=steps, model_order=keys_used, notes=notes)
+                       steps=steps, model_order=keys_used)

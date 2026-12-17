@@ -327,7 +327,7 @@ of the lockups only `logo_horizontal.png`).
 *Automated echo:* **P6-10** (`atelier: left 'brand_designer' ->
 'clothes_designer' -- unload hook fired ...`; the Brand Designer job polls
 404; `POST /analyze` → suggestions; `POST /design` → a top and a bottom with
-2 variants each; `POST /tryon {"mask_mode": "outline"}` → steps in the order
+2 variants each; `POST /tryon` → steps in the order
 bottom, top, engines `image_removebg` → `image_inpaint` → `image_upscale`;
 leaving to the picker wipes the module and the meter returns to `0.00GB`).
 

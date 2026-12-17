@@ -688,7 +688,7 @@ def _empty_cuda_cache() -> None:  # pragma: no cover - real path, Phase 8
 
 
 class RealXTTS(Synthesizer):
-    """The real coqui/XTTS-v2 path via the ``TTS`` package. Import-lazy so the
+    """The real XTTS-v2 path via the ``TTS`` package. Import-lazy so the
     sandbox never needs torch/TTS; blind-authored from Coqui TTS's documented
     `TTS.api.TTS` / `tts_to_file` interface and reconciled in Phase 8
     (docs/DEFERRED_VERIFICATION.md). Missing package/weights raise a clear

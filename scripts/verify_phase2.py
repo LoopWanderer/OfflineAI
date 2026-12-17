@@ -51,7 +51,7 @@ own wording:
     `logging.Handler` attached for the run and grepped.
   * **base-independent tools run with NO Flux base loaded** -- upscale,
     face restore, background removal, and face swap each assert their
-    Model-Manager footprint is the tool alone (~0.5-2GB), never the ~11GB
+    Model-Manager footprint is the tool alone (1-4.9GB), never the ~11GB
     fp8 base or the ~14GB Q5_K_S base.
 
 Sandbox vs. hardware (`dev_phases/01_SANDBOX_WORKFLOW.md`). In mock mode
@@ -587,7 +587,7 @@ def _run_mode_check(
         problems.append(f"loaded_models={list(got_keys)} expected={list(want_keys)}")
     if not (0.0 < est <= VRAM_BUDGET_GB):
         problems.append(f"estimated_vram_gb={est} outside (0, {VRAM_BUDGET_GB}] budget")
-    if spec.expected_base_independent and est > 3.0:
+    if spec.expected_base_independent and est > 6.0:  # the tools take up to 4.9 GB, the smallest FLUX base 11
         problems.append(
             f"expected a small base-independent footprint, got {est:.2f}GB "
             f"(looks like a Flux base leaked in)"

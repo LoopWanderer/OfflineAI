@@ -395,7 +395,7 @@
       $("cd-tryon-btn").disabled = true;
       $("cd-tryon-result").hidden = true;
       api
-        .tryon({ photo: photoUrl, garments, mask_mode: $("cd-mask").value, upscale: $("cd-upscale").checked })
+        .tryon({ photo: photoUrl, garments, upscale: $("cd-upscale").checked })
         .then((job) =>
           pollJob(
             job.id,
@@ -422,12 +422,11 @@
     $("cd-after").src = result.image.data_url;
     $("cd-download").href = result.image.data_url;
     $("cd-download").download = result.image.filename;
-    $("cd-tryon-notes").textContent = (result.notes || []).join(" ");
     const steps = $("cd-steps");
     steps.innerHTML = "";
     result.steps.forEach((step) => {
       [
-        [step.mask.data_url, `${step.piece}: area repainted (${step.mask_source} mask)`],
+        [step.mask.data_url, `${step.piece}: area repainted`],
         [step.image.data_url, `after the ${step.piece}`],
       ].forEach(([src, caption]) => {
         const fig = el("div", "cd-step");
@@ -471,7 +470,6 @@
     const counts = [];
     for (let n = 1; n <= cfg.max_variants; n += 1) counts.push(String(n));
     fillSelect($("cd-variants"), counts, String(cfg.default_variants));
-    $("cd-mask").value = cfg.default_mask_mode;
     renderPieces();
   }
 

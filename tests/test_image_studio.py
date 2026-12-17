@@ -601,7 +601,7 @@ def test_upscale_runs_base_independent_never_pulling_the_flux_base(studio_env):
     assert job["status"] == "complete"
     assert job["meta"]["base_independent"] is True
     assert _loaded_models() == ["image_upscale"]
-    assert _est_vram() < 2  # ~0.5GB Real-ESRGAN, never the 11GB base
+    assert _est_vram() < 6  # Real-ESRGAN at 4x, never the 11GB base
 
 
 def test_upscale_rejects_an_unsupported_factor(studio_env):
@@ -659,7 +659,7 @@ def test_the_same_picture_can_be_asked_for_twice_in_a_row(studio_env, path, payl
 def test_switching_to_a_base_independent_tool_unloads_the_fill_base(studio_env):
     # The critical guarantee: after an inpaint (11GB Fill base resident),
     # switching to a base-independent tool UNLOADS the Fill base first, so the
-    # meter never shows a stale 11GB footprint next to the 0.5GB upscaler.
+    # meter never shows a stale 11GB footprint next to the small upscaler.
     inpaint = client.post(
         "/api/image_studio/inpaint",
         json={"image": _png_data_url(96, 96), "mask": _png_data_url(96, 96, "white")},
@@ -670,7 +670,7 @@ def test_switching_to_a_base_independent_tool_unloads_the_fill_base(studio_env):
     upscale = client.post("/api/image_studio/upscale", json={"image": _png_data_url(64, 64)})
     _poll_to_terminal(upscale.json()["id"])
     assert _loaded_models() == ["image_upscale"]  # Fill base gone
-    assert _est_vram() < 2
+    assert _est_vram() < 6
 
 
 def test_switching_from_generate_to_an_edit_tool_swaps_the_base(studio_env):
@@ -683,7 +683,7 @@ def test_switching_from_generate_to_an_edit_tool_swaps_the_base(studio_env):
     upscale = client.post("/api/image_studio/upscale", json={"image": _png_data_url()})
     _poll_to_terminal(upscale.json()["id"])
     assert _loaded_models() == ["image_upscale"]
-    assert _est_vram() < 2
+    assert _est_vram() < 6
 
 
 def test_leaving_the_product_unloads_edit_models(studio_env):

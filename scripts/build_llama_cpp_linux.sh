@@ -9,7 +9,7 @@
 # Prerequisites (Ubuntu/Debian):
 #   sudo apt-get install build-essential git
 #   CUDA toolkit with nvcc + cuBLAS headers, e.g. from NVIDIA's apt repo:
-#     sudo apt-get install cuda-nvcc-12-8 cuda-cudart-dev-12-8 libcublas-dev-12-8
+#     sudo apt-get install cuda-nvcc-12-8 cuda-cudart-dev-12-8 libcublas-dev-12-8 cuda-nvml-dev-12-8
 #   CMake >= 3.18 (Ubuntu 20.04's 3.16 is too old: `pip install cmake`)
 #
 # Usage:

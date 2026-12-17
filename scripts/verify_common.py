@@ -17,9 +17,9 @@ share:
 * `vram_idle()`, `vram_loaded()`, `wait_vram_idle()` -- the VRAM checks against
   the run's starting reading. In mock mode the meter is the Model Manager's
   estimate, so "nothing loaded" is exactly 0.0, as before. In real mode the meter
-  reads the card through NVML, which counts memory the driver reserves (0.42 GB
-  on machine 3's idle card, where nvidia-smi shows 2 MiB) and, once ComfyUI has
-  started, the CUDA context of the ComfyUI it keeps warm after `/free`. So in
+  reads the card through NVML, as nvidia-smi does (with an older driver the memory
+  the driver reserves counts too, KI-184) and, once ComfyUI has started, it sees
+  the CUDA context of the ComfyUI it keeps warm after `/free`. So in
   real mode "nothing loaded" is the starting reading plus `IDLE_SLACK_GB`.
 
 The scripts read the meter for real whenever one of their engines is real (not
@@ -44,9 +44,9 @@ from typing import Callable, Dict, Iterable, List, Mapping, Optional
 REAL_DEFAULT_TIMEOUT_S = 1800.0
 # How far above the run's starting reading the card may read and still count as
 # holding no model, in real mode. Measured on machine 3 (2026-12-15, the real
-# `verify_phase2.py`, `verify_phase3.py` and `verify_phase7.py` runs): the meter
-# read 0.42 GB before anything started and 0.59-0.84 GB with ComfyUI kept warm
-# after `/free`.
+# `verify_phase2.py`, `verify_phase3.py` and `verify_phase7.py` runs, when the meter
+# still counted the driver's own 0.42 GB, KI-184): 0.42 GB before anything started
+# and 0.59-0.84 GB with ComfyUI kept warm after `/free`.
 # The models `vram_loaded()` looks for are several GB.
 IDLE_SLACK_GB = 1.0
 # How long to wait, in real mode, for the card to drop after an unload: ComfyUI

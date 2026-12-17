@@ -156,7 +156,7 @@ verbatim** — and submits it once per extracted frame (see
    `_MAX_FRAMES` clamp the input server-side; the expectation copy says
    per-frame upscaling is slow.
 4. **VRAM small (ESRGAN only)** — **base-independent**: acquires the SAME
-   `image_upscale` MODEL_TABLE row Task 2.4 already registered (~0.5GB), so it
+   `image_upscale` MODEL_TABLE row Task 2.4 already registered, so it
    loads **no** Flux base; acquiring it unloads Video Studio's own warm
    siblings first — unless a job is still using them: then a 503 "Busy: … is still running. Try again when
    it finishes." (KI-001).
@@ -167,10 +167,10 @@ verbatim** — and submits it once per extracted frame (see
 
 ### VRAM budget
 
-`image_upscale` ≈ **0.5GB** (Real-ESRGAN) — the **same** `MODEL_TABLE["image_upscale"]`
+`image_upscale` ≈ **4.9GB** (Real-ESRGAN at 4x; 1.3 GB at 2x) — the **same** `MODEL_TABLE["image_upscale"]`
 row Image Studio's Edit "Upscale" (Task 2.4) already registered. **No Flux
-base**, so the est peak is ~0.5GB and the margin under 16GB ≈ 15.5GB
-(`meta.vram_margin_gb`). Measured on the card: 1.3 GB at 2x and 4.9 GB at 4x (DV-267).
+base**, so the est peak is 4.9GB and the margin under 16GB ≈ 11GB
+(`meta.vram_margin_gb`). Both are measured on the card (DV-267).
 
 ### Sandbox behaviour (`01_SANDBOX_WORKFLOW.md`)
 

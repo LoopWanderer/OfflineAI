@@ -3,8 +3,15 @@ microphone (KI-225), and a lesson whose sound failed (KI-224)."""
 
 from __future__ import annotations
 
+import ast
+import inspect
+import json
+import re
+from pathlib import Path
+
 import pytest
 
+from backend.products.atelier.language_teacher import exercises
 from tests.test_recorder_js import MICROPHONE
 
 PIXEL = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
@@ -209,3 +216,33 @@ def test_every_lesson_says_that_the_course_is_written_by_ai(lesson_page):
         return [first, shown(note), note.textContent.replace(/\\s+/g, ' ').trim(), note.querySelectorAll('button').length];
     """) == [True, True, ("This course is written by AI. Words, grammar rules and facts can be wrong, "
                           "so check them before you rely on them."), 0]
+
+
+# ---------------------------------------------------------------------------
+# KI-218: "你好。" counted as wrong on the page for "你好"
+# ---------------------------------------------------------------------------
+
+
+def test_an_answer_with_a_full_stop_is_right_in_every_language(open_page):
+    """The page compares answers itself, with a list of signs of its own. It had "." twice and not "。"."""
+    server = SERVER.replace("items: words.map((w) => (", "items: words.map((w) => w.answer ? w : (")
+    ends = [".", "!", "?", "…", "。", "！", "？", "、", " "]
+    seen = open_page("pages/atelier.html", OPEN + """
+        const ends = %s;
+        course.units[0].lessons.push(lesson('Signs', [
+          { type: 'exercise', exercise_type: 'fill', question: 'Hello?', answer: '你好' }]));
+        click(byId('lt-course-back')); await later(200); await openCourse(); await chooseLesson(2);
+        const input = document.querySelector('.lt-exercise-input');
+        const say = (text) => { input.value = text; click(button('Check')); return document.querySelector('.lt-exercise-feedback').textContent; };
+        return [ends.map((end) => say('你好' + end)), say('你好吗')];
+    """ % json.dumps(ends), answers=server)
+    right = [exercises.normalize_answer("你好" + end) == "你好" for end in ends]
+    assert seen[0] == ["✓ Correct" if ok else "✗ Not quite" for ok in right] and right[4] and seen[1] == "✗ Not quite"
+
+
+def test_the_page_and_the_app_leave_out_the_same_signs():
+    root = Path(__file__).parent.parent
+    script = (root / "frontend/js/atelier_language_teacher.js").read_text(encoding="utf-8")
+    signs = json.loads(re.search(r'const _PUNCT = (".*");', script)[1])
+    code = inspect.getsource(exercises.normalize_answer)
+    assert len(set(signs)) == len(signs) and set(signs) == set(ast.literal_eval(re.search(r'norm\.strip\((".*")\)', code)[1]))

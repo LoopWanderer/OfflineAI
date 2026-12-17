@@ -106,7 +106,7 @@ class GgufFile:
 
     ``repo_candidates`` is an ordered list of filenames to try in the repo
     (the first that resolves wins) — a hedge against the exact published name
-    differing from what the app expects (e.g. bartowski's mmproj file may be
+    differing from what the app expects (e.g. the mmproj file may be
     published as ``mmproj-...-f16.gguf`` rather than ``...-mmproj-f16.gguf``).
     Whatever resolves is saved/renamed to ``local_name`` so it lands at the
     path ``backend/config.py`` (and ``vlm.py``) expects.
@@ -234,7 +234,7 @@ def build_manifest(
             repo_id="ggml-org/Qwen2.5-VL-7B-Instruct-GGUF",
             kind="gguf_files",
             phase_introduced=0,
-            license="Qwen research license (accept on the model page; GGUF repo is open)",
+            license="Apache-2.0",
             gated=False,
             dest_dir=models_gguf_dir,
             gguf_files=(
@@ -248,11 +248,11 @@ def build_manifest(
                 GgufFile(
                     local_name=config.VLM_MMPROJ_PATH.name,
                     # The mmproj filename is the most likely to differ between
-                    # the app's expectation and bartowski's published name —
+                    # the app's expectation and the published name —
                     # try the common variants, first hit wins, then rename.
                     repo_candidates=(
                         config.VLM_MMPROJ_PATH.name,             # ...-mmproj-f16.gguf
-                        "mmproj-Qwen2.5-VL-7B-Instruct-f16.gguf",  # bartowski prefix style
+                        "mmproj-Qwen2.5-VL-7B-Instruct-f16.gguf",  # prefix style
                         "mmproj-F16.gguf",
                         "Qwen2.5-VL-7B-Instruct-mmproj-F16.gguf",
                     ),
@@ -405,7 +405,8 @@ def build_manifest(
     # --- Phase 5: Audio Studio ----------------------------------------------
     # XTTS-v2: coqui-tts (0.28) resolves "tts_models/.../xtts_v2" to the HF repo
     # tts-hub/XTTS-v2 with snapshot_download (same ignore list), so it reads the
-    # shared HF cache. It still asks once to accept the CPML (KI-098).
+    # shared HF cache. Its licence (CPML) is accepted by the app
+    # (COQUI_TOS_AGREED=1, KI-098).
     manifest.append(
         ModelDownload(
             key="xtts",

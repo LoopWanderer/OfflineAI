@@ -52,7 +52,7 @@ each job waits up to `--timeout S` (default 1800 s; 60 s in mock mode) and
 ComfyUI's per-prompt limit is raised to match; the VRAM meter reads the card
 (NVML), so "nothing loaded" (P7-07, P7-08) is the run's starting reading plus
 `verify_common.IDLE_SLACK_GB` instead of exactly 0.0, and "loaded" is above it;
-`--clip` (an mp4: the drawn animated WebP can't reach VHS_LoadVideo, KI-093),
+`--clip` (a real clip: ReActor finds no face in the drawn stand-in),
 `--face-source` (a synthetic face) and `--staged-image` replace the drawn
 stand-ins; `--out DIR` saves every clip, to look at.
 
@@ -210,8 +210,8 @@ def _clip_data_url(frames: int = 6) -> str:
 
 
 def _clip() -> str:
-    """The `--clip` video when given (real mode needs one: an animated WebP
-    can't reach VHS_LoadVideo, KI-093), else the drawn 6-frame WebP."""
+    """The `--clip` video when given (real mode needs one: ReActor finds no
+    face in the drawn frames), else the drawn 6-frame WebP."""
     path = RUN.inputs.get("clip")
     return verify_common.file_data_url(path, "video/mp4") if path is not None else _clip_data_url()
 
@@ -761,7 +761,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     verify_common.add_arguments(parser, mock_timeout_s=JOB_TIMEOUT_S)
     parser.add_argument("--clip", type=Path, default=None, metavar="P",
                         help="the clip for face swap, upscale and style (an mp4; real mode "
-                        "needs one: an animated WebP can't reach VHS_LoadVideo, KI-093)")
+                        "needs one with a face in it)")
     parser.add_argument("--face-source", type=Path, default=None, metavar="P",
                         help="P7-02, P7-08: the face to swap onto the clip (a synthetic photo)")
     parser.add_argument("--staged-image", type=Path, default=None, metavar="P",
@@ -776,8 +776,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                  inputs={"clip": args.clip, "face_source": args.face_source,
                                          "staged_image": args.staged_image})
     if config.component_mode("comfy") == "real" and "clip" not in RUN.inputs:
-        print("[verify_phase7] warning: ComfyUI is real but no --clip was given; the drawn "
-              "animated WebP can't reach VHS_LoadVideo (KI-093)", flush=True)
+        print("[verify_phase7] warning: ComfyUI is real but no --clip was given; the face swap "
+              "finds no face in the drawn clip", flush=True)
     verify_common.raise_comfy_execution_timeout(config, RUN.timeout_s)
     # The no-GPU meter (the Model Manager's estimate) only when every engine
     # here is a mock; with one real, the meter reads the card (KI-148).

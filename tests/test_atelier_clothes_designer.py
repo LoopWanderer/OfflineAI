@@ -470,13 +470,11 @@ def test_outline_mask_errors_on_an_empty_cutout():
 # ===========================================================================
 
 
-def test_config_lists_pieces_options_and_mask_modes(env):
+def test_config_lists_pieces_and_options(env):
     body = client.get(f"{BASE}/config").json()
     assert [p["id"] for p in body["pieces"]] == list(config.CLOTHES_PIECES)
     top = next(p for p in body["pieces"] if p["id"] == "top")
     assert "neckline" in top["options"] and "sleeve" in top["options"]
-    assert body["mask_modes"] == list(config.CLOTHES_MASK_MODES)
-    assert body["default_mask_mode"] == "outline"
     assert "approximate" in body["note"]
 
 
@@ -556,7 +554,7 @@ def test_tryon_chain_order_masks_and_models(env, monkeypatch):
         "garments": [{"piece": "outerwear", "image": _garment(), "description": "camel wool trench coat"},
                      {"piece": "top", "image": _garment()},
                      {"piece": "bottom", "image": _garment(), "description": "navy wide-leg trousers"}],
-        "mask_mode": "outline", "upscale": True,
+        "upscale": True,
     })
     assert r.status_code == 200, r.text
     done = _wait(r.json()["id"])
@@ -569,7 +567,6 @@ def test_tryon_chain_order_masks_and_models(env, monkeypatch):
                                            config.CLOTHES_UPSCALE_KEY]
     steps = done["result"]["steps"]
     assert [s["piece"] for s in steps] == ["bottom", "top", "outerwear"]
-    assert all(s["mask_source"] == "outline" for s in steps)
     # The sandbox cut-out has no transparency, so the outline is a full-width band;
     # the upper band starts below the head.
     assert not passes[1]["mask"][:5].any() and passes[1]["mask"].any()
@@ -645,7 +642,7 @@ def test_tryon_keeps_each_garments_shape(env, monkeypatch):
 
     monkeypatch.setattr(comfy_driver, "run_workflow", spy)
     done = _wait(client.post(f"{BASE}/tryon", json={
-        "photo": _photo(240, 480), "mask_mode": "outline", "upscale": False,
+        "photo": _photo(240, 480), "upscale": False,
         "garments": [{"piece": "top", "image": _photo(300, 300, (200, 200, 200))},
                      {"piece": "bottom", "image": _photo(200, 400, (200, 200, 200))}],
     }).json()["id"])
@@ -680,7 +677,7 @@ def test_a_phone_photo_taken_upright_is_tried_on_upright(env, monkeypatch):
     monkeypatch.setattr(image_service, "run_tryon_pass", spy)
     done = _wait(client.post(f"{BASE}/tryon", json={
         "photo": _phone_photo(240, 480), "garments": [{"piece": "top", "image": _garment()}],
-        "mask_mode": "outline", "upscale": False,
+        "upscale": False,
     }).json()["id"])
     assert done["status"] == "complete", done
     assert people[0].size == (240, 480)
@@ -693,38 +690,12 @@ def test_an_upload_that_needs_no_turn_is_not_encoded_again():
     assert size == (30, 60) and data == base64.b64decode(_photo(30, 60).split(",", 1)[1])
 
 
-def test_tryon_auto_mask_falls_back_to_the_outline(env, monkeypatch):
-    def broken(*args, **kwargs):
-        raise comfy_driver.ComfyExecutionError("node type CatVTONAutoMasker not found")
-
-    monkeypatch.setattr(tryon_prep, "build_agnostic_mask", broken)
-    done = _wait(client.post(f"{BASE}/tryon", json={
-        "photo": _photo(), "garments": [{"piece": "dress", "image": _garment()}],
-        "mask_mode": "auto", "upscale": False,
-    }).json()["id"])
-    assert done["status"] == "complete", done
-    assert done["result"]["steps"][0]["mask_source"] == "outline"
-    assert any("automatic mask failed" in n for n in done["result"]["notes"])
-    assert done["meta"]["model_order"] == [config.CLOTHES_OUTLINE_KEY, config.CLOTHES_TRYON_KEY]
-
-
-def test_tryon_auto_mask_when_it_works_skips_the_cutout(env):
-    done = _wait(client.post(f"{BASE}/tryon", json={
-        "photo": _photo(), "garments": [{"piece": "top", "image": _garment()}],
-        "mask_mode": "auto", "upscale": False,
-    }).json()["id"])
-    assert done["status"] == "complete", done
-    assert done["result"]["steps"][0]["mask_source"] == "auto"
-    assert done["meta"]["model_order"] == [config.CLOTHES_TRYON_KEY]
-
-
 @pytest.mark.parametrize("body", [
     {"garments": []},
     {"garments": [{"piece": "cape", "image": "x"}]},
     {"garments": [{"piece": "dress", "image": "x"}, {"piece": "top", "image": "x"}]},
     {"garments": [{"piece": "top", "image": "x"}, {"piece": "top", "image": "x"}]},
     {"garments": [{"piece": "top", "image": "data:image/png;base64,AAAA"}]},
-    {"garments": [{"piece": "top", "image": "x"}], "mask_mode": "lasso"},
 ])
 def test_tryon_rejects_bad_requests(env, body):
     payload = {"photo": _photo(), **body}

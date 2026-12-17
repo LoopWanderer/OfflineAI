@@ -817,7 +817,7 @@ def check_restart_empties_kb(
     return CheckResult(
         "P0-14", "Server restart empties the KB (wipe logic)", passed, detail,
         hardware_note="With --base-url, bouncing the LIVE server and seeing "
-        "GET /api/kb/list empty is the manual checklist step §14.",
+        "GET /api/kb/list empty is the manual checklist step §11.",
     )
 
 

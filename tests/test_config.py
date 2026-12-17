@@ -111,11 +111,16 @@ def restore_modes(monkeypatch):
 
 
 def test_execution_mode_real_flips_every_component(restore_modes):
+    """All but Try-On's automatic mask: its recipe can't run (KI-049), so a try-on without a
+    painted mask failed in full real mode (KI-217). Named itself, it is real."""
     restore_modes.delenv("OFFLINE_AI_COMPONENT_MODES", raising=False)
     restore_modes.setattr(config, "EXECUTION_MODE", "real")
     config._resolve_component_modes()
-    assert all(v == "real" for v in config.COMPONENT_MODE.values())
-    assert config.component_mode("vlm") == "real"
+    assert {name for name, mode in config.COMPONENT_MODE.items() if mode != "real"} == {"tryon_mask"}
+    assert config.component_mode("vlm") == "real" and config.component_mode("tryon_mask") == "mock"
+    restore_modes.setenv("OFFLINE_AI_COMPONENT_MODES", "tryon_mask=real")
+    config._resolve_component_modes()
+    assert config.component_mode("tryon_mask") == "real"
 
 
 def test_component_modes_env_overrides_individual_components(restore_modes):

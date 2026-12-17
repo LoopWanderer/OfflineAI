@@ -36,7 +36,7 @@ VENV="$BASE/venv"
 # folder name -> git repo. Each entry is the custom-node pack providing node
 # types referenced by the recipes under backend/products/**/workflows/.
 declare -A NODE_REPOS=(
-    [ComfyUI-GGUF]=https://github.com/city96/ComfyUI-GGUF                     # UnetLoaderGGUF, CLIPLoaderGGUF
+    [ComfyUI-GGUF]=https://github.com/city96/ComfyUI-GGUF                     # UnetLoaderGGUF
     [ComfyUI-MultiGPU]=https://github.com/pollockjj/ComfyUI-MultiGPU          # DualCLIPLoaderGGUFMultiGPU (T5 -> RAM)
     [ComfyUI-KJNodes]=https://github.com/kijai/ComfyUI-KJNodes                 # ImageConcanate
     [comfyui_controlnet_aux]=https://github.com/Fannovel16/comfyui_controlnet_aux  # AIO_Preprocessor

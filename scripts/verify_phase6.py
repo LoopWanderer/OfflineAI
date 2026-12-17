@@ -762,7 +762,7 @@ def check_clothes_designer(api: Api, ctx: Context, log: _LogCapture) -> CheckRes
     tryon_meta: dict = {}
     if len(pieces) == 2 and not tryon_skipped:
         tryon_job = api.submit(design_jobs, CLOTHES_BASE, "/tryon", {
-            "photo": photo, "mask_mode": "outline", "upscale": True,
+            "photo": photo, "upscale": True,
             "garments": [{"piece": p["piece"], "image": p["variants"][0]["data_url"],
                           "description": p.get("description", "")} for p in pieces],
         })
@@ -774,8 +774,6 @@ def check_clothes_designer(api: Api, ctx: Context, log: _LogCapture) -> CheckRes
         steps = result.get("steps") or []
         if [s.get("piece") for s in steps] != ["bottom", "top"]:
             problems.append(f"expected the bottom tried on before the top, got {[s.get('piece') for s in steps]}")
-        if not all(s.get("mask_source") == "outline" for s in steps):
-            problems.append(f"expected outline masks (KI-049), got {[s.get('mask_source') for s in steps]}")
         want_order = [config.CLOTHES_OUTLINE_KEY, config.CLOTHES_TRYON_KEY, config.CLOTHES_UPSCALE_KEY]
         if tryon_meta.get("model_order") != want_order:
             problems.append(f"expected model order {want_order}, got {tryon_meta.get('model_order')}")

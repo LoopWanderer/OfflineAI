@@ -230,7 +230,7 @@ finding on why a post-hoc poll can understate a burst-load engine).
 | Job | Dominant engine | Sandbox peak (log-derived estimate) | Real peak |
 |---|---|--:|--:|
 | Face Swap | ReActor + InsightFace (`video_faceswap`, base-independent) | 2.00 GB | 3.85 GB ¹ |
-| Upscale | Real-ESRGAN (`image_upscale`, base-independent) | 0.50 GB | 1.01 GB ¹ |
+| Upscale | Real-ESRGAN (`image_upscale`, base-independent) | 4.90 GB (4×) | 1.01 GB (2×) ¹ |
 | Style, the filter looks | none (CPU) | +0 GB | +0 GB ¹ |
 | Style, Anime | the vision model, then FLUX Q5_K_S + ControlNet (`image_control`) | 14.00 GB | 15.40 GB ¹ |
 | Staging clip (Phase 3) | none (CPU) | +0 GB | +0 GB ¹ |
