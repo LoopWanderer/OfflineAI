@@ -13,6 +13,10 @@ reads the reply as it is and, when that fails, once more with such slips mended:
 It never guesses at words: a text that isn't closed, an unquoted word or a key without a
 value stays an error. A reply that was cut off because it got too long isn't mended
 either: closing its brackets would pass half an answer off as a whole one.
+
+One more slip is read only for a caller that asks for it (`names_in_lists`), since it is
+a question of what the list is for: `["Ella": "in the hut"]`, a list written like an
+object, is `[{"Ella": "in the hut"}]` (KI-250).
 """
 
 from __future__ import annotations
@@ -27,14 +31,20 @@ _ELLIPSIS = re.compile(r"\.{3}|…")
 _EMPTY = re.compile(r"[{\[]\s*(?:\.{3}|…)\s*[}\]]")
 _PLAIN = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\b(?:true|false|null|True|False|None)\b")
 _PYTHON_WORDS = {"True": "true", "False": "false", "None": "null"}
-_CLOSES = {"{": "}", "[": "]"}
+# "(" stands for the object put around one `"name": value` in a list.
+_CLOSES = {"{": "}", "[": "]", "(": "}"}
 
 
 class NoJsonError(ValueError):
-    """The reply holds no JSON object that can be read."""
+    """The reply holds no JSON object that can be read. `near`: the piece of it around
+    the place where it goes wrong, if there is one."""
+
+    def __init__(self, message: str, near: str = "") -> None:
+        super().__init__(message)
+        self.near = near
 
 
-def read_object(reply: str) -> Dict[str, Any]:
+def read_object(reply: str, *, names_in_lists: bool = False) -> Dict[str, Any]:
     """The JSON object in `reply` (a code fence or sentences around it don't matter).
     Raises `NoJsonError`, whose text can be sent back to the model."""
     text = str(reply or "")
@@ -46,13 +56,14 @@ def read_object(reply: str) -> Dict[str, Any]:
     except json.JSONDecodeError as exc:
         if vlm.ran_out_of_room(reply):
             raise NoJsonError("the JSON stops before its end: make it shorter") from exc
-        mended = _mend(text[start:])
+        mended = _mend(text[start:], names_in_lists)
         try:
             data = json.loads(mended, strict=False) if mended else None
         except json.JSONDecodeError:
             data = None
         if data is None:
-            raise NoJsonError(f"the JSON does not parse: {exc.msg} at char {exc.pos}") from exc
+            raise NoJsonError(f"the JSON does not parse: {exc.msg} at char {exc.pos}",
+                              exc.doc[max(0, exc.pos - 60):exc.pos + 30].strip()) from exc
     if not isinstance(data, dict):
         raise NoJsonError("the JSON is not an object")
     return data
@@ -70,7 +81,7 @@ def _end_of_text(text: str, start: int) -> int:
     return -1
 
 
-def _mend(text: str) -> Optional[str]:
+def _mend(text: str, names_in_lists: bool = False) -> Optional[str]:
     """`text`, from its first "{" to the end of that object, with the slips above mended;
     None when something else is wrong with it."""
     out: List[str] = []
@@ -88,6 +99,15 @@ def _mend(text: str) -> Optional[str]:
         drop_last_comma()
         out.append(_CLOSES[open_brackets.pop()])
 
+    def name_to_object() -> bool:
+        """Put an object around the text that ended last, the name in `["name": value]`."""
+        last = next((at for at in range(len(out) - 1, -1, -1) if out[at].strip()), -1)
+        if open_brackets[-1:] != ["["] or not after_value or not out[last].startswith('"'):
+            return False
+        out.insert(last, "{")
+        open_brackets.append("(")
+        return True
+
     i = 0
     while i < len(text):
         char = text[i]
@@ -95,6 +115,10 @@ def _mend(text: str) -> Optional[str]:
             out.append(char)
             i += 1
             continue
+        if after_value and open_brackets[-1:] == ["("]:
+            close()  # `name: value` is complete
+        if char == ":" and names_in_lists:
+            name_to_object()
         if char == ",":
             if after_value:
                 out.append(",")

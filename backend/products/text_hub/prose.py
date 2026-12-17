@@ -112,9 +112,12 @@ def _with_more_text(message: dict, more: str) -> dict:
 async def ask_for_json(
     client: vlm.ChatClient, messages: List[dict], *, parse: Callable[[str], Optional[T]],
     max_tokens: int, temperature: float, label: str = "", account: Account = _no_account,
+    what_was_wrong: Optional[Callable[[str], str]] = None,
 ) -> Optional[T]:
     """`parse` of the model's reply, or None. A reply it can't read is asked for once
-    more, with twice the room when the first was cut off."""
+    more, with twice the room when the first was cut off. `what_was_wrong` says of such a
+    reply what the model has to do better: asked for in the same words, it makes the same
+    slip again (KI-250)."""
     for attempt in (1, 2):
         account(label if attempt == 1 else f"{label}:again", messages, max_tokens)
         reply = await client.chat(messages, max_tokens=max_tokens, temperature=temperature)
@@ -122,6 +125,10 @@ async def ask_for_json(
         if parsed is not None or vlm.is_canned(client):
             return parsed
         cut_off = vlm.ran_out_of_room(reply)
-        log.info("%s: the reply can't be read%s", label or "a plan", " (it was cut off)" if cut_off else "")
+        wish = what_was_wrong(reply) if what_was_wrong is not None else ""
+        log.info("%s: the reply can't be read%s%s", label or "a plan", " (it was cut off)" if cut_off else "",
+                 f": {wish}" if wish else "")
         max_tokens = 2 * max_tokens if cut_off else max_tokens
+        if wish and attempt == 1:
+            messages = [*messages[:-1], _with_more_text(messages[-1], wish)]
     return None

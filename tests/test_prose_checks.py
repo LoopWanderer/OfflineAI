@@ -477,6 +477,41 @@ def test_a_chapter_without_usable_notes_answers_nothing(tmp_path):
     assert any("couldn't sum up chapter 2." in note for note in longform.book_notes(book))
 
 
+NOTES = '{"happened": "The sisters reach the hut.", "now": %s, "facts": ["Ella found the key"], "answered": []}'
+
+
+@pytest.mark.parametrize("now, lines", [
+    ('["Ella: in the hut", "The map: lost"]', ["Ella: in the hut", "The map: lost"]),  # as it was asked for before
+    ('{"Ella": "in the hut", "The map": "lost"}', ["Ella: in the hut", "The map: lost"]),  # as it is now
+    ('["Ella and Lila": "outside the chamber", "The map": "lost"]', ["Ella and Lila: outside the chamber", "The map: lost"]),
+    ('[{"Ella": "in the hut", "Lila": "gone"}, "The map: lost"]', ["Ella: in the hut", "Lila: gone", "The map: lost"]),
+    ('[{"name": "Ella", "where": "in the hut", "how": "tired"}]', ["Ella: in the hut, tired"]),
+    ('{"Ella": {"where": "in the hut", "how": "tired"}, "Lila": "", "Tom": ["wet", "cold"]}', ["Ella: in the hut, tired", "Tom: wet, cold"]),
+    ("[]", []), ("null", []), ("7", []),
+])
+def test_how_things_stand_is_read_however_the_model_writes_it(now, lines):
+    """KI-250: 29 of 70 chapters had no notes, most because of the third one here."""
+    record = longform.parse_record(NOTES % now, [])
+    assert record.now == lines and record.facts == ["Ella found the key"]
+
+
+@pytest.mark.parametrize("first, told", [
+    ('{"happened": "She said "go" and left.", "now": {}}', 'It goes wrong here: {"happened": "She said "go" and left.'),
+    (cut('{"happened": "They go.", "facts": ["They go", "They go", "They'), "until it was cut off. Write at most 8 entries"),
+    ("What a lovely chapter!", "was no valid JSON. "),
+    ('{"now": {"Ella": "in the hut"}}', 'said nothing under "happened"'),
+])
+def test_the_second_try_at_the_notes_hears_what_was_wrong(first, told):
+    model = Model(first, NOTES % '{"Ella": "in the hut"}')
+    plan = longform.ChapterPlan(number=1, title="Tide", arc="", pov="Mara")
+    record = run(longform.record_chapter(plan, "They go.", [], client=model, accountant=longform.TokenAccountant(window=16384)))
+    assert record.now == ["Ella: in the hut"]
+    asked, again = map(user, model.asked)
+    assert again.startswith(asked) and told in again[len(asked):] and "Your last try" not in asked
+    # The example asks for an object: as a list of "name: how" it led to the slip.
+    assert '"now": {"<name' in asked and not re.search(r'\["<[^"]*>: <', asked)
+
+
 @pytest.mark.parametrize("sentence", ["The tide came in and nobody spoke of it. ", "潮が満ちても誰も何も言わなかった。"])
 def test_a_chapter_too_long_for_the_window_is_noted_from_its_beginning_and_end(sentence):
     text = "BEGIN " + sentence * (90_000 // len(sentence)) + " END"

@@ -88,7 +88,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel
 
-from backend import config, vlm
+from backend import config, model_json, vlm
 from backend.knowledge_base.retrieve import Chunk, Retriever, build_embedder
 from backend.products.text_hub import prose, text_checks
 
@@ -2017,18 +2017,45 @@ _NO_ANSWER_RE = re.compile(
     r"remains? (?:open|a mystery|to be)|still open|no answer)\b", re.IGNORECASE)
 
 
+# In {"name": "Ella", "where": "in the hut"} the keys say what the texts are; in
+# {"Ella": "in the hut"} the key is her name.
+_LABELS = frozenset("name person character who what thing item object fact event where how state status location "
+                    "situation description".split())
+
+
+def _said(value) -> str:
+    """A piece of the notes in one line, however the model built it."""
+    if isinstance(value, (dict, list)):
+        return ", ".join(filter(None, map(_said, value.values() if isinstance(value, dict) else value)))
+    return " ".join(_as_str(value).split())
+
+
+def _note_lines(value) -> List[str]:
+    """The entries of "now" or "facts", a line each: from a list of texts, from an object
+    {name: how it is}, or from a list with objects in it (KI-250)."""
+    lines: List[str] = []
+    for entry in value if isinstance(value, list) else [value] if isinstance(value, (str, dict)) else []:
+        if not isinstance(entry, dict):
+            lines.append(_said(entry))
+        elif entry and _as_str(next(iter(entry))).lower() in _LABELS:
+            first, *rest = map(_said, entry.values())
+            lines.append(": ".join(filter(None, (first, ", ".join(filter(None, rest))))))
+        else:
+            lines += [f"{name}: {how}" for name, how in ((_as_str(k), _said(v)) for k, v in entry.items()) if how]
+    return [line for line in lines if line]
+
+
 def parse_record(reply: str, open_threads: Sequence[PlotThread]) -> Optional[ChapterRecord]:
     """The notes in the model's reply, or None. A question is among the answered ones only
     when it is one of `open_threads` and the notes say what the answer is; whether it is
     really answered is for `record_chapter` to check."""
-    obj = _extract_json_object(reply or "")
-    happened = " ".join(_as_str(obj.get("happened")).split()) if isinstance(obj, dict) else ""
+    try:
+        obj = model_json.read_object(reply or "", names_in_lists=True)
+    except model_json.NoJsonError:
+        return None
+    happened = " ".join(_as_str(obj.get("happened")).split())
     if not happened:
         return None
-
-    def lines(key: str) -> List[str]:
-        found = [": ".join(_as_str(v) for v in f.values()) if isinstance(f, dict) else f for f in (obj.get(key) or [])]
-        return [" ".join(f.split()) for f in found if isinstance(f, str) and f.strip()]
 
     answered: Dict[str, str] = {}
     evidence: Dict[str, str] = {}
@@ -2039,8 +2066,21 @@ def parse_record(reply: str, open_threads: Sequence[PlotThread]) -> Optional[Cha
         if number.isdigit() and 1 <= int(number) <= len(open_threads) and answer and not _NO_ANSWER_RE.search(answer):
             question = open_threads[int(number) - 1].description
             answered[question], evidence[question] = answer, " ".join(_as_str(entry.get("sentence")).split())
-    return ChapterRecord(happened=happened, facts=lines("facts")[:_MOST_FACTS], answered=answered,
-                         evidence=evidence, now=lines("now")[:_MOST_FACTS])
+    return ChapterRecord(happened=happened, facts=_note_lines(obj.get("facts"))[:_MOST_FACTS], answered=answered,
+                         evidence=evidence, now=_note_lines(obj.get("now"))[:_MOST_FACTS])
+
+
+def _wrong_with_notes(reply: str) -> str:
+    """What the second try has to do better than `reply`, which `parse_record` couldn't read."""
+    if vlm.ran_out_of_room(reply):
+        return (f"Your last try went on and on until it was cut off. Write at most {_MOST_FACTS} entries under each "
+                "name, every one in a single short sentence, and none of them twice.")
+    try:
+        model_json.read_object(reply or "", names_in_lists=True)
+    except model_json.NoJsonError as exc:
+        return ("Your last try was no valid JSON" + (f". It goes wrong here: {exc.near}\n" if exc.near else ". ")
+                + "Close every bracket and every quotation mark, and inside a text use only single quotation marks.")
+    return 'Your last try said nothing under "happened".'
 
 
 _BEFORE, _AFTER = 4, 2  # how many sentences around an answer are read with it
@@ -2155,7 +2195,7 @@ async def record_chapter(
         (f"Questions the book still has to answer:\n{questions}\n\n" if questions else "")
         + f"{chapter_heading(plan.number, plan.title)}\n\n{chapter_text}\n\n---\nReturn ONLY a JSON object:\n"
         '{"happened": "<what happens in this chapter, in order, in 50 to 80 words, with how it ends>", '
-        '"now": ["<name of a person or an important thing>: <where they are and how things stand with them at the end>"], '
+        '"now": {"<name of a person or an important thing>": "<where they are and how things stand with them at the end>"}, '
         '"facts": ["<something that is now done and stays so: who found, learned, got, lost, decided or did what>"], '
         '"answered": [{"question": <number from the list>, "answer": "<the answer as the text gives it>", '
         '"sentence": "<the sentence of the chapter that gives it, copied word for word>"}]}\n'
@@ -2165,7 +2205,7 @@ async def record_chapter(
     record = await prose.ask_for_json(
         client, _messages(system, directive), parse=lambda reply: parse_record(reply, open_threads),
         max_tokens=config.NOVEL_CHAPTER_OUTLINE_MAX_TOKENS, temperature=0.2,
-        label=f"ch{plan.number}:notes", account=accountant.account,
+        label=f"ch{plan.number}:notes", account=accountant.account, what_was_wrong=_wrong_with_notes,
     )
     if record is None:
         log.warning("novel ch.%d: no usable notes on it; later chapters get its plan instead", plan.number)

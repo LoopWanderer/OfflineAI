@@ -53,6 +53,35 @@ def test_half_an_answer_is_not_passed_off_as_a_whole_one():
     assert read_object(vlm.Reply('{"a": 1} and then', "length")) == {"a": 1}  # whole all the same
 
 
+@pytest.mark.parametrize("reply, data", [
+    ('{"now": ["Ella and Lila": "in the hut", "The map": "lost"], "b": 1}',
+     {"now": [{"Ella and Lila": "in the hut"}, {"The map": "lost"}], "b": 1}),
+    ('{"now": ["Ella: at home", "Lila" : "in the hut"]}', {"now": ["Ella: at home", {"Lila": "in the hut"}]}),
+    ('{"now": ["Ella": {"where": "hut"}, "Lila": ["tired", "wet"] "Tom"]}',
+     {"now": [{"Ella": {"where": "hut"}}, {"Lila": ["tired", "wet"]}, "Tom"]}),
+    ('{"now": ["Ella": "in the hut"', {"now": [{"Ella": "in the hut"}]}),
+])
+def test_a_list_written_like_an_object_is_read_where_it_is_asked_for(reply, data):
+    """KI-250: 34 of 38 unreadable notes on a chapter of a novel."""
+    assert read_object(reply, names_in_lists=True) == data
+    with pytest.raises(NoJsonError):  # everywhere else it stays an error
+        read_object(reply)
+
+
+@pytest.mark.parametrize("reply", [
+    '{"a": ["x": ]}', '{"a": [: "x"]}', '{"a": ["x": "y": "z"]}', '{"a": [1: "x"]}', '{"a": ["x": y]}', '{"a": "b": "c"}',
+])
+def test_a_name_without_its_value_stays_an_error(reply):
+    with pytest.raises(NoJsonError):
+        read_object(reply, names_in_lists=True)
+
+
+def test_the_error_shows_the_place():
+    with pytest.raises(NoJsonError) as error:
+        read_object('{"a": "fine", "b": "he said "go" to me"}')
+    assert 'he said "go" to me' in error.value.near and len(error.value.near) <= 90
+
+
 @pytest.mark.parametrize("name", [n for n in BROKEN if n != "_about"])
 def test_the_real_models_answers_can_be_read(name):
     data = read_object(BROKEN[name])
