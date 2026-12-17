@@ -193,7 +193,10 @@ to Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows DV-054…DV-059.
      with **its own act only** → **all scenes of the book** (`generate_scene_plan`, about 12
      a call, each with one event and one thing that changes) → **scene prose**. A part of a
      plan that tells what an earlier part tells (`text_checks.told_before`, or the same
-     title) is asked for once more. The last chapters' prompts carry the planned ending.
+     title) is asked for once more. Then the whole plan is looked at again, and each chapter that
+     still tells an earlier one again is planned anew by itself, with the rest of the plan before
+     it (`plan_doubles_anew`, KI-237; `scripts/plan_novels.py` shows what it does without writing
+     a book). The last chapters' prompts carry the planned ending.
      Each level asks the VLM for compact JSON and falls back to a deterministic
      **structural planner** when the reply can't be parsed (the sandbox mock
      emits no JSON) — a real template planner that threads **one named cast**
@@ -236,7 +239,8 @@ to Phase 8 — see `docs/DEFERRED_VERIFICATION.md` rows DV-054…DV-059.
      of its text in sentences used before is written once more, and the better
      one is kept (KI-187). The same for a scene of a novel with Chinese characters in
      a book that isn't Chinese or Japanese, which the premise tells (KI-210), and for a scene in another language than the
-     premise's (`text_checks.foreign_language`, KI-251): the request then names the language, and a try in the wrong one is
+     premise's (`text_checks.foreign_language`, KI-251). The requests for a book that isn't in English name its language
+     from the first one on, the plan's too, and its headings are in it ("Kapitel 1", KI-259), and a try in the wrong one is
      never kept over a better one. Chinese in the plan is put right before the scenes take it up (`put_plan_right`). An
      unreadable plan is asked for a second time; with the notes on a chapter the request says what was wrong (KI-250).
   7. **Token budgeting** (`TokenAccountant`) — every call's estimated
@@ -272,7 +276,8 @@ then **per chapter** it makes **one call per scene +
 one for the notes on the finished chapter** (scenes/chapter ≈
 `words_per_chapter / NOVEL_WORDS_PER_SCENE`, default **2** for a 1500-word
 chapter → **3 calls/chapter**). On top come one short call for every answer to a plot
-question that is checked, parts of the plan that are asked for twice, scenes written
+question that is checked, parts of the plan that are asked for twice, at most one short call
+for every two chapters to plan repeated ones anew, scenes written
 twice, endings of cut-off scenes and a closing scene. Every call stays far under
 the 16 384-token context window (see the token log), so a full book **never**
 approaches an overflow.

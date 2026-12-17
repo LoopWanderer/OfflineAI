@@ -38,6 +38,11 @@ VLM that is still warm before ACE-Step loads, KI-135, fixed 2026-12-12).
   stay as they are.
 - `hours.py` — people paid by the hour (KI-213): whether a line's note names other hours than its sum uses ("4 waiters
   for 4 hours each", counted with one). Such a line is marked by `choices.py`; no number changes.
+- `names.py` — what a line is when its name doesn't say it (KI-260): five lines called by the caterer's name get the names
+  the offer has for their prices, or what their notes say, and the caterer goes into the note. Before anything else
+  reads the names, and only in a plan that is being made.
+- `tables.py` — what stands on a table is counted once per table and not per guest (KI-261, `OWNER_DECISIONS.md` BH).
+  The page says so on the line. Place cards, napkins, favours and the like stay, and so does a number somebody asked for.
 - `planner.py` — VLM plan author (mock/real, KB-grounded, auto-retry) + chat helper.
 - `invitations.py` — Flux background + Pillow overlay.
 - `photo_tools.py` — dispatch to reused Image Studio Edit recipes.

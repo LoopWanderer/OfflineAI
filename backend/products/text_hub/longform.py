@@ -1322,19 +1322,92 @@ def outline_parts(target_chapters: int) -> int:
     return math.ceil(target_chapters / max(1, config.NOVEL_OUTLINE_PART_CHAPTERS))
 
 
+def _same_as(plan: ChapterPlan, others: Sequence[ChapterPlan], names: str) -> List[ChapterPlan]:
+    """Which of `others` tell what `plan` tells, or bear its title."""
+    own_title = plan.title != f"Chapter {plan.number}"
+    return [other for other in others if (own_title and plan.title.casefold() == other.title.casefold())
+            or text_checks.told_before(plan.arc, [other.arc], names)]
+
+
 def _told_twice(plans: Sequence[ChapterPlan], before: Sequence[ChapterPlan], names: str) -> List[str]:
     """Which of `plans` tell what an earlier chapter tells, or bear its title: one line each."""
     found, earlier = [], list(before)
     for plan in plans:
-        own_title = plan.title != f"Chapter {plan.number}"
-        for other in earlier:
-            if (own_title and plan.title.casefold() == other.title.casefold()) or \
-                    text_checks.told_before(plan.arc, [other.arc], names):
-                found.append(f"- chapter {plan.number} ({plan.title}: {plan.arc[:160]}) tells what chapter "
-                             f"{other.number} ({other.title}: {other.arc[:160]}) tells")
-                break
+        other = next(iter(_same_as(plan, earlier, names)), None)
+        if other is not None:
+            found.append(f"- chapter {plan.number} ({plan.title}: {plan.arc[:160]}) tells what chapter "
+                         f"{other.number} ({other.title}: {other.arc[:160]}) tells")
         earlier.append(plan)
     return found
+
+
+def doubled_chapters(bible: StoryBible, outline: BookOutline) -> Dict[int, List[int]]:
+    """The chapters that tell an earlier one again, each with those it repeats. The standard
+    plan (`from_template`) says "rising action" many times and isn't meant."""
+    names = " ".join(bible.character_names())
+    plans = [plan for plan in outline.chapters if not plan.from_template]
+    found = {plan.number: [other.number for other in _same_as(plan, plans[:i], names)] for i, plan in enumerate(plans)}
+    return {number: others for number, others in found.items() if others}
+
+
+async def plan_doubles_anew(
+    spec: NovelSpec, bible: StoryBible, outline: BookOutline, *, client: vlm.ChatClient, accountant: TokenAccountant,
+    is_cancelled: Optional[Callable[[], bool]] = None,
+) -> None:
+    """Look at the whole plan once more and plan each chapter that tells an earlier one again
+    anew, by itself (KI-237). The repeats were found before: the part they stand in was asked
+    for once more, and the model wrote all of it anew, with new repeats in it. Here it sees
+    the rest of the plan and writes one chapter. A new one is kept when it repeats fewer
+    others. At most `NOVEL_REPLAN_SHARE` calls for each chapter of the book, and two for the same one.
+
+    To take this out: this function, `doubled_chapters` and the call in `run_novel`."""
+    total = len(outline.chapters)
+    calls_left = 0 if vlm.is_canned(client) else round(config.NOVEL_REPLAN_SHARE * total)
+    names = " ".join(bible.character_names())
+    system = ("You are a novelist who repairs the plan of a book. One chapter tells what another one has told already. "
+              "You give it an event of its own.")
+
+    def line(plan: ChapterPlan) -> str:
+        return f"{plan.number}. {plan.title}: {plan.arc[:160]}"
+
+    first_found = doubled_chapters(bible, outline)
+    for again in (False, True):
+        for number in doubled_chapters(bible, outline):
+            others = [plan for plan in outline.chapters if plan.number != number and not plan.from_template]
+            old = outline.chapters[number - 1]
+            repeated = _same_as(old, others, names)
+            if not repeated or calls_left <= 0:
+                continue
+            if is_cancelled is not None and is_cancelled():
+                raise NovelCancelled()
+            before, after = (outline.chapters[number - 2] if number > 1 else None), outline.chapters[number:]
+            directive = "\n\n".join(part for part in (
+                bible.render(), _story_of(bible, number, number, total),
+                "The chapters before it (all of this has happened):\n" + "\n".join(map(line, outline.chapters[:number - 1])),
+                "The chapters after it (all of this is still to come):\n" + "\n".join(map(line, after)) if after else "",
+                f"Chapter {line(old)}\ntells again what is told here:\n" + "\n".join(map(line, repeated[:3])),
+                f"Plan chapter {number} anew. One thing happens in it that stands nowhere else in the plan: another find, "
+                "setback, quarrel, meeting, loss or decision, with its place and the people in it."
+                + (f" It follows from chapter {before.number}" if before else "")
+                + (f"{' and' if before else ' It'} leads to chapter {number + 1}." if after else ", and it ends the book.")
+                + " It has a title that no other chapter has. Return ONLY a JSON object:\n"
+                f'{{"chapters": [{{"number": {number}, "title": "<title>", "arc": "<what happens in this chapter and what is '
+                'different after it, in one or two sentences>", "pov": "<point-of-view character>"}]}'
+                + _in_language(spec.language(bible.logline))) if part)
+            messages = _messages(system, directive)
+            accountant.account(f"replan:{number}{':again' if again else ''}", messages, _REPLAN_TOKENS)
+            calls_left -= 1
+            reply = await client.chat(messages, max_tokens=_REPLAN_TOKENS, temperature=0.9 if again else 0.7)
+            new = next(iter(_model_chapters(reply, number, number, spec, bible)), None)
+            if new and new.arc != _beat_for(number, total) and len(_same_as(new, others, names)) < len(repeated):
+                outline.chapters[number - 1] = new
+    if first_found:
+        left = doubled_chapters(bible, outline)
+        log.info("novel plan: %s told an earlier one again; still so after planning them anew: %s",
+                 _chapters(sorted(first_found)), _chapters(sorted(left)) if left else "none")
+
+
+_REPLAN_TOKENS = 300
 
 
 async def generate_book_outline(
@@ -2779,7 +2852,7 @@ class NovelEvent:
     """One progress tick handed to `run_novel(..., on_event=...)`. The route maps
     these onto the async `Job` (jobs.py) so the poll shows chapter/scene."""
 
-    # "bible" | "story" | "planning" | "outline" | "scene_plan" | "chapter_start" | "scene" | "reading" |
+    # "bible" | "story" | "planning" | "plan_check" | "outline" | "scene_plan" | "chapter_start" | "scene" | "reading" |
     # "chapter_done" | "assembling"
     stage: str
     chapter: int = 0
@@ -2889,6 +2962,8 @@ async def run_novel(
         on_part=lambda first, last: emit(NovelEvent(
             stage="planning", chapter=first, last_chapter=last, total_chapters=spec.target_chapters)),
     )
+    emit(NovelEvent(stage="plan_check", total_chapters=spec.target_chapters))
+    await plan_doubles_anew(spec, bible, outline, client=chat_client, accountant=acct, is_cancelled=cancelled)
     await put_plan_right(spec, outline.chapters, client=chat_client, accountant=acct, label="book_outline")
     notes = plan_notes(bible, outline)
     emit(NovelEvent(stage="outline", total_chapters=len(outline.chapters), outline=outline, notes=notes))

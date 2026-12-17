@@ -2,7 +2,7 @@
 
 "Table arrangement: 26 euros each" became 40 pieces for 40 guests, 1,040 euros, where one for
 each of five tables is meant, 130 euros. So a new plan's line gets one per table (the owner's
-answer BG), and the page says so on the line, where the number can be changed. Only when
+answer BH), and the page says so on the line, where the number can be changed. Only when
 
   * the line is a thing for the table, by its name or by what the offer calls it at that price;
     place cards, napkins, menu cards, favours and the like are for each guest and stay,

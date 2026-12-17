@@ -1038,6 +1038,8 @@ def _make_novel_reporter(job: jobs.Job):
                 "Planning the chapters" if event.last_chapter - event.chapter + 1 >= event.total_chapters
                 else f"Planning chapters {event.chapter} to {event.last_chapter} of {event.total_chapters}"
             ))
+        elif event.stage == "plan_check":
+            job.set_stage("outline", phase="Checking the plan for chapters that repeat each other")
         elif event.stage == "outline" and event.outline is not None:
             job.set_notes(event.notes)
             job.set_plan([
