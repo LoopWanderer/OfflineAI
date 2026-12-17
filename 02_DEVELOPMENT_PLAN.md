@@ -154,7 +154,7 @@ Phase 9  Final offline acceptance: disconnect network, run every product end-to-
 |---|---|---|
 | VLM vision wiring (GGUF) | Needs the mmproj file + a recent llama.cpp build | Ship **both** GGUF files; pin a llama.cpp version with Qwen2.5-VL vision support |
 | VLM vision/video memory | Balloons with many images/frames | **Cap images-per-prompt + resolution + frame count** (memory guard) |
-| 7B brain vs 14B text depth | Weaker on deepest reasoning | Accepted trade for multimodal; validate the 200–300pp book pipeline *(checked on the card, 2026-12-17: novels up to about 25 chapters as drafts, longer ones go in circles, KI-239; whether that is enough for 1.0 is the owner's question CB)* |
+| 7B brain vs 14B text depth | Weaker on deepest reasoning | Accepted trade for multimodal; validate the 200–300pp book pipeline *(checked on the card, 2026-12-17: novels up to about 25 chapters as drafts, longer ones go in circles, KI-239; the owner accepted that as a known limit of 1.0)* |
 | ColQwen2.5 visual-PDF RAG | ~16GB alone | **Optional separate mode**, can't co-run with VLM; default = caption-and-index |
 | TRELLIS image-to-3D | Needs ≥24GB | **Cut.** Use TripoSR *(Image-to-3D itself was removed on 2026-12-12)* |
 | Full HunyuanVideo / Wan2.2 14B | Too large | **Cut.** (Wan2.2 5B was used instead, until the owner dropped video generation on 2026-12-15) |

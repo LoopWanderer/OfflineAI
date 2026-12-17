@@ -4403,3 +4403,6 @@ Pictures and texts are in `~/bringup_inputs/dv_checks/run_g14_*`.
   questions come first in `OWNER_DECISIONS.md`, and the design, the plan, the install guides, the checklists and the module READMEs were corrected.
   Found on the way and given to the bug-fix session: with every engine real, a try-on without a painted mask fails (`tryon_mask`, KI-049); the
   Language Teacher's page marks an answer that ends in "。" as wrong; the Clothes Designer still offers the dropped mask.
+- **Answered the same day** (`OWNER_DECISIONS.md` CA to CF): the final machine is the owner's own Ubuntu PC; the optional packs are not in 1.0; novels
+  that repeat and wrong facts in courses are accepted as known limits; no encrypted bundle; the Windows files are deleted once the eight fixes are
+  merged. Nine ledger rows are no condition for 1.0 any more; 12 have never run. Commits use GitHub's no-reply address from now on.

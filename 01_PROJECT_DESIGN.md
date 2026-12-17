@@ -150,7 +150,7 @@ Separate three things: **Python packages** (one environment for the app, one for
 5. **Verify offline:** disconnect the network and confirm each product opens, loads, runs once, and unloads. From then on the app needs no network.
 
 ### Without a network at any time (scripts exist, never run)
-Collect the packages on another Linux machine with the same Python version (`scripts/build_wheelhouse.sh`), copy them over with the models and `engines/`, and run `scripts/install_offline.sh`. Whether the copy is encrypted for the way (Appendix B) is the owner's question CC.
+Collect the packages on another Linux machine with the same Python version (`scripts/build_wheelhouse.sh`), copy them over with the models and `engines/`, and run `scripts/install_offline.sh`. Release 1.0 doesn't need this: the owner's PC has a network while it is installed.
 
 ### Running it day to day
 Run **`./start_offline_ai.sh --open`** → it launches the FastAPI backend (which serves the static frontend), the VLM via **llama.cpp** on demand, and ComfyUI as needed, then opens the browser at `http://127.0.0.1:8000`. Until Task 8.5 changes the default, every engine starts as a stand-in (mock mode) unless the real ones are switched on (`docs/INSTALL_LINUX.md` §2).
@@ -643,6 +643,8 @@ Live session/chat state lives **only in memory / a temp folder**, never written 
 **The Knowledge Base is also ephemeral across restarts.** It holds only source files the user *explicitly adds*, exists on disk **only while the server runs**, and is **wiped both when the server stops and when it starts** (start-time wipe covers a crash that skipped clean shutdown). Conversation text is never written to it, and the user can delete individual items or clear it entirely from the frontend at any time. Nothing in the project survives a server restart, except on purpose the Custom Subject LoRA store (a trained or uploaded LoRA is a durable artifact).
 
 ## Appendix B — Code Protection (transit + at rest)
+*(Not used: on 2026-12-17 the owner chose a plain install without an encrypted archive or PyArmor. The repository is public.)*
+
 **Transit:** pack the whole project into one **7-Zip AES-256** archive with **filename encryption on** (`-mhe=on`); send the **password by a separate channel**. **At rest:** optionally **PyArmor**-obfuscate the shipped Python. **Honest limit:** local Python must be decryptable to run, so this defeats casual inspection only — the stated goal.
 
 ## Appendix C — Licensing & Disclosure Notes (personal use)

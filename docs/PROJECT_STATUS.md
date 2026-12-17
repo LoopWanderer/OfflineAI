@@ -11,8 +11,8 @@ with every step up to 2026-12-17, is `git show 5778d57:docs/PROJECT_STATUS.md`.)
 **In one paragraph:** everything planned is built, and every engine but the optional packs has run for real on a Linux machine
 with the target graphics card. All 13 groups of hardware checks that Linux allows are done. Being worked on now: eight fixes from the last
 two groups, and a test of the furniture slider (§6, 1 and 2). **The target is Linux:** on 2026-12-17 the owner dropped the Windows PC,
-so a check that passes on Linux has passed for good. Left for release 1.0: the checks without a network, and the final
-acceptance (§2). Two weak points come from the language model itself and won't be fixed by more work on the
+so a check that passes on Linux has passed for good. The final machine is their own Ubuntu PC. Left for release 1.0: the
+install there, the checks without a network, and the final acceptance (§2). Two weak points come from the language model itself and won't be fixed by more work on the
 app: novels repeat events (KI-239), and language courses can contain wrong facts (KI-220). Both pages say so.
 
 ## 1. What OFFLINE AI is (one paragraph)
@@ -36,7 +36,7 @@ nothing is remembered across restarts, except the LoRAs you train or upload. The
 
 ## 2. Roadmap and status
 
-There is one release on the roadmap, **1.0**: the app installed on the final Linux machine, every check passed without a
+There is one release on the roadmap, **1.0**: the app installed on the owner's Ubuntu PC, every check passed without a
 network, and the tag `v1.0-offline-accepted` set (Task 9.4). Nothing is planned after it. "Claude" below means a Claude
 Code session; "Owner" means something only the owner can do or decide.
 
@@ -47,17 +47,17 @@ columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase the
 
 | Phase | Tasks | Passed / in part on Linux | Still pending |
 |---|---|---|---|
-| 0 Foundation | 0.1 skeleton and settings · 0.2 app and dashboard · 0.3 meters and Release VRAM · 0.4 Model Manager · 0.5 load on demand, unload when idle · 0.6 language model on llama.cpp · 0.7 streaming · 0.8 sessions and their wipe · 0.9 Knowledge Base store · 0.10 its ingestion · 0.11 its page · 0.12 offline packaging · 0.13 optional visual packs · 0.14 offline verification | 23 / 4 | 11: install without a network (3), visual packs (5), a stuck llama-server (DV-005), the gated downloads (DV-027), no network (1) |
-| 1 Text Hub | 1.1 page · 1.2 chatbot with personas · 1.3 Knowledge Base grounding · 1.4 translation · 1.5 essays · 1.6 novels · 1.7 offline verification | 18 / 7, and **2 failed** (DV-060, DV-064: novels) | 2: a 200 to 300 page book, no network |
+| 0 Foundation | 0.1 skeleton and settings · 0.2 app and dashboard · 0.3 meters and Release VRAM · 0.4 Model Manager · 0.5 load on demand, unload when idle · 0.6 language model on llama.cpp · 0.7 streaming · 0.8 sessions and their wipe · 0.9 Knowledge Base store · 0.10 its ingestion · 0.11 its page · 0.12 offline packaging · 0.13 optional visual packs · 0.14 offline verification | 23 / 4 | 4: a stuck llama-server (DV-005), the gated downloads (DV-027), no network (DV-030, DV-037) |
+| 1 Text Hub | 1.1 page · 1.2 chatbot with personas · 1.3 Knowledge Base grounding · 1.4 translation · 1.5 essays · 1.6 novels · 1.7 offline verification | 18 / 7, and **2 failed** (DV-060, DV-064: novels) | 1: no network |
 | 2 Image Studio | 2.1 ComfyUI driver · 2.2 page · 2.3 generate · 2.4 edit · 2.5 sketch and style · 2.6 try-on · 2.7 train a LoRA · 2.8 use a LoRA · 2.9 face swap · 2.10 offline verification | 45 / 8 | 1: no network |
 | 3 Virtual Staging | 3.1 structure maps · 3.2 furnish, restyle, exterior · 3.3 Place My Furniture · 3.4 extra angles and pan-and-zoom clip · 3.5 touch-up and upscale · ~~3.6 disclosure export~~ (out of scope) · 3.7 offline verification | 23 / 11 | 1: no network |
 | ~~4 Image-to-3D, heart rate~~ | both removed by the owner (2026-12-08, 2026-12-12) | – | – |
-| 5 Audio Studio | 5.1 page · 5.2 speech and voice cloning · 5.3 transcription · ~~5.4 voice conversion~~ (removed) · 5.5 music · 5.6 offline verification | 18 / 3 | 3: a real microphone, other browsers, the Higgs pack |
+| 5 Audio Studio | 5.1 page · 5.2 speech and voice cloning · 5.3 transcription · ~~5.4 voice conversion~~ (removed) · 5.5 music · 5.6 offline verification | 18 / 3 | 2: a real microphone, other browsers |
 | 6 Atelier | 6.1 page · 6.2 Language Teacher · 6.5 Wedding · Brand Designer and Clothes Designer (added 2026-12-08) · 6.8 offline verification · ~~6.3, 6.4, 6.6, 6.7~~ (removed) | 8 / 3 | 2: a look at the invitation fonts, no network |
 | 7 Video Studio | ~~7.1 video generation~~ (removed) · 7.2 face swap · 7.3 upscale · 7.4 style · 7.5 offline verification | 11 / 2 | 0 |
 | Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 67 / 35 | 1: the brand kit's fonts and print size |
 
-In all: 380 rows; 213 pass, 73 partly pass, 2 failed, 21 pending, 71 retired. A pass on Linux is final; the words
+In all: 380 rows; 213 pass, 73 partly pass, 2 failed (accepted as known limits), 12 pending, 9 not in 1.0, 71 retired. A pass on Linux is final; the words
 "Windows pending" at the end of older rows are out of date.
 
 ### Phase 8: bring-up on real hardware — done on machine 3, except the runs without a network
@@ -66,11 +66,11 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 
 | Task | What | Status | Who | Waits for |
 |---|---|---|---|---|
-| 8.1 | Install everything, download all models | done on machine 3 (§4). Again on the final machine, if that is another one | Claude; the owner provides the machine and the Hugging Face login | question CE |
-| 8.2 | Switch each engine from mock to real, one at a time | done, but for the optional packs (§3) | Claude | question CA for the packs |
+| 8.1 | Install everything, download all models | done on machine 3 (§4). **Next: the owner's Ubuntu PC** | Claude; the owner provides the PC and the Hugging Face login | the PC: its card, driver, RAM and free disk have to be checked first |
+| 8.2 | Switch each engine from mock to real, one at a time | done, but for the optional packs, which are not in 1.0 (§3) | Claude | – |
 | 8.3 | Run every ComfyUI recipe for real and repair it | done: all but `tryon_mask.json`, dropped (KI-049) | Claude | – |
 | 8.4 | Keep everything under 16 GB; try every fallback | done: the highest peak is 15.95 GB, and the fallbacks to smaller models have been forced. `docs/VRAM_MEASURED.md` isn't written yet | Claude | nothing (the numbers are in `BRINGUP_LOG.md`) |
-| 8.5 | The checklists `VERIFY_PHASE0` to `7` without a network; go through the 73 partly passed rows (pass, accept or fix); make real mode the default | the scripts pass with the network connected, and the runs sent nothing out. The rest isn't started | Claude; the owner for eyes and ears, and for the cable | questions CB and CE |
+| 8.5 | The checklists `VERIFY_PHASE0` to `7` without a network; go through the 73 partly passed rows (pass, accept or fix); make real mode the default | the scripts pass with the network connected, and the runs sent nothing out. The rest isn't started | Claude; the owner for eyes and ears, and for the cable | nothing for the partly passed rows; 8.1 on the PC for the rest |
 
 ### Phase 9: final acceptance — not started
 
@@ -78,10 +78,10 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 |---|---|---|---|---|
 | 9.1 | One acceptance run over all products: `scripts/acceptance.py` and `docs/ACCEPTANCE.md` | not started; can be written and tried now | Claude | nothing |
 | 9.2 | Size audit and pruning: `scripts/size_audit.py`, `docs/SIZE_REPORT.md` | not started; can be done now (the install is 147 GiB on machine 3) | Claude | nothing; the owner's OK before anything is deleted |
-| 9.3 | The final copy and the handover docs: `export_product.py`, `TROUBLESHOOTING.md`, `LICENSES.md` (the bundle script, if it is still wanted, becomes a `.sh`) | not started; the two documents can be written now | Claude | questions CC and CE for the copy |
-| 9.4 | Sign-off: fresh start, no network, everything once more, then the tag | not started | Owner | 8.5, 9.1 to 9.3, questions CA and CB |
+| 9.3 | The handover docs: `TROUBLESHOOTING.md`, `LICENSES.md`, `export_product.py`. No encrypted bundle (the owner's answer CC): the PC gets the code from GitHub | not started; can be done now | Claude | nothing |
+| 9.4 | Sign-off: fresh start, no network, everything once more, then the tag | not started | Owner | 8.5, 9.1 to 9.3 |
 
-The owner's open questions are in `OWNER_DECISIONS.md` (F, AC, CA, CB, CC, CE, CF).
+The owner's open questions are in `OWNER_DECISIONS.md` (F, AC).
 
 ### What works, product by product (on the card, Linux)
 
@@ -118,7 +118,7 @@ Switch engines with `OFFLINE_AI_COMPONENT_MODES=name=real,...` or set everything
 | `fluxgym` | FluxGym `0667073` + sd-scripts `b8d1eb0`, own venv | ✅ | 13.97 GB | a LoRA from 12 photos in 21 min; `docs/FLUXGYM_SETUP.md` |
 | `tts` | XTTS-v2 (coqui-tts from idiap's `7d547ee`, in `env/`) | ✅ | 2.2 GB | Japanese needs cutlet and its dictionary (`INSTALL_LINUX.md` §5a); the optional Higgs Audio v2 isn't installed |
 | `music` | ACE-Step v1 3.5B (`2571b81`, in `env/`) | ✅ | 8.1 GB, 10.4 GB for a second | a 30 s song in 27 s |
-| `siglip`, `colqwen` | optional Knowledge Base picture packs (off) | not tried | – | weights downloaded; whether they belong to 1.0 is question CA |
+| `siglip`, `colqwen` | optional Knowledge Base picture packs (off) | not tried | – | not in 1.0 (the owner's answer CA) |
 
 Video Studio has no component of its own: its face swap and upscale run through `comfy`, and Style's filter looks and the
 staging pan-and-zoom clip are plain image code on the CPU, the same in mock and real mode.
@@ -130,7 +130,7 @@ staging pan-and-zoom clip are plain image code on the CPU, the same in mock and 
 | **Machine 3** (Kasm container) | RTX 2000 Ada 16 GB, 595.112.13 / CUDA 13.2; Ubuntu 20.04 | 31.0 GB (cgroup v1) | 219 GB local disk, repo at `~/Documents/OfflineAI`; 41 GB free on 2026-12-17 | **current**, since 2026-12-15. Everything is installed, every model is downloaded |
 | Machine 2 (Kasm container) | the same card, 595.112.07 | 31.0 GB | 251 GB local | gone (2026-12-11 to 2026-12-13), and its `~/bringup_inputs/` with it |
 | RunPod pod | the same card | 29.5 GB | a slow network volume | no longer used; every Linux result up to 2026-12-11. Its oddities are in `BRINGUP_LOG.md` |
-| **The final machine** (Linux) | a 16 GB NVIDIA card with a driver for CUDA 13.2; 64 GB RAM planned | – | about 165 GB needed | **not chosen:** machine 3, or another Linux PC (question CE). The Windows PC was dropped on 2026-12-17 |
+| **The final machine** (Linux) | a 16 GB NVIDIA card with a driver for CUDA 13.2; 64 GB RAM planned | – | about 145 GB needed | **the owner's own Ubuntu PC** (2026-12-17). Not looked at yet; the install is the next step (§4a, `INSTALL_LINUX.md`) |
 
 Machine 3 is a container on a rented machine (RunPod): when it goes, everything on it goes, and its network can't be cut
 from inside. The container caps the RAM at 31 GB although `free` shows 251 GB. The three Linux machines have the same card, so their
@@ -155,45 +155,43 @@ Outside the repo, `~/bringup_inputs/` holds the test inputs (`staging/inputs/`, 
 scripts that ledger rows name (`dv_checks/tools/`), and the pictures, texts and sounds of each check (`dv_checks/run_*`).
 Copy it when you leave the machine: machine 2's was lost.
 
-## 4a. Moving to another machine (machine 2 → machine 3, written 2026-12-13)
+## 4a. Moving to another machine (next: from machine 3 to the owner's Ubuntu PC)
 
-*For another Linux machine, the final one too. Used for machine 3 on
-2026-12-15, which downloaded every model rather than copying. For the next move, read
-"machine 2" below as the machine you are leaving (machine 3), and copy its `~/bringup_inputs/` too (step 4).*
+*Used for machine 3 on 2026-12-15, which downloaded every model rather than copying. On the owner's PC, do the same: step 1 first,
+and stop there if something doesn't fit. Set this repository's `user.email` to GitHub's no-reply address there too
+(`OWNER_DECISIONS.md`, 2026-12-17).*
 
 GitHub holds all the code and docs; `main` is the only branch. Everything else is per machine: rebuilt
-from the docs, or copied from machine 2. The owner's rules apply throughout (`OWNER_DECISIONS.md` "How to
+from the docs, or copied from machine 3. The owner's rules apply throughout (`OWNER_DECISIONS.md` "How to
 work"): ask before installing packages and before any download or copy over ~40 GB; one GPU job at a
 time; pictures of people stay synthetic and outside the repo; never commit the HF token.
 
 1. **Survey** (nothing installed yet): `nvidia-smi` (driver; `CUDA Version` must read 13.2 or higher,
    or use the cu128 torch route in `INSTALL_LINUX.md` §0), `. /etc/os-release; echo $VERSION_ID`, RAM
    and any cgroup cap (`free -g`; `cat /sys/fs/cgroup/memory.max` or
-   `/sys/fs/cgroup/memory/memory.limit_in_bytes`), `df -h` (~165 GB free for everything; ~110 GB is
+   `/sys/fs/cgroup/memory/memory.limit_in_bytes`), `df -h` (~145 GB free without the optional packs, which are not in 1.0; ~110 GB is
    enough through Stage 2). Record it in §4 and in a dated `BRINGUP_LOG.md` entry.
 2. **Clone and install** with `docs/INSTALL_LINUX.md` §0–§5, in order: the apt packages (on Ubuntu
    24.04 also `python3.12-venv`), uv, `env/` with pytest, llama.cpp at commit `8387d233a` (§3a; it needs
    the CUDA 12.8 packages, and its bundled `libcublas.so.12` is also what faster-whisper loads), then
    `scripts/setup_comfyui_linux.sh` (ComfyUI 0.47.0 and the nine packs at the tested commits). Don't copy
-   `env/`, `engines/comfyui/venv/` or `engines/llama_cpp/` from machine 2: its venvs point at its uv Python
+   `env/`, `engines/comfyui/venv/` or `engines/llama_cpp/` from machine 3: its venvs point at its uv Python
    (`~/.local/share/uv/python/…`) and its `llama-server` at its `/usr/local/cuda-12.8`.
-3. **Models, ~130 GB (Wan2.2's 12.85 GB left the downloads on 2026-12-15): download or copy.**
+3. **Models, ~110 GB without the optional packs: download or copy.**
    - *Download:* log in to Hugging Face first (`HF_HOME=$PWD/hf_home env/bin/hf auth login`, then
      `chmod 600 hf_home/token`; `hf_home/` is gitignored; the account's licence acceptances carry over).
      Then `download_all.py --phase 1`, the ComfyUI groups (`INSTALL_LINUX.md` §4b) and
-     `download_all.py --phase 7 --packs`.
-   - *Copy from machine 2,* only after `setup_comfyui_linux.sh` has run (its `git clone` refuses a
+     `download_all.py --phase 7` (no `--packs`).
+   - *Copy from machine 3,* only after `setup_comfyui_linux.sh` has run (its `git clone` refuses a
      non-empty `engines/comfyui/ComfyUI/`). Use `rsync -a`, not `-L`: `hf_home/hub/` keeps its files
      behind relative symlinks, and `-L` would store each file up to three times. Copy `models_gguf/`
-     (5.7 GiB), `hf_home/hub/` (38), `engines/comfyui/ComfyUI/models/` (78, 66 without
-     Wan's three files, which nothing uses),
+     (5.7 GiB), `hf_home/hub/` (38, 17 without the packs), `engines/comfyui/ComfyUI/models/` (67),
      `engines/comfyui/ComfyUI/custom_nodes/comfyui_controlnet_aux/ckpts/` (1.8), `engines/fluxgym/models/`
-     (9.2) and `backend/products/image_studio/loras/interior_style.{safetensors,json}` (the only LoRA in
-     machine 2's store). Leave behind ComfyUI's `input/` and `output/`, `training_runs/` and
-     `session_tmp/`. Machine 2 has no `model_store.local`; write one on machine 3
-     only if its project disk is short of room (`INSTALL_LINUX.md` §3b).
+     (9.2) and `backend/products/image_studio/loras/interior_style.{safetensors,json}` (the app's own LoRA). Leave behind ComfyUI's `input/` and `output/`, `training_runs/` and
+     `session_tmp/`. Machine 3 has no `model_store.local`; write one
+     only if the project disk is short of room (`INSTALL_LINUX.md` §3b).
    - *Check either way:* `download_comfy_models.py --check` (all 40 entries OK, exit 0) and
-     `download_all.py --phase 7 --packs --check-only` (16 PASS, 2 SKIP for the two FLUX placeholders;
+     `download_all.py --phase 7 --check-only` (all PASS, 2 SKIP for the two FLUX placeholders;
      without `--phase` it checks only the Phase 1 set).
 4. **Bring-up inputs** (not in git, in `~/bringup_inputs/`). **Copy them off before a machine goes away:** machine 2's
    (446 MB: the photos, people, masks, harnesses and the owner's sheets) were lost with it on 2026-12-15, and the
@@ -295,17 +293,15 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    (DV-411 and up).
 3. **What can be done now, without waiting for anything:** `docs/VRAM_MEASURED.md` (rest of 8.4), the 73 partly passed rows (part of
    8.5), the acceptance suite (9.1), the size audit (9.2), `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3).
-4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the final machine, if it is another
-   one (§4a), then the checks without a network. 21 rows have never run:
+4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC
+   (§4a), then the checks without a network. 12 rows have never run:
 
    | What they need | Rows |
    |---|---|
    | Nothing, on machine 3 after the checks of the fixes | DV-005, DV-027, DV-236, DV-286 (but for its print) |
    | No network | DV-037, DV-068, DV-125, DV-162, DV-249 |
-   | A clean machine without a network (question CE) | DV-028, DV-029, DV-030 |
+   | The app installed on the owner's PC, then no network | DV-030 |
    | A microphone, and other browsers | DV-179, DV-180 |
-   | The optional packs (question CA) | DV-031 to DV-035, DV-185 |
-   | A 200 to 300 page book (question CB) | DV-065 |
 
 5. **Final acceptance** (Phase 9, `dev_phases/PHASE_9_FINAL_ACCEPTANCE.md`), then the tag `v1.0-offline-accepted`.
 
@@ -373,7 +369,7 @@ Of the rows that failed at first, only DV-060 and DV-064 (novels) still do.
 | `docs/OWNER_DECISIONS.md` | the owner's approved decisions still to build, with their gates and steps |
 | `docs/DEFERRED_VERIFICATION.md` | the ledger of checks that need real hardware (DV-xxx); 🐧 marks Linux passes |
 | `docs/INSTALL_LINUX.md` | **the install guide**, stage by stage (a new machine: §0 first, and §4a of this page) |
-| `docs/INSTALL_OFFLINE.md` | the old Windows guide; Windows was dropped on 2026-12-17 (question CF) |
+| `docs/INSTALL_OFFLINE.md` | the old Windows guide; it is deleted once the eight fixes are merged |
 | `docs/MODEL_SOURCES.md` | every model file: source repo, folder, size, license |
 | `docs/COMFYUI_CUSTOM_NODES.md` | ComfyUI node packs and model layout |
 | `docs/VERIFY_PHASE0..7.md` | per-phase acceptance checklists |
