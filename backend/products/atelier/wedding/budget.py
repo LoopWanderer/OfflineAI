@@ -13,7 +13,8 @@ line costs per unit and how many are needed; the multiplying happens here:
   * `keep_usable(item)`    -- a saved or imported line without a price or number
     that can't be one.
 
-How many take the main menu, and two offers for the same thing: `choices.py`.
+How many take the main menu, and two offers for the same thing: `choices.py`. What a line
+is when it only has the supplier's name: `names.py`. What stands on a table: `tables.py`.
 
 A line's `estimate` stays what the total, the table and an exported plan use, so
 plans without a price per unit work as before. Nothing here changes a finished
@@ -71,6 +72,11 @@ def guests_of(guest_count: Optional[int], notes: str = "") -> Optional[int]:
     return int(said.group(1)) or None if said else None
 
 
+def without_guests(text: str) -> str:
+    """`text` without its "40 guests"."""
+    return _GUESTS_SAID_RE.sub(" ", text)
+
+
 def tables_for(guests: int) -> int:
     return max(1, math.ceil(guests / config.WEDDING_GUESTS_PER_TABLE))
 
@@ -111,15 +117,36 @@ def _number(text: str) -> float:
     return float(re.sub(r"[.,]", "", whole) + ("." + part if part else ""))
 
 
+def sentences(text: str) -> Iterator[str]:
+    """The sentences and lines of an offer."""
+    start = 0
+    for end in [m.start() for m in _OFFER_END_RE.finditer(text or "")] + [len(text or "")]:
+        yield text[start:end] if text else ""
+        start = end + 1
+
+
+def numbers_of(sentence: str) -> List["re.Match[str]"]:
+    """The numbers in it. Not the 1 of "1人につき", which belongs to the words."""
+    return [n for n in _NUMBER_RE.finditer(sentence) if not _PER_UNIT_RE.match(sentence, n.start())]
+
+
+def value_of(number: "re.Match[str]") -> float:
+    return _number(number.group(0))
+
+
+def per_unit_after(text: str) -> str:
+    """The words that say what a price is for, up to the next number: "euros per guest"."""
+    following = _NUMBER_RE.search(text)
+    per = _PER_UNIT_RE.search(text)
+    return text[: per.end()].strip() if per and not (following and following.start() < per.start()) else ""
+
+
 def prices_in(text: str) -> List[OfferPrice]:
     """The numbers of an offer, each with whether its sentence says that it is
     meant per guest, piece, table or hour."""
     found: List[OfferPrice] = []
-    start = 0
-    for end in [m.start() for m in _OFFER_END_RE.finditer(text or "")] + [len(text or "")]:
-        sentence = text[start:end]
-        # Not the 1 of "1人につき", which belongs to the words.
-        numbers = [n for n in _NUMBER_RE.finditer(sentence) if not _PER_UNIT_RE.match(sentence, n.start())]
+    for sentence in sentences(text):
+        numbers = numbers_of(sentence)
         for i, number in enumerate(numbers):
             after = sentence[number.end(): numbers[i + 1].start() if i + 1 < len(numbers) else len(sentence)]
             before = sentence[: number.start()] if i == 0 else ""
@@ -129,8 +156,7 @@ def prices_in(text: str) -> List[OfferPrice]:
                 said = sentence[number.start(): number.end() + per.end()]
             elif _PER_UNIT_RE.search(before):
                 said = sentence[: number.end()]
-            found.append(OfferPrice(_number(number.group(0)), " ".join(said.split())))
-        start = end + 1
+            found.append(OfferPrice(value_of(number), " ".join(said.split())))
     return found
 
 

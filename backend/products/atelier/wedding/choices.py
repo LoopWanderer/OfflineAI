@@ -12,13 +12,15 @@ one is about people paid by the hour (KI-213):
   * A line whose note names other hours than its sum uses is marked (`hours.py`).
 
 Where it isn't clear what a line is, or which line the special menus belong to, the numbers
-stay as they are and the line is marked instead. What is written into the plan:
+stay as they are and the line is marked instead. All of it reads the lines' names; where a
+name doesn't say what the line is, `names.py` has given it another one before. What is written into the plan:
 
     plan["guest_count"]   how many guests come
     item["menu"]          "main" | "special": all of these together are the guests' menus
     item["ask"]           "number" (nobody said how many) | "guests" (nobody said how many
                           guests come) | "twice" (the app can't tell what these come off)
-                          | "hours" (the note names other hours)
+                          | "hours" (the note names other hours) | "tables" (the app counts one
+                          per table, `tables.py`)
     item["double"]        1, 2 ...: the lines with the same number are the same thing
     item["left_out"]      True: the couple chose another one (set by the page)
 
@@ -38,7 +40,7 @@ from backend.products.atelier.wedding import budget, hours
 log = logging.getLogger("offline_ai.atelier.wedding.choices")
 
 MAIN, SPECIAL = "main", "special"
-ASK_NUMBER, ASK_GUESTS, ASK_TWICE, ASK_HOURS = "number", "guests", "twice", "hours"
+ASK_NUMBER, ASK_GUESTS, ASK_TWICE, ASK_HOURS, ASK_TABLES = "number", "guests", "twice", "hours", "tables"
 # The fields of a line that this module writes.
 CHOICE_FIELDS = ("menu", "ask", "double", "left_out")
 
@@ -66,7 +68,7 @@ def keep_usable(item: Dict[str, Any]) -> None:
     double = item.get("double")
     for field, usable in (
         ("menu", item.get("menu") in (MAIN, SPECIAL)),
-        ("ask", item.get("ask") in (ASK_NUMBER, ASK_GUESTS, ASK_TWICE, ASK_HOURS)),
+        ("ask", item.get("ask") in (ASK_NUMBER, ASK_GUESTS, ASK_TWICE, ASK_HOURS, ASK_TABLES)),
         ("double", isinstance(double, int) and not isinstance(double, bool) and double > 0),
         ("left_out", item.get("left_out") is True),
     ):
@@ -153,6 +155,7 @@ _NEUTRAL = re.compile(
     r"assiettes?|sans|para|los?|las|del|menores|hasta|años|invitad[oa]s?|personas?|por|plato|opci[óo]n|opciones|sin|diez|doce|dix|douze|"
     r"для|до|от|лет|год\w*|гост\w*|человек\w*|на|порци\w*|вариант\w*|без|блюд\w*|младше|старше|десяти|двенадцати)\b"
     r"|[岁歲以下名位人份的の用未満才歳までからお様内選项项方フリー対応]", re.IGNORECASE)
+_WEDDING = _words(r"^(?:wedding|bridal|hochzeits?|braut|mariage|nupcial|bodas?|свадебн\w*|婚礼|ウェディング)$", r"^(?:and|und|et|y|и)$")
 # "Adults: 58 euros. Children under ten: 21 euros."
 _ADULTS = _words(r"\badults?\b", r"\bgrown-?ups?\b", r"\berwachsene\b", r"\badultes?\b", r"\badult[oa]s?\b", r"\bвзросл(?:ые|ый|ых)\b", "成人", "大人")
 # The thing a line is about ends here: "Dinner WITH wine", "Menü (INKL. Getränke)".
@@ -200,6 +203,35 @@ def _what(name: str) -> Tuple[str, List[str]]:
     if not found[0] and any(_what_part(other, included)[0] == MAIN for other in others):
         return MAIN, []  # "Cocktails and dinner"
     return found
+
+
+def reads_as(name: str) -> Tuple[str, List[str]]:
+    """`_what`, for the module that names the lines (`names.py`)."""
+    return _what(name)
+
+
+def known_thing(name: str) -> bool:
+    """Whether this is the name of a thing that the word lists here know."""
+    return bool(_what(name)[0] or _NOT_A_MENU.search(name))
+
+
+def only_says_what(name: str) -> bool:
+    """Whether every word is one for a thing: "Wedding dinner", but not "Saltmarsh Catering"."""
+    words = re.findall(r"\w+", name)
+    return all(_FOOD.search(w) or _COURSE.search(w) or _NOT_A_MENU.search(w) or _WEDDING.search(w)
+               or not re.search(r"\w", _NEUTRAL.sub(" ", w)) for w in words)
+
+
+def says_more(label: str, name: str, *, alone: bool) -> bool:
+    """Whether the offer's words for a price say what a line's own name hides: that "Main
+    course" is the whole dinner, or a second "Dinner" the vegetarian menu. `alone`: no other
+    line has this name."""
+    ours, theirs = _what(name)[0], _what(label)[0]
+    if ours == SPECIAL or (not ours and _NOT_A_MENU.search(name)):
+        return False
+    if theirs:
+        return theirs == SPECIAL or (theirs == MAIN and ours in ("course", ""))
+    return not alone and ours == MAIN and bool(_NOT_A_MENU.search(label))
 
 
 def _what_part(name: str, included: bool) -> Tuple[str, List[str]]:

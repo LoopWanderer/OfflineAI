@@ -199,6 +199,26 @@ def test_a_line_says_that_its_note_names_other_hours(budget_page):
     assert not any("ask" in i for i in seen["items"])
 
 
+def test_a_line_says_that_it_is_counted_once_per_table(budget_page):
+    """KI-261: the app's number, said on the line; gone once somebody puts in their own."""
+    seen = budget_page("""
+        const flowers = (more) => line('Tischgesteck', 130, { price: 26, unit: 'piece', quantity: 5, ask: 'tables', ...more });
+        plan = { ...plan, sections: [{ title: 'All', items: [flowers(), flowers({ quantity: 1, estimate: 26 }), flowers({ ask: undefined })] }] };
+        byId('wed-plan-back').click();
+        document.querySelector('#wed-plan-list .lt-course-open').click(); await later(200);
+        const note = (n) => { const next = row(n).nextElementSibling;
+          return next && next.classList.contains('wed-choice-row') && !next.hidden ? next.querySelector('.wed-choice-text').textContent : null; };
+        const first = [0, 1, 2].map(note);
+        type(0, 'notes', 'with peonies'); const still = note(0);
+        type(0, 'quantity', '40');
+        return { first, still, after: note(0), counted: line4(0), items: await save() };
+    """)
+    said = "This stands on the tables, so the app counts one for each: 5 tables. If you need more, change the number."
+    assert seen["first"] == [said, said.replace("5 tables", "1 table"), None] and seen["still"] == said
+    assert seen["after"] is None and seen["counted"] == ["26", "40", None, "1040"]
+    assert [i.get("ask") for i in seen["items"]] == [None, "tables", None]
+
+
 def test_there_is_no_currency_sign(budget_page):
     """KI-211: "$3,615" for offers in euros."""
     seen = budget_page("return [byId('wed-plan-meta').textContent, byId('wed-plan-list').textContent];")

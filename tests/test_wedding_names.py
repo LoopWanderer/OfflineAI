@@ -1,0 +1,237 @@
+"""A budget whose lines are called by the supplier's name (KI-260), and things for the table that
+come once per guest (KI-261). The plans and price lists are the ones of DV-398."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import pytest
+
+from backend.products.atelier.wedding import budget, choices, names, planner, tables
+from backend.products.atelier.wedding import presets as pr
+
+LIST = (
+    "Angebot der Dorfküche Lindenau, 4. März 2027. Drei-Gänge-Menü: 62 Euro pro Person. Vegetarisches Menü: 54 Euro pro Person. "
+    "Kindermenü: 24 Euro pro Kind. Getränkepauschale: 18 Euro pro Gast. Hochzeitstorte: 6 Euro pro Gast. Servicekräfte: 32 Euro "
+    "pro Stunde, mindestens drei.\n\nBlumen Rosengarten: Brautstrauß mit Pfingstrosen 140 Euro. Brautstrauß mit Wiesenblumen 80 "
+    "Euro. Tischgesteck 26 Euro pro Stück.\n"
+)
+BRIEF = ("40 Gäste im Mai, Abendessen von der Dorfküche Lindenau, Blumen von Blumen Rosengarten; sechs Gäste essen vegetarisch, "
+         "drei Kinder kommen mit. Bitte auf Deutsch.")
+ENGLISH = ("Three-course dinner: 58 euros per guest. Vegetarian menu: 52 euros per guest. Children under ten: 21 euros. Waiters: 34 "
+           "euros an hour each, at least four.\nPrice list, Petal and Stem. Bridal bouquet with peonies: 145 euros. Bridal bouquet "
+           "with wildflowers: 85 euros. Table arrangement: 28 euros each. Flower arch: 390 euros.")
+NAMED = "40 guests in May, dinner by Saltmarsh Catering, flowers by Petal and Stem; six are vegetarians, and three children come"
+
+
+def line(category, price, quantity=1, unit="guest", notes="", **more):
+    return {"category": category, "price": price, "unit": unit, "quantity": quantity, "notes": notes, **more}
+
+
+# de_0 as the model wrote it; de_1 is the same with fewer lines.
+COOK, FLORIST = "Dorfküche Lindenau", "Blumen Rosengarten"
+DE_0 = [("Food", [line(COOK, 62, 40, notes="Three-course menu for adults"), line(COOK, 54, 6, notes="Vegetarian menu for vegetarians"),
+                  line(COOK, 24, 3, notes="Children's menu for three children"), line(COOK, 18, 40, notes="Drink package for adults"),
+                  line(COOK, 6, 40, notes="Hochzeitstorte (wedding cake) for adults")]),
+        ("Flowers", [line(FLORIST, 140, 1, "piece", "Brautstrauß mit Pfingstrosen (bridal bouquet with peonies)"),
+                     line(FLORIST, 80, 1, "piece", "Brautstrauß mit Wiesenblumen (bridal bouquet with meadow flowers)"),
+                     line(FLORIST, 26, 40, "piece", "Tischgesteck (table decoration) for each guest")]),
+        ("Service", [line("Servicekräfte", 32, 3, "hour", "Minimum three service staff for three hours each", hours=3)])]
+
+
+class _Client:
+    def __init__(self, plan):
+        self.plan, self.asked = plan, []
+
+    async def chat(self, messages, **settings):
+        self.asked.append(messages[-1]["content"])
+        return json.dumps(self.plan)
+
+
+def planned(*sections, brief=BRIEF, offers=LIST, guests=40):
+    """The lines of a plan the model answers with, after everything the app does to it."""
+    sections = [(s if isinstance(s, tuple) else ("All", s)) for s in sections]
+    written = {"kind": "budget", "title": "b", "sections": [{"title": t, "items": i} for t, i in sections]}
+    spec = pr.PlanSpec(kind="budget", guest_count=guests, notes=brief)
+    plan = asyncio.run(planner.VLMPlanAuthor(_Client(written)).author(spec, grounding_context=offers))
+    return plan, list(budget.lines_of(plan))
+
+
+def called(items):
+    return [i["category"] for i in items]
+
+
+# --- KI-260: the name of a line ---------------------------------------------------
+
+
+def test_lines_with_the_suppliers_name_say_what_they_are():
+    plan, items = planned(*DE_0)
+    assert called(items) == ["Drei-Gänge-Menü", "Vegetarisches Menü", "Kindermenü", "Getränkepauschale", "Hochzeitstorte",
+                             "Brautstrauß mit Pfingstrosen", "Brautstrauß mit Wiesenblumen", "Tischgesteck", "Servicekräfte"]
+    assert items[0]["notes"] == "Dorfküche Lindenau: Three-course menu for adults"
+    assert [i["quantity"] for i in items[:5]] == [31, 6, 3, 40, 40] and plan["guest_count"] == 40
+    assert [i.get("double") for i in items] == [None] * 5 + [1, 1, None, None]  # only the two bouquets
+    assert (items[7]["quantity"], items[7]["estimate"], items[7]["ask"]) == (5, 130, "tables")
+    assert plan["summary"]["total_estimate"] == 5384 - 9 * 62 - 35 * 26
+
+
+def test_the_notes_say_it_where_no_price_does():
+    """The same plan without the price list, or with one that has two things at one price."""
+    for offers in ("", LIST.replace("54 Euro", "62 Euro").replace("24 Euro", "62 Euro")):
+        _, items = planned(*DE_0, offers=offers)
+        assert called(items)[:3] == ["Three-course menu for adults", "Vegetarian menu for vegetarians", "Children's menu for three children"]
+        assert items[0]["notes"] == COOK and [i["quantity"] for i in items[:3]] == [31, 6, 3]
+        assert [i.get("double") for i in items[:5]] == [None] * 5 and items[7].get("double") is None
+
+
+@pytest.mark.parametrize("name, brief", [
+    ("Saltmarsh Catering", NAMED), ("Saltmarsh Catering: {}", NAMED), ("{} (Saltmarsh Catering)", NAMED), ("Cocina La Ribera", "cena de Cocina La Ribera"),
+    ("Traiteur Dubois", "dîner par Traiteur Dubois"), ("Кухня Лавр", "ужин от «Кухня Лавр»"), ("海风餐厅", "婚宴由 海风餐厅 负责")])
+def test_suppliers_are_known_from_the_brief(name, brief):
+    things = ("Three-course dinner", "Vegetarian menu", "Wedding cake")
+    items = [line(name.format(thing), price, count, notes="" if "{}" in name else thing)
+             for thing, price, count in zip(things, (58, 52, 7), (40, 6, 40))]
+    _, items = planned(items, brief=f"40 guests, six vegetarians; {brief}", offers="")
+    assert called(items) == list(things) and [i["quantity"] for i in items] == [34, 6, 40] and not any("double" in i for i in items)
+    assert all(i["notes"] == name.replace(": {}", "").replace("{} (", "").strip(")") for i in items)
+
+
+def test_a_section_heading_says_as_little():
+    _, items = planned(("Flowers", [line("Flowers", 120, 1, "piece", "Bridal bouquet (estimate)"), line("Flowers", 300, 1, "total", "Flower arch")]),
+                       offers="", brief="40 guests")
+    assert called(items) == ["Bridal bouquet (estimate)", "Flower arch"] and not any("double" in i for i in items)
+
+
+def test_a_price_says_what_a_name_hides():
+    # veg_0: "Main course" is one course of a dinner, until the price says that it is the dinner.
+    _, items = planned([line("Main course", 58, 40, notes="Three-course dinner for 40 guests"), line("Vegetarian menu", 52, 6),
+                        line("Children under 10", 21, 3)], offers=ENGLISH, brief=NAMED)
+    assert items[0]["category"] == "Main course (Three-course dinner)" and [i["quantity"] for i in items] == [31, 6, 3]
+    assert not any("ask" in i for i in items)
+    # de_c1: the second "Dinner Menu" costs as much as the vegetarian one.
+    _, items = planned([line("Dinner Menu", 62, 34), line("Dinner Menu", 54, 6), line("Children's Menu", 24, 3)])
+    assert called(items) == ["Dinner Menu", "Dinner Menu (Vegetarisches Menü)", "Children's Menu"]
+    assert [(i["quantity"], i["menu"]) for i in items] == [(31, "main"), (6, "special"), (3, "special")]
+    assert not any("double" in i for i in items)
+
+
+@pytest.mark.parametrize("items", [
+    [line("Bridal bouquet", 145, 1, "piece"), line("Bridal bouquet", 85, 1, "piece", "Alternative bouquet for the bride")],
+    [line("Bouquet", 145, 1, "piece", "with peonies"), line("Bouquet", 85, 1, "piece", "with wildflowers")],
+    [line("Hair and makeup (bride)", 200, 1, "total"), line("Hair and makeup (mothers)", 150, 1, "total")],
+    [line("Three-course dinner", 58, 40), line("Waiters", 34, 4, "hour", hours=4), line("Flower arch", 390, 1, "total", "Petal and Stem")],
+    [line("Main course", 30, 40), line("Dessert", 12, 40)],       # no price of the offer
+    [line("Table hire", 58, 5, "table")],                          # the dinner's price by chance
+    [line("Vegetarian menu", 58, 6)],                              # the name says more than the price
+])
+def test_names_that_say_what_the_line_is_stay(items):
+    brief = NAMED + "; hair and makeup by Anna, one bridal bouquet"
+    before = [(i["category"], i["notes"]) for i in items]
+    names.name_the_lines({"sections": [{"title": "All", "items": items}]}, brief=brief, offers=ENGLISH)
+    assert [(i["category"], i["notes"]) for i in items] == before
+
+
+def test_a_line_nobody_can_tell_anything_about_stays():
+    items = [line(COOK, 10, 40), line(COOK, 11, 40, notes="estimate")]
+    names.name_the_lines({"sections": [{"title": "Food", "items": items}]}, brief=BRIEF, offers="")
+    assert called(items) == [COOK, COOK]
+
+
+def test_what_an_offer_says_about_its_prices():
+    found = {price: label.name for price, label in names.labels(LIST).items()}
+    assert found == {62: "Drei-Gänge-Menü", 54: "Vegetarisches Menü", 24: "Kindermenü", 18: "Getränkepauschale", 6: "Hochzeitstorte",
+                     32: "Servicekräfte", 140: "Brautstrauß mit Pfingstrosen", 80: "Brautstrauß mit Wiesenblumen", 26: "Tischgesteck"}
+    # A part of a document that begins in the middle of a name, and the same part twice.
+    assert names.labels(LIST + "risches Menü: 54 Euro pro Person.\n" + LIST)[54].name == "Vegetarisches Menü"
+    for text, name in (("Adults 58 euros per guest, children 21 euros", "children"), ("Menu (3 courses): $21", "Menu"),
+                       ("The dinner costs 21 euros a head.", "dinner"), ("晚宴：21元/人", "晚宴"), ("Ужин — 21 руб. с человека", "Ужин")):
+        assert names.labels(text)[21].name == name, text
+    for text in ("21 guests come on 21 May", "We charge 21 euros", "Dinner: 21 euros. Lunch: 21 euros", "Price per person: 21 euros", "21 euros"):
+        assert 21 not in names.labels(text), text
+
+
+def test_the_model_is_told_where_the_suppliers_name_goes():
+    spec = pr.PlanSpec(kind="budget", guest_count=40, notes="x").normalized()
+    assert "name of a supplier goes into the notes" in planner.build_authoring_messages(spec)[1]["content"]
+
+
+def test_a_saved_plan_keeps_its_names_and_numbers():
+    written = {"kind": "budget", "title": "Ours", "sections": [{"title": t, "items": [{**i, "estimate": 1, "actual": 0} for i in items]}
+                                                               for t, items in DE_0]}
+    again = pr.plan_from_json(json.dumps(written))
+    assert [(i["category"], i["quantity"], i.get("ask")) for i in budget.lines_of(again)] == [
+        (i["category"], i["quantity"], None) for _, items in DE_0 for i in items]
+
+
+# --- KI-261: one for each table -----------------------------------------------------
+
+
+def counted(name, quantity=40, unit="piece", price=26, *, guests=40, brief="40 guests in May", offers=""):
+    plan = {"sections": [{"title": "All", "items": [line(name, price, quantity, unit)]}]}
+    budget.work_out(plan, guests=guests, offers=offers)
+    tables.one_each(plan, guests=guests, brief=brief, offers=offers)
+    item = plan["sections"][0]["items"][0]
+    assert item["estimate"] == item["price"] * item["quantity"]
+    return item["quantity"] if item.get("ask") != choices.ASK_TABLES else f"{item['quantity']} tables"
+
+
+@pytest.mark.parametrize("name", [
+    "Table arrangement", "Table Centerpiece", "Centrepieces", "Table flowers", "Flowers for the tables", "Tablecloths", "Table runner", "Table decorations",
+    "Tischgesteck", "Tischblumen", "Tischdekoration", "Tischdecken", "Blumen für die Tische", "Centre de table", "Fleurs pour les tables", "Nappes",
+    "Centro de mesa", "Flores para las mesas", "Manteles", "Композиции на столы", "Скатерти", "Цветы на столах", "桌花", "桌布", "テーブル装花", "卓上花"])
+def test_what_stands_on_a_table_is_counted_once_per_table(name):
+    assert counted(name) == "5 tables" and counted(name, guests=None) == 40
+    assert counted(name, 8) == 8 and counted(name, 40, "total") == 1
+
+
+@pytest.mark.parametrize("name", [
+    "Place cards", "Table cards", "Napkins", "Menu cards", "Wedding favours", "Table settings", "Table gifts", "Chairs", "Tableware", "Table wine",
+    "Tischkarten", "Platzkarten", "Servietten", "Menükarten", "Gastgeschenke", "Tischgedeck", "Tischgeschenke", "Stuhlhussen", "Getränke am Tisch",
+    "Marque-places", "Serviettes de table", "Cadeaux d'invités", "Tarjetas de mesa", "Servilletas", "Recuerdos", "Карточки на столы", "Салфетки",
+    "餐巾", "席位卡", "伴手礼", "席札", "ナプキン", "引き出物", "Dinner", "Bridal bouquet", "Boutonnieres"])
+def test_what_everybody_gets_stays(name):
+    assert counted(name) == 40
+
+
+@pytest.mark.parametrize("brief, offers", [
+    ("40 guests, 40 table arrangements", ""), ("40 guests; table arrangements for every guest", ""), ("40 Gäste; Tischgestecke, eins für jeden Gast", ""),
+    ("40 guests", "Table arrangement: 26 euros each, centrepieces from 40 pieces"), ("40 guests", "Table arrangement: 26 euros per guest"),
+    ("40 guests", "Table arrangement (40 pieces): 26 euros each")])
+def test_so_many_are_wanted(brief, offers):
+    assert counted("Table arrangement", brief=brief, offers=offers) == 40
+
+
+@pytest.mark.parametrize("brief, offers", [
+    ("40 guests, dinner and table arrangements", ""), ("40 guests, table arrangements, 40 place cards", ""), ("dinner for 40 guests with table flowers", ""),
+    ("40 guests", "Table arrangement: 26 euros each"), ("40 guests", "Place cards: 2 euros per guest. Table arrangement: 26 euros each"),
+    ("40 Gäste, sechs davon essen vegetarisch. Abendessen, Getränke, Torte, Brautstrauß und Tischgestecke", LIST)])
+def test_so_many_are_not_wanted(brief, offers):
+    assert counted("Table arrangement", brief=brief, offers=offers) == "5 tables"
+
+
+def test_the_price_of_the_arrangements_is_forty():
+    assert counted("Table arrangement", price=40, offers="Table arrangement: 40 euros each") == "5 tables"
+
+
+def test_the_offer_knows_it_better_than_the_name():
+    """A later German plan calls the table flowers "Bouquet of peonies"."""
+    _, items = planned([line("Bouquet of peonies", 26, 40, "piece", "Bouquet of wildflowers: 26 Euro per piece")])
+    assert (items[0]["category"], items[0]["quantity"], items[0]["estimate"]) == ("Bouquet of peonies (Tischgesteck)", 5, 130)
+    assert counted("Napkins", offers="Table arrangement: 26 euros each") == 40
+
+
+def test_a_price_per_guest_is_meant_as_one():
+    assert counted("Table decoration", unit="guest", price=4) == 40  # the model's own estimate
+    plan = {"sections": [{"title": "All", "items": [line("Tischgesteck", 26, 40, "guest")]}]}
+    budget.work_out(plan, guests=40, offers=LIST)
+    tables.one_each(plan, guests=40, offers=LIST)
+    assert plan["sections"][0]["items"][0]["unit"] == "table" and plan["sections"][0]["items"][0]["estimate"] == 130
+
+
+@pytest.mark.parametrize("brief, expected", [
+    ("", 5), ("40 guests at four tables", 4), ("6 round tables", 6), ("tables of ten", 4), ("10er-Tische", 4), ("an fünf Tischen", 5), ("7 große Tische", 7),
+    ("Tische zu zehn", 4), ("huit tables", 8), ("mesas de 10", 4), ("seis mesas", 6), ("столы по 10", 4), ("6 столов", 6), ("6张圆桌", 6), ("每桌10人", 4),
+    ("6卓", 6), ("40 tables", 40), ("5 table arrangements", 5), ("3 Tischgestecke", 5)])
+def test_how_many_tables_there_are(brief, expected):
+    assert tables.tables_of(40, brief) == expected

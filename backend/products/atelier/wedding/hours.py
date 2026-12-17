@@ -38,7 +38,7 @@ def _any(*patterns: str) -> str:
 
 
 # Not the 00 of "16:00 hours", nor the 4 of "1.4" or the 2 of "4 1/2".
-_NUMBER = _any(
+NUMBER = _any(
     r"(?<!\d)(?<!\d[.,:/])\d{1,3}(?:[.,]\d{1,2})?",
     rf"(?<![{_ASIAN}\d])" + _any(*sorted((w for w in _WORDS if w[0] in _ASIAN), key=len, reverse=True)),
     r"\b" + _any(*sorted((w for w in _WORDS if w[0] not in _ASIAN), key=len, reverse=True)) + r"\b",
@@ -49,7 +49,7 @@ _HOURS = _any(
                           r"час(?:а|ы|ов(?!н)\w*)?") + r"\b\.?",
     r"\s*[个個]?\s*(?:小时|小時|钟头|鐘頭|時間)")
 _TO = _any("[-‑–—~〜～至到或]", "から", r"\b(?:to|or|and|bis|oder|und|à|ou|et|a|o|y|до|или|и)\b")
-_NAMED = re.compile(rf"(?P<low>{_NUMBER})(?:(?:{_HOURS})?\s*{_TO}\s*(?P<high>{_NUMBER}))?(?P<plus>\s*\+)?{_HOURS}", re.IGNORECASE)
+_NAMED = re.compile(rf"(?P<low>{NUMBER})(?:(?:{_HOURS})?\s*{_TO}\s*(?P<high>{NUMBER}))?(?P<plus>\s*\+)?{_HOURS}", re.IGNORECASE)
 
 # What stands right before the number or right behind the hours.
 _AT_MOST = re.compile(_any(
@@ -85,7 +85,7 @@ class Named(NamedTuple):
     total: bool  # "16 hours in total", of everybody together
 
 
-def _value(text: str) -> float:
+def value_of(text: str) -> float:
     word = _WORDS.get(text.lower())
     return float(word if word is not None else text.replace(",", "."))
 
@@ -94,7 +94,7 @@ def named_in(note: str, price: Optional[float] = None) -> List[Named]:
     """The numbers of hours that `note` gives for the work. `price` is the line's own: "34
     euros for 1 hour" is a price, not how long somebody works."""
     note = " ".join((note or "").split())
-    a_price = price is not None and any(_value(n) == price for n in re.findall(r"\d+(?:[.,]\d{1,2})?", note))
+    a_price = price is not None and any(value_of(n) == price for n in re.findall(r"\d+(?:[.,]\d{1,2})?", note))
     found = []
     for hours in _NAMED.finditer(note):
         before, after = note[:hours.start()], note[hours.end():]
@@ -102,9 +102,9 @@ def named_in(note: str, price: Optional[float] = None) -> List[Named]:
         end = _CLAUSE.search(after)
         clause = before[start:] + " | " + (after[:end.start()] if end else after)
         total = before.endswith(("=", "= ")) or bool(_IN_TOTAL.search(clause))
-        low = high = _value(hours["low"])
+        low = high = value_of(hours["low"])
         if hours["high"]:
-            high = _value(hours["high"])
+            high = value_of(hours["high"])
         elif _AT_MOST.search(before) or _OR_LESS.match(after):
             low = 0
         elif hours["plus"] or _AT_LEAST.search(before) or _OR_MORE.match(after):

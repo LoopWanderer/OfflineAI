@@ -42,7 +42,7 @@ import logging
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from backend import config, model_manager, vlm
-from backend.products.atelier.wedding import budget, choices
+from backend.products.atelier.wedding import budget, choices, names, tables
 from backend.products.atelier.wedding import presets as pr
 
 log = logging.getLogger("offline_ai.atelier.wedding.planner")
@@ -191,6 +191,8 @@ def _budget_rules(spec: pr.PlanSpec) -> str:
         "- People paid by the hour: \"unit\":\"hour\", \"quantity\" = how many people, and also "
         "\"hours\":<hours each of them works>.\n"
         "- A price for the whole thing, such as a quote's total: \"unit\":\"total\",\"quantity\":1.\n"
+        "- \"category\" says what the line is, such as the dinner, the cake or the flowers on the tables. The "
+        "name of a supplier goes into the notes.\n"
         "- An offer or a price list is something to choose from; don't copy every line of it. Of several "
         "kinds of the same thing take one, the one that suits the couple, and name the other in the notes. "
         f"Each guest eats one menu, so the guests on all menus together are {everyone}. Leave out a "
@@ -309,7 +311,9 @@ class VLMPlanAuthor:
                 )
                 if spec.kind == pr.KIND_BUDGET:
                     raw = await self._look_again(client, raw, spec, grounding_context)
-                    choices.look_over(raw, brief=spec.notes, **_about(spec, grounding_context))
+                    about = _about(spec, grounding_context)
+                    choices.look_over(raw, brief=spec.notes, **about)
+                    tables.one_each(raw, guests=about["guests"], brief=spec.notes, offers=grounding_context)
                 return pr.normalize_plan(raw, spec)
             last_reason = f"{len(errors)} schema error(s)"
             log.warning(
@@ -332,6 +336,7 @@ class VLMPlanAuthor:
         raw.setdefault("title", spec.title())
         if raw["kind"] == pr.KIND_BUDGET:
             budget.work_out(raw, **_about(spec, grounding_context))
+            names.name_the_lines(raw, brief=spec.notes, offers=grounding_context)
         return raw
 
     async def _look_again(

@@ -404,6 +404,10 @@
         said.push("The app can't tell which line these guests are to be taken off. Please check that nobody is counted twice.");
       } else if (tr.dataset.ask === "hours") {
         said.push("The note names a different number of hours than this sum uses. Please check which is right.");
+      } else if (tr.dataset.ask === "tables") {
+        const tables = numberIn(tr, "quantity");
+        said.push(`This stands on the tables, so the app counts one for each: ${money(tables)} table${tables === 1 ? "" : "s"}. ` +
+          "If you need more, change the number.");
       }
       return said;
     }
