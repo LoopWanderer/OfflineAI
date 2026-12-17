@@ -14,14 +14,16 @@ real font (`fonts.py`), and the pieces are laid out:
     palette.png               the colours with roles and hex codes
     business_card.png         3.5 x 2 in at 300 dpi
     product_mockup.jpg        the logo on the owner's product photo (optional;
-                              a flat overlay, no perspective)
+                              a flat overlay, no perspective; light letters
+                              where the photo is dark)
     brand_sheet.png           a one-page guide
     brand.json                name, tagline, voice, palette, fonts
     brand_kit_<name>.zip      all of the above
 
 A glow or a soft shadow has no edge to cut along. Where the picture shows one that the
-cut-out would end raggedly, the mark stands on a light tile on dark colours: a piece of
-its own drawing, so the glow fades as it was drawn (`Mark`, KI-253).
+cut-out would end raggedly, the mark stands on a light tile everywhere but in the
+transparent files: a piece of its own drawing, so the glow fades as it was drawn (`Mark`,
+KI-253).
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ import json
 import logging
 import zipfile
 from dataclasses import dataclass, field, replace
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -412,16 +414,16 @@ def _frays(rgb: np.ndarray, alpha: np.ndarray) -> bool:
 @dataclass
 class Mark:
     """The mark cut out (`art`, RGBA). When the cut-out frays, also the drawing it came
-    from: on a dark colour the mark then stands on a piece of that (KI-253)."""
+    from: on any colour the mark then stands on a piece of that (KI-253)."""
 
     art: Image.Image
     drawing: Optional[np.ndarray] = None
     centre: Tuple[int, int] = (0, 0)      # of the art, in the drawing
-    ground: RGB = (255, 255, 255)         # the drawing's background
 
-    def needs_tile(self, bg: Sequence[float]) -> bool:
-        return (self.drawing is not None and luminance(bg) < luminance(self.ground)
-                and contrast(bg, self.ground) >= 1.5)
+    @property
+    def shown(self) -> Image.Image:
+        """The mark as it stands on a colour or a photo."""
+        return self.art if self.drawing is None else self.tile()
 
     def piece(self, width: int, height: int) -> Image.Image:
         """The drawing around the mark. Past the drawing's own border it goes on as it ends."""
@@ -480,8 +482,7 @@ def take_mark(image: Image.Image) -> Mark:
     if not frays:
         return Mark(canvas)
     drawing = np.asarray(rgba.convert("RGB"))
-    return Mark(canvas, drawing, ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2),
-                tuple(int(v) for v in np.median(_sides(drawing), axis=0)))
+    return Mark(canvas, drawing, ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2))
 
 
 def mark_colour(mark: Image.Image) -> RGB:
@@ -623,8 +624,9 @@ def chip_if_needed(mark: Image.Image, bg: RGB, light: RGB) -> Image.Image:
 
 
 def mark_on(mark: Mark, bg: RGB, light: RGB) -> Image.Image:
-    """The mark for the colour `bg`: by itself, or on a light tile where it needs one."""
-    return mark.tile() if mark.needs_tile(bg) else chip_if_needed(mark.art, bg, light)
+    """The mark for the colour `bg`: on its own tile, on a light one where it would
+    vanish, or by itself."""
+    return mark.tile() if mark.drawing is not None else chip_if_needed(mark.art, bg, light)
 
 
 def _cut_to_shape(picture: Image.Image, size: int, shape: str, **how) -> Image.Image:
@@ -683,21 +685,39 @@ def business_card(mark: Mark, spec: KitSpec, colours: Colours, fu: FontUse) -> I
     return out
 
 
-def product_mockup(photo: Image.Image, art: Image.Image, placement: str, scale: float,
-                   needs_tile: Callable[[Sequence[float]], bool] = lambda bg: False,
-                   on_tile: Optional[Image.Image] = None) -> Image.Image:
-    """The logo on the photo; `on_tile` instead where `needs_tile` says so of the place's colour."""
+def product_mockup(photo: Image.Image, mark: Image.Image, spec: KitSpec, fu: FontUse,
+                   inks: Sequence[Tuple[RGB, RGB]]) -> Image.Image:
+    """The logo on the photo, with its name and tagline in the first of `inks` that can be
+    read where they stand, else in the one that can be read best (KI-215)."""
     photo = photo.convert("RGB")
     if max(photo.size) > 2048:
         photo = fit_box(photo, (2048, 2048))
-    placed, at = _placed(photo, art, placement, scale)
-    if on_tile is not None:
-        here = photo.crop((*at, at[0] + placed.width, at[1] + placed.height))
-        if needs_tile(np.asarray(here).mean(axis=(0, 1))):
-            placed, at = _placed(photo, on_tile, placement, scale)
+    lockup = lockup_stacked if spec.placement == "center" else lockup_horizontal
+
+    def placed(icon: Image.Image, ink: Tuple[RGB, RGB]) -> Tuple[Image.Image, Tuple[int, int]]:
+        return _placed(photo, lockup(icon, spec, fu, *ink), spec.placement, spec.logo_scale)
+
+    letters, at = placed(Image.new("RGBA", mark.size), inks[0])  # the same without the mark
+    left, top, right, bottom = letters.getbbox()
+    under = photo.crop((at[0] + left, at[1] + top, at[0] + right, at[1] + bottom))
+    shares = [_share_readable(under, name_rgb) for name_rgb, _ in inks]
+    good = [i for i, share in enumerate(shares) if share >= _READABLE_SHARE]
+    art, at = placed(mark, inks[good[0] if good else int(np.argmax(shares))])
     out = photo.copy()
-    out.paste(placed, at, placed)
+    out.paste(art, at, art)
     return out
+
+
+_READABLE_SHARE = 0.75  # letters can be read when this much of what is under them differs enough
+
+
+def _share_readable(under: Image.Image, ink: RGB) -> float:
+    """How much of the picture has a contrast of 3 or more to `ink` (as for large text)."""
+    part = np.asarray(under, np.float32) / 255.0
+    linear = np.where(part <= 0.03928, part / 12.92, ((part + 0.055) / 1.055) ** 2.4)
+    light = linear @ np.array((0.2126, 0.7152, 0.0722), np.float32)
+    own = luminance(ink)
+    return float(((np.maximum(light, own) + 0.05) / (np.minimum(light, own) + 0.05) >= 3.0).mean())
 
 
 def _placed(photo: Image.Image, art: Image.Image, placement: str,
@@ -818,12 +838,12 @@ def build_kit(logo_png: bytes, spec: KitSpec, product_photo: Optional[bytes] = N
     horizontal = lockup_horizontal(mark, spec, fu, dark_ink, muted_ink)
     stacked = lockup_stacked(mark, spec, fu, dark_ink, muted_ink)
     light_bg = colours.light
-    light_lockup = on_background(horizontal, light_bg)
+    light_lockup = on_background(lockup_horizontal(taken.shown, spec, fu, dark_ink, muted_ink), light_bg)
     rev_ink = readable_on(colours.dark, [colours.light, (250, 250, 250)])
     dark_mark = mark_on(taken, colours.dark, colours.light)
     dark_lockup = on_background(lockup_horizontal(dark_mark, spec, fu, rev_ink, rev_ink), colours.dark)
     icon_bg = colours.primary if contrast(mark_colour(mark), colours.primary) >= 2.0 else colours.light
-    if taken.needs_tile(icon_bg):
+    if taken.drawing is not None:
         # The icon is the tile: a tile inside a coloured icon would be a frame around a frame.
         icon = _cut_to_shape(taken.square(0.66), 1024, "rounded_rectangle", radius=int(4096 * 0.22))
         round_icon = _cut_to_shape(taken.square(0.6), 800, "ellipse")
@@ -845,14 +865,11 @@ def build_kit(logo_png: bytes, spec: KitSpec, product_photo: Optional[bytes] = N
     notes: List[str] = []
     if taken.drawing is not None:
         notes.append("This mark has a soft glow or shadow that can't be cut out cleanly, so it stands on a "
-                     "light tile on dark colours. Use its transparent files on light backgrounds only.")
+                     "light tile. In the transparent files it has no tile, and the edge of the glow or shadow "
+                     "can look ragged on any background.")
     if product_photo:
-        lockup = lockup_stacked if spec.placement == "center" else lockup_horizontal
         with Image.open(io.BytesIO(product_photo)) as photo:
-            mock = product_mockup(
-                photo, stacked if spec.placement == "center" else horizontal, spec.placement, spec.logo_scale,
-                needs_tile=taken.needs_tile,
-                on_tile=lockup(taken.tile(), spec, fu, dark_ink, muted_ink) if taken.drawing is not None else None)
+            mock = product_mockup(photo, taken.shown, spec, fu, [(dark_ink, muted_ink), (rev_ink, rev_ink)])
         files.append(KitFile("product_mockup.jpg", "On your product", _jpeg(mock), "image/jpeg"))
         notes.append("The product mockup is a flat overlay: it does not follow curves or perspective.")
     files.append(KitFile("brand_sheet.png", "Brand sheet",

@@ -635,29 +635,78 @@ def test_on_dark_the_glowing_mark_stands_on_a_light_tile_with_a_clean_edge():
     assert any("light tile" in note for note in result.notes)
 
 
-def test_on_light_the_glowing_mark_stays_as_it_was(monkeypatch):
-    with_tile, _ = _kit_files(_lamp(glow=40))
+def test_only_the_transparent_files_are_without_the_tile(monkeypatch):
+    with_tile, result = _kit_files(_lamp(glow=40), _photo((226, 222, 214)))
+    assert any("transparent files" in note and "ragged" in note for note in result.notes)
     monkeypatch.setattr(kit, "_frays", lambda rgb, alpha: False)
-    without, result = _kit_files(_lamp(glow=40))
+    without, result = _kit_files(_lamp(glow=40), _photo((226, 222, 214)))
     changed = {name for name in without if with_tile[name].tobytes() != without[name].tobytes()}
-    assert changed == {"logo_horizontal_dark.png", "app_icon.png", "social_avatar.png", "brand_sheet.png"}
+    assert changed == {"logo_horizontal_dark.png", "logo_horizontal_light.png", "app_icon.png", "social_avatar.png",
+                       "business_card.png", "brand_sheet.png", "product_mockup.jpg"}
     assert not any("tile" in note for note in result.notes)
 
 
-def test_the_icon_keeps_a_light_brand_colour():
+def test_on_light_colours_the_glow_fades_into_its_tile():
+    """DV-409: on light colours the glow was a grey disc with a frayed edge."""
     palette = [{"hex": h} for h in ("#F4E7C5", "#33475B", "#D1495B", "#14213D", "#FAFAF5")]
-    icon = np.asarray(_kit_files(_lamp(glow=40), palette=palette)[0]["app_icon.png"].convert("RGBA"))
-    assert tuple(icon[60, 512, :3]) == (0xF4, 0xE7, 0xC5)
+    files, _ = _kit_files(_lamp(glow=40), palette=palette)
+    for name in ("app_icon.png", "social_avatar.png"):
+        icon = np.asarray(files[name].convert("RGBA"), np.float32)
+        assert np.abs(icon[icon.shape[0] // 12, icon.shape[1] // 2, :3] - 232).max() < 12, name
+    card = np.asarray(files["business_card.png"].convert("RGB"), np.float32)
+    left = card[282, 60:120]  # into the tile, at the height of the mark: one step, to the drawing's background
+    assert np.abs(left[0] - (0xFA, 0xFA, 0xF5)).max() < 2 and np.abs(left[-1] - 232).max() < 12
+    light = np.asarray(files["logo_horizontal_light.png"].convert("RGB"), np.float32)
+    pad = int(light.shape[1] / 1.36 * 0.18)
+    assert np.abs(light[light.shape[0] // 2, pad + 12] - 232).max() < 12
 
 
-@pytest.mark.parametrize("ground,tiled", [((40, 44, 52), True), ((226, 222, 214), False)], ids=["dark", "light"])
-def test_on_a_dark_product_the_glowing_mark_stands_on_its_tile(ground, tiled):
-    photo = io.BytesIO()
-    Image.new("RGB", (1200, 900), ground).save(photo, "PNG")
-    mock = np.asarray(_kit_files(_lamp(glow=40), photo.getvalue(), placement="top-left", logo_scale=0.6)[0]
+def _photo(ground, size=(1200, 900)):
+    buf = io.BytesIO()
+    Image.new("RGB", size, ground).save(buf, "PNG")
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("ground", [(40, 44, 52), (226, 222, 214)], ids=["dark", "light"])
+def test_on_a_product_the_glowing_mark_stands_on_its_tile(ground):
+    mock = np.asarray(_kit_files(_lamp(glow=40), _photo(ground), placement="top-left", logo_scale=0.6)[0]
                       ["product_mockup.jpg"].convert("RGB"), np.float32)
     corner = mock[900 // 20 + 40, 1200 // 20 + 6]  # on the tile's left edge, beside the mark
-    assert (np.abs(corner - 232).max() < 14) == tiled
+    assert np.abs(corner - 232).max() < 14
+
+
+# -- the letters on a product photo (KI-215) ----------------------------------
+
+
+@pytest.mark.parametrize("placement", ["center", "bottom-right"])
+@pytest.mark.parametrize("ground,light", [((20, 22, 26), True), ((70, 60, 55), True), ((150, 140, 120), False),
+                                          ((245, 245, 240), False)], ids=["black", "brown", "stone", "white"])
+def test_the_name_on_a_product_can_be_read(ground, light, placement):
+    mock = np.asarray(_kit_files(_lamp(), _photo(ground), placement=placement, logo_scale=0.6)[0]
+                      ["product_mockup.jpg"].convert("RGB"), np.float32)
+    # The name stands below the mark in the middle, and beside it in a corner.
+    name = mock[560:, :] if placement == "center" else mock[:, 800:]
+    ink = name.reshape(-1, 3)[np.argmax(np.abs(name - ground).max(axis=2))]
+    assert kit.contrast(ink, ground) >= 3.0
+    assert (kit.luminance(ink) > kit.luminance(ground)) == light
+
+
+def test_the_photo_under_the_letters_decides_not_the_rest():
+    half = Image.new("RGB", (1200, 900), (240, 240, 238))
+    half.paste((24, 26, 30), (0, 560, 1200, 900))  # dark only where the name goes
+    buf = io.BytesIO()
+    half.save(buf, "PNG")
+    mock = np.asarray(_kit_files(_lamp(), buf.getvalue(), logo_scale=0.6)[0]
+                      ["product_mockup.jpg"].convert("RGB"), np.float32)
+    assert mock[600:860, 300:900].max() > 220
+
+
+def test_where_neither_ink_is_good_everywhere_the_better_one_is_taken():
+    inks = [((20, 20, 20), (20, 20, 20)), ((250, 250, 250), (250, 250, 250))]
+    under = Image.new("RGB", (100, 10), (235, 235, 235))
+    under.paste((30, 30, 30), (0, 0, 60, 10))
+    assert kit._share_readable(under, inks[0][0]) == pytest.approx(0.4)
+    assert kit._share_readable(under, inks[1][0]) == pytest.approx(0.6)
 
 
 def test_extract_mark_rejects_an_empty_image():
