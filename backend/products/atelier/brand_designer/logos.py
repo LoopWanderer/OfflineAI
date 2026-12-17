@@ -6,12 +6,17 @@ FLUX softens some marks on white), and the brand name is set
 later in a real font by `kit.py`. Up to four candidates come from one batched
 run of Image Studio's `generate_t2i.json` recipe, on the fp8 Flux base
 (`BRAND_IMAGE_KEY`), loaded alone under the Brand Designer's product scope.
+
+A glow, light rays or a soft shadow fade out into the background, and no cut-out can
+tell where they end (KI-253). So the prompt asks for a mark without them, and an idea
+that names one ("a small glowing lamp") is drawn without it ("a small lamp").
 """
 
 from __future__ import annotations
 
 import logging
 import random
+import re
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
@@ -34,6 +39,53 @@ def _join(words: Sequence[str]) -> str:
     return ", ".join(words[:-1]) + " and " + words[-1]
 
 
+# Words for light and shadow as an effect, not as the thing the mark shows.
+_HOW = (r"(?:(?:very|soft|softly|warm|warmly|gentle|gently|bright|brightly|faint|faintly|subtle|subtly|light|lightly|"
+        r"golden|yellow|orange|long|deep|dark|small|slight|slightly|delicate|diffuse|blurred|inner|outer|radiant|"
+        r"luminous|glowing|drop|cast|contact|neon|ambient|smooth),?\s+)*")
+_LIT = r"(?:glowing|glowy|luminous|illuminated|radiant|shining|gleaming|shimmering|backlit)"
+_LIGHT = (r"(?:glow|aura|shimmer|halo\s+of\s+light|(?:light\s+(?:rays?|beams?)|(?:rays?|beams?)\s+of\s+(?:\w+\s+)?light)"
+          r"|sunbeams?|god\s*rays?)")
+# What such a phrase goes on with: "… around the flame", "… on the ground beneath".
+_WHERE = (r"(?:\s+(?:around|behind|above|below|beneath|under|underneath|on|onto|over|across|at|from|inside|within|about)\b"
+          r"(?:(?!\s+(?:and|with|that|which|while|holding|standing|sitting)\b)[^,.;])*)?")
+_BEFORE = (r"(?:\s*,)?(?:\s*\b(?:and|with|in|casting|throwing|giving\s+off|emitting|surrounded\s+by|wrapped\s+in|"
+           r"bathed\s+in|over|against))*\s*")
+_EFFECTS = [re.compile(pattern, re.IGNORECASE) for pattern in (
+    # "the warm glow of a lantern" is the lantern
+    rf"\b(?:an?\s+|the\s+|its\s+)?{_HOW}(?:{_LIGHT}|light)\s+(?:of|from)\s+(?=(?:an?|the|its)\b)",
+    # ", a soft shadow on the ground beneath", "with a golden glow around the flame"
+    rf"{_BEFORE}\b(?:an?\s+|the\s+|its\s+|some\s+)?{_HOW}{_LIGHT}\b(?![-\w]){_WHERE}",
+    rf"{_BEFORE}\b(?:an?\s+|its\s+|some\s+)?{_HOW}shadows?\b(?![-\w]|\s+(?:of|\w+er\b|\w+et\b|play|theat)){_WHERE}",
+    rf"{_BEFORE}\b(?:an?\s+|the\s+)?{_HOW}gradient\s+(?:background|backdrop|sky)\b",
+    # "a glowing lamp", "a small, illuminated dot"
+    rf",?\s*\b(?:(?:softly|warmly|gently|brightly|faintly|very)\s+)?{_LIT},?"
+    rf"(?=\s+(?!\w+ly\b|(?:in|at|on|and|from|with|over)\b)\w)",
+    # "that glows softly in the dark", "glowing softly" after its noun
+    rf"\s*,?\s*\b(?:that|which)\s+(?:softly\s+|warmly\s+|gently\s+)?(?:glows?|shines?|gleams?)\b(?:\s+\w+ly\b)?"
+    rf"(?:\s+(?:in\s+the\s+dark(?:ness)?|at\s+night))?",
+    rf"\s*,?\s*\b(?:softly\s+|warmly\s+|gently\s+)?{_LIT}(?:\s+\w+ly\b)?(?=\s*(?:[,.;]|$|\b(?:in|at|on|and|from|with|over)\b))",
+)]
+
+
+def without_light_effects(idea: str) -> str:
+    """`idea` without a glow, light rays, a shadow or a gradient background. Everything else
+    in it stays; an idea that is nothing but such an effect stays as it is."""
+    flat = idea
+    for effect in _EFFECTS:
+        flat = effect.sub(" ", flat)
+    if flat == idea:
+        return idea
+    flat = re.sub(r"\s+(?=[,.;])", "", " ".join(flat.split()))
+    flat = re.sub(r"([,;])(?:\s*[,;])+", r"\1", flat)
+    flat = re.sub(r"(?:[\s,;]+|\b(?:and|with|in|on|a|an|the)\b)+$", "", flat.strip(" ,;"))
+    flat = re.sub(r"^(?:and|with|in)\s+", "", flat)
+    # "a glowing orb" is "an orb" now.
+    flat = re.sub(r"\b([Aa])n?\s+(?=([a-z]+))", lambda m: m.group(1) + (
+        "n " if re.match(r"[aeio]|u(?!ni|s[eu])|hour", m.group(2)) and not re.match(r"one|eu", m.group(2)) else " "), flat)
+    return flat if re.search(r"[^\W\d_]{3}", flat) else idea
+
+
 def build_logo_prompt(
     idea: str, *, style: str, moods: Sequence[str], palette: Sequence[str], name: str = "",
 ) -> str:
@@ -46,6 +98,9 @@ def build_logo_prompt(
     idea = " ".join((idea or "").split())[:400]
     if not idea:
         raise BrandError("a logo idea (what the mark should show) is required")
+    flat = without_light_effects(idea)
+    if flat != idea:
+        log.info("brand logo: %r is drawn as %r: light and shadow can't be cut out", idea, flat)
     letter = next((c.upper() for c in (name or "") if c.isalpha()), "A")
     names: List[str] = []
     for hex_value in palette[:3]:
@@ -54,9 +109,10 @@ def build_logo_prompt(
             names.append(named)
     return config.BRAND_LOGO_PROMPT_TEMPLATE.format(
         style=spec["prompt"].format(letter=letter),
-        subject=idea,
+        subject=flat,
         moods=_join(list(moods)[:3]) or "clean",
         colours=_join(names) + " colours" if names else "two flat colours",
+        flat=config.BRAND_LOGO_FLAT,
         no_text="" if style == "monogram" else config.BRAND_LOGO_NO_TEXT,
     )
 

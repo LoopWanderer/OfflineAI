@@ -33,6 +33,11 @@ keys out whatever plain colour the border has, and trims to the clearly opaque
 pixels (`BRAND_MARK_TRIM_ALPHA`, plus a 2 px margin) so a faint gradient in the
 background can't shrink the mark.
 
+A glow, light rays or a soft shadow can't be cut out cleanly, so the request asks for a
+mark without them, and `logos.without_light_effects` takes them out of the idea: "a small
+glowing lamp" is drawn as "a small lamp" (KI-253). The wish stands in the request itself;
+FLUX runs at CFG 1.0 here and never sees a negative prompt.
+
 What the cut-out (`kit.extract_mark`) does at the edge (KI-233): only background
 that connects to the picture's border goes, so pale fills stay solid; an edge
 pixel gets the mark's own colour and its share of it; the light rim an image

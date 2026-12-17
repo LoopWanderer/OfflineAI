@@ -242,7 +242,37 @@ def test_logo_prompt_asks_for_a_light_grey_background_not_white():
     # came out crisp (~2.4 px) with a clean kit cut-out.
     prompt = logos.build_logo_prompt("a leaf and a sun", style="symbol", moods=["calm"], palette=PALETTE)
     assert "solid flat light grey background" in prompt
+    # KI-253: in the request itself, since the negative one has no effect at CFG 1.0.
+    assert "no glow, no light rays, no shadow, no gradient background" in prompt
     assert "white background" not in prompt
+
+
+@pytest.mark.parametrize("idea, drawn", [
+    # DV-377: the glow became a frayed disc on a dark ground, the shadow a hard plate.
+    ("three balanced smooth stones with a small glowing lamp on top, a soft shadow on the ground beneath",
+     "three balanced smooth stones with a small lamp on top"),
+    ("a dark, rounded shape with a small, illuminated dot inside", "a dark, rounded shape with a small dot inside"),
+    ("a star above a glowing, warm window", "a star above a warm window"), ("a glowing orb", "an orb"),
+    ("A lantern with a soft golden glow around the flame and a red ribbon", "A lantern and a red ribbon"),
+    ("the warm glow of a lantern", "a lantern"), ("a firefly that glows softly in the dark", "a firefly"),
+    ("a lighthouse with light rays, two waves below", "a lighthouse, two waves below"),
+    ("a lighthouse casting a beam of light over the sea", "a lighthouse"), ("a lamp glowing softly", "a lamp"),
+    ("a candle on a gradient background", "a candle"), ("a cup with a drop shadow", "a cup"),
+])
+def test_a_mark_is_drawn_without_light_effects(idea, drawn):
+    """KI-253: what fades out into the background can't be cut out of it."""
+    assert logos.without_light_effects(idea) == drawn
+    prompt = logos.build_logo_prompt(idea, style="symbol", moods=[], palette=[])
+    assert f"representing {drawn}, clean feel" in prompt
+
+
+@pytest.mark.parametrize("idea", [
+    "a glow-worm on a leaf", "a shadow puppet of a fox", "the shadow of a bird on a wall", "a light bulb with a leaf inside",
+    "a bottle of sparkling water", "a rising sun with rays", "a flame in a soft gradient", "a glow", "a mountain, a lake",
+    "Northern lights over a pine", "a balance beam", "ein leuchtender Stern",
+])
+def test_an_idea_without_such_an_effect_stays_as_it_is(idea):
+    assert logos.without_light_effects(idea) == idea
 
 
 def test_monogram_prompt_uses_the_initial_and_allows_a_letter():
