@@ -250,6 +250,7 @@ class GarmentIn(BaseModel):
     piece: str
     image: str
     description: str = ""
+    length: str = ""  # the design's length; a long coat gets a longer area (KI-214)
 
 
 class TryOnRequest(BaseModel):
@@ -307,11 +308,15 @@ def try_on(payload: TryOnRequest) -> JobResponse:
     if "dress" in pieces and ({"top", "bottom"} & set(pieces)):
         raise HTTPException(status_code=422, detail="a dress replaces the top and bottom -- not both")
     try:
+        lengths = [catalog.clean_length(piece, g.length) for piece, g in zip(pieces, payload.garments)]
+    except catalog.ClothesError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
         person, _ = design_jobs.decode_image(payload.photo, field="photo")
         garments = [
             tryon.Garment(piece=piece, image=design_jobs.decode_image(g.image, field=f"{piece} garment")[0],
-                          description=g.description)
-            for piece, g in zip(pieces, payload.garments)
+                          description=g.description, length=length)
+            for piece, g, length in zip(pieces, payload.garments, lengths)
         ]
     except design_jobs.ImageInputError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

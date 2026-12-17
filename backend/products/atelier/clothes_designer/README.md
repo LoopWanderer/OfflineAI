@@ -31,6 +31,9 @@ A dress replaces the top and bottom; the API refuses both together.
   the shoes begin, so that they stay (KI-257): `tryon.shoe_top` looks for the
   hem in the photo, and a fixed height takes over where it can't be told.
   A dress still reaches to the ground, so shoes can change under one.
+  Outerwear that is "thigh length" or "knee length" gets a longer area
+  (`config.CLOTHES_OUTLINE_LENGTHS`, KI-214), and below the hips that area also
+  covers the gap between the legs, as a coat hangs across it.
 - **auto**: Image Studio's automatic try-on mask (`tryon_mask.json`). No
   installed node pack provides its `CatVTONAutoMasker` node (KI-049), so on
   real hardware it fails and the chain falls back to the outline for that

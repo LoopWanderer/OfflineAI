@@ -4675,6 +4675,14 @@ CLOTHES_SHOE_TOP_RANGE: tuple = (0.90, 0.97)
 CLOTHES_SHOE_TOP_DEFAULT: float = 0.96
 CLOTHES_SHOE_TOP_MARGIN: float = 0.01
 CLOTHES_SHOE_TOP_CONTRAST: float = 15.0
+# A long coat needs a longer area: "upper" ends at the hips, so "thigh length" and "knee
+# length" could only come out as a jacket (KI-214). Where the band ends instead, per
+# piece and length (`grow` still comes on top); a length that isn't named here keeps its
+# category's band. Below HIPS such a piece hangs across the gap between the legs.
+CLOTHES_OUTLINE_LENGTHS: dict = {
+    "outerwear": {"thigh length": 0.64, "knee length": 0.73},
+}
+CLOTHES_OUTLINE_HIPS: float = 0.50
 CLOTHES_UPSCALE_SCALE: int = 2
 CLOTHES_HONEST_NOTE: str = (
     "Each piece is a separate try-on pass, so layers are approximate: outerwear is "

@@ -390,6 +390,7 @@
         piece,
         image: designs[piece].variants[designs[piece].chosen].data_url,
         description: designs[piece].description,
+        length: designs[piece].options.length,
       }));
       $("cd-tryon-btn").disabled = true;
       $("cd-tryon-result").hidden = true;

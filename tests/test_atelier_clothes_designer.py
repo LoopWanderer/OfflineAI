@@ -368,6 +368,42 @@ def test_only_the_lower_body_ends_at_the_shoes():
     assert np.asarray(tryon.outline_mask(person, "overall", photo))[ground - 2, 80] > 0
 
 
+def _standing(gap=60):
+    """A person of 400 px with the legs apart, and the row of a height in fractions."""
+    person = np.zeros((440, 260), dtype=bool)
+    person[20:70, 110:150] = True                     # head
+    person[70:230, 80:180] = True                     # body
+    person[230:420, 80:130 - gap // 2] = True         # legs
+    person[230:420, 130 + gap // 2:180] = True
+    return person, lambda fraction: 20 + round(fraction * 400)
+
+
+@pytest.mark.parametrize("length, end", [("thigh length", 0.64), ("knee length", 0.73)])
+def test_a_long_coats_outline_follows_its_length(length, end):
+    """KI-214: the outline always ended at 0.58, so a knee-length coat came out as a
+    jacket. A coat hangs across the gap between the legs."""
+    person, row = _standing()
+    coat = tryon.Garment("outerwear", b"", length=length)
+    mask = np.asarray(tryon.outline_mask(person, "upper", None, coat.outline_end)) > 0
+    grow = round(config.CLOTHES_OUTLINE_BANDS["upper"]["grow"] * 400)
+    assert mask[row(0.60):row(end) + 1, 80:180].all()           # no hole between the legs
+    last = int(np.where(mask.any(axis=1))[0].max())
+    assert last == row(end) + grow
+    assert mask[last - 3, 100:160].all()                        # a straight hem, not two
+    # Down to the hips it is the jacket's outline.
+    jacket = np.asarray(tryon.outline_mask(person, "upper")) > 0
+    assert (mask[:row(config.CLOTHES_OUTLINE_HIPS) - grow] == jacket[:row(config.CLOTHES_OUTLINE_HIPS) - grow]).all()
+
+
+def test_every_other_length_keeps_its_outline():
+    assert {p: set(lengths) for p, lengths in config.CLOTHES_OUTLINE_LENGTHS.items()} == {
+        "outerwear": {"thigh length", "knee length"}}
+    for piece, spec in config.CLOTHES_PIECES.items():
+        for length in ("", *spec["options"]["length"]):
+            if length not in config.CLOTHES_OUTLINE_LENGTHS.get(piece, {}):
+                assert tryon.Garment(piece, b"", length=length).outline_end is None, (piece, length)
+
+
 def test_the_note_says_that_shoes_may_change():
     assert "hands, hair or shoes" in config.CLOTHES_HONEST_NOTE
 
@@ -494,6 +530,61 @@ def test_tryon_chain_order_masks_and_models(env, monkeypatch):
     assert not passes[1]["mask"][:5].any() and passes[1]["mask"].any()
     last = Image.open(io.BytesIO(base64.b64decode(steps[-1]["image"]["data_url"].split(",", 1)[1])))
     assert (done["result"]["width"], done["result"]["height"]) == (last.width * 2, last.height * 2)
+
+
+def test_tryon_takes_the_length_of_the_design(env, monkeypatch):
+    passes = _spy_tryon(monkeypatch)
+
+    def last_row(**garment):
+        r = client.post(f"{BASE}/tryon", json={
+            "photo": _photo(), "upscale": False,
+            "garments": [{"piece": "outerwear", "image": _garment(), **garment}]})
+        assert r.status_code == 200, r.text
+        assert _wait(r.json()["id"])["status"] == "complete"
+        return int(np.where(passes[-1]["mask"].any(axis=1))[0].max())
+
+    jacket = last_row()
+    assert last_row(length="cropped") == last_row(length="hip length") == jacket
+    assert jacket < last_row(length="thigh length") < last_row(length="Knee length")
+    r = client.post(f"{BASE}/tryon", json={
+        "photo": _photo(), "garments": [{"piece": "outerwear", "image": _garment(), "length": "to the moon"}]})
+    assert r.status_code == 422 and "length" in r.json()["detail"]
+
+
+def test_the_page_sends_the_length_of_the_design(env, open_page):
+    """Of the design that is tried on, not of what the form says by then."""
+    answers = """
+    const cfg = %s;
+    const picture = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const sent = []; let pieces = [];
+    const answer = (method, path, body) => {
+      if (path.endsWith('/clothes_designer/config')) return cfg;
+      if (path.endsWith('/design')) { pieces = body.pieces; return { id: 'd1' }; }
+      if (path.endsWith('/tryon')) { sent.push(body.garments.map((g) => [g.piece, g.length])); return { id: 't1' }; }
+      if (path.endsWith('/d1')) return { status: 'complete', result: { pieces: pieces.map((p) => ({
+        ...p, name: p.piece, description: 'a ' + p.piece, variants: [{ data_url: picture, filename: 'a.png' }] })) } };
+      if (path.endsWith('/t1')) return { status: 'error', error: 'enough' };
+      return {};
+    };
+    """ % json.dumps(client.get(f"{BASE}/config").json())
+    assert open_page("pages/atelier.html", """
+        document.querySelector('.hub-card[data-module=clothes_designer]').click();
+        await until(() => document.querySelector('#cd-piece-top'), 'the pieces');
+        const changed = (el) => el.dispatchEvent(new Event('change', { bubbles: true }));
+        const choose = (el, value) => { el.value = value; changed(el); };
+        const length = () => document.querySelector('#cd-piece-outerwear [data-option=length]');
+        byId('cd-outerwear').checked = true; changed(byId('cd-outerwear'));
+        const files = new DataTransfer();
+        files.items.add(new File(['x'], 'me.png', { type: 'image/png' }));
+        byId('cd-photo').files = files.files; changed(byId('cd-photo'));
+        choose(length(), 'knee length');
+        byId('cd-design-btn').click();
+        await until(() => shown(byId('cd-tryon-btn')), 'the designs');
+        choose(length(), 'cropped');
+        byId('cd-tryon-btn').click();
+        await until(() => sent.length, 'the try-on');
+        return sent[0];
+    """, answers=answers) == [["top", "hip length"], ["bottom", "full length"], ["outerwear", "knee length"]]
 
 
 def test_tryon_keeps_each_garments_shape(env, monkeypatch):

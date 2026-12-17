@@ -40,6 +40,19 @@ def clean_colour(value: str) -> str:
     return value
 
 
+def clean_length(piece: str, value: str) -> str:
+    """The length of `piece` as its option names it ("" stays "")."""
+    if not (value or "").strip():
+        return ""
+    spec = config.CLOTHES_PIECES[piece]
+    choice = _match(value, spec["options"]["length"])
+    if not choice:
+        raise ClothesError(
+            f"{spec['name']}: '{value}' is not a length choice -- choose from {list(spec['options']['length'])}"
+        )
+    return choice
+
+
 @dataclass
 class PieceSpec:
     piece: str

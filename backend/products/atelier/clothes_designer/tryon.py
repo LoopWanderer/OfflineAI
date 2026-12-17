@@ -117,21 +117,29 @@ def _end_of_trousers(photo: Optional[Image.Image], person: np.ndarray) -> int:
     return top + int(round(config.CLOTHES_SHOE_TOP_DEFAULT * height))
 
 
-def outline_mask(person: np.ndarray, category: str, photo: Optional[Image.Image] = None) -> Image.Image:
+def outline_mask(person: np.ndarray, category: str, photo: Optional[Image.Image] = None,
+                 end: Optional[float] = None) -> Image.Image:
     """The piece's body band of the silhouette, widened by the band's `grow`. With the
-    `photo`, a piece of the lower body ends where its shoes begin."""
+    `photo`, a piece of the lower body ends where its shoes begin. `end` is for a piece
+    that is longer than its band (a long coat): it ends there, and below the hips it
+    hangs across the gap between the legs."""
     import cv2
 
     spec = config.CLOTHES_OUTLINE_BANDS[category]
     top, height = _extent(person)
     y0 = top + int(round(spec["band"][0] * height))
-    y1 = top + int(round(spec["band"][1] * height))
+    y1 = top + int(round((end or spec["band"][1]) * height))
     shoes = category == "lower"
     if shoes:
         y1 = min(y1, _end_of_trousers(photo, person))
     band = person.copy()
     band[:y0] = False
     band[y1 + 1:] = False
+    if end:
+        for y in range(top + int(round(config.CLOTHES_OUTLINE_HIPS * height)), min(y1 + 1, len(band))):
+            across = np.flatnonzero(band[y])
+            if across.size:
+                band[y, across[0]:across[-1] + 1] = True
     grow = max(1, int(round(spec["grow"] * height)))
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * grow + 1, 2 * grow + 1))
     widened = cv2.dilate(band.astype(np.uint8) * 255, kernel)
@@ -153,10 +161,16 @@ class Garment:
     piece: str
     image: bytes
     description: str = ""
+    length: str = ""  # as chosen in the design ("knee length")
 
     @property
     def category(self) -> str:
         return config.CLOTHES_PIECES[self.piece]["category"]
+
+    @property
+    def outline_end(self) -> Optional[float]:
+        """Where the outline ends when the piece is longer than its category's band."""
+        return config.CLOTHES_OUTLINE_LENGTHS.get(self.piece, {}).get(self.length)
 
 
 @dataclass
@@ -243,7 +257,8 @@ def run_chain(
         with Image.open(io.BytesIO(cut[0].data)) as cutout:
             silhouette = silhouette_from_cutout(cutout.resize(person.size, Image.NEAREST))
         for piece in missing:
-            masks[piece] = outline_mask(silhouette, by_piece[piece].category, person)
+            masks[piece] = outline_mask(silhouette, by_piece[piece].category, person,
+                                        by_piece[piece].outline_end)
             sources[piece] = "outline"
 
     # -- 2. One CatVTON pass per piece ---------------------------------------
