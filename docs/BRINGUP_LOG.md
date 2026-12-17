@@ -4352,3 +4352,41 @@ KI-262 goes from low to medium. One new question for the owner: AC.
 - **Network:** no outbound connection in any run (`ORT_DISABLE_TELEMETRY=1` set from outside).
 
 Pictures and texts are in `~/bringup_inputs/dv_checks/run_g13_*`.
+
+## 2026-12-17 — Machine 3: the pending hardware checks, group 13 (the fixes of what group 11 found, and the last try at doubled chapters)
+
+Group 13 ran on commit `6e3e360` (the app's code is that of `2a86ebf`): DV-406 to DV-410. It is the last group planned so far.
+
+**Result: 3 pass, 2 partial, none failed.** Four older rows are updated too, none of them changes its status: DV-378, DV-394, DV-396 and
+DV-398. New issues: KI-267 and KI-268 (medium), KI-269 (low). One new question for the owner: AD.
+
+| Job | Time | Peak VRAM (card) | Peak RAM |
+|---|--:|--:|--:|
+| 13 wedding budgets (DV-406, DV-407) | 342 s | 7.21 GB | 7.4 GB |
+| The budget on the page | 36 s | – | 2.8 GB |
+| A German and a Spanish book (DV-408) | 422 s | 7.31 GB | 6.4 GB |
+| A German book on the page (DV-408) | 197 s | 7.22 GB | 4.9 GB |
+| Six plans of 25 chapters (DV-410) | 668 s | 7.31 GB | 6.2 GB |
+| 12 logo marks with their kits, one on the page (DV-409) | 973 s | **15.93 GB** | 9.5 GB |
+| One plan of 60 chapters (DV-410) | 334 s | 7.22 GB | 6.4 GB |
+
+- **Budget lines say what they are** (KI-260), **and table flowers are counted per table** (KI-261): all menus together fit the guests in
+  12 of 12 plans, and ten of ten have five pieces for 40 guests. New: one plan counts the bridal bouquet once per guest, 3,200 (KI-267).
+- **German and Spanish books are written in their language from the first draft on** (KI-259): none of eight scenes starts in English, before
+  9 of 13. The headings are "Kapitel 1" and "Capítulo 1", in the downloads too. The German itself is still bumpy.
+- **A logo with a glow stands on a light tile on dark colours** (KI-253), with no mistake in 12 marks. On light colours the glow is still a grey,
+  frayed disc, in the app icon too.
+- **Planning doubled chapters anew** (KI-237), the last try:
+
+  | Plans | doubled before | after | time |
+  |---|--:|--:|--:|
+  | Six of 25 chapters, by the app's count | 17 | 5 | 0 to 23 s each |
+  | The same, with the real titles (KI-268) | 23 | 11 | |
+  | One of 60 chapters | 43 | 40 | 98 s |
+
+  It halves the repeats in a book of 25 chapters and does nothing for one of 60. Whether it stays is for the owner to say (AD).
+- **One step failed because of my own script, not the app:** the page part of the budgets looked for the number in the wrong row. It was run again with
+  an imported plan.
+- **Network:** no outbound connection in any run (`ORT_DISABLE_TELEMETRY=1` set from outside).
+
+Pictures and texts are in `~/bringup_inputs/dv_checks/run_g14_*`.
