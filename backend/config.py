@@ -1324,6 +1324,8 @@ NOVEL_OUTLINE_PART_CHAPTERS: int = int(
 # Afterwards the chapters that tell an earlier one again are planned anew, one at a time (KI-237):
 # at most so many calls for each chapter of the book, 12 for 25. 0 switches it off.
 NOVEL_REPLAN_SHARE: float = float(os.environ.get("OFFLINE_AI_NOVEL_REPLAN_SHARE", 0.5))
+# Only in books of up to so many chapters: in a plan of 60 it changed nothing (DV-410).
+NOVEL_REPLAN_MAX_CHAPTERS: int = int(os.environ.get("OFFLINE_AI_NOVEL_REPLAN_MAX_CHAPTERS", 30))
 # The scenes of the whole book are planned before the first is written, in parts of about
 # this many scenes: a part fits in one reply of NOVEL_OUTLINE_MAX_TOKENS (KI-239).
 NOVEL_SCENE_PLAN_PART_SCENES: int = int(

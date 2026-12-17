@@ -1202,9 +1202,22 @@ _NUMBERED_TITLE_RE = re.compile(
     r"|第\s*[\d一二三四五六七八九十]+\s*章\s*[:：]?\s*)", re.IGNORECASE)
 
 
+def _title_and_story(title: str) -> Tuple[str, str]:
+    """A title that tells the whole chapter, "The Key's Call: The key calls to Ilse, urging her
+    to use it.", as title and story (KI-268): the model copies the line of an earlier chapter
+    from the plan so far. "The Key of Secrets: Conclusion" is a title."""
+    found = re.match(r"\s*(?:\d+\.\s+)?([^:：]*[^:：\s])\s*[:：]\s*(\S.*)", title, re.DOTALL)
+    if found:
+        letters = text_checks.size(found[2])
+        if letters >= 60 or (letters >= 15 and found[2].rstrip().endswith((".", "。", "…"))):
+            return found[1], found[2].strip()
+    return title, ""
+
+
 def chapter_title(title: str, number: int) -> str:
-    """A chapter's title without its number (KI-189); "Chapter 3" when that is all."""
-    return _NUMBERED_TITLE_RE.sub("", title).strip() or f"Chapter {number}"
+    """A chapter's title without its number (KI-189) and without what happens in the chapter
+    (KI-268); "Chapter 3" when that is all."""
+    return _title_and_story(_NUMBERED_TITLE_RE.sub("", title))[0].strip() or f"Chapter {number}"
 
 
 _CHAPTER = {"german": "Kapitel {}", "spanish": "Capítulo {}", "french": "Chapitre {}", "russian": "Глава {}",
@@ -1323,7 +1336,7 @@ def _model_chapters(
         plans.append(ChapterPlan(
             number=n, title=chapter_title(_as_str(entry.get("title")), n),
             arc=(_as_str(entry.get("arc")) or _as_str(entry.get("summary"))
-                 or _beat_for(n, spec.target_chapters)),
+                 or _title_and_story(_as_str(entry.get("title")))[1] or _beat_for(n, spec.target_chapters)),
             pov=_as_str(entry.get("pov")) or cast[(n - 1) % len(cast)],
             focus_threads=[t.description for t in bible.threads if t.resolve_by_chapter == n],
         ))
@@ -1373,9 +1386,13 @@ async def plan_doubles_anew(
     the rest of the plan and writes one chapter. A new one is kept when it repeats fewer
     others. At most `NOVEL_REPLAN_SHARE` calls for each chapter of the book, and two for the same one.
 
-    To take this out: this function, `doubled_chapters` and the call in `run_novel`."""
+    Of the doubled chapters in plans of 25 half are gone after it; in a plan of 60 it finds
+    the same journal again and again, so a book of more than `NOVEL_REPLAN_MAX_CHAPTERS` is left
+    as it is. The last chapter always stays: it is the planned ending (the owner's answer AD)."""
     total = len(outline.chapters)
-    calls_left = 0 if vlm.is_canned(client) else round(config.NOVEL_REPLAN_SHARE * total)
+    if vlm.is_canned(client) or total > config.NOVEL_REPLAN_MAX_CHAPTERS:
+        return
+    calls_left = round(config.NOVEL_REPLAN_SHARE * total)
     names = " ".join(bible.character_names())
     system = ("You are a novelist who repairs the plan of a book. One chapter tells what another one has told already. "
               "You give it an event of its own.")
@@ -1389,7 +1406,7 @@ async def plan_doubles_anew(
             others = [plan for plan in outline.chapters if plan.number != number and not plan.from_template]
             old = outline.chapters[number - 1]
             repeated = _same_as(old, others, names)
-            if not repeated or calls_left <= 0:
+            if number == total or not repeated or calls_left <= 0:
                 continue
             if is_cancelled is not None and is_cancelled():
                 raise NovelCancelled()
@@ -1397,12 +1414,12 @@ async def plan_doubles_anew(
             directive = "\n\n".join(part for part in (
                 bible.render(), _story_of(bible, number, number, total),
                 "The chapters before it (all of this has happened):\n" + "\n".join(map(line, outline.chapters[:number - 1])),
-                "The chapters after it (all of this is still to come):\n" + "\n".join(map(line, after)) if after else "",
+                "The chapters after it (all of this is still to come):\n" + "\n".join(map(line, after)),
                 f"Chapter {line(old)}\ntells again what is told here:\n" + "\n".join(map(line, repeated[:3])),
                 f"Plan chapter {number} anew. One thing happens in it that stands nowhere else in the plan: another find, "
                 "setback, quarrel, meeting, loss or decision, with its place and the people in it."
                 + (f" It follows from chapter {before.number}" if before else "")
-                + (f"{' and' if before else ' It'} leads to chapter {number + 1}." if after else ", and it ends the book.")
+                + f"{' and' if before else ' It'} leads to chapter {number + 1}."
                 + " It has a title that no other chapter has. Return ONLY a JSON object:\n"
                 f'{{"chapters": [{{"number": {number}, "title": "<title>", "arc": "<what happens in this chapter and what is '
                 'different after it, in one or two sentences>", "pov": "<point-of-view character>"}]}'

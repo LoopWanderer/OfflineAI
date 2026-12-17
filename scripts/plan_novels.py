@@ -10,7 +10,9 @@ repeat an earlier one marked, then plans those chapters anew (`longform.plan_dou
 prints what came of it: how many repeats there were before and after, how many chapters were
 asked for again, and the seconds for both. A plan of 25 chapters takes one to two minutes.
 `--out` keeps every plan, before and after, as JSON. `--saved` counts the repeats in plans that
-are there already: files from `--out`, or a finished book's job result. It needs no model.
+are there already: files from `--out`, or a finished book's job result. It needs no model. A
+title with the whole chapter in it counts as the app takes it now, up to its colon (KI-268).
+A book of more than 30 chapters isn't planned anew (`OFFLINE_AI_NOVEL_REPLAN_MAX_CHAPTERS`).
 
 The count is by words (`text_checks.told_before`). Whether a chapter really tells something new
 has to be read: the same find in other words isn't counted.
@@ -102,7 +104,8 @@ def count_saved(files: list) -> int:
         saved = saved.get("result") or saved
         bible = longform.StoryBible(title="", premise="", genre="", logline="", characters=[
             longform.Character(name=who["name"]) for who in saved["story_bible"]["characters"]])
-        outline = longform.BookOutline([longform.ChapterPlan(number=c["number"], title=c["title"], arc=c["arc"])
+        outline = longform.BookOutline([longform.ChapterPlan(number=c["number"], arc=c["arc"],
+                                                             title=longform.chapter_title(c["title"], c["number"]))
                                         for c in saved["plan"]["chapters"]])
         print(f"\n=== {file.name}")
         doubled = show(bible, outline)

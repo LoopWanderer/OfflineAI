@@ -92,12 +92,47 @@ def test_what_the_model_is_told_about_the_chapter():
     assert "How the book ends" not in prompt and "Write every text in" not in prompt
 
 
-def test_the_last_chapter_ends_the_book():
-    outline, client = plan_of([*REAL[:2], REAL[1]]), Planner({3: NEW[3]})
-    assert planned_anew(client, outline)[0][2] == "The Ferry Adrift"
-    prompt = client.asked[0][1]
-    assert "follows from chapter 2, and it ends the book." in prompt and "How the book ends: The key sinks into the lake." in prompt
-    assert "The chapters after it" not in prompt
+def test_the_planned_ending_stays():
+    """Once the last chapter was planned anew too, and the ending was gone (DV-410, the owner's answer AD)."""
+    outline, client = plan_of([*REAL[:2], REAL[1], REAL[1]]), Planner({3: NEW[3]})
+    assert planned_anew(client, outline)[0] == [REAL[0][0], REAL[1][0], "The Ferry Adrift", REAL[1][0]]
+    assert [number for number, _ in client.asked] == [3] and outline.chapters[3].arc == REAL[1][1]
+    assert longform.doubled_chapters(BIBLE, outline) == {4: [2]}  # found and left
+
+
+@pytest.mark.parametrize("chapters, asked", [(30, True), (31, False), (60, False)])
+def test_a_longer_book_is_left_as_it_is(chapters, asked):
+    client = Planner({n: REAL[1] for n in range(1, chapters)})
+    planned_anew(client, plan_of([REAL[1]] * chapters))
+    assert bool(client.asked) is asked
+    assert config.NOVEL_REPLAN_MAX_CHAPTERS == 30
+
+
+# From the plans of DV-410: a whole line of the plan so far as the title of a later chapter (KI-268).
+CALL = ("The Spirits' Call: The spirits, now more responsive, call to Ilse and the Stranger, urging them to use the key to free them. The key's "
+        "glow intensifies, indicating the imminent release of the spirits.")
+
+
+@pytest.mark.parametrize("title, left", [
+    (CALL, "The Spirits' Call"), ("Chapter 3: " + CALL, "The Spirits' Call"), ("3. " + CALL, "The Spirits' Call"), (CALL[:160], "The Spirits' Call"),
+    ("The Shape-Shifting Ritual: Elara finds a ritual.", "The Shape-Shifting Ritual"), ("钥匙的召唤：钥匙比以往更加明亮，伊尔莎和陌生人一起呼唤湖中的灵魂。", "钥匙的召唤"),
+    ("Der Ruf: Ilse hört die Stimmen aus dem See zum ersten Mal.", "Der Ruf"),
+    # titles that stay
+    ("The Key of Secrets: Conclusion", "The Key of Secrets: Conclusion"), ("The Stranger: Who Is He?", "The Stranger: Who Is He?"),
+    ("Ilse: A Ferry on the Lake", "Ilse: A Ferry on the Lake"), ("Part Two: Mr. Marrow Jr.", "Part Two: Mr. Marrow Jr."), ("终章：湖底的钥匙", "终章：湖底的钥匙"),
+    ("The Hidden Vault", "The Hidden Vault"), ("At 12:30", "At 12:30"), (":", ":")])
+def test_a_title_with_the_whole_chapter_in_it_ends_at_its_colon(title, left):
+    assert longform.chapter_title(title, 3) == left
+
+
+def test_so_the_title_is_compared_and_the_story_isnt_lost():
+    spec = longform.NovelSpec.build(premise="A key.", target_chapters=3)
+    reply = json.dumps({"chapters": [{"number": 1, "title": "The Spirits' Call", "arc": REAL[0][1]}, {"number": 2, "title": CALL, "arc": REAL[1][1]},
+                                     {"number": 3, "title": CALL}]})
+    plans = longform._model_chapters(reply, 1, 3, spec, BIBLE)
+    assert [plan.title for plan in plans] == ["The Spirits' Call"] * 3 and plans[1].arc == REAL[1][1]
+    assert plans[2].arc == CALL.split(": ", 1)[1]  # the reply says what happens only there
+    assert longform.doubled_chapters(BIBLE, longform.BookOutline(plans)) == {2: [1], 3: [1, 2]}
 
 
 def test_a_new_one_that_is_no_better_is_not_kept(caplog):
@@ -119,7 +154,7 @@ def test_how_many_calls_it_takes_at_most(monkeypatch):
     monkeypatch.setattr(config, "NOVEL_REPLAN_SHARE", 2.0)
     client.asked.clear()
     planned_anew(client, outline)
-    assert len(client.asked) == 48  # never more than twice for the same one
+    assert len(client.asked) == 46  # never more than twice for the same one, and never the last
     monkeypatch.setattr(config, "NOVEL_REPLAN_SHARE", 0)  # switched off
     client.asked.clear()
     assert planned_anew(client, outline)[0] == ["The Hidden Vault"] * 25 and not client.asked
@@ -159,10 +194,10 @@ def tool():
 
 def test_the_tool_counts_the_repeats_of_saved_plans(tool, tmp_path, capsys):
     saved = tmp_path / "plan.json"
-    saved.write_text(json.dumps({"result": tool.as_json(BIBLE, plan_of())}))
+    saved.write_text(json.dumps({"result": tool.as_json(BIBLE, plan_of([*REAL, (f"The Hidden Vault: {REAL[0][1]}", "Fog.")]))}))
     assert tool.main(["--saved", str(saved)]) == 0
     out = capsys.readouterr().out
-    assert "== 3 of 8 chapters repeat an earlier one: [3, 6, 7]" in out and "missing person. The Stranger reveals his true identity and motive.   << again: 4" in out
+    assert "== 4 of 9 chapters repeat an earlier one: [3, 6, 7, 9]" in out and "  9. The Hidden Vault: Fog." in out and "missing person. The Stranger reveals his true identity and motive.   << again: 4" in out
 
 
 def test_the_tool_plans_a_book_and_looks_again(tool, capsys, monkeypatch):

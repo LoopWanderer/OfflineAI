@@ -245,7 +245,8 @@ something else still makes the section about half as long again.
      title) is asked for once more. Then the whole plan is looked at again, and each chapter that
      still tells an earlier one again is planned anew by itself, with the rest of the plan before
      it (`plan_doubles_anew`, KI-237; `scripts/plan_novels.py` shows what it does without writing
-     a book). The last chapters' prompts carry the planned ending.
+     a book). Only in books of up to 30 chapters, and never the last chapter
+     (`OWNER_DECISIONS.md` AD). The last chapters' prompts carry the planned ending.
      Each level asks the VLM for compact JSON and falls back to a deterministic
      **structural planner** when the reply can't be parsed (the sandbox mock
      emits no JSON) — a real template planner that threads **one named cast**
