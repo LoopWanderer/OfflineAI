@@ -328,3 +328,141 @@ def test_a_price_per_guest_is_meant_as_one():
     ("6卓", 6), ("40 tables", 40), ("5 table arrangements", 5), ("3 Tischgestecke", 5)])
 def test_how_many_tables_there_are(brief, expected):
     assert tables.tables_of(40, brief) == expected
+
+
+# ---- things there is only one of (KI-267) ----
+
+def counted_once(name, quantity=40, unit="piece", price=80, *, guests=40, brief="40 guests in May", offers=""):
+    plan = {"sections": [{"title": "All", "items": [line(name, price, quantity, unit)]}]}
+    budget.work_out(plan, guests=guests, offers=offers)
+    before = dict(plan["sections"][0]["items"][0])
+    tables.one_only(plan, guests=guests, brief=brief, offers=offers)
+    item = plan["sections"][0]["items"][0]
+    if item.get("ask") != choices.ASK_ONE:
+        assert item == before
+        return False
+    assert (item["quantity"], item["unit"], item["estimate"]) == (1, "piece", price)
+    return True
+
+
+@pytest.mark.parametrize("name", [
+    "Bridal bouquet", "Bride's bouquet", "Bridal bouquet with peonies", "Bouquet for the bride", "Wedding arch", "Flower arch", "Arch of white roses",
+    "Cake stand", "Cake topper", "Guest book", "Wedding dress", "Ring cushion", "Brautstrauß", "Brautstrauss", "Blumenbogen", "Traubogen",
+    "Tortenständer", "Gästebuch", "Bouquet de la mariée", "Bouquet de mariée", "Arche de fleurs", "Arche florale", "Présentoir à gâteau", "Livre d'or",
+    "Ramo de novia", "Arco de flores", "Arco floral", "Soporte para la tarta", "Libro de firmas", "Букет невесты", "Свадебный букет", "Цветочная арка",
+    "Арка из цветов", "Подставка для торта", "新娘捧花", "鲜花拱门", "蛋糕架", "ブライダルブーケ", "ウェディングブーケ", "フラワーアーチ", "ケーキスタンド"])
+def test_what_there_is_only_one_of_is_counted_once(name):
+    assert counted_once(name) and counted_once(name, unit="guest")
+    assert not counted_once(name, 2) and not counted_once(name, 1) and not counted_once(name, 40, "hour")
+
+
+@pytest.mark.parametrize("name", [
+    "Bridesmaids' bouquets", "Bouquets for the bridesmaids", "Bridal party and bridesmaid bouquet", "Boutonnieres", "Buttonholes", "Corsages",
+    "Wedding favours", "Wedding bouquets", "Bouquet", "Flowers", "Wedding cake", "Cake", "DJ", "Wedding rings", "Chairs", "Dinner", "Table arrangement",
+    "Brautjungfernsträuße", "Brautstrauß für die Brautjungfern", "Anstecker", "Gastgeschenke", "Hochzeitstorte", "Torte", "Stühle",
+    "Bouquets des demoiselles d'honneur", "Boutonnières", "Cadeaux d'invités", "Gâteau de mariage", "Ramos de las damas de honor", "Prendidos", "Tarta de boda",
+    "Букеты подружек невесты", "Бутоньерки", "Свадебный торт", "伴娘捧花", "胸花", "婚礼蛋糕", "婚纱照", "ブライズメイドブーケ", "ブートニア", "ウェディングケーキ"])
+def test_what_there_are_several_of_stays(name):
+    assert not counted_once(name) and not counted_once(name, unit="guest")
+
+
+def test_the_offer_says_that_the_flowers_are_the_bridal_bouquet():
+    """"Flowers", 40 x 80 euros, in the fifth German budget of DV-417: 3,200 for one bouquet."""
+    _, items = planned([line("Flowers", 80, 40, "piece", "Brautstrauß mit Wiesenblumen von Blumen Rosengarten")])
+    assert (items[0]["category"], items[0]["quantity"], items[0]["estimate"], items[0]["ask"]) == (
+        "Flowers (Brautstrauß mit Wiesenblumen)", 1, 80, "one")
+    for name in ("Bridesmaids' bouquets", "Boutonnieres", "Dinner", "Table flowers", "Favours"):  # another thing at that price
+        assert not counted_once(name, offers=LIST)
+
+
+@pytest.mark.parametrize("brief, offers", [
+    ("40 guests, and 40 bouquets", ""), ("40 guests; a bridal bouquet for every guest, as a gift", ""), ("Jeder Gast bekommt einen Brautstrauß", ""),
+    ("40 guests", "Bridal bouquet: 80 euros per guest"), ("40 Gäste, 40 Brautsträuße", "")])
+def test_so_many_bouquets_are_wanted(brief, offers):
+    assert not counted_once("Bridal bouquet", brief=brief, offers=offers)
+
+
+@pytest.mark.parametrize("brief, offers", [
+    ("40 guests, a bridal bouquet and a flower arch", ""), ("dinner for 40 guests with a bridal bouquet", ""), (BRIEF, LIST),
+    ("40 guests, 40 buttonholes and a bridal bouquet", ""), ("40 guests", "Dinner: 58 euros per guest. Bridal bouquet: 80 euros")])
+def test_so_many_bouquets_are_not_wanted(brief, offers):
+    assert counted_once("Bridal bouquet", brief=brief, offers=offers)
+
+
+def test_one_per_guest_is_one_also_without_a_number_of_guests():
+    plan = {"sections": [{"title": "All", "items": [line("Flower arch", 390, 40, "guest"), line("Flower arch", 390, 40, "piece")]}]}
+    tables.one_only(plan)
+    assert [i["quantity"] for i in budget.lines_of(plan)] == [1, 40]
+
+
+# ---- what the offers price and no line is (KI-265) ----
+
+def left(*items, offers=ENGLISH, brief=NAMED):
+    plan, _ = planned(list(items), brief=brief, offers=offers)
+    things = plan.get("left_over", [])
+    return [t["name"] for t in things if not t.get("choice")], [t["name"] for t in things if t.get("choice")]
+
+
+FULL = [line("Three-course dinner", 58, 31), line("Vegetarian menu", 52, 6), line("Children under ten", 21, 3), line("Waiters", 34, 4, "hour", hours=5),
+        line("Bridal bouquet with peonies", 145, 1, "piece"), line("Table arrangement", 28, 5, "piece"), line("Flower arch", 390, 1, "piece")]
+
+
+def test_what_is_priced_and_not_in_the_budget_is_named():
+    assert left(*FULL) == ([], ["Bridal bouquet with wildflowers"])
+    assert left(*[i for i in FULL if i["category"] not in ("Waiters", "Flower arch", "Vegetarian menu")]) == (
+        ["Waiters", "Flower arch"], ["Vegetarian menu", "Bridal bouquet with wildflowers"])
+    plan, _ = planned(FULL[:3], brief=NAMED, offers=ENGLISH)
+    assert plan["left_over"][0] == {"name": "Waiters", "price": 34, "says": "34 euros an hour"}
+    assert plan["summary"]["item_count"] == 3
+
+
+def test_the_budget_itself_stays_as_it_is():
+    plan, items = planned(FULL[:3], brief=NAMED, offers=ENGLISH)
+    _, alone = planned(FULL[:3], brief=NAMED, offers="")
+    assert [(i["category"], i["quantity"], i["estimate"]) for i in items] == [(i["category"], i["quantity"], i["estimate"]) for i in alone]
+
+
+def test_nothing_is_said_where_nobody_can_tell():
+    two = "Sound system: 200 euros. Photo booth: 200 euros. Dinner: 58 euros per guest."
+    assert left(line("Dinner", 58, 40), line("Music", 200, 1, "total"), offers=two) == ([], [])          # one of the two, whichever
+    assert left(line("Dinner", 58, 40), line("Photo booth", 200, 1, "total"), offers=two) == (["Sound system"], [])
+    assert left(line("Dinner", 58, 40), offers=two) == (["Sound system", "Photo booth"], [])
+    assert left(line("Dinner", 58, 40), line("Sound system", 180, 1, "total"), line("Photo booth", 0, 1, "total"), offers=two) == ([], [])
+    assert left(line("Dinner", 2320, 1, "total"), offers="Dinner: 58 euros per guest.") == ([], [])      # by its name
+    assert left(line("Dinner", 58, 40), offers="") == ([], []) == left(line("Dinner", 58, 40), offers="The hall holds 40 guests. 4 March 2027.")
+
+
+@pytest.mark.parametrize("offers, missing", [
+    ("Dinner: 58 euros per guest. Wedding cake: 350 euros. Subtotal: 2,670 euros. VAT 19 %: 507.30 euros. Total: 3,177.30 euros. Deposit: 500 euros.", ["Wedding cake"]),
+    ("Dinner: 58 euros per guest, for 40 guests 2,320 euros. Minimum spend: 2,000 euros. Cancellation fee: 300 euros.", []),
+    ("Dinner: 58 Euro pro Person. Gesamtsumme: 2.480 Euro. MwSt. 7 %: 173,60 Euro. Anzahlung 500 Euro. Anfahrt: 45 Euro. Stornogebühr: 300 Euro.", ["Anfahrt"]),
+    ("Dîner : 58 euros par personne. Acompte : 400 euros. TVA : 240 euros. Location de salle : 900 euros.", ["Location de salle"]),
+    ("Cena: 58 euros por persona. Señal: 300 euros. IVA: 115 euros. DJ: 400 euros.", ["DJ"]),
+    ("Ужин: 58 евро с человека. Итого: 2320 евро. Аванс: 500 евро. Ведущий: 250 евро.", ["Ведущий"]),
+    ("晚宴：每位58元。总计：2320元。定金：500元。司仪：250元。", ["司仪"]), ("ディナー：1名様58円。合計：2320円。内金：500円。司会：250円。", ["司会"])])
+def test_sums_taxes_and_deposits_are_no_things(offers, missing):
+    assert left(line("Dinner", 58, 40), offers=offers) == (missing, [])
+
+
+def test_the_brief_is_no_offer():
+    assert left(line("Dinner", 58, 40), offers="Dinner: 58 euros per guest", brief="40 guests. Budget: 12,000 euros. Band: 900 euros") == ([], [])
+
+
+def test_another_caterers_dinner_is_another_choice():
+    both = ENGLISH + "\nHarbour Kitchen. Buffet dinner: 49 euros per guest. Dance floor: 600 euros."
+    missing, choice = left(*FULL, offers=both)
+    assert missing == ["Dance floor"] and "Buffet dinner" in choice
+
+
+def test_a_document_in_two_overlapping_parts_names_a_thing_once():
+    assert left(*FULL[:3], offers=ENGLISH + "\nal bouquet with peonies: 145 euros. Flower arch: 390 euros.")[0] == [
+        "Waiters", "Bridal bouquet with peonies", "Bridal bouquet with wildflowers", "Table arrangement", "Flower arch"]
+
+
+def test_the_list_is_kept_with_a_saved_plan_and_checked():
+    plan, _ = planned(FULL[:3], brief=NAMED, offers=ENGLISH)
+    again = pr.normalize_plan(json.loads(json.dumps(plan)))
+    assert again["left_over"] == plan["left_over"]
+    for bad in ("Waiters", 5, [5, {"name": 3, "price": 2}, {"name": "x", "price": "much"}, {"price": 4}], [{"name": " ", "price": 1}]):
+        assert "left_over" not in pr.normalize_plan({**plan, "left_over": bad})
+    assert "left_over" not in pr.normalize_plan({k: v for k, v in plan.items() if k != "left_over"})

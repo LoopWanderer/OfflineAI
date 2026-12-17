@@ -77,10 +77,14 @@ POST   /music                     -> job
   The page says so on the line. Place cards, napkins, favours and the like stay, and so does a number somebody asked for.
   How many tables: what the couple says, or one for every 8 guests (`WEDDING_GUESTS_PER_TABLE`). Where nobody said how
   many guests come, nothing changes.
+  A bridal bouquet, a flower arch, a cake stand and the like, counted once per guest, is counted once (KI-267).
+- `left_over.py` — what the couple's offers have a price for and the new budget has no line for (KI-265), such as the
+  waiters the model forgot. The page names these things above the table, the other choices (the second bouquet) after
+  them. No number changes and no line is added; a thing goes from the list once a line has its name or its price.
 - `planner.py` — VLM plan author (mock/real, KB-grounded, auto-retry) + chat helper. The order for a new budget
   (`VLMPlanAuthor`): `budget.work_out`, `names.name_the_lines`, the one second question (`budget.doubts`),
-  `choices.look_over`, `tables.one_each`. The sentences beside a marked line are the page's (`showChoices` in
-  `frontend/js/atelier_wedding.js`).
+  `choices.look_over`, `tables.one_each`, `tables.one_only`, `left_over.note`. The sentences beside a marked line are
+  the page's (`showChoices` in `frontend/js/atelier_wedding.js`).
 - `invitations.py` — Flux background + Pillow overlay.
 - `lettering.py` — which font prints which letters (KI-203): each word goes to the first font that has all of its
   letters. A letter that no font has is refused with a message before the picture is made, not printed as a box.

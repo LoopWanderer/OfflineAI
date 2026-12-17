@@ -42,7 +42,7 @@ import logging
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from backend import config, model_manager, vlm
-from backend.products.atelier.wedding import budget, choices, names, tables
+from backend.products.atelier.wedding import budget, choices, left_over, names, tables
 from backend.products.atelier.wedding import presets as pr
 
 log = logging.getLogger("offline_ai.atelier.wedding.planner")
@@ -314,6 +314,8 @@ class VLMPlanAuthor:
                     about = _about(spec, grounding_context)
                     choices.look_over(raw, brief=spec.notes, **about)
                     tables.one_each(raw, guests=about["guests"], brief=spec.notes, offers=grounding_context)
+                    tables.one_only(raw, guests=about["guests"], brief=spec.notes, offers=grounding_context)
+                    left_over.note(raw, offers=grounding_context)
                 return pr.normalize_plan(raw, spec)
             last_reason = f"{len(errors)} schema error(s)"
             log.warning(

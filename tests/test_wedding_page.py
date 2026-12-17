@@ -224,3 +224,51 @@ def test_there_is_no_currency_sign(budget_page):
     seen = budget_page("return [byId('wed-plan-meta').textContent, byId('wed-plan-list').textContent];")
     assert seen[0] == "Estimated total 3,530 · actual 0"
     assert "est 3,530" in seen[1] and "$" not in "".join(seen)
+
+
+def test_a_line_says_that_there_is_only_one_of_it(budget_page):
+    """KI-267: gone once somebody puts in their own number."""
+    seen = budget_page("""
+        plan = { ...plan, sections: [{ title: 'All', items: [
+          line('Flowers (Bridal bouquet)', 80, { price: 80, unit: 'piece', quantity: 1, ask: 'one' })] }] };
+        byId('wed-plan-back').click();
+        document.querySelector('#wed-plan-list .lt-course-open').click(); await later(200);
+        const note = () => { const next = row(0).nextElementSibling;
+          return next && !next.hidden ? next.querySelector('.wed-choice-text').textContent : null; };
+        const first = note();
+        type(0, 'notes', 'with peonies'); const still = note();
+        type(0, 'quantity', '2');
+        return { first, still, after: note(), counted: line4(0), items: await save() };
+    """)
+    assert seen["first"] == seen["still"] == (
+        "There is only one of these at a wedding, so the app counts it once. If you need more, change the number.")
+    assert seen["after"] is None and seen["counted"] == ["80", "2", None, "160"] and "ask" not in seen["items"][0]
+
+
+def test_what_the_offers_price_and_no_line_is_stands_above_the_table(budget_page):
+    """KI-265: it goes once somebody has made a line of it, and doesn't come back."""
+    seen = budget_page("""
+        const note = () => { const p = document.querySelector('#wed-plan-table .wed-left-over'); return p.hidden ? null : p.textContent; };
+        const none = note();
+        plan = { ...plan, left_over: [
+          { name: 'Photo booth', price: 200, says: '200 euros' }, { name: 'Singer', price: 450, says: '450 euros' },
+          { name: 'Vegetarian menu', price: 52, says: '52 euros per guest', choice: true }] };
+        byId('wed-plan-back').click();
+        document.querySelector('#wed-plan-list .lt-course-open').click(); await later(200);
+        const first = note(), numbers = total();
+        type(1, 'price', '200'); const price = note();   // the waiters' new price is no photo booth
+        type(4, 'category', 'Singer, two hours'); const singer = note();
+        type(4, 'category', 'Band'); const back = note();
+        type(4, 'category', 'Music'); type(4, 'price', '450'); const byPrice = note();
+        await save(); await later(200);
+        const opened = note();
+        type(0, 'category', 'vegetarian menu'); type(2, 'category', 'Photo booth');
+        return { none, first, numbers, price, singer, back, byPrice, opened, left: saved[0].left_over.length, last: note() };
+        function total() { return byId('wed-plan-meta').textContent; }
+    """)
+    menu = "Other choices in your offers: Vegetarian menu (52 euros per guest)."
+    booth = "Priced in your offers, but not in this budget: Photo booth (200 euros). " + menu
+    assert seen["none"] is None and seen["numbers"] == "Estimated total 3,530 · actual 0"
+    assert seen["first"] == seen["price"] == seen["back"] == booth.replace("(200 euros)", "(200 euros), Singer (450 euros)")
+    assert seen["singer"] == seen["byPrice"] == seen["opened"] == booth and seen["left"] == 2
+    assert seen["last"] is None

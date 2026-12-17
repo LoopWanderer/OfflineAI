@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Set, Tuple
 
 from backend.products.atelier.wedding import budget, choices
 
@@ -81,6 +81,7 @@ class Label(NamedTuple):
     name: str      # "Vegetarisches Menü"
     per_unit: str  # the offer's words for it when it is a price per guest, piece ..., or ""
     before: str    # everything in that sentence before the price
+    price: str     # "54 Euro pro Person"
 
 
 def plain(text: Any) -> str:
@@ -108,27 +109,34 @@ def _without_unit(before: str) -> Tuple[str, str]:
     return text[:unit.start()], unit.group(0).strip(f"{_SIGNS}(（")
 
 
-def labels(offers: str) -> Dict[float, Label]:
-    """What the offers call the thing at a price, for every price that stands for only one.
+def prices(offers: str) -> Iterator[Tuple[float, Label]]:
+    """Every price in the offers, with what it is for; the name is "" where they don't say it.
     A number without a currency and without "per guest" is no price: 40 guests, 4 March."""
-    found: Dict[float, Optional[Label]] = {}
     for sentence in budget.sentences(offers):
         start = 0
         for number in budget.numbers_of(sentence):
             after = sentence[number.end():]
             name, unit = _without_unit(" ".join(sentence[start:number.start()].split()))
             money, per_unit = _MONEY_AFTER.match(after), "" if unit else budget.per_unit_after(after)
-            if not (money or per_unit or _MONEY_BEFORE.search(sentence[:number.start()])):
+            sign = _MONEY_BEFORE.search(sentence[:number.start()])
+            if not (money or per_unit or sign):
                 continue
             before = " ".join(sentence[start:number.start()].split())
             start = number.end() + (after.index(per_unit) + len(per_unit) if per_unit else money.end() if money else 0)
-            value, name, per_unit = budget.value_of(number), _tidy(name), per_unit or unit
-            known = found.get(value)
-            if value not in found:
-                found[value] = Label(name, per_unit, before) if name else None
-            elif known and not plain(known.name).endswith(plain(name)):  # a document's parts overlap
-                longer = plain(name).endswith(plain(known.name))
-                found[value] = Label(name, per_unit, before) if longer else None  # or two things cost the same
+            price = f"{sentence[sign.start() if sign else number.start():start]} {unit}"
+            yield budget.value_of(number), Label(_tidy(name), per_unit or unit, before, " ".join(price.split()))
+
+
+def labels(offers: str) -> Dict[float, Label]:
+    """What the offers call the thing at a price, for every price that stands for only one."""
+    found: Dict[float, Optional[Label]] = {}
+    for value, label in prices(offers):
+        known = found.get(value)
+        if value not in found:
+            found[value] = label if label.name else None
+        elif known and not plain(known.name).endswith(plain(label.name)):  # a document's parts overlap
+            longer = plain(label.name).endswith(plain(known.name))
+            found[value] = label if longer else None  # or two things cost the same
     return {value: label for value, label in found.items() if label}
 
 

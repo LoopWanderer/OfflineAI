@@ -20,7 +20,7 @@ name doesn't say what the line is, `names.py` has given it another one before. W
     item["ask"]           "number" (nobody said how many) | "guests" (nobody said how many
                           guests come) | "twice" (the app can't tell what these come off)
                           | "hours" (the note names other hours) | "tables" (the app counts one
-                          per table, `tables.py`)
+                          per table, `tables.py`) | "one" (there is only one of it, `tables.py`)
     item["double"]        1, 2 ...: the lines with the same number are the same thing
     item["left_out"]      True: the couple chose another one (set by the page)
 
@@ -40,7 +40,8 @@ from backend.products.atelier.wedding import budget, hours
 log = logging.getLogger("offline_ai.atelier.wedding.choices")
 
 MAIN, SPECIAL = "main", "special"
-ASK_NUMBER, ASK_GUESTS, ASK_TWICE, ASK_HOURS, ASK_TABLES = "number", "guests", "twice", "hours", "tables"
+ASK_NUMBER, ASK_GUESTS, ASK_TWICE, ASK_HOURS = "number", "guests", "twice", "hours"
+ASK_TABLES, ASK_ONE = "tables", "one"
 # The fields of a line that this module writes.
 CHOICE_FIELDS = ("menu", "ask", "double", "left_out")
 
@@ -68,7 +69,7 @@ def keep_usable(item: Dict[str, Any]) -> None:
     double = item.get("double")
     for field, usable in (
         ("menu", item.get("menu") in (MAIN, SPECIAL)),
-        ("ask", item.get("ask") in (ASK_NUMBER, ASK_GUESTS, ASK_TWICE, ASK_HOURS, ASK_TABLES)),
+        ("ask", item.get("ask") in (ASK_NUMBER, ASK_GUESTS, ASK_TWICE, ASK_HOURS, ASK_TABLES, ASK_ONE)),
         ("double", isinstance(double, int) and not isinstance(double, bool) and double > 0),
         ("left_out", item.get("left_out") is True),
     ):
@@ -441,6 +442,11 @@ def _split(a: str, b: str) -> Optional[Tuple[List[str], str, str]]:
         if same >= least and len(x) > same and len(y) > same:
             return x[:same][::turn], space.join(x[same:][::turn]), space.join(y[same:][::turn])
     return None
+
+
+def same_thing(a: str, b: str) -> bool:
+    """Whether two things with a price in the offers are two kinds of one."""
+    return _same_thing(a, b, together=True, offered=True)
 
 
 def _same_thing(a: str, b: str, *, together: bool, offered: bool) -> bool:

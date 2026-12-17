@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
 from backend import config, model_json
-from backend.products.atelier.wedding import budget, choices
+from backend.products.atelier.wedding import budget, choices, left_over
 
 log = logging.getLogger("offline_ai.atelier.wedding.presets")
 
@@ -368,6 +368,8 @@ def normalize_plan(plan: Dict[str, Any], spec: Optional[PlanSpec] = None) -> Dic
             elif kind == KIND_BUDGET:
                 budget.keep_usable(item)
                 choices.keep_usable(item)
+    if kind == KIND_BUDGET:
+        left_over.keep_usable(out)
     out["summary"] = plan_summary_stats(out)
     return out
 

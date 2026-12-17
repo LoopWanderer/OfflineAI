@@ -289,6 +289,8 @@
     host.innerHTML = "";
     host.dataset.planId = plan.id;
     host.dataset.kind = plan.kind;
+    host.leftOver = plan.left_over || [];
+    if (plan.kind === "budget") host.appendChild(el("p", "studio-note wed-left-over"));
     plan.sections.forEach((section, si) => {
       host.appendChild(el("h4", "wed-section-title", section.title));
       const table = el("table", "wed-table");
@@ -320,6 +322,7 @@
     if (plan.kind === "budget") {
       host.dataset.guests = plan.guest_count || "";
       showChoices();
+      showLeftOver();
       host.appendChild(el("p", "studio-note",
         "The app works out the estimate from price and number. An estimate you typed yourself " +
         "stays as it is. Empty it to have it worked out again."));
@@ -408,6 +411,8 @@
         const tables = numberIn(tr, "quantity");
         said.push(`This stands on the tables, so the app counts one for each: ${money(tables)} table${tables === 1 ? "" : "s"}. ` +
           "If you need more, change the number.");
+      } else if (tr.dataset.ask === "one") {
+        said.push("There is only one of these at a wedding, so the app counts it once. If you need more, change the number.");
       }
       return said;
     }
@@ -434,6 +439,29 @@
       }
       row.hidden = !said;
     });
+  }
+
+  // ---- what the offers have a price for and no line is (KI-265). Found when the plan is made
+  //      (`wedding/left_over.py`); here a thing goes as soon as somebody has made a line of it:
+  //      a line with a new name that says it, or has its price. ----
+  const plainName = (text) => String(text || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const lineName = (tr) => plainName(tr.querySelector("input[data-field=category]").value);
+  function leftOver() {
+    const renamed = budgetLines().filter((tr) => lineName(tr) !== tr.dataset.was);
+    return $("wed-plan-table").leftOver.filter((thing) => !renamed.some((tr) =>
+      lineName(tr).includes(plainName(thing.name)) || numberIn(tr, "price") === thing.price));
+  }
+  function showLeftOver() {
+    const note = $("wed-plan-table").querySelector(".wed-left-over");
+    const listed = (things) => things.map((thing) => `${thing.name} (${thing.says})`).join(", ");
+    const things = leftOver();
+    const missing = things.filter((thing) => !thing.choice);
+    const choices = things.filter((thing) => thing.choice);
+    note.textContent = [
+      missing.length ? `Priced in your offers, but not in this budget: ${listed(missing)}.` : "",
+      choices.length ? `Other choices in your offers: ${listed(choices)}.` : "",
+    ].filter(Boolean).join(" ");
+    note.hidden = !things.length;
   }
 
   // ---- a budget line: price × number (× hours) = estimate (the owner's answer BA) ----
@@ -483,6 +511,8 @@
     });
     field("estimate").addEventListener("change", workOut); // it was emptied: work it out again
     ["input", "change"].forEach((kind) => tr.addEventListener(kind, showTotals)); // after the ones above
+    tr.dataset.was = lineName(tr);
+    tr.addEventListener("input", showLeftOver);
     show();
   }
 
@@ -547,6 +577,7 @@
         else delete item.left_out;
       }
     });
+    if (kind === "budget") out.left_over = leftOver();
     return out;
   }
 
