@@ -4300,3 +4300,55 @@ machine is busy (KI-216).
 **Tests:** 3,827 passed, 4 skipped, 1 failed (14 min 46 s): a page test whose browser gave its answer too early beside the hardware checks, KI-216; alone it passes 5 of 5, and so does its file.
 After that run, from the review: "per person" before a price in a price list is no name (KI-260). The 428 wedding tests pass, and the 48
 saved plans come out as before; the full suite wasn't run again.
+
+## 2026-12-17 — Machine 3: the pending hardware checks, group 12 (the fixes of what group 10 found, long coats, hours in a budget, and the glassy chairs)
+
+Group 12 ran on commit `5d17076` (the app's code is that of `9eaec7a`), before the fixes for group 11 were pulled: DV-399 to DV-405,
+and a test of KI-262 added through the project-status session.
+
+**Result: 6 pass, 1 partial, none failed.** Eleven older rows are updated too, none of them changes its status: DV-133, DV-149, DV-211, DV-289, DV-365,
+DV-386, DV-387, DV-389, DV-391, DV-397 and DV-398. New issues: KI-263, KI-264 and KI-265 (low) and KI-266 (medium);
+KI-262 goes from low to medium. One new question for the owner: AC.
+
+| Job | Time | Peak VRAM (card) | Peak RAM |
+|---|--:|--:|--:|
+| Ten courses (DV-400, DV-401) | 443 s | 7.30 GB | 4.3 GB |
+| The garment reader, 12 answers (DV-402) | 23 s | 7.28 GB | 3.9 GB |
+| 16 wedding budgets and the page (DV-405, DV-398 again) | 323 s | 7.21 GB | 5.0 GB |
+| Eight more budgets, the marked line on the page (DV-405) | 147, 34 s | 7.21 GB | 4.1 GB |
+| Extra angles, the new way: five sets of three, one of six, one on the page (DV-399) | 5,023 s | 12.51 GB | **18.0 GB** |
+| Extra angles, the old way: five sets of three (DV-399) | 1,857 s | 12.45 GB | **18.0 GB** |
+| Eight try-ons from the picture alone, two on the page (DV-402) | 1,419 s | 13.81 GB | 8.1 GB |
+| 12 trousers and two looks (DV-403) | 2,707 s | 14.20 GB | 10.5 GB |
+| Three designs, 17 coats and blazers (DV-404) | 3,251 s | 14.11 GB | 9.6 GB |
+| A look of three pieces on the page (DV-404) | 696 s | 14.04 GB | 9.7 GB |
+| `verify_phase6.py`, 9 of 9 | 1,354 s | **15.93 GB** | 17.1 GB |
+| 14 furnished rooms, bright and dark, "Structure fidelity" at 0 in three (KI-262) | 2,180 s | 13.76 GB | 17.9 GB |
+| Five more with it at 0 | 697 s | 12.35 GB | 17.5 GB |
+
+- **A course no longer fails because of empty lessons** (KI-254): ten of ten are written, and three of them had such lessons in an answer.
+  Corrections are read by their numbers, and no question of the app's own ends up in a course (KI-255).
+- **The extra angles of a room have no strip any more** (KI-258), but for one picture in 12: a photo with a dark door frame at its edge gets
+  a second one on the other side. **The better edges cost time:**
+
+  | A set of three angles | before | now |
+  |---|--:|--:|
+  | Painting the still wider | – | 98 s |
+  | Drawing the three angles | 263 to 265 s | 262 to 265 s |
+  | Loading models | 99 to 116 s (11 s when still loaded) | 182 to 436 s |
+  | Altogether | 385 to 396 s (281 s) | 556 to 816 s |
+
+  In two of seven sets the model for the angles was put out and loaded again for each picture (KI-263).
+- **Trousers leave the shoes alone** (KI-257): 14 of 14. Wide-leg ones come out a little short, above the ankle in four of six.
+- **A long coat is a long coat** (KI-214): 11 of 12 end where they should. In the one look on the page it ends a hand above the knee.
+- **The try-on's words belong to the garment** (KI-256): no pattern where there is none, stripes and zigzag in 6 of 6 pictures.
+- **Hours in a budget** (KI-213): 18 new lines paid by the hour all fit their notes, so none is marked. A made-up line is marked on the page;
+  with the right hours the total goes from 3,131 to 3,539 and the sentence is gone, also after saving. Three of eight budgets forget the waiters (KI-265).
+- **Furniture one can look through** (KI-262) comes back: in 4 of 12 rooms with the default settings, in dark photos as in bright ones, depending on
+  the seed. With the slider "Structure fidelity" at 0 the same photos and seeds give solid furniture in 8 of 8. The likely cause is the depth map of
+  the empty room, which works against new furniture. Whether the default goes down is for the owner to say (AC), because of the next point.
+- **The room itself isn't always kept** (KI-266): in the living room the floor line at the back wall moves up by 2 to 85 of 768 pixels,
+  depending on the seed, and the radiator is gone in two of nine pictures. A lower slider makes the line a little worse. Kitchen and dining room hold.
+- **Network:** no outbound connection in any run (`ORT_DISABLE_TELEMETRY=1` set from outside).
+
+Pictures and texts are in `~/bringup_inputs/dv_checks/run_g13_*`.
