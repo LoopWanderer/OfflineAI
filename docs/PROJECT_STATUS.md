@@ -58,9 +58,9 @@ columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase the
 | 5 Audio Studio | 5.1 page · 5.2 speech and voice cloning · 5.3 transcription · ~~5.4 voice conversion~~ (removed) · 5.5 music · 5.6 offline verification | 18 / 3 | 2: a real microphone, other browsers |
 | 6 Atelier | 6.1 page · 6.2 Language Teacher · 6.5 Wedding · Brand Designer and Clothes Designer (added 2026-12-08) · 6.8 offline verification · ~~6.3, 6.4, 6.6, 6.7~~ (removed) | 9 / 3 | 1: no network |
 | 7 Video Studio | ~~7.1 video generation~~ (removed) · 7.2 face swap · 7.3 upscale · 7.4 style · 7.5 offline verification | 11 / 2 | 0 |
-| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 75 / 39 | 1: long taglines on two lines (DV-435) |
+| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 76 / 39 | 0 |
 
-In all: 392 rows; 224 pass, 77 partly pass, 2 failed (accepted as known limits), 9 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
+In all: 392 rows; 225 pass, 77 partly pass, 2 failed (accepted as known limits), 8 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
 
 ### Phase 8: bring-up on real hardware — done on machine 3, except the runs without a network
 
@@ -298,7 +298,7 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    `bringup_inputs_2026-12-18_part2.tar` (100 MB, the 408 files new or changed since). Unpack both into `~` on the PC, part 2 second.
    After the acceptance suite's run on the card a last part holds what is new then. Machine 3 stays until the suite has run on its card
    and every part is on the owner's PC (CM).
-3. **Being built now (the owner's answers CK and CL, 2026-12-18):** long taglines on two lines (KI-400; built, a look at one kit on the card is DV-435), then the acceptance suite
+3. **Being built now (the owner's answers CK and CL, 2026-12-18):** long taglines on two lines (KI-400; built, and on the card DV-435 passes), then the acceptance suite
    (9.1), which runs once on machine 3's card, then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3). The acceptance
    suite, as agreed with the coordinator: a tour of the six products in one real server (port 8100), then `verify_phase0/1/2/3/5/6/7`
    one after another; the tour and the scripts get their own data folders under `acceptance_runs/<stamp>/` (`OFFLINE_AI_*_DIR`) and

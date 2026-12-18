@@ -4765,3 +4765,17 @@ last archive (`find ~/bringup_inputs -type f -newer ~/Desktop/Downloads/bringup_
 owner for deletion: the bug-fix session's scratch files (`/tmp/claude-1000/s/740299525464/scratchpad/`, 656 KB: helper scripts, sheets,
 suite logs) and the coordinator's own review clone (`/tmp/claude-1000/s/544810214372/scratchpad/`, 93 MB). The coordinator's review clone
 is rebuilt for each review with `git clone ~/Documents/OfflineAI` and `git checkout <branch>`.
+
+## 2026-12-18 — Machine 3: long taglines on two lines on the card (DV-435, KI-400)
+
+Run on `e87ee22` (the fix is `b86d357`) through the HTTP API, then the Brand Kit page; no card, 40 s, 2.3 GB of RAM.
+
+- **DV-435 passes.** With DV-431's 80-letter tagline the horizontal logos have it on two lines of about equal length, each line
+  as high as the short tagline (62 px), the name as large (176 px); `logo_horizontal.png` is 1,782 × 360 px (was 3,123), `_light`
+  and `_dark` 2,422 × 1,000 (were 4,247 × 1,484). The text now fills the 360 px logo from row 3 to row 348, so a name with accented
+  capitals was tried too ("Ébène Ålund"): it fits, nothing in row 0. The brand sheet's line under the name is on two lines inside
+  the sheet; the navy mark's dark logo keeps its tile. The short tagline's kit and the long one's business card are DV-431's byte
+  for byte.
+- The stacked logo, not part of the fix, keeps the long tagline on one line, shrunk to the logo's width, as in DV-431.
+
+New tools: `g21_kits.py`, `g21_accent.py`. Results in `run_g21_kits` (sheets `sheet_logos.png`, `sheet_brand.png`) and `run_g21_accent`.
