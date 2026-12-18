@@ -4689,3 +4689,12 @@ DV-433 ran on `68d5ddf` through `scripts/test_staging.py` (one process and Comfy
 
 New tools in `~/bringup_inputs/dv_checks/tools/`: `g19_chain.sh`, `g19_sheet.py`, `g19_page.py`, `g20_budget.py`, `g20_chain.sh`. Results in
 `run_g19_keep` (sheet), `run_g19_page`, `run_g20_budget`.
+
+## 2026-12-18 — The coordinator's look at the card results of the owner's answers; KI-400; questions CK to CM
+
+All four answers of the morning are on `main` and passed on the card (DV-430, DV-431, DV-433, DV-434; DV-432 partly, mended by
+DV-434). The coordinator looked at the sheets (`run_g18_furnish/sheet_rooms.png`, `run_g18_kits/sheet.png`, `run_g19_keep/sheet.png`):
+they show what the rows say. On the kit sheet, the row with the 80-letter tagline has a small name in the horizontal logos. Measured in mock
+mode: `logo_horizontal.png` is 3,050 × 360 px with that tagline and 1,528 × 360 with "Coffee for early birds", since `lockup_horizontal`
+gives its text no width limit. Recorded as **KI-400** (low) and put to the owner as question CK, with CL (the next work for the bug-fix
+session) and CM (how long machine 3 stays).

@@ -83,7 +83,8 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 | 9.3 | The handover docs: `TROUBLESHOOTING.md`, `LICENSES.md`, `export_product.py`. No encrypted bundle (the owner's answer CC): the PC gets the code from GitHub | not started; can be done now | Claude | nothing |
 | 9.4 | Sign-off: fresh start, no network, everything once more, then the tag | not started | Owner | 8.5, 9.1 to 9.3 |
 
-The owner's open question is in `OWNER_DECISIONS.md` (F, which waits for the final machine).
+The owner's open questions are in `OWNER_DECISIONS.md`: F (waits for the final machine), and since 2026-12-18 CK (long taglines,
+KI-400), CL (the next work for the bug-fix session) and CM (how long machine 3 stays).
 
 ### What works, product by product (on the card, Linux)
 
@@ -96,12 +97,12 @@ The owner's open question is in `OWNER_DECISIONS.md` (F, which waits for the fin
 | Video Studio | face swap on the GPU, upscale with Enhance, six filter looks, the Anime look | Anime is weak on close-ups (DV-305); a clip filmed with a real phone hasn't been tried (DV-283) |
 | Language Teacher | courses in seven languages, flashcards, speaking practice | wrong facts (KI-220; the page says so); Japanese kanji against kana counts as a miss (KI-067) |
 | Wedding | checklist, timeline, budget, invitations, photos, music | a budget can leave things out (the page names them, KI-265; a line can be added since 2026-12-18, KI-219); without a number of guests it plans for 100; lines per guest or per table, and more than one of anything else, ask (KI-271, DV-434); a per-table piece the model counts once doesn't |
-| Brand Designer | concept, logo marks, brand kit | an invented name in a mark (KI-269); dark parts of a mark sink into a dark product photo (KI-215) |
+| Brand Designer | concept, logo marks, brand kit | an invented name in a mark (KI-269); dark parts of a mark sink into a dark product photo (KI-215); a long tagline makes the horizontal logos twice as wide, so the name looks small (KI-400) |
 | Clothes Designer | design, try-on in layers; shoes stay under trousers and dresses, long coats and tunics are long | a "maxi" dress draws the shoes anew, and so can boots under a dress (KI-257); "mini" and "maxi" come out much like "midi" (KI-275; the page says so) |
 
-**Open issues:** 24 (2 high, 7 medium, 15 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
+**Open issues:** 25 (2 high, 7 medium, 16 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
 KI-237, KI-258, KI-262, KI-266. Low: KI-045, KI-067, KI-100, KI-116, KI-161, KI-180, KI-202, KI-205, KI-210, KI-216,
-KI-263, KI-264, KI-269, KI-271, KI-275.
+KI-263, KI-264, KI-269, KI-271, KI-275, KI-400.
 
 ## 3. Engine (component) status
 
@@ -295,7 +296,7 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    `~/Desktop/Downloads/bringup_inputs_2026-12-18.tar` (1.9 GB, with a `.sha256` beside it; question CJ). After the next card checks a
    second archive holds only what is new. Machine 3 stays until both are on the owner's PC.
 3. **What can be done now, without waiting for anything:** the 77 partly passed rows (part of
-   8.5), the acceptance suite (9.1), the size audit (9.2), `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3).
+   8.5), the acceptance suite (9.1; the owner's question CL proposes it next, with the card of machine 3 for one real run), the size audit (9.2), `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3).
 4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC
    (§4a), then the checks without a network. 8 rows have never run:
 
