@@ -53,14 +53,14 @@ columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase the
 | 0 Foundation | 0.1 skeleton and settings · 0.2 app and dashboard · 0.3 meters and Release VRAM · 0.4 Model Manager · 0.5 load on demand, unload when idle · 0.6 language model on llama.cpp · 0.7 streaming · 0.8 sessions and their wipe · 0.9 Knowledge Base store · 0.10 its ingestion · 0.11 its page · 0.12 offline packaging · 0.13 optional visual packs · 0.14 offline verification | 27 / 2 | 2: the app installed on the owner's PC (DV-030), no network |
 | 1 Text Hub | 1.1 page · 1.2 chatbot with personas · 1.3 Knowledge Base grounding · 1.4 translation · 1.5 essays · 1.6 novels · 1.7 offline verification | 24 / 1, and **2 failed** (DV-060, DV-064: novels) | 1: no network |
 | 2 Image Studio | 2.1 ComfyUI driver · 2.2 page · 2.3 generate · 2.4 edit · 2.5 sketch and style · 2.6 try-on · 2.7 train a LoRA · 2.8 use a LoRA · 2.9 face swap · 2.10 offline verification | 50 / 3 | 1: no network |
-| 3 Virtual Staging | 3.1 structure maps · 3.2 furnish, restyle, exterior · 3.3 Place My Furniture · 3.4 extra angles and pan-and-zoom clip · 3.5 touch-up and upscale · ~~3.6 disclosure export~~ (out of scope) · 3.7 offline verification | 26 / 8 | 1: no network |
+| 3 Virtual Staging | 3.1 structure maps · 3.2 furnish, restyle, exterior · 3.3 Place My Furniture · 3.4 extra angles and pan-and-zoom clip · 3.5 touch-up and upscale · ~~3.6 disclosure export~~ (out of scope) · 3.7 offline verification | 29 / 5 | 1: no network |
 | ~~4 Image-to-3D, heart rate~~ | both removed by the owner (2026-12-08, 2026-12-12) | – | – |
 | 5 Audio Studio | 5.1 page · 5.2 speech and voice cloning · 5.3 transcription · ~~5.4 voice conversion~~ (removed) · 5.5 music · 5.6 offline verification | 18 / 3 | 2: a real microphone, other browsers |
 | 6 Atelier | 6.1 page · 6.2 Language Teacher · 6.5 Wedding · Brand Designer and Clothes Designer (added 2026-12-08) · 6.8 offline verification · ~~6.3, 6.4, 6.6, 6.7~~ (removed) | 11 / 1 | 1: no network |
 | 7 Video Studio | ~~7.1 video generation~~ (removed) · 7.2 face swap · 7.3 upscale · 7.4 style · 7.5 offline verification | 11 / 2 | 0 |
-| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 111 / 6 | 2: the size audit on the owner's PC (DV-438); German speech on machine 3's card (DV-439) |
+| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 112 / 6 | 1: the size audit on the owner's PC (DV-438) |
 
-In all: 396 rows; 278 pass (31 of them with a known limit the owner accepted), 26 partly pass, 2 failed (accepted as known limits), 10 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
+In all: 396 rows; 282 pass (31 of them with a known limit the owner accepted), 23 partly pass, 2 failed (accepted as known limits), 9 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
 
 ### Phase 8: bring-up on real hardware — done on machine 3, except the runs without a network
 
@@ -102,9 +102,9 @@ only warns; KI-351; built), CO (machine 3 stays until that fix has had a short r
 | Brand Designer | concept, logo marks, brand kit | an invented name in a mark (KI-269); dark parts of a mark sink into a dark product photo (KI-215) |
 | Clothes Designer | design, try-on in layers; shoes stay under trousers and dresses, long coats and tunics are long | a "maxi" dress draws the shoes anew, and so can boots under a dress (KI-257); "mini" and "maxi" come out much like "midi" (KI-275; the page says so) |
 
-**Open issues:** 25 (2 high, 7 medium, 16 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
-KI-237, KI-258, KI-262, KI-266. Low: KI-045, KI-067, KI-100, KI-116, KI-161, KI-180, KI-202, KI-205, KI-210, KI-216,
-KI-263, KI-264, KI-269, KI-271, KI-275, KI-350.
+**Open issues:** 28 (2 high, 9 medium, 17 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
+KI-237, KI-258, KI-262, KI-266, KI-352, KI-354. Low: KI-045, KI-067, KI-100, KI-116, KI-161, KI-180, KI-202, KI-205, KI-210, KI-216,
+KI-263, KI-264, KI-269, KI-271, KI-275, KI-350, KI-353.
 
 ## 3. Engine (component) status
 
@@ -301,8 +301,9 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    `acceptance_runs/2026-12-18_032307/`) and `bringup_inputs_2026-12-18_part4.tar` (110 KB: DV-437's 6 files and its run,
    `acceptance_runs/2026-12-18_062356/`). Unpack all four into `~` on the PC in that order, then move `acceptance_runs/` into the
    repository folder. The suite has run on machine 3's card (DV-436); the fix of KI-351 and KI-401 has passed its short run there
-   (DV-437, the tour and phase 6, CO). Machine 3 stays about one more day for the 12 partly passed rows that need a card (CV, CW);
-   then it can go once the archive parts are on the owner's PC (CM, CO). Its Hugging Face login is deleted (CT).
+   (DV-437, the tour and phase 6, CO). Machine 3 has run the 12 partly passed rows that need a card (CV, CW) and DV-439 (2026-12-18);
+   it can go once the archive parts are on the owner's PC (CM, CO). The runs since part 4 (`run_g24_audio` to `run_g27_german_b`,
+   about 210 MB, and the new tools) are not in a part yet. Its Hugging Face login is deleted (CT).
 3. **Being built now (the owner's answers CK and CL, 2026-12-18):** long taglines on two lines (KI-400; built, and on the card DV-435 passes), then the acceptance suite
    (9.1; built: `scripts/acceptance.py`, `docs/ACCEPTANCE.md`; on machine 3's card it passes, DV-436, 2026-12-18: 1 h 44 min, every step
    as in its last real run), then KI-401 and KI-351 (built: an out-of-memory error in a step's logs fails it when the step's checks fail and is a warning when they pass (CP), the card is counted in MiB ÷ 1,000, a near-full card only warns, and `--idle-card-gb` allows for a desktop on the card; on the card DV-437 passes), then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3; written 2026-12-18). **Next, in this order (the owner's answers CP and CR, 2026-12-18):**
@@ -310,8 +311,9 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    `docs/TROUBLESHOOTING.md` row 70; built 2026-12-18), then the rest of 9.3 (`scripts/export_product.py`, the product READMEs checked against the code; built 2026-12-18), then the
    size audit (9.2; built 2026-12-18 as a report, `docs/SIZE_REPORT.md`: nothing deleted; the owner chose C and E, CS), then the 77 partly passed
    rows (part of 8.5), as planned on 2026-12-18 (CU, CV, CW): the steps of the 12 card rows (DV-002, 085,
-   090, 116, 133, 134, 139, 141, 147, 214, 362, 420) are in their rows ("What is left", written 2026-12-18); **now** the hardware session runs them on machine 3 (about 5 h of
-   card time), and DV-439 too (KI-352, German speech, fixed in mock mode by CX; about 10 minutes). Done 2026-12-18 by the bug-fix session: 28 rows settled on paper (each citing the check or answer that covers it), and the 17 rows of CU
+   090, 116, 133, 134, 139, 141, 147, 214, 362, 420) are in their rows ("What is left", written 2026-12-18); run on machine 3 on 2026-12-18: 9 pass (DV-002, 085, 090 with a known limit, 116, 133, 139, 147, 214,
+   420), 3 partly (DV-134: KI-353, six restyle presets name no pieces; DV-141: KI-354, a long or tall piece lost in the blend;
+   DV-362: KI-352); DV-439 partly (KI-352: 1 German clip in 45 with words nobody wrote, against 10 in 60 before). Done 2026-12-18 by the bug-fix session: 28 rows settled on paper (each citing the check or answer that covers it), and the 17 rows of CU
    and DV-432 (CW) marked as accepted (the ledger now: 273 pass, 31 partly). KI-300's fix is made too (CS: no ONNX download; the INSTALL guide deletes the login after the downloads; DV-438 on the owner's PC). Left for the
    owner's PC: 10 rows in one acceptance run without a network (DV-036, 067, 076, 124, 127, 131, 159, 209, 274, 275) and 8 with the
    owner (DV-039, 188, 204, 215, 281, 282, 283, 286); DV-138 waits with F.

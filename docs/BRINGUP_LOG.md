@@ -5225,3 +5225,70 @@ page in one app session (`g25_page.py`).
 
 New tools: `g25_sketch.py`, `g25_page.py`, `make_sketch2.py`, `g25_chain.sh`. Results in `run_g25_replacebg`, `run_g25_sketch`,
 `run_g25_switch` (a `sheet.png` in each).
+
+## 2026-12-18 — Machine 3: the owner's 12 card rows (CV), batch 3: Virtual Staging (DV-133, DV-134, DV-139, DV-141, DV-147, DV-420); KI-353, KI-354
+
+Run on `5d4963d`: one `test_staging.py` process and ComfyUI per job, `comfy=real,structure=real,vlm=real` (`g26_chain.sh`), then
+two measurements with no default changed (`g26b_chain.sh`, `g26c_chain.sh`). Seed 20261210 unless said.
+
+| Run | Result | Wall | Peak VRAM | Peak RAM |
+|---|---|---|---|---|
+| a second style (scandinavian) in three rooms, two exteriors (DV-133) | the photo's geometry in all five | 214–227 s each | 11.10–14.56 GB | 7.8–13.5 GB |
+| restyle across the ten presets, one session (DV-134) | the room kept; six presets barely change the look (KI-353) | 1,623 s | 11.77 GB | 12.2 GB |
+| furnish with the store LoRA at 0.5 / 0.8 / 1.0, and without (DV-139) | it applies and grows, with no look of its own | 214–268 s each | 11.13–11.49 GB | 7.1–9.6 GB |
+| a walnut bookcase made by FLUX (DV-141) | a bookcase with books | 173 s | 12.13 GB | 15.8 GB |
+| three pieces × two rooms, default box (DV-141) | the armchair kept; the sofa and the bookcase lost in the blend (KI-354) | 270–282 s each | 10.07–11.25 GB | 8.4 GB |
+| four boxes (DV-147) | the small armchair whole; the tall bookcase on the floor; the wide one loses its books | 264–273 s each | 10.07–11.06 GB | 8.4 GB |
+| the five lost placements at 0.45; the tall box at 12.8 % | each the uploaded piece | 255–281 s each | 10.07–11.25 GB | 8.1–8.5 GB |
+| furnish with "Keep this", three photos × three seeds (DV-420) | the kept parts the photo's; the floor line the photo's | 213–229 s each | 11.13–12.38 GB | 7.8–9.6 GB |
+
+- **DV-133 passes.** With each photo's line map over its result, walls, windows, the radiator, the kitchen's units and the
+  houses' walls, doors, roofline and chimney sit on the photo's lines. Inside the band the bedroom gains a radiator and the kitchen
+  a second tap. The living room's floor line is at about 537 px (DV-430: 548, 526 and 483).
+- **DV-134 partly passes (KI-353).** Restyle keeps the room in all ten. The four presets with the stronger words read as their
+  style as clearly as in Furnish. Modern and minimalist give almost the same picture (4.9/255 apart): a beige rolled-arm sofa that
+  reads as neither. Industrial, mid-century and bohemian each show one sign of their style; coastal a little more. The six name a
+  look, not pieces: the four's cause before 2026-12-12.
+- **DV-139 passes: this LoRA has no style to give.** Named on the preset, `interior_style` moves the picture 2.6, 3.3 and
+  4.0/255 at 0.5, 0.8 and 1.0: the same room each time. It costs 19–25 % more time. The store has no other interior LoRA.
+- **DV-141 partly passes (KI-354).** `place_furniture_demo.py` is a mock-mode demo (drawn furniture, 20 s waits), so the matrix
+  ran through `test_staging.py place` with real photos. The armchair is itself in both rooms. The sofa and the bookcase are pasted
+  cleanly, and the blend at 0.65 redraws them as a backless box, a flat mat and a hollow frame. Each fills only a third of the
+  squarish default box (4–5 % of the picture), but the 10 % rule (KI-125) reads the box. With that threshold at 20 % all five
+  lost placements blend at 0.45 and are the uploaded piece, the bedroom's bookcase walnut with its books, but they look more
+  pasted on (no contact shadow, the sofa's legs gone). A bookcase that fills a tall box of 12.8 % keeps its shape at 0.65.
+- **DV-147 passes.** The small-box armchair (0.45) is whole on four legs, the large one about three times its size. The tall-box
+  bookcase stands on the floor. The wide-box one is walnut, not black, but loses its books at 0.65 (KI-354).
+- **DV-420 passes.** The "Keep this" boxes are the photo inside (0.9–2.1/255): the kitchen's units and the radiator stay.
+  With the radiator's corner kept, the living room's floor line is at the photo's 565–567 px with all three seeds; DV-430 found
+  548, 526 and 483 without the brush (KI-266 stays open for Furnish without it). One of nine pictures has a clearly broken piece
+  (the kitchen, 20261210: a pedestal table tangled with a stool), the rate DV-430 accepted.
+- `floor_line.py` is thrown by furniture on its column: it reads 631 px on DV-430's 4242 picture, which the ruler reads 526.
+  This batch's floor lines are read by eye on DV-430's ruler (`ruler_sheet.py`).
+- 0 pixels changed outside the mask in all 16 placements.
+
+New tools: `g26_chain.sh`, `g26b_chain.sh`, `g26c_chain.sh`, `g26_overlay.py`. Results in `run_g26_staging` (`sheet_133_rooms.png`,
+`sheet_133_ext.png`, `sheet_134_restyle.png`, `sheet_139_lora.png`, `sheet_141_*.png`, `sheet_147_boxes.png`,
+`sheet_420_keep.png`, `ruler_420_living.png`).
+
+## 2026-12-18 — Machine 3: DV-439, German speech after the fix of KI-352 (the owner's answer CX)
+
+Run on `2e709a2`, the app restarted from the new code (`g27_chain.sh`, then `g27b_chain.sh` for two more rounds in a second app
+session). German's five sentences three times a round, through Text to Speech, read back by Transcribe.
+
+| Run | Result | Wall | Peak VRAM | Peak RAM |
+|---|---|---|---|---|
+| one round, 15 clips (the row's command) | all 15 read back as written | 54 s | 3.68 GB | 6.7 GB |
+| two more rounds, 30 clips | 29 as written, 1 with words nobody wrote | 98 s | 3.68 GB | 7.5 GB |
+
+- **DV-439 partly passes; KI-352 is open again.** The full stop is gone: the log counts "Guten Morgen" as 12 characters. Every
+  clip ends with its pause: medians 0.56, 0.57 and 0.58 s against 0.57 s before. Words nobody wrote in 1 of 45 clips, against
+  10 of 60 before the fix. That clip: "Guten Morgen, Tänan, Tse." Its three takes were 5.5, 5.4 and 2.9 s for about 1.2 s.
+  The third is too long (over 1.5×) but under the 3× that gives two more takes, so it was kept. The two more takes were never
+  given.
+- The first round alone, the row's 15 clips, had none: hence the two more rounds (0 of 15 by chance was about 6 % likely at
+  the rate before).
+- 0 outbound connections in either run.
+
+New tools: `g27_chain.sh`, `g27b_chain.sh`, `pause.py`, `wave_sheet.py`. Results in `run_g27_german` (`sheet.png`: the 45 clips'
+waveforms and what was heard, the wrong one in red) and `run_g27_german_b`.
