@@ -17,5 +17,7 @@ Start with **`PROJECT_STATUS.md`**. It says where the project stands and what to
 | `VERIFY_PHASE0.md` … `VERIFY_PHASE7.md` | per-phase offline acceptance checklists (with `scripts/verify_phaseN.py`; Phases 2, 3, 5, 6 and 7 also run in real mode since KI-148's fix, 2026-12-15); Phase 4's is a retired note, its features were removed |
 | `verify_phase6_screenshots/` | reference screenshots for the Phase 6 checklist |
 | `ACCEPTANCE.md` | the whole app once before sign-off (Task 9.1): how to run `scripts/acceptance.py` and read its report, and the checklist by hand, product by product |
+| `TROUBLESHOOTING.md` | the problems met while building and installing the app, each with its fix (Task 9.3) |
+| `LICENSES.md` | the licence of every model, engine and library; what to replace or license before any commercial use (Task 9.3) |
 
-Still to be written in later phases: `TROUBLESHOOTING.md`, `LICENSES.md` and `SIZE_REPORT.md` (Phase 9).
+Still to be written in Phase 9: `SIZE_REPORT.md`.

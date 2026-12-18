@@ -54,6 +54,8 @@ first). About 3,800 tests in 8 to 15 minutes with the venv on a local disk; the 
 | [`docs/INSTALL_LINUX.md`](docs/INSTALL_LINUX.md) | installing it |
 | [`docs/MODEL_SOURCES.md`](docs/MODEL_SOURCES.md) | every model file: where it comes from, its size, its license |
 | [`docs/COMFYUI_CUSTOM_NODES.md`](docs/COMFYUI_CUSTOM_NODES.md) | ComfyUI node packs and model folders |
+| [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) | what goes wrong, and what to do |
+| [`docs/LICENSES.md`](docs/LICENSES.md) | every part's licence; what to replace before any commercial use |
 | [`01_PROJECT_DESIGN.md`](01_PROJECT_DESIGN.md), [`02_DEVELOPMENT_PLAN.md`](02_DEVELOPMENT_PLAN.md) | design and roadmap |
 | [`dev_phases/`](dev_phases/) | the task-by-task build plan; Phase 8 is the hardware bring-up |
 | [`docs/README.md`](docs/README.md) | index of everything in `docs/` |
@@ -74,7 +76,8 @@ models_gguf/, hf_home/   model caches                      (gitignored)
 ## Licensing
 
 FLUX.1-dev and everything derived from it use the **FLUX.1-dev
-Non-Commercial license**. InSwapper is research-only. See [`docs/MODEL_SOURCES.md`](docs/MODEL_SOURCES.md).
+Non-Commercial license**. InSwapper is research-only. See [`docs/LICENSES.md`](docs/LICENSES.md) for every part, and
+[`docs/MODEL_SOURCES.md`](docs/MODEL_SOURCES.md) for where each model comes from.
 
 ## Security
 
