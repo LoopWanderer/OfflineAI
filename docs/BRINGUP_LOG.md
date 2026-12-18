@@ -5007,7 +5007,7 @@ No card needed: the export reads the repository and writes one zip.
   theirs.
 - `01_PROJECT_DESIGN.md` "Project Folder Structure" names the command for handing over a product, and its tree
   lists `acceptance.py`, `export_product.py` and the Phase 9 documents written so far.
-- Tests: `tests/test_export_product.py`, 18 new. They check:
+- Tests: `tests/test_export_product.py`, 19 new. They check:
   - every product's files are committed, and every script a product page loads is in an export;
   - every engine is described;
   - Virtual Staging's zip holds exactly its committed files under one folder, with checksums that match;
@@ -5015,7 +5015,9 @@ No card needed: the export reads the repository and writes one zip.
     names Image Studio for the recipes it shares;
   - a product without recipes has no ComfyUI section;
   - licence names merge, and two-repository models get their licence;
-  - `--list`, an unknown product and a file not committed behave as described;
+  - `--list`, an unknown product, a file not committed and an `--out` folder that can't be written behave as
+    described (exit 0 or 2);
   - an export changes nothing in the repository;
   - every product README names every model key its code loads, and every `/api/` path a README names is served.
-- The full test suite: 4,086 passed, 4 skipped, none failed (11 min 28 s).
+- The full test suite: 4,086 passed, 4 skipped, none failed (11 min 28 s). After the review, an `--out` folder that
+  can't be written exits 2 with a message, not a traceback (1 test; the file's 19 pass).
