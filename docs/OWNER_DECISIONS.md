@@ -12,7 +12,7 @@ other documents.
 
 ## Decided on 2026-12-18: furnishing, budgets, five small fixes, machine 3, what comes next
 
-The owner followed every recommendation, in the morning (AC to CJ) and in the evening (CK to CM). The coordinator passed the
+The owner followed every recommendation, in the morning (AC to CJ) and in the evening (CK to CM), and CN after the acceptance run. The coordinator passed the
 work to the bug-fix session the same day; the card checks follow when the code is on `main`.
 
 | # | Question | The owner's answer | What follows |
@@ -25,7 +25,8 @@ work to the bug-fix session the same day; the card checks follow when the code i
 | CJ | How to copy `~/bringup_inputs` (1.8 GB) to the owner's PC | **One archive to download** from the browser desktop (no SSH server runs on machine 3) | `~/Desktop/Downloads/bringup_inputs_2026-12-18.tar`, downloaded through the desktop's file panel; after the next card checks a second, smaller archive holds only what is new. Machine 3 stays until both are on the PC |
 | CK | KI-400: a long tagline makes the horizontal logos twice as wide (3,050 px instead of 1,528 with 80 letters), so the name looks small | **(a)**: a long tagline goes on two lines in the horizontal logos. Not chosen: fewer letters on the page, a note, leave it | Built in mock mode (2026-12-18): a tagline wider than the name and than three times the logo's height goes on two lines; the name keeps its size; at 80 letters the logo is 1,777 px wide instead of 3,002. The brand sheet's line under the name too. A look at one kit on the card: DV-435. KI-400 |
 | CL | What does the bug-fix session do next? | **(a)**: the acceptance suite (Task 9.1, `scripts/acceptance.py`, `docs/ACCEPTANCE.md`) first, then the handover documents `TROUBLESHOOTING.md` and `LICENSES.md` (part of 9.3) | The suite is built (2026-12-18): `scripts/acceptance.py` and `docs/ACCEPTANCE.md`. It passes in mock mode, in about a minute. Its run on machine 3's card is DV-436 (about 2 h 15 min). Its own data folders keep the owner's data untouched, and nothing in it goes online. Next: `TROUBLESHOOTING.md` and `LICENSES.md`. `dev_phases/PHASE_9_FINAL_ACCEPTANCE.md` |
-| CM | How long does machine 3 stay? | **(a)**: until the acceptance suite has run once on its card and both archives of `~/bringup_inputs` are on the owner's PC | The memory report and the second archive come first |
+| CM | How long does machine 3 stay? | **(a)**: until the acceptance suite has run once on its card and both archives of `~/bringup_inputs` are on the owner's PC | The memory report and the second archive come first. The suite passed on the card (DV-436); a third part followed (`bringup_inputs_2026-12-18_part3.tar`, 47 MB), so machine 3 stays until all three parts are on the owner's PC |
+| CN | How does the acceptance suite judge "the card had enough memory"? (KI-351: its 16 GB checks count GiB, so they can't fail on a 16 GB card) | **(c) with (b) as a warning**: a step fails when a job runs out of memory (an out-of-memory error in the logs); the report gives the highest reading in the documents' units (MiB ÷ 1,000) and warns, without failing, when it comes within a small margin of the card's own total | Rejected (a), a fixed line at 16.0 GB in the documents' units: DV-436 stayed only 67 MiB under it and ComfyUI fills the free memory, so it would fail by chance. Passed to the bug-fix session with KI-401 |
 
 ## Decided on 2026-12-17: the way to release 1.0
 

@@ -85,7 +85,8 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 
 The owner's open question is in `OWNER_DECISIONS.md` (F, which waits for the final machine). Answered on 2026-12-18: CK (long
 taglines on two lines, KI-400), CL (the acceptance suite next, then the handover documents), CM (machine 3 stays until the suite has
-run on its card and both archives are on the owner's PC).
+run on its card and the archives are on the owner's PC), CN (the suite's memory check: an out-of-memory error fails, a near-full card
+only warns; KI-351).
 
 ### What works, product by product (on the card, Linux)
 
@@ -301,7 +302,7 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    repository folder. The suite has run on machine 3's card (DV-436); machine 3 stays until the three parts are on the owner's PC (CM).
 3. **Being built now (the owner's answers CK and CL, 2026-12-18):** long taglines on two lines (KI-400; built, and on the card DV-435 passes), then the acceptance suite
    (9.1; built: `scripts/acceptance.py`, `docs/ACCEPTANCE.md`; on machine 3's card it passes, DV-436, 2026-12-18: 1 h 44 min, every step
-   as in its last real run), then KI-401 and KI-351 (the suite's card checks: a desktop on the card; GiB against a 16 GB card; small), then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3). **Can be done after that, without waiting for anything:**
+   as in its last real run), then KI-401 and KI-351 (the suite's card checks: a desktop on the card; GiB against a 16 GB card, judged as the owner chose in CN: out-of-memory errors fail, a near-full card only warns; small), then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3). **Can be done after that, without waiting for anything:**
    the 77 partly passed rows (part of 8.5), the size audit (9.2).
 4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC
    (§4a), then the checks without a network. 8 rows have never run:
