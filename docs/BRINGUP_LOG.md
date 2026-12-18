@@ -4572,3 +4572,18 @@ import torch, 36 of 37 recipes pass in a fresh ComfyUI (as before, KI-049), a fa
 (218 s), and ReActor fetched nothing again.
 
 **Tests:** 4,004 passed, 4 skipped, none failed in 11 minutes, the card hidden (4,006 before: two cases read the deleted `.bat` files).
+
+## 2026-12-18 — The owner's answers AC, BO, CG to CJ; three scratch folders deleted; the test inputs packed
+
+The owner followed every recommendation (`OWNER_DECISIONS.md`, "Decided on 2026-12-18"). The bug-fix session builds AC (Furnish `depth`
+0.65), BO (a button "Add a line" for budgets), CG (a "Keep this" brush for Furnish, KI-270) and CH (KI-271 to KI-275); the hardware
+session writes `docs/VRAM_MEASURED.md` until the fixes are on `main`, then checks them on the card.
+
+**Deleted (CI):** the scratch folders of the three closed sessions, `/tmp/claude-1000/s/738155795421` (674 MB), `040065832786` (174 MB)
+and `187188148981` (184 MB). No process had a file open in them.
+
+**Packed (CJ):** `~/bringup_inputs` (1.8 GB, 5,551 files) as one uncompressed tar, `~/Desktop/Downloads/bringup_inputs_2026-12-18.tar`
+(1,913,835,520 bytes; SHA-256 `658b6e03524a49ad13e025fa9950862662c4f3213f218c1ed1e3eb4b1caa51f5`, also in the `.sha256` file beside it), for the
+owner to download through the browser desktop: machine 3 has no SSH server. The pictures are already compressed, so gzip would gain little.
+On the PC: `sha256sum -c bringup_inputs_2026-12-18.tar.sha256`, then `tar -xf bringup_inputs_2026-12-18.tar -C ~`. After the next card
+checks a second tar holds only the files that are newer.

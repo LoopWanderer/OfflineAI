@@ -1,6 +1,6 @@
 # Project Status — read this first
 
-**Last updated:** 2026-12-17. **Branch:** `main`, the only one. **Repo:** <https://github.com/LoopWanderer/OfflineAI>
+**Last updated:** 2026-12-18. **Branch:** `main`, the only one. **Repo:** <https://github.com/LoopWanderer/OfflineAI>
 (**public**: never commit tokens; `hf_home/`, where the Hugging Face login token lives, is gitignored).
 
 This page says where the project stands and how to pick up any task. It links to the detailed docs rather than
@@ -10,8 +10,9 @@ with every step up to 2026-12-17, is `git show 5778d57:docs/PROJECT_STATUS.md`.)
 
 **In one paragraph:** everything planned is built, and every engine but the optional packs has run for real on a Linux
 machine with the target graphics card. All 13 groups of hardware checks that Linux allows are done. The eight fixes
-from the last two groups are built and checked on the card (§6, 1). The furniture slider is tested and waits for
-the owner's answer (§6, 2). **The target is Linux:** on 2026-12-17 the owner dropped the Windows PC, so a check that passes on
+from the last two groups are built and checked on the card. On 2026-12-18 the owner approved the next round: furnishing
+a little looser, a "Keep this" brush for kitchens, a button "Add a line" for budgets and five small fixes; they are being
+built (§6, 1). **The target is Linux:** on 2026-12-17 the owner dropped the Windows PC, so a check that passes on
 Linux has passed for good. The final machine is their own Ubuntu PC. Left for release 1.0: the install there, the
 checks without a network, and the final acceptance (§2). Two weak points come from the language model itself and won't
 be fixed by more work on the app: novels repeat events (KI-239), and language courses can contain wrong facts
@@ -82,7 +83,7 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 | 9.3 | The handover docs: `TROUBLESHOOTING.md`, `LICENSES.md`, `export_product.py`. No encrypted bundle (the owner's answer CC): the PC gets the code from GitHub | not started; can be done now | Claude | nothing |
 | 9.4 | Sign-off: fresh start, no network, everything once more, then the tag | not started | Owner | 8.5, 9.1 to 9.3 |
 
-The owner's open questions are in `OWNER_DECISIONS.md` (F, AC, BO).
+The owner's open question is in `OWNER_DECISIONS.md` (F, which waits for the final machine).
 
 ### What works, product by product (on the card, Linux)
 
@@ -283,13 +284,16 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
 
 ## 6. Next tasks, in order
 
-1. **The checks of the eight fixes are done** (2026-12-17): extra angles (DV-411), dresses and tunics (DV-412), the brand kit (DV-413) and
-   budgets (DV-414) pass; plans of 25 chapters (DV-415) partly: titles and endings are right, repeated chapters are a third fewer, not
-   half. With DV-005, DV-027, DV-236 (pass) and DV-286 (partly) everything that machine 3 allows has run. Five small new issues, all low,
-   can be fixed without the card: KI-271 to KI-275 (KI-273 first: the card's print size is one argument in one line).
-2. **The furniture slider, tested** (DV-420): 0.6 gives fewer broken pieces than today's setting, in the same room. The owner decides
-   (question AC); then one number changes, `depth` 0.65 for Furnish. How to keep a kitchen's fitted units is open (KI-270).
-3. **What can be done now, without waiting for anything:** `docs/VRAM_MEASURED.md` (rest of 8.4), the 76 partly passed rows (part of
+1. **The owner's answers of 2026-12-18 are being built** (`OWNER_DECISIONS.md`, "Decided on 2026-12-18"): Furnish with `depth` 0.65
+   (AC, after DV-420), a "Keep this" brush on the Furnish page so a kitchen's fitted units stay (CG, KI-270), a button "Add a line" for
+   wedding budgets (BO, KI-219), and KI-271 to KI-275 (CH). The bug-fix session builds them in mock mode, the coordinator reviews the
+   branch, then the hardware session checks Furnish, the brush and the business card on the card. At the last round's pace (eight fixes
+   built in about 1½ h, checked in about 2¾ h) that is about 4 h in all.
+2. **`docs/VRAM_MEASURED.md`** (rest of 8.4): the hardware session writes it while no fix waits (2–3 h, about 1 h of it on the card).
+   **Copy of `~/bringup_inputs`:** one archive for the owner to download through the browser desktop,
+   `~/Desktop/Downloads/bringup_inputs_2026-12-18.tar` (1.9 GB, with a `.sha256` beside it; question CJ). After the next card checks a
+   second archive holds only what is new. Machine 3 stays until both are on the owner's PC.
+3. **What can be done now, without waiting for anything:** the 76 partly passed rows (part of
    8.5), the acceptance suite (9.1), the size audit (9.2), `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3).
 4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC
    (§4a), then the checks without a network. 8 rows have never run:
