@@ -4587,3 +4587,24 @@ and `187188148981` (184 MB). No process had a file open in them.
 owner to download through the browser desktop: machine 3 has no SSH server. The pictures are already compressed, so gzip would gain little.
 On the PC: `sha256sum -c bringup_inputs_2026-12-18.tar.sha256`, then `tar -xf bringup_inputs_2026-12-18.tar -C ~`. After the next card
 checks a second tar holds only the files that are newer.
+
+## 2026-12-18 — Machine 3: the owner's answers of 2026-12-18, part 1 (branch `bugfix-dec18`)
+
+The owner's yes (`OWNER_DECISIONS.md`, "Decided on 2026-12-18") came through the coordinator. In mock mode, in a worktree. Part 2, the
+"Keep this" brush (CG, KI-270), follows on the same branch.
+
+- **Furnish** (AC, KI-262): `depth` 0.65 instead of 0.75, Furnish only. The slider still starts at 0.85; Restyle (0.5) and Exterior are
+  unchanged. At the slider's ends the strength is now 0.35 to 0.70. Card check DV-430.
+- **Budgets:** "Add a line" puts an empty line at the end of the table, counted at once; saved, it joins the last section, an empty one
+  isn't saved, and one with a number but no name asks for a name (BO, KI-219). Without a number of guests every line counted per guest or
+  per table asks for the number, and a line whose price the offers give for another thing than its name or note says asks about the
+  price (KI-271 parts 1 and 3). Replayed on the 17 budgets of DV-414: the German "Flowers" at the bouquet's 80 with the note
+  "Tischgesteck" asks; in the budget without guests the vegetarian menu and the table pieces ask (the dinner asked before); nothing else.
+  Misspelt names (part 2) stay. Card check DV-432.
+- **Brand kit:** a tile only where it shows the mark at least 1.5 times as clearly as the background (KI-272; the pale mark of DV-413 is
+  at 1.75 on cream and 2.01 on white, so no tile now). The card's PNG says 300 dpi, and a tagline under 6 pt on it gets a note (KI-273;
+  with the built-in font from about 40 letters, 2.9 pt at 80). Google's Inter files (`Inter_18pt-Bold.ttf` …) are found, and the fonts
+  README says that fonts are read at start (KI-274). Card check DV-431.
+- **Clothes Designer:** at the try-on, when a dress is designed, one sentence says that its length is approximate (KI-275, still open).
+
+**Tests:** the ten affected files, 1,174 passed (the card hidden). The full suite runs after part 2.
