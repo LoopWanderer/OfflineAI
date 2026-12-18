@@ -58,9 +58,9 @@ columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase the
 | 5 Audio Studio | 5.1 page · 5.2 speech and voice cloning · 5.3 transcription · ~~5.4 voice conversion~~ (removed) · 5.5 music · 5.6 offline verification | 18 / 3 | 2: a real microphone, other browsers |
 | 6 Atelier | 6.1 page · 6.2 Language Teacher · 6.5 Wedding · Brand Designer and Clothes Designer (added 2026-12-08) · 6.8 offline verification · ~~6.3, 6.4, 6.6, 6.7~~ (removed) | 9 / 3 | 1: no network |
 | 7 Video Studio | ~~7.1 video generation~~ (removed) · 7.2 face swap · 7.3 upscale · 7.4 style · 7.5 offline verification | 11 / 2 | 0 |
-| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 76 / 39 | 1: the acceptance suite on the card (DV-436) |
+| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 77 / 39 | 0 |
 
-In all: 393 rows; 225 pass, 77 partly pass, 2 failed (accepted as known limits), 9 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
+In all: 393 rows; 226 pass, 77 partly pass, 2 failed (accepted as known limits), 8 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
 
 ### Phase 8: bring-up on real hardware — done on machine 3, except the runs without a network
 
@@ -78,7 +78,7 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 
 | Task | What | Status | Who | Waits for |
 |---|---|---|---|---|
-| 9.1 | One acceptance run over all products: `scripts/acceptance.py` and `docs/ACCEPTANCE.md` | built (2026-12-18); the whole run passes in mock mode in about a minute; its run on machine 3's card is DV-436 (~2 h 15 min) | Claude; the hardware session for DV-436 | nothing |
+| 9.1 | One acceptance run over all products: `scripts/acceptance.py` and `docs/ACCEPTANCE.md` | built (2026-12-18); the whole run passes in mock mode in about a minute; on machine 3's card it passes (DV-436, 1 h 44 min), but its 16 GB checks can't fail on a 16 GB card (KI-351) | Claude; the hardware session for DV-436 | nothing |
 | 9.2 | Size audit and pruning: `scripts/size_audit.py`, `docs/SIZE_REPORT.md` | not started; can be done now (the install is 147 GiB on machine 3) | Claude | nothing; the owner's OK before anything is deleted |
 | 9.3 | The handover docs: `TROUBLESHOOTING.md`, `LICENSES.md`, `export_product.py`. No encrypted bundle (the owner's answer CC): the PC gets the code from GitHub | not started; can be done now | Claude | nothing |
 | 9.4 | Sign-off: fresh start, no network, everything once more, then the tag | not started | Owner | 8.5, 9.1 to 9.3 |
@@ -101,9 +101,9 @@ run on its card and both archives are on the owner's PC).
 | Brand Designer | concept, logo marks, brand kit | an invented name in a mark (KI-269); dark parts of a mark sink into a dark product photo (KI-215) |
 | Clothes Designer | design, try-on in layers; shoes stay under trousers and dresses, long coats and tunics are long | a "maxi" dress draws the shoes anew, and so can boots under a dress (KI-257); "mini" and "maxi" come out much like "midi" (KI-275; the page says so) |
 
-**Open issues:** 26 (2 high, 7 medium, 17 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
+**Open issues:** 27 (2 high, 7 medium, 18 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
 KI-237, KI-258, KI-262, KI-266. Low: KI-045, KI-067, KI-100, KI-116, KI-161, KI-180, KI-202, KI-205, KI-210, KI-216,
-KI-263, KI-264, KI-269, KI-271, KI-275, KI-350, KI-401.
+KI-263, KI-264, KI-269, KI-271, KI-275, KI-350, KI-351, KI-401.
 
 ## 3. Engine (component) status
 
@@ -299,8 +299,8 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    After the acceptance suite's run on the card a last part holds what is new then. Machine 3 stays until the suite has run on its card
    and every part is on the owner's PC (CM).
 3. **Being built now (the owner's answers CK and CL, 2026-12-18):** long taglines on two lines (KI-400; built, and on the card DV-435 passes), then the acceptance suite
-   (9.1; built: `scripts/acceptance.py`, `docs/ACCEPTANCE.md`; its run on machine 3's card is DV-436, about 2 h 15 min, with nothing else on the card or
-   the ports), then KI-401 (the suite on a PC whose desktop uses the card; small), then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3). **Can be done after that, without waiting for anything:**
+   (9.1; built: `scripts/acceptance.py`, `docs/ACCEPTANCE.md`; on machine 3's card it passes, DV-436, 2026-12-18: 1 h 44 min, every step
+   as in its last real run), then KI-401 and KI-351 (the suite's card checks: a desktop on the card; GiB against a 16 GB card; small), then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3). **Can be done after that, without waiting for anything:**
    the 77 partly passed rows (part of 8.5), the size audit (9.2).
 4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC
    (§4a), then the checks without a network. 8 rows have never run:

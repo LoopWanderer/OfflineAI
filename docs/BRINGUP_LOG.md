@@ -4824,3 +4824,34 @@ Next for the bug-fix session, after its restart: KI-401, then `TROUBLESHOOTING.m
 last archive of `~/bringup_inputs` (files newer than `~/Desktop/Downloads/bringup_inputs_2026-12-18_part2.tar`). Not yet approved for
 deletion: `/tmp/claude-1000/s/740299525464/scratchpad/` (the bug-fix session's helpers, logs and mock acceptance runs, 8.9 MB) and
 `/tmp/claude-1000/s/544810214372/scratchpad/` (the coordinator's review clone and mock runs, about 100 MB).
+
+## 2026-12-18 — Machine 3: the acceptance suite on the card (DV-436); KI-351
+
+Run on `a86c696`: `OFFLINE_AI_EXECUTION_MODE=real env/bin/python scripts/acceptance.py --allow-network --inputs <copy>`, the
+inputs file pointing at the files of the group runs (the synthetic faces, the staging photos, the openly licensed interview clip
+as the face swap's target), under `scripts/bringup/measure.sh` and the network watcher. Nothing else on the card or the ports.
+
+| Run | Result | Wall | Peak VRAM | Peak RAM |
+|---|---|---|---|---|
+| `scripts/acceptance.py`, real | **PASS**, A-01 SKIP | 6,215 s | 15.93 GB (15,933 MiB, read every second by the suite) | 21.0 GB |
+
+- **DV-436 passes.** A-01 SKIP ("network present"), A-02 PASS. T-01 to T-09 PASS: each task 1 to 108 s, afterwards only its own
+  model resident, Release VRAM leaves 0.41 GiB, the restart removes the document and both session files. The verify scripts as
+  in their last real runs: P0 14 of 14 (89 s), P1 13 of 13 (460 s), P2 20 of 20 (1,705 s), P3 16 and 2 SKIP (P3-08, P3-15;
+  1,854 s), P5 13 of 13 (157 s), P6 9 of 9 (1,216 s), P7 10 of 10 (589 s). E-01 PASS (the 3 LoRAs). E-02 PASS with nothing to
+  delete: the app removes its own files, and ComfyUI's input and output folders hold only their two placeholders. E-03 PASS.
+- In all 1 h 44 min, not 2 h 15 min: `docs/ACCEPTANCE.md` §3 now has this run's times. No outbound connection from any of the 413
+  processes watched. No warning or error in the logs but KI-198's retry (an XTTS sentence too long, made again).
+- The 56 pictures and clips in `outputs/` looked at: right, and the same as the 2026-12-15 runs. Phase 2's flat stand-ins as then
+  (the cut-out fully transparent, the 256 px red square, face restore unchanged, try-on not carrying the flat garment); the fox,
+  the sketch's and the LoRA's rooms, the lighthouse and the synthetic face swap right. Phase 3: structure maps (the cached ones
+  byte for byte), furnish, restyle, the exterior, the yellow armchair placed and kept in all three angles, the touch-up, the
+  2× upscale, the overlay, three pan-and-zoom clips. Phase 7: the swapped face held through the clip, the upscale at 1,280 × 736,
+  six distinct looks; the anime redraw changes the face a little from keyframe to keyframe, as on 2026-12-15.
+- **KI-351** (new, low): the suite and the app's meter count GiB, and each 16 GB check fails only above 16.0 GiB, which is more
+  than the card holds (16,380 MiB), so E-03 and the seven scripts' budget checks can't fail on a 16 GB card; the report's "15.56 GB"
+  is 15.93 GB in this log's units. To be fixed with KI-401's change to E-03, after a choice of line.
+
+New tool: `g22_sheet.py` (contact sheets, three frames from each clip). Results in `run_g22_accept` (`sheet_phase2.png`,
+`sheet_phase3.png`, `sheet_video_a.png`, `sheet_video_b.png`, `sheet_anime_compare.png`); the report and logs in
+`acceptance_runs/2026-12-18_032307/` on machine 3 (not committed).

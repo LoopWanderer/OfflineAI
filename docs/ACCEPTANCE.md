@@ -3,7 +3,7 @@
 The acceptance run has two halves:
 
 1. **`scripts/acceptance.py`** runs every check that can be judged without a person, one step at a time,
-   and writes one report. On the 16 GB card it takes about **2 h 15 min**.
+   and writes one report. On the 16 GB card it takes about **1 h 45 min** (1 h 44 min on machine 3, DV-436).
 2. **This checklist** covers what only a person can judge: how pictures, sounds and texts come out, that the
    honest notices are on the pages, and that the browser talks only to this machine. It takes about
    **3 h 50 min**, so the two halves fit in one day.
@@ -90,19 +90,19 @@ on 127.0.0.1, and every request goes there.
 
 ## 3. Times on the 16 GB card
 
-These are the last real runs of each script on machine 3 (`docs/BRINGUP_LOG.md`):
+These are the times of the suite's run on machine 3's card (DV-436, 2026-12-18, `docs/BRINGUP_LOG.md`):
 
 | Step | Time |
 |---|---|
-| The tour | about 20 min |
-| `verify_phase0.py` | 2 min |
-| `verify_phase1.py` | 8 min |
-| `verify_phase2.py` | 33 min |
-| `verify_phase3.py` | 30 min |
-| `verify_phase5.py` | 3 min |
-| `verify_phase6.py` | 22 min |
-| `verify_phase7.py` | 10 min |
-| **In all** | **about 2 h 15 min** |
+| The tour | 2 min 24 s |
+| `verify_phase0.py` | 1 min 29 s |
+| `verify_phase1.py` | 7 min 40 s |
+| `verify_phase2.py` | 28 min 25 s |
+| `verify_phase3.py` | 30 min 54 s |
+| `verify_phase5.py` | 2 min 37 s |
+| `verify_phase6.py` | 20 min 16 s |
+| `verify_phase7.py` | 9 min 49 s |
+| **In all** | **1 h 43 min 35 s** |
 
 ## 4. Input files
 
