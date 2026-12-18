@@ -50,17 +50,17 @@ columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase the
 
 | Phase | Tasks | Passed / in part on Linux | Still pending |
 |---|---|---|---|
-| 0 Foundation | 0.1 skeleton and settings · 0.2 app and dashboard · 0.3 meters and Release VRAM · 0.4 Model Manager · 0.5 load on demand, unload when idle · 0.6 language model on llama.cpp · 0.7 streaming · 0.8 sessions and their wipe · 0.9 Knowledge Base store · 0.10 its ingestion · 0.11 its page · 0.12 offline packaging · 0.13 optional visual packs · 0.14 offline verification | 26 / 3 | 2: the app installed on the owner's PC (DV-030), no network |
+| 0 Foundation | 0.1 skeleton and settings · 0.2 app and dashboard · 0.3 meters and Release VRAM · 0.4 Model Manager · 0.5 load on demand, unload when idle · 0.6 language model on llama.cpp · 0.7 streaming · 0.8 sessions and their wipe · 0.9 Knowledge Base store · 0.10 its ingestion · 0.11 its page · 0.12 offline packaging · 0.13 optional visual packs · 0.14 offline verification | 27 / 2 | 2: the app installed on the owner's PC (DV-030), no network |
 | 1 Text Hub | 1.1 page · 1.2 chatbot with personas · 1.3 Knowledge Base grounding · 1.4 translation · 1.5 essays · 1.6 novels · 1.7 offline verification | 24 / 1, and **2 failed** (DV-060, DV-064: novels) | 1: no network |
 | 2 Image Studio | 2.1 ComfyUI driver · 2.2 page · 2.3 generate · 2.4 edit · 2.5 sketch and style · 2.6 try-on · 2.7 train a LoRA · 2.8 use a LoRA · 2.9 face swap · 2.10 offline verification | 47 / 6 | 1: no network |
 | 3 Virtual Staging | 3.1 structure maps · 3.2 furnish, restyle, exterior · 3.3 Place My Furniture · 3.4 extra angles and pan-and-zoom clip · 3.5 touch-up and upscale · ~~3.6 disclosure export~~ (out of scope) · 3.7 offline verification | 26 / 8 | 1: no network |
 | ~~4 Image-to-3D, heart rate~~ | both removed by the owner (2026-12-08, 2026-12-12) | – | – |
 | 5 Audio Studio | 5.1 page · 5.2 speech and voice cloning · 5.3 transcription · ~~5.4 voice conversion~~ (removed) · 5.5 music · 5.6 offline verification | 18 / 3 | 2: a real microphone, other browsers |
-| 6 Atelier | 6.1 page · 6.2 Language Teacher · 6.5 Wedding · Brand Designer and Clothes Designer (added 2026-12-08) · 6.8 offline verification · ~~6.3, 6.4, 6.6, 6.7~~ (removed) | 10 / 2 | 1: no network |
+| 6 Atelier | 6.1 page · 6.2 Language Teacher · 6.5 Wedding · Brand Designer and Clothes Designer (added 2026-12-08) · 6.8 offline verification · ~~6.3, 6.4, 6.6, 6.7~~ (removed) | 11 / 1 | 1: no network |
 | 7 Video Studio | ~~7.1 video generation~~ (removed) · 7.2 face swap · 7.3 upscale · 7.4 style · 7.5 offline verification | 11 / 2 | 0 |
 | Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 111 / 6 | 1: the size audit on the owner's PC (DV-438) |
 
-In all: 395 rows; 273 pass (30 of them with a known limit the owner accepted), 31 partly pass, 2 failed (accepted as known limits), 9 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
+In all: 395 rows; 275 pass (30 of them with a known limit the owner accepted), 29 partly pass, 2 failed (accepted as known limits), 9 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
 
 ### Phase 8: bring-up on real hardware — done on machine 3, except the runs without a network
 
@@ -102,8 +102,8 @@ only warns; KI-351; built), CO (machine 3 stays until that fix has had a short r
 | Brand Designer | concept, logo marks, brand kit | an invented name in a mark (KI-269); dark parts of a mark sink into a dark product photo (KI-215) |
 | Clothes Designer | design, try-on in layers; shoes stay under trousers and dresses, long coats and tunics are long | a "maxi" dress draws the shoes anew, and so can boots under a dress (KI-257); "mini" and "maxi" come out much like "midi" (KI-275; the page says so) |
 
-**Open issues:** 25 (2 high, 7 medium, 16 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
-KI-237, KI-258, KI-262, KI-266. Low: KI-045, KI-067, KI-100, KI-116, KI-161, KI-180, KI-202, KI-205, KI-210, KI-216,
+**Open issues:** 26 (2 high, 8 medium, 16 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
+KI-237, KI-258, KI-262, KI-266, KI-352. Low: KI-045, KI-067, KI-100, KI-116, KI-161, KI-180, KI-202, KI-205, KI-210, KI-216,
 KI-263, KI-264, KI-269, KI-271, KI-275, KI-350.
 
 ## 3. Engine (component) status

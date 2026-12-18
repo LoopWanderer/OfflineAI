@@ -5157,3 +5157,18 @@ the owner picks it from `docs/SIZE_REPORT.md` §4, and DV-438 checks the app aft
   - No ignore pattern in the manifest drops a file that `--check-only` looks for.
 - **Open issues:** 25 (2 high, 7 medium, 16 low).
 - The full test suite: 4,102 passed, 4 skipped, none failed (11 min 52 s).
+
+## 2026-12-18 — Machine 3: the owner's 12 card rows (CV), batch 1: the meter, the English lesson, a slow voice (DV-002, DV-214, DV-362); KI-352
+
+Run on `08aa76f`, one app session in real mode (`g24_a.py`, then `g4_tail.py` on German), 622 s, 12.65 GB, 19.0 GB of RAM, no
+outbound connection.
+
+- **DV-002 passes.** After KI-184's fix the meter reads what `nvidia-smi` reads: idle 0.000 against 0.002 GiB, the chat model
+  loaded 7.030 against 7.033 GiB, after Release VRAM 0.000 against 0.004 GiB (five readings each; it was 0.42 above).
+- **DV-214 passes.** The English course "At the Market: Shopping Basics": its first lesson's 3 flashcards are right and its 6
+  clips are English, each read back word for word by the app's transcriber.
+- **DV-362 partly.** A slow voice passes: the synthetic reference slowed to 0.7 and cloned speaks ten sentences at 2.4 words/s
+  (the default voice 3.0), no extra take, each read back right. German doesn't: 2 of 15 clips have words nobody wrote, one
+  "Guten Morgen." after three takes all too long, one sentence with "E-Sonne" at the end, too short to be taken again: **KI-352**.
+
+New tool: `g24_a.py`, `g24_chain.sh`. Results in `run_g24_audio` (`sheet.png` of the flashcards, `tail_de/`).
