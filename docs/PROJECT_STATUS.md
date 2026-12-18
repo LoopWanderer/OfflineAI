@@ -295,9 +295,10 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    Brand Designer's logos, a Clothes Designer design), RAM at most 20.7 GB; KI-350 lists the model estimates more than 1 GB off.
    **Copy of `~/bringup_inputs`:** archives for the owner to download through the browser desktop, in `~/Desktop/Downloads/`, each
    with a `.sha256` beside it (question CJ): `bringup_inputs_2026-12-18.tar` (1.9 GB, everything up to 00:26) and
-   `bringup_inputs_2026-12-18_part2.tar` (100 MB, the 408 files new or changed since). Unpack both into `~` on the PC, part 2 second.
-   After the acceptance suite's run on the card a last part holds what is new then. Machine 3 stays until the suite has run on its card
-   and every part is on the owner's PC (CM).
+   `bringup_inputs_2026-12-18_part2.tar` (100 MB, the 408 files new or changed since) and, after the acceptance run,
+   `bringup_inputs_2026-12-18_part3.tar` (47 MB: the 99 files new since part 2, and the run's report, logs and outputs as
+   `acceptance_runs/2026-12-18_032307/`). Unpack all three into `~` on the PC in that order, then move `acceptance_runs/` into the
+   repository folder. The suite has run on machine 3's card (DV-436); machine 3 stays until the three parts are on the owner's PC (CM).
 3. **Being built now (the owner's answers CK and CL, 2026-12-18):** long taglines on two lines (KI-400; built, and on the card DV-435 passes), then the acceptance suite
    (9.1; built: `scripts/acceptance.py`, `docs/ACCEPTANCE.md`; on machine 3's card it passes, DV-436, 2026-12-18: 1 h 44 min, every step
    as in its last real run), then KI-401 and KI-351 (the suite's card checks: a desktop on the card; GiB against a 16 GB card; small), then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3). **Can be done after that, without waiting for anything:**

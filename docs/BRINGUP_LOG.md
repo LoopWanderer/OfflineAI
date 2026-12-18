@@ -4855,3 +4855,18 @@ as the face swap's target), under `scripts/bringup/measure.sh` and the network w
 New tool: `g22_sheet.py` (contact sheets, three frames from each clip). Results in `run_g22_accept` (`sheet_phase2.png`,
 `sheet_phase3.png`, `sheet_video_a.png`, `sheet_video_b.png`, `sheet_anime_compare.png`); the report and logs in
 `acceptance_runs/2026-12-18_032307/` on machine 3 (not committed).
+
+### 2026-12-18 — The coordinator: DV-436 looked at, the last archive
+
+- **DV-436 (the acceptance suite on machine 3's card), pushed in f81b1e6:** the coordinator read the DV-436 row and KI-351, looked at two
+  of the four sheets in `~/bringup_inputs/dv_checks/run_g22_accept/` (phase 3's rooms and the videos: right, as on 2026-12-15) and
+  checked KI-351's claim: `nvidia-smi` gives the card 16,380 MiB, `scripts/acceptance.py` divides MiB by 1,024 and `backend/resource_monitor.py`
+  bytes by 1024³, against `VRAM_BUDGET_GB = 16.0`, so the 16 GB checks can't fail on this card. The counts match the ledgers:
+  393 rows (226 pass, 77 partly, 2 failed, 8 pending, 9 not in 1.0, 71 retired); 27 open issues (2 high, 7 medium, 18 low).
+  No personal data in the push.
+- **The last archive:** `~/Desktop/Downloads/bringup_inputs_2026-12-18_part3.tar`, 47,257,600 bytes, 168 files: the 99 files of
+  `~/bringup_inputs` newer than part 2 (`find -newer`, `tar -T`) and the 69 files of `acceptance_runs/2026-12-18_032307/` (the
+  report, the logs, `outputs/`; not in git). SHA-256 `346bfeb695967ad62a76acbc74067d5b7451afe15aa8106f0fd194a143d547b6`, in the
+  `.sha256` beside it. Unpack after parts 1 and 2; move `acceptance_runs/` into the repository folder.
+- **Next:** the bug-fix session, after its restart: KI-401 and KI-351 together (the suite's card checks), then `docs/TROUBLESHOOTING.md`
+  and `docs/LICENSES.md` (CL). Machine 3 stays until the owner has the three parts (CM).
