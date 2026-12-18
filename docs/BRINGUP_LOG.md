@@ -4810,3 +4810,17 @@ offline check has a rehearsal mode for machine 3, and nothing in it goes online.
 
 **Tests:** 4,058 passed, 4 skipped, none failed (the full suite on `4971325`, the same code as `95bc4b9` after the rebase onto main, the card hidden, 11 min 26 s); 24 of them are new
 in `tests/test_acceptance.py`, including a mock run of the tour and phase 0.
+
+## 2026-12-18 — The coordinator's review of the acceptance suite; KI-401; the coordinator's state
+
+The coordinator read all of `scripts/acceptance.py` (`1c29375`). In a clone: the 24 tests pass; a rehearsal in mock mode
+(`--allow-network --only tour,0`) passes T-01 to T-09 and P0 (14 of 14) in about 20 s; the strict mode refuses at A-01 on machine 3, as
+it should; wrong `--only` and `--inputs` give clear errors; the report shows no home folder. Every `OFFLINE_AI_*_DIR` the suite sets is
+read by `config.py`, and `verify_phase2.py` never writes the LoRA store, so the owner's store is only read. One gap for the final machine,
+not for machine 3: **KI-401**, the suite assumes that nothing else uses the card, and a desktop on the same card would stop it at A-02.
+
+State: main at `1c29375` plus this entry. Under way: DV-436, the suite's real run on machine 3's card (hardware session, about 2 h 15 min).
+Next for the bug-fix session, after its restart: KI-401, then `TROUBLESHOOTING.md` and `LICENSES.md`. After DV-436 the coordinator makes the
+last archive of `~/bringup_inputs` (files newer than `~/Desktop/Downloads/bringup_inputs_2026-12-18_part2.tar`). Not yet approved for
+deletion: `/tmp/claude-1000/s/740299525464/scratchpad/` (the bug-fix session's helpers, logs and mock acceptance runs, 8.9 MB) and
+`/tmp/claude-1000/s/544810214372/scratchpad/` (the coordinator's review clone and mock runs, about 100 MB).

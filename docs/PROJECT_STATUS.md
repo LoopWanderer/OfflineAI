@@ -101,9 +101,9 @@ run on its card and both archives are on the owner's PC).
 | Brand Designer | concept, logo marks, brand kit | an invented name in a mark (KI-269); dark parts of a mark sink into a dark product photo (KI-215) |
 | Clothes Designer | design, try-on in layers; shoes stay under trousers and dresses, long coats and tunics are long | a "maxi" dress draws the shoes anew, and so can boots under a dress (KI-257); "mini" and "maxi" come out much like "midi" (KI-275; the page says so) |
 
-**Open issues:** 25 (2 high, 7 medium, 16 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
+**Open issues:** 26 (2 high, 7 medium, 17 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
 KI-237, KI-258, KI-262, KI-266. Low: KI-045, KI-067, KI-100, KI-116, KI-161, KI-180, KI-202, KI-205, KI-210, KI-216,
-KI-263, KI-264, KI-269, KI-271, KI-275, KI-350.
+KI-263, KI-264, KI-269, KI-271, KI-275, KI-350, KI-401.
 
 ## 3. Engine (component) status
 
@@ -300,7 +300,7 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    and every part is on the owner's PC (CM).
 3. **Being built now (the owner's answers CK and CL, 2026-12-18):** long taglines on two lines (KI-400; built, and on the card DV-435 passes), then the acceptance suite
    (9.1; built: `scripts/acceptance.py`, `docs/ACCEPTANCE.md`; its run on machine 3's card is DV-436, about 2 h 15 min, with nothing else on the card or
-   the ports), then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3). **Can be done after that, without waiting for anything:**
+   the ports), then KI-401 (the suite on a PC whose desktop uses the card; small), then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3). **Can be done after that, without waiting for anything:**
    the 77 partly passed rows (part of 8.5), the size audit (9.2).
 4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC
    (§4a), then the checks without a network. 8 rows have never run:
