@@ -80,3 +80,7 @@ model_store.local
 # --- The acceptance suite's runs (Task 9.1) ------------------------------
 # scripts/acceptance.py writes each run, its report and its own data here.
 acceptance_runs/
+
+# --- Product hand-overs (Task 9.3) -------------------------------------
+# scripts/export_product.py writes each product's zip here.
+exports/
