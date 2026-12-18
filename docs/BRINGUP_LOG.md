@@ -5172,3 +5172,31 @@ outbound connection.
   "Guten Morgen." after three takes all too long, one sentence with "E-Sonne" at the end, too short to be taken again: **KI-352**.
 
 New tool: `g24_a.py`, `g24_chain.sh`. Results in `run_g24_audio` (`sheet.png` of the flashcards, `tail_de/`).
+
+## 2026-12-18 — KI-352: German speech without its final full stop, and more takes when every take is far too long (the owner's answer CX; branch `bugfix-ki352`)
+
+- **The evidence:** four German runs on the card (`run_g4_audio/tail`, `run_g7_audio/tail0` and `tail2`,
+  `run_g24_audio/tail_de`, 60 clips).
+  - All 10 clips with words nobody wrote ended in a full stop. "Wo ist der Bahnhof?" had none.
+  - "Guten Morgen." is the worst: without extra takes it went wrong in 5 of 6 clips. In DV-362 (server log of
+    `run_g24_audio`) 6 of its 8 takes were 2.6 to 7.6 s for about 1.2 s, and all three takes of one clip were.
+  - The "E-Sonne" clip was one word straight after the sentence, too short for the length check. That is the Russian
+    pattern KI-198 cured by leaving the full stop off (6 of 15 → 0 of 15).
+- **The fix** (`backend/products/audio_studio/tts.py`):
+  - `_without_full_stop` leaves a German sentence's final full stop off, as for Russian. Not after a digit: "am 3."
+    stays an ordinal.
+  - When every take of a German sentence is three or more times too long (`_FAR_TOO_LONG`), it gets two more
+    (`_MORE_TAKES`), at most five in all.
+  - Such takes are never learned as a slow voice. In DV-362, 5.8 and 5.8 s in two clips: a third like them would have
+    set the default German voice's pace to about 5 and switched the retakes off for the rest of the session.
+  - Russian and the other languages are unchanged, and `AUDIO_STUDIO_XTTS_EXTRA_TAKES` = 0 still means one take.
+- **Tests:** `tests/test_speech.py`, 4 new.
+  - The full stop goes in German only, not after a digit or for "?", "!" or "…".
+  - Two more takes when every take is far too long, and no more than two.
+  - None when one take is only a little too long, none in French, none when switched off.
+  - No slow voice learned from far-too-long takes.
+  - Three of them fail without the fix. `test_only_the_bad_sentence_is_spoken_again` now expects German without
+    full stops.
+- **New:** DV-439, pending: `g4_tail.py` on German on machine 3, about 10 minutes.
+- **Counts:** KI-352 is fixed in mock mode, so open issues are 25 (2 high, 7 medium, 16 low); 396 rows, 10 pending.
+- The full test suite: 4,106 passed, 4 skipped, none failed (14 min 10 s).

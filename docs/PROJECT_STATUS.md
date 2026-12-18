@@ -58,9 +58,9 @@ columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase the
 | 5 Audio Studio | 5.1 page · 5.2 speech and voice cloning · 5.3 transcription · ~~5.4 voice conversion~~ (removed) · 5.5 music · 5.6 offline verification | 18 / 3 | 2: a real microphone, other browsers |
 | 6 Atelier | 6.1 page · 6.2 Language Teacher · 6.5 Wedding · Brand Designer and Clothes Designer (added 2026-12-08) · 6.8 offline verification · ~~6.3, 6.4, 6.6, 6.7~~ (removed) | 11 / 1 | 1: no network |
 | 7 Video Studio | ~~7.1 video generation~~ (removed) · 7.2 face swap · 7.3 upscale · 7.4 style · 7.5 offline verification | 11 / 2 | 0 |
-| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 111 / 6 | 1: the size audit on the owner's PC (DV-438) |
+| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 111 / 6 | 2: the size audit on the owner's PC (DV-438); German speech on machine 3's card (DV-439) |
 
-In all: 395 rows; 275 pass (30 of them with a known limit the owner accepted), 29 partly pass, 2 failed (accepted as known limits), 9 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
+In all: 396 rows; 275 pass (30 of them with a known limit the owner accepted), 29 partly pass, 2 failed (accepted as known limits), 10 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
 
 ### Phase 8: bring-up on real hardware — done on machine 3, except the runs without a network
 
@@ -102,8 +102,8 @@ only warns; KI-351; built), CO (machine 3 stays until that fix has had a short r
 | Brand Designer | concept, logo marks, brand kit | an invented name in a mark (KI-269); dark parts of a mark sink into a dark product photo (KI-215) |
 | Clothes Designer | design, try-on in layers; shoes stay under trousers and dresses, long coats and tunics are long | a "maxi" dress draws the shoes anew, and so can boots under a dress (KI-257); "mini" and "maxi" come out much like "midi" (KI-275; the page says so) |
 
-**Open issues:** 26 (2 high, 8 medium, 16 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
-KI-237, KI-258, KI-262, KI-266, KI-352. Low: KI-045, KI-067, KI-100, KI-116, KI-161, KI-180, KI-202, KI-205, KI-210, KI-216,
+**Open issues:** 25 (2 high, 7 medium, 16 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
+KI-237, KI-258, KI-262, KI-266. Low: KI-045, KI-067, KI-100, KI-116, KI-161, KI-180, KI-202, KI-205, KI-210, KI-216,
 KI-263, KI-264, KI-269, KI-271, KI-275, KI-350.
 
 ## 3. Engine (component) status
@@ -260,7 +260,7 @@ CUDA_VISIBLE_DEVICES="" OFFLINE_AI_COMFY_PORT=18188 env/bin/python -m pytest -q
 ```
 
 Expected: everything passes, in 8 to 15 minutes (`pytest-timeout` is not installed: don't pass `--timeout`). The
-verify and demo scripts can't run beside the app. Last full run (2026-12-18, the branch `bugfix-ki300`): **4,102 passed, 4 skipped,
+verify and demo scripts can't run beside the app. Last full run (2026-12-18, the branch `bugfix-ki352`): **4,106 passed, 4 skipped,
 none failed**. P0-13 reads the real card and can fail while another job uses it.
 
 **How the work is shared:** one session uses the card, works in the main folder and changes no app code; another fixes bugs
@@ -311,7 +311,7 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    size audit (9.2; built 2026-12-18 as a report, `docs/SIZE_REPORT.md`: nothing deleted; the owner chose C and E, CS), then the 77 partly passed
    rows (part of 8.5), as planned on 2026-12-18 (CU, CV, CW): the steps of the 12 card rows (DV-002, 085,
    090, 116, 133, 134, 139, 141, 147, 214, 362, 420) are in their rows ("What is left", written 2026-12-18); **now** the hardware session runs them on machine 3 (about 5 h of
-   card time). Done 2026-12-18 by the bug-fix session: 28 rows settled on paper (each citing the check or answer that covers it), and the 17 rows of CU
+   card time), and DV-439 too (KI-352, German speech, fixed in mock mode by CX; about 10 minutes). Done 2026-12-18 by the bug-fix session: 28 rows settled on paper (each citing the check or answer that covers it), and the 17 rows of CU
    and DV-432 (CW) marked as accepted (the ledger now: 273 pass, 31 partly). KI-300's fix is made too (CS: no ONNX download; the INSTALL guide deletes the login after the downloads; DV-438 on the owner's PC). Left for the
    owner's PC: 10 rows in one acceptance run without a network (DV-036, 067, 076, 124, 127, 131, 159, 209, 274, 275) and 8 with the
    owner (DV-039, 188, 204, 215, 281, 282, 283, 286); DV-138 waits with F.
