@@ -4624,3 +4624,33 @@ about). Part 2 in mock mode, in the same worktree.
 
 **Tests:** 4,030 passed, 4 skipped, none failed (the full suite on `70019bd`, the card hidden, 11 min 20 s). 26 more than on 2026-12-17:
 the new tests of both parts.
+
+## 2026-12-18 — Machine 3: the card checks of part 1 (DV-430 to DV-432); `docs/VRAM_MEASURED.md` begun
+
+Ran on commit `6ff63a4`, with the app in real mode (`vlm`, `embeddings`, `whisper`, `comfy`, `structure`), one app per tool.
+
+| Job | Time | Peak VRAM (card) | Peak RAM |
+|---|--:|--:|--:|
+| 12 Furnish pictures at the default and one restyle (DV-430) | 1,849 s | 12.45 GB | 17.0 GB |
+| Six kits, the long tagline on the page (DV-431) | 47 s | – | 2.2 GB |
+| Six budgets and the page (DV-432) | 179 s | 7.21 GB | 6.1 GB |
+
+- **DV-430 passes: Furnish at `depth` 0.65.** Every job's meta says 0.65 (the restyle keeps 0.50). Each picture is within 1.0/255 of
+  DV-420's at slider 0.6, same room and seed, so the new default is what DV-420 recommended: 1 of 12 clearly broken (the sunlit sofa of
+  the bright living room, as before at 0.6), small faults in three. The living room's floor line, read on a pixel ruler, is at 548, 526
+  and 483 px against 547, 530 and 482 at the old default. The restyle is the same picture as group 11's.
+- **DV-431 passes, but for the printer.** The business card is 300 dpi, 3.5 × 2 inches. An 80-letter tagline gets the note that it is
+  2.9 pt high, a short one none. The pale mark stands on the cream card without a tile; the navy marks keep their tile on the dark logo.
+  ImageMagick isn't on machine 3, so the PNG's `pHYs` chunk was read with Python.
+- **DV-432 partly.** The page is right (the sentences, a number typed in, "Add a line" in the total at once and kept after saving), and so
+  are the plans with 40 guests. But without guests the table pieces came back with the unit piece in two of three plans (×100 "Assuming
+  100 tables", ×10) and asked nothing: KI-271's gap for lines in pieces hits them too (KI-271 updated). The price sentence never came up.
+- **`docs/VRAM_MEASURED.md` begun** (Task 8.4), paused for these checks. `g17_jobs.py` measures, one job at a time from an empty card,
+  every job that has no number of its own; 14 of about 30 are done (the nine staging jobs, the caption, chat, a question about a picture,
+  a translation, an essay). Found on the way: the meter's estimate is more than 1 GB below the card for inpaint, outpaint, try-on, replace
+  background, remove background and Enhance with AI detail (13.8–14.5 GB against 11.0–12.0; 12.9 against 4.9), and for the look-around
+  tour (14.83 against 4.9). To be recorded with the page.
+
+New tools in `~/bringup_inputs/dv_checks/tools/`: `g17_jobs.py`, `g18_furnish.py`, `g18_kits.py`, `g18_budget.py`, `g18_chain.sh`,
+`g18_sheet.py`, `ruler_sheet.py`, `kit_sheet.py`, `floor_line.py` (tried and not used: furniture edges outweigh the skirting). Results in
+`run_g17_vram`, `run_g18_furnish`, `run_g18_kits`, `run_g18_budget`.
