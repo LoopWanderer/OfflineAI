@@ -9,6 +9,8 @@ other documents.
 | # | Question | Context | Options and recommendation | Blocks |
 |---|---|---|---|---|
 | F | KI-116: ComfyUI reads the prompt anew when RAM is short | It costs about 100 s for each further try of a staged room on machine 3, which is capped at 31 GB. A machine with 64 GB may not have it | Nothing to choose yet. Keep ComfyUI's default cache and look at it on the owner's PC; if it happens there, `OFFLINE_AI_COMFY_EXTRA_ARGS="--cache-ram 1"` is the first thing to try (on machine 3 nothing was loaded twice with it, DV-411), or `--cache-classic` as long as there is RAM for it (item 8 below) | nothing |
+| CS | What goes from `docs/SIZE_REPORT.md` §4? | Machine 3's install is 132.4 GB; the lean core 65.5 GB misses the design's 40–55 GB, the full suite 154.0 GB meets 150–200 GB. Machine 3 is going, so this is mostly for the owner's PC | A shared libraries by hard links 7.72 GB; B the Q4_K_M fallbacks 13.87 GB; C bge-m3's unused ONNX copy and an ignore pattern 2.27 GB (KI-300); D `engines/llama_cpp/src` 1.11 GB; E the Hugging Face login after the downloads; F test folders 0.18 GB; G runs and logs 0.06 GB. **Recommended: C and E only**; keep B (a desktop on the card makes the fallbacks matter, KI-401); accept a lean core of about 63 GB | the bug-fix session's KI-300 fix; DV-438 |
+| CT | The Hugging Face login on machine 3 (`hf_home/token`, `hf_home/stored_tokens`), a rented machine about to be returned | Nothing more is downloaded on machine 3 | (a) delete both files there before it goes, and the owner revokes the token on huggingface.co (Settings → Access Tokens); (b) leave them. **Recommended: (a)** | releasing machine 3 |
 
 ## Decided on 2026-12-18: furnishing, budgets, five small fixes, machine 3, what comes next
 
