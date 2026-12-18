@@ -83,7 +83,7 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 | 9.3 | The handover docs: `TROUBLESHOOTING.md`, `LICENSES.md`, `export_product.py`. No encrypted bundle (the owner's answer CC): the PC gets the code from GitHub | `TROUBLESHOOTING.md` and `LICENSES.md` written (2026-12-18); `export_product.py` and the check of the product READMEs against the code not started, can be done now | Claude | nothing |
 | 9.4 | Sign-off: fresh start, no network, everything once more, then the tag | not started | Owner | 8.5, 9.1 to 9.3 |
 
-The owner's open questions are in `OWNER_DECISIONS.md`: F (waits for the final machine), and CP, CQ and CR (asked 2026-12-18). Answered on 2026-12-18: CK (long
+The owner's open question is in `OWNER_DECISIONS.md` (F, which waits for the final machine). Answered on 2026-12-18, after the handover documents: CP (a recovered out-of-memory is a warning), CQ (no licence file), CR (next: the rest of 9.3, then 9.2, then the partly passed rows). Answered on 2026-12-18: CK (long
 taglines on two lines, KI-400), CL (the acceptance suite next, then the handover documents), CM (machine 3 stays until the suite has
 run on its card and the archives are on the owner's PC), CN (the suite's memory check: an out-of-memory error fails, a near-full card
 only warns; KI-351; built), CO (machine 3 stays until that fix has had a short run on its card).
@@ -305,8 +305,10 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    owner's PC (CM, CO).
 3. **Being built now (the owner's answers CK and CL, 2026-12-18):** long taglines on two lines (KI-400; built, and on the card DV-435 passes), then the acceptance suite
    (9.1; built: `scripts/acceptance.py`, `docs/ACCEPTANCE.md`; on machine 3's card it passes, DV-436, 2026-12-18: 1 h 44 min, every step
-   as in its last real run), then KI-401 and KI-351 (built: an out-of-memory error in a step's logs fails it, the card is counted in MiB ÷ 1,000, a near-full card only warns, and `--idle-card-gb` allows for a desktop on the card; on the card DV-437 passes), then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3; written 2026-12-18). **Can be done after that, without waiting for anything:**
-   the 77 partly passed rows (part of 8.5), the size audit (9.2), the rest of 9.3 (`export_product.py`, the product READMEs checked against the code).
+   as in its last real run), then KI-401 and KI-351 (built: an out-of-memory error in a step's logs fails it, the card is counted in MiB ÷ 1,000, a near-full card only warns, and `--idle-card-gb` allows for a desktop on the card; on the card DV-437 passes), then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3; written 2026-12-18). **Next, in this order (the owner's answers CP and CR, 2026-12-18):**
+   CP's follow-up (`scripts/acceptance.py`: an out-of-memory line in a step whose own checks pass is a warning, not a failure; `docs/ACCEPTANCE.md`,
+   `docs/TROUBLESHOOTING.md` row 70), then the rest of 9.3 (`export_product.py`, the product READMEs checked against the code), then the
+   size audit (9.2; a report, nothing deleted without the owner's OK), then the 77 partly passed rows (part of 8.5).
 4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC
    (§4a), then the checks without a network. 8 rows have never run:
 
