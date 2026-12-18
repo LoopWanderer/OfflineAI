@@ -557,10 +557,28 @@ def wrap(font, text: str, max_width: int) -> List[str]:
     return lines
 
 
+def two_lines(font, text: str) -> List[str]:
+    """`text` split at the space that makes its longer line shortest (KI-400)."""
+    words = text.split()
+    if len(words) < 2:
+        return [text]
+    splits = [(" ".join(words[:k]), " ".join(words[k:])) for k in range(1, len(words))]
+    return list(min(splits, key=lambda pair: max(text_size(font, line)[0] for line in pair)))
+
+
 def text_block(fu: FontUse, name: str, tagline: str, name_rgb: RGB, tag_rgb: RGB,
-               name_size: int, align: str = "left", max_width: int = 4000) -> Image.Image:
+               name_size: int, align: str = "left", max_width: int = 4000,
+               wrap_at: Optional[int] = None) -> Image.Image:
+    """The name over the tagline. With `wrap_at` (left-aligned only), a tagline wider than
+    both the name and `wrap_at` goes on two lines at its own size (KI-400); without it, a
+    tagline wider than `max_width` is set smaller."""
     name_font = fit_font(fu, "title", name, max_width, name_size)
     nw, nh, _, _ = text_size(name_font, name)
+    if tagline and wrap_at and align == "left":
+        tag_font = fu.get("body", max(10, int(name_size * 0.36)))
+        if text_size(tag_font, tagline)[0] > max(nw, wrap_at):
+            return _with_two_lines(name, two_lines(tag_font, tagline), name_font, tag_font,
+                                   name_rgb, tag_rgb, int(name_size * 0.12))
     tag_font = fit_font(fu, "body", tagline, max_width, max(10, int(name_size * 0.36))) if tagline else None
     tw, th = text_size(tag_font, tagline)[:2] if tagline else (0, 0)
     gap = int(name_size * 0.22) if tagline else 0
@@ -576,20 +594,44 @@ def text_block(fu: FontUse, name: str, tagline: str, name_rgb: RGB, tag_rgb: RGB
     return block
 
 
+def _with_two_lines(name: str, lines: List[str], name_font, tag_font, name_rgb: RGB, tag_rgb: RGB,
+                    gap: int) -> Image.Image:
+    """`text_block` with the tagline on two lines, left-aligned, the lines on one pitch."""
+    nw, nh, _, _ = text_size(name_font, name)
+    ascent, descent = tag_font.getmetrics()
+    pitch = ascent + descent
+    widths = [text_size(tag_font, line)[0] for line in lines]
+    block = Image.new("RGBA", (max([nw] + widths) + 4, nh + gap + pitch * (len(lines) - 1) + ascent + descent + 4),
+                      (0, 0, 0, 0))
+    draw = ImageDraw.Draw(block)
+    draw_text(draw, (0, 0), name, name_font, name_rgb + (255,))
+    for i, line in enumerate(lines):
+        draw.text((0, nh + gap + i * pitch), line, font=tag_font, fill=tag_rgb + (255,), anchor="la")
+    block.info["tagline_lines"] = len(lines)
+    return block
+
+
 # ===========================================================================
 # Layouts
 # ===========================================================================
+
+# A tagline wider than this many times the horizontal logo's height (and wider than the name)
+# goes on two lines there (KI-400, the owner's answer CK): at 80 letters the logo was 3,000 px
+# wide instead of 1,100, so the name came out half as large wherever the file has a set width.
+LOCKUP_TAGLINE_WRAP = 3.0
 
 
 def lockup_horizontal(mark: Image.Image, spec: KitSpec, fu: FontUse, name_rgb: RGB, tag_rgb: RGB,
                       height: int = 360) -> Image.Image:
     icon = scale_to(mark, height=height)
-    block = text_block(fu, spec.name, spec.tagline, name_rgb, tag_rgb, int(height * 0.5))
+    block = text_block(fu, spec.name, spec.tagline, name_rgb, tag_rgb, int(height * 0.5),
+                       wrap_at=int(height * LOCKUP_TAGLINE_WRAP))
     gap = int(height * 0.16)
     width = icon.width + gap + block.width
-    out = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    out.paste(icon, (0, 0), icon)
-    out.alpha_composite(block, (icon.width + gap, max(0, (height - block.height) // 2)))
+    out = Image.new("RGBA", (width, max(height, block.height)), (0, 0, 0, 0))
+    out.paste(icon, (0, (out.height - icon.height) // 2), icon)
+    out.alpha_composite(block, (icon.width + gap, max(0, (out.height - block.height) // 2)))
+    out.info["tagline_lines"] = block.info.get("tagline_lines", 1 if spec.tagline else 0)
     return out
 
 
@@ -768,8 +810,19 @@ def brand_sheet(spec: KitSpec, colours: Colours, fu: FontUse, light_lockup: Imag
     _, h = draw_text(draw, (margin, y), spec.name, fit_font(fu, "title", spec.name, inner, 96), ink)
     y += h + 18
     if spec.tagline:
-        _, h = draw_text(draw, (margin, y), spec.tagline, fu.get("body", 40), muted)
-        y += h
+        # A tagline wider than the sheet goes on two lines, as in the horizontal logo (KI-400);
+        # one long word is set smaller instead.
+        tag_font = fu.get("body", 40)
+        lines = [spec.tagline] if text_size(tag_font, spec.tagline)[0] <= inner else two_lines(tag_font, spec.tagline)
+        if len(lines) == 1:
+            _, h = draw_text(draw, (margin, y), spec.tagline, fit_font(fu, "body", spec.tagline, inner, 40), muted)
+            y += h
+        else:
+            ascent, descent = tag_font.getmetrics()
+            for line in lines:
+                draw.text((margin, y), line, font=tag_font, fill=muted, anchor="la")
+                y += ascent + descent
+        out.info["tagline_lines"] = len(lines)
     y += 50
     for lockup in (light_lockup, dark_lockup):
         tile = fit_box(lockup, (inner, 380))

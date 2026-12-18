@@ -955,3 +955,61 @@ def test_inter_from_google_fonts_is_found(monkeypatch, tmp_path):
 def test_the_fonts_readme_says_they_are_read_at_start():
     readme = (fonts.FONTS_DIR / "README.md").read_text(encoding="utf-8")
     assert "Inter_18pt-Bold.ttf" in readme and "restart the app" in readme
+
+
+LONG_TAGLINE = "Hand-roasted single-origin coffee for early birds, night owls and everyone between"[:80]
+
+
+def _ink_rows(image, rgb):
+    """The rows of `image` that hold the colour `rgb` (its first and last), for the name's height."""
+    arr = np.asarray(image.convert("RGBA"), np.int16)
+    rows = np.where((np.abs(arr[..., :3] - np.array(rgb)).sum(axis=2) < 30).any(axis=1) & (arr[..., 3] > 200).any(axis=1))[0]
+    return int(rows.min()), int(rows.max())
+
+
+def test_a_long_tagline_goes_on_two_lines_in_the_horizontal_logo():
+    """KI-400, the owner's answer CK: 80 letters made the logo about three times as wide as the name."""
+    mark = kit.take_mark(Image.open(io.BytesIO(_logo_png()))).art
+    fu = kit.FontUse("clean_sans")
+    name_ink, tag_ink = (20, 20, 20), (90, 90, 96)
+
+    def lockup(tagline):
+        spec = kit.KitSpec(name="Brewly", tagline=tagline, palette=[{"hex": h} for h in PALETTE]).normalized()
+        return kit.lockup_horizontal(mark, spec, fu, name_ink, tag_ink)
+
+    short, long = lockup("Coffee for early birds"), lockup(LONG_TAGLINE)
+    assert short.info["tagline_lines"] == 1 and long.info["tagline_lines"] == 2
+    assert short.size[1] == long.size[1] == 360
+    assert long.width < 1.7 * short.width            # it was 2.7 times as wide
+    # The name keeps its size: the same height of dark ink beside the mark.
+    beside = kit.scale_to(mark, height=360).width + int(360 * 0.16)
+    top_short, top_long = (_ink_rows(img.crop((beside, 0, img.width, img.height)), name_ink) for img in (short, long))
+    assert top_short[1] - top_short[0] == top_long[1] - top_long[0]
+    # A tagline as wide as the name stays on one line.
+    assert lockup("Coffee for early birds and owls").info["tagline_lines"] == 1
+
+
+def test_two_lines_split_where_the_longer_line_is_shortest():
+    font = kit.FontUse("clean_sans").get("body", 64)
+    first, second = kit.two_lines(font, LONG_TAGLINE)
+    assert f"{first} {second}" == LONG_TAGLINE
+    widths = [kit.text_size(font, line)[0] for line in (first, second)]
+    assert max(widths) < 0.6 * kit.text_size(font, LONG_TAGLINE)[0]
+    assert kit.two_lines(font, "Supercalifragilistic") == ["Supercalifragilistic"]
+
+
+def test_the_kit_with_a_long_tagline_keeps_its_logos_narrow_and_its_card():
+    """KI-400: the light and dark logos follow; the business card is set as before (KI-273's note)."""
+    result = kit.build_kit(_logo_png(), kit.KitSpec(name="Brewly", tagline=LONG_TAGLINE, palette=[{"hex": h} for h in PALETTE]))
+    files = {f.name: Image.open(io.BytesIO(f.data)) for f in result.files if f.name.endswith(".png")}
+    short = kit.build_kit(_logo_png(), kit.KitSpec(name="Brewly", tagline="Coffee for early birds",
+                                                   palette=[{"hex": h} for h in PALETTE]))
+    short_files = {f.name: Image.open(io.BytesIO(f.data)) for f in short.files if f.name.endswith(".png")}
+    for name in ("logo_horizontal.png", "logo_horizontal_light.png", "logo_horizontal_dark.png"):
+        assert files[name].width < 1.7 * short_files[name].width, name
+    assert files["business_card.png"].size == (1050, 600)
+    assert any("On the business card the tagline" in note for note in result.notes)
+    # The brand sheet's own line under the name was cut off at the sheet's edge.
+    sheet = files["brand_sheet.png"].convert("RGB")
+    head = np.asarray(sheet.crop((0, 0, sheet.width, 300)).convert("L")) < 200
+    assert np.where(head.any(axis=0))[0].max() < sheet.width - 90
