@@ -104,7 +104,7 @@ This installs `engines/llama_cpp/llama-server`. Without the argument it builds u
 The CUDA toolkit version only has to be supported by the installed driver, which is backward
 compatible. The full toolkit isn't needed.
 
-### 3b. Models (~14 GB, needs the network once)
+### 3b. Models (~12 GB, needs the network once)
 
 **Short of disk on the project volume?** Put the path of a folder on another disk in
 `model_store.local` at the repo root (one line; the file is gitignored), or export
@@ -254,7 +254,7 @@ repos:
    pages, **and** on `boricuapab/flux1-fill-dev-fp8`. That third-party repo hosts the fp8 Fill file
    the downloader fetches, and it has its own gate.
 3. Log in once on this machine with a read token. It is stored as `hf_home/token` (gitignored;
-   `chmod 600` it).
+   `chmod 600` it). Delete it after the last download (§5).
 
 ```bash
 HF_HOME=$PWD/hf_home env/bin/hf auth login
@@ -336,6 +336,14 @@ The rest is the Phase 8 bring-up (`dev_phases/PHASE_8_HARDWARE_BRINGUP.md`). Lin
   The engines go in with the steps below (5a onwards); Higgs Audio v2 is not installed yet.
   FluxGym's checkout goes into a folder that already holds its downloaded files
   (`docs/FLUXGYM_SETUP.md` §2.1).
+- **After the last download, delete the login** (`OWNER_DECISIONS.md` CS). Nothing in the app reads it, and a later
+  download needs a new one:
+
+  ```bash
+  rm -f hf_home/token hf_home/stored_tokens
+  ```
+
+  Then revoke the token on huggingface.co (Settings → Access Tokens).
 - **Video Studio**: Face Swap needs the VideoHelperSuite and ReActor packs, which
   `setup_comfyui_linux.sh` already installs; Style's filter looks need no model (OpenCV on the CPU;
   without ffmpeg the clip is an animated WebP, not an mp4), and its Anime look

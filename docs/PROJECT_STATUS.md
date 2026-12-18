@@ -79,7 +79,7 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 | Task | What | Status | Who | Waits for |
 |---|---|---|---|---|
 | 9.1 | One acceptance run over all products: `scripts/acceptance.py` and `docs/ACCEPTANCE.md` | built (2026-12-18); the whole run passes in mock mode in about a minute; on machine 3's card it passes (DV-436, 1 h 44 min). Its memory step now fails on an out-of-memory error and only warns near the card's total (KI-351, KI-401; on the card DV-437 passes) | Claude; the hardware session for DV-436 | nothing |
-| 9.2 | Size audit and pruning: `scripts/size_audit.py`, `docs/SIZE_REPORT.md` | report built (2026-12-18), nothing deleted: machine 3's install is 132.4 GB. The lean core is 65.5 GB against 40–55 (§4 of the report brings it to 50.0); the full suite is 154.0 GB against 150–200. What could go (§4) waits for the owner, then DV-438 | Claude | the owner's pick from `SIZE_REPORT.md` §4 |
+| 9.2 | Size audit and pruning: `scripts/size_audit.py`, `docs/SIZE_REPORT.md` | report built (2026-12-18), nothing deleted: machine 3's install is 132.4 GB. The lean core is 65.5 GB against 40–55 (§4 of the report brings it to 50.0); the full suite is 154.0 GB against 150–200. From §4 the owner chose C and E (CS): bge-m3's ONNX copy is no longer downloaded (KI-300, fixed 2026-12-18), and the install guide deletes the login after the downloads; the lean core stays at about 63 GB (accepted). DV-438 on the owner's PC | Claude | the owner's PC (DV-438) |
 | 9.3 | The handover docs: `TROUBLESHOOTING.md`, `LICENSES.md`, `export_product.py`. No encrypted bundle (the owner's answer CC): the PC gets the code from GitHub | written and built (2026-12-18): `TROUBLESHOOTING.md`, `LICENSES.md`, `scripts/export_product.py` (one product as a plain zip with a `MANIFEST.md` of its routes, shared modules, models, licences and engines; Virtual Staging's checked by `tests/test_export_product.py`), and the product READMEs checked against the code (each now names the models it loads) | Claude | nothing |
 | 9.4 | Sign-off: fresh start, no network, everything once more, then the tag | not started | Owner | 8.5, 9.1 to 9.3 |
 
@@ -102,9 +102,9 @@ only warns; KI-351; built), CO (machine 3 stays until that fix has had a short r
 | Brand Designer | concept, logo marks, brand kit | an invented name in a mark (KI-269); dark parts of a mark sink into a dark product photo (KI-215) |
 | Clothes Designer | design, try-on in layers; shoes stay under trousers and dresses, long coats and tunics are long | a "maxi" dress draws the shoes anew, and so can boots under a dress (KI-257); "mini" and "maxi" come out much like "midi" (KI-275; the page says so) |
 
-**Open issues:** 26 (2 high, 7 medium, 17 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
+**Open issues:** 25 (2 high, 7 medium, 16 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
 KI-237, KI-258, KI-262, KI-266. Low: KI-045, KI-067, KI-100, KI-116, KI-161, KI-180, KI-202, KI-205, KI-210, KI-216,
-KI-263, KI-264, KI-269, KI-271, KI-275, KI-300, KI-350.
+KI-263, KI-264, KI-269, KI-271, KI-275, KI-350.
 
 ## 3. Engine (component) status
 
@@ -260,7 +260,7 @@ CUDA_VISIBLE_DEVICES="" OFFLINE_AI_COMFY_PORT=18188 env/bin/python -m pytest -q
 ```
 
 Expected: everything passes, in 8 to 15 minutes (`pytest-timeout` is not installed: don't pass `--timeout`). The
-verify and demo scripts can't run beside the app. Last full run (2026-12-18, the branch `bugfix-size-audit`): **4,100 passed, 4 skipped,
+verify and demo scripts can't run beside the app. Last full run (2026-12-18, the branch `bugfix-ki300`): **4,102 passed, 4 skipped,
 none failed**. P0-13 reads the real card and can fail while another job uses it.
 
 **How the work is shared:** one session uses the card, works in the main folder and changes no app code; another fixes bugs
@@ -312,7 +312,7 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    rows (part of 8.5), as planned on 2026-12-18 (CU, CV, CW): the steps of the 12 card rows (DV-002, 085,
    090, 116, 133, 134, 139, 141, 147, 214, 362, 420) are in their rows ("What is left", written 2026-12-18); **now** the hardware session runs them on machine 3 (about 5 h of
    card time). Done 2026-12-18 by the bug-fix session: 28 rows settled on paper (each citing the check or answer that covers it), and the 17 rows of CU
-   and DV-432 (CW) marked as accepted (the ledger now: 273 pass, 31 partly). **Next** it makes KI-300's fix (CS: no ONNX download; the INSTALL guide says to delete the login after the downloads). Left for the
+   and DV-432 (CW) marked as accepted (the ledger now: 273 pass, 31 partly). KI-300's fix is made too (CS: no ONNX download; the INSTALL guide deletes the login after the downloads; DV-438 on the owner's PC). Left for the
    owner's PC: 10 rows in one acceptance run without a network (DV-036, 067, 076, 124, 127, 131, 159, 209, 274, 275) and 8 with the
    owner (DV-039, 188, 204, 215, 281, 282, 283, 286); DV-138 waits with F.
 4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC

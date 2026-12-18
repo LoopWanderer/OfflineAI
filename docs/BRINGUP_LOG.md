@@ -5137,3 +5137,23 @@ the owner picks it from `docs/SIZE_REPORT.md` §4, and DV-438 checks the app aft
   - `PROJECT_STATUS.md` §6, `PHASE_8_HARDWARE_BRINGUP.md`, and CU and CW in `OWNER_DECISIONS.md` (done) are updated
     to match.
 - Documents only; no code changed.
+
+## 2026-12-18 — KI-300: bge-m3's ONNX copy is no longer downloaded, and the login is deleted after the downloads (the owner's answer CS; branch `bugfix-ki300`)
+
+- **The fix:** `scripts/download_all.py` gives the `embeddings` entry `ignore_patterns=("onnx/*",)`. A new install leaves
+  out the 2.27 GB the Knowledge Base never loads. The PyTorch weights and the tokenizer still come: the app loads them
+  with sentence-transformers on the CPU (`retrieve.py`).
+  - Phase 1's models come to about 12 GB instead of 14 (`INSTALL_LINUX.md` §3b), and bge-m3 to 2.3 GB
+    (`MODEL_SOURCES.md`).
+  - Machine 3 keeps its copy until it goes.
+- **The login (CS, line E):** `INSTALL_LINUX.md` §5 now says to delete `hf_home/token` and `hf_home/stored_tokens`
+  after the last download, then revoke the token on huggingface.co. §4b points there. On machine 3 the coordinator
+  deleted both (CT).
+- **`SIZE_REPORT.md` §4** names what the owner chose. The lean core stays at about 63 GB, accepted.
+- **DV-438, rewritten:** on the owner's PC after the install, the audit finds no ONNX copy and no login, and
+  `--check-only` reports nothing missing. There's no acceptance run for it, since nothing the app loads was removed.
+- **Tests:** `tests/test_download_all.py`, 2 new.
+  - The pattern reaches `snapshot_download` and leaves the weights and tokenizer in (it fails without the fix).
+  - No ignore pattern in the manifest drops a file that `--check-only` looks for.
+- **Open issues:** 25 (2 high, 7 medium, 16 low).
+- The full test suite: 4,102 passed, 4 skipped, none failed (11 min 52 s).

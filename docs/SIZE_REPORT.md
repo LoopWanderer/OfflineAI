@@ -94,6 +94,10 @@ repository. That makes Text Hub, the Knowledge Base, and Image Studio's pictures
 
 ## 4. What could go: for the owner to decide
 
+**The owner chose C and E** (`OWNER_DECISIONS.md` CS, 2026-12-18): bge-m3's ONNX copy is no longer downloaded
+(KI-300, fixed), and the login is deleted after the last download (`INSTALL_LINUX.md` §5). The rest stays; the lean
+core stays at about 63 GB, which the owner accepted. On the owner's PC: DV-438.
+
 Nothing has been deleted. Each line says what it frees and what it costs. "Lean core" is the GB it takes off the
 lean core.
 

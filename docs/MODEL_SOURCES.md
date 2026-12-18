@@ -53,7 +53,7 @@ A dangling link reads as missing, and re-running the downloader fetches the file
 | Key | Repo | Files | Size |
 |---|---|---|---|
 | vlm | `ggml-org/Qwen2.5-VL-7B-Instruct-GGUF` | `Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf` + `mmproj-Qwen2.5-VL-7B-Instruct-f16.gguf` (saved as `Qwen2.5-VL-7B-Instruct-mmproj-f16.gguf`) | 4.7 + 1.35 GB |
-| embeddings | `BAAI/bge-m3` | snapshot | 4.6 GB (the whole repo, including a 2.2 GB ONNX export the app doesn't load) |
+| embeddings | `BAAI/bge-m3` | snapshot | 2.3 GB (the repo without its ONNX export, `onnx/*`, which the app doesn't load: KI-300; machine 3 has it, 4.6 GB) |
 | stt | `Systran/faster-whisper-large-v3` | snapshot | 3.1 GB |
 
 The previously listed repo `bartowski/Qwen2.5-VL-7B-Instruct-GGUF` doesn't exist (KI-082).
