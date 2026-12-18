@@ -4891,3 +4891,28 @@ The owner's answer CN, passed on by the coordinator with KI-401. In mock mode, i
   is still right; their meter part can't fail on a card, and E-03 now judges the card (KI-351 has the reasons).
 - Tests: 8 new in `tests/test_acceptance.py` (32 there); the full suite 4,066 passed, 4 skipped, none failed (11 min 25 s).
   The whole acceptance suite in mock mode passes, E-03 a SKIP. DV-437 for the card: `--only tour,6`, about 25 minutes.
+
+## 2026-12-18 — Machine 3: `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of Task 9.3; branch `bugfix-handover-docs`)
+
+The owner's answer CL, passed on by the coordinator. Documents only; no code changed.
+
+- **`docs/TROUBLESHOOTING.md`:** the problems met while the app was built and set up, each with what you see, why, and
+  what to do. Sources are `docs/KNOWN_ISSUES.md` and `docs/INSTALL_LINUX.md`. Sections: where to look first (the logs,
+  `nvidia-smi`, the two ways of counting the card's memory); starting; the card and its driver; out of memory (each
+  fallback the app takes by itself, and when to act); the chat model and llama.cpp's tested commit; ComfyUI and its node
+  packs; downloads and the gated FLUX repositories; Audio Studio; Video Studio and training; the acceptance suite and the
+  tests. The app's messages are quoted from the code.
+- **`docs/LICENSES.md`:** built from the licence recorded for each entry of the two download scripts, the licence files of
+  the engines and node packs installed on machine 3, and the package information of the three Python environments.
+  - **Non-commercial or restricted** (section 1): the FLUX.1-dev family with its ControlNets and IP-Adapter, the CatVTON
+    LoRA, the interior style LoRA, InSwapper and buffalo_l, CodeFormer's face parser, Depth-Anything-V2-Large, the
+    OpenPose weights and XTTS-v2. Each row says which features use the part, and what commercial use would need.
+  - **Conditions on passing them on** (section 2): ComfyUI and five node packs under the GPL. ultralytics (which ReActor
+    loads) and albumentationsx under the AGPL. coqui-tts under the MPL; LGPL and NVIDIA licences in the venvs.
+  - Also: the permissive models, the fonts, and the Virtual Staging disclosure note of Appendix C.
+  - Found on the way: the repository has no licence file, so others may read the code but not reuse it. That is the
+    owner's choice; nothing changed.
+- `README.md`, `docs/README.md`, `PROJECT_STATUS.md` (Task 9.3 and §6), `dev_phases/PHASE_9_FINAL_ACCEPTANCE.md` and
+  CL in `OWNER_DECISIONS.md` point to the two documents. Still to do in 9.3: `scripts/export_product.py` and the check
+  of the product READMEs against the code.
+- The full test suite: 4,066 passed, 4 skipped, none failed.
