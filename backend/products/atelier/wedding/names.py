@@ -247,6 +247,30 @@ def name_the_lines(plan: Dict[str, Any], *, brief: str = "", offers: str = "") -
             item["category"] = f"{name} ({label.name})"
 
 
+def price_of_another(plan: Dict[str, Any], *, offers: str = "") -> None:
+    """Mark the lines whose price the offers give for one thing while their name or note names
+    another thing the offers price differently, in place (KI-271): "Flowers", 80 euros, with
+    the note "Tischgesteck", where 80 is the bridal bouquet's price and a Tischgesteck costs 26.
+    The page asks about it; nothing is changed."""
+    known = labels(offers)
+    for item in budget.lines_of(plan):
+        label = known.get(item.get("price"))
+        if not label:
+            continue
+        said = f" {plain(item.get('category'))} {plain(item.get('notes'))} "
+        own = plain(label.name)
+        if f" {own} " in said:
+            continue
+        others = [other for value, other in known.items() if value != item["price"]
+                  and f" {plain(other.name)} " in said
+                  and plain(other.name) not in own and own not in plain(other.name)]
+        if len(others) == 1:
+            other = others[0]
+            log.info("wedding budget: %r costs what the offers ask for %r, but names %r",
+                     item.get("category"), label.name, other.name)
+            item["price_of"] = {"thing": label.name, "named": other.name, "its_price": other.price}
+
+
 def _for_guests(item: Dict[str, Any]) -> bool:
     """Priced per guest, or so many pieces: as every menu is."""
     return item.get("unit") == budget.UNIT_GUEST or item.get("unit") == budget.UNIT_PIECE and item.get("quantity", 1) > 1

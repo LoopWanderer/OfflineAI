@@ -466,3 +466,59 @@ def test_the_list_is_kept_with_a_saved_plan_and_checked():
     for bad in ("Waiters", 5, [5, {"name": 3, "price": 2}, {"name": "x", "price": "much"}, {"price": 4}], [{"name": " ", "price": 1}]):
         assert "left_over" not in pr.normalize_plan({**plan, "left_over": bad})
     assert "left_over" not in pr.normalize_plan({k: v for k, v in plan.items() if k != "left_over"})
+
+
+# ---- KI-271: what the page asks about a line (the owner's answer CH) ----
+
+def test_every_line_counted_per_guest_asks_when_nobody_said_how_many_come():
+    """noguests_0 of DV-414: the model assumed 100 guests; only the dinner asked."""
+    _, items = planned([line("Three-course dinner", 58, 100), line("Vegetarian menu", 52, 100, notes="some are vegetarians"),
+                        line("Waiters", 34, 4, "hour", hours=5), line("Bridal bouquet", 145, 1, "piece"),
+                        line("Table arrangement", 28, 100, "table"), line("Flower arch", 390, 1, "total")],
+                       brief="A wedding in May. Some guests are vegetarians.", offers=ENGLISH, guests=None)
+    asked = {i["category"]: i.get("ask") for i in items}
+    # The dinner asked before (the special menus weren't taken off it); now the others ask too.
+    assert asked["Three-course dinner"] == "guests"
+    assert asked["Vegetarian menu"] == asked["Table arrangement"] == "headcount"
+    assert asked["Waiters"] is asked["Bridal bouquet"] is asked["Flower arch"] is None
+
+
+def test_with_a_number_of_guests_nothing_asks_about_it():
+    _, items = planned([line("Three-course dinner", 58, 40), line("Table arrangement", 28, 5, "table")],
+                       brief=NAMED, offers=ENGLISH, guests=40)
+    assert [i.get("ask") for i in items] == [None, None]
+
+
+def test_a_line_priced_as_another_thing_asks():
+    """de_4 of DV-414: "Flowers" at the bridal bouquet's 80 euros, with the note "Tischgesteck" (26)."""
+    _, items = planned([line("Dinner", 62, 31, notes="Dorfküche Lindenau, 3-Gänge-Menü"),
+                        line("Drinks", 18, 40, notes="Getränkepauschale"),
+                        line("Flowers", 80, 5, "table", "Tischgesteck, Blumen Rosengarten")])
+    flowers = next(i for i in items if i["category"] == "Flowers")
+    assert flowers["price_of"] == {"thing": "Brautstrauß mit Wiesenblumen", "named": "Tischgesteck",
+                                   "its_price": "26 Euro pro Stück"}
+    assert [i.get("price_of") for i in items if i is not flowers] == [None, None]
+
+
+@pytest.mark.parametrize("category, notes", [
+    ("Bridal bouquet", "Brautstrauß mit Wiesenblumen"),          # the price's own thing
+    ("Table pieces", "Tischgesteck"),                              # its price is the Tischgesteck's (at 26)
+    ("Flowers", "Brautstrauß mit Pfingstrosen oder Tischgesteck"),  # two other things: nobody can tell
+])
+def test_a_line_that_fits_its_price_or_names_two_things_does_not_ask(category, notes):
+    price = 26 if category == "Table pieces" else 80
+    plan = {"sections": [{"title": "All", "items": [line(category, price, 1, "piece", notes)]}]}
+    names.price_of_another(plan, offers=LIST)
+    assert "price_of" not in plan["sections"][0]["items"][0]
+
+
+def test_a_saved_question_about_the_price_is_kept_and_checked():
+    good = {"thing": "Brautstrauß mit Wiesenblumen", "named": "Tischgesteck", "its_price": "26 Euro pro Stück"}
+    item = {**line("Flowers", 80, 5, "table"), "estimate": 400, "price_of": good, "ask": "headcount"}
+    plan = pr.normalize_plan({"kind": "budget", "title": "b", "sections": [{"title": "All", "items": [item]}]})
+    kept = plan["sections"][0]["items"][0]
+    assert kept["price_of"] == good and kept["ask"] == "headcount"
+    for bad in ("Tischgesteck", {"thing": "x"}, {**good, "its_price": 26}, {**good, "named": ""}):
+        plan = pr.normalize_plan({"kind": "budget", "title": "b", "sections": [{"title": "All", "items": [
+            {**item, "price_of": bad}]}]})
+        assert "price_of" not in plan["sections"][0]["items"][0]

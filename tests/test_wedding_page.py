@@ -321,3 +321,46 @@ def test_an_added_line_takes_its_thing_out_of_the_left_over_sentence(budget_page
     """)
     assert seen["first"] == seen["empty"] == "Priced in your offers, but not in this budget: Photo booth (200 euros)."
     assert seen["last"] is None and seen["total"] == "Estimated total 3,730 · actual 0"
+
+
+def test_a_line_asks_how_many_guests_come(budget_page):
+    """KI-271: nobody said how many guests come; gone once somebody puts in their own number."""
+    seen = budget_page("""
+        plan = { ...plan, sections: [{ title: 'All', items: [
+          line('Vegetarian menu', 5200, { price: 52, unit: 'guest', quantity: 100, ask: 'headcount' }),
+          line('Table arrangement', 2800, { price: 28, unit: 'table', quantity: 100, ask: 'headcount' })] }] };
+        byId('wed-plan-back').click();
+        document.querySelector('#wed-plan-list .lt-course-open').click(); await later(200);
+        const note = (n) => { const next = row(n).nextElementSibling;
+          return next && next.classList.contains('wed-choice-row') && !next.hidden ? next.querySelector('.wed-choice-text').textContent : null; };
+        const first = [0, 1].map(note);
+        type(1, 'quantity', '5');
+        return { first, after: [0, 1].map(note), items: await save() };
+    """)
+    said = "Nobody said how many guests come, so this is counted for 100 guests. Please check the number."
+    assert seen["first"] == [said, said.replace("guests.", "tables.")]
+    assert seen["after"] == [said, None]
+    assert [i.get("ask") for i in seen["items"]] == ["headcount", None]
+
+
+def test_a_line_asks_when_its_price_is_another_things(budget_page):
+    """KI-271: gone once somebody changes the price."""
+    seen = budget_page("""
+        const price_of = { thing: 'Brautstrauß mit Wiesenblumen', named: 'Tischgesteck', its_price: '26 Euro pro Stück' };
+        plan = { ...plan, sections: [{ title: 'All', items: [
+          line('Flowers', 400, { price: 80, unit: 'table', quantity: 5, notes: 'Tischgesteck', price_of }),
+          line('Flowers', 400, { price: 80, unit: 'table', quantity: 5, notes: 'Tischgesteck', price_of, ask: 'tables' })] }] };
+        byId('wed-plan-back').click();
+        document.querySelector('#wed-plan-list .lt-course-open').click(); await later(200);
+        const note = (n) => { const next = row(n).nextElementSibling;
+          return next && next.classList.contains('wed-choice-row') && !next.hidden ? next.querySelector('.wed-choice-text').textContent : null; };
+        const first = [0, 1].map(note);
+        type(0, 'notes', 'Tischgesteck, Rosengarten'); const still = note(0);
+        type(0, 'price', '26');
+        return { first, still, after: note(0), items: await save() };
+    """)
+    said = ("Your offers give this price for “Brautstrauß mit Wiesenblumen”, but this line says “Tischgesteck”, "
+            "which costs 26 Euro pro Stück. Please check the price.")
+    tables = "This stands on the tables, so the app counts one for each: 5 tables. If you need more, change the number."
+    assert seen["first"] == [said, f"{tables} {said}"] and seen["still"] == said and seen["after"] is None
+    assert "price_of" not in seen["items"][0] and seen["items"][1]["price_of"]["named"] == "Tischgesteck"

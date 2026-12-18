@@ -21,6 +21,10 @@ name doesn't say what the line is, `names.py` has given it another one before. W
                           guests come) | "twice" (the app can't tell what these come off)
                           | "hours" (the note names other hours) | "tables" (the app counts one
                           per table, `tables.py`) | "one" (there is only one of it, `tables.py`)
+                          | "headcount" (nobody said how many guests come, and the line is
+                          counted per guest or per table: KI-271)
+    item["price_of"]      {"thing", "named", "its_price"}: the offers give this line's price
+                          for another thing than its name or note says (KI-271, `names.py`)
     item["double"]        1, 2 ...: the lines with the same number are the same thing
     item["left_out"]      True: the couple chose another one (set by the page)
 
@@ -41,9 +45,11 @@ log = logging.getLogger("offline_ai.atelier.wedding.choices")
 
 MAIN, SPECIAL = "main", "special"
 ASK_NUMBER, ASK_GUESTS, ASK_TWICE, ASK_HOURS = "number", "guests", "twice", "hours"
-ASK_TABLES, ASK_ONE = "tables", "one"
-# The fields of a line that this module writes.
-CHOICE_FIELDS = ("menu", "ask", "double", "left_out")
+ASK_TABLES, ASK_ONE, ASK_HEADCOUNT = "tables", "one", "headcount"
+ASKS = (ASK_NUMBER, ASK_GUESTS, ASK_TWICE, ASK_HOURS, ASK_TABLES, ASK_ONE, ASK_HEADCOUNT)
+# The fields of a line that this module (and `names.price_of_another`) writes.
+CHOICE_FIELDS = ("menu", "ask", "double", "left_out", "price_of")
+PRICE_OF_FIELDS = ("thing", "named", "its_price")
 
 
 def look_over(plan: Dict[str, Any], *, guests: Optional[int] = None, brief: str = "", offers: str = "") -> None:
@@ -64,14 +70,27 @@ def mark_hours(plan: Dict[str, Any]) -> None:
             item["ask"] = ASK_HOURS
 
 
+def mark_headcount(plan: Dict[str, Any], *, guests: Optional[int] = None) -> None:
+    """Nobody said how many guests come: mark every line counted per guest or per table that
+    has no other question, in place (KI-271). The model assumed a number for all of them."""
+    if guests:
+        return
+    for item in budget.lines_of(plan):
+        if ("ask" not in item and "price" in item
+                and item.get("unit") in (budget.UNIT_GUEST, budget.UNIT_TABLE)):
+            item["ask"] = ASK_HEADCOUNT
+
+
 def keep_usable(item: Dict[str, Any]) -> None:
     """Take out, in place, what a saved or imported line can't mean."""
-    double = item.get("double")
+    double, price_of = item.get("double"), item.get("price_of")
     for field, usable in (
         ("menu", item.get("menu") in (MAIN, SPECIAL)),
-        ("ask", item.get("ask") in (ASK_NUMBER, ASK_GUESTS, ASK_TWICE, ASK_HOURS, ASK_TABLES, ASK_ONE)),
+        ("ask", item.get("ask") in ASKS),
         ("double", isinstance(double, int) and not isinstance(double, bool) and double > 0),
         ("left_out", item.get("left_out") is True),
+        ("price_of", isinstance(price_of, dict) and set(price_of) == set(PRICE_OF_FIELDS)
+         and all(isinstance(v, str) and v for v in price_of.values())),
     ):
         if not usable:
             item.pop(field, None)

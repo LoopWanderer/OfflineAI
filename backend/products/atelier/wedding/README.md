@@ -66,13 +66,16 @@ POST   /music                     -> job
   everybody that the couple's notes don't mention counts for nobody. Where it isn't clear, no number changes and the line
   is marked. Two lines for the same thing are marked too; on the page "Keep only this one" leaves the other out of the
   total, "Count it too" takes it back. It happens once, when the plan is made: what somebody typed and saved plans
-  stay as they are.
+  stay as they are. Where nobody said how many guests come, every line counted per guest or per table asks
+  for the number (KI-271).
 - `hours.py` — people paid by the hour (KI-213): whether a line's note names other hours than its sum uses ("4 waiters
   for 4 hours each", counted with one). Such a line is marked by `choices.py`; no number changes.
 - `names.py` — what a line is when its name doesn't say it (KI-260): five lines called by the caterer's name get the names
   the offer has for their prices, or what their notes say, and the caterer goes into the note. So do names as general as
   "Catering" four times. Where the offer says more than the name, its words are added in brackets. Before anything else
-  reads the names, and only in a plan that is being made.
+  reads the names, and only in a plan that is being made. Last, `price_of_another` marks a line whose price the
+  offers give for one thing while its name or note names another ("Flowers" at the bridal bouquet's 80, with the
+  note "Tischgesteck", which costs 26): the page asks about the price (KI-271); nothing changes.
 - `tables.py` — what stands on a table is counted once per table and not per guest (KI-261, `OWNER_DECISIONS.md` BH).
   The page says so on the line. Place cards, napkins, favours and the like stay, and so does a number somebody asked for.
   How many tables: what the couple says, or one for every 8 guests (`WEDDING_GUESTS_PER_TABLE`). Where nobody said how
@@ -83,7 +86,8 @@ POST   /music                     -> job
   them. No number changes and no line is added; a thing goes from the list once a line has its name or its price.
 - `planner.py` — VLM plan author (mock/real, KB-grounded, auto-retry) + chat helper. The order for a new budget
   (`VLMPlanAuthor`): `budget.work_out`, `names.name_the_lines`, the one second question (`budget.doubts`),
-  `choices.look_over`, `tables.one_each`, `tables.one_only`, `left_over.note`. The sentences beside a marked line are
+  `choices.look_over`, `tables.one_each`, `tables.one_only`, `choices.mark_headcount`, `names.price_of_another`,
+  `left_over.note`. The sentences beside a marked line are
   the page's (`showChoices` in `frontend/js/atelier_wedding.js`).
 - `invitations.py` — Flux background + Pillow overlay.
 - `lettering.py` — which font prints which letters (KI-203): each word goes to the first font that has all of its

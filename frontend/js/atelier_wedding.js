@@ -315,7 +315,7 @@
           budgetRow(tr, item);
         }
         table.appendChild(tr);
-        if (plan.kind === "budget" && (item.menu || item.ask || item.double)) choiceRow(table, tr, item);
+        if (plan.kind === "budget" && (item.menu || item.ask || item.double || item.price_of)) choiceRow(table, tr, item);
       });
       host.appendChild(table);
     });
@@ -371,6 +371,8 @@
     if (item.ask) tr.dataset.ask = item.ask;
     if (item.double) tr.dataset.double = item.double;
     if (item.left_out) tr.dataset.leftOut = "1";
+    if (item.ask === "headcount") tr.dataset.unit = item.unit;
+    if (item.price_of) tr.priceOf = item.price_of; // KI-271: until the price is changed
     const row = el("tr", "wed-choice-row");
     const cell = row.appendChild(el("td"));
     cell.colSpan = 7;
@@ -390,6 +392,7 @@
     const asked = item.ask !== "hours" ? ["quantity"] : ["notes", item.hours != null ? "hours" : "quantity"];
     asked.forEach((name) =>
       tr.querySelector(`input[data-field=${name}]`).addEventListener("input", () => delete tr.dataset.ask));
+    tr.querySelector("input[data-field=price]").addEventListener("input", () => delete tr.priceOf);
     tr.addEventListener("input", showChoices);
     tr.addEventListener("change", showChoices);
   }
@@ -432,6 +435,16 @@
           "If you need more, change the number.");
       } else if (tr.dataset.ask === "one") {
         said.push("There is only one of these at a wedding, so the app counts it once. If you need more, change the number.");
+      } else if (tr.dataset.ask === "headcount") {
+        const count = numberIn(tr, "quantity");
+        const what = tr.dataset.unit === "table" ? "table" : "guest";
+        said.push(`Nobody said how many guests come, so this is counted for ${money(count)} ${what}${count === 1 ? "" : "s"}. ` +
+          "Please check the number.");
+      }
+      if (tr.priceOf) {
+        const p = tr.priceOf;
+        said.push(`Your offers give this price for “${p.thing}”, but this line says “${p.named}”, which costs ${p.its_price}. ` +
+          "Please check the price.");
       }
       return said;
     }
@@ -593,6 +606,7 @@
       });
       if (kind === "budget") {
         if (item.ask && !tr.dataset.ask) delete item.ask;
+        if (item.price_of && !tr.priceOf) delete item.price_of;
         if (tr.dataset.leftOut) item.left_out = true;
         else delete item.left_out;
       }

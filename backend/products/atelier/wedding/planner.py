@@ -315,6 +315,8 @@ class VLMPlanAuthor:
                     choices.look_over(raw, brief=spec.notes, **about)
                     tables.one_each(raw, guests=about["guests"], brief=spec.notes, offers=grounding_context)
                     tables.one_only(raw, guests=about["guests"], brief=spec.notes, offers=grounding_context)
+                    choices.mark_headcount(raw, guests=about["guests"])
+                    names.price_of_another(raw, offers=about["offers"])
                     left_over.note(raw, offers=grounding_context)
                 return pr.normalize_plan(raw, spec)
             last_reason = f"{len(errors)} schema error(s)"
