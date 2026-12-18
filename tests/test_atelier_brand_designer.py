@@ -905,3 +905,13 @@ def test_page_has_the_brand_designer_view():
         assert needle in page
     js = (root / "js" / "atelier_brand_designer.js").read_text(encoding="utf-8")
     assert "/api/atelier/brand_designer" in js
+
+
+def test_a_tile_only_where_it_shows_the_mark_better():
+    """KI-272 (DV-413, kit_shadow_4242_2): a pale grey mark on the cream card got a white tile."""
+    pale = Image.new("RGBA", (50, 50), (189, 183, 162, 255))
+    cream = (242, 239, 233)
+    assert kit.chip_if_needed(pale, cream, (255, 255, 255)) is pale
+    # A dark tile behind the same pale mark does show it better.
+    assert kit.chip_if_needed(pale, cream, (24, 24, 28)).size != pale.size
+

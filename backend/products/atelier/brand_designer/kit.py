@@ -611,9 +611,16 @@ def on_background(art: Image.Image, bg: RGB, pad_frac: float = 0.18) -> Image.Im
     return canvas
 
 
+# A tile behind a mark must stand out this many times more from it than the background does
+# (KI-272: a pale mark on a cream card, 1.75, got a white tile, 2.01, that showed it no better).
+TILE_MIN_GAIN = 1.5
+
+
 def chip_if_needed(mark: Image.Image, bg: RGB, light: RGB) -> Image.Image:
-    """Put the mark on a light rounded tile when it would vanish on `bg`."""
-    if contrast(mark_colour(mark), bg) >= 2.0:
+    """Put the mark on a light rounded tile when it would vanish on `bg` and the tile shows it
+    clearly better (`TILE_MIN_GAIN`)."""
+    colour = mark_colour(mark)
+    if contrast(colour, bg) >= 2.0 or contrast(colour, light) < TILE_MIN_GAIN * contrast(colour, bg):
         return mark
     pad = int(max(mark.size) * 0.12)
     tile = Image.new("RGBA", (mark.width + 2 * pad, mark.height + 2 * pad), (0, 0, 0, 0))
