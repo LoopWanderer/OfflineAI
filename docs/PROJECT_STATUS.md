@@ -83,7 +83,7 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 | 9.3 | The handover docs: `TROUBLESHOOTING.md`, `LICENSES.md`, `export_product.py`. No encrypted bundle (the owner's answer CC): the PC gets the code from GitHub | `TROUBLESHOOTING.md` and `LICENSES.md` written (2026-12-18); `export_product.py` and the check of the product READMEs against the code not started, can be done now | Claude | nothing |
 | 9.4 | Sign-off: fresh start, no network, everything once more, then the tag | not started | Owner | 8.5, 9.1 to 9.3 |
 
-The owner's open question is in `OWNER_DECISIONS.md` (F, which waits for the final machine). Answered on 2026-12-18: CK (long
+The owner's open questions are in `OWNER_DECISIONS.md`: F (waits for the final machine), and CP, CQ and CR (asked 2026-12-18). Answered on 2026-12-18: CK (long
 taglines on two lines, KI-400), CL (the acceptance suite next, then the handover documents), CM (machine 3 stays until the suite has
 run on its card and the archives are on the owner's PC), CN (the suite's memory check: an out-of-memory error fails, a near-full card
 only warns; KI-351; built), CO (machine 3 stays until that fix has had a short run on its card).
