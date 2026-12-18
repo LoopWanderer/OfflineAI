@@ -4608,3 +4608,19 @@ The owner's yes (`OWNER_DECISIONS.md`, "Decided on 2026-12-18") came through the
 - **Clothes Designer:** at the try-on, when a dress is designed, one sentence says that its length is approximate (KI-275, still open).
 
 **Tests:** the ten affected files, 1,174 passed (the card hidden). The full suite runs after part 2.
+
+## 2026-12-18 — Machine 3: the owner's answers of 2026-12-18, part 2: "Keep this" (branch `bugfix-dec18`)
+
+Part 1 went to `main` after the coordinator's review (`6ff63a4`, with four changes from the review: the fallback for a fill mode without
+its own `depth` stays 0.75, the rows name 0.65, DV-431 looks at every kit file, KI-271 says that lines in pieces per guest aren't asked
+about). Part 2 in mock mode, in the same worktree.
+
+- **"Keep this"** (CG, KI-270): a green brush on the Furnish page (the shared `mask_brush.js`, which now takes a colour), under one sentence:
+  fitted kitchen units, radiators and everything else in the lower part of the picture are painted anew unless brushed. What is brushed
+  goes with the request as `keep` and is taken out of the band in `staging.write_band_mask`, so it stays the photo. Refused with a 422: a
+  brush over 98 % of the band or more (nothing left to furnish), and a brush on Restyle or Exterior. The job's meta says how much of the
+  band is kept. Without a brush nothing changes. `scripts/test_staging.py furnish` takes `--keep MASK` or `--keep-box L,T,R,B`.
+  Card check DV-433: the test kitchen with a box over its lower units (`0,0.45,0.29,0.88`), three seeds, with and without.
+
+**Tests:** 4,030 passed, 4 skipped, none failed (the full suite on `70019bd`, the card hidden, 11 min 20 s). 26 more than on 2026-12-17:
+the new tests of both parts.

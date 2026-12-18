@@ -11,8 +11,8 @@ with every step up to 2026-12-17, is `git show 5778d57:docs/PROJECT_STATUS.md`.)
 **In one paragraph:** everything planned is built, and every engine but the optional packs has run for real on a Linux
 machine with the target graphics card. All 13 groups of hardware checks that Linux allows are done. The eight fixes
 from the last two groups are built and checked on the card. On 2026-12-18 the owner approved the next round: furnishing
-a little looser, a "Keep this" brush for kitchens, a button "Add a line" for budgets and five small fixes; they are being
-built (§6, 1). **The target is Linux:** on 2026-12-17 the owner dropped the Windows PC, so a check that passes on
+a little looser, a "Keep this" brush for kitchens, a button "Add a line" for budgets and five small fixes; they are
+built in mock mode and wait for their checks on the card (§6, 1). **The target is Linux:** on 2026-12-17 the owner dropped the Windows PC, so a check that passes on
 Linux has passed for good. The final machine is their own Ubuntu PC. Left for release 1.0: the install there, the
 checks without a network, and the final acceptance (§2). Two weak points come from the language model itself and won't
 be fixed by more work on the app: novels repeat events (KI-239), and language courses can contain wrong facts
@@ -45,7 +45,7 @@ Code session; "Owner" means something only the owner can do or decide.
 
 ### Phases 0 to 7: build the app — done
 
-Every task is built and tested in mock mode (4,004 tests, 2026-12-17) and has run on the card under Linux. The last two
+Every task is built and tested in mock mode (4,030 tests, 2026-12-18) and has run on the card under Linux. The last two
 columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase they belong to (retired rows left out).
 
 | Phase | Tasks | Passed / in part on Linux | Still pending |
@@ -58,9 +58,9 @@ columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase the
 | 5 Audio Studio | 5.1 page · 5.2 speech and voice cloning · 5.3 transcription · ~~5.4 voice conversion~~ (removed) · 5.5 music · 5.6 offline verification | 18 / 3 | 2: a real microphone, other browsers |
 | 6 Atelier | 6.1 page · 6.2 Language Teacher · 6.5 Wedding · Brand Designer and Clothes Designer (added 2026-12-08) · 6.8 offline verification · ~~6.3, 6.4, 6.6, 6.7~~ (removed) | 9 / 3 | 1: no network |
 | 7 Video Studio | ~~7.1 video generation~~ (removed) · 7.2 face swap · 7.3 upscale · 7.4 style · 7.5 offline verification | 11 / 2 | 0 |
-| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 71 / 38 | 3: the fixes of 2026-12-18 (DV-430 to DV-432) |
+| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 71 / 38 | 4: the fixes of 2026-12-18 (DV-430 to DV-433) |
 
-In all: 389 rows; 220 pass, 76 partly pass, 2 failed (accepted as known limits), 11 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
+In all: 390 rows; 220 pass, 76 partly pass, 2 failed (accepted as known limits), 12 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
 
 ### Phase 8: bring-up on real hardware — done on machine 3, except the runs without a network
 
@@ -91,7 +91,7 @@ The owner's open question is in `OWNER_DECISIONS.md` (F, which waits for the fin
 |---|---|---|
 | Text Hub | chat, attached files, essays, translation, image questions, Knowledge Base answers with sources; novels up to about 25 chapters as drafts | novels repeat events (KI-239), plans of long books repeat themselves (KI-237); some stray Chinese characters (KI-210) |
 | Image Studio | every mode, highest peak 15.81 GB | a thin edge around a person on a new background (KI-232); sketches with MistoLine look like illustrations (DV-090) |
-| Virtual Staging | furnish, restyle, place a piece, extra angles, pan-and-zoom clip, look-around tour; lawn and sky choices stay hidden (KI-109) | furniture can be see-through (KI-262; rarer at depth 0.65 since 2026-12-18, the page says what helps), the floor line can move (KI-266), a kitchen's fitted units are drawn anew (KI-270), the tour's invented half (KI-229), a dark edge now and then and 9 to 14 minutes for the first set of extra angles, under 5 for the next of the same picture (KI-258, KI-263) |
+| Virtual Staging | furnish, restyle, place a piece, extra angles, pan-and-zoom clip, look-around tour; lawn and sky choices stay hidden (KI-109) | furniture can be see-through (KI-262; rarer at depth 0.65 since 2026-12-18, the page says what helps), the floor line can move (KI-266), a kitchen's fitted units are drawn anew unless brushed with "Keep this" (since 2026-12-18, KI-270), the tour's invented half (KI-229), a dark edge now and then and 9 to 14 minutes for the first set of extra angles, under 5 for the next of the same picture (KI-258, KI-263) |
 | Audio Studio | seven languages, voice clones, transcription, songs, repaint, extend, retake, mix | a few transcriptions lose their last seconds (KI-236) |
 | Video Studio | face swap on the GPU, upscale with Enhance, six filter looks, the Anime look | Anime is weak on close-ups (DV-305); a clip filmed with a real phone hasn't been tried (DV-283) |
 | Language Teacher | courses in seven languages, flashcards, speaking practice | wrong facts (KI-220; the page says so); Japanese kanji against kana counts as a miss (KI-067) |
@@ -99,8 +99,8 @@ The owner's open question is in `OWNER_DECISIONS.md` (F, which waits for the fin
 | Brand Designer | concept, logo marks, brand kit | an invented name in a mark (KI-269); dark parts of a mark sink into a dark product photo (KI-215) |
 | Clothes Designer | design, try-on in layers; shoes stay under trousers and dresses, long coats and tunics are long | a "maxi" dress draws the shoes anew, and so can boots under a dress (KI-257); "mini" and "maxi" come out much like "midi" (KI-275; the page says so) |
 
-**Open issues:** 25 (2 high, 8 medium, 15 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
-KI-237, KI-258, KI-262, KI-266, KI-270. Low: KI-045, KI-067, KI-100, KI-116, KI-161, KI-180, KI-202, KI-205, KI-210, KI-216,
+**Open issues:** 24 (2 high, 7 medium, 15 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
+KI-237, KI-258, KI-262, KI-266. Low: KI-045, KI-067, KI-100, KI-116, KI-161, KI-180, KI-202, KI-205, KI-210, KI-216,
 KI-263, KI-264, KI-269, KI-271, KI-275.
 
 ## 3. Engine (component) status
@@ -257,7 +257,7 @@ CUDA_VISIBLE_DEVICES="" OFFLINE_AI_COMFY_PORT=18188 env/bin/python -m pytest -q
 ```
 
 Expected: everything passes, in 8 to 15 minutes (`pytest-timeout` is not installed: don't pass `--timeout`). The
-verify and demo scripts can't run beside the app. Last full run (2026-12-17, after the clean-up of machine 3): **4,004 passed, 4 skipped,
+verify and demo scripts can't run beside the app. Last full run (2026-12-18, the branch `bugfix-dec18` with the "Keep this" brush): **4,030 passed, 4 skipped,
 none failed**. P0-13 reads the real card and can fail while another job uses it.
 
 **How the work is shared:** one session uses the card, works in the main folder and changes no app code; another fixes bugs
@@ -284,13 +284,11 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
 
 ## 6. Next tasks, in order
 
-1. **The owner's answers of 2026-12-18 are being built** (`OWNER_DECISIONS.md`, "Decided on 2026-12-18") on the branch
-   `bugfix-dec18`, in two parts. **Part 1 is built** (mock mode): Furnish at `depth` 0.65 (AC, KI-262), "Add a line" for wedding
-   budgets (BO, KI-219), and CH: budget lines ask about the number of guests and about another thing's price (KI-271), a tile on the
-   business card only where it helps (KI-272), the card at 300 dpi with a note on a tagline too small for it (KI-273), Google's Inter
-   file names (KI-274), a sentence that dress lengths are approximate (KI-275). Card checks DV-430 (Furnish, ~30 min), DV-431 (the
-   card, ~10 min) and DV-432 (budgets, ~15 min) are pending. **Part 2**, the "Keep this" brush on the Furnish page (CG, KI-270), is
-   being built; its card check follows. The coordinator reviews each part before it goes to `main`.
+1. **The owner's answers of 2026-12-18 are built** (`OWNER_DECISIONS.md`, "Decided on 2026-12-18"), in mock mode; the card checks
+   are next, one after another: DV-430 (Furnish at `depth` 0.65, ~30 min), DV-431 (the business card and the tiles, ~10 min), DV-432
+   (budgets: the new questions and "Add a line", ~15 min), DV-433 (the "Keep this" brush on a kitchen and a radiator, ~25 min).
+   Part 1 (AC, BO, KI-271 to KI-275) is on `main` (6ff63a4); part 2, the brush (CG, KI-270), is on the branch `bugfix-dec18` for the
+   coordinator's review.
 2. **`docs/VRAM_MEASURED.md`** (rest of 8.4): the hardware session writes it while no fix waits (2–3 h, about 1 h of it on the card).
    **Copy of `~/bringup_inputs`:** one archive for the owner to download through the browser desktop,
    `~/Desktop/Downloads/bringup_inputs_2026-12-18.tar` (1.9 GB, with a `.sha256` beside it; question CJ). After the next card checks a
