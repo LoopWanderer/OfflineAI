@@ -273,7 +273,8 @@ offline_ai/
    ├─ KNOWN_ISSUES.md · BRINGUP_LOG.md · OWNER_DECISIONS.md
    ├─ INSTALL_LINUX.md · MODEL_SOURCES.md · COMFYUI_CUSTOM_NODES.md · FLUXGYM_SETUP.md
    ├─ VERIFY_PHASE0.md … PHASE7.md # per-phase offline checklists (Phase 4's is a retired note)
-   └─ planned for Phase 9, not written yet: TROUBLESHOOTING.md · LICENSES.md · SIZE_REPORT.md · VRAM_MEASURED.md · ACCEPTANCE.md
+   ├─ VRAM_MEASURED.md             # what every job takes on the 16 GB card (Task 8.4)
+   └─ planned for Phase 9, not written yet: TROUBLESHOOTING.md · LICENSES.md · SIZE_REPORT.md · ACCEPTANCE.md
 ```
 
 **Each product/sub-module folder** contains `service.py`, its ComfyUI `workflows/` or prompts, a per-module `README.md`, and helpers — so handing over, say, Virtual Staging means zipping `backend/products/image_studio/virtual_staging/` plus its frontend view. **Shared things** (the model cache, the VLM, ComfyUI, the Knowledge Base) are *referenced*, never copied per product.

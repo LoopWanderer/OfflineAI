@@ -4698,3 +4698,29 @@ they show what the rows say. On the kit sheet, the row with the 80-letter taglin
 mode: `logo_horizontal.png` is 3,050 × 360 px with that tagline and 1,528 × 360 with "Coffee for early birds", since `lockup_horizontal`
 gives its text no width limit. Recorded as **KI-400** (low) and put to the owner as question CK, with CL (the next work for the bug-fix
 session) and CM (how long machine 3 stays).
+
+## 2026-12-18 — Machine 3: `docs/VRAM_MEASURED.md` written (the rest of Task 8.4); KI-350
+
+`g17_jobs.py` measured the jobs that had no number of their own, one at a time from an empty card (Release VRAM, wait under
+0.9 GB, one job; the card every 0.2 s), on `3305ec5`. The staging, picture and text jobs ran in the morning (`run_g17_vram`,
+stopped for the card checks), the rest now:
+
+| Run | Jobs | Time | Peak VRAM (card) | Peak RAM |
+|---|---|--:|--:|--:|
+| `run_g17_vram2` | a novel, audio (4), video (2), Atelier (10) | 1,444 s | 15.94 GB | 20.7 GB |
+| `run_g17_vram3` | the Knowledge Base with a text PDF, the Brand Designer's concept | 36 s | 7.21 GB | 4.1 GB |
+| `run_g17_vram4` | the Knowledge Base with a picture | 27 s | 7.26 GB | 4.9 GB |
+
+- **Every job fits.** The highest job is 15.94 GB (the four logos, and a Clothes Designer design), the highest RAM 20.7 GB (the
+  Clothes Designer's try-on). A text document goes into the Knowledge Base without the card (9 s); a picture takes the chat
+  model (7.26 GB). Every picture, sound and text was looked at: nothing broken (`run_g17_vram/sheet.png`,
+  `run_g17_vram2/sheet.png`).
+- **KI-350 (low): the model estimates are off.** In 27 of the page's 61 jobs the card goes more than 1 GB above the Model
+  Manager's estimate: the chat model 7.2–7.8 GB against 6.05, the Fill model up to 14.83 against 11.0, Remove background 4.09
+  against 1.0, among others. Nothing decides on these numbers (the bar reads the card, and models unload by product), so
+  they only show in Atelier's "Loaded models" line, the log and the meta.
+- Two first tries failed in the tool, not the app: the Knowledge Base refuses `.md` (415), and "warm" is no Brand Designer
+  mood (422). `g17_jobs.py` now sends a PDF (`KB_DOC` picks another file) and the moods "modern" and "handmade".
+- The page brings the numbers together: §2 every job (from `run_g6_modes`, `run_g9_enhance`, the `g17` runs and earlier
+  entries, each named), §3 the forced fallbacks, §4 loading and switching, §5 the estimates, §6 how to measure again on the
+  owner's PC.

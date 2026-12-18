@@ -71,7 +71,7 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 | 8.1 | Install everything, download all models | done on machine 3 (§4). **Next: the owner's Ubuntu PC** | Claude; the owner provides the PC and the Hugging Face login | the PC: its card, driver, RAM and free disk have to be checked first |
 | 8.2 | Switch each engine from mock to real, one at a time | done, but for the optional packs, which are not in 1.0 (§3) | Claude | – |
 | 8.3 | Run every ComfyUI recipe for real and repair it | done: all but `tryon_mask.json`, dropped (KI-049) | Claude | – |
-| 8.4 | Keep everything under 16 GB; try every fallback | done: the highest peak is 15.95 GB, and the fallbacks to smaller models have been forced. `docs/VRAM_MEASURED.md` begun: 14 of about 30 jobs without a number of their own measured one at a time (`g17_jobs.py`) | Claude | nothing |
+| 8.4 | Keep everything under 16 GB; try every fallback | done: the highest peak is 15.95 GB, and the fallbacks to smaller models have been forced. Every job measured on its own (2026-12-18): `docs/VRAM_MEASURED.md`; the highest job 15.94 GB, RAM at most 20.7 GB; the model estimates are more than 1 GB low for some jobs (KI-350, cosmetic) | Claude | nothing |
 | 8.5 | The checklists `VERIFY_PHASE0` to `7` without a network; go through the 77 partly passed rows (pass, accept or fix); make real mode the default | the scripts pass with the network connected, and the runs sent nothing out. The rest isn't started | Claude; the owner for eyes and ears, and for the cable | nothing for the partly passed rows; 8.1 on the PC for the rest |
 
 ### Phase 9: final acceptance — not started
@@ -101,9 +101,9 @@ run on its card and both archives are on the owner's PC).
 | Brand Designer | concept, logo marks, brand kit | an invented name in a mark (KI-269); dark parts of a mark sink into a dark product photo (KI-215); a long tagline makes the horizontal logos twice as wide, so the name looks small (KI-400) |
 | Clothes Designer | design, try-on in layers; shoes stay under trousers and dresses, long coats and tunics are long | a "maxi" dress draws the shoes anew, and so can boots under a dress (KI-257); "mini" and "maxi" come out much like "midi" (KI-275; the page says so) |
 
-**Open issues:** 25 (2 high, 7 medium, 16 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
+**Open issues:** 26 (2 high, 7 medium, 17 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
 KI-237, KI-258, KI-262, KI-266. Low: KI-045, KI-067, KI-100, KI-116, KI-161, KI-180, KI-202, KI-205, KI-210, KI-216,
-KI-263, KI-264, KI-269, KI-271, KI-275, KI-400.
+KI-263, KI-264, KI-269, KI-271, KI-275, KI-350, KI-400.
 
 ## 3. Engine (component) status
 
@@ -291,8 +291,8 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    tile only where it helps; the printer is left (DV-286). Budgets: DV-432 partly, its follow-up DV-434 passes (table pieces in
    pieces ask now). The "Keep this" brush (DV-433) passes: the brushed kitchen units and the radiator stay the photo, the furniture
    beside them joins without a seam, Restyle sends no brush.
-2. **`docs/VRAM_MEASURED.md`** (rest of 8.4), now: 14 of about 30 jobs measured, the rest (a novel, the Knowledge Base,
-   audio, video, Atelier) in one more run of `g17_jobs.py` (`PART=novel,kb,audio,video,atelier`, ~45 min), then the page (~45 min).
+2. **`docs/VRAM_MEASURED.md` is written** (the rest of 8.4, 2026-12-18): every job from an empty card, the highest 15.94 GB (the
+   Brand Designer's logos, a Clothes Designer design), RAM at most 20.7 GB; KI-350 lists the model estimates more than 1 GB off.
    **Copy of `~/bringup_inputs`:** one archive for the owner to download through the browser desktop,
    `~/Desktop/Downloads/bringup_inputs_2026-12-18.tar` (1.9 GB, with a `.sha256` beside it; question CJ). After the next card checks a
    second archive holds only what is new. Machine 3 stays until both are on the owner's PC and the acceptance suite has run on its card (CM).

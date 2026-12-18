@@ -10,11 +10,12 @@ Start with **`PROJECT_STATUS.md`**. It says where the project stands and what to
 | `OWNER_DECISIONS.md` | what is open for the owner, the standing rules for the work, and the decisions made and built |
 | `DEFERRED_VERIFICATION.md` | the Phase-8 hardware-check ledger (DV-xxx); every sandbox task appended rows; 🐧 marks checks passed on Linux |
 | `INSTALL_LINUX.md` | **the install guide**: launchers, llama.cpp CUDA build, ComfyUI setup, mock/real switches, verified results |
+| `VRAM_MEASURED.md` | what every job takes on the 16 GB card: peak VRAM, RAM and time, the forced fallbacks, where the model estimates are off (Task 8.4) |
 | `MODEL_SOURCES.md` | every model file: source repo, destination, size, license |
 | `COMFYUI_CUSTOM_NODES.md` | ComfyUI node packs (with the versions tested), model folders, offline rules |
 | `FLUXGYM_SETUP.md` | trainer install (LoRA training) |
 | `VERIFY_PHASE0.md` … `VERIFY_PHASE7.md` | per-phase offline acceptance checklists (with `scripts/verify_phaseN.py`; Phases 2, 3, 5, 6 and 7 also run in real mode since KI-148's fix, 2026-12-15); Phase 4's is a retired note, its features were removed |
 | `verify_phase6_screenshots/` | reference screenshots for the Phase 6 checklist |
 
-Still to be written in later phases: `TROUBLESHOOTING.md`, `LICENSES.md`, `SIZE_REPORT.md`,
-`VRAM_MEASURED.md` (Task 8.4) and `ACCEPTANCE.md` (Phase 9).
+Still to be written in later phases: `TROUBLESHOOTING.md`, `LICENSES.md`, `SIZE_REPORT.md` and
+`ACCEPTANCE.md` (Phase 9).
