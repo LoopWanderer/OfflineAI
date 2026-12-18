@@ -5200,3 +5200,28 @@ New tool: `g24_a.py`, `g24_chain.sh`. Results in `run_g24_audio` (`sheet.png` of
 - **New:** DV-439, pending: `g4_tail.py` on German on machine 3, about 10 minutes.
 - **Counts:** KI-352 is fixed in mock mode, so open issues are 25 (2 high, 7 medium, 16 low); 396 rows, 10 pending.
 - The full test suite: 4,106 passed, 4 skipped, none failed (14 min 10 s).
+
+## 2026-12-18 — Machine 3: the owner's 12 card rows (CV), batch 2: Image Studio (DV-085, DV-090, DV-116)
+
+Run on `08aa76f`: six `test_edit.py replacebg` jobs, the sketch sweep in one process (`g25_sketch.py`), then the switches on the
+page in one app session (`g25_page.py`).
+
+| Run | Result | Wall | Peak VRAM | Peak RAM |
+|---|---|---|---|---|
+| replace background, 2 prompts × 3 seeds (DV-085) | all six right | 160–176 s each | 13.0–14.7 GB | 19.1 GB |
+| the sketch sweep, 17 jobs (DV-090) | no Union value for the sofa sketch (CY: a known limit) | 2,433 s | 13.70 GB | 15.4 GB |
+| Infer, Inpaint, Infer, Sketch, Infer on the page (DV-116) | every switch clean | 941 s | 14.44 GB | 16.8 GB |
+
+- **DV-085 passes.** The café portrait stayed on machine 2, so a FLUX-made one with a room behind the person
+  (`run_g5_atelier/people/half_0.png`). With a full sentence the background is seaside on all three seeds (a sandy beach, rocks and
+  sea, a tree on a shore), though none in golden light; the short prompt keeps the room's window frames on two seeds (KI-121, as
+  the pane's hint says). The person is unchanged in all six.
+- **DV-090 passes with a known limit (KI-107, accepted by the owner's answer CY).** `test_sketch_style.py` pins the seed and prompt of its style cases only,
+  so the sweep ran through `g25_sketch.py`. On the sofa sketch no Union strength from 0.55 to 0.65 keeps the sofa and the lamp as
+  furniture (they vanish, or come back as wire outlines at 0.65); on a bedroom sketch 0.55 keeps the bed, nightstands and lamps.
+  MistoLine asked for a photograph is photographic on both, the thin floor lamp lost. Union stays at 0.5 / 0.6.
+- **DV-116 passes.** At each of the four switches the old base is unloaded and ComfyUI freed before the new one loads; the card
+  falls to 0.15–0.42 GB in between; every picture is right.
+
+New tools: `g25_sketch.py`, `g25_page.py`, `make_sketch2.py`, `g25_chain.sh`. Results in `run_g25_replacebg`, `run_g25_sketch`,
+`run_g25_switch` (a `sheet.png` in each).
