@@ -272,3 +272,52 @@ def test_what_the_offers_price_and_no_line_is_stands_above_the_table(budget_page
     assert seen["first"] == seen["price"] == seen["back"] == booth.replace("(200 euros)", "(200 euros), Singer (450 euros)")
     assert seen["singer"] == seen["byPrice"] == seen["opened"] == booth and seen["left"] == 2
     assert seen["last"] is None
+
+
+def test_a_line_can_be_added_and_counts_like_any_other(budget_page):
+    """KI-219, the owner's answer BO: an empty line at the end of the table."""
+    seen = budget_page("""
+        const before = document.querySelectorAll('#wed-plan-table tr[data-item]').length;
+        const button = document.querySelector('#wed-plan-table .wed-add-line');
+        button.click();
+        const focused = document.activeElement === field(5, 'category');
+        type(5, 'category', 'Waiters for the drinks'); type(5, 'price', '30'); type(5, 'quantity', '4');
+        const total = byId('wed-plan-meta').textContent, estimate = field(5, 'estimate').value;
+        button.click();   // a second line, left empty: not saved
+        return { label: button.textContent, before, focused, total, estimate, items: await save() };
+    """)
+    assert seen["label"] == "Add a line" and seen["before"] == 5 and seen["focused"]
+    assert seen["estimate"] == "120" and seen["total"] == "Estimated total 3,650 · actual 0"
+    items = seen["items"]
+    assert len(items) == 6 and [i["category"] for i in items[:5]] == ["Dinner", "Waiters", "Table arrangement",
+                                                                    "Flower arch", "Band"]
+    assert items[5] == {"category": "Waiters for the drinks", "price": 30, "quantity": 4, "estimate": 120,
+                        "actual": 0, "notes": ""}
+
+
+def test_an_added_line_needs_a_name(budget_page):
+    seen = budget_page("""
+        document.querySelector('#wed-plan-table .wed-add-line').click();
+        type(5, 'price', '30');
+        byId('wed-plan-save').click(); await later(300);
+        return { saved: saved.length, error: byId('wed-plan-error').textContent,
+                 focused: document.activeElement === field(5, 'category') };
+    """)
+    assert seen["saved"] == 0 and seen["focused"]
+    assert seen["error"] == "save failed: a new line needs a name"
+
+
+def test_an_added_line_takes_its_thing_out_of_the_left_over_sentence(budget_page):
+    seen = budget_page("""
+        const note = () => { const p = document.querySelector('#wed-plan-table .wed-left-over'); return p.hidden ? null : p.textContent; };
+        plan = { ...plan, left_over: [{ name: 'Photo booth', price: 200, says: '200 euros' }] };
+        byId('wed-plan-back').click();
+        document.querySelector('#wed-plan-list .lt-course-open').click(); await later(200);
+        const first = note();
+        document.querySelector('#wed-plan-table .wed-add-line').click();
+        const empty = note();
+        type(5, 'category', 'Photo booth'); type(5, 'price', '200'); type(5, 'quantity', '1');
+        return { first, empty, last: note(), total: byId('wed-plan-meta').textContent };
+    """)
+    assert seen["first"] == seen["empty"] == "Priced in your offers, but not in this budget: Photo booth (200 euros)."
+    assert seen["last"] is None and seen["total"] == "Estimated total 3,730 · actual 0"

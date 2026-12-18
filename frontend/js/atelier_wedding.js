@@ -323,6 +323,9 @@
       host.dataset.guests = plan.guest_count || "";
       showChoices();
       showLeftOver();
+      const add = host.appendChild(el("button", "hub-secondary wed-add-line", "Add a line"));
+      add.type = "button";
+      add.addEventListener("click", addLine);
       host.appendChild(el("p", "studio-note",
         "The app works out the estimate from price and number. An estimate you typed yourself " +
         "stays as it is. Empty it to have it worked out again."));
@@ -342,6 +345,22 @@
       sum("estimate", lines.filter((tr) => !tr.dataset.leftOut)), sum("actual", lines));
   }
   const budgetLines = () => [...$("wed-plan-table").querySelectorAll("tr[data-item]")];
+
+  /** An empty line at the end of the table, counted like any other (KI-219, the owner's answer
+      BO). It joins the last section when the plan is saved; left empty, it isn't saved. */
+  function addLine() {
+    const tables = $("wed-plan-table").querySelectorAll("table.wed-table");
+    const table = tables[tables.length - 1];
+    const last = [...table.querySelectorAll("tr[data-item]")].pop();
+    const tr = el("tr");
+    tr.dataset.section = last ? last.dataset.section : String(tables.length - 1);
+    tr.dataset.item = last ? String(+last.dataset.item + 1) : "0";
+    tr.dataset.added = "1";
+    budgetRow(tr, { category: "", estimate: "", actual: "", notes: "" });
+    table.appendChild(tr);
+    tr.querySelector("input[data-field=category]").focus();
+    showTotals();
+  }
   const numberIn = (tr, name) => parseFloat(tr.querySelector(`input[data-field=${name}]`).value) || 0;
 
   // ---- what there is to choose from: the guests' menus, and two offers for one thing (KI-241,
@@ -558,7 +577,8 @@
     host.querySelectorAll("tr[data-item]").forEach((tr) => {
       const si = +tr.dataset.section;
       const ii = +tr.dataset.item;
-      const item = out.sections[si].items[ii];
+      const added = !!tr.dataset.added; // KI-219: a line added on the page
+      const item = added ? {} : out.sections[si].items[ii];
       tr.querySelectorAll("input").forEach((inp) => {
         const f = inp.dataset.field;
         if (inp.type === "checkbox") item[f] = inp.checked;
@@ -575,6 +595,15 @@
         if (item.ask && !tr.dataset.ask) delete item.ask;
         if (tr.dataset.leftOut) item.left_out = true;
         else delete item.left_out;
+      }
+      if (added) {
+        const used = [...tr.querySelectorAll("input")].some((inp) => inp.value.trim() !== "");
+        if (!used) return; // an empty line isn't saved
+        if (!item.category.trim()) {
+          tr.querySelector("input[data-field=category]").focus();
+          throw new Error("a new line needs a name");
+        }
+        out.sections[si].items.push(item);
       }
     });
     if (kind === "budget") out.left_over = leftOver();
