@@ -5292,3 +5292,24 @@ session). German's five sentences three times a round, through Text to Speech, r
 
 New tools: `g27_chain.sh`, `g27b_chain.sh`, `pause.py`, `wave_sheet.py`. Results in `run_g27_german` (`sheet.png`: the 45 clips'
 waveforms and what was heard, the wrong one in red) and `run_g27_german_b`.
+
+## 2026-12-18 — Machine 3 goes away: the last archive part, and where everything stands
+
+The owner ends machine 3 (rented by the hour) after its last card rows; the three questions they raised (CZ, EA, EB)
+were asked but not answered before it went, so their fixes and card checks move to the owner's PC.
+
+- **Code:** everything is committed and on GitHub. `main` is the only branch; every bug-fix branch is merged; the
+  main folder had no changes and no stash; no other clone or worktree held work.
+- **Archive part 5:** `~/Desktop/Downloads/bringup_inputs_2026-12-18_part5.tar`, 218,296,320 bytes, 801 files, SHA-256
+  `7730e4312ccced5af0c4ddb60995f5bfeda272522aa3d718e9f5827a94ee67f2` (in its `.sha256`). It holds the 762 files of
+  `~/bringup_inputs` newer than part 4 (the card rows of CV and DV-439: `run_g24_audio` to `run_g27_german_b`) and
+  `training_runs/` (39 small files of the LoRA trainings: `dataset.toml`, `train_command.txt`, `train.log`), which no
+  part had. No new acceptance run since part 4. A scan of the new text files found no token, password or e-mail address.
+  All five parts were checked against their `.sha256` files at 13:30. To restore: unpack the five in order into `~`,
+  then move `acceptance_runs/` and `training_runs/` into the repository folder (`PROJECT_STATUS.md` §6, 2).
+- **Not saved, on purpose:** the models (`engines/` 95 GB, `hf_home/` 17 GB, `models_gguf/` 5.7 GB) and `env/` (7 GB);
+  `scripts/download_all.py` and the install guide make them again, with the CJK font and the `interior_style` LoRA.
+- **The ledgers at this point:** 396 DV rows: 282 pass (31 with a known limit the owner accepted), 23 partly, 2 failed
+  (accepted), 9 pending, 9 not in 1.0, 71 retired. 28 open issues (2 high, 9 medium, 17 low).
+- **Next:** the owner answers CZ, EA and EB (`OWNER_DECISIONS.md`, "Open now"); the install on the owner's PC (§4a),
+  where the card checks of those answers, DV-438 and the rows of `PROJECT_STATUS.md` §6, 3–4 run.

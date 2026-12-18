@@ -12,9 +12,10 @@ with every step up to 2026-12-17, is `git show 5778d57:docs/PROJECT_STATUS.md`.)
 machine with the target graphics card. All 13 groups of hardware checks that Linux allows are done. The eight fixes
 from the last two groups are built and checked on the card. On 2026-12-18 the owner approved the next round: furnishing
 a little looser, a "Keep this" brush for kitchens, a button "Add a line" for budgets and five small fixes; they are
-built in mock mode and wait for their checks on the card (§6, 1). **The target is Linux:** on 2026-12-17 the owner dropped the Windows PC, so a check that passes on
-Linux has passed for good. The final machine is their own Ubuntu PC. Left for release 1.0: the install there, the
-checks without a network, and the final acceptance (§2). Two weak points come from the language model itself and won't
+built and passed on the card (§6, 1). Machine 3, the rented card, ran its last checks on 2026-12-18 and goes away;
+its test files are in five archive parts on the owner's PC (§6, 2). **The target is Linux:** on 2026-12-17 the owner dropped the Windows PC, so a check that passes on
+Linux has passed for good. The final machine is their own Ubuntu PC. Left for release 1.0: the install there, the owner's
+answers CZ, EA and EB (§6, 3), the checks without a network, and the final acceptance (§2). Two weak points come from the language model itself and won't
 be fixed by more work on the app: novels repeat events (KI-239), and language courses can contain wrong facts
 (KI-220). Both pages say so.
 
@@ -202,7 +203,7 @@ time; pictures of people stay synthetic and outside the repo; never commit the H
    (446 MB: the photos, people, masks, harnesses and the owner's sheets) were lost with it on 2026-12-15, and the
    prompts behind them were never written down. Machine 3 made a new staging set with
    `scripts/bringup/make_inputs.sh` (the prompts and seed 20261210 are in the script, so it makes the same set on
-   any machine with the same models). On a new machine, copy machine 3's `~/bringup_inputs/` with `rsync -a`, or run
+   any machine with the same models). On a new machine, unpack machine 3's five archive parts (§6 item 2), or run
    `make_inputs.sh` again (about 3 min a photo). It also makes the face-swap source face (`faceswap_source`,
    synthetic, into `~/bringup_inputs/people/`). The video clips come from `scripts/bringup/fetch_video_inputs.sh`
    (two CC BY-SA 4.0 Wikimedia Commons clips, cut to the face-swap and upscale limits, into
@@ -299,11 +300,15 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    `bringup_inputs_2026-12-18_part2.tar` (100 MB, the 408 files new or changed since) and, after the acceptance run,
    `bringup_inputs_2026-12-18_part3.tar` (47 MB: the 99 files new since part 2, and the run's report, logs and outputs as
    `acceptance_runs/2026-12-18_032307/`) and `bringup_inputs_2026-12-18_part4.tar` (110 KB: DV-437's 6 files and its run,
-   `acceptance_runs/2026-12-18_062356/`). Unpack all four into `~` on the PC in that order, then move `acceptance_runs/` into the
-   repository folder. The suite has run on machine 3's card (DV-436); the fix of KI-351 and KI-401 has passed its short run there
+   `acceptance_runs/2026-12-18_062356/`) and `bringup_inputs_2026-12-18_part5.tar` (218 MB: the 762 files new since part 4, the
+   card rows of CV and DV-439, `run_g24_audio` to `run_g27_german_b`, and `training_runs/`, the 39 small files of the
+   LoRA trainings, which no part had before). Unpack all five into `~` on the PC in that order, check each against its `.sha256`, then move
+   `acceptance_runs/` and `training_runs/` into the repository folder. The suite has run on machine 3's card (DV-436); the fix of KI-351 and KI-401 has passed its short run there
    (DV-437, the tour and phase 6, CO). Machine 3 has run the 12 partly passed rows that need a card (CV, CW) and DV-439 (2026-12-18);
-   it can go once the archive parts are on the owner's PC (CM, CO). The runs since part 4 (`run_g24_audio` to `run_g27_german_b`,
-   about 210 MB, and the new tools) are not in a part yet. Its Hugging Face login is deleted (CT).
+   it goes away on 2026-12-18 at the owner's word, once the five archive parts are on the owner's PC (CM, CO); everything
+   else on it is in git or downloads again (the models, ~118 GB with the caches; the CJK font and the `interior_style` LoRA come with
+   `scripts/download_all.py`). Every branch is merged and pushed; nothing was left uncommitted. Its Hugging Face login is deleted (CT);
+   the owner revokes the token on huggingface.co.
 3. **Being built now (the owner's answers CK and CL, 2026-12-18):** long taglines on two lines (KI-400; built, and on the card DV-435 passes), then the acceptance suite
    (9.1; built: `scripts/acceptance.py`, `docs/ACCEPTANCE.md`; on machine 3's card it passes, DV-436, 2026-12-18: 1 h 44 min, every step
    as in its last real run), then KI-401 and KI-351 (built: an out-of-memory error in a step's logs fails it when the step's checks fail and is a warning when they pass (CP), the card is counted in MiB ÷ 1,000, a near-full card only warns, and `--idle-card-gb` allows for a desktop on the card; on the card DV-437 passes), then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3; written 2026-12-18). **Next, in this order (the owner's answers CP and CR, 2026-12-18):**
@@ -316,7 +321,9 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    DV-362: KI-352); DV-439 partly (KI-352: 1 German clip in 45 with words nobody wrote, against 10 in 60 before). Done 2026-12-18 by the bug-fix session: 28 rows settled on paper (each citing the check or answer that covers it), and the 17 rows of CU
    and DV-432 (CW) marked as accepted (the ledger now: 273 pass, 31 partly). KI-300's fix is made too (CS: no ONNX download; the INSTALL guide deletes the login after the downloads; DV-438 on the owner's PC). Left for the
    owner's PC: 10 rows in one acceptance run without a network (DV-036, 067, 076, 124, 127, 131, 159, 209, 274, 275) and 8 with the
-   owner (DV-039, 188, 204, 215, 281, 282, 283, 286); DV-138 waits with F.
+   owner (DV-039, 188, 204, 215, 281, 282, 283, 286); DV-138 waits with F. Also open from machine 3's last card rows, asked
+   2026-12-18 and not answered before it went: CZ (KI-352, DV-439), EA (KI-354, DV-141) and EB (KI-353, DV-134). With option (a) the
+   bug-fix session builds each in mock mode and the card check runs on the owner's PC (about 10, 15 and 20 min).
 4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC
    (§4a), then the checks without a network. 8 rows have never run:
 
