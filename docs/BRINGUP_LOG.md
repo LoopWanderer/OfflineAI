@@ -4949,3 +4949,22 @@ Results in `run_g23_tour`; the report in `acceptance_runs/2026-12-18_062356/` on
   `484d8ae0d22315fb3ae18c55da7417ef3d4542fd4ed0392a3f52e921ca78f694`, in the `.sha256` beside it.
 - **Open with the owner:** CP (a recovered out-of-memory: fail or warn), CQ (a licence file for the repository), CR (the bug-fix
   session's next work: the rest of 9.3, then the size audit 9.2, then the 77 partly passed rows).
+
+## 2026-12-18 — Machine 3: a recovered out-of-memory is a warning (the owner's answer CP; branch `bugfix-oom-warning`)
+
+The owner's answer CP, passed on by the coordinator. In mock mode, in a worktree; no card run needed, as the logic is the
+same in both modes.
+
+- `scripts/acceptance.py` (`note_oom`): an out-of-memory line in a step whose own checks passed is now a **warning**:
+  ComfyUI or the app recovered (ComfyUI's tiled VAE retry, the app's Q4_K_M fallback), so the result is right but the
+  card was short of memory. The lines stay in the report under the step, the verdict line names the step, the console
+  prints the warning, and the exit code stays 0. It stays a **failure** when the step's checks failed or the step
+  crashed.
+- E-03 names both kinds: "out of memory in …, which failed" (E-03 fails) and "out of memory in …, whose checks passed"
+  (a warning).
+- `docs/ACCEPTANCE.md` (E-03's row) and `docs/TROUBLESHOOTING.md` (section 4, the acceptance suite's row) say the same.
+- Tests: `tests/test_acceptance.py`, 34 (2 new, 3 changed). A verify script whose checks passed with ComfyUI's tiled VAE
+  line in its log passes with a warning; one whose check failed with an out-of-memory line fails. A tour step that
+  recovered warns, and one that crashed fails. E-03 with one of each fails and warns, and the report of a recovered step
+  shows "PASS (warning)" and its lines.
+- The full test suite: 4,068 passed, 4 skipped, none failed.
