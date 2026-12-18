@@ -302,7 +302,8 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    `acceptance_runs/2026-12-18_032307/`) and `bringup_inputs_2026-12-18_part4.tar` (110 KB: DV-437's 6 files and its run,
    `acceptance_runs/2026-12-18_062356/`) and `bringup_inputs_2026-12-18_part5.tar` (218 MB: the 762 files new since part 4, the
    card rows of CV and DV-439, `run_g24_audio` to `run_g27_german_b`, and `training_runs/`, the 39 small files of the
-   LoRA trainings, which no part had before). Unpack all five into `~` on the PC in that order, check each against its `.sha256`, then move
+   LoRA trainings, which no part had before). Unpack all five into `~` on the PC in that order, check each against its `.sha256` (`sha256sum -c`; part 1's names the file by its machine-3 path, so compare its number with
+   `sha256sum bringup_inputs_2026-12-18.tar` by hand), then move
    `acceptance_runs/` and `training_runs/` into the repository folder. The suite has run on machine 3's card (DV-436); the fix of KI-351 and KI-401 has passed its short run there
    (DV-437, the tour and phase 6, CO). Machine 3 has run the 12 partly passed rows that need a card (CV, CW) and DV-439 (2026-12-18);
    it goes away on 2026-12-18 at the owner's word, once the five archive parts are on the owner's PC (CM, CO); everything
