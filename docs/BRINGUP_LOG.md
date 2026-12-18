@@ -4735,3 +4735,22 @@ tools (20). On the PC unpack the first archive, then this one over it: `tar -xf 
 on machine 3 since the first archive stays in the copy. A last part follows the acceptance suite's run on the card (CM).
 The coordinator also checked KI-350's claim that no decision reads the model estimates: in the code they appear only in log lines,
 the status line and a job's meta (`model_manager.py` `_status_locked`, the `est peak VRAM` log lines of sketch and Place furniture).
+
+## 2026-12-18 — Machine 3: a long tagline on two lines in the horizontal logos (KI-400; branch `bugfix-ki400-tagline`)
+
+The owner's answer CK, passed on by the coordinator. In mock mode, in a worktree.
+
+- `lockup_horizontal` gives `text_block` a width at which the tagline wraps: three times the logo's height (`LOCKUP_TAGLINE_WRAP`,
+  1,080 px), or the name's width if that is more. A wider tagline goes on two lines at its own size, split where the longer line is
+  shortest; the name keeps its size. Three times the height was chosen so a tagline wraps only once it is clearly wider than a short
+  name: with the built-in fonts from about 35 letters (30 in the monospace one), which leaves "Coffee for early birds" and most
+  taglines on one line. With the 80-letter tagline `logo_horizontal.png` is 1,777 × 360 px instead of 3,002, `_light`/`_dark`
+  2,415 × 998 instead of 4,082 × 1,440. The files of a short tagline, and the business card with any tagline, are the same byte for
+  byte as before (all 22 files of both kits compared).
+- The brand sheet's line under the name, set at 40 px without a width limit, was cut off at the sheet's edge from about 70 letters
+  (the sheet is 1,600 px wide). It goes on two lines too; one long word is set smaller instead.
+- Card check DV-435 (~10 min): one kit with the long tagline and one with a short one, looked at.
+
+**Tests:** 4,033 passed, 4 skipped, 1 failed (the full suite on `0c3b1b1`, the same code as `b86d357` after the rebase onto main, the card hidden, 11 min 32 s). The
+failure was P0-13 in `test_verify_phase0.py`, which reads the real card: another job held 7.09 GB at that moment. Run again with the
+card idle, `test_verify_phase0.py` passed 8 of 8. The brand designer's and the other kit tests: 244 passed.

@@ -58,9 +58,9 @@ columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase the
 | 5 Audio Studio | 5.1 page · 5.2 speech and voice cloning · 5.3 transcription · ~~5.4 voice conversion~~ (removed) · 5.5 music · 5.6 offline verification | 18 / 3 | 2: a real microphone, other browsers |
 | 6 Atelier | 6.1 page · 6.2 Language Teacher · 6.5 Wedding · Brand Designer and Clothes Designer (added 2026-12-08) · 6.8 offline verification · ~~6.3, 6.4, 6.6, 6.7~~ (removed) | 9 / 3 | 1: no network |
 | 7 Video Studio | ~~7.1 video generation~~ (removed) · 7.2 face swap · 7.3 upscale · 7.4 style · 7.5 offline verification | 11 / 2 | 0 |
-| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 75 / 39 | 0 |
+| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 75 / 39 | 1: long taglines on two lines (DV-435) |
 
-In all: 391 rows; 224 pass, 77 partly pass, 2 failed (accepted as known limits), 8 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
+In all: 392 rows; 224 pass, 77 partly pass, 2 failed (accepted as known limits), 9 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
 
 ### Phase 8: bring-up on real hardware — done on machine 3, except the runs without a network
 
@@ -98,12 +98,12 @@ run on its card and both archives are on the owner's PC).
 | Video Studio | face swap on the GPU, upscale with Enhance, six filter looks, the Anime look | Anime is weak on close-ups (DV-305); a clip filmed with a real phone hasn't been tried (DV-283) |
 | Language Teacher | courses in seven languages, flashcards, speaking practice | wrong facts (KI-220; the page says so); Japanese kanji against kana counts as a miss (KI-067) |
 | Wedding | checklist, timeline, budget, invitations, photos, music | a budget can leave things out (the page names them, KI-265; a line can be added since 2026-12-18, KI-219); without a number of guests it plans for 100; lines per guest or per table, and more than one of anything else, ask (KI-271, DV-434); a per-table piece the model counts once doesn't |
-| Brand Designer | concept, logo marks, brand kit | an invented name in a mark (KI-269); dark parts of a mark sink into a dark product photo (KI-215); a long tagline makes the horizontal logos twice as wide, so the name looks small (KI-400) |
+| Brand Designer | concept, logo marks, brand kit | an invented name in a mark (KI-269); dark parts of a mark sink into a dark product photo (KI-215) |
 | Clothes Designer | design, try-on in layers; shoes stay under trousers and dresses, long coats and tunics are long | a "maxi" dress draws the shoes anew, and so can boots under a dress (KI-257); "mini" and "maxi" come out much like "midi" (KI-275; the page says so) |
 
-**Open issues:** 26 (2 high, 7 medium, 17 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
+**Open issues:** 25 (2 high, 7 medium, 16 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
 KI-237, KI-258, KI-262, KI-266. Low: KI-045, KI-067, KI-100, KI-116, KI-161, KI-180, KI-202, KI-205, KI-210, KI-216,
-KI-263, KI-264, KI-269, KI-271, KI-275, KI-350, KI-400.
+KI-263, KI-264, KI-269, KI-271, KI-275, KI-350.
 
 ## 3. Engine (component) status
 
@@ -259,8 +259,8 @@ CUDA_VISIBLE_DEVICES="" OFFLINE_AI_COMFY_PORT=18188 env/bin/python -m pytest -q
 ```
 
 Expected: everything passes, in 8 to 15 minutes (`pytest-timeout` is not installed: don't pass `--timeout`). The
-verify and demo scripts can't run beside the app. Last full run (2026-12-18, the branch `bugfix-ki271-pieces`): **4,031 passed, 4 skipped,
-none failed**. P0-13 reads the real card and can fail while another job uses it.
+verify and demo scripts can't run beside the app. Last full run (2026-12-18, the branch `bugfix-ki400-tagline`): **4,033 passed, 4 skipped,
+1 failed**: P0-13, while another job used the card; run again with the card idle, it passed. P0-13 reads the real card and can fail while another job uses it.
 
 **How the work is shared:** one session uses the card, works in the main folder and changes no app code; another fixes bugs
 in a worktree (`~/Documents/OfflineAI-bugfix`) in mock mode on other ports. Both push to `main`, and remove the worktree
@@ -298,7 +298,7 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    `bringup_inputs_2026-12-18_part2.tar` (100 MB, the 408 files new or changed since). Unpack both into `~` on the PC, part 2 second.
    After the acceptance suite's run on the card a last part holds what is new then. Machine 3 stays until the suite has run on its card
    and every part is on the owner's PC (CM).
-3. **Being built now (the owner's answers CK and CL, 2026-12-18):** long taglines on two lines (KI-400), then the acceptance suite
+3. **Being built now (the owner's answers CK and CL, 2026-12-18):** long taglines on two lines (KI-400; built, a look at one kit on the card is DV-435), then the acceptance suite
    (9.1), which runs once on machine 3's card, then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3). **Can be done
    after that, without waiting for anything:** the 77 partly passed rows (part of 8.5), the size audit (9.2).
 4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC

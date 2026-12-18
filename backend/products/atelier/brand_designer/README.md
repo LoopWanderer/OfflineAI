@@ -62,6 +62,8 @@ Kit files: `logo_mark.png` (transparent, background keyed out),
 `product_mockup.jpg` (only with a product photo) and `brand.json`. The business card is
 1050 × 600 px and its file says 300 dpi, so it prints at 3.5 × 2 inches (KI-273). A tagline that
 comes out smaller than 6 pt on it (from about 40 letters) gets a note on the page.
+In the horizontal logos a tagline wider than the name and than three times the logo's height
+(`LOCKUP_TAGLINE_WRAP`; about 35 letters) goes on two lines, so the name keeps its size (KI-400).
 
 ## Honest limits
 
