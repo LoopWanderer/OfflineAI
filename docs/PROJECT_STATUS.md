@@ -80,10 +80,10 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 |---|---|---|---|---|
 | 9.1 | One acceptance run over all products: `scripts/acceptance.py` and `docs/ACCEPTANCE.md` | built (2026-12-18); the whole run passes in mock mode in about a minute; on machine 3's card it passes (DV-436, 1 h 44 min). Its memory step now fails on an out-of-memory error and only warns near the card's total (KI-351, KI-401; on the card DV-437 passes) | Claude; the hardware session for DV-436 | nothing |
 | 9.2 | Size audit and pruning: `scripts/size_audit.py`, `docs/SIZE_REPORT.md` | not started; can be done now (the install is 147 GiB on machine 3) | Claude | nothing; the owner's OK before anything is deleted |
-| 9.3 | The handover docs: `TROUBLESHOOTING.md`, `LICENSES.md`, `export_product.py`. No encrypted bundle (the owner's answer CC): the PC gets the code from GitHub | `TROUBLESHOOTING.md` and `LICENSES.md` written (2026-12-18); `export_product.py` and the check of the product READMEs against the code not started, can be done now | Claude | nothing |
+| 9.3 | The handover docs: `TROUBLESHOOTING.md`, `LICENSES.md`, `export_product.py`. No encrypted bundle (the owner's answer CC): the PC gets the code from GitHub | written and built (2026-12-18): `TROUBLESHOOTING.md`, `LICENSES.md`, `scripts/export_product.py` (one product as a plain zip with a `MANIFEST.md` of its routes, shared modules, models, licences and engines; Virtual Staging's checked by `tests/test_export_product.py`), and the product READMEs checked against the code (each now names the models it loads) | Claude | nothing |
 | 9.4 | Sign-off: fresh start, no network, everything once more, then the tag | not started | Owner | 8.5, 9.1 to 9.3 |
 
-The owner's open question is in `OWNER_DECISIONS.md` (F, which waits for the final machine). Answered on 2026-12-18, after the handover documents: CP (a recovered out-of-memory is a warning; built), CQ (no licence file), CR (next: the rest of 9.3, then 9.2, then the partly passed rows). Answered on 2026-12-18: CK (long
+The owner's open question is in `OWNER_DECISIONS.md` (F, which waits for the final machine). Answered on 2026-12-18, after the handover documents: CP (a recovered out-of-memory is a warning; built), CQ (no licence file), CR (the rest of 9.3, built; next 9.2, then the partly passed rows). Answered on 2026-12-18: CK (long
 taglines on two lines, KI-400), CL (the acceptance suite next, then the handover documents), CM (machine 3 stays until the suite has
 run on its card and the archives are on the owner's PC), CN (the suite's memory check: an out-of-memory error fails, a near-full card
 only warns; KI-351; built), CO (machine 3 stays until that fix has had a short run on its card).
@@ -260,7 +260,7 @@ CUDA_VISIBLE_DEVICES="" OFFLINE_AI_COMFY_PORT=18188 env/bin/python -m pytest -q
 ```
 
 Expected: everything passes, in 8 to 15 minutes (`pytest-timeout` is not installed: don't pass `--timeout`). The
-verify and demo scripts can't run beside the app. Last full run (2026-12-18, the branch `bugfix-oom-warning`): **4,068 passed, 4 skipped,
+verify and demo scripts can't run beside the app. Last full run (2026-12-18, the branch `bugfix-export-product`): **4,086 passed, 4 skipped,
 none failed**. P0-13 reads the real card and can fail while another job uses it.
 
 **How the work is shared:** one session uses the card, works in the main folder and changes no app code; another fixes bugs
@@ -307,7 +307,7 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    (9.1; built: `scripts/acceptance.py`, `docs/ACCEPTANCE.md`; on machine 3's card it passes, DV-436, 2026-12-18: 1 h 44 min, every step
    as in its last real run), then KI-401 and KI-351 (built: an out-of-memory error in a step's logs fails it when the step's checks fail and is a warning when they pass (CP), the card is counted in MiB ÷ 1,000, a near-full card only warns, and `--idle-card-gb` allows for a desktop on the card; on the card DV-437 passes), then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3; written 2026-12-18). **Next, in this order (the owner's answers CP and CR, 2026-12-18):**
    CP's follow-up (`scripts/acceptance.py`: an out-of-memory line in a step whose own checks pass is a warning, not a failure; `docs/ACCEPTANCE.md`,
-   `docs/TROUBLESHOOTING.md` row 70; built 2026-12-18), then the rest of 9.3 (`export_product.py`, the product READMEs checked against the code), then the
+   `docs/TROUBLESHOOTING.md` row 70; built 2026-12-18), then the rest of 9.3 (`scripts/export_product.py`, the product READMEs checked against the code; built 2026-12-18), then the
    size audit (9.2; a report, nothing deleted without the owner's OK), then the 77 partly passed rows (part of 8.5).
 4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC
    (§4a), then the checks without a network. 8 rows have never run:

@@ -4968,3 +4968,54 @@ same in both modes.
   recovered warns, and one that crashed fails. E-03 with one of each fails and warns, and the report of a recovered step
   shows "PASS (warning)" and its lines.
 - The full test suite: 4,068 passed, 4 skipped, none failed.
+
+## 2026-12-18 — Task 9.3: `scripts/export_product.py` and the product READMEs checked against the code (the owner's answer CR; branch `bugfix-export-product`)
+
+No card needed: the export reads the repository and writes one zip.
+
+- **`scripts/export_product.py <product>`** (`--list` names the 11: the six products, Virtual Staging, and the
+  Atelier's four modules) writes `exports/<product>_<date>_<commit>.zip` (gitignored; `--out DIR` elsewhere). It is
+  a plain zip, not encrypted (CC). It holds the product's committed folder and its page with the page's own scripts,
+  at their paths in the repository, plus `MANIFEST.md` and `manifest.json`. A mode or module comes with the page it is
+  part of, so Virtual Staging brings Image Studio's page whole. The manifest is made from the code, not written by
+  hand. It lists:
+  - every file with its size and SHA-256;
+  - the API routes the app serves from the product's modules, read from `backend.main.app`. A router included in
+    another one keeps its own object in FastAPI 0.165, so the prefixes are added up along the way; that is how the
+    Knowledge Base's `/api/kb/add` and `/api/kb/file/...` get their prefix;
+  - the shared backend modules it imports and the shell files its page loads, both from the same commit;
+  - the `MODEL_TABLE` keys its code names, with VRAM and licences from the two downloaders, and whether a key is an
+    optional pack. A model of two repositories (Higgs Audio's model and tokenizer) is matched repository by
+    repository;
+  - the ComfyUI files its recipes and settings name. A controlnet_aux preprocessor counts as its checkpoints, so
+    Depth-Anything-V2's CC-BY-NC-4.0 shows;
+  - the node packs, from `docs/COMFYUI_CUSTOM_NODES.md`;
+  - the engines, with their sections in `INSTALL_LINUX.md`;
+  - everything non-commercial or restricted;
+  - the other products whose recipes it runs through shared modules. Virtual Staging, Video Studio and Clothes
+    Designer run Image Studio's.
+
+  A page script that isn't committed stops the export (exit 2). All 11 exported: 11 to 68 files each (40 to 784 KB),
+  with no caches.
+- **The READMEs**, 18 of them under `backend/products/` and `backend/knowledge_base/`, were checked by a script
+  against the code. Every `/api/` path they name is served, and every route of a product is named in its README.
+  Every recipe a workflows README names exists, and every recipe is named; the missing ones it names were removed
+  on purpose and say so. The `config` names, `OFFLINE_AI_*` variables and file names they cite exist. The numbers
+  next to a setting's name match its value. The issues they cite as still happening are open. One gap: nine READMEs
+  didn't name the `MODEL_TABLE` keys their code loads (Text Hub, Image Studio, Virtual Staging, the Atelier and its
+  four modules, the Knowledge Base), so each now has a short "Models" section. Audio and Video Studio already named
+  theirs.
+- `01_PROJECT_DESIGN.md` "Project Folder Structure" names the command for handing over a product, and its tree
+  lists `acceptance.py`, `export_product.py` and the Phase 9 documents written so far.
+- Tests: `tests/test_export_product.py`, 18 new. They check:
+  - every product's files are committed, and every script a product page loads is in an export;
+  - every engine is described;
+  - Virtual Staging's zip holds exactly its committed files under one folder, with checksums that match;
+  - its manifest gives its routes, shared modules, models, preprocessor checkpoints, node packs and licences, and
+    names Image Studio for the recipes it shares;
+  - a product without recipes has no ComfyUI section;
+  - licence names merge, and two-repository models get their licence;
+  - `--list`, an unknown product and a file not committed behave as described;
+  - an export changes nothing in the repository;
+  - every product README names every model key its code loads, and every `/api/` path a README names is served.
+- The full test suite: 4,086 passed, 4 skipped, none failed (11 min 28 s).
