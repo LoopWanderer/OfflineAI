@@ -308,7 +308,7 @@ def fill_depth_strength(mode: str, structure_fidelity: float) -> float:
     cfg = config.IMAGE_STUDIO_STAGING_MODE_SAMPLER[mode]
     default = control_strength(config.IMAGE_STUDIO_STAGING_DEFAULT_STRUCTURE_FIDELITY)
     ratio = control_strength(structure_fidelity) / default if default > 0 else 1.0
-    return round(max(0.0, min(1.0, float(cfg.get("depth", 0.65)) * ratio)), 4)
+    return round(max(0.0, min(1.0, float(cfg.get("depth", 0.75)) * ratio)), 4)
 
 
 def sampler_params(mode: str, creativity: float) -> Tuple[float, float]:
