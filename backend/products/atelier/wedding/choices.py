@@ -22,7 +22,7 @@ name doesn't say what the line is, `names.py` has given it another one before. W
                           | "hours" (the note names other hours) | "tables" (the app counts one
                           per table, `tables.py`) | "one" (there is only one of it, `tables.py`)
                           | "headcount" (nobody said how many guests come, and the line is
-                          counted per guest or per table: KI-271)
+                          counted per guest or per table, or is more than one piece: KI-271)
     item["price_of"]      {"thing", "named", "its_price"}: the offers give this line's price
                           for another thing than its name or note says (KI-271, `names.py`)
     item["double"]        1, 2 ...: the lines with the same number are the same thing
@@ -71,13 +71,22 @@ def mark_hours(plan: Dict[str, Any]) -> None:
 
 
 def mark_headcount(plan: Dict[str, Any], *, guests: Optional[int] = None) -> None:
-    """Nobody said how many guests come: mark every line counted per guest or per table that
-    has no other question, in place (KI-271). The model assumed a number for all of them."""
+    """Nobody said how many guests come: mark every line that has no other question and whose
+    number may follow from it, in place (KI-271). The model assumed a number for all of them.
+    That is every line counted per guest or per table, and every other line of more than one,
+    but for people paid by the hour and a price for the whole: on the card (DV-432) the model
+    wrote table pieces as 100 or 10 "pieces". The page's sentence for those doesn't say guests
+    or tables: they may be two photographers."""
     if guests:
         return
     for item in budget.lines_of(plan):
-        if ("ask" not in item and "price" in item
-                and item.get("unit") in (budget.UNIT_GUEST, budget.UNIT_TABLE)):
+        if "ask" in item or "price" not in item:
+            continue
+        unit = item.get("unit")
+        per_head = unit in (budget.UNIT_GUEST, budget.UNIT_TABLE)
+        several = (unit not in (budget.UNIT_HOUR, budget.UNIT_TOTAL)
+                   and budget.is_number(item.get("quantity")) and item["quantity"] > 1)
+        if per_head or several:
             item["ask"] = ASK_HEADCOUNT
 
 

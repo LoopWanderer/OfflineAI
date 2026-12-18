@@ -483,6 +483,19 @@ def test_every_line_counted_per_guest_asks_when_nobody_said_how_many_come():
     assert asked["Waiters"] is asked["Bridal bouquet"] is asked["Flower arch"] is None
 
 
+def test_pieces_of_more_than_one_ask_too_when_nobody_said_how_many_come():
+    """DV-432 on the card: the model wrote the table pieces as 100 and 10 "pieces"; no question."""
+    _, items = planned([line("Three-course dinner", 58, 100), line("Table arrangement", 28, 100, "piece"),
+                        line("Table arrangement", 28, 10, "piece"), line("Bridal bouquet", 145, 1, "piece"),
+                        line("Waiters", 34, 4, "hour", hours=5), line("Flower arch", 390, 1, "total"),
+                        line("Photographers", 900, 2, "total")],
+                       brief="A wedding in May.", offers=ENGLISH, guests=None)
+    assert [i.get("ask") for i in items] == ["headcount", "headcount", "headcount", None, None, None, None]
+    # With a number of guests the pieces stay as they are.
+    _, items = planned([line("Table arrangement", 28, 10, "piece")], brief=NAMED, offers=ENGLISH, guests=40)
+    assert items[0].get("ask") is None
+
+
 def test_with_a_number_of_guests_nothing_asks_about_it():
     _, items = planned([line("Three-course dinner", 58, 40), line("Table arrangement", 28, 5, "table")],
                        brief=NAMED, offers=ENGLISH, guests=40)

@@ -67,7 +67,8 @@ POST   /music                     -> job
   is marked. Two lines for the same thing are marked too; on the page "Keep only this one" leaves the other out of the
   total, "Count it too" takes it back. It happens once, when the plan is made: what somebody typed and saved plans
   stay as they are. Where nobody said how many guests come, every line counted per guest or per table asks
-  for the number (KI-271).
+  for the number, and so does any other line of more than one piece (KI-271; not people paid by the hour,
+  not a price for the whole).
 - `hours.py` — people paid by the hour (KI-213): whether a line's note names other hours than its sum uses ("4 waiters
   for 4 hours each", counted with one). Such a line is marked by `choices.py`; no number changes.
 - `names.py` — what a line is when its name doesn't say it (KI-260): five lines called by the caterer's name get the names

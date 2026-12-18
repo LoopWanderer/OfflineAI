@@ -328,19 +328,21 @@ def test_a_line_asks_how_many_guests_come(budget_page):
     seen = budget_page("""
         plan = { ...plan, sections: [{ title: 'All', items: [
           line('Vegetarian menu', 5200, { price: 52, unit: 'guest', quantity: 100, ask: 'headcount' }),
-          line('Table arrangement', 2800, { price: 28, unit: 'table', quantity: 100, ask: 'headcount' })] }] };
+          line('Table arrangement', 2800, { price: 28, unit: 'table', quantity: 100, ask: 'headcount' }),
+          line('Table arrangement', 280, { price: 28, unit: 'piece', quantity: 10, ask: 'headcount' })] }] };
         byId('wed-plan-back').click();
         document.querySelector('#wed-plan-list .lt-course-open').click(); await later(200);
         const note = (n) => { const next = row(n).nextElementSibling;
           return next && next.classList.contains('wed-choice-row') && !next.hidden ? next.querySelector('.wed-choice-text').textContent : null; };
-        const first = [0, 1].map(note);
+        const first = [0, 1, 2].map(note);
         type(1, 'quantity', '5');
-        return { first, after: [0, 1].map(note), items: await save() };
+        return { first, after: [0, 1, 2].map(note), items: await save() };
     """)
     said = "Nobody said how many guests come, so this is counted for 100 guests. Please check the number."
-    assert seen["first"] == [said, said.replace("guests.", "tables.")]
-    assert seen["after"] == [said, None]
-    assert [i.get("ask") for i in seen["items"]] == ["headcount", None]
+    pieces = "Nobody said how many guests come, and this number may depend on it. Please check it."
+    assert seen["first"] == [said, said.replace("guests.", "tables."), pieces]
+    assert seen["after"] == [said, None, pieces]
+    assert [i.get("ask") for i in seen["items"]] == ["headcount", None, "headcount"]
 
 
 def test_a_line_asks_when_its_price_is_another_things(budget_page):

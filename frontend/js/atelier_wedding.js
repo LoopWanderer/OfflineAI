@@ -437,9 +437,11 @@
         said.push("There is only one of these at a wedding, so the app counts it once. If you need more, change the number.");
       } else if (tr.dataset.ask === "headcount") {
         const count = numberIn(tr, "quantity");
-        const what = tr.dataset.unit === "table" ? "table" : "guest";
-        said.push(`Nobody said how many guests come, so this is counted for ${money(count)} ${what}${count === 1 ? "" : "s"}. ` +
-          "Please check the number.");
+        const what = { guest: "guest", table: "table" }[tr.dataset.unit];
+        said.push(what
+          ? `Nobody said how many guests come, so this is counted for ${money(count)} ${what}${count === 1 ? "" : "s"}. ` +
+            "Please check the number."
+          : "Nobody said how many guests come, and this number may depend on it. Please check it.");
       }
       if (tr.priceOf) {
         const p = tr.priceOf;
