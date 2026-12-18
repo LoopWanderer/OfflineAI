@@ -45,7 +45,7 @@ Code session; "Owner" means something only the owner can do or decide.
 
 ### Phases 0 to 7: build the app — done
 
-Every task is built and tested in mock mode (4,030 tests, 2026-12-18) and has run on the card under Linux. The last two
+Every task is built and tested in mock mode (4,031 tests, 2026-12-18) and has run on the card under Linux. The last two
 columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase they belong to (retired rows left out).
 
 | Phase | Tasks | Passed / in part on Linux | Still pending |
@@ -58,9 +58,9 @@ columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase the
 | 5 Audio Studio | 5.1 page · 5.2 speech and voice cloning · 5.3 transcription · ~~5.4 voice conversion~~ (removed) · 5.5 music · 5.6 offline verification | 18 / 3 | 2: a real microphone, other browsers |
 | 6 Atelier | 6.1 page · 6.2 Language Teacher · 6.5 Wedding · Brand Designer and Clothes Designer (added 2026-12-08) · 6.8 offline verification · ~~6.3, 6.4, 6.6, 6.7~~ (removed) | 9 / 3 | 1: no network |
 | 7 Video Studio | ~~7.1 video generation~~ (removed) · 7.2 face swap · 7.3 upscale · 7.4 style · 7.5 offline verification | 11 / 2 | 0 |
-| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 73 / 39 | 1: the "Keep this" brush (DV-433) |
+| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 73 / 39 | 2: the "Keep this" brush (DV-433), budget lines in pieces (DV-434) |
 
-In all: 390 rows; 222 pass, 77 partly pass, 2 failed (accepted as known limits), 9 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
+In all: 391 rows; 222 pass, 77 partly pass, 2 failed (accepted as known limits), 10 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
 
 ### Phase 8: bring-up on real hardware — done on machine 3, except the runs without a network
 
@@ -257,7 +257,7 @@ CUDA_VISIBLE_DEVICES="" OFFLINE_AI_COMFY_PORT=18188 env/bin/python -m pytest -q
 ```
 
 Expected: everything passes, in 8 to 15 minutes (`pytest-timeout` is not installed: don't pass `--timeout`). The
-verify and demo scripts can't run beside the app. Last full run (2026-12-18, the branch `bugfix-dec18` with the "Keep this" brush): **4,030 passed, 4 skipped,
+verify and demo scripts can't run beside the app. Last full run (2026-12-18, the branch `bugfix-ki271-pieces`): **4,031 passed, 4 skipped,
 none failed**. P0-13 reads the real card and can fail while another job uses it.
 
 **How the work is shared:** one session uses the card, works in the main folder and changes no app code; another fixes bugs
@@ -287,8 +287,9 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
 1. **The owner's answers of 2026-12-18: three of four card checks done** (2026-12-18). Furnish at `depth` 0.65 (DV-430) passes: each
    picture is what DV-420 found at slider 0.6, 1 of 12 clearly broken. The business card (DV-431) passes: 300 dpi, 3.5 × 2 inches, a
    tile only where it helps; the printer is left (DV-286). Budgets (DV-432) partly: the page and "Add a line" are right, but without
-   guests the table pieces asked nothing in two of three plans, because the model counted them in pieces (KI-271). **Next: DV-433**,
-   the "Keep this" brush on a kitchen and a radiator (~25 min); the brush is on `main` (68d5ddf).
+   guests the table pieces asked nothing in two of three plans, because the model counted them in pieces (KI-271); since the follow-up
+   such lines ask too (DV-434, ~5 min). **Next: DV-433**, the "Keep this" brush on a kitchen and a radiator (~25 min); the brush is on
+   `main` (68d5ddf).
 2. **`docs/VRAM_MEASURED.md`** (rest of 8.4), after DV-433: 14 of about 30 jobs measured, the rest (a novel, the Knowledge Base,
    audio, video, Atelier) in one more run of `g17_jobs.py` (`PART=novel,kb,audio,video,atelier`, ~45 min), then the page (~45 min).
    **Copy of `~/bringup_inputs`:** one archive for the owner to download through the browser desktop,

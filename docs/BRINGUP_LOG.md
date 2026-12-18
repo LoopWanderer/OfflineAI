@@ -4654,3 +4654,17 @@ Ran on commit `6ff63a4`, with the app in real mode (`vlm`, `embeddings`, `whispe
 New tools in `~/bringup_inputs/dv_checks/tools/`: `g17_jobs.py`, `g18_furnish.py`, `g18_kits.py`, `g18_budget.py`, `g18_chain.sh`,
 `g18_sheet.py`, `ruler_sheet.py`, `kit_sheet.py`, `floor_line.py` (tried and not used: furniture edges outweigh the skirting). Results in
 `run_g17_vram`, `run_g18_furnish`, `run_g18_kits`, `run_g18_budget`.
+
+## 2026-12-18 — Machine 3: budget lines in pieces ask about the guests too (KI-271, after DV-432; branch `bugfix-ki271-pieces`)
+
+DV-432 found that without a number of guests the model wrote the table pieces as 100 or 10 "pieces" (the florist's "28 euros each"),
+and such lines asked nothing. The coordinator passed on the follow-up (the owner's answer CH). In mock mode, in a worktree.
+
+- Without a number of guests, every line with no other question asks when it is counted per guest or per table (as before) or is more
+  than one in any other unit, but for people paid by the hour and a price for the whole. The page's sentence for these names neither
+  guests nor tables, since they may be two photographers: "Nobody said how many guests come, and this number may depend on it. Please
+  check it." Replayed on DV-432's three plans (`run_g18_budget/results/noguests_*.json`): the table pieces at 100 and 10 now ask; the
+  bouquets (1), the arch and the waiters don't. A quantity written as text ("100") isn't asked about. Card check DV-434 (~5 min).
+
+**Tests:** 4,031 passed, 4 skipped, none failed (the full suite on `354ec73`, the same code as `acece3e` before the rebase onto the
+card results, the card hidden, 11 min 29 s).
