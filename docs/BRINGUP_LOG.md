@@ -4870,3 +4870,24 @@ New tool: `g22_sheet.py` (contact sheets, three frames from each clip). Results 
   `.sha256` beside it. Unpack after parts 1 and 2; move `acceptance_runs/` into the repository folder.
 - **Next:** the bug-fix session, after its restart: KI-401 and KI-351 together (the suite's card checks), then `docs/TROUBLESHOOTING.md`
   and `docs/LICENSES.md` (CL). Machine 3 stays until the owner has the three parts (CM).
+
+## 2026-12-18 — Machine 3: the acceptance suite's memory step (KI-351, KI-401; branch `bugfix-acceptance-memory`)
+
+The owner's answer CN, passed on by the coordinator with KI-401. In mock mode, in a worktree.
+
+- **An out-of-memory error fails the step it happens in.** Each step reads only what it added to its own log (the tour
+  server's, the verify script's, phase 0's own server's) and to ComfyUI's and llama-server's logs, and looks for what CUDA,
+  PyTorch, ComfyUI and llama.cpp print (`out of memory`, `OutOfMemoryError`, `CUBLAS_STATUS_ALLOC_FAILED`, `Got an OOM`).
+  Phase 3's forced fallback writes two such lines in mock mode, marked SIMULATED; those don't count. llama-server's log on
+  machine 3 holds three real ones from the bring-up (`cudaMalloc failed: out of memory`), which the pattern finds. DV-436's
+  run added none, and ComfyUI's log has none at all.
+- **The card is counted as the documents count it**, MiB ÷ 1,000, and the report says so under its table. E-03 is now "No
+  job ran out of the card's memory": it names the steps that ran out, and gives the highest reading and its step, the run's
+  own share above the level at the start (KI-401), and what was left of the card's total. Within 250 MiB of the total it
+  warns, without failing; the verdict line names the warning. On DV-436's numbers: 15.93 GB in P6, 447 MiB left, no warning.
+- **KI-401:** `--idle-card-gb` sets A-02's limit, and `docs/ACCEPTANCE.md` §1 says to log out of the desktop and run from a
+  text console.
+- The seven verify scripts' "within the 16GB budget" checks stay as they are: what can fail in them is the estimates, which
+  is still right; their meter part can't fail on a card, and E-03 now judges the card (KI-351 has the reasons).
+- Tests: 8 new in `tests/test_acceptance.py` (32 there); the full suite 4,066 passed, 4 skipped, none failed (11 min 25 s).
+  The whole acceptance suite in mock mode passes, E-03 a SKIP. DV-437 for the card: `--only tour,6`, about 25 minutes.
