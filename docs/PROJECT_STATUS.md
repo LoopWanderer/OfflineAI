@@ -58,9 +58,9 @@ columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase the
 | 5 Audio Studio | 5.1 page · 5.2 speech and voice cloning · 5.3 transcription · ~~5.4 voice conversion~~ (removed) · 5.5 music · 5.6 offline verification | 18 / 3 | 2: a real microphone, other browsers |
 | 6 Atelier | 6.1 page · 6.2 Language Teacher · 6.5 Wedding · Brand Designer and Clothes Designer (added 2026-12-08) · 6.8 offline verification · ~~6.3, 6.4, 6.6, 6.7~~ (removed) | 9 / 3 | 1: no network |
 | 7 Video Studio | ~~7.1 video generation~~ (removed) · 7.2 face swap · 7.3 upscale · 7.4 style · 7.5 offline verification | 11 / 2 | 0 |
-| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 73 / 39 | 2: the "Keep this" brush (DV-433), budget lines in pieces (DV-434) |
+| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 75 / 39 | 0 |
 
-In all: 391 rows; 222 pass, 77 partly pass, 2 failed (accepted as known limits), 10 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
+In all: 391 rows; 224 pass, 77 partly pass, 2 failed (accepted as known limits), 8 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
 
 ### Phase 8: bring-up on real hardware — done on machine 3, except the runs without a network
 
@@ -71,7 +71,7 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 | 8.1 | Install everything, download all models | done on machine 3 (§4). **Next: the owner's Ubuntu PC** | Claude; the owner provides the PC and the Hugging Face login | the PC: its card, driver, RAM and free disk have to be checked first |
 | 8.2 | Switch each engine from mock to real, one at a time | done, but for the optional packs, which are not in 1.0 (§3) | Claude | – |
 | 8.3 | Run every ComfyUI recipe for real and repair it | done: all but `tryon_mask.json`, dropped (KI-049) | Claude | – |
-| 8.4 | Keep everything under 16 GB; try every fallback | done: the highest peak is 15.95 GB, and the fallbacks to smaller models have been forced. `docs/VRAM_MEASURED.md` begun: 14 of about 30 jobs without a number of their own measured one at a time (`g17_jobs.py`) | Claude | the card checks of the fixes come first |
+| 8.4 | Keep everything under 16 GB; try every fallback | done: the highest peak is 15.95 GB, and the fallbacks to smaller models have been forced. `docs/VRAM_MEASURED.md` begun: 14 of about 30 jobs without a number of their own measured one at a time (`g17_jobs.py`) | Claude | nothing |
 | 8.5 | The checklists `VERIFY_PHASE0` to `7` without a network; go through the 77 partly passed rows (pass, accept or fix); make real mode the default | the scripts pass with the network connected, and the runs sent nothing out. The rest isn't started | Claude; the owner for eyes and ears, and for the cable | nothing for the partly passed rows; 8.1 on the PC for the rest |
 
 ### Phase 9: final acceptance — not started
@@ -95,7 +95,7 @@ The owner's open question is in `OWNER_DECISIONS.md` (F, which waits for the fin
 | Audio Studio | seven languages, voice clones, transcription, songs, repaint, extend, retake, mix | a few transcriptions lose their last seconds (KI-236) |
 | Video Studio | face swap on the GPU, upscale with Enhance, six filter looks, the Anime look | Anime is weak on close-ups (DV-305); a clip filmed with a real phone hasn't been tried (DV-283) |
 | Language Teacher | courses in seven languages, flashcards, speaking practice | wrong facts (KI-220; the page says so); Japanese kanji against kana counts as a miss (KI-067) |
-| Wedding | checklist, timeline, budget, invitations, photos, music | a budget can leave things out (the page names them, KI-265; a line can be added since 2026-12-18, KI-219); without a number of guests it plans for 100; lines per guest or per table ask, but table pieces the model counts in pieces don't (KI-271, DV-432) |
+| Wedding | checklist, timeline, budget, invitations, photos, music | a budget can leave things out (the page names them, KI-265; a line can be added since 2026-12-18, KI-219); without a number of guests it plans for 100; lines per guest or per table, and more than one of anything else, ask (KI-271, DV-434); a per-table piece the model counts once doesn't |
 | Brand Designer | concept, logo marks, brand kit | an invented name in a mark (KI-269); dark parts of a mark sink into a dark product photo (KI-215) |
 | Clothes Designer | design, try-on in layers; shoes stay under trousers and dresses, long coats and tunics are long | a "maxi" dress draws the shoes anew, and so can boots under a dress (KI-257); "mini" and "maxi" come out much like "midi" (KI-275; the page says so) |
 
@@ -284,13 +284,12 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
 
 ## 6. Next tasks, in order
 
-1. **The owner's answers of 2026-12-18: three of four card checks done** (2026-12-18). Furnish at `depth` 0.65 (DV-430) passes: each
+1. **The owner's answers of 2026-12-18: all five card checks done** (2026-12-18). Furnish at `depth` 0.65 (DV-430) passes: each
    picture is what DV-420 found at slider 0.6, 1 of 12 clearly broken. The business card (DV-431) passes: 300 dpi, 3.5 × 2 inches, a
-   tile only where it helps; the printer is left (DV-286). Budgets (DV-432) partly: the page and "Add a line" are right, but without
-   guests the table pieces asked nothing in two of three plans, because the model counted them in pieces (KI-271); since the follow-up
-   such lines ask too (DV-434, ~5 min). **Next: DV-433**, the "Keep this" brush on a kitchen and a radiator (~25 min); the brush is on
-   `main` (68d5ddf).
-2. **`docs/VRAM_MEASURED.md`** (rest of 8.4), after DV-433: 14 of about 30 jobs measured, the rest (a novel, the Knowledge Base,
+   tile only where it helps; the printer is left (DV-286). Budgets: DV-432 partly, its follow-up DV-434 passes (table pieces in
+   pieces ask now). The "Keep this" brush (DV-433) passes: the brushed kitchen units and the radiator stay the photo, the furniture
+   beside them joins without a seam, Restyle sends no brush.
+2. **`docs/VRAM_MEASURED.md`** (rest of 8.4), now: 14 of about 30 jobs measured, the rest (a novel, the Knowledge Base,
    audio, video, Atelier) in one more run of `g17_jobs.py` (`PART=novel,kb,audio,video,atelier`, ~45 min), then the page (~45 min).
    **Copy of `~/bringup_inputs`:** one archive for the owner to download through the browser desktop,
    `~/Desktop/Downloads/bringup_inputs_2026-12-18.tar` (1.9 GB, with a `.sha256` beside it; question CJ). After the next card checks a

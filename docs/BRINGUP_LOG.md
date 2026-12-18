@@ -4668,3 +4668,24 @@ and such lines asked nothing. The coordinator passed on the follow-up (the owner
 
 **Tests:** 4,031 passed, 4 skipped, none failed (the full suite on `354ec73`, the same code as `acece3e` before the rebase onto the
 card results, the card hidden, 11 min 29 s).
+
+## 2026-12-18 — Machine 3: the card checks of part 2 and the follow-up (DV-433, DV-434)
+
+DV-433 ran on `68d5ddf` through `scripts/test_staging.py` (one process and ComfyUI per picture) and on the page; DV-434 on `c934c84`.
+
+| Job | Time | Peak VRAM (card) | Peak RAM |
+|---|--:|--:|--:|
+| Seven Furnish pictures: the kitchen with and without "Keep this", three seeds; the radiator (DV-433) | 179–195 s each | 12.35 GB | 9.4 GB |
+| "Keep this" brushed by hand on the page, then Restyle (DV-433) | 223 s | 11.13 GB | 9.4 GB |
+| Three budgets without guests and the page (DV-434) | 100 s | 7.21 GB | 3.5 GB |
+
+- **DV-433 passes.** In the brushed box the picture is the photo, 0.9 to 1.7/255 from it, where without the brush it is 20 to 41 away
+  and the units, worktop and tap are new each time. Outside the box a full set of furniture and no line along its edge; the radiator
+  stays. The kitchen box keeps 23 % of the band (its own size; the row guessed a third). Brushed by hand on the page (28 % kept) the result
+  is the same, and Restyle's request has no `keep`. One broken piece in seed 20261210 (a glass table top on one post, KI-262's kind).
+  The first page run went wrong in the tool (it took the furnish request for Restyle's and cancelled it); `run_g19_page_try1` keeps it.
+- **DV-434 passes.** Without guests the table pieces ask in pieces (× 100) as per table; single things and the waiters don't; typing a
+  number removes the sentence. A table piece the model counted once (× 1 in pieces, "for each table") doesn't ask, being one piece.
+
+New tools in `~/bringup_inputs/dv_checks/tools/`: `g19_chain.sh`, `g19_sheet.py`, `g19_page.py`, `g20_budget.py`, `g20_chain.sh`. Results in
+`run_g19_keep` (sheet), `run_g19_page`, `run_g20_budget`.
