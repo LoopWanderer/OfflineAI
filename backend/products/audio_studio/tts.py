@@ -335,6 +335,12 @@ def check_language(language: str) -> None:
 
 _TOO_LONG = 1.5
 _SAME_LENGTH = 1.3  # takes that differ by less than this: a slow voice, not made-up words
+# German (KI-352): "Guten Morgen." came out three to six times too long in 6 of 8 takes on the
+# card, once in all three. A German take this many times too long has made-up words, so it is
+# never taken for a slow voice; when every take is, the sentence gets more. Other languages
+# stay as KI-198 left them.
+_FAR_TOO_LONG = 3.0
+_MORE_TAKES = {"de": 2}
 
 
 def expected_speech_s(text: str, language: str = "en") -> float:
@@ -357,6 +363,19 @@ def expected_speech_s(text: str, language: str = "en") -> float:
             elif char in ",;:–—…(，、；：（.!?。！？":
                 seconds += 0.3
     return seconds - (0.3 if text.rstrip()[-1:] in tuple(".!?…。！？") else 0.0)
+
+
+def _without_full_stop(sentence: str, language: str) -> str:
+    """The sentence as XTTS gets it. A final full stop makes it go on with words of its own:
+    Russian 6 of 15 with it, none without (KI-198); German, every one of the 10 clips with
+    made-up words in four runs ended in one, none of those with "?" (KI-352). In Russian the
+    pause after the sentence stayed as long; German's is checked in DV-439. "!", "?" and "…"
+    stay, and so does a German ordinal ("am 3.")."""
+    if language == "ru" and re.search(r"[^.]\.$", sentence):
+        return sentence[:-1]
+    if language == "de" and re.search(r"[^.\d]\.$", sentence):
+        return sentence[:-1]
+    return sentence
 
 
 def speech_length_s(samples: "np.ndarray", sample_rate: int) -> float:
@@ -779,17 +798,18 @@ class RealXTTS(Synthesizer):
 
     def _speak(self, sentence: str, language: str, code: str, voice: Dict[str, str]) -> "np.ndarray":
         """One sentence. When it comes out far too long, XTTS has gone on with words of its
-        own: it is spoken again, and the shortest take is kept (KI-198)."""
+        own: it is spoken again, and the shortest take is kept (KI-198). A German sentence
+        whose every take is far too long gets more takes (KI-352)."""
         import numpy as np
 
-        if language == "ru" and re.search(r"[^.]\.$", sentence):
-            # With its full stop, 6 of 15 Russian sentences ended in a word nobody wrote;
-            # without it none, and the pause after it is as long. "!" is fine as it is.
-            sentence = sentence[:-1]
+        sentence = _without_full_stop(sentence, language)
         key = (*voice.values(), language)
         usual = expected_speech_s(sentence, language) * self._pace.get(key, 1.0)
+        more = _MORE_TAKES.get(language, 0)
         takes: List[Tuple[float, "np.ndarray"]] = []
-        for _ in range(1 + max(0, config.AUDIO_STUDIO_XTTS_EXTRA_TAKES)):
+        allowed = 1 + max(0, config.AUDIO_STUDIO_XTTS_EXTRA_TAKES)
+        more_given = False
+        while len(takes) < allowed:
             job_context.check_cancelled()
             samples = np.asarray(
                 self._tts.tts(text=sentence, language=code, split_sentences=False, **voice),
@@ -801,8 +821,14 @@ class RealXTTS(Synthesizer):
                 break
             log.info("XTTS: %.1f s for a sentence of about %.1f s (%d characters, %s), "
                      "probably words of its own", length, usual, len(sentence), language)
+            if (more and not more_given and 1 < len(takes) == allowed
+                    and all(took >= _FAR_TOO_LONG * usual for took, _ in takes)):
+                more_given, allowed = True, allowed + more
+                log.info("XTTS: every take was far too long; %d more", more)
         shortest, samples = min(takes, key=lambda take: take[0])
         longest = max(length for length, _ in takes)
+        if more and shortest >= _FAR_TOO_LONG * usual:
+            return samples  # made-up words every time, not a slow voice: learn no pace from it
         if len(takes) > 1 and shortest > _TOO_LONG * usual and longest <= _SAME_LENGTH * shortest:
             # Every take took about as long: this voice speaks slowly. Don't ask again.
             self._pace[key] = self._pace.get(key, 1.0) * shortest / usual

@@ -199,7 +199,7 @@ def test_only_the_bad_sentence_is_spoken_again():
     engine = _xtts([1.0, 9.0, 1.2, 1.1])
     _say(engine, "Guten Morgen. Wie geht es dir? Mir geht es gut.", "de")
     assert [call[0] for call in engine._tts.said] == [
-        "Guten Morgen.", "Wie geht es dir?", "Wie geht es dir?", "Mir geht es gut."]
+        "Guten Morgen", "Wie geht es dir?", "Wie geht es dir?", "Mir geht es gut"]
 
 
 def test_when_no_take_is_right_the_shortest_is_kept():
@@ -233,6 +233,57 @@ def test_a_russian_sentence_goes_to_the_voice_without_its_full_stop():
     engine = _xtts()
     _say(engine, "Good morning.", "en")
     assert engine._tts.said[0][0] == "Good morning."
+
+
+# -- German: words nobody wrote (KI-352) ----------------------------------------------------
+
+
+def test_a_german_sentence_goes_to_the_voice_without_its_full_stop():
+    """All 10 German clips with made-up words in four runs on the card ended in a full stop."""
+    engine = _xtts()
+    _say(engine, "Guten Morgen. Wo ist der Bahnhof? Hör auf! Und dann…", "de")
+    assert [call[0] for call in engine._tts.said] == ["Guten Morgen", "Wo ist der Bahnhof?", "Hör auf!", "Und dann…"]
+    engine = _xtts()
+    _say(engine, "Wir kommen am 3.", "de")  # an ordinal keeps its point
+    assert engine._tts.said[-1][0] == "Wir kommen am 3."
+    for language, text in (("fr", "Bonjour."), ("es", "Buenos días."), ("en", "Good morning.")):
+        engine = _xtts()
+        _say(engine, text, language)
+        assert engine._tts.said[0][0] == text
+
+
+def test_a_german_sentence_far_too_long_every_time_gets_two_more_takes():
+    """DV-362's first "Guten Morgen.": 5.4, 5.9 and 7.6 s for about 1.2 s, all kept from the shortest."""
+    engine = _xtts([5.4, 5.9, 7.6, 1.0])
+    assert _say(engine, "Guten Morgen.", "de") == pytest.approx(1.0 + 0.42, abs=0.05)
+    assert len(engine._tts.said) == 4
+    engine = _xtts([5.4, 5.9, 7.6, 6.0, 6.5, 1.0])
+    assert _say(engine, "Guten Morgen.", "de") == pytest.approx(5.4 + 0.42, abs=0.05)
+    assert len(engine._tts.said) == 5  # two more, not more than that
+
+
+def test_more_takes_only_when_every_take_is_far_too_long_and_only_in_german(monkeypatch):
+    engine = _xtts([5.8, 2.6, 2.4, 1.0])  # 2.6 s is too long, but not three times too long
+    _say(engine, "Guten Morgen.", "de")
+    assert len(engine._tts.said) == 3
+    engine = _xtts([10.9, 9.0, 8.0, 0.6])
+    _say(engine, "Bonjour.", "fr")
+    assert len(engine._tts.said) == 3
+    monkeypatch.setattr(config, "AUDIO_STUDIO_XTTS_EXTRA_TAKES", 0)  # switched off stays off
+    engine = _xtts([5.4, 1.0])
+    _say(engine, "Guten Morgen.", "de")
+    assert len(engine._tts.said) == 1
+
+
+def test_german_takes_far_too_long_are_not_taken_for_a_slow_voice():
+    """5.8, 5.8 and 6.0 s look like a voice five times as slow; learning that would let every
+    later German sentence of the session through without a second take."""
+    engine = _xtts([5.8, 5.8, 6.0, 5.9, 6.1])
+    _say(engine, "Guten Morgen.", "de")
+    assert len(engine._tts.said) == 5
+    engine._tts.lengths = [5.0, 1.0]
+    _say(engine, "Guten Morgen.", "de")
+    assert len(engine._tts.said) == 7
 
 
 # -- Japanese numbers (KI-234) ------------------------------------------------------------
