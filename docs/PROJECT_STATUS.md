@@ -83,8 +83,9 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 | 9.3 | The handover docs: `TROUBLESHOOTING.md`, `LICENSES.md`, `export_product.py`. No encrypted bundle (the owner's answer CC): the PC gets the code from GitHub | not started; can be done now | Claude | nothing |
 | 9.4 | Sign-off: fresh start, no network, everything once more, then the tag | not started | Owner | 8.5, 9.1 to 9.3 |
 
-The owner's open questions are in `OWNER_DECISIONS.md`: F (waits for the final machine), and since 2026-12-18 CK (long taglines,
-KI-400), CL (the next work for the bug-fix session) and CM (how long machine 3 stays).
+The owner's open question is in `OWNER_DECISIONS.md` (F, which waits for the final machine). Answered on 2026-12-18: CK (long
+taglines on two lines, KI-400), CL (the acceptance suite next, then the handover documents), CM (machine 3 stays until the suite has
+run on its card and both archives are on the owner's PC).
 
 ### What works, product by product (on the card, Linux)
 
@@ -294,9 +295,10 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    audio, video, Atelier) in one more run of `g17_jobs.py` (`PART=novel,kb,audio,video,atelier`, ~45 min), then the page (~45 min).
    **Copy of `~/bringup_inputs`:** one archive for the owner to download through the browser desktop,
    `~/Desktop/Downloads/bringup_inputs_2026-12-18.tar` (1.9 GB, with a `.sha256` beside it; question CJ). After the next card checks a
-   second archive holds only what is new. Machine 3 stays until both are on the owner's PC.
-3. **What can be done now, without waiting for anything:** the 77 partly passed rows (part of
-   8.5), the acceptance suite (9.1; the owner's question CL proposes it next, with the card of machine 3 for one real run), the size audit (9.2), `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3).
+   second archive holds only what is new. Machine 3 stays until both are on the owner's PC and the acceptance suite has run on its card (CM).
+3. **Being built now (the owner's answers CK and CL, 2026-12-18):** long taglines on two lines (KI-400), then the acceptance suite
+   (9.1), which runs once on machine 3's card, then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3). **Can be done
+   after that, without waiting for anything:** the 77 partly passed rows (part of 8.5), the size audit (9.2).
 4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC
    (§4a), then the checks without a network. 8 rows have never run:
 

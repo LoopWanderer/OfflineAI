@@ -9,14 +9,11 @@ other documents.
 | # | Question | Context | Options and recommendation | Blocks |
 |---|---|---|---|---|
 | F | KI-116: ComfyUI reads the prompt anew when RAM is short | It costs about 100 s for each further try of a staged room on machine 3, which is capped at 31 GB. A machine with 64 GB may not have it | Nothing to choose yet. Keep ComfyUI's default cache and look at it on the owner's PC; if it happens there, `OFFLINE_AI_COMFY_EXTRA_ARGS="--cache-ram 1"` is the first thing to try (on machine 3 nothing was loaded twice with it, DV-411), or `--cache-classic` as long as there is RAM for it (item 8 below) | nothing |
-| CK | KI-400: a long tagline makes the horizontal logos twice as wide | With the 80-letter tagline the page allows, `logo_horizontal.png` is 3,050 px wide instead of 1,528, so wherever it is placed at a set width the name is half as large. The business card already says so (KI-273). Found on DV-431's sheet | (a) a long tagline goes on two lines in the horizontal logos; (b) the page allows fewer letters; (c) a note like the card's; (d) leave it. Recommended: (a). A small change in mock mode, then a look at one kit | KI-400 |
-| CL | What does the bug-fix session do next? | Everything the owner approved on 2026-12-18 is built, on `main` and passed on the card. The session is idle. The roadmap's tasks that wait for nothing: the acceptance suite (9.1), the handover documents `TROUBLESHOOTING.md` and `LICENSES.md` (9.3), the size audit (9.2), the 77 partly passed rows (8.5) | (a) the acceptance suite first, then the handover documents; (b) the handover documents first; (c) wait. Recommended: (a), so that the suite can run once on machine 3's card while it is there. The session gives its time estimate before it starts (there is no measured pace for this kind of work yet) | Task 9.1, 9.3 |
-| CM | How long does machine 3 stay? | It is the only machine with everything installed and the card; the owner's PC isn't installed yet. Left on it: the memory report (about 1½ h), the second archive of the test results | (a) keep it until the acceptance suite has run once on its card and both archives are on the owner's PC; (b) let it go after the memory report and the second archive. Recommended: (a) | CL |
 
-## Decided on 2026-12-18: furnishing, budgets, five small fixes, machine 3
+## Decided on 2026-12-18: furnishing, budgets, five small fixes, machine 3, what comes next
 
-The owner followed every recommendation. The coordinator passed the work to the bug-fix session the same day; the card
-checks follow when the code is on `main`.
+The owner followed every recommendation, in the morning (AC to CJ) and in the evening (CK to CM). The coordinator passed the
+work to the bug-fix session the same day; the card checks follow when the code is on `main`.
 
 | # | Question | The owner's answer | What follows |
 |---|---|---|---|
@@ -26,6 +23,9 @@ checks follow when the code is on `main`.
 | CH | Five small fixes, all low | **Yes to all:** KI-271 (ask about the number of guests on every per-guest line, and when a line's price belongs to another thing); KI-272 (a white tile on the business card only if it adds contrast); KI-273 (save the business card at 300 dpi, and say when the tagline gets too small); KI-274 (accept Google's file names for Inter; the fonts README says fonts are read at start); KI-275 (one sentence on the Clothes Designer page that dress lengths are approximate) | Built 2026-12-18 (`bugfix-dec18`, mock mode). Card checks: DV-431 passes (the printer is left, DV-286); DV-432 partly, so lines counted in pieces ask too since the follow-up, and DV-434 passes. The tile needs a clear gain: 1.5 times the background's contrast (KI-272) |
 | CI | Delete the scratch folders of the three closed sessions? | **Yes** | Done 2026-12-18: `/tmp/claude-1000/s/738155795421` (674 MB), `040065832786` (174 MB), `187188148981` (184 MB) |
 | CJ | How to copy `~/bringup_inputs` (1.8 GB) to the owner's PC | **One archive to download** from the browser desktop (no SSH server runs on machine 3) | `~/Desktop/Downloads/bringup_inputs_2026-12-18.tar`, downloaded through the desktop's file panel; after the next card checks a second, smaller archive holds only what is new. Machine 3 stays until both are on the PC |
+| CK | KI-400: a long tagline makes the horizontal logos twice as wide (3,050 px instead of 1,528 with 80 letters), so the name looks small | **(a)**: a long tagline goes on two lines in the horizontal logos. Not chosen: fewer letters on the page, a note, leave it | The bug-fix session builds it in mock mode; a look at one kit follows. KI-400 |
+| CL | What does the bug-fix session do next? | **(a)**: the acceptance suite (Task 9.1, `scripts/acceptance.py`, `docs/ACCEPTANCE.md`) first, then the handover documents `TROUBLESHOOTING.md` and `LICENSES.md` (part of 9.3) | The session gives its time estimate before it starts. The suite runs once on machine 3's card while it is there. `dev_phases/PHASE_9_FINAL_ACCEPTANCE.md` |
+| CM | How long does machine 3 stay? | **(a)**: until the acceptance suite has run once on its card and both archives of `~/bringup_inputs` are on the owner's PC | The memory report and the second archive come first |
 
 ## Decided on 2026-12-17: the way to release 1.0
 
