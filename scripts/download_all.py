@@ -286,6 +286,9 @@ def build_manifest(
                     min_bytes=2_000_000_000,
                 ),
             ),
+            # KI-300 (the owner's answer CS): the repo also ships an ONNX copy of
+            # the model (onnx/, 2.27 GB) that nothing loads.
+            ignore_patterns=("onnx/*",),
             notes="Loaded on CPU by sentence-transformers from the shared HF cache.",
         )
     )

@@ -10,6 +10,7 @@ check. The huggingface_hub download path itself is deferred (ledger DV-025).
 
 from __future__ import annotations
 
+import fnmatch
 import sys
 from pathlib import Path
 
@@ -154,6 +155,44 @@ def test_bge_and_whisper_snapshot_into_the_shared_hf_home():
         model = by_key[key]
         assert model.kind == "hf_snapshot"
         assert model.hf_home == config.HF_HOME_DIR
+
+
+def test_bge_m3_leaves_its_unused_onnx_copy_out(tmp_path, monkeypatch):
+    """KI-300 (the owner's answer CS): the Knowledge Base loads bge-m3's PyTorch
+    weights with sentence-transformers; the repo's ONNX copy (onnx/, 2.27 GB)
+    is never read, so the snapshot leaves it out."""
+    model = {m.key: m for m in download_all.build_manifest(hf_home_dir=tmp_path / "hf")}["embeddings"]
+    assert model.ignore_patterns == ("onnx/*",)
+
+    calls = []
+
+    class FakeHub:
+        def snapshot_download(self, **kwargs):
+            calls.append(kwargs)
+            return str(tmp_path / "snapshot")
+
+    monkeypatch.setattr(download_all.model_store, "place", lambda path, is_dir=False: path)
+    download_all._download_snapshot(FakeHub(), model)
+    assert calls[0]["repo_id"] == "BAAI/bge-m3"
+    assert calls[0]["ignore_patterns"] == ["onnx/*"]
+
+    # huggingface_hub filters the repo's paths with fnmatch, as here.
+    def ignored(name):
+        return any(fnmatch.fnmatch(name, p) for p in calls[0]["ignore_patterns"])
+
+    for left_out in ("onnx/model.onnx", "onnx/model.onnx_data", "onnx/tokenizer.json"):
+        assert ignored(left_out)
+    for kept in ("pytorch_model.bin", "config.json", "modules.json", "tokenizer.json",
+                 "sentencepiece.bpe.model", "1_Pooling/config.json"):
+        assert not ignored(kept)
+
+
+def test_no_ignore_pattern_leaves_out_a_file_the_check_needs():
+    """An ignore pattern must never drop a file that `--check-only` looks for."""
+    for model in download_all.build_manifest():
+        for sentinel in model.sentinels or ():
+            for name in sentinel.names:
+                assert not any(fnmatch.fnmatch(name, p) for p in model.ignore_patterns or ()), (model.key, name)
 
 
 def test_dir_overrides_flow_into_targets(tmp_path):
