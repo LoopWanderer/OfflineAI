@@ -5110,3 +5110,30 @@ the owner picks it from `docs/SIZE_REPORT.md` §4, and DV-438 checks the app aft
 - **Inputs that are not on machine 3:** the café portrait of DV-085 stayed on machine 2. Its step asks for a portrait
   with a room behind the person.
 - Documents only; no code changed.
+
+## 2026-12-18 — Task 8.5: 28 partly passed rows settled on paper, 18 accepted as known limits (the owner's answers CU, CW; branch `bugfix-partly-paper`)
+
+- **What:** the 77 partly passed rows were read in full and sorted by what was left. The 12 that need a card got their
+  steps the same day (CV). The 18 that need the owner's PC and DV-138 (F) stay as they are. The rest:
+  - **28 settled without a new run**, because what was left is covered by a later check that passes, or by an owner's
+    answer: DV-022, 041, 044, 057, 061, 063, 103, 140, 161, 211, 284, 287, 305, 309, 310, 316, 321, 365, 377, 378,
+    381, 386, 389, 394, 396, 398, 410 and 415.
+    - 14 are covered by a fix seen on the card: DV-314, 315, 327 and 328, 383's length part, 388, 402, 404, 406 and
+      407, 408, 409 and 413; DV-161 by the touch-up and upscale peaks (DV-157, DV-158).
+    - DV-103 is covered by CE (the PC installs with a network, as for DV-028 and DV-029), and DV-140 by item 7 (the
+      lawn and sky choices are hidden).
+    - 13 pass "with a known limit". Their remainder is KI-239 or KI-220 (CB), KI-237 (AD), the soft close-up face in
+      Anime (N), or KI-271's rest (CW: DV-398, the 100 tables).
+    - DV-378 and DV-415 leave KI-210 partly fixed and open (low).
+  - **17 accepted by CU**, no condition for the sign-off. Each status names what it accepts: model slips, picture
+    flaws, KI-229, KI-236, KI-263 or KI-269. DV-109 passes on its drop-in test.
+  - **DV-432 accepted by CW**: KI-271's rest, with no code change. KI-271's status names CW.
+- **The format:** each status begins with the check or the answer that covers it, and keeps the old note after
+  "Before:".
+- **Counts:** 273 pass, 30 of them with a known limit the owner accepted, and 31 partly pass (were 227 and 77). The rest is unchanged: 395 rows, 2 failed, 9 pending,
+  9 not in 1.0, 71 retired.
+  - `PROJECT_STATUS.md` §2: the counts per phase, the tally line and the 8.5 row. The "Later scope" row now shows
+    DV-438 as pending, which the size audit's documents had left out.
+  - `PROJECT_STATUS.md` §6, `PHASE_8_HARDWARE_BRINGUP.md`, and CU and CW in `OWNER_DECISIONS.md` (done) are updated
+    to match.
+- Documents only; no code changed.

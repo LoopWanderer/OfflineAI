@@ -50,17 +50,17 @@ columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase the
 
 | Phase | Tasks | Passed / in part on Linux | Still pending |
 |---|---|---|---|
-| 0 Foundation | 0.1 skeleton and settings · 0.2 app and dashboard · 0.3 meters and Release VRAM · 0.4 Model Manager · 0.5 load on demand, unload when idle · 0.6 language model on llama.cpp · 0.7 streaming · 0.8 sessions and their wipe · 0.9 Knowledge Base store · 0.10 its ingestion · 0.11 its page · 0.12 offline packaging · 0.13 optional visual packs · 0.14 offline verification | 25 / 4 | 2: the app installed on the owner's PC (DV-030), no network |
-| 1 Text Hub | 1.1 page · 1.2 chatbot with personas · 1.3 Knowledge Base grounding · 1.4 translation · 1.5 essays · 1.6 novels · 1.7 offline verification | 18 / 7, and **2 failed** (DV-060, DV-064: novels) | 1: no network |
-| 2 Image Studio | 2.1 ComfyUI driver · 2.2 page · 2.3 generate · 2.4 edit · 2.5 sketch and style · 2.6 try-on · 2.7 train a LoRA · 2.8 use a LoRA · 2.9 face swap · 2.10 offline verification | 45 / 8 | 1: no network |
-| 3 Virtual Staging | 3.1 structure maps · 3.2 furnish, restyle, exterior · 3.3 Place My Furniture · 3.4 extra angles and pan-and-zoom clip · 3.5 touch-up and upscale · ~~3.6 disclosure export~~ (out of scope) · 3.7 offline verification | 23 / 11 | 1: no network |
+| 0 Foundation | 0.1 skeleton and settings · 0.2 app and dashboard · 0.3 meters and Release VRAM · 0.4 Model Manager · 0.5 load on demand, unload when idle · 0.6 language model on llama.cpp · 0.7 streaming · 0.8 sessions and their wipe · 0.9 Knowledge Base store · 0.10 its ingestion · 0.11 its page · 0.12 offline packaging · 0.13 optional visual packs · 0.14 offline verification | 26 / 3 | 2: the app installed on the owner's PC (DV-030), no network |
+| 1 Text Hub | 1.1 page · 1.2 chatbot with personas · 1.3 Knowledge Base grounding · 1.4 translation · 1.5 essays · 1.6 novels · 1.7 offline verification | 24 / 1, and **2 failed** (DV-060, DV-064: novels) | 1: no network |
+| 2 Image Studio | 2.1 ComfyUI driver · 2.2 page · 2.3 generate · 2.4 edit · 2.5 sketch and style · 2.6 try-on · 2.7 train a LoRA · 2.8 use a LoRA · 2.9 face swap · 2.10 offline verification | 47 / 6 | 1: no network |
+| 3 Virtual Staging | 3.1 structure maps · 3.2 furnish, restyle, exterior · 3.3 Place My Furniture · 3.4 extra angles and pan-and-zoom clip · 3.5 touch-up and upscale · ~~3.6 disclosure export~~ (out of scope) · 3.7 offline verification | 26 / 8 | 1: no network |
 | ~~4 Image-to-3D, heart rate~~ | both removed by the owner (2026-12-08, 2026-12-12) | – | – |
 | 5 Audio Studio | 5.1 page · 5.2 speech and voice cloning · 5.3 transcription · ~~5.4 voice conversion~~ (removed) · 5.5 music · 5.6 offline verification | 18 / 3 | 2: a real microphone, other browsers |
-| 6 Atelier | 6.1 page · 6.2 Language Teacher · 6.5 Wedding · Brand Designer and Clothes Designer (added 2026-12-08) · 6.8 offline verification · ~~6.3, 6.4, 6.6, 6.7~~ (removed) | 9 / 3 | 1: no network |
+| 6 Atelier | 6.1 page · 6.2 Language Teacher · 6.5 Wedding · Brand Designer and Clothes Designer (added 2026-12-08) · 6.8 offline verification · ~~6.3, 6.4, 6.6, 6.7~~ (removed) | 10 / 2 | 1: no network |
 | 7 Video Studio | ~~7.1 video generation~~ (removed) · 7.2 face swap · 7.3 upscale · 7.4 style · 7.5 offline verification | 11 / 2 | 0 |
-| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 78 / 39 | 0 |
+| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 111 / 6 | 1: the size audit on the owner's PC (DV-438) |
 
-In all: 395 rows; 227 pass, 77 partly pass, 2 failed (accepted as known limits), 9 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
+In all: 395 rows; 273 pass (30 of them with a known limit the owner accepted), 31 partly pass, 2 failed (accepted as known limits), 9 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
 
 ### Phase 8: bring-up on real hardware — done on machine 3, except the runs without a network
 
@@ -72,7 +72,7 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 | 8.2 | Switch each engine from mock to real, one at a time | done, but for the optional packs, which are not in 1.0 (§3) | Claude | – |
 | 8.3 | Run every ComfyUI recipe for real and repair it | done: all but `tryon_mask.json`, dropped (KI-049) | Claude | – |
 | 8.4 | Keep everything under 16 GB; try every fallback | done: the highest peak is 15.95 GB, and the fallbacks to smaller models have been forced. Every job measured on its own (2026-12-18): `docs/VRAM_MEASURED.md`; the highest job 15.94 GB, RAM at most 20.7 GB; the model estimates are more than 1 GB low for some jobs (KI-350, cosmetic) | Claude | nothing |
-| 8.5 | The checklists `VERIFY_PHASE0` to `7` without a network; go through the 77 partly passed rows (pass, accept or fix); make real mode the default | the scripts pass with the network connected, and the runs sent nothing out. The rest isn't started | Claude; the owner for eyes and ears, and for the cable | nothing for the partly passed rows; 8.1 on the PC for the rest |
+| 8.5 | The checklists `VERIFY_PHASE0` to `7` without a network; go through the 77 partly passed rows (pass, accept or fix); make real mode the default | the scripts pass with the network connected, and the runs sent nothing out. **The 77 partly passed rows (2026-12-18):** 28 settled without a new run, each citing the later check or the owner's answer that covers it; 18 accepted as known limits of 1.0 (CU, CW); the 12 that need a card have their steps in their rows (CV); 18 wait for the owner's PC (10 with the cable out, 8 with the owner), and DV-138 for the final machine (F). The rest isn't started | Claude; the owner for eyes and ears, and for the cable | the hardware session for the 12 card rows; 8.1 on the PC for the rest |
 
 ### Phase 9: final acceptance — not started
 
@@ -311,8 +311,8 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    size audit (9.2; built 2026-12-18 as a report, `docs/SIZE_REPORT.md`: nothing deleted; the owner chose C and E, CS), then the 77 partly passed
    rows (part of 8.5), as planned on 2026-12-18 (CU, CV, CW): the steps of the 12 card rows (DV-002, 085,
    090, 116, 133, 134, 139, 141, 147, 214, 362, 420) are in their rows ("What is left", written 2026-12-18); **now** the hardware session runs them on machine 3 (about 5 h of
-   card time); then the bug-fix session settles 28 rows on paper (each citing the check or answer that covers it), marks the 17 rows of CU
-   and DV-432 (CW) as accepted, and makes KI-300's fix (CS: no ONNX download; the INSTALL guide says to delete the login after the downloads). Left for the
+   card time). Done 2026-12-18 by the bug-fix session: 28 rows settled on paper (each citing the check or answer that covers it), and the 17 rows of CU
+   and DV-432 (CW) marked as accepted (the ledger now: 273 pass, 31 partly). **Next** it makes KI-300's fix (CS: no ONNX download; the INSTALL guide says to delete the login after the downloads). Left for the
    owner's PC: 10 rows in one acceptance run without a network (DV-036, 067, 076, 124, 127, 131, 159, 209, 274, 275) and 8 with the
    owner (DV-039, 188, 204, 215, 281, 282, 283, 286); DV-138 waits with F.
 4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC
