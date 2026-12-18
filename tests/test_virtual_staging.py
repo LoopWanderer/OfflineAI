@@ -892,6 +892,48 @@ def test_band_mask_is_white_from_the_band_top_down(tmp_path):
     assert mask.getpixel((maps.working_width - 1, maps.working_height - 1)) == 255
 
 
+def _keep_png(width, height, box) -> bytes:
+    """A "Keep this" brush as the page sends it: black, white inside `box` (fractions)."""
+    brushed = Image.new("RGB", (width, height), (0, 0, 0))
+    l, t, r, b = box
+    brushed.paste((255, 255, 255), (int(l * width), int(t * height), int(r * width), int(b * height)))
+    out = io.BytesIO()
+    brushed.save(out, format="PNG")
+    return out.getvalue()
+
+
+def test_what_is_brushed_to_keep_stays_out_of_the_band(tmp_path):
+    """KI-270, the owner's answer CG: the brushed lower left (fitted units) stays the photo.
+    The brush comes at the photo's own size (1600 x 1000) and is laid onto the working size."""
+    maps = structure.extract_structure(
+        base64.b64decode(_room_png(1600, 1000).split(",", 1)[1]), store=_fresh_store(tmp_path))
+    keep = _keep_png(1600, 1000, (0.0, 0.5, 0.4, 1.0))
+    out = staging.write_band_mask(maps, 0.45, tmp_path / "band.png", keep=keep)
+    w, h = maps.working_width, maps.working_height
+    with Image.open(out) as opened:
+        mask = opened.convert("L")
+    assert mask.getpixel((5, int(0.47 * h))) == 255        # band, above the brush
+    assert mask.getpixel((5, h - 1)) == 0                   # brushed: stays the photo
+    assert mask.getpixel((int(0.39 * w), int(0.8 * h))) == 0
+    assert mask.getpixel((int(0.41 * w), int(0.8 * h))) == 255  # beside the brush: furnished
+    assert mask.getpixel((5, int(0.3 * h))) == 0            # above the band, as before
+    assert set(mask.histogram()[1:255]) == {0}  # only black and white
+
+
+def test_the_keep_brush_is_checked():
+    keep = _keep_png(800, 600, (0.0, 0.5, 0.4, 1.0))
+    assert staging.check_keep("furnish", keep, 0.45) == (keep, staging.kept_share(keep, 0.45))
+    assert 0.3 < staging.kept_share(keep, 0.45) < 0.4
+    assert staging.check_keep("furnish", _keep_png(800, 600, (0, 0, 0, 0)), 0.45) == (None, 0.0)
+    with pytest.raises(staging.StagingError, match="nothing left to furnish"):
+        staging.check_keep("furnish", _keep_png(800, 600, (0, 0.4, 1, 1)), 0.45)
+    for mode in ("restyle", "exterior"):
+        with pytest.raises(staging.StagingError, match="Furnish only"):
+            staging.check_keep(mode, keep, 0.45)
+    with pytest.raises(staging.StagingError, match="could not read"):
+        staging.check_keep("furnish", b"not a picture", 0.45)
+
+
 # --- the HTTP surface: the three endpoints as pollable jobs -----------------
 
 
@@ -900,6 +942,29 @@ def _stage(mode, **body):
     resp = client.post(f"/api/image_studio/staging/{mode}", json=body)
     assert resp.status_code == 200, resp.text
     return _poll(resp.json()["id"], timeout=10.0)
+
+
+def test_furnish_keeps_what_is_brushed(staging_env):
+    """KI-270: the job's band mask leaves the brushed part out, and the meta says how much."""
+    keep = "data:image/png;base64," + base64.b64encode(_keep_png(1600, 1000, (0.0, 0.5, 0.4, 1.0))).decode()
+    job = _stage("furnish", keep=keep)
+    assert job["status"] == "complete" and 0.3 < job["meta"]["kept"] < 0.4
+    band = vs_service._staging_results_dir(job["id"]) / "staging_band_mask.png"
+    with Image.open(band) as opened:
+        mask = opened.convert("L")
+    assert mask.getpixel((5, mask.height - 1)) == 0 and mask.getpixel((mask.width - 5, mask.height - 1)) == 255
+    plain = _stage("furnish")
+    assert plain["meta"]["kept"] == 0.0
+
+
+@pytest.mark.parametrize("mode, box, said", [
+    ("restyle", (0.0, 0.5, 0.4, 1.0), "Furnish only"),
+    ("furnish", (0.0, 0.0, 1.0, 1.0), "nothing left to furnish"),
+])
+def test_a_keep_brush_that_cannot_be_used_is_refused(staging_env, mode, box, said):
+    keep = "data:image/png;base64," + base64.b64encode(_keep_png(1600, 1000, box)).decode()
+    resp = client.post(f"/api/image_studio/staging/{mode}", json={"image": _room_png(), "keep": keep})
+    assert resp.status_code == 422 and said in resp.json()["detail"]
 
 
 def test_furnish_round_trips_on_the_fill_base_with_the_floor_phrase(staging_env, monkeypatch):

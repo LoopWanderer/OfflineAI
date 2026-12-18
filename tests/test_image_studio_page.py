@@ -302,3 +302,36 @@ def test_furnishing_says_what_helps_against_glassy_furniture(page):
         return [hint.textContent, seen, byId('staging-fidelity').value];
     """) == ["Furniture looks like glass? Move this down, or stage the room again.",
              [[True, True], [False, True], [False, True], [True, True]], "0.85"]
+
+
+def test_furnish_sends_what_is_brushed_to_keep(page):
+    """KI-270, the owner's answer CG: the "Keep this" brush and its warning, only for Furnish."""
+    seen = page("""
+        for (let el = byId('staging-form'); el; el = el.parentElement) el.hidden = false;
+        const pill = (mode) => click(document.querySelector(`#staging-mode-pills [data-value=${mode}]`));
+        const warned = ['furnish', 'restyle', 'exterior', 'furnish'].map((mode) => { pill(mode); return shown(byId('keep-warning')); });
+        await drop('staging-image', picture('room.png', 'red', 400, 300));
+        byId('keep-details').open = true;
+        await until(() => !byId('keep-mask-stage').hidden && byId('keep-mask-stage').querySelector('canvas').width === 400, 'the brush');
+        const canvas = byId('keep-mask-stage').querySelector('canvas');
+        const at = (fx, fy) => { const r = canvas.getBoundingClientRect();
+          return { clientX: r.left + fx * r.width, clientY: r.top + fy * r.height, pointerId: 1, bubbles: true }; };
+        canvas.dispatchEvent(new PointerEvent('pointerdown', at(0.05, 0.9)));
+        canvas.dispatchEvent(new PointerEvent('pointermove', at(0.2, 0.9)));
+        canvas.dispatchEvent(new PointerEvent('pointerup', at(0.2, 0.9)));
+        await send('staging-submit');
+        const furnish = sent[sent.length - 1];
+        const pixels = await new Promise((done) => { const img = new Image(); img.onload = () => {
+          const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+          const pen = c.getContext('2d'); pen.drawImage(img, 0, 0);
+          done([img.width, img.height, pen.getImageData(40, 270, 1, 1).data[0], pen.getImageData(360, 30, 1, 1).data[0]]); };
+          img.src = furnish[1].keep; });
+        pill('restyle'); await send('staging-submit'); const restyle = sent[sent.length - 1];
+        pill('furnish'); click(byId('keep-mask-clear')); await send('staging-submit'); const cleared = sent[sent.length - 1];
+        return { warned, text: byId('keep-warning').textContent, path: furnish[0], pixels,
+                 restyle: [restyle[0], 'keep' in restyle[1]], cleared: 'keep' in cleared[1] };
+    """)
+    assert seen["warned"] == [True, False, False, True]
+    assert "Fitted kitchen units, radiators" in seen["text"] and "painted anew" in seen["text"]
+    assert seen["path"] == "staging/furnish" and seen["pixels"] == [400, 300, 255, 0]
+    assert seen["restyle"] == ["staging/restyle", False] and seen["cleared"] is False

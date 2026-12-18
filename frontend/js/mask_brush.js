@@ -19,6 +19,9 @@
  * canvas/displayed ratio) and `exportMask()` needs no resampling -- the mask
  * lines up 1:1 with the image the backend resizes alongside it.
  *
+ * Options: `stage` (the element or its id), `brushSize`, and `paint`, the
+ * on-screen colour (Furnish's "Keep this" brush paints green, KI-270).
+ *
  * Exposed as `OfflineAI.createMaskBrush(...)`. Plain JS, no framework, no CDN.
  */
 
@@ -42,6 +45,7 @@
     let naturalWidth = 0;
     let naturalHeight = 0;
     let brushSize = opts.brushSize || 32; // display pixels
+    const paint = opts.paint || PAINT_RGBA;
     let painted = false;
     let drawing = false;
     let lastPoint = null;
@@ -114,7 +118,7 @@
     }
 
     function stamp(point) {
-      ctx.fillStyle = PAINT_RGBA;
+      ctx.fillStyle = paint;
       ctx.beginPath();
       ctx.arc(point.x, point.y, Math.max(1, point.radius), 0, Math.PI * 2);
       ctx.fill();
@@ -122,7 +126,7 @@
 
     function stroke(from, to) {
       // A thick line between the two sampled points so fast strokes stay solid.
-      ctx.strokeStyle = PAINT_RGBA;
+      ctx.strokeStyle = paint;
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
       ctx.lineWidth = Math.max(1, to.radius) * 2;

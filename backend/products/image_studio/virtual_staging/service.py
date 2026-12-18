@@ -409,7 +409,9 @@ class StagingRequest(BaseModel):
     trade geometry fidelity for restyle freedom. `reference` (optional) is a style
     reference image: the VLM describes its look and the description takes the
     palette's place in the prompt (KI-111). `line_preprocessor` picks the
-    structure-map line detector (reused from the Task-3.1 cache)."""
+    structure-map line detector (reused from the Task-3.1 cache). `keep`
+    (Furnish only, optional) is the "Keep this" brush: a PNG data URL, white
+    where the photo must stay as it is (KI-270, the owner's answer CG)."""
 
     image: str
     style: Optional[str] = None
@@ -422,6 +424,7 @@ class StagingRequest(BaseModel):
     reference: Optional[str] = None
     lora: Optional[str] = None
     line_preprocessor: Literal["mlsd", "lineart"] = config.IMAGE_STUDIO_STRUCTURE_DEFAULT_LINE
+    keep: Optional[str] = None
 
 
 def _describe_for_staging(
@@ -470,6 +473,7 @@ def _run_staging_job(
     image_bytes: bytes,
     reference_bytes: Optional[bytes],
     line_preprocessor: str,
+    keep_bytes: Optional[bytes] = None,
 ) -> None:
     """Background worker: ensure the structure maps (reuse cache / extract), ask
     the VLM for the floor / the reference's look (describe.py; the VLM is made
@@ -537,7 +541,7 @@ def _run_staging_job(
     try:
         result = staging.run_staging(
             options=options, maps=maps, save_dir=_staging_results_dir(job.id),
-            on_progress=on_progress, on_phase=on_phase,
+            on_progress=on_progress, on_phase=on_phase, keep=keep_bytes,
         )
     except comfy_driver.ComfyError as exc:
         log.warning("staging %s job %s failed: %s", mode, job.id, exc)
@@ -588,6 +592,11 @@ def _launch_staging(mode: str, payload: StagingRequest) -> JobResponse:
             structure_fidelity=payload.structure_fidelity, creativity=payload.creativity,
             seed=payload.seed, has_reference=reference_bytes is not None, lora_filename=payload.lora,
         )
+        # "Keep this" (KI-270): checked here, so a brush over everything is a 422.
+        keep_bytes, kept = None, 0.0
+        if payload.keep and payload.keep.strip():
+            keep_data, _kmime, _ksize = _decode_uploaded_image(payload.keep, field="keep")
+            keep_bytes, kept = staging.check_keep(options.mode, keep_data, options.band_top)
     except (structure.StructureError, staging.StagingError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -631,6 +640,7 @@ def _launch_staging(mode: str, payload: StagingRequest) -> JobResponse:
     job = jobs.new_job(f"staging_{mode}", product_id=PRODUCT_ID, meta={
         "sub_mode": mode, "staging": options.to_public(), "base": "Q5_K_S",
         "model_keys": [base_key], "from_cache": cached is not None,
+        "kept": kept,  # the share of the band the "Keep this" brush keeps (KI-270)
     })
     job.mark_running(phase={config.IMAGE_STUDIO_STRUCTURE_KEY: "Preparing structure…",
                             config.KB_VLM_KEY: "Reading the room (VLM)…"}.get(
@@ -638,11 +648,11 @@ def _launch_staging(mode: str, payload: StagingRequest) -> JobResponse:
     session.get_store().record_result(PRODUCT_ID, _job_key(job.id), job)
     jobs.run_in_thread(job, lambda: _run_staging_job(
         job, mode=mode, options=options, image_bytes=data,
-        reference_bytes=reference_bytes, line_preprocessor=line_key,
+        reference_bytes=reference_bytes, line_preprocessor=line_key, keep_bytes=keep_bytes,
     ))
-    log.info("staging: started '%s' job %s (structure %s, reference=%s)",
+    log.info("staging: started '%s' job %s (structure %s, reference=%s, kept %.0f%% of the band)",
              mode, job.id, "cached" if cached is not None else "extract",
-             reference_bytes is not None)
+             reference_bytes is not None, kept * 100.0)
     return _to_response(job)
 
 

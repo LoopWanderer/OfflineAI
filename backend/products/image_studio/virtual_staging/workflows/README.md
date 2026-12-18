@@ -60,7 +60,8 @@ The product's #1-priority workflow's core step (`01_PROJECT_DESIGN.md` §4.2b ro
 **fill_band (furnish + restyle, since 2026-12-11, KI-109).** FLUX.1 **Fill**
 re-draws a band over the floor of the photo itself — the mask is white from
 `band_top` × height to the bottom (furnish 0.45, restyle 0.40), hard-edged,
-written by `staging.write_band_mask` at the working size — with the **Union
+written by `staging.write_band_mask` at the working size, less what Furnish's "Keep this" brush
+covers (KI-270) — with the **Union
 depth** ControlNet on the room's depth map (furnish 0.65, restyle 0.5). Above the
 band the output is the photo (a VAE round trip, ~2.6/255). Runs on the Fill base
 (`image_place`, `Load Fill Model`), guidance `IMAGE_STUDIO_PLACE_GUIDANCE` (30),

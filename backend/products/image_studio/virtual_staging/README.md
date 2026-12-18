@@ -76,7 +76,9 @@ job, a recipe per mode (`config.IMAGE_STUDIO_STAGING_MODE_SAMPLER`):
 - **furnish** — an empty room → a furnished, styled room. FLUX.1 **Fill**
   (GGUF Q5_K_S) re-draws a band over the floor — from 45 % of the height down —
   with the **Union depth** ControlNet on the room's depth map (0.65). The walls,
-  windows and ceiling above the band stay the photo's own;
+  windows and ceiling above the band stay the photo's own, and so does what the
+  user brushes with **"Keep this"** on the page (fitted units, a radiator): the
+  request's `keep` mask is taken out of the band (`write_band_mask`, KI-270);
 - **restyle** — a furnished room → a style swap that keeps the room: the same
   Fill recipe from 40 % down at depth 0.5, so the old furniture is replaced;
 - **exterior** — an exterior photo → facade dressing: img2img on the

@@ -1051,6 +1051,26 @@
               <p class="studio-hint">Furnish and restyle: higher re-draws more of the room, from further up the walls. Exterior: higher lets the picture move further from the photo. The default is the tested setting.</p>
             </div>
 
+            <!-- "Keep this" (KI-270, the owner's answer CG): Furnish paints the lower part of the
+                 photo anew; what is brushed here stays the photo (staging.write_band_mask).
+                 The shared brush canvas, frontend/js/mask_brush.js. -->
+            <div class="studio-keep-field" data-show-for="furnish">
+              <p class="studio-hint" id="keep-warning">Fitted kitchen units, radiators and everything else in the lower part of the picture are painted anew unless you brush over them with "Keep this".</p>
+              <details class="studio-advanced" id="keep-details">
+                <summary>Keep this: brush what must stay as it is</summary>
+                <div class="mask-brush-toolbar">
+                  <div class="studio-slider-field mask-brush-size">
+                    <label for="keep-brush-size">Brush
+                      <span class="studio-slider-value" id="keep-brush-size-value">40</span></label>
+                    <input type="range" id="keep-brush-size" min="8" max="140" step="2" value="40" />
+                  </div>
+                  <button type="button" class="studio-thumb-btn" id="keep-mask-clear">Clear</button>
+                </div>
+                <div class="mask-brush-stage" id="keep-mask-stage" hidden></div>
+                <p class="studio-note" id="keep-mask-hint">Upload a room photo above to brush what to keep.</p>
+              </details>
+            </div>
+
             <!-- ============================================================
                  Place My Furniture (Task 3.3): brush a mask on the room
                  image, upload a specific furniture piece, and composite it

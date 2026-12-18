@@ -1969,9 +1969,47 @@
         placeMaskHint.hidden = !!room;
       }
     }
+
+    // -- "Keep this" (KI-270, the owner's answer CG): Furnish paints the lower part of
+    // the photo anew; what is brushed here is sent as `keep` and stays the photo.
+    const keepBrushSize = document.getElementById("keep-brush-size");
+    const keepBrushSizeValue = document.getElementById("keep-brush-size-value");
+    const keepMaskClear = document.getElementById("keep-mask-clear");
+    const keepMaskHint = document.getElementById("keep-mask-hint");
+    const keepMaskBrush =
+      global.OfflineAI && global.OfflineAI.createMaskBrush
+        ? global.OfflineAI.createMaskBrush({
+            stage: "keep-mask-stage",
+            brushSize: Number(keepBrushSize && keepBrushSize.value) || 40,
+            paint: "rgba(46, 160, 90, 0.55)",
+          })
+        : null;
+    if (keepBrushSize) {
+      keepBrushSize.addEventListener("input", () => {
+        if (keepBrushSizeValue) {
+          keepBrushSizeValue.textContent = keepBrushSize.value;
+        }
+        if (keepMaskBrush) {
+          keepMaskBrush.setBrushSize(Number(keepBrushSize.value));
+        }
+      });
+    }
+    if (keepMaskClear && keepMaskBrush) {
+      keepMaskClear.addEventListener("click", () => keepMaskBrush.clear());
+    }
+    function syncKeepRoom() {
+      const room = slotImages("staging-image")[0] || null;
+      if (keepMaskBrush) {
+        keepMaskBrush.setImage(room); // a new photo starts without a brush
+      }
+      if (keepMaskHint) {
+        keepMaskHint.hidden = !!room;
+      }
+    }
     document.addEventListener("studio-slot-change", (event) => {
       if (event.detail && event.detail.slotId === "staging-image") {
         syncPlaceRoom();
+        syncKeepRoom();
       }
     });
     // When the user switches TO the place pill, show the room in the brush.
@@ -2006,6 +2044,9 @@
       };
       if (reference) {
         payload.reference = reference;
+      }
+      if (activeMode() === "furnish" && keepMaskBrush && keepMaskBrush.hasStrokes()) {
+        payload.keep = keepMaskBrush.exportMask();
       }
       return payload;
     }

@@ -189,6 +189,13 @@ def build_request(args: argparse.Namespace) -> Tuple[str, dict]:
             payload["reference"] = data_url(args.reference)
         if args.aspects is not None:
             payload["exterior_aspects"] = list(args.aspects)
+        if args.keep is not None:  # "Keep this" (KI-270): white = stays the photo
+            payload["keep"] = data_url(args.keep)
+        elif args.keep_box is not None:
+            from PIL import Image
+
+            with Image.open(args.image) as room:
+                payload["keep"] = png_data_url(box_mask(room.size, args.keep_box))
         return f"{base}/{args.case}", payload
     if args.case in FINISHING or args.case == "touchup-fp8":
         return finishing_request(args.case, payload["image"], args)
@@ -356,6 +363,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="place: a box mask in fractions of the photo (when no --mask)")
     parser.add_argument("--touch-box", type=parse_box, default=DEFAULT_TOUCH_BOX, metavar="L,T,R,B",
                         help="touchup: a box mask in fractions of the still (when no --mask)")
+    parser.add_argument("--keep", type=Path, default=None,
+                        help="furnish: a \"Keep this\" mask, white where the photo stays (KI-270)")
+    parser.add_argument("--keep-box", type=parse_box, default=None, metavar="L,T,R,B",
+                        help="furnish: a box to keep, in fractions of the photo (when no --keep)")
     parser.add_argument("--prompt", default=None, help="touchup: what the brushed region becomes")
     parser.add_argument("--scale", type=int, choices=[2, 4], default=2, help="upscale: 2 or 4")
     parser.add_argument("--object", default=None, help="place: the piece's name for the prompt")
@@ -432,6 +443,8 @@ def run_one(client, args: argparse.Namespace, label: str, kind: str, path: str,
         print(f"=== describe {meta['describe']}", flush=True)
     if meta.get("staging"):
         print(f"=== prompt {meta['staging'].get('prompt')!r}", flush=True)
+    if meta.get("kept"):
+        print(f"=== kept {meta['kept']:.0%} of the band (\"Keep this\", KI-270)", flush=True)
     if args.out is not None:
         save_outputs(client, args.out, label, kind, job_id, final)
     return 0, final, job_id
@@ -446,6 +459,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error("--reference applies to furnish/restyle/exterior only")
     if args.aspects is not None and args.case != "exterior":
         parser.error("--aspects applies to exterior only")
+    if (args.keep is not None or args.keep_box is not None) and args.case != "furnish":
+        parser.error("--keep and --keep-box apply to furnish only")
     if args.refine and args.case not in (*STAGING_MODES, "place", "multiview"):
         parser.error("--refine applies to furnish/restyle/exterior/place/multiview")
     if args.out is not None:

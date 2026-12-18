@@ -55,6 +55,7 @@ no model file is downloaded here.
 
 from __future__ import annotations
 
+import io
 import logging
 import random
 from dataclasses import dataclass, replace
@@ -685,15 +686,64 @@ def _workflow_path(mode: str, *, with_lora: bool) -> Path:
     return WORKFLOWS_DIR / f"{name}.json"
 
 
-def write_band_mask(maps: structure.StructureMaps, top: float, out_path: Path) -> Path:
+# "Keep this" (KI-270, the owner's answer CG): what the user brushes on the Furnish page
+# is taken out of the band, so it stays the photo (fitted units, a radiator ...). A brush
+# over nearly all of the band would leave nothing to furnish.
+KEEP_MODES: Tuple[str, ...] = ("furnish",)
+KEEP_MAX_SHARE: float = 0.98
+
+
+def read_keep(keep: bytes):
+    """The brushed "keep" mask (a PNG, white = keep) as a binary PIL "L" image.
+    Raises `StagingError` when it can't be read."""
+    from PIL import Image, UnidentifiedImageError
+
+    try:
+        with Image.open(io.BytesIO(keep)) as opened:
+            opened.load()
+            return opened.convert("L").point(lambda v: 255 if v >= 128 else 0)
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise StagingError(f"could not read the 'Keep this' brush ({exc})") from exc
+
+
+def kept_share(keep: bytes, top: float) -> float:
+    """The share of the band (from `top` of the height down) that the brush keeps."""
+    brushed = read_keep(keep)
+    band = brushed.crop((0, int(top * brushed.height), brushed.width, brushed.height))
+    return round(band.histogram()[255] / float(band.width * band.height or 1), 4)
+
+
+def check_keep(mode: str, keep: bytes, top: Optional[float]) -> Tuple[Optional[bytes], float]:
+    """The endpoint's check of a "Keep this" brush: `(keep, share of the band kept)`, or
+    `(None, 0.0)` when nothing is brushed. Raises `StagingError` for another mode than
+    Furnish, a mask that can't be read, or one that keeps (nearly) all of the band."""
+    if mode not in KEEP_MODES:
+        raise StagingError("'Keep this' works with Furnish only")
+    if read_keep(keep).getbbox() is None:
+        return None, 0.0
+    share = kept_share(keep, top or 0.0)
+    if share >= KEEP_MAX_SHARE:
+        raise StagingError("The 'Keep this' brush covers all of the lower part of the picture, so there is "
+                           "nothing left to furnish. Brush less, or clear it.")
+    return keep, share
+
+
+def write_band_mask(maps: structure.StructureMaps, top: float, out_path: Path,
+                    keep: Optional[bytes] = None) -> Path:
     """The fill_band mask at the working size: white from `int(top * height)` to
     the bottom, black above, a hard edge, saved as RGB (the recipe's
-    `ImageToMask` reads the red channel). Returns `out_path`."""
-    from PIL import Image, ImageDraw
+    `ImageToMask` reads the red channel). What `keep` (a brushed PNG, white =
+    keep; KI-270) covers is black: it stays the photo. Returns `out_path`."""
+    from PIL import Image, ImageChops, ImageDraw
 
     width, height = maps.working_width, maps.working_height
     mask = Image.new("L", (width, height), 0)
     ImageDraw.Draw(mask).rectangle([0, int(top * height), width, height], fill=255)
+    if keep is not None:
+        brushed = read_keep(keep)
+        if brushed.size != (width, height):
+            brushed = brushed.resize((width, height), Image.NEAREST)
+        mask = ImageChops.subtract(mask, brushed)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     mask.convert("RGB").save(out_path, format="PNG")
     return out_path
@@ -774,11 +824,13 @@ def run_staging(
     save_dir: Path,
     on_progress: Optional[ProgressFn] = None,
     on_phase: Optional[Callable[[str], None]] = None,
+    keep: Optional[bytes] = None,
 ) -> StagingResult:
     """Run a staging generation: ONE pass of the mode's recipe, with the
     Q5_K_S -> Q4_K_M OOM fallback.
 
-    fill_band writes the band mask (`staging_band_mask.png` in `save_dir`) and
+    fill_band writes the band mask (`staging_band_mask.png` in `save_dir`; what
+    the "Keep this" brush `keep` covers is left out of it, KI-270) and
     re-draws it with Fill + Union depth on the room photo; control renders with
     MistoLine + Union depth. The prompt already carries any floor / reference
     phrase (`with_descriptions`).
@@ -794,7 +846,7 @@ def run_staging(
 
     if fill:
         mask_path = write_band_mask(maps, options.band_top or 0.0,
-                                    save_dir / "staging_band_mask.png")
+                                    save_dir / "staging_band_mask.png", keep=keep)
         params = _fill_params(options, maps)
         input_images = {
             "title:Room Image": maps.source_path,

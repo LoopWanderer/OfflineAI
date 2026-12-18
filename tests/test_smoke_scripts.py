@@ -310,6 +310,19 @@ def test_staging_rejects_options_that_do_not_apply(tmp_path):
         staging.main(["place", "--image", str(tmp_path / "room.png")])  # no --furniture
     with pytest.raises(SystemExit):
         staging.main(["multiview", "--image", "s.png", "--reference", "r.png"])
+    with pytest.raises(SystemExit):
+        staging.main(["restyle", "--image", "s.png", "--keep-box", "0,0.5,0.4,1"])
+
+
+def test_staging_sends_a_keep_box_for_furnish(tmp_path):
+    """KI-270: the "Keep this" brush as a box, for the card check of the kitchen."""
+    from PIL import Image
+
+    Image.new("RGB", (400, 300), "grey").save(tmp_path / "room.png")
+    args = staging.build_parser().parse_args(
+        ["furnish", "--image", str(tmp_path / "room.png"), "--keep-box", "0,0.5,0.4,1"])
+    path, payload = staging.build_request(args)
+    assert path.endswith("/furnish") and payload["keep"].startswith("data:image/png;base64,")
 
 
 def test_staging_fallback_check_needs_every_pass_on_q4km():
