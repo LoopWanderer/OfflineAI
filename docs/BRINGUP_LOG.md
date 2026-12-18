@@ -4934,3 +4934,18 @@ DV-436's `--inputs` file so that P6-03's speaking practice runs as then, under `
   fallback") and DV-436's two harmless warnings. P6 took 1,483 s (DV-436: 1,216 s; earlier runs 1,329 to 1,468 s).
 
 Results in `run_g23_tour`; the report in `acceptance_runs/2026-12-18_062356/` on machine 3 (not committed).
+
+### 2026-12-18 — The coordinator: two reviews, DV-437 looked at, a fourth archive part
+
+- **Reviewed and pushed:** `bugfix-acceptance-memory` (KI-351 and KI-401 as the owner chose in CN; 57a9e62, 7d379db) after a
+  rebase onto CO, and `bugfix-handover-docs` (`docs/TROUBLESHOOTING.md`, `docs/LICENSES.md`; 81dafdd, 366c60f) as written. Checked:
+  the out-of-memory pattern on odd lines (ComfyUI's tiled-VAE retry matches, so do the app's caught Q5_K_S → Q4_K_M fallbacks:
+  put to the owner as CP), ComfyUI's whole log on machine 3 (no out-of-memory line), the licence rows against both downloaders,
+  and the quoted messages, commands and sizes of TROUBLESHOOTING.md against the code and `INSTALL_LINUX.md`.
+- **DV-437 (2423cb5):** the row and the counts read; 394 rows (227 pass, 77 partly, 2 failed, 8 pending, 9 not in 1.0, 71 retired),
+  25 open issues. No personal data in the push.
+- **A fourth archive part,** so that DV-437's run isn't lost with machine 3: `~/Desktop/Downloads/bringup_inputs_2026-12-18_part4.tar`,
+  112,640 bytes, 9 files (the 6 of `~/bringup_inputs` newer than part 3, and `acceptance_runs/2026-12-18_062356/`). SHA-256
+  `484d8ae0d22315fb3ae18c55da7417ef3d4542fd4ed0392a3f52e921ca78f694`, in the `.sha256` beside it.
+- **Open with the owner:** CP (a recovered out-of-memory: fail or warn), CQ (a licence file for the repository), CR (the bug-fix
+  session's next work: the rest of 9.3, then the size audit 9.2, then the 77 partly passed rows).

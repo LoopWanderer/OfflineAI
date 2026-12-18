@@ -298,9 +298,11 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    with a `.sha256` beside it (question CJ): `bringup_inputs_2026-12-18.tar` (1.9 GB, everything up to 00:26) and
    `bringup_inputs_2026-12-18_part2.tar` (100 MB, the 408 files new or changed since) and, after the acceptance run,
    `bringup_inputs_2026-12-18_part3.tar` (47 MB: the 99 files new since part 2, and the run's report, logs and outputs as
-   `acceptance_runs/2026-12-18_032307/`). Unpack all three into `~` on the PC in that order, then move `acceptance_runs/` into the
+   `acceptance_runs/2026-12-18_032307/`) and `bringup_inputs_2026-12-18_part4.tar` (110 KB: DV-437's 6 files and its run,
+   `acceptance_runs/2026-12-18_062356/`). Unpack all four into `~` on the PC in that order, then move `acceptance_runs/` into the
    repository folder. The suite has run on machine 3's card (DV-436); the fix of KI-351 and KI-401 has passed its short run there
-   (DV-437, the tour and phase 6, CO); machine 3 stays until the three parts are on the owner's PC (CM).
+   (DV-437, the tour and phase 6, CO). **Nothing more waits for machine 3's card:** it can go once the four parts are on the
+   owner's PC (CM, CO).
 3. **Being built now (the owner's answers CK and CL, 2026-12-18):** long taglines on two lines (KI-400; built, and on the card DV-435 passes), then the acceptance suite
    (9.1; built: `scripts/acceptance.py`, `docs/ACCEPTANCE.md`; on machine 3's card it passes, DV-436, 2026-12-18: 1 h 44 min, every step
    as in its last real run), then KI-401 and KI-351 (built: an out-of-memory error in a step's logs fails it, the card is counted in MiB ÷ 1,000, a near-full card only warns, and `--idle-card-gb` allows for a desktop on the card; on the card DV-437 passes), then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3; written 2026-12-18). **Can be done after that, without waiting for anything:**
