@@ -377,6 +377,7 @@
   // ---- step 3: try-on -----------------------------------------------------
   function updateTryonPanel() {
     $("cd-tryon").hidden = !(designOrder.length && photoUrl);
+    $("cd-length-note").hidden = !designOrder.includes("dress"); // KI-275
   }
 
   function wireTryon() {

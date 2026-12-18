@@ -714,6 +714,41 @@ def test_tryon_failure_is_readable(env, monkeypatch):
     assert "out of memory" in done["error"]
 
 
+def test_the_page_says_that_a_dress_length_is_approximate(env, open_page):
+    """KI-275 (the owner's answer CH): one sentence at the try-on, only when a dress is designed."""
+    answers = """
+    const cfg = %s;
+    const picture = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    let pieces = [];
+    const answer = (method, path, body) => {
+      if (path.endsWith('/clothes_designer/config')) return cfg;
+      if (path.endsWith('/design')) { pieces = body.pieces; return { id: 'd1' }; }
+      if (path.endsWith('/d1')) return { status: 'complete', result: { pieces: pieces.map((p) => ({
+        ...p, name: p.piece, description: 'a ' + p.piece, variants: [{ data_url: picture, filename: 'a.png' }] })) } };
+      return {};
+    };
+    """ % json.dumps(client.get(f"{BASE}/config").json())
+    seen = open_page("pages/atelier.html", """
+        document.querySelector('.hub-card[data-module=clothes_designer]').click();
+        await until(() => document.querySelector('#cd-piece-top'), 'the pieces');
+        const changed = (el) => el.dispatchEvent(new Event('change', { bubbles: true }));
+        const files = new DataTransfer();
+        files.items.add(new File(['x'], 'me.png', { type: 'image/png' }));
+        byId('cd-photo').files = files.files; changed(byId('cd-photo'));
+        const design = async (outfit) => {
+          byId('cd-outfit').value = outfit; changed(byId('cd-outfit'));
+          byId('cd-design-btn').click();
+          await until(() => shown(byId('cd-tryon-btn')) && document.querySelector(`#cd-designs`).textContent.includes(outfit === 'dress' ? 'a dress' : 'a top'), 'the designs');
+          return shown(byId('cd-length-note'));
+        };
+        const separates = await design('separates');
+        const dress = await design('dress');
+        return { separates, dress, text: byId('cd-length-note').textContent.replace(/\\s+/g, ' ') };
+    """, answers=answers)
+    assert seen["separates"] is False and seen["dress"] is True
+    assert "length on the photo is approximate" in seen["text"] and "“maxi”" in seen["text"]
+
+
 def test_page_has_the_clothes_designer_view():
     root = Path(__file__).resolve().parent.parent / "frontend"
     page = (root / "pages" / "atelier.html").read_text(encoding="utf-8")
