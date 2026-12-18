@@ -4916,3 +4916,21 @@ The owner's answer CL, passed on by the coordinator. Documents only; no code cha
   CL in `OWNER_DECISIONS.md` point to the two documents. Still to do in 9.3: `scripts/export_product.py` and the check
   of the product READMEs against the code.
 - The full test suite: 4,066 passed, 4 skipped, none failed.
+
+## 2026-12-18 — Machine 3: the acceptance suite's memory step on the card (DV-437, KI-351, KI-401)
+
+Run on `7d379db`: `OFFLINE_AI_EXECUTION_MODE=real env/bin/python scripts/acceptance.py --allow-network --only tour,6`, with
+DV-436's `--inputs` file so that P6-03's speaking practice runs as then, under `measure.sh` and the network watcher.
+
+| Run | Result | Wall | Peak VRAM | Peak RAM |
+|---|---|---|---|---|
+| `scripts/acceptance.py --only tour,6`, real | **PASS**, no warning, A-01 SKIP | 1,677 s | 15.93 GB | 13.4 GB |
+
+- **DV-437 passes.** The Card line reads "16,380 MiB (16.38 GB)", A-02 "the limit is 1.00 GB", the table has its unit line
+  (MiB ÷ 1,000). T-01 to T-09 and P6 (9 of 9) pass as in DV-436, the peaks now DV-436's × 1.024 (P6 15.93 GB), but T-03's
+  picture at 12.74 GB, not 11.94 (FLUX's dynamic VRAM takes what is free). E-03, "No job ran out of the card's memory": no
+  out-of-memory error in the steps' or the engines' logs, the highest reading 15,929 MiB in P6, the run's own share the same,
+  451 MiB left, so no warning (it comes within 250 MiB). The logs have no out-of-memory line (only the config's words "Q4_K_M OOM
+  fallback") and DV-436's two harmless warnings. P6 took 1,483 s (DV-436: 1,216 s; earlier runs 1,329 to 1,468 s).
+
+Results in `run_g23_tour`; the report in `acceptance_runs/2026-12-18_062356/` on machine 3 (not committed).

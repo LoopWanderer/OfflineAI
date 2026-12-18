@@ -58,9 +58,9 @@ columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase the
 | 5 Audio Studio | 5.1 page · 5.2 speech and voice cloning · 5.3 transcription · ~~5.4 voice conversion~~ (removed) · 5.5 music · 5.6 offline verification | 18 / 3 | 2: a real microphone, other browsers |
 | 6 Atelier | 6.1 page · 6.2 Language Teacher · 6.5 Wedding · Brand Designer and Clothes Designer (added 2026-12-08) · 6.8 offline verification · ~~6.3, 6.4, 6.6, 6.7~~ (removed) | 9 / 3 | 1: no network |
 | 7 Video Studio | ~~7.1 video generation~~ (removed) · 7.2 face swap · 7.3 upscale · 7.4 style · 7.5 offline verification | 11 / 2 | 0 |
-| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 77 / 39 | 1: the acceptance suite's memory step on the card (DV-437) |
+| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 78 / 39 | 0 |
 
-In all: 394 rows; 226 pass, 77 partly pass, 2 failed (accepted as known limits), 9 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
+In all: 394 rows; 227 pass, 77 partly pass, 2 failed (accepted as known limits), 8 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
 
 ### Phase 8: bring-up on real hardware — done on machine 3, except the runs without a network
 
@@ -78,7 +78,7 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 
 | Task | What | Status | Who | Waits for |
 |---|---|---|---|---|
-| 9.1 | One acceptance run over all products: `scripts/acceptance.py` and `docs/ACCEPTANCE.md` | built (2026-12-18); the whole run passes in mock mode in about a minute; on machine 3's card it passes (DV-436, 1 h 44 min). Its memory step now fails on an out-of-memory error and only warns near the card's total (KI-351, KI-401; on the card: DV-437) | Claude; the hardware session for DV-436 | nothing |
+| 9.1 | One acceptance run over all products: `scripts/acceptance.py` and `docs/ACCEPTANCE.md` | built (2026-12-18); the whole run passes in mock mode in about a minute; on machine 3's card it passes (DV-436, 1 h 44 min). Its memory step now fails on an out-of-memory error and only warns near the card's total (KI-351, KI-401; on the card DV-437 passes) | Claude; the hardware session for DV-436 | nothing |
 | 9.2 | Size audit and pruning: `scripts/size_audit.py`, `docs/SIZE_REPORT.md` | not started; can be done now (the install is 147 GiB on machine 3) | Claude | nothing; the owner's OK before anything is deleted |
 | 9.3 | The handover docs: `TROUBLESHOOTING.md`, `LICENSES.md`, `export_product.py`. No encrypted bundle (the owner's answer CC): the PC gets the code from GitHub | `TROUBLESHOOTING.md` and `LICENSES.md` written (2026-12-18); `export_product.py` and the check of the product READMEs against the code not started, can be done now | Claude | nothing |
 | 9.4 | Sign-off: fresh start, no network, everything once more, then the tag | not started | Owner | 8.5, 9.1 to 9.3 |
@@ -299,11 +299,11 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    `bringup_inputs_2026-12-18_part2.tar` (100 MB, the 408 files new or changed since) and, after the acceptance run,
    `bringup_inputs_2026-12-18_part3.tar` (47 MB: the 99 files new since part 2, and the run's report, logs and outputs as
    `acceptance_runs/2026-12-18_032307/`). Unpack all three into `~` on the PC in that order, then move `acceptance_runs/` into the
-   repository folder. The suite has run on machine 3's card (DV-436); machine 3 stays until the three parts are on the owner's PC (CM) and the fix
-   of KI-351 and KI-401 has passed a short run on its card, the product tour only (CO).
+   repository folder. The suite has run on machine 3's card (DV-436); the fix of KI-351 and KI-401 has passed its short run there
+   (DV-437, the tour and phase 6, CO); machine 3 stays until the three parts are on the owner's PC (CM).
 3. **Being built now (the owner's answers CK and CL, 2026-12-18):** long taglines on two lines (KI-400; built, and on the card DV-435 passes), then the acceptance suite
    (9.1; built: `scripts/acceptance.py`, `docs/ACCEPTANCE.md`; on machine 3's card it passes, DV-436, 2026-12-18: 1 h 44 min, every step
-   as in its last real run), then KI-401 and KI-351 (built: an out-of-memory error in a step's logs fails it, the card is counted in MiB ÷ 1,000, a near-full card only warns, and `--idle-card-gb` allows for a desktop on the card; on the card DV-437), then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3; written 2026-12-18). **Can be done after that, without waiting for anything:**
+   as in its last real run), then KI-401 and KI-351 (built: an out-of-memory error in a step's logs fails it, the card is counted in MiB ÷ 1,000, a near-full card only warns, and `--idle-card-gb` allows for a desktop on the card; on the card DV-437 passes), then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3; written 2026-12-18). **Can be done after that, without waiting for anything:**
    the 77 partly passed rows (part of 8.5), the size audit (9.2), the rest of 9.3 (`export_product.py`, the product READMEs checked against the code).
 4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC
    (§4a), then the checks without a network. 8 rows have never run:
