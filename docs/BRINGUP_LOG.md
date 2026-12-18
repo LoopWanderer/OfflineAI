@@ -4758,8 +4758,8 @@ card idle, `test_verify_phase0.py` passed 8 of 8. The brand designer's and the o
 ## 2026-12-18 — The coordinator's state, for a restart
 
 Main at `356ad8e`. Done today: the owner's answers AC to CM, built, reviewed and checked on the card (DV-430 to DV-434); the memory report
-(`c3a7952`); two archives of `~/bringup_inputs` in `~/Desktop/Downloads/`. Under way: DV-435 (the two-line tagline on the card, hardware
-session); the acceptance suite (9.1, bug-fix session, plan and conditions in `PROJECT_STATUS.md` §6 item 3). Waiting for the coordinator:
+(`c3a7952`); two archives of `~/bringup_inputs` in `~/Desktop/Downloads/`. DV-435 (the two-line tagline on the card) passed at `58ca34b`.
+Under way: the acceptance suite (9.1, bug-fix session, plan and conditions in `PROJECT_STATUS.md` §6 item 3). Waiting for the coordinator:
 the review of the acceptance suite's branch, then sending its card run (DV row from the bug-fix session) to the hardware session, then the
 last archive (`find ~/bringup_inputs -type f -newer ~/Desktop/Downloads/bringup_inputs_2026-12-18_part2.tar`). Not yet offered to the
 owner for deletion: the bug-fix session's scratch files (`/tmp/claude-1000/s/740299525464/scratchpad/`, 656 KB: helper scripts, sheets,
