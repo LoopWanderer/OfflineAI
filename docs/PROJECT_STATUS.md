@@ -293,9 +293,11 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    beside them joins without a seam, Restyle sends no brush.
 2. **`docs/VRAM_MEASURED.md` is written** (the rest of 8.4, 2026-12-18): every job from an empty card, the highest 15.94 GB (the
    Brand Designer's logos, a Clothes Designer design), RAM at most 20.7 GB; KI-350 lists the model estimates more than 1 GB off.
-   **Copy of `~/bringup_inputs`:** one archive for the owner to download through the browser desktop,
-   `~/Desktop/Downloads/bringup_inputs_2026-12-18.tar` (1.9 GB, with a `.sha256` beside it; question CJ). After the next card checks a
-   second archive holds only what is new. Machine 3 stays until both are on the owner's PC and the acceptance suite has run on its card (CM).
+   **Copy of `~/bringup_inputs`:** archives for the owner to download through the browser desktop, in `~/Desktop/Downloads/`, each
+   with a `.sha256` beside it (question CJ): `bringup_inputs_2026-12-18.tar` (1.9 GB, everything up to 00:26) and
+   `bringup_inputs_2026-12-18_part2.tar` (100 MB, the 408 files new or changed since). Unpack both into `~` on the PC, part 2 second.
+   After the acceptance suite's run on the card a last part holds what is new then. Machine 3 stays until the suite has run on its card
+   and every part is on the owner's PC (CM).
 3. **Being built now (the owner's answers CK and CL, 2026-12-18):** long taglines on two lines (KI-400), then the acceptance suite
    (9.1), which runs once on machine 3's card, then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3). **Can be done
    after that, without waiting for anything:** the 77 partly passed rows (part of 8.5), the size audit (9.2).

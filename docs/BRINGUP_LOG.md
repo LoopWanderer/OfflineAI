@@ -4724,3 +4724,14 @@ stopped for the card checks), the rest now:
 - The page brings the numbers together: §2 every job (from `run_g6_modes`, `run_g9_enhance`, the `g17` runs and earlier
   entries, each named), §3 the forced fallbacks, §4 loading and switching, §5 the estimates, §6 how to measure again on the
   owner's PC.
+
+## 2026-12-18 — The second archive of the test inputs (CJ)
+
+After the memory report (`c3a7952`), every file in `~/bringup_inputs` that is newer than the first archive went into
+`~/Desktop/Downloads/bringup_inputs_2026-12-18_part2.tar`: 408 files, 100,505,600 bytes (SHA-256
+`1a4fb529a84875c98ed559cccc506469624df1fa3bf05db80e43d8d8fe992af0`, also in the `.sha256` beside it). Mostly the runs of today:
+`run_g18_kits` (76), `run_g19_keep` (57), `run_g17_vram2` (57), `run_g17_vram` (37), `run_g18_furnish` (25), `run_g18_budget` (21), the
+tools (20). On the PC unpack the first archive, then this one over it: `tar -xf bringup_inputs_2026-12-18_part2.tar -C ~`. A file deleted
+on machine 3 since the first archive stays in the copy. A last part follows the acceptance suite's run on the card (CM).
+The coordinator also checked KI-350's claim that no decision reads the model estimates: in the code they appear only in log lines,
+the status line and a job's meta (`model_manager.py` `_status_locked`, the `est peak VRAM` log lines of sketch and Place furniture).
