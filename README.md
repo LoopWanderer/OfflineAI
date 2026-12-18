@@ -56,6 +56,7 @@ first). About 3,800 tests in 8 to 15 minutes with the venv on a local disk; the 
 | [`docs/COMFYUI_CUSTOM_NODES.md`](docs/COMFYUI_CUSTOM_NODES.md) | ComfyUI node packs and model folders |
 | [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) | what goes wrong, and what to do |
 | [`docs/LICENSES.md`](docs/LICENSES.md) | every part's licence; what to replace before any commercial use |
+| [`docs/SIZE_REPORT.md`](docs/SIZE_REPORT.md) | what the install takes on disk, and what could go |
 | [`scripts/export_product.py`](scripts/export_product.py) | hands over one product: `python scripts/export_product.py virtual_staging` writes a zip of its code and page with a `MANIFEST.md` of what it needs |
 | [`01_PROJECT_DESIGN.md`](01_PROJECT_DESIGN.md), [`02_DEVELOPMENT_PLAN.md`](02_DEVELOPMENT_PLAN.md) | design and roadmap |
 | [`dev_phases/`](dev_phases/) | the task-by-task build plan; Phase 8 is the hardware bring-up |

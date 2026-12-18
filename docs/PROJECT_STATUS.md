@@ -60,7 +60,7 @@ columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase the
 | 7 Video Studio | ~~7.1 video generation~~ (removed) · 7.2 face swap · 7.3 upscale · 7.4 style · 7.5 offline verification | 11 / 2 | 0 |
 | Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 78 / 39 | 0 |
 
-In all: 394 rows; 227 pass, 77 partly pass, 2 failed (accepted as known limits), 8 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
+In all: 395 rows; 227 pass, 77 partly pass, 2 failed (accepted as known limits), 9 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
 
 ### Phase 8: bring-up on real hardware — done on machine 3, except the runs without a network
 
@@ -79,7 +79,7 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 | Task | What | Status | Who | Waits for |
 |---|---|---|---|---|
 | 9.1 | One acceptance run over all products: `scripts/acceptance.py` and `docs/ACCEPTANCE.md` | built (2026-12-18); the whole run passes in mock mode in about a minute; on machine 3's card it passes (DV-436, 1 h 44 min). Its memory step now fails on an out-of-memory error and only warns near the card's total (KI-351, KI-401; on the card DV-437 passes) | Claude; the hardware session for DV-436 | nothing |
-| 9.2 | Size audit and pruning: `scripts/size_audit.py`, `docs/SIZE_REPORT.md` | not started; can be done now (the install is 147 GiB on machine 3) | Claude | nothing; the owner's OK before anything is deleted |
+| 9.2 | Size audit and pruning: `scripts/size_audit.py`, `docs/SIZE_REPORT.md` | report built (2026-12-18), nothing deleted: machine 3's install is 132.4 GB. The lean core is 65.5 GB against 40–55 (§4 of the report brings it to 50.0); the full suite is 154.0 GB against 150–200. What could go (§4) waits for the owner, then DV-438 | Claude | the owner's pick from `SIZE_REPORT.md` §4 |
 | 9.3 | The handover docs: `TROUBLESHOOTING.md`, `LICENSES.md`, `export_product.py`. No encrypted bundle (the owner's answer CC): the PC gets the code from GitHub | written and built (2026-12-18): `TROUBLESHOOTING.md`, `LICENSES.md`, `scripts/export_product.py` (one product as a plain zip with a `MANIFEST.md` of its routes, shared modules, models, licences and engines; Virtual Staging's checked by `tests/test_export_product.py`), and the product READMEs checked against the code (each now names the models it loads) | Claude | nothing |
 | 9.4 | Sign-off: fresh start, no network, everything once more, then the tag | not started | Owner | 8.5, 9.1 to 9.3 |
 
@@ -102,9 +102,9 @@ only warns; KI-351; built), CO (machine 3 stays until that fix has had a short r
 | Brand Designer | concept, logo marks, brand kit | an invented name in a mark (KI-269); dark parts of a mark sink into a dark product photo (KI-215) |
 | Clothes Designer | design, try-on in layers; shoes stay under trousers and dresses, long coats and tunics are long | a "maxi" dress draws the shoes anew, and so can boots under a dress (KI-257); "mini" and "maxi" come out much like "midi" (KI-275; the page says so) |
 
-**Open issues:** 25 (2 high, 7 medium, 16 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
+**Open issues:** 26 (2 high, 7 medium, 17 low) in `KNOWN_ISSUES.md`. High: KI-220, KI-239. Medium: KI-229, KI-232, KI-236,
 KI-237, KI-258, KI-262, KI-266. Low: KI-045, KI-067, KI-100, KI-116, KI-161, KI-180, KI-202, KI-205, KI-210, KI-216,
-KI-263, KI-264, KI-269, KI-271, KI-275, KI-350.
+KI-263, KI-264, KI-269, KI-271, KI-275, KI-300, KI-350.
 
 ## 3. Engine (component) status
 
@@ -260,7 +260,7 @@ CUDA_VISIBLE_DEVICES="" OFFLINE_AI_COMFY_PORT=18188 env/bin/python -m pytest -q
 ```
 
 Expected: everything passes, in 8 to 15 minutes (`pytest-timeout` is not installed: don't pass `--timeout`). The
-verify and demo scripts can't run beside the app. Last full run (2026-12-18, the branch `bugfix-export-product`): **4,086 passed, 4 skipped,
+verify and demo scripts can't run beside the app. Last full run (2026-12-18, the branch `bugfix-size-audit`): **4,100 passed, 4 skipped,
 none failed**. P0-13 reads the real card and can fail while another job uses it.
 
 **How the work is shared:** one session uses the card, works in the main folder and changes no app code; another fixes bugs
@@ -308,7 +308,7 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    as in its last real run), then KI-401 and KI-351 (built: an out-of-memory error in a step's logs fails it when the step's checks fail and is a warning when they pass (CP), the card is counted in MiB ÷ 1,000, a near-full card only warns, and `--idle-card-gb` allows for a desktop on the card; on the card DV-437 passes), then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3; written 2026-12-18). **Next, in this order (the owner's answers CP and CR, 2026-12-18):**
    CP's follow-up (`scripts/acceptance.py`: an out-of-memory line in a step whose own checks pass is a warning, not a failure; `docs/ACCEPTANCE.md`,
    `docs/TROUBLESHOOTING.md` row 70; built 2026-12-18), then the rest of 9.3 (`scripts/export_product.py`, the product READMEs checked against the code; built 2026-12-18), then the
-   size audit (9.2; a report, nothing deleted without the owner's OK), then the 77 partly passed rows (part of 8.5).
+   size audit (9.2; built 2026-12-18 as a report, `docs/SIZE_REPORT.md`: nothing deleted, its §4 waits for the owner, then DV-438), then the 77 partly passed rows (part of 8.5).
 4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC
    (§4a), then the checks without a network. 8 rows have never run:
 

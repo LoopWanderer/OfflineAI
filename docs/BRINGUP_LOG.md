@@ -5021,3 +5021,63 @@ No card needed: the export reads the repository and writes one zip.
   - every product README names every model key its code loads, and every `/api/` path a README names is served.
 - The full test suite: 4,086 passed, 4 skipped, none failed (11 min 28 s). After the review, an `--out` folder that
   can't be written exits 2 with a message, not a traceback (1 test; the file's 19 pass).
+
+## 2026-12-18 — Task 9.2: the size audit, a report only (the owner's answer CR; branch `bugfix-size-audit`)
+
+Machine 3's install (`~/Documents/OfflineAI`, its checkout at `5688052`) was measured by the new `scripts/size_audit.py`, which
+reads sizes and deletes nothing. The coordinator's rule replaces the task's "apply the safe prunes": whatever goes,
+the owner picks it from `docs/SIZE_REPORT.md` §4, and DV-438 checks the app afterwards.
+
+- **The script.** It walks the install and counts each file once. A cache blob counts under the model whose snapshot
+  links to it, and a link that leaves the install counts where it stands. It ties each model file to its downloader
+  entry and to its `MODEL_TABLE` job:
+  - the job comes from the table's files; failing that, from the Flux base of the recipes that load the file; and
+    failing that, from the downloader's group;
+  - it notes what names each file: `MODEL_TABLE`, a recipe, the code, a preprocessor named in the settings, or the
+    node pack that loads it by its own folder.
+
+  It flags model files no downloader lists, the same weights twice (size, first and last MiB), cache blobs no model
+  uses, a second format in a snapshot, libraries several Pythons share, folders only a build uses, test folders,
+  runtime data, logs, home-folder caches, and the login (named, never opened). It ends with what could go, with sizes.
+  About 15 s on machine 3.
+- **Results** (GB = 10⁹ bytes):
+  - the install is 132.4 GB;
+  - the lean core is 65.5 GB against the 40–55 GB target, so it misses by 10.5 GB;
+  - the full suite is 154.0 GB, with the optional packs' 21.6 GB estimated, against the 150–200 GB target, so it is
+    met.
+
+  The 147 GiB in the old 9.2 row is not what is on disk now: 132.4 GB is 123.3 GiB.
+- **Found.**
+  - No model file is there twice, and none is missing from the downloaders. So KI-049's CatVTON masker models and
+    Wan2.2's files are not on disk.
+  - Every ComfyUI file is named by something.
+  - bge-m3's ONNX copy, 2.27 GB, is never loaded (KI-300, new, low). The downloader fetches it on every install.
+  - The three Pythons hold the same libraries: one copy each would save 7.72 GB. NVIDIA's CUDA libraries, numpy,
+    scipy and OpenCV are in all three; torch and triton are in the app's and ComfyUI's, which are both torch 2.15.0
+    for CUDA 13.2.
+  - Only the build script uses `engines/llama_cpp/src` (1.11 GB).
+  - All three torch builds are CUDA builds.
+  - There is no pip cache inside the install. The test folders come to 0.18 GB.
+- **For the owner** (`SIZE_REPORT.md` §4):
+  - A: hard-link the shared libraries, 7.72 GB;
+  - B: the two Q4_K_M fallbacks, 13.87 GB;
+  - C: the ONNX copy, 2.27 GB;
+  - D: llama.cpp's source, 1.11 GB;
+  - E: the Hugging Face login;
+  - F: the test folders;
+  - G: the runs and logs.
+
+  A, C and D bring the lean core to 56.9 GB, and B as well to 50.0 GB. Nothing was deleted.
+- New: DV-438 (pending; after the owner's pick, the audit again and the acceptance suite on the card).
+- Tests: `tests/test_size_audit.py`, 13 new. They run on a made-up install with sparse files and check:
+  - each file is counted once, and blobs count under their model;
+  - a downloader's file gets its job;
+  - each kind of flag is found: orphans, copies, the ONNX copy, a loose blob, shared libraries, test folders, a
+    build-only folder, runtime data, and the login (unreadable in the test, so it can't have been opened);
+  - the candidates come largest first;
+  - the report names no absolute path;
+  - nothing in the install changes;
+  - every real downloader entry gets a job and is named by something;
+  - the lean core and the full suite follow their definitions;
+  - the command's exit codes.
+- The full test suite: 4,100 passed, 4 skipped, none failed (11 min 16 s).

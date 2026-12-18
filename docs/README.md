@@ -19,5 +19,6 @@ Start with **`PROJECT_STATUS.md`**. It says where the project stands and what to
 | `ACCEPTANCE.md` | the whole app once before sign-off (Task 9.1): how to run `scripts/acceptance.py` and read its report, and the checklist by hand, product by product |
 | `TROUBLESHOOTING.md` | the problems met while building and installing the app, each with its fix (Task 9.3) |
 | `LICENSES.md` | the licence of every model, engine and library; what to replace or license before any commercial use (Task 9.3) |
+| `SIZE_REPORT.md` | what the install takes on disk against the size targets, and what could go, for the owner to decide (Task 9.2) |
 
 Still to be written in Phase 9: `SIZE_REPORT.md`.

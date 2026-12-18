@@ -260,6 +260,7 @@ offline_ai/
 │  ├─ demo_*.py                    # mock-mode demos (scripts/README.md)
 │  ├─ acceptance.py                # the master acceptance suite (Task 9.1, docs/ACCEPTANCE.md)
 │  ├─ export_product.py            # one product as a zip with a manifest of what it needs (Task 9.3)
+│  ├─ size_audit.py                # what the install takes on disk, and what could go (Task 9.2; deletes nothing)
 │  └─ verify_phase*.py             # per-phase offline checks (0–3, 5–7; Phase 4 has none; run for real in Phase 8)
 │
 ├─ 01_PROJECT_DESIGN.md            # this document (lives at the repo root)
@@ -276,8 +277,7 @@ offline_ai/
    ├─ INSTALL_LINUX.md · MODEL_SOURCES.md · COMFYUI_CUSTOM_NODES.md · FLUXGYM_SETUP.md
    ├─ VERIFY_PHASE0.md … PHASE7.md # per-phase offline checklists (Phase 4's is a retired note)
    ├─ VRAM_MEASURED.md             # what every job takes on the 16 GB card (Task 8.4)
-   ├─ ACCEPTANCE.md · TROUBLESHOOTING.md · LICENSES.md  # Phase 9
-   └─ planned for Phase 9, not written yet: SIZE_REPORT.md
+   └─ ACCEPTANCE.md · TROUBLESHOOTING.md · LICENSES.md · SIZE_REPORT.md  # Phase 9
 ```
 
 **Each product/sub-module folder** contains `service.py`, its ComfyUI `workflows/` or prompts, a per-module `README.md`, and helpers — so handing over, say, Virtual Staging is `scripts/export_product.py virtual_staging`, which zips that folder and its page with a `MANIFEST.md` of the shared modules, models, licences and engines it needs. **Shared things** (the model cache, the VLM, ComfyUI, the Knowledge Base) are *referenced*, never copied per product.
