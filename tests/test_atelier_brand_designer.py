@@ -915,3 +915,21 @@ def test_a_tile_only_where_it_shows_the_mark_better():
     # A dark tile behind the same pale mark does show it better.
     assert kit.chip_if_needed(pale, cream, (24, 24, 28)).size != pale.size
 
+
+def test_the_business_card_prints_at_its_size():
+    """KI-273: 1050 x 600 px with 300 dpi in the file is 3.5 x 2 inches."""
+    result = kit.build_kit(_logo_png(), kit.KitSpec(name="Brewly", tagline="Coffee for early birds",
+                                                    palette=[{"hex": h} for h in PALETTE]))
+    card = Image.open(io.BytesIO(next(f.data for f in result.files if f.name == "business_card.png")))
+    assert card.size == (1050, 600) and tuple(round(v) for v in card.info["dpi"]) == (300, 300)
+    assert not any("tagline" in note for note in result.notes)
+
+
+def test_a_tagline_too_small_for_the_card_is_said():
+    """KI-273: with the longest tagline the page takes (80 letters) it was about 3 pt high."""
+    long = ("Hand-roasted single-origin coffee for early birds, night owls and everyone between")[:80]
+    result = kit.build_kit(_logo_png(), kit.KitSpec(name="Brewly", tagline=long, palette=[{"hex": h} for h in PALETTE]))
+    said = [note for note in result.notes if "tagline" in note]
+    assert len(said) == 1 and "business card" in said[0] and "pt high" in said[0]
+    size = float(said[0].split("only ")[1].split(" pt")[0])
+    assert size < kit.CARD_MIN_TAGLINE_PT

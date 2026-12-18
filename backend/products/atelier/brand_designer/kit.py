@@ -572,6 +572,7 @@ def text_block(fu: FontUse, name: str, tagline: str, name_rgb: RGB, tag_rgb: RGB
     if tagline:
         x_tag = 0 if align == "left" else (width - tw) // 2
         draw_text(draw, (x_tag, nh + gap), tagline, tag_font, tag_rgb + (255,))
+        block.info["tagline_px"] = getattr(tag_font, "size", None)
     return block
 
 
@@ -679,8 +680,15 @@ def palette_sheet(spec: KitSpec, fu: FontUse, width: int = 1600, height: int = 5
     return out
 
 
+# The business card prints at 3.5 x 2 in (KI-273): its file says 300 dpi, and a tagline
+# smaller than this on it gets a note.
+CARD_DPI = 300
+CARD_MIN_TAGLINE_PT = 6.0
+
+
 def business_card(mark: Mark, spec: KitSpec, colours: Colours, fu: FontUse) -> Image.Image:
-    w, h = 1050, 600  # 3.5 x 2 in at 300 dpi
+    """The card, 1050 x 600 px; `info["tagline_pt"]` is the tagline's size in print (or None)."""
+    w, h = round(3.5 * CARD_DPI), 2 * CARD_DPI
     out = Image.new("RGB", (w, h), colours.light)
     draw = ImageDraw.Draw(out)
     draw.rectangle([0, h - 36, w, h], fill=colours.primary)
@@ -689,6 +697,8 @@ def business_card(mark: Mark, spec: KitSpec, colours: Colours, fu: FontUse) -> I
     ink = readable_on(colours.light, [colours.dark, (20, 20, 20)])
     block = text_block(fu, spec.name, spec.tagline, ink, ink, 92, max_width=w - icon.width - 220)
     out.paste(block, (80 + icon.width + 60, (h - 36 - block.height) // 2), block)
+    px = block.info.get("tagline_px")
+    out.info["tagline_pt"] = round(px * 72 / CARD_DPI, 1) if px else None
     return out
 
 
@@ -818,9 +828,9 @@ class KitResult:
     notes: List[str]
 
 
-def _png(image: Image.Image) -> bytes:
+def _png(image: Image.Image, dpi: Optional[int] = None) -> bytes:
     buf = io.BytesIO()
-    image.save(buf, "PNG", optimize=True)
+    image.save(buf, "PNG", optimize=True, **({"dpi": (dpi, dpi)} if dpi else {}))
     return buf.getvalue()
 
 
@@ -850,6 +860,7 @@ def build_kit(logo_png: bytes, spec: KitSpec, product_photo: Optional[bytes] = N
     dark_mark = mark_on(taken, colours.dark, colours.light)
     dark_lockup = on_background(lockup_horizontal(dark_mark, spec, fu, rev_ink, rev_ink), colours.dark)
     icon_bg = colours.primary if contrast(mark_colour(mark), colours.primary) >= 2.0 else colours.light
+    card = business_card(taken, spec, colours, fu)
     if taken.drawing is not None:
         # The icon is the tile: a tile inside a coloured icon would be a frame around a frame.
         icon = _cut_to_shape(taken.square(0.66), 1024, "rounded_rectangle", radius=int(4096 * 0.22))
@@ -866,10 +877,12 @@ def build_kit(logo_png: bytes, spec: KitSpec, product_photo: Optional[bytes] = N
         KitFile("app_icon.png", "App icon", _png(icon), "image/png"),
         KitFile("social_avatar.png", "Social avatar", _png(round_icon), "image/png"),
         KitFile("palette.png", "Colour palette", _png(palette_sheet(spec, fu)), "image/png"),
-        KitFile("business_card.png", "Business card (3.5 x 2 in)", _png(business_card(taken, spec, colours, fu)),
-                "image/png"),
+        KitFile("business_card.png", "Business card (3.5 x 2 in)", _png(card, dpi=CARD_DPI), "image/png"),
     ]
     notes: List[str] = []
+    if card.info["tagline_pt"] is not None and card.info["tagline_pt"] < CARD_MIN_TAGLINE_PT:
+        notes.append(f"On the business card the tagline is only {card.info['tagline_pt']:g} pt high, too small "
+                     f"to read in print. A shorter tagline is set larger.")
     if taken.drawing is not None:
         notes.append("This mark has a soft glow or shadow that can't be cut out cleanly, so it stands on a "
                      "light tile. In the transparent files it has no tile, and the edge of the glow or shadow "

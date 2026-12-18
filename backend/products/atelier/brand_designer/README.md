@@ -59,7 +59,9 @@ one couldn't be read (`kit.product_mockup`, KI-215): the photo under the letters
 Kit files: `logo_mark.png` (transparent, background keyed out),
 `logo_horizontal.png` (+ `_light`/`_dark`), `logo_stacked.png`, `app_icon.png`,
 `social_avatar.png`, `palette.png`, `business_card.png`, `brand_sheet.png`,
-`product_mockup.jpg` (only with a product photo) and `brand.json`.
+`product_mockup.jpg` (only with a product photo) and `brand.json`. The business card is
+1050 × 600 px and its file says 300 dpi, so it prints at 3.5 × 2 inches (KI-273). A tagline that
+comes out smaller than 6 pt on it (from about 40 letters) gets a note on the page.
 
 ## Honest limits
 
