@@ -11,6 +11,10 @@ Mounted under `/api/atelier/brand_designer/...` (via
 `backend/products/atelier/__init__.py`), under its own Model-Manager /
 idle-policy / session product scope (`config.BRAND_PRODUCT_ID`).
 
+## Models (`config.MODEL_TABLE`)
+
+The code loads `image_primary` (FLUX.1-dev) and `vlm` (Qwen2.5-VL-7B). `python scripts/export_product.py brand_designer` lists them with their VRAM, files and licences.
+
 ## The flow (frontend: `frontend/js/atelier_brand_designer.js`)
 
 | Step | Endpoint | Engine | What comes back |

@@ -6,6 +6,10 @@ Self-authoring courses + multi-modal lessons for the 7 languages
 - **Design spec:** `01_PROJECT_DESIGN.md` §7.2 item 1
 - **Built in:** `dev_phases/PHASE_6_ATELIER.md` Task 6.2
 
+## Models (`config.MODEL_TABLE`)
+
+The code loads `image_primary` (FLUX.1-dev), `stt` (faster-whisper large-v3), `tts` (XTTS-v2) and `vlm` (Qwen2.5-VL-7B). `python scripts/export_product.py language_teacher` lists them with their VRAM, files and licences.
+
 ## Modules
 
 | File | Role |

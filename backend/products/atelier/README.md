@@ -9,6 +9,10 @@ loads another's models, and Atelier never exceeds the 16 GB VRAM ceiling.
   Designer and Clothes Designer were specified in the 2026-12-08 scope update
   (`docs/PROJECT_STATUS.md` §6a and their own READMEs)
 
+## Models (`config.MODEL_TABLE`)
+
+Its modules load `image_facerestore` (GFPGAN), `image_inpaint` (FLUX.1-Fill-dev), `image_primary` (FLUX.1-dev), `image_removebg` (BiRefNet), `image_upscale` (Real-ESRGAN), `music` (ACE-Step), `stt` (faster-whisper large-v3), `tts` (XTTS-v2) and `vlm` (Qwen2.5-VL-7B). Each module's README names its own. `python scripts/export_product.py atelier` lists them with their VRAM, files and licences.
+
 ## Sub-modules
 
 | Module | Folder | What it does |

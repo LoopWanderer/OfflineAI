@@ -8,6 +8,10 @@ The child-face novelty and Image-to-3D (TripoSR) were removed on 2026-12-12.)
 - **Design spec:** `01_PROJECT_DESIGN.md §4`
 - **Built in:** `dev_phases/PHASE_2_IMAGE_STUDIO_CORE.md`
 
+## Models (`config.MODEL_TABLE`)
+
+The code loads `image_control` (FLUX.1-dev GGUF with ControlNets), `image_facerestore` (GFPGAN), `image_faceswap` (ReActor with InsightFace), `image_inpaint` (FLUX.1-Fill-dev), `image_primary` (FLUX.1-dev), `image_removebg` (BiRefNet), `image_upscale` (Real-ESRGAN), `lora_train` (FluxGym) and `vlm` (Qwen2.5-VL-7B). Virtual Staging adds `image_place` and `image_structure` (`virtual_staging/README.md`). `python scripts/export_product.py image_studio` lists them with their VRAM, files and licences.
+
 ## Status
 
 "Real" means the endpoint drives the real engine path (it still runs on mocks in

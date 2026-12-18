@@ -12,6 +12,10 @@ under its own Model-Manager/idle-policy/session product-scope
 (`config.WEDDING_PRODUCT_ID`), one engine at a time (Music unloads a planner
 VLM that is still warm before ACE-Step loads, KI-135, fixed 2026-12-12).
 
+## Models (`config.MODEL_TABLE`)
+
+The code loads `image_facerestore` (GFPGAN), `image_inpaint` (FLUX.1-Fill-dev), `image_primary` (FLUX.1-dev), `image_removebg` (BiRefNet), `image_upscale` (Real-ESRGAN), `music` (ACE-Step) and `vlm` (Qwen2.5-VL-7B). `python scripts/export_product.py wedding` lists them with their VRAM, files and licences.
+
 ## Lifecycle tabs (frontend: `frontend/js/atelier_wedding.js`)
 
 | Tab | Module | Engine reused |

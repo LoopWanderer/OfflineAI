@@ -5,6 +5,10 @@ Furnish/restyle/exterior staging, Place My Furniture (masked placement), and mul
 - **Design spec:** `01_PROJECT_DESIGN.md §4.2` / §4.3
 - **Built in:** `dev_phases/PHASE_3_VIRTUAL_STAGING.md`
 
+## Models (`config.MODEL_TABLE`)
+
+The code loads `image_control` (FLUX.1-dev GGUF with ControlNets), `image_inpaint` (FLUX.1-Fill-dev), `image_place` (FLUX.1-Fill-dev GGUF with the IP-Adapter), `image_removebg` (BiRefNet), `image_structure` (controlnet_aux line and depth maps), `image_upscale` (Real-ESRGAN) and `vlm` (Qwen2.5-VL-7B). `python scripts/export_product.py virtual_staging` lists them with their VRAM, files and licences.
+
 ## Files
 
 | File | What it does |

@@ -5,8 +5,10 @@ writes one zip, so nothing needs the card.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import subprocess
 import sys
@@ -225,3 +227,38 @@ def test_exports_are_kept_out_of_git():
     lines = (_REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert "exports/" in lines
 
+
+# ---------------------------------------------------------------------------
+# The product READMEs, checked against the code (Task 9.3)
+# ---------------------------------------------------------------------------
+
+
+def _readmes():
+    return sorted(f for f in export_product.tracked(["backend/products", "backend/knowledge_base"])
+                  if f.endswith("README.md"))
+
+
+def test_every_product_readme_names_the_models_its_code_loads():
+    config = export_product.load_config()
+    for product in PRODUCTS.values():
+        text = (_REPO_ROOT / product.folder / "README.md").read_text(encoding="utf-8")
+        keys = export_product.model_keys(export_product.own_files(product), config)
+        assert keys, product.key
+        assert not [k for k in keys if f"`{k}`" not in text], product.key
+
+
+def test_every_api_path_a_readme_names_is_served():
+    import re
+    with contextlib.redirect_stdout(io.StringIO()):
+        from backend.main import app
+
+    def norm(path):
+        return re.sub(r"\{[^}]*\}", "{}", path.rstrip("/"))
+
+    served = {norm(path) for path, _ in export_product.app_routes(app.routes)}
+    for readme in _readmes():
+        text = (_REPO_ROOT / readme).read_text(encoding="utf-8")
+        for path in re.findall(r"/api/[A-Za-z0-9_/.:\-]+(?:\{[^}]*\}[A-Za-z0-9_/.:\-]*)*", text):
+            path = norm(path.rstrip(".,;:"))
+            # a path may also stand for the routes under it ("/api/kb/...")
+            assert path in served or any(s.startswith(path.rstrip(".") + "/") for s in served), (readme, path)

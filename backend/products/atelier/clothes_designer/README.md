@@ -12,6 +12,10 @@ Mounted under `/api/atelier/clothes_designer/...` (via
 `backend/products/atelier/__init__.py`), under its own Model-Manager /
 idle-policy / session product scope (`config.CLOTHES_PRODUCT_ID`).
 
+## Models (`config.MODEL_TABLE`)
+
+The code loads `image_inpaint` (FLUX.1-Fill-dev), `image_primary` (FLUX.1-dev), `image_removebg` (BiRefNet), `image_upscale` (Real-ESRGAN) and `vlm` (Qwen2.5-VL-7B). `python scripts/export_product.py clothes_designer` lists them with their VRAM, files and licences.
+
 ## The flow (frontend: `frontend/js/atelier_clothes_designer.js`)
 
 | Step | Endpoint | Engine | What it does |

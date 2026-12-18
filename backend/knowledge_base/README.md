@@ -17,6 +17,10 @@ in it survives a restart. See `01_PROJECT_DESIGN.md` §8 for the full spec.
 | `lifecycle.py` | wipes `store/` on startup AND shutdown | Task 0.9 |
 | `store/` | FAISS index + metadata/manifest sidecars + originals (cleared every start/stop) | Task 0.9 |
 
+## Models (`config.MODEL_TABLE`)
+
+The code loads `embeddings` (bge-m3) for the index, `vlm` (Qwen2.5-VL-7B) to caption pictures and video frames as they are added (the product that asks writes the answer), and `stt` (faster-whisper large-v3) for audio and the sound of a video. The optional packs, off in 1.0 (`docs/OWNER_DECISIONS.md` CA), add `siglip` (SigLIP-2, find by look) and `colqwen` (ColQwen2.5, pages as pictures). `python scripts/export_product.py knowledge_base` lists them with their VRAM, files and licences.
+
 ## Task 0.9 status — store, lifecycle, retrieval core (built)
 
 The RAG core is implemented and sandbox-verified (mock embeddings; FAISS

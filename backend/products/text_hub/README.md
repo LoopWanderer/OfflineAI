@@ -5,6 +5,10 @@ All text work: chatbot personas (general + expert) plus service-style translatio
 - **Design spec:** `01_PROJECT_DESIGN.md §3`
 - **Built in:** `dev_phases/PHASE_1_TEXT_HUB.md`
 
+## Models (`config.MODEL_TABLE`)
+
+The code loads `vlm` (Qwen2.5-VL-7B) for every persona, writer and translation. `python scripts/export_product.py text_hub` lists it with its VRAM, files and licence.
+
 ## Status
 
 **Tasks 1.1 (page + routing shell), 1.2 (Chatbot), 1.3 (KB grounding),
