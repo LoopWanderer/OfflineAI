@@ -299,8 +299,13 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    After the acceptance suite's run on the card a last part holds what is new then. Machine 3 stays until the suite has run on its card
    and every part is on the owner's PC (CM).
 3. **Being built now (the owner's answers CK and CL, 2026-12-18):** long taglines on two lines (KI-400; built, a look at one kit on the card is DV-435), then the acceptance suite
-   (9.1), which runs once on machine 3's card, then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3). **Can be done
-   after that, without waiting for anything:** the 77 partly passed rows (part of 8.5), the size audit (9.2).
+   (9.1), which runs once on machine 3's card, then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3). The acceptance
+   suite, as agreed with the coordinator: a tour of the six products in one real server (port 8100), then `verify_phase0/1/2/3/5/6/7`
+   one after another; the tour and the scripts get their own data folders under `acceptance_runs/<stamp>/` (`OFFLINE_AI_*_DIR`) and
+   delete only what they made, so the owner's data on the final PC stays; the network check has a rehearsal mode for machine 3 (a SKIP,
+   not a FAIL) and a strict one for the final run; nothing is downloaded. Estimates: building about half a day of session time; the run
+   on the card about 2¼ h (the seven scripts took about 1 h 50 min in their last real runs), with nothing else on the card or the ports.
+   **Can be done after that, without waiting for anything:** the 77 partly passed rows (part of 8.5), the size audit (9.2).
 4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC
    (§4a), then the checks without a network. 8 rows have never run:
 
