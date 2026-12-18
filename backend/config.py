@@ -2754,7 +2754,8 @@ IMAGE_STUDIO_STAGING_DEFAULT_CREATIVITY: float = float(
 #   (workflows/fill_band.json: the Fill base `image_place`, guidance
 #   IMAGE_STUDIO_PLACE_GUIDANCE, denoise 1.0). Everything above the band is the
 #   photo (a VAE round trip, ~2.6/255). Real runs on 3 rooms x 2 seeds: furnish
-#   from 45 % down at depth 0.75 put a full set of furniture in every room and
+#   from 45 % down at depth 0.75 (0.65 since 2026-12-18, KI-262: less broken
+#   furniture, DV-420) put a full set of furniture in every room and
 #   kept windows, doors and the ceiling; restyle from 40 % down at depth 0.5
 #   re-drew the furniture in the new style on the old layout. The old
 #   "control" recipe furnished from an empty latent and the depth map of an
@@ -2776,7 +2777,9 @@ IMAGE_STUDIO_STAGING_MODE_SAMPLER: dict[str, dict] = {
     "furnish": {
         "recipe": "fill_band", "workflow": "fill_band", "latent": "fill",
         "band_top": 0.45, "band_span": 0.2, "band_top_min": 0.25, "band_top_max": 0.6,
-        "depth": 0.75,
+        # 0.65 since 2026-12-18 (the owner's answer AC; was 0.75): in DV-420's 15
+        # rooms clearly broken furniture in 1 instead of 4 (KI-262).
+        "depth": 0.65,
     },
     "restyle": {
         "recipe": "fill_band", "workflow": "fill_band", "latent": "fill",

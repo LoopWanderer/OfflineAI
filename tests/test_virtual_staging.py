@@ -594,10 +594,11 @@ def test_sampler_params_map_per_mode(monkeypatch):
 def test_fill_band_sliders_move_the_band_and_the_depth():
     default_c = config.IMAGE_STUDIO_STAGING_DEFAULT_CREATIVITY
     default_f = config.IMAGE_STUDIO_STAGING_DEFAULT_STRUCTURE_FIDELITY
-    # The tested defaults: furnish from 45 % down at depth 0.75, restyle from 40 % at 0.5.
+    # The tested defaults: furnish from 45 % down at depth 0.65 (0.75 until the owner's
+    # answer AC, 2026-12-18, KI-262), restyle from 40 % at 0.5.
     assert staging.band_top("furnish", default_c) == 0.45
     assert staging.band_top("restyle", default_c) == 0.40
-    assert staging.fill_depth_strength("furnish", default_f) == 0.75
+    assert staging.fill_depth_strength("furnish", default_f) == 0.65
     assert staging.fill_depth_strength("restyle", default_f) == 0.5
     # More creativity -> a taller band (a smaller top), within the clamp.
     assert staging.band_top("furnish", 1.0) < 0.45 < staging.band_top("furnish", 0.0)
@@ -605,7 +606,21 @@ def test_fill_band_sliders_move_the_band_and_the_depth():
     for c in (0.0, 1.0):
         assert cfg["band_top_min"] <= staging.band_top("furnish", c) <= cfg["band_top_max"]
     # More fidelity -> a stronger depth ControlNet, never above 1.
-    assert staging.fill_depth_strength("furnish", 0.0) < 0.75 < staging.fill_depth_strength("furnish", 1.0) <= 1.0
+    assert staging.fill_depth_strength("furnish", 0.0) < 0.65 < staging.fill_depth_strength("furnish", 1.0) <= 1.0
+
+
+def test_furnish_depth_is_065_and_only_furnish_changed():
+    """KI-262, the owner's answer AC (2026-12-18): Furnish draws at depth 0.65
+    (what 0.6 on the slider gave before), the slider still starts at 0.85, and
+    Restyle and Exterior keep their recipes."""
+    cfg = config.IMAGE_STUDIO_STAGING_MODE_SAMPLER
+    assert cfg["furnish"]["depth"] == 0.65
+    assert config.IMAGE_STUDIO_STAGING_DEFAULT_STRUCTURE_FIDELITY == 0.85
+    assert cfg["restyle"]["depth"] == 0.5 and cfg["restyle"]["band_top"] == 0.40
+    assert cfg["exterior"]["recipe"] == "control" and "depth" not in cfg["exterior"]
+    # The slider still reaches past the old value and below the new one.
+    assert staging.fill_depth_strength("furnish", 1.0) > 0.65
+    assert staging.fill_depth_strength("furnish", 0.0) < 0.4
 
 
 def test_vram_estimate_per_recipe_fits():
@@ -635,7 +650,7 @@ def test_plan_defaults_and_validation():
     opt = staging.plan(mode="furnish")
     assert opt.mode == "furnish" and opt.recipe == "fill_band" and opt.latent == "fill"
     assert opt.control_strength is None  # no MistoLine in the Fill recipe
-    assert opt.depth_strength == 0.75 and opt.band_top == 0.45
+    assert opt.depth_strength == 0.65 and opt.band_top == 0.45
     assert opt.denoise == 1.0 and opt.guidance == config.IMAGE_STUDIO_PLACE_GUIDANCE
     assert opt.seed is not None and opt.prompt and opt.floor == "" and opt.reference == ""
     restyle = staging.plan(mode="restyle")
@@ -907,7 +922,7 @@ def test_furnish_round_trips_on_the_fill_base_with_the_floor_phrase(staging_env,
     assert meta["est_stacked_vram_gb"] == meta["est_peak_vram_gb"]  # one pass, nothing stacked
     staged = meta["staging"]
     assert staged["recipe"] == "fill_band" and staged["band_top"] == 0.45
-    assert staged["depth_strength"] == 0.75 and staged["control_strength"] is None
+    assert staged["depth_strength"] == 0.65 and staged["control_strength"] is None
     assert "scandinavian" in staged["prompt"].lower()
     # Mock VLM: the floor phrase is made from the photo's pixels and is in the prompt.
     assert meta["describe"]["source"] == "pixels"
