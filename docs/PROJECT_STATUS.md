@@ -86,7 +86,7 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 The owner's open question is in `OWNER_DECISIONS.md` (F, which waits for the final machine). Answered on 2026-12-18: CK (long
 taglines on two lines, KI-400), CL (the acceptance suite next, then the handover documents), CM (machine 3 stays until the suite has
 run on its card and the archives are on the owner's PC), CN (the suite's memory check: an out-of-memory error fails, a near-full card
-only warns; KI-351).
+only warns; KI-351), CO (machine 3 stays until that fix has had a short run on its card).
 
 ### What works, product by product (on the card, Linux)
 
@@ -299,7 +299,8 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    `bringup_inputs_2026-12-18_part2.tar` (100 MB, the 408 files new or changed since) and, after the acceptance run,
    `bringup_inputs_2026-12-18_part3.tar` (47 MB: the 99 files new since part 2, and the run's report, logs and outputs as
    `acceptance_runs/2026-12-18_032307/`). Unpack all three into `~` on the PC in that order, then move `acceptance_runs/` into the
-   repository folder. The suite has run on machine 3's card (DV-436); machine 3 stays until the three parts are on the owner's PC (CM).
+   repository folder. The suite has run on machine 3's card (DV-436); machine 3 stays until the three parts are on the owner's PC (CM) and the fix
+   of KI-351 and KI-401 has passed a short run on its card, the product tour only (CO).
 3. **Being built now (the owner's answers CK and CL, 2026-12-18):** long taglines on two lines (KI-400; built, and on the card DV-435 passes), then the acceptance suite
    (9.1; built: `scripts/acceptance.py`, `docs/ACCEPTANCE.md`; on machine 3's card it passes, DV-436, 2026-12-18: 1 h 44 min, every step
    as in its last real run), then KI-401 and KI-351 (the suite's card checks: a desktop on the card; GiB against a 16 GB card, judged as the owner chose in CN: out-of-memory errors fail, a near-full card only warns; small), then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3). **Can be done after that, without waiting for anything:**
