@@ -83,7 +83,7 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 | 9.3 | The handover docs: `TROUBLESHOOTING.md`, `LICENSES.md`, `export_product.py`. No encrypted bundle (the owner's answer CC): the PC gets the code from GitHub | written and built (2026-12-18): `TROUBLESHOOTING.md`, `LICENSES.md`, `scripts/export_product.py` (one product as a plain zip with a `MANIFEST.md` of its routes, shared modules, models, licences and engines; Virtual Staging's checked by `tests/test_export_product.py`), and the product READMEs checked against the code (each now names the models it loads) | Claude | nothing |
 | 9.4 | Sign-off: fresh start, no network, everything once more, then the tag | not started | Owner | 8.5, 9.1 to 9.3 |
 
-The owner's open questions are in `OWNER_DECISIONS.md`: F (waits for the final machine), CS (what goes from `SIZE_REPORT.md` §4) and CT (the Hugging Face login on machine 3), asked 2026-12-18. Answered on 2026-12-18, after the handover documents: CP (a recovered out-of-memory is a warning; built), CQ (no licence file), CR (the rest of 9.3, built; next 9.2, then the partly passed rows). Answered on 2026-12-18: CK (long
+The owner's open question is in `OWNER_DECISIONS.md` (F, which waits for the final machine). Answered on 2026-12-18, after the size report: CS (only bge-m3's ONNX copy and the login go), CT (the login deleted on machine 3; the owner revokes the token), CU (16 partly passed rows and DV-109 accepted as known limits), CV (the 13 card rows run on machine 3). Answered on 2026-12-18, after the handover documents: CP (a recovered out-of-memory is a warning; built), CQ (no licence file), CR (the rest of 9.3, built; next 9.2, then the partly passed rows). Answered on 2026-12-18: CK (long
 taglines on two lines, KI-400), CL (the acceptance suite next, then the handover documents), CM (machine 3 stays until the suite has
 run on its card and the archives are on the owner's PC), CN (the suite's memory check: an out-of-memory error fails, a near-full card
 only warns; KI-351; built), CO (machine 3 stays until that fix has had a short run on its card).
@@ -301,14 +301,20 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    `acceptance_runs/2026-12-18_032307/`) and `bringup_inputs_2026-12-18_part4.tar` (110 KB: DV-437's 6 files and its run,
    `acceptance_runs/2026-12-18_062356/`). Unpack all four into `~` on the PC in that order, then move `acceptance_runs/` into the
    repository folder. The suite has run on machine 3's card (DV-436); the fix of KI-351 and KI-401 has passed its short run there
-   (DV-437, the tour and phase 6, CO). **Nothing more waits for machine 3's card:** it can go once the four parts are on the
-   owner's PC (CM, CO).
+   (DV-437, the tour and phase 6, CO). Machine 3 stays about one more day for the 13 partly passed rows that need a card (CV);
+   then it can go once the archive parts are on the owner's PC (CM, CO). Its Hugging Face login is deleted (CT).
 3. **Being built now (the owner's answers CK and CL, 2026-12-18):** long taglines on two lines (KI-400; built, and on the card DV-435 passes), then the acceptance suite
    (9.1; built: `scripts/acceptance.py`, `docs/ACCEPTANCE.md`; on machine 3's card it passes, DV-436, 2026-12-18: 1 h 44 min, every step
    as in its last real run), then KI-401 and KI-351 (built: an out-of-memory error in a step's logs fails it when the step's checks fail and is a warning when they pass (CP), the card is counted in MiB ÷ 1,000, a near-full card only warns, and `--idle-card-gb` allows for a desktop on the card; on the card DV-437 passes), then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3; written 2026-12-18). **Next, in this order (the owner's answers CP and CR, 2026-12-18):**
    CP's follow-up (`scripts/acceptance.py`: an out-of-memory line in a step whose own checks pass is a warning, not a failure; `docs/ACCEPTANCE.md`,
    `docs/TROUBLESHOOTING.md` row 70; built 2026-12-18), then the rest of 9.3 (`scripts/export_product.py`, the product READMEs checked against the code; built 2026-12-18), then the
-   size audit (9.2; built 2026-12-18 as a report, `docs/SIZE_REPORT.md`: nothing deleted, its §4 waits for the owner, then DV-438), then the 77 partly passed rows (part of 8.5).
+   size audit (9.2; built 2026-12-18 as a report, `docs/SIZE_REPORT.md`: nothing deleted; the owner chose C and E, CS), then the 77 partly passed
+   rows (part of 8.5), as planned on 2026-12-18 (CU, CV): **now** the bug-fix session writes the steps of the 13 card rows (DV-002, 085,
+   090, 116, 133, 134, 139, 141, 147, 214, 362, 420, 432) into their rows, and the hardware session runs them on machine 3 (about 5 h of
+   card time); then the bug-fix session settles 28 rows on paper (each citing the check or answer that covers it), marks the 17 rows of CU
+   as accepted, and makes KI-300's fix (CS: no ONNX download; the INSTALL guide says to delete the login after the downloads). Left for the
+   owner's PC: 10 rows in one acceptance run without a network (DV-036, 067, 076, 124, 127, 131, 159, 209, 274, 275) and 8 with the
+   owner (DV-039, 188, 204, 215, 281, 282, 283, 286); DV-138 waits with F.
 4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC
    (§4a), then the checks without a network. 8 rows have never run:
 
