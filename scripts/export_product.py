@@ -24,7 +24,8 @@ A plain zip, not encrypted (the owner's answer CC). Nothing is downloaded and
 nothing in the repository changes; the zip goes to `exports/` (gitignored) or
 `--out`.
 
-Exit code: 0 written, 2 an unknown product or a file that isn't committed.
+Exit code: 0 written, 2 an unknown product, a file that isn't committed, or an
+`--out` folder that can't be written.
 """
 from __future__ import annotations
 
@@ -534,6 +535,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         path = export(product, args.out.expanduser())
     except SystemExit as exc:
         _say(str(exc))
+        return 2
+    except OSError as exc:
+        _say(f"can't write to {args.out}: {exc}")
         return 2
     _say(f"{product.name}: {path}")
     return 0

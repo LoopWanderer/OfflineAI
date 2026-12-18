@@ -223,6 +223,13 @@ def test_a_page_script_that_isn_t_committed_stops_the_export(tmp_path, monkeypat
     assert list(tmp_path.iterdir()) == []
 
 
+def test_an_out_folder_that_can_t_be_written_exits_2(tmp_path, capsys):
+    blocker = tmp_path / "a_file"
+    blocker.write_text("not a folder", encoding="utf-8")
+    assert export_product.main(["text_hub", "--out", str(blocker / "exports")]) == 2
+    assert "can't write to" in capsys.readouterr().out
+
+
 def test_exports_are_kept_out_of_git():
     lines = (_REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert "exports/" in lines
