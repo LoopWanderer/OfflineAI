@@ -5095,3 +5095,18 @@ the owner picks it from `docs/SIZE_REPORT.md` §4, and DV-438 checks the app aft
   Machine 3 goes when the card rows are done and every part is on the owner's PC.
 - **Scratch folders** (not in the repository): the bug-fix session's `/tmp/claude-1000/s/740299525464/scratchpad` and the coordinator's
   `/tmp/claude-1000/s/544810214372/scratchpad` (a review clone). Offer them to the owner for deletion, with sizes, when the work is done.
+
+## 2026-12-18 — Task 8.5: the steps of the 12 card rows written into their rows (the owner's answers CV, CW; branch `bugfix-card-steps`)
+
+- **What:** each of DV-002, 085, 090, 116, 133, 134, 139, 141, 147, 214, 362 and 420 has a "What is left" paragraph at the
+  end of its How to run cell and a "For what is left" one at the end of its Expected cell.
+  - These give the command, the inputs on machine 3 (`~/bringup_inputs/`), what to look at, and the minutes, about 5 h in
+    all.
+  - The old text stays as it was.
+- **Changed since the plan:**
+  - DV-432 left the batch: KI-271's rest is accepted (CW).
+  - DV-002, 085 and 420 stay in it as short confirmations. Their fixes were seen once on the card (DV-317, KI-121 on
+    machine 2, DV-430 and DV-433).
+- **Inputs that are not on machine 3:** the café portrait of DV-085 stayed on machine 2. Its step asks for a portrait
+  with a room behind the person.
+- Documents only; no code changed.

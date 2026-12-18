@@ -301,7 +301,7 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    `acceptance_runs/2026-12-18_032307/`) and `bringup_inputs_2026-12-18_part4.tar` (110 KB: DV-437's 6 files and its run,
    `acceptance_runs/2026-12-18_062356/`). Unpack all four into `~` on the PC in that order, then move `acceptance_runs/` into the
    repository folder. The suite has run on machine 3's card (DV-436); the fix of KI-351 and KI-401 has passed its short run there
-   (DV-437, the tour and phase 6, CO). Machine 3 stays about one more day for the 13 partly passed rows that need a card (CV);
+   (DV-437, the tour and phase 6, CO). Machine 3 stays about one more day for the 12 partly passed rows that need a card (CV, CW);
    then it can go once the archive parts are on the owner's PC (CM, CO). Its Hugging Face login is deleted (CT).
 3. **Being built now (the owner's answers CK and CL, 2026-12-18):** long taglines on two lines (KI-400; built, and on the card DV-435 passes), then the acceptance suite
    (9.1; built: `scripts/acceptance.py`, `docs/ACCEPTANCE.md`; on machine 3's card it passes, DV-436, 2026-12-18: 1 h 44 min, every step
@@ -309,8 +309,8 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    CP's follow-up (`scripts/acceptance.py`: an out-of-memory line in a step whose own checks pass is a warning, not a failure; `docs/ACCEPTANCE.md`,
    `docs/TROUBLESHOOTING.md` row 70; built 2026-12-18), then the rest of 9.3 (`scripts/export_product.py`, the product READMEs checked against the code; built 2026-12-18), then the
    size audit (9.2; built 2026-12-18 as a report, `docs/SIZE_REPORT.md`: nothing deleted; the owner chose C and E, CS), then the 77 partly passed
-   rows (part of 8.5), as planned on 2026-12-18 (CU, CV, CW): **now** the bug-fix session writes the steps of the 12 card rows (DV-002, 085,
-   090, 116, 133, 134, 139, 141, 147, 214, 362, 420) into their rows, and the hardware session runs them on machine 3 (about 5 h of
+   rows (part of 8.5), as planned on 2026-12-18 (CU, CV, CW): the steps of the 12 card rows (DV-002, 085,
+   090, 116, 133, 134, 139, 141, 147, 214, 362, 420) are in their rows ("What is left", written 2026-12-18); **now** the hardware session runs them on machine 3 (about 5 h of
    card time); then the bug-fix session settles 28 rows on paper (each citing the check or answer that covers it), marks the 17 rows of CU
    and DV-432 (CW) as accepted, and makes KI-300's fix (CS: no ONNX download; the INSTALL guide says to delete the login after the downloads). Left for the
    owner's PC: 10 rows in one acceptance run without a network (DV-036, 067, 076, 124, 127, 131, 159, 209, 274, 275) and 8 with the
