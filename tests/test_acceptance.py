@@ -153,7 +153,8 @@ def test_a_step_reads_only_what_it_added_to_a_log(tmp_path):
                            "llama-server.log: cudaMalloc failed: out of memory"]
 
 
-def test_a_tour_step_fails_when_a_job_ran_out_of_memory(tmp_path):
+def test_a_tour_step_that_ran_out_of_memory_fails_or_warns(tmp_path):
+    """It fails when its job failed or it crashed, and warns when it recovered (question CP)."""
     server_log = tmp_path / "tour_server.log"
     server_log.write_text("before the step: CUDA out of memory\n")
     comfy_log = tmp_path / "comfyui.log"
@@ -172,25 +173,53 @@ def test_a_tour_step_fails_when_a_job_ran_out_of_memory(tmp_path):
     assert step.detail[-1].startswith("out of memory (2 line(s))")
     clean = tour._timed(acceptance.Step("T-04", "Video Studio: a video look"), lambda s: None)
     assert clean.result == "PASS" and clean.oom == []
+
+    def comfyui_recovers(step):  # question CP: the job finished, so the lines are a warning
+        with open(comfy_log, "a") as log:
+            log.write("Warning: Ran out of memory when regular VAE decoding, retrying with tiled VAE decoding.\n")
+
+    recovered = tour._timed(acceptance.Step("T-05", "Atelier: a brand concept"), comfyui_recovers)
+    assert recovered.result == "PASS" and len(recovered.oom) == 1 and len(recovered.warnings) == 1
+
+    def crashes(step):
+        with open(comfy_log, "a") as log:
+            log.write("torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB\n")
+        raise RuntimeError("the server dropped the connection")
+
+    crashed = tour._timed(acceptance.Step("T-06", "Knowledge Base"), crashes)
+    assert crashed.result == "FAIL" and crashed.warnings == [] and len(crashed.oom) == 1
     tour.http.close()
 
 
-def test_a_verify_script_that_ran_out_of_memory_fails_its_step(tmp_path, monkeypatch):
-    """Its own checks all passed; the engine's log says it ran out of memory."""
-    engine_log = tmp_path / "llama-server.log"
-    engine_log.write_text("an earlier run: cudaMalloc failed: out of memory\n")
-
+def _verify_script_writing(engine_log, report: bytes, code: int):
     def the_script(cmd, **kwargs):
-        kwargs["stdout"].write(b"  [PASS] P1-01  Chat\n\nPHASE 1 OFFLINE VERIFY: PASS\n")
+        kwargs["stdout"].write(report)
         with open(engine_log, "a") as log:
-            log.write("llama_model_load: error loading model: cudaMalloc failed: out of memory\n")
-        return SimpleNamespace(returncode=0)
+            log.write("Warning: Ran out of memory when regular VAE decoding, retrying with tiled VAE decoding.\n")
+        return SimpleNamespace(returncode=code)
+    return the_script
 
-    monkeypatch.setattr(acceptance.subprocess, "run", the_script)
-    step = acceptance.run_phase("1", env={}, args=[], log_path=tmp_path / "verify_phase1.log", sampler=None,
+
+def test_a_verify_script_that_recovered_from_out_of_memory_passes_with_a_warning(tmp_path, monkeypatch):
+    """Question CP: its own checks all passed, so ComfyUI recovered; the lines are a warning."""
+    engine_log = tmp_path / "comfyui.log"
+    engine_log.write_text("an earlier run: CUDA out of memory\n")
+    monkeypatch.setattr(acceptance.subprocess, "run", _verify_script_writing(
+        engine_log, b"  [PASS] P2-01  Generate\n\nPHASE 2 OFFLINE VERIFY: PASS\n", 0))
+    step = acceptance.run_phase("2", env={}, args=[], log_path=tmp_path / "verify_phase2.log", sampler=None,
                                 timeout_s=60.0, logs=[engine_log])
-    assert step.result == "FAIL" and step.checks[0].mark == "PASS"
-    assert step.oom == ["llama-server.log: llama_model_load: error loading model: cudaMalloc failed: out of memory"]
+    assert step.result == "PASS" and len(step.oom) == 1 and step.oom[0].startswith("comfyui.log: Warning: Ran out")
+    assert len(step.warnings) == 1 and "the step's checks passed" in step.warnings[0]
+
+
+def test_a_verify_script_whose_checks_failed_with_out_of_memory_fails(tmp_path, monkeypatch):
+    engine_log = tmp_path / "comfyui.log"
+    monkeypatch.setattr(acceptance.subprocess, "run", _verify_script_writing(
+        engine_log, b"  [FAIL] P2-01  Generate\n         error: CUDA out of memory\n\nPHASE 2 OFFLINE VERIFY: FAIL\n", 1))
+    step = acceptance.run_phase("2", env={}, args=[], log_path=tmp_path / "verify_phase2.log", sampler=None,
+                                timeout_s=60.0, logs=[engine_log])
+    assert step.result == "FAIL" and step.warnings == [] and len(step.oom) == 2
+    assert step.detail[-1].startswith("out of memory (2 line(s))")
 
 
 def test_the_card_memory_step_reports_and_warns_as_the_owner_chose():
@@ -208,11 +237,17 @@ def test_the_card_memory_step_reports_and_warns_as_the_owner_chose():
     desktop = acceptance.judge_memory(steps, peaks={"P3": 15.9}, baseline_gb=1.2, total_gb=16.38)
     assert "14.70 GB above the 1.20 GB in use when it started" in " ".join(desktop.detail)
 
+    # Question CP: P3 recovered (its checks passed), T-03 failed.
     steps[1].oom = ["comfyui.log: Got an OOM, unloading all loaded models."]
-    short = acceptance.judge_memory(steps, peaks={"P3": 15.0}, baseline_gb=0.0, total_gb=16.38)
-    assert short.result == "FAIL" and "out of memory in P3" in short.detail[0]
+    recovered = acceptance.judge_memory(steps, peaks={"P3": 15.0}, baseline_gb=0.0, total_gb=16.38)
+    assert recovered.result == "PASS" and "out of memory in P3, whose checks passed" in recovered.warnings[0]
+    steps[0].oom, steps[0].result = ["the step: CUDA out of memory"], "FAIL"
+    both = acceptance.judge_memory(steps, peaks={"P3": 15.0}, baseline_gb=0.0, total_gb=16.38)
+    assert both.result == "FAIL" and both.detail[0].startswith("out of memory in T-03, which failed")
+    assert "out of memory in P3, whose checks passed" in both.warnings[0]
     assert acceptance.judge_memory(steps, peaks=None, baseline_gb=None, total_gb=None).result == "FAIL"
 
+    steps[0].oom, steps[0].result = [], "PASS"
     steps[1].oom = []
     assert acceptance.judge_memory(steps, peaks=None, baseline_gb=None, total_gb=None).result == "SKIP"
     silent = acceptance.judge_memory(steps, peaks={}, baseline_gb=0.0, total_gb=16.38)
@@ -349,6 +384,19 @@ def test_the_report_gives_warnings_and_its_unit_without_failing(tmp_path):
     assert "| E-03 | No job ran out of the card's memory | PASS (warning) | 0 s | 16.20 | – |" in text
     assert "- **warning:** the card came within 180 MiB of full" in text
     assert "GB is MiB / 1,000" in text
+
+
+def test_a_step_that_recovered_from_out_of_memory_shows_its_lines_and_passes(tmp_path):
+    step = acceptance.Step("P3", "verify_phase3.py", log="verify_phase3.log")
+    acceptance.note_oom(step, ["comfyui.log: Warning: Ran out of memory when regular VAE decoding, retrying with "
+                               "tiled VAE decoding."])
+    path = tmp_path / "report.md"
+    assert acceptance.write_report(path, header=[("Mode", "real")], steps=[step]) == "PASS"
+    text = path.read_text()
+    assert "## Verdict: **PASS**, with 1 warning(s): P3" in text
+    assert "| P3 | verify_phase3.py | PASS (warning) |" in text
+    assert "- **warning:** out of memory (1 line(s)): comfyui.log: Warning: Ran out of memory" in text
+    assert "Out of memory:" in text
 
 
 def test_the_report_shows_no_home_folder(tmp_path):

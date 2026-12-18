@@ -64,7 +64,7 @@ Other ways to run it:
 | P0 to P7 | `verify_phase0.py`, 1, 2, 3, 5, 6, 7, unchanged, one after another, each in its own process. Every PASS/FAIL/SKIP line of theirs goes into the report |
 | E-01 | The owner's LoRA store is unchanged |
 | E-02 | Files the run left in ComfyUI's input and output folders are deleted |
-| E-03 | No job ran out of the card's memory. Every step already fails if an out-of-memory error appears in what it added to its own log or to ComfyUI's and llama-server's logs; E-03 names those steps. It also gives the highest reading of the card (nvidia-smi, read every second through the whole run), the run's own share above the starting level, and a **warning**, not a failure, when the card came within 250 MiB of its total |
+| E-03 | No job ran out of the card's memory. Each step reads what it added to its own log and to ComfyUI's and llama-server's logs. An out-of-memory line there fails the step when its own checks failed or it crashed. When they passed, ComfyUI or the app recovered (the tiled VAE retry, the Q4_K_M fallback), and the line is a **warning**, not a failure (the owner's answer CP). E-03 names the steps that warned and those that failed. It also gives the highest reading of the card (nvidia-smi, read every second through the whole run), the run's own share above the starting level, and a **warning**, not a failure, when the card came within 250 MiB of its total |
 
 **The report** is `acceptance_runs/<date_time>/acceptance_report.md`. It has one line per step with its time
 and peak VRAM, then every check of the verify scripts, and the detail of anything that failed. Card memory is

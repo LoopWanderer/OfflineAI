@@ -35,12 +35,15 @@ What it runs, one step at a time (one job on the card at a time):
     E-01  the owner's LoRA store is unchanged
     E-02  the files the run left in ComfyUI's input and output folders are
           deleted (only files that weren't there before; real ComfyUI only)
-    E-03  no job ran out of the card's memory: each step fails on an
-          out-of-memory error in what it added to its own log and to the
-          engines' logs (ComfyUI's, llama-server's); E-03 names those steps and
-          gives the highest reading, the run's own share above the starting
-          level, and a warning (not a failure) when the card came within
-          250 MiB of full (real mode; nvidia-smi read every second)
+    E-03  no job ran out of the card's memory. Each step reads what it added
+          to its own log and to the engines' logs (ComfyUI's, llama-server's).
+          An out-of-memory line fails the step when its own checks failed or
+          it crashed; when they passed (ComfyUI or the app recovered, as with
+          the tiled VAE retry or the Q4_K_M fallback) it is a warning, as the
+          owner chose (question CP). E-03 names the steps that warned and
+          those that failed, and gives the highest reading, the run's own share
+          above the starting level, and a warning (not a failure) when the card
+          came within 250 MiB of full (real mode; nvidia-smi read every second)
 
 Card memory is given as the documents give it (`docs/VRAM_MEASURED.md`):
 nvidia-smi's MiB divided by 1,000, called GB.
@@ -347,10 +350,18 @@ class LogWatch:
 
 
 def note_oom(step: Step, found: Sequence[str]) -> None:
-    """An out-of-memory error fails the step, whatever its other checks say."""
-    if found:
-        step.oom = list(found)
-        step.fail(f"out of memory ({len(found)} line(s)): " + " | ".join(found[:3]))
+    """Question CP: an out-of-memory line in a step that failed (its checks,
+    or a crash) is part of that failure; in a step whose checks passed,
+    ComfyUI or the app recovered (the tiled VAE retry, the Q4_K_M fallback),
+    so it is a warning: the result is right, but the card was short."""
+    if not found:
+        return
+    step.oom = list(found)
+    lines = f"out of memory ({len(found)} line(s)): " + " | ".join(found[:3])
+    if step.result == FAIL:
+        step.fail(lines)
+    else:
+        step.warn(lines + "; the step's checks passed, so it recovered, but the card was short of memory")
 
 
 # ===========================================================================
@@ -879,19 +890,24 @@ def write_report(path: Path, *, header: Sequence[Tuple[str, str]], steps: Sequen
 
 def judge_memory(steps: Sequence[Step], *, peaks: Optional[Mapping[str, float]],
                  baseline_gb: Optional[float], total_gb: Optional[float]) -> Step:
-    """E-03, as the owner chose (question CN): an out-of-memory error fails
-    (each step has failed already); the highest reading is given with the
-    run's own share above the starting level (KI-401: a desktop may hold part
-    of the card); a reading within CARD_MARGIN_GB of the card's total is a
-    warning, not a failure (ComfyUI fills what is free, KI-351)."""
+    """E-03, as the owner chose (questions CN and CP): an out-of-memory line
+    in a step that failed fails E-03 too; in a step that passed it is a
+    warning. The highest reading is given with the run's own share above the
+    starting level (KI-401: a desktop may hold part of the card); a reading
+    within CARD_MARGIN_GB of the card's total is a warning, not a failure
+    (ComfyUI fills what is free, KI-351)."""
     step = Step("E-03", "No job ran out of the card's memory")
-    short = [s.step_id for s in steps if s.oom]
-    if short:
-        step.fail("out of memory in " + ", ".join(short) + " (the lines are under each step)")
-    else:
+    failed = [s.step_id for s in steps if s.oom and s.result == FAIL]
+    recovered = [s.step_id for s in steps if s.oom and s.result != FAIL]
+    if failed:
+        step.fail("out of memory in " + ", ".join(failed) + ", which failed (the lines are under each step)")
+    if recovered:
+        step.warn("out of memory in " + ", ".join(recovered) + ", whose checks passed: ComfyUI or the app recovered, "
+                  "but the card was short of memory (the lines are under each step)")
+    if not failed and not recovered:
         step.detail.append("no out-of-memory error in the steps' logs or the engines' logs")
     if peaks is None:
-        if not short:
+        if not failed:
             step.result = SKIP
         step.detail.append("mock mode: the card isn't read")
         return step
@@ -1049,7 +1065,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 for step in tour.run():
                     steps.append(step)
                     _say(f"{step.step_id} {step.result} ({step.seconds:.0f} s) {step.name}"
-                         + ("" if step.result == PASS else ": " + "; ".join(step.detail)))
+                         + ("" if step.result == PASS else ": " + "; ".join(step.detail))
+                         + "".join(f"; warning: {line}" for line in step.warnings))
             except Exception as exc:
                 failed = Step("T-00", "The tour's server")
                 failed.fail(f"{type(exc).__name__}: {exc}")
@@ -1065,7 +1082,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                              log_path=run_dir / f"verify_phase{phase}.log", sampler=sampler, timeout_s=args.phase_timeout,
                              logs=engine_logs + own_server)
             steps.append(step)
-            _say(f"{step.step_id} {step.result} ({step.seconds:.0f} s): {'; '.join(step.detail)}")
+            _say(f"{step.step_id} {step.result} ({step.seconds:.0f} s): {'; '.join(step.detail)}"
+                 + "".join(f"; warning: {line}" for line in step.warnings))
     finally:
         if sampler is not None:
             sampler.stop()
