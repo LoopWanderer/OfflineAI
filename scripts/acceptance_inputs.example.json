@@ -1,0 +1,26 @@
+{
+  "_comment": "The real input files of the verify scripts, for scripts/acceptance.py --inputs. Copy this file, point every path at a file on this machine, and leave out a script or an option to let it use its drawn stand-in. In real mode some checks need real files: speech for the Knowledge Base and the lesson, faces for the face swaps, a person for the try-on. See docs/ACCEPTANCE.md, 'Input files'.",
+  "verify_phase0": {
+    "video": "~/acceptance_inputs/talk.mp4",
+    "audio": "~/acceptance_inputs/talk.wav"
+  },
+  "verify_phase2": {
+    "face_source": "~/acceptance_inputs/face_a.jpg",
+    "face_target": "~/acceptance_inputs/face_b.jpg"
+  },
+  "verify_phase3": {
+    "room": "~/acceptance_inputs/living_room.jpg",
+    "exterior": "~/acceptance_inputs/house_front.jpg",
+    "reference": "~/acceptance_inputs/style_reference.jpg",
+    "furniture": "~/acceptance_inputs/armchair.jpg"
+  },
+  "verify_phase6": {
+    "speech_clip": "~/acceptance_inputs/hola_como_estas.wav",
+    "person_photo": "~/acceptance_inputs/person_full_body.jpg"
+  },
+  "verify_phase7": {
+    "clip": "~/acceptance_inputs/talking_face.mp4",
+    "face_source": "~/acceptance_inputs/face_a.jpg",
+    "staged_image": "~/acceptance_inputs/staged_room.jpg"
+  }
+}

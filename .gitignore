@@ -76,3 +76,7 @@ scratch_rppg/
 # at the usual paths point into it. Never shared: other machines keep models
 # in place.
 model_store.local
+
+# --- The acceptance suite's runs (Task 9.1) ------------------------------
+# scripts/acceptance.py writes each run, its report and its own data here.
+acceptance_runs/
