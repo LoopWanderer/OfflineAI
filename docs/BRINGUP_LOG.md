@@ -5081,3 +5081,17 @@ the owner picks it from `docs/SIZE_REPORT.md` §4, and DV-438 checks the app aft
   - the lean core and the full suite follow their definitions;
   - the command's exit codes.
 - The full test suite: 4,100 passed, 4 skipped, none failed (11 min 16 s).
+
+### 2026-12-18 — The coordinator's state, for a restart (after CS to CV)
+
+- **Main:** 0b27154 or later. Open owner question: F only. Tally: 395 rows (227 pass, 77 partly, 2 failed, 9 pending, 9 not in 1.0,
+  71 retired); 26 open issues.
+- **The bug-fix session**, in this order, each step reviewed by the coordinator before its push: the steps of the 13 card rows of CV
+  written into their DV rows; then the 28 rows settled on paper and the 17 of CU marked accepted; KI-300 (no ONNX download); the
+  INSTALL line on deleting the login; DV-438 rewritten (PROJECT_STATUS §6 item 3).
+- **The hardware session:** idle, to be restarted by the owner; then the 13 card rows once their steps are on main (about 5 h).
+- **Machine 3:** its Hugging Face login deleted (CT; the owner revokes the token). Archive parts 1 to 4 in `~/Desktop/Downloads/`;
+  after the 13 card rows, a fifth part of what is new in `~/bringup_inputs` and `acceptance_runs/` (`find -newer` the part 4 tar).
+  Machine 3 goes when the card rows are done and every part is on the owner's PC.
+- **Scratch folders** (not in the repository): the bug-fix session's `/tmp/claude-1000/s/740299525464/scratchpad` and the coordinator's
+  `/tmp/claude-1000/s/544810214372/scratchpad` (a review clone). Offer them to the owner for deletion, with sizes, when the work is done.
