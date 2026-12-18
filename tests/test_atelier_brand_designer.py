@@ -933,3 +933,25 @@ def test_a_tagline_too_small_for_the_card_is_said():
     assert len(said) == 1 and "business card" in said[0] and "pt high" in said[0]
     size = float(said[0].split("only ")[1].split(" pt")[0])
     assert size < kit.CARD_MIN_TAGLINE_PT
+
+
+def test_inter_from_google_fonts_is_found(monkeypatch, tmp_path):
+    """KI-274: Google's download calls Inter's files Inter_18pt-Bold.ttf and Inter_18pt-Regular.ttf."""
+    system = next((p for p in fonts._index().values()), None)
+    if system is None:
+        pytest.skip("no font files on this machine")
+    for name in ("Inter_18pt-Bold.ttf", "Inter_18pt-Regular.ttf"):
+        (tmp_path / "static").mkdir(exist_ok=True)
+        (tmp_path / "static" / name).write_bytes(system.read_bytes())
+    monkeypatch.setattr(fonts, "search_dirs", lambda: [tmp_path])
+    fonts.clear_cache()
+    try:
+        report = fonts.report("clean_sans")
+        assert (report["title"], report["body"]) == ("Inter_18pt-Bold.ttf", "Inter_18pt-Regular.ttf")
+    finally:
+        fonts.clear_cache()
+
+
+def test_the_fonts_readme_says_they_are_read_at_start():
+    readme = (fonts.FONTS_DIR / "README.md").read_text(encoding="utf-8")
+    assert "Inter_18pt-Bold.ttf" in readme and "restart the app" in readme

@@ -4500,9 +4500,12 @@ BRAND_PALETTE_ROLES: tuple = ("primary", "secondary", "accent", "dark", "light")
 BRAND_FONTS: dict = {
     "clean_sans": {
         "name": "Clean sans",
-        "title": ("Inter-Bold.ttf", "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf",
+        # Google Fonts' download names Inter's static files by optical size (KI-274).
+        "title": ("Inter-Bold.ttf", "Inter_18pt-Bold.ttf", "Inter_24pt-Bold.ttf", "Inter_28pt-Bold.ttf",
+                  "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf",
                   "LiberationSans-Bold.ttf", "NimbusSans-Bold.otf", "Arial Bold.ttf"),
-        "body": ("Inter-Regular.ttf", "segoeui.ttf", "arial.ttf", "DejaVuSans.ttf",
+        "body": ("Inter-Regular.ttf", "Inter_18pt-Regular.ttf", "Inter_24pt-Regular.ttf", "Inter_28pt-Regular.ttf",
+                 "segoeui.ttf", "arial.ttf", "DejaVuSans.ttf",
                  "LiberationSans-Regular.ttf", "NimbusSans-Regular.otf", "Arial.ttf"),
     },
     "classic_serif": {
