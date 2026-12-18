@@ -24,6 +24,12 @@ each item below; each item names its section there.
       stopped. The script checks this too (A-02): it stops if port 8000, 8080, 8188 or 8100 is in use,
       if more than 1 GB of the card is taken, or if a process holds the card. Only one job may use the card
       at a time.
+- [ ] **The desktop is off the card:** if the screen is driven by the same card, the desktop (Xorg or
+      Wayland, the browser) holds 0.3 to 1.5 GB of it, and the largest jobs need nearly all 16 GB. Log out
+      of the desktop and run the script from a text console (Ctrl+Alt+F3). If A-02 still finds more than
+      1 GB in use, the login screen holds it: stop it for the run (`sudo systemctl stop display-manager`,
+      and `start` afterwards). For a rehearsal with the desktop on, `--idle-card-gb 2` lets A-02 start;
+      E-03 then gives the run's own share above what was in use at the start.
 - [ ] **The input files are ready** (section 4), listed in a copy of
       `scripts/acceptance_inputs.example.json`.
 
@@ -43,6 +49,7 @@ Other ways to run it:
 | `... --allow-network` | a rehearsal where the network can't be cut, such as machine 3: a network route is reported as a SKIP, not a stop |
 | `... --only tour,0,6` | some steps only: `tour` and the phases `0 1 2 3 5 6 7` |
 | `... --port 8123` | another port for the servers the run starts (default 8100) |
+| `... --idle-card-gb 2` | lets A-02 start with up to 2 GB of the card in use, such as a desktop on the same card (default 1) |
 
 **What it runs**, in this order:
 
@@ -57,18 +64,20 @@ Other ways to run it:
 | P0 to P7 | `verify_phase0.py`, 1, 2, 3, 5, 6, 7, unchanged, one after another, each in its own process. Every PASS/FAIL/SKIP line of theirs goes into the report |
 | E-01 | The owner's LoRA store is unchanged |
 | E-02 | Files the run left in ComfyUI's input and output folders are deleted |
-| E-03 | The card never went above 16 GB (read every second through the whole run) |
+| E-03 | No job ran out of the card's memory. Every step already fails if an out-of-memory error appears in what it added to its own log or to ComfyUI's and llama-server's logs; E-03 names those steps. It also gives the highest reading of the card (nvidia-smi, read every second through the whole run), the run's own share above the starting level, and a **warning**, not a failure, when the card came within 250 MiB of its total |
 
 **The report** is `acceptance_runs/<date_time>/acceptance_report.md`. It has one line per step with its time
-and peak VRAM, then every check of the verify scripts, and the detail of anything that failed. Beside it are:
+and peak VRAM, then every check of the verify scripts, and the detail of anything that failed. Card memory is
+counted as in `docs/VRAM_MEASURED.md`: nvidia-smi's MiB ÷ 1,000, called GB (the 16 GB card holds 16,380 MiB,
+16.38 GB). A warning leaves the step passed; the verdict line names it. Beside the report are:
 
 - each script's whole output, `verify_phaseN.log`;
 - the tour server's log, `tour_server.log`;
 - what the scripts saved to look at, in `outputs/`: phase 1's replies, translations, essay and novel, and the
   pictures of phases 2, 3 and 7. Section 5 of this checklist uses them.
 
-The script ends with exit code 0 when everything passed (SKIPs allowed), 1 when something failed, and 2
-when it refused to start.
+The script ends with exit code 0 when everything passed (SKIPs and warnings allowed), 1 when something
+failed, and 2 when it refused to start.
 
 **When a step fails**, open its log, fix the cause, and run that phase's script again on its own. Then run
 the whole suite again from the top (Task 9.4, step 3).

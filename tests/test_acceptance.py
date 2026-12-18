@@ -7,6 +7,7 @@ import re
 import socket
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -93,6 +94,129 @@ def test_the_card_sampler_keeps_each_steps_peak():
         sampler.sample()
         sampler.sample()
     assert sampler.peaks == {"P2": 5.5}
+
+
+def test_a_desktop_on_the_card_can_be_allowed_for():
+    """KI-401: a desktop on the same card holds 0.3 to 1.5 GB before the run."""
+    free = {"the tour": _free_port()}
+    refused = acceptance.check_free(free, real=True, used_gb=1.4, processes=[])
+    assert refused.result == "FAIL" and "--idle-card-gb" in refused.detail[0]
+    allowed = acceptance.check_free(free, real=True, used_gb=1.4, processes=[], idle_gb=2.0)
+    assert allowed.result == "PASS" and "the limit is 2.00 GB" in allowed.detail[0]
+    assert acceptance.parse_args([]).idle_card_gb == 1.0
+    assert acceptance.parse_args(["--idle-card-gb", "2"]).idle_card_gb == 2.0
+
+
+# ---------------------------------------------------------------------------
+# E-03: out-of-memory errors, the documents' GB (KI-351, question CN)
+# ---------------------------------------------------------------------------
+
+
+def test_the_card_is_counted_as_the_documents_count_it(monkeypatch):
+    """MiB / 1,000, as docs/VRAM_MEASURED.md: DV-436's highest, 15,933 MiB, is 15.93 GB."""
+    answers = {"--query-gpu=memory.used": ["15933"], "--query-gpu=memory.total": ["16380"],
+               "--query-gpu=name,driver_version,memory.total": ["NVIDIA RTX 2000 Ada Generation, 580.95.05, 16380"]}
+    monkeypatch.setattr(acceptance, "nvidia_smi", lambda *query: answers[query[0]])
+    assert acceptance.card_used_gb() == pytest.approx(15.933)
+    assert acceptance.card_total_gb() == pytest.approx(16.38)
+    assert acceptance.card_name() == "NVIDIA RTX 2000 Ada Generation, driver 580.95.05, 16,380 MiB (16.38 GB)"
+    assert acceptance.mib(15.933) == "15,933 MiB"
+
+
+def test_out_of_memory_errors_are_found_in_a_log():
+    log = "\n".join([
+        "Requested to load Flux",
+        "loaded partially 9120.0 MiB; 312 MiB free",
+        "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB",
+        "ggml_backend_cuda_buffer_type_alloc_buffer: allocating 9120.00 MiB on device 0: cudaMalloc failed: out of memory",
+        "Got an OOM, unloading all loaded models.",
+        "RuntimeError: CUDA error: CUBLAS_STATUS_ALLOC_FAILED when calling `cublasCreate(handle)`",
+        "ComfyOutOfMemoryError: CUDA out of memory (SIMULATED in EXECUTION_MODE='mock')",
+        "the memory guard kept the prompt within its limit",
+    ])
+    found = acceptance.oom_lines(log)
+    assert len(found) == 4
+    assert found[0].startswith("torch.OutOfMemoryError") and found[3].startswith("RuntimeError")
+
+
+def test_a_step_reads_only_what_it_added_to_a_log(tmp_path):
+    old = tmp_path / "comfyui.log"
+    old.write_text("yesterday: CUDA out of memory\n")
+    replaced = tmp_path / "llama-server.log"
+    replaced.write_text("x" * 500)
+    watch = acceptance.LogWatch([old, replaced, tmp_path / "not_there.log"])
+    assert watch.oom() == []
+    with open(old, "a") as log:
+        log.write("Got an OOM, unloading all loaded models.\n")
+    replaced.write_text("cudaMalloc failed: out of memory\n")   # a new, shorter file: read from its start
+    assert watch.oom() == ["comfyui.log: Got an OOM, unloading all loaded models.",
+                           "llama-server.log: cudaMalloc failed: out of memory"]
+
+
+def test_a_tour_step_fails_when_a_job_ran_out_of_memory(tmp_path):
+    server_log = tmp_path / "tour_server.log"
+    server_log.write_text("before the step: CUDA out of memory\n")
+    comfy_log = tmp_path / "comfyui.log"
+    server = SimpleNamespace(base_url="http://127.0.0.1:9", log_path=server_log)
+    tour = acceptance.Tour(server, real=True, timeout_s=1.0, session_dir=tmp_path, kb_dir=tmp_path, sampler=None,
+                           baseline_gb=0.0, brand_module="brand", picture_key="image_primary", engine_logs=[comfy_log])
+
+    def job_runs_out(step):
+        comfy_log.write_text("Got an OOM, unloading all loaded models.\n")
+        step.fail("/api/image_studio/generate: error: CUDA out of memory. Tried to allocate 1.00 GiB")
+
+    step = tour._timed(acceptance.Step("T-03", "Image Studio: a picture"), job_runs_out)
+    assert step.result == "FAIL" and len(step.oom) == 2
+    assert step.oom[0] == "comfyui.log: Got an OOM, unloading all loaded models."
+    assert step.oom[1].startswith("the step: /api/image_studio/generate")
+    assert step.detail[-1].startswith("out of memory (2 line(s))")
+    clean = tour._timed(acceptance.Step("T-04", "Video Studio: a video look"), lambda s: None)
+    assert clean.result == "PASS" and clean.oom == []
+    tour.http.close()
+
+
+def test_a_verify_script_that_ran_out_of_memory_fails_its_step(tmp_path, monkeypatch):
+    """Its own checks all passed; the engine's log says it ran out of memory."""
+    engine_log = tmp_path / "llama-server.log"
+    engine_log.write_text("an earlier run: cudaMalloc failed: out of memory\n")
+
+    def the_script(cmd, **kwargs):
+        kwargs["stdout"].write(b"  [PASS] P1-01  Chat\n\nPHASE 1 OFFLINE VERIFY: PASS\n")
+        with open(engine_log, "a") as log:
+            log.write("llama_model_load: error loading model: cudaMalloc failed: out of memory\n")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(acceptance.subprocess, "run", the_script)
+    step = acceptance.run_phase("1", env={}, args=[], log_path=tmp_path / "verify_phase1.log", sampler=None,
+                                timeout_s=60.0, logs=[engine_log])
+    assert step.result == "FAIL" and step.checks[0].mark == "PASS"
+    assert step.oom == ["llama-server.log: llama_model_load: error loading model: cudaMalloc failed: out of memory"]
+
+
+def test_the_card_memory_step_reports_and_warns_as_the_owner_chose():
+    """Question CN: an out-of-memory error fails; a reading near the card's total only warns."""
+    steps = [acceptance.Step("T-03", "a picture"), acceptance.Step("P3", "verify_phase3.py")]
+    ok = acceptance.judge_memory(steps, peaks={"T-03": 9.2, "P3": 15.933}, baseline_gb=0.002, total_gb=16.38)
+    assert ok.result == "PASS" and ok.warnings == [] and ok.peak_gb == pytest.approx(15.933)
+    text = " ".join(ok.detail)
+    assert "15.93 GB (15,933 MiB), in P3" in text and "447 MiB were left" in text
+    assert "no out-of-memory error" in text
+
+    near = acceptance.judge_memory(steps, peaks={"P3": 16.2}, baseline_gb=0.002, total_gb=16.38)
+    assert near.result == "PASS" and "within 180 MiB of full" in near.warnings[0]
+
+    desktop = acceptance.judge_memory(steps, peaks={"P3": 15.9}, baseline_gb=1.2, total_gb=16.38)
+    assert "14.70 GB above the 1.20 GB in use when it started" in " ".join(desktop.detail)
+
+    steps[1].oom = ["comfyui.log: Got an OOM, unloading all loaded models."]
+    short = acceptance.judge_memory(steps, peaks={"P3": 15.0}, baseline_gb=0.0, total_gb=16.38)
+    assert short.result == "FAIL" and "out of memory in P3" in short.detail[0]
+    assert acceptance.judge_memory(steps, peaks=None, baseline_gb=None, total_gb=None).result == "FAIL"
+
+    steps[1].oom = []
+    assert acceptance.judge_memory(steps, peaks=None, baseline_gb=None, total_gb=None).result == "SKIP"
+    silent = acceptance.judge_memory(steps, peaks={}, baseline_gb=0.0, total_gb=16.38)
+    assert silent.result == "PASS" and "no reading" in silent.warnings[0]
 
 
 # ---------------------------------------------------------------------------
@@ -213,6 +337,18 @@ def test_the_report_names_what_failed(tmp_path):
     assert "## Verdict: **FAIL** (1 step(s) failed: P6)" in text
     assert "| P6 | verify_phase6.py | FAIL | 1,208 s | 15.94 | – |" in text
     assert "P6-03 failed:" in text and "no cards" in text and "`verify_phase6.log`" in text
+
+
+def test_the_report_gives_warnings_and_its_unit_without_failing(tmp_path):
+    near = acceptance.Step("E-03", "No job ran out of the card's memory", peak_gb=16.2, detail=["the highest"])
+    near.warn("the card came within 180 MiB of full")
+    path = tmp_path / "report.md"
+    assert acceptance.write_report(path, header=[("Mode", "real")], steps=[near]) == "PASS"
+    text = path.read_text()
+    assert "## Verdict: **PASS**, with 1 warning(s): E-03" in text
+    assert "| E-03 | No job ran out of the card's memory | PASS (warning) | 0 s | 16.20 | – |" in text
+    assert "- **warning:** the card came within 180 MiB of full" in text
+    assert "GB is MiB / 1,000" in text
 
 
 def test_the_report_shows_no_home_folder(tmp_path):

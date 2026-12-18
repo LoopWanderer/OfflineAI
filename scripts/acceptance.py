@@ -16,7 +16,9 @@ What it runs, one step at a time (one job on the card at a time):
 
     A-01  offline: no network route (a SKIP with --allow-network)
     A-02  nothing else holds the card or the app's ports (8000, the chat model's,
-          ComfyUI's, the tour's); the run stops here if something does
+          ComfyUI's, the tour's); the run stops here if something does. Up to
+          1 GB of the card may be in use already (`--idle-card-gb` for a
+          desktop that runs on the same card)
     T-01  the tour: ONE real server (`uvicorn backend.main:app`, port 8100)
           serves the dashboard with its six products and nothing loaded
     T-02  .. T-07  each product in turn: its page opens and loads no model; one
@@ -33,7 +35,15 @@ What it runs, one step at a time (one job on the card at a time):
     E-01  the owner's LoRA store is unchanged
     E-02  the files the run left in ComfyUI's input and output folders are
           deleted (only files that weren't there before; real ComfyUI only)
-    E-03  the card never went above 16 GB (real mode; read every second)
+    E-03  no job ran out of the card's memory: each step fails on an
+          out-of-memory error in what it added to its own log and to the
+          engines' logs (ComfyUI's, llama-server's); E-03 names those steps and
+          gives the highest reading, the run's own share above the starting
+          level, and a warning (not a failure) when the card came within
+          250 MiB of full (real mode; nvidia-smi read every second)
+
+Card memory is given as the documents give it (`docs/VRAM_MEASURED.md`):
+nvidia-smi's MiB divided by 1,000, called GB.
 
 **The owner's data is never touched.** Every process of the run gets its own
 Knowledge Base store, session folder (with the picture results under it),
@@ -52,8 +62,8 @@ script's whole output is beside it (`verify_phaseN.log`), with the tour
 server's log and what the scripts saved to look at (`outputs/`: phase 1's texts, the pictures of
 phases 2, 3 and 7).
 
-Exit code: 0 everything passed (SKIPs allowed), 1 something failed, 2 the run
-refused to start (A-01 in the strict mode, or A-02).
+Exit code: 0 everything passed (SKIPs and warnings allowed), 1 something
+failed, 2 the run refused to start (A-01 in the strict mode, or A-02).
 """
 from __future__ import annotations
 
@@ -79,11 +89,16 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-VRAM_BUDGET_GB = 16.0
+MIB_PER_GB = 1000.0             # the documents' GB: nvidia-smi's MiB / 1,000 (docs/VRAM_MEASURED.md)
 APP_PORT = 8000                 # start_offline_ai.sh's port
 TOUR_PORT = 8100
-IDLE_CARD_GB = 1.0              # A-02: more than this in use means another job holds the card
+IDLE_CARD_GB = 1.0              # A-02: more than this in use means another job holds the card (--idle-card-gb)
 IDLE_SLACK_GB = 1.0             # T-08: back within this of the starting level
+CARD_MARGIN_GB = 0.25           # E-03: a reading this close to the card's total is a warning
+# What CUDA, PyTorch, ComfyUI and llama.cpp print when the card runs out of
+# memory. Mock ComfyUI's forced out-of-memory errors (phase 3's fallback
+# check) say SIMULATED and are not counted.
+OOM_RE = re.compile(r"out of memory|OutOfMemoryError|CUBLAS_STATUS_ALLOC_FAILED|Got an OOM", re.IGNORECASE)
 SERVER_READY_TIMEOUT_S = 120.0
 PHASES = ("0", "1", "2", "3", "5", "6", "7")
 STEPS = ("tour",) + PHASES
@@ -130,10 +145,15 @@ class Step:
     detail: List[str] = field(default_factory=list)
     checks: List[Check] = field(default_factory=list)
     log: Optional[str] = None
+    oom: List[str] = field(default_factory=list)       # out-of-memory lines found in the step's logs
+    warnings: List[str] = field(default_factory=list)  # shown in the report; the step still passes
 
     def fail(self, line: str) -> None:
         self.result = FAIL
         self.detail.append(line)
+
+    def warn(self, line: str) -> None:
+        self.warnings.append(line)
 
 
 # ===========================================================================
@@ -206,12 +226,25 @@ def nvidia_smi(*query: str) -> Optional[List[str]]:
     return [line.strip() for line in out.stdout.splitlines() if line.strip()]
 
 
-def card_used_gb() -> Optional[float]:
-    lines = nvidia_smi("--query-gpu=memory.used")
+def _card_gb(field_name: str) -> Optional[float]:
+    """One memory field of the first card, in the documents' GB (MiB / 1,000)."""
+    lines = nvidia_smi(f"--query-gpu={field_name}")
     try:
-        return float(lines[0]) / 1024.0 if lines else None
+        return float(lines[0]) / MIB_PER_GB if lines else None
     except ValueError:
         return None
+
+
+def card_used_gb() -> Optional[float]:
+    return _card_gb("memory.used")
+
+
+def card_total_gb() -> Optional[float]:
+    return _card_gb("memory.total")
+
+
+def mib(gb: float) -> str:
+    return f"{gb * MIB_PER_GB:,.0f} MiB"
 
 
 def card_processes() -> List[str]:
@@ -219,7 +252,7 @@ def card_processes() -> List[str]:
 
 
 def check_free(ports: Mapping[str, int], *, real: bool,
-               used_gb: Optional[float], processes: Sequence[str]) -> Step:
+               used_gb: Optional[float], processes: Sequence[str], idle_gb: float = IDLE_CARD_GB) -> Step:
     step = Step("A-02", "Nothing else holds the card or the app's ports")
     for what, port in ports.items():
         if port_busy(port):
@@ -227,12 +260,13 @@ def check_free(ports: Mapping[str, int], *, real: bool,
     if real:
         if used_gb is None:
             step.fail("nvidia-smi can't read the card")
-        elif used_gb > IDLE_CARD_GB:
-            step.fail(f"{used_gb:.2f} GB of the card is in use before the run")
+        elif used_gb > idle_gb:
+            step.fail(f"{used_gb:.2f} GB of the card is in use before the run (the limit is {idle_gb:.2f} GB): "
+                      "stop what uses it, or raise the limit with --idle-card-gb for a desktop on this card")
         for line in processes:
             step.fail(f"a process uses the card: {line}")
         if step.result == PASS:
-            step.detail.append(f"the card holds {used_gb:.2f} GB, no process on it; ports "
+            step.detail.append(f"the card holds {used_gb:.2f} GB (the limit is {idle_gb:.2f} GB), no process on it; ports "
                                + ", ".join(str(p) for p in ports.values()) + " free")
     elif step.result == PASS:
         step.detail.append("mock mode: the card isn't used; ports " + ", ".join(str(p) for p in ports.values()) + " free")
@@ -276,6 +310,47 @@ class CardSampler:
         finally:
             self.sample()
             self.label = None
+
+
+def oom_lines(text: str) -> List[str]:
+    """The lines of `text` that report the card running out of memory."""
+    return [line.strip()[:300] for line in text.splitlines()
+            if OOM_RE.search(line) and "simulated" not in line.lower()]
+
+
+class LogWatch:
+    """What a step adds to the logs it watches: each log is read from where it
+    stood when the step began (from its start if it was replaced meanwhile)."""
+
+    def __init__(self, paths: Iterable[Path]) -> None:
+        self.start = {Path(p): self._size(Path(p)) for p in paths}
+
+    @staticmethod
+    def _size(path: Path) -> int:
+        try:
+            return path.stat().st_size
+        except OSError:
+            return 0
+
+    def oom(self) -> List[str]:
+        found: List[str] = []
+        for path, offset in self.start.items():
+            try:
+                with open(path, "rb") as log:
+                    if self._size(path) >= offset:
+                        log.seek(offset)
+                    text = log.read().decode("utf-8", errors="replace")
+            except OSError:
+                continue
+            found += [f"{path.name}: {line}" for line in oom_lines(text)]
+        return found
+
+
+def note_oom(step: Step, found: Sequence[str]) -> None:
+    """An out-of-memory error fails the step, whatever its other checks say."""
+    if found:
+        step.oom = list(found)
+        step.fail(f"out of memory ({len(found)} line(s)): " + " | ".join(found[:3]))
 
 
 # ===========================================================================
@@ -416,7 +491,7 @@ class Tour:
 
     def __init__(self, server: Server, *, real: bool, timeout_s: float, session_dir: Path, kb_dir: Path,
                  sampler: Optional[CardSampler], baseline_gb: Optional[float], brand_module: str,
-                 picture_key: str) -> None:
+                 picture_key: str, engine_logs: Sequence[Path] = ()) -> None:
         import httpx
 
         self.server = server
@@ -426,6 +501,7 @@ class Tour:
         self.kb_dir = kb_dir
         self.sampler = sampler
         self.baseline_gb = baseline_gb
+        self.engine_logs = list(engine_logs)
         self.brand_module = brand_module
         self.models = dict(TOUR_MODELS, image_studio={picture_key})
         self.http = httpx.Client(base_url=server.base_url, timeout=timeout_s)
@@ -516,12 +592,14 @@ class Tour:
     def _timed(self, step: Step, body: Callable[[Step], None]) -> Step:
         start = time.monotonic()
         self.estimate_peak = 0.0
+        watch = LogWatch([self.server.log_path, *self.engine_logs])
         context = self.sampler.during(step.step_id) if self.sampler else contextlib.nullcontext()
         with context:
             try:
                 body(step)
             except Exception as exc:  # a crash of one step is a FAIL, the run goes on
                 step.fail(f"{type(exc).__name__}: {exc}")
+        note_oom(step, watch.oom() + [f"the step: {line}" for line in oom_lines("\n".join(step.detail))])
         step.seconds = time.monotonic() - start
         step.estimate_gb = self.estimate_peak
         if self.sampler is not None:
@@ -717,9 +795,13 @@ def phase_env(phase: str, env: Mapping[str, str], *, real: bool) -> Dict[str, st
 
 
 def run_phase(phase: str, *, env: Mapping[str, str], args: Sequence[str], log_path: Path,
-              sampler: Optional[CardSampler], timeout_s: float) -> Step:
+              sampler: Optional[CardSampler], timeout_s: float, logs: Sequence[Path] = ()) -> Step:
+    """One verify script in its own process. `logs` are the other logs its jobs
+    may write to (the engines', phase 0's own server's), read for out-of-memory
+    errors with the script's own output."""
     step = Step(f"P{phase}", f"verify_phase{phase}.py")
     step.log = log_path.name
+    watch = LogWatch(logs)
     start = time.monotonic()
     context = sampler.during(step.step_id) if sampler else contextlib.nullcontext()
     with context, open(log_path, "wb") as log:
@@ -742,6 +824,8 @@ def run_phase(phase: str, *, env: Mapping[str, str], args: Sequence[str], log_pa
         step.fail(f"ended without its report (exit code {code}); see {log_path.name}")
     elif counts[FAIL] or verdict != "PASS" or code != 0:
         step.fail(f"exit code {code}")
+    note_oom(step, [f"{log_path.name}: {line}" for line in oom_lines(log_path.read_text(errors="replace"))]
+             + watch.oom())
     return step
 
 
@@ -756,20 +840,30 @@ def _gb(value: Optional[float]) -> str:
 
 def write_report(path: Path, *, header: Sequence[Tuple[str, str]], steps: Sequence[Step]) -> str:
     failed = [s for s in steps if s.result == FAIL]
+    warned = [s for s in steps if s.warnings]
     verdict = FAIL if failed else PASS
     lines = ["# OFFLINE AI acceptance report", ""]
     lines += [f"- **{key}:** {value}" for key, value in header]
-    lines += ["", f"## Verdict: **{verdict}**" + (f" ({len(failed)} step(s) failed: "
-                                                    + ", ".join(s.step_id for s in failed) + ")" if failed else ""), ""]
+    lines += ["", f"## Verdict: **{verdict}**"
+              + (f" ({len(failed)} step(s) failed: " + ", ".join(s.step_id for s in failed) + ")" if failed else "")
+              + (f", with {sum(len(s.warnings) for s in warned)} warning(s): " + ", ".join(s.step_id for s in warned)
+                 if warned else ""), ""]
     lines += ["| Step | What | Result | Time | Card peak (GB) | Estimate or script's peak (GB) |",
               "|---|---|---|--:|--:|--:|"]
     for s in steps:
-        lines.append(f"| {s.step_id} | {s.name} | {s.result} | {s.seconds:,.0f} s | {_gb(s.peak_gb)} | {_gb(s.estimate_gb)} |")
-    lines += ["", "## Each step", ""]
+        result = s.result + (" (warning)" if s.warnings else "")
+        lines.append(f"| {s.step_id} | {s.name} | {result} | {s.seconds:,.0f} s | {_gb(s.peak_gb)} | {_gb(s.estimate_gb)} |")
+    lines += ["", "GB is MiB / 1,000, as in `docs/VRAM_MEASURED.md`. The card's peak is nvidia-smi, read every "
+              "second. The last column is the Model Manager's estimate (the tour) or the verify script's own "
+              "\"Peak VRAM observed\" (its estimates and, on a card, the app's meter, which counts GiB).",
+              "", "## Each step", ""]
     for s in steps:
         lines.append(f"### {s.step_id} {s.name}: {s.result}")
         lines.append("")
+        lines += [f"- **warning:** {line}" for line in s.warnings]
         lines += [f"- {line}" for line in s.detail]
+        if s.oom:
+            lines += ["", "Out of memory:", "", "```", *s.oom[:20], "```", ""]
         if s.log:
             lines.append(f"- whole output: `{s.log}`")
         if s.checks:
@@ -781,6 +875,53 @@ def write_report(path: Path, *, header: Sequence[Tuple[str, str]], steps: Sequen
         lines.append("")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return verdict
+
+
+def judge_memory(steps: Sequence[Step], *, peaks: Optional[Mapping[str, float]],
+                 baseline_gb: Optional[float], total_gb: Optional[float]) -> Step:
+    """E-03, as the owner chose (question CN): an out-of-memory error fails
+    (each step has failed already); the highest reading is given with the
+    run's own share above the starting level (KI-401: a desktop may hold part
+    of the card); a reading within CARD_MARGIN_GB of the card's total is a
+    warning, not a failure (ComfyUI fills what is free, KI-351)."""
+    step = Step("E-03", "No job ran out of the card's memory")
+    short = [s.step_id for s in steps if s.oom]
+    if short:
+        step.fail("out of memory in " + ", ".join(short) + " (the lines are under each step)")
+    else:
+        step.detail.append("no out-of-memory error in the steps' logs or the engines' logs")
+    if peaks is None:
+        if not short:
+            step.result = SKIP
+        step.detail.append("mock mode: the card isn't read")
+        return step
+    if not peaks:
+        step.warn("nvidia-smi gave no reading during the run, so the card's memory isn't reported")
+        return step
+    where, top = max(peaks.items(), key=lambda item: item[1])
+    step.peak_gb = top
+    step.detail.append(f"the highest reading: {top:.2f} GB ({mib(top)}), in {where}")
+    if baseline_gb is not None:
+        step.detail.append(f"the run's own share at its highest: {max(top - baseline_gb, 0.0):.2f} GB above the "
+                           f"{baseline_gb:.2f} GB in use when it started")
+    if total_gb is None:
+        step.detail.append("nvidia-smi didn't give the card's total, so the margin isn't judged")
+    else:
+        left = total_gb - top
+        step.detail.append(f"the card holds {total_gb:.2f} GB ({mib(total_gb)}); {mib(left)} were left at the highest")
+        if left < CARD_MARGIN_GB:
+            step.warn(f"the card came within {mib(left)} of full (the margin is {mib(CARD_MARGIN_GB)}): a larger "
+                      "job, or a desktop on the same card, could run out of memory")
+    return step
+
+
+def card_name() -> str:
+    line = (nvidia_smi("--query-gpu=name,driver_version,memory.total") or ["none found"])[0]
+    parts = [part.strip() for part in line.split(",")]
+    with contextlib.suppress(ValueError):
+        if len(parts) == 3:
+            return f"{parts[0]}, driver {parts[1]}, {float(parts[2]):,.0f} MiB ({float(parts[2]) / MIB_PER_GB:.2f} GB)"
+    return line
 
 
 def git_commit() -> str:
@@ -833,6 +974,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         help="where the run's folder goes (default acceptance_runs/)")
     parser.add_argument("--phase-timeout", type=float, default=3 * 3600.0, metavar="S",
                         help="stop a verify script after this many seconds (default 3 hours)")
+    parser.add_argument("--idle-card-gb", type=float, default=IDLE_CARD_GB, metavar="GB",
+                        help=f"how much of the card may be in use before the run, such as a desktop on the same "
+                             f"card (default {IDLE_CARD_GB:.0f}; GB = MiB / 1,000)")
     return parser.parse_args(argv)
 
 
@@ -860,7 +1004,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     comfy_dirs = [Path(config.COMFY_INPUT_DIR), Path(config.COMFY_OUTPUT_DIR)] if comfy_real else []
     _say(f"run folder {run_dir}; mode {'real (' + ', '.join(real_engines) + ')' if real else 'mock'}")
 
-    gpu = (nvidia_smi("--query-gpu=name,driver_version,memory.total") or ["none found"])[0] if real else "not used (mock)"
+    gpu = card_name() if real else "not used (mock)"
+    engine_logs = [Path(config.COMFY_LOG), Path(config.LLAMA_SERVER_LOG)]
     header = [("Date", dt.datetime.now().strftime("%Y-%m-%d %H:%M")), ("Commit", git_commit()),
               ("Mode", "real: " + ", ".join(real_engines) if real else "mock"),
               ("Card", gpu), ("Steps", ", ".join(steps_wanted)),
@@ -876,7 +1021,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if real:
         ports.update({"the app": APP_PORT, "the chat model": config.VLM_PORT, "ComfyUI": config.COMFY_PORT})
     baseline = card_used_gb() if real else None
-    free = check_free(ports, real=real, used_gb=baseline, processes=card_processes() if real else [])
+    total = card_total_gb() if real else None
+    free = check_free(ports, real=real, used_gb=baseline, processes=card_processes() if real else [],
+                      idle_gb=args.idle_card_gb)
     steps.append(free)
     for step in steps:
         _say(f"{step.step_id} {step.result}: {'; '.join(step.detail)}")
@@ -897,7 +1044,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 server.start()
                 tour = Tour(server, real=real, timeout_s=timeout_s, session_dir=Path(env["OFFLINE_AI_SESSION_TMP_DIR"]),
                             kb_dir=Path(env["OFFLINE_AI_KB_STORE_DIR"]), sampler=sampler, baseline_gb=baseline,
-                            brand_module=config.BRAND_MODULE_ID, picture_key=config.IMAGE_STUDIO_GEN_PRIMARY_KEY)
+                            brand_module=config.BRAND_MODULE_ID, picture_key=config.IMAGE_STUDIO_GEN_PRIMARY_KEY,
+                            engine_logs=engine_logs)
                 for step in tour.run():
                     steps.append(step)
                     _say(f"{step.step_id} {step.result} ({step.seconds:.0f} s) {step.name}"
@@ -911,8 +1059,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 server.stop()
         for phase in (p for p in PHASES if p in steps_wanted):
             _say(f"verify_phase{phase}.py running")
+            # verify_phase0.py's own server writes its log to the temp folder, the run's data/tmp.
+            own_server = [data_dir / "tmp" / f"offline_ai_verify_phase0_{args.port}.log"] if phase == "0" else []
             step = run_phase(phase, env=phase_env(phase, env, real=real), args=phase_args(phase, inputs, port=args.port, outputs=run_dir / "outputs"),
-                             log_path=run_dir / f"verify_phase{phase}.log", sampler=sampler, timeout_s=args.phase_timeout)
+                             log_path=run_dir / f"verify_phase{phase}.log", sampler=sampler, timeout_s=args.phase_timeout,
+                             logs=engine_logs + own_server)
             steps.append(step)
             _say(f"{step.step_id} {step.result} ({step.seconds:.0f} s): {'; '.join(step.detail)}")
     finally:
@@ -940,18 +1091,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     shutil.rmtree(data_dir / "tmp", ignore_errors=True)
     steps.append(cleanup)
 
-    budget = Step("E-03", f"The card never went above {VRAM_BUDGET_GB:.0f} GB")
-    if sampler is None:
-        budget.result = SKIP
-        budget.detail.append("mock mode: the card isn't read; each verify script checks its own estimates")
-    else:
-        top = max(sampler.peaks.values(), default=0.0)
-        budget.peak_gb = top
-        if top >= VRAM_BUDGET_GB:
-            budget.fail(f"the card reached {top:.2f} GB")
-        else:
-            budget.detail.append(f"the highest reading: {top:.2f} GB")
-    steps.append(budget)
+    memory = judge_memory(steps, peaks=sampler.peaks if sampler else None, baseline_gb=baseline, total_gb=total)
+    steps.append(memory)
+    _say(f"E-03 {memory.result}: " + "; ".join(memory.warnings + memory.detail))
 
     verdict = write_report(report, header=header, steps=steps)
     _say(f"{verdict}; report {report}")
