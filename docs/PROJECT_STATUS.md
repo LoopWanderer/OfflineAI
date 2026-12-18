@@ -58,9 +58,9 @@ columns count the hardware checks in `DEFERRED_VERIFICATION.md` by the phase the
 | 5 Audio Studio | 5.1 page · 5.2 speech and voice cloning · 5.3 transcription · ~~5.4 voice conversion~~ (removed) · 5.5 music · 5.6 offline verification | 18 / 3 | 2: a real microphone, other browsers |
 | 6 Atelier | 6.1 page · 6.2 Language Teacher · 6.5 Wedding · Brand Designer and Clothes Designer (added 2026-12-08) · 6.8 offline verification · ~~6.3, 6.4, 6.6, 6.7~~ (removed) | 9 / 3 | 1: no network |
 | 7 Video Studio | ~~7.1 video generation~~ (removed) · 7.2 face swap · 7.3 upscale · 7.4 style · 7.5 offline verification | 11 / 2 | 0 |
-| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 76 / 39 | 0 |
+| Later scope and fixes | the scope update of 2026-12-08 (DV-276 to DV-289) and the fixes since (DV-290 on) | 76 / 39 | 1: the acceptance suite on the card (DV-436) |
 
-In all: 392 rows; 225 pass, 77 partly pass, 2 failed (accepted as known limits), 8 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
+In all: 393 rows; 225 pass, 77 partly pass, 2 failed (accepted as known limits), 9 pending, 9 not in 1.0, 71 retired. A pass on Linux is final.
 
 ### Phase 8: bring-up on real hardware — done on machine 3, except the runs without a network
 
@@ -78,7 +78,7 @@ The plan was written for a Windows PC; since 2026-12-17 the target is Linux.
 
 | Task | What | Status | Who | Waits for |
 |---|---|---|---|---|
-| 9.1 | One acceptance run over all products: `scripts/acceptance.py` and `docs/ACCEPTANCE.md` | not started; can be written and tried now | Claude | nothing |
+| 9.1 | One acceptance run over all products: `scripts/acceptance.py` and `docs/ACCEPTANCE.md` | built (2026-12-18); the whole run passes in mock mode in about a minute; its run on machine 3's card is DV-436 (~2 h 15 min) | Claude; the hardware session for DV-436 | nothing |
 | 9.2 | Size audit and pruning: `scripts/size_audit.py`, `docs/SIZE_REPORT.md` | not started; can be done now (the install is 147 GiB on machine 3) | Claude | nothing; the owner's OK before anything is deleted |
 | 9.3 | The handover docs: `TROUBLESHOOTING.md`, `LICENSES.md`, `export_product.py`. No encrypted bundle (the owner's answer CC): the PC gets the code from GitHub | not started; can be done now | Claude | nothing |
 | 9.4 | Sign-off: fresh start, no network, everything once more, then the tag | not started | Owner | 8.5, 9.1 to 9.3 |
@@ -259,8 +259,8 @@ CUDA_VISIBLE_DEVICES="" OFFLINE_AI_COMFY_PORT=18188 env/bin/python -m pytest -q
 ```
 
 Expected: everything passes, in 8 to 15 minutes (`pytest-timeout` is not installed: don't pass `--timeout`). The
-verify and demo scripts can't run beside the app. Last full run (2026-12-18, the branch `bugfix-ki400-tagline`): **4,033 passed, 4 skipped,
-1 failed**: P0-13, while another job used the card; run again with the card idle, it passed. P0-13 reads the real card and can fail while another job uses it.
+verify and demo scripts can't run beside the app. Last full run (2026-12-18, the branch `bugfix-acceptance`): **4,058 passed, 4 skipped,
+none failed**. P0-13 reads the real card and can fail while another job uses it.
 
 **How the work is shared:** one session uses the card, works in the main folder and changes no app code; another fixes bugs
 in a worktree (`~/Documents/OfflineAI-bugfix`) in mock mode on other ports. Both push to `main`, and remove the worktree
@@ -299,13 +299,9 @@ the machine; write a dated `BRINGUP_LOG.md` entry; correct this page.
    After the acceptance suite's run on the card a last part holds what is new then. Machine 3 stays until the suite has run on its card
    and every part is on the owner's PC (CM).
 3. **Being built now (the owner's answers CK and CL, 2026-12-18):** long taglines on two lines (KI-400; built, and on the card DV-435 passes), then the acceptance suite
-   (9.1), which runs once on machine 3's card, then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3). The acceptance
-   suite, as agreed with the coordinator: a tour of the six products in one real server (port 8100), then `verify_phase0/1/2/3/5/6/7`
-   one after another; the tour and the scripts get their own data folders under `acceptance_runs/<stamp>/` (`OFFLINE_AI_*_DIR`) and
-   delete only what they made, so the owner's data on the final PC stays; the network check has a rehearsal mode for machine 3 (a SKIP,
-   not a FAIL) and a strict one for the final run; nothing is downloaded. Estimates: building about half a day of session time; the run
-   on the card about 2¼ h (the seven scripts took about 1 h 50 min in their last real runs), with nothing else on the card or the ports.
-   **Can be done after that, without waiting for anything:** the 77 partly passed rows (part of 8.5), the size audit (9.2).
+   (9.1; built: `scripts/acceptance.py`, `docs/ACCEPTANCE.md`; its run on machine 3's card is DV-436, about 2 h 15 min, with nothing else on the card or
+   the ports), then `docs/TROUBLESHOOTING.md` and `docs/LICENSES.md` (part of 9.3). **Can be done after that, without waiting for anything:**
+   the 77 partly passed rows (part of 8.5), the size audit (9.2).
 4. **The rest of Phase 8** (`docs/INSTALL_LINUX.md`, `dev_phases/PHASE_8_HARDWARE_BRINGUP.md`): the install on the owner's PC
    (§4a), then the checks without a network. 8 rows have never run:
 

@@ -4779,3 +4779,34 @@ Run on `e87ee22` (the fix is `b86d357`) through the HTTP API, then the Brand Kit
 - The stacked logo, not part of the fix, keeps the long tagline on one line, shrunk to the logo's width, as in DV-431.
 
 New tools: `g21_kits.py`, `g21_accent.py`. Results in `run_g21_kits` (sheets `sheet_logos.png`, `sheet_brand.png`) and `run_g21_accent`.
+
+## 2026-12-18 — Machine 3: the acceptance suite (Task 9.1; branch `bugfix-acceptance`)
+
+The owner's answer CL, passed on by the coordinator with three conditions: the run never touches the owner's data, the
+offline check has a rehearsal mode for machine 3, and nothing in it goes online. In mock mode, in a worktree.
+
+- `scripts/acceptance.py` runs, one step at a time:
+  - A-01 offline: reads the routing table, so nothing is contacted; `--allow-network` makes a route a SKIP;
+  - A-02 nothing else on the card or the ports; the run stops there if something is;
+  - **a tour of the six products in one real server.** Each page opens without loading a model and does one task.
+    Afterwards only its own models are loaded, and leaving it wipes its session files and unloads it. Then Release VRAM,
+    and a restart that must remove a Knowledge Base document and the session files (the coordinator first thought the
+    Knowledge Base should survive a restart; the design says it is wiped on start and stop, and P0-14 checks that);
+  - `verify_phase0` to `7`, each in its own process, every check line into the report;
+  - the owner's LoRA store unchanged, the run's own files deleted from ComfyUI's input and output, and the card read
+    every second, never at 16 GB or more.
+- Every process gets its own Knowledge Base store, session folder (with the picture results), training-runs folder and
+  temp folder under `acceptance_runs/<date_time>/data/`, and its own LoRA store in mock mode. Real ComfyUI reads only the
+  real LoRA store, so there the run only reads it.
+- The report, `acceptance_runs/<date_time>/acceptance_report.md`, has each step's time and peak, every check, and the
+  detail of failures. It shows no home folder, since it may be committed at sign-off. Beside it: the scripts' whole
+  output, and their saved texts and pictures (`outputs/`).
+- `docs/ACCEPTANCE.md`: how to run it and read it, which data it keeps apart, the input files
+  (`scripts/acceptance_inputs.example.json`), and the checklist by hand, product by product, about 3 h 50 min.
+- **In mock mode the whole run passes in about a minute:** A-01 SKIP (machine 3 has a network), A-02 PASS, T-01 to T-09
+  PASS, P0 14/14, P1 13/13, P2 20/20, P3 17 + 1 skipped, P5 13/13, P6 9/9, P7 10/10, E-01 PASS. The first mock run failed
+  E-01 because it watched the run's own LoRA store, where phase 2 puts its test LoRA. It now watches the owner's.
+- Card run: DV-436 (~2 h 15 min, nothing else on the card).
+
+**Tests:** 4,058 passed, 4 skipped, none failed (the full suite on `4971325`, the same code as `95bc4b9` after the rebase onto main, the card hidden, 11 min 26 s); 24 of them are new
+in `tests/test_acceptance.py`, including a mock run of the tour and phase 0.
